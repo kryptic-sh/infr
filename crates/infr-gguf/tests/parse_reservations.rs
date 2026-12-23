@@ -1,15 +1,23 @@
-//! Integration test pinning that GGUF header counts cannot amplify up-front heap reservations.
+//! Integration tests pinning what a model file's header can make the loader allocate at once: GGUF
+//! header counts, and the parts of a safetensors header the loader does not use.
 //!
-//! Uses a counting `#[global_allocator]` in its own test binary (and a single `#[test]`, since a
+//! Uses a counting `#[global_allocator]` in its own test binary (the tests take [`SERIAL`], since a
 //! binary's tests share one process). The allocator always forwards to [`std::alloc::System`] and
 //! never refuses requests (returning null would abort instead of failing an assertion); while
 //! armed it records the largest single allocation request.
+
+mod support;
 
 use infr_gguf::{Error, Gguf};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use support::model_dir;
+
+/// Held for the whole of each test, so one's allocations are never counted in another's.
+static SERIAL: Mutex<()> = Mutex::new(());
 
 struct PeakAlloc;
 
@@ -108,6 +116,7 @@ fn write_padded_temp(header: &[u8]) -> tempfile::TempPath {
 /// passes the signed-count and minimum-byte checks.
 #[test]
 fn header_counts_do_not_amplify_reservations() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
     // Self-check the counting allocator: a 2 MiB allocation while armed must register.
     let probe_bytes = 2 << 20;
     let (_, probe_peak) = measure_peak(|| {
@@ -174,6 +183,58 @@ fn header_counts_do_not_amplify_reservations() {
             msg.contains(&expected),
             "{label}: expected element-0 overflow error ({expected}), got: {msg}"
         );
+        assert!(
+            peak < MAX_SINGLE_ALLOC,
+            "{label}: peak single allocation was {peak} bytes (limit {MAX_SINGLE_ALLOC})"
+        );
+    }
+}
+
+/// A safetensors header is read as a stream: a shape past the dimension limit, a field the format
+/// does not have and the `__metadata__` strings are not collected, so no single allocation grows
+/// with them.
+#[test]
+fn safetensors_headers_are_not_collected_before_they_are_checked() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let ones = vec!["1"; 1 << 19].join(",");
+    let long = "v".repeat(2 << 20);
+    let strings: Vec<String> = (0..1 << 16).map(|i| format!(r#""k{i}":"v""#)).collect();
+    let entry = r#""dtype":"F32","data_offsets":[0,0]"#;
+    for (label, header, refusal) in [
+        (
+            "long shape",
+            format!(r#"{{"t":{{{entry},"shape":[{ones}]}}}}"#),
+            "dimensions (max ",
+        ),
+        (
+            "unknown field",
+            format!(r#"{{"t":{{{entry},"shape":[0],"other":[{ones}]}}}}"#),
+            "unknown field \"other\"",
+        ),
+        (
+            "nested shape entry",
+            format!(r#"{{"t":{{{entry},"shape":[[{ones}]]}}}}"#),
+            "is not a dimension",
+        ),
+        (
+            "metadata strings",
+            format!(
+                r#"{{"__metadata__":{{{}}},"t":{{{entry},"shape":[1]}}}}"#,
+                strings.join(",")
+            ),
+            "needs 4",
+        ),
+        (
+            "a long metadata string",
+            format!(r#"{{"__metadata__":{{"k":"{long}"}},"t":{{{entry},"shape":[1]}}}}"#),
+            "needs 4",
+        ),
+    ] {
+        let dir = model_dir(&header);
+        let (res, peak) = measure_peak(|| Gguf::open(dir.path()).map(|_| ()));
+        let msg = res.expect_err(label).to_string();
+        assert!(msg.contains(refusal), "{label}: {msg}");
+        assert!(msg.contains("'t'"), "{label}: {msg}");
         assert!(
             peak < MAX_SINGLE_ALLOC,
             "{label}: peak single allocation was {peak} bytes (limit {MAX_SINGLE_ALLOC})"

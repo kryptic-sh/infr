@@ -6,14 +6,16 @@
 //! file, every byte range against the data region and against its neighbours, every size against
 //! its shape and dtype. The parse only reads the header; tensor bytes stay in the caller's mapping.
 
-use crate::{layout::checked_numel, Error, Result};
-use infr_core::tensor::DType;
-use serde_json::Value;
+mod header;
 
-/// Upper bound on the JSON header's length. The reference implementation (the `safetensors`
-/// crate's `MAX_HEADER_SIZE`) refuses anything above 100 MB; a real header is a few hundred
-/// bytes per tensor, so this admits several hundred thousand tensors while stopping a crafted
-/// length from making us parse (or allocate for) gigabytes of JSON.
+use crate::{layout::checked_numel, Error, Result};
+use header::{Fields, Shallow};
+use infr_core::tensor::DType;
+
+/// Upper bound on the JSON header's length, as the reference implementation has one (the
+/// `safetensors` crate's `MAX_HEADER_SIZE`, 100 MB). A real header is a few hundred bytes per
+/// tensor, so this admits several hundred thousand tensors. It bounds the text read; what is held
+/// while reading it grows with the number of tensors ([`header`]).
 pub const MAX_HEADER_LEN: u64 = 100_000_000;
 
 /// Upper bound on a tensor's number of dimensions. The format sets none; this leaves headroom over
@@ -112,38 +114,13 @@ pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
             "safetensors: header does not start with '{'".into(),
         ));
     }
-    let header: Value = serde_json::from_slice(text)
-        .map_err(|e| Error::malformed(format!("safetensors: header is not valid JSON: {e}")))?;
-    let Value::Object(entries) = header else {
-        return Err(Error::malformed(
-            "safetensors: header is not a JSON object".into(),
-        ));
-    };
+    let text = std::str::from_utf8(text).map_err(|e| invalid_json(&e))?;
+    let mut tensors = header::tensors(text)?;
 
     let data_len = buf.len() - data_start;
-    let mut tensors = Vec::with_capacity(entries.len());
-    for (name, entry) in entries {
-        if name == METADATA_KEY {
-            let Value::Object(md) = entry else {
-                return Err(Error::malformed(format!(
-                    "safetensors: {METADATA_KEY} is not an object"
-                )));
-            };
-            if let Some((k, _)) = md.iter().find(|(_, v)| !v.is_string()) {
-                return Err(Error::malformed(format!(
-                    "safetensors: {METADATA_KEY}.{k} is not a string"
-                )));
-            }
-            continue;
-        }
-        tensors.push(parse_entry(name, entry)?);
-    }
-
     // The format requires the tensors to cover the data region exactly: sorted by offset, each
     // starting where the one before it ends, the last ending at the end of the file. That one rule
-    // rules out overlapping tensors, holes and trailing bytes. It also catches a header that names
-    // a tensor twice with different ranges: the JSON parser keeps only the last entry, which
-    // leaves the first entry's bytes as a hole.
+    // rules out overlapping tensors, holes and trailing bytes.
     tensors.sort_by_key(|t| (t.begin, t.end));
     let mut expected = 0usize;
     for t in &tensors {
@@ -167,50 +144,49 @@ pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
     })
 }
 
+/// The refusal of a header that does not read as JSON.
+fn invalid_json(e: &dyn std::fmt::Display) -> Error {
+    Error::malformed(format!("safetensors: header is not valid JSON: {e}"))
+}
+
 /// One tensor entry: `{"dtype": .., "shape": [..], "data_offsets": [begin, end]}`, nothing else.
-fn parse_entry(name: String, entry: Value) -> Result<StTensor> {
+fn parse_entry(name: String, fields: Option<Fields>) -> Result<StTensor> {
     let bad = |what: &str| Error::malformed(format!("safetensors: tensor '{name}': {what}"));
-    let Value::Object(fields) = entry else {
+    let Some(fields) = fields else {
         return Err(bad("entry is not an object"));
     };
-    if let Some(extra) = fields
-        .keys()
-        .find(|k| !matches!(k.as_str(), "dtype" | "shape" | "data_offsets"))
-    {
-        return Err(bad(&format!("unknown field {extra:?}")));
-    }
-    let dtype_name = fields
-        .get("dtype")
-        .and_then(Value::as_str)
-        .ok_or_else(|| bad("missing or non-string dtype"))?;
+    let Some(Shallow::Text(dtype_name)) = &fields.dtype else {
+        return Err(bad("missing or non-string dtype"));
+    };
     let (dtype, elem) = dtype_of(dtype_name, &name)?;
-    let dims = fields
-        .get("shape")
-        .and_then(Value::as_array)
-        .ok_or_else(|| bad("missing or non-array shape"))?;
-    if dims.len() > MAX_TENSOR_DIMS {
+    let Some(Shallow::Array(dims, rank)) = &fields.shape else {
+        return Err(bad("missing or non-array shape"));
+    };
+    if *rank > MAX_TENSOR_DIMS {
         return Err(bad(&format!(
-            "shape has {} dimensions (max {MAX_TENSOR_DIMS})",
-            dims.len()
+            "shape has {rank} dimensions (max {MAX_TENSOR_DIMS})"
         )));
     }
-    let shape = dims
-        .iter()
-        .map(|d| {
-            d.as_u64()
-                .and_then(|d| usize::try_from(d).ok())
-                .ok_or_else(|| bad(&format!("shape entry {d} is not a dimension")))
-        })
-        .collect::<Result<Vec<usize>>>()?;
-    let [begin, end] = fields
-        .get("data_offsets")
-        .and_then(Value::as_array)
-        .and_then(|a| <&[Value; 2]>::try_from(a.as_slice()).ok())
-        .ok_or_else(|| bad("data_offsets is not a [begin, end] pair"))?;
-    let offset = |v: &Value| {
-        v.as_u64()
-            .and_then(|o| usize::try_from(o).ok())
-            .ok_or_else(|| bad(&format!("data offset {v} is not a byte offset")))
+    // Sized at once: a header holds many tensors, and `collect` would leave spare capacity.
+    let mut shape = Vec::with_capacity(dims.len());
+    for d in dims {
+        let dim = match d {
+            Shallow::Uint(n) => usize::try_from(*n).ok(),
+            _ => None,
+        };
+        shape.push(dim.ok_or_else(|| bad(&format!("shape entry {d} is not a dimension")))?);
+    }
+    let pair = match &fields.data_offsets {
+        Some(Shallow::Array(items, 2)) => <&[Shallow; 2]>::try_from(items.as_slice()).ok(),
+        _ => None,
+    };
+    let [begin, end] = pair.ok_or_else(|| bad("data_offsets is not a [begin, end] pair"))?;
+    let offset = |v: &Shallow| {
+        match v {
+            Shallow::Uint(n) => usize::try_from(*n).ok(),
+            _ => None,
+        }
+        .ok_or_else(|| bad(&format!("data offset {v} is not a byte offset")))
     };
     let (begin, end) = (offset(begin)?, offset(end)?);
     if end < begin {
@@ -374,6 +350,38 @@ pub mod tests {
     }
 
     #[test]
+    fn a_name_written_twice_is_refused() {
+        let entry = r#"{"dtype":"F32","shape":[0],"data_offsets":[0,0]}"#;
+        for (header, refusal) in [
+            (
+                format!(r#"{{"a":{entry},"b":{entry},"a":{entry}}}"#),
+                "'a' is written twice",
+            ),
+            (
+                format!(r#"{{"__metadata__":{{}},"a":{entry},"__metadata__":{{}}}}"#),
+                "'__metadata__' is written twice",
+            ),
+            (
+                r#"{"a":{"dtype":"F32","dtype":"F32","shape":[0],"data_offsets":[0,0]}}"#
+                    .to_string(),
+                "tensor 'a': field \"dtype\" is written twice",
+            ),
+            (
+                r#"{"a":{"dtype":"F32","shape":[0],"shape":[0],"data_offsets":[0,0]}}"#.to_string(),
+                "tensor 'a': field \"shape\" is written twice",
+            ),
+            (
+                r#"{"a":{"dtype":"F32","shape":[0],"data_offsets":[0,0],"data_offsets":[0,0]}}"#
+                    .to_string(),
+                "tensor 'a': field \"data_offsets\" is written twice",
+            ),
+        ] {
+            let e = err(&file(&header, &[]));
+            assert!(e.contains(refusal), "{header}: {e}");
+        }
+    }
+
+    #[test]
     fn overlapping_tensors_are_refused() {
         let e = err(&file(
             r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},
@@ -402,16 +410,6 @@ pub mod tests {
     }
 
     #[test]
-    fn a_tensor_named_twice_with_different_ranges_is_refused() {
-        let e = err(&file(
-            r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]},
-                "a":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#,
-            &[0; 8],
-        ));
-        assert!(e.contains("expected 0"), "{e}");
-    }
-
-    #[test]
     fn backwards_offsets_and_unknown_fields_are_refused() {
         let e = err(&file(
             r#"{"a":{"dtype":"F32","shape":[0],"data_offsets":[4,0]}}"#,
@@ -423,6 +421,12 @@ pub mod tests {
             &[0; 4],
         ));
         assert!(e.contains("unknown field"), "{e}");
+    }
+
+    #[test]
+    fn a_repeated_metadata_key_is_accepted() {
+        let h = parse_header(&file(r#"{"__metadata__":{"k":"v","k":"w"}}"#, &[])).unwrap();
+        assert!(h.tensors.is_empty());
     }
 
     #[test]

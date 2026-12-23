@@ -270,6 +270,10 @@ thread_local! {
     /// How many builds [`TEST_KERNEL_FAIL`] has failed on this test thread.
     pub(crate) static TEST_KERNEL_FAILED_BUILDS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    /// How many more descriptor sets a recorder on this test thread allocates before the
+    /// allocation fails (`None`: no planted failure).
+    pub(crate) static TEST_DESC_SETS_LEFT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
     /// How many recorders on this test thread have freed their transient Vulkan objects.
     pub(crate) static TEST_TRANSIENTS_FREED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };

@@ -277,8 +277,8 @@ pub struct Recorder<'a> {
     /// against the buffer's measured GPU time (`crate::work::WorkModel::calibrate`).
     seg_work: RefCell<crate::work::SegmentWork>,
     /// An error met while recording that a dispatch method cannot return: a kernel did not build
-    /// ([`ComputeKernel::is_unbuilt`]), a submit made in the middle of an op failed
-    /// ([`Self::rollover`]), an expert GEMM's grid was refused
+    /// ([`ComputeKernel::is_unbuilt`]), a descriptor set could not be allocated, a submit made in
+    /// the middle of an op failed ([`Self::rollover`]), an expert GEMM's grid was refused
     /// ([`Self::expert_grid_x_or_refuse`]), or the `DISPATCH_BASE` twin of a dispatch being cut
     /// could not be built ([`VulkanBackend::dispatch_base_pipeline`]). The open command buffer is
     /// then never submitted, and finishing the recorder returns this.

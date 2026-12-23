@@ -104,6 +104,34 @@ fn an_indirect_dispatch_of_an_unbuilt_kernel_fails_the_recording() {
     assert!(why.to_string().contains("\"scale\""), "{why}");
 }
 
+/// Without push descriptors every dispatch allocates a set. A failed allocation fails the
+/// recording, for a direct and an indirect dispatch, and the backend records the next one.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_failed_descriptor_set_allocation_fails_the_recording() {
+    let be = be_with(|v| v.push_desc = false);
+    let y = be.alloc(64 * 4, BufferUsage::Activations).unwrap();
+    let args = be.alloc(12, BufferUsage::Activations).unwrap();
+    let k = be.kernel("scale", crate::gemm::scale_spv(), 1, 8);
+    for indirect in [false, true] {
+        let rec = be.recorder().unwrap();
+        crate::TEST_DESC_SETS_LEFT.with(|n| n.set(Some(0)));
+        if indirect {
+            let bound = [Recorder::vkb(y.as_ref())];
+            let args = Recorder::vk_handle(args.as_ref());
+            rec.dispatch_indirect(k, &bound, 1, &[0; 8], args, 0);
+        } else {
+            rec.scale(y.as_ref(), 2.0, 64);
+        }
+        crate::TEST_DESC_SETS_LEFT.with(|n| n.set(None));
+        let why = rec.finish().expect_err("the recording failed").to_string();
+        assert!(why.contains("descriptor set"), "{why}");
+    }
+    let rec = be.recorder().unwrap();
+    rec.scale(y.as_ref(), 2.0, 64);
+    rec.finish().expect("the next recording must run");
+}
+
 /// A device whose compute limits sit at Vulkan's floor cannot run `rmsnorm_wide`'s workgroup;
 /// the pipeline build refuses it by name, before any Vulkan object exists, rather than handing
 /// the driver a module the spec forbids on that device.

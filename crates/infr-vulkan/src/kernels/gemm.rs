@@ -843,33 +843,22 @@ impl VulkanBackend {
     /// Benchmark ONLY the tiled GEMM dispatch (weights pre-uploaded as f16; no host
     /// conversion / transfer in the loop). Returns avg seconds per dispatch.
     #[doc(hidden)]
-    pub fn bench_tiled_gemm(&self, m: usize, k: usize, n: usize, iters: usize) -> f64 {
+    pub fn bench_tiled_gemm(&self, m: usize, k: usize, n: usize, iters: usize) -> Result<f64> {
         let kern = self.kernel_sg("gemm_coopmat_tiled", gemm_tiled_spv(), 3, 12, 32);
         let a16 = vec![0u16; m * k];
         let b16 = vec![0u16; k * n];
-        let buf_a = self.alloc(a16.len() * 2, BufferUsage::Staging).unwrap();
-        let buf_b = self.alloc(b16.len() * 2, BufferUsage::Staging).unwrap();
-        let buf_c = self.alloc(m * n * 4, BufferUsage::Activations).unwrap();
-        self.upload(buf_a.as_ref(), bytemuck::cast_slice(&a16))
-            .unwrap();
-        self.upload(buf_b.as_ref(), bytemuck::cast_slice(&b16))
-            .unwrap();
+        let buf_a = self.alloc(a16.len() * 2, BufferUsage::Staging)?;
+        let buf_b = self.alloc(b16.len() * 2, BufferUsage::Staging)?;
+        let buf_c = self.alloc(m * n * 4, BufferUsage::Activations)?;
+        self.upload(buf_a.as_ref(), bytemuck::cast_slice(&a16))?;
+        self.upload(buf_b.as_ref(), bytemuck::cast_slice(&b16))?;
 
-        // `expect` matches the surrounding `unwrap`s: this is a `#[doc(hidden)]` bench helper
-        // returning `f64`, and it downcasts buffers IT just allocated three lines up, so a failure
-        // here is impossible short of a refactor bug — and the bench harness has no error channel.
         let bufs = [
-            as_vk_buf(buf_a.as_ref())
-                .expect("bench buffer is a VkBuffer")
-                .buffer,
-            as_vk_buf(buf_b.as_ref())
-                .expect("bench buffer is a VkBuffer")
-                .buffer,
-            as_vk_buf(buf_c.as_ref())
-                .expect("bench buffer is a VkBuffer")
-                .buffer,
+            as_vk_buf(buf_a.as_ref())?.buffer,
+            as_vk_buf(buf_b.as_ref())?.buffer,
+            as_vk_buf(buf_c.as_ref())?.buffer,
         ];
-        let binding = self.eager_bind(&kern, &bufs).unwrap();
+        let binding = self.eager_bind(&kern, &bufs)?;
 
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(m as u32).to_le_bytes());
@@ -893,44 +882,32 @@ impl VulkanBackend {
                 );
                 shared.device.cmd_dispatch(cmd, gx, gy, 1);
             })
-            .unwrap();
         };
-        dispatch(); // warm
+        dispatch()?; // warm
         let t = std::time::Instant::now();
         for _ in 0..iters {
-            dispatch();
+            dispatch()?;
         }
-        t.elapsed().as_secs_f64() / iters as f64
+        Ok(t.elapsed().as_secs_f64() / iters as f64)
     }
 
     /// Benchmark the mul_mm-style warp-tiled GEMM (m,n %128, k %16). Returns avg sec/dispatch.
     #[doc(hidden)]
-    pub fn bench_warp_gemm(&self, m: usize, k: usize, n: usize, iters: usize) -> f64 {
+    pub fn bench_warp_gemm(&self, m: usize, k: usize, n: usize, iters: usize) -> Result<f64> {
         let kern = self.kernel_sg("gemm_warp", gemm_warp_spv(), 3, 12, 32);
         let a16 = vec![0u16; m * k];
         let b16 = vec![0u16; k * n];
-        let buf_a = self.alloc(a16.len() * 2, BufferUsage::Staging).unwrap();
-        let buf_b = self.alloc(b16.len() * 2, BufferUsage::Staging).unwrap();
-        let buf_c = self.alloc(m * n * 4, BufferUsage::Activations).unwrap();
-        self.upload(buf_a.as_ref(), bytemuck::cast_slice(&a16))
-            .unwrap();
-        self.upload(buf_b.as_ref(), bytemuck::cast_slice(&b16))
-            .unwrap();
-        // `expect` matches the surrounding `unwrap`s: this is a `#[doc(hidden)]` bench helper
-        // returning `f64`, and it downcasts buffers IT just allocated three lines up, so a failure
-        // here is impossible short of a refactor bug — and the bench harness has no error channel.
+        let buf_a = self.alloc(a16.len() * 2, BufferUsage::Staging)?;
+        let buf_b = self.alloc(b16.len() * 2, BufferUsage::Staging)?;
+        let buf_c = self.alloc(m * n * 4, BufferUsage::Activations)?;
+        self.upload(buf_a.as_ref(), bytemuck::cast_slice(&a16))?;
+        self.upload(buf_b.as_ref(), bytemuck::cast_slice(&b16))?;
         let bufs = [
-            as_vk_buf(buf_a.as_ref())
-                .expect("bench buffer is a VkBuffer")
-                .buffer,
-            as_vk_buf(buf_b.as_ref())
-                .expect("bench buffer is a VkBuffer")
-                .buffer,
-            as_vk_buf(buf_c.as_ref())
-                .expect("bench buffer is a VkBuffer")
-                .buffer,
+            as_vk_buf(buf_a.as_ref())?.buffer,
+            as_vk_buf(buf_b.as_ref())?.buffer,
+            as_vk_buf(buf_c.as_ref())?.buffer,
         ];
-        let binding = self.eager_bind(&kern, &bufs).unwrap();
+        let binding = self.eager_bind(&kern, &bufs)?;
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(m as u32).to_le_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_le_bytes());
@@ -952,14 +929,13 @@ impl VulkanBackend {
                 );
                 shared.device.cmd_dispatch(cmd, gx, gy, 1);
             })
-            .unwrap();
         };
-        dispatch(); // warm
+        dispatch()?; // warm
         let t = std::time::Instant::now();
         for _ in 0..iters {
-            dispatch();
+            dispatch()?;
         }
-        t.elapsed().as_secs_f64() / iters as f64
+        Ok(t.elapsed().as_secs_f64() / iters as f64)
     }
 
     fn run_gemm(

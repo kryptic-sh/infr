@@ -372,7 +372,8 @@ impl<'a> Recorder<'a> {
         });
         self.be.note_segment_cut(crate::SegmentCut::Work);
         self.seed_barrier();
-        self.bind_descriptors(k, buffers);
+        // Returned at the end: the older buffer is waited for either way.
+        let bound = self.bind_descriptors(k, buffers);
         unsafe {
             device.cmd_bind_pipeline(fresh, vk::PipelineBindPoint::COMPUTE, twin);
             if k.push_size > 0 {
@@ -388,10 +389,11 @@ impl<'a> Recorder<'a> {
         // The range about to be recorded is this segment's first dispatch.
         self.dispatches.set(1);
         // Waited last, with the fresh buffer whole and `flushed` not borrowed.
-        match oldest {
+        let waited = match oldest {
             Some(old) => old.wait(),
             None => Ok(()),
-        }
+        };
+        bound.and(waited)
     }
 
     /// Keep the first error met while recording, for finishing to return (see `Recorder::failed`).

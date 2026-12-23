@@ -1340,7 +1340,7 @@ fn coopmat_gemm_bench() {
         return;
     }
     for s in [1024usize, 2048, 4096] {
-        let dt = be.bench_tiled_gemm(s, s, s, 20);
+        let dt = be.bench_tiled_gemm(s, s, s, 20).unwrap();
         let flops = 2.0 * (s as f64).powi(3);
         println!(
             "tiled coopmat GEMM {s}^3: {:.3} ms, {:.0} GFLOP/s",
@@ -1353,7 +1353,7 @@ fn coopmat_gemm_bench() {
         (512usize, 128usize, 32768usize, "QK m512 k128 n32k"),
         (512, 32768, 128, "PV m512 k32k n128"),
     ] {
-        let dt = be.bench_tiled_gemm(m, k, n, 20);
+        let dt = be.bench_tiled_gemm(m, k, n, 20).unwrap();
         let flops = 2.0 * m as f64 * k as f64 * n as f64;
         println!(
             "tiled coopmat GEMM {label}: {:.3} ms, {:.0} GFLOP/s",
@@ -1367,7 +1367,7 @@ fn coopmat_gemm_bench() {
         (512, 128, 32768, "warp QK m512 k128 n32k"),
         (512, 32768, 128, "warp PV m512 k32k n128"),
     ] {
-        let dt = be.bench_warp_gemm(m, k, n, 20);
+        let dt = be.bench_warp_gemm(m, k, n, 20).unwrap();
         let flops = 2.0 * m as f64 * k as f64 * n as f64;
         println!(
             "{label}: {:.3} ms, {:.0} GFLOP/s",

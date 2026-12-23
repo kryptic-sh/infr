@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- `VulkanBackend::bench_tiled_gemm` and `bench_warp_gemm` return `Result<f64>`
+  instead of panicking.
 - **The Vulkan backend refuses a device whose compute stage cannot require a
   subgroup size** (`requiredSubgroupSizeStages` without `COMPUTE`), as one
   without subgroup size control. It used to pin a width there anyway.
@@ -278,6 +280,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   naming the kernel, and the next request tries the build again. The panic ended
   the process in `infr run` and the like; under `infr serve` it failed the one
   request and leaked its command recorder.
+- A failed Vulkan descriptor set allocation (devices without push descriptors)
+  fails the forward with an error instead of panicking.
 - **`attn_mrows.gqa_heads` 2 and 4 could differ from 1 in the last bit where the
   cache held a non-finite V row.** The masked re-sum of the rows-batched pass 1
   (`attn_partial_mrows.comp`) is now `precise`, so the shared builds add it in

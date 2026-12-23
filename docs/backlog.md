@@ -9783,11 +9783,6 @@ The 2026-07-21 module-by-module audit (`docs/audit.md`, deleted 2026-11-10 —
 left of the deferred ones, each because the fix risks the byte-identity goldens
 or is a mass migration out of proportion to the defect:
 
-- **Two panics on a failed Vulkan allocation remain** beside the kernel build.
-  `Recorder::alloc_set` (`recorder/binding.rs`) panics when a descriptor pool
-  cannot be grown or a set not allocated (devices without push descriptors
-  only), and `bench_tiled_gemm` / `bench_warp_gemm` (`kernels/gemm.rs`, bench
-  helpers that return `f64`) `unwrap` it.
 - **A failed `device.llc_bytes` sweep is kept for the process.** `llc.rs` stores
   "unmeasured" once. A retry belongs at the start of a reply, which needs a call
   from the session: the adapter cannot see that point. It only matters on a

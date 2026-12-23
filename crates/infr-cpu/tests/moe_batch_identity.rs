@@ -25,9 +25,10 @@
 //! What it cannot see: a wrong sparse-part add (`Q8::hi`, `kernels::vec_dot_hi`) in the expert
 //! GEMM. The one-row runs and the unblocked batch take the same `moe::expert_gemm_range` add,
 //! and the blocked batch adds it after its blocked dense part the same way, so a fault there
-//! moves every side alike. `moe::gemm::tests::expert_gemm_range_matches_the_single_token_kernels_bitwise`
-//! catches it (its rows split, and it holds the GEMM to the one-row kernel plus `vec_dot_hi`), and
-//! `op_hashes`' spiky `MoeFfn` cases pin the value across tiers, thread counts and systems.
+//! moves every side alike.
+//! `moe::gemm::tests::expert_gemm_range_matches_the_single_token_kernels_bitwise` catches it (its
+//! rows split, and it holds the GEMM to the one-row kernel plus `vec_dot_hi`), and `op_hashes`'
+//! spiky `MoeFfn` cases pin the value across tiers, thread counts and systems.
 //!
 //! Run: `cargo nextest run -p infr-cpu --test moe_batch_identity`
 

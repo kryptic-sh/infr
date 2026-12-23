@@ -48,7 +48,7 @@ pub(crate) enum ExpertRoute {
 /// `count` tokens, with a resident pack (`has_pack`) or not: the same choices
 /// [`expert_gemm_range`]'s kernels make for the bank's 8-row groups.
 #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
-pub(crate) fn expert_route<const CAP: bool>(
+fn expert_route<const CAP: bool>(
     dt: DType,
     kind: ActsKind,
     in_f: usize,
@@ -324,7 +324,7 @@ fn super_blocked<const CAP: bool>(
 
 /// Output rows one task of a staged `Op::MoeFfn` GEMM computes ([`gemm_tasks`]): a multiple of
 /// eight, so every task starts on an 8-row tile.
-pub(crate) const GEMM_TASK_ROWS: usize = 64;
+const GEMM_TASK_ROWS: usize = 64;
 
 /// The flat task list of one staged `Op::MoeFfn` GEMM stage over buckets of `counts` tokens:
 /// each bucket's `out_f` output rows cut into 8-aligned chunks of [`GEMM_TASK_ROWS`], as

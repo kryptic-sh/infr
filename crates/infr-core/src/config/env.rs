@@ -16,7 +16,12 @@
 
 use std::path::PathBuf;
 
-use super::{ConfigError, PartialConfig};
+use super::{
+    ConfigError, PartialConfig, PartialCpuCfg, PartialDebugCfg, PartialDeviceCfg, PartialHubCfg,
+    PartialKernelCfg, PartialKvCfg, PartialMetalCfg, PartialMultiCfg, PartialPagingCfg,
+    PartialProfCfg, PartialRopeCfg, PartialSamplingCfg, PartialServeCfg, PartialSpecCfg,
+    PartialVulkanCfg,
+};
 use crate::{DType, SizeSpec};
 
 /// An environment reader: variable name → value, `None` when unset. An empty value is
@@ -159,29 +164,46 @@ fn device_list(
 ///
 /// Absent keys leave their field `None`, so the fold never lets the environment clobber a config
 /// file or a CLI flag it did not actually mention.
-#[allow(clippy::too_many_lines)] // one straight-line statement per knob; splitting it hides keys
 pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     let mut p = PartialConfig::default();
+    device(get, &mut p.device)?;
+    sampling(get, &mut p.sampling)?;
+    kv(get, &mut p.kv)?;
+    paging(get, &mut p.paging)?;
+    vulkan(get, &mut p.kernels.vulkan)?;
+    metal(get, &mut p.kernels.metal)?;
+    cpu(get, &mut p.kernels.cpu)?;
+    graph_shape(get, &mut p.kernels)?;
+    spec(get, &mut p.spec)?;
+    multi(get, &mut p.multi)?;
+    prof(get, &mut p.prof)?;
+    debug(get, &mut p.debug)?;
+    serve(get, &mut p.serve)?;
+    hub(get, &mut p.hub)?;
+    rope(get, &mut p.rope)?;
+    super::tune::stamp_layer(&mut p, super::TuneLevel::Env);
+    Ok(p)
+}
 
-    // ── device ───────────────────────────────────────────────────────────────
+fn device(get: Get, p: &mut PartialDeviceCfg) -> Result<(), ConfigError> {
     // The raw spec, unfiltered: the CLI's `.filter(|s| !s.trim().is_empty())` is that consumer's
     // policy and stays at its site, and `resolve_infr_dev_index` tolerates an empty value.
-    p.device.dev = opt_text(get, "INFR_DEV");
-    p.device.ctx = opt_size(get, "INFR_CTX")?;
+    p.dev = opt_text(get, "INFR_DEV");
+    p.ctx = opt_size(get, "INFR_CTX")?;
     // The VALUE (`>0`, else fall through) and the PRESENCE (the placement sweeps' "the user
     // pinned a height") are recorded separately — `INFR_UBATCH=0` is specified-but-unusable.
-    p.device.ubatch = num::<usize>(get, "INFR_UBATCH")?
+    p.ubatch = num::<usize>(get, "INFR_UBATCH")?
         .filter(|&v| v > 0)
         .map(Some);
-    p.device.ubatch_specified = presence(get, "INFR_UBATCH");
-    p.device.ubatch_parallel = num_pos(get, "INFR_UBATCH_PARALLEL")?;
+    p.ubatch_specified = presence(get, "INFR_UBATCH");
+    p.ubatch_parallel = num_pos(get, "INFR_UBATCH_PARALLEL")?;
     // Rejects a bad value LOUDLY today (`VulkanBackend::new` returns an error) — keep erroring.
     if let Some(v) = get("INFR_SUBMIT_DISPATCHES") {
         let n = v.parse::<usize>().map_err(|e| ConfigError::Env {
             key: "INFR_SUBMIT_DISPATCHES",
             message: format!("expected a dispatch count (0 = never split): {e}"),
         })?;
-        p.device.submit_dispatches = Some(Some(n));
+        p.submit_dispatches = Some(Some(n));
     }
     // A safety bound: a typo meant to change it must not silently leave the default in place.
     if let Some(v) = get("INFR_GPU_WAIT_TIMEOUT_MS") {
@@ -189,44 +211,51 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
             key: "INFR_GPU_WAIT_TIMEOUT_MS",
             message: format!("expected milliseconds (0 = wait forever): {e}"),
         })?;
-        p.device.gpu_wait_timeout_ms = Some(Some(ms));
+        p.gpu_wait_timeout_ms = Some(Some(ms));
     }
+    Ok(())
+}
 
-    // ── sampling ─────────────────────────────────────────────────────────────
-    p.sampling.temp = num(get, "INFR_TEMP")?;
-    p.sampling.top_k = num(get, "INFR_TOP_K")?;
-    p.sampling.top_p = num(get, "INFR_TOP_P")?;
-    p.sampling.seed = opt_num(get, "INFR_SEED")?;
-    p.sampling.max_new = num(get, "INFR_MAX_NEW")?;
-    p.sampling.ignore_eos = switch(get, "INFR_IGNORE_EOS")?;
-    p.sampling.think = switch(get, "INFR_THINK")?;
+fn sampling(get: Get, p: &mut PartialSamplingCfg) -> Result<(), ConfigError> {
+    p.temp = num(get, "INFR_TEMP")?;
+    p.top_k = num(get, "INFR_TOP_K")?;
+    p.top_p = num(get, "INFR_TOP_P")?;
+    p.seed = opt_num(get, "INFR_SEED")?;
+    p.max_new = num(get, "INFR_MAX_NEW")?;
+    p.ignore_eos = switch(get, "INFR_IGNORE_EOS")?;
+    p.think = switch(get, "INFR_THINK")?;
+    Ok(())
+}
 
-    // ── kv ───────────────────────────────────────────────────────────────────
+fn kv(get: Get, p: &mut PartialKvCfg) -> Result<(), ConfigError> {
     // An unparseable name still counts as SPECIFIED (the SWA ring gate reads it) while yielding no
     // dtype (the runner falls through to f16). Both halves are recorded.
-    p.kv.type_k = opt_kv_dtype(get, "INFR_KV_TYPE_K");
-    p.kv.type_k_specified = presence(get, "INFR_KV_TYPE_K");
-    p.kv.type_v = opt_kv_dtype(get, "INFR_KV_TYPE_V");
-    p.kv.type_v_specified = presence(get, "INFR_KV_TYPE_V");
-    p.kv.slots = num_pos(get, "INFR_KV_SLOTS")?;
-    p.kv.ring = switch(get, "INFR_KV_RING")?;
-    p.kv.inline_decode = switch(get, "INFR_KV_INLINE")?;
-    p.kv.overflow = switch(get, "INFR_KV_OVERFLOW")?;
-    p.kv.overflow_vram_mib = opt_mib(get, "INFR_KV_OVERFLOW_VRAM_MIB")?;
-    p.kv.overflow_reserve_mib = opt_mib(get, "INFR_KV_OVERFLOW_RESERVE_MIB")?;
+    p.type_k = opt_kv_dtype(get, "INFR_KV_TYPE_K");
+    p.type_k_specified = presence(get, "INFR_KV_TYPE_K");
+    p.type_v = opt_kv_dtype(get, "INFR_KV_TYPE_V");
+    p.type_v_specified = presence(get, "INFR_KV_TYPE_V");
+    p.slots = num_pos(get, "INFR_KV_SLOTS")?;
+    p.ring = switch(get, "INFR_KV_RING")?;
+    p.inline_decode = switch(get, "INFR_KV_INLINE")?;
+    p.overflow = switch(get, "INFR_KV_OVERFLOW")?;
+    p.overflow_vram_mib = opt_mib(get, "INFR_KV_OVERFLOW_VRAM_MIB")?;
+    p.overflow_reserve_mib = opt_mib(get, "INFR_KV_OVERFLOW_RESERVE_MIB")?;
+    Ok(())
+}
 
-    // ── paging ───────────────────────────────────────────────────────────────
-    p.paging.cache = opt_size(get, "INFR_CACHE")?;
-    p.paging.ring = opt_size(get, "INFR_PAGER_RING")?;
-    p.paging.dram = opt_size(get, "INFR_DRAM_CACHE")?;
-    p.paging.dram_bypass = switch(get, "INFR_DRAM_BYPASS")?;
-    p.paging.stats = switch(get, "INFR_PAGER_STATS")?;
-    p.paging.trace = opt_path(get, "INFR_PAGER_TRACE");
+fn paging(get: Get, p: &mut PartialPagingCfg) -> Result<(), ConfigError> {
+    p.cache = opt_size(get, "INFR_CACHE")?;
+    p.ring = opt_size(get, "INFR_PAGER_RING")?;
+    p.dram = opt_size(get, "INFR_DRAM_CACHE")?;
+    p.dram_bypass = switch(get, "INFR_DRAM_BYPASS")?;
+    p.stats = switch(get, "INFR_PAGER_STATS")?;
+    p.trace = opt_path(get, "INFR_PAGER_TRACE");
     // Unset decides from the placement (see `PagingCfg::layer_major`).
-    p.paging.layer_major = switch(get, "INFR_LAYER_MAJOR")?.map(Some);
+    p.layer_major = switch(get, "INFR_LAYER_MAJOR")?.map(Some);
+    Ok(())
+}
 
-    // ── kernels.vulkan ───────────────────────────────────────────────────────
-    let v = &mut p.kernels.vulkan;
+fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
     v.coopmat = switch(get, "INFR_COOPMAT")?;
     v.f8_prepack = switch(get, "INFR_F8_PREPACK")?;
     v.i8_row_scale = switch(get, "INFR_I8_ROW_SCALE")?;
@@ -290,9 +319,10 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
         })?;
         v.tune = Some(super::TuneMap { entries });
     }
+    Ok(())
+}
 
-    // ── kernels.metal ────────────────────────────────────────────────────────
-    let m = &mut p.kernels.metal;
+fn metal(get: Get, m: &mut PartialMetalCfg) -> Result<(), ConfigError> {
     m.f16_native = switch(get, "INFR_METAL_F16_NATIVE")?;
     m.f32_native = switch(get, "INFR_METAL_F32_NATIVE")?;
     m.bf16_native = switch(get, "INFR_METAL_BF16_NATIVE")?;
@@ -311,14 +341,16 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     m.lmhead_mrv = switch(get, "INFR_METAL_LMHEAD_MRV")?;
     m.deltanet = switch(get, "INFR_METAL_DELTANET")?;
     m.moe = switch(get, "INFR_METAL_MOE")?;
+    Ok(())
+}
 
-    // ── kernels.cpu ──────────────────────────────────────────────────────────
-    p.kernels.cpu.max_spins = num(get, "INFR_CPU_MAX_SPINS")?;
-    p.kernels.cpu.spinpool = switch(get, "INFR_CPU_SPINPOOL")?;
-    p.kernels.cpu.repack_mib = num(get, "INFR_CPU_REPACK_MIB")?;
-    p.kernels.cpu.prefill_rows = opt_num(get, "INFR_CPU_PREFILL_ROWS")?;
-    p.kernels.cpu.prefill_tokens = opt_num(get, "INFR_CPU_PREFILL_TOKENS")?;
-    p.kernels.cpu.prefill_span_tokens = opt_num(get, "INFR_CPU_PREFILL_SPAN_TOKENS")?;
+fn cpu(get: Get, p: &mut PartialCpuCfg) -> Result<(), ConfigError> {
+    p.max_spins = num(get, "INFR_CPU_MAX_SPINS")?;
+    p.spinpool = switch(get, "INFR_CPU_SPINPOOL")?;
+    p.repack_mib = num(get, "INFR_CPU_REPACK_MIB")?;
+    p.prefill_rows = opt_num(get, "INFR_CPU_PREFILL_ROWS")?;
+    p.prefill_tokens = opt_num(get, "INFR_CPU_PREFILL_TOKENS")?;
+    p.prefill_span_tokens = opt_num(get, "INFR_CPU_PREFILL_SPAN_TOKENS")?;
     // A debug switch whose whole point is the tier it names: a misspelt one is refused rather
     // than silently running the default.
     if let Some(raw) = get("INFR_CPU_MAX_TIER") {
@@ -327,78 +359,91 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
                 key: "INFR_CPU_MAX_TIER",
                 message,
             })?;
-        p.kernels.cpu.max_tier = Some(Some(tier));
+        p.max_tier = Some(Some(tier));
     }
+    Ok(())
+}
 
-    // ── kernels (graph shape, `infr-llama`) ──────────────────────────────────
-    p.kernels.qkv_fuse = switch(get, "INFR_QKV_FUSE")?;
-    p.kernels.gated_rmsnorm = switch(get, "INFR_GATED_RMSNORM")?;
+/// The graph-shape gates, read by `infr-llama`.
+fn graph_shape(get: Get, p: &mut PartialKernelCfg) -> Result<(), ConfigError> {
+    p.qkv_fuse = switch(get, "INFR_QKV_FUSE")?;
+    p.gated_rmsnorm = switch(get, "INFR_GATED_RMSNORM")?;
+    Ok(())
+}
 
-    // ── spec ─────────────────────────────────────────────────────────────────
-    p.spec.mtp = switch(get, "INFR_MTP")?;
-    p.spec.mtp_ckpt = switch(get, "INFR_MTP_CKPT")?;
-    p.spec.mtp_reprime = switch(get, "INFR_MTP_REPRIME")?;
-    p.spec.mtp_draft_chain = switch(get, "INFR_MTP_DRAFT_CHAIN")?;
-    p.spec.draft = opt_path(get, "INFR_SPEC_DRAFT");
-    p.spec.k = num(get, "INFR_SPEC_K")?;
-    p.spec.debug = switch(get, "INFR_SPEC_DEBUG")?;
-    p.spec.decode_chain = num(get, "INFR_DECODE_CHAIN")?;
-    p.spec.gpu_draft_prob = switch(get, "INFR_GPU_DRAFT_PROB")?;
-    p.spec.gpu_mtp_accept = switch(get, "INFR_GPU_MTP_ACCEPT")?;
-    p.spec.gpu_argmax = switch(get, "INFR_GPU_ARGMAX")?;
-    p.spec.gpu_sample = switch(get, "INFR_GPU_SAMPLE")?;
-    p.spec.gpu_embed = switch(get, "INFR_GPU_EMBED")?;
+fn spec(get: Get, p: &mut PartialSpecCfg) -> Result<(), ConfigError> {
+    p.mtp = switch(get, "INFR_MTP")?;
+    p.mtp_ckpt = switch(get, "INFR_MTP_CKPT")?;
+    p.mtp_reprime = switch(get, "INFR_MTP_REPRIME")?;
+    p.mtp_draft_chain = switch(get, "INFR_MTP_DRAFT_CHAIN")?;
+    p.draft = opt_path(get, "INFR_SPEC_DRAFT");
+    p.k = num(get, "INFR_SPEC_K")?;
+    p.debug = switch(get, "INFR_SPEC_DEBUG")?;
+    p.decode_chain = num(get, "INFR_DECODE_CHAIN")?;
+    p.gpu_draft_prob = switch(get, "INFR_GPU_DRAFT_PROB")?;
+    p.gpu_mtp_accept = switch(get, "INFR_GPU_MTP_ACCEPT")?;
+    p.gpu_argmax = switch(get, "INFR_GPU_ARGMAX")?;
+    p.gpu_sample = switch(get, "INFR_GPU_SAMPLE")?;
+    p.gpu_embed = switch(get, "INFR_GPU_EMBED")?;
+    Ok(())
+}
 
-    // ── multi ────────────────────────────────────────────────────────────────
-    p.multi.pipeline = device_list(get, "INFR_PIPELINE", 2)?;
-    p.multi.tensor_parallel = device_list(get, "INFR_TENSOR_PARALLEL", 2)?;
-    p.multi.expert_parallel = device_list(get, "INFR_EXPERT_PARALLEL", 1)?;
-    p.multi.pipeline_p2p = switch(get, "INFR_PIPELINE_P2P")?;
-    p.multi.tp_p2p = switch(get, "INFR_TP_P2P")?;
-    p.multi.ep_p2p = switch(get, "INFR_EP_P2P")?;
+fn multi(get: Get, p: &mut PartialMultiCfg) -> Result<(), ConfigError> {
+    p.pipeline = device_list(get, "INFR_PIPELINE", 2)?;
+    p.tensor_parallel = device_list(get, "INFR_TENSOR_PARALLEL", 2)?;
+    p.expert_parallel = device_list(get, "INFR_EXPERT_PARALLEL", 1)?;
+    p.pipeline_p2p = switch(get, "INFR_PIPELINE_P2P")?;
+    p.tp_p2p = switch(get, "INFR_TP_P2P")?;
+    p.ep_p2p = switch(get, "INFR_EP_P2P")?;
+    Ok(())
+}
 
-    // ── prof ─────────────────────────────────────────────────────────────────
+fn prof(get: Get, p: &mut PartialProfCfg) -> Result<(), ConfigError> {
     // Every key is `INFR_PROF_*`. The old spellings (INFR_PROF, INFR_PROF2, INFR_PROF2_SHAPES,
     // INFR_PROF_DEC, INFR_PROF_PF, INFR_PROFILE_OUT, INFR_VRAM_LOG, INFR_MTP_TIME,
     // INFR_DIFFUSION_TIME, INFR_EB_TRACE, INFR_METAL_PROFILE, INFR_METAL_PROF_DEBUG) are dropped
     // CLEANLY per the project's env policy — no aliases, no warnings, they simply stop being read.
-    p.prof.ops = switch(get, "INFR_PROF_OPS")?;
-    p.prof.op_shapes = switch(get, "INFR_PROF_OP_SHAPES")?;
-    p.prof.stages = switch(get, "INFR_PROF_STAGES")?;
-    p.prof.vram = switch(get, "INFR_PROF_VRAM")?;
-    p.prof.diffusion_trace = switch(get, "INFR_PROF_DIFFUSION_TRACE")?;
-    p.prof.out = opt_path(get, "INFR_PROF_OUT");
+    p.ops = switch(get, "INFR_PROF_OPS")?;
+    p.op_shapes = switch(get, "INFR_PROF_OP_SHAPES")?;
+    p.stages = switch(get, "INFR_PROF_STAGES")?;
+    p.vram = switch(get, "INFR_PROF_VRAM")?;
+    p.diffusion_trace = switch(get, "INFR_PROF_DIFFUSION_TRACE")?;
+    p.out = opt_path(get, "INFR_PROF_OUT");
     // Unlike its predecessor's exact-literal `"2"`/`"3"` compare, an unrecognized mode here falls
     // back to the default rather than silently meaning "on, level unrecognized".
-    p.prof.metal_device_time = opt_text(get, "INFR_PROF_METAL_DEVICE_TIME")
+    p.metal_device_time = opt_text(get, "INFR_PROF_METAL_DEVICE_TIME")
         .flatten()
         .and_then(|s| s.parse::<super::MetalDeviceTime>().ok());
-    p.prof.metal_debug = switch(get, "INFR_PROF_METAL_DEBUG")?;
+    p.metal_debug = switch(get, "INFR_PROF_METAL_DEBUG")?;
+    Ok(())
+}
 
-    // ── debug ────────────────────────────────────────────────────────────────
-    p.debug.bda_chunk = switch(get, "INFR_DEBUG_BDA_CHUNK")?;
-    p.debug.coopmat = switch(get, "INFR_DEBUG_COOPMAT")?;
-    p.debug.wide_dispatch = switch(get, "INFR_DEBUG_WIDE_DISPATCH")?;
-    p.debug.chat = switch(get, "INFR_DEBUG_CHAT")?;
-    p.debug.moe_counts = switch(get, "INFR_MOE_COUNTS_DEBUG")?;
-    p.debug.moe_counts_dump = switch(get, "INFR_MOE_COUNTS_DUMP")?;
-    p.debug.cpu_op_hash = opt_path(get, "INFR_CPU_OP_HASH");
-    p.debug.poison_uninit = switch(get, "INFR_POISON_UNINIT")?;
-    p.debug.barrier = switch(get, "INFR_BARRIER")?;
-    p.debug.full_barrier = switch(get, "INFR_FULL_BARRIER")?;
+fn debug(get: Get, p: &mut PartialDebugCfg) -> Result<(), ConfigError> {
+    p.bda_chunk = switch(get, "INFR_DEBUG_BDA_CHUNK")?;
+    p.coopmat = switch(get, "INFR_DEBUG_COOPMAT")?;
+    p.wide_dispatch = switch(get, "INFR_DEBUG_WIDE_DISPATCH")?;
+    p.chat = switch(get, "INFR_DEBUG_CHAT")?;
+    p.moe_counts = switch(get, "INFR_MOE_COUNTS_DEBUG")?;
+    p.moe_counts_dump = switch(get, "INFR_MOE_COUNTS_DUMP")?;
+    p.cpu_op_hash = opt_path(get, "INFR_CPU_OP_HASH");
+    p.poison_uninit = switch(get, "INFR_POISON_UNINIT")?;
+    p.barrier = switch(get, "INFR_BARRIER")?;
+    p.full_barrier = switch(get, "INFR_FULL_BARRIER")?;
+    Ok(())
+}
 
-    // ── serve ────────────────────────────────────────────────────────────────
+fn serve(get: Get, p: &mut PartialServeCfg) -> Result<(), ConfigError> {
     // The `--set` list grammar, as for the host list below: a value with no names in it (``, ` `,
     // `,`, `none`) means "no auth", not "unset".
-    p.serve.api_keys = get("INFR_API_KEYS").map(|v| {
+    p.api_keys = get("INFR_API_KEYS").map(|v| {
         <Option<Vec<String>> as super::partial::ConfigValue>::parse_set(&v)
             .ok()
             .flatten()
             .filter(|list| !list.is_empty())
     });
-    p.serve.prefix_cache_per_key = switch(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY")?;
-    p.serve.max_reply_tokens = num::<u32>(get, "INFR_SERVE_MAX_REPLY_TOKENS")?;
-    if p.serve.max_reply_tokens == Some(0) {
+    p.prefix_cache_per_key = switch(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY")?;
+    p.max_reply_tokens = num::<u32>(get, "INFR_SERVE_MAX_REPLY_TOKENS")?;
+    if p.max_reply_tokens == Some(0) {
         return Err(bad_value(
             "INFR_SERVE_MAX_REPLY_TOKENS",
             "a cap above zero",
@@ -408,40 +453,44 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     // NO `> 0` filter here, unlike the cap above: `0` is a MEANINGFUL value for this knob ("no
     // deadline"), not a bad one. Dropping it would make `INFR_REQUEST_TIMEOUT_SECS=0` mean "the
     // layer said nothing", so it could not turn a deadline back OFF over a config file that set one.
-    p.serve.request_timeout_secs = num::<u64>(get, "INFR_REQUEST_TIMEOUT_SECS")?;
+    p.request_timeout_secs = num::<u64>(get, "INFR_REQUEST_TIMEOUT_SECS")?;
     // Ditto: `0` means "no periodic throughput line", a value the operator may need to set OVER a
     // config file that enabled it, so it must survive this layer rather than be filtered as junk.
-    p.serve.stats_interval_secs = num::<u64>(get, "INFR_SERVE_STATS_SECS")?;
+    p.stats_interval_secs = num::<u64>(get, "INFR_SERVE_STATS_SECS")?;
     // The `--set` list grammar; a value with no names in it (``, ` `, `,`, `none`) is "unset",
     // the default policy, as the server reads an empty list from any layer.
-    p.serve.allowed_hosts = get("INFR_SERVE_ALLOWED_HOSTS").map(|v| {
+    p.allowed_hosts = get("INFR_SERVE_ALLOWED_HOSTS").map(|v| {
         <Option<Vec<String>> as super::partial::ConfigValue>::parse_set(&v)
             .ok()
             .flatten()
             .filter(|list| !list.is_empty())
     });
     // `0` is a VALUE here too: it turns the keep-alive off.
-    p.serve.sse_keepalive_secs = num::<u64>(get, "INFR_SERVE_SSE_KEEPALIVE_SECS")?;
+    p.sse_keepalive_secs = num::<u64>(get, "INFR_SERVE_SSE_KEEPALIVE_SECS")?;
     // A zero body limit would refuse every request, so it is junk, like a zero token cap.
-    p.serve.max_body_bytes = num::<u64>(get, "INFR_SERVE_MAX_BODY_BYTES")?;
-    if p.serve.max_body_bytes == Some(0) {
+    p.max_body_bytes = num::<u64>(get, "INFR_SERVE_MAX_BODY_BYTES")?;
+    if p.max_body_bytes == Some(0) {
         return Err(bad_value(
             "INFR_SERVE_MAX_BODY_BYTES",
             "a size above zero",
             "0",
         ));
     }
+    Ok(())
+}
 
-    // ── hub ──────────────────────────────────────────────────────────────────
+fn hub(get: Get, p: &mut PartialHubCfg) -> Result<(), ConfigError> {
     // NO `> 0` filter: `0` is a MEANINGFUL value ("fetch strictly one file at a time"), so it must
     // survive this layer to be able to turn concurrency back off over a config file that raised it.
-    p.hub.pull_jobs = num::<usize>(get, "INFR_PULL_JOBS")?;
+    p.pull_jobs = num::<usize>(get, "INFR_PULL_JOBS")?;
+    Ok(())
+}
 
-    // ── rope ─────────────────────────────────────────────────────────────────
+fn rope(get: Get, p: &mut PartialRopeCfg) -> Result<(), ConfigError> {
     // All three refuse a bad value: a typo that left the file's rope in place would run a
     // different model than the one asked for.
     if let Some(v) = get("INFR_ROPE_SCALING") {
-        p.rope.scaling = Some(v.parse().map_err(|()| ConfigError::Env {
+        p.scaling = Some(v.parse().map_err(|()| ConfigError::Env {
             key: "INFR_ROPE_SCALING",
             message: format!("expected file or yarn, got {v:?}"),
         })?);
@@ -451,16 +500,14 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
             key: "INFR_ROPE_SCALE",
             message: format!("expected a YaRN factor above 1: {e}"),
         })?;
-        p.rope.scale = Some(Some(scale));
+        p.scale = Some(Some(scale));
     }
     if let Some(v) = get("INFR_ROPE_YARN_ORIG_CTX") {
         let n = v.trim().parse::<usize>().map_err(|e| ConfigError::Env {
             key: "INFR_ROPE_YARN_ORIG_CTX",
             message: format!("expected a context length in tokens: {e}"),
         })?;
-        p.rope.yarn_orig_ctx = Some(Some(n));
+        p.yarn_orig_ctx = Some(Some(n));
     }
-
-    super::tune::stamp_layer(&mut p, super::TuneLevel::Env);
-    Ok(p)
+    Ok(())
 }

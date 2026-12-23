@@ -1,5 +1,5 @@
 use super::*;
-use crate::fetch::{fetch_all, fetch_companions, MAX_COMPANION_BYTES};
+use crate::fetch::{fetch_all, fetch_companions, Target, MAX_COMPANION_BYTES};
 use crate::head::resolve_url;
 use crate::http::ConnBudget;
 use crate::listing::pick;
@@ -29,16 +29,33 @@ impl TempRepo {
         fs::create_dir_all(repo.snapshot()).unwrap();
         repo
     }
+    fn repo_dir(&self) -> PathBuf {
+        self.0.path().join("models--org--repo")
+    }
     fn blobs(&self) -> PathBuf {
-        self.0.path().join("models--org--repo").join("blobs")
+        self.repo_dir().join("blobs")
     }
     fn snapshot(&self) -> PathBuf {
-        self.0
-            .path()
-            .join("models--org--repo")
-            .join("snapshots")
-            .join("c1")
+        self.repo_dir().join("snapshots").join("c1")
     }
+}
+
+/// [`fetch_all`] of `files` from `repo` on `hub` into `cache`'s snapshot.
+fn fetch_repo(
+    hub: &TestHub,
+    cache: &TempRepo,
+    repo: &str,
+    files: &[String],
+    jobs: usize,
+) -> Result<()> {
+    let (origin, repo_dir) = (hub.origin(), cache.repo_dir());
+    let target = Target {
+        origin: &origin,
+        repo_dir: &repo_dir,
+        repo,
+        commit: "c1",
+    };
+    fetch_all(&target, files, jobs, &progress::group())
 }
 
 /// A repo's GGUF is what is pulled whenever it has one; a repo with none is pulled as a model
@@ -222,16 +239,7 @@ fn concurrent_shards_all_land() {
     let cache = TempRepo::new();
     let (blobs, snap) = (cache.blobs(), cache.snapshot());
 
-    fetch_all(
-        &hub.origin(),
-        &blobs,
-        &snap,
-        "org/repo",
-        &files,
-        4,
-        &progress::group(),
-    )
-    .unwrap();
+    fetch_repo(&hub, &cache, "org/repo", &files, 4).unwrap();
 
     for f in &files {
         let got = fs::read(snap.join(f)).expect("snapshot link must resolve to its blob");
@@ -249,18 +257,8 @@ fn concurrency_never_exceeds_the_bound() {
     let hub = TestHub::start();
     let files = hub.add_shards("m-Q8_0", 10, 20_000);
     let cache = TempRepo::new();
-    let (blobs, snap) = (cache.blobs(), cache.snapshot());
 
-    fetch_all(
-        &hub.origin(),
-        &blobs,
-        &snap,
-        "org/repo",
-        &files,
-        3,
-        &progress::group(),
-    )
-    .unwrap();
+    fetch_repo(&hub, &cache, "org/repo", &files, 3).unwrap();
 
     let peak = hub.peak_concurrent_bodies();
     assert!(peak <= 3, "peak {peak} bodies in flight, bound was 3");
@@ -276,18 +274,9 @@ fn one_job_is_sequential() {
     let hub = TestHub::start();
     let files = hub.add_shards("m-seq", 4, 20_000);
     let cache = TempRepo::new();
-    let (blobs, snap) = (cache.blobs(), cache.snapshot());
+    let snap = cache.snapshot();
 
-    fetch_all(
-        &hub.origin(),
-        &blobs,
-        &snap,
-        "org/repo",
-        &files,
-        1,
-        &progress::group(),
-    )
-    .unwrap();
+    fetch_repo(&hub, &cache, "org/repo", &files, 1).unwrap();
 
     assert_eq!(hub.peak_concurrent_bodies(), 1);
     for f in &files {
@@ -307,18 +296,9 @@ fn a_small_file_is_not_split() {
     let hub = TestHub::start();
     let files = hub.add_shards("m-solo", 1, parts::chunk_bytes() as usize - 1);
     let cache = TempRepo::new();
-    let (blobs, snap) = (cache.blobs(), cache.snapshot());
+    let snap = cache.snapshot();
 
-    fetch_all(
-        &hub.origin(),
-        &blobs,
-        &snap,
-        "org/repo",
-        &files,
-        8,
-        &progress::group(),
-    )
-    .unwrap();
+    fetch_repo(&hub, &cache, "org/repo", &files, 8).unwrap();
 
     assert_eq!(hub.peak_concurrent_bodies(), 1);
     assert_eq!(fs::read(snap.join(&files[0])).unwrap(), hub.body(&files[0]));
@@ -344,16 +324,7 @@ fn resume_works_under_concurrency() {
     )
     .unwrap();
 
-    fetch_all(
-        &hub.origin(),
-        &blobs,
-        &snap,
-        "org/repo",
-        &files,
-        4,
-        &progress::group(),
-    )
-    .unwrap();
+    fetch_repo(&hub, &cache, "org/repo", &files, 4).unwrap();
 
     assert_eq!(
         hub.ranges_served(partial),
@@ -384,16 +355,7 @@ fn a_stale_partial_is_restarted_not_spliced() {
     fs::write(blobs.join(&partial), vec![0xAB; 20_000]).unwrap();
     fs::write(blobs.join(format!("{partial}.meta")), "\"v0\"").unwrap();
 
-    fetch_all(
-        &hub.origin(),
-        &blobs,
-        &snap,
-        "org/repo",
-        &files,
-        2,
-        &progress::group(),
-    )
-    .unwrap();
+    fetch_repo(&hub, &cache, "org/repo", &files, 2).unwrap();
 
     assert_eq!(
         hub.ranges_served(stale),
@@ -418,17 +380,9 @@ fn a_mismatched_sha_is_refused_and_unlinked() {
     let cache = TempRepo::new();
     let (blobs, snap) = (cache.blobs(), cache.snapshot());
 
-    let err = fetch_all(
-        &hub.origin(),
-        &blobs,
-        &snap,
-        "org/repo",
-        &files,
-        3,
-        &progress::group(),
-    )
-    .expect_err("a sha256 mismatch must fail the pull")
-    .to_string();
+    let err = fetch_repo(&hub, &cache, "org/repo", &files, 3)
+        .expect_err("a sha256 mismatch must fail the pull")
+        .to_string();
     assert!(err.contains("sha256 mismatch"), "{err}");
 
     // Nothing corrupt was kept: no blob under the advertised digest, no link for that shard,
@@ -447,18 +401,10 @@ fn a_failure_stops_the_remaining_fetches() {
     let files = hub.add_shards("m-404", 8, 20_000);
     hub.remove(&files[0]);
     let cache = TempRepo::new();
-    let (blobs, snap) = (cache.blobs(), cache.snapshot());
+    let snap = cache.snapshot();
 
-    fetch_all(
-        &hub.origin(),
-        &blobs,
-        &snap,
-        "org/repo",
-        &files,
-        2,
-        &progress::group(),
-    )
-    .expect_err("a missing shard must fail the pull");
+    fetch_repo(&hub, &cache, "org/repo", &files, 2)
+        .expect_err("a missing shard must fail the pull");
 
     let fetched = files.iter().filter(|f| snap.join(f).exists()).count();
     assert!(
@@ -594,17 +540,9 @@ fn a_moved_repo_is_followed_and_still_verified() {
     hub.move_repo("old/repo", "/org/repo");
     hub.lie_about_sha(&files[0], SHA_A);
     let cache = TempRepo::new();
-    let err = fetch_all(
-        &hub.origin(),
-        &cache.blobs(),
-        &cache.snapshot(),
-        "old/repo",
-        &files,
-        1,
-        &progress::group(),
-    )
-    .expect_err("a lying digest behind a redirect must still fail the pull")
-    .to_string();
+    let err = fetch_repo(&hub, &cache, "old/repo", &files, 1)
+        .expect_err("a lying digest behind a redirect must still fail the pull")
+        .to_string();
     assert!(err.contains("sha256 mismatch"), "{err}");
     assert!(!cache.snapshot().join(&files[0]).exists());
 
@@ -613,16 +551,7 @@ fn a_moved_repo_is_followed_and_still_verified() {
     let files = hub.add_shards("m-moved-ok", 1, 20_000);
     hub.move_repo("old/repo", "/org/repo");
     let cache = TempRepo::new();
-    fetch_all(
-        &hub.origin(),
-        &cache.blobs(),
-        &cache.snapshot(),
-        "old/repo",
-        &files,
-        1,
-        &progress::group(),
-    )
-    .expect("a moved repo still pulls");
+    fetch_repo(&hub, &cache, "old/repo", &files, 1).expect("a moved repo still pulls");
     assert_eq!(
         fs::read(cache.snapshot().join(&files[0])).unwrap(),
         hub.body(&files[0])
@@ -639,17 +568,9 @@ fn an_off_host_redirect_without_a_digest_is_refused() {
     let elsewhere = hub.origin().replace("127.0.0.1", "localhost");
     hub.move_repo("old/repo", &format!("{elsewhere}/org/repo"));
     let cache = TempRepo::new();
-    let err = fetch_all(
-        &hub.origin(),
-        &cache.blobs(),
-        &cache.snapshot(),
-        "old/repo",
-        &files,
-        1,
-        &progress::group(),
-    )
-    .expect_err("an off-host redirect without a digest must be refused")
-    .to_string();
+    let err = fetch_repo(&hub, &cache, "old/repo", &files, 1)
+        .expect_err("an off-host redirect without a digest must be refused")
+        .to_string();
     assert!(err.contains("off-host"), "{err}");
     assert!(
         hub.served_bodies(&files[0]).is_empty(),
@@ -660,11 +581,15 @@ fn an_off_host_redirect_without_a_digest_is_refused() {
 /// The companions of `repo`, fetched from `hub` into `cache` (not through `fetch_all`: the
 /// companion is the file this is about).
 fn pull_companion(hub: &TestHub, cache: &TempRepo, repo: &str) {
-    fetch_companions(
-        &hub.origin(),
+    let (origin, repo_dir) = (hub.origin(), cache.repo_dir());
+    let target = Target {
+        origin: &origin,
+        repo_dir: &repo_dir,
         repo,
-        &cache.blobs(),
-        &cache.snapshot(),
+        commit: "c1",
+    };
+    fetch_companions(
+        &target,
         &["generation_config.json".to_string()],
         &progress::group(),
     );
@@ -940,10 +865,12 @@ fn refs_main_is_written_only_after_the_snapshot() {
     let repo_dir = cache.0.path().join("models--org--repo");
     let refs = repo_dir.join("refs").join("main");
     populate_snapshot(
-        &hub.origin(),
-        &repo_dir,
-        "org/repo",
-        "c1",
+        &Target {
+            origin: &hub.origin(),
+            repo_dir: &repo_dir,
+            repo: "org/repo",
+            commit: "c1",
+        },
         &files,
         &[],
         1,
@@ -958,10 +885,12 @@ fn refs_main_is_written_only_after_the_snapshot() {
     let hub = TestHub::start();
     let files = hub.add_shards("m-refs-ok", 2, 20_000);
     let primary = populate_snapshot(
-        &hub.origin(),
-        &repo_dir,
-        "org/repo",
-        "c1",
+        &Target {
+            origin: &hub.origin(),
+            repo_dir: &repo_dir,
+            repo: "org/repo",
+            commit: "c1",
+        },
         &files,
         &[],
         1,
@@ -1009,15 +938,7 @@ fn landed_starts(blobs: &Path, f: &str) -> Vec<u64> {
 }
 
 fn pull_one(hub: &TestHub, cache: &TempRepo, files: &[String], jobs: usize) -> Result<()> {
-    fetch_all(
-        &hub.origin(),
-        &cache.blobs(),
-        &cache.snapshot(),
-        "org/repo",
-        files,
-        jobs,
-        &progress::group(),
-    )
+    fetch_repo(hub, cache, "org/repo", files, jobs)
 }
 
 /// The core claim: a file assembled from N ranges is byte-for-byte the file one stream would

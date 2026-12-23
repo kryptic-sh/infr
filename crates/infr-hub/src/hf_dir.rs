@@ -6,7 +6,7 @@
 //! Only the files the loader reads are fetched. A repo's other files — pickle weights, a second
 //! copy of the weights in another layout, README and images — are left on the hub.
 
-use crate::fetch::{fetch_all, fetch_and_link, fetch_companions};
+use crate::fetch::{fetch_all, fetch_and_link, fetch_companions, Target};
 use crate::http::ConnBudget;
 use crate::snapshot::write_text_atomic;
 use indicatif::MultiProgress;
@@ -98,7 +98,7 @@ pub fn cached(snap: &Path) -> bool {
         && weight_files(snap).is_ok_and(|files| files.iter().all(|f| snap.join(f).is_file()))
 }
 
-/// Build `snapshots/<commit>/` in `repo_dir` as a model directory and return it: the side files
+/// Build the `target`'s `snapshots/<commit>/` as a model directory and return it: the side files
 /// first (the index among them says which weight files there are), then the weights, then the
 /// companions every pull fetches, and only then `refs/main`, for the reason
 /// [`crate::fetch::populate_snapshot`] gives.
@@ -107,22 +107,13 @@ pub fn cached(snap: &Path) -> bool {
 /// to check against, so its download is capped at [`MAX_JSON_BYTES`], the most the loader reads of
 /// one; the shard index is capped at [`MAX_INDEX_BYTES`].
 pub fn populate(
-    origin: &str,
-    repo_dir: &Path,
-    repo: &str,
-    commit: &str,
+    target: &Target<'_>,
     siblings: &[String],
     jobs: usize,
     progress: &MultiProgress,
 ) -> Result<PathBuf> {
-    let dir = Target {
-        origin,
-        repo_dir,
-        repo,
-        commit,
-    };
     populate_capped(
-        &dir,
+        target,
         siblings,
         jobs,
         MAX_JSON_BYTES,
@@ -131,45 +122,28 @@ pub fn populate(
     )
 }
 
-/// Where [`populate`] puts a directory: the hub, the cache's repo directory, the repo, the commit.
-struct Target<'a> {
-    origin: &'a str,
-    repo_dir: &'a Path,
-    repo: &'a str,
-    commit: &'a str,
-}
-
 /// [`populate`] with the side-file cap and the shard-index cap as parameters, so a test can
 /// exercise them with small files. The index is a side file too, but is held to its own cap.
 fn populate_capped(
-    dir: &Target<'_>,
+    target: &Target<'_>,
     siblings: &[String],
     jobs: usize,
     side_cap: u64,
     index_cap: u64,
     progress: &MultiProgress,
 ) -> Result<PathBuf> {
-    let Target {
-        origin,
-        repo_dir,
-        repo,
-        commit,
-    } = *dir;
+    let repo = target.repo;
     if !siblings.iter().any(|s| s == TOKENIZER) {
         return Err(Error::Other(format!(
             "hf:{repo}: the model directory has no {TOKENIZER}, which loading it needs"
         )));
     }
-    let blobs = repo_dir.join("blobs");
-    let snap = repo_dir.join("snapshots").join(commit);
+    let snap = target.snapshot();
     fs::create_dir_all(&snap).map_err(Error::from)?;
     for name in side_files(siblings) {
         let budget = ConnBudget::new(0);
         fetch_and_link(
-            origin,
-            &blobs,
-            &snap,
-            repo,
+            target,
             name,
             budget.claim(),
             Some(if name == INDEX { index_cap } else { side_cap }),
@@ -182,9 +156,9 @@ fn populate_capped(
             "hf:{repo}: {INDEX} names {missing}, which the repo does not have"
         )));
     }
-    fetch_all(origin, &blobs, &snap, repo, &weights, jobs, progress)?;
-    fetch_companions(origin, repo, &blobs, &snap, siblings, progress);
-    write_text_atomic(&repo_dir.join("refs").join("main"), commit)?;
+    fetch_all(target, &weights, jobs, progress)?;
+    fetch_companions(target, siblings, progress);
+    write_text_atomic(&target.repo_dir.join("refs").join("main"), target.commit)?;
     Ok(snap)
 }
 
@@ -246,10 +220,12 @@ mod tests {
         let cache = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let repo_dir = cache.path().join("models--org--repo-exl3");
         let snap = populate(
-            &hub.origin(),
-            &repo_dir,
-            "org/repo-exl3",
-            "c1",
+            &Target {
+                origin: &hub.origin(),
+                repo_dir: &repo_dir,
+                repo: "org/repo-exl3",
+                commit: "c1",
+            },
             &siblings,
             2,
             &progress::group(),
@@ -292,10 +268,12 @@ mod tests {
         let cache = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let repo_dir = cache.path().join("models--org--repo");
         let snap = populate(
-            &hub.origin(),
-            &repo_dir,
-            "org/repo",
-            "c1",
+            &Target {
+                origin: &hub.origin(),
+                repo_dir: &repo_dir,
+                repo: "org/repo",
+                commit: "c1",
+            },
             &siblings,
             2,
             &progress::group(),
@@ -330,10 +308,12 @@ mod tests {
         let cache = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let repo_dir = cache.path().join("models--org--repo");
         let e = populate(
-            &hub.origin(),
-            &repo_dir,
-            "org/repo",
-            "c1",
+            &Target {
+                origin: &hub.origin(),
+                repo_dir: &repo_dir,
+                repo: "org/repo",
+                commit: "c1",
+            },
             &siblings,
             1,
             &progress::group(),
@@ -534,10 +514,12 @@ mod tests {
         let siblings: Vec<String> = siblings.into_iter().filter(|s| s != TOKENIZER).collect();
         let cache = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let e = populate(
-            &hub.origin(),
-            &cache.path().join("models--org--repo"),
-            "org/repo",
-            "c1",
+            &Target {
+                origin: &hub.origin(),
+                repo_dir: &cache.path().join("models--org--repo"),
+                repo: "org/repo",
+                commit: "c1",
+            },
             &siblings,
             1,
             &progress::group(),

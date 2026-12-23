@@ -16,7 +16,28 @@ use std::{
 };
 use tracing::{debug, info, warn};
 
-/// Build `snapshots/<commit>/` in `repo_dir`: fetch and link every file in `shards`, then the
+/// One commit of a repo as a fetch's target: the hub, the cache's directory for the repo, the repo
+/// and the commit.
+pub struct Target<'a> {
+    pub(crate) origin: &'a str,
+    pub(crate) repo_dir: &'a Path,
+    pub(crate) repo: &'a str,
+    pub(crate) commit: &'a str,
+}
+
+impl Target<'_> {
+    /// Where the repo's content-addressed blobs are.
+    pub(crate) fn blobs(&self) -> PathBuf {
+        self.repo_dir.join("blobs")
+    }
+
+    /// Where this commit's links to them are.
+    pub(crate) fn snapshot(&self) -> PathBuf {
+        self.repo_dir.join("snapshots").join(self.commit)
+    }
+}
+
+/// Build the `target`'s `snapshots/<commit>/`: fetch and link every file in `shards`, then the
 /// [`COMPANIONS`], and only THEN point `refs/main` at the commit. Returns the first shard's link.
 ///
 /// The order is the point. `refs/main` is what [`Store::resolve_repo`] tries first, so writing it
@@ -25,35 +46,30 @@ use tracing::{debug, info, warn};
 /// would name a commit that does not exist at all.
 ///
 /// [`Store::resolve_repo`]: crate::store::Store::resolve_repo
-#[allow(clippy::too_many_arguments)]
 pub fn populate_snapshot(
-    origin: &str,
-    repo_dir: &Path,
-    repo: &str,
-    commit: &str,
+    target: &Target<'_>,
     shards: &[String],
     siblings: &[String],
     jobs: usize,
     progress: &MultiProgress,
 ) -> Result<PathBuf> {
-    let blobs = repo_dir.join("blobs");
-    let snap = repo_dir.join("snapshots").join(commit);
+    let snap = target.snapshot();
     fs::create_dir_all(&snap).map_err(Error::from)?;
-    fetch_all(origin, &blobs, &snap, repo, shards, jobs, progress)?;
-    fetch_companions(origin, repo, &blobs, &snap, siblings, progress);
-    write_text_atomic(&repo_dir.join("refs").join("main"), commit)?;
+    fetch_all(target, shards, jobs, progress)?;
+    fetch_companions(target, siblings, progress);
+    write_text_atomic(&target.repo_dir.join("refs").join("main"), target.commit)?;
     Ok(snap.join(&shards[0]))
 }
 
-/// Download one file (or reuse its content-addressed blob) into `snap` as a symlink into `blobs`.
-/// Returns the snapshot symlink path. HEADs for the LFS sha256 so a present blob is relinked without
-/// a download and a fresh download is verified against it.
+/// Download one file (or reuse its content-addressed blob) into the `target`'s snapshot as a
+/// symlink into its blobs. Returns the snapshot symlink path. HEADs for the LFS sha256 so a present
+/// blob is relinked without a download and a fresh download is verified against it.
 ///
 /// `filename` is an HF `rfilename` and may name a SUBDIRECTORY (`UD-Q4_K_XL/model.gguf`, how
 /// unsloth ships its Dynamic quants), so the link's parent is created first — otherwise `symlink`
 /// fails ENOENT and the whole pull dies. It is validated by [`is_safe_relative`] before any join:
-/// the name comes from a remote API response, and a `..` component in it would make `snap.join`
-/// plant a symlink anywhere the user can write.
+/// the name comes from a remote API response, and a `..` component in it would make joining it onto
+/// the snapshot plant a symlink anywhere the user can write.
 ///
 /// Runs on a worker thread when several files are in flight ([`fetch_all`]). Everything it touches
 /// is per-FILE — its own `.dl-` temp, its own lockfile, its own progress line — except the two
@@ -63,18 +79,16 @@ pub fn populate_snapshot(
 /// cap for a small side file that may arrive without a digest to check it against.
 ///
 /// [`is_safe_relative`]: crate::snapshot::is_safe_relative
-#[allow(clippy::too_many_arguments)]
 pub fn fetch_and_link(
-    origin: &str,
-    blobs: &Path,
-    snap: &Path,
-    repo: &str,
+    target: &Target<'_>,
     filename: &str,
     mut claim: Claim<'_>,
     max_bytes: Option<u64>,
     progress: &MultiProgress,
 ) -> Result<PathBuf> {
     let filename = check_relative(filename)?;
+    let Target { origin, repo, .. } = *target;
+    let (blobs, snap) = (&target.blobs(), &target.snapshot());
     // A stream partial keeps its mode, so this file will take no share: say so now, before the
     // `HEAD`s below, rather than shrinking the first share of every file starting alongside it.
     if has_stream_partial(blobs, filename) {
@@ -157,14 +171,12 @@ pub fn fetch_and_link(
 /// available for a metered link. A ranged partial already on disk is finished as ranges on that
 /// connection (see `HubCfg::pull_jobs`).
 pub fn fetch_all(
-    origin: &str,
-    blobs: &Path,
-    snap: &Path,
-    repo: &str,
+    target: &Target<'_>,
     files: &[String],
     jobs: usize,
     progress: &MultiProgress,
 ) -> Result<()> {
+    let repo = target.repo;
     let budget = ConnBudget::new(jobs.max(1));
     // One permit per file worker, taken up front — so `workers` is what the budget actually
     // granted rather than a number computed alongside it that could drift from it. Each comes with
@@ -205,9 +217,7 @@ pub fn fetch_all(
                         };
                         if let Err(e) =
                             // Model blobs are legitimately multi-GB: never capped.
-                            fetch_and_link(
-                                origin, blobs, snap, repo, f, claim, None, progress,
-                            )
+                            fetch_and_link(target, f, claim, None, progress)
                         {
                             stop.store(true, Ordering::Relaxed);
                             return Some(e);
@@ -270,7 +280,7 @@ const COMPANIONS: &[&str] = &["generation_config.json"];
 /// NOT apply to the model blob path: a GGUF is legitimately multi-GB and is sha256-verified.
 pub const MAX_COMPANION_BYTES: u64 = 1 << 20;
 
-/// Download any [`COMPANIONS`] the repo lists into `snap` (the GGUF's snapshot dir, so they sit
+/// Download any [`COMPANIONS`] the repo lists into the `target`'s snapshot (the GGUF's, so they sit
 /// beside it), content-addressed + symlinked exactly like the GGUF. Idempotent (skips a present
 /// link) and STRICTLY NON-FATAL: a companion that's absent, unlisted, or fails to download never
 /// fails the model pull — it's a convenience, not a requirement. `siblings` is the repo file list
@@ -292,14 +302,9 @@ pub const MAX_COMPANION_BYTES: u64 = 1 << 20;
 /// them.
 ///
 /// [`repo_info`]: crate::listing::repo_info
-pub fn fetch_companions(
-    origin: &str,
-    repo: &str,
-    blobs: &Path,
-    snap: &Path,
-    siblings: &[String],
-    progress: &MultiProgress,
-) {
+pub fn fetch_companions(target: &Target<'_>, siblings: &[String], progress: &MultiProgress) {
+    let Target { origin, repo, .. } = *target;
+    let (blobs, snap) = (&target.blobs(), &target.snapshot());
     for &name in COMPANIONS {
         if !siblings.iter().any(|s| s == name) {
             continue; // repo doesn't ship it

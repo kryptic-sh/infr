@@ -7,7 +7,7 @@
 //! This module decides which commit and which files of a repo are a model; getting them into the
 //! snapshot is [`crate::fetch`]'s business.
 
-use crate::fetch::populate_snapshot;
+use crate::fetch::{populate_snapshot, Target};
 use crate::listing::{log_download_fallback, repo_info, Pick};
 use crate::{model_ref::ModelRef, store::Store};
 use infr_core::config::Config;
@@ -80,7 +80,13 @@ fn pull_repo_latest_from(
     };
 
     let repo_dir = store.repo_dir(repo)?;
-    let snap = repo_dir.join("snapshots").join(&commit);
+    let target = Target {
+        origin,
+        repo_dir: &repo_dir,
+        repo,
+        commit: &commit,
+    };
+    let snap = target.snapshot();
     let progress = progress::group();
     let filename = match pick {
         Pick::Gguf(f) => {
@@ -93,15 +99,7 @@ fn pull_repo_latest_from(
             } else {
                 info!("Updating hf:{repo} (safetensors directory) → {commit}");
             }
-            return crate::hf_dir::populate(
-                origin,
-                &repo_dir,
-                repo,
-                &commit,
-                &siblings,
-                cfg.hub.pull_jobs,
-                &progress,
-            );
+            return crate::hf_dir::populate(&target, &siblings, cfg.hub.pull_jobs, &progress);
         }
     };
     // A sharded GGUF needs its WHOLE `-NNNNN-of-MMMMM` set — one shard fails at load.
@@ -116,16 +114,7 @@ fn pull_repo_latest_from(
     }
     // Run either way: an up-to-date snapshot still gets companions a pull from before they existed
     // did not fetch, and a `refs/main` a crash kept from being written.
-    populate_snapshot(
-        origin,
-        &repo_dir,
-        repo,
-        &commit,
-        &shards,
-        &siblings,
-        cfg.hub.pull_jobs,
-        &progress,
-    )
+    populate_snapshot(&target, &shards, &siblings, cfg.hub.pull_jobs, &progress)
 }
 
 // ---------------------------------------------------------------------------
@@ -153,6 +142,12 @@ fn pull_repo_from(
     // Resolve the repo's main commit + the concrete gguf filename for `sel` via the HF model API.
     let (commit, pick, siblings) = repo_info(origin, repo, sel)?;
     let repo_dir = store.repo_dir(repo)?;
+    let target = Target {
+        origin,
+        repo_dir: &repo_dir,
+        repo,
+        commit: &commit,
+    };
     let filename = match pick {
         Pick::Gguf(f) => {
             log_download_fallback(repo, sel, &f);
@@ -161,10 +156,7 @@ fn pull_repo_from(
         Pick::Dir => {
             info!("Pulling hf:{repo} (safetensors directory)");
             return crate::hf_dir::populate(
-                origin,
-                &repo_dir,
-                repo,
-                &commit,
+                &target,
                 &siblings,
                 cfg.hub.pull_jobs,
                 &progress::group(),
@@ -175,17 +167,14 @@ fn pull_repo_from(
     // A sharded GGUF (`-NNNNN-of-MMMMM`) needs its WHOLE set downloaded/linked — a lone shard 1 fails
     // at load. A non-sharded file is a singleton set.
     let shards = crate::store::shard_set(&filename);
-    let snap = repo_dir.join("snapshots").join(&commit);
+    let snap = target.snapshot();
     if shards.iter().all(|f| snap.join(f).exists()) {
         debug!("hf:{repo}:{filename} already cached ({commit})");
     } else {
         info!("Pulling hf:{repo}:{filename}");
     }
     populate_snapshot(
-        origin,
-        &repo_dir,
-        repo,
-        &commit,
+        &target,
         &shards,
         &siblings,
         cfg.hub.pull_jobs,

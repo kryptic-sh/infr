@@ -6,7 +6,7 @@
 //! This file settles what one call runs with, sets up the session and holds the graph builder. Its
 //! modules: `session_start` (where a turn starts in its slot), `weight_order` (the weight upload
 //! and the handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
-//! mixer's ops), `ffn` (a layer's FFN), `verify` and `denoise` (the two one-forward calls),
+//! mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a layer's FFN), `verify` and `denoise` (the two one-forward calls),
 //! `prefill` (the batched prefill) and `decode` (the decode loop around it).
 use super::routing::{RouteAsk, RouteHandles};
 use super::weights::{HcTriple, MixerW, SeamKv, SeamWeights, SessionStable};
@@ -28,8 +28,10 @@ use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 use mla::{emit_mla, MlaScratch};
+use prologue::{emit_prologue, PrologueCtx};
 use session_start::{session_start, Start, SwaRing, Turn};
 use shortconv::emit_shortconv;
+use tail::{emit_hc_head, emit_lm_head, TailCtx};
 use verify::{verify_forward, VerifyCtx};
 use weight_order::{declare_weights, load_weights, DeclareCtx, Declared, LoadCtx, Loaded};
 
@@ -41,8 +43,10 @@ mod dsv4;
 mod ffn;
 mod mla;
 mod prefill;
+mod prologue;
 mod session_start;
 mod shortconv;
+mod tail;
 mod verify;
 mod weight_order;
 
@@ -2200,247 +2204,37 @@ pub(crate) fn generate_dense_backend_bound(
             });
         };
 
-        // Everything from here to the layer loop is the PROLOGUE: it produces the layer stack's
-        // input from the token ids, so it belongs to the span that starts at layer 0. A later span
-        // reads the residual stream the earlier one left in the bound `hidden` buffer instead.
-        let prologue = l_first == 0;
-        // GPU embed gather: materialize `hidden` from the token ids ON the device — the first op
-        // of the graph, so every consumer below is unchanged. Bakes Gemma's sqrt(n_embd) scale.
-        if let (Some(ids), Some(tbl), true) = (tok_ids, w_embd, prologue) {
-            g.push(Op::EmbedGather {
-                ids,
-                table: tbl,
-                dst: hidden,
-                rows: batch as u32,
-                ne: ne as u32,
-                scale: if gemma { (ne as f32).sqrt() } else { 1.0 },
-            });
-        }
-        // gemma4-E2B: the per-layer token rows from the resident table — same gather, same ids,
-        // scale = sqrt(npl) (mirrors the host `e2b_ipl_rows`).
-        if pl_gathered && prologue {
-            if let (Some(ids), Some(tbl), Some(dst)) = (tok_ids, w_ple, pl_tok_in) {
-                g.push(Op::EmbedGather {
-                    ids,
-                    table: tbl,
-                    dst,
-                    rows: batch as u32,
-                    ne: (c.n_layer * npl) as u32,
-                    scale: (npl as f32).sqrt(),
-                });
-            }
-        }
-        // Prism `prism.hadamard` version 2: `token_embd` holds latent rows, so the looked-up rows
-        // (gathered here or on the host) take the inverse transform before the first layer.
-        if let Some(h) = hadamard.as_ref().filter(|h| prologue && h.latent_embd) {
-            h.inverse(&mut g, hidden, hidden, batch, ne);
-        }
-
-        // gemma4 E2B prologue: compute the full per-(token,layer) input vector `per_layer_inp`
-        // ([batch, n_layer*npl]) that the layer loop below consumes, on the GPU — matches
-        // llama.cpp's split (host: gather+dequant the per-layer token embedding row; GPU: the
-        // model_proj GEMV + RMSNorm + combine). `hidden` here is already the scaled token
-        // embedding (`emb = token_embd[tok] * embed_scale`), so it IS the `emb` the host version
-        // used to dot against `model_proj`.
-        let per_layer_inp =
-            if let (Some(mp_w), Some(pn_w), Some(pl_tok_in)) = (mp_w, pn_w, pl_tok_in) {
-                let nlnpl = c.n_layer * npl;
-                let acc = g.internal(f32d(batch * nlnpl));
-                g.push(Op::Linear {
-                    x: hidden,
-                    weight: mp_w,
-                    dst: acc,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: nlnpl as u32,
-                    w_off: 0,
-                });
-                g.push(Op::Scale {
-                    x: acc,
-                    dst: acc,
-                    s: 1.0 / (ne as f32).sqrt(),
-                    n: (batch * nlnpl) as u32,
-                });
-                let normed = g.internal(f32d(batch * nlnpl));
-                g.push(Op::RmsNorm {
-                    x: acc,
-                    weight: pn_w,
-                    dst: normed,
-                    rows: (batch * c.n_layer) as u32,
-                    dim: npl as u32,
-                    eps,
-                });
-                let ipl = g.internal(f32d(batch * nlnpl));
-                g.push(Op::Add {
-                    a: normed,
-                    b: pl_tok_in,
-                    dst: ipl,
-                    n: (batch * nlnpl) as u32,
-                });
-                g.push(Op::Scale {
-                    x: ipl,
-                    dst: ipl,
-                    s: 1.0 / 2f32.sqrt(),
-                    n: (batch * nlnpl) as u32,
-                });
-                Some(ipl)
-            } else {
-                None
-            };
-
-        // Phase-B perf: DiffusionGemma in-graph canvas embedding (ported from the reference's
-        // `dg_canvas_embed` in diffusion-gemma.cpp — see docs/models/diffusion-gemma.md's Phase-B).
-        // `hidden` at this point holds ONLY the raw scaled canvas embedding
-        // (`embed(tok)·√n_embd`, no SC add, no norm — the host caller uploads exactly that
-        // instead of the Phase-A fully-baked residual). Runs BEFORE the layer loop below, which
-        // reads/mutates `hidden` in place exactly as every other caller's — no change needed
-        // there.
-        if let (Some(sc_on), true) = (gpu_sc, prologue) {
-            if sc_on {
-                let sc_logits_in =
-                    sc_logits_in.expect("gpu_sc(true) plan always declares sc_logits_in");
-                let sc_embt = sc_embt_id.expect("gpu_sc(true) plan always declares sc_embt_id");
-                let (sc_pre_norm_id, sc_gate_id, sc_up_id, sc_down_id) = (
-                    sc_pre_norm_id.expect("diffusion-gemma always declares sc_pre_norm_id"),
-                    sc_gate_id.expect("diffusion-gemma always declares sc_gate_id"),
-                    sc_up_id.expect("diffusion-gemma always declares sc_up_id"),
-                    sc_down_id.expect("diffusion-gemma always declares sc_down_id"),
-                );
-                let vocab = c.vocab;
-                // probs = softmax(sc_logits * scale). `dyn_sc_scale`: `scale_buf` reads temp_inv
-                // from a device buffer per step (Vulkan) — `scale: 1.0` below is then ignored.
-                // Otherwise temp_inv was already applied on the host, so `scale: 1.0` is the real
-                // value (see `sc_logits_in`'s doc / Metal's path).
-                let probs = g.internal(f32d(batch * vocab));
-                g.push(Op::Softmax {
-                    x: sc_logits_in,
-                    dst: probs,
-                    rows: batch as u32,
-                    dim: vocab as u32,
-                    scale: 1.0,
-                    scale_buf: temp_inv_id,
-                });
-                // soft = (probs @ sc_embT) * sqrt(n_embd) — sc_embT is [n_embd, n_vocab]
-                // (Op::Linear's `weight: [out_f, in_f]` convention), so this is exactly the
-                // reference's `ggml_mul_mat(sc_embT, probs)`.
-                let soft = g.internal(f32d(batch * ne));
-                g.push(Op::Linear {
-                    x: probs,
-                    weight: sc_embt,
-                    dst: soft,
-                    m: batch as u32,
-                    in_f: vocab as u32,
-                    out_f: ne as u32,
-                    w_off: 0,
-                });
-                g.push(Op::Scale {
-                    x: soft,
-                    dst: soft,
-                    s: (ne as f32).sqrt(),
-                    n: (batch * ne) as u32,
-                });
-                // sc_pre_norm: a NORMAL (weighted) rmsnorm — unlike the canvas embedding's
-                // weightless one below.
-                let sc_normed = g.internal(f32d(batch * ne));
-                g.push(Op::RmsNorm {
-                    x: soft,
-                    weight: sc_pre_norm_id,
-                    dst: sc_normed,
-                    rows: batch as u32,
-                    dim: ne as u32,
-                    eps,
-                });
-                // Gated-GELU MLP: down(gelu_tanh(gate·normed) * (up·normed)).
-                let sc_g = g.internal(f32d(batch * nff));
-                let sc_u = g.internal(f32d(batch * nff));
-                g.push(Op::Linear {
-                    x: sc_normed,
-                    weight: sc_gate_id,
-                    dst: sc_g,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: nff as u32,
-                    w_off: 0,
-                });
-                g.push(Op::Linear {
-                    x: sc_normed,
-                    weight: sc_up_id,
-                    dst: sc_u,
-                    m: batch as u32,
-                    in_f: ne as u32,
-                    out_f: nff as u32,
-                    w_off: 0,
-                });
-                let sc_act = g.internal(f32d(batch * nff));
-                g.push(Op::GatedAct {
-                    gate: sc_g,
-                    up: sc_u,
-                    dst: sc_act,
-                    rows: batch as u32,
-                    nff: nff as u32,
-                    act: Activation::Gelu,
-                    up_off: 0,
-                    up_stride: 0,
-                    gate_stride: 0,
-                    gate_block_width: 0,
-                    swiglu_clamp: None,
-                });
-                let sc_sig = g.internal(f32d(batch * ne));
-                g.push(Op::Linear {
-                    x: sc_act,
-                    weight: sc_down_id,
-                    dst: sc_sig,
-                    m: batch as u32,
-                    in_f: nff as u32,
-                    out_f: ne as u32,
-                    w_off: 0,
-                });
-                g.push(Op::Add {
-                    a: hidden,
-                    b: sc_sig,
-                    dst: hidden,
-                    n: (batch * ne) as u32,
-                });
-            }
-            // weightless canvas-embed post-norm (no scale weight — matches `dg_canvas_embed`
-            // exactly). Reuses `router_ones` (the same ne-wide ones vector diffusion-gemma
-            // already declares for the MoE router's weightless norm) instead of a new weight.
-            let ones =
-                router_ones.expect("diffusion-gemma gpu_sc build always declares router_ones");
-            g.push(Op::RmsNorm {
-                x: hidden,
-                weight: ones,
-                dst: hidden,
-                rows: batch as u32,
-                dim: ne as u32,
-                eps,
-            });
-        }
-
-        // DeepSeek V4: WIDEN the embedding into the `hc_mult` parallel residual streams the layer
-        // stack carries. Every stream starts as a copy of `hidden`; the model head collapses them
-        // back into `hidden` after the last layer.
-        //
-        // Replicating the input across streams matches the reference: llama.cpp's graph prologue
-        // `ggml_repeat_4d`s the token embedding to `[n_embd, hc, n_tokens]` (`hc_init`;
-        // `docs/models/deepseek-v4.md` § "The ratio-0 layer emit"). It is also what the
-        // hyper-connections formulation calls for and what makes the head's collapse a partition of
-        // unity at depth 0. Part of the prologue: a span past layer 0 reads the stream an earlier
-        // span left in `hcr[0]`.
-        if c.deepseek4 && prologue {
-            for h in 0..c.hc_mult {
-                g.push(Op::CopyStrided {
-                    src: hidden,
-                    src_off: 0,
-                    src_stride: ne as u32,
-                    dst: hcr[0],
-                    dst_off: (h * ne) as u32,
-                    dst_stride: hcw as u32,
-                    rows: batch as u32,
-                    n: ne as u32,
-                });
-            }
-        }
+        let pro = PrologueCtx {
+            c,
+            batch,
+            l_first,
+            ne,
+            nff,
+            npl,
+            eps,
+            gemma,
+            hidden,
+            tok_ids,
+            w_embd,
+            pl_gathered,
+            w_ple,
+            pl_tok_in,
+            hadamard: &hadamard,
+            mp_w,
+            pn_w,
+            gpu_sc,
+            sc_logits_in,
+            sc_embt_id,
+            sc_pre_norm_id,
+            sc_gate_id,
+            sc_up_id,
+            sc_down_id,
+            temp_inv_id,
+            router_ones,
+            hcr,
+            hcw,
+        };
+        let per_layer_inp = emit_prologue(&mut g, &pro);
 
         for (l, lw) in lw.iter().enumerate().take(l_end).skip(l_first) {
             // Per-layer dims (gemma4 SWA vs full; uniform for every other model).
@@ -2829,171 +2623,34 @@ pub(crate) fn generate_dense_backend_bound(
                 });
             }
         }
-        // DeepSeek V4's hyper-connection HEAD: collapse the `hc_mult` streams back into `hidden`,
-        // which the LM-head tail below then reads exactly as every other arch does. `build_hc_head`
-        // is `Op::HyperConnectMix { gates: None }` + `Op::HyperConnectPre` — its `output_hc_fn` is
-        // `{hc_dim, hc}`, so its `mixes` IS the `pre` chunk, read at the same `scale[0]` /
-        // `base[0..hc]` indices the wrapping form uses. A partial span stops at a layer boundary
-        // with the stream left in `hcr[0]` for the next.
-        if let (Some(t), false) = (&hc_head, hc_carry) {
-            let ones = hc_ones.expect("deepseek4 build always declares hc_ones");
-            g.push(Op::RmsNorm {
-                x: hcr[0],
-                weight: ones,
-                dst: hc_normed,
-                rows: batch as u32,
-                dim: hcw as u32,
-                eps,
-            });
-            g.push(Op::Linear {
-                x: hc_normed,
-                weight: t.w_fn,
-                dst: hc_hmixes,
-                m: batch as u32,
-                in_f: hcw as u32,
-                out_f: c.hc_mult as u32,
-                w_off: 0,
-            });
-            g.push(Op::HyperConnectMix {
-                mixes: hc_hmixes,
-                scale: t.scale,
-                base: t.base,
-                pre: hc_pre,
-                gates: None,
-                rows: batch as u32,
-                hc: c.hc_mult as u32,
-                eps: c.hc_eps,
-                n_iter: c.hc_sinkhorn_iters as u32,
-            });
-            g.push(Op::HyperConnectPre {
-                x: hcr[0],
-                weights: hc_pre,
-                dst: hidden,
-                rows: batch as u32,
-                hc: c.hc_mult as u32,
-                n_embd: ne as u32,
-            });
-        }
-        // LM-head tail — skipped entirely for headless builds (`logits_rows == 0`, the batched
-        // prefill chunks: see `logits`' declaration above).
-        let (h_out, logits_host, tok_id, u_in) = if let Some(logits) = logits {
-            g.push(Op::RmsNorm {
-                x: hidden,
-                weight: w_out_norm,
-                dst: hn,
-                rows: batch as u32,
-                dim: ne as u32,
-                eps,
-            });
-            // For logits_rows < batch: the LM head runs only on the LAST `logits_rows` tokens'
-            // hidden states — extract them via Op::Copy before the projection so the logits output
-            // is [logits_rows, vocab] (production decode asks for one row). Speculative verify
-            // passes logits_rows == batch and runs the head over every row instead (no Copy).
-            let lm_in = if logits_rows < batch {
-                let hn_last = g.internal(f32d(ne * logits_rows));
-                g.push(Op::Copy {
-                    src: hn,
-                    src_off: ((batch - logits_rows) * ne) as u32,
-                    dst: hn_last,
-                    dst_off: 0,
-                    n: (ne * logits_rows) as u32,
-                });
-                hn_last
-            } else {
-                hn
-            };
-            // MTP h-tap (issue #33): `lm_in` IS the tap target — exactly the rows `logits` is about
-            // to be computed from, one op earlier (the reference's `res->t_h_nextn`, captured right
-            // after `output_norm` in `qwen35.cpp`). A plain Copy into a fresh Output, so this never
-            // disturbs `lm_in`'s existing consumer (the `Op::Linear` below).
-            let h_out = if h_tap {
-                let ho = g.output(f32d(ne * logits_rows));
-                g.push(Op::Copy {
-                    src: lm_in,
-                    src_off: 0,
-                    dst: ho,
-                    dst_off: 0,
-                    n: (ne * logits_rows) as u32,
-                });
-                Some(ho)
-            } else {
-                None
-            };
-            let head_x = match &hadamard {
-                Some(h) if h.head => h.forward(&mut g, lm_in, logits_rows, ne),
-                _ => lm_in,
-            };
-            g.push(Op::Linear {
-                x: head_x,
-                weight: w_lm,
-                dst: logits,
-                m: logits_rows as u32,
-                in_f: ne as u32,
-                out_f: c.vocab as u32,
-                w_off: 0,
-            });
-            if c.final_softcap > 0.0 {
-                g.push(Op::Softcap {
-                    x: logits,
-                    dst: logits,
-                    cap: c.final_softcap,
-                    n: (c.vocab * logits_rows) as u32,
-                });
-            }
-            // Staged host-read logits copy: when the LM head wrote a device-local buffer and the
-            // host will read this step's logits, copy `logits` into the host-visible Output inside
-            // the same command buffer instead of issuing a second `be.copy_buffer` (`one_shot`
-            // submit + fence wait) after `execute`. Emitted after `Softcap` so the copied row is
-            // final, and before any `Argmax`/`Sample` so the single COMPUTE -> COMPUTE|TRANSFER
-            // barrier covers both consumers.
-            let logits_host = if copy_logits_to_host {
-                let lh = g.output(f32d(c.vocab * logits_rows));
-                g.push(Op::Copy {
-                    src: logits,
-                    src_off: 0,
-                    dst: lh,
-                    dst_off: 0,
-                    n: (c.vocab * logits_rows) as u32,
-                });
-                Some(lh)
-            } else {
-                None
-            };
-            // GPU-resident sampling: pick the token ON the device so only the 4-byte id crosses
-            // back to the host (the [vocab] logits stay in VRAM). Appended last so it reads the
-            // final (softcapped) logits. Greedy = Op::Argmax; stochastic = Op::Sample with the
-            // host-drawn uniform read from the 1-float `u_in` Input. `logits_rows > 1` with
-            // `gpu_argmax` is the MTP speculative-verify accept (issue #31): one per-row argmax,
-            // m ids read back instead of m×vocab logits.
-            let (tok_id, u_in) = if gpu_argmax {
-                let tid = g.output(f32d(logits_rows));
-                g.push(Op::Argmax {
-                    x: logits,
-                    dst: tid,
-                    n: c.vocab as u32,
-                    rows: logits_rows as u32,
-                });
-                (Some(tid), None)
-            } else if gpu_sample && logits_rows == 1 {
-                let uin = g.input(f32d(1));
-                let tid = g.output(f32d(1));
-                g.push(Op::Sample {
-                    x: logits,
-                    u: uin,
-                    dst: tid,
-                    n: c.vocab as u32,
-                    top_k: sampler.top_k as u32,
-                    temp: sampler.temp,
-                    top_p: sampler.top_p,
-                });
-                (Some(tid), Some(uin))
-            } else {
-                (None, None)
-            };
-            (h_out, logits_host, tok_id, u_in)
-        } else {
-            (None, None, None, None)
+        let tail = TailCtx {
+            c,
+            batch,
+            ne,
+            eps,
+            logits_rows,
+            h_tap,
+            copy_logits_to_host,
+            gpu_argmax,
+            gpu_sample,
+            sampler,
+            hidden,
+            hn,
+            logits,
+            w_out_norm,
+            w_lm,
+            hadamard: &hadamard,
+            hc_head,
+            hc_carry,
+            hc_ones,
+            hcr,
+            hcw,
+            hc_normed,
+            hc_hmixes,
+            hc_pre,
         };
+        emit_hc_head(&mut g, &tail);
+        let (h_out, logits_host, tok_id, u_in) = emit_lm_head(&mut g, &tail);
         (
             g,
             DecodeHandles {

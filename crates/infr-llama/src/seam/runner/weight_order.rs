@@ -1,8 +1,9 @@
 //! A model's weights, as two walks that must stay in one order: [`load_weights`] uploads them and
 //! [`declare_weights`] declares a graph's handles over the buffers it made. What uploads a group
 //! of weights and what declares it sit next to each other; a weight added, removed or moved in one
-//! is added, removed or moved in the other. The declare walk takes the uploads sequentially, so a
-//! mismatch binds every later weight one buffer off, silently.
+//! is added, removed or moved in the other. The declare walk takes the uploads sequentially: a
+//! walk whose count differs from the upload's fails loudly, but a reordering with the same count
+//! binds weights to the wrong handles, silently.
 use crate::seam::weights::{
     AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, FfnW, HcTriple, IndexerW,
     LayerHcW, LayerW, MixerW, MlaW, MoeSharedW, ShortConvW,
@@ -90,7 +91,8 @@ pub(super) struct SelfCond {
 pub(super) struct Ones {
     /// gemma4's per-head V norm.
     pub(super) v: Option<TensorId>,
-    /// The dual-FFN MoE router's input norm.
+    /// The dual-FFN MoE router's input norm. The prologue also uses it for the canvas
+    /// embedding's post-norm on a `gpu_sc` build.
     pub(super) router: Option<TensorId>,
     /// llama4's per-head Q and K norm.
     pub(super) qk: Option<TensorId>,
@@ -196,6 +198,11 @@ struct Declarer<'a> {
 
 impl Declarer<'_> {
     fn wpush(&mut self) -> TensorId {
+        let uploaded = self.cx.wspecs.len();
+        assert!(
+            self.next < uploaded,
+            "declare_weights: the walk takes more than the {uploaded} weights uploaded"
+        );
         let (dt, n) = self.cx.wspecs[self.next];
         self.next += 1;
         let id = self.g.weight(TensorDesc::new(vec![n], dt));
@@ -231,6 +238,10 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
 }
 
 /// Declare the weight handles of one graph, in the order [`load_weights`] uploaded them.
+///
+/// # Panics
+///
+/// When the walk takes more or fewer handles than `cx.wspecs` holds.
 pub(super) fn declare_weights(g: &mut Graph, cx: &DeclareCtx<'_>) -> Declared {
     let mut d = Declarer {
         g,
@@ -249,6 +260,12 @@ pub(super) fn declare_weights(g: &mut Graph, cx: &DeclareCtx<'_>) -> Declared {
     let (mla_q_gain, ix_q_gain) = declare_rope_gain(&mut d);
     let hadamard = declare_hadamard(&mut d);
     let exl3_signs = declare_exl3_signs(&mut d);
+    let uploaded = cx.wspecs.len();
+    assert!(
+        d.next == uploaded,
+        "declare_weights: declared {} weight handles, {uploaded} uploaded",
+        d.next
+    );
     Declared {
         weights: d.weights,
         lw,
@@ -1013,9 +1030,10 @@ fn upload_self_cond(up: &mut Uploader<'_>) -> AResult<()> {
     Ok(())
 }
 
-/// The MLP's handles and the SC soft-embedding weight. They are read by the in-graph SC subgraph
-/// when `gpu_sc == Some(true)`; harmlessly unread otherwise (every other build, including the CPU
-/// denoise path, which computes SC on the host — see `diffusion_self_cond`).
+/// The MLP's handles and the SC soft-embedding weight. The MLP's handles are declared whenever
+/// the model has them and read only when `gpu_sc == Some(true)` (every other build, including the
+/// CPU denoise path, which computes SC on the host — see `diffusion_self_cond` — leaves them
+/// unread). The soft-embedding weight is declared only when `gpu_sc == Some(true)`.
 fn declare_self_cond(d: &mut Declarer<'_>) -> SelfCond {
     let c = d.cx.c;
     let mut mlp = || c.diffusion_gemma.then(|| d.wpush());

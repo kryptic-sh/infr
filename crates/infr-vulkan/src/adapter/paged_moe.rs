@@ -237,7 +237,7 @@ pub(super) fn execute_paged_moe<'a>(
     let at = stage_paged_experts(&cx, pool, rec, ps)?;
     // ── BATCHED arm (rows > threshold, Scout's chunked prefill): the same GPU-resident
     // bucket count/scan/scatter → dp4a mmq expert-GEMM pipeline as the resident batched arm
-    // (`lower::moe::moe_ffn`), with the GEMMs reading the pager arena through the frozen
+    // (`lower::moe::batched`), with the GEMMs reading the pager arena through the frozen
     // tape window (`matmul_mmq_experts_paged`) instead of a resident bank — recorded INLINE
     // into the ambient segment. Every ROUTED expert is resident-at-execution (the staging above
     // covers all `n_expert` on the touch-all path, or exactly the readback's routed set — up to

@@ -51,7 +51,7 @@ impl<'a> Recorder<'a> {
     /// produced garbage). Dispatches the `linear_f32r` family (see
     /// [`Self::linear_f32_at`]'s mrow/vec4 tile pick) — these weights are small, so the
     /// simple kernels are fine. (The old eager thread-per-output `linear_f32.comp` is deleted;
-    /// see build.rs's note where its entry used to live.)
+    /// see the note in `build/shaders/mmv.rs` where its entry used to live.)
     pub fn linear_f32(
         &self,
         w: &dyn Buffer,

@@ -216,7 +216,7 @@ pub struct MoePagerSession {
 /// 238 slots everywhere left ~6 GB of a 19 GB budget unused; per-pool sizing gives gate/up 312
 /// each). Each pool has its own LRU/LUT and `stage_role` resolves pools independently, so unequal
 /// counts are correctness-neutral — a pool with fewer slots just misses more often. Computed by
-/// the caller (budget-driven count, then per-pool split — see `seam::mod`'s placement policy).
+/// the caller (budget-driven count, then per-pool split — see `seam::moe_fit::moe_pool_slots`).
 pub struct MoePoolSpec {
     pub role: Role,
     pub slot_bytes: usize,

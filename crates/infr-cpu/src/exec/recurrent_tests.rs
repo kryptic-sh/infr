@@ -79,7 +79,14 @@ fn conv1d_silu_bit_identical_to_serial() {
 
             let mut st_par = st0.clone();
             let mut out_par = vec![f32::NAN; rr * cc];
-            conv1d_silu(pool, &xs, &ws, &mut st_par, &mut out_par, rr, cc, kk);
+            conv1d_silu(
+                pool,
+                &xs,
+                &ws,
+                &mut st_par,
+                &mut out_par,
+                ConvShape { rr, cc, kk },
+            );
 
             assert_eq!(
                 out_par, out_ref,
@@ -127,7 +134,7 @@ fn short_conv_bit_identical_to_composition() {
 
             let mut st = st0.clone();
             let mut out = vec![f32::NAN; rr * cc];
-            short_conv(pool, &bcx, &ws, &mut st, &mut out, rr, cc, kk);
+            short_conv(pool, &bcx, &ws, &mut st, &mut out, ConvShape { rr, cc, kk });
 
             assert_eq!(out, out_ref, "output mismatch at rr={rr} kk={kk} cc={cc}");
             assert_eq!(st, st_ref, "history mismatch at rr={rr} kk={kk} cc={cc}");

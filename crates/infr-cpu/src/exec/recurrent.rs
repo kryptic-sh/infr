@@ -2,31 +2,31 @@
 
 use super::*;
 
+/// A causal conv's sizes: `rr` input rows of `cc` channels, and `kk` taps per channel.
+#[derive(Clone, Copy)]
+struct ConvShape {
+    rr: usize,
+    cc: usize,
+    kk: usize,
+}
+
 /// qwen35's `Op::Conv1dSilu`: [`causal_conv`] over the `[rows, channels]` input `xs`, then SiLU.
 /// Returns the output and leaves `st` holding the trailing `kk-1` rows of `xs`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pool, the input rows, weights, state and output, and the rows, channels and taps"
-)]
 fn conv1d_silu(
     pool: &pool::SpinPool,
     xs: &[f32],
     ws: &[f32],
     st: &mut [f32],
     out: &mut [f32],
-    rr: usize,
-    cc: usize,
-    kk: usize,
+    shape: ConvShape,
 ) {
     causal_conv(
         pool,
-        &PlainRows { xs, cc },
+        &PlainRows { xs, cc: shape.cc },
         ws,
         st,
         out,
-        rr,
-        cc,
-        kk,
+        shape,
         &|_, orow| math::silu_slice(orow),
     );
 }
@@ -38,29 +38,22 @@ fn conv1d_silu(
 /// `B ⊙ X` is formed as each tap reads it rather than stored: a multiply per tap is cheaper than
 /// a separate pass writing a `[rows, channels]` intermediate, and the products are the same f32
 /// values either way, so the result is bit-identical to building `B ⊙ X` first.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pool, the input rows, weights, state and output, and the rows, channels and taps"
-)]
 fn short_conv(
     pool: &pool::SpinPool,
     bcx: &[f32],
     ws: &[f32],
     st: &mut [f32],
     out: &mut [f32],
-    rr: usize,
-    cc: usize,
-    kk: usize,
+    shape: ConvShape,
 ) {
+    let cc = shape.cc;
     causal_conv(
         pool,
         &GatedRows { bcx, cc },
         ws,
         st,
         out,
-        rr,
-        cc,
-        kk,
+        shape,
         &|t, orow| {
             let c = &bcx[t * 3 * cc + cc..t * 3 * cc + 2 * cc];
             for (o, &cv) in orow.iter_mut().zip(c) {
@@ -135,21 +128,16 @@ impl ConvRows for GatedRows<'_> {
 /// pool. Each channel sums its taps from zero in ascending `j`, the order of a serial loop that
 /// shifts the history per token, so the two are bit-identical (the tests hold this against such a
 /// loop). The taps run as whole rows against a transposed kernel so the channel loop vectorizes.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pool, the input rows, weights, state and output, the rows, channels and taps, and the per-row epilogue"
-)]
 fn causal_conv<R: ConvRows>(
     pool: &pool::SpinPool,
     input: &R,
     ws: &[f32],
     st: &mut [f32],
     out: &mut [f32],
-    rr: usize,
-    cc: usize,
-    kk: usize,
+    shape: ConvShape,
     post: &(dyn Fn(usize, &mut [f32]) + Sync),
 ) {
+    let ConvShape { rr, cc, kk } = shape;
     let km1 = kk - 1;
     // `wt[j*cc + ch] = ws[ch*kk + j]`: tap `j` of every channel as one contiguous row.
     let mut wt = vec![0f32; kk * cc];
@@ -333,7 +321,14 @@ impl CpuBackend {
         let mut st = std::mem::take(&mut vals[state.0 as usize]);
         let mut out = rc.for_overwrite(rr * cc);
         let xs = &vals[x.0 as usize]; // [rows, channels]
-        conv1d_silu(self.pool(), xs, &ws, &mut st, &mut out, rr, cc, kk);
+        conv1d_silu(
+            self.pool(),
+            xs,
+            &ws,
+            &mut st,
+            &mut out,
+            ConvShape { rr, cc, kk },
+        );
         vals[state.0 as usize] = st;
         rc.set(vals, dst.0 as usize, out);
         Ok(())
@@ -372,9 +367,7 @@ impl CpuBackend {
             &ws,
             &mut st,
             &mut out,
-            rr,
-            cc,
-            kk,
+            ConvShape { rr, cc, kk },
         );
         vals[state.0 as usize] = st;
         rc.set(vals, dst.0 as usize, out);

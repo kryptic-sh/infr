@@ -21,7 +21,7 @@ pub use crate::subgroup::{subgroup_pin, SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDT
 pub const ROPE_SINCOS_ABS: f64 = 1.0 / 4_194_304.0;
 
 /// Set-0 descriptor binding for the one-shot eager runners (`run_kernel` and
-/// kernels/gemm.rs's eager/bench GEMMs). A [`ComputeKernel`]'s set layout carries PUSH_DESCRIPTOR_KHR
+/// kernels/gemm_eager.rs's eager/bench GEMMs). A [`ComputeKernel`]'s set layout carries PUSH_DESCRIPTOR_KHR
 /// whenever the device has `VK_KHR_push_descriptor`, and such a layout must never be passed to
 /// `vkAllocateDescriptorSets` (VUID-VkDescriptorSetAllocateInfo-pSetLayouts-00308) — so this
 /// pushes the set inside the command buffer in that case and only falls back to a pooled classic

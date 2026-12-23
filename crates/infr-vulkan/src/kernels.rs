@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 mod attn;
 mod embed;
 mod gemm;
+mod gemm_eager;
 mod gemv;
 mod gemv_id;
 mod kq_gemv;

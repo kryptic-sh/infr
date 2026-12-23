@@ -16,7 +16,7 @@
 //! The kernel list and its drift check are plain code and run on every platform.
 
 mod exec_source;
-use exec_source::exec_src;
+use exec_source::{exec_files, exec_src};
 
 /// How many times the executor (`exec.rs` and `exec/`) reads a pipeline's
 /// `max_total_threads_per_threadgroup()`. A new read
@@ -154,28 +154,29 @@ const DISPATCH_SITES: usize = 4;
 
 #[test]
 fn every_pipeline_binding_site_records_its_kernel_name() {
-    let exec = exec_src();
-    let lines: Vec<&str> = exec.lines().collect();
-    let sites: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].contains(".set_compute_pipeline_state("))
-        .collect();
-    assert_eq!(
-        sites.len(),
-        DISPATCH_SITES,
-        "the executor binds a pipeline {} times, this test expects {DISPATCH_SITES}",
-        sites.len()
-    );
-    for i in sites {
-        let recorded = lines[i.saturating_sub(2)..i]
-            .iter()
-            .any(|l| l.contains("self.note_dispatch("));
-        assert!(
-            recorded,
-            "executor source line {}: `{}` is not preceded by `self.note_dispatch(`",
-            i + 1,
-            lines[i].trim()
-        );
+    let mut sites = 0;
+    for (file, text) in exec_files() {
+        let lines: Vec<&str> = text.lines().collect();
+        for i in 0..lines.len() {
+            if !lines[i].contains(".set_compute_pipeline_state(") {
+                continue;
+            }
+            sites += 1;
+            let recorded = lines[i.saturating_sub(2)..i]
+                .iter()
+                .any(|l| l.contains("self.note_dispatch("));
+            assert!(
+                recorded,
+                "{file} line {}: `{}` is not preceded by `self.note_dispatch(`",
+                i + 1,
+                lines[i].trim()
+            );
+        }
     }
+    assert_eq!(
+        sites, DISPATCH_SITES,
+        "the executor binds a pipeline {sites} times, this test expects {DISPATCH_SITES}"
+    );
 }
 
 #[cfg(target_os = "macos")]

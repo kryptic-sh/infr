@@ -49,7 +49,7 @@ use infr_core::precision::{
 use infr_core::DType;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// What the next dispatch was marked as where its kernel was chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,19 +140,33 @@ pub struct PrecisionLog {
 }
 
 impl PrecisionLog {
+    /// The log's state. Only a broken invariant of the log panics while it is held, so a
+    /// poisoned lock is that bug.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .expect("no earlier panic inside the precision log")
+    }
+
     pub(crate) fn enable(&self) {
         self.on.store(true, Ordering::Relaxed);
     }
 
     /// Settle, for the backend's `device`, the driver's part of the orders its dispatches declare.
     pub(crate) fn resolve_orders(&self, device: &DeviceFacts) {
-        *self.int8_reading.lock().unwrap() = int8_reading(device);
+        *self
+            .int8_reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = int8_reading(device);
     }
 
     /// What [`Self::resolve_orders`] found: how the device computes the int8 GEMVs' block terms,
     /// or `None` where that is not measured and they declare no order.
     pub(crate) fn int8_reading(&self) -> Option<&'static Int8Reading> {
-        *self.int8_reading.lock().unwrap()
+        *self
+            .int8_reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn on(&self) -> bool {
@@ -162,13 +176,13 @@ impl PrecisionLog {
     /// File later dispatches under `phase`. A no-op while the log is off.
     pub(crate) fn set_phase(&self, phase: Phase) {
         if self.on() {
-            self.state.lock().unwrap().phase = Some(phase);
+            self.state().phase = Some(phase);
         }
     }
 
     /// The phase and number of the forward open, `None` when the log is off or none is.
     pub(crate) fn current_forward(&self) -> Option<(Phase, u32)> {
-        let s = self.state.lock().unwrap();
+        let s = self.state();
         s.forward.map(|f| (f.key.0, f.n))
     }
 
@@ -181,7 +195,7 @@ impl PrecisionLog {
             return;
         }
         let id = graph_id(graph);
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         let open = s.forward;
         s.forward = s.phase.map(|phase| {
             let key = (phase, id);
@@ -203,7 +217,7 @@ impl PrecisionLog {
         if !self.on() {
             return;
         }
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         if let Some(open) = s.forward.take() {
             let f = s.forwards_run.entry(open.key).or_default();
             let first_replayed = open.n + u32::from(open.recorded);
@@ -218,7 +232,7 @@ impl PrecisionLog {
         if !self.on() {
             return;
         }
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         close(&mut s);
         let id = graph_id(graph);
         let phase = s.phase;
@@ -247,7 +261,7 @@ impl PrecisionLog {
 
     /// File the open op's later dispatches under `part`, until the op closes.
     pub(crate) fn set_part(&self, part: Part) {
-        if let Some(op) = self.state.lock().unwrap().op.as_mut() {
+        if let Some(op) = self.state().op.as_mut() {
             op.part = part;
         }
     }
@@ -255,25 +269,25 @@ impl PrecisionLog {
     /// Close the open op: the end of a forward's ops.
     pub(crate) fn end_op(&self) {
         if self.on() {
-            close(&mut self.state.lock().unwrap());
+            close(&mut self.state());
         }
     }
 
     /// Mark the next dispatch.
     pub(crate) fn mark_next(&self, m: Mark) {
-        self.state.lock().unwrap().next = Some(m);
+        self.state().next = Some(m);
     }
 
     /// The mark the next dispatch would take, for a dispatcher that records one kernel as several
     /// dispatches and marks each the same.
     pub(crate) fn pending(&self) -> Option<Mark> {
-        self.state.lock().unwrap().next
+        self.state().next
     }
 
     /// File one dispatch of `kernel` under the open op, with the mark set for it. `buffers` are
     /// the buffers it binds, the last `n_out` of them the ones it writes.
     pub(crate) fn dispatched(&self, kernel: &'static str, buffers: &[BufKey], n_out: usize) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         let mark = s.next.take();
         let (reads, writes) = buffers.split_at(buffers.len() - n_out);
         match (s.phase, s.op, s.other) {
@@ -315,7 +329,7 @@ impl PrecisionLog {
         if self.on() {
             self.state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .written
                 .remove(&buffer);
         }
@@ -326,9 +340,7 @@ impl PrecisionLog {
     #[cfg(test)]
     pub(crate) fn tags(&self) -> Vec<DispatchTag> {
         let mut tags: Vec<DispatchTag> = self
-            .state
-            .lock()
-            .unwrap()
+            .state()
             .tags
             .iter()
             .map(|&(_, t)| t)
@@ -342,7 +354,7 @@ impl PrecisionLog {
     /// Every distinct dispatch filed so far as `(forward, phase, op index, kernel)`, sorted.
     #[cfg(test)]
     fn forward_tags(&self) -> Vec<(u32, Phase, u32, &'static str)> {
-        let s = self.state.lock().unwrap();
+        let s = self.state();
         let mut v: Vec<_> = s
             .tags
             .iter()
@@ -355,7 +367,7 @@ impl PrecisionLog {
 
     /// The report of everything filed so far.
     pub(crate) fn report(&self) -> PrecisionReport {
-        let s = self.state.lock().unwrap();
+        let s = self.state();
         let mut report = PrecisionReport::from_forward_tags(
             s.tags.iter().map(|(f, t)| (*f, t)),
             s.forwards_run

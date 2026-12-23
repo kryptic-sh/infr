@@ -791,6 +791,10 @@ pub fn native_gemm_mmq_lo_spv(dtype: infr_core::DType) -> Option<(&'static str, 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// mul_mm-style warp-tiled coopmat GEMM `C[m,n]=A[m,k]·B[k,n]`. m,n %128, k %16.
+    ///
+    /// # Panics
+    ///
+    /// On a shape outside those multiples, or `a` or `b` of another length than it gives.
     pub fn matmul_warp(
         &self,
         a: &[f32],
@@ -812,6 +816,10 @@ impl VulkanBackend {
 
     /// Tiled cooperative-matrix GEMM (shared-memory, 64x64 tiles): `C[m,n]=A[m,k]*B[k,n]`.
     /// f16 inputs, f32 output. v1 requires m,n multiples of 64 and k multiple of 32.
+    ///
+    /// # Panics
+    ///
+    /// On a shape outside those multiples, or `a` or `b` of another length than it gives.
     pub fn matmul_f16(
         &self,
         a: &[f32],

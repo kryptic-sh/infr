@@ -147,7 +147,11 @@ impl VulkanBackend {
     /// 3. Dispatches with `ceil(m/16) × ceil(n/16) × 1` workgroups.
     /// 4. Downloads C to host.
     /// 5. Destroys all transient Vulkan objects (pool, pipeline, layouts, shader module) — on
-    ///    EVERY path, success or error, via [`Transients`]. It did so only on success until B26.
+    ///    EVERY path, success or error, via [`Transients`].
+    ///
+    /// # Panics
+    ///
+    /// If `a` is not `m×k` long or `b` not `k×n`.
     #[doc(hidden)]
     pub fn matmul_f32(
         &self,

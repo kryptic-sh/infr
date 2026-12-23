@@ -140,6 +140,12 @@ pub fn native_idm_paged_kernel_name(dtype: infr_core::DType) -> Option<&'static 
     })
 }
 
+/// Kernel-cache key of the native-block decode GEMV of `dtype`, `residual` for its build that
+/// adds a residual.
+///
+/// # Panics
+///
+/// On a `dtype` with no native build: callers route only the dense native set here.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_kernel_name(dtype: infr_core::DType, residual: bool) -> &'static str {
     use infr_core::DType::*;
@@ -207,6 +213,10 @@ pub fn native_kernel_name(dtype: infr_core::DType, residual: bool) -> &'static s
 }
 
 /// Kernel-cache key for the native-block prefill GEMM (one coopmat pipeline per quant format).
+///
+/// # Panics
+///
+/// On a `dtype` with no native build: callers route only the dense native set here.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_kernel_name(dtype: infr_core::DType) -> &'static str {
     use infr_core::DType::*;

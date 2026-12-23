@@ -683,7 +683,7 @@ impl Dsv4Tier {
 // The synthetic V4 GGUF the integration tests build (`tests/dsv4_fixture`), for the session tests,
 // which drive `SeamKv` through the crate-private runner.
 #[cfg(test)]
-#[path = "../../../tests/dsv4_fixture/mod.rs"]
+#[path = "../../tests/dsv4_fixture/mod.rs"]
 mod dsv4_fixture;
 
 #[cfg(test)]

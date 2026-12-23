@@ -524,6 +524,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
 - A very large `--max-new` no longer overflows a one-shot reply.
+- **The MTP draft head refuses a token id with no embedding row** instead of
+  stopping the program.
 - **A damaged or unreadable model file is reported where its header is only
   peeked at.** The sampling defaults and `compare`'s MTP check took any failure
   to open a file for a model that declares nothing.

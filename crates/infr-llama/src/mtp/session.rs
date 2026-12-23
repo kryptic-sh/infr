@@ -169,6 +169,19 @@ impl<'a> MtpHeadSession<'a> {
         })
     }
 
+    /// The embedding row of `token`. The id is the tokenizer's, which can name more ids than the
+    /// table has rows.
+    fn embed_row(&self, token: u32) -> Result<&'a [f32]> {
+        let ne = self.cfg.n_embd;
+        let table: &'a [f32] = self.embed_table;
+        table.chunks_exact(ne).nth(token as usize).ok_or_else(|| {
+            anyhow!(
+                "MTP head: token {token} has no embedding row (the table has {})",
+                table.len() / ne
+            )
+        })
+    }
+
     /// Drain the cumulative build-vs-exec timing since the last call (or construction) —
     /// `generate_mtp_spec_vulkan`'s `INFR_PROF_STAGES=1` breakdown reads this once per spec cycle.
     pub fn take_timing(&mut self) -> (f64, f64) {
@@ -208,8 +221,7 @@ impl<'a> MtpHeadSession<'a> {
 
         let mut e_raw = Vec::with_capacity(rows * ne);
         for &t in tokens {
-            let base = t as usize * ne;
-            e_raw.extend_from_slice(&self.embed_table[base..base + ne]);
+            e_raw.extend_from_slice(self.embed_row(t)?);
         }
         let positions: Vec<i32> = (start_pos as i32..(start_pos + rows) as i32).collect();
 
@@ -333,8 +345,7 @@ impl<'a> MtpHeadSession<'a> {
             self.max_ctx
         );
 
-        let base = tok as usize * ne;
-        let e_raw = &self.embed_table[base..base + ne];
+        let e_raw = self.embed_row(tok)?;
         let positions = [pos as i32];
 
         let t_build = std::time::Instant::now();

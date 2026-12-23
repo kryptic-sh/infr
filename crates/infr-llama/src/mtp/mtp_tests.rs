@@ -370,3 +370,34 @@ fn an_mtp_gate_leaves_a_head_bearing_model_alone_when_mtp_is_off() {
     assert!(!gate.wants(&model).expect("the gate answers"));
     assert!(gate.head().is_none());
 }
+
+/// The embedding table has one row per vocabulary id, and a tokenizer can carry more ids than
+/// that, so a forward refuses an id past the table.
+#[test]
+fn a_head_forward_refuses_a_token_past_the_embedding_table() {
+    let (_tmp, model, head) = load_tiny_mtp("mtp-token-past-table", false);
+    let cfg = model.config();
+    let cpu = infr_cpu::CpuBackend::new();
+    let mut sess = super::MtpHeadSession::new_cpu(
+        &cpu,
+        model.gguf(),
+        cfg,
+        model.engine_cfg(),
+        &head,
+        model.token_embd().expect("token_embd"),
+        8,
+    )
+    .expect("head session");
+    let h = vec![0.0; cfg.n_embd];
+    let past = cfg.vocab as u32;
+    for draft in [false, true] {
+        let why = if draft {
+            sess.forward_draft(past, &h, 0).map(drop)
+        } else {
+            sess.forward(&[past], &h, 0, false).map(drop)
+        }
+        .expect_err("past the table")
+        .to_string();
+        assert!(why.contains("has no embedding row"), "{why}");
+    }
+}

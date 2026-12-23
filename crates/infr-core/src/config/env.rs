@@ -4,7 +4,8 @@
 //! [`parse`] takes an INJECTED reader (`Fn(&str) -> Option<String>`) rather than calling
 //! `std::env::var` itself. That is the whole point: a test drives it with a `HashMap`, never
 //! mutates the process environment, and therefore never races another test in the same binary.
-//! `ConfigLayer::env()` is the thin impure wrapper that passes `|k| std::env::var(k).ok()`.
+//! `ConfigLayer::env()` is the thin impure wrapper that passes `std::env::var`, and refuses a
+//! value that is not UTF-8.
 //!
 //! **No behaviour here.** This module turns strings into `Option<T>` and nothing else: no
 //! clamping, no defaulting, no policy. A value that does not parse is an error, except for the

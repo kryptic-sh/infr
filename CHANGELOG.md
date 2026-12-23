@@ -467,6 +467,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An environment variable that is not UTF-8 is an error.** It read as unset,
+  so the setting was silently left out.
 - **`HostPager::register` refuses another descriptor for a registered id.** It
   replaced the old one, while a resident slot still held its bytes.
 - **A block read survives a thread the system refuses.** The streaming reader

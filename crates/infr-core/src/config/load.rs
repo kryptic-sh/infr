@@ -1,5 +1,7 @@
 //! Resolving the layers into a `Config`, and what is reported on the way.
 
+use std::cell::Cell;
+use std::env::VarError;
 use std::path::{Path, PathBuf};
 
 use super::{cli, env, file, manifest, Config, ConfigError, ConfigOverrides, PartialConfig};
@@ -135,6 +137,36 @@ pub(super) fn unknown_env_names(set: impl Iterator<Item = std::ffi::OsString>) -
     unknown
 }
 
+/// [`env::parse`] over a reader that tells an unset variable from a value that is not UTF-8. The
+/// latter is an error that names the variable, never its value; [`env::parse`] asks only for the
+/// variables infr knows.
+pub(super) fn env_layer(
+    var: &dyn Fn(&str) -> Result<String, VarError>,
+) -> Result<PartialConfig, ConfigError> {
+    let not_utf8 = Cell::new(None);
+    let layer = env::parse(&|name| match var(name) {
+        Ok(value) => Some(value),
+        Err(VarError::NotPresent) => None,
+        Err(VarError::NotUnicode(_)) => {
+            let key = manifest::KEYS
+                .iter()
+                .map(|key| key.env)
+                .chain(manifest::NOT_MIGRATED.iter().map(|&(env, _)| env))
+                .find(|&env| env == name)
+                .expect("env::parse reads only variables the manifest lists");
+            not_utf8.set(not_utf8.get().or(Some(key)));
+            None
+        }
+    });
+    match not_utf8.get() {
+        Some(key) => Err(ConfigError::Env {
+            key,
+            message: "the value is not valid UTF-8".to_string(),
+        }),
+        None => layer,
+    }
+}
+
 /// The layer parsers. Each returns a [`PartialConfig`] — never a resolved `Config` — so the
 /// fold, not the parser, decides precedence.
 pub struct ConfigLayer;
@@ -157,7 +189,7 @@ impl ConfigLayer {
     /// `HashMap` and never touch the process environment.
     pub fn env() -> Result<PartialConfig, ConfigError> {
         warn_unknown_env();
-        env::parse(&|k| std::env::var(k).ok())
+        env_layer(&|k| std::env::var(k))
     }
 
     /// The CLI layer: bespoke flags plus `--set <config.path>=<value>`.

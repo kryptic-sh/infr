@@ -2633,3 +2633,28 @@ fn kv_overflow_specified_is_set_by_any_layer_that_names_the_key() {
         Config::load_from_layers(&[file_layer("[kv]\noverflow = true\n"), env_layer(&[])]);
     assert!(stacked.kv.overflow_specified);
 }
+
+/// A variable infr reads whose value is not UTF-8 is an error that names it and not its value,
+/// rather than a setting silently left out. Only variables infr knows are read at all.
+#[test]
+fn a_value_that_is_not_utf8_is_an_error_naming_the_variable() {
+    use std::env::VarError;
+    let bad = |name: &str| match name {
+        "INFR_PULL_JOBS" => Err(VarError::NotUnicode("hunter2".into())),
+        _ => Err(VarError::NotPresent),
+    };
+    let err = super::load::env_layer(&bad)
+        .expect_err("not UTF-8")
+        .to_string();
+    assert!(err.contains("INFR_PULL_JOBS"), "{err}");
+    assert!(!err.contains("hunter2"), "{err}");
+
+    let unknown = |name: &str| {
+        if KEYS.iter().any(|key| key.env == name) {
+            Err(VarError::NotPresent)
+        } else {
+            Err(VarError::NotUnicode("x".into()))
+        }
+    };
+    super::load::env_layer(&unknown).expect("no other variable is read");
+}

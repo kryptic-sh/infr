@@ -54,7 +54,7 @@ pub enum ConfigError {
     },
     /// An environment variable held a value the engine rejects: a number, size or MiB count that
     /// does not parse, a bad device list, `INFR_SUBMIT_DISPATCHES`, `INFR_TUNE` and the other keys
-    /// `manifest::BadValue::Error` marks.
+    /// `manifest::BadValue::Error` marks; or a value of any variable infr reads that is not UTF-8.
     #[error("{key}: {message}")]
     Env {
         /// The `INFR_*` variable.

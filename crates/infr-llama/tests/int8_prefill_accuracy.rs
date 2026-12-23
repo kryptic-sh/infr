@@ -157,6 +157,19 @@ impl Score {
         ref_logits: &[f32],
         next: usize,
     ) {
+        // The maxima and the minimum below skip a NaN.
+        assert!(
+            logits
+                .into_iter()
+                .flatten()
+                .chain(ref_logits)
+                .all(|v| v.is_finite()),
+            "a non-finite logit"
+        );
+        assert!(
+            !lp.iter().chain(ref_lp).any(|v| v.is_nan()),
+            "a NaN log-probability"
+        );
         let n = lp.len().min(ref_lp.len());
         let kld: f64 = (0..n).map(|i| ref_lp[i].exp() * (ref_lp[i] - lp[i])).sum();
         if self.rows == 0 {
@@ -214,6 +227,22 @@ fn model(path: &Path, f: impl FnOnce(&mut infr_llama::EngineConfig)) -> infr_lla
     let mut cfg = infr_testkit::env_device_config();
     f(&mut cfg);
     infr_llama::SeamModel::load_with(path, None, std::sync::Arc::new(cfg)).expect("model load")
+}
+
+/// The folds in [`Score`] skip a NaN, so a row holding one has to be refused.
+#[test]
+fn a_row_holding_a_nan_is_refused() {
+    let lp = [-1.0, -1.0];
+    for (got, reference) in [([f32::NAN, 0.0], [0.0, 0.0]), ([0.0, 0.0], [0.0, f32::NAN])] {
+        let refused = std::panic::catch_unwind(|| {
+            Score::default().add(&lp, Some(&got), &lp, &reference, 0);
+        });
+        assert!(refused.is_err(), "{got:?} against {reference:?}");
+    }
+    let refused = std::panic::catch_unwind(|| {
+        Score::default().add(&[f64::NAN, -1.0], None, &lp, &[0.0, 0.0], 0);
+    });
+    assert!(refused.is_err(), "a NaN log-probability");
 }
 
 #[test]

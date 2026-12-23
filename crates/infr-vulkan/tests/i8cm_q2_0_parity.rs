@@ -215,7 +215,10 @@ fn i8cm_q2_0_tiles_and_odd_k_match_cpu() {
         return;
     };
     if !i8cm_kq_armed(&be) {
-        eprintln!("i8cm_q2_0_tiles_and_odd_k_match_cpu: int8 coopmat GEMM not armed — skipped");
+        infr_testkit::note_skip(
+            &"NOT RUN i8cm_q2_0_tiles_and_odd_k_match_cpu: the int8 coopmat GEMM is not armed; run \
+              it with INFR_TUNE=gemm_i8cm_kq.enabled=true on a device with int8 cooperative matrix",
+        );
         return;
     }
 

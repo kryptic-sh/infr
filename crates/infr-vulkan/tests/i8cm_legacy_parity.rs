@@ -247,11 +247,23 @@ fn i8cm_kq_armed(be: &VulkanBackend) -> bool {
 #[test]
 #[ignore = "requires a Vulkan GPU with int8 cooperative matrix"]
 fn i8cm_legacy_tiles_and_odd_k_match_cpu() {
-    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+    // The Q8_0 int8 coopmat GEMM and the fp8 one sit earlier in the dispatch chain and take the
+    // Q8_0 shapes when on, so both are pinned off.
+    let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+        ("gemm.i8_coopmat_q8", "false"),
+        ("gemm_f8cm.enabled", "false"),
+    ]);
+    let Some(be) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    else {
         return;
     };
     if !i8cm_kq_armed(&be) {
-        eprintln!("i8cm_legacy_tiles_and_odd_k_match_cpu: int8 coopmat GEMM not armed — skipped");
+        infr_testkit::note_skip(
+            &"NOT RUN i8cm_legacy_tiles_and_odd_k_match_cpu: the int8 coopmat GEMM is not armed; \
+              run it with INFR_TUNE=gemm_i8cm_kq.enabled=true on a device with int8 cooperative \
+              matrix",
+        );
         return;
     }
 

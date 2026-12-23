@@ -1046,120 +1046,7 @@ impl OffsetReport {
         let root: Value = text.parse().context("invalid TOML syntax")?;
         let root = as_table(&root, "root")?;
         reject_unknown(root, "root", &["inputs", "entry"])?;
-        let inputs_tbl = as_table(req(root, "root", "inputs")?, "inputs")?;
-        reject_unknown(
-            inputs_tbl,
-            "inputs",
-            &[
-                "schema_version",
-                "first_rows",
-                "n_decode",
-                "deep_depth",
-                "deep_tail",
-                "prompts_digest",
-                "profile",
-                "model",
-            ],
-        )?;
-        let schema_version = as_u32(
-            req(inputs_tbl, "inputs", "schema_version")?,
-            "inputs.schema_version",
-        )?;
-        let first_rows = as_usize(
-            req(inputs_tbl, "inputs", "first_rows")?,
-            "inputs.first_rows",
-        )?;
-        let n_decode = as_usize(req(inputs_tbl, "inputs", "n_decode")?, "inputs.n_decode")?;
-        let deep_depth = as_usize(
-            req(inputs_tbl, "inputs", "deep_depth")?,
-            "inputs.deep_depth",
-        )?;
-        let deep_tail = as_usize(req(inputs_tbl, "inputs", "deep_tail")?, "inputs.deep_tail")?;
-        let prompts_digest = as_str(
-            req(inputs_tbl, "inputs", "prompts_digest")?,
-            "inputs.prompts_digest",
-        )?
-        .to_string();
-
-        let profiles_arr = as_array(req(inputs_tbl, "inputs", "profile")?, "inputs.profile")?;
-        let mut profiles = Vec::with_capacity(profiles_arr.len());
-        for (i, item) in profiles_arr.iter().enumerate() {
-            let ctx = format!("inputs.profile[{i}]");
-            let t = as_table(item, &ctx)?;
-            reject_unknown(t, &ctx, &["name", "fingerprint", "spec"])?;
-            let name = as_str(req(t, &ctx, "name")?, &format!("{ctx}.name"))?.to_string();
-            let fingerprint =
-                as_str(req(t, &ctx, "fingerprint")?, &format!("{ctx}.fingerprint"))?.to_string();
-            let spec_arr = as_array(req(t, &ctx, "spec")?, &format!("{ctx}.spec"))?;
-            let mut spec = Vec::with_capacity(spec_arr.len());
-            for (j, s) in spec_arr.iter().enumerate() {
-                spec.push(as_str(s, &format!("{ctx}.spec[{j}]"))?.to_string());
-            }
-            profiles.push(ProfileInput {
-                name,
-                fingerprint,
-                spec,
-            });
-        }
-
-        let models_arr = as_array(req(inputs_tbl, "inputs", "model")?, "inputs.model")?;
-        let mut models = Vec::with_capacity(models_arr.len());
-        for (i, item) in models_arr.iter().enumerate() {
-            let ctx = format!("inputs.model[{i}]");
-            let t = as_table(item, &ctx)?;
-            reject_unknown(
-                t,
-                &ctx,
-                &[
-                    "name",
-                    "prompts",
-                    "batched_prefill",
-                    "architecture",
-                    "model_name",
-                    "quantized",
-                    "tensors",
-                    "tensor_bytes",
-                ],
-            )?;
-            let name = as_str(req(t, &ctx, "name")?, &format!("{ctx}.name"))?.to_string();
-            let p_arr = as_array(req(t, &ctx, "prompts")?, &format!("{ctx}.prompts"))?;
-            let mut prompts = Vec::with_capacity(p_arr.len());
-            for (j, p) in p_arr.iter().enumerate() {
-                let ps = as_str(p, &format!("{ctx}.prompts[{j}]"))?;
-                prompts.push(
-                    OffsetPrompt::from_name(ps)
-                        .ok_or_else(|| anyhow!("{ctx}.prompts[{j}]: unknown prompt `{ps}`"))?,
-                );
-            }
-            let batched_prefill = as_bool(
-                req(t, &ctx, "batched_prefill")?,
-                &format!("{ctx}.batched_prefill"),
-            )?;
-            let architecture = t
-                .get("architecture")
-                .map(|v| as_str(v, &format!("{ctx}.architecture")).map(str::to_string))
-                .transpose()?;
-            let model_name = t
-                .get("model_name")
-                .map(|v| as_str(v, &format!("{ctx}.model_name")).map(str::to_string))
-                .transpose()?;
-            let quantized = as_bool(req(t, &ctx, "quantized")?, &format!("{ctx}.quantized"))?;
-            let tensors = as_usize(req(t, &ctx, "tensors")?, &format!("{ctx}.tensors"))?;
-            let tensor_bytes = as_u64(
-                req(t, &ctx, "tensor_bytes")?,
-                &format!("{ctx}.tensor_bytes"),
-            )?;
-            models.push(ModelInput {
-                name,
-                prompts,
-                batched_prefill,
-                architecture,
-                model_name,
-                quantized,
-                tensors,
-                tensor_bytes,
-            });
-        }
+        let inputs = parse_inputs(req(root, "root", "inputs")?)?;
 
         let entries_arr = match root.get("entry") {
             Some(v) => as_array(v, "entry")?,
@@ -1167,93 +1054,186 @@ impl OffsetReport {
         };
         let mut entries = Vec::with_capacity(entries_arr.len());
         for (i, item) in entries_arr.iter().enumerate() {
-            let ctx = format!("entry[{i}]");
-            let t = as_table(item, &ctx)?;
-            reject_unknown(
-                t,
-                &ctx,
-                &[
-                    "model",
-                    "prompt",
-                    "profile",
-                    "phase",
-                    "positions",
-                    "kl_max",
-                    "kl_mean",
-                    "top1_agree",
-                    "top1_scored",
-                    "near_tie_margin",
-                    "widest_miss",
-                    "route_flips",
-                    "route_scored",
-                    "route_near_tie_share",
-                ],
-            )?;
-            let model = as_str(req(t, &ctx, "model")?, &format!("{ctx}.model"))?.to_string();
-            let prompt_s = as_str(req(t, &ctx, "prompt")?, &format!("{ctx}.prompt"))?;
-            let prompt = OffsetPrompt::from_name(prompt_s)
-                .ok_or_else(|| anyhow!("{ctx}.prompt: unknown prompt `{prompt_s}`"))?;
-            let profile_s = as_str(req(t, &ctx, "profile")?, &format!("{ctx}.profile"))?;
-            let profile = DataTypeProfile::from_name(profile_s)
-                .ok_or_else(|| anyhow!("{ctx}.profile: unknown profile `{profile_s}`"))?;
-            let phase_s = as_str(req(t, &ctx, "phase")?, &format!("{ctx}.phase"))?;
-            let phase = OffsetPhase::from_name(phase_s)
-                .ok_or_else(|| anyhow!("{ctx}.phase: unknown phase `{phase_s}`"))?;
-            let positions = as_usize(req(t, &ctx, "positions")?, &format!("{ctx}.positions"))?;
-            let kl_max = as_f64(req(t, &ctx, "kl_max")?, &format!("{ctx}.kl_max"))?;
-            let kl_mean = as_f64(req(t, &ctx, "kl_mean")?, &format!("{ctx}.kl_mean"))?;
-            let top1_agree = as_usize(req(t, &ctx, "top1_agree")?, &format!("{ctx}.top1_agree"))?;
-            let top1_scored =
-                as_usize(req(t, &ctx, "top1_scored")?, &format!("{ctx}.top1_scored"))?;
-            let near_tie_margin = as_f64(
-                req(t, &ctx, "near_tie_margin")?,
-                &format!("{ctx}.near_tie_margin"),
-            )?;
-            let widest_miss = as_f64(req(t, &ctx, "widest_miss")?, &format!("{ctx}.widest_miss"))?;
-            let route_flips = t
-                .get("route_flips")
-                .map(|v| as_usize(v, &format!("{ctx}.route_flips")))
-                .transpose()?;
-            let route_scored = t
-                .get("route_scored")
-                .map(|v| as_usize(v, &format!("{ctx}.route_scored")))
-                .transpose()?;
-            let route_near_tie_share = t
-                .get("route_near_tie_share")
-                .map(|v| as_f64(v, &format!("{ctx}.route_near_tie_share")))
-                .transpose()?;
-            entries.push(OffsetEntry {
-                model,
-                prompt,
-                profile,
-                phase,
-                positions,
-                kl_max,
-                kl_mean,
-                top1_agree,
-                top1_scored,
-                near_tie_margin,
-                widest_miss,
-                route_flips,
-                route_scored,
-                route_near_tie_share,
-            });
+            entries.push(parse_entry(item, i)?);
         }
 
-        Ok(OffsetReport {
-            inputs: ReportInputs {
-                schema_version,
-                first_rows,
-                n_decode,
-                deep_depth,
-                deep_tail,
-                prompts_digest,
-                profiles,
-                models,
-            },
-            entries,
-        })
+        Ok(OffsetReport { inputs, entries })
     }
+}
+
+/// Parse the `[inputs]` table, profiles before models.
+fn parse_inputs(inputs: &Value) -> Result<ReportInputs> {
+    let inputs_tbl = as_table(inputs, "inputs")?;
+    reject_unknown(
+        inputs_tbl,
+        "inputs",
+        &[
+            "schema_version",
+            "first_rows",
+            "n_decode",
+            "deep_depth",
+            "deep_tail",
+            "prompts_digest",
+            "profile",
+            "model",
+        ],
+    )?;
+    let schema_version = field(inputs_tbl, "inputs", "schema_version", as_u32)?;
+    let first_rows = field(inputs_tbl, "inputs", "first_rows", as_usize)?;
+    let n_decode = field(inputs_tbl, "inputs", "n_decode", as_usize)?;
+    let deep_depth = field(inputs_tbl, "inputs", "deep_depth", as_usize)?;
+    let deep_tail = field(inputs_tbl, "inputs", "deep_tail", as_usize)?;
+    let prompts_digest = field(inputs_tbl, "inputs", "prompts_digest", as_str)?.to_string();
+
+    let profiles_arr = field(inputs_tbl, "inputs", "profile", as_array)?;
+    let mut profiles = Vec::with_capacity(profiles_arr.len());
+    for (i, item) in profiles_arr.iter().enumerate() {
+        profiles.push(parse_profile(item, i)?);
+    }
+
+    let models_arr = field(inputs_tbl, "inputs", "model", as_array)?;
+    let mut models = Vec::with_capacity(models_arr.len());
+    for (i, item) in models_arr.iter().enumerate() {
+        models.push(parse_model(item, i)?);
+    }
+
+    Ok(ReportInputs {
+        schema_version,
+        first_rows,
+        n_decode,
+        deep_depth,
+        deep_tail,
+        prompts_digest,
+        profiles,
+        models,
+    })
+}
+
+/// Parse the `i`th `[[inputs.profile]]`.
+fn parse_profile(item: &Value, i: usize) -> Result<ProfileInput> {
+    let ctx = format!("inputs.profile[{i}]");
+    let t = as_table(item, &ctx)?;
+    reject_unknown(t, &ctx, &["name", "fingerprint", "spec"])?;
+    let name = field(t, &ctx, "name", as_str)?.to_string();
+    let fingerprint = field(t, &ctx, "fingerprint", as_str)?.to_string();
+    let spec_arr = field(t, &ctx, "spec", as_array)?;
+    let mut spec = Vec::with_capacity(spec_arr.len());
+    for (j, s) in spec_arr.iter().enumerate() {
+        spec.push(as_str(s, &format!("{ctx}.spec[{j}]"))?.to_string());
+    }
+    Ok(ProfileInput {
+        name,
+        fingerprint,
+        spec,
+    })
+}
+
+/// Parse the `i`th `[[inputs.model]]`.
+fn parse_model(item: &Value, i: usize) -> Result<ModelInput> {
+    let ctx = format!("inputs.model[{i}]");
+    let t = as_table(item, &ctx)?;
+    reject_unknown(
+        t,
+        &ctx,
+        &[
+            "name",
+            "prompts",
+            "batched_prefill",
+            "architecture",
+            "model_name",
+            "quantized",
+            "tensors",
+            "tensor_bytes",
+        ],
+    )?;
+    let name = field(t, &ctx, "name", as_str)?.to_string();
+    let p_arr = field(t, &ctx, "prompts", as_array)?;
+    let mut prompts = Vec::with_capacity(p_arr.len());
+    for (j, p) in p_arr.iter().enumerate() {
+        let ps = as_str(p, &format!("{ctx}.prompts[{j}]"))?;
+        prompts.push(
+            OffsetPrompt::from_name(ps)
+                .ok_or_else(|| anyhow!("{ctx}.prompts[{j}]: unknown prompt `{ps}`"))?,
+        );
+    }
+    let batched_prefill = field(t, &ctx, "batched_prefill", as_bool)?;
+    let architecture = opt_field(t, &ctx, "architecture", as_str)?.map(str::to_string);
+    let model_name = opt_field(t, &ctx, "model_name", as_str)?.map(str::to_string);
+    let quantized = field(t, &ctx, "quantized", as_bool)?;
+    let tensors = field(t, &ctx, "tensors", as_usize)?;
+    let tensor_bytes = field(t, &ctx, "tensor_bytes", as_u64)?;
+    Ok(ModelInput {
+        name,
+        prompts,
+        batched_prefill,
+        architecture,
+        model_name,
+        quantized,
+        tensors,
+        tensor_bytes,
+    })
+}
+
+/// Parse the `i`th `[[entry]]`.
+fn parse_entry(item: &Value, i: usize) -> Result<OffsetEntry> {
+    let ctx = format!("entry[{i}]");
+    let t = as_table(item, &ctx)?;
+    reject_unknown(
+        t,
+        &ctx,
+        &[
+            "model",
+            "prompt",
+            "profile",
+            "phase",
+            "positions",
+            "kl_max",
+            "kl_mean",
+            "top1_agree",
+            "top1_scored",
+            "near_tie_margin",
+            "widest_miss",
+            "route_flips",
+            "route_scored",
+            "route_near_tie_share",
+        ],
+    )?;
+    let model = field(t, &ctx, "model", as_str)?.to_string();
+    let prompt_s = field(t, &ctx, "prompt", as_str)?;
+    let prompt = OffsetPrompt::from_name(prompt_s)
+        .ok_or_else(|| anyhow!("{ctx}.prompt: unknown prompt `{prompt_s}`"))?;
+    let profile_s = field(t, &ctx, "profile", as_str)?;
+    let profile = DataTypeProfile::from_name(profile_s)
+        .ok_or_else(|| anyhow!("{ctx}.profile: unknown profile `{profile_s}`"))?;
+    let phase_s = field(t, &ctx, "phase", as_str)?;
+    let phase = OffsetPhase::from_name(phase_s)
+        .ok_or_else(|| anyhow!("{ctx}.phase: unknown phase `{phase_s}`"))?;
+    let positions = field(t, &ctx, "positions", as_usize)?;
+    let kl_max = field(t, &ctx, "kl_max", as_f64)?;
+    let kl_mean = field(t, &ctx, "kl_mean", as_f64)?;
+    let top1_agree = field(t, &ctx, "top1_agree", as_usize)?;
+    let top1_scored = field(t, &ctx, "top1_scored", as_usize)?;
+    let near_tie_margin = field(t, &ctx, "near_tie_margin", as_f64)?;
+    let widest_miss = field(t, &ctx, "widest_miss", as_f64)?;
+    let route_flips = opt_field(t, &ctx, "route_flips", as_usize)?;
+    let route_scored = opt_field(t, &ctx, "route_scored", as_usize)?;
+    let route_near_tie_share = opt_field(t, &ctx, "route_near_tie_share", as_f64)?;
+    Ok(OffsetEntry {
+        model,
+        prompt,
+        profile,
+        phase,
+        positions,
+        kl_max,
+        kl_mean,
+        top1_agree,
+        top1_scored,
+        near_tie_margin,
+        widest_miss,
+        route_flips,
+        route_scored,
+        route_near_tie_share,
+    })
 }
 
 fn normalize_zero(v: f64) -> f64 {
@@ -1325,6 +1305,28 @@ fn as_f64(v: &Value, ctx: &str) -> Result<f64> {
 fn req<'a>(t: &'a toml::map::Map<String, Value>, ctx: &str, key: &str) -> Result<&'a Value> {
     t.get(key)
         .ok_or_else(|| anyhow!("{ctx}: missing required key `{key}`"))
+}
+
+/// The required `key` of `t`, read with `read` under the context `{ctx}.{key}`.
+fn field<'a, T>(
+    t: &'a toml::map::Map<String, Value>,
+    ctx: &str,
+    key: &str,
+    read: fn(&'a Value, &str) -> Result<T>,
+) -> Result<T> {
+    read(req(t, ctx, key)?, &format!("{ctx}.{key}"))
+}
+
+/// Like [`field`], but an absent `key` is `None`.
+fn opt_field<'a, T>(
+    t: &'a toml::map::Map<String, Value>,
+    ctx: &str,
+    key: &str,
+    read: fn(&'a Value, &str) -> Result<T>,
+) -> Result<Option<T>> {
+    t.get(key)
+        .map(|v| read(v, &format!("{ctx}.{key}")))
+        .transpose()
 }
 
 fn reject_unknown(t: &toml::map::Map<String, Value>, ctx: &str, allowed: &[&str]) -> Result<()> {

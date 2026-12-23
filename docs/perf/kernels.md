@@ -9,7 +9,7 @@ streams more bytes and wastes the format's compression on the hot path.
 `DType` is enumerated canonically in `crates/infr-vulkan/src/linear.rs`
 (`ALL_DTYPES`, drift-guarded by an exhaustive match). Coverage tests: CPU in
 `infr-cpu` (SIMD↔scalar bit-identity + tolerance-parity to `dequant_block`),
-Vulkan op-parity suites, Metal `crates/infr-metal/tests/parity.rs` (numerically
+Vulkan op-parity suites, Metal `crates/infr-metal/tests/parity/` (numerically
 validated on real Metal hardware in CI's `macos` job).
 
 ## Coverage — every weight quant format is native on all three backends

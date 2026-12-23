@@ -207,18 +207,12 @@ impl DType {
 }
 
 /// SINGLE SOURCE OF TRUTH for the batched-MoE dp4a "mmq" expert-GEMM family's dtype coverage.
-/// Two independent gates MUST accept exactly this set — Vulkan's `infr_vulkan::adapter`'s
-/// `mmq_ok` (batched resident-bank prefill) and `infr_llama`'s `seam::runner::moe_mmq_ok`
-/// (decides whether the seam even BUILDS a batched `Op::MoeFfn` graph node) — because a mismatch
-/// either silently falls back to the slow per-token path (adapter stricter) or compiles a graph
-/// the adapter then rejects at record time (runner stricter). Both gates derive from this list
-/// instead of re-enumerating it so a format added here PROPAGATES automatically instead of
-/// silently drifting; `moe_mmq_drift_test` (`infr-vulkan`'s adapter tests) checks the two crates' actual
-/// gate closures against it (a `DType` isn't `Hash`-derivable across crate boundaries in a way
-/// that lets the gates literally `use` this const in a `matches!`, so the arms are still
-/// hand-written per format — this list is what a reviewer/test diffs them against, and the
-/// recorder's per-format kernel-name match arms `unreachable!()` at runtime if a format is listed
-/// here without its kernel wired, which is the compile-adjacent failure mode for that side).
+/// Vulkan's adapter (which records the batched expert GEMMs) and `infr_llama`'s session setup
+/// (which decides whether the seam builds a batched `Op::MoeFfn` node at all) both ask
+/// [`moe_mmq_ok`], so a format added here reaches both: a mismatch would silently fall back to
+/// the per-token path, or compile a graph the adapter rejects at record time. The kernels are
+/// still named per format in `infr-vulkan`, whose `moe_mmq_drift_test` checks that each listed
+/// format has them.
 ///
 /// DELIBERATE EXCLUSIONS (these fall back to the looped id-GEMV expert path for prefill —
 /// correct, just slower; this doc is the SSOT for why each stays out):

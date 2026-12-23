@@ -15,6 +15,11 @@
 mod tests {
     use std::sync::{Arc, Mutex, OnceLock};
 
+    use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
+    use infr_core::graph::{Graph, Op, TensorKind};
+    use infr_gguf::Gguf;
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+
     use super::super::test_hooks::{COPIES, FORCE_DIRECT, IN_GRAPH_COPIES};
     use crate::seam::PrefillHead;
     use crate::SeamModel;
@@ -48,88 +53,74 @@ mod tests {
         assert_eq!(cold.live_rows(), 1);
     }
 
-    /// Pure unit test (no GPU): the decode graph appends a trailing `Op::Copy` from the LM head's
-    /// output into a host-visible Output tensor when staged and host-sampled (on both the
-    /// per-token and record-once decode replay paths), omits it when direct, GPU-sampled, or on a
-    /// non-frontier prompt-feed step, and produces bit-identical tokens and logits with zero
-    /// standalone copies on host-sampled steps.
-    #[test]
-    fn decode_graph_copies_staged_host_sampled_logits_in_graph() {
-        use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
-        use infr_core::graph::{Graph, Op, TensorKind};
-        use infr_gguf::Gguf;
-        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
-
-        struct SpyCpu {
-            inner: infr_cpu::CpuBackend,
-            replay: bool,
-            graphs: Mutex<Vec<Graph>>,
+    struct SpyCpu {
+        inner: infr_cpu::CpuBackend,
+        replay: bool,
+        graphs: Mutex<Vec<Graph>>,
+    }
+    impl Backend for SpyCpu {
+        fn name(&self) -> &str {
+            self.inner.name()
         }
-        impl Backend for SpyCpu {
-            fn name(&self) -> &str {
-                self.inner.name()
-            }
-            fn capabilities(&self) -> Capabilities {
-                let mut caps = self.inner.capabilities();
-                caps.decode_replay = self.replay;
-                caps
-            }
-            fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
-                None
-            }
-            fn decode_replay_ready(&self, _plan: &dyn Plan, _bindings: &Bindings) -> bool {
-                self.replay
-            }
-            fn alloc(
-                &self,
-                bytes: usize,
-                usage: BufferUsage,
-            ) -> infr_core::Result<Box<dyn Buffer>> {
-                self.inner.alloc(bytes, usage)
-            }
-            fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
-                self.inner.upload(dst, src)
-            }
-            fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
-                self.inner.download(src, dst)
-            }
-            fn copy_buffer(
-                &self,
-                src: &dyn Buffer,
-                dst: &dyn Buffer,
-                bytes: usize,
-            ) -> infr_core::Result<()> {
-                self.inner.copy_buffer(src, dst, bytes)
-            }
-            fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
-                self.graphs.lock().unwrap().push(graph.clone());
-                if self.replay && graph.replay_only {
-                    // CpuBackend rejects `replay_only` graphs on execute; this test only executes
-                    // a single pos=0 step where the baked position matches the live position.
-                    let mut g = graph.clone();
-                    g.replay_only = false;
-                    self.inner.compile(&g)
-                } else {
-                    self.inner.compile(graph)
-                }
-            }
-            fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
-                self.inner.execute(plan, bindings)
-            }
-            fn sync(&self) -> infr_core::Result<()> {
-                self.inner.sync()
+        fn capabilities(&self) -> Capabilities {
+            let mut caps = self.inner.capabilities();
+            caps.decode_replay = self.replay;
+            caps
+        }
+        fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+            None
+        }
+        fn decode_replay_ready(&self, _plan: &dyn Plan, _bindings: &Bindings) -> bool {
+            self.replay
+        }
+        fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
+            self.inner.alloc(bytes, usage)
+        }
+        fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
+            self.inner.upload(dst, src)
+        }
+        fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
+            self.inner.download(src, dst)
+        }
+        fn copy_buffer(
+            &self,
+            src: &dyn Buffer,
+            dst: &dyn Buffer,
+            bytes: usize,
+        ) -> infr_core::Result<()> {
+            self.inner.copy_buffer(src, dst, bytes)
+        }
+        fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
+            self.graphs.lock().unwrap().push(graph.clone());
+            if self.replay && graph.replay_only {
+                // CpuBackend rejects `replay_only` graphs on execute; this test only executes
+                // a single pos=0 step where the baked position matches the live position.
+                let mut g = graph.clone();
+                g.replay_only = false;
+                self.inner.compile(&g)
+            } else {
+                self.inner.compile(graph)
             }
         }
+        fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+            self.inner.execute(plan, bindings)
+        }
+        fn sync(&self) -> infr_core::Result<()> {
+            self.inner.sync()
+        }
+    }
 
-        const NE: usize = 32;
-        const NFF: usize = 64;
-        const N_HEAD: usize = 2;
-        const N_KV: usize = 2;
-        const HD: usize = NE / N_HEAD;
-        const VOCAB: usize = 32;
+    const NE: usize = 32;
+    const NFF: usize = 64;
+    const N_HEAD: usize = 2;
+    const N_KV: usize = 2;
+    const HD: usize = NE / N_HEAD;
+    const VOCAB: usize = 32;
 
+    /// A one-layer llama of random weights, small enough to run on the CPU backend.
+    fn tiny_llama() -> SyntheticModel {
         let u = |key: &str, v: usize| (format!("llama.{key}"), Meta::U32(v as u32));
-        let model = SyntheticModel {
+        SyntheticModel {
             meta: vec![
                 (
                     "general.architecture".to_string(),
@@ -170,98 +161,105 @@ mod tests {
                 TensorSpec::new("blk.0.ffn_up.weight", vec![NE, NFF], Fill::Rand(0.2)),
                 TensorSpec::new("blk.0.ffn_down.weight", vec![NFF, NE], Fill::Rand(0.2)),
             ],
-        };
-        let tmp = TempGguf::write("logits-in-graph-copy", &model);
-        let g = Gguf::open(tmp.path()).expect("open synthetic GGUF");
-        let cfg = crate::Config::from_gguf(&g).expect("synthetic config");
-        let embd = OnceLock::new();
-
-        let has_trailing_logits_copy = |graph: &Graph| -> bool {
-            let n = graph.ops.len();
-            if n < 2 {
-                return false;
-            }
-            match (&graph.ops[n - 2], &graph.ops[n - 1]) {
-                (
-                    Op::Linear {
-                        dst: lm_dst, out_f, ..
-                    },
-                    Op::Copy {
-                        src,
-                        src_off: 0,
-                        dst: host_dst,
-                        dst_off: 0,
-                        n: copy_n,
-                    },
-                ) => {
-                    *out_f == VOCAB as u32
-                        && *src == *lm_dst
-                        && *copy_n == VOCAB as u32
-                        && matches!(graph.tensors[host_dst.0 as usize].kind, TensorKind::Output)
-                }
-                _ => false,
-            }
-        };
-
-        let has_trailing_softcap_logits_copy = |graph: &Graph, want_cap: f32| -> bool {
-            let n = graph.ops.len();
-            if n < 3 {
-                return false;
-            }
-            match (&graph.ops[n - 3], &graph.ops[n - 2], &graph.ops[n - 1]) {
-                (
-                    Op::Linear {
-                        dst: lm_dst, out_f, ..
-                    },
-                    Op::Softcap {
-                        x: sc_x,
-                        dst: sc_dst,
-                        cap,
-                        n: sc_n,
-                    },
-                    Op::Copy {
-                        src,
-                        src_off: 0,
-                        dst: host_dst,
-                        dst_off: 0,
-                        n: copy_n,
-                    },
-                ) => {
-                    *out_f == VOCAB as u32
-                        && *sc_x == *lm_dst
-                        && *sc_dst == *lm_dst
-                        && *cap == want_cap
-                        && *sc_n == VOCAB as u32
-                        && *src == *lm_dst
-                        && *copy_n == VOCAB as u32
-                        && matches!(graph.tensors[host_dst.0 as usize].kind, TensorKind::Output)
-                }
-                _ => false,
-            }
-        };
-
-        struct RunOut {
-            ids: Vec<u32>,
-            /// First frontier step's logits captured via `logits_out` (populated on host-sampled
-            /// runs, directly from `read_copied` when staged or `read` when direct).
-            first_row: Option<Vec<f32>>,
-            /// Last step's logits read directly via `HostLogits::read_copied` BEFORE `read()`
-            /// (populated on staged host-sampled runs).
-            copied_row: Option<Vec<f32>>,
-            /// Last step's logits read via standalone `HostLogits::read`.
-            tail_row: Vec<f32>,
-            graphs: Vec<Graph>,
-            counts: CopyCounts,
-            tail_counts: CopyCounts,
         }
+    }
 
-        let run = |run_cfg: &crate::Config,
-                   replay: bool,
-                   direct: bool,
-                   gpu_argmax: bool,
-                   prompt: &[u32],
-                   steps: usize|
-         -> RunOut {
+    fn has_trailing_logits_copy(graph: &Graph) -> bool {
+        let n = graph.ops.len();
+        if n < 2 {
+            return false;
+        }
+        match (&graph.ops[n - 2], &graph.ops[n - 1]) {
+            (
+                Op::Linear {
+                    dst: lm_dst, out_f, ..
+                },
+                Op::Copy {
+                    src,
+                    src_off: 0,
+                    dst: host_dst,
+                    dst_off: 0,
+                    n: copy_n,
+                },
+            ) => {
+                *out_f == VOCAB as u32
+                    && *src == *lm_dst
+                    && *copy_n == VOCAB as u32
+                    && matches!(graph.tensors[host_dst.0 as usize].kind, TensorKind::Output)
+            }
+            _ => false,
+        }
+    }
+
+    fn has_trailing_softcap_logits_copy(graph: &Graph, want_cap: f32) -> bool {
+        let n = graph.ops.len();
+        if n < 3 {
+            return false;
+        }
+        match (&graph.ops[n - 3], &graph.ops[n - 2], &graph.ops[n - 1]) {
+            (
+                Op::Linear {
+                    dst: lm_dst, out_f, ..
+                },
+                Op::Softcap {
+                    x: sc_x,
+                    dst: sc_dst,
+                    cap,
+                    n: sc_n,
+                },
+                Op::Copy {
+                    src,
+                    src_off: 0,
+                    dst: host_dst,
+                    dst_off: 0,
+                    n: copy_n,
+                },
+            ) => {
+                *out_f == VOCAB as u32
+                    && *sc_x == *lm_dst
+                    && *sc_dst == *lm_dst
+                    && *cap == want_cap
+                    && *sc_n == VOCAB as u32
+                    && *src == *lm_dst
+                    && *copy_n == VOCAB as u32
+                    && matches!(graph.tensors[host_dst.0 as usize].kind, TensorKind::Output)
+            }
+            _ => false,
+        }
+    }
+
+    struct RunOut {
+        ids: Vec<u32>,
+        /// First frontier step's logits captured via `logits_out` (populated on host-sampled
+        /// runs, directly from `read_copied` when staged or `read` when direct).
+        first_row: Option<Vec<f32>>,
+        /// Last step's logits read directly via `HostLogits::read_copied` BEFORE `read()`
+        /// (populated on staged host-sampled runs).
+        copied_row: Option<Vec<f32>>,
+        /// Last step's logits read via standalone `HostLogits::read`.
+        tail_row: Vec<f32>,
+        graphs: Vec<Graph>,
+        counts: CopyCounts,
+        tail_counts: CopyCounts,
+    }
+
+    /// The synthetic model opened, and what every run over it shares.
+    struct Rig {
+        g: Gguf,
+        cfg: crate::Config,
+        embd: OnceLock<Vec<f32>>,
+    }
+
+    impl Rig {
+        fn run(
+            &self,
+            run_cfg: &crate::Config,
+            replay: bool,
+            direct: bool,
+            gpu_argmax: bool,
+            prompt: &[u32],
+            steps: usize,
+        ) -> RunOut {
             let spy = SpyCpu {
                 inner: infr_cpu::CpuBackend::new(),
                 replay,
@@ -277,10 +275,10 @@ mod tests {
                 let (ids, _) = crate::seam::runner::generate_dense_backend_bound(
                     &spy,
                     &crate::seam::cpu_upload_bind(&spy.inner),
-                    &g,
+                    &self.g,
                     run_cfg,
                     &ec,
-                    crate::seam::TokenEmbd::new(&embd, &g, run_cfg),
+                    crate::seam::TokenEmbd::new(&self.embd, &self.g, run_cfg),
                     None,
                     prompt,
                     steps,
@@ -331,12 +329,16 @@ mod tests {
                 counts,
                 tail_counts,
             }
-        };
+        }
+    }
 
+    /// The per-token decode path, staged against direct and against GPU sampling.
+    fn check_per_token(rig: &Rig) {
+        let cfg = &rig.cfg;
         // 1. Per-token path: prompt length 2 feeds pos 0 (non-frontier) then samples 3 frontier
         //    steps at pos 1..=3.
         const STEPS: usize = 3;
-        let pt_staged = run(&cfg, false, false, false, &[1, 2], STEPS);
+        let pt_staged = rig.run(cfg, false, false, false, &[1, 2], STEPS);
         assert_eq!(pt_staged.graphs.len(), 1 + STEPS);
         assert!(
             !has_trailing_logits_copy(&pt_staged.graphs[0]),
@@ -364,7 +366,7 @@ mod tests {
             }
         );
 
-        let pt_direct = run(&cfg, false, true, false, &[1, 2], STEPS);
+        let pt_direct = rig.run(cfg, false, true, false, &[1, 2], STEPS);
         assert!(
             pt_direct
                 .graphs
@@ -413,7 +415,7 @@ mod tests {
         );
         assert_eq!(bits(&pt_staged.tail_row), bits(&pt_direct.tail_row));
 
-        let pt_gpu = run(&cfg, false, false, true, &[1, 2], STEPS);
+        let pt_gpu = rig.run(cfg, false, false, true, &[1, 2], STEPS);
         assert!(
             pt_gpu.graphs.iter().all(|gr| !has_trailing_logits_copy(gr)),
             "GPU-sampled decode must omit trailing Op::Copy"
@@ -438,10 +440,14 @@ mod tests {
         );
         assert_eq!(pt_gpu.ids, pt_direct.ids);
         assert_eq!(bits(&pt_gpu.tail_row), bits(&pt_direct.tail_row));
+    }
 
+    /// The record-once replay path, the same three ways. Returns the direct placement's run.
+    fn check_replay(rig: &Rig) -> RunOut {
+        let cfg = &rig.cfg;
         // 2. Decode replay path (`replay_only = true`, pos 0 single-token step): staged
         //    host-sampled graph includes the trailing Op::Copy; direct and GPU-sampled omit it.
-        let ro_staged = run(&cfg, true, false, false, &[1], 1);
+        let ro_staged = rig.run(cfg, true, false, false, &[1], 1);
         assert_eq!(ro_staged.graphs.len(), 1);
         assert!(ro_staged.graphs[0].replay_only);
         assert!(
@@ -456,7 +462,7 @@ mod tests {
             }
         );
 
-        let ro_direct = run(&cfg, true, true, false, &[1], 1);
+        let ro_direct = rig.run(cfg, true, true, false, &[1], 1);
         assert_eq!(ro_direct.graphs.len(), 1);
         assert!(!has_trailing_logits_copy(&ro_direct.graphs[0]));
         assert_eq!(
@@ -484,7 +490,7 @@ mod tests {
         );
         assert_eq!(bits(&ro_staged.tail_row), bits(&ro_direct.tail_row));
 
-        let ro_gpu = run(&cfg, true, false, true, &[1], 1);
+        let ro_gpu = rig.run(cfg, true, false, true, &[1], 1);
         assert_eq!(ro_gpu.graphs.len(), 1);
         assert!(!has_trailing_logits_copy(&ro_gpu.graphs[0]));
         assert!(matches!(
@@ -501,6 +507,13 @@ mod tests {
         assert_eq!(ro_gpu.ids, ro_direct.ids);
         assert_eq!(bits(&ro_gpu.tail_row), bits(&ro_direct.tail_row));
 
+        ro_direct
+    }
+
+    /// A model with a final softcap: the copy takes the post-softcap logits. `uncapped` is the
+    /// direct run of the same step without the cap.
+    fn check_softcap(rig: &Rig, uncapped: &RunOut) {
+        let cfg = &rig.cfg;
         // 3. Final softcap (`final_softcap = 30.0`): staged host-sampled decode must emit
         //    `Op::Linear -> Op::Softcap -> Op::Copy` in that exact order, preserve `graph_id`
         //    parity with direct placement, and copy the post-softcap logits bit-identically.
@@ -508,8 +521,8 @@ mod tests {
         let mut cfg_softcap = cfg.clone();
         cfg_softcap.final_softcap = SOFTCAP;
         for replay in [false, true] {
-            let sc_staged = run(&cfg_softcap, replay, false, false, &[1], 1);
-            let sc_direct = run(&cfg_softcap, replay, true, false, &[1], 1);
+            let sc_staged = rig.run(&cfg_softcap, replay, false, false, &[1], 1);
+            let sc_direct = rig.run(&cfg_softcap, replay, true, false, &[1], 1);
             assert_eq!(sc_staged.graphs.len(), 1);
             assert!(
                 has_trailing_softcap_logits_copy(&sc_staged.graphs[0], SOFTCAP),
@@ -545,10 +558,30 @@ mod tests {
             );
             assert_ne!(
                 bits(sc_copied),
-                bits(&ro_direct.tail_row),
+                bits(&uncapped.tail_row),
                 "replay={replay}: softcap must actually transform logits so post-softcap copy is proven"
             );
         }
+    }
+
+    /// Pure unit test (no GPU): the decode graph appends a trailing `Op::Copy` from the LM head's
+    /// output into a host-visible Output tensor when staged and host-sampled (on both the
+    /// per-token and record-once decode replay paths), omits it when direct, GPU-sampled, or on a
+    /// non-frontier prompt-feed step, and produces bit-identical tokens and logits with zero
+    /// standalone copies on host-sampled steps.
+    #[test]
+    fn decode_graph_copies_staged_host_sampled_logits_in_graph() {
+        let tmp = TempGguf::write("logits-in-graph-copy", &tiny_llama());
+        let g = Gguf::open(tmp.path()).expect("open synthetic GGUF");
+        let cfg = crate::Config::from_gguf(&g).expect("synthetic config");
+        let rig = Rig {
+            g,
+            cfg,
+            embd: OnceLock::new(),
+        };
+        check_per_token(&rig);
+        let ro_direct = check_replay(&rig);
+        check_softcap(&rig, &ro_direct);
     }
 
     const PROMPT: &str = "The quick brown fox jumps over the lazy dog, and then it";

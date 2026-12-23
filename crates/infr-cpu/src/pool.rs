@@ -126,11 +126,10 @@ pub(crate) struct SpinPool {
     ///
     /// Two measured failure modes bound the budget: too LONG and the spinning workers' SMT
     /// siblings throttle the op loop's SERIAL bookkeeping between pool ops (per-op profile:
-    /// RmsNorm/Add more than DOUBLED; DG exec 2.87 → 3.18s at a fixed 32k) — rayon's MoeFfn itself
-    /// was unharmed once a pause mechanism parked waiters for it (both since removed with the rayon
-    /// sections themselves — phase 3 staged MoeFfn onto this pool). Too SHORT and dense prefill pays
-    /// a worker wake per op (qwen3 pp512 404 → 356 t/s at a fixed 1k). The adaptive budget collapses
-    /// after a park and regrows on jobs arriving mid-spin, so the ceiling can be generous.
+    /// RmsNorm/Add more than DOUBLED; DG exec 2.87 → 3.18s at a fixed 32k). Too SHORT and dense
+    /// prefill pays a worker wake per op (qwen3 pp512 404 → 356 t/s at a fixed 1k). The adaptive
+    /// budget collapses after a park and regrows on jobs arriving mid-spin, so the ceiling can be
+    /// generous.
     ///
     /// A FIELD, not a `OnceLock` memo: the value comes off the backend's `Config`, so a per-call
     /// read would be a `getenv`-shaped cost on the wait loop and a memo would pin the first pool's

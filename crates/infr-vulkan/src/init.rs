@@ -4,21 +4,25 @@ use super::*;
 
 mod banner;
 mod capabilities;
+mod cleanup;
 mod coopmat;
 mod device;
 mod extensions;
 mod features;
 mod post_open;
 mod properties;
+mod select;
 
 use banner::*;
 use capabilities::*;
+use cleanup::*;
 use coopmat::*;
 use device::*;
 use extensions::*;
 use features::*;
 use post_open::*;
 use properties::*;
+use select::*;
 
 /// Device features the kernels rely on with no fallback: `shaderInt8` for the int8 arithmetic in
 /// the quantized kernels, and `computeFullSubgroups` for the `REQUIRE_FULL_SUBGROUPS` flag every
@@ -125,6 +129,9 @@ impl VulkanBackend {
             .map_err(|e| be(e.to_string()))
     }
 
+    /// The constructor behind every other. It stays long: the phases are functions of their own,
+    /// and what is left takes their results apart and fills [`Capabilities`] and the shared state
+    /// from nearly all of them, which no step with few inputs separates.
     fn new_selected(explicit_index: Option<usize>, cfg: Arc<Config>) -> Result<Self> {
         // Apple: the Vulkan backend is DELIBERATELY unsupported (the only Vulkan on Apple is
         // MoltenVK, which lacks features this backend depends on — e.g. `bufferDeviceAddress` for
@@ -145,45 +152,6 @@ impl VulkanBackend {
         // ── instance: the process's, shared (see `SharedVk`) ───────────────────
         let SharedVk { entry, instance } = shared_vk()?;
 
-        // RAII cleanup for the partially-built device. `ash::Device` has NO `Drop` (only
-        // `VulkanShared::Drop` frees it), so every `Err`/`?` return below `create_device` would
-        // otherwise leak the `VkDevice`, command pool, and `VkPipelineCache` (and leave the
-        // `.seeded.*` wipe tripwire armed) for the whole process life. That is a RECOVERABLE path
-        // (the seam catches the `Err` and falls back to CPU), so the leak is permanent per launch:
-        // the subgroup-32 rejection, the `INFR_SUBMIT_DISPATCHES` env guard, `!has_bda`, a failed
-        // `create_command_pool`, allocator build, or `GpuWait::new` all return here. The instance
-        // is the process's and is never destroyed here. Holds independent handle CLONES (ash
-        // handles are trivially copyable and their `Drop` is a no-op), so the success path — which
-        // transfers `pcache` out and DISARMS this just before the originals move into
-        // `VulkanShared` — never double-frees.
-        struct DeviceCleanup {
-            device: Option<ash::Device>,
-            pool: vk::CommandPool,
-            pipeline_cache: vk::PipelineCache,
-            pcache: Option<crate::pcache::PcachePersist>,
-            armed: bool,
-        }
-        impl Drop for DeviceCleanup {
-            fn drop(&mut self) {
-                if !self.armed {
-                    return;
-                }
-                if let Some(pc) = &self.pcache {
-                    pc.disarm();
-                }
-                if let Some(device) = &self.device {
-                    unsafe {
-                        if self.pipeline_cache != vk::PipelineCache::null() {
-                            device.destroy_pipeline_cache(self.pipeline_cache, None);
-                        }
-                        if self.pool != vk::CommandPool::null() {
-                            device.destroy_command_pool(self.pool, None);
-                        }
-                        device.destroy_device(None);
-                    }
-                }
-            }
-        }
         let mut cleanup = DeviceCleanup {
             device: None,
             pool: vk::CommandPool::null(),
@@ -192,58 +160,7 @@ impl VulkanBackend {
             armed: true,
         };
 
-        // ── physical device: `INFR_DEV` if set, else prefer discrete ──────────
-        // `INFR_DEV=VulkanN` (set by the CLI's `--dev`) names the Nth GPU of the process's device
-        // snapshot: its first listing, one entry per physical GPU and none for a CPU device (see
-        // `physical_devices`), meant to match llama.cpp's `--dev VulkanN` naming so the two tools
-        // address the same GPU on a multi-GPU box. Unset => the snapshot's first DISCRETE_GPU,
-        // else its device 0. Either way the device is found again by UUID in today's listing.
-        //
-        // An out-of-range / unparseable INFR_DEV is a hard error, NOT a fallback: silently running
-        // on a different GPU than the one asked for produces numbers that look plausible and are
-        // wrong, which is far worse than refusing to start. So is a snapshot GPU that is gone,
-        // even when nothing at all is listed now (see `pick_device`).
-        let (pdevices, ids) = Self::physical_devices(instance)?;
-
-        // Make enumeration VISIBLE (the campaign asked for it): one line per physical device at
-        // init — index (the `VulkanN` / `INFR_DEV` / `new_on` handle), name, class, device-local
-        // heap. Silent-picking one GPU on a multi-GPU box is exactly what hid device selection.
-        let snapshot = device_snapshot_cell();
-        for (i, pos) in snapshot_positions(device_snapshot(snapshot, &ids), &ids) {
-            let (pd, name) = (pdevices[pos], &ids[pos].name);
-            let p = unsafe { instance.get_physical_device_properties(pd) };
-            let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
-            let dev_local: u64 = (0..mp.memory_heap_count as usize)
-                .filter(|&h| {
-                    mp.memory_heaps[h]
-                        .flags
-                        .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-                })
-                .map(|h| mp.memory_heaps[h].size)
-                .sum();
-            tracing::info!(
-                "[infr] vulkan device Vulkan{i}: {name} ({}, {})",
-                device_type_str(p.device_type),
-                fmt_bytes(dev_local),
-            );
-        }
-
-        // Explicit index (`new_on`) wins outright and bypasses the env/discrete rule — the
-        // multi-device path.
-        let (picked, pos) =
-            Self::pick_device(snapshot, &ids, explicit_index, cfg.device.dev.as_deref())?;
-        let physical_device = pdevices[pos];
-
-        // Fetched once: the selection log, the queue-family choice and the timestamp period all
-        // read the same properties.
-        let dev_props = unsafe { instance.get_physical_device_properties(physical_device) };
-
-        // Selection log: which of the enumerated devices this backend actually bound.
-        tracing::info!(
-            "[infr] vulkan: selected Vulkan{picked}={} ({})",
-            ids[pos].name,
-            device_type_str(dev_props.device_type),
-        );
+        let (physical_device, dev_props) = select_physical_device(instance, explicit_index, &cfg)?;
 
         // ── probe device extensions ────────────────────────────────────────────
         let avail_exts = unsafe { instance.enumerate_device_extension_properties(physical_device) }
@@ -337,57 +254,9 @@ impl VulkanBackend {
             coopmat_f8,
         );
 
-        // ── compute queue family ───────────────────────────────────────────────
-        // `queue.family` (see `tuning::families`) decides between a COMPUTE-only family and the
-        // universal one; `pick_queue_family` holds the rule, including the refusal of a family
-        // that writes no timestamps.
-        let qf_props =
-            unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
-        let (queue_family_index, queue_outcome) =
-            Self::pick_queue_family(&qf_props, tuned.queue_family)
-                .ok_or_else(|| be("no compute queue family found"))?;
-        let chosen_family = &qf_props[queue_family_index as usize];
-        // One line for the log and for `infr tune show`: the family, and why it was picked.
-        let queue_note = format!(
-            "queue family {queue_family_index} ({}, timestampValidBits {}): {}",
-            if chosen_family.queue_flags.contains(vk::QueueFlags::GRAPHICS) {
-                "universal: graphics and compute"
-            } else {
-                "compute-only"
-            },
-            chosen_family.timestamp_valid_bits,
-            queue_outcome.reason()
-        );
-        let queue_setting = tuned.queue_family.name();
-        if queue_outcome.warns(tuned.queue_family) {
-            tracing::warn!("[infr] vulkan: queue.family = {queue_setting}, picked {queue_note}");
-        } else {
-            tracing::info!("[infr] vulkan: queue.family = {queue_setting}, picked {queue_note}");
-        }
-        tuning_report.note("queue.family", &format!("picked {queue_note}"));
-        // `memory.wddm_budget_pct` caps only a Windows discrete device (`ceiling_kind`); say so
-        // where nothing reads it, so `infr tune show` does not print a value that does nothing.
-        if !cfg!(windows) {
-            tuning_report.note("memory.wddm_budget_pct", "unread: this is not Windows");
-        } else if integrated {
-            tuning_report.note(
-                "memory.wddm_budget_pct",
-                "unread: the device has unified memory",
-            );
-        }
-        // `memory.retain_mib` keeps empty blocks the guard sees only through a live budget: without
-        // one it charges allocations from `device_used`, which a kept block is not in, so the pool
-        // keeps none beyond a type's last (`pool::BlockSizing::from_tuning`).
-        if !has_mem_budget {
-            if tuned.retain_mib > 0 {
-                tracing::warn!(
-                    "[infr] vulkan: memory.retain_mib = {} is ignored: the device reports no \
-                     VK_EXT_memory_budget, so the guard could not see the blocks it keeps",
-                    tuned.retain_mib
-                );
-            }
-            tuning_report.note("memory.retain_mib", "forced to 0: no VK_EXT_memory_budget");
-        }
+        let (queue_family_index, chosen_family) =
+            choose_queue_family(instance, physical_device, &tuned, &mut tuning_report)?;
+        note_memory_params(&tuned, &mut tuning_report, integrated, has_mem_budget);
         // Per-segment GPU timing for the submit splitter (`ForwardClock`): usable only when the
         // chosen queue family writes timestamps at all.
         let segment_ts_bits = chosen_family.timestamp_valid_bits;

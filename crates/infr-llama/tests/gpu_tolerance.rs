@@ -215,7 +215,7 @@ fn f32_emulation() -> Result<infr_cpu::emulation::Emulation, infr_cpu::emulation
 /// `not_exercised`.
 #[test]
 fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
-    use infr_core::precision::{Act, OpRole, Phase, PrecisionReport, Round, Untagged};
+    use infr_core::precision::{Act, Phase, PrecisionReport, Round};
     use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
     use infr_llama::tolerance::gate::{self, Comparison, GateMode};
     use infr_llama::tolerance::shadow::ShadowRunStatus;
@@ -407,11 +407,26 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         eval_yarn_mixed.bound_failures
     );
 
-    // 5. Emulated gating: a run with precision reported whose emulation is refused on every prompt
+    check_refused_prompts(&cmp_emu_pass, &runs);
+}
+
+/// How emulated gating judges a prompt it could not emulate: a refused or conflicted prompt is
+/// recorded as not exercised while enough others are scored, but a run with no emulated prompt and
+/// a broken report both fail.
+fn check_refused_prompts(
+    cmp_emu_pass: &infr_llama::tolerance::gate::Comparison,
+    runs: &[(&str, infr_llama::tolerance::PathClass)],
+) {
+    use infr_core::precision::{Act, OpRole, Phase, PrecisionReport, Untagged};
+    use infr_cpu::emulation::Emulation;
+    use infr_llama::tolerance::gate;
+    let clean_f32_report = f32_report();
+
+    // 1. Emulated gating: a run with precision reported whose emulation is refused on every prompt
     //    FAILS, while a Metal-like run (`precision: None`) gracefully records `not_exercised`.
     let eval_yarn_refused = gate::evaluate_with_emulation(
-        &cmp_emu_pass,
-        &runs,
+        cmp_emu_pass,
+        runs,
         |_, _, _, _| {},
         |_, _, g| g.precision = Some(clean_f32_report.clone()),
         Emulation::from_report,
@@ -428,8 +443,8 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
     );
 
     let eval_yarn_metal = gate::evaluate_with_emulation(
-        &cmp_emu_pass,
-        &runs,
+        cmp_emu_pass,
+        runs,
         |_, _, _, _| {},
         |_, _, g| g.precision = None,
         Emulation::from_report,
@@ -450,7 +465,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         eval_yarn_metal.not_exercised
     );
 
-    // 6. Emulated gating, partial NotEmulated:
+    // 2. Emulated gating, partial NotEmulated:
     //    (a) 1 conflicted prompt + 2 emulated passing prompts (clearing MIN_TOP1_SCORED) PASSES
     //        and records the conflicted prompt in `not_exercised`.
     let conflicted_report = PrecisionReport::from_tags(
@@ -464,8 +479,8 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
     );
     assert!(!conflicted_report.prefill.conflicts.is_empty());
     let eval_yarn_partial_conflict = gate::evaluate_with_emulation(
-        &cmp_emu_pass,
-        &runs,
+        cmp_emu_pass,
+        runs,
         |_, _, _, _| {},
         |pi, _, g| {
             g.precision = Some(if pi == 0 {
@@ -514,8 +529,8 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         &[],
     );
     let eval_yarn_untagged = gate::evaluate_with_emulation(
-        &cmp_emu_pass,
-        &runs,
+        cmp_emu_pass,
+        runs,
         |_, _, _, _| {},
         |pi, _, g| {
             g.precision = Some(if pi == 0 {

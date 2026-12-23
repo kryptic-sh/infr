@@ -47,6 +47,124 @@ fn synth_q2(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     out
 }
 
+/// Where the gate and down expert banks live for one run.
+enum Banks {
+    Paged {
+        gate: Box<GpuPager>,
+        down: Box<GpuPager>,
+    },
+    Resident {
+        gate: Box<dyn infr_core::backend::Buffer>,
+        down: Box<dyn infr_core::backend::Buffer>,
+    },
+}
+
+/// The expert banks as the run binds them: paged, with eviction before the dispatch, or resident.
+fn make_banks(
+    be: &VulkanBackend,
+    paged: Option<(usize, bool)>,
+    counts_host: &[u32],
+    gate_banks: &[Vec<u8>],
+    down_banks: &[Vec<u8>],
+) -> Banks {
+    if let Some((slots, _)) = paged {
+        let n_expert = gate_banks.len();
+        let gate_sb = gate_banks[0].len();
+        let down_sb = down_banks[0].len();
+        let mut gp = GpuPager::new(be, n_expert, slots, gate_sb).unwrap();
+        let mut dp = GpuPager::new(be, n_expert, slots, down_sb).unwrap();
+        let staging = be
+            .alloc_uninit(gate_sb.max(down_sb), BufferUsage::Staging)
+            .unwrap();
+        // Warm with experts 0..slots, then make ALL routed experts resident (evicts the LRU).
+        for pre in 0..slots as u32 {
+            gp.ensure_resident(be, staging.as_ref(), pre, &gate_banks[pre as usize])
+                .unwrap();
+            dp.ensure_resident(be, staging.as_ref(), pre, &down_banks[pre as usize])
+                .unwrap();
+        }
+        for e in 0..n_expert as u32 {
+            if counts_host[e as usize] > 0 {
+                gp.ensure_resident(be, staging.as_ref(), e, &gate_banks[e as usize])
+                    .unwrap();
+                dp.ensure_resident(be, staging.as_ref(), e, &down_banks[e as usize])
+                    .unwrap();
+            }
+        }
+        gp.flush_lut(be).unwrap();
+        dp.flush_lut(be).unwrap();
+        Banks::Paged {
+            gate: Box::new(gp),
+            down: Box::new(dp),
+        }
+    } else {
+        let cat = |banks: &[Vec<u8>]| {
+            let flat: Vec<u8> = banks.concat();
+            let padded = pad_to_u32_align(&flat);
+            let b = be.alloc(padded.len(), BufferUsage::Weights).unwrap();
+            be.upload(b.as_ref(), &padded).unwrap();
+            b
+        };
+        Banks::Resident {
+            gate: cat(gate_banks),
+            down: cat(down_banks),
+        }
+    }
+}
+
+/// The first `n_pairs` rows of the GPU's quantized activations (`codes` and their per-32 f16
+/// `scales`, `npad` rows allocated), dequantized on the host.
+fn dequantize_downloaded(
+    be: &VulkanBackend,
+    codes: &dyn infr_core::backend::Buffer,
+    scales: &dyn infr_core::backend::Buffer,
+    width: usize,
+    npad: usize,
+    n_pairs: usize,
+) -> Vec<f32> {
+    let mut cb = vec![0u8; npad * width];
+    be.download(codes, &mut cb).unwrap();
+    let mut sb = vec![0u8; npad * (width / 32) * 2];
+    be.download(scales, &mut sb).unwrap();
+    (0..n_pairs * width)
+        .map(|i| {
+            let (r, c) = (i / width, i % width);
+            let si = (r * (width / 32) + c / 32) * 2;
+            let d = half::f16::from_le_bytes([sb[si], sb[si + 1]]).to_f32();
+            (cb[r * width + c] as i8 as f32) * d
+        })
+        .collect()
+}
+
+/// The first output's `len` elements, after holding the other outputs of the same dispatch to
+/// its bits over the first `used`.
+fn same_gate_outputs(
+    be: &VulkanBackend,
+    gbufs: &[Box<dyn infr_core::backend::Buffer>],
+    len: usize,
+    used: usize,
+    label: &str,
+) -> Vec<f32> {
+    let dl = |b: &dyn infr_core::backend::Buffer| -> Vec<f32> {
+        let mut v = vec![0f32; len];
+        be.download(b, bytemuck::cast_slice_mut(&mut v)).unwrap();
+        v
+    };
+    let g_out = dl(gbufs[0].as_ref());
+    for (rep, gb) in gbufs.iter().enumerate().skip(1) {
+        let other = dl(gb.as_ref());
+        for i in 0..used {
+            assert!(
+                g_out[i].to_bits() == other[i].to_bits(),
+                "{label}: gate GEMM nondeterministic at {i} (rep {rep}): {} vs {}",
+                g_out[i],
+                other[i]
+            );
+        }
+    }
+    g_out
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per input the case varies"
@@ -121,49 +239,7 @@ fn run_config(
         .unwrap();
     let ybuf = be.alloc(npad * k * 4, BufferUsage::Activations).unwrap();
 
-    let mut gate_pager = None;
-    let mut down_pager = None;
-    let mut gate_res = None;
-    let mut down_res = None;
-    if let Some((slots, _)) = paged {
-        let (block_elems, block_bytes) = infr_gguf::block_layout(dt);
-        let gate_sb = gate_stride / block_elems * block_bytes;
-        let down_sb = down_stride / block_elems * block_bytes;
-        let mut gp = GpuPager::new(be, n_expert, slots, gate_sb).unwrap();
-        let mut dp = GpuPager::new(be, n_expert, slots, down_sb).unwrap();
-        let staging = be
-            .alloc_uninit(gate_sb.max(down_sb), BufferUsage::Staging)
-            .unwrap();
-        // Warm with experts 0..slots, then make ALL routed experts resident (evicts the LRU).
-        for pre in 0..slots as u32 {
-            gp.ensure_resident(be, staging.as_ref(), pre, &gate_banks[pre as usize])
-                .unwrap();
-            dp.ensure_resident(be, staging.as_ref(), pre, &down_banks[pre as usize])
-                .unwrap();
-        }
-        for e in 0..n_expert as u32 {
-            if counts_host[e as usize] > 0 {
-                gp.ensure_resident(be, staging.as_ref(), e, &gate_banks[e as usize])
-                    .unwrap();
-                dp.ensure_resident(be, staging.as_ref(), e, &down_banks[e as usize])
-                    .unwrap();
-            }
-        }
-        gp.flush_lut(be).unwrap();
-        dp.flush_lut(be).unwrap();
-        gate_pager = Some(gp);
-        down_pager = Some(dp);
-    } else {
-        let cat = |banks: &[Vec<u8>]| {
-            let flat: Vec<u8> = banks.concat();
-            let padded = pad_to_u32_align(&flat);
-            let b = be.alloc(padded.len(), BufferUsage::Weights).unwrap();
-            be.upload(b.as_ref(), &padded).unwrap();
-            b
-        };
-        gate_res = Some(cat(&gate_banks));
-        down_res = Some(cat(&down_banks));
-    }
+    let banks = make_banks(be, paged, counts_host, &gate_banks, &down_banks);
 
     let rec = be.recorder().unwrap();
     rec.quant_q8(
@@ -175,8 +251,8 @@ fn run_config(
         k,
     );
     for gbuf in &gbufs {
-        match (&gate_pager, &gate_res) {
-            (Some(gp), _) => rec.matmul_mmq_experts_paged(
+        match &banks {
+            Banks::Paged { gate: gp, .. } => rec.matmul_mmq_experts_paged(
                 dt,
                 "expert_gateup",
                 qa.as_ref(),
@@ -195,7 +271,7 @@ fn run_config(
                 n_expert,
                 1,
             ),
-            (_, Some(gr)) => rec.matmul_mmq_experts(
+            Banks::Resident { gate: gr, .. } => rec.matmul_mmq_experts(
                 dt,
                 "expert_gateup",
                 qa.as_ref(),
@@ -213,7 +289,6 @@ fn run_config(
                 n_expert,
                 1,
             ),
-            _ => unreachable!(),
         }
     }
     rec.quant_q8(
@@ -224,8 +299,8 @@ fn run_config(
         n_pairs,
         n,
     );
-    match (&down_pager, &down_res) {
-        (Some(dp), _) => rec.matmul_mmq_experts_paged(
+    match &banks {
+        Banks::Paged { down: dp, .. } => rec.matmul_mmq_experts_paged(
             dt,
             "expert_down",
             dqa.as_ref(),
@@ -244,7 +319,7 @@ fn run_config(
             n_expert,
             1,
         ),
-        (_, Some(dr)) => rec.matmul_mmq_experts(
+        Banks::Resident { down: dr, .. } => rec.matmul_mmq_experts(
             dt,
             "expert_down",
             dqa.as_ref(),
@@ -262,51 +337,18 @@ fn run_config(
             n_expert,
             1,
         ),
-        _ => unreachable!(),
     }
     rec.finish().unwrap();
 
-    // Same-dispatch determinism: the three gate outputs must be BITWISE identical.
-    let dl = |b: &dyn infr_core::backend::Buffer, len: usize| -> Vec<f32> {
-        let mut v = vec![0f32; len];
-        be.download(b, bytemuck::cast_slice_mut(&mut v)).unwrap();
-        v
-    };
-    let g_out = dl(gbufs[0].as_ref(), npad * n);
-    for (rep, gb) in gbufs.iter().enumerate().skip(1) {
-        let other = dl(gb.as_ref(), npad * n);
-        for i in 0..n_pairs * n {
-            assert!(
-                g_out[i].to_bits() == other[i].to_bits(),
-                "{label}: gate GEMM nondeterministic at {i} (rep {rep}): {} vs {}",
-                g_out[i],
-                other[i]
-            );
-        }
-    }
-    let y_out = dl(ybuf.as_ref(), npad * k);
+    let g_out = same_gate_outputs(be, &gbufs, npad * n, n_pairs * n, label);
+    let mut y_out = vec![0f32; npad * k];
+    be.download(ybuf.as_ref(), bytemuck::cast_slice_mut(&mut y_out))
+        .unwrap();
 
     // Download the GPU's ACTUAL quantized activations for both stages and dequantize on the host
     // — the reference shares the kernels' exact inputs (see moe_mmq_fp4_parity.rs's doc).
-    let deq_gpu = |codes: &dyn infr_core::backend::Buffer,
-                   scales: &dyn infr_core::backend::Buffer,
-                   width: usize|
-     -> Vec<f32> {
-        let mut cb = vec![0u8; npad * width];
-        be.download(codes, &mut cb).unwrap();
-        let mut sb = vec![0u8; npad * (width / 32) * 2];
-        be.download(scales, &mut sb).unwrap();
-        (0..n_pairs * width)
-            .map(|i| {
-                let (r, c) = (i / width, i % width);
-                let si = (r * (width / 32) + c / 32) * 2;
-                let d = half::f16::from_le_bytes([sb[si], sb[si + 1]]).to_f32();
-                (cb[r * width + c] as i8 as f32) * d
-            })
-            .collect()
-    };
-    let xq_gpu = deq_gpu(qa.as_ref(), qda.as_ref(), k);
-    let gq_gpu = deq_gpu(dqa.as_ref(), dda.as_ref(), n);
+    let xq_gpu = dequantize_downloaded(be, qa.as_ref(), qda.as_ref(), k, npad, n_pairs);
+    let gq_gpu = dequantize_downloaded(be, dqa.as_ref(), dda.as_ref(), n, npad, n_pairs);
 
     let mut want_g = vec![0f32; n_pairs * n];
     for e in 0..n_expert {
@@ -348,7 +390,7 @@ fn run_config(
             }
         }
     }
-    if let (Some(gp), Some((_, expect_evict))) = (&gate_pager, paged) {
+    if let (Banks::Paged { gate: gp, .. }, Some((_, expect_evict))) = (&banks, paged) {
         if expect_evict {
             assert!(
                 gp.stats().evictions > 0,

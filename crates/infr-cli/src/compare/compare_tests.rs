@@ -214,3 +214,16 @@ fn a_bad_turn_is_refused_before_the_model_is_resolved() {
     .expect_err("a bad --turn");
     assert!(err.to_string().contains("--turn"), "{err}");
 }
+
+/// Only the file name changes: a directory named after `llama-bench` stays as it is.
+#[test]
+fn llama_cli_sits_beside_llama_bench() {
+    let mut mb = bench_harness("infr".into(), Vec::new());
+    mb.llama_bench = "/x/llama-bench-build/llama-bench.exe".into();
+    assert_eq!(
+        mb.llama_cli_path(),
+        Path::new("/x/llama-bench-build/llama-cli.exe")
+    );
+    mb.llama_bench = "bench".into();
+    assert_eq!(mb.llama_cli_path(), Path::new("llama-cli"));
+}

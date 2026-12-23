@@ -53,11 +53,13 @@ impl ModelBench {
     /// derive its path from `--llama-bench` instead of adding a second CLI flag: replace the
     /// binary name when `llama_bench` names it explicitly, else assume it's on `PATH` like the
     /// `llama-bench` default is.
-    fn llama_cli_path(&self) -> String {
-        if self.llama_bench.contains("llama-bench") {
-            self.llama_bench.replace("llama-bench", "llama-cli")
-        } else {
-            "llama-cli".to_string()
+    pub(super) fn llama_cli_path(&self) -> PathBuf {
+        let bench = Path::new(&self.llama_bench);
+        match bench.file_name().and_then(|name| name.to_str()) {
+            Some(name) if name.contains("llama-bench") => {
+                bench.with_file_name(name.replace("llama-bench", "llama-cli"))
+            }
+            _ => PathBuf::from("llama-cli"),
         }
     }
 
@@ -83,7 +85,7 @@ impl ModelBench {
             let out = match out {
                 Ok(out) => out,
                 Err(e) => {
-                    tracing::warn!("running `{cli}`: {e}");
+                    tracing::warn!("running `{}`: {e}", cli.display());
                     return None;
                 }
             };

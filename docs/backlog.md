@@ -2335,12 +2335,6 @@ beside the Bonsai fork.
 `PQ1_0`, `TQ1_0`, `TQ2_0` and `MXFP4` have no tolerance gate, so the comparison
 is their only check of kernel outputs on other drivers.
 
-### B-PAGED-GEMV-MULTI-ROW-TESTS — the paged expert GEMVs are tested at one row (2026-12-22)
-
-`linear_native_id_paged` and `linear_native_id_multi_paged` are tested at
-`rows = 1` only, while short turns on a paged MoE use 2 rows and up. Nothing
-refuses an `ids` or `y` buffer too short for the rows and slots asked for.
-
 ### B-NVFP4-RUN-DECODE — NVFP4 still decodes per element (2026-12-22)
 
 `native_decode.glsl`'s `FMT_NVFP4` has no `dqblk`, so it loops `dq()`. A run

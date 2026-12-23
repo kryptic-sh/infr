@@ -708,6 +708,13 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         assert_native_k("linear_native_id_at", in_f);
+        if !self.bindings_fit(
+            "linear_native_id_at",
+            expert_gemv_needs(rows, in_f, out_f, ExpertSlots::One { slot }),
+            [ids, x, y],
+        ) {
+            return;
+        }
         self.label_gemv("gemv_id_streamed", rows, in_f, out_f);
         let (name, spv) =
             crate::kernels::native_id_build_spv(dtype).expect("native id streamed spv");
@@ -755,6 +762,13 @@ impl<'a> Recorder<'a> {
         rows: usize,
     ) {
         assert_native_k("linear_native_id_multi_at", in_f);
+        if !self.bindings_fit(
+            "linear_native_id_multi_at",
+            expert_gemv_needs(rows, in_f, out_f, ExpertSlots::All { n_used, x_per_slot }),
+            [ids, x, y],
+        ) {
+            return;
+        }
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -834,6 +848,15 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         assert_native_k("linear_native_id_paged", in_f);
+        let [ids_need, x_need, y_need] =
+            expert_gemv_needs(rows, in_f, out_f, ExpertSlots::One { slot });
+        if !self.bindings_fit(
+            "linear_native_id_paged",
+            [ids_need, x_need, y_need, expert_lut_need(lut_base)],
+            [ids, x, y, lut],
+        ) {
+            return;
+        }
         self.label_gemv("gemv_id_paged", rows, in_f, out_f);
         let name =
             crate::linear::native_id_paged_kernel_name(dtype).expect("native id paged kernel");
@@ -898,6 +921,15 @@ impl<'a> Recorder<'a> {
         rows: usize,
     ) {
         assert_native_k("linear_native_id_multi_paged", in_f);
+        let [ids_need, x_need, y_need] =
+            expert_gemv_needs(rows, in_f, out_f, ExpertSlots::All { n_used, x_per_slot });
+        if !self.bindings_fit(
+            "linear_native_id_multi_paged",
+            [ids_need, x_need, y_need, expert_lut_need(lut_base)],
+            [ids, x, y, lut],
+        ) {
+            return;
+        }
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());

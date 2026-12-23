@@ -743,6 +743,13 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         assert_native_k("linear_mmv_id_multi_q4k_at", in_f);
+        if !self.bindings_fit(
+            "linear_mmv_id_multi_q4k_at",
+            expert_mmv_needs(n_used, in_f, out_f),
+            [qa, dact, sact, ids, y],
+        ) {
+            return;
+        }
         let k = self.be.kernel(
             "native_mmv_id_q4k",
             crate::kernels::native_mmv_id_q4k_spv(),

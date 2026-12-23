@@ -1,8 +1,7 @@
 //! Checks and grid counts the `Recorder`'s dispatch sites share: the native-block K grid, the
 //! tiled GEMMs' workgroup counts and the splitting of rows into chunks.
 
-#[cfg(doc)]
-use super::Recorder;
+use super::*;
 
 // The limits the kernels' shared arrays are built with (`gen_shared_limits` in build/codegen.rs).
 include!(concat!(env!("OUT_DIR"), "/shared_limits.rs"));
@@ -151,6 +150,154 @@ pub fn kq_fma_grid_x(
         Ok(gx as u32)
     } else {
         Err(gx)
+    }
+}
+
+/// Which entries of `ids` an expert GEMV reads, and so how many rows of `x` and `y` there are.
+#[derive(Clone, Copy)]
+pub(super) enum ExpertSlots {
+    /// The one expert `ids[slot]`, for every row.
+    One { slot: usize },
+    /// `n_used` experts a row, `ids` being `[rows, n_used]` flat. `x` is one row of `in_f` for
+    /// each row, or for each of its experts with `x_per_slot`.
+    All { n_used: usize, x_per_slot: bool },
+}
+
+/// The bytes an expert GEMV on f32 activations reads or writes through `ids`, `x` and `y`, as
+/// `native_gemv_id.comp`, `native_gemv_id_multi.comp` and their variants index them.
+pub(super) fn expert_gemv_needs(
+    rows: usize,
+    in_f: usize,
+    out_f: usize,
+    slots: ExpertSlots,
+) -> [(&'static str, usize); 3] {
+    let (ids, x_rows, y_rows) = match slots {
+        ExpertSlots::One { slot } => (slot.saturating_add(1), rows, rows),
+        ExpertSlots::All { n_used, x_per_slot } => {
+            let pairs = rows.saturating_mul(n_used);
+            (pairs, if x_per_slot { pairs } else { rows }, pairs)
+        }
+    };
+    let f32s = |a: usize, b: usize| a.saturating_mul(b).saturating_mul(4);
+    [
+        ("ids", f32s(ids, 1)),
+        ("x", f32s(x_rows, in_f)),
+        ("y", f32s(y_rows, out_f)),
+    ]
+}
+
+/// What a paged expert GEMV's LUT must hold at least: the window starts at word `lut_base`, and
+/// how far past it the reads go is up to the expert ids, which only the GPU holds.
+pub(super) fn expert_lut_need(lut_base: usize) -> (&'static str, usize) {
+    ("lut", lut_base.saturating_add(1).saturating_mul(4))
+}
+
+/// The bytes `native_mmv_id_q4_k.comp` reads or writes, one row: the int8 activation and its two
+/// f16 figures a 32-element block, then `ids` and `y`.
+pub(super) fn expert_mmv_needs(
+    n_used: usize,
+    in_f: usize,
+    out_f: usize,
+) -> [(&'static str, usize); 5] {
+    let blocks = in_f / 32;
+    [
+        ("qa", in_f),
+        ("dact", blocks.saturating_mul(2)),
+        ("sact", blocks.saturating_mul(2)),
+        ("ids", n_used.saturating_mul(4)),
+        ("y", n_used.saturating_mul(out_f).saturating_mul(4)),
+    ]
+}
+
+/// Refuses a binding shorter than what its dispatch reads or writes. `have` holds the lengths in
+/// the order of `needs`.
+pub(super) fn check_binding_lens(
+    kernel: &str,
+    needs: &[(&'static str, usize)],
+    have: &[usize],
+) -> Result<()> {
+    debug_assert_eq!(needs.len(), have.len());
+    for (&(what, need), &have) in needs.iter().zip(have) {
+        if have < need {
+            return Err(be(format!(
+                "vulkan recorder: {kernel}: `{what}` holds {have} bytes and the dispatch takes {need}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl Recorder<'_> {
+    /// [`check_binding_lens`] while recording: `false` fails the recording, and the caller records
+    /// no dispatch. A buffer's length is the bytes it was allocated for, for a sub-range of an
+    /// arena block too, so a binding of the right size always passes.
+    pub(super) fn bindings_fit<const N: usize>(
+        &self,
+        kernel: &str,
+        needs: [(&'static str, usize); N],
+        bindings: [&dyn Buffer; N],
+    ) -> bool {
+        check_binding_lens(kernel, &needs, &bindings.map(|b| b.len_bytes()))
+            .map_err(|e| self.fail(e))
+            .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod expert_gemv_len_tests {
+    use super::{
+        check_binding_lens, expert_gemv_needs, expert_lut_need, expert_mmv_needs, ExpertSlots,
+    };
+
+    /// Exact lengths pass, and each binding one byte short is refused by name.
+    fn holds_each(needs: &[(&'static str, usize)], want: &[(&str, usize)]) {
+        assert_eq!(needs, want);
+        let exact: Vec<usize> = want.iter().map(|w| w.1).collect();
+        check_binding_lens("k", needs, &exact).expect("exact lengths");
+        for (i, (what, _)) in want.iter().enumerate() {
+            let mut have = exact.clone();
+            have[i] -= 1;
+            let e = check_binding_lens("k", needs, &have)
+                .expect_err(what)
+                .to_string();
+            assert!(e.contains(&format!("`{what}`")), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_short_binding_of_an_expert_gemv_is_refused() {
+        // Three rows, so a length counted for one row fails.
+        holds_each(
+            &expert_gemv_needs(3, 64, 8, ExpertSlots::One { slot: 1 }),
+            &[("ids", 8), ("x", 768), ("y", 96)],
+        );
+        let shared = ExpertSlots::All {
+            n_used: 2,
+            x_per_slot: false,
+        };
+        holds_each(
+            &expert_gemv_needs(3, 64, 8, shared),
+            &[("ids", 24), ("x", 768), ("y", 192)],
+        );
+        let per_slot = ExpertSlots::All {
+            n_used: 2,
+            x_per_slot: true,
+        };
+        holds_each(
+            &expert_gemv_needs(3, 64, 8, per_slot),
+            &[("ids", 24), ("x", 1536), ("y", 192)],
+        );
+        holds_each(&[expert_lut_need(5)], &[("lut", 24)]);
+        holds_each(
+            &expert_mmv_needs(2, 256, 8),
+            &[
+                ("qa", 256),
+                ("dact", 16),
+                ("sact", 16),
+                ("ids", 8),
+                ("y", 64),
+            ],
+        );
     }
 }
 

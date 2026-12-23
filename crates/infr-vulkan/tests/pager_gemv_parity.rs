@@ -51,6 +51,19 @@ fn host_gemv(w_dequant: &[f32], x: &[f32], in_f: usize, out_f: usize) -> Vec<f32
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn paged_gemv_matches_host_reference_under_eviction_churn() {
+    churn(1);
+}
+
+/// A short turn on a paged MoE runs the GEMV over several rows, each with its own activation.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_paged_gemv_of_several_rows_matches_host_reference_under_eviction_churn() {
+    for rows in [2, 3, 5] {
+        churn(rows);
+    }
+}
+
+fn churn(rows: usize) {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");
         return;
@@ -72,8 +85,10 @@ fn paged_gemv_matches_host_reference_under_eviction_churn() {
         .collect();
     let host_w: Vec<Vec<f32>> = banks.iter().map(|b| deq_q8(b)).collect();
 
-    let x: Vec<f32> = (0..in_f).map(|i| ((i % 17) as f32 - 8.0) * 0.05).collect();
-    let x_buf = be.alloc(in_f * 4, BufferUsage::Activations).unwrap();
+    let x: Vec<f32> = (0..rows * in_f)
+        .map(|i| ((i % 17) as f32 - 8.0) * 0.05)
+        .collect();
+    let x_buf = be.alloc(rows * in_f * 4, BufferUsage::Activations).unwrap();
     be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
 
     // 2 slots for 5 experts: every step past the first two is an eviction.
@@ -81,7 +96,9 @@ fn paged_gemv_matches_host_reference_under_eviction_churn() {
     let staging = be.alloc_uninit(stride_bytes, BufferUsage::Staging).unwrap();
 
     let ids_buf = be.alloc(4, BufferUsage::Activations).unwrap();
-    let y_buf = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+    let y_buf = be
+        .alloc(rows * out_f * 4, BufferUsage::Activations)
+        .unwrap();
 
     let seq = [0u32, 1, 2, 3, 4, 0, 2, 4, 1, 3, 0, 0, 4];
     for &eid in &seq {
@@ -107,23 +124,26 @@ fn paged_gemv_matches_host_reference_under_eviction_churn() {
             0,
             x_buf.as_ref(),
             y_buf.as_ref(),
-            1,
+            rows,
             in_f,
             out_f,
         );
         rec.finish().unwrap();
 
-        let mut out = vec![0u8; out_f * 4];
+        let mut out = vec![0u8; rows * out_f * 4];
         be.download(y_buf.as_ref(), &mut out).unwrap();
         let got: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&out).to_vec();
-        let want = host_gemv(&host_w[eid as usize], &x, in_f, out_f);
-        for o in 0..out_f {
-            assert!(
-                (got[o] - want[o]).abs() < 1e-3,
-                "expert {eid} out {o}: paged GEMV {} != host reference {} (seq step for id {eid})",
-                got[o],
-                want[o]
-            );
+        for (r, xr) in x.chunks(in_f).enumerate() {
+            let want = host_gemv(&host_w[eid as usize], xr, in_f, out_f);
+            for o in 0..out_f {
+                let g = got[r * out_f + o];
+                assert!(
+                    (g - want[o]).abs() < 1e-3,
+                    "rows {rows} row {r} expert {eid} out {o}: paged GEMV {g} != host reference {} \
+                     (seq step for id {eid})",
+                    want[o]
+                );
+            }
         }
     }
     let stats = pager.stats();

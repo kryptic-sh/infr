@@ -83,7 +83,8 @@ pub use binding::STORAGE_OFFSET_ALIGN;
 pub use checks::ATTN_SPLIT_MAX_HD;
 use checks::{
     assert_mrow_rows, assert_native_k, assert_residual_rows, assert_shared_limit,
-    assert_split_limits, expert_grid_x, nc_gemm_groups,
+    assert_split_limits, expert_gemv_needs, expert_grid_x, expert_lut_need, expert_mmv_needs,
+    nc_gemm_groups, ExpertSlots,
 };
 pub use checks::{
     kq_fma_grid_x, row_chunks, ATTN_FLASH_MAX_HD, ATTN_KV_MAX_HD, ATTN_MAX_CHUNKS,

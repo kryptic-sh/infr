@@ -181,3 +181,87 @@ fn multi_paged_gemv_chained_in_one_recorder_matches_host() {
     }
     println!("chained multi paged gemv OK: {got:?}");
 }
+
+/// The multi-slot kernel over several rows: `ids` is `[rows, n_used]`, every row routing its own
+/// experts, and `x` is either one row a token (gate and up) or one a `(row, slot)` pair (down).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_multi_paged_gemv_of_several_rows_matches_host() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let (in_f, out_f, n_expert, n_used) = (64usize, 4usize, 5usize, 3usize);
+    let stride_elems = in_f * out_f;
+    let stride_bytes = stride_elems / 32 * 34;
+    let banks: Vec<Vec<u8>> = (0..n_expert)
+        .map(|e| {
+            let w: Vec<f32> = (0..stride_elems)
+                .map(|i| (((i * 7 + e * 13) % 23) as f32 - 11.0) * 0.1)
+                .collect();
+            q8_0(&w)
+        })
+        .collect();
+    let host_w: Vec<Vec<f32>> = banks.iter().map(|b| deq_q8(b)).collect();
+
+    let mut pager = GpuPager::new(&be, n_expert, n_expert, stride_bytes).unwrap();
+    let staging = be.alloc_uninit(stride_bytes, BufferUsage::Staging).unwrap();
+    for (eid, bank) in banks.iter().enumerate() {
+        pager
+            .ensure_resident(&be, staging.as_ref(), eid as u32, bank)
+            .unwrap();
+    }
+    pager.flush_lut(&be).unwrap();
+
+    for (rows, x_per_slot) in [(2, false), (2, true), (5, false), (5, true)] {
+        let pairs = rows * n_used;
+        let ids: Vec<u32> = (0..pairs).map(|i| ((i * 2) % n_expert) as u32).collect();
+        let x_rows = if x_per_slot { pairs } else { rows };
+        let x: Vec<f32> = (0..x_rows * in_f)
+            .map(|i| ((i % 17) as f32 - 8.0) * 0.05)
+            .collect();
+        let ids_buf = be.alloc(pairs * 4, BufferUsage::Activations).unwrap();
+        be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&ids))
+            .unwrap();
+        let x_buf = be.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+        let y_buf = be
+            .alloc(pairs * out_f * 4, BufferUsage::Activations)
+            .unwrap();
+
+        let rec = be.recorder().unwrap();
+        rec.linear_native_id_multi_paged(
+            DType::Q8_0,
+            pager.arena_addr(),
+            pager.slot_bytes() as u32,
+            pager.lut_buffer(),
+            ids_buf.as_ref(),
+            n_used,
+            0,
+            x_buf.as_ref(),
+            x_per_slot,
+            y_buf.as_ref(),
+            in_f,
+            out_f,
+            rows,
+        );
+        rec.finish().unwrap();
+
+        let mut out = vec![0u8; pairs * out_f * 4];
+        be.download(y_buf.as_ref(), &mut out).unwrap();
+        let got: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&out).to_vec();
+        for (pair, &eid) in ids.iter().enumerate() {
+            let at = if x_per_slot { pair } else { pair / n_used };
+            let want = host_gemv(&host_w[eid as usize], &x[at * in_f..][..in_f], in_f, out_f);
+            for o in 0..out_f {
+                let g = got[pair * out_f + o];
+                assert!(
+                    (g - want[o]).abs() < 1e-3,
+                    "rows {rows} x_per_slot {x_per_slot} pair {pair} expert {eid} out {o}: \
+                     {g} != host reference {}",
+                    want[o]
+                );
+            }
+        }
+    }
+}

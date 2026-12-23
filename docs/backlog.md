@@ -14491,17 +14491,6 @@ and verify arms, the `mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the
 two `mmv` tiers at its end. Moving them onto the helper removes the drift risk
 of copies; it is a pure move, to land apart from any behaviour change.
 
-### B-KERNEL-BLOCK-SIZE-LITERALS — block sizes still written as literals beside `decode_spec` (2026-12-23)
-
-**Tag:** cleanup · cpu
-
-`infr-cpu`'s per-format modules under `kernels/`, `kernels/neon.rs` and
-`kernels/hi.rs` slice weight rows with each format's block size written in place
-(`b * 144`, `b * 210`, `s * 34`), and `kv_fmt_bytes` in `infr-core`'s
-`budget.rs` writes each KV format's block and byte counts, while
-`kv_bytes_per_elem` beside it reads `decode_spec::block_layout`. The work: read
-every one from `decode_spec`, without slowing the kernels.
-
 ### B-VULKAN-GEMM-ALIAS — `use kernels as gemm;` keeps the old module name (2026-12-23)
 
 **Tag:** cleanup · vulkan

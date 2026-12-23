@@ -79,7 +79,7 @@ impl Q4kDec {
             self.dmin.len() == nb
                 && self.sc.len() == nb
                 && self.m.len() == nb
-                && self.q4.len() == nb * 256,
+                && self.q4.len() == nb * Q4K_QK,
             "Q4kDec: not a decoded row"
         );
         nb
@@ -100,7 +100,7 @@ impl Q6kDec {
     pub(super) fn nb(&self) -> usize {
         let nb = self.d.len();
         assert!(
-            self.scales.len() == nb * 16 && self.q6.len() == nb * 256,
+            self.scales.len() == nb * 16 && self.q6.len() == nb * Q6K_QK,
             "Q6kDec: not a decoded row"
         );
         nb
@@ -119,7 +119,10 @@ impl Q5_0Dec {
     /// Its blocks; panics unless the codes hold that many.
     pub(super) fn nb(&self) -> usize {
         let nb = self.d.len();
-        assert!(self.codes.len() == nb * 32, "Q5_0Dec: not a decoded row");
+        assert!(
+            self.codes.len() == nb * Q5_0_QK,
+            "Q5_0Dec: not a decoded row"
+        );
         nb
     }
 }
@@ -172,7 +175,7 @@ impl<const CAP: bool> RowDots for Q8_0Rows<CAP> {
         a.bytes()
     }
     fn dec_bytes(&self) -> usize {
-        self.in_f + 4 * (self.in_f / 32)
+        self.in_f + 4 * (self.in_f / Q8_0_QK)
     }
     fn decode(&self, row: &[u8], dec: &mut Q8_0Dec) {
         q8_0_decode(row, self.in_f / 256, dec);
@@ -204,7 +207,7 @@ pub(crate) struct Q4kRows<const CAP: bool> {
 
 impl<const CAP: bool> Q4kRows<CAP> {
     pub(crate) fn new(in_f: usize) -> Option<Self> {
-        (in_f.is_multiple_of(256) && simd::avx2::<CAP>()).then_some(Self { in_f })
+        (in_f.is_multiple_of(Q4K_QK) && simd::avx2::<CAP>()).then_some(Self { in_f })
     }
 }
 
@@ -216,18 +219,18 @@ impl<const CAP: bool> RowDots for Q4kRows<CAP> {
     }
     fn dec_bytes(&self) -> usize {
         // Per super-block: d and dmin, eight scales and eight mins, 256 code bytes.
-        self.in_f / 256 * (8 + 64 + 256)
+        self.in_f / Q4K_QK * (8 + 64 + Q4K_QK)
     }
     fn decode(&self, row: &[u8], dec: &mut Q4kDec) {
         if simd::avx2::<CAP>() {
             // SAFETY: the check licenses AVX2.
-            return unsafe { q4k_decode_row(row, self.in_f / 256, dec) };
+            return unsafe { q4k_decode_row(row, self.in_f / Q4K_QK, dec) };
         }
         no_tier()
     }
     fn dot(&self, dec: &Q4kDec, acts: &[Q8], out: &mut [f32]) {
         assert_eq!(
-            dec.nb() * 256,
+            dec.nb() * Q4K_QK,
             self.in_f,
             "Q4kRows: row decoded for another width"
         );
@@ -254,7 +257,7 @@ pub(crate) struct Q6kRows<const CAP: bool> {
 
 impl<const CAP: bool> Q6kRows<CAP> {
     pub(crate) fn new(in_f: usize) -> Option<Self> {
-        (in_f.is_multiple_of(256) && simd::avx2::<CAP>()).then_some(Self { in_f })
+        (in_f.is_multiple_of(Q6K_QK) && simd::avx2::<CAP>()).then_some(Self { in_f })
     }
 }
 
@@ -266,21 +269,21 @@ impl<const CAP: bool> RowDots for Q6kRows<CAP> {
     }
     fn dec_bytes(&self) -> usize {
         // Per super-block: d, sixteen scales, 256 code bytes.
-        self.in_f / 256 * (4 + 16 + 256)
+        self.in_f / Q6K_QK * (4 + 16 + Q6K_QK)
     }
     fn decode(&self, row: &[u8], dec: &mut Q6kDec) {
         // SAFETY (both arms): the check licenses the tier.
         if simd::vnni::<CAP>() {
-            return unsafe { q6k_decode_vnni(row, self.in_f / 256, dec) };
+            return unsafe { q6k_decode_vnni(row, self.in_f / Q6K_QK, dec) };
         }
         if simd::avx2::<CAP>() {
-            return unsafe { q6k_decode_avx2(row, self.in_f / 256, dec) };
+            return unsafe { q6k_decode_avx2(row, self.in_f / Q6K_QK, dec) };
         }
         no_tier()
     }
     fn dot(&self, dec: &Q6kDec, acts: &[Q8], out: &mut [f32]) {
         assert_eq!(
-            dec.nb() * 256,
+            dec.nb() * Q6K_QK,
             self.in_f,
             "Q6kRows: row decoded for another width"
         );
@@ -304,7 +307,7 @@ pub(crate) struct Q5_0Rows<const CAP: bool> {
 
 impl<const CAP: bool> Q5_0Rows<CAP> {
     pub(crate) fn new(in_f: usize) -> Option<Self> {
-        (in_f.is_multiple_of(32) && simd::avx2::<CAP>()).then_some(Self { in_f })
+        (in_f.is_multiple_of(Q5_0_QK) && simd::avx2::<CAP>()).then_some(Self { in_f })
     }
 }
 
@@ -315,14 +318,14 @@ impl<const CAP: bool> RowDots for Q5_0Rows<CAP> {
         a.bytes()
     }
     fn dec_bytes(&self) -> usize {
-        self.in_f + 4 * (self.in_f / 32)
+        self.in_f + 4 * (self.in_f / Q5_0_QK)
     }
     fn decode(&self, row: &[u8], dec: &mut Q5_0Dec) {
-        q5_0_expand_codes(row, self.in_f / 32, dec);
+        q5_0_expand_codes(row, self.in_f / Q5_0_QK, dec);
     }
     fn dot(&self, dec: &Q5_0Dec, acts: &[Q8x32], out: &mut [f32]) {
         assert_eq!(
-            dec.nb() * 32,
+            dec.nb() * Q5_0_QK,
             self.in_f,
             "Q5_0Rows: row decoded for another width"
         );

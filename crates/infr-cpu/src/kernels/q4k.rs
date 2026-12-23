@@ -9,7 +9,11 @@ use super::*;
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q4k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
-    debug_assert_eq!(in_f % 256, 0, "vec_dot_q4k: in_f must be a multiple of 256");
+    debug_assert_eq!(
+        in_f % Q4K_QK,
+        0,
+        "vec_dot_q4k: in_f must be a multiple of 256"
+    );
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAP>() {
@@ -32,15 +36,15 @@ pub(crate) fn vec_dot_q4k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_q4k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
-    let nb = in_f / 256;
+    let nb = in_f / Q4K_QK;
     let mut sumf = 0f32;
     for b in 0..nb {
-        let blk = &row[b * 144..b * 144 + 144];
-        let d = rdf16(&blk[0..2]);
-        let dmin = rdf16(&blk[2..4]);
+        let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        let d = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+        let dmin = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
         let scales = &blk[4..16];
-        let qs = &blk[16..144];
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let qs = &blk[16..Q4K_BYTES];
+        let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
         let (mut sd, mut sm) = (0i32, 0i32);
         for s in 0..8usize {
             let (sc, m) = k4(s, scales);
@@ -75,17 +79,17 @@ pub(super) fn vec_dot_q4k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_q4k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
-    let nb = in_f / 256;
+    let nb = in_f / Q4K_QK;
     let mut sumf = 0f32;
     let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones = _mm256_set1_epi16(1i16);
     for b in 0..nb {
-        let blk = &row[b * 144..b * 144 + 144];
-        let d = rdf16(&blk[0..2]);
-        let dmin = rdf16(&blk[2..4]);
+        let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        let d = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+        let dmin = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
         let scales = &blk[4..16];
-        let qs = &blk[16..144];
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let qs = &blk[16..Q4K_BYTES];
+        let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
         let (mut sd, mut sm) = (0i32, 0i32);
         for s in 0..8usize {
             let (sc, m) = k4(s, scales);
@@ -154,12 +158,12 @@ pub(super) fn k4_all(scales: &[u8]) -> (u64, u64) {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_q4k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
-    let nb = in_f / 256;
+    let nb = in_f / Q4K_QK;
     assert!(
-        row.len() >= nb * 144,
+        row.len() >= nb * Q4K_BYTES,
         "vec_dot_q4k: row shorter than {nb} blocks"
     );
-    assert!(q8.qs.len() >= nb * 256 && q8.bsums.len() >= nb * 8 && q8.d.len() >= nb);
+    assert!(q8.qs.len() >= nb * Q4K_QK && q8.bsums.len() >= nb * 8 && q8.d.len() >= nb);
     let mut sumf = 0f32;
     let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
     // i16 lanes 0..16 pick scale 2k, lanes 16..32 scale 2k + 1: the zmm halves' sub-blocks.
@@ -170,12 +174,12 @@ pub(super) unsafe fn vec_dot_q4k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
         )
     });
     for b in 0..nb {
-        let blk = &row[b * 144..b * 144 + 144];
-        let d = rdf16(&blk[0..2]);
-        let dmin = rdf16(&blk[2..4]);
+        let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        let d = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+        let dmin = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
         let scales = &blk[4..16];
-        let qs = &blk[16..144];
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let qs = &blk[16..Q4K_BYTES];
+        let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
         let (sc8, m8) = k4_all(scales);
         let sc_v = _mm512_castsi128_si512(_mm_cvtepu8_epi16(_mm_cvtsi64_si128(sc8 as i64)));
         let sm = hadd_i32_ymm(_mm256_mullo_epi32(
@@ -201,21 +205,21 @@ pub(super) unsafe fn vec_dot_q4k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_q4k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / Q4K_QK;
 
     // Decode weight row once: per-block d/dmin/sc/m, expanded nibbles (0–15).
     let mut d_arr = vec![0f32; nb];
     let mut dmin_arr = vec![0f32; nb];
     let mut sc_arr = vec![0u32; nb * 8];
     let mut m_arr = vec![0u32; nb * 8];
-    let mut q4_flat = vec![0u8; nb * 256]; // one byte per element, value 0–15
+    let mut q4_flat = vec![0u8; nb * Q4K_QK]; // one byte per element, value 0–15
 
     for b in 0..nb {
-        let blk = &row[b * 144..b * 144 + 144];
-        d_arr[b] = rdf16(&blk[0..2]);
-        dmin_arr[b] = rdf16(&blk[2..4]);
+        let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        d_arr[b] = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+        dmin_arr[b] = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
         let scales = &blk[4..16];
-        let qs = &blk[16..144];
+        let qs = &blk[16..Q4K_BYTES];
         for s in 0..8usize {
             let (sc, mv) = k4(s, scales);
             sc_arr[b * 8 + s] = sc;
@@ -223,7 +227,7 @@ pub(super) fn vec_dot_q4k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out:
             let hi = s % 2 == 1;
             let half = s / 2;
             let qbyte = &qs[half * 32..half * 32 + 32];
-            let flat = &mut q4_flat[b * 256 + s * 32..b * 256 + s * 32 + 32];
+            let flat = &mut q4_flat[b * Q4K_QK + s * 32..b * Q4K_QK + s * 32 + 32];
             for l in 0..32 {
                 flat[l] = if hi { qbyte[l] >> 4 } else { qbyte[l] & 0xF };
             }
@@ -238,8 +242,8 @@ pub(super) fn vec_dot_q4k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out:
             let (mut sd, mut sm) = (0i32, 0i32);
             for s in 0..8usize {
                 let mut iprod = 0i32;
-                let fb = &q4_flat[b * 256 + s * 32..b * 256 + s * 32 + 32];
-                let q8b = &q8.qs[b * 256 + s * 32..b * 256 + s * 32 + 32];
+                let fb = &q4_flat[b * Q4K_QK + s * 32..b * Q4K_QK + s * 32 + 32];
+                let q8b = &q8.qs[b * Q4K_QK + s * 32..b * Q4K_QK + s * 32 + 32];
                 for l in 0..32 {
                     iprod += fb[l] as i32 * q8b[l] as i32;
                 }
@@ -268,7 +272,7 @@ pub(super) unsafe fn q4k_decode_row(row: &[u8], nb: usize, dec: &mut rows::Q4kDe
     dec.dmin.resize(nb, 0.0);
     dec.sc.resize(nb, [0; 8]);
     dec.m.resize(nb, [0; 8]);
-    dec.q4.resize(nb * 256, 0);
+    dec.q4.resize(nb * Q4K_QK, 0);
     let rows::Q4kDec {
         d: d_arr,
         dmin: dmin_arr,
@@ -277,18 +281,18 @@ pub(super) unsafe fn q4k_decode_row(row: &[u8], nb: usize, dec: &mut rows::Q4kDe
         q4: q4_flat,
     } = dec;
     for b in 0..nb {
-        let blk = &row[b * 144..b * 144 + 144];
-        d_arr[b] = rdf16(&blk[0..2]);
-        dmin_arr[b] = rdf16(&blk[2..4]);
+        let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        d_arr[b] = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+        dmin_arr[b] = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
         let scales = &blk[4..16];
-        let qs = &blk[16..144];
+        let qs = &blk[16..Q4K_BYTES];
         for s in 0..8usize {
             let (sc, mv) = k4(s, scales);
             sc_arr[b][s] = sc;
             m_arr[b][s] = mv;
         }
         // Unpack 4 nibble pairs with SIMD, store lo then hi in contiguous slots.
-        let flat = &mut q4_flat[b * 256..b * 256 + 256];
+        let flat = &mut q4_flat[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
         for k in 0..4usize {
             let nibbles = load256(qs, k * 32);
             let lo_nib = _mm256_and_si256(nibbles, mask_lo); // sub-block 2k
@@ -320,8 +324,8 @@ pub(super) unsafe fn vec_dot_q4k_dec_avx2(dec: &rows::Q4kDec, q8s: &[Q8], out: &
         let mut sumf = 0f32;
         for b in 0..nb {
             let (mut sd, mut sm) = (0i32, 0i32);
-            let flat = &q4_flat[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let flat = &q4_flat[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
+            let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
             for s in 0..8usize {
                 let q4 = load256(flat, s * 32);
                 let q8v = load256(q8b, s * 32);
@@ -359,8 +363,8 @@ pub(super) unsafe fn vec_dot_q4k_dec_avx512bw(dec: &rows::Q4kDec, q8s: &[Q8], ou
         let mut sumf = 0f32;
         for b in 0..nb {
             let (mut sd, mut sm) = (0i32, 0i32);
-            let flat = &q4_flat[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let flat = &q4_flat[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
+            let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
             for k in 0..4usize {
                 let (sc_e, m_e) = (sc_arr[b][2 * k], m_arr[b][2 * k]);
                 let (sc_o, m_o) = (sc_arr[b][2 * k + 1], m_arr[b][2 * k + 1]);
@@ -407,8 +411,8 @@ pub(super) unsafe fn vec_dot_q4k_dec_vnni(dec: &rows::Q4kDec, q8s: &[Q8], out: &
         let mut sumf = 0f32;
         for b in 0..nb {
             let (mut sd, mut sm) = (0i32, 0i32);
-            let flat = &q4_flat[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let flat = &q4_flat[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
+            let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
             for k in 0..4usize {
                 let (sc_e, m_e) = (sc_arr[b][2 * k], m_arr[b][2 * k]);
                 let (sc_o, m_o) = (sc_arr[b][2 * k + 1], m_arr[b][2 * k + 1]);
@@ -440,7 +444,7 @@ pub(crate) fn vec_dot_q4k_batch<const CAP: bool>(
     out: &mut [f32],
 ) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % Q4K_QK,
         0,
         "vec_dot_q4k_batch: in_f must be a multiple of 256"
     );
@@ -469,7 +473,7 @@ pub(super) unsafe fn vec_dot_q4k_batch2_avx512bw(
 ) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / Q4K_QK;
     let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones512 = _mm512_set1_epi16(1i16);
 
@@ -478,27 +482,27 @@ pub(super) unsafe fn vec_dot_q4k_batch2_avx512bw(
     let mut dmin_a = vec![0f32; nb];
     let mut sc_a = vec![[0u32; 8]; nb];
     let mut m_a = vec![[0u32; 8]; nb];
-    let mut flat_a = vec![0u8; nb * 256];
+    let mut flat_a = vec![0u8; nb * Q4K_QK];
 
     let mut d_b = vec![0f32; nb];
     let mut dmin_b = vec![0f32; nb];
     let mut sc_b = vec![[0u32; 8]; nb];
     let mut m_b = vec![[0u32; 8]; nb];
-    let mut flat_b = vec![0u8; nb * 256];
+    let mut flat_b = vec![0u8; nb * Q4K_QK];
 
     for b in 0..nb {
         // Row A
-        let blk_a = &row_a[b * 144..b * 144 + 144];
-        d_a[b] = rdf16(&blk_a[0..2]);
-        dmin_a[b] = rdf16(&blk_a[2..4]);
+        let blk_a = &row_a[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        d_a[b] = rdf16(&blk_a[Q4K_D..Q4K_D + 2]);
+        dmin_a[b] = rdf16(&blk_a[Q4K_MIN..Q4K_MIN + 2]);
         let scales_a = &blk_a[4..16];
-        let qs_a = &blk_a[16..144];
+        let qs_a = &blk_a[16..Q4K_BYTES];
         for s in 0..8usize {
             let (sc, mv) = k4(s, scales_a);
             sc_a[b][s] = sc;
             m_a[b][s] = mv;
         }
-        let fa = &mut flat_a[b * 256..b * 256 + 256];
+        let fa = &mut flat_a[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
         for k in 0..4usize {
             let nibs = load256(qs_a, k * 32);
             let lo = _mm256_and_si256(nibs, mask_lo);
@@ -508,17 +512,17 @@ pub(super) unsafe fn vec_dot_q4k_batch2_avx512bw(
         }
 
         // Row B
-        let blk_b = &row_b[b * 144..b * 144 + 144];
-        d_b[b] = rdf16(&blk_b[0..2]);
-        dmin_b[b] = rdf16(&blk_b[2..4]);
+        let blk_b = &row_b[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        d_b[b] = rdf16(&blk_b[Q4K_D..Q4K_D + 2]);
+        dmin_b[b] = rdf16(&blk_b[Q4K_MIN..Q4K_MIN + 2]);
         let scales_b = &blk_b[4..16];
-        let qs_b = &blk_b[16..144];
+        let qs_b = &blk_b[16..Q4K_BYTES];
         for s in 0..8usize {
             let (sc, mv) = k4(s, scales_b);
             sc_b[b][s] = sc;
             m_b[b][s] = mv;
         }
-        let fb = &mut flat_b[b * 256..b * 256 + 256];
+        let fb = &mut flat_b[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
         for k in 0..4usize {
             let nibs = load256(qs_b, k * 32);
             let lo = _mm256_and_si256(nibs, mask_lo);
@@ -536,9 +540,9 @@ pub(super) unsafe fn vec_dot_q4k_batch2_avx512bw(
         for b in 0..nb {
             let (mut sd_a, mut sm_a) = (0i32, 0i32);
             let (mut sd_b, mut sm_b) = (0i32, 0i32);
-            let fa = &flat_a[b * 256..b * 256 + 256];
-            let fb = &flat_b[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let fa = &flat_a[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
+            let fb = &flat_b[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
+            let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
 
             for k in 0..4usize {
                 let (sca_e, ma_e) = (sc_a[b][2 * k], m_a[b][2 * k]);
@@ -595,33 +599,33 @@ pub(super) unsafe fn vec_dot_q4k_batch2_vnni(
 ) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / Q4K_QK;
     let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
 
     let mut d_a = vec![0f32; nb];
     let mut dmin_a = vec![0f32; nb];
     let mut sc_a = vec![[0u32; 8]; nb];
     let mut m_a = vec![[0u32; 8]; nb];
-    let mut flat_a = vec![0u8; nb * 256];
+    let mut flat_a = vec![0u8; nb * Q4K_QK];
 
     let mut d_b = vec![0f32; nb];
     let mut dmin_b = vec![0f32; nb];
     let mut sc_b = vec![[0u32; 8]; nb];
     let mut m_b = vec![[0u32; 8]; nb];
-    let mut flat_b = vec![0u8; nb * 256];
+    let mut flat_b = vec![0u8; nb * Q4K_QK];
 
     for b in 0..nb {
-        let blk_a = &row_a[b * 144..b * 144 + 144];
-        d_a[b] = rdf16(&blk_a[0..2]);
-        dmin_a[b] = rdf16(&blk_a[2..4]);
+        let blk_a = &row_a[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        d_a[b] = rdf16(&blk_a[Q4K_D..Q4K_D + 2]);
+        dmin_a[b] = rdf16(&blk_a[Q4K_MIN..Q4K_MIN + 2]);
         let scales_a = &blk_a[4..16];
-        let qs_a = &blk_a[16..144];
+        let qs_a = &blk_a[16..Q4K_BYTES];
         for s in 0..8usize {
             let (sc, mv) = k4(s, scales_a);
             sc_a[b][s] = sc;
             m_a[b][s] = mv;
         }
-        let fa = &mut flat_a[b * 256..b * 256 + 256];
+        let fa = &mut flat_a[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
         for k in 0..4usize {
             let nibs = load256(qs_a, k * 32);
             let lo = _mm256_and_si256(nibs, mask_lo);
@@ -630,17 +634,17 @@ pub(super) unsafe fn vec_dot_q4k_batch2_vnni(
             _mm256_storeu_si256(fa[k * 64 + 32..].as_mut_ptr() as *mut __m256i, hi);
         }
 
-        let blk_b = &row_b[b * 144..b * 144 + 144];
-        d_b[b] = rdf16(&blk_b[0..2]);
-        dmin_b[b] = rdf16(&blk_b[2..4]);
+        let blk_b = &row_b[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        d_b[b] = rdf16(&blk_b[Q4K_D..Q4K_D + 2]);
+        dmin_b[b] = rdf16(&blk_b[Q4K_MIN..Q4K_MIN + 2]);
         let scales_b = &blk_b[4..16];
-        let qs_b = &blk_b[16..144];
+        let qs_b = &blk_b[16..Q4K_BYTES];
         for s in 0..8usize {
             let (sc, mv) = k4(s, scales_b);
             sc_b[b][s] = sc;
             m_b[b][s] = mv;
         }
-        let fb = &mut flat_b[b * 256..b * 256 + 256];
+        let fb = &mut flat_b[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
         for k in 0..4usize {
             let nibs = load256(qs_b, k * 32);
             let lo = _mm256_and_si256(nibs, mask_lo);
@@ -657,9 +661,9 @@ pub(super) unsafe fn vec_dot_q4k_batch2_vnni(
         for b in 0..nb {
             let (mut sd_a, mut sm_a) = (0i32, 0i32);
             let (mut sd_b, mut sm_b) = (0i32, 0i32);
-            let fa = &flat_a[b * 256..b * 256 + 256];
-            let fb = &flat_b[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let fa = &flat_a[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
+            let fb = &flat_b[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
+            let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
 
             for k in 0..4usize {
                 let (sca_e, ma_e) = (sc_a[b][2 * k], m_a[b][2 * k]);
@@ -706,7 +710,7 @@ pub(crate) fn vec_dot_q4k_batch2<const CAP: bool>(
     out_b: &mut [f32],
 ) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % Q4K_QK,
         0,
         "vec_dot_q4k_batch2: in_f must be a multiple of 256"
     );
@@ -735,13 +739,13 @@ pub(super) unsafe fn vec_dot_q4k_batch8_avx512bw(
 ) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / Q4K_QK;
     let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones512 = _mm512_set1_epi16(1i16);
 
     // Pre-expand all 8 weight rows once. Layout identical to the single-row AVX-512BW
     // batch kernel: flat[i][b*256 + k*64 .. +64] = [lo_nib 32B, hi_nib 32B] for pair k.
-    let mut flats: [Vec<u8>; 8] = std::array::from_fn(|_| vec![0u8; nb * 256]);
+    let mut flats: [Vec<u8>; 8] = std::array::from_fn(|_| vec![0u8; nb * Q4K_QK]);
     let mut d_arr: [Vec<f32>; 8] = std::array::from_fn(|_| vec![0f32; nb]);
     let mut dmin_arr: [Vec<f32>; 8] = std::array::from_fn(|_| vec![0f32; nb]);
     let mut sc_arr: [Vec<[u32; 8]>; 8] = std::array::from_fn(|_| vec![[0u32; 8]; nb]);
@@ -749,17 +753,17 @@ pub(super) unsafe fn vec_dot_q4k_batch8_avx512bw(
 
     for i in 0..8 {
         for b in 0..nb {
-            let blk = &rows[i][b * 144..b * 144 + 144];
-            d_arr[i][b] = rdf16(&blk[0..2]);
-            dmin_arr[i][b] = rdf16(&blk[2..4]);
+            let blk = &rows[i][b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+            d_arr[i][b] = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+            dmin_arr[i][b] = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
             let scales = &blk[4..16];
-            let qs = &blk[16..144];
+            let qs = &blk[16..Q4K_BYTES];
             for s in 0..8usize {
                 let (sc, mv) = k4(s, scales);
                 sc_arr[i][b][s] = sc;
                 m_arr[i][b][s] = mv;
             }
-            let f = &mut flats[i][b * 256..b * 256 + 256];
+            let f = &mut flats[i][b * Q4K_QK..b * Q4K_QK + Q4K_QK];
             for k in 0..4usize {
                 let nibs = load256(qs, k * 32);
                 let lo = _mm256_and_si256(nibs, mask_lo);
@@ -796,7 +800,7 @@ pub(super) unsafe fn vec_dot_q4k_batch8_avx512bw(
             let mut acc_lo = [_mm256_setzero_si256(); 8];
             let mut acc_hi = [_mm256_setzero_si256(); 8];
             let mut sm = [0i32; 8];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
 
             for k in 0..4usize {
                 // ── ONE activation load for pair k, shared by all 8 weight rows ──
@@ -808,7 +812,7 @@ pub(super) unsafe fn vec_dot_q4k_batch8_avx512bw(
                 for i in 0..8usize {
                     let (sc_e, ma_e) = (sc_arr[i][b][2 * k], m_arr[i][b][2 * k]);
                     let (sc_o, ma_o) = (sc_arr[i][b][2 * k + 1], m_arr[i][b][2 * k + 1]);
-                    let qi_zmm = load512(&flats[i], b * 256 + k * 64);
+                    let qi_zmm = load512(&flats[i], b * Q4K_QK + k * 64);
                     let prod = _mm512_maddubs_epi16(qi_zmm, q8_zmm);
                     let sum32 = _mm512_madd_epi16(prod, ones512);
                     let lo_ymm = _mm512_castsi512_si256(sum32);
@@ -857,7 +861,7 @@ pub(crate) fn vec_dot_q4k_batch8<const CAP: bool>(
     outs: [&mut [f32]; 8],
 ) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % Q4K_QK,
         0,
         "vec_dot_q4k_batch8: in_f must be a multiple of 256"
     );

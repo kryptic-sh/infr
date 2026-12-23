@@ -1,6 +1,8 @@
 //! `Op::Linear` and the GEMM routes it chooses between.
 
 use super::*;
+use crate::kernels::{PQ1_0_QK, PQ2_0_QK, Q1_0_QK, Q2_0_QK};
+use infr_core::decode_spec::block_layout;
 
 /// Weight rows one task of [`CpuBackend::add_hi`] takes on an o-major output.
 const HI_ROWS: usize = 64;
@@ -29,25 +31,22 @@ pub(crate) fn blk32_batch<const CAP: bool>(
     in_f: usize,
     q8_0_blk32: bool,
 ) -> Option<Blk32Batch> {
-    let (blk32, blk64, blk128) = (
-        in_f.is_multiple_of(32),
-        in_f.is_multiple_of(64),
-        in_f.is_multiple_of(128),
-    );
+    // Whole weight blocks of `dt`: each kernel below drops a partial one.
+    let whole = in_f.is_multiple_of(block_layout(dt).0);
     Some(match dt {
         DType::Q8_0 if q8_0_blk32 => vec_dot_q8_0_32_batch::<CAP>,
-        DType::Q5_0 if blk32 => vec_dot_q5_0_32_batch::<CAP>,
-        DType::Q5_1 if blk32 => vec_dot_q5_1_32_batch::<CAP>,
-        DType::Q4_0 if blk32 => vec_dot_q4_0_32_batch::<CAP>,
-        DType::Q4_1 if blk32 => vec_dot_q4_1_32_batch::<CAP>,
-        DType::Iq4Nl if blk32 => vec_dot_iq4nl_32_batch::<CAP>,
-        DType::Mxfp4 if blk32 => vec_dot_mxfp4_32_batch::<CAP>,
-        DType::Q2_0 if blk64 => vec_dot_q2_0_batch::<CAP, 64>,
-        DType::Pq2_0 if blk128 => vec_dot_q2_0_batch::<CAP, 128>,
-        DType::Ptq1_0 if blk128 => vec_dot_ptq1_0_batch,
-        DType::Q1_0 if blk128 => vec_dot_q1_0_batch::<128>,
-        DType::Pq1_0 if blk64 => vec_dot_q1_0_batch::<64>,
-        DType::Nvfp4 if blk64 => vec_dot_nvfp4_batch::<CAP>,
+        DType::Q5_0 if whole => vec_dot_q5_0_32_batch::<CAP>,
+        DType::Q5_1 if whole => vec_dot_q5_1_32_batch::<CAP>,
+        DType::Q4_0 if whole => vec_dot_q4_0_32_batch::<CAP>,
+        DType::Q4_1 if whole => vec_dot_q4_1_32_batch::<CAP>,
+        DType::Iq4Nl if whole => vec_dot_iq4nl_32_batch::<CAP>,
+        DType::Mxfp4 if whole => vec_dot_mxfp4_32_batch::<CAP>,
+        DType::Q2_0 if whole => vec_dot_q2_0_batch::<CAP, Q2_0_QK>,
+        DType::Pq2_0 if whole => vec_dot_q2_0_batch::<CAP, PQ2_0_QK>,
+        DType::Ptq1_0 if whole => vec_dot_ptq1_0_batch,
+        DType::Q1_0 if whole => vec_dot_q1_0_batch::<Q1_0_QK>,
+        DType::Pq1_0 if whole => vec_dot_q1_0_batch::<PQ1_0_QK>,
+        DType::Nvfp4 if whole => vec_dot_nvfp4_batch::<CAP>,
         _ => return None,
     })
 }

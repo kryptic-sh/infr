@@ -13,15 +13,15 @@ use super::*;
 /// 8 elements each. `in_f` must be a multiple of 256.
 pub(super) fn iq2s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
     use infr_core::iquant_grids::{IQ2S_GRID, KMASK_IQ2XS};
-    let nb = in_f / 256;
-    let mut weights = vec![0i8; nb * 256];
+    let nb = in_f / IQ2S_QK;
+    let mut weights = vec![0i8; nb * IQ2S_QK];
     let mut dls = vec![0f32; nb * 32];
     for b in 0..nb {
-        let blk = &row[b * 82..b * 82 + 82];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ2S_BYTES..b * IQ2S_BYTES + IQ2S_BYTES];
+        let d = rdf16(&blk[IQ2S_D..IQ2S_D + 2]);
         let qs_all = &blk[2..66]; // 64 bytes: [0..32] grid-idx low bytes, [32..64] sign bytes
         let qh = &blk[66..74]; // 8 bytes: 2-bit high index bits, one byte per ib32
-        let scales = &blk[74..82]; // 8 bytes: two 4-bit scales per byte
+        let scales = &blk[74..IQ2S_BYTES]; // 8 bytes: two 4-bit scales per byte
         for ib32 in 0..8usize {
             let sc = scales[ib32];
             let db0 = d * (0.5 + (sc & 0xf) as f32) * 0.25;
@@ -36,7 +36,7 @@ pub(super) fn iq2s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
                 let grid_u64 = IQ2S_GRID[grid_idx];
                 let dl = if l < 2 { db0 } else { db1 };
                 dls[b * 32 + g] = dl;
-                let dst = &mut weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let dst = &mut weights[b * IQ2S_QK + g * 8..b * IQ2S_QK + g * 8 + 8];
                 for k in 0..8usize {
                     let gv = ((grid_u64 >> (8 * k)) & 0xFF) as i8;
                     // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant.rs.
@@ -61,18 +61,18 @@ pub(super) fn iq2s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ2S_QK,
         0,
         "vec_dot_iq2s: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
+    let nb = in_f / IQ2S_QK;
     let (weights, dls) = iq2s_expand_row(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let q8b = &q8.qs[b * IQ2S_QK..b * IQ2S_QK + IQ2S_QK];
         let mut block_sum = 0f32;
         for g in 0..32usize {
-            let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+            let w = &weights[b * IQ2S_QK + g * 8..b * IQ2S_QK + g * 8 + 8];
             let a = &q8b[g * 8..g * 8 + 8];
             let mut iprod = 0i32;
             for k in 0..8usize {
@@ -92,21 +92,21 @@ pub(crate) fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ2S_QK,
         0,
         "vec_dot_iq2s_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ2S_QK;
     let (weights, dls) = iq2s_expand_row(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ2S_QK..b * IQ2S_QK + IQ2S_QK];
             let mut block_sum = 0f32;
             for g in 0..32usize {
-                let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let w = &weights[b * IQ2S_QK + g * 8..b * IQ2S_QK + g * 8 + 8];
                 let a = &q8b[g * 8..g * 8 + 8];
                 let mut iprod = 0i32;
                 for k in 0..8usize {
@@ -135,12 +135,12 @@ pub(crate) fn vec_dot_iq2s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 /// must be a multiple of 256.
 pub(super) fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
     use infr_core::iquant_grids::{IQ2XXS_GRID, KMASK_IQ2XS, KSIGNS_IQ2XS};
-    let nb = in_f / 256;
-    let mut weights = vec![0i8; nb * 256];
+    let nb = in_f / IQ2XXS_QK;
+    let mut weights = vec![0i8; nb * IQ2XXS_QK];
     let mut dls = vec![0f32; nb * 32];
     for b in 0..nb {
-        let blk = &row[b * 66..b * 66 + 66];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ2XXS_BYTES..b * IQ2XXS_BYTES + IQ2XXS_BYTES];
+        let d = rdf16(&blk[IQ2XXS_D..IQ2XXS_D + 2]);
         let qs = &blk[2..66]; // 64 bytes: 8 sub-blocks × (aux0[4] grid idx + aux1[4] sign+scale)
         for ib32 in 0..8usize {
             let off = ib32 * 8;
@@ -155,7 +155,7 @@ pub(super) fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
                 let grid_u64 = IQ2XXS_GRID[grid_idx];
                 let sign_byte = KSIGNS_IQ2XS[sign_idx];
                 dls[b * 32 + g] = db;
-                let dst = &mut weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let dst = &mut weights[b * IQ2XXS_QK + g * 8..b * IQ2XXS_QK + g * 8 + 8];
                 for k in 0..8usize {
                     let gv = ((grid_u64 >> (8 * k)) & 0xFF) as i8;
                     // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant.rs.
@@ -180,18 +180,18 @@ pub(super) fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ2XXS_QK,
         0,
         "vec_dot_iq2xxs: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
+    let nb = in_f / IQ2XXS_QK;
     let (weights, dls) = iq2xxs_expand_row(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let q8b = &q8.qs[b * IQ2XXS_QK..b * IQ2XXS_QK + IQ2XXS_QK];
         let mut block_sum = 0f32;
         for g in 0..32usize {
-            let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+            let w = &weights[b * IQ2XXS_QK + g * 8..b * IQ2XXS_QK + g * 8 + 8];
             let a = &q8b[g * 8..g * 8 + 8];
             let mut iprod = 0i32;
             for k in 0..8usize {
@@ -211,21 +211,21 @@ pub(crate) fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ2XXS_QK,
         0,
         "vec_dot_iq2xxs_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ2XXS_QK;
     let (weights, dls) = iq2xxs_expand_row(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ2XXS_QK..b * IQ2XXS_QK + IQ2XXS_QK];
             let mut block_sum = 0f32;
             for g in 0..32usize {
-                let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let w = &weights[b * IQ2XXS_QK + g * 8..b * IQ2XXS_QK + g * 8 + 8];
                 let a = &q8b[g * 8..g * 8 + 8];
                 let mut iprod = 0i32;
                 for k in 0..8usize {
@@ -253,15 +253,15 @@ pub(crate) fn vec_dot_iq2xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mu
 pub(super) fn iq1s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Vec<f32>) {
     use infr_core::iquant_grids::IQ1S_GRID;
     use infr_gguf::dequant::IQ1S_DELTA;
-    let nb = in_f / 256;
-    let mut weights = vec![0i8; nb * 256];
+    let nb = in_f / IQ1S_QK;
+    let mut weights = vec![0i8; nb * IQ1S_QK];
     let mut dls = vec![0f32; nb * 32];
     let mut deltas = vec![0f32; nb * 32];
     for b in 0..nb {
-        let blk = &row[b * 50..b * 50 + 50];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ1S_BYTES..b * IQ1S_BYTES + IQ1S_BYTES];
+        let d = rdf16(&blk[IQ1S_D..IQ1S_D + 2]);
         let qs = &blk[2..34]; // 32 bytes
-        let qh_raw = &blk[34..50]; // 16 bytes = 8 × u16 LE
+        let qh_raw = &blk[34..IQ1S_BYTES]; // 16 bytes = 8 × u16 LE
         let mut outoff = 0usize;
         let mut qs_off = 0usize;
         for ib in 0..8usize {
@@ -279,7 +279,7 @@ pub(super) fn iq1s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
                 let grid_u64 = IQ1S_GRID[grid_idx];
                 dls[b * 32 + g] = dl;
                 deltas[b * 32 + g] = delta;
-                let dst = &mut weights[b * 256 + outoff..b * 256 + outoff + 8];
+                let dst = &mut weights[b * IQ1S_QK + outoff..b * IQ1S_QK + outoff + 8];
                 for (j, dj) in dst.iter_mut().enumerate() {
                     // Raw signed grid i8 — delta is applied at dot time, NOT baked in.
                     *dj = ((grid_u64 >> (8 * j)) & 0xFF) as i8;
@@ -301,18 +301,18 @@ pub(super) fn iq1s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ1S_QK,
         0,
         "vec_dot_iq1s: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
+    let nb = in_f / IQ1S_QK;
     let (weights, dls, deltas) = iq1s_expand_row(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let q8b = &q8.qs[b * IQ1S_QK..b * IQ1S_QK + IQ1S_QK];
         let mut block_sum = 0f32;
         for g in 0..32usize {
-            let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+            let w = &weights[b * IQ1S_QK + g * 8..b * IQ1S_QK + g * 8 + 8];
             let a = &q8b[g * 8..g * 8 + 8];
             let mut iprod = 0i32;
             let mut asum = 0i32;
@@ -334,21 +334,21 @@ pub(crate) fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq1s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ1S_QK,
         0,
         "vec_dot_iq1s_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ1S_QK;
     let (weights, dls, deltas) = iq1s_expand_row(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ1S_QK..b * IQ1S_QK + IQ1S_QK];
             let mut block_sum = 0f32;
             for g in 0..32usize {
-                let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let w = &weights[b * IQ1S_QK + g * 8..b * IQ1S_QK + g * 8 + 8];
                 let a = &q8b[g * 8..g * 8 + 8];
                 let mut iprod = 0i32;
                 let mut asum = 0i32;
@@ -381,15 +381,15 @@ pub(crate) fn vec_dot_iq1s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 pub(super) fn iq1m_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Vec<f32>) {
     use infr_core::iquant_grids::IQ1S_GRID;
     use infr_gguf::dequant::IQ1S_DELTA;
-    let nb = in_f / 256;
-    let mut weights = vec![0i8; nb * 256];
+    let nb = in_f / IQ1M_QK;
+    let mut weights = vec![0i8; nb * IQ1M_QK];
     let mut dls = vec![0f32; nb * 32];
     let mut deltas = vec![0f32; nb * 32];
     for b in 0..nb {
-        let blk = &row[b * 56..b * 56 + 56];
+        let blk = &row[b * IQ1M_BYTES..b * IQ1M_BYTES + IQ1M_BYTES];
         let qs = &blk[0..32]; // 32 bytes
         let qh = &blk[32..48]; // 16 bytes
-        let scales_raw = &blk[48..56]; // 8 bytes = 4 × u16 LE
+        let scales_raw = &blk[IQ1M_D..IQ1M_BYTES]; // 8 bytes = 4 × u16 LE
         let sc = [
             u16::from_le_bytes(scales_raw[0..2].try_into().unwrap()),
             u16::from_le_bytes(scales_raw[2..4].try_into().unwrap()),
@@ -445,7 +445,7 @@ pub(super) fn iq1m_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
                 let grid_u64 = IQ1S_GRID[idx[l]];
                 dls[b * 32 + g] = dl;
                 deltas[b * 32 + g] = delta[l];
-                let dst = &mut weights[b * 256 + outoff..b * 256 + outoff + 8];
+                let dst = &mut weights[b * IQ1M_QK + outoff..b * IQ1M_QK + outoff + 8];
                 for (j, dj) in dst.iter_mut().enumerate() {
                     // Raw signed grid i8 — delta is applied at dot time, NOT baked in.
                     *dj = ((grid_u64 >> (8 * j)) & 0xFF) as i8;
@@ -468,18 +468,18 @@ pub(super) fn iq1m_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ1M_QK,
         0,
         "vec_dot_iq1m: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
+    let nb = in_f / IQ1M_QK;
     let (weights, dls, deltas) = iq1m_expand_row(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let q8b = &q8.qs[b * IQ1M_QK..b * IQ1M_QK + IQ1M_QK];
         let mut block_sum = 0f32;
         for g in 0..32usize {
-            let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+            let w = &weights[b * IQ1M_QK + g * 8..b * IQ1M_QK + g * 8 + 8];
             let a = &q8b[g * 8..g * 8 + 8];
             let mut iprod = 0i32;
             let mut asum = 0i32;
@@ -501,21 +501,21 @@ pub(crate) fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq1m_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ1M_QK,
         0,
         "vec_dot_iq1m_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ1M_QK;
     let (weights, dls, deltas) = iq1m_expand_row(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ1M_QK..b * IQ1M_QK + IQ1M_QK];
             let mut block_sum = 0f32;
             for g in 0..32usize {
-                let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let w = &weights[b * IQ1M_QK + g * 8..b * IQ1M_QK + g * 8 + 8];
                 let a = &q8b[g * 8..g * 8 + 8];
                 let mut iprod = 0i32;
                 let mut asum = 0i32;
@@ -546,14 +546,14 @@ pub(crate) fn vec_dot_iq1m_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 /// iterate `ib32` (0..8) then `l` (0..4), 8 elements each). `in_f` must be a multiple of 256.
 pub(super) fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
     use infr_core::iquant_grids::{IQ2XS_GRID, KMASK_IQ2XS, KSIGNS_IQ2XS};
-    let nb = in_f / 256;
-    let mut weights = vec![0i8; nb * 256];
+    let nb = in_f / IQ2XS_QK;
+    let mut weights = vec![0i8; nb * IQ2XS_QK];
     let mut dls = vec![0f32; nb * 32];
     for b in 0..nb {
-        let blk = &row[b * 74..b * 74 + 74];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ2XS_BYTES..b * IQ2XS_BYTES + IQ2XS_BYTES];
+        let d = rdf16(&blk[IQ2XS_D..IQ2XS_D + 2]);
         let qs_raw = &blk[2..66]; // 64 bytes: 32 u16 LE grid-idx + 7-bit sign-idx entries
-        let scales = &blk[66..74]; // 8 bytes: two 4-bit scales per sub-block
+        let scales = &blk[66..IQ2XS_BYTES]; // 8 bytes: two 4-bit scales per sub-block
         for ib32 in 0..8usize {
             let sc = scales[ib32];
             let db0 = d * (0.5 + (sc & 0xf) as f32) * 0.25;
@@ -568,7 +568,7 @@ pub(super) fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
                 let sign_byte = KSIGNS_IQ2XS[sign_idx];
                 let dl = if l < 2 { db0 } else { db1 };
                 dls[b * 32 + g] = dl;
-                let dst = &mut weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let dst = &mut weights[b * IQ2XS_QK + g * 8..b * IQ2XS_QK + g * 8 + 8];
                 for k in 0..8usize {
                     let gv = ((grid_u64 >> (8 * k)) & 0xFF) as i8;
                     // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant.rs.
@@ -593,18 +593,18 @@ pub(super) fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ2XS_QK,
         0,
         "vec_dot_iq2xs: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
+    let nb = in_f / IQ2XS_QK;
     let (weights, dls) = iq2xs_expand_row(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let q8b = &q8.qs[b * IQ2XS_QK..b * IQ2XS_QK + IQ2XS_QK];
         let mut block_sum = 0f32;
         for g in 0..32usize {
-            let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+            let w = &weights[b * IQ2XS_QK + g * 8..b * IQ2XS_QK + g * 8 + 8];
             let a = &q8b[g * 8..g * 8 + 8];
             let mut iprod = 0i32;
             for k in 0..8usize {
@@ -624,21 +624,21 @@ pub(crate) fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2xs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ2XS_QK,
         0,
         "vec_dot_iq2xs_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ2XS_QK;
     let (weights, dls) = iq2xs_expand_row(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ2XS_QK..b * IQ2XS_QK + IQ2XS_QK];
             let mut block_sum = 0f32;
             for g in 0..32usize {
-                let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let w = &weights[b * IQ2XS_QK + g * 8..b * IQ2XS_QK + g * 8 + 8];
                 let a = &q8b[g * 8..g * 8 + 8];
                 let mut iprod = 0i32;
                 for k in 0..8usize {
@@ -665,16 +665,16 @@ pub(crate) fn vec_dot_iq2xs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut
 /// groups-of-8 inside each 32-group). `in_f` must be a multiple of 256.
 pub(super) fn iq3s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
     use infr_core::iquant_grids::{IQ3S_GRID, KMASK_IQ2XS};
-    let nb = in_f / 256;
-    let mut weights = vec![0i8; nb * 256];
+    let nb = in_f / IQ3S_QK;
+    let mut weights = vec![0i8; nb * IQ3S_QK];
     let mut dls = vec![0f32; nb * 32];
     for b in 0..nb {
-        let blk = &row[b * 110..b * 110 + 110];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ3S_BYTES..b * IQ3S_BYTES + IQ3S_BYTES];
+        let d = rdf16(&blk[IQ3S_D..IQ3S_D + 2]);
         let qs = &blk[2..66]; // 64 bytes: grid-idx low bytes
         let qh = &blk[66..74]; // 8 bytes: 9th grid-idx bit per group
         let signs = &blk[74..106]; // 32 bytes: per-group sign masks
-        let scales = &blk[106..110]; // 4 bytes: two 4-bit scales per byte
+        let scales = &blk[106..IQ3S_BYTES]; // 4 bytes: two 4-bit scales per byte
         let mut outoff = 0usize; // element offset within block (0..256)
         let mut qs_off = 0usize;
         let mut signs_off = 0usize;
@@ -692,7 +692,7 @@ pub(super) fn iq3s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
                     let g1 = IQ3S_GRID[g1_idx] as u64;
                     let g2 = IQ3S_GRID[g2_idx] as u64;
                     let sb = signs[signs_off + l];
-                    let wo = b * 256 + outoff;
+                    let wo = b * IQ3S_QK + outoff;
                     // g1 → elems 0..3 (sign_off 0), g2 → elems 4..7 (sign_off 4).
                     for k in 0..4usize {
                         let gv = ((g1 >> (8 * k)) & 0xFF) as i8;
@@ -730,18 +730,18 @@ pub(super) fn iq3s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ3S_QK,
         0,
         "vec_dot_iq3s: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
+    let nb = in_f / IQ3S_QK;
     let (weights, dls) = iq3s_expand_row(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let q8b = &q8.qs[b * IQ3S_QK..b * IQ3S_QK + IQ3S_QK];
         let mut block_sum = 0f32;
         for g in 0..32usize {
-            let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+            let w = &weights[b * IQ3S_QK + g * 8..b * IQ3S_QK + g * 8 + 8];
             let a = &q8b[g * 8..g * 8 + 8];
             let mut iprod = 0i32;
             for k in 0..8usize {
@@ -761,21 +761,21 @@ pub(crate) fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq3s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ3S_QK,
         0,
         "vec_dot_iq3s_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ3S_QK;
     let (weights, dls) = iq3s_expand_row(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ3S_QK..b * IQ3S_QK + IQ3S_QK];
             let mut block_sum = 0f32;
             for g in 0..32usize {
-                let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let w = &weights[b * IQ3S_QK + g * 8..b * IQ3S_QK + g * 8 + 8];
                 let a = &q8b[g * 8..g * 8 + 8];
                 let mut iprod = 0i32;
                 for k in 0..8usize {
@@ -804,14 +804,14 @@ pub(crate) fn vec_dot_iq3s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 /// 4 groups-of-8 inside each 32-sub-block). `in_f` must be a multiple of 256.
 pub(super) fn iq3xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
     use infr_core::iquant_grids::{IQ3XXS_GRID, KMASK_IQ2XS, KSIGNS_IQ2XS};
-    let nb = in_f / 256;
-    let mut weights = vec![0i8; nb * 256];
+    let nb = in_f / IQ3XXS_QK;
+    let mut weights = vec![0i8; nb * IQ3XXS_QK];
     let mut dls = vec![0f32; nb * 32];
     for b in 0..nb {
-        let blk = &row[b * 98..b * 98 + 98];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ3XXS_BYTES..b * IQ3XXS_BYTES + IQ3XXS_BYTES];
+        let d = rdf16(&blk[IQ3XXS_D..IQ3XXS_D + 2]);
         let qs = &blk[2..66]; // 64 bytes: grid indices (two per group of 8)
-        let sas = &blk[66..98]; // 32 bytes: scales-and-signs (8 × u32)
+        let sas = &blk[66..IQ3XXS_BYTES]; // 32 bytes: scales-and-signs (8 × u32)
         let mut outoff = 0usize; // element offset within block (0..256)
         let mut qs_off = 0usize;
         for ib32 in 0..8usize {
@@ -822,7 +822,7 @@ pub(super) fn iq3xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
                 let sb = KSIGNS_IQ2XS[sign_idx];
                 let g1 = IQ3XXS_GRID[qs[qs_off + 2 * l] as usize] as u64;
                 let g2 = IQ3XXS_GRID[qs[qs_off + 2 * l + 1] as usize] as u64;
-                let wo = b * 256 + outoff;
+                let wo = b * IQ3XXS_QK + outoff;
                 // g1 → elems 0..3 (sign_off 0), g2 → elems 4..7 (sign_off 4).
                 for k in 0..4usize {
                     let gv = ((g1 >> (8 * k)) & 0xFF) as i8;
@@ -857,18 +857,18 @@ pub(super) fn iq3xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ3XXS_QK,
         0,
         "vec_dot_iq3xxs: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
+    let nb = in_f / IQ3XXS_QK;
     let (weights, dls) = iq3xxs_expand_row(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let q8b = &q8.qs[b * IQ3XXS_QK..b * IQ3XXS_QK + IQ3XXS_QK];
         let mut block_sum = 0f32;
         for g in 0..32usize {
-            let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+            let w = &weights[b * IQ3XXS_QK + g * 8..b * IQ3XXS_QK + g * 8 + 8];
             let a = &q8b[g * 8..g * 8 + 8];
             let mut iprod = 0i32;
             for k in 0..8usize {
@@ -888,21 +888,21 @@ pub(crate) fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq3xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ3XXS_QK,
         0,
         "vec_dot_iq3xxs_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ3XXS_QK;
     let (weights, dls) = iq3xxs_expand_row(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ3XXS_QK..b * IQ3XXS_QK + IQ3XXS_QK];
             let mut block_sum = 0f32;
             for g in 0..32usize {
-                let w = &weights[b * 256 + g * 8..b * 256 + g * 8 + 8];
+                let w = &weights[b * IQ3XXS_QK + g * 8..b * IQ3XXS_QK + g * 8 + 8];
                 let a = &q8b[g * 8..g * 8 + 8];
                 let mut iprod = 0i32;
                 for k in 0..8usize {

@@ -28,7 +28,9 @@
 
 use super::{
     iq1m_expand_row, iq1s_expand_row, iq2s_expand_row, iq2xs_expand_row, iq2xxs_expand_row,
-    iq3s_expand_row, iq3xxs_expand_row, iq4xs_ls_minus_32, q3k_scales, TQ1_POW3,
+    iq3s_expand_row, iq3xxs_expand_row, iq4xs_ls_minus_32, q3k_scales, IQ1M_QK, IQ1S_QK, IQ2S_QK,
+    IQ2XS_QK, IQ2XXS_QK, IQ3S_QK, IQ3XXS_QK, IQ4XS_D, Q2K_D, Q2K_MIN, Q3K_D, Q4K_D, Q4K_MIN, Q5K_D,
+    Q5K_MIN, Q6K_D, Q8_0_BYTES, Q8_0_D, Q8_0_QK, TQ1_0_D, TQ1_POW3, TQ2_0_D,
 };
 use crate::quant::{HiPart, Q8};
 use infr_core::tensor::DType;
@@ -305,17 +307,17 @@ fn part_dot(dt: DType, blk: &[u8], p: &HiPart) -> f32 {
     }
     match dt {
         DType::Q8_0 => q8_0(blk, dh, c),
-        DType::Iq2S => grid(dh, c, iq2s_expand_row(blk, 256), None),
-        DType::Iq2Xs => grid(dh, c, iq2xs_expand_row(blk, 256), None),
-        DType::Iq2Xxs => grid(dh, c, iq2xxs_expand_row(blk, 256), None),
-        DType::Iq3S => grid(dh, c, iq3s_expand_row(blk, 256), None),
-        DType::Iq3Xxs => grid(dh, c, iq3xxs_expand_row(blk, 256), None),
+        DType::Iq2S => grid(dh, c, iq2s_expand_row(blk, IQ2S_QK), None),
+        DType::Iq2Xs => grid(dh, c, iq2xs_expand_row(blk, IQ2XS_QK), None),
+        DType::Iq2Xxs => grid(dh, c, iq2xxs_expand_row(blk, IQ2XXS_QK), None),
+        DType::Iq3S => grid(dh, c, iq3s_expand_row(blk, IQ3S_QK), None),
+        DType::Iq3Xxs => grid(dh, c, iq3xxs_expand_row(blk, IQ3XXS_QK), None),
         DType::Iq1S => {
-            let (w, dls, deltas) = iq1s_expand_row(blk, 256);
+            let (w, dls, deltas) = iq1s_expand_row(blk, IQ1S_QK);
             grid(dh, c, (w, dls), Some(&deltas))
         }
         DType::Iq1M => {
-            let (w, dls, deltas) = iq1m_expand_row(blk, 256);
+            let (w, dls, deltas) = iq1m_expand_row(blk, IQ1M_QK);
             grid(dh, c, (w, dls), Some(&deltas))
         }
         other => unreachable!("{other:?} does not take Q8 activations"),
@@ -358,13 +360,23 @@ impl Finish {
 /// kernel reads (`dmin` is 0 for [`Finish::One`] formats, which have none).
 fn block_scales(dt: DType, blk: &[u8]) -> (f32, f32) {
     match dt {
-        DType::Q4K | DType::Q5K => (rdf16(&blk[0..2]), rdf16(&blk[2..4])),
-        DType::Q2K => (rdf16(&blk[80..82]), rdf16(&blk[82..84])),
-        DType::Q6K => (rdf16(&blk[208..210]), 0.0),
-        DType::Q3K => (rdf16(&blk[108..110]), 0.0),
-        DType::Iq4Xs => (rdf16(&blk[0..2]), 0.0),
-        DType::Tq2_0 => (rdf16(&blk[64..66]), 0.0),
-        DType::Tq1_0 => (rdf16(&blk[52..54]), 0.0),
+        DType::Q4K => (
+            rdf16(&blk[Q4K_D..Q4K_D + 2]),
+            rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]),
+        ),
+        DType::Q5K => (
+            rdf16(&blk[Q5K_D..Q5K_D + 2]),
+            rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]),
+        ),
+        DType::Q2K => (
+            rdf16(&blk[Q2K_D..Q2K_D + 2]),
+            rdf16(&blk[Q2K_MIN..Q2K_MIN + 2]),
+        ),
+        DType::Q6K => (rdf16(&blk[Q6K_D..Q6K_D + 2]), 0.0),
+        DType::Q3K => (rdf16(&blk[Q3K_D..Q3K_D + 2]), 0.0),
+        DType::Iq4Xs => (rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]), 0.0),
+        DType::Tq2_0 => (rdf16(&blk[TQ2_0_D..TQ2_0_D + 2]), 0.0),
+        DType::Tq1_0 => (rdf16(&blk[TQ1_0_D..TQ1_0_D + 2]), 0.0),
         other => unreachable!("{other:?} has no one-epilogue block"),
     }
 }
@@ -424,7 +436,7 @@ fn elem(dt: DType, blk: &[u8], i: usize) -> (i32, i32) {
                 0
             };
             (
-                q3k_scales(&blk[96..108])[is] as i32 * ((low2 | high) - 4),
+                q3k_scales(&blk[96..Q3K_D])[is] as i32 * ((low2 | high) - 4),
                 0,
             )
         }
@@ -474,18 +486,18 @@ fn q8_0(blk: &[u8], dh: f32, c: &[(u8, i8)]) -> f32 {
     let mut sumf = 0f32;
     let mut k = 0;
     for s in 0..8usize {
-        let wb = &blk[s * 34..s * 34 + 34];
+        let wb = &blk[s * Q8_0_BYTES..s * Q8_0_BYTES + Q8_0_BYTES];
         let mut iprod = 0i32;
         let mut any = false;
-        while k < c.len() && c[k].0 as usize / 32 == s {
-            iprod += wb[2 + c[k].0 as usize % 32] as i8 as i32 * c[k].1 as i32;
+        while k < c.len() && c[k].0 as usize / Q8_0_QK == s {
+            iprod += wb[2 + c[k].0 as usize % Q8_0_QK] as i8 as i32 * c[k].1 as i32;
             any = true;
             k += 1;
         }
-        if !any && skippable && f16_finite(&wb[0..2]) {
+        if !any && skippable && f16_finite(&wb[Q8_0_D..Q8_0_D + 2]) {
             continue;
         }
-        sumf += dh * rdf16(&wb[0..2]) * iprod as f32;
+        sumf += dh * rdf16(&wb[Q8_0_D..Q8_0_D + 2]) * iprod as f32;
     }
     sumf
 }

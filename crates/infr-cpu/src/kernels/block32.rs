@@ -24,21 +24,21 @@ pub(super) unsafe fn vec_dot_q8_0_32_batch_vnni(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 34usize;
+    let nb = in_f / Q8_0_QK;
+    let bpr = Q8_0_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q8_0_32_batch_vnni",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q8_0_QK),
         false,
         out,
     );
     let pairs = nb / 2;
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
+        d_arr[b] = rdf16(&row[b * bpr + Q8_0_D..b * bpr + Q8_0_D + 2]);
     }
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
@@ -46,7 +46,7 @@ pub(super) unsafe fn vec_dot_q8_0_32_batch_vnni(
             let (b0, b1) = (2 * k, 2 * k + 1);
             let qw0 = load256(row, b0 * bpr + 2);
             let qw1 = load256(row, b1 * bpr + 2);
-            let qx_z = load512(&q8.qs, b0 * 32);
+            let qx_z = load512(&q8.qs, b0 * Q8_0_QK);
             let qx0 = _mm512_castsi512_si256(qx_z);
             let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
             let qw_abs0 = _mm256_abs_epi8(qw0);
@@ -66,7 +66,7 @@ pub(super) unsafe fn vec_dot_q8_0_32_batch_vnni(
         if nb % 2 == 1 {
             let b = nb - 1;
             let qw = load256(row, b * bpr + 2);
-            let q8v = load256(&q8.qs, b * 32);
+            let q8v = load256(&q8.qs, b * Q8_0_QK);
             let qw_abs = _mm256_abs_epi8(qw);
             let qx_signed = _mm256_sign_epi8(q8v, qw);
             let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), qw_abs, qx_signed);
@@ -89,7 +89,7 @@ pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
     // a mis-route (e.g. a non-32-multiple `in_f`, or a wrongly-dispatched dtype) into a loud debug
     // panic instead of a silent truncated dot (the Q8_0-on-256-block bug class).
     debug_assert_eq!(
-        in_f % 32,
+        in_f % Q8_0_QK,
         0,
         "vec_dot_q8_0_32_batch: in_f must be a multiple of 32"
     );
@@ -119,19 +119,19 @@ pub(super) fn vec_dot_q8_0_32_batch_scalar(
     in_f: usize,
     out: &mut [f32],
 ) {
-    let nb = in_f / 32;
-    let bpr = 34usize; // f16 d (2B) + 32 × i8 qs
+    let nb = in_f / Q8_0_QK;
+    let bpr = Q8_0_BYTES; // f16 d (2B) + 32 × i8 qs
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
+        d_arr[b] = rdf16(&row[b * bpr + Q8_0_D..b * bpr + Q8_0_D + 2]);
     }
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
             let qw = &row[b * bpr + 2..b * bpr + bpr];
-            let q8b = &q8.qs[b * 32..b * 32 + 32];
+            let q8b = &q8.qs[b * Q8_0_QK..b * Q8_0_QK + Q8_0_QK];
             let mut iprod = 0i32;
-            for i in 0..32 {
+            for i in 0..Q8_0_QK {
                 iprod += qw[i] as i8 as i32 * q8b[i] as i32;
             }
             sumf += d_arr[b] * q8.d[b] * iprod as f32;
@@ -153,27 +153,27 @@ pub(super) unsafe fn vec_dot_q8_0_32_batch_avx2(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 34usize;
+    let nb = in_f / Q8_0_QK;
+    let bpr = Q8_0_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q8_0_32_batch_avx2",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q8_0_QK),
         false,
         out,
     );
     let ones = _mm256_set1_epi16(1i16);
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
+        d_arr[b] = rdf16(&row[b * bpr + Q8_0_D..b * bpr + Q8_0_D + 2]);
     }
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
             let qw = load256(row, b * bpr + 2);
-            let q8v = load256(&q8.qs, b * 32);
+            let q8v = load256(&q8.qs, b * Q8_0_QK);
             let qw_abs = _mm256_abs_epi8(qw);
             let qx_signed = _mm256_sign_epi8(q8v, qw);
             let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
@@ -199,14 +199,14 @@ pub(super) unsafe fn vec_dot_q8_0_32_batch_avx512bw(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 34usize;
+    let nb = in_f / Q8_0_QK;
+    let bpr = Q8_0_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q8_0_32_batch_avx512bw",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q8_0_QK),
         false,
         out,
     );
@@ -215,7 +215,7 @@ pub(super) unsafe fn vec_dot_q8_0_32_batch_avx512bw(
     let pairs = nb / 2;
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
+        d_arr[b] = rdf16(&row[b * bpr + Q8_0_D..b * bpr + Q8_0_D + 2]);
     }
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
@@ -224,7 +224,7 @@ pub(super) unsafe fn vec_dot_q8_0_32_batch_avx512bw(
             let qw0 = load256(row, b0 * bpr + 2);
             let qw1 = load256(row, b1 * bpr + 2);
             // b0/b1 activation bytes are contiguous (`Q8x32::qs` is laid out `[b*32..b*32+32]`).
-            let qx_z = load512(&q8.qs, b0 * 32);
+            let qx_z = load512(&q8.qs, b0 * Q8_0_QK);
             let qx0 = _mm512_castsi512_si256(qx_z);
             let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
             let qw_abs0 = _mm256_abs_epi8(qw0);
@@ -247,7 +247,7 @@ pub(super) unsafe fn vec_dot_q8_0_32_batch_avx512bw(
         if nb % 2 == 1 {
             let b = nb - 1;
             let qw = load256(row, b * bpr + 2);
-            let q8v = load256(&q8.qs, b * 32);
+            let q8v = load256(&q8.qs, b * Q8_0_QK);
             let qw_abs = _mm256_abs_epi8(qw);
             let qx_signed = _mm256_sign_epi8(q8v, qw);
             let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
@@ -270,7 +270,7 @@ pub(crate) fn vec_dot_q5_0_32_batch<const CAP: bool>(
     out: &mut [f32],
 ) {
     debug_assert_eq!(
-        in_f % 32,
+        in_f % Q5_0_QK,
         0,
         "vec_dot_q5_0_32_batch: in_f must be a multiple of 32"
     );
@@ -299,7 +299,12 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
     q5: bool, // false = Q8_0 (bias +128), true = Q5_0 (codes, −16·bsum)
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
+    let (qk, d_at) = if q5 {
+        (Q5_0_QK, Q5_0_D)
+    } else {
+        (Q8_0_QK, Q8_0_D)
+    };
+    let nb = in_f / qk;
     let bias = _mm_set1_epi8(-128i8); // +128 == xor 0x80 on u8 lanes
 
     // ── repack: per row, unsigned block bytes; then interleave 8-byte groups across rows ──
@@ -309,15 +314,17 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
     let mut d_vec = vec![_mm256_setzero_ps(); nb];
     let mut ilv = vec![0u8; nb * 256];
     {
-        let bpr = if q5 { 22usize } else { 34usize };
-        let mut tmp = [[0u8; 32]; 8];
+        // One length for both formats' codes.
+        const { assert!(Q5_0_QK == Q8_0_QK) };
+        let bpr = if q5 { Q5_0_BYTES } else { Q8_0_BYTES };
+        let mut tmp = [[0u8; Q8_0_QK]; 8];
         for b in 0..nb {
             for i in 0..8 {
                 let blk = &rows[i][b * bpr..b * bpr + bpr];
-                d_w[i][b] = rdf16(&blk[0..2]);
+                d_w[i][b] = rdf16(&blk[d_at..d_at + 2]);
                 if q5 {
                     let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
-                    let qs = &blk[6..22];
+                    let qs = &blk[6..Q5_0_BYTES];
                     for j in 0..16 {
                         let xh0 = ((qh >> j) << 4) & 0x10;
                         let xh1 = (qh >> (j + 12)) & 0x10;
@@ -326,7 +333,7 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
                     }
                 } else {
                     // Q8_0: bias the signed bytes to unsigned (two 16-byte xors).
-                    let q = &blk[2..34];
+                    let q = &blk[2..Q8_0_BYTES];
                     let v0 = load128(q, 0);
                     let v1 = load128(q, 16);
                     _mm_storeu_si128(tmp[i].as_mut_ptr() as *mut __m128i, _mm_xor_si128(v0, bias));
@@ -362,7 +369,7 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
         let mut sumf_v = _mm256_setzero_ps();
         for b in 0..nb {
             let mut acc = _mm512_setzero_si512();
-            let q8b = &q8.qs[b * 32..b * 32 + 32];
+            let q8b = &q8.qs[b * qk..b * qk + qk];
             for g in 0..4usize {
                 let w = load512(&ilv, b * 256 + g * 64);
                 let a = _mm512_set1_epi64((q8b[g * 8..].as_ptr() as *const i64).read_unaligned());
@@ -437,15 +444,15 @@ pub(crate) fn vec_dot_q32_batch8<const CAP: bool>(
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn q5_0_expand_codes(row: &[u8], nb: usize, dec: &mut rows::Q5_0Dec) {
-    let bpr = 22usize;
-    dec.codes.resize(nb * 32, 0);
+    let bpr = Q5_0_BYTES;
+    dec.codes.resize(nb * Q5_0_QK, 0);
     dec.d.resize(nb, 0.0);
     for b in 0..nb {
         let blk = &row[b * bpr..b * bpr + bpr];
-        dec.d[b] = rdf16(&blk[0..2]);
+        dec.d[b] = rdf16(&blk[Q5_0_D..Q5_0_D + 2]);
         let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
-        let qs = &blk[6..22];
-        let f = &mut dec.codes[b * 32..b * 32 + 32];
+        let qs = &blk[6..Q5_0_BYTES];
+        let f = &mut dec.codes[b * Q5_0_QK..b * Q5_0_QK + Q5_0_QK];
         for j in 0..16 {
             let xh0 = ((qh >> j) << 4) & 0x10;
             let xh1 = (qh >> (j + 12)) & 0x10;
@@ -475,7 +482,7 @@ pub(super) unsafe fn vec_dot_q5_0_32_dec_avx2(dec: &rows::Q5_0Dec, q8s: &[Q8x32]
         &[],
         0,
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q5_0_QK),
         true,
         out,
     );
@@ -484,8 +491,8 @@ pub(super) unsafe fn vec_dot_q5_0_32_dec_avx2(dec: &rows::Q5_0Dec, q8s: &[Q8x32]
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
-            let code = load256(flat, b * 32);
-            let q8v = load256(&q8.qs, b * 32);
+            let code = load256(flat, b * Q5_0_QK);
+            let q8v = load256(&q8.qs, b * Q5_0_QK);
             let prod = _mm256_maddubs_epi16(code, q8v);
             let sum32 = _mm256_madd_epi16(prod, ones);
             let iprod = hadd_i32_ymm(sum32);
@@ -514,7 +521,7 @@ pub(super) unsafe fn vec_dot_q5_0_32_dec_vnni(dec: &rows::Q5_0Dec, q8s: &[Q8x32]
         &[],
         0,
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q5_0_QK),
         true,
         out,
     );
@@ -524,8 +531,8 @@ pub(super) unsafe fn vec_dot_q5_0_32_dec_vnni(dec: &rows::Q5_0Dec, q8s: &[Q8x32]
         let mut sumf = 0f32;
         for k in 0..pairs {
             let (b0, b1) = (2 * k, 2 * k + 1);
-            let code_z = load512(flat, b0 * 32);
-            let qx_z = load512(&q8.qs, b0 * 32);
+            let code_z = load512(flat, b0 * Q5_0_QK);
+            let qx_z = load512(&q8.qs, b0 * Q5_0_QK);
             let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
             let lo_ymm = _mm512_castsi512_si256(sum32_z);
             let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
@@ -536,8 +543,8 @@ pub(super) unsafe fn vec_dot_q5_0_32_dec_vnni(dec: &rows::Q5_0Dec, q8s: &[Q8x32]
         }
         if nb % 2 == 1 {
             let b = nb - 1;
-            let code = load256(flat, b * 32);
-            let q8v = load256(&q8.qs, b * 32);
+            let code = load256(flat, b * Q5_0_QK);
+            let q8v = load256(&q8.qs, b * Q5_0_QK);
             let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), code, q8v);
             let iprod = hadd_i32_ymm(sum32);
             sumf += d_arr[b] * q8.d[b] * (iprod as f32 - 16.0 * q8.bsum[b] as f32);
@@ -554,19 +561,19 @@ pub(super) fn vec_dot_q5_0_32_batch_scalar(
     in_f: usize,
     out: &mut [f32],
 ) {
-    let nb = in_f / 32;
-    let bpr = 22usize; // f16 d (2B) + u32 qh (4B) + 16 × packed-nibble qs
+    let nb = in_f / Q5_0_QK;
+    let bpr = Q5_0_BYTES; // f16 d (2B) + u32 qh (4B) + 16 × packed-nibble qs
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
+        d_arr[b] = rdf16(&row[b * bpr + Q5_0_D..b * bpr + Q5_0_D + 2]);
     }
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
             let blk = &row[b * bpr..b * bpr + bpr];
             let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
-            let qs = &blk[6..22];
-            let q8b = &q8.qs[b * 32..b * 32 + 32];
+            let qs = &blk[6..Q5_0_BYTES];
+            let q8b = &q8.qs[b * Q5_0_QK..b * Q5_0_QK + Q5_0_QK];
             let mut iprod = 0i32;
             for j in 0..16 {
                 let xh0 = ((qh >> j) << 4) & 0x10;
@@ -593,7 +600,7 @@ pub(crate) fn vec_dot_q4_0_32_batch<const CAP: bool>(
     out: &mut [f32],
 ) {
     debug_assert_eq!(
-        in_f % 32,
+        in_f % Q4_0_QK,
         0,
         "vec_dot_q4_0_32_batch: in_f must be a multiple of 32"
     );
@@ -618,13 +625,13 @@ pub(crate) fn vec_dot_q4_0_32_batch<const CAP: bool>(
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn q4_0_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>) {
-    let mut flat = vec![0u8; nb * 32];
+    let mut flat = vec![0u8; nb * Q4_0_QK];
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
         let blk = &row[b * bpr..b * bpr + bpr];
-        d_arr[b] = rdf16(&blk[0..2]);
-        let qs = &blk[2..18];
-        let f = &mut flat[b * 32..b * 32 + 32];
+        d_arr[b] = rdf16(&blk[Q4_0_D..Q4_0_D + 2]);
+        let qs = &blk[2..Q4_0_BYTES];
+        let f = &mut flat[b * Q4_0_QK..b * Q4_0_QK + Q4_0_QK];
         for j in 0..16 {
             f[j] = qs[j] & 0x0F;
             f[j + 16] = qs[j] >> 4;
@@ -648,14 +655,14 @@ pub(super) unsafe fn vec_dot_q4_0_32_batch_avx2(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 18usize;
+    let nb = in_f / Q4_0_QK;
+    let bpr = Q4_0_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q4_0_32_batch_avx2",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q4_0_QK),
         true,
         out,
     );
@@ -664,8 +671,8 @@ pub(super) unsafe fn vec_dot_q4_0_32_batch_avx2(
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
-            let code = load256(&flat, b * 32);
-            let q8v = load256(&q8.qs, b * 32);
+            let code = load256(&flat, b * Q4_0_QK);
+            let q8v = load256(&q8.qs, b * Q4_0_QK);
             let prod = _mm256_maddubs_epi16(code, q8v);
             let sum32 = _mm256_madd_epi16(prod, ones);
             let iprod = hadd_i32_ymm(sum32);
@@ -688,14 +695,14 @@ pub(super) unsafe fn vec_dot_q4_0_32_batch_vnni(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 18usize;
+    let nb = in_f / Q4_0_QK;
+    let bpr = Q4_0_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q4_0_32_batch_vnni",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q4_0_QK),
         true,
         out,
     );
@@ -705,8 +712,8 @@ pub(super) unsafe fn vec_dot_q4_0_32_batch_vnni(
         let mut sumf = 0f32;
         for k in 0..pairs {
             let (b0, b1) = (2 * k, 2 * k + 1);
-            let code_z = load512(&flat, b0 * 32);
-            let qx_z = load512(&q8.qs, b0 * 32);
+            let code_z = load512(&flat, b0 * Q4_0_QK);
+            let qx_z = load512(&q8.qs, b0 * Q4_0_QK);
             let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
             let lo_ymm = _mm512_castsi512_si256(sum32_z);
             let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
@@ -717,8 +724,8 @@ pub(super) unsafe fn vec_dot_q4_0_32_batch_vnni(
         }
         if nb % 2 == 1 {
             let b = nb - 1;
-            let code = load256(&flat, b * 32);
-            let q8v = load256(&q8.qs, b * 32);
+            let code = load256(&flat, b * Q4_0_QK);
+            let q8v = load256(&q8.qs, b * Q4_0_QK);
             let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), code, q8v);
             let iprod = hadd_i32_ymm(sum32);
             sumf += d_arr[b] * q8.d[b] * (iprod as f32 - 8.0 * q8.bsum[b] as f32);
@@ -735,18 +742,18 @@ pub(super) fn vec_dot_q4_0_32_batch_scalar(
     in_f: usize,
     out: &mut [f32],
 ) {
-    let nb = in_f / 32;
-    let bpr = 18usize; // f16 d (2B) + 16 × packed-nibble qs
+    let nb = in_f / Q4_0_QK;
+    let bpr = Q4_0_BYTES; // f16 d (2B) + 16 × packed-nibble qs
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
+        d_arr[b] = rdf16(&row[b * bpr + Q4_0_D..b * bpr + Q4_0_D + 2]);
     }
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
             let blk = &row[b * bpr..b * bpr + bpr];
-            let qs = &blk[2..18];
-            let q8b = &q8.qs[b * 32..b * 32 + 32];
+            let qs = &blk[2..Q4_0_BYTES];
+            let q8b = &q8.qs[b * Q4_0_QK..b * Q4_0_QK + Q4_0_QK];
             let mut iprod = 0i32;
             for j in 0..16 {
                 let code0 = (qs[j] & 0x0F) as i32;
@@ -774,7 +781,7 @@ pub(crate) fn vec_dot_q4_1_32_batch<const CAP: bool>(
     out: &mut [f32],
 ) {
     debug_assert_eq!(
-        in_f % 32,
+        in_f % Q4_1_QK,
         0,
         "vec_dot_q4_1_32_batch: in_f must be a multiple of 32"
     );
@@ -799,15 +806,15 @@ pub(crate) fn vec_dot_q4_1_32_batch<const CAP: bool>(
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn q4_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, Vec<f32>) {
-    let mut flat = vec![0u8; nb * 32];
+    let mut flat = vec![0u8; nb * Q4_1_QK];
     let mut d_arr = vec![0f32; nb];
     let mut m_arr = vec![0f32; nb];
     for b in 0..nb {
         let blk = &row[b * bpr..b * bpr + bpr];
-        d_arr[b] = rdf16(&blk[0..2]);
-        m_arr[b] = rdf16(&blk[2..4]);
-        let qs = &blk[4..20];
-        let f = &mut flat[b * 32..b * 32 + 32];
+        d_arr[b] = rdf16(&blk[Q4_1_D..Q4_1_D + 2]);
+        m_arr[b] = rdf16(&blk[Q4_1_MIN..Q4_1_MIN + 2]);
+        let qs = &blk[4..Q4_1_BYTES];
+        let f = &mut flat[b * Q4_1_QK..b * Q4_1_QK + Q4_1_QK];
         for j in 0..16 {
             f[j] = qs[j] & 0x0F;
             f[j + 16] = qs[j] >> 4;
@@ -831,14 +838,14 @@ pub(super) unsafe fn vec_dot_q4_1_32_batch_avx2(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 20usize;
+    let nb = in_f / Q4_1_QK;
+    let bpr = Q4_1_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q4_1_32_batch_avx2",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q4_1_QK),
         true,
         out,
     );
@@ -847,8 +854,8 @@ pub(super) unsafe fn vec_dot_q4_1_32_batch_avx2(
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
-            let code = load256(&flat, b * 32);
-            let q8v = load256(&q8.qs, b * 32);
+            let code = load256(&flat, b * Q4_1_QK);
+            let q8v = load256(&q8.qs, b * Q4_1_QK);
             let prod = _mm256_maddubs_epi16(code, q8v);
             let sum32 = _mm256_madd_epi16(prod, ones);
             let iprod = hadd_i32_ymm(sum32);
@@ -871,14 +878,14 @@ pub(super) unsafe fn vec_dot_q4_1_32_batch_vnni(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 20usize;
+    let nb = in_f / Q4_1_QK;
+    let bpr = Q4_1_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q4_1_32_batch_vnni",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q4_1_QK),
         true,
         out,
     );
@@ -888,8 +895,8 @@ pub(super) unsafe fn vec_dot_q4_1_32_batch_vnni(
         let mut sumf = 0f32;
         for k in 0..pairs {
             let (b0, b1) = (2 * k, 2 * k + 1);
-            let code_z = load512(&flat, b0 * 32);
-            let qx_z = load512(&q8.qs, b0 * 32);
+            let code_z = load512(&flat, b0 * Q4_1_QK);
+            let qx_z = load512(&q8.qs, b0 * Q4_1_QK);
             let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
             let lo_ymm = _mm512_castsi512_si256(sum32_z);
             let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
@@ -900,8 +907,8 @@ pub(super) unsafe fn vec_dot_q4_1_32_batch_vnni(
         }
         if nb % 2 == 1 {
             let b = nb - 1;
-            let code = load256(&flat, b * 32);
-            let q8v = load256(&q8.qs, b * 32);
+            let code = load256(&flat, b * Q4_1_QK);
+            let q8v = load256(&q8.qs, b * Q4_1_QK);
             let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), code, q8v);
             let iprod = hadd_i32_ymm(sum32);
             sumf += q8.d[b] * (d_arr[b] * iprod as f32 + m_arr[b] * q8.bsum[b] as f32);
@@ -918,20 +925,20 @@ pub(super) fn vec_dot_q4_1_32_batch_scalar(
     in_f: usize,
     out: &mut [f32],
 ) {
-    let nb = in_f / 32;
-    let bpr = 20usize; // f16 d (2B) + f16 m (2B) + 16 × packed-nibble qs
+    let nb = in_f / Q4_1_QK;
+    let bpr = Q4_1_BYTES; // f16 d (2B) + f16 m (2B) + 16 × packed-nibble qs
     let mut d_arr = vec![0f32; nb];
     let mut m_arr = vec![0f32; nb];
     for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
-        m_arr[b] = rdf16(&row[b * bpr + 2..b * bpr + 4]);
+        d_arr[b] = rdf16(&row[b * bpr + Q4_1_D..b * bpr + Q4_1_D + 2]);
+        m_arr[b] = rdf16(&row[b * bpr + Q4_1_MIN..b * bpr + Q4_1_MIN + 2]);
     }
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
             let blk = &row[b * bpr..b * bpr + bpr];
-            let qs = &blk[4..20];
-            let q8b = &q8.qs[b * 32..b * 32 + 32];
+            let qs = &blk[4..Q4_1_BYTES];
+            let q8b = &q8.qs[b * Q4_1_QK..b * Q4_1_QK + Q4_1_QK];
             let mut iprod = 0i32;
             for j in 0..16 {
                 let code0 = (qs[j] & 0x0F) as i32;
@@ -960,7 +967,7 @@ pub(crate) fn vec_dot_q5_1_32_batch<const CAP: bool>(
     out: &mut [f32],
 ) {
     debug_assert_eq!(
-        in_f % 32,
+        in_f % Q5_1_QK,
         0,
         "vec_dot_q5_1_32_batch: in_f must be a multiple of 32"
     );
@@ -985,16 +992,16 @@ pub(crate) fn vec_dot_q5_1_32_batch<const CAP: bool>(
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn q5_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, Vec<f32>) {
-    let mut flat = vec![0u8; nb * 32];
+    let mut flat = vec![0u8; nb * Q5_1_QK];
     let mut d_arr = vec![0f32; nb];
     let mut m_arr = vec![0f32; nb];
     for b in 0..nb {
         let blk = &row[b * bpr..b * bpr + bpr];
-        d_arr[b] = rdf16(&blk[0..2]);
-        m_arr[b] = rdf16(&blk[2..4]);
+        d_arr[b] = rdf16(&blk[Q5_1_D..Q5_1_D + 2]);
+        m_arr[b] = rdf16(&blk[Q5_1_MIN..Q5_1_MIN + 2]);
         let qh = u32::from_le_bytes(blk[4..8].try_into().unwrap());
-        let qs = &blk[8..24];
-        let f = &mut flat[b * 32..b * 32 + 32];
+        let qs = &blk[8..Q5_1_BYTES];
+        let f = &mut flat[b * Q5_1_QK..b * Q5_1_QK + Q5_1_QK];
         for j in 0..16 {
             let xh0 = ((qh >> j) << 4) & 0x10;
             let xh1 = (qh >> (j + 12)) & 0x10;
@@ -1020,14 +1027,14 @@ pub(super) unsafe fn vec_dot_q5_1_32_batch_avx2(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 24usize;
+    let nb = in_f / Q5_1_QK;
+    let bpr = Q5_1_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q5_1_32_batch_avx2",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q5_1_QK),
         true,
         out,
     );
@@ -1036,8 +1043,8 @@ pub(super) unsafe fn vec_dot_q5_1_32_batch_avx2(
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
-            let code = load256(&flat, b * 32);
-            let q8v = load256(&q8.qs, b * 32);
+            let code = load256(&flat, b * Q5_1_QK);
+            let q8v = load256(&q8.qs, b * Q5_1_QK);
             let prod = _mm256_maddubs_epi16(code, q8v);
             let sum32 = _mm256_madd_epi16(prod, ones);
             let iprod = hadd_i32_ymm(sum32);
@@ -1060,14 +1067,14 @@ pub(super) unsafe fn vec_dot_q5_1_32_batch_vnni(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 24usize;
+    let nb = in_f / Q5_1_QK;
+    let bpr = Q5_1_BYTES;
     assert_q8x32_batch_bounds(
         "vec_dot_q5_1_32_batch_vnni",
         row,
         nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(32),
+        nb.saturating_mul(Q5_1_QK),
         true,
         out,
     );
@@ -1077,8 +1084,8 @@ pub(super) unsafe fn vec_dot_q5_1_32_batch_vnni(
         let mut sumf = 0f32;
         for k in 0..pairs {
             let (b0, b1) = (2 * k, 2 * k + 1);
-            let code_z = load512(&flat, b0 * 32);
-            let qx_z = load512(&q8.qs, b0 * 32);
+            let code_z = load512(&flat, b0 * Q5_1_QK);
+            let qx_z = load512(&q8.qs, b0 * Q5_1_QK);
             let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
             let lo_ymm = _mm512_castsi512_si256(sum32_z);
             let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
@@ -1089,8 +1096,8 @@ pub(super) unsafe fn vec_dot_q5_1_32_batch_vnni(
         }
         if nb % 2 == 1 {
             let b = nb - 1;
-            let code = load256(&flat, b * 32);
-            let q8v = load256(&q8.qs, b * 32);
+            let code = load256(&flat, b * Q5_1_QK);
+            let q8v = load256(&q8.qs, b * Q5_1_QK);
             let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), code, q8v);
             let iprod = hadd_i32_ymm(sum32);
             sumf += q8.d[b] * (d_arr[b] * iprod as f32 + m_arr[b] * q8.bsum[b] as f32);
@@ -1108,21 +1115,21 @@ pub(super) fn vec_dot_q5_1_32_batch_scalar(
     in_f: usize,
     out: &mut [f32],
 ) {
-    let nb = in_f / 32;
-    let bpr = 24usize; // f16 d (2B) + f16 m (2B) + u32 qh (4B) + 16 × packed-nibble qs
+    let nb = in_f / Q5_1_QK;
+    let bpr = Q5_1_BYTES; // f16 d (2B) + f16 m (2B) + u32 qh (4B) + 16 × packed-nibble qs
     let mut d_arr = vec![0f32; nb];
     let mut m_arr = vec![0f32; nb];
     for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
-        m_arr[b] = rdf16(&row[b * bpr + 2..b * bpr + 4]);
+        d_arr[b] = rdf16(&row[b * bpr + Q5_1_D..b * bpr + Q5_1_D + 2]);
+        m_arr[b] = rdf16(&row[b * bpr + Q5_1_MIN..b * bpr + Q5_1_MIN + 2]);
     }
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
             let blk = &row[b * bpr..b * bpr + bpr];
             let qh = u32::from_le_bytes(blk[4..8].try_into().unwrap());
-            let qs = &blk[8..24];
-            let q8b = &q8.qs[b * 32..b * 32 + 32];
+            let qs = &blk[8..Q5_1_BYTES];
+            let q8b = &q8.qs[b * Q5_1_QK..b * Q5_1_QK + Q5_1_QK];
             let mut iprod = 0i32;
             for j in 0..16 {
                 let xh0 = ((qh >> j) << 4) & 0x10;

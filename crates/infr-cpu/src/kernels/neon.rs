@@ -176,8 +176,8 @@ impl Q4kScales {
     fn of(blk: &[u8]) -> Self {
         let scales = &blk[4..16];
         Q4kScales {
-            d: rdf16(&blk[0..2]),
-            dmin: rdf16(&blk[2..4]),
+            d: rdf16(&blk[Q4K_D..Q4K_D + 2]),
+            dmin: rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]),
             sc: std::array::from_fn(|s| k4(s, scales).0 as i32),
             m: std::array::from_fn(|s| k4(s, scales).1 as i32),
         }
@@ -200,10 +200,10 @@ fn q4k_block(k: &Q4kScales, q8: &Q8, b: usize, iprod: &[i32; 8]) -> f32 {
 #[target_feature(enable = "neon,dotprod")]
 pub(super) fn vec_dot_q4k(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let mut sumf = 0f32;
-    let mut w = [0i8; 256];
-    for b in 0..in_f / 256 {
-        let blk = &row[b * 144..b * 144 + 144];
-        q4k_codes(&blk[16..144], &mut w);
+    let mut w = [0i8; Q4K_QK];
+    for b in 0..in_f / Q4K_QK {
+        let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        q4k_codes(&blk[16..Q4K_BYTES], &mut w);
         let [iprod] = dots32::<1>(&w, [act(q8, b)]);
         sumf += q4k_block(&Q4kScales::of(blk), q8, b, &iprod);
     }
@@ -217,7 +217,7 @@ pub(super) fn vec_dot_q4k(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 fn q4k_tile<const N: usize>(ks: &[Q4kScales], w: &[i8], q: [&Q8; N]) -> [f32; N] {
     let mut sumf = [0f32; N];
     for (b, k) in ks.iter().enumerate() {
-        let iprod = dots32::<N>(&w[b * 256..b * 256 + 256], q.map(|q| act(q, b)));
+        let iprod = dots32::<N>(&w[b * Q4K_QK..b * Q4K_QK + Q4K_QK], q.map(|q| act(q, b)));
         for t in 0..N {
             sumf[t] += q4k_block(k, q[t], b, &iprod[t]);
         }
@@ -228,12 +228,12 @@ fn q4k_tile<const N: usize>(ks: &[Q4kScales], w: &[i8], q: [&Q8; N]) -> [f32; N]
 /// `vec_dot_q4k_batch` at the `dotprod` tier.
 #[target_feature(enable = "neon,dotprod")]
 pub(super) fn vec_dot_q4k_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
-    let nb = in_f / 256;
-    let mut w = vec![0i8; nb * 256];
+    let nb = in_f / Q4K_QK;
+    let mut w = vec![0i8; nb * Q4K_QK];
     let mut ks = Vec::with_capacity(nb);
     for b in 0..nb {
-        let blk = &row[b * 144..b * 144 + 144];
-        q4k_codes(&blk[16..144], &mut w[b * 256..b * 256 + 256]);
+        let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
+        q4k_codes(&blk[16..Q4K_BYTES], &mut w[b * Q4K_QK..b * Q4K_QK + Q4K_QK]);
         ks.push(Q4kScales::of(blk));
     }
     tiled!(q8s, out, q4k_tile(&ks, &w));
@@ -276,7 +276,7 @@ fn q6k_codes(blk: &[u8], out: &mut [i8]) {
 /// ±16·128·2^16 = 2^27).
 #[inline]
 fn q6k_block(blk: &[u8], q8: &Q8, b: usize, p: &[i32; 16]) -> f32 {
-    let (scales, d) = (&blk[192..208], rdf16(&blk[208..210]));
+    let (scales, d) = (&blk[192..Q6K_D], rdf16(&blk[Q6K_D..Q6K_D + 2]));
     let mut isum = 0i32;
     for sub in 0..16 {
         isum += scales[sub] as i8 as i32 * p[sub];
@@ -288,9 +288,9 @@ fn q6k_block(blk: &[u8], q8: &Q8, b: usize, p: &[i32; 16]) -> f32 {
 #[target_feature(enable = "neon,dotprod")]
 pub(super) fn vec_dot_q6k(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let mut sumf = 0f32;
-    let mut w = [0i8; 256];
-    for b in 0..in_f / 256 {
-        let blk = &row[b * 210..b * 210 + 210];
+    let mut w = [0i8; Q6K_QK];
+    for b in 0..in_f / Q6K_QK {
+        let blk = &row[b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
         q6k_codes(blk, &mut w);
         let [p] = dots16::<1>(&w, [act(q8, b)]);
         sumf += q6k_block(blk, q8, b, &p);
@@ -303,10 +303,15 @@ pub(super) fn vec_dot_q6k(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[target_feature(enable = "neon,dotprod")]
 fn q6k_tile<const N: usize>(row: &[u8], w: &[i8], q: [&Q8; N]) -> [f32; N] {
     let mut sumf = [0f32; N];
-    for b in 0..w.len() / 256 {
-        let p = dots16::<N>(&w[b * 256..b * 256 + 256], q.map(|q| act(q, b)));
+    for b in 0..w.len() / Q6K_QK {
+        let p = dots16::<N>(&w[b * Q6K_QK..b * Q6K_QK + Q6K_QK], q.map(|q| act(q, b)));
         for t in 0..N {
-            sumf[t] += q6k_block(&row[b * 210..b * 210 + 210], q[t], b, &p[t]);
+            sumf[t] += q6k_block(
+                &row[b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES],
+                q[t],
+                b,
+                &p[t],
+            );
         }
     }
     sumf
@@ -315,18 +320,18 @@ fn q6k_tile<const N: usize>(row: &[u8], w: &[i8], q: [&Q8; N]) -> [f32; N] {
 /// `vec_dot_q6k_batch` at the `dotprod` tier.
 #[target_feature(enable = "neon,dotprod")]
 pub(super) fn vec_dot_q6k_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
-    let nb = in_f / 256;
-    let mut w = vec![0i8; nb * 256];
+    let nb = in_f / Q6K_QK;
+    let mut w = vec![0i8; nb * Q6K_QK];
     for b in 0..nb {
-        q6k_codes(&row[b * 210..b * 210 + 210], &mut w[b * 256..b * 256 + 256]);
+        q6k_codes(
+            &row[b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES],
+            &mut w[b * Q6K_QK..b * Q6K_QK + Q6K_QK],
+        );
     }
     tiled!(q8s, out, q6k_tile(row, &w));
 }
 
 // ─── Q8_0 ──────────────────────────────────────────────────────────────────────────────────────
-
-/// Bytes per Q8_0 block: an f16 scale and 32 signed codes.
-const Q8_0_BYTES: usize = 34;
 
 /// The Q8_0 blocks of super-block `b` of `row`: eight blocks, the 256 elements of one
 /// activation super-block.
@@ -338,7 +343,7 @@ fn q8_0_blocks(row: &[u8], b: usize) -> &[u8] {
 /// The weight scales `d_w` of super-block `blocks`' eight Q8_0 blocks, as f32 (exact).
 #[inline]
 fn q8_0_scales(blocks: &[u8]) -> [f32; 8] {
-    std::array::from_fn(|s| rdf16(&blocks[s * Q8_0_BYTES..s * Q8_0_BYTES + 2]))
+    std::array::from_fn(|s| rdf16(&blocks[s * Q8_0_BYTES + Q8_0_D..s * Q8_0_BYTES + Q8_0_D + 2]))
 }
 
 /// A super-block's term of a Q8_0 dot, the scalar kernel's lines: `sumf += d8·d_w·iprod` for
@@ -395,7 +400,7 @@ pub(super) fn vec_dot_q8_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
     let nb = in_f / 256;
     let mut w = vec![0i8; nb * 256];
     let blocks = row[..nb * 8 * Q8_0_BYTES].as_chunks::<Q8_0_BYTES>().0;
-    for (blk, codes) in blocks.iter().zip(w.as_chunks_mut::<32>().0) {
+    for (blk, codes) in blocks.iter().zip(w.as_chunks_mut::<Q8_0_QK>().0) {
         for (c, &x) in codes.iter_mut().zip(&blk[2..]) {
             *c = x as i8;
         }

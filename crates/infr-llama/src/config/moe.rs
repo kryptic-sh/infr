@@ -1,0 +1,289 @@
+//! The routed-expert (MoE) shape, which layers use it and the interleave step.
+
+use super::{
+    ernie4_5_moe_expert_ff, positive_model_dimension, ArchCtx, Config, SMOLLM3_NO_ROPE_STEP,
+};
+use crate::{md_arr, meta_f64, meta_u64};
+use anyhow::{bail, Context, Result};
+use infr_core::WeightSource;
+
+/// Routed-expert (MoE) shape: expert count, top-k, per-expert FFN width, routed-weight scale, and
+/// the gating semantics (`gating`/`norm_w`/`weight_before`) that differ between softmax MoE
+/// (qwen3moe/qwen35moe/diffusion-gemma) and llama4's sigmoid top-1.
+#[derive(Clone, Copy, Debug)]
+pub struct MoeConfig {
+    pub n_expert: usize,
+    pub n_used: usize,
+    pub n_ff_exp: usize,
+    pub scale: f32,
+    /// Router gating function (softmax over experts vs per-expert sigmoid — `infr_core::graph::MoeGating`).
+    pub gating: infr_core::graph::MoeGating,
+    /// Renormalize the selected top-k weights to sum to 1 (`true` for softmax MoE; `false` for
+    /// llama4's un-normalized sigmoid top-1). Threaded into `Op::MoeFfn.norm_w`.
+    pub norm_w: bool,
+    /// Apply the routing weight to the expert INPUT (llama4 `weight_before_ffn`) vs the output.
+    /// Threaded into `Op::MoeFfn.weight_before`.
+    pub weight_before: bool,
+    /// DeepSeek V3+: number of expert groups for group-limited routing (0 = no grouping).
+    pub n_expert_groups: u32,
+    /// DeepSeek V3+: number of groups selected per routing decision.
+    pub n_expert_groups_used: u32,
+}
+
+/// GLM 4.7 Lite's shape, which `llama_model_deepseek2::load_arch_hparams`
+/// (`llama.cpp/src/models/deepseek2.cpp`) gives SIGMOID routing when the file has no
+/// `expert_gating_func`: either trunk depth, and this vocabulary size.
+const GLM47_LITE_N_LAYER: [usize; 2] = [47, 48];
+
+const GLM47_LITE_N_VOCAB: u64 = 154_880;
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl ArchCtx<'_> {
+    /// The routed-expert shape ([`MoeConfig`]); `None` on an arch with a dense FFN.
+    pub(super) fn moe(
+        &self,
+        n_layer: usize,
+        n_ff: usize,
+        n_expert_groups: u32,
+        n_expert_groups_used: u32,
+        expert_gating_func: u8,
+        expert_weights_norm: bool,
+    ) -> Result<Option<MoeConfig>> {
+        let Self {
+            g,
+            arch,
+            deepseek,
+            deepseek2,
+            deepseek32,
+            deepseek4,
+            llama4,
+            ernie4_5_moe,
+            diffusion_gemma,
+            gemma4_moe,
+            qwen35_moe,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
+        // scale) is parsed identically to qwen3moe's — only the FFN it feeds differs (dual FFN:
+        // dense ∥ MoE, summed, vs qwen3moe's MoE-only), which is a `seam` graph-build detail.
+        // qwen35moe's routed bank is parsed the SAME way too (same softmax + top-k-renormalize
+        // gating, confirmed against llama.cpp's `qwen35moe.cpp::build_layer_ffn` — hardcoded
+        // `LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX`/`norm_w=true`, identical to qwen3moe); only its
+        // Qwen2-MoE-style SHARED expert (`shexp_ff` below) is genuinely new.
+        let moe = if arch == crate::arch::QWEN3_MOE
+            || diffusion_gemma
+            || qwen35_moe
+            || gemma4_moe
+            || llama4
+            || deepseek
+            || deepseek2
+            || deepseek4
+            || ernie4_5_moe
+        {
+            let exp_key = mk("expert_count");
+            let n_expert = positive_model_dimension(
+                &exp_key,
+                meta_u64(g, &exp_key)?.with_context(|| format!("{exp_key} missing"))?,
+            )?;
+            let used_key = mk("expert_used_count");
+            let n_used = positive_model_dimension(
+                &used_key,
+                meta_u64(g, &used_key)?.with_context(|| format!("{used_key} missing"))?,
+            )?;
+            if n_used > n_expert {
+                bail!("{used_key} ({n_used}) exceeds {exp_key} ({n_expert})");
+            }
+            if n_expert_groups > 0 {
+                let grp_key = mk("expert_group_count");
+                let grp_used_key = mk("expert_group_used_count");
+                if !n_expert.is_multiple_of(n_expert_groups as usize) {
+                    bail!(
+                        "{exp_key} ({n_expert}) is not divisible by {grp_key} ({n_expert_groups})"
+                    );
+                }
+                if n_expert_groups > 1 {
+                    if n_expert_groups_used == 0 || n_expert_groups_used > n_expert_groups {
+                        bail!(
+                            "{grp_used_key} ({n_expert_groups_used}) must be in \
+                             1..={n_expert_groups} when {grp_key} = {n_expert_groups}"
+                        );
+                    }
+                } else if n_expert_groups_used > n_expert_groups {
+                    bail!(
+                        "{grp_used_key} ({n_expert_groups_used}) exceeds {grp_key} \
+                         ({n_expert_groups})"
+                    );
+                }
+            } else if n_expert_groups_used > 0 {
+                bail!(
+                    "{} ({n_expert_groups_used}) is set without {}",
+                    mk("expert_group_used_count"),
+                    mk("expert_group_count"),
+                );
+            }
+            let n_ff_exp = if ernie4_5_moe {
+                ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
+            } else {
+                meta_u64(g, &mk("expert_feed_forward_length"))?
+                    .map(|v| v as usize)
+                    .unwrap_or(n_ff / n_used)
+            };
+            // llama4 hardcodes SIGMOID gating, NO top-k renormalization, and weight-before-FFN
+            // (`models/llama4.cpp::build_arch_graph` → `build_moe_ffn(.., norm_w=false, ..,
+            // LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID)` with `weight_before_ffn = arch == LLAMA4`).
+            // Its routed-weight scale is `expert_weights_scale` (absent on Scout → unscaled).
+            // DeepSeek V1 hardcodes SOFTMAX gating, NO top-k renormalization, weight-after-FFN,
+            // and scale from `expert_weights_scale` — matching the reference's
+            // `build_deepseek` (`src/models/deepseek.cpp`). Every other MoE arch here is softmax
+            // + renormalized top-k, output-weighted, scale 1.0.
+            // llama4's and DeepSeek's scale both reach llama.cpp's `build_moe_ffn`, which applies
+            // it only when it is neither 0 nor 1, so an absent or zero key means "unscaled".
+            // Multiplying by the raw 0 instead silently zeroes every routed expert.
+            let routed_weights_scale = || -> Result<f32> {
+                Ok(meta_f64(g, &mk("expert_weights_scale"))?
+                    .filter(|&s| s != 0.0)
+                    .unwrap_or(1.0) as f32)
+            };
+            let (gating, norm_w, weight_before, scale) = if llama4 {
+                (
+                    infr_core::graph::MoeGating::Sigmoid,
+                    false,
+                    true,
+                    routed_weights_scale()?,
+                )
+            } else if deepseek2 || deepseek4 {
+                // For the GLM 4.7 Lite test in `config_tests.rs`,
+                // `deepseek2.cpp::load_arch_hparams` sizes the vocabulary from
+                // `{arch}.vocab_size`, else the token list (not the embedding rows `vocab` is
+                // read from).
+                let glm47_lite =
+                    || -> Result<bool> {
+                        let n_vocab = match meta_u64(g, &mk("vocab_size"))? {
+                            Some(v) => Some(v),
+                            None => md_arr(g.metadata(), "tokenizer.ggml.tokens")?
+                                .map(|tokens| tokens.len() as u64),
+                        };
+                        Ok(GLM47_LITE_N_LAYER.contains(&n_layer)
+                            && n_vocab == Some(GLM47_LITE_N_VOCAB))
+                    };
+                let gating = match expert_gating_func {
+                    // 0 = the key is absent. `deepseek2.cpp::load_arch_hparams` fills it in for
+                    // the GGUFs written before `expert_gating_func` existed: sigmoid for GLM 4.7
+                    // Lite's shape, softmax (the old V2/V2.5 files) otherwise. `deepseek32` and
+                    // `deepseek4` require the key, so their 0 is never filled in this way.
+                    0 => {
+                        if deepseek2 && !deepseek32 && glm47_lite()? {
+                            infr_core::graph::MoeGating::Sigmoid
+                        } else {
+                            infr_core::graph::MoeGating::Softmax
+                        }
+                    }
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    // 3 is softmax-over-SELECTED-weights, a different function from 1 — there is
+                    // no `MoeGating` for it, and falling back to plain softmax would silently
+                    // change the routing rather than fail.
+                    other => bail!("{arch}.expert_gating_func = {other} is not supported"),
+                };
+                (
+                    gating,
+                    expert_weights_norm,
+                    false, // weight-before-FFN: always false for deepseek2
+                    routed_weights_scale()?,
+                )
+            } else if deepseek {
+                (
+                    infr_core::graph::MoeGating::Softmax,
+                    false,
+                    false,
+                    routed_weights_scale()?,
+                )
+            } else {
+                // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma and ernie4_5-moe (whose builder
+                // passes `hparams.expert_weights_scale`, a key its loader never reads, so it stays
+                // at 0 = unscaled).
+                (infr_core::graph::MoeGating::Softmax, true, false, 1.0)
+            };
+            Some(MoeConfig {
+                n_expert,
+                n_used,
+                n_ff_exp,
+                scale,
+                gating,
+                norm_w,
+                weight_before,
+                n_expert_groups,
+                n_expert_groups_used,
+            })
+        } else {
+            None
+        };
+        Ok(moe)
+    }
+
+    /// `(moe_interleave_step, no_rope_step, kq_l2norm)`: llama4's iRoPE and interleave keys,
+    /// smollm3's NoPE step and ernie4_5-moe's interleave step.
+    pub(super) fn interleave_step(&self, moe: Option<MoeConfig>) -> Result<(usize, usize, bool)> {
+        let Self {
+            g,
+            llama4,
+            smollm3,
+            ernie4_5_moe,
+            ..
+        } = *self;
+        let mk = |k: &str| self.mk(k);
+        // llama4 iRoPE + MoE interleave. `interleave_moe_layer_step` defaults to 1 (every layer MoE,
+        // as on Scout). The NoPE step: the reference forces the chunked-attention branch whenever
+        // `attention.sliding_window` is absent or nonzero, in which case `n_no_rope_layer_step`
+        // stays its default 4; only an explicit `sliding_window == 0` disables NoPE (all-rope). The
+        // chunk size and the NoPE attention temperature are hardcoded on that branch too; infr
+        // implements neither, so the context is capped where they start to matter — see
+        // `Config::faithful_ctx_limit`.
+        let (moe_interleave_step, no_rope_step, kq_l2norm) = if llama4 {
+            let step = meta_u64(g, &mk("interleave_moe_layer_step"))?.unwrap_or(1) as usize;
+            let no_rope = match meta_u64(g, &mk("attention.sliding_window"))? {
+                Some(0) => 0, // all-rope (swa_type NONE)
+                _ => 4,       // chunked branch → default no_rope_layer_step
+            };
+            // `use_kq_norm = type != LLM_TYPE_17B_128E` (i.e. n_expert != 128).
+            let l2 = moe.map(|m| m.n_expert != 128).unwrap_or(true);
+            (step, no_rope, l2)
+        } else if smollm3 {
+            (0, SMOLLM3_NO_ROPE_STEP, false)
+        } else if ernie4_5_moe {
+            // Required, and asserted positive by the graph builder (`ernie4-5-moe.cpp`).
+            let key = mk("interleave_moe_layer_step");
+            let step = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))? as usize;
+            if step == 0 {
+                bail!("{key} must be positive");
+            }
+            (step, 0, false)
+        } else {
+            (0, 0, false)
+        };
+        Ok((moe_interleave_step, no_rope_step, kq_l2norm))
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl Config {
+    /// Whether the per-layer FFN is the dual GeGLU ∥ MoE block (`FfnW::DiffusionMoe`): both
+    /// diffusion-gemma and the autoregressive gemma4 MoE (26B-A4B) share that FFN wiring. Gate
+    /// FFN structure on this, NOT `diffusion_gemma` (which additionally implies canvas/denoise).
+    pub fn dual_moe(&self) -> bool {
+        self.diffusion_gemma || self.gemma4_moe
+    }
+
+    /// Whether layer `il` uses the routed-expert (MoE) FFN: past the `n_layer_dense_lead` leading
+    /// dense layers AND on the `moe_interleave_step` (when one is set), as `ernie4-5-moe.cpp`
+    /// tests both. Each other arch sets at most one of the two: DeepSeek V1/V2/V3.2 a dense lead,
+    /// llama4 a step, and every other MoE arch (V4 included) neither, which makes every layer MoE.
+    /// `false` for dense models (`self.moe` is `None`).
+    pub fn is_moe_layer(&self, il: usize) -> bool {
+        self.moe.is_some()
+            && il >= self.n_layer_dense_lead
+            && (self.moe_interleave_step == 0 || (il + 1).is_multiple_of(self.moe_interleave_step))
+    }
+}

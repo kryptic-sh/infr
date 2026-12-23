@@ -12,7 +12,6 @@
 //! `forced` hold the `verify_*` entries and the forced runs; `binders` holds the weight binders.
 //! This file keeps the thin per-backend entry wrappers and the small shared helpers every
 //! submodule reaches into.
-#![allow(clippy::too_many_arguments)]
 
 use crate::{dequant_block, Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
@@ -299,7 +298,10 @@ impl CpuResident {
 /// E2B adds per-layer input embeddings + KV-layer sharing. `prompt` is the full token prefix; returns
 /// the generated continuation. Stops at EOS or `max_new`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 pub(crate) fn generate_dense_cpu(
     res: &mut CpuResident,
     g: &Gguf,
@@ -328,7 +330,10 @@ pub(crate) fn generate_dense_cpu(
 /// Each call allocates its own KV cache, sized to `prompt + max_new + 1`, and starts it empty: the
 /// resident carries the backend and its weights between calls, never a conversation.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 pub(crate) fn generate_dense_cpu_mode(
     res: &mut CpuResident,
     g: &Gguf,
@@ -364,7 +369,10 @@ pub(crate) fn generate_dense_cpu_mode(
 /// across calls and each one prefills only the suffix that differs from the tokens the KV holds.
 /// `infr bench --ngl 0` warms a depth this way and times what follows it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 pub(crate) fn generate_dense_cpu_session(
     res: &mut CpuResident,
     g: &Gguf,
@@ -444,6 +452,10 @@ pub(crate) fn generate_dense_cpu_session(
 /// adapter, and its decode tok/s (still recompiling the graph per token) is the baseline
 /// record-once replay must close. Prefill's batched attention is decode-only on the seam, so the
 /// caller may pass short prompts to force the per-token path.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_vulkan(
     vk: &infr_vulkan::VulkanBackend,
@@ -477,7 +489,10 @@ pub(crate) fn generate_dense_vulkan(
 /// [`generate_dense_vulkan`] with a caller-held [`SeamKv`]: hold `state` (+ a `want_ctx` capacity)
 /// across calls and each turn prefills only the suffix that differs from the cached tokens —
 /// KV reuse on the agnostic seam.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_vulkan_session(
     vk: &infr_vulkan::VulkanBackend,
@@ -547,6 +562,10 @@ pub(crate) fn generate_dense_vulkan_session(
 /// backend through the agnostic [`Graph`]. Weights are uploaded to Metal buffers in their NATIVE
 /// GGUF dtype (the backend dequantizes lazily in its own `bytes_to_f32`, exactly like the CPU
 /// interpreter — so a quant weight occupies ~quant size, not 8× f32).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 #[cfg(target_os = "macos")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_metal(
@@ -582,7 +601,10 @@ pub(crate) fn generate_dense_metal(
 /// weights upload once into `state`, the KV cache is sized to `want_ctx`, and each call prefills
 /// only the suffix that differs from the tokens already materialized in the cache.
 #[cfg(target_os = "macos")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_metal_session(
     mtl: &infr_metal::MetalBackend,

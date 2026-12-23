@@ -30,7 +30,6 @@ use infr_cpu::eb_sample_rows;
 /// CPU/Metal ignore both and always return `DenoiseOutcome::Logits`.
 pub trait DiffusionSession {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()>;
-    #[allow(clippy::too_many_arguments)]
     fn denoise(
         &mut self,
         model: &SeamModel,
@@ -217,7 +216,10 @@ fn accept_by_entropy_bound(entropy: &[f32], order: &[usize], bound: f32) -> Vec<
 /// writes `argmax_canvas` to `output_tokens` every step regardless of acceptance), the number of
 /// steps actually run (early stop — `diffusion.cpp:665`), and whether `aborted()` stopped the
 /// block mid-denoise before it converged.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the block; a struct would only rename them"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn denoise_block(
     session: &mut impl DiffusionSession,
@@ -463,7 +465,11 @@ fn trim_canvas(canvas: &[u32], is_eog: impl Fn(u32) -> bool) -> usize {
 /// concatenation of everything `on_block` ever receives across one call, in order, is always
 /// exactly `response` (equivalently `result.tokens`) — purely an earlier, chunked view of the same
 /// bytes, never a different set of tokens.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "each argument is a separate input of the turn, the hooks among them"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn diffusion_generate(
     session: &mut impl DiffusionSession,

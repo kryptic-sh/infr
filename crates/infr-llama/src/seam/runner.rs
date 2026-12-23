@@ -217,7 +217,10 @@ fn refuse_rope_past_angle_limit(
 
 /// [`generate_dense_backend_bound`], with the same arguments: a pass-through for callers that name
 /// the function without the `_bound` suffix.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_backend(
     be: &dyn Backend,
@@ -333,7 +336,10 @@ impl<T> Drop for GatedPlan<'_, T> {
 /// Left whole: it is the list of the call's steps, each settling values the later ones read, and
 /// the slot it borrows apart is held until the last of them, so a part taken out would need most
 /// of those values as arguments.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_backend_bound(
     be: &dyn Backend,

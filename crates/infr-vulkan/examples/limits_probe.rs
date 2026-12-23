@@ -2,11 +2,11 @@
 //! subgroup size) plus the fp16→fp32 16x16x16 coopmat config, to explain the NVIDIA device-lost.
 use ash::vk;
 
-fn main() {
+fn main() -> Result<(), String> {
     // SAFETY: every query takes a physical device of `instance`, which lives to the end of the
     // block, and structures that live across the call; the loaded Vulkan library stays in `entry`.
     unsafe {
-        let entry = ash::Entry::load().unwrap();
+        let entry = ash::Entry::load().map_err(|e| format!("ash::Entry::load: {e}"))?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
         let inst_exts = [ash::khr::get_physical_device_properties2::NAME.as_ptr()];
         let instance = entry
@@ -16,9 +16,12 @@ fn main() {
                     .enabled_extension_names(&inst_exts),
                 None,
             )
-            .unwrap();
+            .map_err(|e| format!("create_instance: {e}"))?;
         let cm = ash::khr::cooperative_matrix::Instance::new(&entry, &instance);
-        for pd in instance.enumerate_physical_devices().unwrap() {
+        for pd in instance
+            .enumerate_physical_devices()
+            .map_err(|e| format!("enumerate_physical_devices: {e}"))?
+        {
             let props = instance.get_physical_device_properties(pd);
             let name = std::ffi::CStr::from_ptr(props.device_name.as_ptr()).to_string_lossy();
 
@@ -46,7 +49,7 @@ fn main() {
 
             let v = cm
                 .get_physical_device_cooperative_matrix_properties(pd)
-                .unwrap();
+                .map_err(|e| format!("cooperative matrix properties: {e}"))?;
             let has_1616 = v.iter().any(|p| {
                 p.m_size == 16
                     && p.n_size == 16
@@ -63,4 +66,5 @@ fn main() {
         }
         instance.destroy_instance(None);
     }
+    Ok(())
 }

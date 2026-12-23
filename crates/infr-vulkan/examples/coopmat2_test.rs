@@ -372,14 +372,10 @@ fn compile_glsl(src: &str, tag: &str) -> Result<Vec<u32>, String> {
     let spv_path = dir.join(format!("{stem}.spv"));
     std::fs::write(&src_path, src).map_err(|e| format!("write shader src: {e}"))?;
     let status = std::process::Command::new("glslc")
-        .args([
-            "-fshader-stage=comp",
-            "--target-env=vulkan1.3",
-            "-O",
-            src_path.to_str().unwrap(),
-            "-o",
-            spv_path.to_str().unwrap(),
-        ])
+        .args(["-fshader-stage=comp", "--target-env=vulkan1.3", "-O"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&spv_path)
         .status()
         .map_err(|e| format!("spawn glslc: {e}"))?;
     if !status.success() {
@@ -604,7 +600,10 @@ fn try_init_ctx() -> Result<VkCtx, String> {
 ///
 /// # Safety
 /// `ctx` must hold a live device. The pointer is valid only while the memory stays mapped.
-unsafe fn alloc_host_buffer(ctx: &VkCtx, size: u64) -> (vk::Buffer, vk::DeviceMemory, *mut u8) {
+unsafe fn alloc_host_buffer(
+    ctx: &VkCtx,
+    size: u64,
+) -> Result<(vk::Buffer, vk::DeviceMemory, *mut u8), String> {
     let buf = ctx
         .device
         .create_buffer(
@@ -614,7 +613,7 @@ unsafe fn alloc_host_buffer(ctx: &VkCtx, size: u64) -> (vk::Buffer, vk::DeviceMe
                 .sharing_mode(vk::SharingMode::EXCLUSIVE),
             None,
         )
-        .expect("create_buffer");
+        .map_err(|e| format!("create_buffer: {e}"))?;
     let req = ctx.device.get_buffer_memory_requirements(buf);
     let want = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
     let mt = (0..ctx.mem_props.memory_type_count)
@@ -624,7 +623,7 @@ unsafe fn alloc_host_buffer(ctx: &VkCtx, size: u64) -> (vk::Buffer, vk::DeviceMe
                     .property_flags
                     .contains(want)
         })
-        .expect("no host-visible+coherent memory type");
+        .ok_or("no host-visible+coherent memory type")?;
     let mem = ctx
         .device
         .allocate_memory(
@@ -633,15 +632,15 @@ unsafe fn alloc_host_buffer(ctx: &VkCtx, size: u64) -> (vk::Buffer, vk::DeviceMe
                 .memory_type_index(mt),
             None,
         )
-        .expect("allocate_memory");
+        .map_err(|e| format!("allocate_memory: {e}"))?;
     ctx.device
         .bind_buffer_memory(buf, mem, 0)
-        .expect("bind_buffer_memory");
+        .map_err(|e| format!("bind_buffer_memory: {e}"))?;
     let ptr = ctx
         .device
         .map_memory(mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
-        .expect("map_memory") as *mut u8;
-    (buf, mem, ptr)
+        .map_err(|e| format!("map_memory: {e}"))? as *mut u8;
+    Ok((buf, mem, ptr))
 }
 
 /// Builds a compute pipeline pinned to subgroup size 32 (one 16x16x16 tile == one wave32 subgroup),
@@ -657,11 +656,11 @@ unsafe fn make_pipeline(
     spv: &[u32],
     ds_layout: vk::DescriptorSetLayout,
     push_size: u32,
-) -> (vk::Pipeline, vk::PipelineLayout) {
+) -> Result<(vk::Pipeline, vk::PipelineLayout), String> {
     let shader = ctx
         .device
         .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spv), None)
-        .expect("create_shader_module");
+        .map_err(|e| format!("create_shader_module: {e}"))?;
     let push_ranges = [vk::PushConstantRange::default()
         .stage_flags(vk::ShaderStageFlags::COMPUTE)
         .offset(0)
@@ -674,7 +673,7 @@ unsafe fn make_pipeline(
     let pipeline_layout = ctx
         .device
         .create_pipeline_layout(&layout_ci, None)
-        .expect("create_pipeline_layout");
+        .map_err(|e| format!("create_pipeline_layout: {e}"))?;
     let entry_name = c"main";
     let mut req_sz =
         vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default().required_subgroup_size(32);
@@ -693,9 +692,8 @@ unsafe fn make_pipeline(
                 .layout(pipeline_layout)],
             None,
         )
-        .map_err(|(_, e)| e)
-        .expect("create_compute_pipelines")[0];
-    (pipeline, pipeline_layout)
+        .map_err(|(_, e)| format!("create_compute_pipelines: {e}"))?[0];
+    Ok((pipeline, pipeline_layout))
 }
 
 // ── data / CPU reference ─────────────────────────────────────────────────────────────────────
@@ -785,7 +783,7 @@ fn cpu_full_elem(m: usize, n: usize, k_dim: usize) -> f32 {
 
 // ── main ─────────────────────────────────────────────────────────────────────────────────────
 
-fn main() {
+fn main() -> Result<(), String> {
     let ctx = match try_init_ctx() {
         Ok(ctx) => ctx,
         Err(msg) => {
@@ -795,16 +793,17 @@ fn main() {
     };
 
     let mut failed = false;
-    run_single_tile(&ctx, &mut failed);
-    run_full_gemm(&ctx, &mut failed);
+    run_single_tile(&ctx, &mut failed)?;
+    run_full_gemm(&ctx, &mut failed)?;
     if failed {
         eprintln!("CORRECTNESS FAILURE — see the per-bench diagnostics above");
         std::process::exit(1);
     }
+    Ok(())
 }
 
 /// Bench 1: single 16x16x16 tile, one workgroup. Isolates raw epilogue op latency.
-fn run_single_tile(ctx: &VkCtx, failed: &mut bool) {
+fn run_single_tile(ctx: &VkCtx, failed: &mut bool) -> Result<(), String> {
     // Data: same "baseline" packing as coopmat_int8_test (A row-major, B column-major, small
     // non-negative values so int8/uint8 signedness never matters and the CPU ref is exact).
     let a_get = |i: usize, k: usize| ((i + k) % 5) as i32;
@@ -823,8 +822,8 @@ fn run_single_tile(ctx: &VkCtx, failed: &mut bool) {
     }
     let cpu_c = cpu_reference(&row_scale, &col_scale);
 
-    let spv_coopmat2 = compile_or_die(SHADER_COOPMAT2, "single_coopmat2");
-    let spv_v1 = compile_or_die(SHADER_V1_BASELINE, "single_v1");
+    let spv_coopmat2 = compile_shown(SHADER_COOPMAT2, "single_coopmat2")?;
+    let spv_v1 = compile_shown(SHADER_V1_BASELINE, "single_v1")?;
 
     let inputs: [&[u8]; 3] = [&a_bytes, &b_bytes, &scale_bytes];
     // SAFETY: `ctx` is live, the SPIR-V was compiled from this file's GLSL, and the buffer sizes
@@ -841,7 +840,7 @@ fn run_single_tile(ctx: &VkCtx, failed: &mut bool) {
             REPS,
             10_000_000_000,
         )
-    };
+    }?;
     // SAFETY: `ctx` is live, the SPIR-V was compiled from this file's GLSL, and the buffer sizes
     // are the ones that shader reads and writes.
     let (us_v1, out_v1) = unsafe {
@@ -856,7 +855,7 @@ fn run_single_tile(ctx: &VkCtx, failed: &mut bool) {
             REPS,
             10_000_000_000,
         )
-    };
+    }?;
     let c_coopmat2 = as_f32(&out_coopmat2);
     let c_v1 = as_f32(&out_v1);
 
@@ -884,12 +883,13 @@ fn run_single_tile(ctx: &VkCtx, failed: &mut bool) {
     if !correct_coopmat2 || !correct_v1 || !agree {
         *failed = true;
     }
+    Ok(())
 }
 
 /// Bench 2: realistic FULL int8 GEMM (default 512×2048×2048), tiled 16x16-per-workgroup over the
 /// full grid, K-looping the K/32 blocks with a per-block descale each — v1's barrier + shared-array
 /// occupancy tax fires 64× per workgroup across 4096 workgroups, which the single-tile bench misses.
-fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) {
+fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) -> Result<(), String> {
     let (m, n, k) = (FULL_M, FULL_N, FULL_K);
     assert!(
         m.is_multiple_of(16) && n.is_multiple_of(16) && k.is_multiple_of(32),
@@ -939,8 +939,8 @@ fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) {
     push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
     push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
 
-    let spv_coopmat2 = compile_or_die(SHADER_FULL_COOPMAT2, "full_coopmat2");
-    let spv_v1 = compile_or_die(SHADER_FULL_V1, "full_v1");
+    let spv_coopmat2 = compile_shown(SHADER_FULL_COOPMAT2, "full_coopmat2")?;
+    let spv_v1 = compile_shown(SHADER_FULL_V1, "full_v1")?;
 
     let out_bytes = m * n * 4;
     let grid = ((m / 16) as u32 * (n / 16) as u32, 1, 1);
@@ -961,14 +961,14 @@ fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) {
             FULL_REPS,
             timeout,
         )
-    };
+    }?;
     // SAFETY: `ctx` is live, the SPIR-V was compiled from this file's GLSL, and the buffer sizes
     // are the ones that shader reads and writes.
     let (us_v1, out_v1) = unsafe {
         run_bench(
             ctx, &spv_v1, "full/v1", &inputs, out_bytes, &push, grid, FULL_REPS, timeout,
         )
-    };
+    }?;
     let c_coopmat2 = as_f32(&out_coopmat2);
     let c_v1 = as_f32(&out_v1);
 
@@ -1013,16 +1013,15 @@ fn run_full_gemm(ctx: &VkCtx, failed: &mut bool) {
     if !correct_coopmat2 || !correct_v1 || !agree {
         *failed = true;
     }
+    Ok(())
 }
 
-fn compile_or_die(src: &str, tag: &str) -> Vec<u32> {
-    match compile_glsl(src, tag) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("--- {tag} source ---\n{src}");
-            panic!("glslc failed on {tag}: {e}");
-        }
-    }
+/// [`compile_glsl`], printing the source when it fails.
+fn compile_shown(src: &str, tag: &str) -> Result<Vec<u32>, String> {
+    compile_glsl(src, tag).map_err(|e| {
+        eprintln!("--- {tag} source ---\n{src}");
+        format!("glslc failed on {tag}: {e}")
+    })
 }
 
 fn as_f32(bytes: &[u8]) -> Vec<f32> {
@@ -1057,7 +1056,7 @@ unsafe fn run_bench(
     grid: (u32, u32, u32),
     reps: u32,
     timeout_ns: u64,
-) -> (f64, Vec<u8>) {
+) -> Result<(f64, Vec<u8>), String> {
     let n_bind = (inputs.len() + 1) as u32;
     let bindings: Vec<_> = (0..n_bind)
         .map(|i| {
@@ -1074,17 +1073,17 @@ unsafe fn run_bench(
             &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
             None,
         )
-        .expect("create_descriptor_set_layout");
-    let (pipeline, pipeline_layout) = make_pipeline(ctx, spv, ds_layout, push.len() as u32);
+        .map_err(|e| format!("create_descriptor_set_layout: {e}"))?;
+    let (pipeline, pipeline_layout) = make_pipeline(ctx, spv, ds_layout, push.len() as u32)?;
 
     // Allocate + fill an input buffer per `inputs`, then the output buffer (poisoned).
     let mut in_bufs: Vec<vk::Buffer> = Vec::with_capacity(inputs.len());
     for data in inputs {
-        let (buf, _mem, ptr) = alloc_host_buffer(ctx, data.len() as u64);
+        let (buf, _mem, ptr) = alloc_host_buffer(ctx, data.len() as u64)?;
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
         in_bufs.push(buf);
     }
-    let (c_buf, _c_mem, c_ptr) = alloc_host_buffer(ctx, out_bytes as u64);
+    let (c_buf, _c_mem, c_ptr) = alloc_host_buffer(ctx, out_bytes as u64)?;
     std::ptr::write_bytes(c_ptr, 0xAA, out_bytes); // poison — a no-op shader can't look "correct"
 
     let pool_sizes = [vk::DescriptorPoolSize {
@@ -1099,7 +1098,7 @@ unsafe fn run_bench(
                 .pool_sizes(&pool_sizes),
             None,
         )
-        .expect("create_descriptor_pool");
+        .map_err(|e| format!("create_descriptor_pool: {e}"))?;
     let ds = ctx
         .device
         .allocate_descriptor_sets(
@@ -1107,7 +1106,7 @@ unsafe fn run_bench(
                 .descriptor_pool(desc_pool)
                 .set_layouts(std::slice::from_ref(&ds_layout)),
         )
-        .expect("allocate_descriptor_sets")[0];
+        .map_err(|e| format!("allocate_descriptor_sets: {e}"))?[0];
     let all_bufs: Vec<vk::Buffer> = in_bufs
         .iter()
         .copied()
@@ -1141,7 +1140,7 @@ unsafe fn run_bench(
                 .query_count(reps + 1),
             None,
         )
-        .expect("create_query_pool");
+        .map_err(|e| format!("create_query_pool: {e}"))?;
 
     let cmd = ctx
         .device
@@ -1151,14 +1150,14 @@ unsafe fn run_bench(
                 .level(vk::CommandBufferLevel::PRIMARY)
                 .command_buffer_count(1),
         )
-        .expect("allocate_command_buffers")[0];
+        .map_err(|e| format!("allocate_command_buffers: {e}"))?[0];
     ctx.device
         .begin_command_buffer(
             cmd,
             &vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
         )
-        .expect("begin_command_buffer");
+        .map_err(|e| format!("begin_command_buffer: {e}"))?;
     ctx.device
         .cmd_reset_query_pool(cmd, query_pool, 0, reps + 1);
     ctx.device
@@ -1200,26 +1199,26 @@ unsafe fn run_bench(
     }
     ctx.device
         .end_command_buffer(cmd)
-        .expect("end_command_buffer");
+        .map_err(|e| format!("end_command_buffer: {e}"))?;
 
     let fence = ctx
         .device
         .create_fence(&vk::FenceCreateInfo::default(), None)
-        .expect("create_fence");
+        .map_err(|e| format!("create_fence: {e}"))?;
     let submit = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd));
     let t0 = Instant::now();
     ctx.device
         .queue_submit(ctx.queue, &[submit], fence)
-        .expect("queue_submit");
+        .map_err(|e| format!("queue_submit: {e}"))?;
     // Bounded wait — never u64::MAX, even in a "should be safe" microbenchmark.
     ctx.device
         .wait_for_fences(&[fence], true, timeout_ns)
-        .unwrap_or_else(|e| {
-            panic!(
+        .map_err(|e| {
+            format!(
                 "[{tag}] wait_for_fences: {e:?} (elapsed {:?})",
                 t0.elapsed()
             )
-        });
+        })?;
 
     let mut ticks = vec![0u64; (reps + 1) as usize];
     ctx.device
@@ -1229,7 +1228,7 @@ unsafe fn run_bench(
             &mut ticks,
             vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
         )
-        .expect("get_query_pool_results");
+        .map_err(|e| format!("get_query_pool_results: {e}"))?;
     let period = ctx
         .instance
         .get_physical_device_properties(ctx.physical_device)
@@ -1238,7 +1237,7 @@ unsafe fn run_bench(
     let mut deltas_us: Vec<f64> = (0..reps as usize)
         .map(|i| (ticks[i + 1].wrapping_sub(ticks[i]) as f64) * period / 1000.0)
         .collect();
-    deltas_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    deltas_us.sort_by(|a, b| a.total_cmp(b));
     let median_us = deltas_us[deltas_us.len() / 2];
 
     let mut out = vec![0u8; out_bytes];
@@ -1250,5 +1249,5 @@ unsafe fn run_bench(
         deltas_us[deltas_us.len() - 1]
     );
 
-    (median_us, out)
+    Ok((median_us, out))
 }

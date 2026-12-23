@@ -102,33 +102,6 @@ Then:
 
 ## Slices, in build order
 
-### M16 — `tolerance/gate.rs` to `tolerance/gate/`
-
-Before plan 41's S4 and plan 39's `check_cached` change. These unlanded branches
-touch the file: `intel/tolerance-stack`, `windows-9060xt/refcache-floor-entries`
-and `xtx-win/s6-pq2_0m-kv-parked`. `gate.rs` becomes:
-
-- `mod.rs`: `Event`, `Log`, the prompt and depth constants (`N_DECODE`,
-  `SMALL_UBATCH`, `PROMPTS`, `DEEP_DEPTH`, `DEEP_TAIL`, `DEEP_TEXT_SHA256`,
-  `DEEP_CANARY_TOKENS`), `deep_prompt_len`, `Case`, `real_prompts`, `argmax`;
-- `configs.rs`: `GpuConfig`, `GPU_CONFIGS`, `gpu_config`, `vulkan_float*`,
-  `kv_types`, `Overridden`, `overridden`, `TUNE_PATH`, `tune_slots`;
-- `runs.rs`: `entry`, the `*_RUNS` tables, `runs_for`, `deep_runs_for`,
-  `KEPT_UNDER_YARN`, `RopeRuns`, `runs_under_rope`, `capacity_verdict`,
-  `FileIdentity`, `check_file`;
-- `reference.rs`: `forced*` (including `forced_reference`), `check_along`,
-  `Reference`;
-- `evaluate.rs`: `Scored`, `try_score*`, `score_routing`, `EmulatedOutcome`,
-  `GateMode`, `RunOutcome`, `Evaluation`, `Comparison`, `evaluate_with*`, and
-  the private helpers after `evaluate_with_emulation`
-  (`classify_emulated_error`, `emulated_lines`, `tail_without_boundary`,
-  `without_int8_kernels`);
-- `verdict.rs`: `Verdict`, `check`, `check_cached`.
-
-Cutting `evaluate_with_emulation` at its steps is a separate refactor commit
-after the moves. Gate: the full gate, and one model through the XTX tolerance
-gate printing the same verdict lines, on a cold cache.
-
 ### M8 — `new_selected`
 
 `new_selected` in `infr-vulkan/src/init.rs`, cut along its feature-chain,
@@ -194,6 +167,9 @@ Not scheduled.
   `qwen3` failed on the same lines at `e179c15e`, the tree before the move, and
   every figure `qwen3` printed was the same on both.
 - `adapter/linear_route.rs` is past the file-size limit.
+- `evaluate_with_emulation` (`infr-llama/src/tolerance/gate/evaluate.rs`) is
+  still to be cut at its steps, in a refactor commit of its own, once the parked
+  `intel/tolerance-stack` branch, which edits it, has landed.
 - `MoePagerSession` stays one module with its types (`pager/moe.rs`); its role
   seams (setup and registration, staging, fills, stats) are where a follow-up
   would cut.
@@ -208,12 +184,11 @@ Not scheduled.
 
 ## Build order
 
-M16, M8, M14, then M20 (after plan 39's S3). This plan is cleanup, behind the
+M8, M14, then M20 (after plan 39's S3). This plan is cleanup, behind the
 accuracy and speed work (owner, 2026-12-22).
 
 Constraints:
 
-- M16 before plan 41's S4 and plan 39's `check_cached` change.
 - M20 after plan 39's S3.
 
 ## Left as they are

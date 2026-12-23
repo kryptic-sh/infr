@@ -41,6 +41,30 @@ pub(super) fn check_kv_write(
     }
 }
 
+/// One side's f16 dequant scratch; `None` where the attention reads the cache itself.
+type KvScratch = Option<Arc<MtlBuffer>>;
+
+/// What the steps of the `Op::Attention` arm share: the shape as this execution reads it (the
+/// live position already applied) and the buffers every path binds.
+struct AttnCall<'a> {
+    rows: usize,
+    kv_len: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    scale: f32,
+    window: u32,
+    pos: u32,
+    canvas_lo: Option<usize>,
+    k_cache: TensorId,
+    v_cache: TensorId,
+    dst: TensorId,
+    kbuf: &'a crate::MetalBuffer,
+    vbuf: &'a crate::MetalBuffer,
+    bq: Arc<MtlBuffer>,
+    bd: Arc<MtlBuffer>,
+}
+
 impl MetalBackend {
     pub(super) fn attn_temp(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { r, .. } = cx;
@@ -277,6 +301,24 @@ impl MetalBackend {
                     .into(),
             ));
         }
+        let a = AttnCall {
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            scale,
+            window,
+            pos,
+            canvas_lo,
+            k_cache,
+            v_cache,
+            dst,
+            kbuf,
+            vbuf,
+            bq,
+            bd,
+        };
         // Per-head attention sinks (deepseek4, `Op::Attention::sinks`) and the CSA top-k
         // score bias (`Op::Attention::key_bias`) live in exactly ONE kernel family
         // (`ATTN_SINKS_KERNEL`/`ATTN_BIAS_KERNEL`/`ATTN_SINKS_BIAS_KERNEL` in
@@ -285,151 +327,264 @@ impl MetalBackend {
         // ignored one would produce a plausible softmax over the wrong denominator/scores
         // — so route here unconditionally and refuse the shapes this family cannot serve.
         if sinks.is_some() || key_bias.is_some() {
-            let (kdt, vdt) = (g.desc(k_cache).dtype, g.desc(v_cache).dtype);
-            if canvas_lo.is_some() || r.posbuf.is_some() {
-                return Err(Error::Unsupported(
-                    "metal attention: sinks/key_bias under AttnMask::Canvas or on a \
-                     decode-replay tape have no kernel (that family is causal/SWA, static)"
-                        .into(),
-                ));
-            }
-            if kdt != vdt || !matches!(kdt, DType::F32 | DType::F16) {
-                return Err(Error::Unsupported(format!(
-                    "metal attention: sinks/key_bias need a coupled f32 or f16 KV cache, \
-                     got K={kdt:?} V={vdt:?} — that kernel family has no quant read and \
-                     skips the dequant prepass"
-                )));
-            }
-            let f16kv = kdt == DType::F16;
-            let mut p = (rows as u32).to_ne_bytes().to_vec();
-            p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-            p.extend_from_slice(&(nh as u32).to_ne_bytes());
-            p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-            p.extend_from_slice(&(hd as u32).to_ne_bytes());
-            p.extend_from_slice(&scale.to_ne_bytes());
-            p.extend_from_slice(&window.to_ne_bytes());
-            p.extend_from_slice(&pos.to_ne_bytes());
-            // One simdgroup per (query, head), like the sink/bias-free `attention_*` pair.
-            match (sinks, key_bias) {
-                (Some(sk), Some(kb)) => {
-                    let bsk = self.weight_buf(sk, CacheUse::NonLinear, g, bindings)?;
-                    let bkb = self.ensure_device(r, kb)?;
-                    let kern = if f16kv {
-                        "attention_sinks_bias_f16kv"
-                    } else {
-                        "attention_sinks_bias_f32"
-                    };
-                    let pso = self.pipelines.get(kern)?;
-                    self.encode_tg_w(
-                        r,
-                        &pso,
-                        &[
-                            bq.as_ref(),
-                            &kbuf.raw,
-                            &vbuf.raw,
-                            bsk.as_ref(),
-                            bkb.as_ref(),
-                            bd.as_ref(),
-                        ],
-                        1 << 5,
-                        &p,
-                        rows * nh * 32,
-                        32,
-                    );
-                }
-                (Some(sk), None) => {
-                    let bsk = self.weight_buf(sk, CacheUse::NonLinear, g, bindings)?;
-                    let kern = if f16kv {
-                        "attention_sinks_f16kv"
-                    } else {
-                        "attention_sinks_f32"
-                    };
-                    let pso = self.pipelines.get(kern)?;
-                    self.encode_tg_w(
-                        r,
-                        &pso,
-                        &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bsk.as_ref(), bd.as_ref()],
-                        1 << 4,
-                        &p,
-                        rows * nh * 32,
-                        32,
-                    );
-                }
-                (None, Some(kb)) => {
-                    let bkb = self.ensure_device(r, kb)?;
-                    let kern = if f16kv {
-                        "attention_bias_f16kv"
-                    } else {
-                        "attention_bias_f32"
-                    };
-                    let pso = self.pipelines.get(kern)?;
-                    self.encode_tg_w(
-                        r,
-                        &pso,
-                        &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bkb.as_ref(), bd.as_ref()],
-                        1 << 4,
-                        &p,
-                        rows * nh * 32,
-                        32,
-                    );
-                }
-                (None, None) => unreachable!("guarded by the outer sinks/key_bias check"),
-            }
-            r.loc[dst.0 as usize] = Loc::Device;
-            return Ok(());
+            return self.attention_sinks_bias(r, g, bindings, &a, sinks, key_bias);
         }
         if let Some(posbuf) = r.posbuf.clone() {
-            // Recording a replay tape (rows==1, f16/q8/coupled-q4_0/iq4_nl cache, hd
-            // 64/128/256 — checked by the gate): route straight to the dynamic-pos
-            // vector flash kernel, which reads pos from the positions buffer and covers
-            // every kv_len from 1 up. The usual shape routing below would bake this
-            // token's kv_len into the kernel CHOICE, which is exactly what a replayed
-            // tape can't have.
-            let kern = dyn_attnvec_kern(g.desc(k_cache).dtype, hd);
-            let nsg = attnvec_nsg(hd);
-            let pso = self.pipelines.get(kern)?;
-            let mut p = (rows as u32).to_ne_bytes().to_vec();
-            p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-            p.extend_from_slice(&(nh as u32).to_ne_bytes());
-            p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-            p.extend_from_slice(&(hd as u32).to_ne_bytes());
-            p.extend_from_slice(&scale.to_ne_bytes());
-            p.extend_from_slice(&window.to_ne_bytes());
-            p.extend_from_slice(&pos.to_ne_bytes());
-            self.encode_tg_w(
-                r,
-                &pso,
-                &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bd.as_ref(), &posbuf],
-                1 << 3,
-                &p,
-                rows * nh * nsg * 32,
-                nsg * 32,
-            );
-            r.loc[dst.0 as usize] = Loc::Device;
+            return self.attention_replay(r, g, &a, posbuf);
+        }
+        if self.attention_native_quant(r, g, &a)? {
             return Ok(());
         }
-        // Decoupled quant KV (block quants q4_0/…/iq4_nl, dense bf16, turbo2/3/4): expand
-        // each quantized side into a transient f16 scratch, then fall through to the
-        // standard f16 attention over the scratch (the Vulkan dequant->f16 prepass, ported).
-        // A side already f16 keeps its native cache buffer (the high-precision-K +
-        // quantized-V shape); q8 and f32 keep their own native-read paths below. These
-        // formats force static decode, so no replay tape reaches here. The scratch is laid
-        // out [kv_len, n_kv, head_dim] — identical stride to an f16 cache prefix, so the
-        // f16 kernels index it unchanged.
-        let prep = |dt| {
-            matches!(
-                dt,
-                DType::Q4_0
-                    | DType::Q4_1
-                    | DType::Q5_0
-                    | DType::Q5_1
-                    | DType::Iq4Nl
-                    | DType::Bf16
-                    | DType::Turbo2
-                    | DType::Turbo3
-                    | DType::Turbo4
-            )
+        let (ks, vs) = self.attention_dequant_kv(r, g, &a)?;
+        let prep_active = ks.is_some() || vs.is_some();
+        // Effective K/V buffers the attention reads: the f16 scratch where prepassed, else
+        // the native cache. (q8/f32 native paths below ignore these and read kbuf/vbuf.)
+        let k_raw: &MtlBuffer = match &ks {
+            Some(s) => s,
+            None => &kbuf.raw,
         };
+        let v_raw: &MtlBuffer = match &vs {
+            Some(s) => s,
+            None => &vbuf.raw,
+        };
+        // Q8_0 cache: rows==1 decode takes the q8 vector kernel (hd 64/128); every
+        // other shape the scalar dequant-on-read fallback (prefill lives here until a
+        // q8 flash port). Both dequantize exactly — reassociation-only vs the f16 math.
+        if g.desc(k_cache).dtype == DType::Q8_0 {
+            return self.attention_q8(r, &a);
+        }
+        // Route by kernel-latency shape. The one-simdgroup-per-(query, head) kernels are
+        // latency-bound on their serial O(kv_len) online-softmax chain, so any long
+        // context takes a split-KV kernel — NSG simdgroups per (query, head) merged in
+        // threadgroup memory — 32-way when head_dim fits its threadgroup accumulator
+        // (hd <= 128), 8-way otherwise. That holds for prefill too (measured, not just
+        // decode): the extra parallelism is redundant there, but the 4x-8x shorter serial
+        // chain still wins. Short contexts keep the lean unsplit kernel. (A
+        // simdgroup_matrix flash-attention kernel was built and benched here; it never
+        // beat the 32-way split on prefill — occupancy-starved by its threadgroup tiles —
+        // so it was dropped.)
+        // Prepassed quant KV reads an f16 scratch, so it takes the f16 attention path too.
+        let f16 = g.desc(k_cache).dtype == DType::F16 || prep_active;
+        // DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md, `AttnMask::Canvas`):
+        // route straight to the dedicated split-KV canvas kernel (`ATTNSPLIT_CANVAS_KERNEL`
+        // in attention.metal) instead of the flash/vec/plain routing below — none of those
+        // tiers can express a bound that's the SAME for every row regardless of its own
+        // position. Mirrors the Vulkan adapter forcing the split-K tier whenever
+        // `canvas_lo` is set (`split_ok`/`canvas_lo` in `infr-vulkan`'s
+        // `adapter/lower/attention.rs`). `k_raw`/`v_raw` above already resolve to an f16
+        // view for every KV dtype this reaches (Q8_0 was rejected earlier — no split-canvas
+        // sibling for it yet).
+        // UNVERIFIED: this whole branch is Phase D's blind Metal work — never run on
+        // hardware; CPU + Vulkan remain the validated references for Canvas.
+        if let Some(lo) = canvas_lo {
+            return self.attention_canvas(r, &a, lo, f16, k_raw, v_raw);
+        }
+        self.attention_causal(r, &a, f16, k_raw, v_raw)
+    }
+
+    /// The one kernel family that reads the per-head sinks and the CSA score bias.
+    fn attention_sinks_bias(
+        &self,
+        r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+        a: &AttnCall<'_>,
+        sinks: Option<TensorId>,
+        key_bias: Option<TensorId>,
+    ) -> Result<()> {
+        let &AttnCall {
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            scale,
+            window,
+            pos,
+            canvas_lo,
+            k_cache,
+            v_cache,
+            dst,
+            kbuf,
+            vbuf,
+            ref bq,
+            ref bd,
+        } = a;
+        let (kdt, vdt) = (g.desc(k_cache).dtype, g.desc(v_cache).dtype);
+        if canvas_lo.is_some() || r.posbuf.is_some() {
+            return Err(Error::Unsupported(
+                "metal attention: sinks/key_bias under AttnMask::Canvas or on a \
+                     decode-replay tape have no kernel (that family is causal/SWA, static)"
+                    .into(),
+            ));
+        }
+        if kdt != vdt || !matches!(kdt, DType::F32 | DType::F16) {
+            return Err(Error::Unsupported(format!(
+                "metal attention: sinks/key_bias need a coupled f32 or f16 KV cache, \
+                     got K={kdt:?} V={vdt:?} — that kernel family has no quant read and \
+                     skips the dequant prepass"
+            )));
+        }
+        let f16kv = kdt == DType::F16;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
+        p.extend_from_slice(&(nh as u32).to_ne_bytes());
+        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
+        p.extend_from_slice(&(hd as u32).to_ne_bytes());
+        p.extend_from_slice(&scale.to_ne_bytes());
+        p.extend_from_slice(&window.to_ne_bytes());
+        p.extend_from_slice(&pos.to_ne_bytes());
+        // One simdgroup per (query, head), like the sink/bias-free `attention_*` pair.
+        match (sinks, key_bias) {
+            (Some(sk), Some(kb)) => {
+                let bsk = self.weight_buf(sk, CacheUse::NonLinear, g, bindings)?;
+                let bkb = self.ensure_device(r, kb)?;
+                let kern = if f16kv {
+                    "attention_sinks_bias_f16kv"
+                } else {
+                    "attention_sinks_bias_f32"
+                };
+                let pso = self.pipelines.get(kern)?;
+                self.encode_tg_w(
+                    r,
+                    &pso,
+                    &[
+                        bq.as_ref(),
+                        &kbuf.raw,
+                        &vbuf.raw,
+                        bsk.as_ref(),
+                        bkb.as_ref(),
+                        bd.as_ref(),
+                    ],
+                    1 << 5,
+                    &p,
+                    rows * nh * 32,
+                    32,
+                );
+            }
+            (Some(sk), None) => {
+                let bsk = self.weight_buf(sk, CacheUse::NonLinear, g, bindings)?;
+                let kern = if f16kv {
+                    "attention_sinks_f16kv"
+                } else {
+                    "attention_sinks_f32"
+                };
+                let pso = self.pipelines.get(kern)?;
+                self.encode_tg_w(
+                    r,
+                    &pso,
+                    &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bsk.as_ref(), bd.as_ref()],
+                    1 << 4,
+                    &p,
+                    rows * nh * 32,
+                    32,
+                );
+            }
+            (None, Some(kb)) => {
+                let bkb = self.ensure_device(r, kb)?;
+                let kern = if f16kv {
+                    "attention_bias_f16kv"
+                } else {
+                    "attention_bias_f32"
+                };
+                let pso = self.pipelines.get(kern)?;
+                self.encode_tg_w(
+                    r,
+                    &pso,
+                    &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bkb.as_ref(), bd.as_ref()],
+                    1 << 4,
+                    &p,
+                    rows * nh * 32,
+                    32,
+                );
+            }
+            (None, None) => unreachable!("guarded by the outer sinks/key_bias check"),
+        }
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    /// The dynamic-position kernel a decode replay tape records.
+    fn attention_replay(
+        &self,
+        r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        a: &AttnCall<'_>,
+        posbuf: MtlBuffer,
+    ) -> Result<()> {
+        let &AttnCall {
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            scale,
+            window,
+            pos,
+            k_cache,
+            dst,
+            kbuf,
+            vbuf,
+            ref bq,
+            ref bd,
+            ..
+        } = a;
+        // Recording a replay tape (rows==1, f16/q8/coupled-q4_0/iq4_nl cache, hd
+        // 64/128/256 — checked by the gate): route straight to the dynamic-pos
+        // vector flash kernel, which reads pos from the positions buffer and covers
+        // every kv_len from 1 up. The usual shape routing below would bake this
+        // token's kv_len into the kernel CHOICE, which is exactly what a replayed
+        // tape can't have.
+        let kern = dyn_attnvec_kern(g.desc(k_cache).dtype, hd);
+        let nsg = attnvec_nsg(hd);
+        let pso = self.pipelines.get(kern)?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
+        p.extend_from_slice(&(nh as u32).to_ne_bytes());
+        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
+        p.extend_from_slice(&(hd as u32).to_ne_bytes());
+        p.extend_from_slice(&scale.to_ne_bytes());
+        p.extend_from_slice(&window.to_ne_bytes());
+        p.extend_from_slice(&pos.to_ne_bytes());
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bd.as_ref(), &posbuf],
+            1 << 3,
+            &p,
+            rows * nh * nsg * 32,
+            nsg * 32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    /// The native read of a coupled q4_0 / iq4_nl cache at decode-class shapes. `false` when the
+    /// shape or the device leaves it to the paths after it, with nothing encoded.
+    fn attention_native_quant(
+        &self,
+        r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        a: &AttnCall<'_>,
+    ) -> Result<bool> {
+        let &AttnCall {
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            scale,
+            window,
+            pos,
+            canvas_lo,
+            k_cache,
+            v_cache,
+            dst,
+            kbuf,
+            vbuf,
+            ref bq,
+            ref bd,
+        } = a;
         let kdt = g.desc(k_cache).dtype;
         let vdt = g.desc(v_cache).dtype;
         // Coupled q4_0/iq4_nl at decode-class shapes (few rows, deep kv): read the
@@ -483,10 +638,57 @@ impl MetalBackend {
                         nsg * 32,
                     );
                     r.loc[dst.0 as usize] = Loc::Device;
-                    return Ok(());
+                    return Ok(true);
                 }
             }
         }
+        Ok(false)
+    }
+
+    /// Expand each decoupled-quant side of the KV cache into its f16 scratch: `(K, V)`, `None`
+    /// for a side the attention reads from the cache itself.
+    fn attention_dequant_kv(
+        &self,
+        r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        a: &AttnCall<'_>,
+    ) -> Result<(KvScratch, KvScratch)> {
+        let &AttnCall {
+            rows,
+            kv_len,
+            nkv,
+            hd,
+            pos,
+            k_cache,
+            v_cache,
+            kbuf,
+            vbuf,
+            ..
+        } = a;
+        // Decoupled quant KV (block quants q4_0/…/iq4_nl, dense bf16, turbo2/3/4): expand
+        // each quantized side into a transient f16 scratch, then fall through to the
+        // standard f16 attention over the scratch (the Vulkan dequant->f16 prepass, ported).
+        // A side already f16 keeps its native cache buffer (the high-precision-K +
+        // quantized-V shape); q8 and f32 keep their own native-read paths below. These
+        // formats force static decode, so no replay tape reaches here. The scratch is laid
+        // out [kv_len, n_kv, head_dim] — identical stride to an f16 cache prefix, so the
+        // f16 kernels index it unchanged.
+        let prep = |dt| {
+            matches!(
+                dt,
+                DType::Q4_0
+                    | DType::Q4_1
+                    | DType::Q5_0
+                    | DType::Q5_1
+                    | DType::Iq4Nl
+                    | DType::Bf16
+                    | DType::Turbo2
+                    | DType::Turbo3
+                    | DType::Turbo4
+            )
+        };
+        let kdt = g.desc(k_cache).dtype;
+        let vdt = g.desc(v_cache).dtype;
         let ne = kv_len * nkv * hd;
         // f16 dequant scratch, pooled per tag rather than freshly allocated per layer per
         // token (one buffer serves every layer and, grown as `kv_len` does, every depth;
@@ -513,91 +715,45 @@ impl MetalBackend {
         } else {
             None
         };
-        let prep_active = ks.is_some() || vs.is_some();
-        // Effective K/V buffers the attention reads: the f16 scratch where prepassed, else
-        // the native cache. (q8/f32 native paths below ignore these and read kbuf/vbuf.)
-        let k_raw: &MtlBuffer = match &ks {
-            Some(s) => s,
-            None => &kbuf.raw,
-        };
-        let v_raw: &MtlBuffer = match &vs {
-            Some(s) => s,
-            None => &vbuf.raw,
-        };
-        // Q8_0 cache: rows==1 decode takes the q8 vector kernel (hd 64/128); every
-        // other shape the scalar dequant-on-read fallback (prefill lives here until a
-        // q8 flash port). Both dequantize exactly — reassociation-only vs the f16 math.
-        if g.desc(k_cache).dtype == DType::Q8_0 {
-            // Prefill-wide launches take the q8 cooperative flash (dequant-staged KV
-            // tiles) — the same gate shape as the f16 flash.
-            let fq8 = rows * nh >= 128 && kv_len >= 64 && matches!(hd, 64 | 128) && {
-                let kn = if hd == 64 {
-                    "attnflash2_q8kv_hd64"
-                } else {
-                    "attnflash2_q8kv_hd128"
-                };
-                self.pipelines
-                    .get(kn)
-                    .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                    .unwrap_or(false)
-            };
-            if fq8 {
-                let kern = if hd == 64 {
-                    "attnflash2_q8kv_hd64"
-                } else {
-                    "attnflash2_q8kv_hd128"
-                };
-                let pso = self.pipelines.get(kern)?;
-                let mut p = (rows as u32).to_ne_bytes().to_vec();
-                p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-                p.extend_from_slice(&(nh as u32).to_ne_bytes());
-                p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-                p.extend_from_slice(&(hd as u32).to_ne_bytes());
-                p.extend_from_slice(&scale.to_ne_bytes());
-                p.extend_from_slice(&window.to_ne_bytes());
-                p.extend_from_slice(&pos.to_ne_bytes());
-                let n = rows * nh * hd;
-                // Pooled q-cast scratch (cast overwrites all `n`); tag 20 for the q8 path.
-                let qh = self.scratch_buf((n * 2).max(4).div_ceil(4), 20)?;
-                let cast = self.pipelines.get("cast_f32_f16")?;
-                self.encode(
-                    r,
-                    &cast,
-                    &[bq.as_ref(), qh.as_ref()],
-                    &(n as u32).to_ne_bytes(),
-                    n,
-                );
-                self.encode_tg(
-                    r,
-                    &pso,
-                    &[qh.as_ref(), &kbuf.raw, &vbuf.raw, bd.as_ref()],
-                    &p,
-                    rows.div_ceil(8) * nh * 128,
-                    128,
-                );
-                r.loc[dst.0 as usize] = Loc::Device;
-                return Ok(());
-            }
-            // The vector kernel runs one threadgroup per (row, head), covering decode
-            // and any prefill shape the flash gate declined.
-            let vq8_kern = match hd {
-                64 => Some("attnvec_q8kv_hd64"),
-                128 => Some("attnvec_q8kv_hd128"),
-                256 => Some("attnvec_q8kv_hd256"),
-                _ => None,
-            };
-            let vnsg = attnvec_nsg(hd);
-            let vq8 = kv_len >= 128
-                && vq8_kern.is_some_and(|kn| {
-                    self.pipelines
-                        .get(kn)
-                        .map(|pl| pl.max_total_threads_per_threadgroup() >= vnsg as u64 * 32)
-                        .unwrap_or(false)
-                });
-            let kern = if vq8 {
-                vq8_kern.unwrap()
+        Ok((ks, vs))
+    }
+
+    /// The paths that read a Q8_0 cache natively.
+    fn attention_q8(&self, r: &mut Resident, a: &AttnCall<'_>) -> Result<()> {
+        let &AttnCall {
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            scale,
+            window,
+            pos,
+            dst,
+            kbuf,
+            vbuf,
+            ref bq,
+            ref bd,
+            ..
+        } = a;
+        // Prefill-wide launches take the q8 cooperative flash (dequant-staged KV
+        // tiles) — the same gate shape as the f16 flash.
+        let fq8 = rows * nh >= 128 && kv_len >= 64 && matches!(hd, 64 | 128) && {
+            let kn = if hd == 64 {
+                "attnflash2_q8kv_hd64"
             } else {
-                "attention_q8kv"
+                "attnflash2_q8kv_hd128"
+            };
+            self.pipelines
+                .get(kn)
+                .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
+                .unwrap_or(false)
+        };
+        if fq8 {
+            let kern = if hd == 64 {
+                "attnflash2_q8kv_hd64"
+            } else {
+                "attnflash2_q8kv_hd128"
             };
             let pso = self.pipelines.get(kern)?;
             let mut p = (rows as u32).to_ne_bytes().to_vec();
@@ -608,97 +764,172 @@ impl MetalBackend {
             p.extend_from_slice(&scale.to_ne_bytes());
             p.extend_from_slice(&window.to_ne_bytes());
             p.extend_from_slice(&pos.to_ne_bytes());
-            let nsg = if vq8 { vnsg } else { 1 };
+            let n = rows * nh * hd;
+            // Pooled q-cast scratch (cast overwrites all `n`); tag 20 for the q8 path.
+            let qh = self.scratch_buf((n * 2).max(4).div_ceil(4), 20)?;
+            let cast = self.pipelines.get("cast_f32_f16")?;
+            self.encode(
+                r,
+                &cast,
+                &[bq.as_ref(), qh.as_ref()],
+                &(n as u32).to_ne_bytes(),
+                n,
+            );
             self.encode_tg(
                 r,
                 &pso,
-                &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bd.as_ref()],
+                &[qh.as_ref(), &kbuf.raw, &vbuf.raw, bd.as_ref()],
                 &p,
-                rows * nh * nsg * 32,
-                nsg * 32,
+                rows.div_ceil(8) * nh * 128,
+                128,
             );
             r.loc[dst.0 as usize] = Loc::Device;
             return Ok(());
         }
-        // Route by kernel-latency shape. The one-simdgroup-per-(query, head) kernels are
-        // latency-bound on their serial O(kv_len) online-softmax chain, so any long
-        // context takes a split-KV kernel — NSG simdgroups per (query, head) merged in
-        // threadgroup memory — 32-way when head_dim fits its threadgroup accumulator
-        // (hd <= 128), 8-way otherwise. That holds for prefill too (measured, not just
-        // decode): the extra parallelism is redundant there, but the 4x-8x shorter serial
-        // chain still wins. Short contexts keep the lean unsplit kernel. (A
-        // simdgroup_matrix flash-attention kernel was built and benched here; it never
-        // beat the 32-way split on prefill — occupancy-starved by its threadgroup tiles —
-        // so it was dropped.)
-        // Prepassed quant KV reads an f16 scratch, so it takes the f16 attention path too.
-        let f16 = g.desc(k_cache).dtype == DType::F16 || prep_active;
-        // DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md, `AttnMask::Canvas`):
-        // route straight to the dedicated split-KV canvas kernel (`ATTNSPLIT_CANVAS_KERNEL`
-        // in attention.metal) instead of the flash/vec/plain routing below — none of those
-        // tiers can express a bound that's the SAME for every row regardless of its own
-        // position. Mirrors the Vulkan adapter forcing the split-K tier whenever
-        // `canvas_lo` is set (`split_ok`/`canvas_lo` in `infr-vulkan`'s
-        // `adapter/lower/attention.rs`). `k_raw`/`v_raw` above already resolve to an f16
-        // view for every KV dtype this reaches (Q8_0 was rejected earlier — no split-canvas
-        // sibling for it yet).
-        // UNVERIFIED: this whole branch is Phase D's blind Metal work — never run on
-        // hardware; CPU + Vulkan remain the validated references for Canvas.
-        if let Some(lo) = canvas_lo {
-            let split32_name = if f16 {
-                "attention_canvas32_f16kv"
-            } else {
-                "attention_canvas32_f32"
-            };
-            let split_name = if f16 {
-                "attention_canvas_f16kv"
-            } else {
-                "attention_canvas_f32"
-            };
-            // Same threadgroup-cap gating as the ordinary split32/split kernels below
-            // (maxTotalThreadsPerThreadgroup is per-pipeline; a paravirtual/CI device can
-            // cap it below the 32-wide kernel's 1024 threads, degrading to the 8-wide one).
-            let fits = |name: &'static str, threads: u64| -> Result<bool> {
-                Ok(self
-                    .pipelines
-                    .get(name)?
-                    .max_total_threads_per_threadgroup()
-                    >= threads)
-            };
-            let (kern, nsg) = if hd <= 128 && fits(split32_name, 1024)? {
-                (split32_name, 32usize)
-            } else if fits(split_name, 256)? {
-                (split_name, 8usize)
-            } else {
-                return Err(Error::Unsupported(format!(
-                    "metal attention: canvas split kernel {split_name} doesn't fit this \
+        // The vector kernel runs one threadgroup per (row, head), covering decode
+        // and any prefill shape the flash gate declined.
+        let vq8_kern = match hd {
+            64 => Some("attnvec_q8kv_hd64"),
+            128 => Some("attnvec_q8kv_hd128"),
+            256 => Some("attnvec_q8kv_hd256"),
+            _ => None,
+        };
+        let vnsg = attnvec_nsg(hd);
+        let vq8 = kv_len >= 128
+            && vq8_kern.is_some_and(|kn| {
+                self.pipelines
+                    .get(kn)
+                    .map(|pl| pl.max_total_threads_per_threadgroup() >= vnsg as u64 * 32)
+                    .unwrap_or(false)
+            });
+        let kern = if vq8 {
+            vq8_kern.unwrap()
+        } else {
+            "attention_q8kv"
+        };
+        let pso = self.pipelines.get(kern)?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
+        p.extend_from_slice(&(nh as u32).to_ne_bytes());
+        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
+        p.extend_from_slice(&(hd as u32).to_ne_bytes());
+        p.extend_from_slice(&scale.to_ne_bytes());
+        p.extend_from_slice(&window.to_ne_bytes());
+        p.extend_from_slice(&pos.to_ne_bytes());
+        let nsg = if vq8 { vnsg } else { 1 };
+        self.encode_tg(
+            r,
+            &pso,
+            &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bd.as_ref()],
+            &p,
+            rows * nh * nsg * 32,
+            nsg * 32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    /// DiffusionGemma's canvas denoise: the split-KV kernels over the fixed `[lo, kv_len)`.
+    fn attention_canvas(
+        &self,
+        r: &mut Resident,
+        a: &AttnCall<'_>,
+        lo: usize,
+        f16: bool,
+        k_raw: &MtlBuffer,
+        v_raw: &MtlBuffer,
+    ) -> Result<()> {
+        let &AttnCall {
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            scale,
+            dst,
+            ref bq,
+            ref bd,
+            ..
+        } = a;
+        let split32_name = if f16 {
+            "attention_canvas32_f16kv"
+        } else {
+            "attention_canvas32_f32"
+        };
+        let split_name = if f16 {
+            "attention_canvas_f16kv"
+        } else {
+            "attention_canvas_f32"
+        };
+        // Same threadgroup-cap gating as the ordinary split32/split kernels below
+        // (maxTotalThreadsPerThreadgroup is per-pipeline; a paravirtual/CI device can
+        // cap it below the 32-wide kernel's 1024 threads, degrading to the 8-wide one).
+        let fits = |name: &'static str, threads: u64| -> Result<bool> {
+            Ok(self
+                .pipelines
+                .get(name)?
+                .max_total_threads_per_threadgroup()
+                >= threads)
+        };
+        let (kern, nsg) = if hd <= 128 && fits(split32_name, 1024)? {
+            (split32_name, 32usize)
+        } else if fits(split_name, 256)? {
+            (split_name, 8usize)
+        } else {
+            return Err(Error::Unsupported(format!(
+                "metal attention: canvas split kernel {split_name} doesn't fit this \
                      device's threadgroup cap"
-                )));
-            };
-            let pso = self.pipelines.get(kern)?;
-            let mut p = (rows as u32).to_ne_bytes().to_vec();
-            // Repurposed `kv_len` slot (dead in this kernel — see the macro's doc): the
-            // canvas `lo`, identical for every row.
-            p.extend_from_slice(&(lo as u32).to_ne_bytes());
-            p.extend_from_slice(&(nh as u32).to_ne_bytes());
-            p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-            p.extend_from_slice(&(hd as u32).to_ne_bytes());
-            p.extend_from_slice(&scale.to_ne_bytes());
-            // window: unread by this kernel.
-            p.extend_from_slice(&0u32.to_ne_bytes());
-            // Repurposed `pos` slot: the fixed causal end `kv_len - 1`, identical for
-            // every row (not `pos + ti`).
-            p.extend_from_slice(&((kv_len - 1) as u32).to_ne_bytes());
-            self.encode_tg(
-                r,
-                &pso,
-                &[bq.as_ref(), k_raw, v_raw, bd.as_ref()],
-                &p,
-                rows * nh * nsg * 32,
-                nsg * 32,
-            );
-            r.loc[dst.0 as usize] = Loc::Device;
-            return Ok(());
-        }
+            )));
+        };
+        let pso = self.pipelines.get(kern)?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        // Repurposed `kv_len` slot (dead in this kernel — see the macro's doc): the
+        // canvas `lo`, identical for every row.
+        p.extend_from_slice(&(lo as u32).to_ne_bytes());
+        p.extend_from_slice(&(nh as u32).to_ne_bytes());
+        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
+        p.extend_from_slice(&(hd as u32).to_ne_bytes());
+        p.extend_from_slice(&scale.to_ne_bytes());
+        // window: unread by this kernel.
+        p.extend_from_slice(&0u32.to_ne_bytes());
+        // Repurposed `pos` slot: the fixed causal end `kv_len - 1`, identical for
+        // every row (not `pos + ti`).
+        p.extend_from_slice(&((kv_len - 1) as u32).to_ne_bytes());
+        self.encode_tg(
+            r,
+            &pso,
+            &[bq.as_ref(), k_raw, v_raw, bd.as_ref()],
+            &p,
+            rows * nh * nsg * 32,
+            nsg * 32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    /// The ordinary causal / sliding-window tiers over an f16 or f32 cache view.
+    fn attention_causal(
+        &self,
+        r: &mut Resident,
+        a: &AttnCall<'_>,
+        f16: bool,
+        k_raw: &MtlBuffer,
+        v_raw: &MtlBuffer,
+    ) -> Result<()> {
+        let &AttnCall {
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            scale,
+            window,
+            pos,
+            dst,
+            ref bq,
+            ref bd,
+            ..
+        } = a;
         // Wide launches on an f16 cache take the half-fragment flash kernel: K^T/V
         // fragments load straight from the cache, Q is cast once to f16 below. Small
         // kv_len stays scalar (also keeps the short-kv wide parity test on the exact

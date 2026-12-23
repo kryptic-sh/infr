@@ -3,8 +3,8 @@ use super::*;
 use crate::dequant::dequant_block;
 
 // ── factored fn hardening: non-affine dtype must error, not panic ──────────
-// `dequant_factored` is `pub` and used by infr-metal; passing a non-affine dtype
-// (F16 / codebook quant) previously hit `unreachable!()`. It must now return Err.
+// `dequant_factored` is `pub`, used by infr-metal, and may be handed the dtype of an untrusted
+// model, so a non-affine one (F16 / codebook quant) must return Err rather than panic.
 #[test]
 fn dequant_factored_non_affine_errors() {
     for d in [
@@ -21,8 +21,8 @@ fn dequant_factored_non_affine_errors() {
 }
 
 // ── bit-identity characterization for the single-pass affine expansion ──────
-// Reproduces the exact pre-refactor path (dequant_factored → materialize sc/mn →
-// expand `sc*code + mn`) and asserts the new fused `dequant_block` matches it
+// Expands the factored form the plain way (dequant_factored → materialize sc/mn →
+// `sc*code + mn` per element) and asserts that `dequant_block`'s single fused pass matches it
 // bit-for-bit (compare `to_bits()`, so any rounding/ordering drift fails).
 fn old_affine_expand(d: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
     let f = dequant_factored(d, bytes).unwrap();
@@ -82,7 +82,7 @@ fn affine_single_pass_bit_identical_q6k() {
     assert_bit_identical(infr_core::DType::Q6K, &bytes);
 }
 
-// Cover every affine format's single-pass path against the old expansion.
+// Cover every affine format's single-pass path against the plain expansion.
 #[test]
 fn affine_single_pass_bit_identical_all_formats() {
     use infr_core::DType::*;
@@ -109,7 +109,7 @@ fn affine_single_pass_bit_identical_all_formats() {
 // ── Q2_K ────────────────────────────────────────────────────────────────────
 // Block: [uint8 scales[16]][uint8 qs[64]][half d][half dmin]
 // y = d*(sc&0xF)*q2 - dmin*(sc>>4), q2 ∈ 0..3
-// Reference: llama.cpp dequantize_row_q2_K (ggml-quants.c l.903)
+// Reference: llama.cpp dequantize_row_q2_K (ggml-quants.c)
 #[test]
 fn q2k_single_block() {
     // d=1.0, dmin=2.0
@@ -167,7 +167,7 @@ fn q2k_single_block() {
 // ── Q3_K ────────────────────────────────────────────────────────────────────
 // Block: [uint8 hmask[32]][uint8 qs[64]][uint8 scales[12]][half d]
 // y = d*(sc6-32)*(q3u - 4), q3u = (low2 | high_bit<<2) ∈ 0..7
-// Reference: llama.cpp dequantize_row_q3_K (ggml-quants.c l.1247)
+// Reference: llama.cpp dequantize_row_q3_K (ggml-quants.c)
 #[test]
 fn q3k_single_block() {
     // d=1.0
@@ -230,7 +230,7 @@ fn q3k_single_block() {
 
 // ── Q4_0 ────────────────────────────────────────────────────────────────────
 // Block: [half d][uint8 qs[16]]; y = d * (q4 - 8), q4 ∈ 0..15
-// Reference: llama.cpp dequantize_row_q4_0 (ggml-quants.c l.401)
+// Reference: llama.cpp dequantize_row_q4_0 (ggml-quants.c)
 #[test]
 fn q4_0_single_block() {
     // d = 2.0 (f16 = 0x4000), qs[0] = 0x89 (lo=9, hi=8), rest = 0x88 (lo=8, hi=8)
@@ -257,7 +257,7 @@ fn q4_0_single_block() {
 
 // ── Q4_1 ────────────────────────────────────────────────────────────────────
 // Block: [half d][half m][uint8 qs[16]]; y = d*q4 + m, q4 ∈ 0..15
-// Reference: llama.cpp dequantize_row_q4_1 (ggml-quants.c l.421)
+// Reference: llama.cpp dequantize_row_q4_1 (ggml-quants.c)
 #[test]
 fn q4_1_single_block() {
     // d=1.0, m=0.5, qs[0]=0x30 (lo=0, hi=3), rest=0x00
@@ -285,7 +285,7 @@ fn q4_1_single_block() {
 
 // ── Q5_0 ────────────────────────────────────────────────────────────────────
 // Block: [half d][uint8 qh[4]][uint8 qs[16]]; y = d*(q5 - 16), q5 ∈ 0..31
-// Reference: llama.cpp dequantize_row_q5_0 (ggml-quants.c l.442)
+// Reference: llama.cpp dequantize_row_q5_0 (ggml-quants.c)
 #[test]
 fn q5_0_single_block() {
     // d=1.0, qh=[0x01,0,0,0] (bit 0 → element 0 gets high bit → q5=15|16=31)
@@ -313,7 +313,7 @@ fn q5_0_single_block() {
 
 // ── Q5_1 ────────────────────────────────────────────────────────────────────
 // Block: [half d][half m][uint8 qh[4]][uint8 qs[16]]; y = d*q5 + m, q5 ∈ 0..31
-// Reference: llama.cpp dequantize_row_q5_1 (ggml-quants.c l.468)
+// Reference: llama.cpp dequantize_row_q5_1 (ggml-quants.c)
 #[test]
 fn q5_1_single_block() {
     // d=2.0, m=-1.0, qh=[0,0,0,0], qs[0]=0x1F (lo=15, hi=1)
@@ -340,11 +340,11 @@ fn q5_1_single_block() {
     );
 }
 
-// ── Known answers for the formats above lacked: Q8_0, and K-quants with DISTINCT scales ─────
+// ── Known answers for Q8_0, and for K-quants with DISTINCT scales ────────────────────────────
 //
 // Each `ref_*` below is a line-by-line transcription of `ggml-quants.c`'s
 // `dequantize_row_*` for ONE block, written against the block layout rather than against
-// anything in this file, so it is an independent decoder. The blocks are filled with varied
+// the decoders under test, so it is an independent decoder. The blocks are filled with varied
 // bytes, so every sub-block gets its own scale and min: the `q2k`/`q3k` tests above use one
 // repeated (or all-zero) scale byte and cannot tell a scale-unpacking slip from the right
 // answer. A hand-computed element per format anchors the transcription itself.

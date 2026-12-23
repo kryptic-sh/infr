@@ -10,15 +10,14 @@
 // qs_base + 32*(si/8) + 16*(si%2) + l, shift = 2*((si%8)>>1)) OR'd with a high bit from `hmask`
 // (byte = 16*(si%2) + l, bit = 4*(si/8) + ((si%8)>>1)) — ground-truthed against infr-gguf's
 // dequant/affine.rs Q3_K CPU reference (the hmask bit position `m` cycles through all 8 positions
-// of a
-// byte as (n,j) advance, one hmask byte thus covering 8 elements sharing the same (half,l)).
-// sc6(si) is the 6-bit packed scale (llama.cpp's 4-word bit-interleave, ported byte-wise — no
-// need for the CPU reference's SIMD-style u32 vectorization since each shader invocation reads
-// one scalar sc6 per column per sub-block): index si (0..15) picks k=si/4 (which of 4 "aux"
-// words), bi=si%4 (byte within it); k∈{0,1} take 4 low bits from scales_raw[bi]/[4+bi] plus 2
-// high bits from scales_raw[8+bi]; k∈{2,3} take the same bytes' TOP nibble plus a different
-// 2-bit slice of scales_raw[8+bi] — see `sc6()` below, a direct byte-wise port of llama.cpp's
-// aux[0..3] reconstruction (ggml-quants.c dequantize_row_q3_K). Requires n%64, k%16.
+// of a byte as (n,j) advance, one hmask byte thus covering 8 elements sharing the same (half,l)).
+// sc6(si) is the 6-bit packed scale (llama.cpp's 4-word bit-interleave, ported byte-wise — no need
+// for the CPU reference's SIMD-style u32 vectorization since each shader invocation reads one
+// scalar sc6 per column per sub-block): index si (0..15) picks k=si/4 (which of 4 "aux" words),
+// bi=si%4 (byte within it); k∈{0,1} take 4 low bits from scales_raw[bi]/[4+bi] plus 2 high bits
+// from scales_raw[8+bi]; k∈{2,3} take the same bytes' TOP nibble plus a different 2-bit slice of
+// scales_raw[8+bi] — see `sc6()` below, a direct byte-wise port of llama.cpp's aux[0..3]
+// reconstruction (ggml-quants.c dequantize_row_q3_K). Requires n%64, k%16.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require

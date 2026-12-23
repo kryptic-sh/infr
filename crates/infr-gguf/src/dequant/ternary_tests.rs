@@ -3,7 +3,7 @@ use crate::dequant::{dequant_block, dequant_codebook};
 // ── TQ1_0 ───────────────────────────────────────────────────────────────────
 // Block: [u8 qs[48]][u8 qh[4]][half d], 54 bytes, QK_K=256
 // All-zero qs/qh: q=0 → xi=0 → y=(0-1)*d = -d for all 256 elements
-// Ref: llama.cpp dequantize_row_tq1_0 (ggml-quants.c l.2356)
+// Ref: llama.cpp dequantize_row_tq1_0 (ggml-quants.c)
 #[test]
 fn tq1_0_single_block() {
     let d_bytes = half::f16::from_f32(1.0).to_bits().to_le_bytes();
@@ -23,7 +23,7 @@ fn tq1_0_single_block() {
 // ── TQ2_0 ───────────────────────────────────────────────────────────────────
 // Block: [u8 qs[64]][half d], 66 bytes, QK_K=256
 // All-zero qs: q=(0>>l*2)&3=0 → y=(0-1)*d = -d for all 256 elements
-// Ref: llama.cpp dequantize_row_tq2_0 (ggml-quants.c l.2395)
+// Ref: llama.cpp dequantize_row_tq2_0 (ggml-quants.c)
 #[test]
 fn tq2_0_single_block() {
     let d_bytes = half::f16::from_f32(1.0).to_bits().to_le_bytes();
@@ -44,7 +44,7 @@ fn tq2_0_single_block() {
 // Block: [half d][u8 qs[16]], 18 bytes, QK2_0=64
 // qs[0]=0b11100100 encodes q = 0,1,2,3 for elements 0..3 → y = -d, 0, +d, +2d.
 // Remaining qs zero: q=0 → y=-d for elements 4..63.
-// Ref: llama.cpp dequantize_row_q2_0 (ggml-quants.c l.439)
+// Ref: llama.cpp dequantize_row_q2_0 (ggml-quants.c)
 #[test]
 fn q2_0_single_block() {
     let d_bytes = half::f16::from_f32(0.5).to_bits().to_le_bytes();

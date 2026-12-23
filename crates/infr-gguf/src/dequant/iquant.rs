@@ -6,12 +6,12 @@ use infr_core::DType;
 
 /// IQ1_S / IQ1_M delta offset applied to each grid element.
 ///
-/// Ref: llama.cpp ggml-common.h l.1121: `#define IQ1S_DELTA 0.125f`
+/// Ref: llama.cpp ggml-common.h: `#define IQ1S_DELTA 0.125f`
 pub const IQ1S_DELTA: f32 = 0.125;
 
 /// IQ4_NL / IQ4_XS 16-entry signed-integer codebook.
 ///
-/// Ref: llama.cpp ggml-common.h `kvalues_iq4nl` (l.1110)
+/// Ref: llama.cpp ggml-common.h `kvalues_iq4nl`
 pub const KVALUES_IQ4NL: [i8; 16] = [
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
 ];
@@ -35,8 +35,7 @@ fn apply_signs(out: &mut [f32], grid: u64, signs: u8, sign_off: usize, n: usize,
     }
 }
 
-/// The IQ1 offset added to every grid value of a group of 8, negated when the block's sign bit
-/// for that group is set.
+/// The IQ1 offset added to every grid value of a group of 8, negated when its sign bit is set.
 #[inline]
 fn iq1_delta(negative: bool) -> f32 {
     if negative {
@@ -56,7 +55,7 @@ fn apply_delta(out: &mut [f32], grid: u64, delta: f32, dl: f32) {
     }
 }
 
-/// IQ4_NL: y = d * kvalues_iq4nl[q4], QK4_NL=32
+/// IQ4_NL: y = `d * kvalues_iq4nl[q4]`, QK4_NL=32
 ///
 /// ```text
 /// Block: [half d][uint8 qs[16]], 18 bytes
@@ -81,7 +80,7 @@ pub(super) fn dequant_iq4_nl(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// IQ4_XS: y = d*(ls-32) * kvalues_iq4nl[q4], QK_K=256
+/// IQ4_XS: y = `d*(ls-32) * kvalues_iq4nl[q4]`, QK_K=256
 ///
 /// ```text
 /// Block: [half d][uint16 scales_h][uint8 scales_l[4]][uint8 qs[128]], 136 bytes
@@ -121,7 +120,7 @@ pub(super) fn dequant_iq4_xs(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// IQ2_XXS: block = [half d][uint16 qs[32]], 66 bytes, QK_K=256
+/// IQ2_XXS: block = `[half d][uint16 qs[32]]`, 66 bytes, QK_K=256
 ///
 /// ```text
 /// Each super-block has 8 sub-blocks of 32 elements.  For each sub-block:
@@ -165,7 +164,7 @@ pub(super) fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// IQ2_XS: block = [half d][uint16 qs[32]][uint8 scales[8]], 74 bytes
+/// IQ2_XS: block = `[half d][uint16 qs[32]][uint8 scales[8]]`, 74 bytes
 ///
 /// ```text
 /// 8 sub-blocks of 32 elements each (4 groups of 8 per sub-block).
@@ -209,7 +208,7 @@ pub(super) fn dequant_iq2_xs(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// IQ2_S: block = [half d][u8 qs[64]][u8 qh[8]][u8 scales[8]], 82 bytes
+/// IQ2_S: block = `[half d][u8 qs[64]][u8 qh[8]][u8 scales[8]]`, 82 bytes
 ///
 /// ```text
 /// First 32 bytes of qs = 8-bit grid indices (low bits);
@@ -253,7 +252,7 @@ pub(super) fn dequant_iq2_s(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// IQ3_XXS: block = [half d][u8 qs[96]], 98 bytes, QK_K=256
+/// IQ3_XXS: block = `[half d][u8 qs[96]]`, 98 bytes, QK_K=256
 ///
 /// ```text
 /// qs[0..64] = 8-bit indices (two per group of 8: grid1, grid2)
@@ -295,7 +294,7 @@ pub(super) fn dequant_iq3_xxs(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// IQ3_S: block = [half d][u8 qs[64]][u8 qh[8]][u8 signs[32]][u8 scales[4]], 110 bytes
+/// IQ3_S: block = `[half d][u8 qs[64]][u8 qh[8]][u8 signs[32]][u8 scales[4]]`, 110 bytes
 ///
 /// ```text
 /// Outer loop steps ib32 in 0,2,4,6 (pairs → two groups of 32 each = 64 elements/iter).
@@ -352,7 +351,7 @@ pub(super) fn dequant_iq3_s(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// IQ1_S: block = [half d][u8 qs[32]][u16 qh[8]], 50 bytes, QK_K=256
+/// IQ1_S: block = `[half d][u8 qs[32]][u16 qh[8]]`, 50 bytes, QK_K=256
 ///
 /// ```text
 /// 8 sub-blocks of 32 elements (4 groups of 8 each).
@@ -391,7 +390,7 @@ pub(super) fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// IQ1_M: block = [u8 qs[32]][u8 qh[16]][u8 scales[8]], 56 bytes, QK_K=256
+/// IQ1_M: block = `[u8 qs[32]][u8 qh[16]][u8 scales[8]]`, 56 bytes, QK_K=256
 ///
 /// ```text
 /// No separate `d` field — d is a f16 packed into the high 4 bits of each u16 of scales.

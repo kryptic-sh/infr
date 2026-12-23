@@ -4,15 +4,15 @@ use super::*;
 
 /// Expand a whole TQ2_0 weight row (66 bytes / 256 elems per super-block) to signed `i8` ternary
 /// weights ONCE, alongside the per-256 `d` scale — mirrors `dequant_block(DType::Tq2_0)`
-/// (dequant/ternary.rs)
-/// EXACTLY. TQ2_0 (BitNet/TriLM ternary) is the SIMPLEST k-quant-sized format: ONE f16 scale `d` per
-/// 256-block, no sub-block scales, no grid, no signs; each 2-bit code `q ∈ 0..3` dequants to
-/// `y = (q − 1)·d`. Folding the `−1` into the stored i8 weight (`(q − 1) ∈ {−1,0,1,2}`) means the dot
-/// needs NO offset/bsum correction term — a plain signed int dot × `d` × `q8.d[b]`. Element order
-/// mirrors the dequant's `outoff` progression EXACTLY: two 32-byte chunks (chunk 0 → `qs[0..32]`,
-/// chunk 1 → `qs[32..64]`), then `l in 0..4`, then `m in 0..32`, output element index
-/// `chunk*128 + l*32 + m`. Block = 66 bytes: `[u8 qs[64]]`, `[f16 d]`. `in_f` must be a multiple of
-/// 256; `ds[b]` is the block's `d` (one per super-block, unlike the per-32 grid scales).
+/// (dequant/ternary.rs) EXACTLY. TQ2_0 (BitNet/TriLM ternary) is the SIMPLEST k-quant-sized format:
+/// ONE f16 scale `d` per 256-block, no sub-block scales, no grid, no signs; each 2-bit code `q ∈
+/// 0..3` dequants to `y = (q − 1)·d`. Folding the `−1` into the stored i8 weight (`(q − 1) ∈
+/// {−1,0,1,2}`) means the dot needs NO offset/bsum correction term — a plain signed int dot × `d` ×
+/// `q8.d[b]`. Element order mirrors the dequant's `outoff` progression EXACTLY: two 32-byte chunks
+/// (chunk 0 → `qs[0..32]`, chunk 1 → `qs[32..64]`), then `l in 0..4`, then `m in 0..32`, output
+/// element index `chunk*128 + l*32 + m`. Block = 66 bytes: `[u8 qs[64]]`, `[f16 d]`. `in_f` must be
+/// a multiple of 256; `ds[b]` is the block's `d` (one per super-block, unlike the per-32 grid
+/// scales).
 fn tq2_0_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
     let nb = in_f / TQ2_0_QK;
     let mut weights = vec![0i8; nb * TQ2_0_QK];

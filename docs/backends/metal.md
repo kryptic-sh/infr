@@ -80,12 +80,12 @@ single-generation lifetime:
   sub-block selector must be branch-free (a 4-way `if` serializes the simdgroup
   — measured 2.3× slower), and Q6_K blocks are 210 B (2-aligned) so only
   byte/ushort loads are legal, while Q4_K's 144 B blocks allow uint loads.
-- **Factored form — every other affine quant** (`infr_gguf::dequant_factored`,
-  the single decoder that `dequant_unified` now expands): bit-packed 4/6/8-bit
-  codes + one i16 `(sc, m)` pair per 16 elements + one f16 `(d, dmin)` pair per
-  quant block, so `weight = (d·sc)·code + (dmin·m)` reproduces the reference
-  dequant bit-for-bit (same f32 products; the sign/power-of-two factors folded
-  into `m` are exact scalings — Q6_K's `m = −32·sc` is why i16).
+- **Factored form — every other affine quant**
+  (`infr_gguf::dequant::dequant_factored`): bit-packed 4/6/8-bit codes + one i16
+  `(sc, m)` pair per 16 elements + one f16 `(d, dmin)` pair per quant block, so
+  `weight = (d·sc)·code + (dmin·m)` reproduces the reference dequant bit-for-bit
+  (same f32 products; the sign/power-of-two factors folded into `m` are exact
+  scalings — Q6_K's `m = −32·sc` is why i16).
 - Float weights (f16/bf16/f32) dequant to a cached f32 device buffer.
 
 ## Quantized Linear kernels: one decoder, three shapes

@@ -194,6 +194,28 @@ fn seam_render_chat_refuses_bad_bos_token_id() {
     }
 }
 
+/// A chat template that fails to render reaches the caller of `SeamModel::render_chat` and
+/// `render_chat_messages` as its own error, not as a model without a template.
+#[test]
+fn seam_render_chat_reports_the_templates_own_error() {
+    use infr_testkit::gguf::{Meta, TempGguf};
+    let mut m = tiny_llama_model();
+    m.meta.push((
+        "tokenizer.chat_template".into(),
+        Meta::Str("{{ raise_exception('roles must alternate') }}".into()),
+    ));
+    let gguf = TempGguf::write("seam-template-raises", &m);
+    let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+    let model = SeamModel::load_with(gguf.path(), None, ecfg).expect("load seam model");
+    for err in [
+        model.render_chat("hi").unwrap_err(),
+        model.render_chat_messages(&[("user", "hi")]).unwrap_err(),
+    ] {
+        let msg = format!("{err:#}");
+        assert!(msg.contains("roles must alternate"), "{msg}");
+    }
+}
+
 /// `SlotPool::pick` must preserve `self.slots[best_i]` (and not drop it as `None`) when
 /// `dst.seed_from` returns an error.
 #[test]

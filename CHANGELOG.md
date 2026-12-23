@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_chat::render_chat_jinja` and `infr_chat::render_chat_user` return
+  `Result<String, TemplateError>`** where they returned `Option<String>`.
 - **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
   had it set. Code that builds or matches a `KnobKey` drops the field.
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
@@ -449,6 +451,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A slot's reset runs in its turn.** Under `--parallel` above 1, zeroing a
   slot's recurrent state holds the step gate, as each prefill chunk and decode
   step does.
+- **A chat template that fails to render in `infr run` or `infr bench` reports
+  its own error**, where it was reported as a model without a usable template.
 - **A chat template larger than 256 KiB is refused with an error, and templates
   compile and render on a thread with its own stack, sized for a compile to
   their length**, where a long or deeply recursive one could end the process by

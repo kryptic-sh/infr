@@ -14200,10 +14200,8 @@ B170, B187, B104, B137, B140, `B-TOK-MMBERT-STRIP`, `B-STREAM-TAIL-LEFTOVERS`,
    were one-off. `deepseek_v4_tokenizes_as_llama_cpp` is ignored and skips
    without its model. Fix: an ignored test over the fixtures when
    `ref/llama.cpp` is present, or vendor them (MIT) for CI.
-6. **Nits:** `render_core`'s comment promises a BOS fallback to the tokenizer's
-   own token that the code does not have; `render_chat_jinja` drops the template
-   error (`.ok()`), so the REPL reports "no usable chat template" even when the
-   template refused the conversation on purpose.
+6. **Nit:** `render_core`'s comment promises a BOS fallback to the tokenizer's
+   own token that the code does not have.
 
 Not read: `stream.rs`, `tools.rs`, `tool_schemas.rs`, `grammar.rs`, the
 `jinja2_text` tests, the streaming-decode window, `hf/tokenizer.rs` past its

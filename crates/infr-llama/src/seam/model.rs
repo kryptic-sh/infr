@@ -550,7 +550,7 @@ impl SeamModel {
     pub fn render_chat(&self, user: &str) -> Result<String> {
         let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
         render_chat_user(&self.gguf, &self.tokenizer, self.cfg.eos, user, &self.ecfg)
-            .ok_or_else(no_template_err)
+            .map_err(template_err)
     }
 
     /// Render a multi-turn conversation `(role, content)` through the model's OWN embedded chat
@@ -567,7 +567,7 @@ impl SeamModel {
             true,
             &self.ecfg,
         )
-        .ok_or_else(no_template_err)
+        .map_err(template_err)
     }
 }
 

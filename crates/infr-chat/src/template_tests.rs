@@ -653,15 +653,15 @@ fn overflowing_bos_token_id_does_not_wrap_to_token_zero() {
     let ok_file = write_gguf(0);
     let ok_gguf = Gguf::open(&ok_file.0).expect("open valid gguf");
     assert_eq!(
-        render_chat_jinja(&ok_gguf, &tok, 1, &[("user", "hi")], true, &cfg).as_deref(),
-        Some("<bos>hi")
+        render_chat_jinja(&ok_gguf, &tok, 1, &[("user", "hi")], true, &cfg).unwrap(),
+        "<bos>hi"
     );
 
     // `u32::MAX as u64 + 1` wraps to 0 under `as u32`, which must NOT produce `<bos>`.
     let over_file = write_gguf(u64::from(u32::MAX) + 1);
     let over_gguf = Gguf::open(&over_file.0).expect("open overflowing gguf");
     assert_eq!(
-        render_chat_jinja(&over_gguf, &tok, 1, &[("user", "hi")], true, &cfg).as_deref(),
-        Some("hi")
+        render_chat_jinja(&over_gguf, &tok, 1, &[("user", "hi")], true, &cfg).unwrap(),
+        "hi"
     );
 }

@@ -4,9 +4,9 @@
 //! rendering lives in ONE place instead of being re-implemented next to each backend.
 //!
 //! - [`render_chat_jinja`] / [`render_chat_user`] — render a GGUF's embedded `tokenizer.chat_template`
-//!   (jinja, via minijinja) into a prompt string. Return `None` when the GGUF has no template (or it
-//!   fails to render); callers fail loud rather than fabricate a default — infr only supports
-//!   models that ship a chat template.
+//!   (jinja, via minijinja) into a prompt string. A missing template and one that fails to render
+//!   are a [`TemplateError`]; callers fail loud rather than fabricate a default — infr only
+//!   supports models that ship a chat template.
 //! - [`ChatStream`] / [`parse_any_tool_calls`] — split model output into reasoning, content, and
 //!   tool calls across every supported dialect (Hermes JSON, XML parameters, Gemma pipe-marker,
 //!   and Llama-3 bare JSON).

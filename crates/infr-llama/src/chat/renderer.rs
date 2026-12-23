@@ -1,6 +1,6 @@
 //! The OpenAI-shaped renderer `infr serve` uses: prompts, constraints and token bytes from a
 //! GGUF's tokenizer and chat template, without a loaded model.
-use super::no_template_err;
+use super::template_err;
 use anyhow::Result;
 
 /// Standalone OpenAI-shaped prompt renderer over a GGUF's own chat template — tool specs and prior
@@ -156,14 +156,7 @@ impl OaiRenderer {
             &self.ecfg,
             enable_thinking,
         )
-        .map_err(|e| match e {
-            // No embedded template at all → the standard "infr requires an instruct model" error.
-            infr_chat::TemplateError::NoTemplate => no_template_err(),
-            // The template EXISTS but failed to render → surface the actual jinja error (not a
-            // generic "no usable template"), kept typed so a caller can tell a template that
-            // refused the messages (`TemplateError::raised`) from one that broke.
-            e @ infr_chat::TemplateError::Render(_) => anyhow::Error::new(e),
-        })
+        .map_err(template_err)
     }
 
     /// Build the FORCED tool-call grammar constraint for this model's tokenizer (see

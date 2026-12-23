@@ -15,7 +15,7 @@ extern crate self as infr_llama;
 
 pub mod arch;
 pub mod chat;
-pub(crate) use chat::no_template_err;
+pub(crate) use chat::template_err;
 mod config;
 mod hadamard;
 pub mod seam;

@@ -450,9 +450,8 @@ impl TemplateError {
 
 /// THE jinja chat renderer — turns `(role, content)` messages into a prompt via the GGUF's embedded
 /// `tokenizer.chat_template`. Template handling (pycompat, `enable_thinking`, bos/eos, tools) lives
-/// here so every caller (single-turn, multi-turn, CPU + GPU backends) shares it. Returns `None` if
-/// there's no template or it fails to render; callers turn that into an error (there is no
-/// fallback prompt format).
+/// here so every caller (single-turn, multi-turn, CPU + GPU backends) shares it. A missing template
+/// and one that fails to render are [`TemplateError`]s (there is no fallback prompt format).
 ///
 /// `cfg` supplies the two knobs this renderer reads — `sampling.think` (`INFR_THINK`) and
 /// `debug.chat` (`INFR_DEBUG_CHAT`). It is a BORROWED parameter rather than a field on a renderer
@@ -467,7 +466,7 @@ pub fn render_chat_jinja(
     messages: &[(&str, &str)],
     add_generation_prompt: bool,
     cfg: &Config,
-) -> Option<String> {
+) -> Result<String, TemplateError> {
     let msgs: Vec<Value> = messages
         .iter()
         .map(|(r, c)| serde_json::json!({ "role": r, "content": c }))
@@ -482,7 +481,6 @@ pub fn render_chat_jinja(
         cfg,
         thinking_enabled(cfg),
     )
-    .ok()
 }
 
 /// Render OpenAI-shaped [`ChatMessage`]s (full multi-turn history WITH tool calls + results) plus an
@@ -725,7 +723,7 @@ pub fn render_chat_user(
     eos: u32,
     user: &str,
     cfg: &Config,
-) -> Option<String> {
+) -> Result<String, TemplateError> {
     render_chat_jinja(gguf, tokenizer, eos, &[("user", user)], true, cfg)
 }
 

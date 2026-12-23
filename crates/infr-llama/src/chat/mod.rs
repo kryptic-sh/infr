@@ -33,13 +33,23 @@ pub use vulkan::DenseSeamChat;
 // crate. There is NO fabricated-ChatML fallback: infr supports only models that ship a
 // `tokenizer.chat_template`, so a missing/broken template is a hard error.
 
-/// The error surfaced when a GGUF has no usable chat template (none embedded, or it failed to render).
+/// The error of a chat-template render that failed: [`no_template_err`] for a GGUF with no template,
+/// else the template's own, kept typed so a caller can tell a template that refused the messages
+/// (`TemplateError::raised`) from one that broke.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn no_template_err() -> anyhow::Error {
+pub(crate) fn template_err(e: infr_chat::TemplateError) -> anyhow::Error {
+    match e {
+        infr_chat::TemplateError::NoTemplate => no_template_err(),
+        e @ infr_chat::TemplateError::Render(_) => anyhow::Error::new(e),
+    }
+}
+
+/// The error surfaced when a GGUF has no chat template.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn no_template_err() -> anyhow::Error {
     anyhow!(
-        "model GGUF has no usable chat template (no `tokenizer.chat_template`, or it failed to \
-         render — set INFR_DEBUG_CHAT=1 for details). infr requires an instruct model with an \
-         embedded chat template."
+        "model GGUF has no chat template (`tokenizer.chat_template`). infr requires an instruct \
+         model with an embedded chat template."
     )
 }
 

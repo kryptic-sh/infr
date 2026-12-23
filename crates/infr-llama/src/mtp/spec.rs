@@ -290,6 +290,385 @@ fn argmax_row(row: &[f32]) -> u32 {
     bi as u32
 }
 
+/// What the steps of one speculative run share and none of them changes.
+#[derive(Clone, Copy)]
+struct SpecCx<'a> {
+    be: &'a dyn Backend,
+    bind: &'a BindWeightFn<'a>,
+    model: &'a crate::SeamModel,
+    cfg: &'a crate::Config,
+    ec: &'a crate::EngineConfig,
+    req: Option<&'a crate::sampling::RequestCtx>,
+    max_ctx: usize,
+    max_new: usize,
+    sampler: crate::sampling::Sampler,
+    /// `temp > 0`: the accept rule reads distributions, not argmax ids.
+    stochastic: bool,
+    ne: usize,
+    ignore_eos: bool,
+}
+
+/// Ids, logits and hidden rows of one verify; the flavor leaves ids or logits empty.
+type Verified = (Vec<u32>, Vec<f32>, Vec<f32>);
+
+/// One verify over `tokens`, in the flavor the run's accept rule reads.
+fn verify_feed(
+    cx: &SpecCx<'_>,
+    tokens: &[u32],
+    trunk_state: &mut Option<crate::seam::SeamKv>,
+) -> Result<Verified> {
+    let SpecCx {
+        be,
+        bind,
+        model,
+        cfg,
+        ec,
+        max_ctx,
+        stochastic,
+        ..
+    } = *cx;
+    if stochastic {
+        let (vlogits, h_rows) = run_verify_full(
+            be,
+            bind,
+            model.gguf(),
+            cfg,
+            ec,
+            model.embd(),
+            tokens,
+            trunk_state,
+            max_ctx,
+        )?;
+        Ok((Vec::new(), vlogits, h_rows))
+    } else {
+        let (vids, h_rows) = run_verify(
+            be,
+            bind,
+            model.gguf(),
+            cfg,
+            ec,
+            model.embd(),
+            tokens,
+            trunk_state,
+            max_ctx,
+        )?;
+        Ok((vids, Vec::new(), h_rows))
+    }
+}
+
+/// What the prime leaves for the first cycle.
+struct Primed {
+    /// The target hidden at the prompt's last position.
+    pending_h: Vec<f32>,
+    /// Cycle 1's leading row.
+    leading: Leading,
+}
+
+/// Verify the whole prompt, catch the head up over it and snapshot the trunk. Returns the verify's
+/// seconds, and `None` for the rest where the request was aborted on the way.
+fn prime(
+    cx: &SpecCx<'_>,
+    head_sess: &mut MtpHeadSession,
+    prompt_tokens: &[u32],
+    trunk_state: &mut Option<crate::seam::SeamKv>,
+    mtp_ckpt: bool,
+) -> Result<(f64, Option<Primed>)> {
+    let SpecCx {
+        be,
+        cfg,
+        sampler,
+        stochastic,
+        ne,
+        ..
+    } = *cx;
+    let p = prompt_tokens.len();
+    let t_prime = std::time::Instant::now();
+    // Greedy needs only the prime verify's per-row argmax ids (GPU-resident, `run_verify`); the
+    // stochastic path needs the FULL logits (to build cycle 1's leading truncated distribution
+    // below) — `run_verify_full`'s doc.
+    let (ids0, logits0, h_rows0) = verify_feed(cx, prompt_tokens, trunk_state)?;
+    let prime_verify_secs = t_prime.elapsed().as_secs_f64();
+    if crate::sampling::abort_requested(cx.req) {
+        return Ok((prime_verify_secs, None));
+    }
+    anyhow::ensure!(
+        h_rows0.len() == p * ne,
+        "prime verify: h_rows0 length {} != {p}*{ne}",
+        h_rows0.len()
+    );
+
+    let mut shifted_h = vec![0f32; p * ne];
+    if p > 1 {
+        shifted_h[ne..].copy_from_slice(&h_rows0[..(p - 1) * ne]);
+    }
+    catch_up(head_sess, prompt_tokens, &shifted_h, 0)?;
+    if crate::sampling::abort_requested(cx.req) {
+        return Ok((prime_verify_secs, None));
+    }
+
+    // First clean committed boundary: the trunk's DeltaNet state now covers the whole prompt (the
+    // prime verify left `cached == prompt_tokens`). Snapshot it so cycle 1's partial-accept case
+    // (if any) can roll back here instead of re-prefilling from zero.
+    if mtp_ckpt {
+        if let Some(st) = trunk_state.as_mut() {
+            st.mtp_snapshot_delta(be, cfg)?;
+        }
+    }
+
+    let pending_h = h_rows0[(p - 1) * ne..].to_vec();
+    // Cycle 1's virtual leading row (see `generate_mtp_spec_core`'s doc + `Leading`'s doc) —
+    // `None` from cycle 2 on, once consumed. Greedy carries the row's ARGMAX ID (the GPU-resident
+    // verify accept, issue #31, hands back just the ids); the stochastic path carries the row's
+    // full truncated distribution instead, built from the prime verify's full logits row.
+    // AUDIT #5: one `Option<Leading>` keeps `h` and the prediction present-or-absent in lock-step.
+    let leading = Leading {
+        h: pending_h.clone(),
+        pred: if stochastic {
+            LeadingPred::Dist(crate::sampling::truncated_dist(
+                &logits0[(p - 1) * cfg.vocab..p * cfg.vocab],
+                sampler,
+            ))
+        } else {
+            LeadingPred::Id(ids0[p - 1])
+        },
+    };
+    Ok((prime_verify_secs, Some(Primed { pending_h, leading })))
+}
+
+/// The drafted ids and, on the stochastic path, each step's proposal distribution.
+type Drafted = (Vec<u32>, Vec<Vec<(u32, f32)>>);
+
+/// Draft up to `n_max_round` candidates past `id_last`.
+fn draft_cycle(
+    cx: &SpecCx<'_>,
+    head_sess: &mut MtpHeadSession,
+    id_last: u32,
+    pending_h: &[f32],
+    n_past: usize,
+    n_max_round: usize,
+    rng: &mut u64,
+) -> Result<Drafted> {
+    let SpecCx {
+        ec,
+        sampler,
+        stochastic,
+        ..
+    } = *cx;
+    // cand: the drafted token ids, either flavor. q_dists: the stochastic flavor's per-step
+    // truncated proposal distributions (empty/unused on the greedy path).
+    if stochastic {
+        let drafted = draft_stochastic(
+            head_sess,
+            id_last,
+            pending_h,
+            n_past,
+            n_max_round,
+            sampler,
+            rng,
+        )?;
+        let cand = drafted.iter().map(|(id, _)| *id).collect();
+        let q_dists = drafted.into_iter().map(|(_, q)| q).collect();
+        Ok((cand, q_dists))
+    } else if head_sess.can_draft_chain() && ec.spec.mtp_draft_chain {
+        // Fused single-submission chain (issue #33 follow-up — see `draft_chain`'s doc for the
+        // correctness argument): replaces `n_max_round` sequential submit→wait→readback
+        // round-trips with ONE compile+execute+download. `INFR_NO_MTP_DRAFT_CHAIN=1` A/B
+        // escape keeps the old per-step `draft()` path for comparison.
+        let cand = head_sess.draft_chain(id_last, pending_h, n_past, n_max_round)?;
+        Ok((cand, Vec::new()))
+    } else {
+        let drafted = draft(
+            head_sess,
+            id_last,
+            pending_h,
+            n_past,
+            DEFAULT_P_MIN,
+            n_max_round,
+        )?;
+        Ok((drafted.iter().map(|&(id, _)| id).collect(), Vec::new()))
+    }
+}
+
+/// How many of `cand` the target accepts, and the token it adds after them.
+fn accept_cycle(
+    cx: &SpecCx<'_>,
+    drafted: &Drafted,
+    leading_pred: Option<LeadingPred>,
+    vids: &[u32],
+    vlogits: &[f32],
+    m: usize,
+    rng: &mut u64,
+) -> Result<(usize, u32)> {
+    let SpecCx {
+        cfg,
+        sampler,
+        stochastic,
+        ..
+    } = *cx;
+    let (cand, q_dists) = drafted;
+    Ok(if stochastic {
+        let vocab = cfg.vocab;
+        let p_rows: Vec<Vec<(u32, f32)>> = if let Some(LeadingPred::Dist(ld)) = leading_pred {
+            debug_assert_eq!(m, cand.len(), "cycle 1 verify carries no leading row");
+            let mut v = Vec::with_capacity(m + 1);
+            v.push(ld);
+            v.extend((0..m).map(|j| {
+                crate::sampling::truncated_dist(&vlogits[j * vocab..(j + 1) * vocab], sampler)
+            }));
+            v
+        } else {
+            let base = nonleading_base(m, cand.len())?;
+            (base..m)
+                .map(|j| {
+                    crate::sampling::truncated_dist(&vlogits[j * vocab..(j + 1) * vocab], sampler)
+                })
+                .collect()
+        };
+        crate::seam::model::spec_accept_stochastic(cand, q_dists, &p_rows, rng)
+    } else {
+        let varg: Vec<u32> = if let Some(LeadingPred::Id(lid)) = leading_pred {
+            debug_assert_eq!(m, cand.len(), "cycle 1 verify carries no leading row");
+            std::iter::once(lid).chain(vids.iter().copied()).collect()
+        } else {
+            let base = nonleading_base(m, cand.len())?;
+            vids[base..].to_vec()
+        };
+        crate::seam::model::spec_accept(cand, &varg)
+    })
+}
+
+/// Snapshot the trunk's state after a fully accepted cycle, or roll it back after a partial one.
+/// `true`: it was rolled back.
+fn settle_trunk(
+    cx: &SpecCx<'_>,
+    trunk_state: &mut Option<crate::seam::SeamKv>,
+    all_accepted: bool,
+    feed_len: usize,
+    boundary: &mut usize,
+) -> Result<bool> {
+    let SpecCx { be, cfg, .. } = *cx;
+    // DeltaNet rollback bookkeeping (see `mtp_ckpt`'s doc). A fully-accepted cycle leaves the
+    // trunk's recurrent state on a clean committed prefix (`cached == committed ++ cand`, every
+    // drafted row committed) — snapshot it as the new rollback point. A partial/zero-accept
+    // cycle left the state polluted by the rejected drafts — restore the last clean snapshot so
+    // the NEXT verify's prefix-diff re-prefills only the short accepted suffix from there rather
+    // than triggering qwen35's full state reset. `h_rows`/`varg` were already read by then, so the
+    // rollback only affects the trunk state the next cycle consumes.
+    if let Some(st) = trunk_state {
+        if all_accepted {
+            st.mtp_snapshot_delta(be, cfg)?;
+            // The state covers `feed` = committed ++ cand (next_tok never went through
+            // the trunk this cycle) — that's the snapshot's committed length.
+            *boundary = feed_len;
+        } else {
+            st.mtp_restore_delta(be)?;
+            // A clean boundary may need re-establishing at the END of this cycle (after
+            // the accepted tokens + next_tok are committed) — see `mtp_reprime`'s doc.
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The ids streamed so far and how much of their text went out.
+#[derive(Default)]
+struct Streamed {
+    acc: Vec<u32>,
+    printed: crate::StreamOffsets,
+}
+
+/// Commit and stream a cycle's accepted drafts, then the target's own token. `true`: the
+/// generation is over.
+fn commit_cycle(
+    cx: &SpecCx<'_>,
+    streamed: &mut Streamed,
+    out: &mut Vec<u32>,
+    committed: &mut Vec<u32>,
+    accepted: &[u32],
+    next_tok: u32,
+    on_piece: &mut impl FnMut(&str),
+) -> bool {
+    let SpecCx {
+        model,
+        cfg,
+        req,
+        max_new,
+        ignore_eos,
+        ..
+    } = *cx;
+    let Streamed { acc, printed } = streamed;
+    let hit_eos = |t: u32| !ignore_eos && (cfg.eos_ids.contains(&t) || t == cfg.eos);
+    let mut stop = false;
+    for &c in accepted {
+        let eos_hit = hit_eos(c);
+        out.push(c);
+        committed.push(c);
+        if !eos_hit {
+            crate::stream_token(model.tokenizer(), acc, printed, c, on_piece);
+        }
+        if eos_hit || out.len() >= max_new || crate::sampling::abort_requested(req) {
+            stop = true;
+            break;
+        }
+    }
+    if !stop {
+        let eos_hit = hit_eos(next_tok);
+        out.push(next_tok);
+        committed.push(next_tok);
+        if !eos_hit {
+            crate::stream_token(model.tokenizer(), acc, printed, next_tok, on_piece);
+        }
+        if eos_hit || out.len() >= max_new || crate::sampling::abort_requested(req) {
+            stop = true;
+        }
+    }
+    stop
+}
+
+/// Prefill the committed suffix on its own and return the last row's hidden and prediction, the
+/// next cycle's leading row.
+fn reprime(
+    cx: &SpecCx<'_>,
+    committed: &[u32],
+    trunk_state: &mut Option<crate::seam::SeamKv>,
+) -> Result<(Vec<f32>, LeadingPred)> {
+    let SpecCx {
+        be,
+        bind,
+        model,
+        cfg,
+        ec,
+        max_ctx,
+        sampler,
+        stochastic,
+        ..
+    } = *cx;
+    let (rid, rlogits, rh) = run_prime_last(
+        be,
+        bind,
+        model.gguf(),
+        cfg,
+        ec,
+        model.embd(),
+        committed,
+        trunk_state,
+        max_ctx,
+        stochastic,
+    )?;
+    let pred = if stochastic {
+        anyhow::ensure!(
+            rlogits.len() == cfg.vocab,
+            "mtp reprime: expected {} logits, got {}",
+            cfg.vocab,
+            rlogits.len()
+        );
+        LeadingPred::Dist(crate::sampling::truncated_dist(&rlogits, sampler))
+    } else {
+        LeadingPred::Id(rid)
+    };
+    Ok((rh, pred))
+}
+
 /// The backend-generic MTP draft-verify-catchup loop — the shared body of the `_vulkan`/`_metal`
 /// drivers. The trunk verify runs through `run_verify(be, bind, …)`; the draft head is the
 /// caller-built [`MtpHeadSession`] (bound to the same `be`). Everything between — draft, accept,
@@ -355,7 +734,6 @@ pub(super) fn generate_mtp_spec_core(
     let mtp_reprime = mtp_ckpt && ec.spec.mtp_reprime;
     const MTP_REPRIME_MAX_M: usize = 16;
     let ignore_eos = ec.sampling.ignore_eos;
-    let hit_eos = |t: u32| !ignore_eos && (cfg.eos_ids.contains(&t) || t == cfg.eos);
     // Sampling config (see this fn's doc): temp<=0 keeps the original bit-identical greedy path;
     // temp>0 (the CLI's chat default, INFR_TEMP=0.6) takes the stochastic accept rule.
     let sampler = crate::sampling::Sampler::from_cfg(&ec.sampling);
@@ -370,109 +748,49 @@ pub(super) fn generate_mtp_spec_core(
         return Ok((crate::GenStats::default(), MtpTiming::default()));
     }
 
+    let cx = SpecCx {
+        be,
+        bind,
+        model,
+        cfg,
+        ec,
+        req,
+        max_ctx,
+        max_new,
+        sampler,
+        stochastic,
+        ne,
+        ignore_eos,
+    };
     let mut trunk_state: Option<crate::seam::SeamKv> = None;
 
     // ── prime: one VERIFY over the whole prompt, then catch the head up over it ──────────────
-    let t_prime = std::time::Instant::now();
-    // Greedy needs only the prime verify's per-row argmax ids (GPU-resident, `run_verify`); the
-    // stochastic path needs the FULL logits (to build cycle 1's leading truncated distribution
-    // below) — `run_verify_full`'s doc.
-    let (ids0, logits0, h_rows0) = if stochastic {
-        let (logits0, h_rows0) = run_verify_full(
-            be,
-            bind,
-            model.gguf(),
-            cfg,
-            ec,
-            model.embd(),
-            &prompt_tokens,
-            &mut trunk_state,
-            max_ctx,
-        )?;
-        (Vec::new(), logits0, h_rows0)
-    } else {
-        let (ids0, h_rows0) = run_verify(
-            be,
-            bind,
-            model.gguf(),
-            cfg,
-            ec,
-            model.embd(),
-            &prompt_tokens,
-            &mut trunk_state,
-            max_ctx,
-        )?;
-        (ids0, Vec::new(), h_rows0)
+    let (prime_verify_secs, primed) =
+        prime(&cx, head_sess, &prompt_tokens, &mut trunk_state, mtp_ckpt)?;
+    let Some(Primed {
+        mut pending_h,
+        leading,
+    }) = primed
+    else {
+        return Ok((
+            crate::GenStats {
+                n_prompt: p,
+                prompt_secs: prime_verify_secs,
+                ..Default::default()
+            },
+            MtpTiming::default(),
+        ));
     };
-    let prime_verify_secs = t_prime.elapsed().as_secs_f64();
-    if crate::sampling::abort_requested(req) {
-        return Ok((
-            crate::GenStats {
-                n_prompt: p,
-                prompt_secs: prime_verify_secs,
-                ..Default::default()
-            },
-            MtpTiming::default(),
-        ));
-    }
-    anyhow::ensure!(
-        h_rows0.len() == p * ne,
-        "prime verify: h_rows0 length {} != {p}*{ne}",
-        h_rows0.len()
-    );
-
-    let mut shifted_h = vec![0f32; p * ne];
-    if p > 1 {
-        shifted_h[ne..].copy_from_slice(&h_rows0[..(p - 1) * ne]);
-    }
-    catch_up(head_sess, &prompt_tokens, &shifted_h, 0)?;
-    if crate::sampling::abort_requested(req) {
-        return Ok((
-            crate::GenStats {
-                n_prompt: p,
-                prompt_secs: prime_verify_secs,
-                ..Default::default()
-            },
-            MtpTiming::default(),
-        ));
-    }
-
-    // First clean committed boundary: the trunk's DeltaNet state now covers the whole prompt (the
-    // prime verify left `cached == prompt_tokens`). Snapshot it so cycle 1's partial-accept case
-    // (if any) can roll back here instead of re-prefilling from zero.
-    if mtp_ckpt {
-        if let Some(st) = trunk_state.as_mut() {
-            st.mtp_snapshot_delta(be, cfg)?;
-        }
-    }
+    let mut leading: Option<Leading> = Some(leading);
     // Committed-token length of the last snapshot — the rollback window `committed.len() -
     // boundary` is what the next verify re-prefills after a partial accept (`mtp_reprime`'s doc).
     let mut boundary = p;
 
     let mut committed = prompt_tokens.clone();
     let mut id_last = prompt_tokens[p - 1];
-    let mut pending_h = h_rows0[(p - 1) * ne..].to_vec();
     let mut n_past = p;
 
-    // Cycle 1's virtual leading row (see this fn's doc + `Leading`'s doc) — `None` from cycle 2 on,
-    // once consumed. Greedy carries the row's ARGMAX ID (the GPU-resident verify accept, issue #31,
-    // hands back just the ids); the stochastic path carries the row's full truncated distribution
-    // instead, built from the prime verify's full logits row. AUDIT #5: one `Option<Leading>` keeps
-    // `h` and the prediction present-or-absent in lock-step.
-    let mut leading: Option<Leading> = Some(Leading {
-        h: pending_h.clone(),
-        pred: if stochastic {
-            LeadingPred::Dist(crate::sampling::truncated_dist(
-                &logits0[(p - 1) * cfg.vocab..p * cfg.vocab],
-                sampler,
-            ))
-        } else {
-            LeadingPred::Id(ids0[p - 1])
-        },
-    });
-
-    let mut acc: Vec<u32> = Vec::new();
-    let mut printed = crate::StreamOffsets::default();
+    let mut streamed = Streamed::default();
     let mut out: Vec<u32> = Vec::new();
     let mut cycle = 0usize;
     let mut total_drafted = 0usize;
@@ -495,39 +813,16 @@ pub(super) fn generate_mtp_spec_core(
         cycle += 1;
 
         let t_draft = std::time::Instant::now();
-        // cand: the drafted token ids, either flavor. q_dists: the stochastic flavor's per-step
-        // truncated proposal distributions (empty/unused on the greedy path).
-        let (cand, q_dists): (Vec<u32>, Vec<Vec<(u32, f32)>>) = if stochastic {
-            let drafted = draft_stochastic(
-                head_sess,
-                id_last,
-                &pending_h,
-                n_past,
-                n_max_round,
-                sampler,
-                &mut rng,
-            )?;
-            let cand = drafted.iter().map(|(id, _)| *id).collect();
-            let q_dists = drafted.into_iter().map(|(_, q)| q).collect();
-            (cand, q_dists)
-        } else if head_sess.can_draft_chain() && ec.spec.mtp_draft_chain {
-            // Fused single-submission chain (issue #33 follow-up — see `draft_chain`'s doc for the
-            // correctness argument): replaces `n_max_round` sequential submit→wait→readback
-            // round-trips with ONE compile+execute+download. `INFR_NO_MTP_DRAFT_CHAIN=1` A/B
-            // escape keeps the old per-step `draft()` path for comparison.
-            let cand = head_sess.draft_chain(id_last, &pending_h, n_past, n_max_round)?;
-            (cand, Vec::new())
-        } else {
-            let drafted = draft(
-                head_sess,
-                id_last,
-                &pending_h,
-                n_past,
-                DEFAULT_P_MIN,
-                n_max_round,
-            )?;
-            (drafted.iter().map(|&(id, _)| id).collect(), Vec::new())
-        };
+        let drafted = draft_cycle(
+            &cx,
+            head_sess,
+            id_last,
+            &pending_h,
+            n_past,
+            n_max_round,
+            &mut rng,
+        )?;
+        let (cand, _) = &drafted;
         let draft_secs = t_draft.elapsed().as_secs_f64();
         sum_draft_secs += draft_secs;
         if crate::sampling::abort_requested(req) {
@@ -535,37 +830,11 @@ pub(super) fn generate_mtp_spec_core(
         }
 
         let mut feed = committed.clone();
-        feed.extend_from_slice(&cand);
+        feed.extend_from_slice(cand);
         let t_verify = std::time::Instant::now();
         // vids: greedy flavor's per-row argmax ids. vlogits: stochastic flavor's full [m*vocab]
-        // logits (needed to build each row's truncated target distribution below).
-        let (vids, vlogits, h_rows) = if stochastic {
-            let (vlogits, h_rows) = run_verify_full(
-                be,
-                bind,
-                model.gguf(),
-                cfg,
-                ec,
-                model.embd(),
-                &feed,
-                &mut trunk_state,
-                max_ctx,
-            )?;
-            (Vec::new(), vlogits, h_rows)
-        } else {
-            let (vids, h_rows) = run_verify(
-                be,
-                bind,
-                model.gguf(),
-                cfg,
-                ec,
-                model.embd(),
-                &feed,
-                &mut trunk_state,
-                max_ctx,
-            )?;
-            (vids, Vec::new(), h_rows)
-        };
+        // logits (`accept_cycle` builds each row's truncated target distribution from them).
+        let (vids, vlogits, h_rows) = verify_feed(&cx, &feed, &mut trunk_state)?;
         let verify_secs = t_verify.elapsed().as_secs_f64();
         sum_verify_secs += verify_secs;
         if crate::sampling::abort_requested(req) {
@@ -580,65 +849,19 @@ pub(super) fn generate_mtp_spec_core(
             Some(Leading { h, pred }) => (Some(h), Some(pred)),
             None => (None, None),
         };
-        let (accepted, next_tok) = if stochastic {
-            let vocab = cfg.vocab;
-            let p_rows: Vec<Vec<(u32, f32)>> = if let Some(LeadingPred::Dist(ld)) = leading_pred {
-                debug_assert_eq!(m, cand.len(), "cycle 1 verify carries no leading row");
-                let mut v = Vec::with_capacity(m + 1);
-                v.push(ld);
-                v.extend((0..m).map(|j| {
-                    crate::sampling::truncated_dist(&vlogits[j * vocab..(j + 1) * vocab], sampler)
-                }));
-                v
-            } else {
-                let base = nonleading_base(m, cand.len())?;
-                (base..m)
-                    .map(|j| {
-                        crate::sampling::truncated_dist(
-                            &vlogits[j * vocab..(j + 1) * vocab],
-                            sampler,
-                        )
-                    })
-                    .collect()
-            };
-            crate::seam::model::spec_accept_stochastic(&cand, &q_dists, &p_rows, &mut rng)
-        } else {
-            let varg: Vec<u32> = if let Some(LeadingPred::Id(lid)) = leading_pred {
-                debug_assert_eq!(m, cand.len(), "cycle 1 verify carries no leading row");
-                std::iter::once(lid).chain(vids.iter().copied()).collect()
-            } else {
-                let base = nonleading_base(m, cand.len())?;
-                vids[base..].to_vec()
-            };
-            crate::seam::model::spec_accept(&cand, &varg)
-        };
+        let (accepted, next_tok) =
+            accept_cycle(&cx, &drafted, leading_pred, &vids, &vlogits, m, &mut rng)?;
         total_drafted += cand.len();
         total_accepted += accepted;
 
-        // DeltaNet rollback bookkeeping (see `mtp_ckpt`'s doc). A fully-accepted cycle leaves the
-        // trunk's recurrent state on a clean committed prefix (`cached == committed ++ cand`, every
-        // drafted row committed) — snapshot it as the new rollback point. A partial/zero-accept
-        // cycle left the state polluted by the rejected drafts — restore the last clean snapshot so
-        // the NEXT verify's prefix-diff re-prefills only the short accepted suffix from there rather
-        // than triggering qwen35's full state reset. `h_rows`/`varg` were already read above, so the
-        // rollback only affects the trunk state the next cycle consumes.
-        let mut restored = false;
-        if mtp_ckpt {
-            if let Some(st) = trunk_state.as_mut() {
-                if accepted == cand.len() {
-                    st.mtp_snapshot_delta(be, cfg)?;
-                    // The state covers `feed` = committed ++ cand (next_tok never went through
-                    // the trunk this cycle) — that's the snapshot's committed length.
-                    boundary = feed.len();
-                } else {
-                    st.mtp_restore_delta(be)?;
-                    // A clean boundary may need re-establishing at the END of this cycle (after
-                    // the accepted tokens + next_tok are committed) — see `mtp_reprime`'s doc.
-                    restored = true;
-                }
-            }
-        }
-
+        let restored = mtp_ckpt
+            && settle_trunk(
+                &cx,
+                &mut trunk_state,
+                accepted == cand.len(),
+                feed.len(),
+                &mut boundary,
+            )?;
         // The (accepted+1) rows of `h` to catch the head's KV up to — row 0 is the virtual/real
         // leading row, rows 1.. are this cycle's own verify output (see this fn's doc).
         let catchup_h_all: Vec<f32> = if let Some(lh) = leading_h {
@@ -693,36 +916,15 @@ pub(super) fn generate_mtp_spec_core(
             );
         }
 
-        let mut stop = false;
-        for &c in &cand[..accepted] {
-            let eos_hit = hit_eos(c);
-            out.push(c);
-            committed.push(c);
-            if !eos_hit {
-                crate::stream_token(model.tokenizer(), &mut acc, &mut printed, c, &mut on_piece);
-            }
-            if eos_hit || out.len() >= max_new || crate::sampling::abort_requested(req) {
-                stop = true;
-                break;
-            }
-        }
-        if !stop {
-            let eos_hit = hit_eos(next_tok);
-            out.push(next_tok);
-            committed.push(next_tok);
-            if !eos_hit {
-                crate::stream_token(
-                    model.tokenizer(),
-                    &mut acc,
-                    &mut printed,
-                    next_tok,
-                    &mut on_piece,
-                );
-            }
-            if eos_hit || out.len() >= max_new || crate::sampling::abort_requested(req) {
-                stop = true;
-            }
-        }
+        let stop = commit_cycle(
+            &cx,
+            &mut streamed,
+            &mut out,
+            &mut committed,
+            &cand[..accepted],
+            next_tok,
+            &mut on_piece,
+        );
         if stop {
             break 'cycles;
         }
@@ -743,29 +945,7 @@ pub(super) fn generate_mtp_spec_core(
         // of vocab-wide GEMM that are immediately thrown away — see `run_prime_last`'s doc.
         if restored && mtp_reprime && (committed.len() - boundary) + n_max > MTP_REPRIME_MAX_M {
             let t_reprime = std::time::Instant::now();
-            let (rid, rlogits, rh) = run_prime_last(
-                be,
-                bind,
-                model.gguf(),
-                cfg,
-                ec,
-                model.embd(),
-                &committed,
-                &mut trunk_state,
-                max_ctx,
-                stochastic,
-            )?;
-            let pred = if stochastic {
-                anyhow::ensure!(
-                    rlogits.len() == cfg.vocab,
-                    "mtp reprime: expected {} logits, got {}",
-                    cfg.vocab,
-                    rlogits.len()
-                );
-                LeadingPred::Dist(crate::sampling::truncated_dist(&rlogits, sampler))
-            } else {
-                LeadingPred::Id(rid)
-            };
+            let (rh, pred) = reprime(&cx, &committed, &mut trunk_state)?;
             // AUDIT #3: the reprime pass re-decoded `next_tok` (committed's last row), so `rh` is
             // `next_tok`'s OWN hidden `h_{n_past_new-1}` — exactly the row-0 `h` the next draft wants
             // (position `n_past_new`, convention `(t_pos, h_{pos-1})`). Refresh `pending_h` with it,
@@ -784,8 +964,8 @@ pub(super) fn generate_mtp_spec_core(
 
     crate::finish_stream(
         model.tokenizer(),
-        &acc,
-        &mut printed,
+        &streamed.acc,
+        &mut streamed.printed,
         crate::tail_flush(req),
         &mut on_piece,
     );

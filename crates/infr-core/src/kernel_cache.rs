@@ -485,16 +485,24 @@ pub fn seal(magic: [u8; 8], key: &[u8], payload: &[u8]) -> std::io::Result<Vec<u
     Ok(out)
 }
 
+/// The `N` bytes of a header field at `at`. The caller has checked that `data` holds a whole
+/// header.
+fn header_field<const N: usize>(data: &[u8], at: usize) -> [u8; N] {
+    data[at..at + N]
+        .try_into()
+        .expect("a range of N bytes is an array of N")
+}
+
 /// The payload of a file [`seal`]ed with `magic` and `key`, or why it is not one. Nothing is
 /// deleted here: on [`Rejected::Checksum`] the caller removes the damaged file.
 pub fn unseal<'a>(data: &'a [u8], magic: [u8; 8], key: &[u8]) -> Result<&'a [u8], Rejected> {
     if data.len() < HEADER_LEN || data[..8] != magic {
         return Err(Rejected::Malformed);
     }
-    let ver = u16::from_le_bytes(data[8..10].try_into().unwrap());
-    let key_len = u16::from_le_bytes(data[10..12].try_into().unwrap()) as usize;
-    let payload_len = u64::from_le_bytes(data[12..20].try_into().unwrap());
-    let sum = u64::from_le_bytes(data[20..28].try_into().unwrap());
+    let ver = u16::from_le_bytes(header_field(data, 8));
+    let key_len = u16::from_le_bytes(header_field(data, 10)) as usize;
+    let payload_len = u64::from_le_bytes(header_field(data, 12));
+    let sum = u64::from_le_bytes(header_field(data, 20));
     // `payload_len` is attacker-free but not trust-free (bit-rot in the HEADER lands here):
     // compute the expected size with checked arithmetic so a garbage length is a clean miss
     // rather than a wrapped index.
@@ -522,13 +530,13 @@ pub fn sealed_parts(data: &[u8]) -> Option<([u8; 8], &[u8], &[u8])> {
     if data.len() < HEADER_LEN {
         return None;
     }
-    let key_len = u16::from_le_bytes(data[10..12].try_into().unwrap()) as usize;
-    let payload_len = usize::try_from(u64::from_le_bytes(data[12..20].try_into().unwrap())).ok()?;
+    let key_len = u16::from_le_bytes(header_field(data, 10)) as usize;
+    let payload_len = usize::try_from(u64::from_le_bytes(header_field(data, 12))).ok()?;
     if HEADER_LEN.checked_add(key_len)?.checked_add(payload_len)? != data.len() {
         return None;
     }
     let (key, payload) = data[HEADER_LEN..].split_at(key_len);
-    Some((data[..8].try_into().unwrap(), key, payload))
+    Some((header_field(data, 0), key, payload))
 }
 
 /// The producer magic and envelope version a sealed file's header claims, read without checking
@@ -538,8 +546,8 @@ pub fn sealed_header(data: &[u8]) -> Option<([u8; 8], u16)> {
     if data.len() < HEADER_LEN {
         return None;
     }
-    let magic = data[..8].try_into().unwrap();
-    Some((magic, u16::from_le_bytes(data[8..10].try_into().unwrap())))
+    let magic = header_field(data, 0);
+    Some((magic, u16::from_le_bytes(header_field(data, 8))))
 }
 
 /// Write `bytes` to `path` atomically AND durably: a unique temp file beside it (`<path stem>.tmp.

@@ -50,7 +50,7 @@ fn styled(total: Option<u64>, label: &str, unit: Unit) -> ProgressBar {
                 ProgressStyle::with_template(&format!(
                     "{{msg}}  {left} [{{wide_bar:.cyan/blue}}] {right}"
                 ))
-                .unwrap()
+                .expect("the bar template is built from constants")
                 .progress_chars("━━╾─"),
             );
             pb
@@ -62,7 +62,7 @@ fn styled(total: Option<u64>, label: &str, unit: Unit) -> ProgressBar {
                 ProgressStyle::with_template(&format!(
                     "{{msg}}  {{spinner:.green}} {left} {right}"
                 ))
-                .unwrap(),
+                .expect("the spinner template is built from constants"),
             );
             pb
         }

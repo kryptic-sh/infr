@@ -1283,6 +1283,9 @@ mod tests {
         fn capabilities(&self) -> infr_core::backend::Capabilities {
             self.inner.capabilities()
         }
+        fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+            None
+        }
         fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
             self.inner.alloc(bytes, usage)
         }

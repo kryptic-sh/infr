@@ -16,6 +16,9 @@ use crate::error::{Error, Result};
 use crate::graph::Graph;
 use crate::tensor::TensorId;
 
+mod memory;
+pub use memory::{DeviceMemory, PagedMoeLayer};
+
 /// Bounds-check a [`Backend::copy_buffer`] prefix request: the copied prefix (`bytes`) must fit
 /// inside the source buffer (`src_len`). Returns a `Backend` error rather than letting a downstream
 /// slice/download panic on an oversize `bytes`. Extracted as a pure helper so the check is unit-
@@ -660,16 +663,6 @@ impl<'a> Bindings<'a> {
     }
 }
 
-/// One expert layer a backend still serves from its paged-MoE cache, as the safe-point promotion
-/// policy reads it (plan 14 Q, `seam::MoePromotion`): the layer's index, the placeholder buffer
-/// identities its role banks were registered under, and the bytes a resident promotion of it takes.
-#[derive(Clone, Debug)]
-pub struct PagedMoeLayer {
-    pub layer: usize,
-    pub buf_ids: Vec<usize>,
-    pub bytes: u64,
-}
-
 /// A compute device. Implementations: `infr-vulkan`, `infr-cpu`, `infr-metal`.
 pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
@@ -690,6 +683,12 @@ pub trait Backend: Send + Sync {
     fn moe_experts_int8(&self) -> Option<bool> {
         None
     }
+
+    /// The device memory this backend manages ([`DeviceMemory`]): `Some` for a backend with a room
+    /// of its own, which only the Vulkan backend has. `None` leaves every caller on its estimate.
+    /// A wrapper over several devices answers `None`: it must neither forward one rank's memory
+    /// nor merge several. Required, so that no backend loses every hook by saying nothing.
+    fn memory(&self) -> Option<&dyn DeviceMemory>;
 
     // ---- memory ----
     /// Allocate a buffer of `bytes`, **guaranteed zero-initialized** (calloc semantics). This is the
@@ -1237,6 +1236,9 @@ mod tests {
         }
         fn capabilities(&self) -> Capabilities {
             Capabilities::default()
+        }
+        fn memory(&self) -> Option<&dyn DeviceMemory> {
+            None
         }
         fn alloc(&self, bytes: usize, _usage: BufferUsage) -> Result<Box<dyn Buffer>> {
             Ok(Box::new(MockBuffer(std::sync::Mutex::new(vec![

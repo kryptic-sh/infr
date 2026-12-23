@@ -671,6 +671,9 @@ impl infr_core::backend::Backend for HostReadAudit {
     fn capabilities(&self) -> infr_core::backend::Capabilities {
         self.cpu.capabilities()
     }
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
     fn alloc(
         &self,
         bytes: usize,

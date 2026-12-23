@@ -8,7 +8,7 @@ use super::harness::{llama_gguf, open_synthetic};
 use super::{generate_dense_backend, EngineConfig, ForwardJob, SeamKv};
 use crate::seam::{MoePromotion, PlacementPins, PlacementScope, TokenEmbd};
 use infr_core::backend::{
-    Backend, Bindings, Buffer, BufferUsage, Capabilities, PagedMoeLayer, Plan,
+    Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, PagedMoeLayer, Plan,
 };
 use infr_core::graph::Graph;
 
@@ -57,6 +57,9 @@ impl Backend for DeviceCpu {
             ..self.cpu.capabilities()
         }
     }
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        Some(self)
+    }
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
         self.cpu.alloc(bytes, usage)
     }
@@ -103,6 +106,37 @@ impl Backend for DeviceCpu {
             .push((layer, buf_ids.to_vec()));
         self.paged.lock().unwrap().retain(|l| l.layer != layer);
         Ok(())
+    }
+}
+
+impl DeviceMemory for DeviceCpu {
+    fn alloc_room(&self) -> u64 {
+        self.room.load(Ordering::SeqCst)
+    }
+    fn reclaimable(&self) -> u64 {
+        0
+    }
+    fn release_reclaimable(&self) {}
+    fn live_budget(&self) -> bool {
+        self.live
+    }
+    fn post_kv_reserve(&self) -> u64 {
+        POST_KV
+    }
+    fn activation_peak(&self) -> u64 {
+        self.peak.unwrap_or(0)
+    }
+    fn kv_spill_armed(&self) -> bool {
+        self.armed
+    }
+    fn set_kv_spill_reserve(&self, bytes: u64) {
+        self.reserves.lock().unwrap().push(bytes);
+    }
+    fn moe_paged_layers(&self) -> Vec<PagedMoeLayer> {
+        self.paged.lock().unwrap().clone()
+    }
+    fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize]) -> infr_core::Result<()> {
+        Backend::promote_paged_moe_layer(self, layer, buf_ids)
     }
 }
 

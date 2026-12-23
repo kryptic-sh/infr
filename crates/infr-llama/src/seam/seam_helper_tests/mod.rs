@@ -245,6 +245,9 @@ impl infr_core::backend::Backend for RoomOnly {
             ..Default::default()
         }
     }
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        self.room.is_some().then_some(self as _)
+    }
     fn alloc(
         &self,
         _bytes: usize,
@@ -310,5 +313,54 @@ impl infr_core::backend::Backend for RoomOnly {
     }
     fn kv_spill_armed(&self) -> bool {
         self.armed
+    }
+}
+/// The device memory of a [`RoomOnly`] that has a room. `reclaimable` is `0` for one that holds
+/// nothing, and the reserve the seam's generic default unless the test states one.
+impl infr_core::backend::DeviceMemory for RoomOnly {
+    fn alloc_room(&self) -> u64 {
+        let returned = self.held.as_ref().map_or(0, |h| {
+            if h.released.load(std::sync::atomic::Ordering::SeqCst) {
+                h.returned
+            } else {
+                0
+            }
+        });
+        self.room.expect("reached only with a room") + returned
+    }
+    fn reclaimable(&self) -> u64 {
+        self.held.as_ref().map_or(0, |held| {
+            if held.released.load(std::sync::atomic::Ordering::SeqCst) {
+                0
+            } else {
+                held.estimate
+            }
+        })
+    }
+    fn release_reclaimable(&self) {
+        if let Some(held) = &self.held {
+            held.released
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    fn live_budget(&self) -> bool {
+        false
+    }
+    fn post_kv_reserve(&self) -> u64 {
+        self.post_kv_reserve
+            .unwrap_or(super::POST_KV_DEVICE_RESERVE)
+    }
+    fn activation_peak(&self) -> u64 {
+        0
+    }
+    fn kv_spill_armed(&self) -> bool {
+        self.armed
+    }
+    fn set_kv_spill_reserve(&self, _bytes: u64) {}
+    fn moe_paged_layers(&self) -> Vec<PagedMoeLayer> {
+        Vec::new()
+    }
+    fn promote_paged_moe_layer(&self, _layer: usize, _buf_ids: &[usize]) -> infr_core::Result<()> {
+        Ok(())
     }
 }

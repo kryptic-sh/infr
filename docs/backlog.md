@@ -7288,7 +7288,7 @@ Unrelated residual in the same branch: the extra serial `mx_all` scan runs on
 thread 0 once per token per MoE layer, and V2-Lite does take this branch
 (softmax gating, `norm_topk_prob = false`). The cost was not measured.
 
-### B50 — Metal cannot run a DeepSeek MoE layer (2026-08-10)
+### B50 — Metal cannot run a DeepSeek or llama4 MoE layer (2026-08-10)
 
 **Tag:** CR-2026-08-09 deepseek · **Blocked on:** nothing; it is a missing
 kernel feature, not a bug, and no one has asked for DeepSeek on Metal
@@ -7296,8 +7296,8 @@ kernel feature, not a bug, and no one has asked for DeepSeek on Metal
 `infr-metal`'s `Op::MoeFfn` arm implements softmax gating + top-k renorm +
 output-weighting and asserts on anything else. V2-Lite ships
 `norm_topk_prob = false` and V3 is sigmoid-gated, so both already fail that
-assert — DeepSeek MoE layers are CPU + Vulkan only. MLA attention itself IS
-implemented on Metal and is unaffected.
+assert, and so does llama4 — these MoE layers are CPU + Vulkan only. MLA
+attention itself IS implemented on Metal and is unaffected.
 
 The arm applies `exp_probs_b` (the selection bias added to the softmax
 probabilities) on both its device and its host path, held by

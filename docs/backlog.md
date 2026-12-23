@@ -186,6 +186,20 @@ blocks the queue; delete each once answered):
    lead it does not skip the Xe1's (0.093 and 0.148 nats), and the MX550's are
    not worked out. Recommended: (a) now, and (c) once the count of rows it would
    skip is known and a planted fault still fails. (b) loosens every row.
+7. **May the new Q2_K/Q3_K host test replace the old one?**
+   (`B-MMV-HOST-REF-METRIC`, asked 2026-12-23.) At a bound of 1e-7 to 2e-7 the
+   new test catches every planted mistake on the list, but two very small kinds
+   that the old test catches get past it, both next to an output that nearly
+   cancels: a scale of one sub-block off by a few millionths (for some Q2_K
+   sub-blocks; for most Q3_K ones the new test is the earlier one), and a
+   one-unit integer slip in a single row (at 1e-7, 20 of about 1.57 million
+   places on Q2_K 2048x6145 and 1 of about 786,000 on Q3_K 6144x2048). A slip in
+   every row, as a shader bug makes, is caught. These come from a replay of the
+   test's data on the CPU, not from a GPU. Options: (a) the new test only; (b)
+   the new test, with the old check kept on the five shapes where it passes on
+   the Xe1 and MX550, which loses nothing there but can fail again on a correct
+   card with another driver. The sixth, Q2_K 2048x6145, cannot keep it: it fails
+   there with no mistake planted. Recommended: (a).
 
 ### B-GPU-CPU-FORMULA-SPLITS — three ops the GPU computes by another formula than the CPU reference (2026-12-23)
 

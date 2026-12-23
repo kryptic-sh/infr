@@ -1,0 +1,347 @@
+//! The mixers' weights: what each kind of layer mixer uploads and declares.
+use super::{blk, Declarer, Uploader};
+use crate::seam::weights::{
+    AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, HcTriple, IndexerW, LayerHcW,
+    MlaW, ShortConvW,
+};
+use anyhow::Result as AResult;
+
+/// The q/k/v projections of the classic attention mixer.
+pub(super) fn upload_attn_projections(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let cx = up.cx;
+    if cx.fuse_qkv {
+        up.wload(&[
+            &blk(l, "attn_q.weight"),
+            &blk(l, "attn_k.weight"),
+            &blk(l, "attn_v.weight"),
+        ])?;
+    } else {
+        up.wload_layer(l, "attn_q.weight")?;
+        if cx.has_wk[l] {
+            up.wload_layer(l, "attn_k.weight")?;
+        }
+        if cx.has_wv[l] {
+            up.wload_layer(l, "attn_v.weight")?;
+        }
+    }
+    Ok(())
+}
+
+/// What the upload order puts after a layer's mixer weights: the attention mixer's q/k/v biases,
+/// q/k norms, output projection and head gate. It runs for every mixer, while [`declare_attn`]
+/// takes these only for the attention one, so its guards must be false for the others. The
+/// `qkv_bias` guard excludes no mixer and the `qk_norm` guard does not exclude V4.
+pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
+    let is_delta = c.is_qwen35_delta_layer(l);
+    let is_sc = c.is_shortconv_layer(l);
+    let is_mla = c.deepseek2;
+    let is_dsv4 = c.deepseek4;
+    // Qwen2/2.5 q/k/v projection biases (small f32 [out_f] vectors). Loaded AFTER the q/k/v
+    // weights so the upload order matches `declare_attn`.
+    if c.qkv_bias {
+        up.wload_layer(l, "attn_q.bias")?;
+        up.wload_layer(l, "attn_k.bias")?;
+        up.wload_layer(l, "attn_v.bias")?;
+    }
+    if c.qk_norm && !is_delta && !is_sc && !is_mla {
+        up.wload_layer(l, "attn_q_norm.weight")?;
+        if up.cx.has_k_norm[l] {
+            up.wload_layer(l, "attn_k_norm.weight")?;
+        }
+    }
+    // V4's output projection is the low-rank `attn_output_a`/`_b` pair `upload_dsv4` loads; it has
+    // no single `attn_output` tensor, so it is excluded here alongside MLA and DeltaNet.
+    if !is_delta && !is_sc && !is_mla && !is_dsv4 {
+        up.wload_layer(l, "attn_output.weight")?;
+    }
+    // LFM3's per-head output gate on every attention layer.
+    if c.lfm3 && !is_sc {
+        up.wload_layer(l, "attn_gate.weight")?;
+    }
+    Ok(())
+}
+
+/// The handles of what [`upload_attn_projections`] and [`upload_attn_norms_and_output`] upload
+/// for an attention layer.
+pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
+    let cx = d.cx;
+    let c = cx.c;
+    // Fused QKV: ONE concatenated weight handle serves q/k/v (the builder bakes each
+    // projection's `w_off` slice); split form declares three.
+    let (wq, wk, wv) = if cx.fuse_qkv {
+        let wqkv = d.wpush();
+        (wqkv, Some(wqkv), Some(wqkv))
+    } else {
+        let wq = d.wpush();
+        let wk = cx.has_wk[l].then(|| d.wpush());
+        let wv = cx.has_wv[l].then(|| d.wpush());
+        (wq, wk, wv)
+    };
+    // Qwen2 q/k/v biases — pushed here to match the upload order (after the q/k/v weights,
+    // before qk_norm). Always three separate handles (they add to the SPLIT q/k/v buffers,
+    // independent of whether the weights were fused).
+    let (qb, kb, vb) = if c.qkv_bias {
+        (Some(d.wpush()), Some(d.wpush()), Some(d.wpush()))
+    } else {
+        (None, None, None)
+    };
+    let (q_norm, k_norm) = if c.qk_norm {
+        let q_norm = d.wpush();
+        let k_norm = cx.has_k_norm[l].then(|| d.wpush());
+        (Some(q_norm), k_norm)
+    } else {
+        (None, None)
+    };
+    let wo = d.wpush();
+    // LFM3's `attn_gate`, loaded right after `attn_output`.
+    let head_gate = c.lfm3.then(|| d.wpush());
+    AttnW {
+        wq,
+        wk,
+        wv,
+        qb,
+        kb,
+        vb,
+        q_norm,
+        k_norm,
+        wo,
+        head_gate,
+    }
+}
+
+/// MLA: wq_a → q_a_norm → wq_b (or wq for lite), wkv_a_mqa, kv_a_norm, wk_b, wv_b, wo.
+pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
+    if !c.is_lite {
+        up.wload_layer(l, "attn_q_a.weight")?;
+        up.wload_layer(l, "attn_q_a_norm.weight")?;
+    }
+    up.wload_layer(
+        l,
+        if c.is_lite {
+            "attn_q.weight"
+        } else {
+            "attn_q_b.weight"
+        },
+    )?;
+    up.wload_layer(l, "attn_kv_a_mqa.weight")?;
+    up.wload_layer(l, "attn_kv_a_norm.weight")?;
+    up.wload_layer(l, "attn_k_b.weight")?;
+    up.wload_layer(l, "attn_v_b.weight")?;
+    up.wload_layer(l, "attn_output.weight")?;
+    if c.deepseek32 {
+        // DeepSeek V3.2 lightning indexer (docs/models/deepseek.md § Stage 3), on EVERY
+        // layer — `deepseek32.cpp::load_arch_tensors` creates these five outside the
+        // dense-lead/MoE branch, so a dense-lead layer carries them too. `k_norm` is a
+        // mean-centred LayerNorm, hence a bias tensor alongside the weight under the
+        // one GGUF name (the shape of `docs/models/deepseek.md`
+        // § "Questions that were open", item 8, and the reason both are listed).
+        up.wload_layer(l, "indexer.k_norm.weight")?;
+        up.wload_layer(l, "indexer.k_norm.bias")?;
+        up.wload_layer(l, "indexer.proj.weight")?;
+        up.wload_layer(l, "indexer.attn_k.weight")?;
+        up.wload_layer(l, "indexer.attn_q_b.weight")?;
+    }
+    Ok(())
+}
+
+pub(super) fn declare_mla(d: &mut Declarer<'_>) -> MlaW {
+    let c = d.cx.c;
+    let (wq_a, q_a_norm) = if c.is_lite {
+        (None, None)
+    } else {
+        (Some(d.wpush()), Some(d.wpush()))
+    };
+    let wq_b = d.wpush();
+    let wkv_a_mqa = d.wpush();
+    let kv_a_norm = d.wpush();
+    let wk_b = d.wpush();
+    let wv_b = d.wpush();
+    let wo = d.wpush();
+    // DeepSeek V3.2's lightning-indexer slots, in the SAME order as `upload_mla`.
+    let indexer = c.deepseek32.then(|| IndexerW {
+        k_norm: d.wpush(),
+        k_norm_b: d.wpush(),
+        proj: d.wpush(),
+        attn_k: d.wpush(),
+        attn_q_b: d.wpush(),
+    });
+    MlaW {
+        wq_a,
+        q_a_norm,
+        wq_b,
+        wkv_a_mqa,
+        kv_a_norm,
+        wk_b,
+        wv_b,
+        wo,
+        indexer,
+    }
+}
+
+/// DeepSeek V4: neither MLA nor plain attention — single-head MQA KV, a low-rank grouped output
+/// projection, attention sinks, hyper-connections and up to two compressor blocks per layer. See
+/// docs/models/deepseek-v4.md § "What V4 changes". The order is
+/// `deepseek4.cpp::load_arch_tensors`'. The Q path is deepseek2's LoRA triple verbatim;
+/// everything after it is V4's own.
+pub(super) fn upload_dsv4(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
+    up.wload_layer(l, "attn_sinks.weight")?;
+    up.wload_layer(l, "attn_q_a.weight")?;
+    up.wload_layer(l, "attn_q_a_norm.weight")?;
+    up.wload_layer(l, "attn_q_b.weight")?;
+    // ONE KV head for every query head (MQA): `attn_kv` is `[n_embd, head_dim]`, not a
+    // per-head bank. `attn_kv_a_norm` is `LLM_TENSOR_ATTN_KV_NORM`, which shares its
+    // on-disk name with deepseek2's `LLM_TENSOR_ATTN_KV_A_NORM` (docs/models/deepseek.md open
+    // question 8) — two enum values, one string, and no way to tell them apart on disk.
+    up.wload_layer(l, "attn_kv.weight")?;
+    up.wload_layer(l, "attn_kv_a_norm.weight")?;
+    // Low-rank GROUPED output projection: `wo_a` over `o_group_count` groups, then
+    // `wo_b` back to n_embd. There is no single `attn_output` here.
+    up.wload_layer(l, "attn_output_a.weight")?;
+    up.wload_layer(l, "attn_output_b.weight")?;
+    // Hyper-connections: one (fn, base, scale) triple wrapping the attention sublayer
+    // and another wrapping the FFN. Both are per-layer and unconditional.
+    for name in [
+        "hc_attn_fn.weight",
+        "hc_attn_base.weight",
+        "hc_attn_scale.weight",
+        "hc_ffn_fn.weight",
+        "hc_ffn_base.weight",
+        "hc_ffn_scale.weight",
+    ] {
+        up.wload_layer(l, name)?;
+    }
+    // The per-layer compression ratio decides which tensors this layer HAS: 0 carries
+    // no compressor at all, 4 and 128 carry the attention compressor, and 4 alone adds
+    // the lightning indexer with its own compressor. `Config::from_gguf` has already
+    // refused any other value, so these two comparisons cover every layer.
+    let ratio = c.layer_compress_ratio(l);
+    if ratio != 0 {
+        for name in [
+            "attn_compressor_kv.weight",
+            "attn_compressor_gate.weight",
+            "attn_compressor_ape.weight",
+            "attn_compressor_norm.weight",
+        ] {
+            up.wload_layer(l, name)?;
+        }
+    }
+    if ratio == 4 {
+        // V4's indexer has no `attn_k` and no `k_norm`, unlike V3.2's: its keys come out
+        // of the compressor below, so `indexer_top_k` counts compressed BLOCKS.
+        for name in [
+            "indexer.proj.weight",
+            "indexer.attn_q_b.weight",
+            "indexer_compressor_kv.weight",
+            "indexer_compressor_gate.weight",
+            "indexer_compressor_ape.weight",
+            "indexer_compressor_norm.weight",
+        ] {
+            up.wload_layer(l, name)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn declare_dsv4(d: &mut Declarer<'_>, l: usize) -> (Dsv4W, LayerHcW) {
+    let c = d.cx.c;
+    let mut mixer = Dsv4W {
+        sinks: d.wpush(),
+        wq_a: d.wpush(),
+        q_a_norm: d.wpush(),
+        wq_b: d.wpush(),
+        wkv: d.wpush(),
+        wkv_norm: d.wpush(),
+        wo_a: d.wpush(),
+        wo_b: d.wpush(),
+        // Declared after the hyper-connection triples below, in upload order.
+        comp: None,
+    };
+    // The attn `(fn, base, scale)` triple, then the ffn one. They upload right after `wo_b`,
+    // although they are not mixer weights.
+    let hc = LayerHcW {
+        attn: declare_hc_triple(d),
+        ffn: declare_hc_triple(d),
+    };
+    // A compressed layer's compressor, then a ratio-4 layer's indexer: `upload_dsv4`'s
+    // `ratio != 0` and `ratio == 4` blocks.
+    let ratio = c.layer_compress_ratio(l);
+    if ratio != 0 {
+        let attn = declare_compressor(d);
+        let indexer = (ratio == 4).then(|| Dsv4IndexerW {
+            proj: d.wpush(),
+            attn_q_b: d.wpush(),
+            comp: declare_compressor(d),
+        });
+        mixer.comp = Some(Dsv4CompW { attn, indexer });
+    }
+    (mixer, hc)
+}
+
+pub(super) fn declare_hc_triple(d: &mut Declarer<'_>) -> HcTriple {
+    HcTriple {
+        w_fn: d.wpush(),
+        base: d.wpush(),
+        scale: d.wpush(),
+    }
+}
+
+/// One compressor's four handles, in the upload's `kv, gate, ape, norm` order (a struct
+/// expression evaluates its fields in the order written).
+fn declare_compressor(d: &mut Declarer<'_>) -> Dsv4CompressorW {
+    Dsv4CompressorW {
+        kv: d.wpush(),
+        gate: d.wpush(),
+        ape: d.wpush(),
+        norm: d.wpush(),
+    }
+}
+
+/// qwen35 gated-DeltaNet mixer.
+pub(super) fn upload_delta_net(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    for name in [
+        "attn_qkv.weight",
+        "attn_gate.weight",
+        "ssm_conv1d.weight",
+        "ssm_alpha.weight",
+        "ssm_beta.weight",
+        "ssm_a",
+        "ssm_dt.bias",
+        "ssm_norm.weight",
+        "ssm_out.weight",
+    ] {
+        up.wload_layer(l, name)?;
+    }
+    Ok(())
+}
+
+pub(super) fn declare_delta_net(d: &mut Declarer<'_>) -> DeltaW {
+    DeltaW {
+        qkv: d.wpush(),
+        gate: d.wpush(),
+        conv1d: d.wpush(),
+        alpha: d.wpush(),
+        beta: d.wpush(),
+        ssm_a: d.wpush(),
+        dt_bias: d.wpush(),
+        ssm_norm: d.wpush(),
+        out: d.wpush(),
+    }
+}
+
+/// LFM short-convolution layer: in_proj, conv, out_proj and no attention tensor at all.
+pub(super) fn upload_short_conv(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    up.wload_layer(l, "shortconv.in_proj.weight")?;
+    up.wload_layer(l, "shortconv.conv.weight")?;
+    up.wload_layer(l, "shortconv.out_proj.weight")
+}
+
+pub(super) fn declare_short_conv(d: &mut Declarer<'_>) -> ShortConvW {
+    ShortConvW {
+        in_proj: d.wpush(),
+        conv: d.wpush(),
+        out_proj: d.wpush(),
+    }
+}

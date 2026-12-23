@@ -1,4 +1,5 @@
-//! `lower_op`'s arms for the elementwise ops, copies and gathers.
+//! `lower_op`'s arms for row arithmetic: sums, products, scaling, softcap and the Hadamard
+//! rotation.
 
 use super::*;
 

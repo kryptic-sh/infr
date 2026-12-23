@@ -777,16 +777,16 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     // Taken before any arm runs; see `LowerCtx::mmv_memo`.
     let memo_prev = cx.mmv_memo.take();
     match op {
-        Op::Add { .. } => lower::misc::add(cx, op),
-        Op::AddBias { .. } => lower::misc::add_bias(cx, op),
-        Op::MulVec { .. } => lower::misc::mul_vec(cx, op),
-        Op::Hadamard { .. } => lower::misc::hadamard(cx, op),
-        Op::Scale { .. } => lower::misc::scale(cx, op),
+        Op::Add { .. } => lower::arithmetic::add(cx, op),
+        Op::AddBias { .. } => lower::arithmetic::add_bias(cx, op),
+        Op::MulVec { .. } => lower::arithmetic::mul_vec(cx, op),
+        Op::Hadamard { .. } => lower::arithmetic::hadamard(cx, op),
+        Op::Scale { .. } => lower::arithmetic::scale(cx, op),
         Op::Copy { .. } => lower::copy::copy(cx, op),
         Op::CopyStrided { .. } => lower::copy::copy_strided(cx, op),
         Op::GatedAct { .. } => lower::gated_act::gated_act(cx, op),
         Op::GatedActFused { .. } => lower::gated_act::gated_act_fused(cx, op),
-        Op::Softcap { .. } => lower::misc::softcap(cx, op),
+        Op::Softcap { .. } => lower::arithmetic::softcap(cx, op),
         Op::EmbedGather { .. } => lower::gather::embed_gather(cx, op),
         Op::GatherI32 { .. } => lower::gather::gather_i32(cx, op),
         Op::RmsNorm { .. } => lower::norm_rope::rmsnorm(cx, op),

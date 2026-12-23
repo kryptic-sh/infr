@@ -13,8 +13,8 @@ pub(super) fn suggest_path(typo: &str) -> Option<String> {
             best = Some((d, p));
         }
     }
-    // A third of the typed length, floored at 2 — enough for a transposed pair or a dropped
-    // segment character, not enough to suggest an unrelated knob.
+    // The budget grows with the typed length and has a floor: enough for a transposed pair or a
+    // dropped segment character, not enough to suggest an unrelated knob.
     let budget = (typo.len() / 3).max(2);
     best.filter(|(d, _)| *d <= budget).map(|(_, p)| p)
 }

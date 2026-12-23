@@ -1,14 +1,14 @@
-//! The `INFR_*` environment layer — the ONLY place in the engine that reads a knob out of the
-//! process environment once the campaign lands (R3).
+//! The `INFR_*` environment layer — the only code that turns an environment variable into a
+//! setting.
 //!
 //! [`parse`] takes an INJECTED reader (`Fn(&str) -> Option<String>`) rather than calling
 //! `std::env::var` itself. That is the whole point: a test drives it with a `HashMap`, never
-//! mutates the process environment, and therefore never races another test in the same binary
-//! (which is the bug the deleted `infr_core::test_env::EnvGuard` existed to work around).
+//! mutates the process environment, and therefore never races another test in the same binary.
 //! `ConfigLayer::env()` is the thin impure wrapper that passes `|k| std::env::var(k).ok()`.
 //!
-//! **R5 — no behaviour here.** This module turns strings into `Option<T>` and nothing else. No
-//! clamping, no defaulting, no policy; a value that does not parse is an error, never a fallback.
+//! **No behaviour here.** This module turns strings into `Option<T>` and nothing else: no
+//! clamping, no defaulting, no policy. A value that does not parse is an error, except for the
+//! keys the manifest marks `BadValue::Ignored`.
 //!
 //! **Booleans.** A config field is named for the thing being ENABLED, and so is its variable.
 //! Every boolean variable reads one grammar ([`crate::budget::parse_switch`]): unset leaves the
@@ -81,7 +81,7 @@ fn opt_num<T: std::str::FromStr>(
 
 /// A MiB-valued knob: trimmed, then a plain `u64` count — so a float, a negative or an empty value
 /// is an error. Stored in MiB; the byte conversion belongs to the accessor
-/// ([`crate::budget::mib_bytes`], R5).
+/// ([`crate::budget::mib_bytes`]).
 fn opt_mib(get: Get, key: &'static str) -> Result<Option<Option<u64>>, ConfigError> {
     get(key)
         .map(|v| {
@@ -134,17 +134,17 @@ fn opt_path(get: Get, key: &str) -> Option<Option<PathBuf>> {
 }
 
 /// A KV format name behind an `Option<DType>` field. An unrecognized name still COUNTS as
-/// specified (the caller records that separately) but yields no dtype — today's asymmetry.
+/// specified (the caller records that separately) but yields no dtype.
 fn opt_kv_dtype(get: Get, key: &str) -> Option<Option<DType>> {
     get(key).map(|v| crate::budget::parse_kv_dtype(&v))
 }
 
 /// A multi-GPU device list. Its keys are among those the manifest marks `BadValue::Error`
-/// ([`super::manifest::KEYS`]), so the error propagates out of the layer instead of falling back. The per-knob minimum device counts
-/// differ (2 / 2 / 1) and are passed straight through to the shared parser.
+/// ([`super::manifest::KEYS`]), so the error propagates out of the layer instead of falling back.
+/// The minimum device count differs per key and goes straight to the shared parser.
 ///
-/// The grammar itself is [`super::parse_device_spec`] — the ONE copy, shared with the
-/// `--set`/TOML value grammar and with what used to be `infr_llama::seam::parse_device_spec`.
+/// The grammar itself is [`super::parse_device_spec`], shared with the `--set`/TOML value
+/// grammar.
 fn device_list(
     get: Get,
     key: &'static str,
@@ -197,7 +197,7 @@ fn device(get: Get, p: &mut PartialDeviceCfg) -> Result<(), ConfigError> {
         .map(Some);
     p.ubatch_specified = presence(get, "INFR_UBATCH");
     p.ubatch_parallel = num_pos(get, "INFR_UBATCH_PARALLEL")?;
-    // Rejects a bad value LOUDLY today (`VulkanBackend::new` returns an error) — keep erroring.
+    // A bad value is an error, never the default cap.
     if let Some(v) = get("INFR_SUBMIT_DISPATCHES") {
         let n = v.parse::<usize>().map_err(|e| ConfigError::Env {
             key: "INFR_SUBMIT_DISPATCHES",
@@ -399,18 +399,13 @@ fn multi(get: Get, p: &mut PartialMultiCfg) -> Result<(), ConfigError> {
 }
 
 fn prof(get: Get, p: &mut PartialProfCfg) -> Result<(), ConfigError> {
-    // Every key is `INFR_PROF_*`. The old spellings (INFR_PROF, INFR_PROF2, INFR_PROF2_SHAPES,
-    // INFR_PROF_DEC, INFR_PROF_PF, INFR_PROFILE_OUT, INFR_VRAM_LOG, INFR_MTP_TIME,
-    // INFR_DIFFUSION_TIME, INFR_EB_TRACE, INFR_METAL_PROFILE, INFR_METAL_PROF_DEBUG) are dropped
-    // CLEANLY per the project's env policy — no aliases, no warnings, they simply stop being read.
     p.ops = switch(get, "INFR_PROF_OPS")?;
     p.op_shapes = switch(get, "INFR_PROF_OP_SHAPES")?;
     p.stages = switch(get, "INFR_PROF_STAGES")?;
     p.vram = switch(get, "INFR_PROF_VRAM")?;
     p.diffusion_trace = switch(get, "INFR_PROF_DIFFUSION_TRACE")?;
     p.out = opt_path(get, "INFR_PROF_OUT");
-    // Unlike its predecessor's exact-literal `"2"`/`"3"` compare, an unrecognized mode here falls
-    // back to the default rather than silently meaning "on, level unrecognized".
+    // An unrecognized mode leaves the setting to the layers below.
     p.metal_device_time = opt_text(get, "INFR_PROF_METAL_DEVICE_TIME")
         .flatten()
         .and_then(|s| s.parse::<super::MetalDeviceTime>().ok());

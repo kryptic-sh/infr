@@ -315,11 +315,9 @@ and it is built.
   `policy.rs` and build the `weight_buf` refusal message from it (closing
   `B-METAL-DEQUANT-CACHE-MESSAGE`), since its doc comment still says the IQ2,
   IQ3, TQ and fp4 formats "fall here" though they have native kernels.
-- **Stale text fixed here:** the `MetalCfg` doc in
-  `crates/infr-core/src/config/kernels.rs` naming `x86_64-apple-darwin`;
-  `docs/backends/metal.md` saying the tape fingerprint uses bound-buffer
-  addresses (it uses buffer uids, `replay_fp`) and calling the llama family
-  "replay-safe" (plain `Rope` never tapes, see S16).
+- **Stale text fixed here:** `docs/backends/metal.md` saying the tape
+  fingerprint uses bound-buffer addresses (it uses buffer uids, `replay_fp`) and
+  calling the llama family "replay-safe" (plain `Rope` never tapes, see S16).
 - **Verified by:** red first for the capacity check; the rest is deletion and
   docs, checked by the build and `cargo doc`.
 

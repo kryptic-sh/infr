@@ -59,7 +59,7 @@ pub enum ConfigError {
     Env {
         /// The `INFR_*` variable.
         key: &'static str,
-        /// Why it was rejected — the wording matches the pre-config error text.
+        /// Why it was rejected.
         message: String,
     },
 }

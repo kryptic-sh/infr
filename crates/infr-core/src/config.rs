@@ -1,10 +1,9 @@
-//! The typed, immutable, explicitly-passed engine configuration — the replacement for the ~174
-//! `INFR_*` environment gates that used to be scattered across the backends.
+//! The typed, immutable, explicitly-passed engine configuration.
 //!
-//! Four layers, later wins: `Default` (today's shipped behaviour, reproduced EXACTLY) < config
-//! file (TOML) < environment (`INFR_*`) < CLI flags. Each layer parses into a
-//! `PartialConfig` — every leaf `Option`-wrapped — and the layers are folded, so a layer only
-//! overrides a field it actually specifies.
+//! Layers, later wins: `Default` (the built-in behaviour) < config file (TOML) < environment
+//! (`INFR_*`) < CLI flags. Each layer parses into a `PartialConfig` — every leaf
+//! `Option`-wrapped — and the layers are folded, so a layer only overrides a field it actually
+//! specifies.
 //!
 //! ```no_run
 //! # use infr_core::config::{Config, ConfigOverrides};
@@ -12,17 +11,16 @@
 //! # Ok::<(), infr_core::config::ConfigError>(())
 //! ```
 //!
-//! **The migration is complete.** Every `INFR_*` knob in `manifest::KEYS` carries
-//! `migrated: true`: its read site takes the value from a `Config`, not `std::env::var`, and
-//! `manifest.rs` is the checked-in authority on what moved — the compiler and the
-//! `manifest_matches_the_tree` test enforce it, so a knob cannot silently drift back onto
-//! ambient state. The exceptions are `manifest`'s `NOT_MIGRATED` keys, which were never
-//! candidates: a build-time input, a dev fixture, and one clap flag's `env =` fallback.
+//! [`manifest`](crate::config::manifest) lists every `INFR_*` variable that is a setting in
+//! `KEYS`, and in `NOT_MIGRATED` the ones that are not: build-time constants, test and probe
+//! knobs and fixtures, and a CLI flag's `env =` fallback. Tests fail on an `INFR_*` name in the
+//! tree that the manifest does not account for, and on a direct read of one outside the config
+//! layer, test fixtures aside.
 //!
 //! Module map:
 //! - `partial` — the `cfg_struct!` macro that generates both halves, plus the value grammar.
-//! - [`env`] — the ONLY place the process environment is read (through an INJECTED reader).
-//! - [`file`] — TOML → `PartialConfig`, plus the 3-step path lookup.
+//! - [`env`](crate::config::env) — the `INFR_*` layer, parsed through an INJECTED reader.
+//! - [`file`](crate::config::file) — TOML → `PartialConfig`, plus the path lookup.
 //! - `cli` — `ConfigOverrides` (clap flags + `--set`) → `PartialConfig`.
 //! - `manifest` — the checked-in key table: env name → config path → grammar → `migrated`.
 //! - `load` — the layers folded into a `Config` (`ConfigLayer`, `Config::load*`).
@@ -32,10 +30,9 @@
 //! - One module per group of settings: `device`, `sampling`, `kv`, `paging`, `kernels`, `spec`,
 //!   `diagnostics` (profiling and debug), `hub`, `serve`, `rope`.
 //!
-//! Invariants: no globals (R4) — `Config::load` returns a VALUE; no policy in the layer parsers
-//! (R5) — clamping and defaulting live in `Default` and the typed accessors; the resolved
-//! `Config` is BORROWED at every read site, never cloned, and resolved once at construction
-//! rather than re-read per call (R6); field names are POSITIVE, and so are their variables.
+//! Invariants: no global `Config` — `Config::load` returns a VALUE; the layer parsers fill in no
+//! defaults, so a layer specifies only what it was given; field names are POSITIVE, and so are
+//! their variables.
 
 pub mod cli;
 mod device;
@@ -89,7 +86,7 @@ use suggest::suggest_path;
 cfg_struct! {
     /// The whole resolved configuration. Build it once (in `main()`, or by a library caller),
     /// wrap it in an `Arc`, and hand it to the backends and sessions. There is deliberately NO
-    /// global (R4) and no interior mutability: a `Config` is a value.
+    /// global and no interior mutability: a `Config` is a value.
     Config / PartialConfig {
         subs {
             /// Device selection and batch shape.

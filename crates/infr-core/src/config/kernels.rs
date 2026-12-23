@@ -43,8 +43,8 @@ cfg_struct! {
         /// names every parameter). An open map: its keys are checked for shape here and resolved
         /// by the Vulkan backend, where an unknown key or an out-of-range value is a hard error.
         tune: TuneMap = TuneMap::default(),
-        /// `INFR_COOPMAT`. ANDed with [`VulkanCfg::f16`] at the probe: with
-        /// `f16` off, coopmat is off regardless — preserve that AND.
+        /// `INFR_COOPMAT`. ANDed with [`VulkanCfg::f16`] at the probe: with `f16` off, coopmat
+        /// is off regardless.
         coopmat: bool = true,
         /// `INFR_F8_PREPACK`.
         f8_prepack: bool = false,
@@ -141,10 +141,10 @@ cfg_struct! {
 }
 
 cfg_struct! {
-    /// Metal kernel-tier selection. The kernel switches are on by default.
+    /// Metal kernel-tier selection.
     ///
-    /// Metal cannot be run on the dev box — its slice is compile-checked
-    /// (`cargo check -p infr-metal --target x86_64-apple-darwin`) and validated by macOS CI.
+    /// Metal runs only on Apple hardware: elsewhere `infr-metal` is checked by a cross-target
+    /// clippy (`--target aarch64-apple-darwin`), and macOS CI runs it.
     MetalCfg / PartialMetalCfg {
         /// `INFR_METAL_F16_NATIVE`.
         f16_native: bool = true,
@@ -179,10 +179,11 @@ cfg_struct! {
         /// `INFR_METAL_LMHEAD_MRV`: lift the mrv `out_f` ceiling, so the LM head takes that GEMV
         /// too.
         lmhead_mrv: bool = false,
-        /// `INFR_METAL_DELTANET`: read by `exec/replay.rs` and `exec/recurrent.rs` with one
-        /// meaning.
+        /// `INFR_METAL_DELTANET`: the on-device `Conv1dSilu`, `ShortConv` and `DeltaNet` arms. Off,
+        /// a graph with those ops also leaves the decode replay.
         deltanet: bool = true,
-        /// `INFR_METAL_MOE`: as [`MetalCfg::deltanet`].
+        /// `INFR_METAL_MOE`: the on-device `MoeFfn` arm. Off, a graph with that op also leaves the
+        /// decode replay.
         moe: bool = true,
         /// Persist the compiled `MTLComputePipelineState`s to disk as an `MTLBinaryArchive`
         /// (`infr_core::kernel_cache`, `~/.cache/infr/metal-pipelines-<device>.bin`) and seed
@@ -204,9 +205,8 @@ cfg_struct! {
 cfg_struct! {
     /// CPU backend knobs.
     CpuCfg / PartialCpuCfg {
-        /// `INFR_CPU_MAX_SPINS`: spin-pool idle ceiling. Used to be a `OnceLock` memo; it is
-        /// now hoisted to a `SpinPool` field at construction, so it costs nothing per call AND a
-        /// second pool can hold a different value.
+        /// `INFR_CPU_MAX_SPINS`: spin-pool idle ceiling. Read once, when a `SpinPool` is built,
+        /// so it costs nothing per call and a second pool can hold a different value.
         max_spins: u32 = 32768,
         /// `INFR_CPU_SPINPOOL`: run jobs on the spin pool; off, they go through rayon.
         spinpool: bool = true,
@@ -260,9 +260,8 @@ cfg_struct! {
         /// applies its value when it is built (unset = no ceiling), so the last backend built
         /// decides the tier for all of them.
         max_tier: Option<crate::simd::SimdTier> = None,
-        /// The bit-reference kernel path (`CpuBackend::reference()`). Has NO env key and never
-        /// had one — it is the model the rest of the campaign follows: a typed field on the
-        /// owning struct, chosen by the caller.
+        /// The bit-reference kernel path (`CpuBackend::reference()`). Has NO env key: it is
+        /// chosen by the caller.
         reference: bool = false,
         /// Keep the spin pool's threads (and the thread running the graph, for the walk) on one
         /// logical processor per allowed core, the OS still placing them among those, so no two
@@ -276,7 +275,7 @@ cfg_struct! {
 }
 
 cfg_struct! {
-    /// Per-backend kernel tiers, plus the two backend-independent graph-shape gates.
+    /// Per-backend kernel tiers, plus the backend-independent graph-shape gates.
     KernelCfg / PartialKernelCfg {
         subs {
             /// Vulkan (`infr-vulkan`).

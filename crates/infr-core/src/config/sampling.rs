@@ -11,8 +11,7 @@ pub const TEMPERATURE_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
 pub const TOP_P_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1.0;
 
 cfg_struct! {
-    /// Process-default sampling. A server request's `RequestCtx` still layers OVER this, exactly
-    /// as it layered over `Sampler::from_env()` in the past — that precedence is unchanged.
+    /// Process-default sampling. A server request's `RequestCtx` layers OVER this.
     SamplingCfg / PartialSamplingCfg {
         /// `INFR_TEMP`. `0.0` = greedy: the doc contract that keeps library callers and the
         /// goldens deterministic.
@@ -21,8 +20,8 @@ cfg_struct! {
         top_k: usize = 20,
         /// `INFR_TOP_P`.
         top_p: f32 = 0.95,
-        /// `INFR_SEED`. Deliberately `Option`: the knob has TWO defaults in the tree (wall-clock
-        /// nanos in `seed_rng`, `42` in the CLI/diffusion paths) and BOTH stay at their sites.
+        /// `INFR_SEED`. Deliberately `Option`: each reader has its own fallback (the wall clock
+        /// in `seed_rng`, a fixed seed in `infr bench` and the diffusion chat).
         seed: Option<u64> = None,
         /// `INFR_MAX_NEW`.
         max_new: usize = 2048,

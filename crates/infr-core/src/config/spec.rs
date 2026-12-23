@@ -11,7 +11,7 @@ cfg_struct! {
         mtp: bool = false,
         /// `INFR_MTP_CKPT`.
         mtp_ckpt: bool = true,
-        /// `INFR_MTP_REPRIME`. ANDed with [`SpecCfg::mtp_ckpt`] at the site (R5).
+        /// `INFR_MTP_REPRIME`. ANDed with [`SpecCfg::mtp_ckpt`] at the site.
         mtp_reprime: bool = true,
         /// `INFR_MTP_DRAFT_CHAIN`.
         mtp_draft_chain: bool = true,

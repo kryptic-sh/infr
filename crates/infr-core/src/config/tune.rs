@@ -8,7 +8,7 @@
 //!
 //! Why each entry records its layer: a resolved `Config` is a fold of every layer, so it no longer
 //! says whether a setting came from the file or from `INFR_TUNE`. The tuning resolver has to know,
-//! because the file, the environment and the command line are three different levels of the
+//! because the file, the environment and the command line are different levels of the
 //! tuning order. Each layer parser therefore stamps its own level onto its entries
 //! ([`stamp_layer`]).
 

@@ -3,8 +3,8 @@
 //! the value grammar (`ConfigValue`) the dotted-path setter needs.
 //!
 //! Why one macro for both halves: a `PartialConfig` is the resolved `Config` with every leaf
-//! wrapped in `Option` — "this layer specified it" vs "it didn't". Writing the two by hand means
-//! 174 chances for them to drift, and a drifted partial silently drops a knob (exactly the failure
+//! wrapped in `Option` — "this layer specified it" vs "it didn't". Writing the two by hand gives
+//! every knob a chance to drift, and a drifted partial silently drops it (exactly the failure
 //! mode `env_layer_reads_every_key` exists to catch). The macro also emits the dotted-path
 //! accessors, so the TOML schema, `--set`'s path grammar and the tests' field probes are all THE
 //! SAME table by construction.
@@ -125,10 +125,9 @@ impl ConfigValue for DType {
 }
 
 impl ConfigValue for super::MetalDeviceTime {
-    /// Named modes (`off` / `flush` / `counters`), not an integer level — the predecessor
-    /// (`INFR_METAL_PROFILE`) compared against the exact literals `"2"` and `"3"`, so `=20` read
-    /// as "on, level unrecognized" rather than "≥ 2". An unparseable value is an error here (the
-    /// file/`--set` layers are strict for known keys), which is what makes that class impossible.
+    /// Named modes (`off` / `flush` / `counters`), not an integer level. An unparseable value is
+    /// an error here (the file and `--set` layers are strict for known keys), so none can read
+    /// as "on, at a level nobody knows".
     fn parse_set(raw: &str) -> Result<Self, String> {
         raw.parse()
             .map_err(|()| format!("expected off, flush or counters (got {raw:?})"))
@@ -196,10 +195,9 @@ impl ConfigValue for Vec<String> {
 }
 
 impl ConfigValue for Vec<usize> {
-    /// The multi-GPU device-list grammar — [`super::parse_device_spec`], the ONE copy (the
-    /// migration folded `infr-llama`'s duplicate into it). The per-knob minimum device count is
-    /// NOT checked here (`min: 0`): that is policy and belongs to the consumer (R5); the env
-    /// layer applies it because it must reproduce today's loud error.
+    /// The multi-GPU device-list grammar, [`super::parse_device_spec`]. The per-knob minimum
+    /// device count is NOT checked here (`min: 0`): that is policy and belongs to the consumer;
+    /// the env layer applies it so that too few devices is a loud error.
     fn parse_set(raw: &str) -> Result<Self, String> {
         super::parse_device_spec(raw, 0)
     }
@@ -235,7 +233,7 @@ pub(crate) fn split_path(path: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Declare one config section: the resolved struct, its `Default` (= today's shipped behaviour),
+/// Declare one config section: the resolved struct, its `Default` (the built-in behaviour),
 /// its partial twin, the fold, and the dotted-path accessors.
 ///
 /// Two forms. A section with nested sub-sections spells both groups:

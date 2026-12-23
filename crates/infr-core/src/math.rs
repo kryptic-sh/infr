@@ -122,8 +122,7 @@ fn sigmoid_finish(e: f32) -> f32 {
 }
 
 /// `x / (1 + e^-x)`, as the CPU backend's SiLU and gated norms wrote it. At `-inf` that
-/// expression is `-inf/inf`, NaN, which is what today's call sites compute too (see
-/// `docs/internals/math.md`); it is returned as [`NAN`].
+/// expression is `-inf/inf`, NaN (see `docs/internals/math.md`); it is returned as [`NAN`].
 #[inline]
 pub fn silu(x: f32) -> f32 {
     silu_lane(x)
@@ -143,8 +142,7 @@ fn silu_finish(x: f32, e: f32) -> f32 {
 
 /// GELU's tanh approximation, `0.5 * x * (1 + tanh(0.7978846 * (x + 0.044715 * x^3)))`, with
 /// `x^3` as `x * x * x` evaluated left to right, as the CPU backend's gated GELU wrote it. At
-/// `-inf` the expression is `-inf * 0`, NaN, as at the call sites before; it is returned as
-/// [`NAN`].
+/// `-inf` the expression is `-inf * 0`, NaN; it is returned as [`NAN`].
 #[inline]
 pub fn gelu_tanh(x: f32) -> f32 {
     gelu_tanh_lane(x)

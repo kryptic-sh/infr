@@ -22,7 +22,7 @@
 //! An absent file is a no-op, never an error. A MALFORMED file is an error.
 //!
 //! **Unknown keys warn and are ignored.** That is what lets an older binary read
-//! a file written for a newer one, and makes deleting a knob a non-breaking change. Typo
+//! a file written for a newer one, and keeps a file that names a deleted knob loading. Typo
 //! protection comes from the warning line, not from a hard failure. `--set` is the opposite: an
 //! unknown path there is a hard error, because it was typed for this run. A value of the wrong
 //! TYPE for a KNOWN key stays a hard error either way.
@@ -55,7 +55,7 @@ pub fn load(explicit: Option<&Path>) -> Result<(PartialConfig, Option<PathBuf>),
     Ok((partial, Some(path)))
 }
 
-/// The 3-step lookup. `Ok(None)` = nothing found (not an error).
+/// The lookup (module docs). `Ok(None)` = nothing found (not an error).
 pub fn discover(explicit: Option<&Path>) -> Result<Option<PathBuf>, ConfigError> {
     if let Some(p) = explicit {
         // An EXPLICIT path that is not there is a user error — unlike the default locations.
@@ -70,9 +70,9 @@ pub fn discover(explicit: Option<&Path>) -> Result<Option<PathBuf>, ConfigError>
         return Ok(Some(cwd));
     }
     // Not `INFR_*` and not engine configuration — the standard XDG location of the file itself,
-    // which by definition cannot come from the file. Resolved through `infr-plat` because
-    // the `$HOME` spelling this used to hand-roll finds nothing on Windows, where that variable is
-    // not normally set: the global step returned `None` there for every user, silently.
+    // which by definition cannot come from the file. Resolved through `infr-plat` because a
+    // `$HOME` spelling finds nothing on Windows, where that variable is not normally set, and
+    // the global step would be skipped there silently.
     let global = infr_plat::paths::config_dir().map(|b| b.join("config.toml"));
     Ok(global.filter(|p| p.exists()))
 }

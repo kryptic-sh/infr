@@ -35,10 +35,10 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Resolve the four layers: `Default` < file < env < CLI.
+    /// Resolve the layers: `Default` < file < env < CLI.
     ///
-    /// Reads the process environment (through [`ConfigLayer::env`]) and the filesystem; every
-    /// other entry point in this module is pure, so the tests never need either.
+    /// Reads the process environment (through [`ConfigLayer::env`]) and the filesystem.
+    /// [`Config::resolve`] folds layers already parsed, reading neither.
     pub fn load(overrides: &ConfigOverrides) -> Result<Config, ConfigError> {
         let (file_layer, file_path) = ConfigLayer::file(overrides.config_path.as_deref())?;
         let env_layer = ConfigLayer::env()?;
@@ -56,11 +56,11 @@ impl Config {
 
     /// The `Default` < environment fold, with no file and no CLI layer.
     ///
-    /// For `CpuBackend::new` / `CpuBackend::reference`, the env-sourced twins of
-    /// `new_with`/`reference_with` that a library caller may legitimately want.
+    /// For the backend constructors that are handed no `Config`, such as `CpuBackend::new`,
+    /// `CpuBackend::reference` and `VulkanBackend::new`.
     ///
-    /// It is NOT `Config::load`: no file layer (these knobs were env-only before the migration, so
-    /// reading a file here would ADD behaviour, and the diagnostics banner would print twice).
+    /// It is NOT `Config::load`: there is no file layer, since a file read here would change a
+    /// backend the caller did not point at one, and print the diagnostics line again.
     ///
     /// Fallible, like [`Config::load`]: an `INFR_*` value the engine rejects (a malformed number,
     /// size or MiB count, a bad device list, `INFR_TUNE`) is an error the caller propagates.
@@ -135,12 +135,12 @@ pub(super) fn unknown_env_names(set: impl Iterator<Item = std::ffi::OsString>) -
     unknown
 }
 
-/// The four layer parsers. Each returns a [`PartialConfig`] — never a resolved `Config` — so the
+/// The layer parsers. Each returns a [`PartialConfig`] — never a resolved `Config` — so the
 /// fold, not the parser, decides precedence.
 pub struct ConfigLayer;
 
 impl ConfigLayer {
-    /// The config-file layer, resolved through the 3-step lookup (`--config <PATH>` →
+    /// The config-file layer, resolved through the lookup (`--config <PATH>` →
     /// `./infr.toml` → `$XDG_CONFIG_HOME/infr/config.toml`, else `~/.config/infr/config.toml`).
     /// First existing file wins; there is no merging across files.
     ///
@@ -150,10 +150,11 @@ impl ConfigLayer {
         file::load(explicit)
     }
 
-    /// The environment layer, over the REAL process environment.
+    /// The environment layer, over the REAL process environment, warning once about each set
+    /// `INFR_*` name that nothing reads.
     ///
-    /// This thin wrapper is the only impure entry point; [`env::parse`] takes an injected reader,
-    /// so tests drive it with a `HashMap` and never touch the process environment.
+    /// The parsing is [`env::parse`], which takes an injected reader, so tests drive it with a
+    /// `HashMap` and never touch the process environment.
     pub fn env() -> Result<PartialConfig, ConfigError> {
         warn_unknown_env();
         env::parse(&|k| std::env::var(k).ok())

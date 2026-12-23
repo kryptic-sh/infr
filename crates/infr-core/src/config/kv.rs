@@ -9,7 +9,7 @@ cfg_struct! {
     /// KV cache format, slots and host-overflow.
     KvCfg / PartialKvCfg {
         /// `INFR_KV_TYPE_K`: requested K-cache dtype. The runner's backend/alignment GATES stay at
-        /// the call site (a gated-out request silently falls back to f16) — R5.
+        /// the call site (a gated-out request silently falls back to f16).
         type_k: Option<DType> = None,
         /// Was `INFR_KV_TYPE_K` supplied AT ALL, parseable or not? An
         /// unparseable name still counts as supplied (the SWA ring gate reads it) but falls through

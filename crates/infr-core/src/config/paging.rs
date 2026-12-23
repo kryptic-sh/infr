@@ -33,7 +33,7 @@ cfg_struct! {
         ///   a KV cache spilled to system RAM (`kv.overflow`) is priced first and the arena takes
         ///   what it leaves. On a
         ///   unified-memory GPU the automatic answer is no arena at all: blocks are read from the
-        ///   file straight into the GPU-visible arena above, as with `dram_bypass`.
+        ///   file straight into the GPU-visible streaming arena, as with `dram_bypass`.
         /// - `Some(0)` keeps the mmap path.
         /// - Any other size is the arena's budget, on unified memory too (a budget too small to
         ///   seat one block keeps the mmap path). A spilled KV cache that does not fit beside it is

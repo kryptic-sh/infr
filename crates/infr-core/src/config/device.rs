@@ -14,17 +14,16 @@ cfg_struct! {
         dev: Option<String> = None,
         /// `INFR_CTX`: context length (the shared size grammar).
         ctx: Option<SizeSpec> = None,
-        /// `INFR_UBATCH`: prefill micro-batch rows. `None` = no usable value; the 1024 /
-        /// iGPU-adaptive fallback chain stays at its call site (R5).
+        /// `INFR_UBATCH`: prefill micro-batch rows. `None` = no usable value; the fallback,
+        /// which is smaller on an integrated GPU, is chosen where the value is read.
         ubatch: Option<usize> = None,
-        /// Was `INFR_UBATCH` / `--ubatch` supplied AT ALL, usable or not? The PRESENCE half of
-        /// this two-consumer knob, and — like [`KvCfg::type_k_specified`] — a SEPARATE flag
-        /// rather than `ubatch.is_some()`, because the two consumers disagree about an unusable
-        /// value: `INFR_UBATCH=0` (a malformed number is an error in the env layer) yields NO
-        /// chunk height (the value site is `.filter(|&v| v > 0)`) yet still counts as "the user
-        /// pinned a height", which is what the seam's dense placement sweeps read to skip
-        /// themselves (`is_err()` at `seam/binders/moe/`'s three sweep gates). Collapsing the
-        /// two onto one `Option` would silently re-enable the sweep for `-u 0`, a shipped CLI spelling (R1).
+        /// Was `INFR_UBATCH` / `--ubatch` supplied AT ALL, usable or not? A SEPARATE flag
+        /// rather than `ubatch.is_some()`, like [`KvCfg::type_k_specified`], because the two
+        /// consumers disagree about an unusable value: `INFR_UBATCH=0` (a malformed number is
+        /// an error in the env layer) yields NO chunk height (the value is taken only above
+        /// zero) yet still counts as "the user pinned a height", which the seam's dense
+        /// placement sweeps read (`user_pinned_ubatch` in `infr-llama`) to skip themselves.
+        /// With one `Option` for both, `-u 0` would silently re-enable the sweeps.
         ubatch_specified: bool = false,
         /// `INFR_UBATCH_PARALLEL`: prefill chunk for a sequence sharing the GPU (`serve -np N`).
         ubatch_parallel: usize = 256,
@@ -43,14 +42,14 @@ cfg_struct! {
 }
 
 cfg_struct! {
-    /// Multi-GPU splits and their host/P2P transport. Per-device configs are OUT OF SCOPE for
-    /// this campaign — every backend in a multi-GPU process gets the SAME `Arc<Config>`.
+    /// Multi-GPU splits and their host/P2P transport. There are no per-device configs: every
+    /// backend in a multi-GPU process gets the SAME `Arc<Config>`.
     MultiCfg / PartialMultiCfg {
         /// `INFR_PIPELINE`: layer-split device list, minimum 2 devices.
         pipeline: Option<Vec<usize>> = None,
         /// `INFR_TENSOR_PARALLEL`: minimum 2 devices.
         tensor_parallel: Option<Vec<usize>> = None,
-        /// `INFR_EXPERT_PARALLEL`: minimum **1** device — the three minimums differ, preserve them.
+        /// `INFR_EXPERT_PARALLEL`: minimum **1** device, unlike the splits above.
         expert_parallel: Option<Vec<usize>> = None,
         /// `INFR_PIPELINE_P2P`: move data GPU to GPU rather than through host RAM.
         pipeline_p2p: bool = true,
@@ -64,21 +63,16 @@ cfg_struct! {
 /// Parse a multi-GPU device spec (`Vulkan0,Vulkan1,…`; a bare index `N` is also accepted) into
 /// physical device indices, requiring at least `min` of them.
 ///
-/// **The ONE copy of this grammar.** It used to exist twice — here (behind
-/// `ConfigValue for Vec<usize>`) and as `infr_llama::seam::parse_device_spec` — which was
-/// precisely the drift class this campaign removed. The seam's copy, and the `parse_device_list`
-/// `var_os` wrapper around it, were deleted; the env layer, the TOML file and `--set` all come
-/// here.
+/// **The one copy of this grammar**: the env layer, the TOML file and `--set` all come here.
 ///
-/// `min` is the per-knob minimum device count — `INFR_PIPELINE`/`INFR_TENSOR_PARALLEL` need 2,
-/// `INFR_EXPERT_PARALLEL` needs 1, and those three minimums are NOT the same (R1). `0` skips the
-/// check entirely, which is what the `--set`/TOML value grammar wants: a count bound is policy and
-/// belongs to the consumer (R5), while the env layer applies it because it must reproduce today's
-/// loud error.
+/// `min` is the fewest devices the caller accepts. It differs per setting, since expert
+/// parallelism works on one device and a split needs more. `0` skips the check, which is what
+/// the `--set`/TOML value grammar wants: a count bound is policy and belongs to the consumer,
+/// while the env layer applies it so that too few devices is a loud error.
 ///
-/// Empty and whitespace-only segments are skipped (`" 0 , 1 ,2, "` is three devices), matching the
-/// pre-config seam parser byte for byte. The error text names no key: the caller prefixes it with
-/// the `INFR_*` variable or the dotted path the spec came from.
+/// Empty and whitespace-only segments are skipped (`" 0 , 1 ,2, "` is three devices). The error
+/// text names no key: the caller prefixes it with the `INFR_*` variable or the dotted path the
+/// spec came from.
 pub fn parse_device_spec(spec: &str, min: usize) -> Result<Vec<usize>, String> {
     let devs: Vec<usize> = spec
         .split(',')

@@ -2,12 +2,10 @@
 //!
 //! `infr-core` cannot depend on clap (and must not), so the CLI fills a plain
 //! [`ConfigOverrides`] and this module folds it into a [`PartialConfig`]. The CLI's
-//! `DeviceOpts::resolve` / `SamplingOpts::resolve` write `ConfigOverrides::flags` rather than
-//! `std::env::set_var`.
+//! `DeviceOpts::overrides` / `SamplingOpts::overrides` write `ConfigOverrides::flags`.
 //!
-//! **`--set` is ADDITIVE.** Every flag that exists today keeps its name and
-//! semantics; `--set` exists so the ~150 knobs with no dedicated flag are reachable without
-//! inventing ~150 flags. Within the CLI layer:
+//! **`--set` is ADDITIVE.** The dedicated flags keep their names and semantics; `--set` reaches
+//! a knob that has no flag of its own without inventing one. Within the CLI layer:
 //! - the bespoke flag WINS over a `--set` targeting the same field, and passing both prints a
 //!   warning naming the field, so a user who typed `--ctx 32k --set device.ctx=8k` is told which
 //!   one applied;

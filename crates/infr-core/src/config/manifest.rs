@@ -1,31 +1,20 @@
 //! The checked-in `INFR_*` key table: env name → config path → grammar → `migrated`.
 //!
-//! This is the authority on what the campaign had to move, because the compiler and the tests
-//! read it. It was seeded from this command (the plan doc it was drafted against was deleted at
-//! `3010e45`, once the migration landed):
+//! This is the authority on which `INFR_*` variables exist. It is checked against the literals
+//! in the tree, which this command lists:
 //!
 //! ```bash
 //! grep -rhoE '"INFR_[A-Z_0-9]*"' crates/*/src crates/*/tests crates/*/build.rs crates/*/build | tr -d '"' | sort -u \
 //!   | grep -vE '_TEST_|^INFR_(TP|EP|CPU|METAL)$'
 //! ```
 //!
-//! which yields **177** keys at `2dd0c5a`: [`KEYS`]'s 174 plus [`NOT_MIGRATED`]'s 3. (A naive
-//! `grep 'env::var("INFR_'` found only 153 of them — 205 literal call sites — because ~27 reads
-//! went through a helper that took the key name as a `&str`: `budget::env_flag`/`env_mib`/
-//! `overflow_vram_reserve`, `pager::ring_bytes_policy`, `tier::EnvRows::get`, `fusion`'s
-//! `disable_env`, `seam::parse_device_list`, `recorder::GemvKnobs::resolve` and
-//! `recorder::cap_from_env`. Any inventory built from that one grep is wrong by ~15%. All of
-//! those wrapper functions are gone now, folded into typed accessors as each crate moved onto
-//! `Config`.)
-//!
-//! Three things read this table:
-//! - `config::tests::env_layer_reads_every_key` — set each key through the injected reader
-//!   and assert the layer noticed. This is what stops a knob being silently dropped mid-campaign.
-//! - `config::tests::manifest_matches_the_tree` — a new `INFR_*` literal in `crates/*/src` or
-//!   `crates/*/tests` with no entry here fails the build's tests, so a feature branch cannot
-//!   re-introduce an ungoverned knob.
-//!
-//! A slice flips its knobs' `pending` → `migrated` as it moves their read sites.
+//! What reads the table:
+//! - `config::tests::env_layer_reads_every_key` — sets each [`KEYS`] entry through the injected
+//!   reader and asserts the layer noticed, so a knob cannot be dropped silently.
+//! - `config::tests::manifest_matches_the_tree` — a new `INFR_*` literal in a crate's sources,
+//!   tests or build script with no entry here fails the tests.
+//! - `ConfigLayer::env` — warns about a set `INFR_*` variable that neither [`KEYS`] nor
+//!   [`NOT_MIGRATED`] names.
 
 /// How an env VALUE maps onto its config field. This is the per-KEY grammar; the per-TYPE
 /// spelling used by the TOML file and `--set` lives in [`super::ConfigValue`].
@@ -61,7 +50,9 @@ pub enum Grammar {
 /// not parse into a known key's type is a hard error there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadValue {
-    /// A value that does not parse is dropped. The layer reports "not specified".
+    /// A value that does not parse is not an error. The layer reports the setting as not
+    /// specified, except for the KV dtype names: a junk one still counts as specified
+    /// (`kv.type_k_specified`, `kv.type_v_specified`) and clears the dtype a lower layer set.
     Ignored,
     /// Errors out of `ConfigLayer::env()`.
     Error,
@@ -82,7 +73,7 @@ pub struct KnobKey {
     /// A value that provably makes the env layer specify this knob — used by
     /// `env_layer_reads_every_key` to prove it does.
     pub sample: &'static str,
-    /// Has the read site moved onto `Config` yet? Flipped by the slice that migrates it.
+    /// Whether the read site takes the value from a `Config`.
     pub migrated: bool,
 }
 
@@ -90,7 +81,7 @@ macro_rules! knobs {
     (@mig pending) => { false };
     (@mig migrated) => { true };
     ($($env:literal => $path:literal, $g:ident, $bv:ident, $sample:literal, $mig:ident;)*) => {
-        /// Every `INFR_*` knob that becomes configuration. See [`NOT_MIGRATED`] for the rest.
+        /// Every `INFR_*` knob that is configuration. See [`NOT_MIGRATED`] for the rest.
         pub const KEYS: &[KnobKey] = &[$(
             KnobKey {
                 env: $env,
@@ -250,10 +241,7 @@ knobs! {
     "INFR_EP_P2P"          => "multi.ep_p2p",          Switch,     Error, "1",   migrated;
 
     // ── prof ─────────────────────────────────────────────────────────────────
-    // One `INFR_PROF_*` prefix, and each name says what it does. Thirteen keys became eight: the
-    // per-op profile had four (INFR_PROF2 / INFR_PROF_OPS / INFR_PROF2_SHAPES / INFR_METAL_PROFILE)
-    // and host-side stage timing had five, one per pipeline (INFR_PROF, INFR_PROF_DEC,
-    // INFR_PROF_PF, INFR_MTP_TIME, INFR_DIFFUSION_TIME). Old spellings are dropped CLEANLY.
+    // One `INFR_PROF_*` prefix, and each name says what it does.
     "INFR_PROF_OPS"               => "prof.ops",               Switch, Error,   "1",           migrated;
     "INFR_PROF_OP_SHAPES"         => "prof.op_shapes",         Switch, Error,   "1",           migrated;
     "INFR_PROF_STAGES"            => "prof.stages",            Switch, Error,   "1",           migrated;
@@ -294,7 +282,7 @@ knobs! {
     "INFR_SERVE_MAX_BODY_BYTES"     => "serve.max_body_bytes",     Int, Error, "8388608", migrated;
 
     // ── hub ──────────────────────────────────────────────────────────────────
-    // Same "`0` is a VALUE" grammar as the two `serve` knobs above: `0` means "one connection",
+    // Same "`0` is a VALUE" grammar as the `serve` knobs above: `0` means "one connection",
     // so the env layer must not refuse it.
     "INFR_PULL_JOBS" => "hub.pull_jobs", Int, Error, "4", migrated;
 
@@ -306,7 +294,7 @@ knobs! {
 }
 
 /// `INFR_*` keys that exist in `crates/*/src`, `crates/*/tests` (or a build script) and
-/// deliberately do NOT become configuration. Listed here so the drift test can tell "excluded on
+/// are deliberately not configuration. Listed here so the drift test can tell "excluded on
 /// purpose" from "someone added a knob and forgot the manifest".
 pub const NOT_MIGRATED: &[(&str, &str)] = &[
     (
@@ -540,7 +528,7 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
     (
         "INFR_TOL_DEEP_EMULATE",
-        "tolerance gate: opts `gate_deep` into running the emulated CPU reference and S7/S9 shadow gate on deep cases (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: opts `gate_deep` into running the emulated CPU reference and its shadow gate on deep cases (infr-llama/tests/support/forced.rs).",
     ),
     (
         "INFR_TOL_OWN_ROUTING",
@@ -602,13 +590,11 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
 ];
 
-/// `INFR_*` spellings that the derivation command's filter (module docs, above) drops and that
-/// are NOT knobs at all.
+/// `INFR_*` spellings the tree may name that are NOT knobs at all. A name containing `_TEST_`
+/// is a test fixture, which the tree scan skips, so it is not listed.
 ///
-/// - `INFR_*_TEST_*` — `#[cfg(test)]` fixtures that exist only to prove a wrapper reads its own
-///   variable; they vanish with the wrapper.
-/// - `INFR_TP` / `INFR_EP` — `label` strings passed to `parse_device_spec` for error messages, not
-///   variables. The real keys are `INFR_TENSOR_PARALLEL` / `INFR_EXPERT_PARALLEL`.
+/// - `INFR_TP` / `INFR_EP` — not variables. The keys are `INFR_TENSOR_PARALLEL` /
+///   `INFR_EXPERT_PARALLEL`.
 /// - `INFR_CPU` / `INFR_METAL` — DEAD. Removed as backend selectors; the only references left are
 ///   `cli/backend_tests.rs`'s `legacy_metal_cpu_flags_are_no_longer_read` regression test and doc
 ///   comments.

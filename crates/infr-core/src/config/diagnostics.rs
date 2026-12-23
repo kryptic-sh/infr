@@ -12,9 +12,7 @@ use super::partial::cfg_struct;
 /// it: turning per-op profiling on gets you host ENCODE time for free, and you opt in to paying
 /// for device time.
 ///
-/// This replaces `INFR_METAL_PROFILE`, which was three exact string literals masquerading as an
-/// integer level (`=1` on, `=2` flush, `=3` counters — so `=20` meant "on, level unrecognized",
-/// not "≥ 2"). Named modes cannot be misread that way.
+/// The modes are named, not numbered, so no value can read as "on, at a level nobody knows".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MetalDeviceTime {
     /// No device timing: the profile reports host encode wall only. (Still a finding — a large
@@ -57,14 +55,8 @@ cfg_struct! {
     /// Profiling and timing output. Setting any of these from the config FILE is announced at
     /// startup.
     ///
-    /// These names describe what each knob DOES. They used to not: `prof`, `prof2`,
-    /// `prof2_shapes`, `prof_dec`, `prof_ops`, `prof_pf` were six names carrying no information
-    /// about which of three unrelated features they belonged to, and five separate knobs
-    /// (`prof`, `prof_dec`, `prof_pf`, `mtp_time`, `diffusion_time`) each turned on host-side
-    /// stage timing for ONE pipeline — so "where does the wall time go" meant discovering four
-    /// more switches after you found the first. Every key is now `INFR_PROF_*`, and the three
-    /// features are three knobs: [`ops`](Self::ops) (per-op device profile),
-    /// [`stages`](Self::stages) (host-side stage timing), [`vram`](Self::vram) (memory).
+    /// [`ops`](Self::ops) is the per-op device profile, [`stages`](Self::stages) the host-side
+    /// stage timing of every pipeline, and [`vram`](Self::vram) the memory report.
     ProfCfg / PartialProfCfg {
         /// `INFR_PROF_OPS`: per-op profiling on every backend — vulkan, metal and cpu. THE
         /// switch the backends gate on, through [`crate::prof::enabled`] (which also ANDs the

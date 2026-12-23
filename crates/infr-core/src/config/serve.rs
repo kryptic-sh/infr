@@ -24,7 +24,8 @@ cfg_struct! {
         /// compete with every other's. Requires `api_keys`; the server refuses to start with this
         /// on and no key, since there is nothing to partition by.
         prefix_cache_per_key: bool = false,
-        /// `INFR_SERVE_MAX_REPLY_TOKENS`: must be a positive integer, else the default.
+        /// `INFR_SERVE_MAX_REPLY_TOKENS`: the most tokens one reply may be. `0` is refused in the
+        /// environment; from the file or `--set` the server takes its default instead.
         max_reply_tokens: u32 = 131_072,
         /// `INFR_REQUEST_TIMEOUT_SECS`: per-request wall-clock deadline, in seconds. `0` (the
         /// default) means NO deadline.
@@ -33,7 +34,7 @@ cfg_struct! {
         /// budget the client asked for; this bounds it in TIME, which the client did not. A
         /// deadline that fires mid-generation truncates a legitimate long reply — a slow model
         /// answering a hard prompt looks exactly like a stuck one from out here — so shipping a
-        /// default would silently cut off answers that work today. It is the operator's explicit
+        /// default would silently cut off answers that work. It is the operator's explicit
         /// decision, made once they know their model's token rate and what a `--parallel` slot is
         /// worth to them.
         request_timeout_secs: u64 = 0,
@@ -71,8 +72,8 @@ cfg_struct! {
         /// changing what the client reads. The default is axum's own keep-alive interval.
         sse_keepalive_secs: u64 = 15,
         /// `INFR_SERVE_MAX_BODY_BYTES`: the largest request body accepted, in bytes; a larger one
-        /// is a `413`. Must be positive, else the default — which is axum's own default body
-        /// limit, the limit this server applied before the knob existed.
+        /// is a `413`. `0` is refused in the environment; from the file or `--set` the server
+        /// takes its default instead, which is axum's own default body limit.
         max_body_bytes: u64 = 2_097_152,
     }
 }

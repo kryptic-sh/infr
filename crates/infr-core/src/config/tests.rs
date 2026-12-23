@@ -2,9 +2,8 @@
 //!
 //! Every test here is PURE: the env layer is driven through an injected `HashMap` reader and the
 //! file layer through a string literal, so nothing touches the process environment or the
-//! filesystem. That is the property the whole campaign exists to buy — these tests run in
-//! parallel with each other and with everything else in the binary, with no lock and no restore
-//! guard.
+//! filesystem. That is what taking the settings as a value buys: these tests run in parallel with
+//! each other and with everything else in the binary, with no lock and no restore guard.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -615,7 +614,7 @@ fn non_boolean_grammars_are_preserved() {
     );
 }
 
-/// The serve keys for Host validation, SSE keep-alive and the body limit (B137, B82). The host
+/// The serve keys for Host validation, SSE keep-alive and the body limit. The host
 /// list reads the same from every layer — comma-separated in the environment and `--set`, a TOML
 /// array in a file — and an empty value is "unset" (the default policy), not an empty list. A
 /// keep-alive of `0` is a value (off) that beats a file; a body limit of `0` is junk and is
@@ -853,7 +852,7 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// **The R3 exit criterion, as a test so it cannot rot.**
+/// **One place reads the environment, as a test so it cannot rot.**
 ///
 /// The process environment is read for an `INFR_*` knob in exactly ONE place — the config
 /// crate's env layer, through the injected reader `Config::load` passes it. Anything else is a
@@ -984,7 +983,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
     assert!(
         offenders.is_empty(),
         "these sites read an INFR_* knob straight from the process environment — route it through \
-         `config/env.rs` and take the value off the `Config` the caller already owns (R3): \
+         `config/env.rs` and take the value off the `Config` the caller already owns: \
          {offenders:#?}"
     );
 }
@@ -1004,9 +1003,8 @@ fn scan_for_env_reads(dir: &Path, out: &mut Vec<String>) {
 }
 
 /// Every `std::env` var/var_os read of an `INFR_*` literal in `path` that is not inside a
-/// comment, reported as `"<path> <KEY>"`. Comment lines are skipped so the campaign's own prose
-/// (which names the reads it replaced) does not fail the check — a real read is never
-/// comment-only.
+/// comment, reported as `"<path> <KEY>"`. Comment lines are skipped so prose that names a read
+/// does not fail the check — a real read is never comment-only.
 fn scan_file_for_env_reads(path: &Path, out: &mut Vec<String>) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
@@ -1440,9 +1438,8 @@ fn toml_sections_mirror_the_struct_paths() {
 
 /// `prof.ops` is THE per-op profiling switch, on every backend, and it is reachable three ways.
 ///
-/// Each backend used to have its own: `INFR_PROF2` reached only vulkan, `INFR_PROF_OPS` only the
-/// cpu backend, and `INFR_METAL_PROFILE` only metal — so whether
-/// `INFR_PROF_OPS=1 infr bench …` profiled anything depended on `--dev`, silently. Any future
+/// One field for every backend: with a knob of its own per backend, whether
+/// `INFR_PROF_OPS=1 infr bench …` profiled anything would depend on `--dev`, silently. So every
 /// backend gates on this field (through `infr_core::prof::enabled`, which also ANDs warmup
 /// suppression), never on a knob of its own.
 #[test]

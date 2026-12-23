@@ -123,24 +123,233 @@ Changes how DiffusionGemma samples on the CPU (through the op): `Changed`, and
 tolerance and denoise tests on the XTX; bit-identity of the Vulkan and CPU
 denoise streams before and after; the macOS leg for the Metal lowering.
 
-### R10 — Group the Vulkan-only memory hooks
+### R10 — Group the device-memory hooks
 
-Design first, in this file, before code. The `Backend` methods only Vulkan
-overrides that are memory and paging hooks (`kv_spill_armed`,
-`device_alloc_room`, `release_reclaimable`, `live_budget`, the MoE and dense
-pager hooks, `copy_kv_prefix` and the rest; not `moe_experts_int8`,
-`max_decode_chain` or `eb_sample_reduce`, which are not memory hooks) move
-behind one `fn memory(&self) -> Option<&dyn DeviceMemory>`. The design step
-lists each method's callers, which the survey did not check, says what a caller
-does on a backend that returns `None`, and covers every implementor: the test
-mocks that override a memory hook (`Hooked<H>`, `RoomOnly`, `RoomCpuBackend`,
-`CountKv`, `FailingKvCopyBackend`, `FailingSeedBackend`, `SpyCpu`,
-`HostReadAudit`, `ClassedCpu`; a grep of the hooks' names finds them all) and
-the multi-GPU wrappers (`TensorParallelBackend`, `ExpertParallelBackend`,
-`PipelineBackend`). `Breaking`.
+Ten `Backend` methods that only Vulkan implements, and that make sense only
+together, move behind a required
+`fn memory(&self) -> Option<&dyn DeviceMemory>`. Behaviour and speed do not
+change. `Breaking`. Line numbers are at `a55a0108`.
 
-**Verified by:** `vram_limit_tests.rs`, the placement and paging tests, and the
-multi-GPU tests.
+#### What moves and what stays
+
+The trait has 36 methods (`infr-core/src/backend.rs:674`), 8 of them required.
+
+Moves (today's default in brackets):
+
+- `device_alloc_room` [`None`], as `alloc_room() -> u64`
+- `device_reclaimable` [`None`], as `reclaimable() -> u64`
+- `release_reclaimable` [nothing]
+- `live_budget` [`false`]
+- `post_kv_reserve` [`None`], as `u64`
+- `activation_peak` [`None`], as `u64`
+- `kv_spill_armed` [`false`]
+- `set_kv_spill_reserve` [nothing]
+- `moe_paged_layers` [empty]
+- `promote_paged_moe_layer` [`Ok(())`]
+
+The last two are here because their only trait caller, the promotion policy,
+also needs the room, the live flag and the peak.
+
+Stays:
+
+- Required on every backend: `name`, `capabilities`, `alloc`, `upload`,
+  `download`, `compile`, `execute`, `sync`.
+- Implemented by more than Vulkan: `alloc_uninit`, `execute_chain`,
+  `decode_replay_ready`, `weight_progress` and `kv_row_align` (Metal too);
+  `op_phase` and `deltanet_strided` (the CPU too); `moe_experts_int8` and
+  `copy_buffer` (the wrappers too).
+- `host_streams`: only the CPU implements it.
+- `copy_kv_prefix`: the default is a correct byte-prefix copy, and the wrappers
+  override it. On `None` every caller would need its own copy.
+- `kv_overflow_report`: the wrappers forward it to their ranks (`tp.rs:997`,
+  `ep.rs:580`, `pipeline.rs:715`), and a rank can spill by itself
+  (`alloc.rs:1076`). A wrapper has no memory to report but does have this report
+  to make.
+- `kv_alloc_cost`: read with `kv_row_align` as one value (`KvAlign::of`,
+  `kv_size.rs:338`), and valid without a live room.
+- `moe_paged`, `dense_paged`, `dense_holds_every_block`: execution state.
+  `runner/decode.rs:290` reads them negated to admit decode replay, so
+  `is_some_and` in place of `is_none_or` would turn replay off on Metal and only
+  cost speed. The Vulkan adapter also calls the first two on its own type.
+- `max_decode_chain`, `eb_sample_reduce`: not memory. R9 removes the second.
+
+#### The trait
+
+In a new `infr-core/src/backend/memory.rs`, with `PagedMoeLayer`; both are
+re-exported from `backend`.
+
+    pub trait DeviceMemory {
+        fn alloc_room(&self) -> u64;
+        fn reclaimable(&self) -> u64;
+        fn release_reclaimable(&self);
+        fn live_budget(&self) -> bool;
+        fn post_kv_reserve(&self) -> u64;
+        fn activation_peak(&self) -> u64;
+        fn kv_spill_armed(&self) -> bool;
+        fn set_kv_spill_reserve(&self, bytes: u64);
+        fn moe_paged_layers(&self) -> Vec<PagedMoeLayer>;
+        fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize])
+            -> Result<()>;
+    }
+
+- **No default bodies**, so a backend with a room answers everything.
+- **`Backend::memory` is required too.** A default of `None` would let the
+  Vulkan backend or a wrapper lose every hook without a word. The cost is a
+  one-line `None` in 13 implementors.
+- **Object safe:** no generics or closures in any signature. The returned borrow
+  is tied to `&self`. No `Send + Sync` bound: nothing stores it.
+- **Room and reclaimable stay two methods.** Most refusals must read the bare
+  room (`refuse_unallocatable_kv`'s doc), and `placement_room` already returns
+  the pair.
+- **`moe_paged_layers` does not replace `moe_paged`:** one lists candidates, the
+  other says whether a pager session exists.
+- **Name:** `infr_server::DeviceMemory` is an unrelated struct. The CLI writes
+  that one with its full path, so they do not clash.
+
+#### Callers
+
+Paths are under `infr-llama/src/seam/`. "Today" is a backend with the defaults:
+the CPU, Metal and the wrappers.
+
+- `device_alloc_room`
+  - `reclamp_ctx_with_host` (`kv_spill.rs:483`): the window is returned
+    unchanged. `None`: the same early return.
+  - `room_with_reclaimable`, `placement_room` (`placement.rs:953`, `963`): no
+    room. Both take `&dyn DeviceMemory` and return plain numbers; callers map
+    over `memory()`.
+  - Cold init (`runner.rs:988`, test builds only): stays an `Option`.
+- `device_reclaimable`: the same two helpers and `runner.rs:988`. Every
+  production use already ends in `unwrap_or(0)`.
+- `release_reclaimable`: `placement_room`, only when the cache can spill.
+- `post_kv_reserve`: `backend_post_kv_reserve` (`placement.rs:972`), called from
+  `kv_spill.rs:388`, `489` and `runner.rs:1075`, `1126`. Each is reached only
+  with a room or an armed spill. The helper goes.
+- `kv_spill_armed`
+  - Through `dyn Backend`: `refuse_unhostable_forks_with_host`
+    (`kv_spill.rs:374`), `reclamp_ctx_with_host` (`506`), cold init
+    (`runner.rs:1043`). `None` is `false`.
+  - On a `VulkanBackend`: `clamp_default_ctx`, `fit_explicit_ctx`,
+    `refuse_explicit_ctx` (`model/ctx_fit.rs:116`, `321`, `378`) and
+    `vulkan_moe_binder` (`binders/moe.rs:438`). They call the new trait
+    directly, with no `Option`.
+- `set_kv_spill_reserve`: cold init (`runner.rs:1130`) and its `RestoreReserve`
+  guard (`1115`), only when armed. The guard holds a `&dyn DeviceMemory`.
+- `live_budget`: `MoePromotion::load` (`moe_promote.rs:72`). `None` disarms.
+- `activation_peak`: the over-reserve check (`runner/decode.rs:999`, skipped on
+  `None`), `promote_moe_expert_layer` (`moe_promote.rs:149`), and the test
+  `llc_sweep` (`infr-vulkan/src/llc.rs:1061`, `1073`).
+- `moe_paged_layers`: `moe_promote.rs:70`, `150`, `164`. `None` reads as no
+  layers.
+- `promote_paged_moe_layer`: `moe_promote.rs:156`. Its default `Ok(())` would
+  log a promotion that never happened; nothing reaches it today, and nothing can
+  afterwards.
+
+Defaults that carry a value, where a change could slip in:
+
+- **`post_kv_reserve`:** `None` becomes `POST_KV_DEVICE_RESERVE` in the seam.
+  Only mocks that report a room and no reserve reach it: `RoomOnly`,
+  `RoomCpuBackend`, `Hooked`. The first two return the constant themselves; the
+  constant stays.
+- **`device_reclaimable`:** `None` is read as 0.
+- **`activation_peak`:** `None` skips the check; 0 runs it and finds nothing.
+  Only `RoomCpuBackend` moves from one to the other, and gains a debug line.
+- **`kv_spill_armed`, `live_budget`:** `false`, which `None` must still mean.
+
+#### Implementors
+
+There are 17.
+
+- `VulkanBackend` overrides all ten: `Some(self)`. The new impl goes in its own
+  file and carries the `infr_prof::instrument` attribute.
+- `CpuBackend`, `MetalBackend`: override none; `None`.
+- `TensorParallelBackend`, `ExpertParallelBackend`, `PipelineBackend`: override
+  none; `None`. They must not forward a rank's memory or merge several: either
+  would start clamping contexts and holding spill reserves in multi-GPU runs.
+  They keep forwarding `kv_overflow_report`.
+- Test mocks that return `Some`:
+  - `RoomOnly` (`seam_helper_tests/mod.rs:238`) overrides five of the ten:
+    `Some(self)` when it has a room, else `None`.
+  - `RoomCpuBackend` (`runner_tests/context.rs:673`) overrides the room only:
+    `Some(self)`, with the other nine stated.
+  - `Hooked<H>` (`runner_tests/harness.rs:347`) overrides the room, reclaimable,
+    release and peak: returns the device's `memory()` whole. Its spill, reserve,
+    live flag and paged-layer answers change from the defaults to the device's.
+    Its tests need a GPU run for that reason.
+- Mocks that override none of the ten, so `None`: `MockBackend` (`infr-core`),
+  both `SpyCpu`, `HostReadAudit`, `ClassedCpu`, `CountKv`,
+  `FailingKvCopyBackend`, `FailingSeedBackend`. `CountKv` forwards only hooks
+  that stay.
+
+#### Cost
+
+None of the ten is called per token or per op. They run at cold init, when
+forking, or at most a few times at the end of a generate call. There the change
+adds one `Option` check and one virtual call beside a driver query or a lock.
+The paging predicates the adapter reads per replayed token
+(`adapter/exec.rs:53`) and per op (`646`) stay as they are.
+
+#### Commits
+
+1. **Tests first**, against today's trait, each shown to fail with its hook
+   stubbed out.
+2. **Add `DeviceMemory` and `Backend::memory`** in every implementor. Nothing
+   calls it yet; the old methods stay.
+3. **Convert the callers:** promotion, then the fit, the spill and cold init.
+4. **Remove the ten methods** and update the docs and `CHANGELOG.md`. The
+   compiler finds any caller left behind.
+
+Tests that fail if a hook stops being read. These are from reading the tests;
+none was mutated.
+
+- `alloc_room`: `reclamp_only_shrinks_and_never_a_pinned_ctx`; on a GPU,
+  `explicit_ctx_short_of_the_room_after_the_weights_is_refused`.
+- `reclaimable`, `release_reclaimable`:
+  `the_placement_room_is_read_after_the_release_where_the_cache_can_spill`, and
+  the re-clamp and forks versions beside it.
+- `post_kv_reserve`: `the_fit_holds_back_the_devices_post_kv_reserve`.
+- `kv_spill_armed`: the armed `RoomOnly` tests in
+  `seam_helper_tests/kv_spill.rs`; on a GPU,
+  `a_spilled_ctx_fills_to_its_length_with_part_of_the_kv_on_host`.
+- `set_kv_spill_reserve`: only on a GPU,
+  `overflow_spills_a_second_slot_past_the_reserve`.
+
+Missing today, to add in commit 1:
+
+- **Spill reserve, no GPU:** `RoomCpuBackend`, armed and recording the calls,
+  runs one cold init whose cache fits. Expect `0`, then the reserve.
+- **Activation peak, no GPU:** the same mock reports a peak of `u64::MAX`. After
+  one generation, `claim_act_over_reserve_report()` in that placement scope
+  returns `false`, because the check already claimed it.
+- **Live flag, paged layers and promotion, no GPU:** a mock with one paged layer
+  whose room grows after `MoePromotion::load`. Expect `promote_moe_expert_layer`
+  to promote that layer, and `load` to return `None` when the budget is not
+  live. Today's tests cover only the pure functions, and the GPU promotion test
+  calls the inherent method.
+- **Vulkan, GPU:** the ten answers equal the backend's own figures. From commit
+  2 it reads them through `memory()`.
+- **Wrappers, GPU:** a one-device world of each wrapper reports no room and no
+  armed spill; from commit 2, `memory()` is `None`.
+
+CI has no GPU, so commits 2 to 4 also need `vram_limit_tests`,
+`vram_fill_tests`, the `Hooked` tests and the paged-MoE tests run on a discrete
+card, and the multi-GPU tests where two are present. The macOS leg checks
+Metal's one line.
+
+#### Is it worth it
+
+Modestly.
+
+- **Gain:** `Backend` drops from 36 methods to 27, and four `Option` returns
+  become plain numbers. A backend that adds a room must answer the rest; Metal
+  is the likely one (`B14` in the backlog). Today it could add
+  `device_alloc_room` alone, compile, and silently get the generic reserve and
+  no peak check.
+- **Price:** a breaking change, 17 implementors touched, about ten functions
+  converted, and longer mocks. It fixes no bug and speeds nothing up.
+- **Moving the paging predicates too** adds adapter churn and the replay risk
+  above, for no contract gained.
+- **The smaller fallback** is to reorder the trait into headed groups and change
+  no code. That gives a reader most of the benefit and enforces nothing.
 
 ### R11 — Generate the SPIR-V accessors
 

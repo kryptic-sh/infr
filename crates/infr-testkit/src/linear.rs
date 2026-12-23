@@ -155,27 +155,7 @@ pub fn check_linear(be: &dyn Backend, case: LinearCase, tol: f32) -> CaseReport 
     let (w_bytes, x) = case_inputs(case);
     let w_ref = dequant_oracle(dtype, &w_bytes);
     let want = ref_linear(&x, &w_ref, m, in_f, out_f);
-
-    let mut g = Graph::new();
-    let xid = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
-    let wid = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
-    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
-    g.push(Op::Linear {
-        x: xid,
-        weight: wid,
-        dst,
-        m: m as u32,
-        in_f: in_f as u32,
-        out_f: out_f as u32,
-        w_off: 0,
-    });
-    let got = run_graph(
-        be,
-        &g,
-        &[(xid, f32_bytes(&x)), (wid, w_bytes)],
-        dst,
-        m * out_f,
-    );
+    let got = run_linear(be, case);
     score(case, &want, &got, tol)
 }
 

@@ -7008,8 +7008,12 @@ turn stops at a block boundary, not immediately.
 
 ### B30 — the GGUF weight mmap trusts the file, and cannot enforce it
 
-**Tag:** PR#90 · **Blocked on:** nothing outstanding; detection SHIPPED, the
-preventing half is deliberately not attempted
+**Tag:** PR#90 · **Open, windows-9060xt:** Windows can refuse the writer. Opened
+without `FILE_SHARE_WRITE`, a file can't be opened for writing while the handle
+lives (not the mapping: handle and mapping need one owning type that
+`TensorBytes` shares). Measured on NTFS 2026-12-23: `std::fs::rename` over such
+a file still works, so `infr pull` does. A writer's mapping whose handle is
+already closed is untested. Unix can only detect.
 
 `Gguf::open` maps the model file and hands out `&[u8]` slices into it for the
 mapping's whole life. Nothing stops another process writing or truncating that
@@ -7045,10 +7049,8 @@ operation infr itself performs.
 - **The Windows side of the shared descriptors has only run in CI.** Every
   reader handle is `infr_plat::fileio::reopen_for_reads` of the mapped
   descriptor (`ReOpenFile` on Windows, a file object of its own per handle).
-  Compiled here for `x86_64-pc-windows-msvc`; whether a rename over a mapped or
-  open file is refused or allowed there, and whether NTFS shows another handle a
-  writer's mtime change before that writer closes its handle, are both unknown
-  until the CI Windows job runs the tests (which accept either rename outcome).
+  Whether NTFS shows another handle a writer's mtime change before that writer
+  closes its handle is unknown.
 - **mtime resolution is coarser than it looks.** In the 2026-11-25 red runs a
   file written, renamed over the original and stamped within a few milliseconds
   on this box's filesystem carried the SAME mtime as the file it replaced, so a

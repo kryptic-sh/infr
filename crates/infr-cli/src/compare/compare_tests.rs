@@ -227,3 +227,37 @@ fn llama_cli_sits_beside_llama_bench() {
     mb.llama_bench = "bench".into();
     assert_eq!(mb.llama_cli_path(), Path::new("llama-cli"));
 }
+
+/// An override whose path is not UTF-8 is used, not passed over.
+#[cfg(unix)]
+#[test]
+fn a_diffusion_cli_override_need_not_be_utf8() {
+    use std::os::unix::ffi::OsStringExt;
+    let explicit = std::ffi::OsString::from_vec(b"/x/\xff/llama-diffusion-cli".to_vec());
+    assert_eq!(
+        ModelBench::find_diffusion_cli(Some(explicit.clone()), None, false),
+        PathBuf::from(explicit)
+    );
+}
+
+/// The model's path reaches `llama-cli` byte for byte. Linux only: it needs a file system that
+/// takes a name that is not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn llama_cli_gets_a_model_path_that_is_not_utf8() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let dir = std::env::temp_dir().join(format!("infr-non-utf8-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("stub directory");
+    let gguf = dir.join(std::ffi::OsStr::from_bytes(b"m\xff.gguf"));
+    std::fs::write(&gguf, b"").expect("write the model");
+    let cli = dir.join("llama-cli");
+    let script = "#!/bin/sh\ntest -e \"$2\" && echo 'Generation: 5 t/s'\n";
+    std::fs::write(&cli, script).expect("write the stub");
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut mb = bench_harness("infr".into(), Vec::new());
+    mb.llama_bench = dir.join("llama-bench").to_string_lossy().into_owned();
+    mb.gguf_path = gguf;
+    let rate = mb.llama_cli_mtp(1);
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(rate, Some(5.0));
+}

@@ -70,12 +70,12 @@ impl ModelBench {
     pub(super) fn llama_cli_mtp(&self, n_gen: usize) -> Option<f64> {
         use std::process::Command;
         let cli = self.llama_cli_path();
-        let gguf = self.gguf_path.to_string_lossy().into_owned();
         let n = n_gen.to_string();
         let mut samples = Vec::with_capacity(self.reps.max(1));
         for _ in 0..self.reps.max(1) {
             let out = Command::new(&cli)
-                .args(["-m", &gguf])
+                .arg("-m")
+                .arg(&self.gguf_path)
                 .args(["-ngl", "99"])
                 .args(["-p", Self::MTP_PROMPT])
                 .args(["-n", &n])

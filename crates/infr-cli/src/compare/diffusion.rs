@@ -82,10 +82,24 @@ impl ModelBench {
     /// detect the mismatch. [`llama_diffusion`](Self::llama_diffusion) is the one that actually
     /// runs the binary, so it catches that specific failure and falls through to tier 3 itself.
     fn llama_diffusion_cli_path(cpu: bool) -> PathBuf {
-        if let Ok(p) = std::env::var("INFR_LLAMA_DIFFUSION_CLI") {
+        Self::find_diffusion_cli(
+            std::env::var_os("INFR_LLAMA_DIFFUSION_CLI"),
+            std::env::var_os("PATH"),
+            cpu,
+        )
+    }
+
+    /// [`llama_diffusion_cli_path`](Self::llama_diffusion_cli_path) from the values of the
+    /// variables it reads, so that the precedence is testable.
+    pub(super) fn find_diffusion_cli(
+        explicit: Option<std::ffi::OsString>,
+        path_var: Option<std::ffi::OsString>,
+        cpu: bool,
+    ) -> PathBuf {
+        if let Some(p) = explicit {
             return PathBuf::from(p);
         }
-        if let Ok(path_var) = std::env::var("PATH") {
+        if let Some(path_var) = path_var {
             for dir in std::env::split_paths(&path_var) {
                 let cand = dir.join(Self::diffusion_cli_file());
                 if cand.is_file() {

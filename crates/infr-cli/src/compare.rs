@@ -69,7 +69,7 @@ struct ModelBench {
     /// this arch, so it takes a completely different pair of measurement paths (`dg_infr` +
     /// `llama_diffusion`) instead of the standard `infr`/`llama` pp/tg arms.
     is_dg: bool,
-    llama_model_args: Vec<String>,
+    llama_model_args: Vec<std::ffi::OsString>,
     llama_bench: String,
     dev: String,
     ngl: usize,
@@ -114,20 +114,23 @@ impl ModelBench {
         // oracle (see `ModelBench::llama_diffusion`/`llama_diffusion_cli_path`). `is_dg` routes
         // `cmd_compare`/`cmd_compare_sweep` to the DG-shaped measurement pair instead of bailing.
         let is_dg = infr_llama::diffusion::is_diffusion_gemma(&resolved);
-        let llama_model_args: Vec<String> = match infr_hub::ModelRef::parse(model)? {
+        let llama_model_args: Vec<std::ffi::OsString> = match infr_hub::ModelRef::parse(model)? {
             infr_hub::ModelRef::Repo { repo, sel } => {
-                let mut a = vec!["--offline".to_string()];
+                let mut a: Vec<std::ffi::OsString> = vec!["--offline".into()];
                 match sel {
-                    None => a.extend(["-hf".into(), repo]),
-                    Some(s) if s.to_lowercase().ends_with(".gguf") => {
-                        a.extend(["--hf-repo".into(), repo, "--hf-file".into(), s])
-                    }
-                    Some(s) => a.extend(["-hf".into(), format!("{repo}:{s}")]),
+                    None => a.extend(["-hf".into(), repo.into()]),
+                    Some(s) if s.to_lowercase().ends_with(".gguf") => a.extend([
+                        "--hf-repo".into(),
+                        repo.into(),
+                        "--hf-file".into(),
+                        s.into(),
+                    ]),
+                    Some(s) => a.extend(["-hf".into(), format!("{repo}:{s}").into()]),
                 }
                 a
             }
             infr_hub::ModelRef::Path(_) => {
-                vec!["-m".to_string(), resolved.to_string_lossy().into_owned()]
+                vec!["-m".into(), resolved.clone().into()]
             }
         };
         Ok(Self {

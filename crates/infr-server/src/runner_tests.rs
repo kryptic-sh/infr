@@ -991,3 +991,142 @@ async fn an_abandoned_wait_for_preparation_is_cancelled() {
     assert_eq!(prepares.available_permits(), 1);
     assert_eq!(g.prepares.load(Ordering::Relaxed), 0);
 }
+
+/// Every event's fields, as text. Global rather than per thread, since a streamed generation
+/// logs from a blocking thread; a test tells its own lines apart by what it put in its errors.
+static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct Capture;
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Line(String);
+        impl tracing::field::Visit for Line {
+            fn record_debug(&mut self, field: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+                let _ = write!(self.0, "{}={v:?} ", field.name());
+            }
+        }
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        LOGGED.lock().unwrap().push(line.0);
+    }
+}
+
+/// Fails with a context over a cause, in preparation when `at_prepare`, else in generation.
+struct CausedGen {
+    cause: &'static str,
+    at_prepare: bool,
+}
+
+impl CausedGen {
+    fn error(&self) -> anyhow::Error {
+        anyhow::anyhow!(self.cause).context("outer")
+    }
+}
+
+impl ChatGenerator for CausedGen {
+    fn status(&self) -> GeneratorStatus {
+        cpu_status()
+    }
+    fn vocab_size(&self) -> usize {
+        TEST_VOCAB
+    }
+    fn prepare(
+        &self,
+        _: &[ChatMessage],
+        _: Option<&serde_json::Value>,
+        _: Option<&str>,
+        _: &GenParams,
+    ) -> anyhow::Result<Option<PreparedRequest>> {
+        if self.at_prepare {
+            return Err(self.error());
+        }
+        Ok(None)
+    }
+    fn prepare_completion(&self, _: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
+        if self.at_prepare {
+            return Err(self.error());
+        }
+        Ok(None)
+    }
+    fn chat(
+        &self,
+        _: &[ChatMessage],
+        _: Option<&serde_json::Value>,
+        _: Option<&str>,
+        _: &GenParams,
+        _: &Arc<AtomicBool>,
+        _: &mut dyn FnMut(Delta),
+    ) -> anyhow::Result<ChatOutcome> {
+        Err(self.error())
+    }
+}
+
+/// A server error's causes reach the log, on every path that reports one; the reply carries the
+/// outermost message alone.
+#[tokio::test]
+async fn a_failure_is_logged_with_its_causes_and_answered_without_them() {
+    tracing::subscriber::set_global_default(Capture).unwrap();
+    let chat = r#"{"model":"m","messages":[{"role":"user","content":"hi"}]"#;
+    let cases = [
+        (
+            "cause-unary",
+            false,
+            "/v1/chat/completions",
+            format!("{chat}}}"),
+        ),
+        (
+            "cause-stream",
+            false,
+            "/v1/chat/completions",
+            format!(r#"{chat},"stream":true}}"#),
+        ),
+        (
+            "cause-refused-chat",
+            true,
+            "/v1/chat/completions",
+            format!("{chat}}}"),
+        ),
+        (
+            "cause-refused-text",
+            true,
+            "/v1/completions",
+            r#"{"model":"m","prompt":"hi"}"#.to_owned(),
+        ),
+    ];
+    for (cause, at_prepare, route, body) in cases {
+        let resp = router_for(Arc::new(CausedGen { cause, at_prepare }))
+            .oneshot(
+                Request::post(route)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let reply = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(
+            reply.contains("outer") && !reply.contains(cause),
+            "{route} {cause}: {reply}"
+        );
+        let logged = LOGGED.lock().unwrap();
+        assert!(
+            logged
+                .iter()
+                .any(|l| l.contains(&format!("outer: {cause}"))),
+            "{route} {cause}: {logged:#?}"
+        );
+    }
+}

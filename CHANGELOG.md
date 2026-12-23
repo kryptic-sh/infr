@@ -498,6 +498,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   elements and of its dtype's block, and, on a native-block GEMV, GEMM or expert
   dispatch, a row width that is not a nonzero multiple of 32.
 
+- **`infr serve`'s log line for a failed or refused request names the causes of
+  the error**, not only its outermost message. The reply is unchanged.
 - **`infr serve` accepts a whole-number float (`5.0`) for `top_k`, `seed`,
   `max_tokens` and `max_completion_tokens`**, on both generation routes, as it
   did for `n`. It answered `400`.

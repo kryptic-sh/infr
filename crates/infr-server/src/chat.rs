@@ -118,7 +118,11 @@ pub async fn chat_completions_handler(
     );
     if let Some(e) = refused {
         ctx.stats.fold_failure();
-        tracing::warn!(req = ctx.id, error = %e, "request refused before generation");
+        tracing::warn!(
+            req = ctx.id,
+            error = %format_args!("{e:#}"),
+            "request refused before generation"
+        );
         return error_response(&e, CHAT_INPUT);
     }
 

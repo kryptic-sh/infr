@@ -218,7 +218,7 @@ pub async fn run_unary<T: Send + 'static>(
         Ok(out) => Ok((out, deadline_hit)),
         Err(e) => {
             ctx.stats.fold_failure();
-            tracing::warn!(req = req_id, error = %e, "request failed");
+            tracing::warn!(req = req_id, error = %format_args!("{e:#}"), "request failed");
             Err(Box::new(error_response(&e, input)))
         }
     }
@@ -265,10 +265,9 @@ impl StreamJob {
     /// own fault carries the same typed error the non-streaming path answers with a 400, so a
     /// client can tell it from a crash; `input` is the field an over-long prompt's error names.
     pub(super) fn fail(&mut self, e: &anyhow::Error, input: &'static str) {
-        match request_error_body(e, input) {
-            Some(body) => self.done.fail_with(body, &e.to_string()),
-            None => self.done.fail(&e.to_string()),
-        }
+        let body = request_error_body(e, input)
+            .unwrap_or_else(|| error_body(&e.to_string(), "server_error"));
+        self.done.fail_with(body, &format!("{e:#}"));
     }
 }
 
@@ -408,8 +407,8 @@ impl DoneGuard {
         self.fail_with(error_body(msg, "server_error"), msg);
     }
 
-    /// [`Self::fail`] with an error body other than the generic `server_error` one; `msg` is what
-    /// the log line says.
+    /// [`Self::fail`] with the frame's body given apart from `msg`, which is what the log line
+    /// says.
     fn fail_with(&mut self, body: serde_json::Value, msg: &str) {
         if self.settled {
             return;

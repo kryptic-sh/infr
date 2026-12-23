@@ -539,7 +539,10 @@ on every command. Run GPU commands one at a time.
   name. Keep the disk in check: delete scratch build directories, finished
   worktrees, and models that a grep of the docs, tests and tolerance rows shows
   nothing names (no gate, device-page benchmark or work in flight), each by
-  explicit name, and report what was freed.
+  explicit name, and report what was freed. Where no listed source has a GGUF,
+  convert the publisher's own files; once the tests pass on the converted file,
+  delete the originals and any unquantized GGUF made on the way, unless a test
+  loads them directly.
 - Building two commits for an A/B: export each with
   `git archive <sha> | tar -x -C <dir>` outside the checkout, so the working
   tree is untouched. If both share one `CARGO_TARGET_DIR`, run

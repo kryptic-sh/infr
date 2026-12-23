@@ -197,7 +197,7 @@ impl LocalTm {
 fn field_text(conv: Conversion, written: &[u8]) -> Result<String, StrftimeError> {
     let field = written
         .strip_suffix(&[SENTINEL])
-        .ok_or(StrftimeError::FieldTooLong(conv.char()))?;
+        .ok_or_else(|| StrftimeError::FieldTooLong(conv.char()))?;
     // A zone name is the one field that can be non-ASCII (the UCRT writes it in the ANSI code
     // page). It becomes prompt text, so bytes that are not UTF-8 are refused rather than replaced:
     // a `U+FFFD` in a prompt is a silent change to what the model reads.

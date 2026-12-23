@@ -52,8 +52,8 @@ pub enum Segment {
 impl Segment {
     fn raw(self) -> DXGI_MEMORY_SEGMENT_GROUP {
         match self {
-            Segment::Local => DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
-            Segment::NonLocal => DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+            Self::Local => DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+            Self::NonLocal => DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
         }
     }
 }

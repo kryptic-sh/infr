@@ -77,20 +77,20 @@ pub const FALLBACK_L2: usize = 256 << 10;
 impl Caches {
     /// This host's caches, read once per process: the OS's report, else CPUID on x86, else
     /// [`Self::fallback`]. An answer without both an L1d and an L2 counts as no answer.
-    pub fn detect() -> &'static Caches {
+    pub fn detect() -> &'static Self {
         static CACHES: std::sync::OnceLock<Caches> = std::sync::OnceLock::new();
         CACHES.get_or_init(|| {
             imp::os()
-                .filter(Caches::usable)
-                .or_else(|| cpuid().filter(Caches::usable))
-                .unwrap_or_else(|| Caches::fallback(available()))
+                .filter(Self::usable)
+                .or_else(|| cpuid().filter(Self::usable))
+                .unwrap_or_else(|| Self::fallback(available()))
         })
     }
 
     /// [`FALLBACK_L1D`] and [`FALLBACK_L2`] private to each of `logical` processors, and no L3.
-    pub fn fallback(logical: usize) -> Caches {
+    pub fn fallback(logical: usize) -> Self {
         let one = |bytes| vec![Instance { bytes, logical: 1 }];
-        Caches {
+        Self {
             l1d: one(FALLBACK_L1D),
             l2: one(FALLBACK_L2),
             l3: Vec::new(),

@@ -10,6 +10,7 @@ authors.workspace = true
 homepage.workspace = true
 
 [lints]
+workspace = true
 
 [dependencies]
 # Config/cache/data directory resolution. `dirs::home_dir()` goes through the

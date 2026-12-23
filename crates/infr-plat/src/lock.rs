@@ -35,7 +35,7 @@ impl FileLock {
     pub fn acquire(path: &Path) -> io::Result<Self> {
         let file = Self::open(path)?;
         lock(&file, Blocking::Wait)?;
-        Ok(FileLock { file })
+        Ok(Self { file })
     }
 
     /// Like [`acquire`](Self::acquire), but the wait can be called off: `give_up` is polled while
@@ -52,7 +52,7 @@ impl FileLock {
         let file = Self::open(path)?;
         loop {
             match lock(&file, Blocking::Fail) {
-                Ok(()) => return Ok(FileLock { file }),
+                Ok(()) => return Ok(Self { file }),
                 // Held elsewhere, or the attempt itself was interrupted by a signal: either way
                 // nothing is held, so check whether to keep waiting and try again.
                 Err(e) if would_block(&e) || e.kind() == io::ErrorKind::Interrupted => {}
@@ -93,7 +93,7 @@ impl FileLock {
 
     fn try_lock(file: File) -> io::Result<Option<Self>> {
         match lock(&file, Blocking::Fail) {
-            Ok(()) => Ok(Some(FileLock { file })),
+            Ok(()) => Ok(Some(Self { file })),
             Err(e) if would_block(&e) => Ok(None),
             Err(e) => Err(e),
         }

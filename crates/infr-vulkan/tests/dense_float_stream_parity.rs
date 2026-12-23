@@ -28,9 +28,9 @@
 //! Runs on any Vulkan device (select it with `INFR_DEV`); the route each case expects follows the
 //! device's capabilities (f16 coopmat, shaderFloat16) and its `gemm.float_coopmat` and
 //! `gemm.coopmat_fresh_acc`, which table rows set per card. It assumes the default kernel config
-//! otherwise (`kernels.vulkan.gemm_warp` among it). The prefill also runs with the two pinned to
-//! the plain float coopmat route (on, and off), which keeps those kernels covered on every card
-//! that has them.
+//! otherwise (`kernels.vulkan.gemm_warp` among it). The prefill also runs on the float coopmat
+//! route with both pinned, once with the fresh accumulator off and once with it on, which keeps
+//! the plain kernels and their `_fa` twins covered on every card that has them.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test dense_float_stream_parity -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
@@ -246,7 +246,8 @@ fn rel_err(got: &[f32], want: &[f32]) -> f64 {
     worst / rms
 }
 
-fn check(c: &Case, tune: &[(&str, &str)]) {
+/// Checks `c` on a backend with `tune` pinned, and returns the kernel it was held to.
+fn check(c: &Case, tune: &[(&str, &str)]) -> &'static str {
     let be = backend(tune)
         .map_err(|e| e.to_string())
         .expect("Vulkan device");
@@ -334,6 +335,7 @@ fn check(c: &Case, tune: &[(&str, &str)]) {
             "{label}: block {b} diverges from the host oracle ({err:.2e})"
         );
     }
+    want_kernel
 }
 
 /// Decode: the f16 GEMV and the f32 GEMV, f32 reading a row slice through `w_off`.
@@ -383,25 +385,53 @@ fn streamed_float_prefill_matches_resident() {
 #[test]
 #[ignore = "requires a Vulkan GPU with f16 cooperative matrix"]
 fn streamed_float_prefill_matches_resident_with_float_coopmat() {
+    pinned_prefill(false);
+}
+
+/// [`streamed_float_prefill_matches_resident_with_float_coopmat`] with `gemm.coopmat_fresh_acc`
+/// pinned on: the f16 coopmat GEMM and split-K warptile in their `_fa` twins.
+#[test]
+#[ignore = "requires a Vulkan GPU with f16 cooperative matrix"]
+fn streamed_float_prefill_matches_resident_with_coopmat_fresh_acc() {
+    pinned_prefill(true);
+}
+
+/// The prefill cases on the float coopmat route whatever the card's own settings:
+/// `gemm.float_coopmat` pinned on and `gemm.coopmat_fresh_acc` pinned to `fresh_acc`.
+fn pinned_prefill(fresh_acc: bool) {
+    let pin = fresh_acc.to_string();
     let tune = [
         ("gemm.float_coopmat", "true"),
-        ("gemm.coopmat_fresh_acc", "false"),
+        ("gemm.coopmat_fresh_acc", pin.as_str()),
     ];
     let Some(be) = infr_testkit::gpu_or_skip(backend(&tune)) else {
         eprintln!("skip: no Vulkan device");
         return;
     };
     if !be.capabilities().f16_coopmat() {
-        infr_testkit::note_skip(
-            &"NOT RUN streamed_float_prefill_matches_resident_with_float_coopmat: no f16 \
-              cooperative matrix is available",
-        );
+        infr_testkit::note_skip(&format_args!(
+            "NOT RUN {}: no f16 cooperative matrix is available",
+            infr_testkit::test_name()
+        ));
         return;
     }
-    prefill(be, &tune);
+    let kernels = prefill(be, &tune);
+    // The names each case is held to follow the settings the backend resolved, so a pin that did
+    // not apply would pass on other kernels without this.
+    let pinned = if fresh_acc {
+        ["gemm_proj_fa", "native_gemm_warp_f16_sk_fa"]
+    } else {
+        ["gemm_proj", "native_gemm_warp_f16_sk"]
+    };
+    for name in pinned {
+        assert!(
+            kernels.contains(&name),
+            "no case took `{name}`: {kernels:?}"
+        );
+    }
 }
 
-fn prefill(be: VulkanBackend, tune: &[(&str, &str)]) {
+fn prefill(be: VulkanBackend, tune: &[(&str, &str)]) -> Vec<&'static str> {
     // The deep case below is the split-K one on a coopmat device; if the planner stopped splitting
     // it, the case would quietly cover `gemm_proj` twice.
     if be.capabilities().f16_coopmat() {
@@ -411,7 +441,7 @@ fn prefill(be: VulkanBackend, tune: &[(&str, &str)]) {
         );
     }
     drop(be);
-    for c in [
+    [
         Case {
             dt: DType::F16,
             m: 40,
@@ -433,7 +463,8 @@ fn prefill(be: VulkanBackend, tune: &[(&str, &str)]) {
             out_f: 128,
             skip_rows: 64,
         },
-    ] {
-        check(&c, tune);
-    }
+    ]
+    .iter()
+    .map(|c| check(c, tune))
+    .collect()
 }

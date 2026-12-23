@@ -33,6 +33,9 @@ use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 use session_init::{init_session, session_stable, InitCtx};
 use slot_start::{settle_start, SlotStartCtx};
 use verify::{verify_forward, VerifyCtx};
+#[cfg(test)]
+use weight_order::permute_neox_rows;
+pub(crate) use weight_order::{is_norm_weight, widen_to_f32_bytes};
 
 mod attention;
 mod build;
@@ -121,53 +124,6 @@ fn validate_token_ids(ids: &[u32], vocab: usize) -> AResult<()> {
         ));
     }
     Ok(())
-}
-
-/// The tensor name stems (after any `blk.N.` prefix, before `.weight`) of every norm weight the
-/// seam loads and hands to a norm op. An exact list, not a suffix match: a loose
-/// `ends_with("norm.weight")` would also catch tensors that merely contain the word.
-const NORM_WEIGHT_STEMS: &[&str] = &[
-    "attn_norm",
-    "attn_q_norm",
-    "attn_k_norm",
-    "attn_q_a_norm",
-    "attn_kv_a_norm",
-    "attn_sub_norm",
-    "attn_compressor_norm",
-    "indexer_compressor_norm",
-    "indexer.k_norm",
-    "ssm_norm",
-    "nextn.enorm",
-    "nextn.hnorm",
-    "nextn.shared_head_norm",
-    "post_attention_norm",
-    "ffn_norm",
-    "ffn_sub_norm",
-    "post_ffw_norm",
-    "post_ffw_norm_1",
-    "post_ffw_norm_2",
-    "pre_ffw_norm_2",
-    "post_norm",
-    "output_norm",
-    "self_cond_pre_norm",
-    "per_layer_proj_norm",
-];
-
-/// `bytes` of a `dtype` tensor as little-endian f32 bytes. Exact for f16 and bf16, which is what
-/// a norm weight from a safetensors directory is.
-pub(crate) fn widen_to_f32_bytes(dtype: DType, bytes: &[u8]) -> AResult<Vec<u8>> {
-    let f32v = crate::dequant_block(dtype, bytes).map_err(|e| anyhow!("{e}"))?;
-    Ok(f32v.iter().flat_map(|&x| x.to_le_bytes()).collect())
-}
-
-/// Whether `name` is a norm weight in [`NORM_WEIGHT_STEMS`], per-layer (`blk.N.…`) or global.
-pub(crate) fn is_norm_weight(name: &str) -> bool {
-    let stem = name
-        .strip_prefix("blk.")
-        .and_then(|rest| rest.split_once('.'))
-        .map_or(name, |(_, rest)| rest);
-    stem.strip_suffix(".weight")
-        .is_some_and(|s| NORM_WEIGHT_STEMS.contains(&s))
 }
 
 /// Refuse a decode feed (`RequestCtx::with_decode_feed`) the decode loop could not honour, before
@@ -961,53 +917,6 @@ fn replay_mirror_bypassed() -> bool {
 fn seed_step_uniform(ring: &mut [f32; 64], pos: usize, u: f32) {
     ring[pos & 63] = u;
     ring[0] = u;
-}
-
-/// Reorder each head's first `rd` rows from NEOX (rotate-half) order into NORM (interleaved)
-/// order: `new[2p] = old[p]`, `new[2p + 1] = old[p + rd/2]`, with dims `rd..hd` unchanged.
-fn permute_neox_rows(
-    src: &[u8],
-    heads: usize,
-    hd: usize,
-    rd: usize,
-    row_b: usize,
-) -> AResult<Vec<u8>> {
-    if rd > hd {
-        return Err(anyhow!(
-            "NEOX row permute: rope_dim ({rd}) exceeds head_dim ({hd})"
-        ));
-    }
-    if !rd.is_multiple_of(2) {
-        return Err(anyhow!("NEOX row permute: rope_dim ({rd}) must be even"));
-    }
-    let expected = heads
-        .checked_mul(hd)
-        .and_then(|rows| rows.checked_mul(row_b))
-        .ok_or_else(|| anyhow!("NEOX row permute: byte size overflow"))?;
-    if src.len() != expected {
-        return Err(anyhow!(
-            "NEOX row permute: source buffer is {} bytes, expected {expected} \
-             (heads={heads} * head_dim={hd} * row_bytes={row_b})",
-            src.len()
-        ));
-    }
-    let mut out = vec![0u8; src.len()];
-    for h in 0..heads {
-        for j in 0..hd {
-            let sj = if j < rd {
-                if j % 2 == 0 {
-                    j / 2
-                } else {
-                    j / 2 + rd / 2
-                }
-            } else {
-                j
-            };
-            let (d, s) = ((h * hd + j) * row_b, (h * hd + sj) * row_b);
-            out[d..d + row_b].copy_from_slice(&src[s..s + row_b]);
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

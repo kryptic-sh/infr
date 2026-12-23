@@ -109,7 +109,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mmv_mw.decode_int8@q6_k=false`, or on a device without an accelerated int8
   dot, and in each case only where `gemv.kq_warp` and `gemv.kq_fma` do not take
   it (`kq_fma` is on by default without that dot, for a K width that is a
-  multiple of 256). Speed has not been measured, and no GCN card has run it.
+  multiple of 256). Devices off the wave64 path are unaffected. On an RX 9060 XT
+  forced onto the wave64 path, tg128 at depths 0 to 32768 is up to 3% faster
+  than the emulation under RADV, and at depths 0 and 16384 it is 13 to 15%
+  slower under AMD Windows 26.11.2; no wave64-only (GCN) card has run it. The
+  figures are in `docs/kernel-tuning.md`, "Subgroup width and rows of a
+  `params.glsl` kernel".
 - **A kernel pinned to a subgroup width is now held to
   `maxComputeWorkgroupSubgroups`:** a workgroup larger than that many subgroups
   is refused by name at pipeline build instead of building an invalid pipeline,
@@ -182,7 +187,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   width, `gemv_sg.width` (`8`, `16`, `32`, `64`).** One shader serves every
   width: the width and `gemv_sg.rows` are specialization constants, and the
   per-rows and per-width builds (`native_q6k_sg2`, `_sg16` and the rest) are
-  gone. It defaults to the width `device.sg_pref` resolves to.
+  gone. It defaults to the width `device.sg_pref` resolves to (64 on the wave64
+  path).
 - **F16 builds of the BF16 decode/multi-row GEMV** (`native_f16`,
   `native_f16_res`, `native_mrow_f16`, and `_rm2` / `_rm4` widths of each), with
   the Vulkan tuning parameter `gemv.f16_rows` (`1`, `2` or `4`, default `1`) for

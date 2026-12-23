@@ -351,6 +351,9 @@ impl<H: VkHooks> infr_core::backend::Backend for Hooked<H> {
     fn capabilities(&self) -> infr_core::backend::Capabilities {
         self.0.vk().capabilities()
     }
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        self.0.vk().memory()
+    }
     fn kv_row_align(&self) -> infr_core::KvRowAlign {
         self.0.vk().kv_row_align()
     }

@@ -422,6 +422,10 @@ impl Backend for MetalBackend {
         }
     }
 
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
+
     fn alloc(
         &self,
         bytes: usize,

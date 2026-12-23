@@ -594,6 +594,10 @@ impl Backend for CpuBackend {
         }
     }
 
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
+
     fn alloc(&self, bytes: usize, _usage: BufferUsage) -> Result<Box<dyn Buffer>> {
         Ok(Box::new(CpuBuffer::owned_buf(vec![0u8; bytes.max(4)])))
     }

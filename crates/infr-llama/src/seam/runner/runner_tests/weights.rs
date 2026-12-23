@@ -919,6 +919,9 @@ fn moe_graph_emission_classifies_router_ops_across_architectures() {
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
         }
+        fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+            None
+        }
         fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
             self.inner.alloc(bytes, usage)
         }

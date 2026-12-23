@@ -384,8 +384,8 @@ mod tests {
         }
     }
 
-    /// A wrapper has no device memory of its own to report: each hook answers as a backend without
-    /// a room does, whatever its ranks answer. One device per world; nothing runs on it.
+    /// A wrapper has no device memory of its own to report, whatever its ranks have. One device per
+    /// world; nothing runs on it.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn wrappers_report_no_device_memory_of_their_ranks() {
@@ -402,13 +402,7 @@ mod tests {
             ("pipeline", &pipe),
         ];
         for (name, be) in wrappers {
-            assert_eq!(be.device_alloc_room(), None, "{name}");
-            assert_eq!(be.device_reclaimable(), None, "{name}");
-            assert_eq!(be.post_kv_reserve(), None, "{name}");
-            assert_eq!(be.activation_peak(), None, "{name}");
-            assert!(!be.kv_spill_armed(), "{name}");
-            assert!(!be.live_budget(), "{name}");
-            assert!(be.moe_paged_layers().is_empty(), "{name}");
+            assert!(be.memory().is_none(), "{name}");
         }
     }
 }

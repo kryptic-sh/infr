@@ -36,6 +36,7 @@ mod kv_spill;
 pub mod linear;
 mod llc;
 mod matmul;
+mod memory;
 mod multi;
 pub mod op_tap;
 mod ops;
@@ -351,6 +352,10 @@ impl Backend for VulkanBackend {
 
     fn capabilities(&self) -> Capabilities {
         self.shared.caps.clone()
+    }
+
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        Some(self)
     }
 
     /// `moe.int8_experts`, the tuning switch the batched and paged expert GEMMs read; the seam's

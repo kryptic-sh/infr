@@ -211,6 +211,9 @@ fn slot_pool_pick_preserves_source_slot_on_seed_from_error() {
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
         }
+        fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+            None
+        }
         fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
             self.inner.alloc(bytes, usage)
         }

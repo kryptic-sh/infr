@@ -74,6 +74,9 @@ mod tests {
                 caps.decode_replay = self.replay;
                 caps
             }
+            fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+                None
+            }
             fn decode_replay_ready(&self, _plan: &dyn Plan, _bindings: &Bindings) -> bool {
                 self.replay
             }

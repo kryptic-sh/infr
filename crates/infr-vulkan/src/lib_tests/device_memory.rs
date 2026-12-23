@@ -18,32 +18,33 @@ fn the_device_memory_hooks_answer_with_the_backends_own_figures() {
         be.alloc(1 << 20, BufferUsage::Activations)
             .expect("activations"),
     );
+    let mem = be.memory().expect("the Vulkan backend has device memory");
     let held = be.shared.reclaimable();
     assert!(held > 0, "nothing is held for reuse");
-    assert_eq!(be.device_reclaimable(), Some(held));
+    assert_eq!(mem.reclaimable(), held);
     assert_eq!(
-        be.activation_peak(),
-        Some(be.shared.act_peak.load(Ordering::Relaxed))
+        mem.activation_peak(),
+        be.shared.act_peak.load(Ordering::Relaxed)
     );
-    assert!(be.activation_peak() > Some(0));
-    assert_eq!(Backend::live_budget(&be), be.shared.has_mem_budget);
-    assert_eq!(Backend::kv_spill_armed(&be), be.spill_armed());
-    assert_eq!(be.post_kv_reserve(), Some(be.vram().post_kv_reserve));
+    assert!(mem.activation_peak() > 0);
+    assert_eq!(mem.live_budget(), be.shared.has_mem_budget);
+    assert_eq!(mem.kv_spill_armed(), be.spill_armed());
+    assert_eq!(mem.post_kv_reserve(), be.vram().post_kv_reserve);
     // A live budget moves under other processes, so take a reading that stood still.
     let room_matches = (0..100).any(|_| {
         let before = be.alloc_room();
-        let hook = be.device_alloc_room();
-        before == be.alloc_room() && hook == Some(before)
+        let hook = mem.alloc_room();
+        before == be.alloc_room() && hook == before
     });
     assert!(
         room_matches,
         "the room hook never answered the backend's room"
     );
 
-    be.set_kv_spill_reserve(12345);
+    mem.set_kv_spill_reserve(12345);
     assert_eq!(be.shared.kv_spill_reserve.load(Ordering::Relaxed), 12345);
 
-    be.release_reclaimable();
+    mem.release_reclaimable();
     assert!(
         be.shared.reclaimable() < held,
         "the release gave nothing back"
@@ -60,7 +61,8 @@ fn the_paged_moe_hooks_list_and_promote_the_pagers_layers() {
     let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return;
     };
-    assert!(Backend::moe_paged_layers(&be).is_empty());
+    let mem = be.memory().expect("the Vulkan backend has device memory");
+    assert!(mem.moe_paged_layers().is_empty());
     be.init_moe_pager(MoePagerLayout {
         n_blocks: 2 * N_EXPERT,
         pools: vec![MoePoolSpec {
@@ -95,7 +97,7 @@ fn the_paged_moe_hooks_list_and_promote_the_pagers_layers() {
         ids.push(id);
     }
     let listed = || {
-        Backend::moe_paged_layers(&be)
+        mem.moe_paged_layers()
             .into_iter()
             .map(|l| (l.layer, l.buf_ids, l.bytes))
             .collect::<Vec<_>>()
@@ -105,6 +107,6 @@ fn the_paged_moe_hooks_list_and_promote_the_pagers_layers() {
         listed(),
         [(0, vec![ids[0]], bytes), (1, vec![ids[1]], bytes)]
     );
-    be.promote_paged_moe_layer(0, &ids[..1]).expect("promote");
+    mem.promote_paged_moe_layer(0, &ids[..1]).expect("promote");
     assert_eq!(listed(), [(1, vec![ids[1]], bytes)]);
 }

@@ -766,6 +766,10 @@ impl Backend for TensorParallelBackend {
         c
     }
 
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
+
     /// One rank with `moe.int8_experts` off keeps the small-batch expert path, whose chunk caps
     /// the world's (the same conservative rule as the merged `i8_dot`).
     fn moe_experts_int8(&self) -> Option<bool> {

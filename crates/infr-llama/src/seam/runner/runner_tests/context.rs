@@ -24,6 +24,9 @@ impl infr_core::backend::Backend for ClassedCpu {
             ..self.cpu.capabilities()
         }
     }
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
     fn alloc(
         &self,
         bytes: usize,
@@ -375,6 +378,9 @@ impl infr_core::backend::Backend for CountKv<'_> {
     fn capabilities(&self) -> infr_core::backend::Capabilities {
         self.cpu.capabilities()
     }
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
     fn kv_row_align(&self) -> infr_core::KvRowAlign {
         self.cpu.kv_row_align()
     }
@@ -677,6 +683,9 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
         }
+        fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+            Some(self)
+        }
         fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
             self.inner.alloc(bytes, usage)
         }
@@ -697,6 +706,38 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
         }
         fn device_alloc_room(&self) -> Option<u64> {
             Some(self.room)
+        }
+    }
+    impl infr_core::backend::DeviceMemory for RoomCpuBackend {
+        fn alloc_room(&self) -> u64 {
+            self.room
+        }
+        fn reclaimable(&self) -> u64 {
+            0
+        }
+        fn release_reclaimable(&self) {}
+        fn live_budget(&self) -> bool {
+            false
+        }
+        fn post_kv_reserve(&self) -> u64 {
+            crate::seam::POST_KV_DEVICE_RESERVE
+        }
+        fn activation_peak(&self) -> u64 {
+            0
+        }
+        fn kv_spill_armed(&self) -> bool {
+            false
+        }
+        fn set_kv_spill_reserve(&self, _bytes: u64) {}
+        fn moe_paged_layers(&self) -> Vec<infr_core::backend::PagedMoeLayer> {
+            Vec::new()
+        }
+        fn promote_paged_moe_layer(
+            &self,
+            _layer: usize,
+            _buf_ids: &[usize],
+        ) -> infr_core::Result<()> {
+            Ok(())
         }
     }
 

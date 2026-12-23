@@ -129,9 +129,6 @@ It ends by splitting its tests (`kernels/kernel_tests.rs`) along the same seams.
 
 Not scheduled.
 
-- `evaluate_with_emulation` (`infr-llama/src/tolerance/gate/evaluate.rs`) is
-  still to be cut at its steps, in a refactor commit of its own, once the parked
-  `intel/tolerance-stack` branch, which edits it, has landed.
 - `generate_mtp_spec_core` (`mtp/spec.rs`) is still one long function; cutting
   it is a refactor.
 - `generate_dense_backend_bound` (`infr-llama/src/seam/runner.rs`) and `drive`

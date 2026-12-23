@@ -335,34 +335,465 @@ pub fn evaluate_with_emulation(
     mut table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
     log: Log,
 ) -> Result<Evaluation> {
-    let Comparison {
-        key,
-        table,
-        reference,
-        test,
-        on,
-        emulated,
-        gate_mode,
-    } = *cmp;
-    let run_emulated = emulated || gate_mode == GateMode::Emulated;
-    let mut failures = Vec::new();
-    let mut bound_failures = Vec::new();
-    let mut not_exercised = Vec::new();
+    let mut outcomes = start_outcomes(cmp, runs)?;
+    let mut states: Vec<RunState> = runs.iter().map(|_| RunState::default()).collect();
+    let mut evaluator = Evaluator {
+        cmp: *cmp,
+        findings: Findings::default(),
+        seen: &mut seen,
+        adjust_run: &mut adjust_run,
+        table_builder: &mut table_builder,
+        log,
+    };
+    for (pi, (ids, r)) in cmp
+        .reference
+        .case
+        .prompts
+        .iter()
+        .zip(&cmp.reference.runs)
+        .enumerate()
+    {
+        for ((&(name, class), outcome), state) in runs.iter().zip(&mut outcomes).zip(&mut states) {
+            let label = format!(
+                "{} {name} ({class:?}) prompt {pi} ({} tokens)",
+                cmp.key,
+                ids.len()
+            );
+            let at = PromptRun {
+                pi,
+                ids,
+                r,
+                name,
+                class,
+                label,
+            };
+            evaluator.run_prompt(&at, outcome, state)?;
+        }
+    }
+    if evaluator.run_emulated() {
+        for (o, state) in outcomes.iter_mut().zip(&mut states) {
+            let (shadow, check_known) = evaluator.finish_shadow(&o.name, state);
+            if evaluator.gates_on_emulation() {
+                evaluator.bind_shadow(&o.name, state, &shadow, check_known);
+            }
+            o.shadow = Some(shadow);
+        }
+    }
+    if evaluator.table_binds() {
+        evaluator.check_routing_vacuity(&outcomes);
+        evaluator.check_phase_vacuity(&outcomes);
+    }
+    evaluator.note_int8_off(&outcomes, &states);
+    let Findings {
+        failures,
+        bound_failures,
+        not_exercised,
+    } = evaluator.findings;
+    Ok(Evaluation {
+        runs: outcomes,
+        failures,
+        bound_failures,
+        not_exercised,
+    })
+}
+
+/// What one run of an evaluation keeps across the prompts, beside its [`RunOutcome`].
+#[derive(Default)]
+struct RunState {
+    /// An Int8-class run that scored no int8-activation kernel.
+    int8_off: bool,
+    /// The shadow verdict of every scored prompt while runs are emulated, `NotEmulated` ones
+    /// included, under the prompt's index.
+    shadow_prompts: Vec<(usize, ShadowVerdict)>,
+    /// Whether any prompt reported precision.
+    saw_precision: bool,
+    /// The backend's device and capability environment, for plan 23 S8 known-defect scoping.
+    run_env: Option<RunEnv>,
+    /// Under emulated gating, why the latest prompt that was not emulated was not.
+    last_not_emulated: Option<String>,
+}
+
+/// The lists of an [`Evaluation`] that say what failed and what was not exercised.
+#[derive(Default)]
+struct Findings {
+    failures: Vec<String>,
+    bound_failures: Vec<String>,
+    not_exercised: Vec<String>,
+}
+
+impl Findings {
+    /// Record a crossed bound, which is a failure too.
+    fn bound_failure(&mut self, f: String) {
+        self.bound_failures.push(f.clone());
+        self.failures.push(f);
+    }
+}
+
+/// One prompt of one run.
+struct PromptRun<'a> {
+    pi: usize,
+    ids: &'a [u32],
+    /// The CPU reference's run of the prompt.
+    r: &'a ForcedLogits,
+    name: &'a str,
+    class: PathClass,
+    /// What the logged values of this prompt and run are headed with.
+    label: String,
+}
+
+/// [`evaluate_with_emulation`]'s `seen` hook.
+type Seen<'a> = &'a mut dyn FnMut(usize, &str, &ForcedLogits, Option<&Scored>);
+/// [`evaluate_with_emulation`]'s `adjust_run` hook.
+type AdjustRun<'a> = &'a mut dyn FnMut(usize, &str, &mut ForcedLogits);
+/// [`evaluate_with_emulation`]'s `table_builder` hook.
+type TableBuilder<'a> = &'a mut dyn FnMut(&PrecisionReport) -> Result<Emulation, Refusal>;
+
+/// What the steps of one evaluation read and write.
+struct Evaluator<'a> {
+    cmp: Comparison<'a>,
+    findings: Findings,
+    seen: Seen<'a>,
+    adjust_run: AdjustRun<'a>,
+    table_builder: TableBuilder<'a>,
+    log: Log<'a>,
+}
+
+impl Evaluator<'_> {
+    /// Whether the table's rows decide the verdict.
+    fn table_binds(&self) -> bool {
+        self.cmp.gate_mode == GateMode::TableWithShadow
+    }
+
+    /// Whether the emulated reference's gate decides the verdict.
+    fn gates_on_emulation(&self) -> bool {
+        self.cmp.gate_mode == GateMode::Emulated
+    }
+
+    /// Whether runs are scored against their emulated reference too.
+    fn run_emulated(&self) -> bool {
+        self.cmp.emulated || self.gates_on_emulation()
+    }
+
+    /// Force one prompt through one run's configuration, then score, log and judge it.
+    fn run_prompt(
+        &mut self,
+        at: &PromptRun,
+        outcome: &mut RunOutcome,
+        state: &mut RunState,
+    ) -> Result<()> {
+        let PromptRun {
+            pi,
+            ids,
+            r,
+            name,
+            class,
+            ..
+        } = *at;
+        let &GpuConfig {
+            edit, reference_kv, ..
+        } = gpu_config(name)?;
+        let entry = outcome.entry;
+        let reference = self.cmp.reference;
+        let reference_run = match reference_kv {
+            None => r.clone(),
+            Some(kv) => reference.along_kv(r, kv)?,
+        };
+        let mut g = forced_with(
+            &self.cmp.test.model,
+            self.cmp.on,
+            edit,
+            reference.case.head(ids),
+            r,
+        )?;
+        (self.adjust_run)(pi, name, &mut g);
+        if let Some(line) = tail_without_boundary(name, pi, &g) {
+            self.findings.not_exercised.push(line);
+        }
+        state.int8_off |= without_int8_kernels(self.cmp.on, class, &g);
+        self.report_precision(at, &g, outcome, state);
+        self.judge_routing(at, &g, outcome)?;
+        let s = match try_score(
+            &reference_run,
+            &g,
+            entry.steady.near_tie,
+            entry.first.near_tie,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                (self.seen)(pi, name, &g, None);
+                self.findings
+                    .failures
+                    .push(format!("{name} prompt {pi}: {e}"));
+                outcome.prompts.push(None);
+                return Ok(());
+            }
+        };
+        (self.seen)(pi, name, &g, Some(&s));
+        self.judge_phases(at, &s, entry);
+        if self.run_emulated() {
+            let (emulated, shadow_verdict) = reference.emulate_and_log(
+                &at.label,
+                r,
+                &reference_run,
+                &g,
+                reference_kv,
+                &s,
+                &mut self.table_builder,
+                &mut *self.log,
+            )?;
+            if self.gates_on_emulation() {
+                self.note_not_emulated(at, &emulated, &g, state);
+            }
+            outcome.emulated.push((pi, emulated));
+            state.shadow_prompts.push((pi, shadow_verdict));
+        }
+        merge_steady(outcome, &s);
+        outcome.prompts.push(Some(s));
+        Ok(())
+    }
+
+    /// Log what the run's dispatches computed in and merge it into the run's report.
+    fn report_precision(
+        &mut self,
+        at: &PromptRun,
+        g: &ForcedLogits,
+        outcome: &mut RunOutcome,
+        state: &mut RunState,
+    ) {
+        let Some(om) = &g.precision else { return };
+        state.saw_precision = true;
+        state.run_env = Some(RunEnv::from_forced(g));
+        (self.log)(Event::Values(&format!("{}, precision:\n{om}", at.label)));
+        match &mut outcome.precision {
+            Some(m) => m.merge(om),
+            slot => *slot = Some(om.clone()),
+        }
+    }
+
+    /// Score, log and judge a routed-expert model's own selections, merged into the run's.
+    fn judge_routing(
+        &mut self,
+        at: &PromptRun,
+        g: &ForcedLogits,
+        outcome: &mut RunOutcome,
+    ) -> Result<()> {
+        let PromptRun {
+            pi, r, name, class, ..
+        } = *at;
+        let table = self.cmp.table;
+        match (outcome.entry.route_near_tie, g.routing.is_some()) {
+            (Some(near), true) => {
+                let rs = score_routing(r, g, near)
+                    .map_err(|e| anyhow!("{name} prompt {pi} routing: {e}"))?
+                    .ok_or_else(|| {
+                        anyhow!("{name} prompt {pi} routing: the reference read back none")
+                    })?;
+                (self.log)(Event::Values(&format!("{}:\n{}", at.label, rs.report())));
+                if self.table_binds() {
+                    for v in rs.violations() {
+                        self.findings
+                            .bound_failure(format!("{name} prompt {pi} routing: {v}"));
+                    }
+                }
+                match &mut outcome.routing {
+                    Some(m) => m.merge(&rs),
+                    slot => *slot = Some(rs),
+                }
+            }
+            (None, false) => {}
+            (near, _) => self.findings.failures.push(format!(
+                "{name} prompt {pi} routing: the {table} {class:?} row has {} routing near \
+                 tie and the run has {} routing",
+                if near.is_some() { "a" } else { "no" },
+                if near.is_some() { "no" } else { "a" },
+            )),
+        }
+        Ok(())
+    }
+
+    /// Log each scored phase and, where the table binds, judge it against the row.
+    fn judge_phases(&mut self, at: &PromptRun, s: &Scored, entry: &Entry) {
+        let PromptRun { pi, name, .. } = *at;
+        for (phase, ps) in s.phases() {
+            if ps.positions == 0 {
+                continue;
+            }
+            (self.log)(Event::Values(&format!(
+                "{}, {phase}:\n{}",
+                at.label,
+                ps.report()
+            )));
+            if self.table_binds() {
+                let tol = if phase == "first" {
+                    &entry.first
+                } else {
+                    &entry.steady
+                };
+                for v in tol.violations(ps) {
+                    self.findings
+                        .bound_failure(format!("{name} prompt {pi} {phase}: {v}"));
+                }
+            }
+        }
+    }
+
+    /// Under emulated gating, record a prompt that was not emulated: broken precision reports
+    /// fail, anything else was not exercised.
+    fn note_not_emulated(
+        &mut self,
+        at: &PromptRun,
+        emulated: &EmulatedOutcome,
+        g: &ForcedLogits,
+        state: &mut RunState,
+    ) {
+        let PromptRun { pi, name, .. } = *at;
+        let EmulatedOutcome::NotEmulated(why) = emulated else {
+            return;
+        };
+        state.last_not_emulated = Some(why.clone());
+        if let Some(report) = &g.precision {
+            if report.inconsistent().next().is_some() || report.untagged().next().is_some() {
+                self.findings.failures.push(format!(
+                    "{name} prompt {pi}: emulation refused on broken precision \
+                     report ({why})"
+                ));
+            } else {
+                self.findings.not_exercised.push(format!(
+                    "{name} prompt {pi}: not emulated under emulated gating \
+                     ({why})"
+                ));
+            }
+        } else {
+            self.findings.not_exercised.push(format!(
+                "{name} prompt {pi}: backend reported no precision, so emulated \
+                 gating was not exercised"
+            ));
+        }
+    }
+
+    /// The run's shadow outcome over its prompts, its known-defect lines logged, and whether
+    /// known defects were checked.
+    fn finish_shadow(&mut self, name: &str, state: &mut RunState) -> (ShadowRunOutcome, bool) {
+        let case = self.cmp.reference.case;
+        // Known-defect matching and staleness apply only when the run reported precision (so
+        // Metal `precision: None` skips Vulkan defects cleanly) and is not a deep case
+        // (`KNOWN_DEFECTS` entries are calibrated and staleness-checked on the short-prompt
+        // suite, so deep cases keep it off even when `Case::deep_emulate` is enabled).
+        let check_known = state.saw_precision && case.tail.is_none();
+        let shadow = ShadowRunOutcome::finalize_for(
+            self.cmp.table,
+            name,
+            state.run_env.as_ref(),
+            std::mem::take(&mut state.shadow_prompts),
+            case.batched_prefill,
+            check_known,
+        );
+        if let Some(lines) = shadow.format_known_defect_lines(&format!("{} {name}", self.cmp.key)) {
+            (self.log)(Event::Values(&lines));
+        }
+        (shadow, check_known)
+    }
+
+    /// Hold the run to its shadow outcome, as [`GateMode::Emulated`] does.
+    fn bind_shadow(
+        &mut self,
+        name: &str,
+        state: &RunState,
+        shadow: &ShadowRunOutcome,
+        check_known: bool,
+    ) {
+        let case = self.cmp.reference.case;
+        let deep_skipped = case.tail.is_some() && !case.deep_emulate;
+        if shadow.emulated_prompts == 0 {
+            if state.saw_precision
+                && !deep_skipped
+                && (!shadow.known_defects.unexpected_not_emulated.is_empty()
+                    || shadow.known_defects.matched_known.is_empty())
+            {
+                let why = state
+                    .last_not_emulated
+                    .as_deref()
+                    .unwrap_or("no emulated score produced");
+                self.findings.failures.push(format!(
+                    "{name}: no prompt could be emulated under emulated gating ({why})"
+                ));
+            }
+        } else {
+            let bound = if check_known {
+                &shadow.known_defects.unexpected_bound_failures
+            } else {
+                &shadow.bound_failures
+            };
+            for f in bound {
+                self.findings.bound_failure(f.clone());
+            }
+            for f in &shadow.vacuity_failures {
+                self.findings.failures.push(f.clone());
+            }
+        }
+        for s in &shadow.known_defects.stale_defects {
+            self.findings.failures.push(s.summary());
+        }
+    }
+
+    /// Fail each run whose routing check scored too few selections to mean anything.
+    fn check_routing_vacuity(&mut self, outcomes: &[RunOutcome]) {
+        for o in outcomes {
+            if let Some(rs) = o.routing.as_ref().filter(|rs| rs.scored < MIN_TOP1_SCORED) {
+                self.findings.failures.push(format!(
+                    "{} routing: only {} of {} selections clear the {:.3e} near tie (at least \
+                     {MIN_TOP1_SCORED} needed, or the routing check is vacuous)",
+                    o.name, rs.scored, rs.calls, rs.near_tie
+                ));
+            }
+        }
+    }
+
+    /// Fail each steady phase whose top-1 check scored too few positions to mean anything.
+    fn check_phase_vacuity(&mut self, outcomes: &[RunOutcome]) {
+        for o in outcomes {
+            for (phase, ps) in [("prefill", &o.prefill), ("decode", &o.decode)] {
+                // No score: every prompt's row of this run failed to score, each a failure above.
+                let Some(ps) = ps else { continue };
+                if ps.top1_scored < MIN_TOP1_SCORED {
+                    self.findings.failures.push(format!(
+                        "{} {phase}: only {} of {} positions clear the {}-nat near-tie margin \
+                         (at least {MIN_TOP1_SCORED} needed, or the top-1 check is vacuous)",
+                        o.name, ps.top1_scored, ps.positions, ps.near_tie
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Note each run that scored no int8-activation kernel.
+    fn note_int8_off(&mut self, outcomes: &[RunOutcome], states: &[RunState]) {
+        // A device or a setting that leaves a run without one int8-activation kernel scores such
+        // a configuration on the float kernels, so its Int8 row is met without one int8 kernel
+        // being scored.
+        for (o, _) in outcomes.iter().zip(states).filter(|&(_, s)| s.int8_off) {
+            self.findings.not_exercised.push(format!(
+                "{}: ran without an int8-activation kernel (the dispatch report it records, \
+                 where it records one, names none: `caps.i8_dot` off — `kernels.vulkan.i8_dot`, \
+                 or a device without the dot — or every int8 route off by tuning, `gemm.mmq` and \
+                 `mmv_mrow.enabled` and `moe.int8_experts` and `mmv_decode.enabled` and \
+                 `mmv_mw.decode_int8@dtype`), so its Int8 row scored the float kernels, not the \
+                 int8 ones",
+                o.name
+            ));
+        }
+    }
+}
+
+/// An empty [`RunOutcome`] per run, holding the row it is held to.
+fn start_outcomes(cmp: &Comparison, runs: &[(&str, PathClass)]) -> Result<Vec<RunOutcome>> {
     let mut outcomes = Vec::with_capacity(runs.len());
-    // Per run: an Int8-class run that scored no int8-activation kernel.
-    let mut int8_off = vec![false; runs.len()];
-    // Per run: shadow verdicts per prompt, whether any prompt reported precision, and the
-    // backend's device/capability environment for plan 23 S8 known-defect scoping.
-    let mut shadow_prompts: Vec<Vec<(usize, ShadowVerdict)>> = vec![Vec::new(); runs.len()];
-    let mut saw_precision = vec![false; runs.len()];
-    let mut run_env: Vec<Option<RunEnv>> = vec![None; runs.len()];
-    let mut last_not_emulated: Vec<Option<String>> = vec![None; runs.len()];
     for &(name, class) in runs {
         outcomes.push(RunOutcome {
             name: name.to_string(),
             class,
-            entry: entry(reference.case.rows(), table, class)?,
-            overridden: overridden(gpu_config(name)?, test.model.engine_config()),
+            entry: entry(cmp.reference.case.rows(), cmp.table, class)?,
+            overridden: overridden(gpu_config(name)?, cmp.test.model.engine_config()),
             prompts: Vec::new(),
             prefill: None,
             decode: None,
@@ -372,261 +803,17 @@ pub fn evaluate_with_emulation(
             shadow: None,
         });
     }
-    for (pi, (ids, r)) in reference
-        .case
-        .prompts
-        .iter()
-        .zip(&reference.runs)
-        .enumerate()
-    {
-        for (ri, &(name, class)) in runs.iter().enumerate() {
-            let &GpuConfig {
-                edit, reference_kv, ..
-            } = gpu_config(name)?;
-            let entry = outcomes[ri].entry;
-            let reference_run = match reference_kv {
-                None => r.clone(),
-                Some(kv) => reference.along_kv(r, kv)?,
-            };
-            let mut g = forced_with(&test.model, on, edit, reference.case.head(ids), r)?;
-            adjust_run(pi, name, &mut g);
-            if let Some(line) = tail_without_boundary(name, pi, &g) {
-                not_exercised.push(line);
-            }
-            int8_off[ri] |= without_int8_kernels(on, class, &g);
-            if let Some(om) = &g.precision {
-                saw_precision[ri] = true;
-                run_env[ri] = Some(RunEnv::from_forced(&g));
-                log(Event::Values(&format!(
-                    "{key} {name} ({class:?}) prompt {pi} ({} tokens), precision:\n{om}",
-                    ids.len()
-                )));
-                match &mut outcomes[ri].precision {
-                    Some(m) => m.merge(om),
-                    slot => *slot = Some(om.clone()),
-                }
-            }
-            match (entry.route_near_tie, g.routing.is_some()) {
-                (Some(near), true) => {
-                    let rs = score_routing(r, &g, near)
-                        .map_err(|e| anyhow!("{name} prompt {pi} routing: {e}"))?
-                        .ok_or_else(|| {
-                            anyhow!("{name} prompt {pi} routing: the reference read back none")
-                        })?;
-                    log(Event::Values(&format!(
-                        "{key} {name} ({class:?}) prompt {pi} ({} tokens):\n{}",
-                        ids.len(),
-                        rs.report()
-                    )));
-                    if gate_mode == GateMode::TableWithShadow {
-                        for v in rs.violations() {
-                            let f = format!("{name} prompt {pi} routing: {v}");
-                            bound_failures.push(f.clone());
-                            failures.push(f);
-                        }
-                    }
-                    match &mut outcomes[ri].routing {
-                        Some(m) => m.merge(&rs),
-                        slot => *slot = Some(rs),
-                    }
-                }
-                (None, false) => {}
-                (near, _) => failures.push(format!(
-                    "{name} prompt {pi} routing: the {table} {class:?} row has {} routing near \
-                     tie and the run has {} routing",
-                    if near.is_some() { "a" } else { "no" },
-                    if near.is_some() { "no" } else { "a" },
-                )),
-            }
-            let s = match try_score(
-                &reference_run,
-                &g,
-                entry.steady.near_tie,
-                entry.first.near_tie,
-            ) {
-                Ok(s) => s,
-                Err(e) => {
-                    seen(pi, name, &g, None);
-                    failures.push(format!("{name} prompt {pi}: {e}"));
-                    outcomes[ri].prompts.push(None);
-                    continue;
-                }
-            };
-            seen(pi, name, &g, Some(&s));
-            for (phase, ps) in s.phases() {
-                if ps.positions == 0 {
-                    continue;
-                }
-                log(Event::Values(&format!(
-                    "{key} {name} ({class:?}) prompt {pi} ({} tokens), {phase}:\n{}",
-                    ids.len(),
-                    ps.report()
-                )));
-                if gate_mode == GateMode::TableWithShadow {
-                    let tol = if phase == "first" {
-                        &entry.first
-                    } else {
-                        &entry.steady
-                    };
-                    for v in tol.violations(ps) {
-                        let f = format!("{name} prompt {pi} {phase}: {v}");
-                        bound_failures.push(f.clone());
-                        failures.push(f);
-                    }
-                }
-            }
-            if run_emulated {
-                let label = format!(
-                    "{key} {name} ({class:?}) prompt {pi} ({} tokens)",
-                    ids.len()
-                );
-                let (outcome, shadow_verdict) = reference.emulate_and_log(
-                    &label,
-                    r,
-                    &reference_run,
-                    &g,
-                    reference_kv,
-                    &s,
-                    &mut table_builder,
-                    &mut *log,
-                )?;
-                if gate_mode == GateMode::Emulated {
-                    if let EmulatedOutcome::NotEmulated(why) = &outcome {
-                        last_not_emulated[ri] = Some(why.clone());
-                        if let Some(report) = &g.precision {
-                            if report.inconsistent().next().is_some()
-                                || report.untagged().next().is_some()
-                            {
-                                failures.push(format!(
-                                    "{name} prompt {pi}: emulation refused on broken precision \
-                                     report ({why})"
-                                ));
-                            } else {
-                                not_exercised.push(format!(
-                                    "{name} prompt {pi}: not emulated under emulated gating \
-                                     ({why})"
-                                ));
-                            }
-                        } else {
-                            not_exercised.push(format!(
-                                "{name} prompt {pi}: backend reported no precision, so emulated \
-                                 gating was not exercised"
-                            ));
-                        }
-                    }
-                }
-                outcomes[ri].emulated.push((pi, outcome));
-                shadow_prompts[ri].push((pi, shadow_verdict));
-            }
-            let o = &mut outcomes[ri];
-            for (slot, ps) in [(&mut o.prefill, &s.prefill), (&mut o.decode, &s.decode)] {
-                match slot {
-                    Some(m) => m.merge(ps),
-                    None => *slot = Some(ps.clone()),
-                }
-            }
-            o.prompts.push(Some(s));
+    Ok(outcomes)
+}
+
+/// Merge one prompt's batched prefill and decode scores into the run's.
+fn merge_steady(o: &mut RunOutcome, s: &Scored) {
+    for (slot, ps) in [(&mut o.prefill, &s.prefill), (&mut o.decode, &s.decode)] {
+        match slot {
+            Some(m) => m.merge(ps),
+            None => *slot = Some(ps.clone()),
         }
     }
-    if run_emulated {
-        for (ri, o) in outcomes.iter_mut().enumerate() {
-            // Known-defect matching and staleness apply only when the run reported precision (so
-            // Metal `precision: None` skips Vulkan defects cleanly) and is not a deep case
-            // (`KNOWN_DEFECTS` entries are calibrated and staleness-checked on the short-prompt
-            // suite, so deep cases keep it off even when `Case::deep_emulate` is enabled).
-            let check_known = saw_precision[ri] && reference.case.tail.is_none();
-            let shadow = ShadowRunOutcome::finalize_for(
-                table,
-                &o.name,
-                run_env[ri].as_ref(),
-                std::mem::take(&mut shadow_prompts[ri]),
-                reference.case.batched_prefill,
-                check_known,
-            );
-            if let Some(lines) = shadow.format_known_defect_lines(&format!("{key} {}", o.name)) {
-                log(Event::Values(&lines));
-            }
-            if gate_mode == GateMode::Emulated {
-                let deep_skipped = reference.case.tail.is_some() && !reference.case.deep_emulate;
-                if shadow.emulated_prompts == 0 {
-                    if saw_precision[ri]
-                        && !deep_skipped
-                        && (!shadow.known_defects.unexpected_not_emulated.is_empty()
-                            || shadow.known_defects.matched_known.is_empty())
-                    {
-                        let why = last_not_emulated[ri]
-                            .as_deref()
-                            .unwrap_or("no emulated score produced");
-                        failures.push(format!(
-                            "{}: no prompt could be emulated under emulated gating ({why})",
-                            o.name
-                        ));
-                    }
-                } else {
-                    let bound = if check_known {
-                        &shadow.known_defects.unexpected_bound_failures
-                    } else {
-                        &shadow.bound_failures
-                    };
-                    for f in bound {
-                        bound_failures.push(f.clone());
-                        failures.push(f.clone());
-                    }
-                    for f in &shadow.vacuity_failures {
-                        failures.push(f.clone());
-                    }
-                }
-                for s in &shadow.known_defects.stale_defects {
-                    failures.push(s.summary());
-                }
-            }
-            o.shadow = Some(shadow);
-        }
-    }
-    if gate_mode == GateMode::TableWithShadow {
-        for o in &outcomes {
-            if let Some(rs) = o.routing.as_ref().filter(|rs| rs.scored < MIN_TOP1_SCORED) {
-                failures.push(format!(
-                    "{} routing: only {} of {} selections clear the {:.3e} near tie (at least \
-                     {MIN_TOP1_SCORED} needed, or the routing check is vacuous)",
-                    o.name, rs.scored, rs.calls, rs.near_tie
-                ));
-            }
-        }
-        for o in &outcomes {
-            for (phase, ps) in [("prefill", &o.prefill), ("decode", &o.decode)] {
-                // No score: every prompt's row of this run failed to score, each a failure above.
-                let Some(ps) = ps else { continue };
-                if ps.top1_scored < MIN_TOP1_SCORED {
-                    failures.push(format!(
-                        "{} {phase}: only {} of {} positions clear the {}-nat near-tie margin \
-                         (at least {MIN_TOP1_SCORED} needed, or the top-1 check is vacuous)",
-                        o.name, ps.top1_scored, ps.positions, ps.near_tie
-                    ));
-                }
-            }
-        }
-    }
-    // A device or a setting that leaves a run without one int8-activation kernel scores such a
-    // configuration on the float kernels, so its Int8 row is met without one int8 kernel being
-    // scored.
-    for (o, _) in outcomes.iter().zip(&int8_off).filter(|&(_, &off)| off) {
-        not_exercised.push(format!(
-            "{}: ran without an int8-activation kernel (the dispatch report it records, where it \
-             records one, names none: `caps.i8_dot` off — `kernels.vulkan.i8_dot`, or a device \
-             without the dot — or every int8 route off by tuning, `gemm.mmq` and \
-             `mmv_mrow.enabled` and `moe.int8_experts` and `mmv_decode.enabled` and \
-             `mmv_mw.decode_int8@dtype`), so its \
-             Int8 row scored the float kernels, not the int8 ones",
-            o.name
-        ));
-    }
-    Ok(Evaluation {
-        runs: outcomes,
-        failures,
-        bound_failures,
-        not_exercised,
-    })
 }
 
 /// What a failed emulated run is: [`EmulatedOutcome::NotEmulated`] when the table refused it

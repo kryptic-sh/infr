@@ -38,7 +38,8 @@ pub(super) fn parse_cache_records(buf: &[u8]) -> Option<Caches> {
             let logical: usize = (0..groups)
                 .map(|g| {
                     let m = &r[MASKS + g * AFFINITY..MASKS + g * AFFINITY + 8];
-                    u64::from_ne_bytes(m.try_into().expect("8 bytes")).count_ones() as usize
+                    u64::from_ne_bytes(m.try_into().expect("the range is eight bytes long"))
+                        .count_ones() as usize
                 })
                 .sum();
             if r[8] == 1 {

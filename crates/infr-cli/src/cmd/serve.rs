@@ -330,5 +330,5 @@ pub fn cmd_multi(
 }
 
 #[cfg(test)]
-#[path = "serve_tests.rs"]
+#[path = "serve/serve_tests.rs"]
 mod tests;

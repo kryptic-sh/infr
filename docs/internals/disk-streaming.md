@@ -1206,7 +1206,11 @@ quantised-activation memo is keyed by the activation only and its pooled scratch
 lives for the whole forward, so staging copies, early-submit cuts and ring
 rotations between two Linears that share `x` do not invalidate it;
 `streamed_quant_takes_the_resident_kernels` counts one quant pass per execution
-over three Linears on an evicting pool.
+over three Linears on an evicting pool. The K-quant GEMVs (`gemv.kq_warp`,
+`gemv.kq_fma`) read the weight by address, so a streamed decode row or MTP
+verify batch takes the one its resident twin takes. No counter sees them, so
+`streamed_quant_takes_the_fp32_k_quant_gemvs` turns each on and asserts the
+dispatched kernel by name.
 
 Observable: `VulkanBackend::i8cm_kq_counts` and the new `linear_tier_counts`
 (multi-row int8 and dequant GEMVs, dp4a K-quant GEMMs), asserted equal between a

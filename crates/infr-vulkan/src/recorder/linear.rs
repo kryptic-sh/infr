@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// A resident weight's address, for the buffer forms of the K-quant GEMVs.
+fn kq_weight_addr(w: &dyn Buffer) -> u64 {
+    w.device_addr()
+        .expect("resident-BDA weight: a K-quant GEMV requires a u64 BDA device address")
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// `y[rows,out] = x[rows,in] · Wᵀ` (W stored `[out,in]`). Resident-BDA route: `w.device_addr()`
@@ -416,8 +422,26 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
+        let addr = kq_weight_addr(w);
+        self.linear_kq_fma_at(dtype, addr, w_base, x, residual, y, in_f, out_f);
+    }
+
+    /// [`Self::linear_kq_fma`] on a weight at the 64-bit address `arena_addr`: a resident
+    /// weight's BDA, or a streamed slot's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_kq_fma_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        x: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
         let nr = self.kq_fma_gemv_rows(in_f, out_f);
-        self.linear_kq_fma_nr(dtype, w, w_base, x, residual, y, in_f, out_f, nr);
+        self.linear_kq_fma_nr_at(dtype, arena_addr, w_base, x, residual, y, in_f, out_f, nr);
     }
 
     /// Rows per workgroup for [`Self::linear_kq_fma`] on this device: the rule in `choose`'s
@@ -445,9 +469,24 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
-        let arena_addr = w
-            .device_addr()
-            .expect("resident-BDA weight: linear_kq_fma requires a u64 BDA device address");
+        let addr = kq_weight_addr(w);
+        self.linear_kq_fma_nr_at(dtype, addr, w_base, x, residual, y, in_f, out_f, nr);
+    }
+
+    /// [`Self::linear_kq_fma_nr`] on a weight at the 64-bit address `arena_addr`.
+    #[allow(clippy::too_many_arguments)]
+    fn linear_kq_fma_nr_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        x: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        nr: usize,
+    ) {
         let (name, spv) = crate::gemm::native_gemv_kq_fma_spv(dtype, residual.is_some(), nr)
             .expect("linear_kq_fma: dtype/nr gated by native_gemv_kq_fma_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
@@ -491,8 +530,25 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
+        let addr = kq_weight_addr(w);
+        self.linear_kq_fma_mrow_at(dtype, addr, w_base, x, y, rows, in_f, out_f);
+    }
+
+    /// [`Self::linear_kq_fma_mrow`] on a weight at the 64-bit address `arena_addr`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_kq_fma_mrow_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
         let nr = self.kq_fma_gemv_rows(in_f, out_f);
-        self.linear_kq_fma_mrow_nr(dtype, w, w_base, x, y, rows, in_f, out_f, nr);
+        self.linear_kq_fma_mrow_nr_at(dtype, arena_addr, w_base, x, y, rows, in_f, out_f, nr);
     }
 
     /// [`Self::linear_kq_fma_mrow`] at an explicit `nr` (4 or 8) output columns per workgroup.
@@ -509,9 +565,24 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
-        let arena_addr = w
-            .device_addr()
-            .expect("resident-BDA weight: linear_kq_fma_mrow requires a u64 BDA device address");
+        let addr = kq_weight_addr(w);
+        self.linear_kq_fma_mrow_nr_at(dtype, addr, w_base, x, y, rows, in_f, out_f, nr);
+    }
+
+    /// [`Self::linear_kq_fma_mrow_nr`] on a weight at the 64-bit address `arena_addr`.
+    #[allow(clippy::too_many_arguments)]
+    fn linear_kq_fma_mrow_nr_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        nr: usize,
+    ) {
         let (name, spv) = crate::gemm::native_gemv_kq_fma_mrow_spv(dtype, nr)
             .expect("linear_kq_fma_mrow: dtype/nr gated by native_gemv_kq_fma_mrow_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
@@ -562,8 +633,36 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        let nr = self.tuning().gemv_kq_warp_rows;
-        self.linear_kq_warp_nr(dtype, w, w_base, x, residual, y, in_f, out_f, nr);
+        let addr = kq_weight_addr(w);
+        self.linear_kq_warp_at(dtype, addr, w_base, x, residual, y, in_f, out_f);
+    }
+
+    /// [`Self::linear_kq_warp`] on a weight at the 64-bit address `arena_addr`: a resident
+    /// weight's BDA, or a streamed slot's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_kq_warp_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        x: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        self.kq_warp_decode(
+            dtype,
+            crate::gemm::KqWarpAct::F32,
+            arena_addr,
+            w_base,
+            &[x],
+            residual,
+            y,
+            in_f,
+            out_f,
+            self.tuning().gemv_kq_warp_rows,
+        );
     }
 
     /// [`Self::linear_kq_warp`] at an explicit `nr` (2 or 4) rows per workgroup.
@@ -583,7 +682,7 @@ impl<'a> Recorder<'a> {
         self.kq_warp_decode(
             dtype,
             crate::gemm::KqWarpAct::F32,
-            w,
+            kq_weight_addr(w),
             w_base,
             &[x],
             residual,
@@ -609,8 +708,36 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        let nr = self.tuning().gemv_kq_warp_rows;
-        self.linear_exp_kq_warp_i8_nr(dtype, w, w_base, qa, dact, residual, y, in_f, out_f, nr);
+        let addr = kq_weight_addr(w);
+        self.linear_exp_kq_warp_i8_at(dtype, addr, w_base, qa, dact, residual, y, in_f, out_f);
+    }
+
+    /// [`Self::linear_exp_kq_warp_i8`] on a weight at the 64-bit address `arena_addr`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_exp_kq_warp_i8_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        self.kq_warp_decode(
+            dtype,
+            crate::gemm::KqWarpAct::ExpInt8,
+            arena_addr,
+            w_base,
+            &[qa, dact],
+            residual,
+            y,
+            in_f,
+            out_f,
+            self.tuning().gemv_kq_warp_rows,
+        );
     }
 
     /// [`Self::linear_exp_kq_warp_i8`] at an explicit `nr` (2 or 4) rows per workgroup.
@@ -631,7 +758,7 @@ impl<'a> Recorder<'a> {
         self.kq_warp_decode(
             dtype,
             crate::gemm::KqWarpAct::ExpInt8,
-            w,
+            kq_weight_addr(w),
             w_base,
             &[qa, dact],
             residual,
@@ -649,7 +776,7 @@ impl<'a> Recorder<'a> {
         &self,
         dtype: infr_core::DType,
         act: crate::gemm::KqWarpAct,
-        w: &dyn Buffer,
+        arena_addr: u64,
         w_base: usize,
         acts: &[&dyn Buffer],
         residual: Option<&dyn Buffer>,
@@ -658,9 +785,6 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
-        let arena_addr = w
-            .device_addr()
-            .expect("resident-BDA weight: linear_kq_warp requires a u64 BDA device address");
         let (name, spv) = crate::gemm::native_gemv_kq_warp_spv(dtype, act, residual.is_some(), nr)
             .expect("linear_kq_warp: dtype/act/nr gated by native_gemv_kq_warp_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
@@ -684,13 +808,14 @@ impl<'a> Recorder<'a> {
 
     /// Multi-row MTP-verify twin of [`Self::linear_kq_warp`] (`native_gemv_kq_warp_mrow.comp`):
     /// `y = x·Wᵀ` for `rows` input rows, MR=4 rows per workgroup sharing each superblock's
-    /// weight-word load. Bit-identical row-for-row to [`Self::linear_kq_warp`] at the same `nr`.
-    /// Q4_K/Q6_K, `in_f % 256 == 0`, `w_base % 256 == 0`.
+    /// weight-word load, over the weight at the 64-bit address `arena_addr`. Bit-identical
+    /// row-for-row to [`Self::linear_kq_warp`] at the same `nr`. Q4_K/Q6_K, `in_f % 256 == 0`,
+    /// `w_base % 256 == 0`.
     #[allow(clippy::too_many_arguments)]
-    pub fn linear_kq_warp_mrow(
+    pub fn linear_kq_warp_mrow_at(
         &self,
         dtype: infr_core::DType,
-        w: &dyn Buffer,
+        arena_addr: u64,
         w_base: usize,
         x: &dyn Buffer,
         y: &dyn Buffer,
@@ -698,11 +823,21 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        let nr = self.tuning().gemv_kq_warp_rows;
-        self.linear_kq_warp_mrow_nr(dtype, w, w_base, x, y, rows, in_f, out_f, nr);
+        self.kq_warp_mrow(
+            dtype,
+            crate::gemm::KqWarpAct::F32,
+            arena_addr,
+            w_base,
+            &[x],
+            y,
+            rows,
+            in_f,
+            out_f,
+            self.tuning().gemv_kq_warp_rows,
+        );
     }
 
-    /// [`Self::linear_kq_warp_mrow`] at an explicit `nr` (2 or 4) output columns per workgroup.
+    /// [`Self::linear_kq_warp_mrow_at`] at an explicit `nr` (2 or 4) output columns per workgroup.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_kq_warp_mrow_nr(
         &self,
@@ -719,7 +854,7 @@ impl<'a> Recorder<'a> {
         self.kq_warp_mrow(
             dtype,
             crate::gemm::KqWarpAct::F32,
-            w,
+            kq_weight_addr(w),
             w_base,
             &[x],
             y,
@@ -730,13 +865,13 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::linear_kq_warp_mrow`] on quant_q8's int8 activations of `rows` rows (`qa`, `dact`),
-    /// bit-identical row for row to [`Self::linear_exp_kq_warp_i8`] at the same `nr`.
+    /// [`Self::linear_kq_warp_mrow_at`] on quant_q8's int8 activations of `rows` rows (`qa`,
+    /// `dact`), bit-identical row for row to [`Self::linear_exp_kq_warp_i8`] at the same `nr`.
     #[allow(clippy::too_many_arguments)]
-    pub fn linear_exp_kq_warp_mrow_i8(
+    pub fn linear_exp_kq_warp_mrow_i8_at(
         &self,
         dtype: infr_core::DType,
-        w: &dyn Buffer,
+        arena_addr: u64,
         w_base: usize,
         qa: &dyn Buffer,
         dact: &dyn Buffer,
@@ -745,11 +880,21 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        let nr = self.tuning().gemv_kq_warp_rows;
-        self.linear_exp_kq_warp_mrow_i8_nr(dtype, w, w_base, qa, dact, y, rows, in_f, out_f, nr);
+        self.kq_warp_mrow(
+            dtype,
+            crate::gemm::KqWarpAct::ExpInt8,
+            arena_addr,
+            w_base,
+            &[qa, dact],
+            y,
+            rows,
+            in_f,
+            out_f,
+            self.tuning().gemv_kq_warp_rows,
+        );
     }
 
-    /// [`Self::linear_exp_kq_warp_mrow_i8`] at an explicit `nr` (2 or 4) output columns per
+    /// [`Self::linear_exp_kq_warp_mrow_i8_at`] at an explicit `nr` (2 or 4) output columns per
     /// workgroup.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_exp_kq_warp_mrow_i8_nr(
@@ -768,7 +913,7 @@ impl<'a> Recorder<'a> {
         self.kq_warp_mrow(
             dtype,
             crate::gemm::KqWarpAct::ExpInt8,
-            w,
+            kq_weight_addr(w),
             w_base,
             &[qa, dact],
             y,
@@ -786,7 +931,7 @@ impl<'a> Recorder<'a> {
         &self,
         dtype: infr_core::DType,
         act: crate::gemm::KqWarpAct,
-        w: &dyn Buffer,
+        arena_addr: u64,
         w_base: usize,
         acts: &[&dyn Buffer],
         y: &dyn Buffer,
@@ -795,9 +940,6 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: usize,
     ) {
-        let arena_addr = w
-            .device_addr()
-            .expect("resident-BDA weight: linear_kq_warp_mrow requires a u64 BDA device address");
         let (name, spv) = crate::gemm::native_gemv_kq_warp_mrow_spv(dtype, act, nr)
             .expect("linear_kq_warp_mrow: dtype/act/nr gated by native_gemv_kq_warp_mrow_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));

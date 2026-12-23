@@ -23,6 +23,10 @@
 //! (`i8cm_kq_counts`, `linear_tier_counts`) and requires the same counts, the same output bits,
 //! and the int8 or multi-row tier this device has to have run.
 //!
+//! `streamed_quant_takes_the_fp32_k_quant_gemvs` turns the K-quant GEMVs (`gemv.kq_warp`,
+//! `gemv.kq_fma`) on explicitly and runs decode and MTP verify batches the same way, requiring
+//! the streamed run to have dispatched the GEMV by name: no counter sees these.
+//!
 //! Which device each test needs (select it with `INFR_DEV`; on any other device a test prints
 //! `skip:` and passes):
 //!
@@ -33,6 +37,8 @@
 //!  • `streamed_breaching_weight_keeps_the_gemv`: any device except one with f16 coopmat and no
 //!    int8 dot (there no streamed shape routes to a non-warp tiled GEMM).
 //!  • `streamed_quant_takes_the_resident_kernels`: any device.
+//!  • `streamed_quant_takes_the_fp32_k_quant_gemvs`: any device; its int8-activation
+//!    configuration needs int8 dot.
 //!
 //! All assume the default kernel config otherwise (no `INFR_NO_MMQ_FALLBACK`, `gemm.mmq=false`
 //! or `INFR_NO_GEMM_WARP`).
@@ -293,14 +299,17 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
 
 /// Whether this backend's non-coopmat tier runs two activation codes (`gemm.mmq_lo@<format>`).
 fn two_codes(be: &VulkanBackend, format: &str) -> bool {
-    let key = format!("gemm.mmq_lo@{format}");
-    let p = be
-        .tuning_report()
+    tuned(be, &format!("gemm.mmq_lo@{format}")) == "true"
+}
+
+/// The value the tuning parameter `key` resolved to on this backend's device.
+fn tuned<'a>(be: &'a VulkanBackend, key: &str) -> &'a str {
+    &be.tuning_report()
         .params
         .iter()
         .find(|p| p.key == key)
-        .unwrap_or_else(|| panic!("{key} in the tuning report"));
-    p.value == "true"
+        .unwrap_or_else(|| panic!("{key} in the tuning report"))
+        .value
 }
 
 /// The non-coopmat tier's Q8_0 GEMM: the tile that reads both activation codes when
@@ -449,6 +458,8 @@ struct RouteCase {
     out_f: usize,
     /// Weight rows above the `out_f` the op reads, skipped by `w_off`.
     skip_rows: usize,
+    /// The graph is an MTP verify batch (`Graph::mtp_verify`).
+    verify: bool,
 }
 
 /// Weights per graph, one Linear each, all reading the same activation: more than
@@ -491,6 +502,7 @@ fn route_run(
 ) -> (Vec<Vec<f32>>, Counts) {
     let rows = c.skip_rows + c.out_f;
     let mut g = Graph::new();
+    g.mtp_verify = c.verify;
     let xi = g.input(TensorDesc::new(vec![c.m, c.in_f], DType::F32));
     let mut ids = Vec::new();
     for _ in ws {
@@ -573,13 +585,14 @@ fn stream_route_weights(be: &VulkanBackend, dt: DType, blocks: &[Vec<u8>]) -> Ve
         .collect()
 }
 
-/// Run `c` streamed and resident; require the same kernel counts, the same output bits, and
-/// outputs within the int8-activation bound of the host oracle. Returns the counts.
-fn route_check(c: &RouteCase) -> Counts {
-    let be = VulkanBackend::new().expect("Vulkan device");
+/// Run `c` streamed and resident on `be`, which has no dense streaming session yet; require the
+/// same kernel counts, the same output bits, outputs within the int8-activation bound of the host
+/// oracle, and that the streamed run built a kernel starting with each of `kernels`. Returns the
+/// counts.
+fn route_check(be: VulkanBackend, c: &RouteCase, kernels: &[&str]) -> Counts {
     let label = format!(
-        "{:?} m={} in_f={} out_f={} w_off_rows={}",
-        c.dt, c.m, c.in_f, c.out_f, c.skip_rows
+        "{:?} m={} in_f={} out_f={} w_off_rows={} verify={}",
+        c.dt, c.m, c.in_f, c.out_f, c.skip_rows, c.verify
     );
     let rows = c.skip_rows + c.out_f;
     let blocks: Vec<Vec<u8>> = (0..ROUTE_BLOCKS)
@@ -607,6 +620,14 @@ fn route_check(c: &RouteCase) -> Counts {
         .dense_pager_totals()
         .expect("a dense streaming session is installed");
     println!("{label}: streamed {streamed_counts:?}, {totals:?}");
+    // Before the resident run, which would build the same kernels on this backend.
+    let built = be.built_kernel_names();
+    for kernel in kernels {
+        assert!(
+            built.iter().any(|n| n.starts_with(kernel)),
+            "{label}: the streamed run did not dispatch `{kernel}` (built {built:?})"
+        );
+    }
     assert!(
         totals.vram.evictions > 0 && totals.vram.misses > ROUTE_BLOCKS as u64,
         "{label}: blocks must be staged again, evicting others, before their dispatch ({totals:?})"
@@ -669,37 +690,48 @@ fn streamed_quant_takes_the_resident_kernels() {
     };
     let caps = be.capabilities();
     let int8_coopmat = be.int8_coopmat_prefill();
+    let dp4a_kq = tuned(&be, "gemm.dp4a_kq") == "true";
+    let dp4a_kq_min_rows: usize = tuned(&be, "gemm.dp4a_kq_min_rows")
+        .parse()
+        .expect("gemm.dp4a_kq_min_rows is a row count");
     drop(be);
+    let new_be = || VulkanBackend::new().expect("Vulkan device");
 
     // Decode: no tier counter, so the bits are the check.
-    route_check(&RouteCase {
+    let decode = RouteCase {
         dt: DType::Q4K,
         m: 1,
         in_f: 1024,
         out_f: 512,
         skip_rows: 64,
-    });
+        verify: false,
+    };
+    route_check(new_be(), &decode, &[]);
 
     // The multi-row band: the dequant multi-row GEMV for a small weight, the int8 one where its
     // weight-size and int8-dot gates pass.
-    let (_, small) = route_check(&RouteCase {
+    let small_case = RouteCase {
         dt: DType::Q4K,
         m: 4,
         in_f: 256,
         out_f: 192,
         skip_rows: 64,
-    });
+        verify: false,
+    };
+    let (_, small) = route_check(new_be(), &small_case, &[]);
     assert!(
         small.mrow_dequant > 0 || small.mrow_int8 > 0,
         "the m=4 Linears took no multi-row GEMV ({small:?})"
     );
-    let (_, wide) = route_check(&RouteCase {
+    let wide_case = RouteCase {
         dt: DType::Q4K,
         m: 6,
         in_f: 2048,
         out_f: 4096,
         skip_rows: 0,
-    });
+        verify: false,
+    };
+    let (_, wide) = route_check(new_be(), &wide_case, &[]);
     if caps.i8_dot {
         assert!(
             wide.mrow_int8 > 0,
@@ -710,13 +742,27 @@ fn streamed_quant_takes_the_resident_kernels() {
     // A prefill chunk: the int8 coopmat GEMM, or the dp4a K-quant GEMM without f16 coopmat.
     let gemms = (ROUTE_BLOCKS * ROUTE_PASSES) as u64;
     for dt in [DType::Q4K, DType::Q6K] {
-        let (kq, tier) = route_check(&RouteCase {
+        let chunk = RouteCase {
             dt,
             m: 200,
             in_f: 1024,
             out_f: 512,
             skip_rows: 64,
-        });
+            verify: false,
+        };
+        // Where the dp4a K-quant GEMM is this device's prefill, a tuning row may turn it off,
+        // or raise its row floor past this chunk; a per-dtype mmq tile (wide or 64x64) takes the
+        // Linears then. Both are named, since no counter sees the mmq tiles.
+        let format = if dt == DType::Q4K { "q4k" } else { "q6k" };
+        let dp4a_device = !int8_coopmat && !caps.f16_coopmat() && caps.i8_dot;
+        let selected = dp4a_kq && chunk.m > dp4a_kq_min_rows;
+        let kernel = if selected {
+            format!("native_gemm_dp4a_{format}")
+        } else {
+            "native_gemm_mmq_".to_string()
+        };
+        let kernels: &[&str] = if dp4a_device { &[&kernel] } else { &[] };
+        let (kq, tier) = route_check(new_be(), &chunk, kernels);
         if int8_coopmat {
             assert_eq!(
                 (kq.medium_tile + kq.large_tile, kq.quant_passes),
@@ -724,13 +770,107 @@ fn streamed_quant_takes_the_resident_kernels() {
                 "{dt:?}: every Linear takes the int8 coopmat GEMM, quantising the shared \
                  activation once per execution"
             );
-        } else if !caps.f16_coopmat() && caps.i8_dot {
+        } else if dp4a_device {
             assert_eq!(
-                tier.dp4a_kq, gemms,
-                "{dt:?}: every Linear takes the dp4a K-quant GEMM"
+                tier.dp4a_kq,
+                if selected { gemms } else { 0 },
+                "{dt:?}: every Linear takes the dp4a K-quant GEMM exactly where the device's \
+                 tuning selects it (selected: {selected})"
             );
         } else {
             eprintln!("{dt:?}: no int8 prefill GEMM on this device — counts compared only");
+        }
+    }
+}
+
+/// The K-quant GEMVs read the weight by 64-bit address, so a streamed Linear takes the one its
+/// resident twin takes, decode and MTP verify alike; a streamed weight that skipped them ran an
+/// int8 GEMV and decoded less accurately than a resident one. Each tier is turned on explicitly,
+/// so the test means the same whatever the device's tuning rows say. Every case runs on a backend
+/// of its own, so the kernel names it asserts were built by that case. The weight starts one row
+/// into its tensor, the last workgroup's tail rows are clamped at every rows-per-workgroup
+/// build, and the pool's slots sit at multiples of a stride that is only 4-byte aligned for
+/// Q6_K.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn streamed_quant_takes_the_fp32_k_quant_gemvs() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let i8_dot = be.capabilities().i8_dot;
+    drop(be);
+
+    const GEMV_IN_F: usize = 768;
+    const GEMV_OUT_F: usize = 189;
+    const GEMV_SKIP_ROWS: usize = 1;
+    for nr in [2, 4, 8] {
+        assert_ne!(
+            GEMV_OUT_F % nr,
+            0,
+            "no clamped tail row at {nr} rows a workgroup"
+        );
+    }
+    let q6k = infr_testkit::synth_weight(DType::Q6K, (GEMV_SKIP_ROWS + GEMV_OUT_F) * GEMV_IN_F, 0);
+    assert_eq!(
+        infr_vulkan::linear::dense_stream_slot_stride(DType::Q6K, q6k.len()) % 16,
+        4,
+        "the Q6_K slots after the first must be only 4-byte aligned"
+    );
+
+    /// The settings of one tier, and the stems of its decode and verify kernels; the format is
+    /// the stem's suffix.
+    struct Tier {
+        pins: &'static [(&'static str, &'static str)],
+        decode: &'static str,
+        verify: &'static str,
+    }
+    let mut tiers = vec![
+        Tier {
+            pins: &[("gemv.kq_warp", "true"), ("gemv.kq_warp_act", "f32")],
+            decode: "native_gemv_kq_warp",
+            verify: "native_gemv_kq_warp_mrow",
+        },
+        Tier {
+            pins: &[("gemv.kq_warp", "false"), ("gemv.kq_fma", "true")],
+            decode: "native_gemv_kq_fma",
+            verify: "native_gemv_kq_fma_mrow",
+        },
+    ];
+    if i8_dot {
+        tiers.push(Tier {
+            pins: &[
+                ("gemv.kq_warp", "true"),
+                ("gemv.kq_warp_act", "exp_int8"),
+                ("mmv_mw.decode_int8@q4_k", "true"),
+                ("mmv_mw.decode_int8@q6_k", "true"),
+            ],
+            decode: "exp_native_gemv_kq_warp_i8",
+            verify: "exp_native_gemv_kq_warp_mrow_i8",
+        });
+    } else {
+        eprintln!("no int8 dot: the int8-activation GEMVs are not checked");
+    }
+
+    for tier in &tiers {
+        for (dt, format) in [(DType::Q4K, "q4k"), (DType::Q6K, "q6k")] {
+            for m in [1, 2, 3, 4, 5, 6, 7, 8, 16] {
+                let mut cfg = infr_testkit::env_device_config();
+                for (key, value) in tier.pins {
+                    cfg.kernels.vulkan.tune.pin(key, value);
+                }
+                let be = VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device");
+                let c = RouteCase {
+                    dt,
+                    m,
+                    in_f: GEMV_IN_F,
+                    out_f: GEMV_OUT_F,
+                    skip_rows: GEMV_SKIP_ROWS,
+                    verify: m > 1,
+                };
+                let stem = if m == 1 { tier.decode } else { tier.verify };
+                route_check(be, &c, &[&format!("{stem}_{format}")]);
+            }
         }
     }
 }
@@ -753,6 +893,7 @@ fn breaching_weight_in_the_multi_row_band_takes_the_gemv() {
         in_f: 256,
         out_f: 192,
         skip_rows: 0,
+        verify: false,
     };
     let mut cfg = infr_testkit::env_device_config();
     cfg.kernels.vulkan.bda_chunk_elems = Some((c.out_f * c.in_f) as u64);

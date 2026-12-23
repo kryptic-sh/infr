@@ -1,0 +1,261 @@
+//! The `Recorder`'s MLA, lightning indexer and compressor ops: `mla`, the indexer and its top-k
+//! mask, the row gather and the pooled compress.
+
+use super::*;
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<'a> Recorder<'a> {
+    /// MLA attention (DeepSeek V2/V3 absorbed form). One workgroup per (token, head) — the dispatch
+    /// below is `rows * n_head` groups — and that group's 128 lanes cooperate on the one head's
+    /// math. The KV cache holds ONE row per token (key_length = kv_lora_rank + qk_rope_dim wide).
+    ///
+    /// The kernel's `sq`/`sv` shared arrays are fixed-size; the caller must have checked the dims
+    /// against `MLA_MAX_KEY_LEN` / `MLA_MAX_KV_LORA_RANK` in `adapter/lower/attention.rs` (the
+    /// `Op::Mla` arm there does) — a wider latent overruns shared memory here with no diagnostic.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mla(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        wk_b: &dyn Buffer,
+        wv_b: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        q_head_dim: u32,
+        kv_lora_rank: u32,
+        qk_nope_dim: u32,
+        qk_rope_dim: u32,
+        v_head_dim: u32,
+        scale: f32,
+        pos: u32,
+        mask_type: u32,
+        window: u32,
+        theta: f32,
+        // The internal q_pe rope's per-pair frequencies (`qk_rope_dim/2` floats):
+        // `VulkanBackend::rope_freq_table` for `theta` and `qk_rope_dim`.
+        freqs: &dyn Buffer,
+        cache_cap_rows: u32,
+        // `AttnMask::Canvas { lo }`'s lower bound. Read by the shader on `mask_type == 2` only;
+        // pass 0 for the causal and sliding-window masks, which derive their own `lo`.
+        canvas_lo: u32,
+        // YaRN per-pair frequency divisors for the internal q_pe rope (`qk_rope_dim/2` floats) —
+        // selects the `-DFREQ_FACTORS` kernel build (a compile-time presence; the plain `mla`
+        // build has no ff binding).
+        freq_factors: Option<&dyn Buffer>,
+        // deepseek32's additive `[rows, kv_len]` top-k score mask — selects the `-DKEY_BIAS`
+        // build. Independent of `freq_factors`, hence the four kernels. Both optional reads bind
+        // BEFORE `dst`, which must stay the trailing (hazard-tracked write) binding.
+        key_bias: Option<&dyn Buffer>,
+    ) {
+        let mut push = [0u8; 60];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&q_head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&kv_lora_rank.to_ne_bytes());
+        push[20..24].copy_from_slice(&qk_nope_dim.to_ne_bytes());
+        push[24..28].copy_from_slice(&qk_rope_dim.to_ne_bytes());
+        push[28..32].copy_from_slice(&v_head_dim.to_ne_bytes());
+        push[32..36].copy_from_slice(&scale.to_ne_bytes());
+        push[36..40].copy_from_slice(&pos.to_ne_bytes());
+        push[40..44].copy_from_slice(&mask_type.to_ne_bytes());
+        push[44..48].copy_from_slice(&window.to_ne_bytes());
+        push[48..52].copy_from_slice(&theta.to_ne_bytes());
+        push[52..56].copy_from_slice(&cache_cap_rows.to_ne_bytes());
+        push[56..60].copy_from_slice(&canvas_lo.to_ne_bytes());
+        // The optional reads bind BEFORE dst: the hazard tracker treats the trailing `n_out`
+        // bindings as writes, and `dst` must be the tracked one — binding ff/kbias last would mark
+        // read-only buffers as written and leave `dst` untracked (no barrier before the
+        // wo-projection read → nondeterminism).
+        let mut bufs = vec![
+            Self::vkb(q),
+            Self::vkb(k_cache),
+            Self::vkb(wk_b),
+            Self::vkb(wv_b),
+            Self::vkb(freqs),
+        ];
+        bufs.extend(freq_factors.map(Self::vkb));
+        bufs.extend(key_bias.map(Self::vkb));
+        bufs.push(Self::vkb(dst));
+        let sg = crate::gemm::mla_sg_tier(self.be.tuning(), self.be.caps());
+        let (name, spv) = crate::gemm::mla_kernel(sg, freq_factors.is_some(), key_bias.is_some());
+        // The `-DMLA_SG` builds read `gl_SubgroupID` and index a `MLA_NSG`-wide shared array, both
+        // sized from the pinned width — so they go through `kernel_sg`, which sets
+        // `requiredSubgroupSize` AND `REQUIRE_FULL_SUBGROUPS`. The scalar builds need neither and
+        // keep the unpinned pipeline they have always had.
+        let k = if sg {
+            self.be
+                .kernel_sg(name, spv, bufs.len(), 60, crate::gemm::MLA_SG_WIDTH)
+        } else {
+            self.be.kernel(name, spv, bufs.len(), 60)
+        };
+        self.math(om::ATTN_F32_Q);
+        self.dispatch_wide(k, &bufs, 1, &push, rows * n_head);
+    }
+
+    /// Expand `Op::LightningIndexer`'s `[rows, top_k]` key indices into the additive `[rows,
+    /// kv_len]` f32 score mask `Recorder::mla`'s `key_bias` adds (`topk_mask.comp`,
+    /// `Op::TopkMask`): one workgroup per query row, `-inf` fill then a scatter of `0.0`.
+    pub fn topk_mask(
+        &self,
+        idx: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        top_k: u32,
+    ) {
+        let k = self
+            .be
+            .kernel("topk_mask", crate::gemm::topk_mask_spv(), 2, 12);
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        push[8..12].copy_from_slice(&top_k.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(k, &[Self::vkb(idx), Self::vkb(dst)], 1, &push, rows);
+    }
+
+    /// DeepSeek V3.2 lightning indexer (`lightning_indexer.comp`, `Op::LightningIndexer`): scores
+    /// every cached key against the row's indexer heads and writes the top-`top_k` key indices.
+    /// One workgroup per query row — the dispatch below is `rows` groups, and each group's 256
+    /// lanes split the KEY axis.
+    ///
+    /// `scores` is caller-provided scratch of at least `rows * kv_len` f32s; the kernel fills it
+    /// (phase 1) and reads it back (phase 2), so it must not alias anything else live. It is
+    /// counted as a written binding alongside `dst` so the hazard tracker barriers it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lightning_indexer(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        w: &dyn Buffer,
+        scores: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        head_dim: u32,
+        top_k: u32,
+        scale: f32,
+        pos: u32,
+        block_ratio: u32,
+    ) {
+        let k = self.be.kernel(
+            "lightning_indexer",
+            crate::gemm::lightning_indexer_spv(),
+            5,
+            32,
+        );
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&top_k.to_ne_bytes());
+        push[20..24].copy_from_slice(&scale.to_ne_bytes());
+        push[24..28].copy_from_slice(&pos.to_ne_bytes());
+        push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(w),
+                Self::vkb(scores),
+                Self::vkb(dst),
+            ],
+            2, // scores + dst are both written
+            &push,
+            rows,
+        );
+    }
+
+    /// DeepSeek V4 compressor source gather (`gather_rows.comp`, `Op::GatherRows`): f32 rows by
+    /// i32 index, `n` columns from `src_col`, into the grouped destination rows the op's doc
+    /// defines. One thread per output element. `n_src` is the source's logical row count; an index
+    /// at or past it, or a negative one, writes `fill`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gather_rows(
+        &self,
+        src: &dyn Buffer,
+        idx: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        idx_off: u32,
+        src_stride: u32,
+        src_col: u32,
+        n: u32,
+        group: u32,
+        dst_group_stride: u32,
+        dst_row_off: u32,
+        n_src: u32,
+        fill: f32,
+    ) {
+        let total = rows * n;
+        let k = self
+            .be
+            .kernel("gather_rows", crate::gemm::gather_rows_spv(), 3, 40);
+        let mut push = [0u8; 40];
+        for (i, v) in [
+            rows,
+            idx_off,
+            src_stride,
+            src_col,
+            n,
+            group,
+            dst_group_stride,
+            dst_row_off,
+            n_src,
+            fill.to_bits(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            push[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+        }
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(idx), Self::vkb(dst)],
+            1,
+            &push,
+            total.div_ceil(64),
+        );
+    }
+
+    /// DeepSeek V4 compressor pooling (`compress_pool.comp`, `Op::CompressPool`): per channel,
+    /// softmax `scores` over the `window` axis and average `values` under it. One thread per
+    /// output element (`blocks * n_embd`), each walking its own window.
+    pub fn compress_pool(
+        &self,
+        values: &dyn Buffer,
+        scores: &dyn Buffer,
+        dst: &dyn Buffer,
+        blocks: u32,
+        window: u32,
+        n_embd: u32,
+    ) {
+        let total = blocks * n_embd;
+        let k = self
+            .be
+            .kernel("compress_pool", crate::gemm::compress_pool_spv(), 3, 12);
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&window.to_ne_bytes());
+        push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
+        push[8..12].copy_from_slice(&total.to_ne_bytes());
+        // `dispatch_wide`, not `dispatch`: one thread per output element puts `blocks*n_embd`
+        // over `MAX_GROUP_COUNT_X` on a real V4 context (a CSA layer's block count is
+        // `ceil(n_ctx/4)`), and the shader recovers the flat index across the 2-D split.
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(values), Self::vkb(scores), Self::vkb(dst)],
+            1,
+            &push,
+            total.div_ceil(64),
+        );
+    }
+}

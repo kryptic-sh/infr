@@ -22,6 +22,10 @@ use super::ops::ComputeKernel;
 use super::{as_vk_buf, be, Backing, VkBuffer, VulkanBackend};
 
 mod attention;
+mod attention_kv_store;
+mod attention_mla;
+mod attention_prefill;
+mod attention_split;
 mod choose;
 #[cfg(test)]
 mod chunk_math_tests;

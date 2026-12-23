@@ -79,9 +79,9 @@ family.
 
 ## 5. Build the graph (and, if needed, a new op)
 
-The layer graph is assembled in `crates/infr-llama/src/seam/runner.rs`, with
-each mixer's ops in a module of its own under `seam/runner/`. Prefer composing
-existing `Op`s. If the family genuinely needs a new one:
+The layer graph is assembled in `crates/infr-llama/src/seam/runner/build.rs`,
+with each mixer's ops in a module of its own under `seam/runner/`. Prefer
+composing existing `Op`s. If the family genuinely needs a new one:
 
 1. add the variant to `Op` in `crates/infr-core/src/graph/op.rs`, and make sure
    its `io()` names **every** buffer the body reads — the CPU backend panics on

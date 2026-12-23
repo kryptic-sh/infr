@@ -339,8 +339,9 @@ pub(crate) struct SessionStable {
     /// otherwise.
     pub(super) rope_freqs: Option<Vec<f32>>,
     /// DeepSeek V2+ YaRN per-pair frequency divisors (`qk_rope_dim/2` floats), computed from
-    /// `rope_scaling_factor`/`n_ctx_train`/`rope_theta` — see `runner::session_init::session_stable`. On
-    /// DeepSeek V4, the divisors of its compressed layers' ropes instead.
+    /// `rope_scaling_factor`/`n_ctx_train`/`rope_theta` — see
+    /// `runner::session_init::session_stable`. On DeepSeek V4, the divisors of its compressed
+    /// layers' ropes instead.
     pub(super) yarn_ff: Option<Vec<f32>>,
     /// Combined gate+up FFN upload decision.
     pub(super) fuse_gu: bool,

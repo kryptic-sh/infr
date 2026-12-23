@@ -464,15 +464,14 @@ fn score_phases(
     Ok((first, prefill, decode))
 }
 
-/// Measure every [`DataTypeProfile`] on one `(model_name, prompt_kind, case)` against its f32 CPU
-/// reference, using `cache` when provided.
-pub fn measure_case(
+/// Build the f32 CPU reference of `case`, from `cache` when provided, and log the time it took.
+fn timed_reference<'a>(
     model_name: &str,
     prompt_kind: OffsetPrompt,
-    case: &Case,
-    cache: Option<&RefCache>,
+    case: &'a Case,
+    cache: Option<&'a RefCache>,
     log: Log,
-) -> Result<(ModelInput, Vec<OffsetEntry>)> {
+) -> Result<Reference<'a>> {
     let t_ref = std::time::Instant::now();
     let reference = match cache {
         Some(c) => Reference::cached(case, c)?,
@@ -487,10 +486,34 @@ pub fn measure_case(
         },
         seconds: t_ref.elapsed().as_secs_f64(),
     });
-    let expected = prompt_kind.expected_phases(case.batched_prefill);
-    let mut entries = Vec::with_capacity(DataTypeProfile::ALL.len() * expected.len());
-    for profile in DataTypeProfile::ALL {
-        let t_prof = std::time::Instant::now();
+    Ok(reference)
+}
+
+/// One profile's scores over every prompt of a case, merged per phase.
+struct ProfileScores {
+    first: RunScore,
+    prefill: RunScore,
+    decode: RunScore,
+    /// `None` when no reference run carries expert selections.
+    routing: Option<RouteScore>,
+}
+
+/// One `(model_name, prompt_kind)` case with its f32 reference, measured profile by profile.
+struct CaseMeasurement<'a> {
+    model_name: &'a str,
+    prompt_kind: OffsetPrompt,
+    reference: Reference<'a>,
+}
+
+impl CaseMeasurement<'_> {
+    /// Run `profile` over every prompt along the reference and merge the scores.
+    fn profile_scores(&self, profile: DataTypeProfile) -> Result<ProfileScores> {
+        let &Self {
+            model_name,
+            prompt_kind,
+            ref reference,
+        } = self;
+        let case = reference.case;
         let emu_table = Arc::new(profile.emulation());
         let b_first = budget(profile, OffsetPhase::First);
         let b_prefill = budget(profile, OffsetPhase::Prefill);
@@ -557,13 +580,107 @@ pub fn measure_case(
                 }
             }
         }
+        Ok(ProfileScores {
+            first: m_first,
+            prefill: m_prefill,
+            decode: m_decode,
+            routing: m_routing,
+        })
+    }
+
+    /// The report row of one phase's merged `score`; `routing` lands on the decode row only.
+    fn offset_entry(
+        &self,
+        profile: DataTypeProfile,
+        phase: OffsetPhase,
+        score: &RunScore,
+        routing: Option<&RouteScore>,
+    ) -> OffsetEntry {
+        let bud = budget(profile, phase);
+        let (route_flips, route_scored, route_near_tie_share) = if phase == OffsetPhase::Decode {
+            match routing {
+                Some(rs) => (
+                    Some(rs.misses.len()),
+                    Some(rs.scored),
+                    Some(normalize_zero(bud.route_near_tie_share)),
+                ),
+                None => (None, None, None),
+            }
+        } else {
+            (None, None, None)
+        };
+        OffsetEntry {
+            model: self.model_name.to_string(),
+            prompt: self.prompt_kind,
+            profile,
+            phase,
+            positions: score.positions,
+            kl_max: normalize_zero(score.kl.worst.value),
+            kl_mean: normalize_zero(score.kl.mean()),
+            top1_agree: score.top1_scored - score.top1_misses.len(),
+            top1_scored: score.top1_scored,
+            near_tie_margin: normalize_zero(bud.near_tie),
+            widest_miss: normalize_zero(score.widest_miss),
+            route_flips,
+            route_scored,
+            route_near_tie_share,
+        }
+    }
+}
+
+/// Log the values of one measured entry.
+fn log_entry(entry: &OffsetEntry, log: Log) {
+    let &OffsetEntry {
+        model: ref model_name,
+        prompt: prompt_kind,
+        profile,
+        phase,
+        ..
+    } = entry;
+    log(Event::Values(&format!(
+        "offset {model_name} {prompt_kind} {profile} {phase}: \
+         pos={} kl_max={:.4e} kl_mean={:.4e} top1={}/{} (near_tie={:.2}, widest_miss={:.3}){}\n",
+        entry.positions,
+        entry.kl_max,
+        entry.kl_mean,
+        entry.top1_agree,
+        entry.top1_scored,
+        entry.near_tie_margin,
+        entry.widest_miss,
+        match (entry.route_flips, entry.route_scored) {
+            (Some(f), Some(s)) => format!(" route_flips={f}/{s}"),
+            _ => String::new(),
+        },
+    )));
+}
+
+/// Measure every [`DataTypeProfile`] on one `(model_name, prompt_kind, case)` against its f32 CPU
+/// reference, using `cache` when provided.
+pub fn measure_case(
+    model_name: &str,
+    prompt_kind: OffsetPrompt,
+    case: &Case,
+    cache: Option<&RefCache>,
+    log: Log,
+) -> Result<(ModelInput, Vec<OffsetEntry>)> {
+    let reference = timed_reference(model_name, prompt_kind, case, cache, &mut *log)?;
+    let expected = prompt_kind.expected_phases(case.batched_prefill);
+    let mut entries = Vec::with_capacity(DataTypeProfile::ALL.len() * expected.len());
+    let measurement = CaseMeasurement {
+        model_name,
+        prompt_kind,
+        reference,
+    };
+    for profile in DataTypeProfile::ALL {
+        let t_prof = std::time::Instant::now();
+        let scores = measurement.profile_scores(profile)?;
 
         let phase_scores = [
-            (OffsetPhase::First, &m_first, b_first),
-            (OffsetPhase::Prefill, &m_prefill, b_prefill),
-            (OffsetPhase::Decode, &m_decode, b_decode),
+            (OffsetPhase::First, &scores.first),
+            (OffsetPhase::Prefill, &scores.prefill),
+            (OffsetPhase::Decode, &scores.decode),
         ];
-        for (phase, score, bud) in phase_scores {
+        for (phase, score) in phase_scores {
             let present = score.positions > 0;
             let want = expected.contains(&phase);
             ensure!(
@@ -574,50 +691,8 @@ pub fn measure_case(
             if !present {
                 continue;
             }
-            let (route_flips, route_scored, route_near_tie_share) = if phase == OffsetPhase::Decode
-            {
-                match &m_routing {
-                    Some(rs) => (
-                        Some(rs.misses.len()),
-                        Some(rs.scored),
-                        Some(normalize_zero(bud.route_near_tie_share)),
-                    ),
-                    None => (None, None, None),
-                }
-            } else {
-                (None, None, None)
-            };
-            let entry = OffsetEntry {
-                model: model_name.to_string(),
-                prompt: prompt_kind,
-                profile,
-                phase,
-                positions: score.positions,
-                kl_max: normalize_zero(score.kl.worst.value),
-                kl_mean: normalize_zero(score.kl.mean()),
-                top1_agree: score.top1_scored - score.top1_misses.len(),
-                top1_scored: score.top1_scored,
-                near_tie_margin: normalize_zero(bud.near_tie),
-                widest_miss: normalize_zero(score.widest_miss),
-                route_flips,
-                route_scored,
-                route_near_tie_share,
-            };
-            log(Event::Values(&format!(
-                "offset {model_name} {prompt_kind} {profile} {phase}: \
-                 pos={} kl_max={:.4e} kl_mean={:.4e} top1={}/{} (near_tie={:.2}, widest_miss={:.3}){}\n",
-                entry.positions,
-                entry.kl_max,
-                entry.kl_mean,
-                entry.top1_agree,
-                entry.top1_scored,
-                entry.near_tie_margin,
-                entry.widest_miss,
-                match (entry.route_flips, entry.route_scored) {
-                    (Some(f), Some(s)) => format!(" route_flips={f}/{s}"),
-                    _ => String::new(),
-                },
-            )));
+            let entry = measurement.offset_entry(profile, phase, score, scores.routing.as_ref());
+            log_entry(&entry, &mut *log);
             entries.push(entry);
         }
         log(Event::Time {

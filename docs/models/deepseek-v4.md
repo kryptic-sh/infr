@@ -146,7 +146,7 @@ says exactly which shapes are refused and what a perf pass would need.
 
 The op-level pieces V4's attention needs, on CPU, Vulkan and Metal, with parity
 tests in `crates/infr-llama/tests/seam_op_parity/` and
-`crates/infr-metal/tests/parity.rs`:
+`crates/infr-metal/tests/parity/`:
 
 1. **Unweighted per-head RMS norm on Q** — `Op::QkNorm { weight: Option<_> }`.
    `None` is the bare `ggml_rms_norm` V4 calls after `wq_b`; a ones-vector

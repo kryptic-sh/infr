@@ -7,7 +7,7 @@
 //!
 //! Priorities are *correctness and clarity* first, then not being needlessly slow. Each op's
 //! arithmetic runs in a small Metal compute kernel over f32 `MTLBuffer`s, following `infr-cpu`'s
-//! dataflow closely so it stays in numeric parity (see `tests/parity.rs`).
+//! dataflow closely so it stays in numeric parity (see `tests/parity/`).
 //!
 //! To avoid a CPU↔GPU round-trip per op, graph tensors stay *resident on the device*: a per-forward
 //! executor (`exec::Resident`) tracks whether each tensor's current value is on the host or the

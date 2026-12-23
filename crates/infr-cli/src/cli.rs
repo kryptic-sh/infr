@@ -2,6 +2,15 @@
 
 use crate::*;
 
+/// `--diffusion-visual` and `INFR_DIFFUSION_VISUAL`: off (empty), `1` or `force`. Refused
+/// otherwise, so a `true` meant to turn the view on is not ignored.
+fn diffusion_visual_mode(raw: &str) -> Result<String, String> {
+    match raw {
+        "" | "1" | "force" => Ok(raw.to_string()),
+        _ => Err("expected `1` or `force`".to_string()),
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "infr",
@@ -333,14 +342,15 @@ pub(super) enum Cmd {
         message: Option<String>,
         /// Live per-denoise-step canvas view (diffusion-gemma models only). Bare `--diffusion-visual`
         /// (or `=1`) draws it when stdout is a tty; `=force` draws it anyway, for scripted
-        /// verification against piped stdout. CLI presentation only — NOT a `Config` field, so it
-        /// never reaches the forward.
+        /// verification against piped stdout. Any other value is refused; an empty one is off. CLI
+        /// presentation only — NOT a `Config` field, so it never reaches the forward.
         #[arg(
             long = "diffusion-visual",
             value_name = "MODE",
             num_args = 0..=1,
             default_missing_value = "1",
             default_value = "",
+            value_parser = diffusion_visual_mode,
             env = "INFR_DIFFUSION_VISUAL",
             hide_env = true
         )]

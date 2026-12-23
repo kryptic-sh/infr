@@ -58,6 +58,24 @@ use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 // ─── deterministic payload generation ────────────────────────────────────────────────────────
 
+/// A boolean test knob, in the words every `INFR_*` switch takes; `None` when it is unset. The
+/// caller reads the variable with its name spelled out, so the config layer's env-read guard
+/// sees it.
+///
+/// # Panics
+///
+/// On a value that is none of those words.
+pub fn switch(name: &str, raw: Option<std::ffi::OsString>) -> Option<bool> {
+    raw.map(|v| {
+        v.to_str()
+            .and_then(infr_core::budget::parse_switch)
+            .unwrap_or_else(|| {
+                let words = infr_core::budget::SWITCH_WORDS;
+                panic!("{name}: expected {words}, got {v:?}")
+            })
+    })
+}
+
 /// Deterministic LCG byte stream — an arbitrary but reproducible payload for the code / nibble /
 /// grid-index fields of a quant block, all of which decode to FINITE values for ANY bit pattern.
 /// (Only a block's scale slots must be sane; [`synth_weight`] writes those from the spec.)

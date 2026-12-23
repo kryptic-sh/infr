@@ -118,14 +118,11 @@ fn decode_output_dump() {
         std::fs::create_dir_all(dir).unwrap();
     }
     let be = VulkanBackend::new().unwrap();
-    let gemm = match std::env::var("INFR_DECODE_DUMP_GEMM") {
-        Err(std::env::VarError::NotPresent) => {
-            be.capabilities().coopmat_f16 == Some(COOPMAT_TILE_16)
-        }
-        Ok(v) if v == "0" => false,
-        Ok(v) if v == "1" => true,
-        other => panic!("INFR_DECODE_DUMP_GEMM must be 0 or 1, not {other:?}"),
-    };
+    let gemm = infr_testkit::switch(
+        "INFR_DECODE_DUMP_GEMM",
+        std::env::var_os("INFR_DECODE_DUMP_GEMM"),
+    )
+    .unwrap_or_else(|| be.capabilities().coopmat_f16 == Some(COOPMAT_TILE_16));
     println!("DUMP gemm={}", u8::from(gemm));
     let cases = std::cell::Cell::new(0usize);
     // Prints the line of one case over the first `elems` f32 of `buf`.

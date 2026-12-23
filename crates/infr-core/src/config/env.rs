@@ -8,14 +8,11 @@
 //! `ConfigLayer::env()` is the thin impure wrapper that passes `|k| std::env::var(k).ok()`.
 //!
 //! **R5 — no behaviour here.** This module turns strings into `Option<T>` and nothing else. No
-//! clamping, no defaulting, no policy; a numeric value that does not parse is an error, never a
-//! fallback. The only "logic" is per-KEY grammar (presence vs `flag_from` vs an
-//! exact string literal), which IS the string→value step, and the keys that reject a bad value
-//! LOUDLY (every numeric, size and MiB knob among them).
+//! clamping, no defaulting, no policy; a value that does not parse is an error, never a fallback.
 //!
-//! Polarity: a config field is named for the thing being ENABLED, and so is its variable. A
-//! switch that is on by default takes the `budget::flag_from` grammar: `"0"` and `""` turn it
-//! off, any other value turns it on, and unset leaves it to the layers below.
+//! **Booleans.** A config field is named for the thing being ENABLED, and so is its variable.
+//! Every boolean variable reads one grammar ([`crate::budget::parse_switch`]): unset leaves the
+//! field to the layers below, a word for off or on sets it, and anything else is refused.
 
 use std::path::PathBuf;
 
@@ -23,24 +20,29 @@ use super::{ConfigError, PartialConfig};
 use crate::{DType, SizeSpec};
 
 /// An environment reader: variable name → value, `None` when unset. An empty value is
-/// `Some("")` — "set to the empty string" is DISTINCT from "unset" for every presence knob.
+/// `Some("")` — "set to the empty string" is DISTINCT from "unset".
 pub type Get<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 // ── per-grammar readers ──────────────────────────────────────────────────────
 
-/// `presence`: set to anything (including empty) ⇒ the feature is ON.
+/// Whether the variable is set at all: what the `*_specified` fields record.
 fn presence(get: Get, key: &str) -> Option<bool> {
     get(key).map(|_| true)
 }
 
-/// `budget::flag_from`: set and neither `""` nor `"0"` ⇒ on. NOT the same as `presence`.
-fn flag(get: Get, key: &str) -> Option<bool> {
-    get(key).map(|v| crate::budget::flag_from(Some(&v)))
+/// A boolean knob ([`crate::budget::parse_switch`]): unset ⇒ `None`, another word ⇒ an error.
+fn switch(get: Get, key: &'static str) -> Result<Option<bool>, ConfigError> {
+    get(key)
+        .map(|v| {
+            crate::budget::parse_switch(&v)
+                .ok_or_else(|| bad_value(key, crate::budget::SWITCH_WORDS, &v))
+        })
+        .transpose()
 }
 
-/// The error for a numeric knob that is set but does not parse. Naming the variable and the
+/// The error for a knob that is set but does not parse. Naming the variable and the
 /// value is the point: a typo in a safety limit must not leave the default in place unannounced.
-fn bad_number(key: &'static str, expected: &str, got: &str) -> ConfigError {
+fn bad_value(key: &'static str, expected: &str, got: &str) -> ConfigError {
     ConfigError::Env {
         key,
         message: format!("expected {expected}, got {got:?}"),
@@ -50,7 +52,7 @@ fn bad_number(key: &'static str, expected: &str, got: &str) -> ConfigError {
 /// A numeric knob: unset ⇒ `None` (this layer says nothing), set but unparseable ⇒ an error.
 fn num<T: std::str::FromStr>(get: Get, key: &'static str) -> Result<Option<T>, ConfigError> {
     get(key)
-        .map(|v| v.parse().map_err(|_| bad_number(key, "a number", &v)))
+        .map(|v| v.parse().map_err(|_| bad_value(key, "a number", &v)))
         .transpose()
 }
 
@@ -59,7 +61,7 @@ fn num<T: std::str::FromStr>(get: Get, key: &'static str) -> Result<Option<T>, C
 fn num_pos(get: Get, key: &'static str) -> Result<Option<usize>, ConfigError> {
     let n = num::<usize>(get, key)?;
     if n == Some(0) {
-        return Err(bad_number(key, "a number above zero", "0"));
+        return Err(bad_value(key, "a number above zero", "0"));
     }
     Ok(n)
 }
@@ -81,7 +83,7 @@ fn opt_mib(get: Get, key: &'static str) -> Result<Option<Option<u64>>, ConfigErr
             v.trim()
                 .parse::<u64>()
                 .map(Some)
-                .map_err(|_| bad_number(key, "a whole number of MiB", &v))
+                .map_err(|_| bad_value(key, "a whole number of MiB", &v))
         })
         .transpose()
 }
@@ -92,7 +94,7 @@ fn opt_size(get: Get, key: &'static str) -> Result<Option<Option<SizeSpec>>, Con
         .map(|v| {
             crate::parse_size(&v)
                 .map(Some)
-                .ok_or_else(|| bad_number(key, "a size or count like 8192, 256k, 4g or 50%", &v))
+                .ok_or_else(|| bad_value(key, "a size or count like 8192, 256k, 4g or 50%", &v))
         })
         .transpose()
 }
@@ -105,9 +107,9 @@ fn chunk_cap(get: Get, key: &'static str) -> Result<Option<Option<u64>>, ConfigE
     let n = v
         .trim()
         .parse::<u64>()
-        .map_err(|_| bad_number(key, "a whole number", &v))?;
+        .map_err(|_| bad_value(key, "a whole number", &v))?;
     if n < super::MIN_BDA_CHUNK_SIZE {
-        return Err(bad_number(
+        return Err(bad_value(
             key,
             &format!("a cap of at least {}", super::MIN_BDA_CHUNK_SIZE),
             &v,
@@ -196,8 +198,8 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.sampling.top_p = num(get, "INFR_TOP_P")?;
     p.sampling.seed = opt_num(get, "INFR_SEED")?;
     p.sampling.max_new = num(get, "INFR_MAX_NEW")?;
-    p.sampling.ignore_eos = presence(get, "INFR_IGNORE_EOS");
-    p.sampling.think = flag(get, "INFR_THINK");
+    p.sampling.ignore_eos = switch(get, "INFR_IGNORE_EOS")?;
+    p.sampling.think = switch(get, "INFR_THINK")?;
 
     // ── kv ───────────────────────────────────────────────────────────────────
     // An unparseable name still counts as SPECIFIED (the SWA ring gate reads it) while yielding no
@@ -207,9 +209,9 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.kv.type_v = opt_kv_dtype(get, "INFR_KV_TYPE_V");
     p.kv.type_v_specified = presence(get, "INFR_KV_TYPE_V");
     p.kv.slots = num_pos(get, "INFR_KV_SLOTS")?;
-    p.kv.ring = flag(get, "INFR_KV_RING");
-    p.kv.inline_decode = presence(get, "INFR_KV_INLINE");
-    p.kv.overflow = flag(get, "INFR_KV_OVERFLOW");
+    p.kv.ring = switch(get, "INFR_KV_RING")?;
+    p.kv.inline_decode = switch(get, "INFR_KV_INLINE")?;
+    p.kv.overflow = switch(get, "INFR_KV_OVERFLOW")?;
     p.kv.overflow_vram_mb = opt_mib(get, "INFR_KV_OVERFLOW_VRAM_MB")?;
     p.kv.overflow_reserve_mb = opt_mib(get, "INFR_KV_OVERFLOW_RESERVE_MB")?;
 
@@ -217,40 +219,39 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.paging.cache = opt_size(get, "INFR_CACHE")?;
     p.paging.ring = opt_size(get, "INFR_PAGER_RING")?;
     p.paging.dram = opt_size(get, "INFR_DRAM_CACHE")?;
-    p.paging.dram_bypass = flag(get, "INFR_DRAM_BYPASS");
-    p.paging.stats = presence(get, "INFR_PAGER_STATS");
+    p.paging.dram_bypass = switch(get, "INFR_DRAM_BYPASS")?;
+    p.paging.stats = switch(get, "INFR_PAGER_STATS")?;
     p.paging.trace = opt_path(get, "INFR_PAGER_TRACE");
-    // Tri-state: "0" ⇒ force chunk-major, any other value ⇒ force layer-major, unset ⇒ decide
-    // from the placement (see `PagingCfg::layer_major`).
-    p.paging.layer_major = get("INFR_LAYER_MAJOR").map(|s| Some(s != "0"));
+    // Unset decides from the placement (see `PagingCfg::layer_major`).
+    p.paging.layer_major = switch(get, "INFR_LAYER_MAJOR")?.map(Some);
 
     // ── kernels.vulkan ───────────────────────────────────────────────────────
     let v = &mut p.kernels.vulkan;
-    v.coopmat = flag(get, "INFR_COOPMAT");
-    v.f8_prepack = presence(get, "INFR_F8_PREPACK");
-    v.i8_row_scale = presence(get, "INFR_I8_ROW_SCALE");
-    v.f16 = flag(get, "INFR_F16");
-    v.i8_dot = flag(get, "INFR_I8_DOT");
-    v.force_wave64 = presence(get, "INFR_FORCE_WAVE64");
+    v.coopmat = switch(get, "INFR_COOPMAT")?;
+    v.f8_prepack = switch(get, "INFR_F8_PREPACK")?;
+    v.i8_row_scale = switch(get, "INFR_I8_ROW_SCALE")?;
+    v.f16 = switch(get, "INFR_F16")?;
+    v.i8_dot = switch(get, "INFR_I8_DOT")?;
+    v.force_wave64 = switch(get, "INFR_FORCE_WAVE64")?;
 
-    v.gemm_warp = flag(get, "INFR_GEMM_WARP");
-    v.mmq_fallback = flag(get, "INFR_MMQ_FALLBACK");
-    v.mmv = flag(get, "INFR_MMV");
-    v.mmv_decode = presence(get, "INFR_MMV_DECODE");
-    v.mmv_m4 = flag(get, "INFR_MMV_M4");
-    v.mmv_o4 = flag(get, "INFR_MMV_O4");
-    v.mrow = flag(get, "INFR_MROW");
-    v.mrow16 = flag(get, "INFR_MROW16");
-    v.f32_mrow = flag(get, "INFR_F32_MROW");
-    v.f32_v4 = flag(get, "INFR_F32_V4");
+    v.gemm_warp = switch(get, "INFR_GEMM_WARP")?;
+    v.mmq_fallback = switch(get, "INFR_MMQ_FALLBACK")?;
+    v.mmv = switch(get, "INFR_MMV")?;
+    v.mmv_decode = switch(get, "INFR_MMV_DECODE")?;
+    v.mmv_m4 = switch(get, "INFR_MMV_M4")?;
+    v.mmv_o4 = switch(get, "INFR_MMV_O4")?;
+    v.mrow = switch(get, "INFR_MROW")?;
+    v.mrow16 = switch(get, "INFR_MROW16")?;
+    v.f32_mrow = switch(get, "INFR_F32_MROW")?;
+    v.f32_v4 = switch(get, "INFR_F32_V4")?;
 
-    v.nc_fa = flag(get, "INFR_NC_FA");
-    v.attn_hd_spec = flag(get, "INFR_ATTN_HD_SPEC");
+    v.nc_fa = switch(get, "INFR_NC_FA")?;
+    v.attn_hd_spec = switch(get, "INFR_ATTN_HD_SPEC")?;
 
-    v.delta_strided = presence(get, "INFR_DELTA_STRIDED");
-    v.push_desc = flag(get, "INFR_PUSH_DESC");
-    v.pipeline_cache_disk = flag(get, "INFR_PIPELINE_CACHE");
-    v.vram_guard = flag(get, "INFR_VRAM_GUARD");
+    v.delta_strided = switch(get, "INFR_DELTA_STRIDED")?;
+    v.push_desc = switch(get, "INFR_PUSH_DESC")?;
+    v.pipeline_cache_disk = switch(get, "INFR_PIPELINE_CACHE")?;
+    v.vram_guard = switch(get, "INFR_VRAM_GUARD")?;
     // A limit that silently fell back to none would run a pressure test against the whole device.
     // Zero is refused too: elsewhere "0" often means "off", and a limit of nothing is never meant.
     if let Some(s) = get("INFR_MAX_VRAM") {
@@ -266,10 +267,10 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
         v.max_vram = Some(Some(limit));
     }
     v.act_recycle_mb = opt_mib(get, "INFR_ACT_RECYCLE_MB")?.flatten();
-    v.moe_sm_pool = flag(get, "INFR_MOE_SM_POOL");
-    v.replay = flag(get, "INFR_SEAM_REPLAY");
-    v.gpu_pos = flag(get, "INFR_GPU_POS");
-    v.fuse_add = flag(get, "INFR_FUSE_ADD");
+    v.moe_sm_pool = switch(get, "INFR_MOE_SM_POOL")?;
+    v.replay = switch(get, "INFR_SEAM_REPLAY")?;
+    v.gpu_pos = switch(get, "INFR_GPU_POS")?;
+    v.fuse_add = switch(get, "INFR_FUSE_ADD")?;
 
     // A cap below `MIN_BDA_CHUNK_SIZE` is refused like garbage.
     v.bda_chunk_elems = chunk_cap(get, "INFR_BDA_CHUNK_ELEMS")?;
@@ -277,7 +278,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
 
     // ── kernels.vulkan.tuning / tune ─────────────────────────────────────────
     v.tuning.file = opt_path(get, "INFR_TUNE_FILE");
-    v.tuning.rows = flag(get, "INFR_TUNE_ROWS");
+    v.tuning.rows = switch(get, "INFR_TUNE_ROWS")?;
     v.tuning.disable = get("INFR_TUNE_DISABLE")
         .map(|s| <Vec<String> as super::ConfigValue>::parse_set(&s).unwrap_or_default());
     // A tuning setting is a typed user value: a malformed one is refused loudly, like every
@@ -292,28 +293,28 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
 
     // ── kernels.metal ────────────────────────────────────────────────────────
     let m = &mut p.kernels.metal;
-    m.f16_native = flag(get, "INFR_METAL_F16_NATIVE");
-    m.f32_native = flag(get, "INFR_METAL_F32_NATIVE");
-    m.bf16_native = flag(get, "INFR_METAL_BF16_NATIVE");
-    m.f16_cmm = flag(get, "INFR_METAL_F16_CMM");
-    m.bf16_cmm = flag(get, "INFR_METAL_BF16_CMM");
-    m.f32_cmm = flag(get, "INFR_METAL_F32_CMM");
-    m.f16_rt = flag(get, "INFR_METAL_F16_RT");
-    m.bf16_rt = flag(get, "INFR_METAL_BF16_RT");
-    m.f32_rt = flag(get, "INFR_METAL_F32_RT");
-    m.kquant_native = flag(get, "INFR_METAL_KQUANT_NATIVE");
-    m.q5k_rt = flag(get, "INFR_METAL_Q5K_RT");
-    m.rmsnorm_vec4 = flag(get, "INFR_METAL_RMSNORM_VEC4");
-    m.conv1d_par = flag(get, "INFR_METAL_CONV1D_PAR");
-    m.dn_gate_prep = flag(get, "INFR_METAL_DN_GATE_PREP");
-    m.dn_norm_prep = flag(get, "INFR_METAL_DN_NORM_PREP");
-    m.lmhead_mrv = presence(get, "INFR_METAL_LMHEAD_MRV");
-    m.deltanet = flag(get, "INFR_METAL_DELTANET");
-    m.moe = flag(get, "INFR_METAL_MOE");
+    m.f16_native = switch(get, "INFR_METAL_F16_NATIVE")?;
+    m.f32_native = switch(get, "INFR_METAL_F32_NATIVE")?;
+    m.bf16_native = switch(get, "INFR_METAL_BF16_NATIVE")?;
+    m.f16_cmm = switch(get, "INFR_METAL_F16_CMM")?;
+    m.bf16_cmm = switch(get, "INFR_METAL_BF16_CMM")?;
+    m.f32_cmm = switch(get, "INFR_METAL_F32_CMM")?;
+    m.f16_rt = switch(get, "INFR_METAL_F16_RT")?;
+    m.bf16_rt = switch(get, "INFR_METAL_BF16_RT")?;
+    m.f32_rt = switch(get, "INFR_METAL_F32_RT")?;
+    m.kquant_native = switch(get, "INFR_METAL_KQUANT_NATIVE")?;
+    m.q5k_rt = switch(get, "INFR_METAL_Q5K_RT")?;
+    m.rmsnorm_vec4 = switch(get, "INFR_METAL_RMSNORM_VEC4")?;
+    m.conv1d_par = switch(get, "INFR_METAL_CONV1D_PAR")?;
+    m.dn_gate_prep = switch(get, "INFR_METAL_DN_GATE_PREP")?;
+    m.dn_norm_prep = switch(get, "INFR_METAL_DN_NORM_PREP")?;
+    m.lmhead_mrv = switch(get, "INFR_METAL_LMHEAD_MRV")?;
+    m.deltanet = switch(get, "INFR_METAL_DELTANET")?;
+    m.moe = switch(get, "INFR_METAL_MOE")?;
 
     // ── kernels.cpu ──────────────────────────────────────────────────────────
     p.kernels.cpu.max_spins = num(get, "INFR_CPU_MAX_SPINS")?;
-    p.kernels.cpu.spinpool = flag(get, "INFR_CPU_SPINPOOL");
+    p.kernels.cpu.spinpool = switch(get, "INFR_CPU_SPINPOOL")?;
     p.kernels.cpu.repack_mb = num(get, "INFR_CPU_REPACK_MB")?;
     p.kernels.cpu.prefill_rows = opt_num(get, "INFR_CPU_PREFILL_ROWS")?;
     p.kernels.cpu.prefill_tokens = opt_num(get, "INFR_CPU_PREFILL_TOKENS")?;
@@ -330,62 +331,61 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     }
 
     // ── kernels (graph shape, `infr-llama`) ──────────────────────────────────
-    p.kernels.qkv_fuse = flag(get, "INFR_QKV_FUSE");
-    p.kernels.gated_rmsnorm = flag(get, "INFR_GATED_RMSNORM");
+    p.kernels.qkv_fuse = switch(get, "INFR_QKV_FUSE")?;
+    p.kernels.gated_rmsnorm = switch(get, "INFR_GATED_RMSNORM")?;
 
     // ── spec ─────────────────────────────────────────────────────────────────
-    // The EXACT string "1"; `INFR_MTP=true` does nothing today.
-    p.spec.mtp = get("INFR_MTP").map(|s| s == "1");
-    p.spec.mtp_ckpt = flag(get, "INFR_MTP_CKPT");
-    p.spec.mtp_reprime = flag(get, "INFR_MTP_REPRIME");
-    p.spec.mtp_draft_chain = flag(get, "INFR_MTP_DRAFT_CHAIN");
+    p.spec.mtp = switch(get, "INFR_MTP")?;
+    p.spec.mtp_ckpt = switch(get, "INFR_MTP_CKPT")?;
+    p.spec.mtp_reprime = switch(get, "INFR_MTP_REPRIME")?;
+    p.spec.mtp_draft_chain = switch(get, "INFR_MTP_DRAFT_CHAIN")?;
     p.spec.draft = opt_path(get, "INFR_SPEC_DRAFT");
     p.spec.k = num(get, "INFR_SPEC_K")?;
-    p.spec.debug = presence(get, "INFR_SPEC_DEBUG");
+    p.spec.debug = switch(get, "INFR_SPEC_DEBUG")?;
     p.spec.decode_chain = num(get, "INFR_DECODE_CHAIN")?;
-    p.spec.gpu_draft_prob = flag(get, "INFR_GPU_DRAFT_PROB");
-    p.spec.gpu_mtp_accept = flag(get, "INFR_GPU_MTP_ACCEPT");
-    p.spec.gpu_argmax = flag(get, "INFR_GPU_ARGMAX");
-    p.spec.gpu_sample = flag(get, "INFR_GPU_SAMPLE");
-    p.spec.gpu_embed = flag(get, "INFR_GPU_EMBED");
+    p.spec.gpu_draft_prob = switch(get, "INFR_GPU_DRAFT_PROB")?;
+    p.spec.gpu_mtp_accept = switch(get, "INFR_GPU_MTP_ACCEPT")?;
+    p.spec.gpu_argmax = switch(get, "INFR_GPU_ARGMAX")?;
+    p.spec.gpu_sample = switch(get, "INFR_GPU_SAMPLE")?;
+    p.spec.gpu_embed = switch(get, "INFR_GPU_EMBED")?;
 
     // ── multi ────────────────────────────────────────────────────────────────
     p.multi.pipeline = device_list(get, "INFR_PIPELINE", 2)?;
     p.multi.tensor_parallel = device_list(get, "INFR_TENSOR_PARALLEL", 2)?;
     p.multi.expert_parallel = device_list(get, "INFR_EXPERT_PARALLEL", 1)?;
-    p.multi.pipeline_p2p = flag(get, "INFR_PIPELINE_P2P");
-    p.multi.tp_p2p = flag(get, "INFR_TP_P2P");
-    p.multi.ep_p2p = flag(get, "INFR_EP_P2P");
+    p.multi.pipeline_p2p = switch(get, "INFR_PIPELINE_P2P")?;
+    p.multi.tp_p2p = switch(get, "INFR_TP_P2P")?;
+    p.multi.ep_p2p = switch(get, "INFR_EP_P2P")?;
 
     // ── prof ─────────────────────────────────────────────────────────────────
     // Every key is `INFR_PROF_*`. The old spellings (INFR_PROF, INFR_PROF2, INFR_PROF2_SHAPES,
     // INFR_PROF_DEC, INFR_PROF_PF, INFR_PROFILE_OUT, INFR_VRAM_LOG, INFR_MTP_TIME,
     // INFR_DIFFUSION_TIME, INFR_EB_TRACE, INFR_METAL_PROFILE, INFR_METAL_PROF_DEBUG) are dropped
     // CLEANLY per the project's env policy — no aliases, no warnings, they simply stop being read.
-    p.prof.ops = presence(get, "INFR_PROF_OPS");
-    p.prof.op_shapes = presence(get, "INFR_PROF_OP_SHAPES");
-    p.prof.stages = presence(get, "INFR_PROF_STAGES");
-    p.prof.vram = presence(get, "INFR_PROF_VRAM");
-    p.prof.diffusion_trace = presence(get, "INFR_PROF_DIFFUSION_TRACE");
+    p.prof.ops = switch(get, "INFR_PROF_OPS")?;
+    p.prof.op_shapes = switch(get, "INFR_PROF_OP_SHAPES")?;
+    p.prof.stages = switch(get, "INFR_PROF_STAGES")?;
+    p.prof.vram = switch(get, "INFR_PROF_VRAM")?;
+    p.prof.diffusion_trace = switch(get, "INFR_PROF_DIFFUSION_TRACE")?;
     p.prof.out = opt_path(get, "INFR_PROF_OUT");
     // Unlike its predecessor's exact-literal `"2"`/`"3"` compare, an unrecognized mode here falls
     // back to the default rather than silently meaning "on, level unrecognized".
     p.prof.metal_device_time = opt_text(get, "INFR_PROF_METAL_DEVICE_TIME")
         .flatten()
         .and_then(|s| s.parse::<super::MetalDeviceTime>().ok());
-    p.prof.metal_debug = presence(get, "INFR_PROF_METAL_DEBUG");
+    p.prof.metal_debug = switch(get, "INFR_PROF_METAL_DEBUG")?;
 
     // ── debug ────────────────────────────────────────────────────────────────
-    p.debug.bda_chunk = presence(get, "INFR_DEBUG_BDA_CHUNK");
-    p.debug.coopmat = presence(get, "INFR_DEBUG_COOPMAT");
-    p.debug.wide_dispatch = presence(get, "INFR_DEBUG_WIDE_DISPATCH");
-    p.debug.chat = presence(get, "INFR_DEBUG_CHAT");
-    p.debug.moe_counts = presence(get, "INFR_MOE_COUNTS_DEBUG");
-    p.debug.moe_counts_dump = presence(get, "INFR_MOE_COUNTS_DUMP");
+    p.debug.bda_chunk = switch(get, "INFR_DEBUG_BDA_CHUNK")?;
+    p.debug.coopmat = switch(get, "INFR_DEBUG_COOPMAT")?;
+    p.debug.wide_dispatch = switch(get, "INFR_DEBUG_WIDE_DISPATCH")?;
+    p.debug.chat = switch(get, "INFR_DEBUG_CHAT")?;
+    p.debug.moe_counts = switch(get, "INFR_MOE_COUNTS_DEBUG")?;
+    p.debug.moe_counts_dump = switch(get, "INFR_MOE_COUNTS_DUMP")?;
     p.debug.cpu_op_hash = opt_path(get, "INFR_CPU_OP_HASH");
-    p.debug.poison_uninit = presence(get, "INFR_POISON_UNINIT");
-    p.debug.barrier = flag(get, "INFR_BARRIER");
-    p.debug.full_barrier = presence(get, "INFR_FULL_BARRIER");
+    p.debug.poison_uninit = switch(get, "INFR_POISON_UNINIT")?;
+    p.debug.barrier = switch(get, "INFR_BARRIER")?;
+    p.debug.full_barrier = switch(get, "INFR_FULL_BARRIER")?;
 
     // ── serve ────────────────────────────────────────────────────────────────
     // The `--set` list grammar, as for the host list below: a value with no names in it (``, ` `,
@@ -396,10 +396,10 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
             .flatten()
             .filter(|list| !list.is_empty())
     });
-    p.serve.prefix_cache_per_key = flag(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY");
+    p.serve.prefix_cache_per_key = switch(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY")?;
     p.serve.max_reply_tokens = num::<u32>(get, "INFR_SERVE_MAX_REPLY_TOKENS")?;
     if p.serve.max_reply_tokens == Some(0) {
-        return Err(bad_number(
+        return Err(bad_value(
             "INFR_SERVE_MAX_REPLY_TOKENS",
             "a cap above zero",
             "0",
@@ -425,7 +425,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     // A zero body limit would refuse every request, so it is junk, like a zero token cap.
     p.serve.max_body_bytes = num::<u64>(get, "INFR_SERVE_MAX_BODY_BYTES")?;
     if p.serve.max_body_bytes == Some(0) {
-        return Err(bad_number(
+        return Err(bad_value(
             "INFR_SERVE_MAX_BODY_BYTES",
             "a size above zero",
             "0",

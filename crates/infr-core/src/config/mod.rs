@@ -141,8 +141,7 @@ cfg_struct! {
         /// `INFR_KV_INLINE`.
         inline_decode: bool = false,
         /// `INFR_KV_OVERFLOW`: spill the part of the KV cache that does not fit VRAM to host RAM.
-        /// ON by default; `budget::flag_from` grammar — `""` and `"0"` are OFF here, unlike every
-        /// `is_ok()` knob. Armed only where `infr_vulkan::kv_spill_armed` allows it (not on
+        /// ON by default. Armed only where `infr_vulkan::kv_spill_armed` allows it (not on
         /// unified memory, not without `VK_EXT_memory_budget`).
         overflow: bool = true,
         /// Did any layer (the TOML file, `INFR_KV_OVERFLOW`, `--set kv.overflow=`) supply
@@ -544,8 +543,7 @@ cfg_struct! {
 cfg_struct! {
     /// Speculative decode / MTP.
     SpecCfg / PartialSpecCfg {
-        /// `INFR_MTP`: the EXACT string `"1"`. `INFR_MTP=true` does nothing today; the `== "1"`
-        /// mapping is the behaviour-preserving one.
+        /// `INFR_MTP`.
         mtp: bool = false,
         /// `INFR_MTP_CKPT`.
         mtp_ckpt: bool = true,
@@ -838,9 +836,8 @@ cfg_struct! {
     ServeCfg / PartialServeCfg {
         /// `INFR_API_KEYS`: the bearer tokens the HTTP API accepts, one per client (a "tenant"; see
         /// `prefix_cache_per_key`). In the environment and `--set` a comma-separated list, in the
-        /// file a list. Unset, empty, or holding only empty entries means NO auth — the opposite of
-        /// the `is_ok()` presence grammar. Do not unify them. An empty entry among others is
-        /// dropped, not a key that matches an empty token.
+        /// file a list. Unset, empty, or holding only empty entries means NO auth. An empty entry
+        /// among others is dropped, not a key that matches an empty token.
         api_keys: Option<Vec<String>> = None,
         /// `INFR_SERVE_PREFIX_CACHE_PER_KEY`: partition the KV prefix cache per API key, so a
         /// request reuses only a prefix cached by a request with the same key. OFF by default, the

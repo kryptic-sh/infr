@@ -259,7 +259,8 @@ mod tests {
         assert_eq!(on.linear_add.len(), 1);
         assert!(on.skip.contains(&1));
 
-        // `INFR_FUSE_ADD` clears its field with `0` or an empty value.
+        // An off word (`budget::parse_switch`) in `INFR_FUSE_ADD` clears its field; the empty
+        // value and `0` are tried here.
         for raw in ["", "0"] {
             let layer =
                 crate::config::env::parse(&|k| (k == "INFR_FUSE_ADD").then(|| raw.to_string()))

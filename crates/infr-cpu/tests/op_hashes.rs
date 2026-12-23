@@ -1835,7 +1835,8 @@ const EXPECTED: &[(&str, u64)] = &[
 /// a case's value moved.
 #[test]
 fn every_op_gives_its_one_hash_at_every_tier_and_thread_count() {
-    let bless = std::env::var_os("INFR_OP_HASH_BLESS").is_some();
+    let bless = infr_testkit::switch("INFR_OP_HASH_BLESS", std::env::var_os("INFR_OP_HASH_BLESS"))
+        == Some(true);
     let tiers: Vec<SimdTier> = SimdTier::ALL
         .into_iter()
         .filter(|t| t.supported())

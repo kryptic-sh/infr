@@ -778,7 +778,7 @@ pub fn measure(key: &str) {
         .ok()
         .map(|v| v.split(',').map(str::to_string).collect());
     let static_decode =
-        std::env::var_os("INFR_TOL_REPLAY").is_some_and(|v| v.is_empty() || v == "0");
+        infr_testkit::switch("INFR_TOL_REPLAY", std::env::var_os("INFR_TOL_REPLAY")) == Some(false);
     // Diagnosis knobs: the submit-splitter cap, the prefill chunk height, which prefill rows get
     // the harness's head, and which prompts run.
     let submit = count("INFR_TOL_SUBMIT", std::env::var("INFR_TOL_SUBMIT").ok());
@@ -794,8 +794,12 @@ pub fn measure(key: &str) {
             .collect()
     });
     let split = count("INFR_TOL_SPLIT", std::env::var("INFR_TOL_SPLIT").ok());
-    let rows = std::env::var_os("INFR_TOL_ROWS").is_some();
-    let own_routing = std::env::var_os("INFR_TOL_OWN_ROUTING").is_some();
+    let rows =
+        infr_testkit::switch("INFR_TOL_ROWS", std::env::var_os("INFR_TOL_ROWS")) == Some(true);
+    let own_routing = infr_testkit::switch(
+        "INFR_TOL_OWN_ROUTING",
+        std::env::var_os("INFR_TOL_OWN_ROUTING"),
+    ) == Some(true);
     let selected = selected_prompts(case.prompts.len(), prompts.as_deref());
     if selected.is_empty() {
         return;
@@ -1333,16 +1337,16 @@ fn env_tol_depth_raw() -> Option<String> {
     }
 }
 
-/// Parse `INFR_TOL_DEEP_EMULATE` (`setting`): `false` when unset, `"0"`, or `"false"`; `true`
-/// for `"1"` or `"true"`; and an error naming the variable and value otherwise.
+/// Parse `INFR_TOL_DEEP_EMULATE` (`setting`): `false` when unset, else the words every boolean
+/// variable takes, and an error naming the variable and value otherwise.
 pub fn parse_tol_deep_emulate(setting: Option<&str>) -> Result<bool, String> {
-    match setting {
-        None | Some("0") | Some("false") => Ok(false),
-        Some("1") | Some("true") => Ok(true),
-        Some(other) => Err(format!(
-            "INFR_TOL_DEEP_EMULATE={other:?}: expected 0, 1, false or true"
-        )),
-    }
+    let Some(raw) = setting else {
+        return Ok(false);
+    };
+    infr_core::budget::parse_switch(raw).ok_or_else(|| {
+        let words = infr_core::budget::SWITCH_WORDS;
+        format!("INFR_TOL_DEEP_EMULATE={raw:?}: expected {words}")
+    })
 }
 
 /// Read `INFR_TOL_DEEP_EMULATE` from the process environment: `None` when unset, `Some(value)`

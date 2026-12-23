@@ -14,6 +14,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
   Vulkan like any other model. A caller that needs the architecture reads
   `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
+- **Every boolean `INFR_*` variable reads one grammar.** Unset leaves the
+  setting alone; an empty value, `0`, `false`, `off` and `no` are off; `1`,
+  `true`, `on` and `yes` are on (ASCII case ignored); any other value is refused
+  with an error naming the variable. `--set` and the config file take the same
+  words (but `--set paging.layer_major=`, empty, unsets that optional key, where
+  `INFR_LAYER_MAJOR=` turns it off), and the boolean test and probe variables do
+  too. What this changes for a variable that 0.9.1 had:
+  - `INFR_KV_OVERFLOW`, `INFR_DRAM_BYPASS` and `INFR_SERVE_PREFIX_CACHE_PER_KEY`
+    were off for an empty value or `0` and on for anything else: `false`, `off`
+    and `no` are now off.
+  - `INFR_IGNORE_EOS`, `INFR_KV_INLINE`, `INFR_PAGER_STATS`, `INFR_F8_PREPACK`,
+    `INFR_I8_ROW_SCALE`, `INFR_FORCE_WAVE64`, `INFR_MMV_DECODE`,
+    `INFR_DELTA_STRIDED`, `INFR_METAL_LMHEAD_MRV`, `INFR_SPEC_DEBUG`,
+    `INFR_PROF_OPS`, `INFR_PROF_OP_SHAPES`, `INFR_PROF_STAGES`,
+    `INFR_PROF_VRAM`, `INFR_PROF_DIFFUSION_TRACE`, `INFR_PROF_METAL_DEBUG`,
+    `INFR_DEBUG_BDA_CHUNK`, `INFR_DEBUG_COOPMAT`, `INFR_DEBUG_WIDE_DISPATCH`,
+    `INFR_DEBUG_CHAT`, `INFR_MOE_COUNTS_DEBUG`, `INFR_MOE_COUNTS_DUMP`,
+    `INFR_POISON_UNINIT` and `INFR_FULLBARRIER` (now `INFR_FULL_BARRIER`) turned
+    their feature on whatever the value: an off word now turns it off.
+  - `INFR_MTP` took only `1`: `true`, `on` and `yes` now turn it on too.
+  - `INFR_LAYER_MAJOR` was chunk-major for `0` and layer-major for anything
+    else: every off word is now chunk-major.
+  - `INFR_DIFFUSION_VISUAL` is not a boolean: it takes `1` or `force` as before,
+    and now refuses any other value instead of ignoring it.
+- **`infr_core::budget::flag_from` is gone**: `parse_switch` returns `None` for
+  a word it does not take. In `infr_core::config::manifest::Grammar`,
+  `Presence`, `PresenceInv`, `Flag`, `SetNotZero`, `SetNotZeroInv`, `TriState`
+  and `Literal` are gone, and a boolean is `Switch`.
 - **The multi-GPU transport variables are named for their keys.**
   `INFR_PIPELINE_HOST`, `INFR_TP_HOST` and `INFR_EP_HOST` are
   `INFR_PIPELINE_P2P`, `INFR_TP_P2P` and `INFR_EP_P2P`, with the opposite
@@ -51,11 +79,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `no_attn_hd_spec` and `no_moe_sm_pool` are `replay`, `vram_guard`,
   `attn_hd_spec` and `moe_sm_pool`. `--think` and `--no-think` keep their names.
 - **Every `INFR_NO_*` variable is replaced by a positive one that reads its
-  value**: `0` or an empty value turns the feature off, any other value turns it
-  on, unset leaves it to the config file. Before, the old variable turned it off
-  whatever its value, so `INFR_NO_X=1` is now `INFR_X=0`. Two did not:
-  `INFR_NO_THINK=0` and `INFR_CPU_NO_SPINPOOL=0` left the feature on, so drop
-  those settings rather than carrying the `0` over.
+  value**, in the words of every boolean variable (above): unset leaves it to
+  the config file. Before, the old variable turned it off whatever its value, so
+  `INFR_NO_X=1` is now `INFR_X=0`. Two did not: `INFR_NO_THINK=0` and
+  `INFR_CPU_NO_SPINPOOL=0` left the feature on, so drop those settings rather
+  than carrying the `0` over.
   - `INFR_NO_COOPMAT` is `INFR_COOPMAT`
   - `INFR_NO_F16` is `INFR_F16`
   - `INFR_NO_GEMM_WARP` is `INFR_GEMM_WARP`

@@ -31,9 +31,6 @@ pub enum SetPathError {
 }
 
 /// A config leaf's value grammar: how `--set`/the TOML file spell it, and how it prints back.
-///
-/// This is NOT the env grammar — env spellings (presence, `flag_from`)
-/// live in [`super::env`], because they are per-KEY, not per-TYPE.
 pub trait ConfigValue: Sized {
     /// Parse a `--set` / TOML scalar into the field's type.
     fn parse_set(raw: &str) -> Result<Self, String>;
@@ -72,11 +69,10 @@ impl_config_value_fromstr!(usize, u32, u64, f32);
 
 impl ConfigValue for bool {
     fn parse_set(raw: &str) -> Result<Self, String> {
-        match raw.trim() {
-            "1" | "true" | "yes" | "on" => Ok(true),
-            "0" | "false" | "no" | "off" => Ok(false),
-            other => Err(format!("expected a boolean (got {other:?})")),
-        }
+        crate::budget::parse_switch(raw.trim()).ok_or_else(|| {
+            let words = crate::budget::SWITCH_WORDS;
+            format!("expected {words} (got {raw:?})")
+        })
     }
     fn to_display(&self) -> String {
         self.to_string()

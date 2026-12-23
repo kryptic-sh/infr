@@ -606,7 +606,7 @@ fn check_golden_with(
     render: impl Fn(&str) -> String,
     cases: &[(&str, usize, u64)],
 ) {
-    let bless = std::env::var("INFR_BLESS").is_ok();
+    let bless = infr_testkit::switch("INFR_BLESS", std::env::var_os("INFR_BLESS")) == Some(true);
     for (prompt, n, want) in cases {
         let mut out = String::new();
         model

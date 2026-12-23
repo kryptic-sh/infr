@@ -869,23 +869,23 @@ fn gate_deep_reads_infr_tol_depth_from_the_environment() {
     );
 }
 
-/// `forced::parse_tol_deep_emulate` defaults to `false` when `INFR_TOL_DEEP_EMULATE` is unset or
-/// `0`/`false`, enables deep emulation for `1`/`true`, and rejects any other value naming the
-/// variable and offending value.
+/// `forced::parse_tol_deep_emulate` defaults to `false` when `INFR_TOL_DEEP_EMULATE` is unset,
+/// reads the words every boolean variable takes, and rejects any other value naming the variable
+/// and offending value.
 #[test]
 fn the_deep_gate_emulate_flag_honours_infr_tol_deep_emulate() {
     assert_eq!(forced::parse_tol_deep_emulate(None), Ok(false));
-    for off in ["0", "false"] {
+    for off in ["", "0", "false", "off", "no", "FALSE"] {
         assert_eq!(
             forced::parse_tol_deep_emulate(Some(off)),
             Ok(false),
             "{off}"
         );
     }
-    for on in ["1", "true"] {
+    for on in ["1", "true", "on", "yes", "TRUE"] {
         assert_eq!(forced::parse_tol_deep_emulate(Some(on)), Ok(true), "{on}");
     }
-    for bad in ["", " ", " 1 ", "2", "yes", "on", "TRUE", "FALSE", "bogus"] {
+    for bad in [" ", " 1 ", "2", "enabled", "bogus"] {
         let e = forced::parse_tol_deep_emulate(Some(bad)).expect_err(&format!(
             "expected INFR_TOL_DEEP_EMULATE={bad:?} to be rejected"
         ));

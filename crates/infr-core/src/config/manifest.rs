@@ -31,12 +31,8 @@
 /// spelling used by the TOML file and `--set` lives in [`super::ConfigValue`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grammar {
-    /// Set to anything (including empty) ⇒ the field is `true`.
-    Presence,
-    /// `budget::flag_from`: set and neither `""` nor `"0"` ⇒ `true`.
-    Flag,
-    /// `"0"` ⇒ `Some(false)`, any other value ⇒ `Some(true)`, unset ⇒ `None`.
-    TriState,
+    /// A boolean, in the words of `budget::parse_switch`.
+    Switch,
     /// An integer.
     Int,
     /// A float.
@@ -53,16 +49,14 @@ pub enum Grammar {
     Dtype,
     /// A multi-GPU device list (`Vulkan0,Vulkan1,…`).
     DeviceList,
-    /// Compared against an exact string literal, NOT parsed.
-    Literal,
 }
 
 /// What a BAD value does in the ENVIRONMENT layer.
 ///
-/// Every value-carrying grammar (numbers, sizes, MiB counts, device lists, and the typed
+/// Every value-carrying grammar (booleans, numbers, sizes, MiB counts, device lists, and the typed
 /// `INFR_TUNE` / `INFR_CPU_MAX_TIER` / `INFR_MAX_VRAM`) errors out of `ConfigLayer::env()`, so a
 /// typo in a limit cannot silently leave the default in place. What stays `Ignored` has no bad
-/// value to reject (a presence or flag key accepts anything) or deliberately reads leniently (a
+/// value to reject or deliberately reads leniently (a
 /// free string, a path, a KV dtype name). The FILE layer is strict for everyone: a value that does
 /// not parse into a known key's type is a hard error there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,68 +118,68 @@ knobs! {
     "INFR_GPU_WAIT_TIMEOUT_MS" => "device.gpu_wait_timeout_ms", Int,  Error,   "30000",   migrated;
 
     // ── sampling ─────────────────────────────────────────────────────────────
-    "INFR_TEMP"       => "sampling.temp",       Float,    Error,   "0.6", migrated;
-    "INFR_TOP_K"      => "sampling.top_k",      Int,      Error,   "40",  migrated;
-    "INFR_TOP_P"      => "sampling.top_p",      Float,    Error,   "0.9", migrated;
-    "INFR_SEED"       => "sampling.seed",       Int,      Error,   "42",  migrated;
-    "INFR_MAX_NEW"    => "sampling.max_new",    Int,      Error,   "256", migrated;
-    "INFR_IGNORE_EOS" => "sampling.ignore_eos", Presence, Ignored, "1",   migrated;
-    "INFR_THINK"      => "sampling.think",      Flag,     Ignored, "1",   migrated;
+    "INFR_TEMP"       => "sampling.temp",       Float,  Error, "0.6", migrated;
+    "INFR_TOP_K"      => "sampling.top_k",      Int,    Error, "40",  migrated;
+    "INFR_TOP_P"      => "sampling.top_p",      Float,  Error, "0.9", migrated;
+    "INFR_SEED"       => "sampling.seed",       Int,    Error, "42",  migrated;
+    "INFR_MAX_NEW"    => "sampling.max_new",    Int,    Error, "256", migrated;
+    "INFR_IGNORE_EOS" => "sampling.ignore_eos", Switch, Error, "1",   migrated;
+    "INFR_THINK"      => "sampling.think",      Switch, Error, "1",   migrated;
 
     // ── kv ───────────────────────────────────────────────────────────────────
-    "INFR_KV_TYPE_K"              => "kv.type_k",              Dtype,    Ignored, "q8_0", migrated;
-    "INFR_KV_TYPE_V"              => "kv.type_v",              Dtype,    Ignored, "q8_0", migrated;
-    "INFR_KV_SLOTS"               => "kv.slots",               Int,      Error,   "8",    migrated;
-    "INFR_KV_RING"                => "kv.ring",                Flag,     Ignored, "1",    migrated;
-    "INFR_KV_INLINE"              => "kv.inline_decode",       Presence, Ignored, "1",    migrated;
-    "INFR_KV_OVERFLOW"            => "kv.overflow",            Flag,     Ignored, "1",    migrated;
-    "INFR_KV_OVERFLOW_VRAM_MB"    => "kv.overflow_vram_mb",    Mib,      Error,   "512",  migrated;
-    "INFR_KV_OVERFLOW_RESERVE_MB" => "kv.overflow_reserve_mb", Mib,      Error,   "128",  migrated;
+    "INFR_KV_TYPE_K"              => "kv.type_k",              Dtype,  Ignored, "q8_0", migrated;
+    "INFR_KV_TYPE_V"              => "kv.type_v",              Dtype,  Ignored, "q8_0", migrated;
+    "INFR_KV_SLOTS"               => "kv.slots",               Int,    Error,   "8",    migrated;
+    "INFR_KV_RING"                => "kv.ring",                Switch, Error,   "1",    migrated;
+    "INFR_KV_INLINE"              => "kv.inline_decode",       Switch, Error,   "1",    migrated;
+    "INFR_KV_OVERFLOW"            => "kv.overflow",            Switch, Error,   "1",    migrated;
+    "INFR_KV_OVERFLOW_VRAM_MB"    => "kv.overflow_vram_mb",    Mib,    Error,   "512",  migrated;
+    "INFR_KV_OVERFLOW_RESERVE_MB" => "kv.overflow_reserve_mb", Mib,    Error,   "128",  migrated;
 
     // ── paging ───────────────────────────────────────────────────────────────
-    "INFR_CACHE"       => "paging.cache",       Size,     Error,   "8g",           migrated;
-    "INFR_PAGER_RING"  => "paging.ring",        Size,     Error,   "1g",           migrated;
-    "INFR_PAGER_STATS" => "paging.stats",       Presence, Ignored, "1",            migrated;
-    "INFR_PAGER_TRACE" => "paging.trace",       Path,     Ignored, "/tmp/p.trace", migrated;
-    "INFR_DRAM_CACHE"  => "paging.dram",        Size,     Error,   "8g",           migrated;
-    "INFR_DRAM_BYPASS" => "paging.dram_bypass", Flag,     Ignored, "1",            migrated;
-    "INFR_LAYER_MAJOR" => "paging.layer_major", TriState, Ignored, "1",            migrated;
+    "INFR_CACHE"       => "paging.cache",       Size,   Error,   "8g",           migrated;
+    "INFR_PAGER_RING"  => "paging.ring",        Size,   Error,   "1g",           migrated;
+    "INFR_PAGER_STATS" => "paging.stats",       Switch, Error,   "1",            migrated;
+    "INFR_PAGER_TRACE" => "paging.trace",       Path,   Ignored, "/tmp/p.trace", migrated;
+    "INFR_DRAM_CACHE"  => "paging.dram",        Size,   Error,   "8g",           migrated;
+    "INFR_DRAM_BYPASS" => "paging.dram_bypass", Switch, Error,   "1",            migrated;
+    "INFR_LAYER_MAJOR" => "paging.layer_major", Switch, Error,   "1",            migrated;
 
     // ── kernels.vulkan — coopmat / capability masking ────────────────────────
-    "INFR_COOPMAT"      => "kernels.vulkan.coopmat",      Flag,     Ignored, "1", migrated;
-    "INFR_F8_PREPACK"   => "kernels.vulkan.f8_prepack",   Presence, Ignored, "1", migrated;
-    "INFR_I8_ROW_SCALE" => "kernels.vulkan.i8_row_scale", Presence, Ignored, "1", migrated;
-    "INFR_F16"          => "kernels.vulkan.f16",          Flag,     Ignored, "1", migrated;
-    "INFR_I8_DOT"       => "kernels.vulkan.i8_dot",       Flag,     Ignored, "1", migrated;
-    "INFR_FORCE_WAVE64" => "kernels.vulkan.force_wave64", Presence, Ignored, "1", migrated;
+    "INFR_COOPMAT"      => "kernels.vulkan.coopmat",      Switch, Error, "1", migrated;
+    "INFR_F8_PREPACK"   => "kernels.vulkan.f8_prepack",   Switch, Error, "1", migrated;
+    "INFR_I8_ROW_SCALE" => "kernels.vulkan.i8_row_scale", Switch, Error, "1", migrated;
+    "INFR_F16"          => "kernels.vulkan.f16",          Switch, Error, "1", migrated;
+    "INFR_I8_DOT"       => "kernels.vulkan.i8_dot",       Switch, Error, "1", migrated;
+    "INFR_FORCE_WAVE64" => "kernels.vulkan.force_wave64", Switch, Error, "1", migrated;
 
     // ── kernels.vulkan — GEMM / GEMV tiers ───────────────────────────────────
-    "INFR_GEMM_WARP"    => "kernels.vulkan.gemm_warp",    Flag,     Ignored, "1", migrated;
-    "INFR_MMQ_FALLBACK" => "kernels.vulkan.mmq_fallback", Flag,     Ignored, "1", migrated;
-    "INFR_MMV"          => "kernels.vulkan.mmv",          Flag,     Ignored, "1", migrated;
-    "INFR_MMV_DECODE"   => "kernels.vulkan.mmv_decode",   Presence, Ignored, "1", migrated;
-    "INFR_MMV_M4"       => "kernels.vulkan.mmv_m4",       Flag,     Ignored, "1", migrated;
-    "INFR_MMV_O4"       => "kernels.vulkan.mmv_o4",       Flag,     Ignored, "1", migrated;
-    "INFR_MROW"         => "kernels.vulkan.mrow",         Flag,     Ignored, "1", migrated;
-    "INFR_MROW16"       => "kernels.vulkan.mrow16",       Flag,     Ignored, "1", migrated;
-    "INFR_F32_MROW"     => "kernels.vulkan.f32_mrow",     Flag,     Ignored, "1", migrated;
-    "INFR_F32_V4"       => "kernels.vulkan.f32_v4",       Flag,     Ignored, "1", migrated;
+    "INFR_GEMM_WARP"    => "kernels.vulkan.gemm_warp",    Switch, Error, "1", migrated;
+    "INFR_MMQ_FALLBACK" => "kernels.vulkan.mmq_fallback", Switch, Error, "1", migrated;
+    "INFR_MMV"          => "kernels.vulkan.mmv",          Switch, Error, "1", migrated;
+    "INFR_MMV_DECODE"   => "kernels.vulkan.mmv_decode",   Switch, Error, "1", migrated;
+    "INFR_MMV_M4"       => "kernels.vulkan.mmv_m4",       Switch, Error, "1", migrated;
+    "INFR_MMV_O4"       => "kernels.vulkan.mmv_o4",       Switch, Error, "1", migrated;
+    "INFR_MROW"         => "kernels.vulkan.mrow",         Switch, Error, "1", migrated;
+    "INFR_MROW16"       => "kernels.vulkan.mrow16",       Switch, Error, "1", migrated;
+    "INFR_F32_MROW"     => "kernels.vulkan.f32_mrow",     Switch, Error, "1", migrated;
+    "INFR_F32_V4"       => "kernels.vulkan.f32_v4",       Switch, Error, "1", migrated;
 
     // ── kernels.vulkan — attention ───────────────────────────────────────────
-    "INFR_NC_FA"        => "kernels.vulkan.nc_fa",        Flag, Ignored, "1", migrated;
-    "INFR_ATTN_HD_SPEC" => "kernels.vulkan.attn_hd_spec", Flag, Ignored, "1", migrated;
+    "INFR_NC_FA"        => "kernels.vulkan.nc_fa",        Switch, Error, "1", migrated;
+    "INFR_ATTN_HD_SPEC" => "kernels.vulkan.attn_hd_spec", Switch, Error, "1", migrated;
 
     // ── kernels.vulkan — DeltaNet + misc ─────────────────────────────────────
-    "INFR_DELTA_STRIDED"  => "kernels.vulkan.delta_strided",       Presence, Ignored, "1",   migrated;
-    "INFR_PUSH_DESC"      => "kernels.vulkan.push_desc",           Flag,     Ignored, "1",   migrated;
-    "INFR_PIPELINE_CACHE" => "kernels.vulkan.pipeline_cache_disk", Flag,     Ignored, "1",   migrated;
-    "INFR_VRAM_GUARD"     => "kernels.vulkan.vram_guard",          Flag,     Ignored, "1",   migrated;
-    "INFR_MAX_VRAM"       => "kernels.vulkan.max_vram",            Size,     Error,   "4g",  migrated;
-    "INFR_ACT_RECYCLE_MB" => "kernels.vulkan.act_recycle_mb",      Mib,      Error,   "128", migrated;
-    "INFR_MOE_SM_POOL"    => "kernels.vulkan.moe_sm_pool",         Flag,     Ignored, "1",   migrated;
-    "INFR_SEAM_REPLAY"    => "kernels.vulkan.replay",              Flag,     Ignored, "1",   migrated;
-    "INFR_GPU_POS"        => "kernels.vulkan.gpu_pos",             Flag,     Ignored, "1",   migrated;
-    "INFR_FUSE_ADD"       => "kernels.vulkan.fuse_add",            Flag,     Ignored, "1",   migrated;
+    "INFR_DELTA_STRIDED"  => "kernels.vulkan.delta_strided",       Switch, Error, "1",   migrated;
+    "INFR_PUSH_DESC"      => "kernels.vulkan.push_desc",           Switch, Error, "1",   migrated;
+    "INFR_PIPELINE_CACHE" => "kernels.vulkan.pipeline_cache_disk", Switch, Error, "1",   migrated;
+    "INFR_VRAM_GUARD"     => "kernels.vulkan.vram_guard",          Switch, Error, "1",   migrated;
+    "INFR_MAX_VRAM"       => "kernels.vulkan.max_vram",            Size,   Error, "4g",  migrated;
+    "INFR_ACT_RECYCLE_MB" => "kernels.vulkan.act_recycle_mb",      Mib,    Error, "128", migrated;
+    "INFR_MOE_SM_POOL"    => "kernels.vulkan.moe_sm_pool",         Switch, Error, "1",   migrated;
+    "INFR_SEAM_REPLAY"    => "kernels.vulkan.replay",              Switch, Error, "1",   migrated;
+    "INFR_GPU_POS"        => "kernels.vulkan.gpu_pos",             Switch, Error, "1",   migrated;
+    "INFR_FUSE_ADD"       => "kernels.vulkan.fuse_add",            Switch, Error, "1",   migrated;
 
     // ── kernels.vulkan — BDA chunk caps ──────────────────────────────────────
     "INFR_BDA_CHUNK_ELEMS" => "kernels.vulkan.bda_chunk_elems", Int, Error, "1024", migrated;
@@ -194,98 +188,98 @@ knobs! {
     // ── kernels.vulkan.tuning / tune ─────────────────────────────────────────
     // The per-device tuning table's user layer (`infr-vulkan`'s `tuning` module). `INFR_TUNE` is
     // a typed user value, so a malformed one is refused loudly.
-    "INFR_TUNE"         => "kernels.vulkan.tune",           Text, Error,   "gemv_sg.rows=4",          migrated;
-    "INFR_TUNE_FILE"    => "kernels.vulkan.tuning.file",    Path, Ignored, "/tmp/tune.toml",          migrated;
-    "INFR_TUNE_ROWS"    => "kernels.vulkan.tuning.rows",    Flag, Ignored, "1",                       migrated;
-    "INFR_TUNE_DISABLE" => "kernels.vulkan.tuning.disable", Text, Ignored, "amd-proprietary-split-k", migrated;
+    "INFR_TUNE"         => "kernels.vulkan.tune",           Text,   Error,   "gemv_sg.rows=4",          migrated;
+    "INFR_TUNE_FILE"    => "kernels.vulkan.tuning.file",    Path,   Ignored, "/tmp/tune.toml",          migrated;
+    "INFR_TUNE_ROWS"    => "kernels.vulkan.tuning.rows",    Switch, Error,   "1",                       migrated;
+    "INFR_TUNE_DISABLE" => "kernels.vulkan.tuning.disable", Text,   Ignored, "amd-proprietary-split-k", migrated;
 
     // ── kernels.metal ────────────────────────────────────────────────────────
-    "INFR_METAL_F16_NATIVE"    => "kernels.metal.f16_native",    Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F32_NATIVE"    => "kernels.metal.f32_native",    Flag,     Ignored, "1", migrated;
-    "INFR_METAL_BF16_NATIVE"   => "kernels.metal.bf16_native",   Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F16_CMM"       => "kernels.metal.f16_cmm",       Flag,     Ignored, "1", migrated;
-    "INFR_METAL_BF16_CMM"      => "kernels.metal.bf16_cmm",      Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F32_CMM"       => "kernels.metal.f32_cmm",       Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F16_RT"        => "kernels.metal.f16_rt",        Flag,     Ignored, "1", migrated;
-    "INFR_METAL_BF16_RT"       => "kernels.metal.bf16_rt",       Flag,     Ignored, "1", migrated;
-    "INFR_METAL_F32_RT"        => "kernels.metal.f32_rt",        Flag,     Ignored, "1", migrated;
-    "INFR_METAL_KQUANT_NATIVE" => "kernels.metal.kquant_native", Flag,     Ignored, "1", migrated;
-    "INFR_METAL_Q5K_RT"        => "kernels.metal.q5k_rt",        Flag,     Ignored, "1", migrated;
-    "INFR_METAL_RMSNORM_VEC4"  => "kernels.metal.rmsnorm_vec4",  Flag,     Ignored, "1", migrated;
-    "INFR_METAL_CONV1D_PAR"    => "kernels.metal.conv1d_par",    Flag,     Ignored, "1", migrated;
-    "INFR_METAL_DN_GATE_PREP"  => "kernels.metal.dn_gate_prep",  Flag,     Ignored, "1", migrated;
-    "INFR_METAL_DN_NORM_PREP"  => "kernels.metal.dn_norm_prep",  Flag,     Ignored, "1", migrated;
-    "INFR_METAL_LMHEAD_MRV"    => "kernels.metal.lmhead_mrv",    Presence, Ignored, "1", migrated;
-    "INFR_METAL_DELTANET"      => "kernels.metal.deltanet",      Flag,     Ignored, "1", migrated;
-    "INFR_METAL_MOE"           => "kernels.metal.moe",           Flag,     Ignored, "1", migrated;
+    "INFR_METAL_F16_NATIVE"    => "kernels.metal.f16_native",    Switch, Error, "1", migrated;
+    "INFR_METAL_F32_NATIVE"    => "kernels.metal.f32_native",    Switch, Error, "1", migrated;
+    "INFR_METAL_BF16_NATIVE"   => "kernels.metal.bf16_native",   Switch, Error, "1", migrated;
+    "INFR_METAL_F16_CMM"       => "kernels.metal.f16_cmm",       Switch, Error, "1", migrated;
+    "INFR_METAL_BF16_CMM"      => "kernels.metal.bf16_cmm",      Switch, Error, "1", migrated;
+    "INFR_METAL_F32_CMM"       => "kernels.metal.f32_cmm",       Switch, Error, "1", migrated;
+    "INFR_METAL_F16_RT"        => "kernels.metal.f16_rt",        Switch, Error, "1", migrated;
+    "INFR_METAL_BF16_RT"       => "kernels.metal.bf16_rt",       Switch, Error, "1", migrated;
+    "INFR_METAL_F32_RT"        => "kernels.metal.f32_rt",        Switch, Error, "1", migrated;
+    "INFR_METAL_KQUANT_NATIVE" => "kernels.metal.kquant_native", Switch, Error, "1", migrated;
+    "INFR_METAL_Q5K_RT"        => "kernels.metal.q5k_rt",        Switch, Error, "1", migrated;
+    "INFR_METAL_RMSNORM_VEC4"  => "kernels.metal.rmsnorm_vec4",  Switch, Error, "1", migrated;
+    "INFR_METAL_CONV1D_PAR"    => "kernels.metal.conv1d_par",    Switch, Error, "1", migrated;
+    "INFR_METAL_DN_GATE_PREP"  => "kernels.metal.dn_gate_prep",  Switch, Error, "1", migrated;
+    "INFR_METAL_DN_NORM_PREP"  => "kernels.metal.dn_norm_prep",  Switch, Error, "1", migrated;
+    "INFR_METAL_LMHEAD_MRV"    => "kernels.metal.lmhead_mrv",    Switch, Error, "1", migrated;
+    "INFR_METAL_DELTANET"      => "kernels.metal.deltanet",      Switch, Error, "1", migrated;
+    "INFR_METAL_MOE"           => "kernels.metal.moe",           Switch, Error, "1", migrated;
 
     // ── kernels.cpu ──────────────────────────────────────────────────────────
-    "INFR_CPU_MAX_SPINS"           => "kernels.cpu.max_spins",           Int,  Error,   "4096",   migrated;
-    "INFR_CPU_SPINPOOL"            => "kernels.cpu.spinpool",            Flag, Ignored, "1",      migrated;
-    "INFR_CPU_REPACK_MB"           => "kernels.cpu.repack_mb",           Int,  Error,   "1024",   migrated;
-    "INFR_CPU_PREFILL_ROWS"        => "kernels.cpu.prefill_rows",        Int,  Error,   "64",     migrated;
-    "INFR_CPU_PREFILL_TOKENS"      => "kernels.cpu.prefill_tokens",      Int,  Error,   "32",     migrated;
-    "INFR_CPU_PREFILL_SPAN_TOKENS" => "kernels.cpu.prefill_span_tokens", Int,  Error,   "512",    migrated;
-    "INFR_CPU_MAX_TIER"            => "kernels.cpu.max_tier",            Text, Error,   "scalar", migrated;
+    "INFR_CPU_MAX_SPINS"           => "kernels.cpu.max_spins",           Int,    Error, "4096",   migrated;
+    "INFR_CPU_SPINPOOL"            => "kernels.cpu.spinpool",            Switch, Error, "1",      migrated;
+    "INFR_CPU_REPACK_MB"           => "kernels.cpu.repack_mb",           Int,    Error, "1024",   migrated;
+    "INFR_CPU_PREFILL_ROWS"        => "kernels.cpu.prefill_rows",        Int,    Error, "64",     migrated;
+    "INFR_CPU_PREFILL_TOKENS"      => "kernels.cpu.prefill_tokens",      Int,    Error, "32",     migrated;
+    "INFR_CPU_PREFILL_SPAN_TOKENS" => "kernels.cpu.prefill_span_tokens", Int,    Error, "512",    migrated;
+    "INFR_CPU_MAX_TIER"            => "kernels.cpu.max_tier",            Text,   Error, "scalar", migrated;
 
     // ── kernels — graph shape, `infr-llama` ──────────────────────────────────
-    "INFR_QKV_FUSE"      => "kernels.qkv_fuse",      Flag, Ignored, "1", migrated;
-    "INFR_GATED_RMSNORM" => "kernels.gated_rmsnorm", Flag, Ignored, "1", migrated;
+    "INFR_QKV_FUSE"      => "kernels.qkv_fuse",      Switch, Error, "1", migrated;
+    "INFR_GATED_RMSNORM" => "kernels.gated_rmsnorm", Switch, Error, "1", migrated;
 
     // ── spec ─────────────────────────────────────────────────────────────────
-    "INFR_MTP"             => "spec.mtp",             Literal,  Ignored, "1",           migrated;
-    "INFR_MTP_CKPT"        => "spec.mtp_ckpt",        Flag,     Ignored, "1",           migrated;
-    "INFR_MTP_REPRIME"     => "spec.mtp_reprime",     Flag,     Ignored, "1",           migrated;
-    "INFR_MTP_DRAFT_CHAIN" => "spec.mtp_draft_chain", Flag,     Ignored, "1",           migrated;
-    "INFR_SPEC_DRAFT"      => "spec.draft",           Path,     Ignored, "/tmp/d.gguf", migrated;
-    "INFR_SPEC_K"          => "spec.k",               Int,      Error,   "4",           migrated;
-    "INFR_SPEC_DEBUG"      => "spec.debug",           Presence, Ignored, "1",           migrated;
-    "INFR_DECODE_CHAIN"    => "spec.decode_chain",    Int,      Error,   "4",           migrated;
-    "INFR_GPU_DRAFT_PROB"  => "spec.gpu_draft_prob",  Flag,     Ignored, "1",           migrated;
-    "INFR_GPU_MTP_ACCEPT"  => "spec.gpu_mtp_accept",  Flag,     Ignored, "1",           migrated;
-    "INFR_GPU_ARGMAX"      => "spec.gpu_argmax",      Flag,     Ignored, "1",           migrated;
-    "INFR_GPU_SAMPLE"      => "spec.gpu_sample",      Flag,     Ignored, "1",           migrated;
-    "INFR_GPU_EMBED"       => "spec.gpu_embed",       Flag,     Ignored, "1",           migrated;
+    "INFR_MTP"             => "spec.mtp",             Switch, Error,   "1",           migrated;
+    "INFR_MTP_CKPT"        => "spec.mtp_ckpt",        Switch, Error,   "1",           migrated;
+    "INFR_MTP_REPRIME"     => "spec.mtp_reprime",     Switch, Error,   "1",           migrated;
+    "INFR_MTP_DRAFT_CHAIN" => "spec.mtp_draft_chain", Switch, Error,   "1",           migrated;
+    "INFR_SPEC_DRAFT"      => "spec.draft",           Path,   Ignored, "/tmp/d.gguf", migrated;
+    "INFR_SPEC_K"          => "spec.k",               Int,    Error,   "4",           migrated;
+    "INFR_SPEC_DEBUG"      => "spec.debug",           Switch, Error,   "1",           migrated;
+    "INFR_DECODE_CHAIN"    => "spec.decode_chain",    Int,    Error,   "4",           migrated;
+    "INFR_GPU_DRAFT_PROB"  => "spec.gpu_draft_prob",  Switch, Error,   "1",           migrated;
+    "INFR_GPU_MTP_ACCEPT"  => "spec.gpu_mtp_accept",  Switch, Error,   "1",           migrated;
+    "INFR_GPU_ARGMAX"      => "spec.gpu_argmax",      Switch, Error,   "1",           migrated;
+    "INFR_GPU_SAMPLE"      => "spec.gpu_sample",      Switch, Error,   "1",           migrated;
+    "INFR_GPU_EMBED"       => "spec.gpu_embed",       Switch, Error,   "1",           migrated;
 
     // ── multi ────────────────────────────────────────────────────────────────
-    "INFR_PIPELINE"        => "multi.pipeline",        DeviceList, Error,   "0,1", migrated;
-    "INFR_TENSOR_PARALLEL" => "multi.tensor_parallel", DeviceList, Error,   "0,1", migrated;
-    "INFR_EXPERT_PARALLEL" => "multi.expert_parallel", DeviceList, Error,   "0",   migrated;
-    "INFR_PIPELINE_P2P"    => "multi.pipeline_p2p",    Flag,       Ignored, "1",   migrated;
-    "INFR_TP_P2P"          => "multi.tp_p2p",          Flag,       Ignored, "1",   migrated;
-    "INFR_EP_P2P"          => "multi.ep_p2p",          Flag,       Ignored, "1",   migrated;
+    "INFR_PIPELINE"        => "multi.pipeline",        DeviceList, Error, "0,1", migrated;
+    "INFR_TENSOR_PARALLEL" => "multi.tensor_parallel", DeviceList, Error, "0,1", migrated;
+    "INFR_EXPERT_PARALLEL" => "multi.expert_parallel", DeviceList, Error, "0",   migrated;
+    "INFR_PIPELINE_P2P"    => "multi.pipeline_p2p",    Switch,     Error, "1",   migrated;
+    "INFR_TP_P2P"          => "multi.tp_p2p",          Switch,     Error, "1",   migrated;
+    "INFR_EP_P2P"          => "multi.ep_p2p",          Switch,     Error, "1",   migrated;
 
     // ── prof ─────────────────────────────────────────────────────────────────
     // One `INFR_PROF_*` prefix, and each name says what it does. Thirteen keys became eight: the
     // per-op profile had four (INFR_PROF2 / INFR_PROF_OPS / INFR_PROF2_SHAPES / INFR_METAL_PROFILE)
     // and host-side stage timing had five, one per pipeline (INFR_PROF, INFR_PROF_DEC,
     // INFR_PROF_PF, INFR_MTP_TIME, INFR_DIFFUSION_TIME). Old spellings are dropped CLEANLY.
-    "INFR_PROF_OPS"               => "prof.ops",               Presence, Ignored, "1",           migrated;
-    "INFR_PROF_OP_SHAPES"         => "prof.op_shapes",         Presence, Ignored, "1",           migrated;
-    "INFR_PROF_STAGES"            => "prof.stages",            Presence, Ignored, "1",           migrated;
-    "INFR_PROF_VRAM"              => "prof.vram",              Presence, Ignored, "1",           migrated;
-    "INFR_PROF_DIFFUSION_TRACE"   => "prof.diffusion_trace",   Presence, Ignored, "1",           migrated;
-    "INFR_PROF_OUT"               => "prof.out",               Path,     Ignored, "/tmp/p.json", migrated;
-    "INFR_PROF_METAL_DEVICE_TIME" => "prof.metal_device_time", Text,     Ignored, "counters",    migrated;
-    "INFR_PROF_METAL_DEBUG"       => "prof.metal_debug",       Presence, Ignored, "1",           migrated;
+    "INFR_PROF_OPS"               => "prof.ops",               Switch, Error,   "1",           migrated;
+    "INFR_PROF_OP_SHAPES"         => "prof.op_shapes",         Switch, Error,   "1",           migrated;
+    "INFR_PROF_STAGES"            => "prof.stages",            Switch, Error,   "1",           migrated;
+    "INFR_PROF_VRAM"              => "prof.vram",              Switch, Error,   "1",           migrated;
+    "INFR_PROF_DIFFUSION_TRACE"   => "prof.diffusion_trace",   Switch, Error,   "1",           migrated;
+    "INFR_PROF_OUT"               => "prof.out",               Path,   Ignored, "/tmp/p.json", migrated;
+    "INFR_PROF_METAL_DEVICE_TIME" => "prof.metal_device_time", Text,   Ignored, "counters",    migrated;
+    "INFR_PROF_METAL_DEBUG"       => "prof.metal_debug",       Switch, Error,   "1",           migrated;
 
     // ── debug ────────────────────────────────────────────────────────────────
-    "INFR_DEBUG_BDA_CHUNK"     => "debug.bda_chunk",       Presence, Ignored, "1",          migrated;
-    "INFR_DEBUG_COOPMAT"       => "debug.coopmat",         Presence, Ignored, "1",          migrated;
-    "INFR_DEBUG_WIDE_DISPATCH" => "debug.wide_dispatch",   Presence, Ignored, "1",          migrated;
-    "INFR_DEBUG_CHAT"          => "debug.chat",            Presence, Ignored, "1",          migrated;
-    "INFR_MOE_COUNTS_DEBUG"    => "debug.moe_counts",      Presence, Ignored, "1",          migrated;
-    "INFR_MOE_COUNTS_DUMP"     => "debug.moe_counts_dump", Presence, Ignored, "1",          migrated;
-    "INFR_POISON_UNINIT"       => "debug.poison_uninit",   Presence, Ignored, "1",          migrated;
-    "INFR_BARRIER"             => "debug.barrier",         Flag,     Ignored, "1",          migrated;
-    "INFR_FULL_BARRIER"        => "debug.full_barrier",    Presence, Ignored, "1",          migrated;
-    "INFR_CPU_OP_HASH"         => "debug.cpu_op_hash",     Path,     Ignored, "/tmp/h.txt", migrated;
+    "INFR_DEBUG_BDA_CHUNK"     => "debug.bda_chunk",       Switch, Error,   "1",          migrated;
+    "INFR_DEBUG_COOPMAT"       => "debug.coopmat",         Switch, Error,   "1",          migrated;
+    "INFR_DEBUG_WIDE_DISPATCH" => "debug.wide_dispatch",   Switch, Error,   "1",          migrated;
+    "INFR_DEBUG_CHAT"          => "debug.chat",            Switch, Error,   "1",          migrated;
+    "INFR_MOE_COUNTS_DEBUG"    => "debug.moe_counts",      Switch, Error,   "1",          migrated;
+    "INFR_MOE_COUNTS_DUMP"     => "debug.moe_counts_dump", Switch, Error,   "1",          migrated;
+    "INFR_POISON_UNINIT"       => "debug.poison_uninit",   Switch, Error,   "1",          migrated;
+    "INFR_BARRIER"             => "debug.barrier",         Switch, Error,   "1",          migrated;
+    "INFR_FULL_BARRIER"        => "debug.full_barrier",    Switch, Error,   "1",          migrated;
+    "INFR_CPU_OP_HASH"         => "debug.cpu_op_hash",     Path,   Ignored, "/tmp/h.txt", migrated;
 
     // ── serve ────────────────────────────────────────────────────────────────
     // A comma-separated list, as `INFR_SERVE_ALLOWED_HOSTS` below; an empty value means no auth.
-    "INFR_API_KEYS"                   => "serve.api_keys",             Text, Ignored, "hunter2,swordfish", migrated;
-    "INFR_SERVE_PREFIX_CACHE_PER_KEY" => "serve.prefix_cache_per_key", Flag, Ignored, "1",                 migrated;
-    "INFR_SERVE_MAX_REPLY_TOKENS"     => "serve.max_reply_tokens",     Int,  Error,   "4096",              migrated;
+    "INFR_API_KEYS"                   => "serve.api_keys",             Text,   Ignored, "hunter2,swordfish", migrated;
+    "INFR_SERVE_PREFIX_CACHE_PER_KEY" => "serve.prefix_cache_per_key", Switch, Error,   "1",                 migrated;
+    "INFR_SERVE_MAX_REPLY_TOKENS"     => "serve.max_reply_tokens",     Int,    Error,   "4096",              migrated;
     // `0`/unset = no deadline, so the env layer does NOT refuse `0` the way
     // `INFR_SERVE_MAX_REPLY_TOKENS` does — see `ServeCfg::request_timeout_secs`.
     "INFR_REQUEST_TIMEOUT_SECS" => "serve.request_timeout_secs", Int, Error, "300", migrated;

@@ -103,9 +103,15 @@ refused too: `INFR_UBATCH_PARALLEL`, `INFR_KV_SLOTS`,
 `INFR_BDA_CHUNK_*` below 2. `INFR_UBATCH=0` stays accepted as "pinned, no usable
 height", as `--ubatch 0` is. The device lists, `INFR_SUBMIT_DISPATCHES`,
 `INFR_GPU_WAIT_TIMEOUT_MS`, `INFR_MAX_VRAM`, `INFR_CPU_MAX_TIER` and `INFR_TUNE`
-(see [Vulkan kernel tuning](kernel-tuning.md)) are strict the same way. Presence
-and flag keys accept any value, and a free-string, path or KV dtype value is
-read as given.
+(see [Vulkan kernel tuning](kernel-tuning.md)) are strict the same way. A
+free-string, path or KV dtype value is read as given.
+
+### Boolean variables
+
+Every boolean variable reads one grammar, ASCII case ignored. Unset leaves the
+setting to the config file or its default. An empty value, `0`, `false`, `off`
+or `no` turns it off; `1`, `true`, `on` or `yes` turns it on; any other value is
+refused, naming the variable.
 
 ### Diagnostics announce themselves
 
@@ -259,16 +265,16 @@ discrete GPU without `VK_EXT_memory_budget`, startup logs a one-line warning
 that the flag has no effect and why, when `kv.overflow` was set in the file,
 `INFR_KV_OVERFLOW` or `--set`; the default says nothing).
 
-`kv.inline_decode` (`INFR_KV_INLINE`, any value turns it on; default off) makes
-the Vulkan decode attention read a quantized KV cache and decode it in the
-shader, a block at a time, instead of running the dequantize-to-f16 prepass. It
-reaches Q4_0, Q4_1, Q5_0 and Q5_1 only, with K and V the same type, on a decode
-step (one row) with a head size that is a multiple of 4 and at most 512, a span
-longer than one split-K chunk and no sliding-window cache past its wrap; every
-other case keeps the prepass. The output is bit-identical to the prepass's. It
-is opt-in because it ties or slightly loses: on a 7900 XTX with Qwen3-8B, Q4_0
-ran at 0.98, 1.00 and 1.00x of the prepass and Q5_0 at 0.97, 0.97 and 0.95x, at
-depths 1024, 4096 and 8192.
+`kv.inline_decode` (`INFR_KV_INLINE`; default off) makes the Vulkan decode
+attention read a quantized KV cache and decode it in the shader, a block at a
+time, instead of running the dequantize-to-f16 prepass. It reaches Q4_0, Q4_1,
+Q5_0 and Q5_1 only, with K and V the same type, on a decode step (one row) with
+a head size that is a multiple of 4 and at most 512, a span longer than one
+split-K chunk and no sliding-window cache past its wrap; every other case keeps
+the prepass. The output is bit-identical to the prepass's. It is opt-in because
+it ties or slightly loses: on a 7900 XTX with Qwen3-8B, Q4_0 ran at 0.98, 1.00
+and 1.00x of the prepass and Q5_0 at 0.97, 0.97 and 0.95x, at depths 1024, 4096
+and 8192.
 
 **`[paging]`** — the MoE expert cache and dense layer streaming: `cache` sizes
 the paged VRAM budget (and forces paging even when the weights would have fit),
@@ -286,13 +292,13 @@ tracing costs nothing measurable.
 
 The other paging keys:
 
-| key                       | env                | default      | what it does                                                                                                                                                                                                                               |
-| ------------------------- | ------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `dram_bypass`             | `INFR_DRAM_BYPASS` | off          | read paged blocks straight from disk into GPU memory with no host cache (a set value other than `""` or `0` turns it on). A unified-memory device takes that shape by itself; the flag forces it anywhere, and outranks every `dram` value |
-| `layer_major`             | `INFR_LAYER_MAJOR` | unset (auto) | `0` forces chunk-major prefill, any other value forces layer-major. Unset: layer-major whenever the weights stream, chunk-major when they are resident                                                                                     |
-| `layer_major_rows`        | none               | unset (auto) | the most prompt rows one layer-major prefill segment carries between layers (below)                                                                                                                                                        |
-| `early_submit_dispatches` | none               | `8`          | dispatches after which a paged Vulkan forward closes its open segment and submits it; `0` is off (below)                                                                                                                                   |
-| `release_uploaded`        | none               | on           | give a resident weight's mapped pages back to the OS file cache once it is in a discrete GPU's memory; `false` is the A/B switch (below)                                                                                                   |
+| key                       | env                | default      | what it does                                                                                                                                                                                                                       |
+| ------------------------- | ------------------ | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dram_bypass`             | `INFR_DRAM_BYPASS` | off          | read paged blocks straight from disk into GPU memory with no host cache (default off). A unified-memory device takes that shape by itself; the flag forces it anywhere, and outranks every `dram` value                            |
+| `layer_major`             | `INFR_LAYER_MAJOR` | unset (auto) | Off forces chunk-major prefill, on forces layer-major. Unset: layer-major whenever the weights stream, chunk-major when they are resident. An empty `INFR_LAYER_MAJOR` is off; an empty `--set paging.layer_major=` unsets the key |
+| `layer_major_rows`        | none               | unset (auto) | the most prompt rows one layer-major prefill segment carries between layers (below)                                                                                                                                                |
+| `early_submit_dispatches` | none               | `8`          | dispatches after which a paged Vulkan forward closes its open segment and submits it; `0` is off (below)                                                                                                                           |
+| `release_uploaded`        | none               | on           | give a resident weight's mapped pages back to the OS file cache once it is in a discrete GPU's memory; `false` is the A/B switch (below)                                                                                           |
 
 Layer-major prefill runs the chunk loop inside the layer loop, so a prompt
 sweeps the weights once instead of once per `device.ubatch` chunk. With
@@ -411,9 +417,8 @@ and these exist to force one off when bisecting a correctness or perf problem.
   per route, format and weight shape (`cpu prefill blocks: …`). See
   [`perf/cpu.md`](perf/cpu.md).
 
-The `[kernels.vulkan]` tier keys beyond the ones named above. The variable of a
-key that is on by default turns it off with `0` or an empty value and on with
-any other; the variables of the keys that are off by default turn theirs on:
+The `[kernels.vulkan]` tier keys beyond the ones named above. Their variables
+read the words of every [boolean variable](#boolean-variables):
 
 | key               | env                    | default | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------- | ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -435,16 +440,16 @@ any other; the variables of the keys that are off by default turn theirs on:
 | `bda_chunk_elems` | `INFR_BDA_CHUNK_ELEMS` | `2^32`  | the most elements one device-address unit may cover before a weight is split: in the dense GEMV a weight that reaches the cap is split into output-row chunks (folding any nonzero slice offset such as fused-QKV or quantized DSV4 `wo_a` into each chunk's 64-bit base address), and the embedding gather folds rows into the 64-bit base. At the default caps only the LM head and embedding tables reach them; a lowered cap reaches every dense weight, and the tiled prefill GEMMs then reroute it to the per-row GEMV or refuse it. A smaller cap forces the split, mainly for the parity test. `0` and `1` are refused at config load from every source (environment, file and `--set`), and once a model's shapes are known at load time a cap too small to split any breaching dense weight into 64-row chunks is refused cleanly with an error naming the key and minimum |
 | `bda_chunk_bytes` | `INFR_BDA_CHUNK_BYTES` | `2^32`  | the same cap in bytes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
-`[kernels.metal]` keys. Every key is on by default except `lmhead_mrv`, and the
-variable of one that is on turns it off with `0` or an empty value. The terms:
-**native** means the weight is read in its own dtype; with it off the weight is
-dequantized to a cached f32 buffer and run through `linear_f32`. **CMM** is the
-cooperative `simdgroup_matrix` GEMM, in llama.cpp's `mul_mm` shape: a 64-output
-by 32-token tile per 128-thread threadgroup, f16 operands, f32 accumulation,
-skipped where the pipeline cannot run 128 threads. **RT** is the row-tiled
-kernel: one simdgroup per 8-row tile and output, reusing the weight across the
-rows, exact f32. The Apple backend cannot be run on Linux, so these are
-validated by macOS CI.
+`[kernels.metal]` keys. Every key is on by default except `lmhead_mrv`, and
+their variables read the words of every [boolean variable](#boolean-variables).
+The terms: **native** means the weight is read in its own dtype; with it off the
+weight is dequantized to a cached f32 buffer and run through `linear_f32`.
+**CMM** is the cooperative `simdgroup_matrix` GEMM, in llama.cpp's `mul_mm`
+shape: a 64-output by 32-token tile per 128-thread threadgroup, f16 operands,
+f32 accumulation, skipped where the pipeline cannot run 128 threads. **RT** is
+the row-tiled kernel: one simdgroup per 8-row tile and output, reusing the
+weight across the rows, exact f32. The Apple backend cannot be run on Linux, so
+these are validated by macOS CI.
 
 | key             | env                        | what it does                                                                                                                                                                                                      |
 | --------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -463,7 +468,7 @@ validated by macOS CI.
 | `conv1d_par`    | `INFR_METAL_CONV1D_PAR`    | the parallel conv1d, for at least `max(kernel - 1, 2)` rows; it is part of the `deltanet` arm and needs it on                                                                                                     |
 | `dn_gate_prep`  | `INFR_METAL_DN_GATE_PREP`  | the DeltaNet gate-prep kernel, for 8 or more rows                                                                                                                                                                 |
 | `dn_norm_prep`  | `INFR_METAL_DN_NORM_PREP`  | the DeltaNet norm-prep kernel, for 8 or more rows; it also needs `dn_gate_prep`                                                                                                                                   |
-| `lmhead_mrv`    | `INFR_METAL_LMHEAD_MRV`    | off by default; any set value lifts the 65535 output-width ceiling of the 2 to 8 row Q4_K and Q6_K `_mrv` GEMV, so the LM head takes it too                                                                       |
+| `lmhead_mrv`    | `INFR_METAL_LMHEAD_MRV`    | off by default; on, it lifts the 65535 output-width ceiling of the 2 to 8 row Q4_K and Q6_K `_mrv` GEMV, so the LM head takes it too                                                                              |
 | `deltanet`      | `INFR_METAL_DELTANET`      | the on-device `Conv1dSilu`, `ShortConv` and `DeltaNet` arms; `0` turns it off, and a graph with those ops then leaves the decode replay                                                                           |
 | `moe`           | `INFR_METAL_MOE`           | the `MoeFfn` kernel; `0` turns it off, and the graph then leaves the decode replay too                                                                                                                            |
 
@@ -981,7 +986,8 @@ env-read guard's `FIXTURE_KEYS` in `config/tests.rs` rather than listed in
 Two related notes. `INFR_DIFFUSION_VISUAL` is also not a `Config` field — since
 it only steers CLI presentation it became the plain flag
 `infr run --diffusion-visual`, whose clap `env =` fallback keeps the old
-spelling working. And `INFR_CPU` / `INFR_METAL` are **dead**: they were removed
+spelling working: it takes `1` or `force`, not the boolean words, and refuses
+any other value. And `INFR_CPU` / `INFR_METAL` are **dead**: they were removed
 as backend selectors with no aliases. Use `--dev cpu` / `--dev metal`, or
 `INFR_DEV=cpu` / `INFR_DEV=metal`.
 

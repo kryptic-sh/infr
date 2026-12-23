@@ -111,10 +111,11 @@ inline_decode = false
 # on a unified-memory GPU, where host RAM is the same memory, nor on a driver
 # without VK_EXT_memory_budget (startup logs a warning on a discrete GPU without
 # it, when kv.overflow was set): there it changes nothing.
-# Set false (INFR_KV_OVERFLOW=0) to refuse such a context instead. Note the
-# grammar of the env twin: INFR_KV_OVERFLOW="" and ="0" are OFF. Left commented
-# out: any layer that names the key counts as having set it, which is what
-# switches on the no-VK_EXT_memory_budget startup warning.
+# Set false (INFR_KV_OVERFLOW=0) to refuse such a context instead. The env twin
+# reads the words of every boolean variable (docs/config.md, "Boolean
+# variables"), so an empty value is off too. Left commented out: any layer that
+# names the key counts as having set it, which is what switches on the
+# no-VK_EXT_memory_budget startup warning.
 # overflow = true
 # Diagnostic cap on the KV cache's VRAM, in MiB, to force a spill on a model
 # that fits. Default: unset = no cap.

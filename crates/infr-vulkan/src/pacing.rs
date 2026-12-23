@@ -21,8 +21,10 @@ pub(crate) fn prefill_only_seed(
 /// GPU-busy time across `dispatches` dispatches, `disabled` the configured kill switch
 /// (`INFR_SUBMIT_DISPATCHES=0`). Pure, so the arming rule is testable without a GPU.
 ///
-/// A never-split device (`cur == 0`, every discrete GPU) arms only on a forward that kept the GPU
-/// busy past `infr_core::SUBMIT_DANGER_NS`; a splitting device only ever tightens.
+/// A never-split device (`cur == 0`) arms only on a forward that kept the GPU busy past
+/// `infr_core::SUBMIT_DANGER_NS`; a splitting device only ever tightens. By default a discrete
+/// GPU outside the slow class starts never-split, and integrated and slow-class devices start with
+/// the cap `infr_core::initial_submit_dispatch_cap` gives them.
 pub(crate) fn next_submit_cap(
     cur: usize,
     busy_ns: u64,
@@ -32,10 +34,10 @@ pub(crate) fn next_submit_cap(
     if disabled {
         return 0;
     }
-    // A device that has never split (every discrete GPU) only starts splitting if a forward
-    // actually lands in watchdog territory — see `infr_core::SUBMIT_DANGER_NS`. Without this,
-    // the measured cap (finite, just very large) would eventually split a big enough graph on
-    // a perfectly healthy dGPU, which is a tuned path this has no business touching.
+    // A device that has never split only starts splitting if a forward actually lands in
+    // watchdog territory — see `infr_core::SUBMIT_DANGER_NS`. Without this, the measured cap
+    // (finite, just very large) would eventually split a big enough graph on a perfectly healthy
+    // dGPU, which is a tuned path this has no business touching.
     if cur == 0 && busy_ns < infr_core::SUBMIT_DANGER_NS {
         return 0;
     }

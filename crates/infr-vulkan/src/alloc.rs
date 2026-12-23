@@ -508,12 +508,12 @@ impl VulkanBackend {
             }
             return Ok(buf);
         }
-        // KV cache: slice 0 of the u64/BDA migration (issue #74) — allocation-only enablement, NO
-        // kernel reads this address yet (every attention/store/dequant dispatch still binds these
-        // buffers exactly as before `vkb`). Unlike `Weights`, this is deliberately NOT an arena
-        // sub-allocation: each `kbufs[l]`/`vbufs[l]` (and its fork/checkpoint/MTP-draft twins)
-        // stays its OWN buffer object via the ordinary `make_buf_ex` path — the per-layer/per-side
-        // structure is unchanged, it just gains `SHADER_DEVICE_ADDRESS` usage + an `own_addr`.
+        // KV cache: part of the u64/BDA migration (issue #74). The `*_bda` attention kernels and
+        // the KV stores address these buffers by `own_addr`; a dispatch that does not still binds
+        // them through `vkb`. Unlike `Weights`, this is deliberately NOT an arena sub-allocation:
+        // each `kbufs[l]`/`vbufs[l]` (and its fork/checkpoint/MTP-draft twins) stays its OWN
+        // buffer object via the ordinary `make_buf_ex` path — the per-layer/per-side structure is
+        // unchanged, it just gains `SHADER_DEVICE_ADDRESS` usage + an `own_addr`.
         // Smallest blast radius: only KV buffers get an address, not every `Activations`
         // scratch/partial/logits allocation in the engine.
         //

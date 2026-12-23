@@ -1,0 +1,663 @@
+//! The OpenAI-shaped renderer `infr serve` uses: prompts, constraints and token bytes from a
+//! GGUF's tokenizer and chat template, without a loaded model.
+use super::no_template_err;
+use anyhow::Result;
+
+/// Standalone OpenAI-shaped prompt renderer over a GGUF's own chat template — tool specs and prior
+/// tool calls/results included (`infr_chat::render_chat_oai`). Model-independent: the serve-side
+/// render for seam-backed [`ChatModel`](super::ChatModel)s, so serve never needs a loaded model
+/// just to render.
+pub struct OaiRenderer {
+    gguf: infr_gguf::Gguf,
+    tokenizer: tokenizers::Tokenizer,
+    /// Whether the tokenizer's decoder is byte-level (see [`decodes_byte_level`]), which decides
+    /// how a token's text maps back to bytes in [`token_bytes`].
+    byte_level: bool,
+    eos: u32,
+    /// All end-of-generation ids (`eos` plus chat/EOT/EOM stop tokens from `eog::eog_ids`),
+    /// passed to llguidance so constrained replies can terminate on any chat EOG token rather than
+    /// masking them to `-inf`.
+    eos_ids: Vec<u32>,
+    /// Validated `tokenizer.ggml.bos_token_id`, if present in the GGUF. Checked at open time so
+    /// [`Self::with_bos`] stays infallible and keeps its public signature.
+    bos_id: Option<u32>,
+    /// Whether [`Self::with_bos`] prepends the BOS token, validated from
+    /// `tokenizer.ggml.add_bos_token` (or `tokenizer.ggml.model == "llama"` when absent) at open
+    /// time so mistyped metadata fails on open instead of silently defaulting.
+    add_bos: bool,
+    /// Forced tool-call and `response_format` constraints, sharing one tokenizer environment
+    /// across requests.
+    tools: crate::grammar::ToolConstrainer,
+    /// The engine configuration this renderer was opened with — `infr-chat`'s renderer reads
+    /// `sampling.think` / `debug.chat` off it. Held as the `Arc` the caller resolved in
+    /// `main()`, borrowed at the render site (R6).
+    ecfg: std::sync::Arc<crate::EngineConfig>,
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl OaiRenderer {
+    pub fn open(path: &std::path::Path, ecfg: std::sync::Arc<crate::EngineConfig>) -> Result<Self> {
+        Self::open_with_tokenizer(path, None, ecfg)
+    }
+
+    /// [`OaiRenderer::open`] for a model whose tokenizer is the `tokenizer.json` at
+    /// `tokenizer_path` — pass the same path the model was loaded with, so the rendered prompt and
+    /// the tool-call grammar use the vocabulary generation uses.
+    pub fn open_with_tokenizer(
+        path: &std::path::Path,
+        tokenizer_path: Option<&std::path::Path>,
+        ecfg: std::sync::Arc<crate::EngineConfig>,
+    ) -> Result<Self> {
+        let gguf = infr_gguf::Gguf::open(path).map_err(|e| anyhow::anyhow!("open gguf: {e}"))?;
+        let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;
+        // Raw metadata (NOT Config::from_gguf — that parser is dense-only and rejects qwen35).
+        let eos = crate::meta_u32(&gguf, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
+        let vocab = tokenizer.get_vocab_size(true);
+        let mut eos_ids = Vec::new();
+        if (eos as usize) < vocab {
+            eos_ids.push(eos);
+        }
+        {
+            use infr_core::WeightSource;
+            for id in crate::eog_ids(&tokenizer, gguf.metadata(), vocab)? {
+                if !eos_ids.contains(&id) {
+                    eos_ids.push(id);
+                }
+            }
+        }
+        let bos_id = crate::meta_u32(&gguf, "tokenizer.ggml.bos_token_id")?;
+        // A GGUF normally states this; without the key the fallback is "on" for SentencePiece
+        // (`llama`) and "off" for everything else, which leaves the prompt alone rather than
+        // prepending a token it may not know. That matches llama.cpp's `llama_vocab::load`
+        // defaults for `llama`, plain `gpt2` BPE (Qwen, SmolLM), `t5` and `rwkv`, but not for:
+        // `gpt2` with the `llama-bpe` pre-tokenizer group (Llama-3, Falcon3, LFM2, ...),
+        // `tekken` or `chameleon`, and `bert`, where llama.cpp adds a BOS and this does not; and
+        // the `gemma4` pre-tokenizer, where llama.cpp adds one even when the key says false.
+        let add_bos = match crate::meta_bool(&gguf, "tokenizer.ggml.add_bos_token")? {
+            Some(b) => b,
+            None => {
+                use infr_core::WeightSource;
+                crate::md_str(gguf.metadata(), "tokenizer.ggml.model")? == Some("llama")
+            }
+        };
+        let byte_level = decodes_byte_level(&tokenizer);
+        Ok(Self {
+            gguf,
+            tokenizer,
+            byte_level,
+            eos,
+            eos_ids,
+            bos_id,
+            add_bos,
+            tools: crate::grammar::ToolConstrainer::default(),
+            ecfg,
+        })
+    }
+
+    /// The engine configuration this renderer holds (see the `ecfg` field) — the serve adapter
+    /// reads `sampling.max_new` off it for a request that names no budget.
+    pub fn engine_cfg(&self) -> &std::sync::Arc<crate::EngineConfig> {
+        &self.ecfg
+    }
+
+    /// `prompt` with the model's BOS token in front when the GGUF asks for one and the prompt does
+    /// not already start with it — for raw text completion, where no chat template supplies it.
+    pub fn with_bos(&self, prompt: &str) -> String {
+        let bos = self
+            .add_bos
+            .then_some(self.bos_id)
+            .flatten()
+            .and_then(|id| self.tokenizer.id_to_token(id));
+        match bos {
+            Some(b) if !prompt.starts_with(&b) => format!("{b}{prompt}"),
+            _ => prompt.to_string(),
+        }
+    }
+
+    pub fn render(
+        &self,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+    ) -> Result<String> {
+        self.render_thinking(messages, tools, infr_chat::thinking_enabled(&self.ecfg))
+    }
+
+    /// [`Self::render`] with the model's reasoning switched off for this one prompt, whatever
+    /// `sampling.think` says — for a reply that must be nothing but grammar-constrained JSON.
+    ///
+    /// The template's `enable_thinking` is the switch, and a template that ignores it still
+    /// prefills an open `<think>`: that block is closed here, empty, the way thinking templates
+    /// close it themselves when told not to think, so the reply starts at the answer.
+    pub fn render_no_think(
+        &self,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+    ) -> Result<String> {
+        let mut prompt = self.render_thinking(messages, tools, false)?;
+        if infr_chat::prompt_prefills_think(&prompt) {
+            prompt.push_str("\n</think>\n\n");
+        }
+        Ok(prompt)
+    }
+
+    fn render_thinking(
+        &self,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+        enable_thinking: bool,
+    ) -> Result<String> {
+        infr_chat::render_chat_oai_thinking(
+            &self.gguf,
+            &self.tokenizer,
+            self.eos,
+            messages,
+            tools,
+            true,
+            &self.ecfg,
+            enable_thinking,
+        )
+        .map_err(|e| match e {
+            // No embedded template at all → the standard "infr requires an instruct model" error.
+            infr_chat::TemplateError::NoTemplate => no_template_err(),
+            // The template EXISTS but failed to render → surface the actual jinja error (not a
+            // generic "no usable template"), kept typed so a caller can tell a template that
+            // refused the messages (`TemplateError::raised`) from one that broke.
+            e @ infr_chat::TemplateError::Render(_) => anyhow::Error::new(e),
+        })
+    }
+
+    /// Build the FORCED tool-call grammar constraint for this model's tokenizer (see
+    /// [`crate::grammar::ToolConstrainer`]); `None` for auto/none/absent tool_choice.
+    pub fn tool_constraint(
+        &self,
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&str>,
+    ) -> Result<Option<crate::grammar::Constraint>> {
+        let vocab = self.tokenizer.get_vocab_size(true);
+        self.tools
+            .constraint(&self.tokenizer, vocab, &self.eos_ids, tools, tool_choice)
+    }
+
+    /// The `response_format` constraint for this model's tokenizer: a JSON value matching
+    /// `schema`, or tool calls when `tools` are offered and callable (see
+    /// [`crate::grammar::ToolConstrainer::response_constraint`]).
+    pub fn response_constraint(
+        &self,
+        schema: &serde_json::Value,
+        tools: Option<&serde_json::Value>,
+    ) -> Result<crate::grammar::Constraint> {
+        let vocab = self.tokenizer.get_vocab_size(true);
+        self.tools
+            .response_constraint(&self.tokenizer, vocab, &self.eos_ids, schema, tools)
+    }
+
+    /// How many tokens `prompt` is, tokenized exactly as the generation paths tokenize a rendered
+    /// prompt (`SeamModel::encode`: special tokens parsed, nothing added).
+    pub fn count_tokens(&self, prompt: &str) -> Result<usize> {
+        Ok(self
+            .tokenizer
+            .encode(prompt, false)
+            .map_err(|e| anyhow::anyhow!("encode: {e}"))?
+            .len())
+    }
+
+    /// Detokenize ids (markers preserved) — the serve-side parse of a constrained tool-call body.
+    pub fn decode_ids(&self, ids: &[u32]) -> Result<String> {
+        self.tokenizer
+            .decode(ids, false)
+            .map_err(|e| anyhow::anyhow!("decode: {e}"))
+    }
+
+    /// One token's decoded text and exact bytes, for the `logprobs` reply fields. A byte-fallback
+    /// token that only completes in context comes back as its raw byte with a replacement
+    /// character in the text, rather than the replacement character's own three bytes.
+    pub fn token_text(&self, id: u32) -> Option<(String, Vec<u8>)> {
+        let bytes = token_bytes(&self.tokenizer, self.byte_level, id)?;
+        Some((String::from_utf8_lossy(&bytes).into_owned(), bytes))
+    }
+
+    /// Whether `id` is a special token that streamed text leaves out: the stream decodes with
+    /// special tokens skipped, so such a token adds nothing to a reply. A token that decodes to
+    /// nothing either way (a lone word-boundary marker) is not one.
+    pub fn token_is_hidden(&self, id: u32) -> bool {
+        let text = |skip: bool| self.tokenizer.decode(&[id], skip).ok();
+        text(true).is_some_and(|t| t.is_empty()) && text(false).is_some_and(|t| !t.is_empty())
+    }
+}
+
+/// Whether `tok` decodes through GPT-2's byte-to-unicode alphabet: a `ByteLevel` decoder, alone or
+/// inside a `Sequence`. The decoder is what renders a reply, so it also covers a `tokenizer.json`
+/// sidecar, which replaces the one built from the GGUF.
+fn decodes_byte_level(tok: &tokenizers::Tokenizer) -> bool {
+    use tokenizers::DecoderWrapper;
+    match tok.get_decoder() {
+        Some(DecoderWrapper::ByteLevel(_)) => true,
+        Some(DecoderWrapper::Sequence(seq)) => seq
+            .get_decoders()
+            .iter()
+            .any(|d| matches!(d, DecoderWrapper::ByteLevel(_))),
+        _ => false,
+    }
+}
+
+/// A token's raw bytes: `<0xXX>` byte-fallback tokens unpacked (non-byte-level vocabularies only:
+/// in a byte-level one `<0x41>` is six characters of text), the byte-level alphabet mapped
+/// back when `byte_level` (see [`decodes_byte_level`]), and everything else decoded through the
+/// tokenizer's decoder. A SentencePiece piece such as `ón` is spelled with characters that also
+/// sit in the byte-level alphabet, so the vocabulary kind, not the characters, picks the mapping.
+fn token_bytes(tok: &tokenizers::Tokenizer, byte_level: bool, id: u32) -> Option<Vec<u8>> {
+    if let Some(raw) = tok.id_to_token(id) {
+        if !byte_level {
+            if let Some(byte) = hex_byte_token(&raw) {
+                return Some(vec![byte]);
+            }
+        }
+        if byte_level {
+            if let Some(bytes) = byte_level_bytes(&raw) {
+                return Some(bytes);
+            }
+        }
+    }
+    tok.decode(&[id], true).ok().map(String::into_bytes)
+}
+
+/// A GGUF byte-fallback token (`<0xE4>`), as the single byte it stands for.
+fn hex_byte_token(raw: &str) -> Option<u8> {
+    let hex = raw.strip_prefix("<0x")?.strip_suffix('>')?;
+    if hex.len() != 2 {
+        return None;
+    }
+    u8::from_str_radix(hex, 16).ok()
+}
+
+/// GPT-2's byte-to-unicode alphabet, inverted: a byte-level BPE token's chars back to its bytes.
+/// `None` when any char is outside the alphabet (an SPM token, a literal Unicode piece), so the
+/// caller falls back to the decoder.
+fn byte_level_bytes(raw: &str) -> Option<Vec<u8>> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static INVERSE: OnceLock<HashMap<char, u8>> = OnceLock::new();
+    let inverse = INVERSE.get_or_init(|| {
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend(b'!'..=b'~');
+        bytes.extend(0xA1..=0xAC);
+        bytes.extend(0xAE..=0xFF);
+        let mut chars: Vec<u32> = bytes.iter().map(|&b| u32::from(b)).collect();
+        let mut next = 0u32;
+        for b in 0..=u8::MAX {
+            if !bytes.contains(&b) {
+                bytes.push(b);
+                chars.push(256 + next);
+                next += 1;
+            }
+        }
+        bytes
+            .into_iter()
+            .zip(chars)
+            .filter_map(|(b, c)| char::from_u32(c).map(|c| (c, b)))
+            .collect()
+    });
+    raw.chars().map(|c| inverse.get(&c).copied()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infr_core::loader::{MetaValue, Metadata};
+
+    #[test]
+    fn logprob_token_bytes_map_the_byte_level_alphabet() {
+        assert_eq!(hex_byte_token("<0xE4>"), Some(0xE4));
+        assert_eq!(hex_byte_token("<0x4>"), None);
+        assert_eq!(hex_byte_token("<0xZZ>"), None);
+        // GPT-2's `Ġ` is a space, and its private-use chars are the bytes with no printable form.
+        assert_eq!(byte_level_bytes("Ġhello"), Some(b" hello".to_vec()));
+        assert_eq!(byte_level_bytes("Ċ"), Some(vec![b'\n']));
+        // SentencePiece's `▁` is not in the byte-level alphabet: the decoder handles it.
+        assert_eq!(byte_level_bytes("▁hello"), None);
+        assert_eq!(byte_level_bytes("日本語"), None);
+    }
+
+    fn synthetic_vocab(
+        model: &str,
+        tokens: &[&str],
+        extra: Vec<(&str, MetaValue)>,
+    ) -> tokenizers::Tokenizer {
+        let mut md = Metadata::default();
+        md.kv
+            .insert("tokenizer.ggml.model".into(), MetaValue::Str(model.into()));
+        md.kv.insert(
+            "tokenizer.ggml.tokens".into(),
+            MetaValue::Arr(
+                tokens
+                    .iter()
+                    .map(|t| MetaValue::Str(t.to_string()))
+                    .collect(),
+            ),
+        );
+        for (k, v) in extra {
+            md.kv.insert(k.into(), v);
+        }
+        crate::tokenizer::tokenizer_from_metadata(&md).expect("synthetic vocab")
+    }
+
+    /// A literal `<0x41>` piece is one byte only where `<0xXX>` is the byte fallback: in a
+    /// byte-level vocabulary it is six characters of text.
+    #[test]
+    fn hex_byte_pieces_are_bytes_only_outside_byte_level_vocabularies() {
+        let spm = synthetic_vocab(
+            "llama",
+            &["<unk>", "<0x41>"],
+            vec![(
+                "tokenizer.ggml.scores",
+                MetaValue::Arr([0.0, -1.0].map(MetaValue::F64).to_vec()),
+            )],
+        );
+        assert_eq!(token_bytes(&spm, false, 1), Some(vec![0x41]));
+
+        let bpe = synthetic_vocab(
+            "gpt2",
+            &["a", "<0x41>"],
+            vec![("tokenizer.ggml.merges", MetaValue::Arr(Vec::new()))],
+        );
+        assert_eq!(token_bytes(&bpe, true, 1), Some(b"<0x41>".to_vec()));
+    }
+
+    /// An SPM piece spelled only with characters of GPT-2's byte alphabet (`ó` is U+00F3, a byte
+    /// there) is still its own UTF-8, while a byte-level token is mapped back through the
+    /// alphabet, down to a lone byte that is no text of its own.
+    #[test]
+    fn logprob_bytes_follow_the_decoder_not_the_characters() {
+        let spm = synthetic_vocab(
+            "llama",
+            &["<unk>", "\u{f3}n"],
+            vec![(
+                "tokenizer.ggml.scores",
+                MetaValue::Arr([0.0, -1.0].map(MetaValue::F64).to_vec()),
+            )],
+        );
+        assert!(!decodes_byte_level(&spm));
+        assert_eq!(
+            token_bytes(&spm, false, 1),
+            Some("\u{f3}n".as_bytes().to_vec())
+        );
+
+        let bpe = synthetic_vocab(
+            "gpt2",
+            &["a", "\u{0120}hello", "\u{c3}\u{b3}n", "\u{c3}"],
+            vec![("tokenizer.ggml.merges", MetaValue::Arr(Vec::new()))],
+        );
+        assert!(decodes_byte_level(&bpe));
+        assert_eq!(token_bytes(&bpe, true, 1), Some(b" hello".to_vec()));
+        assert_eq!(
+            token_bytes(&bpe, true, 2),
+            Some("\u{f3}n".as_bytes().to_vec())
+        );
+        // A lone lead byte is no text of its own: only the alphabet gives it back as `0xC3`, where
+        // the decoder would hand back a replacement character.
+        assert_eq!(token_bytes(&bpe, true, 3), Some(vec![0xC3]));
+    }
+
+    /// `OaiRenderer::open_with_tokenizer` refuses a mistyped `bos_token_id` or `eos_token_id`
+    /// naming the key, while a valid GGUF opens cleanly and applies its BOS token.
+    #[test]
+    fn oai_renderer_refuses_mistyped_token_ids() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+        let build = |bos: Meta, eos: Meta| SyntheticModel {
+            meta: vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    Meta::StrArr(vec!["<bos>".into(), "<eos>".into(), "hello".into()]),
+                ),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(true)),
+                ("tokenizer.ggml.bos_token_id".into(), bos),
+                ("tokenizer.ggml.eos_token_id".into(), eos),
+            ],
+            tensors: Vec::new(),
+        };
+
+        let ok_tmp = TempGguf::write("oai-tok-ok", &build(Meta::U32(0), Meta::U32(1)));
+        let renderer = OaiRenderer::open_with_tokenizer(ok_tmp.path(), None, ecfg.clone())
+            .expect("valid GGUF opens cleanly");
+        assert_eq!(renderer.with_bos("hello"), "<bos>hello");
+
+        let bad_bos = TempGguf::write(
+            "oai-tok-bad-bos",
+            &build(Meta::Str("0".into()), Meta::U32(1)),
+        );
+        let Err(err) = OaiRenderer::open_with_tokenizer(bad_bos.path(), None, ecfg.clone()) else {
+            panic!("mistyped bos_token_id must be refused");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.bos_token_id") && msg.contains("not a"),
+            "unexpected error for mistyped bos_token_id: {msg}"
+        );
+
+        let bad_eos = TempGguf::write(
+            "oai-tok-bad-eos",
+            &build(Meta::U32(0), Meta::Str("1".into())),
+        );
+        let Err(err) = OaiRenderer::open_with_tokenizer(bad_eos.path(), None, ecfg.clone()) else {
+            panic!("mistyped eos_token_id must be refused");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.eos_token_id") && msg.contains("not a"),
+            "unexpected error for mistyped eos_token_id: {msg}"
+        );
+
+        // Values above u32::MAX must be refused instead of silently wrapping.
+        let over = u64::from(u32::MAX) + 1;
+        let over_bos = TempGguf::write("oai-tok-over-bos", &build(Meta::U64(over), Meta::U32(1)));
+        let Err(err) = OaiRenderer::open_with_tokenizer(over_bos.path(), None, ecfg.clone()) else {
+            panic!("bos_token_id > u32::MAX must be refused");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.bos_token_id")
+                && msg.contains(&over.to_string())
+                && msg.contains("u32::MAX"),
+            "unexpected error for overflowing bos_token_id: {msg}"
+        );
+
+        let over_eos = TempGguf::write("oai-tok-over-eos", &build(Meta::U32(0), Meta::U64(over)));
+        let Err(err) = OaiRenderer::open_with_tokenizer(over_eos.path(), None, ecfg) else {
+            panic!("eos_token_id > u32::MAX must be refused");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.eos_token_id")
+                && msg.contains(&over.to_string())
+                && msg.contains("u32::MAX"),
+            "unexpected error for overflowing eos_token_id: {msg}"
+        );
+    }
+
+    /// `OaiRenderer::open_with_tokenizer` refuses a mistyped `tokenizer.ggml.add_bos_token`
+    /// naming the key, while an absent key keeps the `llama` => true / `gpt2` => false default.
+    #[test]
+    fn oai_renderer_refuses_mistyped_add_bos_token() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+        let build = |model: &str, add_bos: Option<Meta>| {
+            let mut meta = vec![
+                ("tokenizer.ggml.model".into(), Meta::Str(model.into())),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    Meta::StrArr(vec!["<bos>".into(), "<eos>".into(), "hello".into()]),
+                ),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                ("tokenizer.ggml.bos_token_id".into(), Meta::U32(0)),
+                ("tokenizer.ggml.eos_token_id".into(), Meta::U32(1)),
+            ];
+            if let Some(v) = add_bos {
+                meta.push(("tokenizer.ggml.add_bos_token".into(), v));
+            }
+            SyntheticModel {
+                meta,
+                tensors: Vec::new(),
+            }
+        };
+
+        for (tag, bad) in [
+            ("oai-addbos-u32", Meta::U32(1)),
+            ("oai-addbos-str", Meta::Str("true".into())),
+        ] {
+            let tmp = TempGguf::write(tag, &build("gpt2", Some(bad)));
+            let Err(err) = OaiRenderer::open_with_tokenizer(tmp.path(), None, ecfg.clone()) else {
+                panic!("{tag}: mistyped add_bos_token must be refused");
+            };
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("tokenizer.ggml.add_bos_token") && msg.contains("not a boolean"),
+                "{tag}: unexpected error: {msg}"
+            );
+        }
+
+        // Absent `add_bos_token` defaults to false for gpt2 and true for llama.
+        let gpt2_default = TempGguf::write("oai-addbos-gpt2-def", &build("gpt2", None));
+        let r = OaiRenderer::open_with_tokenizer(gpt2_default.path(), None, ecfg.clone())
+            .expect("gpt2 without add_bos_token opens");
+        assert_eq!(r.with_bos("hello"), "hello");
+
+        let llama_default = TempGguf::write("oai-addbos-llama-def", &build("llama", None));
+        let r = OaiRenderer::open_with_tokenizer(llama_default.path(), None, ecfg)
+            .expect("llama without add_bos_token opens");
+        assert_eq!(r.with_bos("hello"), "<bos>hello");
+    }
+
+    /// `OaiRenderer::tool_constraint` and `response_constraint` pass the full end-of-generation
+    /// set (`eos` plus chat EOG tokens like `<|im_end|>` and `eot_token_id`) to llguidance so
+    /// chat stop tokens are allowed when the grammar accepts rather than masked to `-inf`.
+    #[test]
+    fn oai_renderer_constraints_allow_all_eog_tokens() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        use tokenizers::pre_tokenizers::byte_level::ByteLevel;
+
+        let mut chars: Vec<char> = ByteLevel::alphabet().into_iter().collect();
+        chars.sort_unstable();
+        let mut tokens: Vec<String> = chars.into_iter().map(|c| c.to_string()).collect();
+        let eos_id = tokens.len() as u32;
+        tokens.push("<eos>".into());
+        let im_end_id = tokens.len() as u32;
+        tokens.push("<|im_end|>".into());
+        let eot_id = tokens.len() as u32;
+        tokens.push("<|custom_eot|>".into());
+        let other_ctrl_id = tokens.len() as u32;
+        tokens.push("<|non_eog|>".into());
+        let vocab = tokens.len();
+
+        let mut token_types = vec![1u32; vocab];
+        token_types[eos_id as usize] = 3; // CONTROL
+        token_types[im_end_id as usize] = 3; // CONTROL
+        token_types[eot_id as usize] = 3; // CONTROL
+        token_types[other_ctrl_id as usize] = 3; // CONTROL (not an EOG token)
+
+        let model = SyntheticModel {
+            meta: vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                ("tokenizer.ggml.tokens".into(), Meta::StrArr(tokens)),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                (
+                    "tokenizer.ggml.token_type".into(),
+                    Meta::U32Arr(token_types),
+                ),
+                ("tokenizer.ggml.eos_token_id".into(), Meta::U32(eos_id)),
+                ("tokenizer.ggml.eot_token_id".into(), Meta::U32(eot_id)),
+            ],
+            tensors: Vec::new(),
+        };
+        let tmp = TempGguf::write("oai-eog-constraints", &model);
+        let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+        let renderer = OaiRenderer::open_with_tokenizer(tmp.path(), None, ecfg.clone())
+            .expect("synthetic GGUF opens");
+        assert!(
+            renderer.eos_ids.contains(&eos_id)
+                && renderer.eos_ids.contains(&im_end_id)
+                && renderer.eos_ids.contains(&eot_id),
+            "expected all EOG ids in renderer.eos_ids: {:?}",
+            renderer.eos_ids
+        );
+        assert!(
+            !renderer.eos_ids.contains(&other_ctrl_id),
+            "non-EOG control token must not be in renderer.eos_ids"
+        );
+
+        let feed_text = |r: &OaiRenderer, c: &mut crate::grammar::Constraint, text: &str| {
+            let ids = r
+                .tokenizer
+                .encode(text, false)
+                .expect("encode")
+                .get_ids()
+                .to_vec();
+            for id in ids {
+                assert!(
+                    c.try_accept(id).expect("try_accept"),
+                    "failed to accept token {id} for {text:?}"
+                );
+            }
+            assert!(
+                c.accepting().expect("accepting"),
+                "expected accepting state after {text:?}"
+            );
+        };
+
+        // 1. response_constraint: open accepting integer ("1" can continue with more digits OR
+        //    stop on any EOG token) -> all EOG tokens stay finite while non-EOG control is -inf.
+        let schema = serde_json::json!({ "type": "integer" });
+        let mut resp = renderer
+            .response_constraint(&schema, None)
+            .expect("response_constraint");
+        for id in [eos_id, im_end_id, eot_id] {
+            assert!(
+                resp.eos_tokens().contains(&id),
+                "response_constraint tok_trie missing EOG id {id}: {:?}",
+                resp.eos_tokens()
+            );
+        }
+        feed_text(&renderer, &mut resp, "1");
+        let mut logits = vec![0.0f32; vocab];
+        resp.apply_mask(&mut logits).expect("apply_mask response");
+        for (name, id) in [("eos", eos_id), ("<|im_end|>", im_end_id), ("eot", eot_id)] {
+            assert!(
+                logits[id as usize].is_finite(),
+                "response_constraint masked {name} (id {id}) to -inf"
+            );
+        }
+        assert!(
+            !logits[other_ctrl_id as usize].is_finite(),
+            "non-EOG control token must stay masked to -inf"
+        );
+
+        // 2. tool_constraint on a FRESH OaiRenderer (so tool_constraint builds ToolConstrainer's
+        //    TokEnv itself) -> its tok_trie carries every EOG token.
+        let renderer2 = OaiRenderer::open_with_tokenizer(tmp.path(), None, ecfg)
+            .expect("second synthetic GGUF opens");
+        let tools = serde_json::json!([{
+            "type": "function",
+            "function": {
+                "name": "ping",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }
+        }]);
+        let tool = renderer2
+            .tool_constraint(Some(&tools), Some("required"))
+            .expect("tool_constraint")
+            .expect("required forces a constraint");
+        for id in [eos_id, im_end_id, eot_id] {
+            assert!(
+                tool.eos_tokens().contains(&id),
+                "tool_constraint tok_trie missing EOG id {id}: {:?}",
+                tool.eos_tokens()
+            );
+        }
+    }
+}

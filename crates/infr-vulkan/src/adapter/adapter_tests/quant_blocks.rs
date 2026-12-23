@@ -501,7 +501,7 @@ pub(super) fn deq_iq4_xs(bytes: &[u8]) -> Vec<f32> {
 // `y = d*(sc&0xF)*q2 - dmin*(sc>>4)`) but with 16-element sub-block granularity (one whole
 // byte per sub-block, no 6-bit packing) — Llama-4-Scout's shipped gate/up MoE format. The
 // byte/shift mapping (`base(si) = 32*(si>>3) + 16*(si&1)`, `shift(si) = 2*((si&7)>>1)`) is
-// ground-truthed against infr-gguf's dequant.rs Q2_K reference (and the shader's own doc).
+// ground-truthed against infr-gguf's dequant/affine.rs Q2_K reference (and the shader's own doc).
 // Same internal-round-trip-only caveat as the Q4_K/Q5_K helpers (this is a self-consistent
 // encoder for test data, not a bit-exact ggml quantizer — only the DECODER must match the GPU
 // shader exactly).

@@ -13963,9 +13963,10 @@ mapping. The fork also defines PQ2_0M (145), which infr does not map; the fork
 marks it KV-only, so a weight file should not carry it, and an unknown type is
 refused.
 
-**Not checked:** `dequant.rs`'s affine decoders (those `factor_block` dispatches
-to) and its tests; `hf/config.rs`, `hf/tests.rs`, most of `hf/tokenizer.rs`,
-`hf/lfm3.rs` and `watch.rs`; `build.rs`, the example and the fixtures.
+**Not checked:** `dequant/affine.rs`'s affine decoders (those `factor_block`
+dispatches to) and its tests; `hf/config.rs`, `hf/tests.rs`, most of
+`hf/tokenizer.rs`, `hf/lfm3.rs` and `watch.rs`; `build.rs`, the example and the
+fixtures.
 
 ### B-CHAT-TOKENIZER-REVIEW-2026-12-21 — what a read of the chat template and tokenizer paths left open (2026-12-21)
 
@@ -14114,9 +14115,10 @@ and its block table matches ggml and the Prism fork. Left open:
   behind `dequant_block`); `tensor_byte_count_overflow_errors` does not assert
   which check fired; `real_model_if_path_set` skips silently when
   `INFR_TEST_GGUF` is unset.
-- **Not reviewed:** the middle of `dequant.rs` (`factor_q2_k` to `factor_q6_k`),
-  `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond `vocab`, and the
-  `exl3/tests.rs`, `hf/tests.rs` and `hf/exl3_tests.rs` modules.
+- **Not reviewed:** the middle of `dequant/affine.rs` (`factor_q2_k` to
+  `factor_q6_k`), `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond
+  `vocab`, and the `exl3/tests.rs`, `hf/tests.rs` and `hf/exl3_tests.rs`
+  modules.
 
 ### B-GGUF-STRICT-KEYS-OPEN — open owner questions on strict GGUF keys and nested arrays (2026-12-09)
 

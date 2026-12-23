@@ -39,7 +39,7 @@ pub(super) fn iq2s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
                 let dst = &mut weights[b * IQ2S_QK + g * 8..b * IQ2S_QK + g * 8 + 8];
                 for k in 0..8usize {
                     let gv = ((grid_u64 >> (8 * k)) & 0xFF) as i8;
-                    // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant.rs.
+                    // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant/iquant.rs.
                     dst[k] = if sign_byte & KMASK_IQ2XS[k] != 0 {
                         gv.wrapping_neg()
                     } else {
@@ -158,7 +158,7 @@ pub(super) fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
                 let dst = &mut weights[b * IQ2XXS_QK + g * 8..b * IQ2XXS_QK + g * 8 + 8];
                 for k in 0..8usize {
                     let gv = ((grid_u64 >> (8 * k)) & 0xFF) as i8;
-                    // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant.rs.
+                    // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant/iquant.rs.
                     dst[k] = if sign_byte & KMASK_IQ2XS[k] != 0 {
                         gv.wrapping_neg()
                     } else {
@@ -240,7 +240,7 @@ pub(crate) fn vec_dot_iq2xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mu
 }
 
 /// Expand a whole IQ1_S weight row (50 bytes / 256 elems per super-block) to signed `i8` grid
-/// weights ONCE — mirrors `dequant_block(DType::Iq1S)` (dequant.rs) EXACTLY. IQ1_S is a
+/// weights ONCE — mirrors `dequant_block(DType::Iq1S)` (dequant/iquant.rs) EXACTLY. IQ1_S is a
 /// grid-codebook quant with a per-32 fractional `delta` that is NOT part of the signed codebook, so
 /// unlike IQ2_XXS it can't be folded into the i8 weights: this fn stores the raw signed grid value
 /// (`g_j`, delta NOT baked in) plus the per-8-group `dl` scale and `delta` offset (both constant
@@ -365,7 +365,8 @@ pub(crate) fn vec_dot_iq1s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 }
 
 /// Expand a whole IQ1_M weight row (56 bytes / 256 elems per super-block) to signed `i8` grid
-/// weights ONCE — mirrors `dequant_block(DType::Iq1M)` (dequant.rs) EXACTLY. IQ1_M shares the IQ1_S
+/// weights ONCE — mirrors `dequant_block(DType::Iq1M)` (dequant/iquant.rs) EXACTLY. IQ1_M shares
+/// the IQ1_S
 /// grid codebook + fractional `delta` (`y = dl·(grid + delta)`, delta NOT part of the signed
 /// codebook, so it can't be folded into the i8 weights). It differs from IQ1_S in three ways:
 /// (1) NO separate `d` field — `d` is a f16 packed into the high nibble of each of the four `u16`
@@ -571,7 +572,7 @@ pub(super) fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
                 let dst = &mut weights[b * IQ2XS_QK + g * 8..b * IQ2XS_QK + g * 8 + 8];
                 for k in 0..8usize {
                     let gv = ((grid_u64 >> (8 * k)) & 0xFF) as i8;
-                    // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant.rs.
+                    // Negate per KMASK_IQ2XS[k], matching `apply_signs` in dequant/iquant.rs.
                     dst[k] = if sign_byte & KMASK_IQ2XS[k] != 0 {
                         gv.wrapping_neg()
                     } else {
@@ -657,7 +658,8 @@ pub(crate) fn vec_dot_iq2xs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut
 /// exactly. IQ3_S is a GRID-codebook quant like IQ2_S, but each group of 8 weights is TWO 9-bit
 /// indices into the 512-entry `IQ3S_GRID` (each entry packs 4 signed i8): `g1` fills elements 0..3,
 /// `g2` fills 4..7, then a per-group sign byte flips them via `KMASK_IQ2XS` (sign_off 0 for g1, 4 for
-/// g2 — the two-half split of `apply_signs` in dequant.rs). The 9th index bit comes from `qh`. The
+/// g2 — the two-half split of `apply_signs` in dequant/iquant.rs). The 9th index bit comes from
+/// `qh`. The
 /// grid gather can't be SIMD-vectorized, so the expansion is scalar and the caller runs the int dot
 /// against the Q8 activation, amortising this decode across all `m` tokens. `weights[b*256 + g*8 + k]`
 /// and `dls[b*32 + g]` are in the SAME element order the dequant writes (`outoff` progression: pair
@@ -797,7 +799,8 @@ pub(crate) fn vec_dot_iq3s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 /// `scales_and_signs` `aux32` words: the top nibble (`aux32 >> 28`) is the scale (`db = d*(0.5+s)*0.5`)
 /// and each of the four 7-bit fields indexes `KSIGNS_IQ2XS` for a group's sign byte (flipping via
 /// `KMASK_IQ2XS`, offset 0 for g1's four elems, 4 for g2's — the two-half split of `apply_signs` in
-/// dequant.rs). The grid gather can't be SIMD-vectorized, so the expansion is scalar and the caller
+/// dequant/iquant.rs). The grid gather can't be SIMD-vectorized, so the expansion is scalar and the
+/// caller
 /// runs the int dot against the Q8 activation, amortising this decode across all `m` tokens.
 /// `weights[b*256 + g*8 + k]` and `dls[b*32 + g]` are in the SAME element order the dequant writes
 /// (`outoff` progression: ib32 0..8 → l 0..4, 8 elems each); `dls[g]` is the group's `db` (same for the

@@ -16,7 +16,7 @@
 // word is reused BM times by the dp4a loop, so staging is ~15 ALU ops per word against BM=64
 // dp4a issues — the same ~20% staging overhead the Q3_K mmq kernel already carries.
 // Block (110 bytes): [half d][u8 qs[64]][u8 qh[4]][u8 signs[32]][u8 scales[2]].
-// Ground-truthed against infr-gguf's dequant.rs IQ3_S reference and native_decode.glsl's
+// Ground-truthed against infr-gguf's dequant/iquant.rs IQ3_S reference and native_decode.glsl's
 // FMT_IQ3S dq/dqblk. Requires n%64, k%32.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require

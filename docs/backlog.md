@@ -14642,6 +14642,47 @@ resident one bit for bit; and add a host test that fails when a shader with a
 floating-point `subgroupAdd` is built without a width and is not on a list with
 its reason.
 
+### B-MLA-SG-BATCH-ORDER — a driver may fold `mla_sg`'s batch of keys into its running sum (2026-12-24)
+
+**Tag:** vulkan · accuracy · amd · **Waits for:** the refactor landing
+
+`mla_sg` sums the V contributions of `MLA_SG_KB` keys in `acc` before it adds
+them to `sv`, which keeps the rounding error of a long sum small. Nothing in
+`mla.comp` makes a driver keep that order.
+
+**Seen on the RX 9060 XT under AMD's Windows driver 26.12.1** (`attn_mla`, 1 row
+over 4096 keys): the RMS error is 2.0779 u·Σ|t| against a floor of 0.3887, so
+`attn_mla_matches_its_emulation` fails there. That is what the scalar `mla`
+reads (2.0635), which adds key by key. Six runs gave the same figure, half of
+them without the pipeline cache.
+
+| Device, driver                          | `mla_sg`, RMS over u·Σ\|t\| |
+| --------------------------------------- | --------------------------- |
+| RX 9060 XT, Windows 26.11.2, 2026-12-23 | 0.3782                      |
+| RX 9060 XT, Windows 26.12.1, 2026-12-24 | 2.0779                      |
+| RX 9060 XT, RADV (Mesa 26.3.1)          | 0.3804                      |
+| Raphael iGPU, Windows 26.12.1           | 0.3530                      |
+
+The SPIR-V was byte-identical on both Windows drivers. The error is still under
+a thousandth of the worst-case bound.
+
+**An experiment fixed it:** with `acc` and the new `sv` declared `precise`, the
+case reads 0.3917 on the RX 9060 XT and 0.3898 on Raphael. That shows the driver
+changes these additions; which change it makes was not read from its machine
+code.
+
+**To do:**
+
+- The fix, in every `mla_sg*` build. `precise` also forbids fusing the multiply
+  and the add, so try an explicit `fma` under `precise` first, and time both
+  against today's kernel at depth, on this driver and under RADV.
+- Look for the same pattern in the other kernels: a batch or lane sum added to a
+  running one, with nothing that pins the order. `attn_partial`'s chunks, the
+  GEMV accumulators and the expert kernels are where to start. The rest of the
+  precision suite passes on 26.12.1.
+- Find out why `measure_reduction_orders` still reports `mla_sg batches` as
+  matching bit for bit on this driver: its inputs make every weight exactly 1.
+
 ### B-XE1-MROW-TWO-OUTPUTS — on the Xe1 the four-output int8 GEMV is slower than the two-output one (2026-12-24)
 
 **Tag:** vulkan · perf · intel · **Waits for:** the speed round

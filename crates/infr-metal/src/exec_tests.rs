@@ -1,3 +1,6 @@
+use super::linear::{
+    counter_linear_label, prefer_iq4nl_rt, prefer_q5k_rt, qui_linear_kerns, MRV_BAND,
+};
 use super::norm_rope::{prefer_rmsnorm_vec4, softmax_tier, SoftmaxTier};
 use super::recurrent::{
     prefer_conv1d_parallel, prefer_deltanet_gate_prep, prefer_deltanet_norm_prep,

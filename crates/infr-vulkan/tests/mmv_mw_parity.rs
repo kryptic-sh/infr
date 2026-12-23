@@ -358,11 +358,10 @@ fn mmv_mw_q2k_q3k_match_host_reference() {
 // word-parallel u32 unpack (a from-scratch re-derivation of the block_q5_K bit layout — 4-bit `qs`
 // nibble + a 5th bit from a `qh` plane shared across all 8 sub-blocks, same 6-bit packed scale/min
 // as Q4_K — not a copy of the GLSL). Unlike Q2_K/Q3_K, Q5_K's `mmv_dpsub` DOES need the min term,
-// so
-// (unlike those two) this reads `sact` back from the GPU rather than recomputing per-block sums —
-// same shape as Q4_K's `f0*da*dp - f1*sa` accumulation.
+// so (unlike those two) this reads `sact` back from the GPU rather than recomputing per-block
+// sums — same shape as Q4_K's `f0*da*dp - f1*sa` accumulation.
 
-/// Host replay of `native_mmv_mw.comp`'s Q4_K/Q5_K-shared 6-bit scale/min unpack (`k4` in GLSL).
+/// Host replay of `native_mmv_mw.comp`'s Q4_K/Q5_K-shared 6-bit scale/min unpack (`wb_k4` in GLSL).
 fn k4_host(i: usize, sb: usize, w: &[u8]) -> (u32, u32) {
     if i < 4 {
         (w[sb + i] as u32 & 63, w[sb + i + 4] as u32 & 63)

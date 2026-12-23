@@ -752,7 +752,7 @@ fn mmv_mw_matches_resident() {
 
 // ─── tiled dp4a expert GEMM (MMQ) family — slice A3 ────────────────────────────────────────────
 // Dense (non-EXPERT_GRID) parity per dtype. The `_xp*` EXPERT_GRID streamed twins are covered by
-// composition: streamed-xp differs from resident-xp ONLY in the rb() weight source (proven here
+// composition: streamed-xp differs from resident-xp ONLY in the wb_rb() weight source (proven here
 // per dtype) and from streamed-dense ONLY in the EXPERT_GRID row/stride logic (proven by the
 // existing resident `_xp` adapter tests — that logic is the SHARED #else arm of both compiles).
 // The xp streamed dispatch lands with the expert router's `arena: Option<u64>` arm at integration.

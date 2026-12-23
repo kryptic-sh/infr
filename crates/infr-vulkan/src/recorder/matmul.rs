@@ -1271,7 +1271,7 @@ impl<'a> Recorder<'a> {
     /// and `lut` a buffer of resident SLOT INDICES; the kernel resolves each bucket's arena
     /// address as `arena_base + uint64_t(lut[lut_base + expert]) * slot_bytes` instead of
     /// `w_base + expert·stride` (the shaders' `-DPAGED` build — slot indirection through
-    /// `w_addr`/`arena_word()` at the `rb()` chokepoint, replacing the old u32-element-space
+    /// `w_addr`/`arena_word()` at the `wb_rb()` chokepoint, replacing the old u32-element-space
     /// multiply that overflowed past ~102 Scout-sized slots). `lut`/`lut_base` name a run of
     /// `n_expert` slot indices for exactly this layer — the session's write-once LUT tape window
     /// (`MoePagerSession::lut_window`), frozen at

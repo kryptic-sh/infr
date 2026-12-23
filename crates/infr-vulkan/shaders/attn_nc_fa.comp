@@ -36,7 +36,7 @@
 //  • sliding window (window>0): keys ≥ pos_r+1−window; the block loop starts at ROW 0's window
 //    base — later rows' bases are ≤ BM_ONE−1 positions higher, always inside the first BN block;
 //  • ring KV (SWA caches sized below ctx): position j lives at cache row j % (cap/(nkv·hd)) —
-//    the same `cap` push-constant mapping as attn_partial's RROW (identity on full-ctx caches).
+//    the same `cap` push-constant mapping as attn_ring.glsl's RROW (identity on full-ctx caches).
 //    The ring only recycles rows the window mask already excludes, so a recycled row's (real,
 //    newer) K value is always masked to −1e30 before softmax;
 //  • a masked key contributes nothing even where its V is not finite (0·inf would be NaN): the
@@ -261,7 +261,7 @@ void main() {
     uint hd = pc.hd;
     uint hd4 = hd >> 2u;
     float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
-    // Ring row capacity (attn_partial's RROW): position j lives at cache row j % rcap. Identity
+    // Ring row capacity (attn_ring.glsl's RROW): position j lives at cache row j % rcap. Identity
     // on a full-context cache (every live j < kv_len <= rcap).
 #include "attn_ring.glsl"
     uint rcap = ATTN_RING_CAP(hd);

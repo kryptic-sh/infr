@@ -1,10 +1,10 @@
 #version 460
 // Tiled dp4a (mmq) GEMM for stacked IQ4_NL experts: C[m,n] = A[m,k]·W[ids]ᵀ via hardware int8
-// dot-product. IQ4_NL is a CODEBOOK format, not a plain affine quant — w = d·kvalues_iq4nl[q4],
-// q4 ∈ 0..15 indexes a 16-entry SIGNED int8 table (kvalues_iq4nl, ggml-common.h; ported to
-// native_decode.glsl's `kv_iq4nl` for the per-element dequant path, duplicated here byte-packed
-// the same way). Because the table is already signed (range -127..113, symmetric-ish around 0,
-// no separate zero-point), the LOOKED-UP VALUE itself is the correct signed int8 dp4a operand —
+// dot-product. IQ4_NL is a CODEBOOK format, not a plain affine quant — w = d·kvalues_iq4nl[q4], q4
+// ∈ 0..15 indexes a 16-entry SIGNED int8 table (kvalues_iq4nl, ggml-common.h; ported to
+// native_decode.glsl's `kv_iq4nl` for the per-element dequant path, which kv_iq4nl.glsl holds
+// byte-packed for both). Because the table is already signed (range -127..113, symmetric-ish around
+// 0, no separate zero-point), the LOOKED-UP VALUE itself is the correct signed int8 dp4a operand —
 // no centering, no min term, no `sact`. BLK=32 matches the activation's quant block exactly (one
 // dact per block, one weight scale per block — no superblock). Block (18 bytes): [half d][uint8
 // qs[16]] — SAME layout as Q4_0 (nibble → element, low 16 then high 16), only the nibble→int8

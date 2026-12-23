@@ -146,7 +146,6 @@ pub(crate) static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("native_gemv_f16_coopvec", C5a),
     ("native_gemv_f32", C5b),
     ("native_gemv_f32_mo", C5b),
-    ("native_gemv_f32_thread", C5b),
     ("native_gemv_id", C2),
     ("native_gemv_id_f16_coopvec", C5a),
     ("native_gemv_id_multi", C2),

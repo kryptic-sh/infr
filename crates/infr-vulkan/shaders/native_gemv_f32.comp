@@ -2,10 +2,9 @@
 // No `_anyk` in the f32 names: no f32 build is restricted the way the `native_gemv_bf16.comp`
 // builds are, so there is nothing for the suffix to tell apart.
 // f32-weight GEMV y = x·Wᵀ, REDUCTION shape: ONE workgroup per output element, 64 threads striding
-// K with a shared tree-reduce (the f32 twin of native_gemv_f16_anyk). The thread-per-output
-// native_gemv_f32_thread keeps the eager path, but a decode-hot GEMV with few outputs (the qwen3moe
-// router: 2048→128 per layer) launches only out_f/64 workgroups there — this shape launches out_f
-// workgroups instead.
+// K with a shared tree-reduce (the f32 twin of native_gemv_f16_anyk). One workgroup per output
+// matters for a decode-hot GEMV with few outputs (the qwen3moe router: 2048→128 per layer): a
+// thread per output would launch only out_f/64 workgroups there.
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;

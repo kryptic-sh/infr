@@ -27,13 +27,6 @@ pub(super) const LINEAR: &[Entry] = &[
         &[],
     ),
     ("native_gemv_bf16_anyk", "native_gemv_bf16_anyk", &[]),
-    // `native_gemv_f32_thread.comp` (the eager thread-per-output f32 GEMV) is GONE from this list:
-    // its sole consumer was the now-deleted eager `VulkanBackend::linear` (linear.rs) —
-    // production's f32 Linear was ALREADY routing through the separate `native_gemv_f32` family
-    // below (rows>1 mrow/ vec4 tiles + a plain rows<=1 arm), never through
-    // `native_gemv_f32_thread.comp`. So unlike native_gemv_f16_anyk/native_gemv_bf16_anyk (whose
-    // `-DSTREAMED` twin IS the live production kernel), both of `native_gemv_f32_thread`'s builds
-    // were dead — same as `e2b_proj` below, just not called out in the audit by name.
     ("native_gemv_f32", "native_gemv_f32", &[]),
     ("native_gemv_f32_mo", "native_gemv_f32_mo", &[]),
     // Decode K-quant GEMV on f32 activations for GPUs without fast int8 dot (GCN).

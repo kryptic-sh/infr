@@ -354,7 +354,7 @@ fn stage_paged_experts<'a>(
         buffer_identity(down_buf),
     );
 
-    // ── Residency: pick the staging strategy (see the fn doc), ending with every needed expert
+    // ── Residency: pick the staging strategy (`execute_paged_moe`'s doc), ending with every expert
     // resident-at-execution and a frozen per-role LUT window in the session tape.
     let touch_all = rows * n_used >= 3 * n_expert;
     // Layer-LOCAL ids to stage; empty = residency already guaranteed (all-resident inline path).

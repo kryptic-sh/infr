@@ -140,15 +140,15 @@ pub(super) fn batched_ffn(
     };
 
     let buckets = Buckets {
-        logits: &logits,
-        ids: &ids,
-        wts: &wts,
-        counts: &counts,
-        offsets: &offsets,
-        fill: &fill,
-        bucket_rows: &bucket_rows,
-        bucket_wts: &bucket_wts,
-        inv_pos: &inv_pos,
+        logits: logits.as_ref(),
+        ids: ids.as_ref(),
+        wts: wts.as_ref(),
+        counts: counts.as_ref(),
+        offsets: offsets.as_ref(),
+        fill: fill.as_ref(),
+        bucket_rows: bucket_rows.as_ref(),
+        bucket_wts: bucket_wts.as_ref(),
+        inv_pos: inv_pos.as_ref(),
     };
     route_into_buckets(ffn, &buckets, rxb, n_pairs, rec)?;
 
@@ -187,15 +187,15 @@ pub(super) fn batched_ffn(
 /// The buffers the batched arm's routing fills: the router's output, and the assignments sorted
 /// into per-expert buckets.
 struct Buckets<'s> {
-    logits: &'s Box<dyn Buffer>,
-    ids: &'s Box<dyn Buffer>,
-    wts: &'s Box<dyn Buffer>,
-    counts: &'s Box<dyn Buffer>,
-    offsets: &'s Box<dyn Buffer>,
-    fill: &'s Box<dyn Buffer>,
-    bucket_rows: &'s Box<dyn Buffer>,
-    bucket_wts: &'s Box<dyn Buffer>,
-    inv_pos: &'s Box<dyn Buffer>,
+    logits: &'s dyn Buffer,
+    ids: &'s dyn Buffer,
+    wts: &'s dyn Buffer,
+    counts: &'s dyn Buffer,
+    offsets: &'s dyn Buffer,
+    fill: &'s dyn Buffer,
+    bucket_rows: &'s dyn Buffer,
+    bucket_wts: &'s dyn Buffer,
+    inv_pos: &'s dyn Buffer,
 }
 
 /// Run the router over every row and sort the (token, expert) assignments into per-expert buckets,
@@ -249,17 +249,17 @@ fn route_into_buckets(
     let rw = r(*router)?;
     rec.op_part(Part::Router);
     if native_dense_supported(rdt) {
-        rec.linear_native(rdt, rw, 0, rxb, logits.as_ref(), rows, ne, n_expert);
+        rec.linear_native(rdt, rw, 0, rxb, logits, rows, ne, n_expert);
     } else if matches!(rdt, infr_core::DType::F32) {
-        rec.linear_f32(rw, rxb, logits.as_ref(), rows, ne, n_expert);
+        rec.linear_f32(rw, rxb, logits, rows, ne, n_expert);
     } else {
-        rec.linear(rw, rxb, logits.as_ref(), rows, ne, n_expert);
+        rec.linear(rw, rxb, logits, rows, ne, n_expert);
     }
     rec.op_part(Part::ExpertsGateUp);
     rec.moe_topk(
-        logits.as_ref(),
-        ids.as_ref(),
-        wts.as_ref(),
+        logits,
+        ids,
+        wts,
         bias_buf,
         rows,
         n_expert,
@@ -277,20 +277,14 @@ fn route_into_buckets(
     // bucket sort (out-of-band → id 0, weight 0 — those assignments bucket harmlessly
     // and the weighted combine drops them). No-op off EP.
     if ep_band.is_some() {
-        rec.moe_ep_band_remap(
-            ids.as_ref(),
-            wts.as_ref(),
-            n_pairs,
-            ep_lo,
-            ep_lo + n_expert_local as u32,
-        );
+        rec.moe_ep_band_remap(ids, wts, n_pairs, ep_lo, ep_lo + n_expert_local as u32);
     }
-    rec.zero(counts.as_ref(), n_expert_local);
+    rec.zero(counts, n_expert_local);
     // Clear the scatter's `fill` counters here (independent of `counts`) so the parallel
     // clear overlaps the count/scan rather than riding the 1-lane serial scan.
-    rec.zero(fill.as_ref(), n_expert_local);
-    rec.moe_bucket_count(ids.as_ref(), counts.as_ref(), n_pairs);
-    rec.moe_bucket_scan(counts.as_ref(), offsets.as_ref(), n_expert_local);
+    rec.zero(fill, n_expert_local);
+    rec.moe_bucket_count(ids, counts, n_pairs);
+    rec.moe_bucket_scan(counts, offsets, n_expert_local);
     // Per-expert down_scale (diffusion-gemma) is baked into `bucket_wts` HERE (the
     // scatter already has the expert id in hand to index it) rather than as a separate
     // post-GEMM pass — `moe_scatter_reduce` then needs no changes at all, and the
@@ -301,13 +295,13 @@ fn route_into_buckets(
         None => None,
     };
     rec.moe_bucket_scatter(
-        ids.as_ref(),
-        wts.as_ref(),
-        offsets.as_ref(),
-        fill.as_ref(),
-        bucket_rows.as_ref(),
-        bucket_wts.as_ref(),
-        inv_pos.as_ref(),
+        ids,
+        wts,
+        offsets,
+        fill,
+        bucket_rows,
+        bucket_wts,
+        inv_pos,
         dsb,
         n_pairs,
         n_used,
@@ -398,7 +392,7 @@ fn run_bucketed_experts(
     let qh = qha.map(|k| pool[&k].as_ref());
     rec.quant_q8_gather_with(
         xb,
-        bucket_rows.as_ref(),
+        bucket_rows,
         pool[&qa].as_ref(),
         pool[&qda].as_ref(),
         pool[&qsa].as_ref(),
@@ -425,8 +419,8 @@ fn run_bucketed_experts(
         gw,
         0,
         stride,
-        counts.as_ref(),
-        offsets.as_ref(),
+        counts,
+        offsets,
         pool[&ge].as_ref(),
         rows,
         ne,
@@ -449,8 +443,8 @@ fn run_bucketed_experts(
             r(*up_exps)?,
             0,
             stride,
-            counts.as_ref(),
-            offsets.as_ref(),
+            counts,
+            offsets,
             pool[&ue].as_ref(),
             rows,
             ne,
@@ -465,8 +459,8 @@ fn run_bucketed_experts(
         // fold (see `moe_weight_scale`'s doc). `moe_scatter_reduce` below is told
         // `prescaled` so it doesn't apply the weight a second time.
         if *weight_before {
-            rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts.as_ref(), n_pairs, nff);
-            rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts.as_ref(), n_pairs, nff);
+            rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, nff);
+            rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts, n_pairs, nff);
         }
         rec.silu_mul(
             pool[&ge].as_ref(),
@@ -479,7 +473,7 @@ fn run_bucketed_experts(
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second
         // per row) from the single wide GEMM above.
         if *weight_before {
-            rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts.as_ref(), n_pairs, gu_width);
+            rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, gu_width);
         }
         match act {
             Activation::Silu => rec.silu_mul_fused(
@@ -529,8 +523,8 @@ fn run_bucketed_experts(
         dw,
         0,
         down_stride,
-        counts.as_ref(),
-        offsets.as_ref(),
+        counts,
+        offsets,
         pool[&ye].as_ref(),
         rows,
         nff,
@@ -540,8 +534,8 @@ fn run_bucketed_experts(
     );
     rec.moe_scatter_reduce(
         pool[&ye].as_ref(),
-        bucket_wts.as_ref(),
-        inv_pos.as_ref(),
+        bucket_wts,
+        inv_pos,
         yb,
         rows,
         ne,

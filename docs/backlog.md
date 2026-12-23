@@ -14496,48 +14496,43 @@ verify arms, the `mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the two
 `mmv` tiers at its end. Moving them onto the helper removes the drift risk of
 copies; it is a pure move, to land apart from any behaviour change.
 
-### B-MMV-HOST-REF-METRIC — `mmv_mw_q2k_q3k_match_host_reference` fails on a cancelling sum (2026-12-23)
-
-**Tag:** vulkan · tests · **Kind:** decided (owner, 2026-12-23), not done
-
-The test divides the error by the result. On the MX550, Q2_K 2048x6145 (W4) has
-an output whose terms total 1424 in size and sum to 2.7568e-3, so it reads
-5.52e-3 against the 2e-3 bound, though the GPU is closer to the f64 sum than the
-test's f32 reference is.
-
-**What to do:** compare with an f64 host sum and score the error against the sum
-of the terms' sizes. Set a much tighter bound from measurements on every GPU we
-have. Planted mistakes (a dropped term, a wrong scale, row or zero point, an
-off-by-one in the last block) must each go red. The new test replaces the old
-one (owner, 2026-12-23); the two small gaps that leaves are
-`B-MMV-HOST-REF-GAPS`. The model tolerance rows are not touched. Owner:
-infr-linux-intel-xe1-mx550, after the refactors land.
-
-### B-MMV-HOST-REF-GAPS — two very small errors the new Q2_K/Q3_K host test misses (2026-12-23)
+### B-MMV-HOST-REF-GAPS — small errors the Q2_K/Q3_K host test misses (2026-12-23)
 
 **Tag:** vulkan · tests · **Kind:** accepted for now (owner, 2026-12-23), to
 close later
 
-The new form of `mmv_mw_q2k_q3k_match_host_reference` (`B-MMV-HOST-REF-METRIC`)
-scores an error against the sum of the terms' sizes. The old one divided by the
-result, so next to an output that nearly cancels it also saw errors that the new
-one misses at a bound of 1e-7 to 2e-7:
+`mmv_mw_q2k_q3k_match_host_reference` scores an error against the sum of the
+terms' sizes (bound `Q23_HOST_BOUND` = 1.5e-7). Dividing by the result, as it
+used to, saw some errors this misses. From a CPU replay of the test's data:
 
-- **One sub-block's scale off by a few millionths.** For some Q2_K sub-blocks
-  the old test sees it slightly earlier (a relative error of about 1e-6 to 4e-6,
-  close to f32 rounding). For most Q3_K sub-blocks the new test is the earlier
-  one.
-- **A one-unit integer slip in one single row.** On Q2_K 2048x6145, 20 of about
-  1.57 million possible places at 1e-7 and 88 at 2e-7; on Q3_K 6144x2048, 1 and
-  12 of about 786,000. A slip in every row, as a shader bug makes, is caught.
+- **One sub-block's scale off:** the old form saw a relative error between about
+  5e-7 and 2e-5 earlier, on roughly two thirds of Q2_K's sub-blocks at width
+  2048 and a third of Q3_K's at 6144; for most Q3_K sub-blocks the new one is
+  the earlier. The new one sees every gain above 6e-5, and a scale rounded to
+  f16 once too often costs up to 4.9e-4.
+- **A one-unit integer slip in one single row:** missed at 28 to 29 of about
+  1.57 million places on Q2_K 2048x6145, and 4 of about 786,000 on Q3_K
+  6144x2048. A slip in every row, as a shader bug makes, is always caught (at
+  least 3 times the bound).
 
-The figures come from a replay of the test's data on the CPU, not from a GPU.
+**To do:** find a check that sees both without failing on a correct card;
+dividing by the result fails Q2_K 2048x6145 with no mistake planted. Ideas, none
+tried: compare the integer sums exactly, apart from the float scales; or choose
+inputs whose outputs do not cancel. Plant both kinds and see them go red.
 
-**To do:** find a check that sees both without failing on a correct card.
-Bringing back the division by the result is not one: on Q2_K 2048x6145 it fails
-with no mistake planted. Ideas, none tried: compare the integer sums exactly,
-apart from the float scales; or choose inputs whose outputs do not cancel. Plant
-both kinds and see them go red.
+### B-MMV-FLOOR-METRICS — two `native_mmv_mw` tests still divide by the result (2026-12-23)
+
+**Tag:** vulkan · tests · **Kind:** open, needs the owner's OK for a changed
+metric
+
+`mmv_mw_q5k_match_host_reference` and `mmv_mw_matches_native_mmv`
+(`mmv_mw_parity.rs`) divide the error by the output, past an absolute floor: the
+same weakness on cancelling outputs. **To do:** score them against the sum of
+the terms' sizes, as the Q2_K/Q3_K test does (`mmv_mw_matches_native_mmv`'s
+reference is another GPU kernel, so that one first needs a host replay of the
+Q4_K and Q6_K terms, which the file does not have). Also, the Q5_K section's
+header comment says Q2_K needs no min term, which is false (`unpack_q2k` and the
+shader's Q2_K arm both subtract one); correct it with that work.
 
 ### B-VULKAN-DENSE-PAGER-LOCK — the static forward locks the dense pager once per op (2026-12-23)
 

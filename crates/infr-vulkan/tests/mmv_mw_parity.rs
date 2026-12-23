@@ -145,12 +145,30 @@ fn mmv_mw_matches_native_mmv() {
 }
 
 // ── Q2_K / Q3_K host-reference parity + determinism (Intel R3 dtypes) ────────────────────────────
-// Q2_K/Q3_K have NO native_mmv (64-thread tree) twin to diff against, so the reference is a host
-// emulation of the kernel's exact integer math: the GPU's own quant_q8 outputs (qa/dact) are read
-// back and the per-sub-block dp4a + scale formula is replayed in Rust — the only difference left is
-// float summation order across sub-blocks (lane striding + subgroupAdd), so the tolerance is pure
-// reassociation. Weight banks are APERIODIC random bytes (the Q6_K mmq lesson: a 64-periodic input
-// hid a nibble-map transposition) with sane f16 block scales patched in.
+// Q2_K/Q3_K have NO native_mmv (64-thread tree) twin to diff against, so the reference is the
+// kernel's integer math replayed on the host from the GPU's own quant_q8 outputs (qa/dact read
+// back), summed in f64. Weight banks are APERIODIC random bytes (the Q6_K mmq lesson: a
+// 64-periodic input hid a nibble-map transposition) with sane f16 block scales patched in.
+//
+// An output is scored by its error over the sum of the sizes of its terms, not over the output
+// itself: where large terms cancel to nearly nothing, the rounding of the terms is unrelated to
+// the size of what is left. A term is one product the kernel adds as floats: per 16-element scale
+// group the scaled integer dot, and for Q2_K the scaled min times the activation sum beside it.
+// The integer dot is exact, so cancellation inside it does not widen the scale.
+
+/// Largest accepted `host_score`: measured, about twice the worst score a GPU has given. The host
+/// test below shows what it still catches.
+const Q23_HOST_BOUND: f64 = 1.5e-7;
+
+/// (in_f, out_f, dtype): projection-band + lm_head-ish shapes (odd out_f exercises the tail).
+const Q23_SHAPES: [(usize, usize, DType); 6] = [
+    (2048, 2048, DType::Q2K),
+    (6144, 2048, DType::Q2K),
+    (2048, 6145, DType::Q2K), // odd out_f: padding-workgroup guard
+    (2048, 2048, DType::Q3K),
+    (6144, 2048, DType::Q3K),
+    (2048, 6145, DType::Q3K),
+];
 
 fn f16b(x: f32) -> [u8; 2] {
     half::f16::from_f32(x).to_le_bytes()
@@ -160,36 +178,93 @@ fn f16v(lo: u8, hi: u8) -> f32 {
     half::f16::from_le_bytes([lo, hi]).to_f32()
 }
 
-/// Host replay of native_mmv_mw.comp's FMT_Q2K mmv_dpsub (exact integer dot per 16-elem scale
-/// group).
-fn dpsub_q2k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize, da: f32) -> f32 {
+fn q23_activation(in_f: usize) -> Vec<f32> {
+    (0..in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.011 + ((i % 7) as f32) * 0.003)
+        .collect()
+}
+
+/// Aperiodic random bank (multiplicative hash of the byte index), each block's f16 scales then
+/// patched to sane, block-varying values. A bank with fewer rows is a prefix of a longer one.
+fn q23_bank(in_f: usize, out_f: usize, dt: DType) -> Vec<u8> {
+    let mut src: Vec<u8> = (0..in_f * out_f / 256 * blk_bytes(dt))
+        .map(|i| ((i as u32).wrapping_mul(2654435761) >> 24) as u8)
+        .collect();
+    for (bi, b) in src.chunks_exact_mut(blk_bytes(dt)).enumerate() {
+        let d = 0.25 + (bi % 11) as f32 * 0.05;
+        match dt {
+            DType::Q2K => {
+                b[80..82].copy_from_slice(&f16b(d));
+                b[82..84].copy_from_slice(&f16b(0.1 + (bi % 5) as f32 * 0.02));
+            }
+            DType::Q3K => b[108..110].copy_from_slice(&f16b(d)),
+            _ => unreachable!(),
+        }
+    }
+    src
+}
+
+/// One 32-element sub-block against its activation block, unpacked: two 16-element scale groups.
+struct Sub {
+    /// Scale common to both groups (Q3_K's block `d`; 1 for Q2_K).
+    d: f32,
+    scale: [f32; 2],
+    dp: [i32; 2],
+    /// Q2_K's dequantised min per group; zero for Q3_K.
+    min: [f32; 2],
+    /// Activation sum per group.
+    sum: [i32; 2],
+    /// One step of the min (Q2_K's block `dmin`).
+    min_step: f32,
+}
+
+impl Sub {
+    /// The sub-block's value as the kernel computes it, in f32.
+    fn value(&self, da: f32) -> f32 {
+        let k = self.d * da;
+        k * (self.scale[0] * self.dp[0] as f32 + self.scale[1] * self.dp[1] as f32)
+            - k * (self.min[0] * self.sum[0] as f32 + self.min[1] * self.sum[1] as f32)
+    }
+
+    /// The products the kernel adds as floats, signed, in f64 (exact for f16 scales).
+    fn terms(&self, da: f32) -> [f64; 4] {
+        let k = f64::from(self.d) * f64::from(da);
+        let dp = |g: usize| k * f64::from(self.scale[g]) * f64::from(self.dp[g]);
+        let min = |g: usize| -k * f64::from(self.min[g]) * f64::from(self.sum[g]);
+        [dp(0), dp(1), min(0), min(1)]
+    }
+}
+
+/// Host replay of native_mmv_mw.comp's FMT_Q2K mmv_dpsub unpack (exact integer dot per 16-elem
+/// scale group).
+fn unpack_q2k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize) -> Sub {
     let bd = (gelem / 256) * 84;
     let p0 = gelem % 256;
     let d = f16v(w[bd + 80], w[bd + 81]);
     let dmin = f16v(w[bd + 82], w[bd + 83]);
     let sb0 = w[bd + p0 / 16] as u32;
     let sb1 = w[bd + p0 / 16 + 1] as u32;
-    let (dl0, ml0) = (d * (sb0 & 0xF) as f32, dmin * (sb0 >> 4) as f32);
-    let (dl1, ml1) = (d * (sb1 & 0xF) as f32, dmin * (sb1 >> 4) as f32);
     let shift = 2 * ((p0 % 128) / 32);
     let qbase = bd + 16 + 32 * (p0 / 128);
-    let (mut dp0, mut dp1, mut s0, mut s1) = (0i32, 0i32, 0i32, 0i32);
+    let (mut dp, mut sum) = ([0i32; 2], [0i32; 2]);
     for e in 0..32 {
         let q = ((w[qbase + e] as u32 >> shift) & 3) as i32;
         let a = qa[xbase + e] as i32;
-        if e < 16 {
-            dp0 += q * a;
-            s0 += a;
-        } else {
-            dp1 += q * a;
-            s1 += a;
-        }
+        dp[e / 16] += q * a;
+        sum[e / 16] += a;
     }
-    da * (dl0 * dp0 as f32 + dl1 * dp1 as f32) - da * (ml0 * s0 as f32 + ml1 * s1 as f32)
+    Sub {
+        d: 1.0,
+        scale: [d * (sb0 & 0xF) as f32, d * (sb1 & 0xF) as f32],
+        dp,
+        min: [dmin * (sb0 >> 4) as f32, dmin * (sb1 >> 4) as f32],
+        sum,
+        min_step: dmin,
+    }
 }
 
-/// Host replay of native_mmv_mw.comp's FMT_Q3K mmv_dpsub.
-fn dpsub_q3k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize, da: f32) -> f32 {
+/// Host replay of native_mmv_mw.comp's FMT_Q3K mmv_dpsub unpack.
+fn unpack_q3k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize) -> Sub {
     let bd = (gelem / 256) * 110;
     let p0 = gelem % 256;
     let d_all = f16v(w[bd + 108], w[bd + 109]);
@@ -207,49 +282,121 @@ fn dpsub_q3k(w: &[u8], gelem: usize, qa: &[i8], xbase: usize, da: f32) -> f32 {
         (if b >= 128 { b - 256 } else { b }) - 32
     };
     let is0 = p0 / 16;
-    let (sc0, sc1) = (scb(is0) as f32, scb(is0 + 1) as f32);
     let n = p0 / 128;
     let jj = (p0 % 128) / 32;
     let shift = 2 * jj;
     let jg = 4 * n + jj;
     let qb = bd + 32 + 32 * n;
-    let (mut dp0, mut dp1) = (0i32, 0i32);
+    let (mut dp, mut sum) = ([0i32; 2], [0i32; 2]);
     for e in 0..32 {
         let low2 = (w[qb + e] as u32 >> shift) & 3;
         let hbit = (w[bd + e] as u32 >> jg) & 1;
         let q = (low2 | (hbit << 2)) as i32 - 4;
         let a = qa[xbase + e] as i32;
-        if e < 16 {
-            dp0 += q * a;
-        } else {
-            dp1 += q * a;
+        dp[e / 16] += q * a;
+        sum[e / 16] += a;
+    }
+    Sub {
+        d: d_all,
+        scale: [scb(is0) as f32, scb(is0 + 1) as f32],
+        dp,
+        min: [0.0; 2],
+        sum,
+        min_step: 0.0,
+    }
+}
+
+fn unpack_q23(dt: DType, w: &[u8], gelem: usize, qa: &[i8], xbase: usize) -> Sub {
+    match dt {
+        DType::Q2K => unpack_q2k(w, gelem, qa, xbase),
+        DType::Q3K => unpack_q3k(w, gelem, qa, xbase),
+        _ => unreachable!(),
+    }
+}
+
+/// Output `o`'s f64 reference and the sum of the sizes of its terms.
+fn host_ref(dt: DType, w: &[u8], o: usize, qa: &[i8], dact: &[f32]) -> (f64, f64) {
+    let (mut sum, mut size) = (0f64, 0f64);
+    for (s, &da) in dact.iter().enumerate() {
+        for t in unpack_q23(dt, w, o * qa.len() + s * 32, qa, s * 32).terms(da) {
+            sum += t;
+            size += t.abs();
         }
     }
-    d_all * da * (sc0 * dp0 as f32 + sc1 * dp1 as f32)
+    (sum, size)
+}
+
+/// Error over the size of the terms. With no terms it is NaN or infinite, and fails.
+fn host_score(got: f32, reference: f64, size: f64) -> f64 {
+    (f64::from(got) - reference).abs() / size
+}
+
+/// Every output of the banks here has nonzero terms. One without says the test's data or its
+/// replay is at fault; refused here so that its failing score is not read as the kernel's.
+fn assert_terms_exist(refs: &[(f64, f64)]) {
+    if let Some(row) = refs
+        .iter()
+        .position(|&(_, size)| size <= 0.0 || size.is_nan())
+    {
+        panic!("output {row} has no terms in the host reference");
+    }
+}
+
+/// The GPU's quantized activation against `host_quant`. The shader's multiply and f16 store may
+/// round either way, which moves a code or a scale by one step at most.
+fn assert_quantized(qa: &[i8], dact: &[f32], x: &[f32]) {
+    let (host_qa, host_dact) = host_quant(x);
+    assert_eq!((qa.len(), dact.len()), (host_qa.len(), host_dact.len()));
+    for (i, (&gpu, &host)) in qa.iter().zip(&host_qa).enumerate() {
+        assert!(
+            gpu.abs_diff(host) <= 1,
+            "qa[{i}] is {gpu}, the host has {host}"
+        );
+    }
+    let bits = |v: f32| half::f16::from_f32(v).to_bits();
+    for (i, (&gpu, &host)) in dact.iter().zip(&host_dact).enumerate() {
+        assert!(
+            bits(gpu).abs_diff(bits(host)) <= 1,
+            "dact[{i}] is {gpu}, the host has {host}"
+        );
+    }
+}
+
+/// The worst-scoring output; a NaN score is kept over every number.
+#[derive(Debug, Default)]
+struct Worst {
+    score: f64,
+    row: usize,
+    got: f32,
+    reference: f64,
+    size: f64,
+}
+
+fn worst_output(got: &[f32], refs: &[(f64, f64)]) -> Worst {
+    assert_eq!(got.len(), refs.len());
+    let mut worst = Worst::default();
+    for (row, (&g, &(reference, size))) in got.iter().zip(refs).enumerate() {
+        let score = host_score(g, reference, size);
+        if score > worst.score || score.is_nan() {
+            worst = Worst {
+                score,
+                row,
+                got: g,
+                reference,
+                size,
+            };
+        }
+    }
+    worst
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn mmv_mw_q2k_q3k_match_host_reference() {
     let be = VulkanBackend::new().unwrap();
-    // (in_f, out_f, dtype) — projection-band + lm_head-ish shapes (odd out_f exercises the tail).
-    let shapes = [
-        (2048usize, 2048usize, DType::Q2K),
-        (6144, 2048, DType::Q2K),
-        (2048, 6145, DType::Q2K), // odd out_f: padding-workgroup guard
-        (2048, 2048, DType::Q3K),
-        (6144, 2048, DType::Q3K),
-        (2048, 6145, DType::Q3K),
-    ];
-    let blk = |dt: DType| match dt {
-        DType::Q2K => 84usize,
-        DType::Q3K => 110,
-        _ => unreachable!(),
-    };
+    println!("mmv_mw_score device={}", be.capabilities().name);
     let xmax = 6144;
-    let xs: Vec<f32> = (0..xmax)
-        .map(|i| ((i % 89) as f32 - 44.0) * 0.011 + ((i % 7) as f32) * 0.003)
-        .collect();
+    let xs = q23_activation(xmax);
     let x = be.alloc(xmax * 4, BufferUsage::Activations).unwrap();
     be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
     let read_bytes = |b: &dyn infr_core::backend::Buffer, n: usize| -> Vec<u8> {
@@ -258,28 +405,12 @@ fn mmv_mw_q2k_q3k_match_host_reference() {
         out
     };
 
-    let mut worst = 0f32;
-    for (in_f, out_f, dt) in shapes {
-        let nblocks = in_f * out_f / 256;
-        let wbytes = nblocks * blk(dt);
-        // Aperiodic random bank (multiplicative hash of the byte index), then patch each block's
-        // f16 scales to sane, block-varying values.
-        let mut src: Vec<u8> = (0..wbytes)
-            .map(|i| ((i as u32).wrapping_mul(2654435761) >> 24) as u8)
-            .collect();
-        for (bi, b) in src.chunks_exact_mut(blk(dt)).enumerate() {
-            let d = 0.25 + (bi % 11) as f32 * 0.05;
-            match dt {
-                DType::Q2K => {
-                    b[80..82].copy_from_slice(&f16b(d));
-                    b[82..84].copy_from_slice(&f16b(0.1 + (bi % 5) as f32 * 0.02));
-                }
-                DType::Q3K => b[108..110].copy_from_slice(&f16b(d)),
-                _ => unreachable!(),
-            }
-        }
+    let mut worst = 0f64;
+    let mut failures = Vec::new();
+    for (in_f, out_f, dt) in Q23_SHAPES {
+        let src = q23_bank(in_f, out_f, dt);
         let w = be
-            .alloc(wbytes.next_multiple_of(4), BufferUsage::Weights)
+            .alloc(src.len().next_multiple_of(4), BufferUsage::Weights)
             .unwrap();
         be.upload(w.as_ref(), &src).unwrap();
         let nblk = in_f / 32;
@@ -289,6 +420,9 @@ fn mmv_mw_q2k_q3k_match_host_reference() {
         let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
 
         for warps in [4u32, 8u32] {
+            // An output the dispatch does not write stays NaN and fails.
+            be.upload(y.as_ref(), bytemuck::cast_slice(&vec![f32::NAN; out_f]))
+                .unwrap();
             let rec = be.recorder().unwrap();
             rec.quant_q8(
                 x.as_ref(),
@@ -325,30 +459,242 @@ fn mmv_mw_q2k_q3k_match_host_reference() {
                 .iter()
                 .map(|c| f16v(c[0], c[1]))
                 .collect();
+            assert_quantized(&qa_h, &dact_h, &xs[..in_f]);
             let got: Vec<f32> =
                 bytemuck::cast_slice::<u8, f32>(&read_bytes(y.as_ref(), out_f * 4)).to_vec();
-            let mut mr = 0f32;
-            for (o, &g) in got.iter().enumerate().take(out_f) {
-                let mut acc = 0f32;
-                for (s, &da) in dact_h.iter().enumerate().take(nblk) {
-                    let gelem = o * in_f + s * 32;
-                    acc += match dt {
-                        DType::Q2K => dpsub_q2k(&src, gelem, &qa_h, s * 32, da),
-                        DType::Q3K => dpsub_q3k(&src, gelem, &qa_h, s * 32, da),
-                        _ => unreachable!(),
-                    };
-                }
-                mr = infr_testkit::nan_max(mr, (g - acc).abs() / (g.abs().max(acc.abs()) + 1e-6));
-            }
-            worst = worst.max(mr);
-            println!("  {dt:?} in{in_f} out{out_f} W{warps}: max rel err vs host {mr:.2e}");
-            assert!(
-                mr < 2e-3,
-                "{dt:?} {in_f}x{out_f} W{warps}: mmv_mw diverges from host reference ({mr:.2e})"
+            let refs: Vec<(f64, f64)> = (0..out_f)
+                .map(|o| host_ref(dt, &src, o, &qa_h, &dact_h))
+                .collect();
+            assert_terms_exist(&refs);
+            let cell = worst_output(&got, &refs);
+            worst = infr_testkit::nan_max64(worst, cell.score);
+            println!(
+                "mmv_mw_score {dt:?} in{in_f} out{out_f} W{warps} worst={:.3e} row={}",
+                cell.score, cell.row
             );
+            // Collected so one run prints every figure.
+            if cell.score > Q23_HOST_BOUND || cell.score.is_nan() {
+                failures.push(format!(
+                    "{dt:?} {in_f}x{out_f} W{warps}: row {} is {} on the GPU, {} on the host, \
+                     terms of total size {} (score {:.3e})",
+                    cell.row, cell.got, cell.reference, cell.size, cell.score
+                ));
+            }
         }
     }
-    println!("mmv_mw Q2_K/Q3_K == host int-dot reference (worst {worst:.2e})");
+    println!("mmv_mw Q2_K/Q3_K vs host int-dot reference: worst score {worst:.3e}");
+    assert!(
+        failures.is_empty(),
+        "mmv_mw diverges from the host reference (bound {Q23_HOST_BOUND:e}):\n{}",
+        failures.join("\n")
+    );
+}
+
+/// A mistake planted in the host stand-in for the kernel.
+#[derive(Clone, Copy, Debug)]
+enum Plant {
+    None,
+    /// The named 32-element sub-block is left out.
+    DropSub(usize),
+    /// The named element of the row is left out.
+    DropElem(usize),
+    /// The sub-block's first group takes the next sub-block's scale.
+    NeighbourScale(usize),
+    /// The sub-block's first group is off by one zero-point step: Q2_K's min, Q3_K's sign offset.
+    ZeroPoint(usize),
+    /// Output `o` reads weight row `o + 1`.
+    NextRow,
+    /// The sub-block's first group has its integer dot off by one.
+    DotSlip(usize),
+    /// Q2_K: the sub-block's first group has its activation sum off by one.
+    SumSlip(usize),
+    /// The named sub-block's value is scaled by `1 + eps`.
+    SubGain(usize, f32),
+    /// Every output is scaled by `1 + eps`.
+    Gain(f32),
+}
+
+/// The kernel on the host, in f32: each of `lanes` lanes strides the sub-blocks, then the lane
+/// sums are added pairwise (`subgroupAdd`'s order is the implementation's).
+fn host_kernel(
+    dt: DType,
+    w: &[u8],
+    o: usize,
+    qa: &[i8],
+    dact: &[f32],
+    lanes: usize,
+    plant: Plant,
+) -> f32 {
+    let in_f = qa.len();
+    let mut qa = qa.to_vec();
+    if let Plant::DropElem(i) = plant {
+        assert_ne!(qa[i], 0, "dropping a zero activation plants nothing");
+        qa[i] = 0;
+    }
+    let row = o + usize::from(matches!(plant, Plant::NextRow));
+    let mut acc = vec![0f32; lanes];
+    for (s, &da) in dact.iter().enumerate() {
+        let gelem = row * in_f + s * 32;
+        let mut sub = unpack_q23(dt, w, gelem, &qa, s * 32);
+        let mut gain = 1.0;
+        match plant {
+            Plant::DropSub(p) if p == s => continue,
+            Plant::NeighbourScale(p) if p == s => {
+                sub.scale[0] = unpack_q23(dt, w, gelem + 32, &qa, s * 32).scale[0];
+            }
+            Plant::ZeroPoint(p) if p == s => match dt {
+                DType::Q2K => sub.min[0] += sub.min_step,
+                _ => sub.dp[0] += sub.sum[0],
+            },
+            Plant::DotSlip(p) if p == s => sub.dp[0] += 1,
+            Plant::SumSlip(p) if p == s => sub.sum[0] += 1,
+            Plant::SubGain(p, eps) if p == s => gain += eps,
+            _ => {}
+        }
+        acc[s % lanes] += sub.value(da) * gain;
+    }
+    let mut n = lanes;
+    while n > 1 {
+        n /= 2;
+        for i in 0..n {
+            acc[i] = acc[2 * i] + acc[2 * i + 1];
+        }
+    }
+    match plant {
+        Plant::Gain(eps) => acc[0] * (1.0 + eps),
+        _ => acc[0],
+    }
+}
+
+/// `quant_q8` on the host: symmetric int8 per 32-element block, its scale stored as f16.
+fn host_quant(x: &[f32]) -> (Vec<i8>, Vec<f32>) {
+    let mut qa = Vec::with_capacity(x.len());
+    let mut dact = Vec::with_capacity(x.len() / 32);
+    for block in x.as_chunks::<32>().0 {
+        let amax = block.iter().fold(0f32, |m, a| m.max(a.abs()));
+        let d = amax / 127.0;
+        let inv = if amax > 0.0 { 1.0 / d } else { 0.0 };
+        qa.extend(
+            block
+                .iter()
+                .map(|a| (a * inv).round_ties_even().clamp(-127.0, 127.0) as i8),
+        );
+        dact.push(half::f16::from_f32(d).to_f32());
+    }
+    (qa, dact)
+}
+
+#[test]
+fn the_q2k_q3k_host_score_fails_on_planted_mistakes_and_passes_tree_reductions() {
+    // The first rows of each GPU shape: enough to meet every planted mistake.
+    const ROWS: usize = 256;
+    // The relative rounding of an f16 store, what a scale kept in f16 once too often would cost.
+    const F16_ROUNDING: f32 = 1.0 / 2048.0;
+    for (in_f, out_f, dt) in Q23_SHAPES {
+        // The other shapes repeat these rows.
+        if out_f != 2048 {
+            continue;
+        }
+        // One spare row for `Plant::NextRow`.
+        let src = q23_bank(in_f, ROWS + 1, dt);
+        let (qa, dact) = host_quant(&q23_activation(in_f));
+        let refs: Vec<(f64, f64)> = (0..ROWS)
+            .map(|o| host_ref(dt, &src, o, &qa, &dact))
+            .collect();
+        assert_terms_exist(&refs);
+        let mut plants = vec![
+            Plant::DropSub(17),
+            Plant::DropSub(in_f / 32 - 1),
+            Plant::DropElem(17 * 32 + 5),
+            Plant::DropElem(in_f - 1),
+            Plant::NeighbourScale(17),
+            Plant::ZeroPoint(17),
+            Plant::NextRow,
+            Plant::DotSlip(17),
+            Plant::SubGain(17, F16_ROUNDING),
+            // On the whole output: just past a 2e-3 error relative to the output itself.
+            Plant::Gain(2.2e-3),
+        ];
+        if dt == DType::Q2K {
+            plants.push(Plant::SumSlip(17));
+        }
+        // The subgroup widths the kernel is built for.
+        for lanes in [16, 32] {
+            let score = |plant| {
+                let got: Vec<f32> = (0..ROWS)
+                    .map(|o| host_kernel(dt, &src, o, &qa, &dact, lanes, plant))
+                    .collect();
+                worst_output(&got, &refs).score
+            };
+            let clean = score(Plant::None);
+            assert!(
+                clean <= Q23_HOST_BOUND,
+                "{dt:?} in{in_f} {lanes} lanes: the unmistaken kernel scores {clean:.3e}"
+            );
+            for &plant in &plants {
+                let s = score(plant);
+                println!("{dt:?} in{in_f} {lanes} lanes {plant:?}: {s:.3e} (clean {clean:.3e})");
+                assert!(
+                    s > Q23_HOST_BOUND,
+                    "{dt:?} in{in_f} {lanes} lanes: {plant:?} passes with score {s:.3e}"
+                );
+            }
+        }
+    }
+}
+
+/// Why the score divides by the terms and not by the output: here the terms cancel to nearly
+/// nothing, and the order of the additions alone moves the result by more than a relative bound:
+/// at 32 lanes, that is (at 16 the two sums come out identical).
+#[test]
+fn a_cancelling_output_fails_a_relative_bound_on_the_unmistaken_kernel() {
+    // In the Q2_K 2048x6145 bank.
+    const ROW: usize = 2688;
+    let (in_f, dt) = (2048, DType::Q2K);
+    let src = q23_bank(in_f, ROW + 1, dt);
+    let (qa, dact) = host_quant(&q23_activation(in_f));
+    let (reference, size) = host_ref(dt, &src, ROW, &qa, &dact);
+    assert!(reference.abs() < 1e-5 * size, "{reference} over {size}");
+    let in_order: f32 = (0..in_f / 32)
+        .map(|s| unpack_q23(dt, &src, ROW * in_f + s * 32, &qa, s * 32).value(dact[s]))
+        .sum();
+    let got = host_kernel(dt, &src, ROW, &qa, &dact, 32, Plant::None);
+    let relative = (got - in_order).abs() / got.abs().max(in_order.abs());
+    assert!(relative > 2e-3, "{got} against {in_order}");
+    assert!(host_score(got, reference, size) <= Q23_HOST_BOUND);
+}
+
+#[test]
+fn the_host_score_keeps_a_nan_output_as_the_worst() {
+    let refs = [(1.0, 1.0), (1.0, 1.0), (1.0, 1.0)];
+    let worst = worst_output(&[1.0, f32::NAN, 2.0], &refs);
+    assert!(worst.score.is_nan() && worst.row == 1, "{worst:?}");
+}
+
+#[test]
+#[should_panic(expected = "qa[")]
+fn the_quantizer_guard_refuses_zeroed_codes() {
+    let x = q23_activation(2048);
+    let (qa, dact) = host_quant(&x);
+    assert_quantized(&vec![0; qa.len()], &dact, &x);
+}
+
+#[test]
+#[should_panic(expected = "qa[100]")]
+fn the_quantizer_guard_refuses_a_code_two_steps_off() {
+    let x = q23_activation(2048);
+    let (mut qa, dact) = host_quant(&x);
+    qa[100] += if qa[100] > 0 { -2 } else { 2 };
+    assert_quantized(&qa, &dact, &x);
+}
+
+#[test]
+#[should_panic(expected = "dact[7]")]
+fn the_quantizer_guard_refuses_a_block_scale_two_steps_off() {
+    let x = q23_activation(2048);
+    let (qa, mut dact) = host_quant(&x);
+    dact[7] = half::f16::from_bits(half::f16::from_f32(dact[7]).to_bits() + 2).to_f32();
+    assert_quantized(&qa, &dact, &x);
 }
 
 // ── Q5_K host-reference parity (NEW int8 arm — previously no int8 kernel in either stream) ──────

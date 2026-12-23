@@ -10,5 +10,6 @@ authors.workspace = true
 homepage.workspace = true
 
 [lints]
+workspace = true
 
 [dependencies]

@@ -58,7 +58,7 @@ pub struct Site {
 
 impl Site {
     pub const fn new(module: &'static str, name: &'static str) -> Self {
-        Site {
+        Self {
             module,
             name,
             id: AtomicU32::new(0),
@@ -112,7 +112,7 @@ impl AccumTable {
                 self_ns: AtomicU64::new(0),
             });
         }
-        AccumTable {
+        Self {
             slots: v.into_boxed_slice(),
         }
     }
@@ -158,7 +158,7 @@ impl ThreadProf {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(table.clone());
-        ThreadProf {
+        Self {
             table,
             stack: Vec::with_capacity(64),
             depth: Vec::new(),

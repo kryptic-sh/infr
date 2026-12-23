@@ -15,6 +15,7 @@ use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
 use attention::{emit_attention, AttnLayer, AttnScratch};
+use deltanet::{emit_deltanet, DeltaScratch};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
@@ -23,6 +24,7 @@ use infr_gguf::Gguf;
 use session_start::{session_start, Start, SwaRing, Turn};
 
 mod attention;
+mod deltanet;
 mod session_start;
 
 /// Combined gate+up FFN upload decision (one GEMV/GEMM + GatedActFused instead of two Linears +
@@ -6439,27 +6441,6 @@ struct MixerCtx<'a> {
     lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
 }
 
-/// The gated-DeltaNet mixer's scratch tensors and their widths.
-#[derive(Clone, Copy)]
-struct DeltaScratch {
-    dn_qkvbuf: TensorId,
-    dn_zbuf: TensorId,
-    dn_convout: TensorId,
-    dn_qbuf: TensorId,
-    dn_kbuf: TensorId,
-    dn_vbuf: TensorId,
-    dn_bbuf: TensorId,
-    dn_abuf: TensorId,
-    dn_out: TensorId,
-    q35_cc: usize,
-    q35_di: usize,
-    q35_nk: usize,
-    q35_kd: usize,
-    q35_nv: usize,
-    q35_vd: usize,
-    q35_keydim: usize,
-}
-
 /// The DeepSeek V4 attention's scratch tensors.
 #[derive(Clone, Copy)]
 struct Dsv4Scratch {
@@ -6488,216 +6469,6 @@ struct MlaScratch {
     ix_top_k: usize,
     mla_q_gain: Option<TensorId>,
     ix_q_gain: Option<TensorId>,
-}
-
-/// Emit a gated-DeltaNet layer's mixer (`MixerW::DeltaNet`), leaving its output in `sub`.
-fn emit_deltanet(
-    g: &mut Graph,
-    cx: &MixerCtx<'_>,
-    scratch: &DeltaScratch,
-    dw: &DeltaW,
-    delta_strided_ok: bool,
-    fuse_gated_rmsnorm: bool,
-) {
-    let MixerCtx {
-        c,
-        batch,
-        ne,
-        eps,
-        hn,
-        sub,
-        k_cache,
-        v_cache,
-        l,
-        mix_x,
-        hadamard,
-        hfold,
-        ..
-    } = *cx;
-    let DeltaScratch {
-        dn_qkvbuf,
-        dn_zbuf,
-        dn_convout,
-        dn_qbuf,
-        dn_kbuf,
-        dn_vbuf,
-        dn_bbuf,
-        dn_abuf,
-        dn_out,
-        q35_cc,
-        q35_di,
-        q35_nk,
-        q35_kd,
-        q35_nv,
-        q35_vd,
-        q35_keydim,
-    } = *scratch;
-    // gated-DeltaNet linear attention (see docs/models/qwen35.md) — no KV cache; the
-    // recurrent state lives in `k_cache[l]`/`v_cache[l]` (repurposed as
-    // conv_state/s_state, see the matching alloc in `generate_dense_backend`).
-    g.push(Op::Linear {
-        x: mix_x,
-        weight: dw.qkv,
-        dst: dn_qkvbuf,
-        m: batch as u32,
-        in_f: ne as u32,
-        out_f: q35_cc as u32,
-        w_off: 0,
-    });
-    g.push(Op::Linear {
-        x: mix_x,
-        weight: dw.gate,
-        dst: dn_zbuf,
-        m: batch as u32,
-        in_f: ne as u32,
-        out_f: q35_di as u32,
-        w_off: 0,
-    });
-    g.push(Op::Conv1dSilu {
-        x: dn_qkvbuf,
-        weight: dw.conv1d,
-        state: k_cache[l],
-        dst: dn_convout,
-        rows: batch as u32,
-        channels: q35_cc as u32,
-        kernel: c.ssm_d_conv as u32,
-    });
-    // Strided DeltaNet: when INFR_DELTA_STRIDED=1 and batch==1 (decode only —
-    // the chunked prefill path doesn't support stride), q/k/v read from conv_out,
-    // skipping 3 CopyStrided dispatches per layer. Only on a backend that honours
-    // the stride (`Backend::deltanet_strided`).
-    let delta_strided = batch == 1 && delta_strided_ok;
-    if !delta_strided {
-        g.push(Op::CopyStrided {
-            src: dn_convout,
-            src_off: 0,
-            src_stride: q35_cc as u32,
-            dst: dn_qbuf,
-            dst_off: 0,
-            dst_stride: q35_keydim as u32,
-            rows: batch as u32,
-            n: q35_keydim as u32,
-        });
-        g.push(Op::CopyStrided {
-            src: dn_convout,
-            src_off: q35_keydim as u32,
-            src_stride: q35_cc as u32,
-            dst: dn_kbuf,
-            dst_off: 0,
-            dst_stride: q35_keydim as u32,
-            rows: batch as u32,
-            n: q35_keydim as u32,
-        });
-        g.push(Op::CopyStrided {
-            src: dn_convout,
-            src_off: (2 * q35_keydim) as u32,
-            src_stride: q35_cc as u32,
-            dst: dn_vbuf,
-            dst_off: 0,
-            dst_stride: (q35_nv * q35_vd) as u32,
-            rows: batch as u32,
-            n: (q35_nv * q35_vd) as u32,
-        });
-    }
-    g.push(Op::Linear {
-        x: hn,
-        weight: dw.beta,
-        dst: dn_bbuf,
-        m: batch as u32,
-        in_f: ne as u32,
-        out_f: q35_nv as u32,
-        w_off: 0,
-    });
-    g.push(Op::Linear {
-        x: hn,
-        weight: dw.alpha,
-        dst: dn_abuf,
-        m: batch as u32,
-        in_f: ne as u32,
-        out_f: q35_nv as u32,
-        w_off: 0,
-    });
-    let (q_src, k_src, v_src) = if delta_strided {
-        (dn_convout, dn_convout, dn_convout)
-    } else {
-        (dn_qbuf, dn_kbuf, dn_vbuf)
-    };
-    g.push(Op::DeltaNet {
-        q: q_src,
-        k: k_src,
-        v: v_src,
-        b: dn_bbuf,
-        a: dn_abuf,
-        a_coef: dw.ssm_a,
-        dt_bias: dw.dt_bias,
-        state: v_cache[l],
-        dst: dn_out,
-        rows: batch as u32,
-        n_vhead: q35_nv as u32,
-        n_khead: q35_nk as u32,
-        head_k: q35_kd as u32,
-        head_v: q35_vd as u32,
-        eps: 1e-6,
-        src_stride: if delta_strided { q35_cc as u32 } else { 0 },
-    });
-    // silu-gated RMSNorm per v-head: rmsnorm(out, ssm_norm) then * silu(z). Fused into
-    // ONE dispatch when the backend supports it (see `fuse_gated_rmsnorm`'s doc) — the
-    // split form's GatedAct reads QkNorm's freshly-written `dn_out`, a real
-    // read-after-write hazard the fusion removes.
-    if fuse_gated_rmsnorm {
-        g.push(Op::GatedRmsNorm {
-            x: dn_out,
-            weight: dw.ssm_norm,
-            gate: dn_zbuf,
-            dst: dn_out,
-            rows: batch as u32,
-            n_head: q35_nv as u32,
-            head_dim: q35_vd as u32,
-            eps,
-        });
-    } else {
-        g.push(Op::QkNorm {
-            x: dn_out,
-            weight: Some(dw.ssm_norm),
-            dst: dn_out,
-            rows: batch as u32,
-            n_head: q35_nv as u32,
-            head_dim: q35_vd as u32,
-            eps,
-            x_stride: 0,
-        });
-        g.push(Op::GatedAct {
-            gate: dn_zbuf,
-            up: dn_out,
-            dst: dn_out,
-            rows: batch as u32,
-            nff: (q35_nv * q35_vd) as u32,
-            act: Activation::Silu,
-            up_off: 0,
-            up_stride: 0,
-            gate_stride: 0,
-            gate_block_width: 0,
-            swiglu_clamp: None,
-        });
-    }
-    let out_x = match (&hadamard, c.hadamard.as_ref().and_then(|h| h.gdn_perm)) {
-        (Some(h), Some(perm)) if hfold(Site::MixerOut) => {
-            h.forward_grouped(g, dn_out, batch, q35_di, perm)
-        }
-        (Some(h), None) if hfold(Site::MixerOut) => h.forward(g, dn_out, batch, q35_di),
-        _ => dn_out,
-    };
-    g.push(Op::Linear {
-        x: out_x,
-        weight: dw.out,
-        dst: sub,
-        m: batch as u32,
-        in_f: q35_di as u32,
-        out_f: ne as u32,
-        w_off: 0,
-    });
-    // DeltaNet's residual contribution is already in `sub` — skip the attention-only
-    // code below (query/key/value projections, RoPE, Attention, o-proj) entirely.
 }
 
 /// Emit an LFM gated short-convolution layer's mixer (`MixerW::ShortConv`) into `sub`.

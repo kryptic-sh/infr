@@ -13,6 +13,7 @@ mod bound;
 mod context;
 mod decode;
 mod deltanet;
+mod device_memory;
 mod harness;
 mod rope;
 mod rules;

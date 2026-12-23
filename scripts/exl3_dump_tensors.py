@@ -4,7 +4,7 @@
 A development-time tool, never run by CI, and never a dependency of infr. It runs ExLlamaV3's CUDA
 reconstruct on a few linears of one EXL3 model, from the pinned `ref/.venv-exl3`
 (docs/testing/reference-implementations.md), and writes into the directory
-`INFR_EXL3_TENSOR_DUMP` names for the test in crates/infr-gguf/src/exl3/tests.rs:
+`INFR_EXL3_TENSOR_DUMP` names for the test in crates/infr-gguf/src/exl3/exl3_tests.rs:
 
     tensors.json                       provenance, and per tensor what was dumped
     <label>.rotated_cuda.f16.bin       W_hat, ExLlamaV3's CUDA `reconstruct` (rotated basis)

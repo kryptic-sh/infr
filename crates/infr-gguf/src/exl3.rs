@@ -273,4 +273,5 @@ pub fn dequant_exl3(
 }
 
 #[cfg(test)]
+#[path = "exl3/exl3_tests.rs"]
 mod tests;

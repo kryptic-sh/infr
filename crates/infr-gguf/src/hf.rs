@@ -569,4 +569,5 @@ fn check_shard_names(tensors: &[safetensors::StTensor], expect: &BTreeSet<String
 #[cfg(test)]
 mod exl3_tests;
 #[cfg(test)]
+#[path = "hf/hf_tests.rs"]
 mod tests;

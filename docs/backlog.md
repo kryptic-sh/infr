@@ -14030,7 +14030,7 @@ marks it KV-only, so a weight file should not carry it, and an unknown type is
 refused.
 
 **Not checked:** `dequant/affine.rs`'s affine decoders (those `factor_block`
-dispatches to) and its tests; `hf/config.rs`, `hf/tests.rs`, most of
+dispatches to) and its tests; `hf/config.rs`, `hf/hf_tests.rs`, most of
 `hf/tokenizer.rs`, `hf/lfm3.rs` and `watch.rs`; `build.rs`, the example and the
 fixtures.
 
@@ -14180,7 +14180,7 @@ and its block table matches ggml and the Prism fork. Left open:
   fired; `real_model_if_path_set` skips silently when `INFR_TEST_GGUF` is unset.
 - **Not reviewed:** the middle of `dequant/affine.rs` (`factor_q2_k` to
   `factor_q6_k`), `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond
-  `vocab`, and the `exl3/tests.rs`, `hf/tests.rs` and `hf/exl3_tests.rs`
+  `vocab`, and the `exl3/exl3_tests.rs`, `hf/hf_tests.rs` and `hf/exl3_tests.rs`
   modules.
 
 ### B-GGUF-STRICT-KEYS-OPEN — open owner questions on strict GGUF keys and nested arrays (2026-12-09)
@@ -14267,7 +14267,7 @@ on decode as llama.cpp's `token_to_piece` does; NaN scores, merges naming an
 unknown token and encode errors are handled without a panic; BPE merging is not
 quadratic.
 
-**Not read:** `infr-chat` template rendering, `hf/tests.rs`, llama.cpp's SPM
+**Not read:** `infr-chat` template rendering, `hf/hf_tests.rs`, llama.cpp's SPM
 session internals (score tie-breaks), and `tokenizer_st_partition`'s match order
 against HF's leftmost-longest.
 

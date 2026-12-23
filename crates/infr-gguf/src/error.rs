@@ -114,4 +114,5 @@ impl From<Error> for infr_core::Error {
 }
 
 #[cfg(test)]
+#[path = "error/error_tests.rs"]
 mod tests;

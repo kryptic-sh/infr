@@ -324,7 +324,7 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "INFR_EXL3_TENSOR_DUMP",
         "test/dev fixture: the directory scripts/exl3_dump_tensors.py wrote ExLlamaV3's \
          reconstructed tensors into, which the EXL3 dequant test compares against, skipped when \
-         unset (infr-gguf/src/exl3/tests.rs).",
+         unset (infr-gguf/src/exl3/exl3_tests.rs).",
     ),
     (
         "INFR_DECODE_DUMP_DIR",

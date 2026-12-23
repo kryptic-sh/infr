@@ -30,8 +30,7 @@ pub use submit::{
 
 /// Bounds-check a [`Backend::copy_buffer`] prefix request: the copied prefix (`bytes`) must fit
 /// inside the source buffer (`src_len`). Returns a `Backend` error rather than letting a downstream
-/// slice/download panic on an oversize `bytes`. Extracted as a pure helper so the check is unit-
-/// testable without standing up a full mock backend.
+/// slice/download panic on an oversize `bytes`.
 pub fn check_copy_bytes(bytes: usize, src_len: usize) -> Result<()> {
     if bytes > src_len {
         return Err(Error::backend(format!(
@@ -47,10 +46,10 @@ pub enum BufferUsage {
     Activations,
     /// Persistent per-layer, per-side KV cache buffers (`kbufs`/`vbufs` and their forks/
     /// checkpoints/MTP-draft twins) — and, on qwen35, the DeltaNet conv/S recurrent-state buffers
-    /// that repurpose the same slots. Distinct from `Activations` ONLY so a backend can opt these
-    /// specific long-lived buffers into a 64-bit device address (see `Buffer::device_addr`)
-    /// without handing one to every scratch/partial/logits `Activations` allocation too. A backend
-    /// without device addresses (CPU, Metal) treats it like `Activations`.
+    /// that repurpose the same slots. Distinct from `Activations` so a backend can treat these
+    /// long-lived buffers apart: Vulkan gives each a device address (see `Buffer::device_addr`) and
+    /// a dedicated allocation, and may place it in host RAM when VRAM runs short (`kv.overflow`). A
+    /// backend that does none of this (CPU, Metal) treats it like `Activations`.
     KvCache,
     /// Host→device staging (host-visible, mapped): `upload` is a direct memcpy.
     Staging,
@@ -81,18 +80,16 @@ pub trait Buffer: Send + Sync {
     /// Downcast hook so a backend can recover its concrete buffer type from a `&dyn Buffer`
     /// bound by the model (every buffer a backend sees was allocated by itself).
     fn as_any(&self) -> &dyn std::any::Any;
-    /// `Some(addr)` when this buffer's contents live inside a `bufferDeviceAddress` arena block at
-    /// device address `addr` (a resident-weight sub-tensor — see `infr-vulkan`'s
-    /// `INFR_RESIDENT_BDA`), rather than being its own independently-bound buffer object. A big
-    /// matmul weight reads such a buffer through its 64-bit device address via a `-DSTREAMED` shader
-    /// twin instead of a descriptor bind — required once the tensor's range would exceed
-    /// `maxStorageBufferRange`/4 GiB, and the preferred path for the big matmul families regardless.
-    /// A small weight tensor with no streamed twin (a norm gamma, bias, or rope table) may instead
-    /// be BOUND as a descriptor: the bind must cover only this tensor's own `(sub_offset, range)`,
-    /// never `(0, WHOLE_SIZE)` — a `WHOLE_SIZE` bind describes the WHOLE arena block, not this
-    /// tensor's byte range within it (see `infr-vulkan`'s `Recorder::vkb`, the sole choke point that
-    /// builds such binds correctly). `None` (the default) for every ordinary buffer, which is every
-    /// buffer today outside `INFR_RESIDENT_BDA=1`.
+    /// `Some(addr)` when a shader can read this buffer by its 64-bit device address `addr`: on
+    /// Vulkan a weight, which is a sub-range of an arena block, and a KV cache buffer. A big matmul
+    /// weight is read through its address by a `-DSTREAMED` shader twin instead of a descriptor
+    /// bind — required once the tensor's range would exceed `maxStorageBufferRange`/4 GiB, and the
+    /// preferred path for the big matmul families regardless. A weight with no streamed twin (a
+    /// norm gamma, bias, or rope table) is instead BOUND as a descriptor: the bind must cover only
+    /// this tensor's own `(sub_offset, range)`, never `(0, WHOLE_SIZE)` — a `WHOLE_SIZE` bind
+    /// describes the WHOLE arena block, not this tensor's byte range within it (see `infr-vulkan`'s
+    /// `Recorder::vkb`, the sole choke point that builds such binds correctly). `None` (the
+    /// default) for a buffer the backend gave no address.
     fn device_addr(&self) -> Option<u64> {
         None
     }

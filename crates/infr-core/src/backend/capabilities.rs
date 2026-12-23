@@ -3,13 +3,13 @@
 #[cfg(doc)]
 use super::Backend;
 
-/// The 16x16x16 (M,N,K) cooperative-matrix tile every production coopmat shader is built for
-/// (RADV/RDNA3+, NVIDIA — every `coopmat<...,16,16,...>` declaration across
-/// native_gemm*/attn_*/deltanet_prep).
+/// The 16x16x16 (M,N,K) cooperative-matrix tile: the shape the coopmat shaders are built for,
+/// except `native_gemm_warp`'s `_cm8` builds ([`COOPMAT_TILE_8`]) and `attn_flash_cm2`, which takes
+/// the flexible `VK_NV_cooperative_matrix2` shapes.
 pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
-/// The 8x8x16 (M,N,K) tile Intel Arc (Mesa ANV, XMX) enumerates for f16 — the ONLY non-16x16x16
-/// shape any kernel here is built for, and only `native_gemm_warp`'s `_cm8` variants at that
-/// (opt-in via the Vulkan tuning parameter `gemm.cm8`; see the Vulkan backend's shape selection).
+/// The 8x8x16 (M,N,K) tile Intel Arc (Mesa ANV, XMX) enumerates for f16, built for by
+/// `native_gemm_warp`'s `_cm8` variants only (opt-in via the Vulkan tuning parameter `gemm.cm8`;
+/// see the Vulkan backend's shape selection).
 pub const COOPMAT_TILE_8: (u32, u32, u32) = (8, 8, 16);
 
 /// How a backend takes an EXL3 weight: the dense weight the runner dequantizes it to at load, the
@@ -28,9 +28,9 @@ pub enum Exl3Weights {
     DenseF32,
     /// The packed trellis stays packed (`DType::Exl3` on the device), and each linear is the graph
     /// `Hadamard` (forward, `suh`), `Linear` on the trellis in the rotated basis, `Hadamard`
-    /// (inverse, `svh` over the Hadamard block width), the backend running the middle op by a trellis GEMV for one row and
-    /// by a dequantized `W_hat` for the f16 GEMM otherwise. Like [`Self::DenseF16Unpadded`] it
-    /// takes no padded width. The LM head stays dense F16.
+    /// (inverse, `svh` over the Hadamard block width), the backend running the middle op by a
+    /// trellis GEMV for one row and by a dequantized `W_hat` for the f16 GEMM otherwise. Like
+    /// [`Self::DenseF16Unpadded`] it takes no padded width. The LM head stays dense F16.
     Native,
 }
 
@@ -52,35 +52,39 @@ pub struct Capabilities {
     pub name: String,
     // ── per-type compute capabilities ───────────────────────────────────────────────────────────
     // Naming: `f16`/`f8`/`i8` are the infr spelling for the numeric types (== fp16/fp8/int8). Two
-    // ORTHOGONAL axes, expressed as flat `<type>` + `<type>_<primitive>` bools (a device can have
-    // one without the other — e.g. coopmat with only f16 components, or f16 ALU without coopmat):
+    // ORTHOGONAL axes (a device can have one without the other — e.g. coopmat with only f16
+    // components, or f16 ALU without coopmat):
     //   • `<type>`          — the device supports this type for scalar/vector storage & math
     //                         (f16 = shaderFloat16, f8 = the float8 storage/convert ext,
     //                         i8 = shaderInt8). Drives the scalar / non-coopmat fallback kernels.
-    //   • `<type>_<prim>`   — the type is usable by a matrix/dot PRIMITIVE: `_coopmat` = accepted as
-    //                         a cooperative-matrix component (enumerated from the device's coopmat
-    //                         config list); `i8_dot` = packed dp4a integer dot.
-    // infr's coopmat GEMM dequants any on-disk weight dtype to f16 IN-SHADER before the multiply,
-    // so today's GEMM keys off `f16_coopmat` specifically; `f8_coopmat` is the (pending) fp8 tier.
-    // (No `f32` capability flag: f32 ALU is universal — every device has it — so a flag would gate
-    // nothing. f32 weights that DO ship in some GGUFs, e.g. qwen3moe's router, run on the
-    // unconditional `linear_f32` GEMV. And no target GPU enumerates an f32-operand coopmat config.)
+    //   • a PRIMITIVE       — the type is usable by a matrix/dot primitive: `coopmat_<type>` = the
+    //                         tile at which it is accepted as a cooperative-matrix component
+    //                         (enumerated from the device's coopmat config list; the accessor is
+    //                         `<type>_coopmat`; the exception is `f4_coopmat`, a plain bool field
+    //                         under the accessor's name); `i8_dot` = packed dp4a integer dot.
+    // The coopmat GEMMs mostly dequantize the weight to f16 IN-SHADER before the multiply and key
+    // off `f16_coopmat`; the bf16, fp8 and int8 ones are tiers behind tuning parameters of their
+    // own and key off their own tile. (No `f32` capability flag: f32 ALU is universal — every
+    // device has it — so a flag would gate nothing. f32 weights that DO ship in some GGUFs, e.g.
+    // qwen3moe's router, run on the f32 kernels, which need no feature. And no target GPU
+    // enumerates an f32-operand coopmat config.)
     /// f16 (== fp16) scalar/vector ALU (`shaderFloat16`) — the non-coopmat f16 warp/GEMV fallback.
     pub f16: bool,
     /// The (M,N,K) tile the cooperative-matrix unit accepts for f16 components (f16×f16→f16/f32),
     /// picked from the device's enumerated config list by preference order: [`COOPMAT_TILE_16`]
-    /// first (the production shape every coopmat shader is built for), then [`COOPMAT_TILE_8`]
-    /// (Intel Arc XMX — only honored when the Vulkan tuning parameter `gemm.cm8` is on, since
-    /// only the `native_gemm_warp` `_cm8` builds exist at that shape). `None` = no usable f16
-    /// coopmat (route to the non-coopmat tiers). Call sites that mean "the full 16x16x16 kernel
-    /// set is live" use the [`f16_coopmat`](Self::f16_coopmat) accessor.
+    /// first (the shape the coopmat shaders are built for), then [`COOPMAT_TILE_8`] (Intel Arc XMX
+    /// — only honored when the Vulkan tuning parameter `gemm.cm8` is on, since only the
+    /// `native_gemm_warp` `_cm8` builds exist at that shape). `None` = no usable f16 coopmat (route
+    /// to the non-coopmat tiers), and then every other `coopmat_*` tile is `None` too: the device
+    /// feature is enabled only with a usable f16 tile. Call sites that need the 16x16x16 tile use
+    /// the [`f16_coopmat`](Self::f16_coopmat) accessor.
     pub coopmat_f16: Option<(u32, u32, u32)>,
     /// f8 (== fp8, E4M3/E5M2) storage/convert support (`VK_EXT_shader_float8`-class). infr has no
     /// scalar f8 math path today; this exists for symmetry / future use. False on RDNA3.
     pub f8: bool,
     /// The (M,N,K) tile the cooperative-matrix unit accepts for f8 (E4M3) A/B components —
     /// the fp8 coopmat GEMM tier (`native_gemm_f8cm_q8_0.comp` declares `floate4m3_t` operands).
-    /// Detected by enumerating the device's coopmat configs; NOT a subset of `coopmat_f16` (a unit
+    /// Detected by enumerating the device's coopmat configs; not implied by `coopmat_f16` (a unit
     /// can do f16 components but not f8). Only [`COOPMAT_TILE_16`] is ever selected (no f8 8x8x16
     /// kernels exist). `None` on all pre-RDNA4/pre-Ada HW.
     pub coopmat_f8: Option<(u32, u32, u32)>,
@@ -93,21 +97,21 @@ pub struct Capabilities {
     pub i8: bool,
     /// Hardware-accelerated packed i8 dot-product (`VK_KHR_shader_integer_dot_product` /
     /// `dotPacked4x8EXT`, core in Vulkan 1.3, with `integerDotProduct4x8BitPackedSignedAccelerated`
-    /// set on Vulkan) — the decode i8 `mmv` path's dp4a accumulate. Software-emulated driver paths
-    /// leave this `false` so kernels route to native float instead. A SEPARATE primitive from
-    /// coopmat (hence not `coopmat_i8`). Independent of `f16`/`coopmat_f16`.
+    /// set on Vulkan) — the dp4a accumulate of the int8 GEMV and GEMM kernels. Software-emulated
+    /// driver paths leave this `false` so kernels route to native float instead. A SEPARATE
+    /// primitive from coopmat (hence not `coopmat_i8`). Independent of `f16`/`coopmat_f16`.
     pub i8_dot: bool,
     /// The (M,N,K) tile the cooperative-matrix unit accepts for SINT8×SINT8→SINT32 components
     /// (enumerated from the device's coopmat config list, same discipline as `coopmat_f16`; only
     /// [`COOPMAT_TILE_16`] is ever selected — the shape every int8 coopmat shader is hardcoded to).
-    /// DETECTION ONLY: a driver that advertises int8 coopmat may still hang the GPU on it (the
-    /// standalone `coopmat_int8_test` harness checks a device), so the kernel has an ADDITIONAL
-    /// opt-in gate on top of this: the adapter only dispatches it when the Vulkan tuning parameter
-    /// `gemm.i8_coopmat_q8` is also on (default off) — see the adapter's `Op::Linear` GEMM branch.
-    /// The Vulkan backend adds a gate the other tiers have no equivalent of: the kernel reads its
+    /// DETECTION ONLY: enumerating the config arms no kernel, since a driver that advertises int8
+    /// coopmat may still hang the GPU on it (the standalone `coopmat_int8_test` harness checks a
+    /// device). The int8 coopmat GEMMs are `native_gemm_i8cm_q8_0`, behind the Vulkan tuning
+    /// parameter `gemm.i8_coopmat_q8`, and `native_gemm_i8cm_kq`, behind `gemm_i8cm_kq.enabled`.
+    /// The Vulkan backend adds a gate the other tiers have no equivalent of: the kernels read their
     /// accumulator elements at a (row,col) mapping the cooperative-matrix spec fixes per
     /// IMPLEMENTATION, so that mapping is read back from a known-answer product on the actual
-    /// device, and the tier is armed only when it is one a kernel build exists for
+    /// device, and neither is armed unless it is one a kernel build exists for
     /// (`VulkanBackend::verify_i8_coopmat_layout`).
     pub coopmat_i8: Option<(u32, u32, u32)>,
     /// bf16 (bfloat16) scalar storage/convert support (`VK_KHR_shader_bfloat16`-class). Distinct
@@ -119,8 +123,8 @@ pub struct Capabilities {
     pub bf16_dot: bool,
     /// The (M,N,K) tile the cooperative-matrix unit accepts for bf16 components
     /// (bf16×bf16→bf16/f32). Enumerated from the device's coopmat config list (raw
-    /// `VK_COMPONENT_TYPE_BFLOAT16_KHR`, confirmed on RDNA4/Navi44). NOT a subset of
-    /// `coopmat_f16`. Only [`COOPMAT_TILE_16`] is ever selected. `None` on all pre-RDNA4 HW.
+    /// `VK_COMPONENT_TYPE_BFLOAT16_KHR`, confirmed on RDNA4/Navi44). Not implied by `coopmat_f16`.
+    /// Only [`COOPMAT_TILE_16`] is ever selected. `None` on all pre-RDNA4 HW.
     pub coopmat_bf16: Option<(u32, u32, u32)>,
     /// `VK_NV_cooperative_matrix2` passed the full feature + flexible-dimensions gate (all seven
     /// coopmat2 feature bits, `bufferDeviceAddress`, workgroup-scope fp16×fp16→fp16/fp32 flexible
@@ -129,22 +133,22 @@ pub struct Capabilities {
     /// coopmat is masked off).
     pub coopmat2: bool,
     /// `VK_NV_cooperative_vector` (`cooperativeVector` feature bit) — hardware cooperative-vector
-    /// matrix-vector multiply-accumulate (`coopVecMatMulAddNV`) for small-batch / decode GEMV.
-    /// False on devices that do not advertise the extension or leave `cooperativeVector` false.
+    /// matrix-vector multiply (`coopVecMatMulNV`) for small-batch / decode GEMV. False on devices
+    /// that do not advertise the extension or leave `cooperativeVector` false.
     pub coopvec: bool,
     /// `coopvec` plus what infr's cooperative-vector GEMVs need on top of the feature bit: a
     /// `vkGetPhysicalDeviceCooperativeVectorPropertiesNV` entry taking FLOAT16 input (interpreted
     /// as FLOAT16) against a FLOAT16 matrix into a FLOAT32 result
     /// (VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10089 / -10095: the only float
-    /// combination the extension guarantees has an FLOAT16 result), and the `vulkanMemoryModel`
+    /// combination the extension guarantees has a FLOAT16 result), and the `vulkanMemoryModel`
     /// feature their SPIR-V declares. The coopvec kernels gate on this, not on `coopvec`.
     pub coopvec_f16_f32: bool,
-    /// Supported subgroup-size range (`VkPhysicalDeviceSubgroupSizeControlProperties`). The coopmat
-    /// GEMM pins `requiredSubgroupSize = 32` (RDNA3 wave32); a device whose range excludes 32 can't
-    /// run the pinned kernel and must fall back to a non-pinned variant. `(0, 0)` =
-    /// subgroup-size-control unsupported (can't pin at all — use the driver's default subgroup).
-    /// A wave64-only device (AMD GCN) reports `(64, 64)`, and so does any device run with the
-    /// `kernels.vulkan.force_wave64` testing knob.
+    /// Supported subgroup-size range (`VkPhysicalDeviceSubgroupSizeControlProperties`). The Vulkan
+    /// backend refuses a device that can pin neither 32 nor 64. Where it can pin only 64, it runs
+    /// the wave64 emulation, with coopmat off; otherwise it pins 32, and another width for the
+    /// kernels that take one (see `sg_pref` and `gemv_sg.width`). `(0, 0)` = a backend that pins
+    /// none (CPU, Metal). A wave64-only device (AMD GCN) reports `(64, 64)`, and so does any device
+    /// run with the `kernels.vulkan.force_wave64` testing knob.
     pub subgroup_min: u32,
     pub subgroup_max: u32,
     /// PREFERRED pinned subgroup size for the bandwidth-critical decode GEMV/reduction kernel
@@ -162,46 +166,43 @@ pub struct Capabilities {
     /// hardware subgroup rotate instructions (`subgroupRotate`) for warp reductions and shuffles.
     pub subgroup_rotate: bool,
     /// `VkPhysicalDeviceProperties.deviceType == INTEGRATED_GPU` — an iGPU/APU sharing the CPU's
-    /// memory controller and carrying one to two ORDERS OF MAGNITUDE less compute than the
-    /// discrete cards every dispatch shape here is tuned for (a Ryzen 9950X3D's RDNA2 iGPU is
-    /// ~2 CU against a 7900 XTX's 96).
+    /// memory controller and carrying far less compute than the discrete cards (a Ryzen 9950X3D's
+    /// RDNA2 iGPU is ~2 CU against a 7900 XTX's 96).
     ///
-    /// The load-bearing consequence is the GPU WATCHDOG, not throughput: amdgpu resets a `gfx`-ring
-    /// job that runs past ~10 s (`ring gfx_0.0.0 timeout` -> `VK_ERROR_DEVICE_LOST`), and infr
-    /// submits ONE command buffer per forward pass — so a whole prefill chunk is a SINGLE watchdog
-    /// job. A default 1024-row chunk measures 0.78-1.12 s of GPU on a 7900 XTX in the NON-COOPMAT
-    /// tier an iGPU is forced onto (RDNA2 has no cooperative matrix), which at the ~32x slowdown
-    /// calibrated from a real iGPU run lands at 25-36 s — a guaranteed TDR. Devices that set this
-    /// get a smaller default prefill chunk (see the seam's `ubatch_rows`), the one knob that
-    /// bounds per-submit GPU time. Discrete devices leave it false and every shape stays as tuned.
+    /// The load-bearing consequence is the GPU WATCHDOG, not throughput: a driver resets work that
+    /// runs too long ([`SUBMIT_BUDGET_NS`](super::SUBMIT_BUDGET_NS)). So these devices start with a
+    /// cap on the dispatches of one submit
+    /// ([`initial_submit_dispatch_cap`](super::initial_submit_dispatch_cap)) and take their default
+    /// prefill chunk by compute units ([`integrated_ubatch_rows`](super::integrated_ubatch_rows)),
+    /// which bounds what one dispatch costs. Discrete devices leave it false.
     pub integrated: bool,
-    /// Shader/compute-unit count when the device advertises one (`VK_AMD_shader_core_properties`),
-    /// else 0 = UNKNOWN. ADVISORY only — it scales the `integrated` chunk budget where present.
-    /// Never gate correctness on it: most drivers report nothing.
+    /// Shader/compute-unit count where one can be had (NVIDIA's SM count, AMD's shader-core
+    /// properties, a table of Intel device ids), else 0 = UNKNOWN. ADVISORY only — it scales
+    /// performance choices such as the `integrated` chunk default. Never gate correctness on it: it
+    /// can be 0 on real hardware.
     pub compute_units: u32,
     /// Backend-chosen default prefill chunk height (positive rows per forward), e.g. Vulkan's
     /// `submit.ubatch_rows` tuning parameter. When `Some(rows)`, the seam's `default_ubatch_rows`
     /// uses `rows` instead of deriving a default from `integrated`/`compute_units` (`None` keeps
-    /// that fallback, leaving CPU, Metal, and existing test fixtures unchanged). Explicit
-    /// `device.ubatch` / `INFR_UBATCH` / `--ubatch` and adaptive VRAM placement clamps still
-    /// apply on top.
+    /// that fallback, as CPU and Metal do). Explicit `device.ubatch` / `INFR_UBATCH` / `--ubatch`
+    /// and adaptive VRAM placement clamps still apply on top.
     pub default_ubatch: Option<usize>,
     /// `maxComputeSharedMemorySize` — the per-workgroup shared-memory budget. Vulkan only guarantees
-    /// 16 KB; RADV gives 64 KB, NVIDIA 48 KB, MoltenVK/mobile often 32 KB. The flash-attention tile
-    /// height is picked to fit this (and flash is skipped entirely if even the smallest tile won't).
+    /// 16 KB; RADV gives 64 KB, NVIDIA 48 KB, MoltenVK/mobile often 32 KB. The Vulkan
+    /// flash-attention prefill picks its tile height by this.
     pub max_shared_memory_bytes: u32,
     pub unified_memory: bool,
     /// The backend records a single-token decode graph ONCE and replays it per token, reading the
-    /// position from a device-side params buffer (Vulkan seam) instead of the graph's baked `pos`.
+    /// position from a buffer on the device (Vulkan, Metal) instead of the graph's baked `pos`.
     /// When set, the runner may compile the decode graph once (pos=0) and reuse it across the whole
     /// decode loop, if [`Backend::decode_replay_ready`] confirms the compiled plan decodes every
-    /// position that way.
-    /// Backends that read the baked `pos`/`kv_len` (CPU interpreter) leave this false.
+    /// position that way. Backends that read the baked `pos`/`kv_len` (CPU interpreter) leave this
+    /// false.
     pub decode_replay: bool,
     /// The backend prefers the dense FFN's gate+up weights CONCATENATED into one `[2*nff, ne]`
     /// tensor (one GEMV/GEMM + `Op::GatedActFused` instead of two Linears + `Op::GatedAct`).
-    /// Costs an owned copy of both weights at load, so zero-copy mmap backends (CPU) leave this
-    /// false and keep the separate-tensor form.
+    /// Costs an owned copy of both weights at load, so zero-copy mmap backends (the CPU, outside an
+    /// emulated reference) leave this false and keep the separate-tensor form.
     pub combined_gu: bool,
     /// The backend executes [`crate::Op::EmbedGather`] (dequantize embedding-table rows selected
     /// by a device-side id buffer). When set, the runner uploads TOKEN IDS (4 bytes each) instead
@@ -246,10 +247,10 @@ pub struct Capabilities {
     /// multi-GPU TP/EP/pipeline wrappers), where the caller's copy is only ever an entry value.
     ///
     /// Only a caller that threads state ACROSS executes needs this — within one call every backend
-    /// behaves the same, which is why `hidden` has always been a bound Input on the host-embed
-    /// path. The seam's layer-major prefill is the consumer: it carries the residual stream from
-    /// one layer's dispatch to the next through exactly such a buffer, and keeps the chunk-major
-    /// order on a backend that answers false.
+    /// behaves the same, which is why `hidden` can be a bound Input on the host-embed path. The
+    /// seam's layer-major prefill is the consumer: it carries the residual stream from one layer's
+    /// dispatch to the next through exactly such a buffer, and keeps the chunk-major order on a
+    /// backend that answers false.
     pub graph_input_inplace: bool,
     /// How this backend takes an EXL3 weight; [`Exl3Weights::Refused`] (the default) until a
     /// backend says otherwise.
@@ -257,9 +258,9 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// The full 16x16x16 f16 coopmat kernel set is live (`coopmat_f16 == COOPMAT_TILE_16`). All
-    /// existing coopmat shaders (GEMM warptiles, flash attention, deltanet_prep) are built ONLY at
-    /// this shape, so they must stay dark when the device's tile is 8x8x16.
+    /// The device's f16 tile is [`COOPMAT_TILE_16`]. The f16 coopmat kernel tiers built for that
+    /// tile gate on this, and so does the `VK_NV_cooperative_matrix2` flash partial, which picks
+    /// its own shapes; the `_cm8` builds gate on [`Self::f16_coopmat_8x8`] instead.
     pub fn f16_coopmat(&self) -> bool {
         self.coopmat_f16 == Some(COOPMAT_TILE_16)
     }
@@ -276,8 +277,8 @@ impl Capabilities {
     pub fn f4_coopmat(&self) -> bool {
         self.f4_coopmat
     }
-    /// 16x16x16 i8 coopmat available — DETECTION ONLY, the adapter additionally requires
-    /// `gemm.i8_coopmat_q8` (see `coopmat_i8`).
+    /// 16x16x16 i8 coopmat available — DETECTION ONLY: each int8 coopmat kernel has a gate of its
+    /// own (see `coopmat_i8`).
     pub fn i8_coopmat(&self) -> bool {
         self.coopmat_i8 == Some(COOPMAT_TILE_16)
     }

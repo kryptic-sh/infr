@@ -35,8 +35,8 @@ pub struct DispatchTag {
     pub kernel: &'static str,
     /// `true` when the backend's precision table marks `kernel`'s row as a router row whose
     /// allowed descriptors are strictly f32 activations with f32 weights. A dispatch is exempt from
-    /// [`PhaseMath::mixed`] only when this is `true`, `role` is [`OpRole::Router`], and `prec` is
-    /// f32 activations with f32 weights ([`Precision::is_f32_linear`]).
+    /// [`PhaseMath::mixed`] as a router only when this is `true`, `role` is [`OpRole::Router`], and
+    /// `prec` is f32 activations with f32 weights ([`Precision::is_f32_linear`]).
     pub router_row: bool,
 }
 

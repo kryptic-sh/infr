@@ -1,0 +1,272 @@
+//! The `Recorder`'s batched expert GEMMs, resident and paged.
+
+use super::*;
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<'a> Recorder<'a> {
+    /// ALL experts' mmq GEMMs in ONE dispatch (`gl_WorkGroupID.y` = expert): activation rows are
+    /// packed by expert (bucket layout, segment e = offsets\[e\]..+counts\[e\]); the weight bank is
+    /// indexed `w_base + e·stride`. Grid x covers the worst-case row tiles (`ceil(rows/BM)` — the
+    /// whole chunk landing on one expert); tiles past a segment exit immediately, so the empty
+    /// launches cost ~nothing while the dispatch count drops from ~n_expert·stages per layer to
+    /// stages. `sact` is Q4_K/Q5_K/Q5_1's min-term row sums (None for Q6_K/Q8_0/Q5_0/Q3_K, which
+    /// have no min, AND for Q2_K — also min-carrying, but its 16-elem sub-block is HALF the
+    /// activation's 32-elem `sact` granularity, so it self-computes its own 16-wide Σx in-shader
+    /// instead of binding this buffer; see `native_gemm_mmq_q2_k.comp`'s doc).
+    ///
+    /// `rows` is a GRID-SIZING BOUND ONLY (never read by the shader — the kernel derives every
+    /// real row range from `counts`/`offsets`): it must be `>=` the largest possible `counts[e]`
+    /// over any expert `e`. Pass the CHUNK's TOKEN count (`x.numel()/ne`), not `n_pairs` (=
+    /// `tokens·n_used`, the total packed-buffer length) — a top-k router never assigns a token to
+    /// the same expert twice, so `counts[e] <= tokens` always (one assignment per token, at most),
+    /// an `n_used`×-tighter bound than `n_pairs`. Passing `n_pairs` here is still CORRECT (a valid
+    /// superset of row tiles, just with more early-exiting empty ones) but launches `n_used`× the
+    /// necessary workgroups — caught during the diffusion-gemma perf campaign (slice 5): DG's
+    /// caller was passing `n_pairs` (n_used=8 → 8× the row-tile grid) alongside qwen3moe's caller,
+    /// which had the same bug. Fixed at both call sites in `adapter/lower/moe.rs`'s `Op::MoeFfn`
+    /// lowering.
+    ///
+    /// `n_used`: NOT read by the shader — used HERE only to pick the row TILE size (BM). The
+    /// default kernel tiles M in BM=64 chunks; at small rows-per-expert (Qwen3.6-MoE's 256-expert
+    /// pool averages `rows·n_used/n_expert` ≈ 16/expert at pp512) that tile is mostly masked
+    /// waste — a full 64-row tile launches, does the full BM×BN×K compute, but only ~16 of the 64
+    /// rows are real (the rest are past the expert's segment and their results are discarded at
+    /// the store). `rows·n_used/n_expert` (integer division; sum(counts) == rows·n_used == n_pairs
+    /// spread evenly is the EXACT mean, not a bound) selects a BM=32 tile
+    /// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows`, halving the tile's rows.
+    /// The smaller tile's fixed cost per workgroup is spread over less work. Same K-accumulation
+    /// order either way — this is tile GRANULARITY only, so results stay bit-identical to the
+    /// BM=64 path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_mmq_experts(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: Option<&dyn Buffer>,
+        w: &dyn Buffer,
+        w_base: usize,
+        stride: usize,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        self.matmul_mmq_experts_with(
+            dtype, stage, qa, dact, sact, None, w, w_base, stride, counts, offsets, c, rows, k, n,
+            n_expert, n_used,
+        );
+    }
+
+    /// [`Self::matmul_mmq_experts`], on activations from the outlier quantizer when `hres` is
+    /// given ([`Self::quant_q8_gather_with`] / [`Self::quant_q8_with`]): each block whose scale
+    /// carries the split mark adds its remainder times the weight element at its lane. Q4_K and
+    /// Q6_K only (`moe_mmq_hi_ok`); the tile is picked as the plain GEMM's is. `None` is the
+    /// plain GEMM.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_mmq_experts_with(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: Option<&dyn Buffer>,
+        hres: Option<&dyn Buffer>,
+        w: &dyn Buffer,
+        w_base: usize,
+        stride: usize,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        assert_native_k("matmul_mmq_experts", k);
+        // The stacked expert bank is read from its resident-BDA arena address, never a bound SSBO.
+        // `pc.m` is REPURPOSED as the per-expert BYTE stride applied on the pointer
+        // (`w_addr += uint64_t(ex) * uint64_t(pc.m)`, see the shaders' STREAMED EXPERT_GRID arm) —
+        // [`expert_stride_bytes`] converts the caller's element-space `stride` using the dtype's
+        // GGUF block layout. `w_base` passes through unchanged (the small within-bank element
+        // offset the shader still adds). The vacated weight-SSBO slot takes a small FILLER (`qa`,
+        // same convention as [`Self::matmul_mmq`]) so the binding count/order matches the shader's
+        // layout. Push layout matches the shaders' STREAMED PC struct: `m(=stride bytes), n, k,
+        // w_base, arena_lo, arena_hi`.
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: matmul_mmq_experts requires a u64 BDA device address");
+        let (small_tile, wide_bn) =
+            moe_mmq_tile_choice(self.tuning(), dtype, rows, k, n, n_expert, n_used);
+        let bm: usize = if small_tile { 32 } else { 64 };
+        let bn: usize = if wide_bn {
+            2 * MOE_EXPERT_BN
+        } else {
+            MOE_EXPERT_BN
+        };
+        // Kernel selection from the SINGLE dtype→kernel table shared with the paged twin (see
+        // [`moe_mmq_desc`]) — resident suffix + tile picked here, byte-identical to the old inline
+        // match. `wide_bn` is only ever set for Q4_K/Q6_K (see its definition above), which are the
+        // only dtypes carrying `xp_wide`.
+        let desc = moe_mmq_desc(dtype).unwrap_or_else(|| {
+            unreachable!(
+                "batched MoE expert GEMM (streamed): the MOE_MMQ_DTYPES set only (Q4_0/Q4_1/Q4_K/\
+                 Q5_K/Q6_K/Q8_0/Q5_0/Q5_1/Q2_K/Q3_K/Q2_0/IQ4_NL/IQ4_XS/IQ2_S/IQ3_S/MXFP4/NVFP4)"
+            )
+        });
+        let (name, spv) = if hres.is_some() {
+            let hi = desc.xp_hi.as_ref().unwrap_or_else(|| {
+                unreachable!("matmul_mmq_experts_with: {dtype:?} has no outlier build")
+            });
+            match (small_tile, wide_bn) {
+                (false, false) => hi.xp,
+                (true, false) => hi.xp32,
+                (false, true) => hi.xp128,
+                (true, true) => hi.xp32w,
+            }
+        } else if wide_bn {
+            let (w128, w32w) = desc
+                .xp_wide
+                .expect("wide_bn is set only for Q4_K/Q6_K, which carry xp_wide");
+            if small_tile {
+                w32w
+            } else {
+                w128
+            }
+        } else if small_tile {
+            desc.xp32
+        } else {
+            desc.xp
+        };
+        // Checked before any label is set, so a refused dispatch leaves none pending.
+        let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, bn) else {
+            return;
+        };
+        self.label_next(stage);
+        // INFR_PROF_OP_SHAPES: itemize the stage label by tile kernel and shape
+        // (`expert_down:native_gemm_mmq_q6k_xp:1536x2560`) — a model mixing down dtypes across
+        // layers otherwise lands every layer in one `expert_down` bucket.
+        if self.op_shapes {
+            self.next_label
+                .set(Some(intern_label(format!("{stage}:{name}:{k}x{n}"))));
+        }
+        let nb = desc.resident_nb + usize::from(hres.is_some());
+        let kern = self.be.kernel(name, spv, nb, 24);
+        let mut push = [0u8; 24];
+        let stride_bytes = expert_stride_bytes(dtype, stride);
+        push[0..4].copy_from_slice(&stride_bytes.to_ne_bytes()); // pc.m = per-expert BYTE stride
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let mut bufs = vec![Self::vkb(qa), Self::vkb(dact)];
+        if let Some(sa) = sact {
+            bufs.push(Self::vkb(sa));
+        }
+        // The vacated weight-SSBO slot takes a small FILLER (`qa`) — same convention as
+        // `matmul_mmq_at`'s dense twin; the arena is read by device address, not this slot.
+        bufs.extend_from_slice(&[Self::vkb(qa), Self::vkb(counts), Self::vkb(offsets)]);
+        bufs.extend(hres.map(Self::vkb));
+        bufs.push(Self::vkb(c));
+        self.math(om::int8(if hres.is_some() { Q8_OUTLIER } else { Q8_PLAIN }));
+        self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
+    }
+
+    /// [`Self::matmul_mmq_experts`]'s paged twin: `arena` is a `GpuPager` arena (uniform slots)
+    /// and `lut` a buffer of resident SLOT INDICES; the kernel resolves each bucket's arena
+    /// address as `arena_base + uint64_t(lut[lut_base + expert]) * slot_bytes` instead of
+    /// `w_base + expert·stride` (the shaders' `-DPAGED` build — slot indirection through
+    /// `w_addr`/`arena_word()` at the `wb_rb()` chokepoint, replacing the old u32-element-space
+    /// multiply that overflowed past ~102 Scout-sized slots). `lut`/`lut_base` name a run of
+    /// `n_expert` slot indices for exactly this layer — the session's write-once LUT tape window
+    /// (`MoePagerSession::lut_window`), frozen at
+    /// record time so later staging can't mutate what an in-flight segment reads. The caller must
+    /// have staged every ROUTED expert of this layer resident (all of them simultaneously —
+    /// buckets run in one dispatch) before recording this; buckets with count 0 exit before any
+    /// LUT/weight read, so unrouted experts may be absent (their window entries are whatever the
+    /// mirror held — never dereferenced). Covers every dtype `paged_mmq_ok` accepts — the FULL
+    /// `MOE_MMQ_DTYPES` set, since
+    /// `MOE_MMQ_PAGED_DTYPES` now mirrors it (`moe_mmq_drift_test` checks the mirror); `sact` is
+    /// `Some` only for the min-carrying dtypes (Q4_K/Q5_K/Q5_1/Q4_1 — the rest are
+    /// symmetric-or-self-summed, same `MOE_MMQ_SACT_DTYPES` split the resident twin uses). Tile
+    /// selection (BM=64 vs 32) matches the resident twin.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_mmq_experts_paged(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: Option<&dyn Buffer>,
+        arena_addr: u64,
+        slot_bytes: u32,
+        lut: &dyn Buffer,
+        lut_base: usize,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        assert_native_k("matmul_mmq_experts_paged", k);
+        let (small_tile, _) =
+            moe_mmq_tile_choice(self.tuning(), dtype, rows, k, n, n_expert, n_used);
+        let bm: usize = if small_tile { 32 } else { 64 };
+        // Kernel selection from the SAME dtype→kernel table as the resident twin (see
+        // [`moe_mmq_desc`]): paged uses the `_xpg`/`_xpg32` variants and one MORE binding than
+        // resident (the LUT slot — `nb = resident_nb + 1`). Min-carrying dtypes (Q4_K/Q5_K/Q5_1/
+        // Q4_1) thus land at 8 bindings, the rest at 7; byte-identical to the old inline match.
+        let desc = moe_mmq_desc(dtype).unwrap_or_else(|| {
+            unreachable!(
+                "paged batched MoE expert GEMM: the MOE_MMQ_PAGED_DTYPES set only \
+                 (Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q2_K/Q3_K/Q2_0/Q4_K/Q5_K/Q6_K/IQ4_NL/IQ4_XS/IQ2_S/\
+                 IQ3_S/MXFP4/NVFP4)"
+            )
+        });
+        let (name, spv) = if small_tile { desc.xpg32 } else { desc.xpg };
+        // Checked before any label is set, so a refused dispatch leaves none pending.
+        let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, MOE_EXPERT_BN) else {
+            return;
+        };
+        self.label_next(stage);
+        let nb = desc.resident_nb + 1;
+        let kern = self.be.kernel(name, spv, nb, 28);
+        let mut push = [0u8; 28];
+        // pc.m unused in the PAGED build (slot bases come from the LUT); pc.w_base carries the
+        // layer's LUT window base.
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(lut_base as u32).to_ne_bytes());
+        // Arena base address (lo/hi) + per-slot byte stride: the `-DPAGED` mmq shader reads the
+        // arena by device address (native_weight_addr.glsl), not through the old WB binding.
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&slot_bytes.to_ne_bytes());
+        let mut bufs = vec![Self::vkb(qa), Self::vkb(dact)];
+        if let Some(sa) = sact {
+            bufs.push(Self::vkb(sa));
+        }
+        // The old arena WB binding is now unread by the shader (arena is device-address addressed);
+        // its descriptor slot takes a harmless filler (`lut` — a valid, small, read-only buffer),
+        // keeping the binding count and every subsequent binding number unchanged.
+        bufs.extend_from_slice(&[
+            Self::vkb(lut),
+            Self::vkb(lut),
+            Self::vkb(counts),
+            Self::vkb(offsets),
+            Self::vkb(c),
+        ]);
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
+    }
+}

@@ -1543,6 +1543,14 @@ fn every_recorder_dispatch_is_marked() {
         ),
         ("recorder/marks.rs", "the marks themselves: no dispatch"),
         (
+            "recorder/pending.rs",
+            "waiting for and accounting a submitted segment: it records nothing",
+        ),
+        (
+            "recorder/recorded.rs",
+            "replaying a finished recording: it records nothing",
+        ),
+        (
             "recorder/stamps.rs",
             "the dispatch count, the labels and `stamp`, one of the `HELPERS` the scan skips: \
              no marked dispatch",

@@ -88,7 +88,7 @@ pub(crate) struct VulkanShared {
     /// usable".
     pub(crate) i8cm_layout: OnceLock<Option<crate::caps::I8cmLayout>>,
     /// `VK_KHR_push_descriptor` loader, when the device supports it — every dispatch's
-    /// descriptor binding then records via `cmd_push_descriptor_set` (recorder.rs
+    /// descriptor binding then records via `cmd_push_descriptor_set` (`recorder/binding.rs`,
     /// `bind_descriptors`) instead of a pooled `alloc_set` + `update_descriptor_sets` +
     /// `cmd_bind_descriptor_sets` per op. `None` falls back to the pooled path.
     pub(crate) push_descriptor: Option<ash::khr::push_descriptor::Device>,

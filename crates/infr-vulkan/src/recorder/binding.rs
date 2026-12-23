@@ -123,7 +123,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `&dyn Buffer` → `vk::DescriptorBufferInfo` — the SOLE choke point every dispatch call site in
-    /// this file goes through before a buffer lands in a descriptor binding. An ordinary buffer
+    /// the recorder goes through before a buffer lands in a descriptor binding. An ordinary buffer
     /// binds `(offset=0, range=WHOLE_SIZE)` as always. A resident-BDA sub-tensor (`Buffer::device_addr`
     /// returns `Some`) is a logical byte range of a shared multi-GiB arena block — a `WHOLE_SIZE`
     /// bind would describe the whole BLOCK, not the tensor, so instead this binds the tensor's own
@@ -210,8 +210,9 @@ impl<'a> Recorder<'a> {
     /// [`Self::vkb`] with a leading f32-element offset, for binding one OUTPUT-row sub-range of an
     /// ordinary activation buffer (`x` / residual / `y`) during chunked dense dispatch (see
     /// [`Self::dispatch_gemv_chunked`]). The byte offset stays 256-byte aligned by construction —
-    /// chunk starts are [`BDA_CHUNK_ROW_ALIGN`]-aligned and, at m>1, `in_f`/`out_f` are asserted
-    /// multiples of that alignment — so it meets any device's `minStorageBufferOffsetAlignment`
+    /// chunk starts are [`BDA_CHUNK_ROW_ALIGN`](bda_chunk::BDA_CHUNK_ROW_ALIGN)-aligned
+    /// and, at m>1, `in_f`/`out_f` are asserted multiples of that alignment — so it meets any
+    /// device's `minStorageBufferOffsetAlignment`
     /// (Vulkan spec max 256). `elem_off == 0` reproduces [`Self::vkb`] exactly for an ordinary
     /// buffer, keeping the no-chunk fast path byte-identical. Never called on a resident-BDA weight
     /// sub-tensor (those are read by 64-bit address, not bound).

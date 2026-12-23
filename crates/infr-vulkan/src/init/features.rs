@@ -170,7 +170,8 @@ pub(super) fn probe_features(
     let mut timeline_feat = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
     // Host query reset (core 1.2, or `VK_EXT_host_query_reset`): a forward segment's
     // timestamps are reset from the host when the pool is created, so a command buffer a
-    // watchdog reset discarded leaves them reliably unavailable (`recorder::account_segment`).
+    // watchdog reset discarded leaves them reliably unavailable
+    // (`recorder::pending::account_segment`).
     // Without it they are reset in the command buffer, as before.
     let mut host_reset_feat = vk::PhysicalDeviceHostQueryResetFeatures::default();
     // Chaining a struct the driver does not expose (neither promoted to its core API version

@@ -539,11 +539,12 @@ pub(super) struct MtpChainHandles {
 /// `k`/`v`/`q16`/`k16`/`attn`/`sub`/`gbuf`/`ubuf`/`actbuf`/`hn2`/`layer_out`) are declared ONCE and
 /// REUSED across every step, exactly like [`build_mtp_graph`]'s own `resid` (written by one op,
 /// read by a later one, written again) — see that function's doc + `Recorder::sync`'s hazard
-/// tracker (`infr-vulkan/src/recorder.rs`): ops execute in `graph.ops` push order and a barrier is
-/// auto-inserted only when a real RAW/WAR/WAW hazard exists against work since the last one, so
-/// reusing one scratch id across `n_steps` sequential step-bodies is exactly as safe as reusing it
-/// across the ops WITHIN one step already is today. Per-step tensors that must NOT be shared
-/// (`e_raw_s`/`logits_s`/`h_mtp_s`/`id_s`/its prob scratch) get a fresh id every step instead.
+/// tracker (`infr-vulkan/src/recorder/hazard.rs`): ops execute in `graph.ops` push order and a
+/// barrier is auto-inserted only when a real RAW/WAR/WAW hazard exists against work since the
+/// last one, so reusing one scratch id across `n_steps` sequential step-bodies is exactly as safe
+/// as reusing it across the ops WITHIN one step already is today. Per-step tensors that must NOT be
+/// shared (`e_raw_s`/`logits_s`/`h_mtp_s`/`id_s`/its prob scratch) get a fresh id every step
+/// instead.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_mtp_draft_chain_graph(

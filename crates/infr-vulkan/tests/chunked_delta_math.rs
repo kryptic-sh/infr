@@ -204,7 +204,7 @@ fn chunk_delta(
     out
 }
 
-fn gen(n: usize, salt: usize) -> Vec<f32> {
+fn noise(n: usize, salt: usize) -> Vec<f32> {
     (0..n)
         .map(|i| (((i * 13 + salt * 7) % 29) as f32 - 14.0) * 0.05)
         .collect()
@@ -212,14 +212,14 @@ fn gen(n: usize, salt: usize) -> Vec<f32> {
 
 fn run_case(rows: usize, nv: usize, nk: usize, kd: usize, vd: usize, chunk: usize) {
     let eps = 1e-6f32;
-    let q = gen(rows * nk * kd, 1);
-    let k = gen(rows * nk * kd, 2);
-    let v = gen(rows * nv * vd, 3);
-    let b = gen(rows * nv, 4);
-    let a: Vec<f32> = gen(rows * nv, 5);
-    let acoef: Vec<f32> = gen(nv, 6).iter().map(|x| -x.abs() - 0.1).collect();
-    let dtb = gen(nv, 7);
-    let st0 = gen(nv * kd * vd, 8);
+    let q = noise(rows * nk * kd, 1);
+    let k = noise(rows * nk * kd, 2);
+    let v = noise(rows * nv * vd, 3);
+    let b = noise(rows * nv, 4);
+    let a: Vec<f32> = noise(rows * nv, 5);
+    let acoef: Vec<f32> = noise(nv, 6).iter().map(|x| -x.abs() - 0.1).collect();
+    let dtb = noise(nv, 7);
+    let st0 = noise(nv * kd * vd, 8);
     let mut s_seq = st0.clone();
     let mut s_chn = st0;
     let want = seq_delta(

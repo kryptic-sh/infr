@@ -45,6 +45,7 @@ mod exl3_tests;
 mod hazard;
 mod hyper;
 mod linear;
+mod linear_kq;
 mod linear_mmv;
 mod linear_native;
 mod marks;

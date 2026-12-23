@@ -1,0 +1,632 @@
+//! `run_op`'s arms for the norms, softmax, RoPE and the hyper-connection mixes.
+
+use super::*;
+
+/// Which softmax path a device can run. `softmax_wide_f32` needs its full 256-lane threadgroup for
+/// the cross-lane max/sum reductions; `encode_tg_w` silently clamps the launch to the pipeline cap,
+/// so on a capacity-capped device (CI paravirtual) the wide kernel would reduce over `red[8]` slots
+/// its <256 launched lanes never wrote. When the 256-wide group doesn't fit, compute the softmax on
+/// the host instead of silently returning garbage.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SoftmaxTier {
+    Wide,
+    HostScalar,
+}
+
+pub(super) fn softmax_tier(cap: usize) -> SoftmaxTier {
+    if cap >= 256 {
+        SoftmaxTier::Wide
+    } else {
+        SoftmaxTier::HostScalar
+    }
+}
+
+pub(super) fn prefer_rmsnorm_vec4(rows: usize, dim: usize) -> bool {
+    rows <= 4 && dim >= 2048 && dim.is_multiple_of(4)
+}
+
+/// Refuse a stream count wider than the fixed-size private array `hyper_mix_f32` holds a token's
+/// mixing matrix in (`HC_MAX*HC_MAX` floats). The kernel cannot bounds-check itself, so the
+/// refusal has to happen before the encode. See `infr_core::graph::HYPER_CONNECT_MAX_MULT`.
+fn hyper_check_hc(hc: u32, what: &str) -> Result<()> {
+    let max = infr_core::graph::HYPER_CONNECT_MAX_MULT;
+    if hc < 1 || hc > max {
+        return Err(Error::Unsupported(format!(
+            "{what}: hc_mult {hc} outside the supported 1..={max} (every shipped DeepSeek V4 \
+             config uses 4)"
+        )));
+    }
+    Ok(())
+}
+
+impl MetalBackend {
+    pub(super) fn rmsnorm(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::RmsNorm {
+            x,
+            weight,
+            dst,
+            rows,
+            dim,
+            eps,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::RmsNorm` here");
+        };
+        let (rows, dim) = (rows as usize, dim as usize);
+        let bx = self.ensure_device(r, x)?;
+        let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+        let bd = self.dev_dst(r, dst, rows * dim)?;
+        // Decode (few rows): the WIDE kernel — 8 simdgroups per row; the 32-lane form
+        // is latency-bound on dim/32 serial loads (~20 us/launch at dim 1152). Prefill
+        // keeps one simdgroup per row (the rows themselves fill the GPU).
+        // `var(..).is_err()` (not `var_os(..).is_none()`) to match every other
+        // INFR_METAL_NO_* kill-switch in this file — one spelling for one meaning.
+        // Fetch each wide candidate PSO once and reuse it for the dispatch (the cap read
+        // and the launch shared two lookups before). `.ok().filter(cap)` reproduces the
+        // old `get(..).map(cap>=256).unwrap_or(false)` — a get error or a sub-cap pipeline
+        // both degrade to the next tier, never propagate.
+        let vec4_pso = (self.metal().rmsnorm_vec4 && prefer_rmsnorm_vec4(rows, dim))
+            .then(|| self.pipelines.get("rmsnorm_vec4_f32").ok())
+            .flatten()
+            .filter(|pl| pl.max_total_threads_per_threadgroup() >= 256);
+        let wide_pso = (rows <= 4)
+            .then(|| self.pipelines.get("rmsnorm_wide_f32").ok())
+            .flatten()
+            .filter(|pl| pl.max_total_threads_per_threadgroup() >= 256);
+        let vec4 = vec4_pso.is_some();
+        let wide = wide_pso.is_some();
+        let pso = if let Some(pl) = vec4_pso {
+            pl
+        } else if let Some(pl) = wide_pso {
+            pl
+        } else {
+            self.pipelines.get("rmsnorm_f32")?
+        };
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(dim as u32).to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        let tgw = if vec4 || wide { 256 } else { 32 };
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bw.as_ref(), bd.as_ref()],
+            1 << 2,
+            &p,
+            rows * tgw,
+            tgw,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn rmsnorm_add(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::RmsNormAdd {
+            x,
+            weight,
+            dst,
+            rows,
+            dim,
+            eps,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::RmsNormAdd` here");
+        };
+        // Metal fallback: read post_norm weight from host, compute on host values.
+        self.ensure_host(r, g, x)?;
+        self.ensure_host(r, g, dst)?;
+        let w = self.weight_host(weight, g, bindings);
+        let xs = &r.vals[x.0 as usize];
+        let mut ds = r.vals[dst.0 as usize].clone();
+        let (rows, dim) = (rows as usize, dim as usize);
+        for ri in 0..rows {
+            let xrow = &xs[ri * dim..(ri + 1) * dim];
+            let ss: f32 = (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
+            let s = 1.0 / (ss + eps).sqrt();
+            for i in 0..dim {
+                ds[ri * dim + i] += xrow[i] * s * w[i];
+            }
+        }
+        r.vals[dst.0 as usize] = ds;
+        r.loc[dst.0 as usize] = Loc::Host;
+        Ok(())
+    }
+
+    // Mean-centred LayerNorm (deepseek32's `indexer_k_norm`) — the family's one non-RMS
+    // norm. One simdgroup per row, same launch shape as the 32-lane `rmsnorm_f32`; no
+    // wide/vec4 twin, since no model path emits this op on a decode-shaped row yet.
+    pub(super) fn layernorm(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::LayerNorm {
+            x,
+            weight,
+            bias,
+            dst,
+            rows,
+            dim,
+            eps,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::LayerNorm` here");
+        };
+        let (rows, dim) = (rows as usize, dim as usize);
+        let bx = self.ensure_device(r, x)?;
+        let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+        let bb = self.weight_buf(bias, CacheUse::NonLinear, g, bindings)?;
+        let bd = self.dev_dst(r, dst, rows * dim)?;
+        let pso = self.pipelines.get("layernorm_f32")?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(dim as u32).to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bw.as_ref(), bb.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            rows * 32,
+            32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    // Row-wise softmax (diffusion-gemma's in-graph self-conditioning — see
+    // docs/models/diffusion-gemma.md's Phase-B). UNVERIFIED on real Metal hardware — added blind,
+    // mirroring `softmax.comp` (see that shader's doc + `softmax_wide_f32`'s doc).
+    pub(super) fn softmax(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, r, .. } = cx;
+        let Op::Softmax {
+            x,
+            dst,
+            rows,
+            dim,
+            scale,
+            scale_buf,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::Softmax` here");
+        };
+        // Perf (DiffusionGemma denoise, Vulkan-only — see `Op::Softmax::scale_buf`'s
+        // doc): Metal's denoise call site never sets this (left on the pre-existing host
+        // premultiply path), so this can't fire today. Not implemented here; fail loudly
+        // instead of silently ignoring a scale a future caller expected to take effect.
+        assert!(
+            scale_buf.is_none(),
+            "Metal Op::Softmax: scale_buf is Vulkan-only, unimplemented here"
+        );
+        let (rows, dim) = (rows as usize, dim as usize);
+        // Gate on the wide kernel's threadgroup cap (see `softmax_tier`); fall back to a
+        // per-row host scalar softmax — bit-for-bit the `softmax_wide_f32` math (max over
+        // x*scale, sum exp(x*scale - m0), divide) — when the 256-wide group doesn't fit,
+        // mirroring the RmsNormAdd host fallback rather than reading uninitialized slots.
+        let wide_pso = self.pipelines.get("softmax_wide_f32").ok();
+        let cap = wide_pso
+            .as_ref()
+            .map(|pl| pl.max_total_threads_per_threadgroup() as usize)
+            .unwrap_or(0);
+        if let (SoftmaxTier::Wide, Some(pso)) = (softmax_tier(cap), &wide_pso) {
+            let bx = self.ensure_device(r, x)?;
+            let bd = self.dev_dst(r, dst, rows * dim)?;
+            let mut p = (rows as u32).to_ne_bytes().to_vec();
+            p.extend_from_slice(&(dim as u32).to_ne_bytes());
+            p.extend_from_slice(&scale.to_ne_bytes());
+            self.encode_tg_w(
+                r,
+                pso,
+                &[bx.as_ref(), bd.as_ref()],
+                1 << 1,
+                &p,
+                rows * 256,
+                256,
+            );
+            r.loc[dst.0 as usize] = Loc::Device;
+        } else {
+            self.ensure_host(r, g, x)?;
+            let xs = &r.vals[x.0 as usize];
+            let mut ds = vec![0f32; rows * dim];
+            for ri in 0..rows {
+                let xrow = &xs[ri * dim..(ri + 1) * dim];
+                let mut m0 = f32::NEG_INFINITY;
+                for &v in xrow {
+                    m0 = m0.max(v * scale);
+                }
+                let mut sum = 0.0f32;
+                for i in 0..dim {
+                    let e = math::exp(xrow[i] * scale - m0);
+                    ds[ri * dim + i] = e;
+                    sum += e;
+                }
+                let inv = 1.0 / sum;
+                for v in &mut ds[ri * dim..(ri + 1) * dim] {
+                    *v *= inv;
+                }
+            }
+            r.vals[dst.0 as usize] = ds;
+            r.loc[dst.0 as usize] = Loc::Host;
+        }
+        Ok(())
+    }
+
+    pub(super) fn qk_norm(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::QkNorm {
+            x,
+            weight,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            eps,
+            x_stride,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::QkNorm` here");
+        };
+        // Strided QkNorm reads (qwen35 q+g interleave) are wired only into QkNormRope; the
+        // runner always emits packed rows for the standalone QkNorm (llama4 L2-norm, gemma4
+        // V-norm, DeltaNet ssm_norm split path).
+        assert_eq!(
+            x_stride, 0,
+            "Metal QkNorm: strided x not supported (runner emits packed)"
+        );
+        let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
+        let bx = self.ensure_device(r, x)?;
+        let bd = self.dev_dst(r, dst, rows * nh * hd)?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(nh as u32).to_ne_bytes());
+        p.extend_from_slice(&(hd as u32).to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        // One simdgroup per (row, head) — see `qknorm_f32`. `weight: None` (deepseek4's
+        // bare per-head `ggml_rms_norm` on Q) takes the weightless kernel: same reduction,
+        // one buffer fewer, so the write mask shifts with the binding count.
+        match weight {
+            Some(w) => {
+                let bw = self.weight_buf(w, CacheUse::NonLinear, g, bindings)?;
+                let pso = self.pipelines.get("qknorm_f32")?;
+                self.encode_tg_w(
+                    r,
+                    &pso,
+                    &[bx.as_ref(), bw.as_ref(), bd.as_ref()],
+                    1 << 2,
+                    &p,
+                    rows * nh * 32,
+                    32,
+                );
+            }
+            None => {
+                let pso = self.pipelines.get("qknorm_nw_f32")?;
+                self.encode_tg_w(
+                    r,
+                    &pso,
+                    &[bx.as_ref(), bd.as_ref()],
+                    1 << 1,
+                    &p,
+                    rows * nh * 32,
+                    32,
+                );
+            }
+        }
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn gated_rmsnorm(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::GatedRmsNorm {
+            x,
+            weight,
+            gate,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            eps,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::GatedRmsNorm` here");
+        };
+        let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
+        let bx = self.ensure_device(r, x)?;
+        let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+        let bg = self.ensure_device(r, gate)?;
+        let bd = self.dev_dst(r, dst, rows * nh * hd)?;
+        let pso = self.pipelines.get("gated_rmsnorm_f32")?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(nh as u32).to_ne_bytes());
+        p.extend_from_slice(&(hd as u32).to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bw.as_ref(), bg.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            rows * nh * 32,
+            32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn rope(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::Rope {
+            x,
+            positions,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            rope_dim,
+            theta,
+            freq_factors,
+            x_stride,
+            neox,
+            backward,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::Rope` here");
+        };
+        // The runner only strides the fused QkNormRope (qwen35 q+g interleave); the plain
+        // llama-family Rope always reads packed rows.
+        assert_eq!(
+            x_stride, 0,
+            "Metal Rope: strided x not supported (runner emits packed)"
+        );
+        let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
+        let bx = self.ensure_device(r, x)?;
+        let bpos = self.ensure_device(r, positions)?;
+        let bff = match freq_factors {
+            Some(f) => self.ensure_device(r, f)?,
+            None => Arc::new(self.zeros_buf(1)?),
+        };
+        let bd = self.dev_dst(r, dst, rows * nh * hd)?;
+        let pso = self.pipelines.get("rope_f32")?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(nh as u32).to_ne_bytes());
+        p.extend_from_slice(&(hd as u32).to_ne_bytes());
+        p.extend_from_slice(&(rope_dim).to_ne_bytes());
+        p.extend_from_slice(&theta.to_ne_bytes());
+        p.extend_from_slice(&(freq_factors.is_some() as u32).to_ne_bytes());
+        p.extend_from_slice(&u32::from(neox).to_ne_bytes());
+        p.extend_from_slice(&u32::from(backward).to_ne_bytes());
+        // One thread per (row, head, pair) + pass-through dims — see `rope_f32`.
+        let per = (rope_dim as usize / 2) + (hd - rope_dim as usize);
+        self.encode_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bpos.as_ref(), bff.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            rows * nh * per,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn qk_norm_rope(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::QkNormRope {
+            x,
+            weight,
+            positions,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            rope_dim,
+            theta,
+            eps,
+            freq_factors,
+            x_stride,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::QkNormRope` here");
+        };
+        let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
+        let bx = self.ensure_device(r, x)?;
+        let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+        // The kernel reads the bound i32 positions buffer directly (exact widening in
+        // the shader) — no host round-trip, and the decode-replay tape stays valid when
+        // the engine rewrites the position between replays.
+        let bpos = Arc::new(
+            metal_buf(
+                bindings
+                    .get(positions)
+                    .expect("metal backend: unbound positions"),
+            )
+            .raw
+            .clone(),
+        );
+        let bff = match freq_factors {
+            Some(f) => self.ensure_device(r, f)?,
+            None => Arc::new(self.zeros_buf(1)?),
+        };
+        let bd = self.dev_dst(r, dst, rows * nh * hd)?;
+        // Decode: the WIDE kernel — see `rmsnorm_wide_f32` (a decode row launches only
+        // n_head simdgroups on the 32-lane form and serializes head_dim/32 loads).
+        // Fetch the wide PSO once (cap read + dispatch shared two lookups before).
+        let wide_pso = (rows <= 4)
+            .then(|| self.pipelines.get("qknormrope_wide_f32").ok())
+            .flatten()
+            .filter(|pl| pl.max_total_threads_per_threadgroup() >= 256);
+        let wide = wide_pso.is_some();
+        let pso = match wide_pso {
+            Some(pl) => pl,
+            None => self.pipelines.get("qknormrope_f32")?,
+        };
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(nh as u32).to_ne_bytes());
+        p.extend_from_slice(&(hd as u32).to_ne_bytes());
+        p.extend_from_slice(&(rope_dim).to_ne_bytes());
+        p.extend_from_slice(&theta.to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        p.extend_from_slice(&(freq_factors.is_some() as u32).to_ne_bytes());
+        p.extend_from_slice(&x_stride.to_ne_bytes());
+        // One simdgroup per (row, head) — 8 on the wide decode form.
+        let tgw = if wide { 256 } else { 32 };
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[
+                bx.as_ref(),
+                bw.as_ref(),
+                bpos.as_ref(),
+                bff.as_ref(),
+                bd.as_ref(),
+            ],
+            1 << 4,
+            &p,
+            rows * nh * tgw,
+            tgw,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn hyper_connect_mix(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::HyperConnectMix {
+            mixes,
+            scale,
+            base,
+            pre,
+            gates,
+            rows,
+            hc,
+            eps,
+            n_iter,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::HyperConnectMix` here");
+        };
+        hyper_check_hc(hc, "metal Op::HyperConnectMix")?;
+        if n_iter < 1 {
+            return Err(Error::Unsupported(format!(
+                "metal Op::HyperConnectMix: n_iter {n_iter} — Sinkhorn runs at least one \
+                 normalisation over src"
+            )));
+        }
+        let (rows_u, hc_u) = (rows as usize, hc as usize);
+        let bm = self.ensure_device(r, mixes)?;
+        let bs = self.weight_buf(scale, CacheUse::NonLinear, g, bindings)?;
+        let bb = self.weight_buf(base, CacheUse::NonLinear, g, bindings)?;
+        let bp = self.dev_dst(r, pre, rows_u * hc_u)?;
+        // (2 + hc)*hc for the wrapping form, hc for `build_hc_head`'s narrower `mixes`.
+        let mix_dim = if gates.is_some() { (2 + hc) * hc } else { hc };
+        let mut p = rows.to_ne_bytes().to_vec();
+        p.extend_from_slice(&hc.to_ne_bytes());
+        p.extend_from_slice(&mix_dim.to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        p.extend_from_slice(&n_iter.to_ne_bytes());
+        let mut bufs: Vec<&MtlBuffer> = vec![bm.as_ref(), bs.as_ref(), bb.as_ref(), bp.as_ref()];
+        let gb = gates
+            .map(|infr_core::graph::HyperGates { post, comb }| {
+                Ok::<_, Error>((
+                    post,
+                    self.dev_dst(r, post, rows_u * hc_u)?,
+                    comb,
+                    self.dev_dst(r, comb, rows_u * hc_u * hc_u)?,
+                ))
+            })
+            .transpose()?;
+        if let Some((_, ob, _, cb)) = &gb {
+            bufs.push(ob.as_ref());
+            bufs.push(cb.as_ref());
+        }
+        let (pso, wmask) = match gb {
+            Some(_) => (
+                self.pipelines.get("hyper_mix_gates_f32")?,
+                (1 << 3) | (1 << 4) | (1 << 5),
+            ),
+            None => (self.pipelines.get("hyper_mix_f32")?, 1 << 3),
+        };
+        self.encode_w(r, &pso, &bufs, wmask, &p, rows_u);
+        r.loc[pre.0 as usize] = Loc::Device;
+        if let Some((post, _, comb, _)) = gb {
+            r.loc[post.0 as usize] = Loc::Device;
+            r.loc[comb.0 as usize] = Loc::Device;
+        }
+        Ok(())
+    }
+
+    pub(super) fn hyper_connect_pre(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::HyperConnectPre {
+            x,
+            weights,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::HyperConnectPre` here");
+        };
+        hyper_check_hc(hc, "metal Op::HyperConnectPre")?;
+        let total = (rows as usize) * (n_embd as usize);
+        let bx = self.ensure_device(r, x)?;
+        let bw = self.ensure_device(r, weights)?;
+        let bd = self.dev_dst(r, dst, total)?;
+        let mut p = hc.to_ne_bytes().to_vec();
+        p.extend_from_slice(&n_embd.to_ne_bytes());
+        p.extend_from_slice(&(total as u32).to_ne_bytes());
+        let pso = self.pipelines.get("hyper_pre_f32")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bw.as_ref(), bd.as_ref()],
+            1 << 2,
+            &p,
+            total,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn hyper_connect_post(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::HyperConnectPost {
+            x,
+            residual,
+            post,
+            comb,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::HyperConnectPost` here");
+        };
+        hyper_check_hc(hc, "metal Op::HyperConnectPost")?;
+        let total = (rows as usize) * (hc as usize) * (n_embd as usize);
+        let bx = self.ensure_device(r, x)?;
+        let br = self.ensure_device(r, residual)?;
+        let bo = self.ensure_device(r, post)?;
+        let bc = self.ensure_device(r, comb)?;
+        let bd = self.dev_dst(r, dst, total)?;
+        let mut p = hc.to_ne_bytes().to_vec();
+        p.extend_from_slice(&n_embd.to_ne_bytes());
+        p.extend_from_slice(&(total as u32).to_ne_bytes());
+        let pso = self.pipelines.get("hyper_post_f32")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[
+                bx.as_ref(),
+                br.as_ref(),
+                bo.as_ref(),
+                bc.as_ref(),
+                bd.as_ref(),
+            ],
+            1 << 4,
+            &p,
+            total,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+}

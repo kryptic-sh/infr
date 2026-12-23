@@ -117,8 +117,8 @@ pub(super) fn probe_features(
     // `VkExportMemoryAllocateInfo` / `VkImportMemoryFdInfoKHR` structs need no extension enable —
     // only the fd op extension (`vkGetMemoryFdKHR`/`vkGetMemoryFdPropertiesKHR`) and, for the
     // dma-buf handle type (the cross-GPU-portable one on Linux), `VK_EXT_external_memory_dma_buf`.
-    // Both are GATED: a device lacking them simply reports no P2P support (`caps`, in `init.rs`), the
-    // default single-device path is untouched, and no P2P handle type is offered.
+    // Both are GATED: a device lacking them simply reports no P2P support (`caps`, in `init.rs`),
+    // the default single-device path is untouched, and no P2P handle type is offered.
     let has_ext_mem_fd = has_ext(c"VK_KHR_external_memory_fd");
     let has_ext_mem_dma_buf = has_ext(c"VK_EXT_external_memory_dma_buf");
     // Host-pointer import, for the unified-memory placement probe (`uma_probe.rs`) alone: no
@@ -128,10 +128,10 @@ pub(super) fn probe_features(
     // after this device's GPU-side signal with NO host round-trip: export a timeline semaphore as
     // an fd here, import it on the peer, signal a value on this device's submit and wait it on the
     // peer's (see `tp_sem.rs`). `VK_KHR_external_semaphore` is core in Vulkan 1.1, so only the fd
-    // op extension needs enabling; the timeline-semaphore feature (core 1.2) is probed here and enabled
-    // on the device. GATED: a device lacking either reports no support and the all-reduce falls back to
-    // the host fence. `VK_EXT_external_semaphore_fd` uses OPAQUE_FD (same-driver cross-device,
-    // which the dGPU+iGPU pair here both being RADV satisfies).
+    // op extension needs enabling; the timeline-semaphore feature (core 1.2) is probed here and
+    // enabled on the device. GATED: a device lacking either reports no support and the all-reduce
+    // falls back to the host fence. `VK_EXT_external_semaphore_fd` uses OPAQUE_FD (same-driver
+    // cross-device, which the dGPU+iGPU pair here both being RADV satisfies).
     let has_ext_sem_fd = has_ext(c"VK_KHR_external_semaphore_fd");
     // Lets every dispatch bind its buffers with one `cmd_push_descriptor_set` recorded
     // straight into the command buffer instead of `alloc_set` (pool allocate) +
@@ -214,8 +214,9 @@ pub(super) fn probe_features(
     // int16_t/uint16_t locals — distinct from `storageBuffer16BitAccess`, which only covers
     // 16-bit SSBO/UBO *storage*, not arithmetic): VUID-VkShaderModuleCreateInfo-pCode-08740
     // requires `shaderInt16` enabled on the DEVICE for that capability, same class of bug as the
-    // `shaderIntegerDotProduct` one fixed where the device is created — detected via caps but never chained into
-    // `device_ci`, so vkCreateShaderModule for those kernels violated the VUID under validation.
+    // `shaderIntegerDotProduct` one fixed where the device is created — detected via caps but never
+    // chained into `device_ci`, so vkCreateShaderModule for those kernels violated the VUID under
+    // validation.
     let has_int16 = feat2.features.shader_int16 != 0;
     // Same 08740 class as `shaderInt16` above, for 64-bit integer arithmetic: the BDA arena
     // helper `native_weight_addr.glsl` (paged-MoE `-DPAGED` builds AND dense-streaming
@@ -258,7 +259,7 @@ pub(super) fn probe_features(
         chain.memory_model && memmodel_feat.vulkan_memory_model_device_scope != 0;
     let has_sgsize = chain.subgroup_size_control && sgsize_feat.subgroup_size_control != 0;
     let has_full_sg = chain.subgroup_size_control && sgsize_feat.compute_full_subgroups != 0;
-    // ── subgroup width ── decided before the capability phase's coopmat tiers, which wave64 turns off.
+    // ── subgroup width ── set before the coopmat tiers are picked; wave64 turns them off.
     let (sg_mode, sg_ops) = {
         let mut sg_props = vk::PhysicalDeviceSubgroupProperties::default();
         let mut sgsize_props = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
@@ -297,8 +298,8 @@ pub(super) fn probe_features(
     // VK_KHR_cooperative_matrix with cooperativeMatrix=false — enabling it then fails
     // create_device, the same failure class #32 fixed for memmodel/sgsize). This is the
     // PREREQUISITE (unit exists + usable); which COMPONENT TYPES it accepts is a separate
-    // enumeration in the capability phase — the ext bit does NOT imply f16 support (the spec only promises a unit
-    // exists, not that it does f16), so we don't assume it.
+    // enumeration in the capability phase — the ext bit does NOT imply f16 support (the spec only
+    // promises a unit exists, not that it does f16), so we don't assume it.
     let has_coop_ext_feat = has_coop_matrix_ext && coopmat_feat.cooperative_matrix != 0;
     let has_intdot_feature = intdot_feat.shader_integer_dot_product != 0;
 

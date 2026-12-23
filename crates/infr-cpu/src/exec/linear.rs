@@ -462,6 +462,11 @@ impl CpuBackend {
         let bpr = bytes.len() / total_rows; // bytes per weight row
         let row0 = w_off as usize / in_f;
         let wbytes: &[u8] = &bytes[row0 * bpr..(row0 + out_f) * bpr];
+        // The prefill routes size their blocks off the first token, and there is none here.
+        if m == 0 {
+            rc.set(vals, dst.0 as usize, Vec::new());
+            return Ok(true);
+        }
         let args = LinearArgs {
             dt,
             wbytes,

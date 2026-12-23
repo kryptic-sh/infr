@@ -226,6 +226,11 @@ impl CpuBackend {
         // skipped — no full-cache copy. Weights are read-only; positions are I32, unchanged. The
         // predicate is the shared `infr_core::exec::writes_back` (metal selects the same set).
         for id in infr_core::exec::write_back_targets(g) {
+            // `alloc` never makes a buffer of no bytes, so an empty tensor's is longer than its
+            // value, which the copy would refuse.
+            if g.desc(id).numel() == 0 {
+                continue;
+            }
             if let Some(buf) = bindings.get(id) {
                 let mut d = cpu_buf(buf).owned();
                 d.copy_from_slice(bytemuck::cast_slice(&vals[id.0 as usize]));

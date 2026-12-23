@@ -413,3 +413,22 @@ fn op_hash_tap_pins_the_first_differing_op() {
         assert_ne!(a[i], c[i], "line {i}");
     }
 }
+
+/// An output of no elements is written back as nothing: its buffer, which `alloc` still makes a
+/// few bytes long, keeps what it held.
+#[test]
+fn a_graph_with_an_empty_output_runs_and_leaves_its_buffer_alone() {
+    let mut g = Graph::new();
+    let y = g.output(TensorDesc::new(vec![0], DType::F32));
+    let be = CpuBackend::new();
+    let yb = be.alloc(0, BufferUsage::Activations).unwrap();
+    let before = vec![7u8; yb.len_bytes()];
+    be.upload(yb.as_ref(), &before).unwrap();
+    let mut b = Bindings::new();
+    b.bind(y, yb.as_ref());
+    let plan = be.compile(&g).unwrap();
+    be.execute(plan.as_ref(), &b).unwrap();
+    let mut after = vec![0u8; before.len()];
+    be.download(yb.as_ref(), &mut after).unwrap();
+    assert_eq!(after, before);
+}

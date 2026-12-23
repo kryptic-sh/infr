@@ -444,3 +444,48 @@ fn linear_prefill_is_bit_identical_under_every_blocking() {
         }
     }
 }
+
+/// Run one `Op::Linear` of `m` tokens whose weight is declared `[rows, in_f]`, its tensors all
+/// zero.
+fn run_zeroed_linear(
+    dt: DType,
+    m: usize,
+    in_f: usize,
+    rows: usize,
+    out_f: usize,
+) -> infr_core::error::Result<()> {
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![rows, in_f], dt));
+    g.label(w, "blk.0.ffn_up.weight");
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let be = CpuBackend::new();
+    let (block, block_bytes) = infr_core::decode_spec::block_layout(dt);
+    let wn = rows * in_f / block * block_bytes;
+    let buf = |n| be.alloc(n, BufferUsage::Activations).unwrap();
+    let (xb, wb, yb) = (buf(m * in_f * 4), buf(wn), buf(m * out_f * 4));
+    let mut b = Bindings::new();
+    b.bind(x, xb.as_ref());
+    b.bind(w, wb.as_ref());
+    b.bind(dst, yb.as_ref());
+    let plan = be.compile(&g)?;
+    be.execute(plan.as_ref(), &b)
+}
+
+/// A prefill of no tokens has an empty output on every route: the float one, the native 32-block
+/// one and the Q4_K one.
+#[test]
+fn a_linear_of_no_tokens_runs() {
+    for (dt, in_f) in [(DType::F32, 32), (DType::Q8_0, 32), (DType::Q4K, 256)] {
+        run_zeroed_linear(dt, 0, in_f, 8, 8).unwrap();
+    }
+}

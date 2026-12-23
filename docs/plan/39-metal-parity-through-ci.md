@@ -144,7 +144,7 @@ and it is built.
 ### S1 — route observation, and the vacuous replay test
 
 - **Does:** `MetalBackend::dispatched_kernel_names()`. Record the kernel name at
-  every `set_compute_pipeline_state` site in `exec.rs`: `dispatch()`, the
+  every `set_compute_pipeline_state` site under `exec/`: `dispatch()`, the
   encoders behind the `encode*` paths, the `advance_position_i32` encoder and
   `encode_tape`. Only the `advance_position_i32` site has the name in hand:
   `dispatch()` and the `encode*` helpers take a `&ComputePipelineState`, and
@@ -246,10 +246,10 @@ and it is built.
   `Op::EmbedGather` returns `Error::Unsupported` for such a `token_embd` at the
   first token. Add `embed_gather_q2k`, `_q3k` and `_q5k` to
   `shaders/embed_gather.metal`, reusing the `DEC16_*` decoders in
-  `linear.metal`. Add a test that sweeps every dtype in `EMBED_GATHER_DTYPES`
-  using `infr_testkit::synth_weight` (it covers every dtype in
-  `EMBED_GATHER_DTYPES`; the existing `embed_gather_matches_cpu` covers 7 of the
-  20 formats `metal_embed_gather_kern` names). The sweep covers
+  `linear_decode.metal`. Add a test that sweeps every dtype in
+  `EMBED_GATHER_DTYPES` using `infr_testkit::synth_weight` (it covers every
+  dtype in `EMBED_GATHER_DTYPES`; the existing `embed_gather_matches_cpu` covers
+  7 of the 20 formats `metal_embed_gather_kern` names). The sweep covers
   `EMBED_GATHER_DTYPES` plus every dtype `metal_embed_gather_kern` names, since
   MXFP4, NVFP4, TQ2_0 and TQ1_0 are not on the list. It builds F16 and BF16 with
   `f16_bytes` and `bf16_bytes`, not `synth_weight`, since random bits include
@@ -266,7 +266,7 @@ and it is built.
 
 ### S4 — command-buffer status
 
-- **Does:** after each `wait_until_completed` in `exec.rs`, read the command
+- **Does:** after each `wait_until_completed` under `exec/`, read the command
   buffer's status and error and return `Error::Backend` with the mapping held in
   `policy.rs`. Closes `B-METAL-CMDBUF-ERROR-UNCHECKED`. Today nothing in
   `exec.rs` reads either.

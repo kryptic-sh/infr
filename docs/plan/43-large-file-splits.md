@@ -125,27 +125,6 @@ slice that needs to change it does this split first.
 
 It ends by splitting its tests (`kernels/kernel_tests.rs`) along the same seams.
 
-### M20 — `infr-metal/shaders/linear.metal`, decoders apart
-
-The lowest priority, and Metal-only (compiled only by CI's macOS leg).
-`linear.metal` (2,209 lines) holds two things: the per-format `DEC16_*` decoder
-macros and their block constants (everything between the f32/f16/bf16 kernels
-and the first GEMV macro), and the GEMV, row-tiled, GEMM, multi-row and
-half-fragment kernels those macros instantiate. The decoders go to
-`linear_decode.metal`, listed ahead of `linear.metal` in `MSL_PARTS`
-(`infr-metal/src/shaders.rs`), whose order is load-bearing (MSL needs define
-before use; `embed_gather.metal` must stay after both), which gains one more
-entry. `infr-metal/tests/kernel_names.rs` has five
-`include_str!("../shaders/linear.metal")` sites; only two need the decoder file:
-`q5k_reconstructs_four_codes_per_word` (the `uint packed = …` check) and
-`q4k_q5k_use_wide_headers_only_for_cooperative_prefill` (`load_k4_header`,
-`decode16_q4k`, `DEC16_Q4K`). Those two read the concatenation of both files;
-the other three stay on `linear.metal`. Plan 39's S3 adds embed-gather kernels
-that reuse these decoders, so M20 goes after S3, and plan 39's wording ("the
-`DEC16_*` decoders in `linear.metal`") changes to `linear_decode.metal` when M20
-lands. Gate: the macOS leg, whose verdict is awaited before the next Metal
-slice.
-
 ### Left by the earlier splits
 
 Not scheduled.
@@ -177,12 +156,8 @@ Not scheduled.
 
 ## Build order
 
-M14, then M20 (after plan 39's S3). This plan is cleanup, behind the accuracy
-and speed work (owner, 2026-12-22).
-
-Constraints:
-
-- M20 after plan 39's S3.
+M14. This plan is cleanup, behind the accuracy and speed work (owner,
+2026-12-22).
 
 ## Left as they are
 
@@ -198,8 +173,8 @@ By decision, with the reason:
   `infr-vulkan/src/precision_table.rs`: declarative tables.
 - `infr-vulkan/shaders/native_decode.glsl`: one block per format, and a build
   reads one of them.
-- The Metal `.metal` sources other than `linear.metal` (M20): each is at most
-  1,354 lines, one domain per file, already concatenated by `MSL_PARTS`.
+- The Metal `.metal` sources: each is at most 1,410 lines, one domain per file,
+  already concatenated by `MSL_PARTS`.
 - `infr-hub/src/pull.rs`: 1,056 production lines of one responsibility (pulling
   a repo's files into the HF cache), inside the 1,500-line split line.
 - The test-only `kernel_precision` harnesses: split by family, and

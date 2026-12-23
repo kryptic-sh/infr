@@ -5130,10 +5130,10 @@ above was measured on Mesa 25.3.5 and has not been compared again on 26.3.1.
 **Kind:** coverage gap, found by reading; the one-split half is not confirmed by
 a kernel list. The coopmat flash prefill splits the keys only from
 `attn_flash.min_kv` (4096) keys: `AttnSplit::count`
-(`crates/infr-vulkan/src/tuning/mod.rs`) returns one split when `kv < min_kv`,
-or when the grid is already `full_wg` (1024) workgroups. The gate's prompts are
-at most 185 tokens (`gate::PROMPTS`; 180 for the synthetic models), so every
-gate run prefills at one split, and the split-K partials and their
+(`crates/infr-vulkan/src/tuning.rs`) returns one split when `kv < min_kv`, or
+when the grid is already `full_wg` (1024) workgroups. The gate's prompts are at
+most 185 tokens (`gate::PROMPTS`; 180 for the synthetic models), so every gate
+run prefills at one split, and the split-K partials and their
 `attn_flash_combine` merge over 2 to 8 splits, which Qwen3-1.7B takes at d8192
 and beyond, are held only by op tests (the CPU check at a forced four splits,
 and `attn_flash_warp_bm32_matches_bm64_bitwise` against the other tile).

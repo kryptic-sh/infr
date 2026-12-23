@@ -781,22 +781,22 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_m4",
-        &["-DFMT_Q4K", "-DMRV=4"],
+        &["-DFMT_Q4K", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q6k_m4",
-        &["-DFMT_Q6K", "-DMRV=4"],
+        &["-DFMT_Q6K", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_o4_m4",
-        &["-DFMT_Q4K", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q4K", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q6k_o4_m4",
-        &["-DFMT_Q6K", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q6K", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -809,36 +809,46 @@ pub(super) const MMV: &[Entry] = &[
         "native_mmv_mrow_q6k_o4",
         &["-DFMT_Q6K", "-DOUTS4"],
     ),
-    // rows=1 DECODE builds (-DUSE_RES, always -DMRV=4 since decode's rows is always 1): the fix
-    // for the mmv_mw/mrow reassociation gap (README footnote 3) — decode (m=1) now
+    // rows=1 DECODE builds (-DUSE_RES, always the narrow -DMRV tier since decode's rows is always
+    // 1): the fix for the mmv_mw/mrow reassociation gap (README footnote 3) — decode (m=1) now
     // dispatches THIS shader, not native_mmv_mw.comp, on every vendor, for the dtypes that
     // need decode/verify bit-identity (see the adapter's `mmv_mw_choice`).
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_m4_res",
-        &["-DFMT_Q4K", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q4K", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_o4_m4_res",
-        &["-DFMT_Q4K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q4K",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q6k_m4_res",
-        &["-DFMT_Q6K", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q6K", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q6k_o4_m4_res",
-        &["-DFMT_Q6K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q6K",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     // IQ4_XS multi-row (m=1..8): codebook-gather-then-dp4a, Q4_K-style single-dp accumulation.
     ("native_mmv_mrow", "native_mmv_mrow_iq4xs", &["-DFMT_IQ4XS"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4xs_m4",
-        &["-DFMT_IQ4XS", "-DMRV=4"],
+        &["-DFMT_IQ4XS", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -848,17 +858,22 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4xs_o4_m4",
-        &["-DFMT_IQ4XS", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_IQ4XS", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4xs_m4_res",
-        &["-DFMT_IQ4XS", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_IQ4XS", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4xs_o4_m4_res",
-        &["-DFMT_IQ4XS", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_IQ4XS",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     // Q2_K / Q3_K multi-row (m=2..8): symmetric-decode partners for `mmv_mw_choice`'s Q2_K/Q3_K
     // decode tier (the adapter) — without these the MTP verify batch would keep the f32-exact
@@ -868,7 +883,7 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2k_m4",
-        &["-DFMT_Q2K", "-DMRV=4"],
+        &["-DFMT_Q2K", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -878,13 +893,13 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2k_o4_m4",
-        &["-DFMT_Q2K", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q2K", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     ("native_mmv_mrow", "native_mmv_mrow_q3k", &["-DFMT_Q3K"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q3k_m4",
-        &["-DFMT_Q3K", "-DMRV=4"],
+        &["-DFMT_Q3K", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -894,7 +909,7 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q3k_o4_m4",
-        &["-DFMT_Q3K", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q3K", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     // rows=1 DECODE builds (-DUSE_RES) — see the Q4_K/Q6_K -DUSE_RES block above; same
     // reasoning, needed here too since Q2_K/Q3_K's decode tier is policy-gated symmetric with
@@ -902,22 +917,32 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2k_m4_res",
-        &["-DFMT_Q2K", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q2K", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2k_o4_m4_res",
-        &["-DFMT_Q2K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q2K",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q3k_m4_res",
-        &["-DFMT_Q3K", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q3K", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q3k_o4_m4_res",
-        &["-DFMT_Q3K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q3K",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     // Q5_K multi-row: NEW int8 arm — previously no int8 tier in either stream. Gated by
     // the adapter's `mrow_int8_dtype_ok` the same way as Q2_K/Q3_K (tied to the decode policy
@@ -930,7 +955,7 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5k_m4",
-        &["-DFMT_Q5K", "-DMRV=4"],
+        &["-DFMT_Q5K", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -940,71 +965,86 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5k_o4_m4",
-        &["-DFMT_Q5K", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q5K", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5k_m4_res",
-        &["-DFMT_Q5K", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q5K", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5k_o4_m4_res",
-        &["-DFMT_Q5K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q5K",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
-    // rows 9..=16 tier (-DMRV=16, 2-output layout only): the MTP spec-verify batch when the
+    // The widest -DMRV tier (2-output layout only): the MTP spec-verify batch when the
     // rollback window has a few committed rows on top of the n_max drafts — these previously
     // fell off the mrow tier onto the split-K coopmat tile at 2-4x the per-row cost (measured
     // 9B mtp128: sk_ag m=11 down-proj 148us vs mmvr m=7 67.5us for the same weight stream).
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_m16",
-        &["-DFMT_Q4K", "-DMRV=16"],
+        &["-DFMT_Q4K", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q6k_m16",
-        &["-DFMT_Q6K", "-DMRV=16"],
+        &["-DFMT_Q6K", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4xs_m16",
-        &["-DFMT_IQ4XS", "-DMRV=16"],
+        &["-DFMT_IQ4XS", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2k_m16",
-        &["-DFMT_Q2K", "-DMRV=16"],
+        &["-DFMT_Q2K", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q3k_m16",
-        &["-DFMT_Q3K", "-DMRV=16"],
+        &["-DFMT_Q3K", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5k_m16",
-        &["-DFMT_Q5K", "-DMRV=16"],
+        &["-DFMT_Q5K", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     // FUSE_QUANT variants — inline the activation quantization into the GEMV kernel,
     // saving the separate quant_q8 dispatch. Opt-in behind `mmv_mw.fuse_quant`.
-    // Decode only (m4=true, rows<=4); Q4_K/Q6_K only (the two dtypes on the decode
+    // Decode only (m4=true, the narrow tier); Q4_K/Q6_K only (the two dtypes on the decode
     // int8 default set that use this kernel). m4+o4+res combos; no non-m4 or non-res
     // variants needed (decode always sets m4=true, and res is for the fused-add peephole).
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_m4_fuseq",
-        &["-DFMT_Q4K", "-DMRV=4", "-DFUSE_QUANT"],
+        &["-DFMT_Q4K", "-DMRV=MMV_MROW_M4_ROWS", "-DFUSE_QUANT"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_o4_m4_fuseq",
-        &["-DFMT_Q4K", "-DOUTS4", "-DMRV=4", "-DFUSE_QUANT"],
+        &[
+            "-DFMT_Q4K",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DFUSE_QUANT",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_m4_res_fuseq",
-        &["-DFMT_Q4K", "-DMRV=4", "-DFUSE_QUANT", "-DUSE_RES"],
+        &[
+            "-DFMT_Q4K",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DFUSE_QUANT",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
@@ -1012,7 +1052,7 @@ pub(super) const MMV: &[Entry] = &[
         &[
             "-DFMT_Q4K",
             "-DOUTS4",
-            "-DMRV=4",
+            "-DMRV=MMV_MROW_M4_ROWS",
             "-DFUSE_QUANT",
             "-DUSE_RES",
         ],
@@ -1020,17 +1060,27 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q6k_m4_fuseq",
-        &["-DFMT_Q6K", "-DMRV=4", "-DFUSE_QUANT"],
+        &["-DFMT_Q6K", "-DMRV=MMV_MROW_M4_ROWS", "-DFUSE_QUANT"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q6k_o4_m4_fuseq",
-        &["-DFMT_Q6K", "-DOUTS4", "-DMRV=4", "-DFUSE_QUANT"],
+        &[
+            "-DFMT_Q6K",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DFUSE_QUANT",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q6k_m4_res_fuseq",
-        &["-DFMT_Q6K", "-DMRV=4", "-DFUSE_QUANT", "-DUSE_RES"],
+        &[
+            "-DFMT_Q6K",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DFUSE_QUANT",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
@@ -1038,7 +1088,7 @@ pub(super) const MMV: &[Entry] = &[
         &[
             "-DFMT_Q6K",
             "-DOUTS4",
-            "-DMRV=4",
+            "-DMRV=MMV_MROW_M4_ROWS",
             "-DFUSE_QUANT",
             "-DUSE_RES",
         ],
@@ -1048,14 +1098,14 @@ pub(super) const MMV: &[Entry] = &[
     // small-m prefill fell to the f32 dequant path for every non-k-quant integer file. Their
     // int8 packing is a port of the already-shipped mmq unpack (same nibble/qh/codebook/min
     // conventions), word-parallelized — see native_mmv_mrow.comp's legacy-format section. Full
-    // {plain,o4} x {MR=8,MR=4} + the rows=1 -DUSE_RES decode twins + the rows 9..=16 MR=16 tier,
+    // {plain,o4} x {default,narrow} MR + the rows=1 -DUSE_RES decode twins + the widest MR tier,
     // i.e. the same 7-build matrix Q4_K/Q5_K carry (IQ4_XS's missing _res builds are a historical
     // gap, not a pattern to copy: these dtypes need the res twin to be decode-A/B-able at all).
     ("native_mmv_mrow", "native_mmv_mrow_q8_0", &["-DFMT_Q8_0"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q8_0_m4",
-        &["-DFMT_Q8_0", "-DMRV=4"],
+        &["-DFMT_Q8_0", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1065,28 +1115,33 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q8_0_o4_m4",
-        &["-DFMT_Q8_0", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q8_0", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q8_0_m4_res",
-        &["-DFMT_Q8_0", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q8_0", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q8_0_o4_m4_res",
-        &["-DFMT_Q8_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q8_0",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q8_0_m16",
-        &["-DFMT_Q8_0", "-DMRV=16"],
+        &["-DFMT_Q8_0", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     ("native_mmv_mrow", "native_mmv_mrow_q4_0", &["-DFMT_Q4_0"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_0_m4",
-        &["-DFMT_Q4_0", "-DMRV=4"],
+        &["-DFMT_Q4_0", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1096,28 +1151,33 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_0_o4_m4",
-        &["-DFMT_Q4_0", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q4_0", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_0_m4_res",
-        &["-DFMT_Q4_0", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q4_0", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_0_o4_m4_res",
-        &["-DFMT_Q4_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q4_0",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_0_m16",
-        &["-DFMT_Q4_0", "-DMRV=16"],
+        &["-DFMT_Q4_0", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     ("native_mmv_mrow", "native_mmv_mrow_q5_0", &["-DFMT_Q5_0"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_0_m4",
-        &["-DFMT_Q5_0", "-DMRV=4"],
+        &["-DFMT_Q5_0", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1127,28 +1187,33 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_0_o4_m4",
-        &["-DFMT_Q5_0", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q5_0", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_0_m4_res",
-        &["-DFMT_Q5_0", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q5_0", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_0_o4_m4_res",
-        &["-DFMT_Q5_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q5_0",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_0_m16",
-        &["-DFMT_Q5_0", "-DMRV=16"],
+        &["-DFMT_Q5_0", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     ("native_mmv_mrow", "native_mmv_mrow_q4_1", &["-DFMT_Q4_1"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_1_m4",
-        &["-DFMT_Q4_1", "-DMRV=4"],
+        &["-DFMT_Q4_1", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1158,28 +1223,33 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_1_o4_m4",
-        &["-DFMT_Q4_1", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q4_1", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_1_m4_res",
-        &["-DFMT_Q4_1", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q4_1", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_1_o4_m4_res",
-        &["-DFMT_Q4_1", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q4_1",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4_1_m16",
-        &["-DFMT_Q4_1", "-DMRV=16"],
+        &["-DFMT_Q4_1", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     ("native_mmv_mrow", "native_mmv_mrow_q5_1", &["-DFMT_Q5_1"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_1_m4",
-        &["-DFMT_Q5_1", "-DMRV=4"],
+        &["-DFMT_Q5_1", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1189,28 +1259,33 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_1_o4_m4",
-        &["-DFMT_Q5_1", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q5_1", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_1_m4_res",
-        &["-DFMT_Q5_1", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q5_1", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_1_o4_m4_res",
-        &["-DFMT_Q5_1", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q5_1",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q5_1_m16",
-        &["-DFMT_Q5_1", "-DMRV=16"],
+        &["-DFMT_Q5_1", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     ("native_mmv_mrow", "native_mmv_mrow_iq4nl", &["-DFMT_IQ4NL"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4nl_m4",
-        &["-DFMT_IQ4NL", "-DMRV=4"],
+        &["-DFMT_IQ4NL", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1220,28 +1295,33 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4nl_o4_m4",
-        &["-DFMT_IQ4NL", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_IQ4NL", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4nl_m4_res",
-        &["-DFMT_IQ4NL", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_IQ4NL", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4nl_o4_m4_res",
-        &["-DFMT_IQ4NL", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_IQ4NL",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_iq4nl_m16",
-        &["-DFMT_IQ4NL", "-DMRV=16"],
+        &["-DFMT_IQ4NL", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     ("native_mmv_mrow", "native_mmv_mrow_q2_0", &["-DFMT_Q2_0"]),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2_0_m4",
-        &["-DFMT_Q2_0", "-DMRV=4"],
+        &["-DFMT_Q2_0", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1251,22 +1331,27 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2_0_o4_m4",
-        &["-DFMT_Q2_0", "-DOUTS4", "-DMRV=4"],
+        &["-DFMT_Q2_0", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2_0_m4_res",
-        &["-DFMT_Q2_0", "-DMRV=4", "-DUSE_RES"],
+        &["-DFMT_Q2_0", "-DMRV=MMV_MROW_M4_ROWS", "-DUSE_RES"],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2_0_o4_m4_res",
-        &["-DFMT_Q2_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q2_0",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q2_0_m16",
-        &["-DFMT_Q2_0", "-DMRV=16"],
+        &["-DFMT_Q2_0", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1276,7 +1361,7 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_pq2_0_m4",
-        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=4"],
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
     (
         "native_mmv_mrow",
@@ -1286,12 +1371,22 @@ pub(super) const MMV: &[Entry] = &[
     (
         "native_mmv_mrow",
         "native_mmv_mrow_pq2_0_o4_m4",
-        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DOUTS4", "-DMRV=4"],
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DOUTS4",
+            "-DMRV=MMV_MROW_M4_ROWS",
+        ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_pq2_0_m4_res",
-        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=4", "-DUSE_RES"],
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DMRV=MMV_MROW_M4_ROWS",
+            "-DUSE_RES",
+        ],
     ),
     (
         "native_mmv_mrow",
@@ -1300,14 +1395,14 @@ pub(super) const MMV: &[Entry] = &[
             "-DFMT_Q2_0",
             "-DQ2_0_QK=128u",
             "-DOUTS4",
-            "-DMRV=4",
+            "-DMRV=MMV_MROW_M4_ROWS",
             "-DUSE_RES",
         ],
     ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_pq2_0_m16",
-        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=16"],
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
     // 1-warp (32-lane) int8 dp4a Q2_0 / PQ2_0 decode GEMV + bit-identical multi-row
     // MTP-verify twin (`mmv_mw.q2_warp`: 32-K-lane `nr2`, or 2×16-K-lane `-DK16`

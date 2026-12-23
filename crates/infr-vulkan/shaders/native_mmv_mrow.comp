@@ -1,6 +1,6 @@
 #version 460
-// Multi-row int8 dp4a GEMV: y[r] = x[r]·Wᵀ for r in 0..rows (1 <= rows <= 8, or up to 16 with
-// -DMRV=16) — `native_mmv.comp`'s integer-dot math on `native_gemv_mrow.comp`'s
+// Multi-row int8 dp4a GEMV: y[r] = x[r]·Wᵀ for r in 0..rows (1 <= rows <= the build's MRV, a
+// row_limits.glsl tier) — `native_mmv.comp`'s integer-dot math on `native_gemv_mrow.comp`'s
 // weight-streamed-once multi-row shape. The m = 2..8 small-batch tier (spec-verify rows / a short
 // chat-turn suffix, e.g. the pp4-at-depth serve shape) previously rode the DEQUANT mrow kernel,
 // whose per-sub-block cost is dominated by the scalar byte-extract dequant-to-f32 + m·8 vec4 FMAs;
@@ -11,11 +11,11 @@
 // rows = 1 (`-DUSE_RES` optionally set): THIS is also the m=1 DECODE kernel now — the single-row
 // case is not a separate code path, it is this shader with pc.rows=1 (see `Recorder::
 // linear_mmv_mrow`'s doc). A row's contribution depends only on its own qa/dact/sact slice, never
-// on `rows`, so decode (m=1) and verify (m=2..16) are bit-identical at the same weight/activation/
-// position by construction — same threads, same sub-block striding, same accumulation order, same
-// subgroupAdd width, whether `rows` is 1 or 16. This is the fix for the mmv_mw/mrow reassociation
-// gap README footnote 3 described (no decode tier dispatches mmv_mw on any vendor; only its parity
-// tests do, see the adapter's `mmv_mw_choice`). `-DUSE_RES` fuses a
+// on `rows`, so decode (m=1) and verify (more rows) are bit-identical at the same weight/
+// activation/position by construction — same threads, same sub-block striding, same accumulation
+// order, same subgroupAdd width, whatever `rows` is. This is the fix for the mmv_mw/mrow
+// reassociation gap README footnote 3 described (no decode tier dispatches mmv_mw on any vendor;
+// only its parity tests do, see the adapter's `mmv_mw_choice`). `-DUSE_RES` fuses a
 // residual add (`y = residual + x·Wᵀ`) — only ever dispatched at rows=1 (the decode Linear+Add
 // fusion); the shader does not special-case this, it just adds `r_buf` unconditionally, which is
 // only reached by row 0 when rows=1.
@@ -82,10 +82,11 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 #endif
 #endif
 
-// Row-tile cap: -DMRV=4 builds the rows<=4 specialization (half the dead per-sub-block row
-// iterations + acc registers at the pp4-at-depth serve shape); default 8 covers rows 5..8.
+// Row-tile cap: -DMRV=MMV_MROW_M4_ROWS builds the narrow specialization (fewer dead per-sub-block
+// row iterations + acc registers at the pp4-at-depth serve shape); the default is MMV_MROW_ROWS.
+#include "row_limits.glsl"
 #ifndef MRV
-#define MRV 8
+#define MRV MMV_MROW_ROWS
 #endif
 const uint MR = uint(MRV);
 const uint MAX_SG = 8u;                  // 64 threads / min 8-wide subgroup

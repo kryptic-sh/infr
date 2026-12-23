@@ -68,8 +68,12 @@ use bda_chunk::{
     bda_out_f_chunks, with_bda_chunk_caps, OutRowChunk, BDA_CHUNK_ROW_ALIGN, BDA_CHUNK_UNIT_MAX,
 };
 pub(crate) use binding::STORAGE_OFFSET_ALIGN;
-use checks::{assert_native_k, expert_grid_x, nc_gemm_groups};
-pub(crate) use checks::{kq_fma_grid_x, row_chunks};
+use checks::{
+    assert_mrow_rows, assert_native_k, assert_residual_rows, expert_grid_x, nc_gemm_groups,
+};
+pub(crate) use checks::{
+    kq_fma_grid_x, row_chunks, GEMV_MROW_ROWS, MMV_MROW_M16_ROWS, MMV_MROW_M4_ROWS, MMV_MROW_ROWS,
+};
 #[cfg(test)]
 pub(crate) use dispatch::{capture_test_grids, note_test_grid, TestGrids};
 use pending::account_segment;

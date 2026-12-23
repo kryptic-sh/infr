@@ -798,4 +798,3 @@ constant uint kpow3_tq1[6] = {1u, 3u, 9u, 27u, 81u, 243u};
             wk[k] = d * (float)q + mn;                                                            \
         }                                                                                         \
     }
-

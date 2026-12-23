@@ -277,87 +277,21 @@ impl VulkanBackend {
                 unsafe { DedicatedBuffer::new(buffer, requirements.size) }
             });
 
-        // ── UMA spill: device-local heap full, put this on the other heap ─────────────────────
-        // UNIFIED-MEMORY PARTS ONLY (`uma_overflow_type` is `None` on every discrete GPU, so a dGPU
-        // never even evaluates this — it falls straight through to the pool exactly as
-        // before). Once the synthetic device-local heap is full, the pool would keep resolving
-        // GpuOnly to it and RADV would keep saying yes, right up until the kernel can't validate
-        // the buffer list and the SUBMIT dies. Place the overflow on the non-device-local heap
-        // instead: the same DDR on an APU, though not read as fast under every driver (see
-        // `probe_uma_overflow_type`). Decided before the guard, which charges a spilled buffer the
-        // memory of its own it takes.
-        let spill = match (location, self.shared.uma_overflow_type) {
-            (Location::GpuOnly, Some(ty)) => {
-                // Leave the device-local heap a little slack rather than filling it to the last
-                // byte: the driver makes its own internal allocations there (descriptor pools,
-                // pipeline/shader memory, the command buffers themselves), and a heap with zero
-                // room is how the "not enough memory for command submission" failure starts.
-                const UMA_SPILL_MARGIN: u64 = 256 * 1024 * 1024;
-                let need = requirements.size.saturating_add(UMA_SPILL_MARGIN);
-                let mut dl_avail = device_local_room(&self.shared);
-                // Held activation buffers and empty pool blocks may be room this buffer can use
-                // rather than spill (`VulkanShared::reclaimable`), but a block is returned to the
-                // device only once all of it is free, so they are given back first and the
-                // decision is made on what the device then reports.
-                if dl_avail < need
-                    && dl_avail.saturating_add(self.shared.reclaimable()) >= need
-                    && self.release_recycled() > 0
-                {
-                    dl_avail = device_local_room(&self.shared);
-                }
-                let fits_device_local = dl_avail >= need;
-                (!fits_device_local && requirements.memory_type_bits & (1 << ty) != 0)
-                    .then_some((ty, dl_avail))
-            }
-            _ => None,
-        };
-
-        // Budget guard: fail fast, with a clear error, BEFORE committing device-local memory the
-        // budget can't cover (host-visible staging/readback/host-weights are exempt — the guard
-        // protects VRAM only). A spilled buffer is charged its size here; a pooled one is
-        // checked by `pool.allocate` under its lock, charged what it commits: nothing inside a
-        // block already open, the whole block when it opens one.
-        if let Some((ty, dl_avail)) = spill {
-            if let Err(e) = self.check_vram_commit(pool::Commit::Own(requirements.size)) {
-                // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
-                unsafe { self.shared.device.destroy_buffer(buffer, None) };
-                return Err(e.into());
-            }
-            // Both heaps are out if this fails, so report it rather than retrying on the
-            // device-local heap we just established has no room (that path would recurse
-            // straight back to here, and RADV would accept the allocation anyway and hand
-            // the failure to the next submit as a device-lost — the exact thing this
-            // spill exists to prevent).
-            return match self.alloc_vram_mapped(
+        if let Some((ty, dl_avail)) = self.uma_spill_target(location, &requirements) {
+            return self.spill_buffer(
                 buffer,
                 size,
                 &requirements,
-                ty,
-                MappedUse::Spill,
+                (ty, dl_avail),
+                label,
                 device_address,
-                // budget_check=false: the guard above already charged this GpuOnly buffer
-                // its size — don't repeat it (and its memory-property driver round-trip)
-                // here.
-                false,
-            ) {
-                Ok(b) => Ok(b),
-                Err(e) => {
-                    // `alloc_vram_mapped` leaves the buffer to us on failure.
-                    // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing
-                    // else.
-                    unsafe { self.shared.device.destroy_buffer(buffer, None) };
-                    Err(be(format!(
-                        "unified memory exhausted: {} for {label} did not fit the \
-                         device-local heap ({} free) and the overflow heap rejected it \
-                         too ({e})",
-                        fmt_bytes(requirements.size),
-                        fmt_bytes(dl_avail),
-                    ))
-                    .into())
-                }
-            };
+            );
         }
 
+        // Budget guard: fail fast, with a clear error, BEFORE committing device-local memory the
+        // budget can't cover (host-visible staging/readback/host-weights are exempt — the guard
+        // protects VRAM only). `pool.allocate` runs it under its lock, charged what the buffer
+        // commits: nothing inside a block already open, the whole block when it opens one.
         let admit = |commit| match location {
             Location::GpuOnly => self.check_vram_commit(commit),
             _ => Ok(()),
@@ -442,6 +376,103 @@ impl VulkanBackend {
             own_addr,
             act_bytes: 0,
         })
+    }
+
+    /// UMA spill: the overflow memory type to put a buffer with `requirements` in because the
+    /// device-local heap is full, with the room that heap has left; `None` to stay on the pool.
+    ///
+    /// UNIFIED-MEMORY PARTS ONLY (`uma_overflow_type` is `None` on every discrete GPU, so a dGPU
+    /// never even evaluates this — it falls straight through to the pool exactly as
+    /// before). Once the synthetic device-local heap is full, the pool would keep resolving
+    /// GpuOnly to it and RADV would keep saying yes, right up until the kernel can't validate
+    /// the buffer list and the SUBMIT dies. Place the overflow on the non-device-local heap
+    /// instead: the same DDR on an APU, though not read as fast under every driver (see
+    /// `probe_uma_overflow_type`). Decided before the guard, which charges a spilled buffer the
+    /// memory of its own it takes.
+    fn uma_spill_target(
+        &self,
+        location: Location,
+        requirements: &vk::MemoryRequirements,
+    ) -> Option<(u32, u64)> {
+        match (location, self.shared.uma_overflow_type) {
+            (Location::GpuOnly, Some(ty)) => {
+                // Leave the device-local heap a little slack rather than filling it to the last
+                // byte: the driver makes its own internal allocations there (descriptor pools,
+                // pipeline/shader memory, the command buffers themselves), and a heap with zero
+                // room is how the "not enough memory for command submission" failure starts.
+                const UMA_SPILL_MARGIN: u64 = 256 * 1024 * 1024;
+                let need = requirements.size.saturating_add(UMA_SPILL_MARGIN);
+                let mut dl_avail = device_local_room(&self.shared);
+                // Held activation buffers and empty pool blocks may be room this buffer can use
+                // rather than spill (`VulkanShared::reclaimable`), but a block is returned to the
+                // device only once all of it is free, so they are given back first and the
+                // decision is made on what the device then reports.
+                if dl_avail < need
+                    && dl_avail.saturating_add(self.shared.reclaimable()) >= need
+                    && self.release_recycled() > 0
+                {
+                    dl_avail = device_local_room(&self.shared);
+                }
+                let fits_device_local = dl_avail >= need;
+                (!fits_device_local && requirements.memory_type_bits & (1 << ty) != 0)
+                    .then_some((ty, dl_avail))
+            }
+            _ => None,
+        }
+    }
+
+    /// Put `buffer` on the overflow heap [`Self::uma_spill_target`] chose, destroying it if that
+    /// is refused.
+    ///
+    /// The budget guard charges a spilled buffer its size here, and fails fast, with a clear
+    /// error, BEFORE committing device-local memory the budget can't cover.
+    fn spill_buffer(
+        &self,
+        buffer: vk::Buffer,
+        size: usize,
+        requirements: &vk::MemoryRequirements,
+        (ty, dl_avail): (u32, u64),
+        label: &str,
+        device_address: bool,
+    ) -> std::result::Result<VkBuffer, pool::Failed> {
+        if let Err(e) = self.check_vram_commit(pool::Commit::Own(requirements.size)) {
+            // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
+            unsafe { self.shared.device.destroy_buffer(buffer, None) };
+            return Err(e.into());
+        }
+        // Both heaps are out if this fails, so report it rather than retrying on the
+        // device-local heap we just established has no room (that path would recurse
+        // straight back to here, and RADV would accept the allocation anyway and hand
+        // the failure to the next submit as a device-lost — the exact thing this
+        // spill exists to prevent).
+        match self.alloc_vram_mapped(
+            buffer,
+            size,
+            requirements,
+            ty,
+            MappedUse::Spill,
+            device_address,
+            // budget_check=false: the guard above already charged this GpuOnly buffer
+            // its size — don't repeat it (and its memory-property driver round-trip)
+            // here.
+            false,
+        ) {
+            Ok(b) => Ok(b),
+            Err(e) => {
+                // `alloc_vram_mapped` leaves the buffer to us on failure.
+                // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing
+                // else.
+                unsafe { self.shared.device.destroy_buffer(buffer, None) };
+                Err(be(format!(
+                    "unified memory exhausted: {} for {label} did not fit the \
+                     device-local heap ({} free) and the overflow heap rejected it \
+                     too ({e})",
+                    fmt_bytes(requirements.size),
+                    fmt_bytes(dl_avail),
+                ))
+                .into())
+            }
+        }
     }
 
     /// Fill a buffer with the repeated byte `byte` (0x00 = zero-init, 0xFF = poison). Host-visible

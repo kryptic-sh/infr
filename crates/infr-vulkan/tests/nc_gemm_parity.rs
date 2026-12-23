@@ -461,7 +461,10 @@ fn nc_fma_gemm_parity_and_determinism() {
 /// twin over the direct tile. Three identical dispatches must agree bit for bit, the padded row
 /// range must cover the whole write, and every element must match a host f32 dot of the dequantized
 /// weight.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one config of the sweep, spelled out at each call"
+)]
 fn run_kq_fma(
     be: &VulkanBackend,
     dt: DType,

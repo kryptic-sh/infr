@@ -55,6 +55,13 @@ pub enum Store {
 
 /// One kernel family and what is claimed about it.
 #[derive(Debug)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "what a row claims is read by the tests that hold the table to it"
+    )
+)]
 pub struct Row {
     /// The build output stems this row covers.
     pub stems: &'static [Stem],

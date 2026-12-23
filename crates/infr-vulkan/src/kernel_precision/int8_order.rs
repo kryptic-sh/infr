@@ -431,7 +431,10 @@ impl Tally {
     /// Score `got` (`rows × OUTS`) against the quantized rows `q` and the weight `w`, decoded
     /// from `w_bytes`, in `order` and every other candidate, the filed term in `form`, `residual`
     /// added after the sum.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one run's order, operands and output, which only this scores"
+    )]
     fn add(
         &mut self,
         order: Int8Order,

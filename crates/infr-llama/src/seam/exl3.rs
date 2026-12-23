@@ -1,7 +1,7 @@
 //! EXL3 weights on the CPU and Vulkan backends: each linear is dequantized once at load into the
-//! dense weight the backend runs natively, as `wload` does for BitNet `I2S` (plan 31 S7c, S7d-1),
-//! or, on a backend whose mode is [`Exl3Weights::Native`], stays a packed trellis between the
-//! rotations the graph applies around it (plan 31 S7d-3).
+//! dense weight the backend runs natively, as `wload` does for BitNet `I2S`, or, on a backend
+//! whose mode is [`Exl3Weights::Native`], stays a packed trellis between the rotations the graph
+//! applies around it.
 //!
 //! The dense weight is the full `W = diag(suh) · H · W_hat · H · diag(svh)` of
 //! [`infr_gguf::exl3::dequant_exl3`]. Production backends round it to F16, which is the precision
@@ -9,7 +9,7 @@
 //! against keeps the f32 `W` whole, so the reference carries none of the F16 weight's rounding.
 //! It costs `16 / K` times the packed trellis in memory for F16 and twice that for F32 (the
 //! packed bytes stay mapped beside it); the native mode removes that cost. Metal refuses an EXL3
-//! model until S7e.
+//! model.
 
 use crate::seam::wshape::expected_weight_shape;
 use crate::Config;
@@ -56,7 +56,7 @@ fn refuse_unsupported(
         ),
         Some(name) if mode == Exl3Weights::Refused => bail!(
             "the model is EXL3 (e.g. '{name}'), and EXL3 on the {backend} backend is not \
-             implemented yet (plan 31 S7e); run it on the CPU or Vulkan backend"
+             implemented yet; run it on the CPU or Vulkan backend"
         ),
         _ => Ok(()),
     }
@@ -105,7 +105,7 @@ fn refuse_unrotated<'a>(
     match names.find(|n| !rotated_projection(n)) {
         Some(name) => bail!(
             "EXL3 weight {name} is not an attention or feed-forward projection of a dense \
-             transformer, the only linears the native Vulkan path rotates around (plan 31 S7d-3); \
+             transformer, the only linears the native Vulkan path rotates around; \
              run this model on the CPU backend, or set `exl3.native` to false to run its dense \
              F16 weights"
         ),
@@ -262,7 +262,7 @@ fn refuse_padded<'a>(
             bail!(
                 "EXL3 weight {name} is stored at {stored:?} for a real shape of {real:?}: \
                  ExLlamaV3 padded it to a multiple of {HADAMARD_BLOCK}, which the GPU backends \
-                 do not run (plan 31 S7d); run this model on the CPU backend"
+                 do not run; run this model on the CPU backend"
             );
         }
     }
@@ -369,7 +369,9 @@ mod tests {
             .expect_err("a backend with no EXL3 mode must refuse")
             .to_string();
         assert!(
-            why.contains("metal") && why.contains("blk.0.attn_q.weight") && why.contains("S7e"),
+            why.contains("metal")
+                && why.contains("blk.0.attn_q.weight")
+                && why.contains("CPU or Vulkan"),
             "{why}"
         );
         assert!(refuse_unsupported("metal", Exl3Weights::Refused, &BTreeMap::new()).is_ok());
@@ -386,7 +388,7 @@ mod tests {
                 why.contains(wrapper)
                     && why.contains("multi-GPU")
                     && why.contains("single Vulkan device")
-                    && !why.contains("S7e"),
+                    && !why.contains("CPU or Vulkan"),
                 "{why}"
             );
         }

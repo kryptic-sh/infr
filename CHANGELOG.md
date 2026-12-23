@@ -304,6 +304,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Errors of `infr` from the model hub and from Vulkan keep their cause.** They
   name the step that failed and then what caused it, where they were the cause
   alone.
+- **The errors that refuse an EXL3 model no longer name internal plan items.**
+  They say what is not supported and what to run it on instead.
 - **A model that fails to load names the file once, and its message no longer
   starts with `loader: `.** The name stands in front, except that
   `unsupported: ` precedes it and a failed read of a streamed weight names the

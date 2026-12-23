@@ -208,7 +208,7 @@ pub use mapped::{release_mapped, resident_bytes};
 ///
 /// `libc` deprecated `mach_host_self` (only that one — `host_statistics64` and `vm_page_size` are
 /// current) in favour of the `mach2` crate, which would be a new dependency for one Mach trap that
-/// is not going anywhere. The allow is scoped to the single call rather than the module so a
+/// is not going anywhere. The expectation is scoped to the single call rather than the module so a
 /// future deprecation elsewhere still surfaces.
 #[cfg(target_os = "macos")]
 fn macos_vm_statistics64() -> Option<libc::vm_statistics64> {
@@ -218,7 +218,10 @@ fn macos_vm_statistics64() -> Option<libc::vm_statistics64> {
     let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
     // SAFETY: a Mach trap taking no arguments; the send right it returns is valid for the life of
     // the process and needs no release.
-    #[allow(deprecated)]
+    #[expect(
+        deprecated,
+        reason = "`libc` points to the `mach2` crate, a new dependency for one Mach trap"
+    )]
     let host = unsafe { libc::mach_host_self() };
     // SAFETY: `stats` is sized for exactly `HOST_VM_INFO64_COUNT` `natural_t`s, and `count` holds
     // that number, which bounds what `host_statistics64` writes for the `HOST_VM_INFO64` flavor.

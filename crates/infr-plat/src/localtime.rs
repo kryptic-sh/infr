@@ -148,7 +148,10 @@ impl LocalTm {
         };
         // The C library's `time_t`, by inference from the call below: `i64` on the 64-bit targets
         // and narrower on some 32-bit ones, where this conversion is the range check.
-        #[allow(clippy::useless_conversion)]
+        #[allow(
+            clippy::useless_conversion,
+            reason = "fires only where `time_t` is `i64`; elsewhere the conversion is the range check"
+        )]
         let time = secs
             .and_then(|secs| secs.try_into().ok())
             .ok_or(StrftimeError::Time)?;

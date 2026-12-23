@@ -102,7 +102,7 @@ fn kernel_speed_by_tier() {
     let q8s: Vec<Q8> = x.iter().map(|r| quantize_q8(r)).collect();
     for case in CASES {
         let (name, dt, batch) = case;
-        let w = crate::test_util::synth_weights(dt, ROWS, IN_F, 0xbe7c, &[(1.0, 1.0)]);
+        let w = crate::synth::synth_weights(dt, ROWS, IN_F, 0xbe7c, &[(1.0, 1.0)]);
         let bpr = w.len() / ROWS;
         let acts = if batch { BATCH } else { 1 };
         let mut out = vec![0f32; ROWS * acts];

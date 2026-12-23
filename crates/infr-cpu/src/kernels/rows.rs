@@ -347,7 +347,7 @@ mod tests {
     use super::*;
     use crate::quant::{quantize_q8, quantize_q8_32};
     use crate::simd::{with_tier, SimdTier};
-    use crate::test_util::{spiky_row, synth_weights};
+    use crate::synth::{spiky_row, synth_weights};
     use infr_core::tensor::DType;
 
     /// The token blockings each kernel runs under: whole runs of each size, and one irregular cut.

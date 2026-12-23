@@ -532,7 +532,7 @@ fn grid(dh: f32, c: &[(u8, i8)], (w, dls): (Vec<i8>, Vec<f32>), deltas: Option<&
 mod tests {
     use super::*;
     use crate::quant::quantize_q8;
-    use crate::test_util::{synth_weights, Q8_DTYPES};
+    use crate::synth::{synth_weights, Q8_DTYPES};
 
     /// Microbenchmark: ns per weight row of a [`HiBatch`] table chunk's fill and of one hot row's
     /// evaluation from it, single-threaded, Q6_K weights 6144 wide, one activation row with two

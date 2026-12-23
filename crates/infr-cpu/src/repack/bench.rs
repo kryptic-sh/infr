@@ -58,7 +58,7 @@ impl Case {
     fn new(q6: bool, nb: usize, tokens: usize) -> Self {
         let in_f = nb * 256;
         let dt = if q6 { DType::Q6K } else { DType::Q4K };
-        let w = crate::test_util::synth_weights(dt, 8, in_f, 0x5e4b, &[(1.0, 1.0), (0.5, 2.0)]);
+        let w = crate::synth::synth_weights(dt, 8, in_f, 0x5e4b, &[(1.0, 1.0), (0.5, 2.0)]);
         let bpr = w.len() / 8;
         let rows = std::array::from_fn(|i| &w[i * bpr..(i + 1) * bpr]);
         let mut q4k = Q4kPackGroup::default();

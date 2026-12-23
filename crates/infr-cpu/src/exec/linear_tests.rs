@@ -1,6 +1,6 @@
 use super::*;
 use crate::kernels::{vec_dot_q4k, vec_dot_q5k, vec_dot_q6k};
-use crate::test_util::det_quant_rows;
+use crate::synth::det_quant_rows;
 use crate::tests::f32_bytes;
 use infr_core::tensor::TensorDesc;
 
@@ -121,11 +121,11 @@ fn run_linear_on(
 /// tiles and packed GEMM with their row-major and o-major adds) gives, on every element, the
 /// one-row dense kernel plus the sparse part dotted the way it was before the fast sparse dot
 /// (`vec_dot_hi_reference`), for every format that takes `Q8` activations, at 1, 2, 5 and 19
-/// rows, on rows of every spike pattern (`test_util::spike_patterns`) and some with none.
+/// rows, on rows of every spike pattern (`synth::spike_patterns`) and some with none.
 #[test]
 fn linear_routes_add_the_reference_sparse_dot_bitwise() {
     use crate::kernels::{vec_dot_hi_reference, vec_dot_q8_any};
-    use crate::test_util::{spiky_row, synth_weights, Q8_DTYPES};
+    use crate::synth::{spiky_row, synth_weights, Q8_DTYPES};
     let (in_f, out_f) = (768usize, 19usize);
     let row = |r: usize| -> Vec<f32> {
         if r % 4 == 3 {
@@ -278,7 +278,7 @@ fn decodes_once(dt: DType, in_f: usize, out_f: usize, m: usize, per_row: bool) -
 /// full group.
 #[test]
 fn linear_prefill_is_bit_identical_under_every_blocking() {
-    use crate::test_util::{spiky_row, synth_weights, Q8_DTYPES};
+    use crate::synth::{spiky_row, synth_weights, Q8_DTYPES};
     let out_f = 37usize;
     let blockings: [(Option<usize>, Option<usize>, Option<usize>); 11] = [
         (Some(3), Some(2), Some(13)),

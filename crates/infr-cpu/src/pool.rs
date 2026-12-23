@@ -769,7 +769,7 @@ mod tests {
     // instead of stalling the run, and builds its pool with `PANIC_THREADS` threads so it has
     // workers under miri too, which reports one CPU.
 
-    use crate::test_util::{panic_of, within};
+    use crate::watchdog::{panic_of, within};
 
     const PANIC_THREADS: usize = 4;
 

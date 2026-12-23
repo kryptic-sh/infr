@@ -1,4 +1,3 @@
-#![allow(clippy::needless_range_loop)]
 use super::*;
 use crate::dequant::dequant_block;
 
@@ -141,11 +140,10 @@ fn q2k_single_block() {
         y[0]
     );
     // All elements in first sub-block same q2=1 → same y
-    for i in 0..16 {
+    for (i, v) in y[..16].iter().enumerate() {
         assert!(
-            (y[i] - (-1.0)).abs() < 1e-4,
-            "q2k y[{i}] expected -1.0, got {}",
-            y[i]
+            (v - (-1.0)).abs() < 1e-4,
+            "q2k y[{i}] expected -1.0, got {v}"
         );
     }
     // Second sub-block (16..32): same scales, qs=0x55, q2=(0x55>>2)&3=(0x15)&3=1
@@ -219,11 +217,10 @@ fn q3k_single_block() {
         y[0]
     );
     // All elements should be 128.0 (same scale, q3u=0 everywhere)
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - 128.0).abs() < 1e-3,
-            "q3k y[{i}] expected 128.0, got {}",
-            y[i]
+            (v - 128.0).abs() < 1e-3,
+            "q3k y[{i}] expected 128.0, got {v}"
         );
     }
 }

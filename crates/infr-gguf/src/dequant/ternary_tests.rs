@@ -11,11 +11,10 @@ fn tq1_0_single_block() {
     block[52..54].copy_from_slice(&d_bytes);
     let y = dequant_codebook(infr_core::DType::Tq1_0, &block);
     assert_eq!(y.len(), 256);
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - (-1.0)).abs() < 1e-4,
-            "tq1_0 y[{i}] expected -1.0, got {}",
-            y[i]
+            (v - (-1.0)).abs() < 1e-4,
+            "tq1_0 y[{i}] expected -1.0, got {v}"
         );
     }
 }
@@ -31,11 +30,10 @@ fn tq2_0_single_block() {
     block[64..66].copy_from_slice(&d_bytes);
     let y = dequant_codebook(infr_core::DType::Tq2_0, &block);
     assert_eq!(y.len(), 256);
-    for i in 0..256 {
+    for (i, v) in y.iter().enumerate() {
         assert!(
-            (y[i] - (-1.0)).abs() < 1e-4,
-            "tq2_0 y[{i}] expected -1.0, got {}",
-            y[i]
+            (v - (-1.0)).abs() < 1e-4,
+            "tq2_0 y[{i}] expected -1.0, got {v}"
         );
     }
 }
@@ -61,11 +59,10 @@ fn q2_0_single_block() {
             y[i]
         );
     }
-    for i in 4..64 {
+    for (i, v) in y.iter().enumerate().skip(4) {
         assert!(
-            (y[i] - (-0.5)).abs() < 1e-4,
-            "q2_0 y[{i}] expected -0.5, got {}",
-            y[i]
+            (v - (-0.5)).abs() < 1e-4,
+            "q2_0 y[{i}] expected -0.5, got {v}"
         );
     }
 }

@@ -1,4 +1,3 @@
-#![allow(clippy::needless_range_loop)]
 use crate::dequant::dequant_codebook;
 
 // ── MXFP4 ───────────────────────────────────────────────────────────────────
@@ -24,8 +23,8 @@ fn mxfp4_single_block() {
         y[16]
     );
     // rest of qs=0 → x0=x1=0 → y=0.0
-    for i in 1..16 {
-        assert!(y[i].abs() < 1e-5, "mxfp4 y[{i}] expected 0.0, got {}", y[i]);
+    for (i, v) in y[..16].iter().enumerate().skip(1) {
+        assert!(v.abs() < 1e-5, "mxfp4 y[{i}] expected 0.0, got {v}");
     }
 }
 
@@ -38,7 +37,7 @@ fn nvfp4_single_block() {
     let block = vec![0u8; 36];
     let y = dequant_codebook(infr_core::DType::Nvfp4, &block);
     assert_eq!(y.len(), 64);
-    for i in 0..64 {
-        assert!(y[i].abs() < 1e-5, "nvfp4 y[{i}] expected 0.0, got {}", y[i]);
+    for (i, v) in y.iter().enumerate() {
+        assert!(v.abs() < 1e-5, "nvfp4 y[{i}] expected 0.0, got {v}");
     }
 }

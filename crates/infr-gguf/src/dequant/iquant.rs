@@ -1,5 +1,4 @@
 //! The IQ codebook quants (IQ1 to IQ4): their offset, codebook and grid expansions.
-#![allow(clippy::needless_range_loop)]
 use super::rdf16;
 use infr_core::decode_spec::block_layout;
 use infr_core::DType;
@@ -49,6 +48,10 @@ fn iq1_delta(negative: bool) -> f32 {
 /// `dl`, and write into `out[..8]`.
 #[inline]
 fn apply_delta(out: &mut [f32], grid: u64, delta: f32, dl: f32) {
+    #[expect(
+        clippy::needless_range_loop,
+        reason = "the lane picks both the output slot and its byte of `grid`"
+    )]
     for j in 0..8 {
         let gv = ((grid >> (8 * j)) & 0xFF) as i8 as f32;
         out[j] = dl * (gv + delta);
@@ -151,6 +154,10 @@ pub(super) fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
             let scale_mag = aux1 >> 28;
             let db = d * (0.5 + scale_mag as f32) * 0.25;
             let aux0_bytes = aux0.to_le_bytes();
+            #[expect(
+                clippy::needless_range_loop,
+                reason = "the lane picks both its grid index byte and its 7-bit field of `aux1`"
+            )]
             for l in 0..4usize {
                 let grid_idx = aux0_bytes[l] as usize;
                 let sign_idx = ((aux1 >> (7 * l)) & 127) as usize;
@@ -188,6 +195,10 @@ pub(super) fn dequant_iq2_xs(bytes: &[u8]) -> Vec<f32> {
         let scales = &blk[66..74];
         let base = b * qpb;
         let mut outoff = 0usize;
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "the sub-block index picks both its scale byte and its words of `qs_raw`"
+        )]
         for ib32 in 0..8usize {
             let sc = scales[ib32];
             let db0 = d * (0.5 + (sc & 0xf) as f32) * 0.25;
@@ -324,9 +335,9 @@ pub(super) fn dequant_iq3_s(bytes: &[u8]) -> Vec<f32> {
         let mut signs_off = 0usize;
         let mut qh_off = 0usize;
         // outer loop: ib32 steps 0,2,4,6 → 4 pairs
-        for pair in 0..4usize {
-            let db1 = d * (1.0 + 2.0 * (scales[pair] & 0xf) as f32);
-            let db2 = d * (1.0 + 2.0 * (scales[pair] >> 4) as f32);
+        for &scale in scales {
+            let db1 = d * (1.0 + 2.0 * (scale & 0xf) as f32);
+            let db2 = d * (1.0 + 2.0 * (scale >> 4) as f32);
             // two groups of 32 elements: qh[qh_off] with db1, then qh[qh_off + 1] with db2
             for (half, db) in [db1, db2].into_iter().enumerate() {
                 let qh = qh_arr[qh_off + half];

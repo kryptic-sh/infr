@@ -357,7 +357,9 @@ pub(crate) fn vec_dot_q2_0_batch<const CAP: bool, const QK: usize>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAP>() {
-            // SAFETY: features detected at runtime; pointer bounds checked by slice indexing.
+            // SAFETY (every arm): the check licenses the tier, and each kernel runs
+            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
+            // `out` are long enough.
             return unsafe { vec_dot_q2_0_batch_vnni::<QK>(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAP>() {

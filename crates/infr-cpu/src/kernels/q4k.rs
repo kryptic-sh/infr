@@ -17,7 +17,11 @@ pub(crate) fn vec_dot_q4k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAP>() {
-            // SAFETY: avx512bw detected at runtime; pointer bounds checked by slice indexing.
+            // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
+            // the activation's codes as range-checked sub-slices of their exact sizes, and loads
+            // inside them at offsets the block layout fixes (the load helpers assert each in debug
+            // builds). The AVX-512 kernel also loads `q8.bsums` from the whole array, unchecked
+            // in release: the `assert!`s at its top bound those loads.
             return unsafe { vec_dot_q4k_avx512bw(row, q8, in_f) };
         }
         if crate::simd::avx2::<CAP>() {
@@ -143,7 +147,8 @@ pub(super) fn k4_all(scales: &[u8]) -> (u64, u64) {
 }
 
 /// AVX-512BW kernel for `vec_dot_q4k`: two sub-blocks per step, with the scales folded into the
-/// widening multiply so a super-block costs one horizontal sum instead of one per sub-block.
+/// widening multiply, so a super-block costs two horizontal sums (the scaled dots and the
+/// activation-sum term) and none per sub-block.
 ///
 /// Per step the 32-byte nibble chunk serving sub-blocks `2k` (low nibbles) and `2k + 1` (high)
 /// becomes one zmm against the 64 contiguous Q8 bytes; `maddubs` gives i16 pair sums (at most
@@ -151,8 +156,7 @@ pub(super) fn k4_all(scales: &[u8]) -> (u64, u64) {
 /// them to i32 already scaled. So the accumulator holds `Σ sc·iprod` lane-split, and one
 /// `reduce_add` per super-block gives `sd` — integers, exact in any order, so the f32 expression
 /// and with it the result are the scalar kernel's bit for bit. Decode streams every weight row
-/// through this once per token, which is why the per-sub-block horizontal sums this replaced
-/// mattered (measured in the CHANGELOG).
+/// through this once per token, which is why it takes no horizontal sum per sub-block.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -163,6 +167,7 @@ pub(super) unsafe fn vec_dot_q4k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
         row.len() >= nb * Q4K_BYTES,
         "vec_dot_q4k: row shorter than {nb} blocks"
     );
+    // `vec_dot_q4k`'s `unsafe` call relies on these: `q8.bsums` is loaded from the whole array.
     assert!(q8.qs.len() >= nb * Q4K_QK && q8.bsums.len() >= nb * 8 && q8.d.len() >= nb);
     let mut sumf = 0f32;
     let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);

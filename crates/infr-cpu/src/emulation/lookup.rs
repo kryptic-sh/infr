@@ -118,9 +118,9 @@ impl Emulation {
     }
 
     /// How a lone router (`Op::MoeRoute`) at `index` of `graph`, in its forward numbered
-    /// `forward` in `phase`, is emulated: on a uniform table it takes [`Part::Router`] (matching
-    /// `Op::MoeFfn`'s router and plan 23 S5i's router contract); on a precision-report table it
-    /// reads the op's filed [`Part::Whole`] row.
+    /// `forward` in `phase`, is emulated: on a uniform table it takes [`Part::Router`] (as
+    /// `Op::MoeFfn`'s router does, so the two routers are emulated alike); on a precision-report
+    /// table it reads the op's filed [`Part::Whole`] row.
     pub(crate) fn router(
         &self,
         phase: Phase,

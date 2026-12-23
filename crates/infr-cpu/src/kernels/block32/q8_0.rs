@@ -73,10 +73,9 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_vnni(
 /// already encodes it, see `dequant_block`'s Q8_0 case), so `Σy·x = d_w·Σ(qw·x) ≈ d_w·d8·Σ(qw·q8)`.
 /// The weight row's per-block `d_w` is read once, then dotted against every one of the `count` token
 /// activations — same amortization as the other `_batch` kernels, just without an f32 intermediate.
-/// Dispatches to the best SIMD path available at runtime (avx512bw → avx2 → scalar) — this is
-/// DiffusionGemma's `down` projection kernel (`n_ff_exp=704` isn't a multiple of 256, so it can't use
-/// the K-quant/Q8_0-256 batch path), previously the single largest scalar hot loop in the MoE
-/// arm (measured via `prof.prof_ops`'s per-stage MoeFfn breakdown).
+/// Dispatches to the best SIMD path the CPU has (AVX-512 VNNI → AVX-512BW → AVX2 → scalar). It
+/// serves a Q8_0 weight whose `in_f` is a multiple of 32 but not of 256, in a dense Linear or a
+/// routed-expert part, which the 256-element activation's batch kernels cannot take.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
     row: &[u8],
@@ -87,7 +86,7 @@ pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
     // Native 32-block weight: `nb = in_f / 32` covers the whole row only when 32-aligned. This
     // guard is the 32-block sibling of the `in_f % 256` asserts on the K-quant kernels — it turns
     // a mis-route (e.g. a non-32-multiple `in_f`, or a wrongly-dispatched dtype) into a loud debug
-    // panic instead of a silent truncated dot (the Q8_0-on-256-block bug class).
+    // panic instead of a silent truncated dot.
     debug_assert_eq!(
         in_f % Q8_0_QK,
         0,
@@ -96,11 +95,12 @@ pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAP>() {
-            // SAFETY: features detected at runtime; pointer bounds checked by slice indexing.
+            // SAFETY (every arm): the check licenses the tier, and each kernel runs
+            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
+            // `out` are long enough.
             return unsafe { vec_dot_q8_0_32_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx512::<CAP>() {
-            // SAFETY: avx512bw detected at runtime; pointer bounds checked by slice indexing.
             return unsafe { vec_dot_q8_0_32_batch_avx512bw(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAP>() {
@@ -111,7 +111,7 @@ pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
 }
 
 /// Scalar fallback for `vec_dot_q8_0_32_batch`; also used on non-x86 targets, and the exactness
-/// oracle the SIMD kernels below are tested against.
+/// oracle the SIMD kernels of this module are tested against.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(in crate::kernels) fn vec_dot_q8_0_32_batch_scalar(
     row: &[u8],
@@ -187,8 +187,8 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_avx2(
 
 /// AVX-512BW kernel for `vec_dot_q8_0_32_batch`: TWO native 32-element blocks per iteration (64
 /// elems / zmm), mirroring `vec_dot_q8_0_avx512bw`'s pairing trick — sign trick applied at ymm level,
-/// then packed into a zmm for one `maddubs512 → madd512` pass. `nb` is even for every shape this
-/// crate has seen (e.g. DiffusionGemma's 22), but an odd tail block is handled scalarly for safety.
+/// then packed into a zmm for one `maddubs512 → madd512` pass. An odd tail block takes one 256-bit
+/// step of its own.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

@@ -24,7 +24,9 @@ pub(crate) fn vec_dot_iq4nl_32_batch<const CAP: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAP>() {
-            // SAFETY: features detected at runtime; pointer bounds checked by slice indexing.
+            // SAFETY (every arm): the check licenses the tier, and each kernel runs
+            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
+            // `out` are long enough.
             return unsafe { vec_dot_iq4nl_32_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAP>() {
@@ -236,7 +238,9 @@ pub(crate) fn vec_dot_mxfp4_32_batch<const CAP: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAP>() {
-            // SAFETY: features detected at runtime; pointer bounds checked by slice indexing.
+            // SAFETY (every arm): the check licenses the tier, and each kernel runs
+            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
+            // `out` are long enough.
             return unsafe { vec_dot_mxfp4_32_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAP>() {
@@ -452,7 +456,9 @@ pub(crate) fn vec_dot_nvfp4_batch<const CAP: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAP>() {
-            // SAFETY: features detected at runtime; pointer bounds checked by slice indexing.
+            // SAFETY (every arm): the check licenses the tier, and each kernel runs
+            // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
+            // `out` are long enough.
             return unsafe { vec_dot_nvfp4_batch_vnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAP>() {

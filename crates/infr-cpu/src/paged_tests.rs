@@ -362,11 +362,11 @@ fn experts_never_evict_whole_weights() {
     }
 }
 
-/// **The kept share comes from the pool the planner built.** With V4-Flash's expert banks
-/// (43 layers of three, 256 experts of 2 752 512 bytes) planned for the 1904 expert slots its
-/// 12 GB arena got, every layer keeps the full share and the kept sets of all layers fit beside
-/// one op's pins; at the floor (one layer's experts) nothing is kept; in between, the share
-/// shrinks so the kept sets still fit.
+/// **The kept share comes from the pool the planner built.** With expert banks of V4-Flash's
+/// shape (43 layers of three, 256 experts of 2 752 512 bytes) planned for 1904 expert slots,
+/// every layer keeps the full share and the kept sets of all layers fit beside one op's pins;
+/// at the floor (one layer's experts) nothing is kept; in between, the share shrinks so the kept
+/// sets still fit.
 #[test]
 fn the_done_keep_share_fits_the_planned_pool() {
     let (n_expert, eb, layers) = (256usize, 2_752_512usize, 43usize);

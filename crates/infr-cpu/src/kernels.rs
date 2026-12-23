@@ -1,6 +1,9 @@
-//! Per-format vec-dot kernels (scalar/AVX2/AVX-512 + dispatchers): Q4_K, Q6_K, Q8_0, Q5_K
-//! single-row and batch families, the Q8_0_32/Q5_0_32 native-block family, and the plain
-//! f32/f16/bf16 dots + gated-FFN activation.
+//! Per-format vec-dot kernels (scalar, SIMD tiers and dispatchers), a module per format family:
+//! the K-quants (Q2_K to Q6_K), Q8_0 and IQ4_XS over the 256-element activation; the
+//! native-32-block batch kernels of Q4_0, Q4_1, Q5_0, Q5_1 and Q8_0 (`block32`); IQ1 to IQ3
+//! (`iquant`); the ternary and 1/2-bit formats (`ternary`); IQ4_NL, MXFP4 and NVFP4 (`fp4`); the
+//! sparse part (`hi`); and the plain f32/f16/bf16 dots (`dots`). This file holds what they share,
+//! and the gated-FFN activation.
 //!
 //! Every tier of a family computes the scalar kernel's value bit for bit (the rule is in
 //! `crate::simd`, and `kernels/tier_tests.rs` enforces it at every tier the host has). On aarch64
@@ -160,35 +163,30 @@ const NVFP4_D: usize = scale_offset(DType::Nvfp4, ScaleRole::D);
 
 /// Load the 32 bytes starting at ELEMENT offset `off` of `s` into a ymm register.
 ///
-/// WHY THIS EXISTS. Every wide load in these kernels used to be written inline as
-/// `_mm256_loadu_si256(s[off..].as_ptr() as *const __m256i)`, and the runtime dispatchers above
-/// them carry the comment "pointer bounds checked by slice indexing". Only half of that is true.
-/// The feature half is real — the `crate::simd` tier check gates the call. The bounds half is FALSE:
-/// `s[off..]` is a `RangeFrom` index, so it panics only when the START of the load is out of
-/// bounds. It says nothing whatsoever about the 32 bytes the intrinsic then reads past that point.
-/// The slice type is erased into a raw pointer one token later, and from there the load width is
-/// invisible to the compiler.
+/// WHY THIS EXISTS. An inline `_mm256_loadu_si256(s[off..].as_ptr() as *const __m256i)` looks
+/// bounds checked and is not: `s[off..]` is a `RangeFrom` index, so it panics only when the START
+/// of the load is out of bounds. It says nothing whatsoever about the 32 bytes the intrinsic then
+/// reads past that point. The slice type is erased into a raw pointer one token later, and from
+/// there the load width is invisible to the compiler.
 ///
-/// The loads are all in bounds today, but only because the block geometry happens to work out
-/// exactly, with ZERO slack. Q6_K is the sharpest example: its `qh` sub-slice is exactly 64 bytes,
-/// and the `half == 1` load reads `qh[32..]` — precisely the last 32 bytes, not one to spare. Any
-/// future change to a block layout (a header field added, a sub-block count changed, a format
-/// packed differently) turns that into a read of the NEXT block's bytes, which produces silently
-/// wrong dot products with no crash and no test failure outside the parity suite; or, on the last
-/// block of a tensor backed by an mmap, a read past the mapping and a SIGSEGV. Nothing in the old
-/// expression could catch either case.
+/// The loads are in bounds only because the block geometry works out exactly, with ZERO slack.
+/// Q6_K is the sharpest example: its `qh` sub-slice is exactly 64 bytes, and the `half == 1` load
+/// reads `qh[32..]` — precisely the last 32 bytes, not one to spare. A change to a block layout
+/// (a header field added, a sub-block count changed, a format packed differently) turns that into
+/// a read of the NEXT block's bytes, which produces silently wrong dot products with no crash and
+/// no test failure outside the parity suite; or, on the last block of a tensor backed by an mmap,
+/// a read past the mapping and a SIGSEGV. The bare expression catches neither case.
 ///
 /// Routing every load through this helper makes the geometry a CHECKED invariant instead of an
 /// unwritten one: the `debug_assert!` fires in debug and test builds — which is where the whole
 /// per-format kernel parity suite runs — the moment a load would read past the end of the slice it
-/// was handed, and it compiles to nothing in release. The `s[off..]` indexing is deliberately kept
-/// verbatim rather than replaced with `add(off)`, so the release-mode start-of-load bounds check,
-/// and therefore the emitted code, is byte-for-byte what it was before this helper existed.
+/// was handed, and it compiles to nothing in release. The load indexes `s[off..]` rather than
+/// using `add(off)`, so a release build keeps the start-of-load bounds check.
 ///
-/// `off` counts ELEMENTS of `T`, exactly matching the index that was already written at the call
-/// site, so no call site had to change its arithmetic. The width check is done in bytes because
-/// the bases in these kernels are not all `&[u8]`: activations are `&[i8]` and Q6_K's per-16
-/// sub-block sums are `&[i32]`, where 32 bytes is 32 elements and 8 elements respectively.
+/// `off` counts ELEMENTS of `T`, the index a call site slices with. The width check is done in
+/// bytes because the bases in these kernels are not all `&[u8]`: activations are `&[i8]` and
+/// Q6_K's per-16 sub-block sums are `&[i32]`, where 32 bytes is 32 elements and 8 elements
+/// respectively.
 ///
 /// `#[inline]` rather than `#[inline(always)]`: rustc rejects `#[inline(always)]` on a
 /// `#[target_feature]` function outright (rust-lang/rust#145574), and `#[target_feature]` is the

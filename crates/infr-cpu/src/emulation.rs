@@ -1,14 +1,14 @@
-//! Plan 23's emulated reference: which roundings the CPU's reference mode applies, op by op, so
+//! The emulated reference: which roundings the CPU's reference mode applies, op by op, so
 //! that it computes what a GPU run declared it computed (`infr_core::precision`), built from that
 //! run's precision report ([`Emulation::from_report`]). The roundings themselves are
 //! `infr_core::emulate`'s; [`CpuBackend::reference_emulating`](crate::CpuBackend::reference_emulating)
 //! applies them.
 //!
-//! Emulated today: a Linear's activations (rounded to f16 or bf16, or through the GPU's int8
+//! Emulated: a Linear's activations (rounded to f16 or bf16, or through the GPU's int8
 //! quantizer, decoded as its consumers read it) and its weights (rounded to the f16 or bf16
 //! operand a kernel stages them as), for dense Linears, a routed-expert FFN's router and expert
 //! parts and a lone router; a min-carrying weight's term against the quantizer's stored block
-//! sum ([`MinSum::Stored`], added by the Linear and MoE arms); and the rounding of a KV store's
+//! sum ([`MinSum::Stored`], added by the Linear and MoE arms); the rounding of a KV store's
 //! source; and an attention op's Q, K and V (rounded to f16 where the kernel reads them so), its
 //! scores, its probabilities and its online softmax ([`AttnEmu`]). A dense int8 Linear whose
 //! kernels all declared one order ([`ReduceOrder`]) computes its sum in that order, from the
@@ -95,7 +95,7 @@ impl Emulation {
     /// (and every part of a routed-expert FFN) takes the activation quantizer the production
     /// backend feeds that weight's format ([`ActSim::CPU_Q8`], [`ActSim::CPU_Q8_32`]), float weights
     /// stay as they are, and nothing else is rounded. The reference this builds computes what
-    /// production does up to the order of each dot's sum (plan 23 S4); the CPU backend files no
+    /// production does up to the order of each dot's sum; the CPU backend files no
     /// precision report of its own, so this table is where its int8 path declares itself.
     pub fn cpu_production_int8() -> Emulation {
         Self::uniform(
@@ -111,7 +111,7 @@ impl Emulation {
         )
     }
 
-    /// Canonical, device-independent emulation table for a Plan 23 data-type profile
+    /// Canonical, device-independent emulation table for a data-type profile
     /// ([`DataTypeProfile`]).
     pub fn for_profile(profile: DataTypeProfile) -> Emulation {
         profile.emulation()

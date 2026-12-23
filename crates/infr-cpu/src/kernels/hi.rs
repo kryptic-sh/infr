@@ -2,8 +2,8 @@
 //!
 //! A part is a one-block activation that is zero except at one or two indices. Its dot is defined
 //! as the one-row kernel's value on that block (`vec_dot_q8_any` over 256 inputs, the scalar
-//! kernel's bits at every tier), and that is what was computed until this module: a whole
-//! 256-element kernel call per part and weight row. Each function here evaluates the same
+//! kernel's bits at every tier). Computing it that way costs a whole 256-element kernel call per
+//! part and weight row. Each function here evaluates the same
 //! expression the scalar kernel evaluates for one block, reading only the weight elements at the
 //! part's indices, so it gives the same bits:
 //!
@@ -596,8 +596,8 @@ mod tests {
     }
 
     /// Microbenchmark: ns per weight row for the sparse part of one activation row, the fast dot
-    /// against the one-row kernels it replaced (`vec_dot_hi_reference`, uncapped), per format, on
-    /// a 2048-wide row with one split block holding one code and on one with nine codes in five
+    /// against the one-row kernels that define it (`vec_dot_hi_reference`, uncapped), per format,
+    /// on a 2048-wide row with one split block holding one code and on one with nine codes in five
     /// split blocks. Prints; asserts only that both agree and that it timed.
     ///
     /// `cargo test --release -p infr-cpu --lib kernels::hi::tests::microbench -- --ignored

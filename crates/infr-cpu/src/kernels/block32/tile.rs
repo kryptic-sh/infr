@@ -31,7 +31,7 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
     // ── repack: per row, unsigned block bytes; then interleave 8-byte groups across rows ──
     // ilv[b*256 + g*64 + i*8 .. +8] = row i, block b, byte group g.
     let mut d_w: [Vec<f32>; 8] = std::array::from_fn(|_| vec![0f32; nb]);
-    // PERM-ordered per-block f32 weight-scale vector (see the q4k ilv kernel's d_vec).
+    // PERM-ordered per-block f32 weight-scale vector (the lane order of `repack::Q4kPackGroup`).
     let mut d_vec = vec![_mm256_setzero_ps(); nb];
     let mut ilv = vec![0u8; nb * 256];
     {
@@ -134,6 +134,8 @@ pub(crate) fn vec_dot_q32_batch8<const CAP: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAP>() {
+            // SAFETY: the check licenses the tier. The kernel cuts each weight block and activation
+            // block as a range-checked sub-slice of its exact size before loading from it.
             return unsafe { vec_dot_q32_batch8_ilv_vnni(rows, q8s, in_f, outs, q5) };
         }
     }

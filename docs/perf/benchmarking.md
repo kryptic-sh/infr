@@ -297,9 +297,9 @@ no shared code ([how it splits](../internals/dispatch.md)).
 Benches outside the runner, and why they are safe:
 
 - **Through the production seam**: `dispatch_budget_probe.rs`,
-  `work_split_parity.rs`, and `infr bench` (`seam/model.rs::bench_vulkan`,
-  `bench_metal`) go through `execute_static`. `infr compare` shells out to
-  llama-bench.
+  `work_split_parity.rs`, and `infr bench`
+  (`seam/model/vulkan.rs::bench_vulkan`, `seam/model/metal.rs::bench_metal`) go
+  through `execute_static`. `infr compare` shells out to llama-bench.
 - **`tests/bench_support/mod.rs`**, a bounded harness of its own (`time`,
   `submit`, `measure`, `batch_operations`, `Timing`, `Outcome`) that several
   micro-benches share (grep `mod bench_support`). It uses the host clock,

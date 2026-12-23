@@ -8197,7 +8197,8 @@ safetensors with llama.cpp's converter, quantize to Q4_K_M, and write the steps
 and the source revision in `docs/models/deepseek.md`. The V2-Lite file needs the
 absorbed layout (`attn_k_b` and `attn_v_b`, not `attn_kv_b`). Check the free
 disk space first: the unquantized files are large. Then run the tests with both
-variables set.
+variables set. Once they pass on the converted files, delete the downloaded
+originals and any unquantized GGUF made on the way (owner, 2026-12-24).
 
 ### B-DEEPSEEK-SAFETENSORS — load DeepSeek's own safetensors directories (2026-12-24)
 

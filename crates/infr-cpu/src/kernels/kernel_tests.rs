@@ -341,7 +341,7 @@ fn build_q3k_rand(nb: usize, d: f32, seed: u64) -> Vec<u8> {
 // picked the 256-superblock `quantize_q8` activation for a NATIVE 32-block Q8_0 weight, and
 // `quantize_q8`/`vec_dot_q8_0`'s `nb = in_f/256` then silently dropped the sub-256 tail
 // (gemma3-1b's `in_f = 1152 = 4.5×256` → summed only 1024/1152 ≈ 89%). The kernel-direct
-// tests above cannot see a *routing* mistake — only driving the real graph executor can. This
+// tests cannot see a *routing* mistake — only driving the real graph executor can. This
 // test builds a small `Op::Linear` graph per dtype and runs it through the actual
 // `CpuBackend::execute` path at a format-valid but non-256 (or non-super-block) `in_f`, for
 // BOTH the m==1 (single-row) and m>1 (batch) dispatch arms, and checks the output against the

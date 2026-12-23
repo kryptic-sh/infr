@@ -13,7 +13,7 @@ pub(super) use registry::{commit_promotion, Registrations};
 
 // ─── MoE expert-bank paging session: wiring into the execution path ─────────────────
 //
-// [`GpuPager`] in `pager/mod.rs` is the block-agnostic host<->VRAM cache; this module and
+// [`GpuPager`] in `pager.rs` is the block-agnostic host<->VRAM cache; this module and
 // `pager/fill.rs` are the MoE-specific glue: one [`GpuPager`] POOL per (expert role, per-expert
 // byte size) pair, a table mapping a bound weight BUFFER's identity to where its layer's expert
 // bytes live (the mmap'd GGUF or the pool's host tier), and the one persistent staging ring every
@@ -114,7 +114,7 @@ pub(super) struct Pool {
 
 /// One model's whole paged-MoE session: the `(role, slot_bytes)` arena pools + the shared
 /// persistent staging ring their uploads reuse (the bandwidth probe's headline finding — see
-/// `pager/mod.rs`'s module doc and `tests/bandwidth_probe.rs`). Lives on the `VulkanBackend` HANDLE
+/// `pager.rs`'s module doc and `tests/bandwidth_probe.rs`). Lives on the `VulkanBackend` HANDLE
 /// (NOT `VulkanShared` — the session's buffers hold `Arc<VulkanShared>` clones, and parking it on
 /// the shared state made an Arc cycle that leaked the device's whole VRAM footprint until process
 /// exit; see the `moe_pager` field doc in lib.rs) for as long as the backend that loaded the

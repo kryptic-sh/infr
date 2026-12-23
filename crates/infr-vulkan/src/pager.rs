@@ -787,5 +787,5 @@ fn stats_suffix(s: &PagerStats) -> String {
 pub use infr_core::pager::ring_bytes;
 
 #[cfg(test)]
-#[path = "pager_tests.rs"]
+#[path = "pager/pager_tests.rs"]
 mod tests;

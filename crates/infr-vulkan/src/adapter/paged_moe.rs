@@ -61,7 +61,7 @@ fn pooled_usage(
 /// calls here cover the within-segment case a rotation never reaches.
 ///
 /// Only reached from `execute_static`'s loop, and only for a `MoeFfn` whose `gate_exps` buffer is
-/// registered in the backend's `MoePagerSession` (see `pager/mod.rs`'s module doc for why that check —
+/// registered in the backend's `MoePagerSession` (see `pager.rs`'s module doc for why that check —
 /// not a graph-level flag — is the paging signal). Mirrors the resident arms' math exactly
 /// (batched bucket-scatter mmq pipeline / small-m id-GEMV path), including the fused gate_up
 /// shape: a fused `ffn_gate_up_exps` bank (gemma-4 MoE / DiffusionGemma) is registered under

@@ -285,7 +285,7 @@ impl VulkanBackend {
     }
 
     /// Locked access to the paged-MoE session for the adapter's `execute_static` — `pub(crate)`
-    /// (only the adapter reaches into this); see `pager/mod.rs`'s module doc for why this lives
+    /// (only the adapter reaches into this); see `pager.rs`'s module doc for why this lives
     /// outside the `Graph`/`Bindings` seam instead of a per-op flag.
     pub(crate) fn moe_pager(&self) -> &crate::pager::MoePagerCell {
         &self.moe_pager

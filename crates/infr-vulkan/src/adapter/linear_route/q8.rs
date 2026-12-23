@@ -9,14 +9,17 @@ use super::*;
 pub(in crate::adapter) const Q8_TAGS_DECODE: (&str, &str, &str) =
     ("mmv_qa", "mmv_dact", "mmv_sact");
 
-pub(super) const Q8_TAGS_VERIFY: (&str, &str, &str) = ("mmvr_qa", "mmvr_dact", "mmvr_sact");
+pub(in crate::adapter) const Q8_TAGS_VERIFY: (&str, &str, &str) =
+    ("mmvr_qa", "mmvr_dact", "mmvr_sact");
 
-/// The pooled `quant_q8` outputs of one activation matrix, as pool keys (only the `exp_int8`
-/// `kq_warp` arms use [`quant_q8_pooled`] so far; `B-QUANT-Q8-POOLED-REUSE`).
+/// The same for the int8 cooperative-matrix GEMMs, `Q8_0`'s and the K-quants'.
+pub(in crate::adapter) const Q8_TAGS_MMQ: (&str, &str, &str) = ("mmq_qa", "mmq_dact", "mmq_sact");
+
+/// The pooled `quant_q8` outputs of one activation matrix, as pool keys.
 pub(in crate::adapter) struct Q8Act {
     pub(in crate::adapter) qa: (&'static str, usize),
     pub(in crate::adapter) dact: (&'static str, usize),
-    sact: (&'static str, usize),
+    pub(in crate::adapter) sact: (&'static str, usize),
 }
 
 /// Get-or-alloc the three `quant_q8` outputs for `m` rows of `in_f` and, unless `reuse` says the

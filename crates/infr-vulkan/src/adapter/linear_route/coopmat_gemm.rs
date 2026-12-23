@@ -1,5 +1,6 @@
 //! The quantized `Linear`'s coopmat tiled prefill GEMM tier: which kernel, and its recording.
 
+use super::q8::{quant_q8_pooled, Q8Act, Q8_TAGS_MMQ};
 use super::quantized::QuantCall;
 use super::tiled::with_padded_dst;
 use super::*;
@@ -251,18 +252,8 @@ fn i8cm_q8_gemm(
             out_f,
         );
     } else {
-        let nblk = in_f / 32;
-        let qa = pooled(pool, be_, "mmq_qa", m * in_f)?;
-        let dact = pooled(pool, be_, "mmq_dact", m * nblk * 2)?;
-        let sact = pooled(pool, be_, "mmq_sact", m * nblk * 2)?;
-        rec.quant_q8(
-            xb,
-            pool[&qa].as_ref(),
-            pool[&dact].as_ref(),
-            pool[&sact].as_ref(),
-            m,
-            in_f,
-        );
+        let Q8Act { qa, dact, .. } =
+            quant_q8_pooled(rec, pool, be_, xb, m, in_f, Q8_TAGS_MMQ, false)?;
         rec.matmul_i8cm_q8_0(
             pool[&qa].as_ref(),
             pool[&dact].as_ref(),
@@ -302,20 +293,11 @@ fn i8cm_kq_gemm(
     // int8 cooperative-matrix K-quant GEMM (see `i8cm_kq_choice`): quantize
     // the activations to int8 per 32-block once, then integer WMMA on the
     // raw weight blocks.
-    let nblk = in_f / 32;
-    let qa = pooled(pool, be_, "mmq_qa", m * in_f)?;
-    let dact = pooled(pool, be_, "mmq_dact", m * nblk * 2)?;
-    let sact = pooled(pool, be_, "mmq_sact", m * nblk * 2)?;
-    if memo_prev != Some((*x, m, in_f, "mmq")) {
+    let reuse = memo_prev == Some((*x, m, in_f, "mmq"));
+    let Q8Act { qa, dact, sact } =
+        quant_q8_pooled(rec, pool, be_, xb, m, in_f, Q8_TAGS_MMQ, reuse)?;
+    if !reuse {
         be_.note_i8cm_kq(crate::I8cmKqEvent::QuantPass);
-        rec.quant_q8(
-            xb,
-            pool[&qa].as_ref(),
-            pool[&dact].as_ref(),
-            pool[&sact].as_ref(),
-            m,
-            in_f,
-        );
     }
     *mmv_memo = Some((*x, m, in_f, "mmq"));
     rec.matmul_i8cm_kq(

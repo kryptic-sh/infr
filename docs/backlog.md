@@ -14632,17 +14632,6 @@ rediscover them
   (`raphael-radv-ddr5-6000-64gb`, the Linux box), or on the 32 GB one with
   weight streaming.
 
-### B-QUANT-Q8-POOLED-REUSE — hand-rolled pooled `quant_q8` blocks (2026-12-21)
-
-`quant_q8_pooled` in `crates/infr-vulkan/src/adapter/linear_route/q8.rs`
-allocates the pooled `qa`/`dact`/`sact` buffers and records `quant_q8`; only the
-`exp_int8` `kq_warp` arms use it. The same hand-written block is in the q2_warp
-decode arm and the `mmv_mrow` and plain `mmv` tiers of `fused_add_gemv`
-(`adapter/lower/linear.rs`), and in `quant_linear`: the q2_warp decode and
-verify arms, the `mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the two
-`mmv` tiers at its end. Moving them onto the helper removes the drift risk of
-copies; it is a pure move, to land apart from any behaviour change.
-
 ### B-MMV-HOST-REF-GAPS — small errors the Q2_K/Q3_K host test misses (2026-12-23)
 
 **Tag:** vulkan · tests · **Kind:** accepted for now (owner, 2026-12-23), to

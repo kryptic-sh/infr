@@ -239,18 +239,8 @@ fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()
             return Ok(());
         }
         if let Some(Q2Warp::Decode(mode)) = q2_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
-            let nblk = in_f / 32;
-            let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-            let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-            let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-            rec.quant_q8(
-                xb,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
-                pool[&sact].as_ref(),
-                1,
-                in_f,
-            );
+            let Q8Act { qa, dact, .. } =
+                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
             let arena_addr = w.device_addr().expect(
                 "resident-BDA weight: linear_mmv_q2_warp_mode_at requires a u64 BDA \
                      device address",
@@ -298,18 +288,8 @@ fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()
                 rec.linear_mmv_mrow_fuseq(dt, w, 0, xb, Some(rr), yf, 1, in_f, out_f);
                 return Ok(());
             }
-            let nblk = in_f / 32;
-            let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-            let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-            let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-            rec.quant_q8(
-                xb,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
-                pool[&sact].as_ref(),
-                1,
-                in_f,
-            );
+            let Q8Act { qa, dact, sact } =
+                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
             // Decode (m=1) dispatches the SAME kernel/reduction as the m>=3 verify
             // tier (`linear_mmv_mrow`, rows=1) — see `mmv_mw_choice`'s doc. This is
             // the fix for the mmv_mw/mrow reassociation gap (README footnote 3):
@@ -334,18 +314,8 @@ fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()
             && in_f * out_f >= MMV_MIN_ELEMS
             && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
         {
-            let nblk = in_f / 32;
-            let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-            let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-            let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-            rec.quant_q8(
-                xb,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
-                pool[&sact].as_ref(),
-                1,
-                in_f,
-            );
+            let Q8Act { qa, dact, sact } =
+                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
             rec.linear_add_mmv(
                 dt,
                 w,

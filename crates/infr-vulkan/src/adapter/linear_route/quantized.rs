@@ -5,7 +5,7 @@ use super::f32_prefill::mrow_tier_of;
 use super::mrow::{mrow_arm, untiled_int8_chunk, MrowArm};
 use super::nc_gemm::nc_prefill_gemm;
 use super::nc_tier::{gemm_route_caps, nc_gemm_choice, NcTier};
-use super::q8::{quant_q8_pooled, Q8_TAGS_DECODE, Q8_TAGS_VERIFY};
+use super::q8::{quant_q8_pooled, Q8Act, Q8_TAGS_DECODE, Q8_TAGS_VERIFY};
 use super::*;
 
 /// A quantised `Op::Linear` weight: where its bytes start, and the buffer holding them when it
@@ -338,20 +338,16 @@ fn q2_warp_route(
     } = c;
     match q2_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
         Some(Q2Warp::Decode(mode)) => {
-            let nblk = in_f / 32;
-            let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-            let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-            let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-            if memo_prev != Some((*x, 1, in_f, "mmv")) {
-                rec.quant_q8(
-                    xb,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    1,
-                    in_f,
-                );
-            }
+            let Q8Act { qa, dact, .. } = quant_q8_pooled(
+                rec,
+                pool,
+                be_,
+                xb,
+                1,
+                in_f,
+                Q8_TAGS_DECODE,
+                memo_prev == Some((*x, 1, in_f, "mmv")),
+            )?;
             *mmv_memo = Some((*x, 1, in_f, "mmv"));
             rec.linear_mmv_q2_warp_mode_at(
                 dt,
@@ -368,20 +364,16 @@ fn q2_warp_route(
             return Ok(true);
         }
         Some(Q2Warp::Verify(mode)) => {
-            let nblk = in_f / 32;
-            let qa = pooled(pool, be_, "mmvr_qa", m * in_f)?;
-            let dact = pooled(pool, be_, "mmvr_dact", m * nblk * 2)?;
-            let sact = pooled(pool, be_, "mmvr_sact", m * nblk * 2)?;
-            if memo_prev != Some((*x, m, in_f, "mmvr")) {
-                rec.quant_q8(
-                    xb,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    m,
-                    in_f,
-                );
-            }
+            let Q8Act { qa, dact, .. } = quant_q8_pooled(
+                rec,
+                pool,
+                be_,
+                xb,
+                m,
+                in_f,
+                Q8_TAGS_VERIFY,
+                memo_prev == Some((*x, m, in_f, "mmvr")),
+            )?;
             *mmv_memo = Some((*x, m, in_f, "mmvr"));
             rec.linear_mmv_q2_warp_mrow_mode_at(
                 dt,
@@ -449,23 +441,12 @@ fn mrow_route(
         //    wide projections (such as fused gate+up) stay on multi-row GEMV or move to tiled GEMM.
         // Same INFR_MMV=0 escape as the m=1 mmv (A/B).
         if arm == MrowArm::Int8 {
-            let nblk = in_f / 32;
-            let qa = pooled(pool, be_, "mmvr_qa", m * in_f)?;
-            let dact = pooled(pool, be_, "mmvr_dact", m * nblk * 2)?;
-            let sact = pooled(pool, be_, "mmvr_sact", m * nblk * 2)?;
             // Same x already quantized by the immediately-preceding Linear(s)? Reuse it
             // (see `mmv_memo`'s doc — the take()/restore protocol guarantees nothing
             // rewrote x or the pooled qa in between).
-            if memo_prev != Some((*x, m, in_f, "mmvr")) {
-                rec.quant_q8(
-                    xb,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    m,
-                    in_f,
-                );
-            }
+            let reuse = memo_prev == Some((*x, m, in_f, "mmvr"));
+            let Q8Act { qa, dact, sact } =
+                quant_q8_pooled(rec, pool, be_, xb, m, in_f, Q8_TAGS_VERIFY, reuse)?;
             *mmv_memo = Some((*x, m, in_f, "mmvr"));
             rec.linear_mmv_mrow_at(
                 dt,
@@ -489,20 +470,16 @@ fn mrow_route(
     // prepass over the rows in chunks (`untiled_int8_chunk`), not the per-row f32 GEMV, so a phase
     // without a cooperative matrix tier does not mix data types.
     if let Some(chunk) = untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f) {
-        let nblk = in_f / 32;
-        let qa = pooled(pool, be_, "mmvr_qa", m * in_f)?;
-        let dact = pooled(pool, be_, "mmvr_dact", m * nblk * 2)?;
-        let sact = pooled(pool, be_, "mmvr_sact", m * nblk * 2)?;
-        if memo_prev != Some((*x, m, in_f, "mmvr")) {
-            rec.quant_q8(
-                xb,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
-                pool[&sact].as_ref(),
-                m,
-                in_f,
-            );
-        }
+        let Q8Act { qa, dact, sact } = quant_q8_pooled(
+            rec,
+            pool,
+            be_,
+            xb,
+            m,
+            in_f,
+            Q8_TAGS_VERIFY,
+            memo_prev == Some((*x, m, in_f, "mmvr")),
+        )?;
         *mmv_memo = Some((*x, m, in_f, "mmvr"));
         rec.linear_mmv_mrow_chunked_at(
             dt,
@@ -582,20 +559,16 @@ fn per_row_gemv(
             rec.linear_mmv_mrow_fuseq_at(dt, w.addr, w_off, xb, None, y, 1, in_f, out_f);
             return Ok(());
         }
-        let nblk = in_f / 32;
-        let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-        let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-        let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-        if memo_prev != Some((*x, 1, in_f, "mmv")) {
-            rec.quant_q8(
-                xb,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
-                pool[&sact].as_ref(),
-                1,
-                in_f,
-            );
-        }
+        let Q8Act { qa, dact, sact } = quant_q8_pooled(
+            rec,
+            pool,
+            be_,
+            xb,
+            1,
+            in_f,
+            Q8_TAGS_DECODE,
+            memo_prev == Some((*x, 1, in_f, "mmv")),
+        )?;
         *mmv_memo = Some((*x, 1, in_f, "mmv"));
         // Same kernel/reduction as the m>=3 verify tier, dispatched at rows=1 — see the
         // fused-add branch above and `mmv_mw_choice`'s doc.
@@ -626,18 +599,8 @@ fn per_row_gemv(
             // default caps only lm_head/embed do, a lowered cap can make any dense weight breach.
             && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
     {
-        let nblk = in_f / 32;
-        let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-        let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-        let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-        rec.quant_q8(
-            xb,
-            pool[&qa].as_ref(),
-            pool[&dact].as_ref(),
-            pool[&sact].as_ref(),
-            1,
-            in_f,
-        );
+        let Q8Act { qa, dact, sact } =
+            quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
         rec.linear_mmv_at(
             dt,
             w.addr,

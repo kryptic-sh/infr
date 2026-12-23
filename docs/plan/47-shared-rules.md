@@ -50,7 +50,12 @@ Everything is collected on `refactor/landing`, by rebase, without merge commits.
   are in.
 - **S11 The sweep.** Every backlog entry and every plan is checked against the
   tree: what is fixed is deleted, a finished plan is closed and its index line
-  marked done, this one included.
+  marked done, this one included. The backlog takes the organisation's new
+  layout in the same pass, range by range and split between the machines:
+  `docs/backlog/README.md` is the list (title and link), an item that stays is
+  trimmed into `docs/backlog/<kebab-name>.md`, and `docs/plan/README.md`
+  replaces `00-index.md`. What must stay but is not open work goes to its topic
+  doc. Paths and ids cited elsewhere are updated by script.
 
 S1 and S2 come first, since they touch every crate. S8 and S9 may start beside
 them.

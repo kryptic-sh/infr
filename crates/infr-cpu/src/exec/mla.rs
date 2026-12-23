@@ -83,7 +83,7 @@ impl CpuBackend {
         let ff = freq_factors.map(|f| vals[f.0 as usize].clone());
         // deepseek32's top-k score mask `[rows, kv_len]` (0 on the selected keys,
         // -inf elsewhere) — indexed by KEY POSITION, not by the ring row. `None` on
-        // deepseek2, where the arithmetic below is byte-for-byte what it was.
+        // deepseek2, which has no such mask.
         let kb = key_bias.map(|b| vals[b.0 as usize].clone());
         let mut out = rc.zeroed(rows * nh * vhd);
         self.pool()

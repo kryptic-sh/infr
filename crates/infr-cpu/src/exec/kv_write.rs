@@ -52,7 +52,7 @@ impl CpuBackend {
         // recycles rows whose positions the sliding-window mask already excludes (see
         // the seam runner's ring sizing), so this is exact. A write crossing the wrap
         // splits into two contiguous segments `(src_row, dst_row, n_rows)`; on a
-        // full-context cache pos < cap_rows and segment 0 is the old single write.
+        // full-context cache pos < cap_rows and segment 0 is the whole write.
         let cap_rows = g.desc(cache).numel() / rs.max(1);
         let pos_r = if cap_rows > 0 { pos % cap_rows } else { pos };
         let segs: [(usize, usize, usize); 2] = if cap_rows > 0 && pos_r + rows > cap_rows {

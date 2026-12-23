@@ -44,7 +44,7 @@ struct Attend<'a> {
     kbias: Option<&'a [f32]>,
 }
 
-impl<'a> Attend<'a> {
+impl Attend<'_> {
     /// Head `h` of query row `ti`, into `ob_slice`, that pair's `head_dim` values of the output.
     #[inline(always)]
     fn attend(&self, ti: usize, h: usize, ob_slice: &mut [f32]) {
@@ -228,8 +228,8 @@ impl<'a> Attend<'a> {
     }
 
     /// Compressed block `j`'s key and value row for kv head `kvh`. It is the cache's row `j`: no
-    /// ring, the cache holds every block. Only the rows some query keeps were converted, at
-    /// their `slot`.
+    /// ring, the cache holds every block. Its converted copy is at its `slot`;
+    /// [`attn_kv::comp_rows`] says which rows are converted.
     #[inline(always)]
     fn comp_row(&self, j: u32, kvh: usize) -> &[f32] {
         let seg = &self.cs.expect("n_comp > 0 implies comp").0;
@@ -335,7 +335,7 @@ impl CpuBackend {
         // SWA ring cache: the cache holds only `cap_rows` rows (window + ubatch — see
         // the seam runner's ring sizing) and position j lives at row j % cap_rows.
         // The ring only ever recycles rows whose positions the sliding-window mask
-        // (`lo`) already excludes, so the mapping is exact; on a full-context cache
+        // already excludes, so the mapping is exact; on a full-context cache
         // kv_len <= cap_rows and position j is row j.
         let cap_rows = g.desc(k_cache).numel() / (nkv * hd).max(1);
         let need = kv_len.min(cap_rows) * nkv * hd;
@@ -445,6 +445,7 @@ impl CpuBackend {
     }
 
     /// Whether K and whether V are read in place; a side that is not is materialized as f32.
+    /// Where one tensor is both K and V, V's answer is unused: V reads K's rows.
     fn kv_in_place(
         &self,
         g: &Graph,
@@ -502,8 +503,8 @@ impl CpuBackend {
         rows
     }
 
-    /// Run [`Attend::attend`] for every (query row, head) pair into `out`, or where `attn` rounds
-    /// what only the emulation's own rows do, those rows instead.
+    /// Run [`Attend::attend`] for every (query row, head) pair into `out`, or, where
+    /// `attn.needs_rows()`, the emulation's rows ([`attn_emu::AttnEmu::attend`]) instead.
     fn attend_all(
         &self,
         a: &Attend<'_>,
@@ -513,11 +514,11 @@ impl CpuBackend {
     ) -> Result<()> {
         let Attend { rows, nh, hd, .. } = *a;
         // One task is one head over a block of consecutive query rows, so the block
-        // re-reads that head's K/V rows from its core's own cache; with one
-        // (row, head) pair per task every query fetched the whole prefix again
-        // from the shared L3. Blocks run latest first: under a causal mask a later
-        // row attends more keys, and the big tasks are best not left for the tail.
-        // Each pair's arithmetic is unchanged, so the output is too.
+        // re-reads that head's K/V rows from its core's own cache instead of every
+        // query fetching the whole prefix from the shared L3. Blocks run latest
+        // first: under a causal mask a later row attends more keys, and the big tasks
+        // are best not left for the tail. Each pair is computed on its own, so how
+        // pairs are grouped into tasks does not change the output.
         let qblk = self.attn_query_block;
         let n_blocks = rows.div_ceil(qblk);
         assert_eq!(out.len(), rows * nh * hd);

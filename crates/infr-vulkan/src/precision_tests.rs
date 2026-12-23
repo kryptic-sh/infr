@@ -1516,6 +1516,15 @@ fn every_recorder_dispatch_is_marked() {
             "the core: the struct, its constructor and the dispatch helpers in `HELPERS`, which \
              the scan skips; every op that marks a dispatch lives in a family module",
         ),
+        (
+            "recorder/bda_chunk.rs",
+            "the BDA addressing caps and `dispatch_gemv_chunked`, one of the `HELPERS` the scan \
+             skips: its callers mark the kernel",
+        ),
+        (
+            "recorder/checks.rs",
+            "the dispatch sites' checks and grid counts (free functions): they record nothing",
+        ),
     ];
     let silent: Vec<_> = per_file
         .iter()

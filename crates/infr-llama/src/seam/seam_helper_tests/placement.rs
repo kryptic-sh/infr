@@ -55,13 +55,13 @@ fn ubatch_value_and_presence_are_separate_readers() {
 
 /// An MoE model whose expert widths the batched expert GEMMs cannot cover runs its prefill on
 /// the small-m expert path, so its chunk is capped at
-/// [`infr_core::tensor::MOE_SMALL_M_CHUNK_CAP`]: the default, a placement pin and an explicit
+/// [`infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`]: the default, a placement pin and an explicit
 /// `INFR_UBATCH` alike, and through every candidate height the fit sweeps price. An aligned
 /// model, fused or split, keeps the default on a backend with the packed int8 dot, and is
 /// capped on one without it, which takes the small-m path for every chunk.
 #[test]
 fn a_width_failing_moe_model_gets_the_capped_chunk() {
-    use infr_core::tensor::{MOE_EXPERT_GEMM_TILE_N, MOE_SMALL_M_CHUNK_CAP};
+    use infr_core::tensor::{MOE_EXPERT_GEMM_TILE_N, MOE_SMALL_M_CHUNK_MAX_ROWS};
     let moe = |n_ff_exp| crate::MoeConfig {
         n_expert: 16,
         n_used: 2,
@@ -117,7 +117,7 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
         super::ubatch_rows(&unset)
     };
     assert!(
-        default_rows > MOE_SMALL_M_CHUNK_CAP,
+        default_rows > MOE_SMALL_M_CHUNK_MAX_ROWS,
         "the default chunk is already under the cap, so this checks nothing"
     );
     for cfg in aligned.iter().chain([&dense]) {
@@ -135,20 +135,20 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
     for cfg in &failing {
         assert_eq!(
             super::moe_small_m_chunk_cap(cfg, true),
-            Some(MOE_SMALL_M_CHUNK_CAP),
+            Some(MOE_SMALL_M_CHUNK_MAX_ROWS),
             "{:?}",
             cfg.moe
         );
         let pins = PlacementPins::for_model(&dot, cfg, true);
         let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
-        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
-        assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_CAP);
+        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
+        assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_MAX_ROWS);
         super::pin_ubatch(256);
-        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
+        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
         assert!(
             super::ubatch_candidates(&unset)
                 .iter()
-                .all(|&c| c <= MOE_SMALL_M_CHUNK_CAP),
+                .all(|&c| c <= MOE_SMALL_M_CHUNK_MAX_ROWS),
             "a fit sweep would price a chunk past the cap"
         );
     }
@@ -159,14 +159,14 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
     for cfg in &aligned {
         assert_eq!(
             super::moe_small_m_chunk_cap(cfg, false),
-            Some(MOE_SMALL_M_CHUNK_CAP),
+            Some(MOE_SMALL_M_CHUNK_MAX_ROWS),
             "{:?}",
             cfg.moe
         );
         let pins = PlacementPins::for_model(&no_dot, cfg, false);
         let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
-        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
-        assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_CAP);
+        assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
+        assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_MAX_ROWS);
     }
     assert_eq!(super::moe_small_m_chunk_cap(&dense, false), None);
     // The scope a one-shot Vulkan entry point enters for a model carries the cap too, over a
@@ -175,7 +175,7 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
     let cpu = infr_cpu::CpuBackend::new();
     let inner = super::enter_model_scope(&cpu, &failing[0]);
     assert!(inner.is_none(), "an active scope is reused");
-    assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
+    assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
     // A backend with no tuning layer reports no `moe.int8_experts` switch, and the CPU has no
     // dot either, so its fact is off.
     assert_eq!(cpu.moe_experts_int8(), None);
@@ -473,7 +473,7 @@ fn act_reserve_is_the_measured_model() {
 
 /// The score term stops at what one chunk's tile can allocate: 1024 rows of a 16-head model at
 /// a 131,072-token context would be 8.6 GB at 4 bytes a score, past the largest binding
-/// (`NONFA_TILE_BIND_CAP`), so the reserve prices the binding and not the tile.
+/// (`NONFA_TILE_BIND_MAX_BYTES`), so the reserve prices the binding and not the tile.
 #[test]
 fn act_reserve_caps_the_score_tile_at_one_binding() {
     let cfg = Config {
@@ -491,11 +491,11 @@ fn act_reserve_caps_the_score_tile_at_one_binding() {
     let row = 32_000 * 4;
     let pad = |x: u64| x * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1;
     let uncapped = 4 * 16 * ctx as u64;
-    assert!(rows * uncapped > super::NONFA_TILE_BIND_CAP);
+    assert!(rows * uncapped > super::NONFA_TILE_BIND_MAX_BYTES);
     let got = super::dense_act_reserve_at(&cfg, ctx, ubatch);
     assert_eq!(
         got,
-        pad(rows * (per_row + super::NONFA_TILE_BIND_CAP / rows)) + row
+        pad(rows * (per_row + super::NONFA_TILE_BIND_MAX_BYTES / rows)) + row
     );
     // Below the cap the tile is priced whole, as the measured-model test pins.
     let shallow = super::dense_act_reserve_at(&cfg, 32_768, ubatch);

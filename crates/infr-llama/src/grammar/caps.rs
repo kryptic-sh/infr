@@ -14,7 +14,7 @@ use super::GrammarRejected;
 /// The largest magnitude a number the schema leaves unbounded may have: an integral part of at
 /// most llama.cpp's 16 digits, give or take the one 17-digit value this bound itself spells, which
 /// is exact in an `f64` where `10^16 - 1` is not.
-pub(super) const NUMBER_LIMIT: f64 = 1e16;
+pub(super) const NUMBER_MAX_MAGNITUDE: f64 = 1e16;
 
 /// The granularity of a non-integer the schema leaves unbounded: a multiple of this has at most
 /// as many fraction digits as its exponent says. llama.cpp allows 16. llguidance 1.9 can say no
@@ -27,7 +27,7 @@ pub(super) const NUMBER_STEP: f64 = 1e-8;
 /// (`normalize_integer_bounds`), and one past that range saturates and is then negated — a panic
 /// in a debug build. This stays inside `i64` with room for that arithmetic; a schema bound past it
 /// is refused.
-const INTEGER_BOUND_LIMIT: f64 = 9.22e18;
+const INTEGER_BOUND_MAX_MAGNITUDE: f64 = 9.22e18;
 
 /// The most distinct `multipleOf` steps a schema may use: every pair is checked (see
 /// [`check_schema`]), so this bounds that check's work.
@@ -224,13 +224,13 @@ fn lcm(a: (u64, u32), b: (u64, u32)) -> Option<(u64, u32)> {
 }
 
 /// Refuse a schema llguidance would compile wrongly, slowly, or not survive compiling: one
-/// `shape::check_shape` refuses, a bound past [`INTEGER_BOUND_LIMIT`] on a node that may hold an
-/// integer, a `multipleOf` finer than derivre can match or with a coefficient past
+/// `shape::check_shape` refuses, a bound past [`INTEGER_BOUND_MAX_MAGNITUDE`] on a node that may
+/// hold an integer, a `multipleOf` finer than derivre can match or with a coefficient past
 /// [`MAX_STEP_COEFFICIENT`], more than [`MAX_DISTINCT_STEPS`] distinct steps, or two steps anywhere
 /// in the schema whose combined step would be unenforceable — checked for every pair, whether or
-/// not they meet, so a schema whose two such steps never meet is refused too. Returns whether
-/// every `multipleOf` in the schema also combines safely with [`NUMBER_STEP`] — when one does not,
-/// no step is inserted anywhere, and that schema's free fractions stay unbounded.
+/// not they meet, so a schema whose two such steps never meet is refused too. Returns whether every
+/// `multipleOf` in the schema also combines safely with [`NUMBER_STEP`] — when one does not, no
+/// step is inserted anywhere, and that schema's free fractions stay unbounded.
 ///
 /// Applies to every schema a grammar here compiles — tool parameters on the forced path as well as
 /// a `response_format` — because the miscomputation is llguidance's, not the rewrite's.
@@ -246,7 +246,7 @@ pub(super) fn check_schema(schema: &Value) -> Result<bool, GrammarRejected> {
         if can_be_integer(obj) {
             for key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
                 if let Some(v) = obj.get(key).and_then(Value::as_f64) {
-                    if v.abs() > INTEGER_BOUND_LIMIT {
+                    if v.abs() > INTEGER_BOUND_MAX_MAGNITUDE {
                         err.get_or_insert(format!(
                             "integer bound {key} {v} is beyond what the grammar engine can hold"
                         ));
@@ -308,17 +308,16 @@ fn can_be_integer(obj: &Map<String, Value>) -> bool {
 /// `schema` with every number it admits bounded, so a reply cannot run a digit string out to its
 /// token budget, after [`check_schema`] has refused what llguidance cannot enforce.
 ///
-/// A number the schema leaves unbounded gets a range of [`NUMBER_LIMIT`] — measured from the
-/// schema's own bound where it has one on the other side, so the range is never empty — and a
-/// non-integer gets [`NUMBER_STEP`] unless the schema gives its own `multipleOf` (or the step
-/// would not combine safely with one, or would leave the range empty); a bounded llguidance number
-/// has no exponent form. A node with `const`, `enum` or `$ref` is left as it is. A value the
-/// schema leaves open — a node llguidance reads as any value (`{}`, `true`, annotations and
-/// unknown keywords only; see [`is_open`]), an object's unlisted properties, an array's unlisted
-/// items, `json_object` — becomes a reference to a bounded "any" definition added at the root.
-/// JSON Schema applies the numeric keywords to numbers only, and the object and array ones to
-/// those types only, so adding them beside other types (or to an untyped node) changes nothing
-/// else.
+/// A number the schema leaves unbounded gets a range of [`NUMBER_MAX_MAGNITUDE`] — measured from
+/// the schema's own bound where it has one on the other side, so the range is never empty — and a
+/// non-integer gets [`NUMBER_STEP`] unless the schema gives its own `multipleOf` (or the step would
+/// not combine safely with one, or would leave the range empty); a bounded llguidance number has no
+/// exponent form. A node with `const`, `enum` or `$ref` is left as it is. A value the schema leaves
+/// open — a node llguidance reads as any value (`{}`, `true`, annotations and unknown keywords
+/// only; see [`is_open`]), an object's unlisted properties, an array's unlisted items,
+/// `json_object` — becomes a reference to a bounded "any" definition added at the root. JSON Schema
+/// applies the numeric keywords to numbers only, and the object and array ones to those types only,
+/// so adding them beside other types (or to an untyped node) changes nothing else.
 pub(super) fn cap_numbers(schema: &Value) -> Result<Value, GrammarRejected> {
     let step_ok = check_schema(schema)?;
     if schema.pointer(&format!("/$defs/{ANY_DEF}")).is_some() {
@@ -532,7 +531,7 @@ fn cap_number(obj: &mut Map<String, Value>, step_ok: bool) {
     let integer = can_be_integer(obj);
     let clamp = |v: f64| {
         if integer {
-            v.clamp(-INTEGER_BOUND_LIMIT, INTEGER_BOUND_LIMIT)
+            v.clamp(-INTEGER_BOUND_MAX_MAGNITUDE, INTEGER_BOUND_MAX_MAGNITUDE)
         } else {
             v
         }
@@ -540,12 +539,14 @@ fn cap_number(obj: &mut Map<String, Value>, step_ok: bool) {
     // The side the schema leaves open is bounded relative to the side it sets: a range beyond
     // the default one keeps its own digits instead of becoming empty.
     let lo = lo.unwrap_or_else(|| {
-        let lo = clamp(hi.map_or(-NUMBER_LIMIT, |hi| (-NUMBER_LIMIT).min(hi - NUMBER_LIMIT)));
+        let lo = clamp(hi.map_or(-NUMBER_MAX_MAGNITUDE, |hi| {
+            (-NUMBER_MAX_MAGNITUDE).min(hi - NUMBER_MAX_MAGNITUDE)
+        }));
         obj.insert("minimum".into(), serde_json::json!(lo));
         lo
     });
     let hi = hi.unwrap_or_else(|| {
-        let hi = clamp(NUMBER_LIMIT.max(lo + NUMBER_LIMIT));
+        let hi = clamp(NUMBER_MAX_MAGNITUDE.max(lo + NUMBER_MAX_MAGNITUDE));
         obj.insert("maximum".into(), serde_json::json!(hi));
         hi
     });

@@ -110,7 +110,7 @@ impl CpuBackend {
     }
 
     /// Stage D of `Op::MoeFfn`: the down GEMMs, each block scattered into its pairs' rows.
-    pub(super) fn down_gemms<const CAP: bool>(
+    pub(super) fn down_gemms<const CAPPED: bool>(
         &self,
         st: &FfnStage<'_>,
         d_kind: ActsKind,
@@ -140,7 +140,7 @@ impl CpuBackend {
         let mut y_pairs = rc.for_overwrite(n_pairs * ne);
         {
             let tasks = gemm_tasks(ne);
-            let d_blk = moe::stage_blocking::<CAP>(
+            let d_blk = moe::stage_blocking::<CAPPED>(
                 self.tiling(),
                 ddt,
                 d_kind,
@@ -158,7 +158,7 @@ impl CpuBackend {
                 let (e, p0, count) = buckets[b];
                 let s_e = dscale.as_ref().map(|ds| ds[e]);
                 moe::with_block_scratch((o1 - o0) * count, |blk| {
-                    self.note_expert_task(expert_gemm_range::<CAP>(
+                    self.note_expert_task(expert_gemm_range::<CAPPED>(
                         db.expert(e),
                         ddt,
                         nffx,

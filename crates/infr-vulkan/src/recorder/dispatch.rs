@@ -5,8 +5,8 @@ use super::*;
 
 // The grids dispatched on this test thread while a capture is open, each with its kernel: what
 // `Recorder::dispatch3` and the eager `VulkanBackend::run_kernel` asked for, so a test can pin the
-// workgroup count a dispatch site computes. Thread-scoped like `TEST_CHUNK_CAP`, and off (`None`)
-// until a test opens a capture. Compiled only under `cfg(test)`.
+// workgroup count a dispatch site computes. Thread-scoped like `TEST_BDA_CHUNK_SIZES`, and off
+// (`None`) until a test opens a capture. Compiled only under `cfg(test)`.
 #[cfg(test)]
 pub(crate) type TestGrids = Vec<(&'static str, [u32; 3])>;
 

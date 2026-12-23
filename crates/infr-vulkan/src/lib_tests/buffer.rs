@@ -89,11 +89,11 @@ fn buffers_bound_whole_are_refused_past_the_storage_range() {
     let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return; // no GPU — self-skip
     };
-    const LIMIT: usize = 1 << 20;
-    TEST_BIND_LIMIT.with(|l| l.set(Some(LIMIT as u64)));
-    assert!(be_.alloc(LIMIT, BufferUsage::Activations).is_ok());
+    const BIND_MAX_BYTES: usize = 1 << 20;
+    TEST_BIND_MAX_BYTES.with(|l| l.set(Some(BIND_MAX_BYTES as u64)));
+    assert!(be_.alloc(BIND_MAX_BYTES, BufferUsage::Activations).is_ok());
     for usage in [BufferUsage::Activations, BufferUsage::KvCache] {
-        let err = match be_.alloc(LIMIT + 4, usage) {
+        let err = match be_.alloc(BIND_MAX_BYTES + 4, usage) {
             Ok(_) => panic!("{usage:?}: a buffer past maxStorageBufferRange must be refused"),
             Err(e) => e.to_string(),
         };
@@ -104,9 +104,9 @@ fn buffers_bound_whole_are_refused_past_the_storage_range() {
         BufferUsage::Staging,
         BufferUsage::Readback,
     ] {
-        assert!(be_.alloc(2 * LIMIT, usage).is_ok(), "{usage:?}");
+        assert!(be_.alloc(2 * BIND_MAX_BYTES, usage).is_ok(), "{usage:?}");
     }
-    TEST_BIND_LIMIT.with(|l| l.set(None));
+    TEST_BIND_MAX_BYTES.with(|l| l.set(None));
 }
 
 /// The host reads and writes mappings without flushing or invalidating them, so only memory

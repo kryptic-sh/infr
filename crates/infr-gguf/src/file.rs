@@ -5,7 +5,7 @@ use crate::{
     layout::{
         block_layout, check_tensor_layout, checked_numel, checked_tensor_nbytes, ggml_type_to_dtype,
     },
-    reader::{gguf_type_name, Reader, RESERVE_CAP},
+    reader::{gguf_type_name, Reader, RESERVE_MAX_ENTRIES},
     Gguf, ShardParts,
 };
 use infr_core::{
@@ -197,7 +197,7 @@ fn read_metadata(r: &mut Reader<'_>, kv_count: u64) -> Result<Metadata> {
     // Cap the up-front reservation so a bogus `kv_count` on a large file cannot force a
     // huge allocation before parsing fails.
     let mut kv: HashMap<String, MetaValue> =
-        HashMap::with_capacity(kv_count.min(RESERVE_CAP as u64) as usize);
+        HashMap::with_capacity(kv_count.min(RESERVE_MAX_ENTRIES as u64) as usize);
     for i in 0..kv_count {
         let key = r.read_gguf_str()?;
         if kv.contains_key(&key) {
@@ -287,7 +287,7 @@ fn read_tensor_entry(r: &mut Reader<'_>) -> Result<RawTensor> {
 fn read_tensor_entries(r: &mut Reader<'_>, tensor_count: u64) -> Result<Vec<RawTensor>> {
     // The entries are returned unconverted: the caller converts them once all are read, so a
     // malformed entry list is refused ahead of any one entry's type or size.
-    let mut raw = Vec::with_capacity(tensor_count.min(RESERVE_CAP as u64) as usize);
+    let mut raw = Vec::with_capacity(tensor_count.min(RESERVE_MAX_ENTRIES as u64) as usize);
     for _ in 0..tensor_count {
         raw.push(read_tensor_entry(r)?);
     }

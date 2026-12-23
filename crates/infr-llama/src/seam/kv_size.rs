@@ -452,7 +452,7 @@ pub(crate) const MIN_SESSION_CTX: usize = 1024;
 /// activation reserve both PLATEAU with context — every attention layer sliding-window (so the
 /// ring caps its rows) and head_dim 128 with no score tile. There the fit is bounded by nothing
 /// physical, and a number is still needed; 4 Mi tokens is past any trained window in existence.
-const CTX_FIT_SEARCH_CAP: usize = 1 << 22;
+const CTX_FIT_SEARCH_MAX_TOKENS: usize = 1 << 22;
 
 /// The EXACT largest context whose KV cache + activation reserve fit `available` bytes alongside
 /// `weights` — the arithmetic half of [`SeamModel::kv_fit_ctx`], split out so it is testable
@@ -541,15 +541,15 @@ pub(crate) fn paged_fit_ctx(
 
 /// The largest context at which `fits` holds, by double-then-bisect: the caller's terms are
 /// monotone in the context, so doubling finds a bound and bisecting the boundary. Reaching
-/// [`CTX_FIT_SEARCH_CAP`] means the terms plateaued, and the cap is the answer.
+/// [`CTX_FIT_SEARCH_MAX_TOKENS`] means the terms plateaued, and the cap is the answer.
 pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
     if !fits(0) {
         return 0;
     }
     let (mut lo, mut hi) = (0usize, 1usize);
-    while hi < CTX_FIT_SEARCH_CAP && fits(hi) {
+    while hi < CTX_FIT_SEARCH_MAX_TOKENS && fits(hi) {
         lo = hi;
-        hi = (hi * 2).min(CTX_FIT_SEARCH_CAP);
+        hi = (hi * 2).min(CTX_FIT_SEARCH_MAX_TOKENS);
     }
     if fits(hi) {
         return hi; // plateaued: the cap IS the answer.

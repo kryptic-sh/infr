@@ -32,7 +32,7 @@ use infr_core::decode_spec::block_spec;
 use infr_core::tensor::DType;
 use SimdTier::{Avx2, Avx512, Avx512Vnni as Vnni};
 
-/// A dispatcher's two compilations, `[uncapped, capped]` (`crate::simd`), indexed by `CAP`; a
+/// A dispatcher's two compilations, `[uncapped, capped]` (`crate::simd`), indexed by `CAPPED`; a
 /// family with no SIMD tier has one function in both places.
 type Pair2<F> = [F; 2];
 /// A one-row kernel.
@@ -398,8 +398,14 @@ fn act_row(r: usize, in_f: usize) -> Vec<f32> {
 }
 
 /// `out[row * m + act]` for the 8 weight rows `w` (`bpr` bytes each) and `m` activations, through
-/// the dispatchers' `CAP` compilation.
-fn run<const CAP: bool>(form: Form, w: &[u8], bpr: usize, x: &[Vec<f32>], in_f: usize) -> Vec<f32> {
+/// the dispatchers' `CAPPED` compilation.
+fn run<const CAPPED: bool>(
+    form: Form,
+    w: &[u8],
+    bpr: usize,
+    x: &[Vec<f32>],
+    in_f: usize,
+) -> Vec<f32> {
     let m = x.len();
     let mut out = vec![f32::NAN; ROWS * m];
     let rows: Vec<&[u8]> = w.chunks(bpr).collect();
@@ -416,24 +422,24 @@ fn run<const CAP: bool>(form: Form, w: &[u8], bpr: usize, x: &[Vec<f32>], in_f: 
         Form::One(f) => {
             for (o, row) in rows.iter().enumerate() {
                 for (r, q8) in q8s.iter().enumerate() {
-                    out[o * m + r] = f[CAP as usize](row, q8, in_f);
+                    out[o * m + r] = f[CAPPED as usize](row, q8, in_f);
                 }
             }
         }
         Form::Batch(f) => {
             for (row, col) in rows.iter().zip(out.chunks_mut(m)) {
-                f[CAP as usize](row, &q8s, in_f, col);
+                f[CAPPED as usize](row, &q8s, in_f, col);
             }
         }
         Form::Pair => {
             for (p, cols) in out.chunks_mut(2 * m).enumerate() {
                 let (a, b) = cols.split_at_mut(m);
-                vec_dot_q4k_batch2::<CAP>(rows[2 * p], rows[2 * p + 1], &q8s, in_f, a, b);
+                vec_dot_q4k_batch2::<CAPPED>(rows[2 * p], rows[2 * p + 1], &q8s, in_f, a, b);
             }
         }
         Form::Eight => {
             let mut it = out.chunks_mut(m);
-            vec_dot_q4k_batch8::<CAP>(
+            vec_dot_q4k_batch8::<CAPPED>(
                 eight,
                 &q8s,
                 in_f,
@@ -442,12 +448,12 @@ fn run<const CAP: bool>(form: Form, w: &[u8], bpr: usize, x: &[Vec<f32>], in_f: 
         }
         Form::Batch32(f) => {
             for (row, col) in rows.iter().zip(out.chunks_mut(m)) {
-                f[CAP as usize](row, &q32s, in_f, col);
+                f[CAPPED as usize](row, &q32s, in_f, col);
             }
         }
         Form::Eight32(q5) => {
             let mut it = out.chunks_mut(m);
-            vec_dot_q32_batch8::<CAP>(
+            vec_dot_q32_batch8::<CAPPED>(
                 eight,
                 &q32s,
                 in_f,
@@ -873,8 +879,8 @@ fn bits(v: &[f32]) -> Vec<u32> {
         .collect()
 }
 
-/// Every f32 dot's results on one input set, through a `Dots` resolved in the `CAP` compilation.
-fn float_dots<const CAP: bool>(n: usize, seed: usize) -> Vec<f32> {
+/// Every f32 dot's results on one input set, through a `Dots` resolved in the `CAPPED` compilation.
+fn float_dots<const CAPPED: bool>(n: usize, seed: usize) -> Vec<f32> {
     let a = float_vec(seed, n);
     let bs: [Vec<f32>; 4] = std::array::from_fn(|k| float_vec(seed + 1 + k, n));
     let br: [&[f32]; 4] = std::array::from_fn(|k| &bs[k][..]);
@@ -885,25 +891,25 @@ fn float_dots<const CAP: bool>(n: usize, seed: usize) -> Vec<f32> {
     let bf16: Vec<u8> = (bs[1].iter())
         .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
         .collect();
-    let mut out = vec![Dots::resolve::<CAP>().dot(&a, &bs[0])];
-    out.extend(Dots::resolve::<CAP>().dot_n(&a, br));
+    let mut out = vec![Dots::resolve::<CAPPED>().dot(&a, &bs[0])];
+    out.extend(Dots::resolve::<CAPPED>().dot_n(&a, br));
     out.extend(
-        Dots::resolve::<CAP>()
+        Dots::resolve::<CAPPED>()
             .dot_mn([&a, &a2], br)
             .into_iter()
             .flatten(),
     );
-    out.push(Dots::resolve::<CAP>().dot_f16(&f16, &a));
-    out.push(Dots::resolve::<CAP>().dot_bf16(&bf16, &a));
+    out.push(Dots::resolve::<CAPPED>().dot_f16(&f16, &a));
+    out.push(Dots::resolve::<CAPPED>().dot_bf16(&bf16, &a));
     let mut o = a2.clone();
-    Dots::resolve::<CAP>().axpy(&mut o, &bs[2], X);
+    Dots::resolve::<CAPPED>().axpy(&mut o, &bs[2], X);
     out.extend(o);
     let mut o = a2.clone();
-    Dots::resolve::<CAP>().mul_add_into(&mut o, &bs[3], &a);
+    Dots::resolve::<CAPPED>().mul_add_into(&mut o, &bs[3], &a);
     out.extend(o);
     // The f16 KV write's narrowing, its bits carried as small f32 values.
     let mut h = vec![0u16; n];
-    Dots::resolve::<CAP>().f16_from_f32(&mut h, &bs[3]);
+    Dots::resolve::<CAPPED>().f16_from_f32(&mut h, &bs[3]);
     out.extend(h.iter().map(|&b| b as f32));
     out
 }
@@ -911,7 +917,7 @@ fn float_dots<const CAP: bool>(n: usize, seed: usize) -> Vec<f32> {
 /// Every weight row of a few formats through `dequant_dot_rows` (the f32-activation expert
 /// GEMM's arm): affine formats it decodes itself, and one (IQ4_NL) that takes the `bytes_to_f32`
 /// fallback.
-fn dequant_dots<const CAP: bool>(in_f: usize) -> Vec<f32> {
+fn dequant_dots<const CAPPED: bool>(in_f: usize) -> Vec<f32> {
     let mut out = Vec::new();
     for dt in [
         DType::Q4K,
@@ -933,7 +939,7 @@ fn dequant_dots<const CAP: bool>(in_f: usize) -> Vec<f32> {
             let mut col = [0f32; 3];
             let mut accs = Vec::new();
             crate::dequant_row::dequant_dot_rows(
-                Dots::resolve::<CAP>(),
+                Dots::resolve::<CAPPED>(),
                 row,
                 dt,
                 &x,

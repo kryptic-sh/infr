@@ -8,7 +8,7 @@ use super::*;
 /// instead of re-summing q8 values per row.
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub(crate) fn vec_dot_q4k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % Q4K_QK,
         0,
@@ -16,7 +16,7 @@ pub(crate) fn vec_dot_q4k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::avx512::<CAP>() {
+        if crate::simd::avx512::<CAPPED>() {
             // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
             // the activation's codes as range-checked sub-slices of their exact sizes, and loads
             // inside them at offsets the block layout fixes (the load helpers assert each in debug
@@ -24,12 +24,12 @@ pub(crate) fn vec_dot_q4k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
             // in release: the `assert!`s at its top bound those loads.
             return unsafe { vec_dot_q4k_avx512bw(row, q8, in_f) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_q4k_avx2(row, q8, in_f) };
         }
     }
     #[cfg(target_arch = "aarch64")]
-    if crate::simd::dotprod::<CAP>() {
+    if crate::simd::dotprod::<CAPPED>() {
         // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
         return unsafe { neon::vec_dot_q4k(row, q8, in_f) };
     }
@@ -442,7 +442,7 @@ pub(super) unsafe fn vec_dot_q4k_dec_vnni(dec: &rows::Q4kDec, q8s: &[Q8], out: &
 /// Batch Q4_K dot: `out[r] = vec_dot_q4k(row, &q8s[r], in_f)` for all r, bit-identical to
 /// the single-token kernel. The weight row is decoded ONCE; per-token work is the integer dot only.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4k_batch<const CAP: bool>(
+pub(crate) fn vec_dot_q4k_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8],
     in_f: usize,
@@ -454,11 +454,11 @@ pub(crate) fn vec_dot_q4k_batch<const CAP: bool>(
         "vec_dot_q4k_batch: in_f must be a multiple of 256"
     );
     #[cfg(target_arch = "x86_64")]
-    if let Some(k) = rows::Q4kRows::<CAP>::new(in_f) {
+    if let Some(k) = rows::Q4kRows::<CAPPED>::new(in_f) {
         return k.batch(row, q8s, out);
     }
     #[cfg(target_arch = "aarch64")]
-    if crate::simd::dotprod::<CAP>() {
+    if crate::simd::dotprod::<CAPPED>() {
         // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
         return unsafe { neon::vec_dot_q4k_batch(row, q8s, in_f, out) };
     }
@@ -706,7 +706,7 @@ pub(super) unsafe fn vec_dot_q4k_batch2_vnni(
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4k_batch2<const CAP: bool>(
+pub(crate) fn vec_dot_q4k_batch2<const CAPPED: bool>(
     row_a: &[u8],
     row_b: &[u8],
     q8s: &[Q8],
@@ -721,16 +721,16 @@ pub(crate) fn vec_dot_q4k_batch2<const CAP: bool>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::vnni::<CAP>() {
+        if crate::simd::vnni::<CAPPED>() {
             return unsafe { vec_dot_q4k_batch2_vnni(row_a, row_b, q8s, in_f, out_a, out_b) };
         }
-        if crate::simd::avx512::<CAP>() {
+        if crate::simd::avx512::<CAPPED>() {
             return unsafe { vec_dot_q4k_batch2_avx512bw(row_a, row_b, q8s, in_f, out_a, out_b) };
         }
     }
     // Scalar fallback: call single-row batch twice (still unpack once per row).
-    vec_dot_q4k_batch::<CAP>(row_a, q8s, in_f, out_a);
-    vec_dot_q4k_batch::<CAP>(row_b, q8s, in_f, out_b);
+    vec_dot_q4k_batch::<CAPPED>(row_a, q8s, in_f, out_a);
+    vec_dot_q4k_batch::<CAPPED>(row_b, q8s, in_f, out_b);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -859,7 +859,7 @@ pub(super) unsafe fn vec_dot_q4k_batch8_avx512bw(
 /// against all 8 weight rows — 8× activation reuse over single-row, 4× over 2-row. Falls back to
 /// 8× `vec_dot_q4k_batch` on older CPUs.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4k_batch8<const CAP: bool>(
+pub(crate) fn vec_dot_q4k_batch8<const CAPPED: bool>(
     rows: [&[u8]; 8],
     q8s: &[Q8],
     in_f: usize,
@@ -872,19 +872,19 @@ pub(crate) fn vec_dot_q4k_batch8<const CAP: bool>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::avx512::<CAP>() {
+        if crate::simd::avx512::<CAPPED>() {
             return unsafe { vec_dot_q4k_batch8_avx512bw(rows, q8s, in_f, outs) };
         }
     }
     // Fallback: call the per-row batch kernel (avx2/scalar dispatch) for each of the 8 rows.
     let [row0, row1, row2, row3, row4, row5, row6, row7] = rows;
     let [out0, out1, out2, out3, out4, out5, out6, out7] = outs;
-    vec_dot_q4k_batch::<CAP>(row0, q8s, in_f, out0);
-    vec_dot_q4k_batch::<CAP>(row1, q8s, in_f, out1);
-    vec_dot_q4k_batch::<CAP>(row2, q8s, in_f, out2);
-    vec_dot_q4k_batch::<CAP>(row3, q8s, in_f, out3);
-    vec_dot_q4k_batch::<CAP>(row4, q8s, in_f, out4);
-    vec_dot_q4k_batch::<CAP>(row5, q8s, in_f, out5);
-    vec_dot_q4k_batch::<CAP>(row6, q8s, in_f, out6);
-    vec_dot_q4k_batch::<CAP>(row7, q8s, in_f, out7);
+    vec_dot_q4k_batch::<CAPPED>(row0, q8s, in_f, out0);
+    vec_dot_q4k_batch::<CAPPED>(row1, q8s, in_f, out1);
+    vec_dot_q4k_batch::<CAPPED>(row2, q8s, in_f, out2);
+    vec_dot_q4k_batch::<CAPPED>(row3, q8s, in_f, out3);
+    vec_dot_q4k_batch::<CAPPED>(row4, q8s, in_f, out4);
+    vec_dot_q4k_batch::<CAPPED>(row5, q8s, in_f, out5);
+    vec_dot_q4k_batch::<CAPPED>(row6, q8s, in_f, out6);
+    vec_dot_q4k_batch::<CAPPED>(row7, q8s, in_f, out7);
 }

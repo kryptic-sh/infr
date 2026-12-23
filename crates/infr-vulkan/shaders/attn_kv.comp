@@ -173,7 +173,7 @@ void main() {
     // the ring only ever recycles rows whose positions the sliding-window mask (lo) already
     // excludes, so this is exact. On a full-context cache j < kv_len <= rcap: identity.
 #include "attn_ring.glsl"
-    uint rcap = ATTN_RING_CAP(hd);
+    uint rcap = ATTN_RING_CAPACITY(hd);
     // scale > 0 → caller-supplied (gemma4 uses 1.0, QK-norm controls magnitude); else 1/√hd default.
     float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
 

@@ -4,7 +4,7 @@ use super::*;
 
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q8_0<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub(crate) fn vec_dot_q8_0<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
         0,
@@ -12,15 +12,15 @@ pub(crate) fn vec_dot_q8_0<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) ->
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::avx512::<CAP>() {
+        if crate::simd::avx512::<CAPPED>() {
             return unsafe { vec_dot_q8_0_avx512bw(row, q8, in_f) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_q8_0_avx2(row, q8, in_f) };
         }
     }
     #[cfg(target_arch = "aarch64")]
-    if crate::simd::dotprod::<CAP>() {
+    if crate::simd::dotprod::<CAPPED>() {
         // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
         return unsafe { neon::vec_dot_q8_0(row, q8, in_f) };
     }
@@ -293,7 +293,7 @@ pub(super) unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], 
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q8_0_batch<const CAP: bool>(
+pub(crate) fn vec_dot_q8_0_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8],
     in_f: usize,
@@ -305,11 +305,11 @@ pub(crate) fn vec_dot_q8_0_batch<const CAP: bool>(
         "vec_dot_q8_0_batch: in_f must be a multiple of 256"
     );
     #[cfg(target_arch = "x86_64")]
-    if let Some(k) = rows::Q8_0Rows::<CAP>::new(in_f) {
+    if let Some(k) = rows::Q8_0Rows::<CAPPED>::new(in_f) {
         return k.batch(row, q8s, out);
     }
     #[cfg(target_arch = "aarch64")]
-    if crate::simd::dotprod::<CAP>() {
+    if crate::simd::dotprod::<CAPPED>() {
         // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
         return unsafe { neon::vec_dot_q8_0_batch(row, q8s, in_f, out) };
     }

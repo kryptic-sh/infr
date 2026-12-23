@@ -765,7 +765,7 @@ fn assert_count_is_exact(be: &VulkanBackend, start: Start, tally: &Tally, when: 
 #[ignore = "requires a Vulkan-capable GPU"]
 fn the_allocation_count_is_the_live_blocks_after_a_random_script() {
     // Bytes the script holds at once: dedicated and personal blocks are the large ones.
-    const LIVE_CAP: u64 = 4 * DEDICATED_MIN;
+    const LIVE_MAX_BYTES: u64 = 4 * DEDICATED_MIN;
     let sizes: [u64; 8] = [
         64 << 10,
         256 << 10,
@@ -798,7 +798,7 @@ fn the_allocation_count_is_the_live_blocks_after_a_random_script() {
         let mut live: Vec<(Held, u64)> = Vec::new();
         let mut live_bytes = 0u64;
         for step in 0..300 {
-            let free = !live.is_empty() && (rng.below(100) < 45 || live_bytes > LIVE_CAP);
+            let free = !live.is_empty() && (rng.below(100) < 45 || live_bytes > LIVE_MAX_BYTES);
             if free {
                 let (held, bytes) = live.swap_remove(rng.below(live.len() as u64) as usize);
                 drop(held);

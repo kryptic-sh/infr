@@ -6,7 +6,7 @@ use super::*;
 /// bits from `qs` + 1 high bit from `qh`, per `dequant_block`'s Q5_0 case) — so
 /// `Σy·x = d_w·(Σcode·x − 16·Σx) ≈ d_w·d8·(Σcode·q8 − 16·bsum)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q5_0_32_batch<const CAP: bool>(
+pub(crate) fn vec_dot_q5_0_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -18,7 +18,7 @@ pub(crate) fn vec_dot_q5_0_32_batch<const CAP: bool>(
         "vec_dot_q5_0_32_batch: in_f must be a multiple of 32"
     );
     #[cfg(target_arch = "x86_64")]
-    if let Some(k) = rows::Q5_0Rows::<CAP>::new(in_f) {
+    if let Some(k) = rows::Q5_0Rows::<CAPPED>::new(in_f) {
         return k.batch(row, q8s, out);
     }
     vec_dot_q5_0_32_batch_scalar(row, q8s, in_f, out);

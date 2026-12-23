@@ -38,7 +38,7 @@ pub(super) fn flash_prefill_covers(
 /// The query rows from which per-row split-K stops being the default tier of a static attention:
 /// flash (and, past it, non-FA) always admits this many rows, and `split_ok` serves fewer. Ring,
 /// capacity-limited and canvas shapes still take split-K above it.
-pub(super) const SPLIT_K_ROW_LIMIT: usize = 64;
+pub(super) const SPLIT_K_END_ROWS: usize = 64;
 
 /// The bytes of the two scratch buffers the non-FA coopmat prefill binds whole for a chunk, as
 /// `(scores, split-K PV partials)`: the `[nh, mpad, kv_pad]` score tile of `score_bytes` a score
@@ -134,7 +134,7 @@ pub(super) fn split_k_forced(
     cap_short: bool,
     nonfa_too_big: bool,
 ) -> bool {
-    rows < SPLIT_K_ROW_LIMIT || canvas || ring_past || cap_short || nonfa_too_big
+    rows < SPLIT_K_END_ROWS || canvas || ring_past || cap_short || nonfa_too_big
 }
 
 /// The smallest key chunk from the fixed 512 up, doubling to [`ATTN_PARTIAL_MAX_CHUNK`], whose
@@ -174,16 +174,16 @@ pub(super) fn split_k_fixed_chunk(
     cap_short: bool,
     nonfa_too_big: bool,
 ) -> bool {
-    (ring_past || cap_short || nonfa_too_big) && rows >= SPLIT_K_ROW_LIMIT
+    (ring_past || cap_short || nonfa_too_big) && rows >= SPLIT_K_END_ROWS
 }
 
 /// Whether an attention of `rows` query rows must stay on the split-K tier with the decode chunk
 /// floor ([`crate::attn_chunk::uses_decode_floor`]): an MTP-verify batch (`Graph::mtp_verify`)
 /// whose rows must bit-match the plain decode step, which no other tier's accumulation order does.
 /// The decode floor serves only the rows `split_ok` takes, so a verify batch from
-/// [`SPLIT_K_ROW_LIMIT`] rows up (the MTP prime over a whole prompt) keeps its ordinary route.
+/// [`SPLIT_K_END_ROWS`] rows up (the MTP prime over a whole prompt) keeps its ordinary route.
 fn keeps_decode_split(rows: usize, mtp_verify: bool) -> bool {
-    mtp_verify && rows < SPLIT_K_ROW_LIMIT
+    mtp_verify && rows < SPLIT_K_END_ROWS
 }
 
 /// [`flash_prefill_covers`] for a graph, less the MTP-verify batches [`keeps_decode_split`] names.
@@ -199,7 +199,7 @@ pub(super) fn flash_prefill_admits(
     !keeps_decode_split(rows, mtp_verify) && flash_prefill_covers(rows, nkv, kv_len, t)
 }
 
-/// The row floor both flash prefill tiers share: [`SPLIT_K_ROW_LIMIT`] rows always; fewer rows from
+/// The row floor both flash prefill tiers share: [`SPLIT_K_END_ROWS`] rows always; fewer rows from
 /// `attn_flash.min_rows` once `kv_len` reaches `attn_flash.min_kv_deep` and the `rows * nkv`
 /// tiles the per-chunk cost is paid over reach `min_head_rows` (each tier's own parameter), since
 /// too few tiles leave most of the GPU idle where the split-K tier spreads the keys instead.
@@ -210,7 +210,7 @@ fn small_m_deep_covers(
     min_head_rows: usize,
     t: &crate::tuning::Tuning,
 ) -> bool {
-    rows >= SPLIT_K_ROW_LIMIT
+    rows >= SPLIT_K_END_ROWS
         || (rows >= t.flash_min_rows
             && kv_len >= t.flash_min_kv_deep
             && rows.saturating_mul(nkv) >= min_head_rows)

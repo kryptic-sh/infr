@@ -139,8 +139,8 @@ pub(crate) use placement::{
 use placement::{default_ubatch_rows, vram_settle_reads, ACT_RESERVE_PAD};
 #[cfg(test)]
 pub(crate) use placement::{
-    moe_small_m_chunk_cap, DENSE_UBATCH_LADDER, HOST_LAYER_MAJOR_MIN_ROWS, NONFA_TILE_BIND_CAP,
-    POST_KV_DEVICE_RESERVE,
+    moe_small_m_chunk_cap, DENSE_UBATCH_LADDER, HOST_LAYER_MAJOR_MIN_ROWS,
+    NONFA_TILE_BIND_MAX_BYTES, POST_KV_DEVICE_RESERVE,
 };
 use stream_fit::dense_stream_resident_held;
 #[cfg(test)]

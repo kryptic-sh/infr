@@ -67,7 +67,7 @@ pub(super) fn gelu(g: Bounded) -> Bounded {
     let inner = g.add(c.mul(g).mul(g).mul(g));
     let t = Bounded::exact(GELU_K)
         .mul(inner)
-        .clamp(-SAFE_TANH_LIMIT, SAFE_TANH_LIMIT)
+        .clamp(-SAFE_TANH_MAX_ARG, SAFE_TANH_MAX_ARG)
         .tanh();
     Bounded::exact(0.5).mul(g).mul(Bounded::exact(1.0).add(t))
 }

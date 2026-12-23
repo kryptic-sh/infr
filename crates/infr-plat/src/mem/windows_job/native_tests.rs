@@ -9,7 +9,7 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, CREATE_NO_WINDOW};
 
-const LIMIT: usize = 256 << 20;
+const JOB_MAX_BYTES: usize = 256 << 20;
 const ALLOCATION: usize = 16 << 20;
 
 #[test]
@@ -36,8 +36,8 @@ fn run_in_child(test: &str, flags: JOB_OBJECT_LIMIT) {
         let _owner = unsafe { OwnedHandle::from_raw_handle(job.0) };
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = flags;
-        info.JobMemoryLimit = LIMIT;
-        info.ProcessMemoryLimit = LIMIT;
+        info.JobMemoryLimit = JOB_MAX_BYTES;
+        info.ProcessMemoryLimit = JOB_MAX_BYTES;
         // SAFETY: handle is live, input type/size match the class. Only this isolated child
         // joins the job; the test runner's process and other tests are never assigned.
         unsafe {
@@ -62,8 +62,8 @@ fn run_in_child(test: &str, flags: JOB_OBJECT_LIMIT) {
             "a binding job limit must clamp available(): {avail:?}"
         );
         assert!(
-            avail.bytes <= LIMIT as u64,
-            "available() {} exceeds the job's {LIMIT}-byte limit",
+            avail.bytes <= JOB_MAX_BYTES as u64,
+            "available() {} exceeds the job's {JOB_MAX_BYTES}-byte limit",
             avail.bytes
         );
         let mut retained = vec![0_u8; ALLOCATION];

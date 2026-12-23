@@ -164,7 +164,7 @@ async fn dropping_the_done_signal_disarms_the_watchdog() {
     /// the deadline so a watchdog left armed has time to fire.
     const WATCHDOG_WAIT: Duration = WATCHDOG_DEADLINE.saturating_mul(4);
     /// The most the test gives an armed watchdog to latch its flags, however loaded the host.
-    const WATCHDOG_LATCH_LIMIT: Duration = Duration::from_secs(5);
+    const WATCHDOG_LATCH_TIMEOUT: Duration = Duration::from_secs(5);
 
     let cancel = Arc::new(AtomicBool::new(false));
     let hit = Arc::new(AtomicBool::new(false));
@@ -188,7 +188,7 @@ async fn dropping_the_done_signal_disarms_the_watchdog() {
     let hit = Arc::new(AtomicBool::new(false));
     let _done_tx = arm_deadline(WATCHDOG_DEADLINE, cancel.clone(), hit.clone());
     tokio::time::sleep(WATCHDOG_WAIT).await;
-    let give_up = tokio::time::Instant::now() + WATCHDOG_LATCH_LIMIT;
+    let give_up = tokio::time::Instant::now() + WATCHDOG_LATCH_TIMEOUT;
     while !(cancel.load(Ordering::Relaxed) && hit.load(Ordering::Relaxed))
         && tokio::time::Instant::now() < give_up
     {

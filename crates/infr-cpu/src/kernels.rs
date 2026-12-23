@@ -329,7 +329,7 @@ fn assert_q8_batch_bounds(op: &str, q8s: &[Q8], nb: usize, need_bsums16: bool, o
 
 /// The one-row kernel of every weight dtype whose activations production quantizes to [`Q8`]:
 /// `Σ weight·x` over the dense codes alone. [`vec_dot_hi`] is the sparse part's share.
-pub(crate) fn vec_dot_q8_any<const CAP: bool>(
+pub(crate) fn vec_dot_q8_any<const CAPPED: bool>(
     dt: infr_core::tensor::DType,
     row: &[u8],
     q8: &Q8,
@@ -337,13 +337,13 @@ pub(crate) fn vec_dot_q8_any<const CAP: bool>(
 ) -> f32 {
     use infr_core::tensor::DType;
     match dt {
-        DType::Q4K => vec_dot_q4k::<CAP>(row, q8, in_f),
-        DType::Q6K => vec_dot_q6k::<CAP>(row, q8, in_f),
-        DType::Q8_0 => vec_dot_q8_0::<CAP>(row, q8, in_f),
-        DType::Q5K => vec_dot_q5k::<CAP>(row, q8, in_f),
-        DType::Q2K => vec_dot_q2k::<CAP>(row, q8, in_f),
-        DType::Q3K => vec_dot_q3k::<CAP>(row, q8, in_f),
-        DType::Iq4Xs => vec_dot_iq4xs::<CAP>(row, q8, in_f),
+        DType::Q4K => vec_dot_q4k::<CAPPED>(row, q8, in_f),
+        DType::Q6K => vec_dot_q6k::<CAPPED>(row, q8, in_f),
+        DType::Q8_0 => vec_dot_q8_0::<CAPPED>(row, q8, in_f),
+        DType::Q5K => vec_dot_q5k::<CAPPED>(row, q8, in_f),
+        DType::Q2K => vec_dot_q2k::<CAPPED>(row, q8, in_f),
+        DType::Q3K => vec_dot_q3k::<CAPPED>(row, q8, in_f),
+        DType::Iq4Xs => vec_dot_iq4xs::<CAPPED>(row, q8, in_f),
         DType::Iq2S => vec_dot_iq2s(row, q8, in_f),
         DType::Iq2Xs => vec_dot_iq2xs(row, q8, in_f),
         DType::Iq2Xxs => vec_dot_iq2xxs(row, q8, in_f),

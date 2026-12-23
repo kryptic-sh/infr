@@ -158,17 +158,17 @@ fn no_tier() -> ! {
 }
 
 /// [`vec_dot_q8_0_batch`] split (see the module doc); `in_f` a multiple of 256.
-pub(crate) struct Q8_0Rows<const CAP: bool> {
+pub(crate) struct Q8_0Rows<const CAPPED: bool> {
     in_f: usize,
 }
 
-impl<const CAP: bool> Q8_0Rows<CAP> {
+impl<const CAPPED: bool> Q8_0Rows<CAPPED> {
     pub(crate) fn new(in_f: usize) -> Option<Self> {
-        (in_f.is_multiple_of(256) && simd::avx2::<CAP>()).then_some(Self { in_f })
+        (in_f.is_multiple_of(256) && simd::avx2::<CAPPED>()).then_some(Self { in_f })
     }
 }
 
-impl<const CAP: bool> RowDots for Q8_0Rows<CAP> {
+impl<const CAPPED: bool> RowDots for Q8_0Rows<CAPPED> {
     type Act = Q8;
     type Dec = Q8_0Dec;
     fn act_bytes(a: &Q8) -> usize {
@@ -187,12 +187,12 @@ impl<const CAP: bool> RowDots for Q8_0Rows<CAP> {
             "Q8_0Rows: row decoded for another width"
         );
         check_q8(acts, self.in_f);
-        if simd::avx512::<CAP>() {
+        if simd::avx512::<CAPPED>() {
             // SAFETY: the tier check licenses AVX-512BW; `nb` checked the decoded row and
             // `check_q8` every activation field the dot reads.
             return unsafe { vec_dot_q8_0_dec_avx512bw(dec, acts, out) };
         }
-        if simd::avx2::<CAP>() {
+        if simd::avx2::<CAPPED>() {
             // SAFETY: as above, for AVX2.
             return unsafe { vec_dot_q8_0_dec_avx2(dec, acts, out) };
         }
@@ -201,17 +201,17 @@ impl<const CAP: bool> RowDots for Q8_0Rows<CAP> {
 }
 
 /// [`vec_dot_q4k_batch`] split (see the module doc); `in_f` a multiple of 256.
-pub(crate) struct Q4kRows<const CAP: bool> {
+pub(crate) struct Q4kRows<const CAPPED: bool> {
     in_f: usize,
 }
 
-impl<const CAP: bool> Q4kRows<CAP> {
+impl<const CAPPED: bool> Q4kRows<CAPPED> {
     pub(crate) fn new(in_f: usize) -> Option<Self> {
-        (in_f.is_multiple_of(Q4K_QK) && simd::avx2::<CAP>()).then_some(Self { in_f })
+        (in_f.is_multiple_of(Q4K_QK) && simd::avx2::<CAPPED>()).then_some(Self { in_f })
     }
 }
 
-impl<const CAP: bool> RowDots for Q4kRows<CAP> {
+impl<const CAPPED: bool> RowDots for Q4kRows<CAPPED> {
     type Act = Q8;
     type Dec = Q4kDec;
     fn act_bytes(a: &Q8) -> usize {
@@ -222,7 +222,7 @@ impl<const CAP: bool> RowDots for Q4kRows<CAP> {
         self.in_f / Q4K_QK * (8 + 64 + Q4K_QK)
     }
     fn decode(&self, row: &[u8], dec: &mut Q4kDec) {
-        if simd::avx2::<CAP>() {
+        if simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2.
             return unsafe { q4k_decode_row(row, self.in_f / Q4K_QK, dec) };
         }
@@ -237,13 +237,13 @@ impl<const CAP: bool> RowDots for Q4kRows<CAP> {
         check_q8(acts, self.in_f);
         // SAFETY (every arm): the tier check licenses the tier; `nb` checked the
         // decoded row and the activation check every field the dot reads.
-        if simd::vnni::<CAP>() {
+        if simd::vnni::<CAPPED>() {
             return unsafe { vec_dot_q4k_dec_vnni(dec, acts, out) };
         }
-        if simd::avx512::<CAP>() {
+        if simd::avx512::<CAPPED>() {
             return unsafe { vec_dot_q4k_dec_avx512bw(dec, acts, out) };
         }
-        if simd::avx2::<CAP>() {
+        if simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_q4k_dec_avx2(dec, acts, out) };
         }
         no_tier()
@@ -251,17 +251,17 @@ impl<const CAP: bool> RowDots for Q4kRows<CAP> {
 }
 
 /// [`vec_dot_q6k_batch`] split (see the module doc); `in_f` a multiple of 256.
-pub(crate) struct Q6kRows<const CAP: bool> {
+pub(crate) struct Q6kRows<const CAPPED: bool> {
     in_f: usize,
 }
 
-impl<const CAP: bool> Q6kRows<CAP> {
+impl<const CAPPED: bool> Q6kRows<CAPPED> {
     pub(crate) fn new(in_f: usize) -> Option<Self> {
-        (in_f.is_multiple_of(Q6K_QK) && simd::avx2::<CAP>()).then_some(Self { in_f })
+        (in_f.is_multiple_of(Q6K_QK) && simd::avx2::<CAPPED>()).then_some(Self { in_f })
     }
 }
 
-impl<const CAP: bool> RowDots for Q6kRows<CAP> {
+impl<const CAPPED: bool> RowDots for Q6kRows<CAPPED> {
     type Act = Q8;
     type Dec = Q6kDec;
     fn act_bytes(a: &Q8) -> usize {
@@ -273,10 +273,10 @@ impl<const CAP: bool> RowDots for Q6kRows<CAP> {
     }
     fn decode(&self, row: &[u8], dec: &mut Q6kDec) {
         // SAFETY (both arms): the check licenses the tier.
-        if simd::vnni::<CAP>() {
+        if simd::vnni::<CAPPED>() {
             return unsafe { q6k_decode_vnni(row, self.in_f / Q6K_QK, dec) };
         }
-        if simd::avx2::<CAP>() {
+        if simd::avx2::<CAPPED>() {
             return unsafe { q6k_decode_avx2(row, self.in_f / Q6K_QK, dec) };
         }
         no_tier()
@@ -290,10 +290,10 @@ impl<const CAP: bool> RowDots for Q6kRows<CAP> {
         check_q8(acts, self.in_f);
         // SAFETY (both arms): the tier check licenses the tier; `nb` checked the
         // decoded row and the activation check every field the dot reads.
-        if simd::vnni::<CAP>() {
+        if simd::vnni::<CAPPED>() {
             return unsafe { vec_dot_q6k_dec_vnni(dec, acts, out) };
         }
-        if simd::avx2::<CAP>() {
+        if simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_q6k_dec_avx2(dec, acts, out) };
         }
         no_tier()
@@ -301,17 +301,17 @@ impl<const CAP: bool> RowDots for Q6kRows<CAP> {
 }
 
 /// [`vec_dot_q5_0_32_batch`] split (see the module doc); `in_f` a multiple of 32.
-pub(crate) struct Q5_0Rows<const CAP: bool> {
+pub(crate) struct Q5_0Rows<const CAPPED: bool> {
     in_f: usize,
 }
 
-impl<const CAP: bool> Q5_0Rows<CAP> {
+impl<const CAPPED: bool> Q5_0Rows<CAPPED> {
     pub(crate) fn new(in_f: usize) -> Option<Self> {
-        (in_f.is_multiple_of(Q5_0_QK) && simd::avx2::<CAP>()).then_some(Self { in_f })
+        (in_f.is_multiple_of(Q5_0_QK) && simd::avx2::<CAPPED>()).then_some(Self { in_f })
     }
 }
 
-impl<const CAP: bool> RowDots for Q5_0Rows<CAP> {
+impl<const CAPPED: bool> RowDots for Q5_0Rows<CAPPED> {
     type Act = Q8x32;
     type Dec = Q5_0Dec;
     fn act_bytes(a: &Q8x32) -> usize {
@@ -332,10 +332,10 @@ impl<const CAP: bool> RowDots for Q5_0Rows<CAP> {
         check_q8x32(acts, self.in_f);
         // SAFETY (both arms): the tier check licenses the tier; `nb` checked the
         // decoded row and the activation check every field the dot reads.
-        if simd::vnni::<CAP>() {
+        if simd::vnni::<CAPPED>() {
             return unsafe { vec_dot_q5_0_32_dec_vnni(dec, acts, out) };
         }
-        if simd::avx2::<CAP>() {
+        if simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_q5_0_32_dec_avx2(dec, acts, out) };
         }
         no_tier()

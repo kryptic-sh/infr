@@ -26,7 +26,7 @@ use super::*;
 ///   tile per chunk, but each chunk's `execute` drops its pool before the next one builds — and
 ///   every layer of a chunk shares one kv_len, so one size is live at a time. A tile past one
 ///   descriptor binding is not allocated at 4 bytes a score (the adapter takes split-K, or the
-///   2-byte tile, which is no larger), so the term stops at [`NONFA_TILE_BIND_CAP`] a chunk.
+///   2-byte tile, which is no larger), so the term stops at [`NONFA_TILE_BIND_MAX_BYTES`] a chunk.
 ///   Uniform-hd-128 no-SWA models (llama/qwen3) ride the single-pass flash tier: no score
 ///   tiles, only the (negligible) flash_pm/pl partials — term skipped.
 ///
@@ -66,7 +66,8 @@ pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize)
         } else {
             want_ctx
         };
-        (4 * cfg.n_head * kv_span.next_multiple_of(256)).min((NONFA_TILE_BIND_CAP / rows) as usize)
+        (4 * cfg.n_head * kv_span.next_multiple_of(256))
+            .min((NONFA_TILE_BIND_MAX_BYTES / rows) as usize)
     };
     // MoE expert scratch (`moe_*` / `moe_pgb_*` in the Vulkan adapter). Its pools are sized by
     // (row, expert) PAIRS, not rows — the batched path buckets every row's `n_used` picks and runs
@@ -331,7 +332,7 @@ pub(crate) fn layer_major_segments(
 /// `u32`, so no device binds more, and the adapter takes another route (split-K, or the 2-byte
 /// tile) where the 4-byte tile would pass it. A device with a smaller range only makes the
 /// reserve an over-estimate.
-pub(crate) const NONFA_TILE_BIND_CAP: u64 = u32::MAX as u64;
+pub(crate) const NONFA_TILE_BIND_MAX_BYTES: u64 = u32::MAX as u64;
 
 /// Safety pad on [`dense_act_reserve_at`]'s per-row terms, as `(numerator, denominator)`.
 ///
@@ -414,8 +415,8 @@ pub(crate) fn moe_experts_run_int8(be: &dyn Backend) -> bool {
 /// [`infr_core::tensor::moe_expert_gemm_widths_ok`] or when the backend runs no batched/paged int8
 /// expert GEMM (`moe_experts_int8` false: `caps.i8_dot` off, or the `moe.int8_experts` tuning
 /// switch turned off), so its chunks are held to
-/// [`infr_core::tensor::MOE_SMALL_M_CHUNK_CAP`], the rows that path was measured at. Gate/up are
-/// one GEMM of twice `n_ff_exp` when fused ([`Config::dual_moe`], as the runner emits them).
+/// [`infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`], the rows that path was measured at. Gate/up
+/// are one GEMM of twice `n_ff_exp` when fused ([`Config::dual_moe`], as the runner emits them).
 pub(crate) fn moe_small_m_chunk_cap(cfg: &Config, moe_experts_int8: bool) -> Option<usize> {
     let mc = cfg.moe.as_ref()?;
     let gate_up_width = if cfg.dual_moe() {
@@ -424,7 +425,7 @@ pub(crate) fn moe_small_m_chunk_cap(cfg: &Config, moe_experts_int8: bool) -> Opt
         mc.n_ff_exp
     };
     (!moe_experts_int8 || !infr_core::tensor::moe_expert_gemm_widths_ok(gate_up_width, cfg.n_embd))
-        .then_some(infr_core::tensor::MOE_SMALL_M_CHUNK_CAP)
+        .then_some(infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS)
 }
 
 /// Pin [`moe_small_m_chunk_cap`] of `cfg` on a backend `be` on the current scope's pins: for a

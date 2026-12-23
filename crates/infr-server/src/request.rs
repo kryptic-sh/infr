@@ -102,15 +102,15 @@ pub struct ChatRequest {
 /// that could have compiled); and an integer bound the engine's arithmetic cannot hold.
 ///
 /// The grammar is narrower than the schema in one respect, as llama.cpp's is: a number the schema
-/// leaves unbounded is limited in magnitude and in fraction digits (infr-llama's `NUMBER_LIMIT`
-/// and `NUMBER_STEP`, in its grammar module), and is not written in exponent form, so a model
-/// cannot spin a digit string out to `max_tokens`. Where the schema's own shape prevents that the
-/// number stays as the schema bounds it: in subschemas the engine intersects (`allOf`,
-/// applicators beside sibling keywords, a property matching a pattern property, definitions
-/// referenced from such places), and without the fraction limit where the range is narrower than
-/// its step or the schema's own `multipleOf` cannot combine with it. Bounds, `multipleOf`,
-/// `const` and `enum` the schema sets itself are kept. Strings, array lengths and nesting are not
-/// bounded, as in llama.cpp.
+/// leaves unbounded is limited in magnitude and in fraction digits (infr-llama's
+/// `NUMBER_MAX_MAGNITUDE` and `NUMBER_STEP`, in its grammar module), and is not written in exponent
+/// form, so a model cannot spin a digit string out to `max_tokens`. Where the schema's own shape
+/// prevents that the number stays as the schema bounds it: in subschemas the engine intersects
+/// (`allOf`, applicators beside sibling keywords, a property matching a pattern property,
+/// definitions referenced from such places), and without the fraction limit where the range is
+/// narrower than its step or the schema's own `multipleOf` cannot combine with it. Bounds,
+/// `multipleOf`, `const` and `enum` the schema sets itself are kept. Strings, array lengths and
+/// nesting are not bounded, as in llama.cpp.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResponseFormat {
     /// `{"type":"json_object"}`: one JSON object, of any shape.
@@ -563,7 +563,7 @@ pub(super) fn whole_number(
 }
 
 /// OpenAI's bound on a `logit_bias` value, either sign.
-const LOGIT_BIAS_LIMIT: f64 = 100.0;
+const LOGIT_BIAS_MAX_MAGNITUDE: f64 = 100.0;
 
 /// OpenAI `logit_bias` (`{"<token id>": bias}`) as `(id, bias)` pairs sorted by id. Absent or
 /// `null` is no bias.
@@ -601,10 +601,10 @@ fn parse_logit_bias(v: Option<&LogitBiasArg>) -> Result<Vec<(u32, f32)>, ParamEr
         let bias = val
             .as_f64()
             .ok_or_else(|| err(format!("logit_bias for token {id} must be a number")))?;
-        if !(-LOGIT_BIAS_LIMIT..=LOGIT_BIAS_LIMIT).contains(&bias) {
+        if !(-LOGIT_BIAS_MAX_MAGNITUDE..=LOGIT_BIAS_MAX_MAGNITUDE).contains(&bias) {
             return Err(err(format!(
-                "logit_bias for token {id} must be between -{LOGIT_BIAS_LIMIT} and \
-                 {LOGIT_BIAS_LIMIT}, got {bias}"
+                "logit_bias for token {id} must be between -{LOGIT_BIAS_MAX_MAGNITUDE} and \
+                 {LOGIT_BIAS_MAX_MAGNITUDE}, got {bias}"
             )));
         }
         out.push((id, bias as f32));

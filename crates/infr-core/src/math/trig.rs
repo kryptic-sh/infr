@@ -5,7 +5,7 @@
 //! `sin(a + r) = sin a + sin a*(cos r - 1) + cos a*sin r` (likewise `cos`) with `a = (k mod 64)*pi/32`
 //! from a double-double table and Taylor polynomials for `sin r` and `cos r - 1`.
 //!
-//! **Reduction.** Below [`CW_LIMIT`] (which covers every RoPE angle in practice) the fast path
+//! **Reduction.** Below [`CW_DOMAIN_END`] (which covers every RoPE angle in practice) the fast path
 //! reduces Cody–Waite style: `pi/32` in three parts whose first two have 27 bits, so `k*part` is
 //! exact for `k < 2^26`; the result `r` has relative error at most `2^-52` plus an absolute error
 //! below `2^-83`, the latter carried as [`CW_ABS`] in the rounding test so that an `x` very
@@ -34,7 +34,7 @@ use super::tables::{
 use super::NAN;
 
 /// The fast reduction's domain: `k < 2^26` for every `|x|` below it.
-const CW_LIMIT: f32 = exp2i(22) as f32;
+const CW_DOMAIN_END: f32 = exp2i(22) as f32;
 /// The fast reduction's absolute error allowance, above its `2^-83.6` bound.
 const CW_ABS: f64 = exp2i(-78);
 /// The fast paths' relative error allowance.
@@ -81,7 +81,7 @@ pub fn sin_cos(x: f32) -> (f32, f32) {
 /// absolute error allowance of the reduction they came from.
 #[inline]
 pub(super) fn sin_cos_fast(a: f64) -> (f64, f64, f64) {
-    let (j, r, abs_err) = if (a as f32) < CW_LIMIT {
+    let (j, r, abs_err) = if (a as f32) < CW_DOMAIN_END {
         let kf = (a * INV_PI_32 + SHIFT) - SHIFT;
         let r = ((a - kf * PI_32_1) - kf * PI_32_2) - kf * PI_32_3;
         // At k = 0 the reduction is `r = a` exactly: no absolute error to allow for, which

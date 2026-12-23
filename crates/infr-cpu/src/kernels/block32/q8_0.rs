@@ -77,7 +77,7 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_vnni(
 /// serves a Q8_0 weight whose `in_f` is a multiple of 32 but not of 256, in a dense Linear or a
 /// routed-expert part, which the 256-element activation's batch kernels cannot take.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
+pub(crate) fn vec_dot_q8_0_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -94,16 +94,16 @@ pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::vnni::<CAP>() {
+        if crate::simd::vnni::<CAPPED>() {
             // SAFETY (every arm): the check licenses the tier, and each kernel runs
             // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
             // `out` are long enough.
             return unsafe { vec_dot_q8_0_32_batch_vnni(row, q8s, in_f, out) };
         }
-        if crate::simd::avx512::<CAP>() {
+        if crate::simd::avx512::<CAPPED>() {
             return unsafe { vec_dot_q8_0_32_batch_avx512bw(row, q8s, in_f, out) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_q8_0_32_batch_avx2(row, q8s, in_f, out) };
         }
     }

@@ -5,10 +5,10 @@
 use super::{bda_out_f_chunks, check_bda_chunk_cap, OutRowChunk, BDA_CHUNK_ROW_ALIGN};
 use infr_core::DType;
 
-const CAP: u64 = 1 << 32; // the production element/byte cap
+const CHUNK_MAX_SIZE: u64 = 1 << 32; // the production element/byte cap
 
 fn assert_covers(chunks: &[OutRowChunk], out_f: usize, in_f: usize, dtype: DType, byte_cap: u64) {
-    assert_covers_with_base(chunks, out_f, in_f, 0, dtype, CAP, byte_cap);
+    assert_covers_with_base(chunks, out_f, in_f, 0, dtype, CHUNK_MAX_SIZE, byte_cap);
 }
 
 fn assert_covers_with_base(
@@ -69,7 +69,7 @@ fn assert_covers_with_base(
 fn whole_tensor_is_one_chunk_at_production_caps() {
     // A real 151936-vocab x 5120 lm_head (778M elems, ~1.5 GiB Q4_K) fits under both caps: one
     // chunk, byte_off 0 — byte-identical to the unchunked dispatch. Every shipping model.
-    let c = bda_out_f_chunks(DType::Q4K, 5120, 151936, 0, CAP, CAP).unwrap();
+    let c = bda_out_f_chunks(DType::Q4K, 5120, 151936, 0, CHUNK_MAX_SIZE, CHUNK_MAX_SIZE).unwrap();
     assert_eq!(
         c,
         vec![OutRowChunk {
@@ -86,9 +86,9 @@ fn breaching_lm_head_splits_and_covers() {
     // 262144-vocab x 16384 hidden = 4.295G elems (> 2^32) at Q4_K (~2.3 GiB, under the byte
     // cap): the first plausible real breach. Must split on element boundaries and cover fully.
     let (in_f, out_f) = (16384, 262144);
-    let c = bda_out_f_chunks(DType::Q4K, in_f, out_f, 0, CAP, CAP).unwrap();
+    let c = bda_out_f_chunks(DType::Q4K, in_f, out_f, 0, CHUNK_MAX_SIZE, CHUNK_MAX_SIZE).unwrap();
     assert!(c.len() >= 2, "a 4.3G-element tensor must split");
-    assert_covers(&c, out_f, in_f, DType::Q4K, CAP);
+    assert_covers(&c, out_f, in_f, DType::Q4K, CHUNK_MAX_SIZE);
 }
 
 #[test]
@@ -96,20 +96,21 @@ fn exact_cap_and_one_below() {
     // `< cap` is strict: a whole-tensor element count of exactly 2^32 splits; 2^32 - align does
     // not. Use F16 (1 elem/row-unit) with in_f == align so out_f is the element count / align.
     let in_f = BDA_CHUNK_ROW_ALIGN; // 64
-    let at_cap = (CAP / in_f as u64) as usize; // out_f * in_f == 2^32 exactly
-    let split = bda_out_f_chunks(DType::F16, in_f, at_cap, 0, CAP, u64::MAX).unwrap();
+    let at_cap = (CHUNK_MAX_SIZE / in_f as u64) as usize; // out_f * in_f == 2^32 exactly
+    let split = bda_out_f_chunks(DType::F16, in_f, at_cap, 0, CHUNK_MAX_SIZE, u64::MAX).unwrap();
     assert!(split.len() >= 2, "exactly-at-cap must split");
     assert_covers(&split, at_cap, in_f, DType::F16, u64::MAX);
     // One aligned group of rows below the cap still fits in a single chunk.
-    let below = bda_out_f_chunks(DType::F16, in_f, at_cap - in_f, 0, CAP, u64::MAX).unwrap();
+    let below =
+        bda_out_f_chunks(DType::F16, in_f, at_cap - in_f, 0, CHUNK_MAX_SIZE, u64::MAX).unwrap();
     assert_eq!(below.len(), 1);
 }
 
 #[test]
 fn one_over_cap_splits() {
     let in_f = 1024usize;
-    let out_f = (CAP / in_f as u64) as usize + 1; // one row past 2^32 elements
-    let c = bda_out_f_chunks(DType::F16, in_f, out_f, 0, CAP, u64::MAX).unwrap();
+    let out_f = (CHUNK_MAX_SIZE / in_f as u64) as usize + 1; // one row past 2^32 elements
+    let c = bda_out_f_chunks(DType::F16, in_f, out_f, 0, CHUNK_MAX_SIZE, u64::MAX).unwrap();
     assert!(c.len() >= 2);
     assert_covers(&c, out_f, in_f, DType::F16, u64::MAX);
 }
@@ -134,20 +135,20 @@ fn byte_cap_binds_before_element_cap_for_f16() {
     // F16 is 2 bytes/elem, so the 4 GiB byte cap trips at 2^31 elements — half the element cap.
     // With the element cap lifted, chunking is driven purely by bytes.
     let (in_f, out_f) = (2048usize, 1_500_000usize); // 3.07G elems, 6.14 GiB
-    let c = bda_out_f_chunks(DType::F16, in_f, out_f, 0, u64::MAX, CAP).unwrap();
+    let c = bda_out_f_chunks(DType::F16, in_f, out_f, 0, u64::MAX, CHUNK_MAX_SIZE).unwrap();
     assert!(
         c.len() >= 2,
         "the byte cap must force a split even below the element cap"
     );
-    assert_covers(&c, out_f, in_f, DType::F16, CAP);
+    assert_covers(&c, out_f, in_f, DType::F16, CHUNK_MAX_SIZE);
 }
 
 #[test]
 fn single_row_too_big_errors_no_infinite_loop() {
     // A single row that already breaches (in_f itself past the element cap) is un-chunkable —
     // it must Err, not loop forever trying to fit a zero-row chunk.
-    let huge_in_f = (CAP as usize) + 4096; // one row >= 2^32 elements
-    assert!(bda_out_f_chunks(DType::F16, huge_in_f, 10, 0, CAP, u64::MAX).is_err());
+    let huge_in_f = (CHUNK_MAX_SIZE as usize) + 4096; // one row >= 2^32 elements
+    assert!(bda_out_f_chunks(DType::F16, huge_in_f, 10, 0, CHUNK_MAX_SIZE, u64::MAX).is_err());
     // Same guard under a forced-tiny cap smaller than one aligned group of rows.
     assert!(bda_out_f_chunks(DType::F16, 4096, 10, 0, 4096, u64::MAX).is_err());
 }
@@ -211,7 +212,8 @@ fn nonzero_slice_offset_folds_into_chunk_base() {
     );
 
     // A nonzero offset on a NON-breaching tensor keeps the zero-cost single-chunk path.
-    let unsplit = bda_out_f_chunks(DType::F16, 1024, 4096, 512, CAP, CAP).unwrap();
+    let unsplit =
+        bda_out_f_chunks(DType::F16, 1024, 4096, 512, CHUNK_MAX_SIZE, CHUNK_MAX_SIZE).unwrap();
     assert_eq!(
         unsplit,
         vec![OutRowChunk {
@@ -226,8 +228,8 @@ fn nonzero_slice_offset_folds_into_chunk_base() {
 #[test]
 fn in_f_or_w_base_not_block_multiple_errors() {
     // A row or slice offset that isn't a whole number of blocks would mis-map byte offsets.
-    assert!(bda_out_f_chunks(DType::Q4K, 100, 4096, 0, CAP, CAP).is_err());
-    assert!(bda_out_f_chunks(DType::Q4K, 1024, 4096, 100, CAP, CAP).is_err());
+    assert!(bda_out_f_chunks(DType::Q4K, 100, 4096, 0, CHUNK_MAX_SIZE, CHUNK_MAX_SIZE).is_err());
+    assert!(bda_out_f_chunks(DType::Q4K, 1024, 4096, 100, CHUNK_MAX_SIZE, CHUNK_MAX_SIZE).is_err());
 }
 
 #[test]

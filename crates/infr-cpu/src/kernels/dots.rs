@@ -54,12 +54,12 @@ pub(crate) struct Dots {
 }
 
 impl Dots {
-    /// The compilation this thread may run, under the `kernels.cpu.max_tier` ceiling when `CAP`.
+    /// The compilation this thread may run, under the `kernels.cpu.max_tier` ceiling when `CAPPED`.
     #[inline(always)]
-    pub(crate) fn resolve<const CAP: bool>() -> Self {
+    pub(crate) fn resolve<const CAPPED: bool>() -> Self {
         Self {
             #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
-            fma: crate::simd::fma::<CAP>(),
+            fma: crate::simd::fma::<CAPPED>(),
         }
     }
 

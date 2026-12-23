@@ -12,11 +12,11 @@ fn vkb_refuses_a_sub_tensor_past_the_storage_range() {
     let be = be_with(|_| {});
     let w = be.bda_weight_alloc_for_test(4096).unwrap();
     let bind_at = |cap: u64| {
-        VKB_RANGE_CAP.with(|c| c.set(Some(cap)));
+        VKB_RANGE_MAX_BYTES.with(|c| c.set(Some(cap)));
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Recorder::vkb(w.as_ref()).range
         }));
-        VKB_RANGE_CAP.with(|c| c.set(None));
+        VKB_RANGE_MAX_BYTES.with(|c| c.set(None));
         r
     };
     assert_eq!(bind_at(4096).expect("a range within the limit binds"), 4096);

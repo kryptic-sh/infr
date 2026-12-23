@@ -418,7 +418,7 @@ fn flash_gate(
     // check; with the prepass skipped and q8-eff forced off in `kv_sides`, flash_ok reduces to
     // `flash_geom`, so the flash arm is guaranteed taken.
     // Plan 27 S5: the GQA fold takes flash-admitted small-m GQA prefills (`rows * nkv
-    // >= attn_flash.min_head_rows`, rows below `SPLIT_K_ROW_LIMIT`, `kv_len >=
+    // >= attn_flash.min_head_rows`, rows below `SPLIT_K_END_ROWS`, `kv_len >=
     // attn_flash.min_kv_deep`)
     // and folds the query-head group into the tile's rows, raising the split count up
     // to `attn_flash.fold_max_splits` to refill the shrunken grid. Shapes below
@@ -614,7 +614,7 @@ fn nonfa_gate(
     // deferred (Phase 4).
     let nonfa_shape_ok = !flash_ok
             && canvas_lo.is_none()
-            && rows >= SPLIT_K_ROW_LIMIT
+            && rows >= SPLIT_K_END_ROWS
             // attn_qk reads K tiles up to ceil(kv_len/256)*256 rows (masked in softmax) —
             // a ring cache past its wrap has neither those rows nor a direct position →
             // row mapping the tile loads could use, so fall to the split path (which has

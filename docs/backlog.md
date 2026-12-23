@@ -1071,11 +1071,11 @@ B-METAL-ARGMAX-ROWS (MTP on Metal), and the bullet on MTP verify on a MoE model
 with `mmv_mw.moe_float` in B-DECISIONS-2026-11-26, the same decode/verify
 bit-identity class on the Linear side. When MTP is revisited, a verify batch
 (`Graph::mtp_verify`) has to score its rows as the decode step does. Keeping a
-batch below `SPLIT_K_ROW_LIMIT` rows off flash, nc_fa and the rows-batched tier
+batch below `SPLIT_K_END_ROWS` rows off flash, nc_fa and the rows-batched tier
 (`flash_prefill_admits`, `nc_fa_admits`, `batched_attn_ok`) is done, see
 `docs/models/mtp.md`, "How infr runs it". What is left:
 
-- **Left as it was, by design:** a verify batch of `SPLIT_K_ROW_LIMIT` rows or
+- **Left as it was, by design:** a verify batch of `SPLIT_K_END_ROWS` rows or
   more (the MTP prime, one un-chunked verify over the whole prompt) still takes
   flash or non-FA, and differs from decode there. The decode floor serves only
   the rows `split_ok` takes, and non-FA's score scratch grows with the square of
@@ -10491,7 +10491,7 @@ feed down, so they have only been read, not run.
 The Vulkan refusals for a device with smaller limits than this box's are tested
 by playing that device on one test thread: `TEST_KERNEL_LIMITS`
 (`VulkanBackend::kernel_limits`, read by the kernel build and by
-`Recorder::rmsnorm`'s wide-vs-narrow choice) and `VKB_RANGE_CAP` (the
+`Recorder::rmsnorm`'s wide-vs-narrow choice) and `VKB_RANGE_MAX_BYTES` (the
 `maxStorageBufferRange` `Recorder::vkb` holds a sub-tensor bind to). The tests —
 `a_workgroup_past_the_device_limit_is_refused_by_name`,
 `rmsnorm_falls_back_to_the_narrow_kernel_on_a_small_device`,
@@ -10503,7 +10503,7 @@ they cannot show:
   No device with limits below desktop drivers' is available.
 - Anything the overrides do not reach: the process-global
   `max_storage_buffer_range` used by `check_bindable_size` has its own
-  `TEST_BIND_LIMIT`, and the subgroup-size rule in B-HWDET-LIMITS is not
+  `TEST_BIND_MAX_BYTES`, and the subgroup-size rule in B-HWDET-LIMITS is not
   modelled at all.
 
 ### B-EXPERT-GRID-Z — the batched-MoE expert GEMM grid is refused past the x limit, not split (2026-11-25)
@@ -10724,8 +10724,8 @@ Left:
   `linear_native_id_multi_paged` dispatch through `dispatch_wide` and never call
   `work_next`/`tag_gemm` (read in `recorder/work_cut.rs`, not run), so a small-m
   chunk's cost is bounded only by the chunk height, which is why a model held to
-  the chunk cap (`MOE_SMALL_M_CHUNK_CAP`) relies on the chunk cap rather than on
-  the splitter.
+  the chunk cap (`MOE_SMALL_M_CHUNK_MAX_ROWS`) relies on the chunk cap rather
+  than on the splitter.
 - **The capped path was run at toy sizes only.** `moe_batched_ffn_widths.rs` and
   the synthetic deepseek2 tests (prompts to 198 tokens, three capped chunks and
   a partial one, and the paged arm) cover it; no real-sized model with such a

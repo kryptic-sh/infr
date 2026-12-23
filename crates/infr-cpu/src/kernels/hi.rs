@@ -51,10 +51,10 @@ pub(crate) fn vec_dot_hi(dt: DType, row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 }
 
 /// [`vec_dot_hi`] as it was defined: each part made whole and dotted by the one-row kernel of
-/// `dt` ([`super::vec_dot_q8_any`], at the tier `CAP` selects), summed the same way. The tests
+/// `dt` ([`super::vec_dot_q8_any`], at the tier `CAPPED` selects), summed the same way. The tests
 /// hold the fast path to it bit for bit.
 #[cfg(test)]
-pub(crate) fn vec_dot_hi_reference<const CAP: bool>(
+pub(crate) fn vec_dot_hi_reference<const CAPPED: bool>(
     dt: DType,
     row: &[u8],
     q8: &Q8,
@@ -62,7 +62,7 @@ pub(crate) fn vec_dot_hi_reference<const CAP: bool>(
 ) -> f32 {
     let bpb = row.len() / (in_f / 256);
     q8.hi.iter().fold(0f32, |s, p| {
-        s + super::vec_dot_q8_any::<CAP>(dt, &row[p.b * bpb..p.b * bpb + bpb], &p.to_q8(), 256)
+        s + super::vec_dot_q8_any::<CAPPED>(dt, &row[p.b * bpb..p.b * bpb + bpb], &p.to_q8(), 256)
     })
 }
 

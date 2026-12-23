@@ -331,8 +331,8 @@ shape what a bench can share:
   never closes a submit between ops. The cut decision (`SegmentLimits::cut`) is
   taken by the adapter's `execute_static` and decode recording, and by the
   runner (`infr_vulkan::bench::run`).
-- `submit_cap_from_measurement` clamps to at least `MIN_CAP` (16), which is
-  wrong for a bench whose dispatches take 60 ms or more.
+- `submit_cap_from_measurement` clamps to at least `MIN_SPLIT_DISPATCHES` (16),
+  which is wrong for a bench whose dispatches take 60 ms or more.
 
 ### The runner's design choice
 

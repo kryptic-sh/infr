@@ -171,11 +171,11 @@ impl MetalBackend {
             // op's GPU time is measured IN CONTEXT (the batch still commits once). The walk ends
             // the encoder between ops; everything an op encodes lands in its encoder(s).
             r.enc = Some(if let Some(set) = self.active_counter_set() {
-                const CSB_CAP: u64 = 4096;
+                const CSB_CAPACITY: u64 = 4096;
                 if r.csb.is_none() {
                     let d = metal::CounterSampleBufferDescriptor::new();
                     d.set_counter_set(set);
-                    d.set_sample_count(CSB_CAP);
+                    d.set_sample_count(CSB_CAPACITY);
                     d.set_storage_mode(metal::MTLStorageMode::Shared);
                     r.csb = self
                         .device
@@ -183,7 +183,7 @@ impl MetalBackend {
                         .ok();
                 }
                 match r.csb.as_ref() {
-                    Some(csb) if r.csb_idx + 2 <= CSB_CAP => {
+                    Some(csb) if r.csb_idx + 2 <= CSB_CAPACITY => {
                         let desc = metal::ComputePassDescriptor::new();
                         let att = desc.sample_buffer_attachments().object_at(0).unwrap();
                         att.set_sample_buffer(csb);

@@ -336,7 +336,7 @@ pub(crate) fn vec_dot_q1_0_batch<const QK: usize>(
 /// stride is `2 + QK / 4` bytes (`[f16 d][u8 qs[QK / 4]]`); code `j` is
 /// `(qs[j/4] >> ((j%4)*2)) & 3`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q2_0_batch<const CAP: bool, const QK: usize>(
+pub(crate) fn vec_dot_q2_0_batch<const CAPPED: bool, const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -356,13 +356,13 @@ pub(crate) fn vec_dot_q2_0_batch<const CAP: bool, const QK: usize>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::vnni::<CAP>() {
+        if crate::simd::vnni::<CAPPED>() {
             // SAFETY (every arm): the check licenses the tier, and each kernel runs
             // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
             // `out` are long enough.
             return unsafe { vec_dot_q2_0_batch_vnni::<QK>(row, q8s, in_f, out) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_q2_0_batch_avx2::<QK>(row, q8s, in_f, out) };
         }
     }

@@ -7,6 +7,6 @@
 // capacity `rcap` where it expands `RROW`.
 #ifndef ATTN_RING_GLSL
 #define ATTN_RING_GLSL
-#define ATTN_RING_CAP(HDIM) ((pc.cap > 0u) ? pc.cap / (pc.nkv * (HDIM)) : 0u)
+#define ATTN_RING_CAPACITY(HDIM) ((pc.cap > 0u) ? pc.cap / (pc.nkv * (HDIM)) : 0u)
 #define RROW(j) ((rcap > 0u) ? ((j) % rcap) : (j))
 #endif

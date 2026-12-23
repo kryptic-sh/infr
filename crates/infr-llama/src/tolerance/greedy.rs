@@ -50,7 +50,7 @@ pub fn chat_prompt(model: &crate::SeamModel) -> Result<Vec<u32>> {
 }
 
 /// The most steps the runner puts in one chained submit, whatever `spec.decode_chain` asks.
-const CHAIN_CAP: usize = 64;
+const CHAIN_MAX_STEPS: usize = 64;
 
 /// How many of a generation's first `kept` tokens come from chained submits when it is asked for
 /// `asked` at a chain of `chain` steps: the runner chains every submit of two steps or more and
@@ -58,7 +58,7 @@ const CHAIN_CAP: usize = 64;
 fn chained_of(asked: usize, chain: usize, kept: usize) -> usize {
     let mut left = asked;
     while left > 0 {
-        let n = chain.min(CHAIN_CAP).min(left);
+        let n = chain.min(CHAIN_MAX_STEPS).min(left);
         if n < 2 {
             break;
         }

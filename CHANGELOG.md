@@ -14,6 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
   Vulkan like any other model. A caller that needs the architecture reads
   `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
+- **Public constants say what they bound.** `infr_core`'s `MIN_BDA_CHUNK_CAP` is
+  `MIN_BDA_CHUNK_SIZE` and `MOE_SMALL_M_CHUNK_CAP` is
+  `MOE_SMALL_M_CHUNK_MAX_ROWS`.
 - **Ceilings are named `max_*` and durations name their unit.** Same values and
   meanings; no old name is kept, and an old variable that is still set is
   ignored without a word; an old key in a config file is warned about as

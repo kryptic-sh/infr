@@ -129,7 +129,7 @@ blocks.
      | tg128 @ d16384 |       277.7 |                295.6 |         314.1 |       1.06 |         0.94 |
 4. **S3 — `PQ2_0`. Done.** `DType::Pq2_0` (ggml type id 142) runs on `Q2_0`'s
    code with the block size as a parameter: `dequant_block`, the CPU int8 kernel
-   `vec_dot_q2_0_batch::<CAP, QK>` (VNNI and AVX2 bit-identical to the scalar
+   `vec_dot_q2_0_batch::<CAPPED, QK>` (VNNI and AVX2 bit-identical to the scalar
    oracle at both sizes, in `kernels::tier_tests` too), the Vulkan decode in
    `native_decode.glsl` at `Q2_0_QK = 128` (dense GEMV, multi-row GEMV, coopmat
    GEMM, the id / multi-slot / paged expert GEMVs and the embedding gather), and

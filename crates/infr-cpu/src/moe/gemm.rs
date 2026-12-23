@@ -48,7 +48,7 @@ pub(crate) enum ExpertRoute {
 /// `count` tokens, with a resident pack (`has_pack`) or not: the same choices
 /// [`expert_gemm_range`]'s kernels make for the bank's 8-row groups.
 #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
-fn expert_route<const CAP: bool>(
+fn expert_route<const CAPPED: bool>(
     dt: DType,
     kind: ActsKind,
     in_f: usize,
@@ -59,7 +59,7 @@ fn expert_route<const CAP: bool>(
     {
         use crate::kernels::rows::{Q4kRows, Q5_0Rows, Q6kRows, Q8_0Rows};
         use crate::simd;
-        let vnni = simd::vnni::<CAP>();
+        let vnni = simd::vnni::<CAPPED>();
         match (kind, dt) {
             (ActsKind::Super, DType::Q4K) if vnni && has_pack => ExpertRoute::PackedCached,
             (ActsKind::Super, DType::Q4K | DType::Q5K) if vnni => ExpertRoute::Packed,
@@ -67,19 +67,20 @@ fn expert_route<const CAP: bool>(
                 ExpertRoute::Packed
             }
             (ActsKind::Super, DType::Q4K)
-                if !simd::avx512::<CAP>() && Q4kRows::<CAP>::new(in_f).is_some() =>
+                if !simd::avx512::<CAPPED>() && Q4kRows::<CAPPED>::new(in_f).is_some() =>
             {
                 ExpertRoute::DecodeOnce(dt)
             }
-            (ActsKind::Super, DType::Q6K) if Q6kRows::<CAP>::new(in_f).is_some() => {
+            (ActsKind::Super, DType::Q6K) if Q6kRows::<CAPPED>::new(in_f).is_some() => {
                 ExpertRoute::DecodeOnce(dt)
             }
             (ActsKind::Super, DType::Q8_0)
-                if crate::q8_0_decodes_once::<CAP>() && Q8_0Rows::<CAP>::new(in_f).is_some() =>
+                if crate::q8_0_decodes_once::<CAPPED>()
+                    && Q8_0Rows::<CAPPED>::new(in_f).is_some() =>
             {
                 ExpertRoute::DecodeOnce(dt)
             }
-            (ActsKind::Blk32, DType::Q5_0) if !vnni && Q5_0Rows::<CAP>::new(in_f).is_some() => {
+            (ActsKind::Blk32, DType::Q5_0) if !vnni && Q5_0Rows::<CAPPED>::new(in_f).is_some() => {
                 ExpertRoute::DecodeOnce(dt)
             }
             _ => ExpertRoute::Fixed,
@@ -112,13 +113,13 @@ impl ExpertBlocking {
 
 /// The bytes one row of a decode-once `dt` bank of `in_f` inputs holds decoded.
 #[cfg(target_arch = "x86_64")]
-fn decoded_row_bytes<const CAP: bool>(dt: DType, in_f: usize) -> usize {
+fn decoded_row_bytes<const CAPPED: bool>(dt: DType, in_f: usize) -> usize {
     use crate::kernels::rows::{Q4kRows, Q5_0Rows, Q6kRows, Q8_0Rows, RowDots};
     let bytes = match dt {
-        DType::Q4K => Q4kRows::<CAP>::new(in_f).map(|k| k.dec_bytes()),
-        DType::Q6K => Q6kRows::<CAP>::new(in_f).map(|k| k.dec_bytes()),
-        DType::Q8_0 => Q8_0Rows::<CAP>::new(in_f).map(|k| k.dec_bytes()),
-        DType::Q5_0 => Q5_0Rows::<CAP>::new(in_f).map(|k| k.dec_bytes()),
+        DType::Q4K => Q4kRows::<CAPPED>::new(in_f).map(|k| k.dec_bytes()),
+        DType::Q6K => Q6kRows::<CAPPED>::new(in_f).map(|k| k.dec_bytes()),
+        DType::Q8_0 => Q8_0Rows::<CAPPED>::new(in_f).map(|k| k.dec_bytes()),
+        DType::Q5_0 => Q5_0Rows::<CAPPED>::new(in_f).map(|k| k.dec_bytes()),
         _ => None,
     };
     bytes.unwrap_or_else(|| panic!("{dt:?} has no decode-once kernel at this tier"))
@@ -135,7 +136,7 @@ fn decoded_row_bytes<const CAP: bool>(dt: DType, in_f: usize) -> usize {
 /// gets [`ExpertBlocking::NONE`], and so does every bucket unless `on`
 /// (`kernels.cpu.moe_blocking`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn stage_blocking<const CAP: bool>(
+pub(crate) fn stage_blocking<const CAPPED: bool>(
     tiling: &Tiling,
     dt: DType,
     kind: ActsKind,
@@ -151,7 +152,7 @@ pub(crate) fn stage_blocking<const CAP: bool>(
         return vec![ExpertBlocking::NONE; n];
     }
     let routes: Vec<ExpertRoute> = (0..n)
-        .map(|b| expert_route::<CAP>(dt, kind, in_f, counts[b], has_pack(b)))
+        .map(|b| expert_route::<CAPPED>(dt, kind, in_f, counts[b], has_pack(b)))
         .collect();
     // The largest bucket on the routes `on` picks.
     let most = |on: &dyn Fn(ExpertRoute) -> bool| -> usize {
@@ -186,7 +187,7 @@ pub(crate) fn stage_blocking<const CAP: bool>(
         0 => ExpertBlocking::NONE,
         #[cfg(target_arch = "x86_64")]
         m => {
-            let dec = decoded_row_bytes::<CAP>(dt, in_f);
+            let dec = decoded_row_bytes::<CAPPED>(dt, in_f);
             let s = Shape::decode_once(GEMM_TASK_ROWS, dec, token_bytes, m);
             let bl = tiling.blocks_for_task("MoE decode-once", dt, s);
             ExpertBlocking {
@@ -247,7 +248,7 @@ fn decode_once_rows<'w, K: crate::kernels::rows::RowDots>(
 /// unblocked; the decode-once route runs every row through [`decode_once_rows`].
 #[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
-fn super_blocked<const CAP: bool>(
+fn super_blocked<const CAPPED: bool>(
     route: ExpertRoute,
     wbytes: &[u8],
     dt: DType,
@@ -310,13 +311,13 @@ fn super_blocked<const CAP: bool>(
             true
         }
         ExpertRoute::DecodeOnce(DType::Q4K) => {
-            decode_once_rows(Q4kRows::<CAP>::new(in_f), &row, q8s, blk, o0, o1, out_t)
+            decode_once_rows(Q4kRows::<CAPPED>::new(in_f), &row, q8s, blk, o0, o1, out_t)
         }
         ExpertRoute::DecodeOnce(DType::Q6K) => {
-            decode_once_rows(Q6kRows::<CAP>::new(in_f), &row, q8s, blk, o0, o1, out_t)
+            decode_once_rows(Q6kRows::<CAPPED>::new(in_f), &row, q8s, blk, o0, o1, out_t)
         }
         ExpertRoute::DecodeOnce(DType::Q8_0) => {
-            decode_once_rows(Q8_0Rows::<CAP>::new(in_f), &row, q8s, blk, o0, o1, out_t)
+            decode_once_rows(Q8_0Rows::<CAPPED>::new(in_f), &row, q8s, blk, o0, o1, out_t)
         }
         _ => false,
     }
@@ -388,7 +389,7 @@ pub(crate) fn with_block_scratch<R>(n: usize, f: impl FnOnce(&mut [f32]) -> R) -
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn expert_gemm_range<const CAP: bool>(
+pub(crate) fn expert_gemm_range<const CAPPED: bool>(
     wbytes: &[u8],
     dt: DType,
     in_f: usize,
@@ -409,7 +410,7 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
         ExpertActs::Blk32(_) => ActsKind::Blk32,
         ExpertActs::Raw { .. } => ActsKind::Raw,
     };
-    let route = expert_route::<CAP>(dt, kind, in_f, count, q4k_pack.is_some());
+    let route = expert_route::<CAPPED>(dt, kind, in_f, count, q4k_pack.is_some());
     // Only a bucket past one token block is blocked.
     let held = if count > blk.tokens {
         route
@@ -421,15 +422,15 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
             let dot_col = |o: usize, col: &mut [f32]| {
                 let row = &wbytes[o * bpr..o * bpr + bpr];
                 match dt {
-                    DType::Q4K => vec_dot_q4k_batch::<CAP>(row, q8s, in_f, col),
-                    DType::Q6K => vec_dot_q6k_batch::<CAP>(row, q8s, in_f, col),
-                    DType::Q8_0 => vec_dot_q8_0_batch::<CAP>(row, q8s, in_f, col),
-                    DType::Q5K => vec_dot_q5k_batch::<CAP>(row, q8s, in_f, col),
+                    DType::Q4K => vec_dot_q4k_batch::<CAPPED>(row, q8s, in_f, col),
+                    DType::Q6K => vec_dot_q6k_batch::<CAPPED>(row, q8s, in_f, col),
+                    DType::Q8_0 => vec_dot_q8_0_batch::<CAPPED>(row, q8s, in_f, col),
+                    DType::Q5K => vec_dot_q5k_batch::<CAPPED>(row, q8s, in_f, col),
                     _ => unreachable!("Super acts imply a 256-super-block quant dtype"),
                 }
             };
             #[cfg(target_arch = "x86_64")]
-            let blocked = super_blocked::<CAP>(
+            let blocked = super_blocked::<CAPPED>(
                 held, wbytes, dt, in_f, out_f, q8s, q4k_pack, blk, tile, o0, o1, out_t, &dot_col,
             );
             #[cfg(not(target_arch = "x86_64"))]
@@ -470,7 +471,7 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
                 }
                 let mut it = cols.chunks_mut(count);
                 let outs: [&mut [f32]; 8] = std::array::from_fn(|_| it.next().unwrap());
-                vec_dot_q4k_batch8::<CAP>(rows, q8s, in_f, outs);
+                vec_dot_q4k_batch8::<CAPPED>(rows, q8s, in_f, outs);
                 o += 8;
             }
             while o < o1 {
@@ -492,15 +493,15 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
             let dot_col = |o: usize, col: &mut [f32]| {
                 let row = &wbytes[o * bpr..o * bpr + bpr];
                 match dt {
-                    DType::Q8_0 => vec_dot_q8_0_32_batch::<CAP>(row, q8s, in_f, col),
-                    DType::Q5_0 => vec_dot_q5_0_32_batch::<CAP>(row, q8s, in_f, col),
+                    DType::Q8_0 => vec_dot_q8_0_32_batch::<CAPPED>(row, q8s, in_f, col),
+                    DType::Q5_0 => vec_dot_q5_0_32_batch::<CAPPED>(row, q8s, in_f, col),
                     _ => unreachable!("Blk32 acts imply Q8_0/Q5_0"),
                 }
             };
             #[cfg(target_arch = "x86_64")]
             let blocked = held == ExpertRoute::DecodeOnce(DType::Q5_0)
                 && decode_once_rows(
-                    crate::kernels::rows::Q5_0Rows::<CAP>::new(in_f),
+                    crate::kernels::rows::Q5_0Rows::<CAPPED>::new(in_f),
                     &|o: usize| &wbytes[o * bpr..o * bpr + bpr],
                     q8s,
                     blk,
@@ -520,7 +521,7 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
                     std::array::from_fn(|i| &wbytes[(o + i) * bpr..(o + i) * bpr + bpr]);
                 let mut it = cols.chunks_mut(count);
                 let outs: [&mut [f32]; 8] = std::array::from_fn(|_| it.next().unwrap());
-                vec_dot_q32_batch8::<CAP>(rows, q8s, in_f, outs, q5);
+                vec_dot_q32_batch8::<CAPPED>(rows, q8s, in_f, outs, q5);
                 o += 8;
             }
             while o < o1 {
@@ -534,7 +535,7 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
             }
         }
         ExpertActs::Raw { x: xin, min_corr } => {
-            let dots = Dots::resolve::<CAP>();
+            let dots = Dots::resolve::<CAPPED>();
             // f32 dots against raw activation rows, each weight row read ONCE for all of them,
             // o-major placement. The quant arm is `dequant_dot_rows`: the bits of dotting the
             // dequantized row, without materializing it.

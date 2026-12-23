@@ -2102,7 +2102,7 @@ fn linear_mmv_mrow_residual_matches_resident() {
 // proving the twin's math, not that anything routes to it. This test proves the wiring: it calls
 // the RESIDENT entry point (`linear_native`/`linear_mmv`/`matmul_mmq`/`embed_gather`) with a
 // weight buffer built via `bda_weight_alloc_for_test` (the same "construct the arena alloc
-// directly, not via env" approach `resident_bda_weight_arena_roundtrip` uses in lib.rs's own
+// directly, not via env" approach `resident_bda_weight_arena_roundtrip` uses in the crate's own
 // tests) — a `device_addr()`-reporting sub-tensor, exactly what `INFR_RESIDENT_BDA=1` produces.
 // Each resident fn's internal `if let Some(arena_addr) = w.device_addr() { ... }` fork must catch
 // this and dispatch the `_streamed` kernel; if it forgot, `Self::vkb(w)` would either trip its

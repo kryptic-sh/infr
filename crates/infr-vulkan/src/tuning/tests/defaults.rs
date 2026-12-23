@@ -7,7 +7,7 @@ use super::*;
 fn defaults_are_the_pre_table_rules() {
     for (id, f) in fixtures() {
         let t = fixture_tuning(&id);
-        // lib.rs's sg_pref rule.
+        // The pre-table sg_pref rule.
         let sg = if f.subgroup_min <= 16 {
             16u32.max(f.subgroup_min)
         } else {

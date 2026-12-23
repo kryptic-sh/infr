@@ -31,7 +31,7 @@
 //!     shader change discards the old file WHOLESALE instead of letting entries for retired
 //!     pipeline variants accumulate in the blob forever.
 //! - **The API calls**: `vkGetPipelineCacheData` to produce the payload, `vkCreatePipelineCache`
-//!   to consume it (in `lib.rs`), and the device-lost verdict on drop.
+//!   to consume it (in `init.rs`), and the device-lost verdict on drop.
 //! - **The DEBOUNCED mid-run saves.** Unique to Vulkan: the driver's cache GROWS during a run as
 //!   new pipelines are created, so the file must be rewritten periodically for a long-lived
 //!   process that never drops cleanly (a `serve` under SIGKILL). Metal's binary archive, by

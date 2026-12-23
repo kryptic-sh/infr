@@ -115,7 +115,7 @@ shared float sv[MLA_MAX_KV_LORA_RANK];
 // The pipeline pins `requiredSubgroupSize = MLA_SG_WIDTH` with REQUIRE_FULL_SUBGROUPS
 // (`Recorder::mla`'s `kernel_sg(.., MLA_SG_WIDTH)`), so a 128-lane workgroup is exactly
 // `MLA_NSG` FULL subgroups — not a hope, a pipeline-creation guarantee, and the backend
-// refuses the device outright when 32 is not a pinnable subgroup size (`lib.rs`). The
+// refuses the device outright when 32 is not a pinnable subgroup size (`init.rs`). The
 // `mla_sg_width_matches_host` test reads this define back out of this file and compares it to
 // the width the host pins, the same way `mla_shader_bounds_match_host` does for the two
 // capacities above.

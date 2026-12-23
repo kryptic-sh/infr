@@ -9,7 +9,7 @@ use infr_core::{
 
 /// The ggml type id of every dtype a GGUF tensor can have, read in both directions:
 /// `ggml_type_to_dtype` by the loader, [`ggml_type_of`] by a writer.
-pub(super) const GGML_TYPES: &[(u32, DType)] = &[
+pub const GGML_TYPES: &[(u32, DType)] = &[
     (0, DType::F32),
     (1, DType::F16),
     (2, DType::Q4_0), // GGML_TYPE_Q4_0: 32 elems, 18 bytes/block
@@ -50,7 +50,7 @@ pub(super) const GGML_TYPES: &[(u32, DType)] = &[
 ];
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(super) fn ggml_type_to_dtype(name: &str, t: u32) -> Result<DType> {
+pub fn ggml_type_to_dtype(name: &str, t: u32) -> Result<DType> {
     GGML_TYPES
         .iter()
         .find(|&&(id, _)| id == t)
@@ -94,7 +94,7 @@ pub fn block_layout(dtype: DType) -> (usize, usize) {
 /// too LARGE, which the same bounds checks catch loudly instead. `debug_assert` states the contract
 /// so a new caller that breaks it trips in tests rather than inheriting the rounding.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(super) fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
+pub fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
     // i2_s stores `numel/4` bytes of 2-bit ternary codes followed by ONE per-tensor f32 scale (see
     // `DType::I2S`). The scale is part of the tensor's data region (in the file the tensor
     // occupies more, see `i2s_stored_nbytes`, but the readable tensor bytes end after the scale).
@@ -187,7 +187,7 @@ fn i2s_stored_nbytes(numel: usize) -> Option<usize> {
 /// `data_region_start`), as llama.cpp's model loader requires, so a truncated file fails here. A
 /// legacy file whose Q2_0 tensors come last fails this way rather than on an offset, and gets the
 /// same hint when the file ends exactly where the legacy layout does.
-pub(super) fn check_tensor_layout(
+pub fn check_tensor_layout(
     tensors: &[TensorInfo],
     alignment: usize,
     data_region_start: usize,

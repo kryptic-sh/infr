@@ -19,7 +19,7 @@ pub(super) const TOKEN_EMBD: &str = "token_embd.weight";
 
 /// An architecture this loader maps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Arch {
+pub enum Arch {
     /// Qwen2 / Qwen2.5 dense (`Qwen2ForCausalLM`). The converter only renames (`Qwen2Model`):
     /// the q/k/v biases keep their names, and the NEOX-ordered q/k rows stay in the checkpoint's
     /// order, which infr's `qwen2` loader permutes for its own rope at load as it does a GGUF's.
@@ -37,7 +37,7 @@ pub(crate) enum Arch {
 
 /// Every supported architecture: the `architectures[0]` class name in `config.json`, and the
 /// [`Arch`] it maps to.
-pub(crate) const ARCHES: &[(&str, Arch)] = &[
+pub const ARCHES: &[(&str, Arch)] = &[
     ("Qwen2ForCausalLM", Arch::Qwen2),
     ("Qwen3ForCausalLM", Arch::Qwen3),
     ("Lfm3ForCausalLM", Arch::Lfm3),
@@ -45,7 +45,7 @@ pub(crate) const ARCHES: &[(&str, Arch)] = &[
 
 impl Arch {
     /// The architecture `config.json` declares, or a refusal naming it.
-    pub(super) fn of(cfg: &Value) -> Result<Arch> {
+    pub(super) fn of(cfg: &Value) -> Result<Self> {
         let class = cfg
             .get("architectures")
             .and_then(Value::as_array)
@@ -72,9 +72,9 @@ impl Arch {
     /// The `general.architecture` value.
     pub(super) fn gguf_name(self) -> &'static str {
         match self {
-            Arch::Qwen2 => "qwen2",
-            Arch::Qwen3 => "qwen3",
-            Arch::Lfm3 => "lfm3",
+            Self::Qwen2 => "qwen2",
+            Self::Qwen3 => "qwen3",
+            Self::Lfm3 => "lfm3",
         }
     }
 
@@ -83,9 +83,9 @@ impl Arch {
     pub(super) fn tied_output(self, cfg: &Value) -> Result<bool> {
         let default = match self {
             // `Qwen2Config(tie_word_embeddings=False)`, `Qwen3Config(tie_word_embeddings=False)`.
-            Arch::Qwen2 | Arch::Qwen3 => false,
+            Self::Qwen2 | Self::Qwen3 => false,
             // `Lfm3Config(tie_word_embeddings=True)`.
-            Arch::Lfm3 => true,
+            Self::Lfm3 => true,
         };
         match cfg.get("tie_word_embeddings") {
             None | Some(Value::Null) => Ok(default),
@@ -103,9 +103,9 @@ impl Arch {
             || Error::Unsupported(format!("safetensors: no GGUF name for tensor '{name}'"));
         let mapped = match (self, name) {
             (_, "model.embed_tokens.weight") => TOKEN_EMBD.to_string(),
-            (Arch::Qwen2 | Arch::Qwen3, "model.norm.weight") => "output_norm.weight".to_string(),
+            (Self::Qwen2 | Self::Qwen3, "model.norm.weight") => "output_norm.weight".to_string(),
             // LFM3 applies its `embedding_norm` after the last layer, as the final norm.
-            (Arch::Lfm3, "model.embedding_norm.weight") => "output_norm.weight".to_string(),
+            (Self::Lfm3, "model.embedding_norm.weight") => "output_norm.weight".to_string(),
             (_, "lm_head.weight") => OUTPUT.to_string(),
             _ => {
                 let rest = name.strip_prefix("model.layers.").ok_or_else(unknown)?;
@@ -121,33 +121,33 @@ impl Arch {
                 let (stem, suffix) = leaf.rsplit_once('.').ok_or_else(unknown)?;
                 // LFM3's attention and conv biases (`attention_bias`, `conv_bias`) are not mapped:
                 // `LiquidAI/LFM3-1.7B` has none, so no pair test could check them.
-                let bias_ok = matches!(self, Arch::Qwen2 | Arch::Qwen3);
+                let bias_ok = matches!(self, Self::Qwen2 | Self::Qwen3);
                 if suffix != "weight" && !(suffix == "bias" && bias_ok) {
                     return Err(unknown());
                 }
                 let gguf = match (self, stem) {
-                    (Arch::Qwen2 | Arch::Qwen3, "input_layernorm") => "attn_norm",
-                    (Arch::Qwen2 | Arch::Qwen3, "post_attention_layernorm") => "ffn_norm",
+                    (Self::Qwen2 | Self::Qwen3, "input_layernorm") => "attn_norm",
+                    (Self::Qwen2 | Self::Qwen3, "post_attention_layernorm") => "ffn_norm",
                     (_, "self_attn.q_proj") => "attn_q",
                     (_, "self_attn.k_proj") => "attn_k",
                     (_, "self_attn.v_proj") => "attn_v",
                     (_, "self_attn.o_proj") => "attn_output",
-                    (Arch::Qwen3 | Arch::Lfm3, "self_attn.q_norm") => "attn_q_norm",
-                    (Arch::Qwen3 | Arch::Lfm3, "self_attn.k_norm") => "attn_k_norm",
-                    (Arch::Qwen2 | Arch::Qwen3, "mlp.gate_proj") => "ffn_gate",
-                    (Arch::Qwen2 | Arch::Qwen3, "mlp.up_proj") => "ffn_up",
-                    (Arch::Qwen2 | Arch::Qwen3, "mlp.down_proj") => "ffn_down",
-                    (Arch::Lfm3, "operator_norm") => "attn_norm",
-                    (Arch::Lfm3, "post_operator_norm") => "post_attention_norm",
-                    (Arch::Lfm3, "ffn_norm") => "ffn_norm",
-                    (Arch::Lfm3, "post_ffn_norm") => "post_ffw_norm",
-                    (Arch::Lfm3, "feed_forward.w1") => "ffn_gate",
-                    (Arch::Lfm3, "feed_forward.w3") => "ffn_up",
-                    (Arch::Lfm3, "feed_forward.w2") => "ffn_down",
-                    (Arch::Lfm3, "self_attn.gate_proj") => "attn_gate",
-                    (Arch::Lfm3, "conv.conv") => "shortconv.conv",
-                    (Arch::Lfm3, "conv.in_proj") => "shortconv.in_proj",
-                    (Arch::Lfm3, "conv.out_proj") => "shortconv.out_proj",
+                    (Self::Qwen3 | Self::Lfm3, "self_attn.q_norm") => "attn_q_norm",
+                    (Self::Qwen3 | Self::Lfm3, "self_attn.k_norm") => "attn_k_norm",
+                    (Self::Qwen2 | Self::Qwen3, "mlp.gate_proj") => "ffn_gate",
+                    (Self::Qwen2 | Self::Qwen3, "mlp.up_proj") => "ffn_up",
+                    (Self::Qwen2 | Self::Qwen3, "mlp.down_proj") => "ffn_down",
+                    (Self::Lfm3, "operator_norm") => "attn_norm",
+                    (Self::Lfm3, "post_operator_norm") => "post_attention_norm",
+                    (Self::Lfm3, "ffn_norm") => "ffn_norm",
+                    (Self::Lfm3, "post_ffn_norm") => "post_ffw_norm",
+                    (Self::Lfm3, "feed_forward.w1") => "ffn_gate",
+                    (Self::Lfm3, "feed_forward.w3") => "ffn_up",
+                    (Self::Lfm3, "feed_forward.w2") => "ffn_down",
+                    (Self::Lfm3, "self_attn.gate_proj") => "attn_gate",
+                    (Self::Lfm3, "conv.conv") => "shortconv.conv",
+                    (Self::Lfm3, "conv.in_proj") => "shortconv.in_proj",
+                    (Self::Lfm3, "conv.out_proj") => "shortconv.out_proj",
                     _ => return Err(unknown()),
                 };
                 format!("blk.{layer}.{gguf}.{suffix}")
@@ -161,7 +161,7 @@ impl Arch {
     /// `squeeze(1)` drops the HF `[channels, 1, width]` middle dimension. One that is not size 1
     /// is refused, since the runner reads the weight as `[width, channels]`.
     pub(super) fn gguf_shape(self, name: &str, mut shape: Vec<usize>) -> Result<Vec<usize>> {
-        if self == Arch::Lfm3 && name.ends_with(".shortconv.conv.weight") {
+        if self == Self::Lfm3 && name.ends_with(".shortconv.conv.weight") {
             if shape.len() != 3 || shape[1] != 1 {
                 return Err(Error::Loader(format!(
                     "safetensors: {name} has shape {:?}, not [channels, 1, width]",

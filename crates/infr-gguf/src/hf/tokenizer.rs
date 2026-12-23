@@ -139,8 +139,7 @@ pub(super) fn metadata(
 
     let added = tok["added_tokens"]
         .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or(&[][..], Vec::as_slice);
     let (tokens, types) = vocab(&tok, added, cfg, embd_rows)?;
     put(
         "tokenizer.ggml.tokens",

@@ -333,7 +333,7 @@ fn read_bounded(reader: impl std::io::Read, cap: u64, path: &Path, kind: &str) -
 /// link), a directory, a permission error, or a file exceeding `cap` bytes (including a file that
 /// grows after open or a non-regular stream such as a FIFO) returns `Error::Loader` naming the
 /// path instead of being silently skipped or read without bound.
-pub(crate) fn read_optional_bytes(
+pub fn read_optional_bytes(
     dir: &Path,
     name: &str,
     cap: u64,
@@ -364,7 +364,7 @@ pub(crate) fn read_optional_bytes(
 }
 
 /// Read and parse one JSON side file of `dir`, `None` when it is absent.
-pub(crate) fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
+pub fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
     let Some(bytes) = read_optional_bytes(dir, name, MAX_JSON_BYTES, "a JSON side file")? else {
         return Ok(None);
     };
@@ -375,7 +375,7 @@ pub(crate) fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
 }
 
 /// Open the Hugging Face model directory `dir`. See the module docs.
-pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
+pub fn open_dir(dir: &Path) -> Result<Gguf> {
     let cfg = read_json(dir, layout::CONFIG)?.ok_or_else(|| {
         Error::Loader(format!(
             "{}: a model directory needs a {}",

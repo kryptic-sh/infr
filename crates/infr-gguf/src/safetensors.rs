@@ -16,7 +16,7 @@ use serde_json::Value;
 /// crate's `MAX_HEADER_SIZE`) refuses anything above 100 MB; a real header is a few hundred
 /// bytes per tensor, so this admits several hundred thousand tensors while stopping a crafted
 /// length from making us parse (or allocate for) gigabytes of JSON.
-pub(crate) const MAX_HEADER_LEN: u64 = 100_000_000;
+pub const MAX_HEADER_LEN: u64 = 100_000_000;
 
 /// The key holding the file's free-form string metadata rather than a tensor.
 const METADATA_KEY: &str = "__metadata__";
@@ -24,7 +24,7 @@ const METADATA_KEY: &str = "__metadata__";
 /// One tensor as its header entry describes it. `begin`/`end` are offsets into the data region
 /// (the bytes after the header), as the format defines them.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct StTensor {
+pub struct StTensor {
     pub name: String,
     pub dtype: DType,
     /// In the file's own order: outermost dimension first (PyTorch order, the reverse of GGUF's).
@@ -37,7 +37,7 @@ pub(crate) struct StTensor {
 /// file. The `__metadata__` strings are checked for shape and not kept: nothing infr loads reads
 /// them.
 #[derive(Debug)]
-pub(crate) struct StHeader {
+pub struct StHeader {
     pub tensors: Vec<StTensor>,
     pub data_start: usize,
 }
@@ -77,7 +77,7 @@ fn dtype_of(name: &str, tensor: &str) -> Result<(DType, usize)> {
 }
 
 /// Parse and check the header of the safetensors file whose whole contents are `buf`.
-pub(crate) fn parse_header(buf: &[u8]) -> Result<StHeader> {
+pub fn parse_header(buf: &[u8]) -> Result<StHeader> {
     let len_bytes: [u8; 8] = buf
         .get(..8)
         .and_then(|b| b.try_into().ok())
@@ -228,11 +228,11 @@ fn parse_entry(name: String, entry: Value) -> Result<StTensor> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
 
     /// A safetensors file: `header` as the JSON header, `data` as the data region.
-    pub(crate) fn file(header: &str, data: &[u8]) -> Vec<u8> {
+    pub fn file(header: &str, data: &[u8]) -> Vec<u8> {
         let mut out = (header.len() as u64).to_le_bytes().to_vec();
         out.extend_from_slice(header.as_bytes());
         out.extend_from_slice(data);

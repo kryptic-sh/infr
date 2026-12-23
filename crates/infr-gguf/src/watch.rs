@@ -62,7 +62,7 @@ impl WeightWatch {
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
         let at_load = FileStamp::of(&file)?;
-        Ok(WeightWatch {
+        Ok(Self {
             files: vec![Watched {
                 file,
                 path: path.to_path_buf(),
@@ -87,7 +87,7 @@ impl WeightWatch {
                 })
             })
             .collect::<Result<_>>()?;
-        Ok(WeightWatch { files })
+        Ok(Self { files })
     }
 
     /// Stamp every file of the model `path` names: the whole `gguf-split` set when `path` is one

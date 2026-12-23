@@ -9,6 +9,8 @@ repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
 
+[lints]
+
 [dependencies]
 # Config/cache/data directory resolution. `dirs::home_dir()` goes through the
 # `FOLDERID_Profile` Known Folder on Windows, which is the whole reason the

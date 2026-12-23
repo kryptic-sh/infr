@@ -11,9 +11,9 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 /// The `gguf-split` metadata keys (llama.cpp `LLM_KV_SPLIT_*`), written on EVERY shard of a split
 /// model. `split.no` is ZERO-based while the filename's `-NNNNN-` field is one-based; the two must
 /// agree, which is one of the checks [`Gguf::open`] makes.
-pub(super) const KEY_SPLIT_NO: &str = "split.no";
-pub(super) const KEY_SPLIT_COUNT: &str = "split.count";
-pub(super) const KEY_SPLIT_TENSORS_COUNT: &str = "split.tensors.count";
+pub const KEY_SPLIT_NO: &str = "split.no";
+pub const KEY_SPLIT_COUNT: &str = "split.count";
+pub const KEY_SPLIT_TENSORS_COUNT: &str = "split.tensors.count";
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Gguf {
@@ -68,7 +68,11 @@ impl Gguf {
             }
             (
                 shard_set(fname),
-                opened.path.parent().unwrap_or(Path::new(".")).to_path_buf(),
+                opened
+                    .path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf(),
                 shard.index as usize - 1,
             )
         };
@@ -235,7 +239,7 @@ impl Gguf {
             }
         }
 
-        Ok(Gguf {
+        Ok(Self {
             shards,
             metadata: metadata.expect("a model is assembled from at least one shard"),
             tensors,

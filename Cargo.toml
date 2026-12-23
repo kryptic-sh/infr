@@ -119,6 +119,23 @@ tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
 llguidance = "1"
 toktrie_hf_tokenizers = "1"
 
+# The shared lints: a member takes them with `workspace = true` under `[lints]`.
+# A member not clean yet usually keeps `[lints]` empty, since cargo warns about one without and CI denies it.
+[workspace.lints.clippy]
+or_fun_call = "deny"
+unused_peekable = "deny"
+assigning_clones = "warn"
+format_push_string = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+use_self = "warn"
+redundant_pub_crate = "warn"
+
+# objc's `sel_impl!` (inside `msg_send!`) expands a `cfg(feature = "cargo-clippy")` no crate declares.
+# infr-metal has its own copy until it inherits this one and deletes its own: cargo refuses both.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
+
 # `cargo test` builds dev (-O0); the CPU interpreter, GGUF dequant, and f16 conversions at -O0 are
 # 10-50x slower, which turns the locally-gated model tests (CI skips them — no GGUFs in its cache)
 # into minutes EACH. Optimize just the compute crates in dev; test binaries and the harness stay

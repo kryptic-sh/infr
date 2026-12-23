@@ -1,3 +1,4 @@
+use super::norm_rope::{prefer_rmsnorm_vec4, softmax_tier, SoftmaxTier};
 use super::*;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::{AttnMask, Graph};

@@ -1070,9 +1070,9 @@ down-scale shapes (DiffusionGemma, `B100`), and the shared-expert op.
 
 `Op::Attention` with a compressed key segment (`comp`) has no Metal kernel
 (`exec/attention.rs`), and `Op::GatherI32` (V4's `ffn_gate_tid2eid` hash
-routing) is refused too (`exec/misc.rs`). So DeepSeek V4 cannot run on Metal, on
-top of `B50`'s MoE gap. Port the Vulkan kernels. Low priority unless someone
-asks for V4 on a Mac.
+routing) is refused too (`exec/data_movement.rs`). So DeepSeek V4 cannot run on
+Metal, on top of `B50`'s MoE gap. Port the Vulkan kernels. Low priority unless
+someone asks for V4 on a Mac.
 
 ### B-METAL-SWA-RING — Metal allocates full-context KV for sliding-window layers (2026-12-12)
 
@@ -7991,15 +7991,16 @@ refuses a hash-routed layer. See `docs/models/deepseek-v4.md` § "Hash routing
 and the SwiGLU clamp". What is left:
 
 - **`Op::GatherI32` is REFUSED on Metal**, by name, in `run_op`, and a V4 MoE
-  layer cannot run there anyway: the Metal DEVICE `Op::MoeFfn` path asserts
-  `MoeGating::Softmax` and V4's gating is mandatory `SqrtSoftplus` (recorded
-  since 2026-08-10), so implementing the gather alone would only move the
-  failure one op later. Hash routing and the clamp are implemented there
-  (`moe_topk`'s `hash` flag, `gatedact_f32`'s `do_clamp`/`limit`) and
-  `moe_ffn_hash_routing_parity` covers the softmax shape; the sqrt-softplus
-  refusal is the real blocker and is untouched. Whoever lifts the assert owns
-  the gather too: one small MSL kernel, or a host arm beside `Op::MoeFfn`'s
-  existing host fallback, which already implements `expert_ids`.
+  layer cannot run there anyway: the Metal DEVICE `Op::MoeFfn` path refuses any
+  gating but `MoeGating::Softmax` with an error and V4's gating is mandatory
+  `SqrtSoftplus` (recorded since 2026-08-10), so implementing the gather alone
+  would only move the failure one op later. Hash routing and the clamp are
+  implemented there (`moe_topk`'s `hash` flag, `gatedact_f32`'s
+  `do_clamp`/`limit`) and `moe_ffn_hash_routing_parity` covers the softmax
+  shape; the sqrt-softplus refusal is the real blocker and is untouched. Whoever
+  lifts the refusal owns the gather too: one small MSL kernel, or a host arm
+  beside `Op::MoeFfn`'s existing host fallback, which already implements
+  `expert_ids`.
 - **The gather has NO `_dyn` twin and was not considered for the replay tape.**
   It falls through `decode_eligible`'s `_ => {}`, i.e. it is treated as
   replay-safe (it is: pos-independent, and its `ids` input is the same buffer
@@ -10333,11 +10334,9 @@ and first compiled and run by the macOS CI jobs. Left:
   the runner side on any OS.
 - **Scratch buffers never shrink** while the backend lives; each tag keeps a
   buffer under twice its largest request.
-- **A chain that returns fewer ids than asked** (reachable only when two threads
-  share one backend and the tape changes under it) leaves `written_end`
-  overstated, costing a qwen35 re-prefill. Also, pre-existing:
-  `execute_graph_chain` re-takes the tape lock and checks only that a tape
-  exists, not that its fingerprint still matches.
+- **A chain that returns fewer ids than asked** (reachable only when another
+  thread's `compile` on the same backend drops the tape under it) leaves
+  `written_end` overstated, costing a qwen35 re-prefill.
 - **`replay_fp` now hashes `MetalBuffer::uid`** instead of wrapper addresses; no
   test, because address reuse cannot be forced.
 - **`x_stride`:** CPU and Metal `QkNorm` and `Rope` refuse a non-zero one.

@@ -725,6 +725,14 @@ fn an_out_of_range_integer_is_quoted_as_parsed() {
     }
 }
 
+/// A float past `i64` is refused as not an integer, rather than clamped as a large integer is.
+#[test]
+fn a_count_float_past_i64_is_refused() {
+    let v = serde_json::json!(1e19);
+    let e = whole_number("n", Some(&v)).unwrap_err();
+    assert_eq!(e.message, "n must be an integer, got 1e+19");
+}
+
 // --- response_format ----------------------------------------------------
 
 fn format_of(raw: &str) -> Result<Option<ResponseFormat>, ParamError> {

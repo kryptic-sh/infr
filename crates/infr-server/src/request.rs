@@ -286,9 +286,8 @@ where
         .transpose()
 }
 
-/// An optional JSON integer, with the number for errors: as parsed, before conversion, which for a
-/// float need not be the client's text. A float with no fraction (`5.0`) is that integer, as
-/// [`whole_number`] reads it.
+/// An optional [`whole`] JSON number, with the number for errors: as parsed, before conversion,
+/// which for a float need not be the client's text.
 fn integer<'de, D>(d: D) -> Result<Option<(i128, serde_json::Number)>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -297,12 +296,19 @@ where
     let Some(n) = Option::<serde_json::Number>::deserialize(d)? else {
         return Ok(None);
     };
-    n.as_u64()
+    match whole(&n) {
+        Some(v) => Ok(Some((v, n))),
+        None => Err(D::Error::custom(format!("{n} is not an integer"))),
+    }
+}
+
+/// The integer a JSON number stands for: an integer, or a float with no fraction (`5.0`), which
+/// saturates past `i128`. `None` for a number with a fraction.
+fn whole(n: &serde_json::Number) -> Option<i128> {
+    n.as_i64()
         .map(i128::from)
-        .or_else(|| n.as_i64().map(i128::from))
+        .or_else(|| n.as_u64().map(i128::from))
         .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i128))
-        .map(|v| Some((v, n.clone())))
-        .ok_or_else(|| D::Error::custom(format!("{n} is not an integer")))
 }
 
 /// The validated, per-request generation config handed to [`ChatGenerator::chat`]. `None` fields
@@ -626,22 +632,16 @@ pub fn whole_number(
     let Some(v) = v.filter(|v| !v.is_null()) else {
         return Ok(None);
     };
-    if let Some(i) = v.as_i64() {
-        return Ok(Some(i));
-    }
-    if let Some(u) = v.as_u64() {
-        // Past `i64`: still a count, and every caller rejects one this large.
-        return Ok(Some(i64::try_from(u).unwrap_or(i64::MAX)));
-    }
-    match v.as_f64() {
-        Some(f) if f.fract() == 0.0 && (i64::MIN as f64..=i64::MAX as f64).contains(&f) => {
-            Ok(Some(f as i64))
-        }
-        _ => Err(ParamError {
+    // An integer past `i64` is still a count, and every caller rejects one that large; a float
+    // that far out is refused here.
+    let float_range = i128::from(i64::MIN)..=i128::from(i64::MAX) + 1;
+    v.as_number()
+        .and_then(|n| whole(n).filter(|w| !n.is_f64() || float_range.contains(w)))
+        .map(|w| Some(i64::try_from(w).unwrap_or(i64::MAX)))
+        .ok_or_else(|| ParamError {
             param,
             message: format!("{param} must be an integer, got {v}"),
-        }),
-    }
+        })
 }
 
 /// OpenAI's bound on a `logit_bias` value, either sign.

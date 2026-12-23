@@ -31,7 +31,7 @@ pub(super) fn check_rotated(graph: &Graph) -> Result<()> {
             return Err(be(format!(
                 "vulkan adapter: an EXL3 trellis weight is read by a Linear (op {i}) outside its \
                  rotations: this architecture's or path's graph is not one the native EXL3 path \
-                 wraps (plan 31 S7d-3); run the model on the CPU backend, or set `exl3.native` \
+                 wraps; run the model on the CPU backend, or set `exl3.native` \
                  to false"
             )));
         }

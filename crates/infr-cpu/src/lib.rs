@@ -655,7 +655,9 @@ impl Backend for CpuBackend {
     fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> Result<()> {
         let src = try_cpu_buf(src)
             .ok_or_else(|| copy_error("download: the source is not a CPU buffer"))?;
-        let s = src.read();
+        let s = src
+            .try_read()
+            .ok_or_else(|| copy_error("download: the source is paged, and not resident"))?;
         let s = s
             .get(..dst.len())
             .ok_or_else(|| copy_error("download: the destination is longer than the source"))?;

@@ -866,3 +866,41 @@ fn a_read_only_buffer_is_refused_wherever_it_would_be_written() {
         "{got}"
     );
 }
+
+#[test]
+fn a_download_of_a_paged_weight_that_is_not_resident_is_refused() {
+    let (n_expert, eb) = (4usize, paged::MIN_PAGED_BYTES / 4);
+    let io = Arc::new(MemIo::new(vec![0u8; n_expert * eb], Duration::ZERO));
+    let bank = paged::Pageable {
+        nbytes: n_expert * eb,
+        reads: paged::Reads::Experts {
+            n_expert,
+            n_used: 1,
+            layer: 0,
+        },
+    };
+    let block = paged::Pageable {
+        nbytes: paged::MIN_PAGED_BYTES,
+        reads: paged::Reads::Whole,
+    };
+    let store = Arc::new(
+        paged::PagedWeights::new(&paged::plan_pools(1 << 30, &[bank, block]), io, None).unwrap(),
+    );
+    let banked = store
+        .register_experts(&[(0, n_expert * eb)], n_expert)
+        .unwrap()
+        .expect("an expert pool");
+    let id = store
+        .register(&[(0, paged::MIN_PAGED_BYTES)])
+        .unwrap()
+        .expect("a weight pool");
+    let be = CpuBackend::new();
+    let banked = be.paged_experts_weight(store.clone(), banked, n_expert * eb);
+    let block = be.paged_weight(store.clone(), id, paged::MIN_PAGED_BYTES);
+    for buf in [block, banked] {
+        let got = be
+            .download(buf.as_ref(), &mut [0; 4])
+            .expect_err("nothing is resident");
+        assert!(got.to_string().contains("not resident"), "{got}");
+    }
+}

@@ -19,9 +19,9 @@ fn hyper_check_hc(hc: usize, what: &str) -> Result<()> {
 ///
 /// Transcribed from `deepseek4.cpp`'s `build_hc_sinkhorn`: softmax over `dst`, `+ eps` on every
 /// element, then ONE normalisation over `src` followed by `n_iter - 1` (over-`dst`, over-`src`)
-/// rounds. The asymmetry is the reference's (its loop starts at `i = 1`), and the `+ eps` on each
-/// sum before it divides is the other eps sites — see
-/// `Op::HyperConnectMix`'s doc. Both reductions run their axis ASCENDING, `ggml_sum_rows`' order.
+/// rounds. The asymmetry is the reference's (its loop starts at `i = 1`), and each sum takes
+/// `+ eps` again before it divides — `Op::HyperConnectMix`'s doc lists every place `eps` is added.
+/// Both reductions run their axis ASCENDING, `ggml_sum_rows`' order.
 ///
 /// Named for the axis each normalisation REDUCES over, which is the opposite of what llama.cpp's
 /// `norm_cols`/`norm_rows` lambdas are called there.
@@ -93,7 +93,7 @@ impl CpuBackend {
         };
         let (rows, dim) = (rows as usize, dim as usize);
         let xs = &vals[x.0 as usize];
-        let ws = weight(w);
+        let ws = weight(w)?;
         // Rows are independent (no cross-row reduction) — spin-pool over rows, so the pool's
         // size changes no bit.
         let mut out = rc.for_overwrite(rows * dim);
@@ -137,7 +137,7 @@ impl CpuBackend {
             ))
         })?;
         let xs = &vals[x.0 as usize];
-        let ws = weight(w);
+        let ws = weight(w)?;
         let mut dst_vals = rc.copy_of(&vals[dst.0 as usize]);
         if n > 0 {
             if xs.len() < n {
@@ -195,8 +195,8 @@ impl CpuBackend {
         };
         let (rows, dim) = (rows as usize, dim as usize);
         let xs = &vals[x.0 as usize];
-        let ws = weight(w);
-        let bs = weight(bias);
+        let ws = weight(w)?;
+        let bs = weight(bias)?;
         // Mean-centred norm (ggml_norm): biased variance, eps inside the sqrt, then
         // `* weight + bias`. Rows are independent — spin-pool over rows like RmsNorm.
         let mut out = rc.for_overwrite(rows * dim);
@@ -285,7 +285,7 @@ impl CpuBackend {
         let xs = &vals[x.0 as usize];
         // `None` = V4's weightless Q norm (bare `ggml_rms_norm` per head): the scale is
         // the only factor. The reduction is identical either way.
-        let ws = w.map(weight);
+        let ws = w.map(weight).transpose()?;
         let mut out = rc.zeroed(rows * nh * hd);
         for r in 0..rows {
             for h in 0..nh {
@@ -339,7 +339,7 @@ impl CpuBackend {
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
         let xs = &vals[x.0 as usize];
         let zs = &vals[gate.0 as usize];
-        let ws = weight(w);
+        let ws = weight(w)?;
         let mut out = rc.zeroed(rows * nh * hd);
         let mut silu = vec![0f32; hd];
         for r in 0..rows {
@@ -489,7 +489,7 @@ impl CpuBackend {
             raw.as_slice().into()
         };
         let xs = &xs;
-        let ws = weight(w);
+        let ws = weight(w)?;
         let pos = &vals[positions.0 as usize];
         let ff = freq_factors.map(|f| &vals[f.0 as usize]);
         let mut out = rc.for_overwrite(rows * nh * hd);
@@ -565,8 +565,8 @@ impl CpuBackend {
                  normalisation over src"
         );
         let mx = &vals[mixes.0 as usize];
-        let sc = weight(scale);
-        let bs = weight(base);
+        let sc = weight(scale)?;
+        let bs = weight(base)?;
         // The head form's `mixes` is the `pre` chunk alone (its `output_hc_fn` is
         // `{hc_dim, hc}`) — see `Op::HyperConnectMix`'s doc.
         let (mix_dim, n_scale) = if gates.is_some() {
@@ -574,7 +574,7 @@ impl CpuBackend {
         } else {
             (hc, 1)
         };
-        assert!(
+        ensure!(
             mx.len() >= rows * mix_dim && sc.len() >= n_scale && bs.len() >= mix_dim,
             "cpu Op::HyperConnectMix: mixes {} / scale {} / base {} too small for rows \
                  {rows}, hc {hc} (needs {}, {n_scale}, {mix_dim})",

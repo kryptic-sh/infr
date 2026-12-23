@@ -14,6 +14,7 @@ macro_rules! ensure {
 mod arithmetic;
 mod attention;
 mod bindings;
+use bindings::bound;
 mod data_movement;
 mod key_reduction;
 mod kv_write;
@@ -72,7 +73,12 @@ impl CpuBackend {
             self.pool.get().is_some() || g.ops.iter().any(|op| matches!(op, Op::Linear { .. }));
         let _placed = pool_in_use.then(|| self.pool().place_caller()).flatten();
         #[cfg(test)]
-        tests::EXEC_PLACEMENT.set(infr_plat::cpu::current_placement());
+        {
+            tests::EXEC_PLACEMENT.set(infr_plat::cpu::current_placement());
+            if tests::PANIC_IN_WALK.take() {
+                panic!("planted in the walk");
+            }
+        }
 
         // f32 working store for every Input/Internal/Output handle (weights are read on demand:
         // norms via the small dequant cache, `Op::Linear` weights streamed row-by-row).
@@ -93,7 +99,7 @@ impl CpuBackend {
             match p {
                 Provision::Zero => vals[i] = rc.zeroed(decl.desc.numel()),
                 Provision::Load => {
-                    let buf = bindings.get(id).expect("cpu backend: unbound Input");
+                    let buf = bound(g, bindings, id)?;
                     let bytes = cpu_buf(buf).read();
                     vals[i] = bytes_to_f32(tensor_slice(&bytes, &decl.desc), decl.desc.dtype);
                 }
@@ -296,9 +302,9 @@ impl CpuBackend {
         &'a self,
         g: &'a Graph,
         bindings: &'a Bindings<'a>,
-    ) -> impl Fn(TensorId) -> Arc<Vec<f32>> + Copy + 'a {
-        move |id: TensorId| -> Arc<Vec<f32>> {
-            let buf = bindings.get(id).expect("cpu backend: unbound Weight");
+    ) -> impl Fn(TensorId) -> Result<Arc<Vec<f32>>> + Copy + 'a {
+        move |id: TensorId| -> Result<Arc<Vec<f32>>> {
+            let buf = bound(g, bindings, id)?;
             let key = (cpu_buf(buf).uid, g.desc(id).dtype);
             if let Some(w) = self
                 .weight_cache
@@ -306,10 +312,10 @@ impl CpuBackend {
                 .expect("no thread panics while holding this lock")
                 .get(&key)
             {
-                return w.clone();
+                return Ok(w.clone());
             }
             let bytes = cpu_buf(buf).read();
-            self.cached_weight(key, tensor_slice(&bytes, g.desc(id)))
+            Ok(self.cached_weight(key, tensor_slice(&bytes, g.desc(id))))
         }
     }
 

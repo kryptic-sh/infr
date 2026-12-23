@@ -610,6 +610,8 @@ impl Drop for SpinPool {
 mod tests {
     use super::*;
 
+    use std::sync::atomic::AtomicU64;
+
     /// The OS refusing a thread (here the third of the workers asked) leaves a pool over the
     /// threads it did start, which runs every task.
     #[test]
@@ -629,8 +631,6 @@ mod tests {
         });
         assert_eq!(ran.load(Ordering::Relaxed), 64);
     }
-
-    use std::sync::atomic::AtomicU64;
 
     #[test]
     fn spin_pool_runs_every_task_once() {

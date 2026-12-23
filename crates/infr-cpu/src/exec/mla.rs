@@ -60,9 +60,7 @@ impl CpuBackend {
         let key_len = kv_lora + qkr;
         let qs = &vals[q.0 as usize];
         // K cache: one key_len-wide row per token. V = first kv_lora columns of same row.
-        let kbuf = bindings
-            .get(k_cache)
-            .expect("`check_bindings` found it bound");
+        let kbuf = bound(g, bindings, k_cache)?;
         // `k_cache` stays locked while `weight` may read `wk_b` and `wv_b`.
         check_relock(
             "Op::Mla",
@@ -75,8 +73,8 @@ impl CpuBackend {
         let need = kv_len.min(cap_rows) * key_len;
         let ks = dequant_cache_prefix(&kguard, g.desc(k_cache).dtype, need);
         // Weights: wk_b [n_head, kv_lora, qk_nope], wv_b [n_head, kv_lora, v_head].
-        let wk = weight(wk_b);
-        let wv = weight(wv_b);
+        let wk = weight(wk_b)?;
+        let wv = weight(wv_b)?;
         // Masking
         let (window, canvas_lo) = match mask {
             AttnMask::Causal => (0usize, None),

@@ -51,7 +51,7 @@ fn route_rows(
     rows: usize,
     hash_ids: Option<&[usize]>,
     sel: &Selection,
-    bias: &(impl Fn() -> Option<std::sync::Arc<Vec<f32>>> + Sync),
+    bias: Option<&[f32]>,
 ) -> Vec<RouteRow> {
     let Selection {
         n_expert,
@@ -72,13 +72,7 @@ fn route_rows(
             // at all rather than running and being overwritten.
             hids[r * n_used..(r + 1) * n_used].to_vec()
         } else {
-            let bias = bias();
-            let scores = moe::selection_scores(
-                &probs,
-                bias.as_ref().map(|b| &b[..]),
-                n_expert_groups,
-                n_expert_groups_used,
-            );
+            let scores = moe::selection_scores(&probs, bias, n_expert_groups, n_expert_groups_used);
             moe::top_experts(&scores, n_used)
         };
         // `norm_w`: renormalize the selected weights to sum to 1 before scaling
@@ -110,7 +104,7 @@ pub(super) fn select_experts(
     rows: usize,
     ids: Option<&[f32]>,
     sel: &Selection,
-    bias: &(impl Fn() -> Option<std::sync::Arc<Vec<f32>>> + Sync),
+    bias: Option<&[f32]>,
 ) -> Result<Vec<RouteRow>> {
     let hash_ids = match ids {
         Some(v) => Some(hash_expert_ids(cpu, v, rows, sel.n_used, sel.n_expert)?),
@@ -254,9 +248,7 @@ impl CpuBackend {
             None => rxs,
         };
         let rows = rxs.len() / ne;
-        let rbuf = bindings
-            .get(router)
-            .expect("`check_bindings` found it bound");
+        let rbuf = bound(g, bindings, router)?;
         check_relock(
             "Op::MoeRoute",
             ("router", rbuf),
@@ -278,7 +270,7 @@ impl CpuBackend {
                 self.packed_tile(),
             )
         };
-        let bias = exp_probs_b.map(weight);
+        let bias = exp_probs_b.map(weight).transpose()?;
         let mut ids = rc.zeroed(rows * n_used);
         let mut scores_all = dst_scores.map(|_| Vec::with_capacity(rows * n_expert));
         for r in 0..rows {

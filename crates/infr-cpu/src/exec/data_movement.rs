@@ -30,9 +30,7 @@ impl CpuBackend {
             table: g.desc(table).dtype,
         });
         let (rows, ne) = (rows as usize, ne as usize);
-        let buf = bindings
-            .get(table)
-            .expect("`check_bindings` found it bound");
+        let buf = bound(g, bindings, table)?;
         let bytes = cpu_buf(buf).read();
         let dt = g.desc(table).dtype;
         let total_rows = g.desc(table).numel().checked_div(ne).unwrap_or(0);
@@ -100,9 +98,7 @@ impl CpuBackend {
         // plain integers (`bytes_to_f32`'s I32 arm) — the same representation
         // `Op::MoeFfn::expert_ids` reads back.
         let (rows, ne) = (rows as usize, ne as usize);
-        let buf = bindings
-            .get(table)
-            .expect("`check_bindings` found it bound");
+        let buf = bound(g, bindings, table)?;
         let dt = g.desc(table).dtype;
         ensure!(
             dt == DType::I32,

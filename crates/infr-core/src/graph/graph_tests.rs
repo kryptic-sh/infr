@@ -1011,6 +1011,7 @@ fn memoized_sets_never_answer_for_other_ops() {
         n: 4,
     });
     assert!(!g.touched().contains(&c) && g.in_place_inputs().is_empty());
+    assert!(g.written().contains(&y) && !g.written().contains(&c) && !g.written().contains(&x));
     g.push(Op::WriteKv {
         src: x,
         cache: c,
@@ -1019,9 +1020,11 @@ fn memoized_sets_never_answer_for_other_ops() {
         pos: 0,
     });
     assert!(g.touched().contains(&c) && g.in_place_inputs().contains(&c));
+    assert!(g.written().contains(&c) && !g.written().contains(&x));
     let mut sub = g.clone();
     sub.ops.truncate(1);
     assert!(!sub.touched().contains(&c) && sub.in_place_inputs().is_empty());
+    assert!(!sub.written().contains(&c));
     let stale = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         g.ops.pop();
         g.touched().len()

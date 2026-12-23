@@ -526,3 +526,390 @@ fn a_hyper_connection_of_no_iterations_is_refused() {
     });
     says(&refusal(&g), "Sinkhorn runs at least one");
 }
+
+/// An operand the graph declares `Internal` is bound by nobody, and `check_bindings` does not
+/// ask for it: the refusal is the arm's, where it reads the buffer. `g` holds one op.
+#[track_caller]
+fn refused_unbound(g: &Graph, id: TensorId) {
+    let got = refusal_with(g, &|t| (t == id).then_some(None), &[]);
+    says(
+        &got,
+        &format!("Internal tensor {} (unlabelled) is not bound", id.0),
+    );
+}
+
+#[test]
+fn an_unbound_weight_read_whole_is_refused() {
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[1, 4]));
+    let w = g.internal(f32s(&[4]));
+    let dst = g.output(f32s(&[1, 4]));
+    g.push(Op::RmsNorm {
+        x,
+        weight: w,
+        dst,
+        rows: 1,
+        dim: 4,
+        eps: 1e-6,
+    });
+    refused_unbound(&g, w);
+}
+
+#[test]
+fn an_unbound_linear_weight_is_refused() {
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[1, 4]));
+    let w = g.internal(f32s(&[4, 4]));
+    let dst = g.output(f32s(&[1, 4]));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: 1,
+        in_f: 4,
+        out_f: 4,
+        w_off: 0,
+    });
+    refused_unbound(&g, w);
+}
+
+#[test]
+fn an_unbound_gathered_table_is_refused() {
+    let mut g = Graph::new();
+    let ids = g.input(i32s(&[1]));
+    let table = g.internal(f32s(&[4]));
+    let dst = g.output(f32s(&[2]));
+    g.push(Op::EmbedGather {
+        ids,
+        table,
+        dst,
+        rows: 1,
+        ne: 2,
+        scale: 1.0,
+    });
+    refused_unbound(&g, table);
+
+    let mut g = Graph::new();
+    let ids = g.input(i32s(&[1]));
+    let table = g.internal(i32s(&[4]));
+    let dst = g.output(i32s(&[2]));
+    g.push(Op::GatherI32 {
+        ids,
+        table,
+        dst,
+        rows: 1,
+        ne: 2,
+    });
+    refused_unbound(&g, table);
+}
+
+#[test]
+fn an_unbound_cache_to_write_is_refused() {
+    let mut g = Graph::new();
+    let src = g.input(f32s(&[4]));
+    let cache = g.internal(f32s(&[1, 4]));
+    g.push(Op::WriteKv {
+        src,
+        cache,
+        rows: 1,
+        row_stride: 4,
+        pos: 0,
+    });
+    refused_unbound(&g, cache);
+}
+
+#[test]
+fn an_unbound_attention_operand_is_refused() {
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[4]));
+    let k_cache = g.internal(f32s(&[1, 4]));
+    let v_cache = g.internal(f32s(&[1, 4]));
+    let comp = g.internal(f32s(&[1, 4]));
+    let sinks = g.internal(f32s(&[1]));
+    let dst = g.output(f32s(&[4]));
+    g.push(Op::Attention {
+        q,
+        k_cache,
+        v_cache,
+        dst,
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        n_kv: 1,
+        head_dim: 4,
+        scale: 1.0,
+        mask: AttnMask::Causal,
+        pos: 0,
+        sinks: Some(sinks),
+        key_bias: None,
+        comp: Some(CompSegment {
+            cache: comp,
+            len: 1,
+            ratio: 1,
+            bias: None,
+        }),
+    });
+    for id in [k_cache, v_cache, comp, sinks] {
+        refused_unbound(&g, id);
+    }
+}
+
+#[test]
+fn an_unbound_mla_cache_is_refused() {
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[4]));
+    let k_cache = g.internal(f32s(&[1, 4]));
+    let wk_b = g.weight(f32s(&[4, 4]));
+    let wv_b = g.weight(f32s(&[4, 4]));
+    let dst = g.output(f32s(&[4]));
+    g.push(Op::Mla {
+        q,
+        k_cache,
+        wk_b,
+        wv_b,
+        dst,
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        q_head_dim: 4,
+        kv_lora_rank: 2,
+        qk_nope_dim: 2,
+        qk_rope_dim: 2,
+        v_head_dim: 4,
+        scale: 1.0,
+        mask: AttnMask::Causal,
+        pos: 0,
+        theta: 1e4,
+        freq_factors: None,
+        key_bias: None,
+    });
+    refused_unbound(&g, k_cache);
+}
+
+#[test]
+fn an_unbound_indexer_cache_is_refused() {
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[4]));
+    let k_cache = g.internal(f32s(&[2, 4]));
+    let weights = g.weight(f32s(&[4]));
+    let dst = g.output(i32s(&[1]));
+    g.push(Op::LightningIndexer {
+        q,
+        k_cache,
+        weights,
+        dst,
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        head_dim: 4,
+        top_k: 1,
+        scale: 1.0,
+        pos: 0,
+        block_ratio: 1,
+    });
+    refused_unbound(&g, k_cache);
+}
+
+#[test]
+fn an_unbound_expert_ffn_operand_is_refused() {
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[1, 4]));
+    let router = g.internal(f32s(&[1, 4]));
+    let gate = g.internal(f32s(&[1, 4, 2]));
+    let up = g.internal(f32s(&[1, 4, 2]));
+    let down = g.internal(f32s(&[1, 4, 2]));
+    let scale = g.internal(f32s(&[1]));
+    let bias = g.internal(f32s(&[1]));
+    let dst = g.output(f32s(&[1, 4]));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        down_scale: Some(scale),
+        fused_gate_up: false,
+        dst,
+        ne: 4,
+        n_expert: 1,
+        n_used: 1,
+        n_ff_exp: 2,
+        scale: 1.0,
+        act: Activation::Silu,
+        swiglu_clamp: None,
+        gating: MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: Some(bias),
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        expert_ids: None,
+    });
+    for id in [router, gate, up, down, scale, bias] {
+        refused_unbound(&g, id);
+    }
+}
+
+#[test]
+fn an_unbound_router_is_refused() {
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[1, 4]));
+    let router = g.internal(f32s(&[1, 4]));
+    let bias = g.internal(f32s(&[1]));
+    let ids = g.output(i32s(&[1]));
+    g.push(Op::MoeRoute {
+        router_x: x,
+        router,
+        exp_probs_b: Some(bias),
+        dst_ids: ids,
+        dst_scores: None,
+        ne: 4,
+        n_expert: 1,
+        n_used: 1,
+        gating: MoeGating::Softmax,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+    });
+    for id in [router, bias] {
+        refused_unbound(&g, id);
+    }
+}
+
+#[test]
+fn a_convolution_of_no_taps_is_refused() {
+    for short in [false, true] {
+        let mut g = Graph::new();
+        let x = g.input(f32s(&[1, 4]));
+        let weight = g.weight(f32s(&[4]));
+        let state = g.input(f32s(&[4]));
+        let dst = g.output(f32s(&[1, 4]));
+        g.push(if short {
+            Op::ShortConv {
+                bcx: x,
+                weight,
+                state,
+                dst,
+                rows: 1,
+                channels: 4,
+                kernel: 0,
+            }
+        } else {
+            Op::Conv1dSilu {
+                x,
+                weight,
+                state,
+                dst,
+                rows: 1,
+                channels: 4,
+                kernel: 0,
+            }
+        });
+        says(&refusal(&g), "a kernel of no taps");
+    }
+}
+
+#[test]
+fn a_hyper_connection_with_short_operands_is_refused() {
+    let mut g = Graph::new();
+    let mixes = g.input(f32s(&[1]));
+    let scale = g.weight(f32s(&[3]));
+    let base = g.weight(f32s(&[4]));
+    let pre = g.output(f32s(&[4]));
+    g.push(Op::HyperConnectMix {
+        mixes,
+        scale,
+        base,
+        pre,
+        gates: None,
+        rows: 1,
+        hc: 2,
+        eps: 1e-6,
+        n_iter: 1,
+    });
+    says(&refusal(&g), "too small for rows 1, hc 2");
+}
+
+/// An output buffer of another size than the walk's values is refused before the walk, whether
+/// longer than them or, at a narrower declared dtype, as long as the tensor: the KV row an op of
+/// this graph writes stays as it was.
+#[test]
+fn an_output_buffer_of_another_size_is_refused_before_the_walk() {
+    for (dtype, bytes) in [(DType::F32, 32), (DType::F16, 8)] {
+        let mut g = Graph::new();
+        let src = g.input(f32s(&[4]));
+        let cache = g.input(f32s(&[1, 4]));
+        let dst = g.output(TensorDesc::new(vec![4], dtype));
+        g.push(Op::WriteKv {
+            src,
+            cache,
+            rows: 1,
+            row_stride: 4,
+            pos: 0,
+        });
+        g.push(Op::Scale {
+            x: src,
+            dst,
+            s: 1.0,
+            n: 4,
+        });
+        let be = CpuBackend::new();
+        let sb = be.alloc(16, BufferUsage::Activations).unwrap();
+        be.upload(sb.as_ref(), bytemuck::cast_slice(&[1.0f32; 4]))
+            .unwrap();
+        let cb = be.alloc(16, BufferUsage::Activations).unwrap();
+        let ob = be.alloc(bytes, BufferUsage::Activations).unwrap();
+        let mut b = Bindings::new();
+        b.bind(src, sb.as_ref())
+            .bind(cache, cb.as_ref())
+            .bind(dst, ob.as_ref());
+        let got = be
+            .execute(be.compile(&g).unwrap().as_ref(), &b)
+            .expect_err("the walk accepted it")
+            .to_string();
+        says(&got, &format!("is 16 bytes, and its buffer is {bytes}"));
+        let mut row = [7u8; 16];
+        be.download(cb.as_ref(), &mut row).unwrap();
+        assert_eq!(row, [0; 16], "the walk ran and wrote the cache");
+    }
+}
+
+/// An f32 input the walk writes back is loaded and copied out as the whole buffer, so a longer one
+/// is taken.
+#[test]
+fn a_longer_input_buffer_is_taken() {
+    let (g, x, dst) = add();
+    let be = CpuBackend::new();
+    let y = TensorId(1);
+    let alloc = |n| be.alloc(n, BufferUsage::Activations).unwrap();
+    let (xb, yb, ob) = (alloc(256), alloc(16), alloc(16));
+    let mut b = Bindings::new();
+    b.bind(x, xb.as_ref())
+        .bind(y, yb.as_ref())
+        .bind(dst, ob.as_ref());
+    be.execute(be.compile(&g).unwrap().as_ref(), &b).unwrap();
+}
+
+/// The walk's values are f32 whatever dtype an output declares, so an output declared narrower
+/// takes a buffer of four bytes an element, and no longer one.
+#[test]
+fn an_output_declared_f16_takes_its_f32_values() {
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[4]));
+    let dst = g.output(TensorDesc::new(vec![4], DType::F16));
+    g.push(Op::Scale {
+        x,
+        dst,
+        s: 1.0,
+        n: 4,
+    });
+    let be = CpuBackend::new();
+    let xb = be.alloc(16, BufferUsage::Activations).unwrap();
+    let ob = be.alloc(16, BufferUsage::Activations).unwrap();
+    let mut b = Bindings::new();
+    b.bind(x, xb.as_ref()).bind(dst, ob.as_ref());
+    be.execute(be.compile(&g).unwrap().as_ref(), &b).unwrap();
+    let got = refusal_with(&g, &|id| (id == dst).then_some(Some(32)), &[]);
+    says(&got, "is 16 bytes, and its buffer is 32");
+}

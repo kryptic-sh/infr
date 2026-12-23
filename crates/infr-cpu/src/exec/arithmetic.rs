@@ -147,8 +147,8 @@ impl CpuBackend {
         };
         let (rows, n) = (rows as usize, n as usize);
         let xs = &vals[x.0 as usize];
-        let bv = weight(bias); // bias is a bound weight, not an activation
-                               // Rows independent — spin-pool over rows.
+        let bv = weight(bias)?; // bias is a bound weight, not an activation
+                                // Rows independent — spin-pool over rows.
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
             for (c, o) in orow.iter_mut().enumerate() {
@@ -202,8 +202,8 @@ impl CpuBackend {
         op_tap::record(op_tap::TappedOp::MulVec { rows, n });
         let (rows, n) = (rows as usize, n as usize);
         let xs = &vals[x.0 as usize];
-        let vv = weight(vecid); // vec is a bound weight, not an activation
-                                // Rows independent — spin-pool over rows.
+        let vv = weight(vecid)?; // vec is a bound weight, not an activation
+                                 // Rows independent — spin-pool over rows.
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
             for (c, o) in orow.iter_mut().enumerate() {
@@ -241,7 +241,7 @@ impl CpuBackend {
             .map_err(|e| infr_core::error::Error::backend(format!("cpu backend: {e}")))?;
         let (rows, n, block) = (rows as usize, n as usize, block as usize);
         let xs = &vals[x.0 as usize];
-        let sv = weight(signs);
+        let sv = weight(signs)?;
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
             orow.copy_from_slice(&xs[r * n..(r + 1) * n]);

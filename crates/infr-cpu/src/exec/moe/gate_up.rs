@@ -248,7 +248,7 @@ impl CpuBackend {
                 ));
             });
             if !fused_gate_up {
-                let ub = ub.expect("split gate/up: up_exps missing");
+                let ub = ub.expect("`bind_ffn` binds `up_exps` wherever the bank is split");
                 let u_blk = moe::stage_blocking::<CAPPED>(
                     self.tiling(),
                     udt,

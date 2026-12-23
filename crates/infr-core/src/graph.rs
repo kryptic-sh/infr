@@ -146,6 +146,8 @@ pub struct Graph {
     in_place_cache: OpsMemo<std::collections::HashSet<TensorId>>,
     /// Memoized [`Self::touched`], on the same terms as `in_place_cache`.
     touched_cache: OpsMemo<std::collections::HashSet<TensorId>>,
+    /// Memoized [`Self::written`], on the same terms as `in_place_cache`.
+    written_cache: OpsMemo<std::collections::HashSet<TensorId>>,
     /// Memoized [`Self::has_routed_experts`], on the same terms as `in_place_cache`.
     routed_cache: OpsMemo<bool>,
     /// How the weights this graph reads will be read next: a residency hint for a backend that
@@ -244,6 +246,14 @@ impl Graph {
         })
     }
 
+    /// Every handle some op of this graph writes ([`Op::io`]). Memoized like
+    /// [`Self::in_place_inputs`].
+    pub fn written(&self) -> &std::collections::HashSet<TensorId> {
+        self.written_cache.get(&self.ops, || {
+            self.ops.iter().flat_map(|op| op.io().1).collect()
+        })
+    }
+
     /// Whether the forward this graph belongs to runs routed experts: some op of it is an
     /// [`Op::MoeFfn`], or it is a part of a forward that has one ([`Self::part_of_routed`]). The
     /// scan is memoized like [`Self::in_place_inputs`]: a backend asks it while lowering each op,
@@ -302,6 +312,7 @@ impl Graph {
         self.ops.push(op);
         self.in_place_cache = OpsMemo::default();
         self.touched_cache = OpsMemo::default();
+        self.written_cache = OpsMemo::default();
         self.routed_cache = OpsMemo::default();
     }
 

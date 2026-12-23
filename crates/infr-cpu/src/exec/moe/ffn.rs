@@ -68,7 +68,7 @@ struct StageInputs<'a> {
 }
 
 /// Binds the op's buffers, refusing any two that would lock one owned buffer twice.
-fn bind_ffn<'a>(bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBufs<'a>> {
+fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBufs<'a>> {
     let Op::MoeFfn {
         router,
         gate_exps,
@@ -82,24 +82,16 @@ fn bind_ffn<'a>(bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBufs<'a>> {
     else {
         unreachable!("`exec_op` sends only `Op::MoeFfn` here")
     };
-    let rbuf = bindings
-        .get(router)
-        .expect("`check_bindings` found it bound");
-    let gbuf = bindings
-        .get(gate_exps)
-        .expect("`check_bindings` found it bound");
-    let dbuf = bindings
-        .get(down_exps)
-        .expect("`check_bindings` found it bound");
+    let rbuf = bound(g, bindings, router)?;
+    let gbuf = bound(g, bindings, gate_exps)?;
+    let dbuf = bound(g, bindings, down_exps)?;
     // The op holds the router's lock and then every bank's together: the router may share an
     // owned buffer with none of the others, and no two banks one with each other. `down_scale`
     // and `exp_probs_b` are read under the router's lock alone, so they may share with each
     // other or with a bank.
-    let ubuf_any = (!fused_gate_up).then(|| {
-        bindings
-            .get(up_exps)
-            .expect("`check_bindings` found it bound")
-    });
+    let ubuf_any = (!fused_gate_up)
+        .then(|| bound(g, bindings, up_exps))
+        .transpose()?;
     let opt = |id: Option<TensorId>| id.and_then(|id| bindings.get(id));
     check_relock(
         "Op::MoeFfn",
@@ -384,7 +376,7 @@ impl CpuBackend {
         // expert FFN independently per row — the reference semantics for the GPU
         // adapter's GPU-routed batched form.
         let rows = xs.len() / ne;
-        let bufs = bind_ffn(bindings, op)?;
+        let bufs = bind_ffn(g, bindings, op)?;
         // The router stays locked to the end of the op, the banks from `moe_banks` on.
         let rbytes = cpu_buf(bufs.router).read();
         let rdt = g.desc(router).dtype;
@@ -401,7 +393,7 @@ impl CpuBackend {
         // One expert's byte band in the gate bank: the repack cache's key.
         #[cfg(target_arch = "x86_64")]
         let gst = cpu_buf(bufs.gate).len_bytes() / n_expert;
-        let dscale = down_scale.map(weight); // per-expert scale [n_expert], if any
+        let dscale = down_scale.map(weight).transpose()?; // per-expert scale [n_expert], if any
 
         // Quantized banks take int8 activations at EVERY row count, one row (decode)
         // included: each row is quantized on its own and the expert kernels give a
@@ -442,9 +434,13 @@ impl CpuBackend {
         // takes the routing WEIGHTS from `ggml_get_rows(probs, selected_experts)` even
         // when the ids are supplied, so the probs are still needed.
         let ids = expert_ids.map(|id| &vals[id.0 as usize][..]);
-        let routes = select_experts(self, &logits_all, rows, ids, &sel, &|| {
-            exp_probs_b.map(weight)
-        })?;
+        // Hash routing ranks nothing, so it reads no bias.
+        let bias = exp_probs_b
+            .filter(|_| ids.is_none())
+            .map(weight)
+            .transpose()?;
+        let bias = bias.as_deref().map(Vec::as_slice);
+        let routes = select_experts(self, &logits_all, rows, ids, &sel, bias)?;
 
         // ── The expert FFN is a STAGED pipeline of flat task lists on the spin-pool, the same
         // design as the Vulkan backend's single-dispatch-per-stage batched MoE. Grouping the

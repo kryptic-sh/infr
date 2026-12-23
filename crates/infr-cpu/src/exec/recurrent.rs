@@ -314,7 +314,8 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::Conv1dSilu` here")
         };
         let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
-        let ws = weight(w); // [channels, kernel] row-major (per-channel kernel)
+        ensure!(kk >= 1, "cpu Op::Conv1dSilu: a kernel of no taps");
+        let ws = weight(w)?; // [channels, kernel] row-major (per-channel kernel)
         debug_assert_ne!(x, state, "Conv1dSilu reads its own history as input");
         // Taken out for the call so the history can be written while `x` is read.
         let mut st = std::mem::take(&mut vals[state.0 as usize]);
@@ -355,7 +356,8 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::ShortConv` here")
         };
         let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
-        let ws = weight(w); // [channels, kernel]
+        ensure!(kk >= 1, "cpu Op::ShortConv: a kernel of no taps");
+        let ws = weight(w)?; // [channels, kernel]
         debug_assert_ne!(bcx, state, "ShortConv reads its own history as input");
         // Taken out for the call so the history can be written while `bcx` is read.
         let mut st = std::mem::take(&mut vals[state.0 as usize]);
@@ -437,8 +439,8 @@ impl CpuBackend {
         // [rows, nk*kd], [rows, nk*kd], [rows, nv*vd]
         let bf = vals[b.0 as usize].clone(); // [rows, nv]
         let af = vals[a.0 as usize].clone();
-        let acoef = weight(a_coef);
-        let dtb = weight(dt_bias);
+        let acoef = weight(a_coef)?;
+        let dtb = weight(dt_bias)?;
         // [nv, kd, vd]
         let st = &mut vals[state.0 as usize];
         // The token scan is inherently sequential (state S carries across tokens), but value heads

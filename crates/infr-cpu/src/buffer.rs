@@ -141,6 +141,14 @@ impl CpuBuffer {
             ),
         }
     }
+    /// [`Self::read`], or `None` for paged bytes that are not held whole.
+    pub(crate) fn try_read(&self) -> Option<CpuRead<'_>> {
+        match &self.store {
+            CpuStore::Paged { store, id, .. } => store.try_pin(*id).map(CpuRead::Pinned),
+            CpuStore::PagedExperts { .. } => None,
+            CpuStore::Owned(_) | CpuStore::Mapped(_) => Some(self.read()),
+        }
+    }
     /// Whether [`Self::owned`] has storage to hand out.
     pub(crate) fn is_owned(&self) -> bool {
         matches!(self.store, CpuStore::Owned(_))

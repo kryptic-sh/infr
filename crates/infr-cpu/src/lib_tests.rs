@@ -3,6 +3,9 @@ thread_local! {
     /// what the placement tests read to see the walk ran placed.
     pub(crate) static EXEC_PLACEMENT: std::cell::Cell<Option<infr_plat::cpu::Placement>> =
         const { std::cell::Cell::new(None) };
+    /// The next `execute` on this thread panics once it has placed itself.
+    pub(crate) static PANIC_IN_WALK: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 use super::*;
 use infr_core::tensor::TensorDesc;
@@ -105,10 +108,9 @@ fn with_placed_pool(name: &str, body: impl FnOnce(&CpuBackend) + Send) {
         });
 }
 
-/// A one-Linear graph and its bindings over `be`'s buffers; `bind_weight = false` leaves the
-/// weight unbound so the walk panics after placing itself.
+/// A one-Linear graph and its bindings over `be`'s buffers; `panics` plants a panic in the walk.
 #[cfg(windows)]
-fn small_linear(be: &CpuBackend, bind_weight: bool) -> std::thread::Result<()> {
+fn small_linear(be: &CpuBackend, panics: bool) -> std::thread::Result<()> {
     let (m, in_f, out_f) = (2usize, 256usize, 8usize);
     let mut g = Graph::new();
     let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
@@ -133,11 +135,10 @@ fn small_linear(be: &CpuBackend, bind_weight: bool) -> std::thread::Result<()> {
     let ob = be.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
     let mut b = Bindings::new();
     b.bind(xi, xb.as_ref());
-    if bind_weight {
-        b.bind(wi, wb.as_ref());
-    }
+    b.bind(wi, wb.as_ref());
     b.bind(dst, ob.as_ref());
     let plan = be.compile(&g).unwrap();
+    PANIC_IN_WALK.set(panics);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         be.execute(plan.as_ref(), &b).unwrap();
     }))
@@ -173,21 +174,21 @@ fn pool_workers_run_placed() {
 }
 
 /// The walk runs placed and leaves the dispatching thread unplaced afterwards, whether it
-/// returns or panics (the "unbound Weight" panic message in the test output is that case).
+/// returns or panics (the "planted in the walk" message in the test output is that case).
 #[cfg(windows)]
 #[test]
 fn execute_places_the_caller_only_for_the_walk() {
     with_placed_pool("execute_places_the_caller_only_for_the_walk", |be| {
         let want = be.pool().placement.clone();
         EXEC_PLACEMENT.set(None);
-        small_linear(be, true).expect("the walk");
+        small_linear(be, false).expect("the walk");
         assert_eq!(EXEC_PLACEMENT.take(), want, "the walk ran unplaced");
         assert_eq!(
             infr_plat::cpu::current_placement(),
             None,
             "left placed after return"
         );
-        assert!(small_linear(be, false).is_err(), "an unbound weight panics");
+        assert!(small_linear(be, true).is_err(), "the planted panic");
         assert_eq!(
             EXEC_PLACEMENT.take(),
             want,
@@ -209,7 +210,7 @@ fn execute_leaves_an_existing_placement_alone() {
     with_placed_pool("execute_leaves_an_existing_placement_alone", |be| {
         let want = be.pool().placement.clone();
         let outer = be.pool().place_caller().expect("outer placement");
-        small_linear(be, true).expect("the inner walk");
+        small_linear(be, false).expect("the inner walk");
         assert_eq!(
             infr_plat::cpu::current_placement(),
             want,
@@ -220,7 +221,7 @@ fn execute_leaves_an_existing_placement_alone() {
 
         let own = infr_plat::cpu::spread_placement(1).expect("a one-thread placement");
         assert!(infr_plat::cpu::apply_placement(&own).expect("apply our own"));
-        small_linear(be, true).expect("the walk");
+        small_linear(be, false).expect("the walk");
         assert_eq!(
             infr_plat::cpu::current_placement().as_ref(),
             Some(&own),

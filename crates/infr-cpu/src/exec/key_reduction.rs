@@ -63,9 +63,7 @@ impl CpuBackend {
         // Indexer K cache: ONE head_dim-wide row per token (MQA), key j at row j — no
         // ring fold (see `Op::LightningIndexer`'s doc: a causal-only mask makes every
         // position back to 0 eligible, so a wrapped cache could not serve this op).
-        let kbuf = bindings
-            .get(k_cache)
-            .expect("`check_bindings` found it bound");
+        let kbuf = bound(g, bindings, k_cache)?;
         let kguard = cpu_buf(kbuf).read();
         let cap_rows = g.desc(k_cache).numel() / hd.max(1);
         ensure!(

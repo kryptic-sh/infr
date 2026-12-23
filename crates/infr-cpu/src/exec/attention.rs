@@ -315,21 +315,13 @@ impl CpuBackend {
         };
         // K and V live in their persistent buffers, each in its cache's dtype; attention
         // reads at most `kv_len` rows of them, never the whole `max_ctx` cache.
-        let kbuf = bindings
-            .get(k_cache)
-            .expect("`check_bindings` found it bound");
-        let vbuf = bindings
-            .get(v_cache)
-            .expect("`check_bindings` found it bound");
+        let kbuf = bound(g, bindings, k_cache)?;
+        let vbuf = bound(g, bindings, v_cache)?;
         // `k_cache` and `v_cache` stay locked while `comp.cache` and `sinks` are read
         // below; refuse any owned-buffer alias before taking either guard so a second
         // lock on the same non-reentrant mutex cannot deadlock.
-        let comp_buf = comp.map(|c| {
-            bindings
-                .get(c.cache)
-                .expect("`check_bindings` found it bound")
-        });
-        let sinks_buf = sinks.map(|s| bindings.get(s).expect("`check_bindings` found it bound"));
+        let comp_buf = comp.map(|c| bound(g, bindings, c.cache)).transpose()?;
+        let sinks_buf = sinks.map(|s| bound(g, bindings, s)).transpose()?;
         let attn_others = [("comp.cache", comp_buf), ("sinks", sinks_buf)];
         check_relock("Op::Attention", ("k_cache", kbuf), &attn_others)
             .map_err(|m| self.refuse(m))?;
@@ -373,10 +365,7 @@ impl CpuBackend {
         // DeepSeek V4's compressed segment (`None` everywhere else): its first `len`
         // rows, which serve as both its keys and its values, and its optional
         // `[rows, len]` score bias. See `Op::Attention::comp`.
-        let cs = comp.map(|c| {
-            let cbuf = bindings
-                .get(c.cache)
-                .expect("`check_bindings` found it bound");
+        let cs = comp.zip(comp_buf).map(|(c, cbuf)| {
             let bias = c.bias.map(|b| &vals[b.0 as usize][..]);
             let seg = attn_kv::comp_rows(
                 self.pool(),
@@ -394,7 +383,7 @@ impl CpuBackend {
         // Per-head attention sinks (V4's `attn_sinks`, `None` everywhere else): one
         // extra logit per head in the max AND the denominator, never in the numerator.
         // See `Op::Attention::sinks`.
-        let sk = sinks.map(weight);
+        let sk = sinks.map(weight).transpose()?;
         // DeepSeek V4 CSA's additive per-(row, key) top-k score mask (`None` everywhere
         // else) — indexed by KEY POSITION, not the ring row. See `Op::Attention::key_bias`.
         let kbias = key_bias.map(|b| vals[b.0 as usize].clone());

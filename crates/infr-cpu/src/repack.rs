@@ -126,7 +126,7 @@ impl Q4kPack {
 ///
 /// # Safety
 /// The CPU must have AVX2. No length is the caller's duty: rows and blocks are cut with checked
-/// slicing (a short `wbytes` panics).
+/// slicing.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

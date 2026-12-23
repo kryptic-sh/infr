@@ -1121,8 +1121,7 @@ fn spill_resident_room(
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn overflow_streams_weights_beside_a_wholly_spilled_cache() {
-    let Some(path) =
-        crate::util::test_hub_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")
+    let Some(path) = crate::test_hub_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")
     else {
         eprintln!("skip: Qwen3-1.7B is not in the HF cache");
         return;
@@ -1209,8 +1208,7 @@ const SPILL_BESIDE_TIER_ARENA: u64 = 512 * MIB;
 fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
     const NAME: &str = "seam::model::max_vram_tests::spill::\
                         a_streamed_spill_is_priced_before_an_automatic_host_tier";
-    let Some(path) =
-        crate::util::test_hub_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")
+    let Some(path) = crate::test_hub_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")
     else {
         eprintln!("skip: Qwen3-1.7B is not in the HF cache");
         return;

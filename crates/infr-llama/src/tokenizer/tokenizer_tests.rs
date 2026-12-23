@@ -600,7 +600,7 @@ fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
 /// `202 4` and one digit at a time as `2 0 2 4`. Three more strings read the regex itself, one
 /// signature per regex family (a name given another regex of the same digit width still fails):
 /// a combining mark, a case split with a contraction, and a digit run. The expected chunks
-/// are worked out from the regexes and sequences in `util.rs`, which follow llama.cpp's.
+/// are worked out from the regexes and sequences in `pre_patterns.rs`, which follow llama.cpp's.
 #[test]
 fn pre_types_split_and_merge_like_the_reference() {
     let tokens = [
@@ -858,7 +858,7 @@ fn tekken_pre_types_split_on_case_and_digits_like_the_reference() {
 #[test]
 #[ignore = "needs ggml-org/DeepSeek-V4-Flash-0731-GGUF:Q2_K_S in the HF cache"]
 fn deepseek_v4_tokenizes_as_llama_cpp() {
-    let Some(path) = crate::util::test_hub_gguf(
+    let Some(path) = crate::test_hub_gguf(
         "ggml-org/DeepSeek-V4-Flash-0731-GGUF",
         "DeepSeek-V4-Flash-0731-Q2_K_S-00001-of-00002.gguf",
     ) else {

@@ -557,9 +557,9 @@ fn a_paged_default_context_just_above_the_minimum_generates() {
 }
 
 /// gemma-4-12b-it Q4_K_M, the largest dense model the GPU tests use. An optional model
-/// ([`crate::util::test_hub_gguf_optional`]): the set runs without it on a box that lacks it.
+/// ([`crate::test_hub_gguf_optional`]): the set runs without it on a box that lacks it.
 fn gemma4_12b() -> Option<std::path::PathBuf> {
-    crate::util::test_hub_gguf_optional("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf")
+    crate::test_hub_gguf_optional("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf")
 }
 
 /// The (room in MiB, pinned chunk) pairs `auto_ctx_prefills_full_chunks_on_a_large_model`

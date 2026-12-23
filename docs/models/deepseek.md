@@ -200,8 +200,8 @@ V3 uses `deepseek-v3`; V4 reuses it (there is no `deepseek-v4` pre-type).
 llama.cpp applies these as an **ordered list of successive splits**. `infr`
 implements this in `build_multi_split_seq` (`infr-llama/src/tokenizer.rs`): N
 `Split` pre-tokenizers in `Isolated` mode followed by `ByteLevel`, with the
-regex lists in `infr-llama/src/util.rs` (`DEEPSEEK_LLM_PRE_RES`,
-`DEEPSEEK_CODER_PRE_RES`, `DEEPSEEK_V3_PRE_RES`).
+regex lists in `infr-llama/src/tokenizer/pre_patterns.rs`
+(`DEEPSEEK_LLM_PRE_RES`, `DEEPSEEK_CODER_PRE_RES`, `DEEPSEEK_V3_PRE_RES`).
 
 **Collapsing the list into one alternation is not equivalent** — and the
 successive form is no longer an assumption either. It was checked against

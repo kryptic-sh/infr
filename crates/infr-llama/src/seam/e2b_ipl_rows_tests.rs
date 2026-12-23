@@ -5,7 +5,7 @@ use super::{e2b_ipl_rows, Gguf, PerLayerEmbd};
 #[test]
 fn an_id_past_the_table_is_an_error() {
     let (npl, n_layer, rows) = (4, 2, 8);
-    let tmp = crate::util::per_layer_table_gguf(npl * n_layer, rows);
+    let tmp = crate::per_layer_table_gguf(npl * n_layer, rows);
     let g = Gguf::open(tmp.path()).expect("open GGUF fixture");
     let ple = PerLayerEmbd {
         npl,

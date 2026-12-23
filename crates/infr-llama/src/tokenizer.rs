@@ -1,9 +1,5 @@
 //! GGUF-embedded tokenizer construction (byte-level BPE + SentencePiece), and the one loader that
 //! picks between it and a `tokenizer.json` sidecar ([`load_tokenizer`]).
-use crate::{
-    DEEPSEEK_CODER_PRE_RES, DEEPSEEK_LLM_PRE_RES, DEEPSEEK_V3_PRE_RES, LLAMA3_PRE_RE,
-    LLAMA4_PRE_RE, QWEN2_PRE_RE, QWEN35_PRE_RE, TEKKEN_PRE_RE,
-};
 use anyhow::{anyhow, bail, Context, Result};
 use infr_core::loader::{MetaValue, Metadata};
 use infr_core::WeightSource;
@@ -20,6 +16,9 @@ use tokenizers::pre_tokenizers::sequence::Sequence as PreSequence;
 use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
 use tokenizers::pre_tokenizers::PreTokenizerWrapper;
 use tokenizers::{AddedToken, DecoderWrapper, SplitDelimiterBehavior, Tokenizer};
+
+mod pre_patterns;
+use pre_patterns::*;
 
 /// Read `tokenizer.ggml.tokens` as a string list, rejecting a non-array value or any non-string
 /// entry instead of dropping or blanking mistyped pieces.

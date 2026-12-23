@@ -15,13 +15,26 @@ extern crate self as infr_llama;
 
 pub mod arch;
 pub mod chat;
+pub(crate) use chat::no_template_err;
 mod config;
 mod hadamard;
 pub mod seam;
 pub use seam::model::{BenchPlacement, BenchWorkload, SeamModel, BENCH_TEXT_BUILTIN};
 pub mod diffusion;
-mod util;
-pub(crate) use util::*;
+mod eog;
+mod gguf_meta;
+mod per_layer_embd;
+mod stream_decode;
+#[cfg(test)]
+mod test_models;
+mod warmup;
+pub(crate) use eog::*;
+pub(crate) use gguf_meta::*;
+pub(crate) use per_layer_embd::*;
+pub(crate) use stream_decode::*;
+#[cfg(test)]
+pub(crate) use test_models::*;
+pub(crate) use warmup::*;
 pub mod grammar;
 #[cfg(feature = "mutations")]
 pub mod mutation;

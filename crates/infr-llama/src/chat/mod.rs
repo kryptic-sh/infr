@@ -13,8 +13,8 @@
 //! reference dense path), `diffusion` (diffusion-gemma). This module keeps the agnostic core —
 //! the trait, the shared REPL, and the OpenAI-shaped renderer.
 
-use crate::{no_template_err, GenStats};
-use anyhow::Result;
+use crate::GenStats;
+use anyhow::{anyhow, Result};
 
 mod cpu;
 mod diffusion;
@@ -26,6 +26,20 @@ pub use diffusion::DiffusionGemmaChat;
 #[cfg(target_os = "macos")]
 pub use metal::{MetalSeamChat, SpecMetalChat};
 pub use vulkan::DenseSeamChat;
+
+// Chat-template rendering (`render_chat_jinja`, `render_chat_user`) lives in the shared `infr-chat`
+// crate — imported at the top of this module. There is NO fabricated-ChatML fallback: infr supports
+// only models that ship a `tokenizer.chat_template`, so a missing/broken template is a hard error.
+
+/// The error surfaced when a GGUF has no usable chat template (none embedded, or it failed to render).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn no_template_err() -> anyhow::Error {
+    anyhow!(
+        "model GGUF has no usable chat template (no `tokenizer.chat_template`, or it failed to \
+         render — set INFR_DEBUG_CHAT=1 for details). infr requires an instruct model with an \
+         embedded chat template."
+    )
+}
 
 /// The two arch-specific primitives the shared [`Chat`] drives. Object-safe: no generics, callbacks
 /// are `&mut dyn FnMut`. A stateful backend (dense) may keep a KV cache warm across `generate` calls;
@@ -341,7 +355,7 @@ pub struct OaiRenderer {
     /// how a token's text maps back to bytes in [`token_bytes`].
     byte_level: bool,
     eos: u32,
-    /// All end-of-generation ids (`eos` plus chat/EOT/EOM stop tokens from `util::eog_ids`),
+    /// All end-of-generation ids (`eos` plus chat/EOT/EOM stop tokens from `eog::eog_ids`),
     /// passed to llguidance so constrained replies can terminate on any chat EOG token rather than
     /// masking them to `-inf`.
     eos_ids: Vec<u32>,
@@ -386,7 +400,7 @@ impl OaiRenderer {
         }
         {
             use infr_core::WeightSource;
-            for id in crate::util::eog_ids(&tokenizer, gguf.metadata(), vocab)? {
+            for id in crate::eog_ids(&tokenizer, gguf.metadata(), vocab)? {
                 if !eos_ids.contains(&id) {
                     eos_ids.push(id);
                 }

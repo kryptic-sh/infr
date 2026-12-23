@@ -599,7 +599,7 @@ fn weight_commit_over_floor_by_model() {
             "Qwen3-30B-A3B-Q4_K_M.gguf",
         ),
     ] {
-        let Some(path) = crate::util::test_hub_gguf_optional(repo, file) else {
+        let Some(path) = crate::test_hub_gguf_optional(repo, file) else {
             continue;
         };
         let file_bytes = std::fs::metadata(&path).map_or(u64::MAX, |m| m.len());

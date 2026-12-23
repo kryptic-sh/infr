@@ -104,7 +104,7 @@ out of the GGUF. When they do:
   Beware that these GGUF namespaces reuse arch-like literals with different
   meanings (`tokenizer.ggml.model == "llama"` means SentencePiece).
 - chat-end markers are appended by `add_chat_eos`
-  (`crates/infr-llama/src/util.rs`) — it appends a fixed list, so a family whose
+  (`crates/infr-llama/src/eog.rs`) — it appends a fixed list, so a family whose
   end-of-turn marker is not in it and not the GGUF's declared `eos_token_id`
   will ramble.
 - recommended sampling defaults go in the `arch_sampling` family table in

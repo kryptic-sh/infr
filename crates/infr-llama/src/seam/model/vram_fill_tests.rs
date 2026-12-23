@@ -179,7 +179,7 @@ mod tests {
             );
             return;
         }
-        let bonsai = crate::util::test_hub_gguf_optional(
+        let bonsai = crate::test_hub_gguf_optional(
             "prism-ml/Ternary-Bonsai-1.7B-gguf",
             "Ternary-Bonsai-1.7B-Q2_0_g64.gguf",
         );

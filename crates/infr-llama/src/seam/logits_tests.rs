@@ -556,7 +556,7 @@ mod tests {
     /// Qwen3-0.6B under the test environment's device configuration, or `None` (said so) without
     /// it.
     fn model() -> Option<SeamModel> {
-        let Some(path) = crate::util::test_qwen3_06b() else {
+        let Some(path) = crate::test_qwen3_06b() else {
             eprintln!("skip: Qwen3-0.6B not in the HF cache");
             return None;
         };
@@ -859,7 +859,7 @@ mod tests {
     #[ignore = "requires a Vulkan GPU and Qwen3-0.6B"]
     fn the_decode_row_tuning_picks_the_placement_with_identical_rows() {
         use infr_core::backend::{Backend, BufferUsage};
-        let Some(path) = crate::util::test_qwen3_06b() else {
+        let Some(path) = crate::test_qwen3_06b() else {
             eprintln!("skip: Qwen3-0.6B not in the HF cache");
             return;
         };

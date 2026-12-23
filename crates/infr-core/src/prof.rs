@@ -122,15 +122,15 @@ pub enum Unit {
 impl Unit {
     fn label(self) -> &'static str {
         match self {
-            Unit::Device => "device",
-            Unit::HostEncode => "host-encode",
+            Self::Device => "device",
+            Self::HostEncode => "host-encode",
         }
     }
 }
 
 impl OpProf {
     pub fn new(backend: &'static str, unit: Unit) -> Self {
-        OpProf {
+        Self {
             backend,
             unit,
             rows: BTreeMap::new(),

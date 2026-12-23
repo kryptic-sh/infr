@@ -39,7 +39,7 @@ pub enum ConfigError {
     /// `--set` named a path that does not exist. Unlike the file layer (which warns and ignores),
     /// this is a HARD error: it was typed for this run, and ignoring it silently would give a
     /// wrong result with no second chance to notice.
-    #[error("unknown config path `{path}`{}", .suggestion.as_ref().map(|s| format!(" — did you mean `{s}`?")).unwrap_or_default())]
+    #[error("unknown config path `{path}`{}", .suggestion.as_ref().map_or_default(|s| format!(" — did you mean `{s}`?")))]
     UnknownPath {
         /// The path the user typed.
         path: String,

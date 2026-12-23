@@ -79,11 +79,11 @@ pub enum MathClass {
 impl Math {
     pub fn class(self) -> MathClass {
         match self {
-            Math::F32 => MathClass::F32,
-            Math::F16Operand => MathClass::F16Operand,
-            Math::Bf16Operand => MathClass::Bf16Operand,
-            Math::Int8(_) => MathClass::Int8,
-            Math::Fp8 => MathClass::Fp8,
+            Self::F32 => MathClass::F32,
+            Self::F16Operand => MathClass::F16Operand,
+            Self::Bf16Operand => MathClass::Bf16Operand,
+            Self::Int8(_) => MathClass::Int8,
+            Self::Fp8 => MathClass::Fp8,
         }
     }
 }
@@ -91,14 +91,14 @@ impl Math {
 impl std::fmt::Display for Math {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Math::F32 => "F32",
-            Math::F16Operand => "F16-operand",
-            Math::Bf16Operand => "BF16-operand",
-            Math::Int8(Int8Act::Block32) => "Int8/b32",
-            Math::Int8(Int8Act::Block32Outlier) => "Int8/b32-outlier",
-            Math::Int8(Int8Act::Block32TwoCode) => "Int8/b32-two-code",
-            Math::Int8(Int8Act::Row) => "Int8/row",
-            Math::Fp8 => "FP8",
+            Self::F32 => "F32",
+            Self::F16Operand => "F16-operand",
+            Self::Bf16Operand => "BF16-operand",
+            Self::Int8(Int8Act::Block32) => "Int8/b32",
+            Self::Int8(Int8Act::Block32Outlier) => "Int8/b32-outlier",
+            Self::Int8(Int8Act::Block32TwoCode) => "Int8/b32-two-code",
+            Self::Int8(Int8Act::Row) => "Int8/row",
+            Self::Fp8 => "FP8",
         })
     }
 }
@@ -106,11 +106,11 @@ impl std::fmt::Display for Math {
 impl std::fmt::Display for MathClass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            MathClass::F32 => "F32",
-            MathClass::F16Operand => "F16-operand",
-            MathClass::Bf16Operand => "BF16-operand",
-            MathClass::Int8 => "Int8",
-            MathClass::Fp8 => "FP8",
+            Self::F32 => "F32",
+            Self::F16Operand => "F16-operand",
+            Self::Bf16Operand => "BF16-operand",
+            Self::Int8 => "Int8",
+            Self::Fp8 => "FP8",
         })
     }
 }
@@ -230,15 +230,15 @@ pub enum Weight {
 
 impl Weight {
     /// A weight of format `dt` staged as f16.
-    pub fn f16_from(dt: DType) -> Weight {
-        Weight::F16 {
+    pub fn f16_from(dt: DType) -> Self {
+        Self::F16 {
             exact: dt == DType::F16,
         }
     }
 
     /// A weight of format `dt` staged as bf16.
-    pub fn bf16_from(dt: DType) -> Weight {
-        Weight::Bf16 {
+    pub fn bf16_from(dt: DType) -> Self {
+        Self::Bf16 {
             exact: dt == DType::Bf16,
         }
     }
@@ -315,7 +315,7 @@ impl Precision {
     pub fn is_f32_linear(self) -> bool {
         matches!(
             self,
-            Precision::Linear {
+            Self::Linear {
                 act: Act::F32,
                 weight: Weight::F32,
                 acc: Acc::F32,
@@ -326,14 +326,14 @@ impl Precision {
     /// The data type the report files this precision under.
     pub fn math(self) -> Math {
         match self {
-            Precision::Linear { act, .. } => match act {
+            Self::Linear { act, .. } => match act {
                 Act::F32 => Math::F32,
                 Act::F16 => Math::F16Operand,
                 Act::Bf16 => Math::Bf16Operand,
                 Act::Int8 { quant, .. } => Math::Int8(quant.act()),
                 Act::Fp8 => Math::Fp8,
             },
-            Precision::Attention { s, p, .. } => {
+            Self::Attention { s, p, .. } => {
                 if s == Round::None && p == Round::None {
                     Math::F32
                 } else {
@@ -348,24 +348,21 @@ impl Precision {
     /// roundings that name what their reader must declare; the others pass.
     pub fn accepts(self, read: Rounds) -> bool {
         match (read, self) {
-            (Rounds::ActInt8(q), Precision::Linear { act, .. }) => {
+            (Rounds::ActInt8(q), Self::Linear { act, .. }) => {
                 act == Act::Int8 {
                     quant: q,
                     fused: false,
                 }
             }
-            (Rounds::ActFp8, Precision::Linear { act, .. }) => act == Act::Fp8,
-            (Rounds::WeightFp8, Precision::Linear { weight, .. }) => weight == Weight::Fp8,
-            (Rounds::F16, Precision::Linear { act, .. }) => act == Act::F16,
-            (Rounds::ProbsF16, Precision::Attention { p, .. }) => p == Round::F16,
-            (Rounds::KvDequantF16, Precision::Attention { k, v, .. }) => {
+            (Rounds::ActFp8, Self::Linear { act, .. }) => act == Act::Fp8,
+            (Rounds::WeightFp8, Self::Linear { weight, .. }) => weight == Weight::Fp8,
+            (Rounds::F16, Self::Linear { act, .. }) => act == Act::F16,
+            (Rounds::ProbsF16, Self::Attention { p, .. }) => p == Round::F16,
+            (Rounds::KvDequantF16, Self::Attention { k, v, .. }) => {
                 k == KvRead::Stored && v == KvRead::Stored
             }
-            (
-                Rounds::ActInt8(_) | Rounds::ActFp8 | Rounds::WeightFp8,
-                Precision::Attention { .. },
-            )
-            | (Rounds::ProbsF16 | Rounds::KvDequantF16, Precision::Linear { .. }) => false,
+            (Rounds::ActInt8(_) | Rounds::ActFp8 | Rounds::WeightFp8, Self::Attention { .. })
+            | (Rounds::ProbsF16 | Rounds::KvDequantF16, Self::Linear { .. }) => false,
             (Rounds::F16 | Rounds::Kv { .. }, _) => true,
         }
     }
@@ -374,11 +371,11 @@ impl Precision {
     /// it cannot have run without: the quantizer of a non-fused int8 or an FP8 GEMM.
     pub fn needs(self) -> Option<fn(Rounds) -> bool> {
         match self {
-            Precision::Linear {
+            Self::Linear {
                 act: Act::Int8 { fused: false, .. },
                 ..
             } => Some(|r| matches!(r, Rounds::ActInt8(_))),
-            Precision::Linear { act: Act::Fp8, .. } => Some(|r| r == Rounds::ActFp8),
+            Self::Linear { act: Act::Fp8, .. } => Some(|r| r == Rounds::ActFp8),
             _ => None,
         }
     }

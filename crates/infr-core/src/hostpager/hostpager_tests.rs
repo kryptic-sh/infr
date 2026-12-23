@@ -719,24 +719,21 @@ fn a_block_larger_than_the_slot_is_rejected_at_registration() {
 fn new_rejects_overflowing_arena_size_and_slot_counts_past_u32_max() {
     let io = Arc::new(FakeIo::new());
     // `n_slots * slot_bytes` overflows `usize`.
-    let err = match HostPager::new(1 << 20, (usize::MAX / (1 << 20)) + 2, io.clone()) {
-        Ok(_) => panic!("overflowing arena multiply must return Err"),
-        Err(e) => e,
+    let Err(err) = HostPager::new(1 << 20, (usize::MAX / (1 << 20)) + 2, io.clone()) else {
+        panic!("overflowing arena multiply must return Err")
     };
     assert!(err.to_string().contains("overflows"), "{err}");
 
     // Product fits in `usize` but exceeds `isize::MAX`.
-    let err = match HostPager::new(2, (isize::MAX as usize / 2) + 2, io.clone()) {
-        Ok(_) => panic!("arena exceeding isize::MAX must return Err"),
-        Err(e) => e,
+    let Err(err) = HostPager::new(2, (isize::MAX as usize / 2) + 2, io.clone()) else {
+        panic!("arena exceeding isize::MAX must return Err")
     };
     assert!(err.to_string().contains("maximum allocation size"), "{err}");
 
     #[cfg(target_pointer_width = "64")]
     {
-        let err = match HostPager::new(u32::MAX as usize + 1, 1, io) {
-            Ok(_) => panic!("slot count exceeding u32::MAX must return Err"),
-            Err(e) => e,
+        let Err(err) = HostPager::new(u32::MAX as usize + 1, 1, io) else {
+            panic!("slot count exceeding u32::MAX must return Err")
         };
         assert!(err.to_string().contains("u32"), "{err}");
     }

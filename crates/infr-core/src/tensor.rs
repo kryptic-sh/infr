@@ -128,34 +128,34 @@ impl DType {
     pub fn is_quant(self) -> bool {
         matches!(
             self,
-            DType::Q4_0
-                | DType::Q4_1
-                | DType::Q5_0
-                | DType::Q5_1
-                | DType::Q8_0
-                | DType::Q2K
-                | DType::Q3K
-                | DType::Q4K
-                | DType::Q5K
-                | DType::Q6K
-                | DType::Iq1S
-                | DType::Iq1M
-                | DType::Iq2Xxs
-                | DType::Iq2Xs
-                | DType::Iq2S
-                | DType::Iq3Xxs
-                | DType::Iq3S
-                | DType::Iq4Nl
-                | DType::Iq4Xs
-                | DType::Tq1_0
-                | DType::Tq2_0
-                | DType::Ptq1_0
-                | DType::Q2_0
-                | DType::Pq2_0
-                | DType::Q1_0
-                | DType::Pq1_0
-                | DType::Mxfp4
-                | DType::Nvfp4
+            Self::Q4_0
+                | Self::Q4_1
+                | Self::Q5_0
+                | Self::Q5_1
+                | Self::Q8_0
+                | Self::Q2K
+                | Self::Q3K
+                | Self::Q4K
+                | Self::Q5K
+                | Self::Q6K
+                | Self::Iq1S
+                | Self::Iq1M
+                | Self::Iq2Xxs
+                | Self::Iq2Xs
+                | Self::Iq2S
+                | Self::Iq3Xxs
+                | Self::Iq3S
+                | Self::Iq4Nl
+                | Self::Iq4Xs
+                | Self::Tq1_0
+                | Self::Tq2_0
+                | Self::Ptq1_0
+                | Self::Q2_0
+                | Self::Pq2_0
+                | Self::Q1_0
+                | Self::Pq1_0
+                | Self::Mxfp4
+                | Self::Nvfp4
         )
     }
 
@@ -165,7 +165,7 @@ impl DType {
     pub fn is_kquant(self) -> bool {
         matches!(
             self,
-            DType::Q2K | DType::Q3K | DType::Q4K | DType::Q5K | DType::Q6K
+            Self::Q2K | Self::Q3K | Self::Q4K | Self::Q5K | Self::Q6K
         )
     }
 
@@ -174,7 +174,7 @@ impl DType {
     pub fn is_legacy_round(self) -> bool {
         matches!(
             self,
-            DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1 | DType::Q8_0
+            Self::Q4_0 | Self::Q4_1 | Self::Q5_0 | Self::Q5_1 | Self::Q8_0
         )
     }
 
@@ -182,15 +182,15 @@ impl DType {
     pub fn is_iquant(self) -> bool {
         matches!(
             self,
-            DType::Iq1S
-                | DType::Iq1M
-                | DType::Iq2Xxs
-                | DType::Iq2Xs
-                | DType::Iq2S
-                | DType::Iq3Xxs
-                | DType::Iq3S
-                | DType::Iq4Nl
-                | DType::Iq4Xs
+            Self::Iq1S
+                | Self::Iq1M
+                | Self::Iq2Xxs
+                | Self::Iq2Xs
+                | Self::Iq2S
+                | Self::Iq3Xxs
+                | Self::Iq3S
+                | Self::Iq4Nl
+                | Self::Iq4Xs
         )
     }
 
@@ -198,8 +198,8 @@ impl DType {
     /// (those are sized by block, computed by the loader from the GGUF layout).
     pub fn dense_bytes(self, n: usize) -> Option<usize> {
         let sz = match self {
-            DType::F32 | DType::I32 | DType::U32 => 4,
-            DType::F16 | DType::Bf16 => 2,
+            Self::F32 | Self::I32 | Self::U32 => 4,
+            Self::F16 | Self::Bf16 => 2,
             _ => return None,
         };
         Some(n * sz)

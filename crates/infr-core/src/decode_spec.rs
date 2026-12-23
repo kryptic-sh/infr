@@ -48,10 +48,10 @@ impl ScaleEnc {
     /// Bytes this encoding occupies starting at its slot offset.
     pub fn width(self) -> usize {
         match self {
-            ScaleEnc::F16 => 2,
-            ScaleEnc::E8M0 => 1,
-            ScaleEnc::Ue4m3 { n } => n,
-            ScaleEnc::Iq1mSplitF16 => 8,
+            Self::F16 => 2,
+            Self::E8M0 => 1,
+            Self::Ue4m3 { n } => n,
+            Self::Iq1mSplitF16 => 8,
         }
     }
 }

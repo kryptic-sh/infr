@@ -69,16 +69,16 @@ pub fn plan_slots(budget_bytes: usize, classes: &[(usize, usize)]) -> Vec<usize>
             continue;
         }
         let bytes = class_bytes(slot_bytes, n_blocks);
-        let share_u128 = (budget_bytes as u128)
-            .checked_mul(bytes)
-            .map(|prod| prod / total)
-            .unwrap_or_else(|| {
+        let share_u128 = (budget_bytes as u128).checked_mul(bytes).map_or_else(
+            || {
                 // `budget_bytes` fits in 64 bits and `total >= bytes >= 2^64` whenever the
                 // product overflows `u128`, so scaling both by 2^64 keeps the ratio finite and
                 // non-overflowing.
                 let denom = (total >> 64).max(1);
                 (budget_bytes as u128).saturating_mul(bytes >> 64) / denom
-            });
+            },
+            |prod| prod / total,
+        );
         let share = share_u128.min(usize::MAX as u128) as usize;
         let want = (share / slot_bytes).clamp(1, n_blocks);
         let n_slots = want.min(left / slot_bytes);

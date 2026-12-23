@@ -15,17 +15,17 @@ pub struct KvRowAlign {
 
 impl KvRowAlign {
     /// No padding at all.
-    pub const NONE: KvRowAlign = KvRowAlign::always(1);
+    pub const NONE: Self = Self::always(1);
 
     /// Every cache padded up to `multiple` rows, whatever its context.
-    pub const fn always(multiple: usize) -> KvRowAlign {
-        KvRowAlign::from_ctx(multiple, 0)
+    pub const fn always(multiple: usize) -> Self {
+        Self::from_ctx(multiple, 0)
     }
 
     /// Caches of a `from_ctx`-row context or longer padded up to `multiple` rows; shorter ones
     /// are left as they are.
-    pub const fn from_ctx(multiple: usize, from_ctx: usize) -> KvRowAlign {
-        KvRowAlign { multiple, from_ctx }
+    pub const fn from_ctx(multiple: usize, from_ctx: usize) -> Self {
+        Self { multiple, from_ctx }
     }
 
     /// The capacity of a layer's cache that holds `rows` rows in a session of `want_ctx` tokens.
@@ -40,8 +40,8 @@ impl KvRowAlign {
 
 impl From<usize> for KvRowAlign {
     /// [`KvRowAlign::always`].
-    fn from(multiple: usize) -> KvRowAlign {
-        KvRowAlign::always(multiple)
+    fn from(multiple: usize) -> Self {
+        Self::always(multiple)
     }
 }
 
@@ -61,7 +61,7 @@ pub struct KvAllocCost {
 
 impl KvAllocCost {
     /// Commits exactly what is asked: no rounding, no overhead.
-    pub const IDENTITY: KvAllocCost = KvAllocCost {
+    pub const IDENTITY: Self = Self {
         small_step: 1,
         large_step: 1,
         large_from: u64::MAX,
@@ -71,12 +71,12 @@ impl KvAllocCost {
     /// A buffer below `large_from` bytes rounded up to a multiple of `small_step`, one of at
     /// least `large_from` to a multiple of `large_step`, and `overhead` bytes added to either.
     /// Panics on a zero step, which no allocator has.
-    pub fn new(small_step: u64, large_step: u64, large_from: u64, overhead: u64) -> KvAllocCost {
+    pub fn new(small_step: u64, large_step: u64, large_from: u64, overhead: u64) -> Self {
         assert!(
             small_step > 0 && large_step > 0,
             "a KV allocation step of zero bytes: {small_step}, {large_step}"
         );
-        KvAllocCost {
+        Self {
             small_step,
             large_step,
             large_from,

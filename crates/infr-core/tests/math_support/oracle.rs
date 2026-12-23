@@ -58,43 +58,43 @@ fn tp(a: f64, b: f64) -> D {
 }
 
 impl D {
-    pub fn f(x: f64) -> D {
-        D { hi: x, lo: 0.0 }
+    pub fn f(x: f64) -> Self {
+        Self { hi: x, lo: 0.0 }
     }
-    pub fn add(self, b: D) -> D {
+    pub fn add(self, b: Self) -> Self {
         let s = ts(self.hi, b.hi);
         let t = ts(self.lo, b.lo);
         let s = fts(s.hi, s.lo + t.hi);
         fts(s.hi, s.lo + t.lo)
     }
-    pub fn sub(self, b: D) -> D {
-        self.add(D {
+    pub fn sub(self, b: Self) -> Self {
+        self.add(Self {
             hi: -b.hi,
             lo: -b.lo,
         })
     }
-    pub fn mul(self, b: D) -> D {
+    pub fn mul(self, b: Self) -> Self {
         let p = tp(self.hi, b.hi);
         fts(p.hi, p.lo + (self.hi * b.lo + self.lo * b.hi))
     }
-    pub fn div(self, b: D) -> D {
+    pub fn div(self, b: Self) -> Self {
         let q1 = self.hi / b.hi;
-        let r = self.sub(b.mul(D::f(q1)));
+        let r = self.sub(b.mul(Self::f(q1)));
         let q2 = r.hi / b.hi;
-        let r = r.sub(b.mul(D::f(q2)));
+        let r = r.sub(b.mul(Self::f(q2)));
         let q3 = r.hi / b.hi;
-        fts(q1, q2).add(D::f(q3))
+        fts(q1, q2).add(Self::f(q3))
     }
     /// Times `2^e` (exact while the parts stay normal).
-    pub fn ldexp(self, e: i32) -> D {
+    pub fn ldexp(self, e: i32) -> Self {
         let s = p2(e);
-        D {
+        Self {
             hi: self.hi * s,
             lo: self.lo * s,
         }
     }
-    pub fn neg(self) -> D {
-        D {
+    pub fn neg(self) -> Self {
+        Self {
             hi: -self.hi,
             lo: -self.lo,
         }

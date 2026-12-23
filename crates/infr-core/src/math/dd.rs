@@ -34,7 +34,7 @@ impl Dd {
     }
 
     /// `self + b`.
-    pub fn add(self, b: Dd) -> Dd {
+    pub fn add(self, b: Self) -> Self {
         let s = two_sum(self.hi, b.hi);
         let t = two_sum(self.lo, b.lo);
         let s = fast_two_sum(s.hi, s.lo + t.hi);
@@ -42,25 +42,25 @@ impl Dd {
     }
 
     /// `self + b` for a binary64 `b`.
-    pub fn add_f(self, b: f64) -> Dd {
+    pub fn add_f(self, b: f64) -> Self {
         let s = two_sum(self.hi, b);
         fast_two_sum(s.hi, s.lo + self.lo)
     }
 
     /// `self * b`.
-    pub fn mul(self, b: Dd) -> Dd {
+    pub fn mul(self, b: Self) -> Self {
         let p = two_prod(self.hi, b.hi);
         fast_two_sum(p.hi, p.lo + (self.hi * b.lo + self.lo * b.hi))
     }
 
     /// `self * b` for a binary64 `b`.
-    pub fn mul_f(self, b: f64) -> Dd {
+    pub fn mul_f(self, b: f64) -> Self {
         let p = two_prod(self.hi, b);
         fast_two_sum(p.hi, p.lo + self.lo * b)
     }
 
     /// `self / b`: three binary64 quotient digits, each correcting the remainder of the last.
-    pub fn div(self, b: Dd) -> Dd {
+    pub fn div(self, b: Self) -> Self {
         let q1 = self.hi / b.hi;
         let r = self.add(b.mul_f(q1).neg());
         let q2 = r.hi / b.hi;
@@ -70,9 +70,9 @@ impl Dd {
     }
 
     /// `self * 2^e`, exact while the result's parts stay normal binary64 numbers.
-    pub fn scale(self, e: i32) -> Dd {
+    pub fn scale(self, e: i32) -> Self {
         let s = pow2(e);
-        Dd::new(self.hi * s, self.lo * s)
+        Self::new(self.hi * s, self.lo * s)
     }
 }
 

@@ -217,7 +217,7 @@ fn report(t: &PoolTrace, overhead: f64) {
         cur.misses,
         opt_misses,
         gap,
-        excess.map_or("—".to_string(), |e| format!("{:.1}%", e * 100.0)),
+        excess.map_or_else(|| "—".to_string(), |e| format!("{:.1}%", e * 100.0)),
     );
 }
 

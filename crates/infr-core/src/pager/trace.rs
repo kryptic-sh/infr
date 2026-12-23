@@ -85,15 +85,15 @@ pub enum Tier {
 impl Tier {
     fn name(self) -> &'static str {
         match self {
-            Tier::Vram => "vram",
-            Tier::Dram => "dram",
+            Self::Vram => "vram",
+            Self::Dram => "dram",
         }
     }
 
     fn parse(s: &str) -> Option<Self> {
         match s {
-            "vram" => Some(Tier::Vram),
-            "dram" => Some(Tier::Dram),
+            "vram" => Some(Self::Vram),
+            "dram" => Some(Self::Dram),
             _ => None,
         }
     }
@@ -148,26 +148,26 @@ impl Call {
     /// Serve this call on `p` — the replay half of the trace.
     pub fn apply(self, p: &mut Pager) -> Outcome {
         match self {
-            Call::BeginBatch => {
+            Self::BeginBatch => {
                 p.begin_batch();
                 Outcome::Done
             }
-            Call::Touch(id) => Outcome::Resolved(p.touch(id)),
-            Call::TouchCold(id) => Outcome::Resolved(p.touch_cold(id)),
-            Call::Schedule(id) => Outcome::Resolved(p.schedule(id)),
-            Call::ResolveAndPin(id, insert) => match p.resolve_and_pin(id, insert) {
+            Self::Touch(id) => Outcome::Resolved(p.touch(id)),
+            Self::TouchCold(id) => Outcome::Resolved(p.touch_cold(id)),
+            Self::Schedule(id) => Outcome::Resolved(p.schedule(id)),
+            Self::ResolveAndPin(id, insert) => match p.resolve_and_pin(id, insert) {
                 Some(r) => Outcome::Resolved(r),
                 None => Outcome::Refused,
             },
-            Call::PinIfResident(id) => Outcome::Slot(p.pin_if_resident(id)),
-            Call::Repin(id) => Outcome::Slot(p.repin(id)),
-            Call::Unpin(id) => {
+            Self::PinIfResident(id) => Outcome::Slot(p.pin_if_resident(id)),
+            Self::Repin(id) => Outcome::Slot(p.repin(id)),
+            Self::Unpin(id) => {
                 p.unpin(id);
                 Outcome::Done
             }
-            Call::Evict(id) => Outcome::Slot(p.evict(id)),
-            Call::Demote(id) => Outcome::Slot(p.demote(id)),
-            Call::TouchGroup(first, len) => {
+            Self::Evict(id) => Outcome::Slot(p.evict(id)),
+            Self::Demote(id) => Outcome::Slot(p.demote(id)),
+            Self::TouchGroup(first, len) => {
                 p.group_by(len);
                 Outcome::Grouped(p.touch_group(first))
             }
@@ -177,17 +177,17 @@ impl Call {
     /// The block this call names, if it names one.
     pub fn block(self) -> Option<BlockId> {
         match self {
-            Call::BeginBatch => None,
-            Call::Touch(id)
-            | Call::TouchCold(id)
-            | Call::Schedule(id)
-            | Call::ResolveAndPin(id, _)
-            | Call::PinIfResident(id)
-            | Call::Repin(id)
-            | Call::Unpin(id)
-            | Call::Evict(id)
-            | Call::Demote(id)
-            | Call::TouchGroup(id, _) => Some(id),
+            Self::BeginBatch => None,
+            Self::Touch(id)
+            | Self::TouchCold(id)
+            | Self::Schedule(id)
+            | Self::ResolveAndPin(id, _)
+            | Self::PinIfResident(id)
+            | Self::Repin(id)
+            | Self::Unpin(id)
+            | Self::Evict(id)
+            | Self::Demote(id)
+            | Self::TouchGroup(id, _) => Some(id),
         }
     }
 }
@@ -287,7 +287,7 @@ static NEXT_POOL: AtomicU32 = AtomicU32::new(0);
 impl TraceFile {
     /// The trace file at `path`, shared with every other pool of this process that opened it.
     /// The first open in a process truncates the file and writes [`MAGIC`].
-    pub fn open(path: &Path) -> io::Result<Arc<TraceFile>> {
+    pub fn open(path: &Path) -> io::Result<Arc<Self>> {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         let seen = open.iter().position(|(p, _)| p == path);
         if let Some(live) = seen.and_then(|i| open[i].1.upgrade()) {
@@ -301,7 +301,7 @@ impl TraceFile {
                 f
             }
         };
-        let tf = Arc::new(TraceFile {
+        let tf = Arc::new(Self {
             out: Mutex::new(Sink {
                 file: BufWriter::new(file),
                 failed: false,
@@ -316,7 +316,7 @@ impl TraceFile {
 
     /// [`Self::open`] for a `paging.trace` setting: `None` when it is unset, and an error that
     /// names the key and the path when the file cannot be opened.
-    pub fn for_config(path: Option<&Path>) -> crate::Result<Option<Arc<TraceFile>>> {
+    pub fn for_config(path: Option<&Path>) -> crate::Result<Option<Arc<Self>>> {
         path.map(|p| {
             Self::open(p).map_err(|e| {
                 crate::Error::backend(format!("paging.trace: cannot write {}: {e}", p.display()))

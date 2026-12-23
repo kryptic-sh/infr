@@ -146,10 +146,10 @@ struct Source {
 }
 
 impl Source {
-    fn parse(text: &str) -> Source {
+    fn parse(text: &str) -> Self {
         let blank = blank_comments_and_literals(text);
         let code = remove_cfg_test_items(&blank);
-        Source {
+        Self {
             code: code.lines().map(str::to_owned).collect(),
         }
     }

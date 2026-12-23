@@ -133,9 +133,8 @@ fn plan_kv_write(graph: &Graph, plan: &mut FusionPlan) {
     for (i, op) in graph.ops.iter().enumerate() {
         // QkNormRope (qwen/gemma) or f16-out Rope (llama) — both write the f16 K row the peephole
         // can redirect straight into the KV cache.
-        let kxx = match op {
-            Op::QkNormRope { dst, .. } | Op::Rope { dst, .. } => dst,
-            _ => continue,
+        let (Op::QkNormRope { dst: kxx, .. } | Op::Rope { dst: kxx, .. }) = op else {
+            continue;
         };
         // Only fuse an Internal (scratch) dst (we redirect the write into the KV cache). The output
         // must be f16 (the shader casts f32→f16); WriteKv of an f16 src is a plain copy.

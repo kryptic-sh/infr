@@ -108,7 +108,7 @@ pub struct Moe {
 
 impl Moe {
     /// Qwen3-30B-A3B: 48 layers of 128 experts, 8 routed.
-    pub const QWEN3_30B_A3B: Moe = Moe {
+    pub const QWEN3_30B_A3B: Self = Self {
         n_layers: 48,
         n_expert: 128,
         top_k: 8,

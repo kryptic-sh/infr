@@ -1386,49 +1386,49 @@ impl Op {
     /// mapping lives in ONE place (was duplicated as `op_kind`/`op_name` in each backend).
     pub fn kind(&self) -> &'static str {
         match self {
-            Op::RmsNorm { .. } => "RmsNorm",
-            Op::RmsNormAdd { .. } => "RmsNormAdd",
-            Op::LayerNorm { .. } => "LayerNorm",
-            Op::Softmax { .. } => "Softmax",
-            Op::Linear { .. } => "Linear",
-            Op::QkNorm { .. } => "QkNorm",
-            Op::GatedRmsNorm { .. } => "GatedRmsNorm",
-            Op::Rope { .. } => "Rope",
-            Op::QkNormRope { .. } => "QkNormRope",
-            Op::WriteKv { .. } => "WriteKv",
-            Op::Attention { .. } => "Attention",
-            Op::Mla { .. } => "Mla",
-            Op::LightningIndexer { .. } => "LightningIndexer",
-            Op::TopkMask { .. } => "TopkMask",
-            Op::HyperConnectMix { .. } => "HyperConnectMix",
-            Op::HyperConnectPre { .. } => "HyperConnectPre",
-            Op::HyperConnectPost { .. } => "HyperConnectPost",
-            Op::CompressPool { .. } => "CompressPool",
-            Op::GatedAct { .. } => "GatedAct",
-            Op::GatedActFused { .. } => "GatedActFused",
-            Op::Add { .. } => "Add",
-            Op::AddBias { .. } => "AddBias",
-            Op::Scale { .. } => "Scale",
-            Op::MulVec { .. } => "MulVec",
-            Op::Hadamard { .. } => "Hadamard",
-            Op::AttnTemp { .. } => "AttnTemp",
-            Op::Softcap { .. } => "Softcap",
-            Op::Argmax { .. } => "Argmax",
-            Op::ArgmaxProb { .. } => "ArgmaxProb",
-            Op::Sample { .. } => "Sample",
-            Op::EbSample { .. } => "EbSample",
-            Op::EmbedGather { .. } => "EmbedGather",
-            Op::GatherI32 { .. } => "GatherI32",
-            Op::GatherRows { .. } => "GatherRows",
-            Op::Copy { .. } => "Copy",
-            Op::CopyStrided { .. } => "CopyStrided",
-            Op::MoeFfn { .. } => "MoeFfn",
-            Op::MoeRoute { .. } => "MoeRoute",
-            Op::Conv1dSilu { .. } => "Conv1dSilu",
-            Op::ShortConv { .. } => "ShortConv",
-            Op::HeadGate { .. } => "HeadGate",
-            Op::DeltaNet { .. } => "DeltaNet",
-            Op::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
+            Self::RmsNorm { .. } => "RmsNorm",
+            Self::RmsNormAdd { .. } => "RmsNormAdd",
+            Self::LayerNorm { .. } => "LayerNorm",
+            Self::Softmax { .. } => "Softmax",
+            Self::Linear { .. } => "Linear",
+            Self::QkNorm { .. } => "QkNorm",
+            Self::GatedRmsNorm { .. } => "GatedRmsNorm",
+            Self::Rope { .. } => "Rope",
+            Self::QkNormRope { .. } => "QkNormRope",
+            Self::WriteKv { .. } => "WriteKv",
+            Self::Attention { .. } => "Attention",
+            Self::Mla { .. } => "Mla",
+            Self::LightningIndexer { .. } => "LightningIndexer",
+            Self::TopkMask { .. } => "TopkMask",
+            Self::HyperConnectMix { .. } => "HyperConnectMix",
+            Self::HyperConnectPre { .. } => "HyperConnectPre",
+            Self::HyperConnectPost { .. } => "HyperConnectPost",
+            Self::CompressPool { .. } => "CompressPool",
+            Self::GatedAct { .. } => "GatedAct",
+            Self::GatedActFused { .. } => "GatedActFused",
+            Self::Add { .. } => "Add",
+            Self::AddBias { .. } => "AddBias",
+            Self::Scale { .. } => "Scale",
+            Self::MulVec { .. } => "MulVec",
+            Self::Hadamard { .. } => "Hadamard",
+            Self::AttnTemp { .. } => "AttnTemp",
+            Self::Softcap { .. } => "Softcap",
+            Self::Argmax { .. } => "Argmax",
+            Self::ArgmaxProb { .. } => "ArgmaxProb",
+            Self::Sample { .. } => "Sample",
+            Self::EbSample { .. } => "EbSample",
+            Self::EmbedGather { .. } => "EmbedGather",
+            Self::GatherI32 { .. } => "GatherI32",
+            Self::GatherRows { .. } => "GatherRows",
+            Self::Copy { .. } => "Copy",
+            Self::CopyStrided { .. } => "CopyStrided",
+            Self::MoeFfn { .. } => "MoeFfn",
+            Self::MoeRoute { .. } => "MoeRoute",
+            Self::Conv1dSilu { .. } => "Conv1dSilu",
+            Self::ShortConv { .. } => "ShortConv",
+            Self::HeadGate { .. } => "HeadGate",
+            Self::DeltaNet { .. } => "DeltaNet",
+            Self::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
         }
     }
 
@@ -1442,36 +1442,36 @@ impl Op {
     /// and written. Kept exhaustive (no `_` arm) so a new [`Op`] variant forces a decision here.
     pub fn io(&self) -> (Vec<TensorId>, Vec<TensorId>) {
         match *self {
-            Op::RmsNorm { x, weight, dst, .. } => (vec![x, weight], vec![dst]),
-            Op::RmsNormAdd { x, weight, dst, .. } => (vec![x, weight, dst], vec![dst]),
-            Op::LayerNorm {
+            Self::RmsNorm { x, weight, dst, .. } => (vec![x, weight], vec![dst]),
+            Self::RmsNormAdd { x, weight, dst, .. } => (vec![x, weight, dst], vec![dst]),
+            Self::LayerNorm {
                 x,
                 weight,
                 bias,
                 dst,
                 ..
             } => (vec![x, weight, bias], vec![dst]),
-            Op::Softmax {
+            Self::Softmax {
                 x, dst, scale_buf, ..
             } => {
                 let mut r = vec![x];
                 r.extend(scale_buf);
                 (r, vec![dst])
             }
-            Op::Linear { x, weight, dst, .. } => (vec![x, weight], vec![dst]),
-            Op::QkNorm { x, weight, dst, .. } => {
+            Self::Linear { x, weight, dst, .. } => (vec![x, weight], vec![dst]),
+            Self::QkNorm { x, weight, dst, .. } => {
                 let mut r = vec![x];
                 r.extend(weight);
                 (r, vec![dst])
             }
-            Op::GatedRmsNorm {
+            Self::GatedRmsNorm {
                 x,
                 weight,
                 gate,
                 dst,
                 ..
             } => (vec![x, weight, gate], vec![dst]),
-            Op::Rope {
+            Self::Rope {
                 x,
                 positions,
                 dst,
@@ -1482,7 +1482,7 @@ impl Op {
                 r.extend(freq_factors);
                 (r, vec![dst])
             }
-            Op::QkNormRope {
+            Self::QkNormRope {
                 x,
                 weight,
                 positions,
@@ -1494,8 +1494,8 @@ impl Op {
                 r.extend(freq_factors);
                 (r, vec![dst])
             }
-            Op::WriteKv { src, cache, .. } => (vec![src, cache], vec![cache]),
-            Op::Attention {
+            Self::WriteKv { src, cache, .. } => (vec![src, cache], vec![cache]),
+            Self::Attention {
                 q,
                 k_cache,
                 v_cache,
@@ -1514,7 +1514,7 @@ impl Op {
                 }
                 (r, vec![dst])
             }
-            Op::Mla {
+            Self::Mla {
                 q,
                 k_cache,
                 wk_b,
@@ -1529,15 +1529,15 @@ impl Op {
                 r.extend(key_bias);
                 (r, vec![dst])
             }
-            Op::LightningIndexer {
+            Self::LightningIndexer {
                 q,
                 k_cache,
                 weights,
                 dst,
                 ..
             } => (vec![q, k_cache, weights], vec![dst]),
-            Op::TopkMask { idx, dst, .. } => (vec![idx], vec![dst]),
-            Op::HyperConnectMix {
+            Self::TopkMask { idx, dst, .. } => (vec![idx], vec![dst]),
+            Self::HyperConnectMix {
                 mixes,
                 scale,
                 base,
@@ -1552,10 +1552,10 @@ impl Op {
                 }
                 (vec![mixes, scale, base], w)
             }
-            Op::HyperConnectPre {
+            Self::HyperConnectPre {
                 x, weights, dst, ..
             } => (vec![x, weights], vec![dst]),
-            Op::HyperConnectPost {
+            Self::HyperConnectPost {
                 x,
                 residual,
                 post,
@@ -1563,30 +1563,30 @@ impl Op {
                 dst,
                 ..
             } => (vec![x, residual, post, comb], vec![dst]),
-            Op::CompressPool {
+            Self::CompressPool {
                 values,
                 scores,
                 dst,
                 ..
             } => (vec![values, scores], vec![dst]),
-            Op::GatedAct { gate, up, dst, .. } => (vec![gate, up], vec![dst]),
-            Op::GatedActFused { gu, dst, .. } => (vec![gu], vec![dst]),
-            Op::Add { a, b, dst, .. } => (vec![a, b], vec![dst]),
-            Op::AddBias { x, bias, dst, .. } => (vec![x, bias], vec![dst]),
-            Op::Scale { x, dst, .. } => (vec![x], vec![dst]),
-            Op::MulVec { x, vec: v, dst, .. } => (vec![x, v], vec![dst]),
-            Op::Hadamard { x, signs, dst, .. } => (vec![x, signs], vec![dst]),
-            Op::AttnTemp { x, dst, .. } => (vec![x], vec![dst]),
-            Op::Softcap { x, dst, .. } => (vec![x], vec![dst]),
-            Op::Argmax { x, dst, .. } => (vec![x], vec![dst]),
-            Op::ArgmaxProb {
+            Self::GatedAct { gate, up, dst, .. } => (vec![gate, up], vec![dst]),
+            Self::GatedActFused { gu, dst, .. } => (vec![gu], vec![dst]),
+            Self::Add { a, b, dst, .. } => (vec![a, b], vec![dst]),
+            Self::AddBias { x, bias, dst, .. } => (vec![x, bias], vec![dst]),
+            Self::Scale { x, dst, .. } => (vec![x], vec![dst]),
+            Self::MulVec { x, vec: v, dst, .. } => (vec![x, v], vec![dst]),
+            Self::Hadamard { x, signs, dst, .. } => (vec![x, signs], vec![dst]),
+            Self::AttnTemp { x, dst, .. } => (vec![x], vec![dst]),
+            Self::Softcap { x, dst, .. } => (vec![x], vec![dst]),
+            Self::Argmax { x, dst, .. } => (vec![x], vec![dst]),
+            Self::ArgmaxProb {
                 x,
                 dst_id,
                 dst_prob,
                 ..
             } => (vec![x], vec![dst_id, dst_prob]),
-            Op::Sample { x, u, dst, .. } => (vec![x, u], vec![dst]),
-            Op::EbSample {
+            Self::Sample { x, u, dst, .. } => (vec![x, u], vec![dst]),
+            Self::EbSample {
                 x,
                 draws,
                 dst_argmax,
@@ -1594,17 +1594,17 @@ impl Op {
                 dst_sampled,
                 ..
             } => (vec![x, draws], vec![dst_argmax, dst_entropy, dst_sampled]),
-            Op::EmbedGather {
+            Self::EmbedGather {
                 ids, table, dst, ..
             } => (vec![ids, table], vec![dst]),
-            Op::GatherI32 {
+            Self::GatherI32 {
                 ids, table, dst, ..
             } => (vec![ids, table], vec![dst]),
             // `dst` is read too: rows no index maps to keep their value (two gathers share one).
-            Op::GatherRows { src, idx, dst, .. } => (vec![src, idx, dst], vec![dst]),
-            Op::Copy { src, dst, .. } => (vec![src], vec![dst]),
-            Op::CopyStrided { src, dst, .. } => (vec![src], vec![dst]),
-            Op::MoeFfn {
+            Self::GatherRows { src, idx, dst, .. } => (vec![src, idx, dst], vec![dst]),
+            Self::Copy { src, dst, .. } => (vec![src], vec![dst]),
+            Self::CopyStrided { src, dst, .. } => (vec![src], vec![dst]),
+            Self::MoeFfn {
                 x,
                 router_x,
                 router,
@@ -1623,7 +1623,7 @@ impl Op {
                 r.extend(expert_ids);
                 (r, vec![dst])
             }
-            Op::MoeRoute {
+            Self::MoeRoute {
                 router_x,
                 router,
                 exp_probs_b,
@@ -1637,22 +1637,22 @@ impl Op {
                 w.extend(dst_scores);
                 (r, w)
             }
-            Op::Conv1dSilu {
+            Self::Conv1dSilu {
                 x,
                 weight,
                 state,
                 dst,
                 ..
             } => (vec![x, weight, state], vec![state, dst]),
-            Op::ShortConv {
+            Self::ShortConv {
                 bcx,
                 weight,
                 state,
                 dst,
                 ..
             } => (vec![bcx, weight, state], vec![state, dst]),
-            Op::HeadGate { x, gate, dst, .. } => (vec![x, gate], vec![dst]),
-            Op::DeltaNet {
+            Self::HeadGate { x, gate, dst, .. } => (vec![x, gate], vec![dst]),
+            Self::DeltaNet {
                 q,
                 k,
                 v,
@@ -1667,7 +1667,7 @@ impl Op {
                 vec![q, k, v, b, a, a_coef, dt_bias, state],
                 vec![state, dst],
             ),
-            Op::MoeSharedExpertAdd {
+            Self::MoeSharedExpertAdd {
                 moe,
                 shexp,
                 gate,

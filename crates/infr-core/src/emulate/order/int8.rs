@@ -96,20 +96,20 @@ impl Term {
     /// The form the floor takes this term in.
     pub fn form(self) -> Form {
         match self {
-            Term::ScaledThenMinusMin => Form::MinAfter,
-            Term::HalvesThenScale => Form::Halves {
+            Self::ScaledThenMinusMin => Form::MinAfter,
+            Self::HalvesThenScale => Form::Halves {
                 inner: HalfFused::Neither,
                 outer_fused: false,
             },
-            Term::HalvesEachAdded => Form::EachAdded {
+            Self::HalvesEachAdded => Form::EachAdded {
                 fused: [false; 2],
                 dot_first: false,
             },
-            Term::FmaScaledThenMin => Form::FmaMin {
+            Self::FmaScaledThenMin => Form::FmaMin {
                 dot_split: false,
                 min_split: false,
             },
-            Term::FmaHalves => Form::FmaHalves {
+            Self::FmaHalves => Form::FmaHalves {
                 inner_split: false,
                 outer_split: false,
             },
@@ -184,16 +184,16 @@ impl Form {
         let x = t.s[0] * t.da;
         let mn = t.m * t.sa;
         match self {
-            Form::Written => acc + (x * i - mn),
-            Form::WrittenDotFused => acc + x.mul_add(i, -mn),
-            Form::WrittenMinFused => acc + (-t.m).mul_add(t.sa, x * i),
-            Form::MinAfter => (acc + x * i) - mn,
-            Form::MinAfterDotFused => x.mul_add(i, acc) - mn,
-            Form::MinAfterMinFused => (-t.m).mul_add(t.sa, acc + x * i),
-            Form::MinAfterBothFused => (-t.m).mul_add(t.sa, x.mul_add(i, acc)),
-            Form::WrittenDotFirst => acc + (t.s[0] * (t.da * i) - mn),
-            Form::MinAfterDotFirst => (acc + t.s[0] * (t.da * i)) - mn,
-            Form::Halves { inner, outer_fused } => {
+            Self::Written => acc + (x * i - mn),
+            Self::WrittenDotFused => acc + x.mul_add(i, -mn),
+            Self::WrittenMinFused => acc + (-t.m).mul_add(t.sa, x * i),
+            Self::MinAfter => (acc + x * i) - mn,
+            Self::MinAfterDotFused => x.mul_add(i, acc) - mn,
+            Self::MinAfterMinFused => (-t.m).mul_add(t.sa, acc + x * i),
+            Self::MinAfterBothFused => (-t.m).mul_add(t.sa, x.mul_add(i, acc)),
+            Self::WrittenDotFirst => acc + (t.s[0] * (t.da * i) - mn),
+            Self::MinAfterDotFirst => (acc + t.s[0] * (t.da * i)) - mn,
+            Self::Halves { inner, outer_fused } => {
                 let halves = match inner {
                     HalfFused::Neither => t.s[0] * i0 + t.s[1] * i1,
                     HalfFused::First => t.s[0].mul_add(i0, t.s[1] * i1),
@@ -205,7 +205,7 @@ impl Form {
                     acc + t.da * halves
                 }
             }
-            Form::EachAdded { fused, dot_first } => [0, 1].into_iter().fold(acc, |acc, h| {
+            Self::EachAdded { fused, dot_first } => [0, 1].into_iter().fold(acc, |acc, h| {
                 let ih = t.i[h] as f32;
                 if dot_first {
                     acc + t.s[h] * (t.da * ih)
@@ -215,14 +215,14 @@ impl Form {
                     acc + (t.da * t.s[h]) * ih
                 }
             }),
-            Form::FmaMin {
+            Self::FmaMin {
                 dot_split,
                 min_split,
             } => {
                 let acc = fma_or_split(i * t.da, t.s[0], acc, dot_split);
                 fma_or_split(t.sa, -t.m, acc, min_split)
             }
-            Form::FmaHalves {
+            Self::FmaHalves {
                 inner_split,
                 outer_split,
             } => {

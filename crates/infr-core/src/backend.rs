@@ -112,7 +112,7 @@ pub struct GraphPlan {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl GraphPlan {
     pub fn boxed(graph: &crate::graph::Graph) -> Box<dyn Plan> {
-        Box::new(GraphPlan {
+        Box::new(Self {
             graph: graph.clone(),
         })
     }

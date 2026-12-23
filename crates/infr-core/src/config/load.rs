@@ -9,12 +9,12 @@ impl Config {
     ///
     /// `load_from_layers(&[])` is exactly `Config::default()` — the property
     /// `default_config_matches_documented_defaults` pins.
-    pub fn load_from_layers(layers: &[PartialConfig]) -> Config {
+    pub fn load_from_layers(layers: &[PartialConfig]) -> Self {
         let mut merged = PartialConfig::default();
         for layer in layers {
             merged.merge(layer.clone());
         }
-        let mut cfg = Config::default();
+        let mut cfg = Self::default();
         // Any layer (file, env, CLI) that named the key counts; the field is set here from the
         // merge, not through a layer of its own.
         let overflow_specified = merged.is_path_set("kv.overflow");
@@ -28,8 +28,8 @@ impl Config {
     /// The fold itself stays infallible so `load_from_layers(&[]) == Config::default()` holds for
     /// callers that build a config by hand; every route that turns user input into a `Config`
     /// ([`Config::load`], [`Config::load_from_env`]) goes through this instead.
-    pub fn resolve(layers: &[PartialConfig]) -> Result<Config, ConfigError> {
-        let cfg = Config::load_from_layers(layers);
+    pub fn resolve(layers: &[PartialConfig]) -> Result<Self, ConfigError> {
+        let cfg = Self::load_from_layers(layers);
         cfg.sampling.validate()?;
         cfg.kernels.vulkan.validate()?;
         Ok(cfg)
@@ -39,11 +39,11 @@ impl Config {
     ///
     /// Reads the process environment (through [`ConfigLayer::env`]) and the filesystem.
     /// [`Config::resolve`] folds layers already parsed, reading neither.
-    pub fn load(overrides: &ConfigOverrides) -> Result<Config, ConfigError> {
+    pub fn load(overrides: &ConfigOverrides) -> Result<Self, ConfigError> {
         let (file_layer, file_path) = ConfigLayer::file(overrides.config_path.as_deref())?;
         let env_layer = ConfigLayer::env()?;
         let cli_layer = ConfigLayer::cli(overrides)?;
-        let cfg = Config::resolve(&[file_layer.clone(), env_layer, cli_layer])?;
+        let cfg = Self::resolve(&[file_layer.clone(), env_layer, cli_layer])?;
         // The file MAY set the diagnostic knobs, but it has to say so — otherwise
         // "why is my server printing timings" is unanswerable from the command line.
         if let Some(path) = &file_path {
@@ -65,16 +65,16 @@ impl Config {
     /// Fallible, like [`Config::load`]: an `INFR_*` value the engine rejects (a malformed number,
     /// size or MiB count, a bad device list, `INFR_TUNE`) is an error the caller propagates.
     /// Falling back to the defaults would silently drop the limit the user tried to set.
-    pub fn load_from_env() -> Result<Config, ConfigError> {
+    pub fn load_from_env() -> Result<Self, ConfigError> {
         let layer = ConfigLayer::env()?;
-        Config::resolve(&[layer])
+        Self::resolve(&[layer])
     }
 
     /// Every dotted config path, in declaration order. The TOML schema, `--set`'s path set and
     /// the manifest's `path` column are all checked against THIS list.
     pub fn all_paths() -> Vec<String> {
         let mut out = Vec::new();
-        Config::collect_paths("", &mut out);
+        Self::collect_paths("", &mut out);
         out
     }
 }

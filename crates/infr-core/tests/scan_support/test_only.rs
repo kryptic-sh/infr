@@ -128,7 +128,7 @@ fn resolve(decl_file: &Path, d: &Decl, path_loaded: &HashSet<PathBuf>) -> Option
 
 /// The directory the modules declared in `file` live in.
 fn module_dir(file: &Path, path_loaded: &HashSet<PathBuf>) -> PathBuf {
-    let dir = file.parent().unwrap_or(Path::new(""));
+    let dir = file.parent().unwrap_or_else(|| Path::new(""));
     let stem = file.file_stem().map(|s| s.to_string_lossy());
     if path_loaded.contains(file) || matches!(stem.as_deref(), Some("lib" | "main" | "mod")) {
         dir.to_path_buf()

@@ -71,8 +71,8 @@ impl SizeSpec {
     /// through untouched; percentages scale `base`.
     pub fn resolve(self, base: u64) -> u64 {
         match self {
-            SizeSpec::Bytes(b) => b,
-            SizeSpec::Percent(f) => (base as f64 * f) as u64,
+            Self::Bytes(b) => b,
+            Self::Percent(f) => (base as f64 * f) as u64,
         }
     }
 }

@@ -91,7 +91,7 @@ impl ConfigValue for String {
 
 impl ConfigValue for PathBuf {
     fn parse_set(raw: &str) -> Result<Self, String> {
-        Ok(PathBuf::from(raw))
+        Ok(Self::from(raw))
     }
     fn to_display(&self) -> String {
         self.display().to_string()
@@ -105,8 +105,8 @@ impl ConfigValue for SizeSpec {
     }
     fn to_display(&self) -> String {
         match self {
-            SizeSpec::Bytes(b) => b.to_string(),
-            SizeSpec::Percent(f) => format!("{}%", f * 100.0),
+            Self::Bytes(b) => b.to_string(),
+            Self::Percent(f) => format!("{}%", f * 100.0),
         }
     }
 }

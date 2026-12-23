@@ -63,12 +63,7 @@ impl SimdTier {
     /// This architecture's tiers, narrowest first: the tiers a CPU running this build can have,
     /// which every "each tier the host has" loop walks.
     #[cfg(target_arch = "x86_64")]
-    pub const ALL: [SimdTier; 4] = [
-        SimdTier::Scalar,
-        SimdTier::Avx2,
-        SimdTier::Avx512,
-        SimdTier::Avx512Vnni,
-    ];
+    pub const ALL: [Self; 4] = [Self::Scalar, Self::Avx2, Self::Avx512, Self::Avx512Vnni];
     /// This architecture's tiers, narrowest first: the tiers a CPU running this build can have,
     /// which every "each tier the host has" loop walks.
     #[cfg(target_arch = "aarch64")]
@@ -79,56 +74,54 @@ impl SimdTier {
     pub const ALL: [SimdTier; 1] = [SimdTier::Scalar];
 
     /// Every tier of every architecture: the names `kernels.cpu.max_tier` accepts.
-    pub const NAMED: [SimdTier; 5] = [
-        SimdTier::Scalar,
-        SimdTier::Avx2,
-        SimdTier::Avx512,
-        SimdTier::Avx512Vnni,
-        SimdTier::Dotprod,
+    pub const NAMED: [Self; 5] = [
+        Self::Scalar,
+        Self::Avx2,
+        Self::Avx512,
+        Self::Avx512Vnni,
+        Self::Dotprod,
     ];
 
     /// The tier's name as `kernels.cpu.max_tier` spells it.
     pub fn name(self) -> &'static str {
         match self {
-            SimdTier::Scalar => "scalar",
-            SimdTier::Avx2 => "avx2",
-            SimdTier::Avx512 => "avx512",
-            SimdTier::Avx512Vnni => "avx512vnni",
-            SimdTier::Dotprod => "dotprod",
+            Self::Scalar => "scalar",
+            Self::Avx2 => "avx2",
+            Self::Avx512 => "avx512",
+            Self::Avx512Vnni => "avx512vnni",
+            Self::Dotprod => "dotprod",
         }
     }
 
     /// The tier named `s` (as [`SimdTier::name`] spells it, ASCII case ignored), of any
     /// architecture.
-    pub fn parse(s: &str) -> Option<SimdTier> {
-        SimdTier::NAMED
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::NAMED
             .into_iter()
             .find(|t| t.name().eq_ignore_ascii_case(s.trim()))
     }
 
     /// Whether the tier is one of this architecture's ([`SimdTier::ALL`]).
     pub fn native(self) -> bool {
-        SimdTier::ALL.contains(&self)
+        Self::ALL.contains(&self)
     }
 
     /// Whether this CPU can run the tier, and with it every narrower one.
     pub fn supported(self) -> bool {
         match self {
-            SimdTier::Scalar => true,
+            Self::Scalar => true,
             #[cfg(target_arch = "x86_64")]
-            SimdTier::Avx2 => is_x86_feature_detected!("avx2"),
+            Self::Avx2 => is_x86_feature_detected!("avx2"),
             #[cfg(target_arch = "x86_64")]
-            SimdTier::Avx512 => {
-                SimdTier::Avx2.supported()
+            Self::Avx512 => {
+                Self::Avx2.supported()
                     && is_x86_feature_detected!("avx512f")
                     && is_x86_feature_detected!("avx512dq")
                     && is_x86_feature_detected!("avx512vl")
                     && is_x86_feature_detected!("avx512bw")
             }
             #[cfg(target_arch = "x86_64")]
-            SimdTier::Avx512Vnni => {
-                SimdTier::Avx512.supported() && is_x86_feature_detected!("avx512vnni")
-            }
+            Self::Avx512Vnni => Self::Avx512.supported() && is_x86_feature_detected!("avx512vnni"),
             #[cfg(not(target_arch = "x86_64"))]
             SimdTier::Avx2 | SimdTier::Avx512 | SimdTier::Avx512Vnni => false,
             // NEON is part of every aarch64 target; `dotprod` is part of macOS's
@@ -140,26 +133,26 @@ impl SimdTier {
                     || std::arch::is_aarch64_feature_detected!("dotprod")
             }
             #[cfg(not(target_arch = "aarch64"))]
-            SimdTier::Dotprod => false,
+            Self::Dotprod => false,
         }
     }
 
     /// The widest tier this CPU supports.
-    pub fn best() -> SimdTier {
-        SimdTier::ALL
+    pub fn best() -> Self {
+        Self::ALL
             .into_iter()
             .rev()
             .find(|t| t.supported())
-            .unwrap_or(SimdTier::Scalar)
+            .unwrap_or(Self::Scalar)
     }
 
     /// The math slices' tier this one runs ([`math::Tier`]: they have no VNNI form, and no
     /// aarch64 form beyond the baseline loops).
     pub fn math(self) -> math::Tier {
         match self {
-            SimdTier::Scalar | SimdTier::Dotprod => math::Tier::Baseline,
-            SimdTier::Avx2 => math::Tier::Avx2,
-            SimdTier::Avx512 | SimdTier::Avx512Vnni => math::Tier::Avx512,
+            Self::Scalar | Self::Dotprod => math::Tier::Baseline,
+            Self::Avx2 => math::Tier::Avx2,
+            Self::Avx512 | Self::Avx512Vnni => math::Tier::Avx512,
         }
     }
 }

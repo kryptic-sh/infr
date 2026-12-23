@@ -131,14 +131,11 @@ fn walk(
             }
             continue;
         }
-        let raw = match scalar(value) {
-            Some(s) => s,
-            None => {
-                return Err(ConfigError::Value {
-                    path,
-                    message: "expected a string, number, boolean or array".to_string(),
-                })
-            }
+        let Some(raw) = scalar(value) else {
+            return Err(ConfigError::Value {
+                path,
+                message: "expected a string, number, boolean or array".to_string(),
+            });
         };
         match out.set_path(&path, &raw) {
             Ok(()) => {}

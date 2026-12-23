@@ -39,9 +39,9 @@ impl Exl3Weights {
     /// [`Self::Native`] backend keeps its LM head dense, in F16.
     pub fn element_bytes(self) -> Option<usize> {
         match self {
-            Exl3Weights::Refused => None,
-            Exl3Weights::DenseF16 | Exl3Weights::DenseF16Unpadded | Exl3Weights::Native => Some(2),
-            Exl3Weights::DenseF32 => Some(4),
+            Self::Refused => None,
+            Self::DenseF16 | Self::DenseF16Unpadded | Self::Native => Some(2),
+            Self::DenseF32 => Some(4),
         }
     }
 }

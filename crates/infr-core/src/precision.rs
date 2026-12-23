@@ -52,8 +52,8 @@ pub struct OpEntry {
 
 impl OpEntry {
     /// An entry for the op `t` was filed under, holding nothing yet.
-    fn new(t: &DispatchTag) -> OpEntry {
-        OpEntry {
+    fn new(t: &DispatchTag) -> Self {
+        Self {
             role: t.role,
             name: t.op,
             math: Vec::new(),
@@ -85,7 +85,7 @@ impl OpEntry {
     }
 
     /// Add everything `other`, an entry of the same op, holds.
-    fn absorb(&mut self, other: &OpEntry) {
+    fn absorb(&mut self, other: &Self) {
         if self.role == OpRole::Router && other.role == OpRole::Linear {
             self.role = OpRole::Linear;
         }
@@ -294,7 +294,7 @@ impl PhaseMath {
         }
     }
 
-    fn merge(&mut self, other: &PhaseMath) {
+    fn merge(&mut self, other: &Self) {
         for &m in &other.linear {
             push_unique(&mut self.linear, m);
         }
@@ -485,7 +485,7 @@ impl PrecisionReport {
         untagged: impl IntoIterator<Item = &'a Untagged>,
         inconsistent: impl IntoIterator<Item = &'a Inconsistent>,
     ) -> Self {
-        let mut r = PrecisionReport::default();
+        let mut r = Self::default();
         let (mut prefill, mut decode) = (BTreeMap::new(), BTreeMap::new());
         for (forward, t) in tags {
             r.phase_mut(t.phase).add(t);
@@ -556,7 +556,7 @@ impl PrecisionReport {
     /// on different kernels (a short and a long prompt) are not one. The forwards of an op are
     /// merged by number and the forward counts summed, so a merged report's
     /// [`PhaseMath::forwards`] and [`PhaseMath::graph_forwards`] describe no one run.
-    pub fn merge(&mut self, other: &PrecisionReport) {
+    pub fn merge(&mut self, other: &Self) {
         self.prefill.merge(&other.prefill);
         self.decode.merge(&other.decode);
         for (&site, &n) in &other.unplaced {

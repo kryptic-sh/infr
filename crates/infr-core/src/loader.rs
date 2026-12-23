@@ -12,38 +12,38 @@ pub enum MetaValue {
     I64(i64),
     F64(f64),
     Str(String),
-    Arr(Vec<MetaValue>),
+    Arr(Vec<Self>),
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl MetaValue {
     pub fn as_u64(&self) -> Option<u64> {
         match self {
-            MetaValue::U64(v) => Some(*v),
+            Self::U64(v) => Some(*v),
             // A NEGATIVE `I64` is NOT a valid unsigned count/size — reject it (`None`) rather than
             // wrapping (`-1 as u64` == `u64::MAX`), which would drive a downstream alloc/loop into
             // OOM/overflow instead of a clean "invalid field" rejection.
-            MetaValue::I64(v) => u64::try_from(*v).ok(),
+            Self::I64(v) => u64::try_from(*v).ok(),
             _ => None,
         }
     }
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            MetaValue::F64(v) => Some(*v),
-            MetaValue::U64(v) => Some(*v as f64),
-            MetaValue::I64(v) => Some(*v as f64),
+            Self::F64(v) => Some(*v),
+            Self::U64(v) => Some(*v as f64),
+            Self::I64(v) => Some(*v as f64),
             _ => None,
         }
     }
     pub fn as_str(&self) -> Option<&str> {
         match self {
-            MetaValue::Str(s) => Some(s),
+            Self::Str(s) => Some(s),
             _ => None,
         }
     }
-    pub fn as_arr(&self) -> Option<&[MetaValue]> {
+    pub fn as_arr(&self) -> Option<&[Self]> {
         match self {
-            MetaValue::Arr(a) => Some(a),
+            Self::Arr(a) => Some(a),
             _ => None,
         }
     }

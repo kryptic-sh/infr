@@ -40,20 +40,20 @@ pub enum Tier {
 
 impl Tier {
     /// Every tier, narrowest first.
-    pub const ALL: [Tier; 3] = [Tier::Baseline, Tier::Avx2, Tier::Avx512];
+    pub const ALL: [Self; 3] = [Self::Baseline, Self::Avx2, Self::Avx512];
 
     /// The tier's name.
     pub fn name(self) -> &'static str {
         match self {
-            Tier::Baseline => "baseline",
-            Tier::Avx2 => "avx2",
-            Tier::Avx512 => "avx512",
+            Self::Baseline => "baseline",
+            Self::Avx2 => "avx2",
+            Self::Avx512 => "avx512",
         }
     }
 
     /// The tier named `s` (as [`Tier::name`] spells it, ASCII case ignored).
-    pub fn parse(s: &str) -> Option<Tier> {
-        Tier::ALL
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL
             .into_iter()
             .find(|t| t.name().eq_ignore_ascii_case(s.trim()))
     }
@@ -61,11 +61,11 @@ impl Tier {
     /// Whether this CPU can run the tier.
     pub fn supported(self) -> bool {
         match self {
-            Tier::Baseline => true,
+            Self::Baseline => true,
             #[cfg(target_arch = "x86_64")]
-            Tier::Avx2 => is_x86_feature_detected!("avx2"),
+            Self::Avx2 => is_x86_feature_detected!("avx2"),
             #[cfg(target_arch = "x86_64")]
-            Tier::Avx512 => {
+            Self::Avx512 => {
                 is_x86_feature_detected!("avx512f")
                     && is_x86_feature_detected!("avx512dq")
                     && is_x86_feature_detected!("avx512vl")
@@ -77,12 +77,12 @@ impl Tier {
     }
 
     /// The widest tier this CPU supports.
-    pub fn best() -> Tier {
-        Tier::ALL
+    pub fn best() -> Self {
+        Self::ALL
             .into_iter()
             .rev()
             .find(|t| t.supported())
-            .unwrap_or(Tier::Baseline)
+            .unwrap_or(Self::Baseline)
     }
 }
 

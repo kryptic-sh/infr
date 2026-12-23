@@ -168,7 +168,7 @@ pub fn parse_list(raw: &str) -> Result<Vec<TuneEntry>, String> {
 
 impl ConfigValue for TuneMap {
     fn parse_set(raw: &str) -> Result<Self, String> {
-        Ok(TuneMap {
+        Ok(Self {
             entries: parse_list(raw)?,
         })
     }
@@ -187,7 +187,7 @@ impl ConfigValue for TuneMap {
         if value.is_empty() {
             return Err(SetPathError::Value(format!("`{rest}`: empty value")));
         }
-        slot.get_or_insert_with(TuneMap::default)
+        slot.get_or_insert_with(Self::default)
             .entries
             .push(TuneEntry {
                 key: rest.to_string(),
@@ -198,7 +198,7 @@ impl ConfigValue for TuneMap {
     }
 
     fn fold(slot: &mut Option<Self>, other: Self) {
-        let map = slot.get_or_insert_with(TuneMap::default);
+        let map = slot.get_or_insert_with(Self::default);
         map.entries.extend(other.entries);
     }
 }

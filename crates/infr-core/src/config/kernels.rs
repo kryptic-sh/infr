@@ -310,14 +310,14 @@ pub enum PackedTile {
 
 impl PackedTile {
     /// Every width, narrowest first.
-    pub const ALL: [PackedTile; 3] = [PackedTile::T4, PackedTile::T6, PackedTile::T8];
+    pub const ALL: [Self; 3] = [Self::T4, Self::T6, Self::T8];
 
     /// The tokens one pass feeds.
     pub const fn tokens(self) -> usize {
         match self {
-            PackedTile::T4 => 4,
-            PackedTile::T6 => 6,
-            PackedTile::T8 => 8,
+            Self::T4 => 4,
+            Self::T6 => 6,
+            Self::T8 => 8,
         }
     }
 }

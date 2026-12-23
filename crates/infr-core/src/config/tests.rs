@@ -1058,10 +1058,7 @@ fn scan_file_for_env_reads(path: &Path, out: &mut Vec<String>) {
             let mut from = 0;
             while let Some(rel) = code[from..].find(needle) {
                 let start = from + rel + needle.len() - "INFR_".len();
-                let end = code[start..]
-                    .find('"')
-                    .map(|n| start + n)
-                    .unwrap_or(code.len());
+                let end = code[start..].find('"').map_or(code.len(), |n| start + n);
                 out.push(format!("{} {}", path.display(), &code[start..end]));
                 from = end.max(from + 1);
             }

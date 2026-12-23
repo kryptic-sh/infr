@@ -350,8 +350,8 @@ lands.
        `full_weight_bound`'s doc comment.
    - **S7c, CPU end to end. Done 2026-12-08.** An EXL3 model runs on the CPU
      backend, and the S7a model's logits are scored against the oracle's dump.
-     The first path is the simple one: `wload` (`seam/runner.rs`) dequantizes
-     each `Exl3` weight once at load, as it does `I2S`, with
+     The first path is the simple one: `wload` (`seam/runner/weight_order.rs`)
+     dequantizes each `Exl3` weight once at load, as it does `I2S`, with
      `infr_gguf::exl3::dequant_exl3`, into a dense F16 weight in the graph's
      layout (`seam/exl3.rs`: GGUF order, so the transpose of ExLlamaV3's
      `[in, out]` `W`). F16 is the precision ExLlamaV3's own reconstructed weight

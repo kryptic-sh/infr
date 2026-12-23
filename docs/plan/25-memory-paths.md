@@ -161,14 +161,14 @@ adds:
   coherent, so nothing here changes on them.
 - **Placement moved on purpose**, `Staging` to `Readback`: the verify logits and
   hidden state, the decode hidden-state tap and the batched prefill's logits
-  (`runner.rs`, `runner/prefill.rs`, `runner/decode.rs`), the denoise logits on
-  the CPU and Metal (Vulkan's `sc_ping` pair stays `Staging`: the next step's
-  kernels read it). Buffers the GPU also reads stay `Staging`: the paged MoE
-  router ids (`moe_paged_ids`, read by the layer's bucket and expert-GEMV
-  kernels and by the host only on the small-m split path), the decode feeds and
-  ids (`dec_ids_buf`, `pos_buf`, `u_buf`, the replay `params`), the expert
-  pager's ring, tape and LUT, the forced routes. Every other buffer's placement
-  is unchanged.
+  (`runner/verify.rs`, `runner/prefill.rs`, `runner/decode/step.rs`), the
+  denoise logits on the CPU and Metal (Vulkan's `sc_ping` pair stays `Staging`:
+  the next step's kernels read it). Buffers the GPU also reads stay `Staging`:
+  the paged MoE router ids (`moe_paged_ids`, read by the layer's bucket and
+  expert-GEMV kernels and by the host only on the small-m split path), the
+  decode feeds and ids (`dec_ids_buf`, `pos_buf`, `u_buf`, the replay `params`),
+  the expert pager's ring, tape and LUT, the forced routes. Every other buffer's
+  placement is unchanged.
 - **Runs, per device** (AMD Windows driver; Vulkan0 = RX 7900 XTX, Vulkan1 =
   Raphael iGPU). The paging gate's seven tests and the ring-settle GPU test
   passed 8 of 8 on each device, no self-skip; after the router ids went back to

@@ -3042,7 +3042,7 @@ coherence and `Readback` changes (plan 25, "S1, as built").
   buffer (`VkBuffer::mapped_ptr`) are covered by unit tests on the flag rule
   only. Flush and invalidate were not built: refusing is the rule until a device
   that needs them is reported.
-- **The CPU/Metal denoise `logits_buf` move to `Readback` (`runner.rs`,
+- **The CPU/Metal denoise `logits_buf` move to `Readback` (`runner/denoise.rs`,
   `DenoiseCache`) has no test.** `buffers_only_the_host_reads_are_readback`
   covers the verify, decode-tap and prefill moves, not the diffusion denoise
   path.
@@ -6031,11 +6031,11 @@ guessed):
 - **For a directory, the engine widens `.bias`, the short-convolution weight and
   every norm weight**: of what a directory can load today (qwen2, qwen3, lfm3),
   `wload` widens a bf16/f16 bias, a bf16 `shortconv.conv.weight` and every norm
-  weight (`NORM_WEIGHT_STEMS` in `seam/runner.rs`) to f32, as the converter
-  writes them. (`wload` widens more for other files: any non-F32 `ssm_conv1d` or
-  `shortconv.conv` weight, and deepseek2's `attn_k_b` / `attn_v_b`, which it
-  dequantizes.) The widened biases are checked on CPU only: the qwen2, qwen3 and
-  lfm3 pair tests are bit-identical, and
+  weight (`NORM_WEIGHT_STEMS` in `seam/runner/weight_order.rs`) to f32, as the
+  converter writes them. (`wload` widens more for other files: any non-F32
+  `ssm_conv1d` or `shortconv.conv` weight, and deepseek2's `attn_k_b` /
+  `attn_v_b`, which it dequantizes.) The widened biases are checked on CPU only:
+  the qwen2, qwen3 and lfm3 pair tests are bit-identical, and
   `bf16_biases_in_a_directory_run_as_their_f32_values` (`hf_safetensors.rs`) and
   `f16_qkv_biases_under_the_qwen2_permute_run_as_their_f32_values`
   (`seam/runner/runner_tests/weights.rs`) hold the widened biases to their f32
@@ -6546,15 +6546,16 @@ at that point:
 
 1. **The per-arch activation algebra is whack-a-mole, and the structural fix is
    known.** Every term in `dense_act_reserve_at` re-derives, in the seam, what
-   `runner.rs`'s `build` closure already declares exactly (`g.internal(...)`,
-   each `batch * <width>`), plus what the Vulkan adapter's `pooled(...)` sites
-   allocate. Fitting it per arch found three misses in one afternoon (MoE expert
-   scratch, qwen35's DeltaNet mixer, qwen35's double-width `qg`/`gate_a` pair) —
-   each caught by the new warning, none by a test. The fix is to SUM the graph's
-   `Internal` tensors instead of modelling them, which needs the graph buildable
-   for a shape before the KV cache exists; today `build` is defined after the
-   cold-init block and closes over the KV handles. The pooled attention/MoE
-   terms would still need the adapter's tier predicate (the old option 1).
+   `build_graph` (`runner/build.rs`, `runner/scratch.rs`) already declares
+   exactly (`g.internal(...)`, each `batch * <width>`), plus what the Vulkan
+   adapter's `pooled(...)` sites allocate. Fitting it per arch found three
+   misses in one afternoon (MoE expert scratch, qwen35's DeltaNet mixer,
+   qwen35's double-width `qg`/`gate_a` pair) — each caught by the new warning,
+   none by a test. The fix is to SUM the graph's `Internal` tensors instead of
+   modelling them, which needs the graph buildable for a shape before the KV
+   cache exists; today `BuildCx` is filled after the cold init, from the KV
+   formats and window it settled. The pooled attention/MoE terms would still
+   need the adapter's tier predicate (the old option 1).
    - **Another miss, 2026-12-08:** Qwen3.5-0.8B Q4_K_M on the RX 9060 XT (RADV,
      Mesa 26.3.1), main `40a9d669`, `infr bench -p 2048 -n 0` (ctx 2064,
      prefill_chunk 1024) warned `activation reserve too low`: `activation_peak`
@@ -10735,7 +10736,7 @@ Left:
 
 ### B147 — seam emitters against llama.cpp, 2026-11-12: fixed, capped, refused and left (2026-11-12)
 
-Every graph emitter in `seam/runner.rs` was compared op by op with its llama.cpp
+Every graph emitter in `seam/runner/` was compared op by op with its llama.cpp
 builder (checkout `57291f2`). DeltaNet, the DeepSeek MLA and V4 ratio-0 paths
 and MoE routing for every MoE arch match. Capped or refused instead of
 implemented:
@@ -11164,7 +11165,7 @@ beyond the 2026-11-11 list:
   i8cm / f8cm, MLA, lightning-indexer, MoE, DeltaNet, turbo, KV store / quant /
   dequant, sampler, softmax and layernorm bodies; the flash, partial, decode,
   nc_fa, ktile and `attn_kv` attention kernels.
-- **infr-llama:** every graph emitter in `seam/runner.rs` against its llama.cpp
+- **infr-llama:** every graph emitter in `seam/runner/` against its llama.cpp
   builder; `seam/mod.rs`, `seam/model.rs`, `seam/sc.rs`, `seam/dsv4_plan.rs`;
   most of `mtp/`.
 - **infr-cpu:** every kernel family in `kernels.rs` across its SIMD tiers

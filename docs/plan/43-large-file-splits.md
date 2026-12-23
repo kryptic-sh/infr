@@ -129,15 +129,6 @@ Cutting `evaluate_with_emulation` at its steps is a separate refactor commit
 after the moves. Gate: the full gate, and one model through the XTX tolerance
 gate printing the same verdict lines, on a cold cache.
 
-### M5 — `seam/runner.rs`, the second cut
-
-The session start, the mixer emits, the weight loading, the batched prefill and
-the decode loop are in `seam/runner/`. `generate_dense_backend_bound` still
-holds the session set-up, the per-layer `build` closure, the DiffusionGemma
-denoise and the speculative verify, and `runner.rs` is still past the file-size
-limit. Its `feature = "mutations"` arms and `cfg(test)` items move with their
-code; the gate includes the mutations clippy and tests.
-
 ### M8 — `new_selected`
 
 `new_selected` in `infr-vulkan/src/init.rs`, cut along its feature-chain,
@@ -208,13 +199,17 @@ Not scheduled.
   would cut.
 - `generate_mtp_spec_core` (`mtp/spec.rs`) is still one long function; cutting
   it is a refactor.
+- `generate_dense_backend_bound` (`infr-llama/src/seam/runner.rs`) and `drive`
+  (`seam/runner/decode.rs`) are still long functions. What is left in them is
+  settling what the call runs with, and ordered set-up and teardown; no seam is
+  chosen yet.
 - `infr-vulkan/src/recorder.rs` (2,156 lines) and `infr-metal/src/exec.rs`
   (1,866) are still past the file-size limit; no seam is chosen yet.
 
 ## Build order
 
-M16, M5, M8, M14, then M20 (after plan 39's S3). This plan is cleanup, behind
-the accuracy and speed work (owner, 2026-12-22).
+M16, M8, M14, then M20 (after plan 39's S3). This plan is cleanup, behind the
+accuracy and speed work (owner, 2026-12-22).
 
 Constraints:
 

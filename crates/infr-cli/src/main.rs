@@ -330,15 +330,15 @@ fn dispatch(
                     &global_flag_args(overrides),
                 )
             } else {
-                if models.len() > 1 {
+                let [model] = models.as_slice() else {
                     anyhow::bail!(
                         "compare without --sweep or --standard takes ONE model (got {}); pass \
                          --sweep or --standard for the multi-model runs",
                         models.len()
                     );
-                }
+                };
                 cmd_compare(
-                    &models[0],
+                    model,
                     &dev,
                     ngl,
                     threads,

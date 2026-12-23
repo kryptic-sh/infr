@@ -136,11 +136,10 @@ pub(crate) fn cmd_serve(
     // requests would only queue behind a Mutex. Warn ONLY when the user EXPLICITLY asked for
     // parallelism (`--parallel N>1`) — the default (unset) must stay silent, since every
     // CPU/Metal/diffusion serve would otherwise print a spurious "ignored" note.
-    if matches!(parallel_explicit, Some(n) if n > 1) {
+    if let Some(n) = parallel_explicit.filter(|&n| n > 1) {
         tracing::warn!(
-            "note: --parallel {} ignored on the CPU/Metal/diffusion backends (no multi-slot \
-             engine); serving 1 request at a time. The Vulkan seam is the concurrent engine.",
-            parallel_explicit.unwrap()
+            "note: --parallel {n} ignored on the CPU/Metal/diffusion backends (no multi-slot \
+             engine); serving 1 request at a time. The Vulkan seam is the concurrent engine."
         );
     }
 

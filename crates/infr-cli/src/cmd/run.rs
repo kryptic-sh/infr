@@ -554,7 +554,10 @@ impl DiffusionVisual {
             if c == '\n' {
                 lines.push(Vec::new());
             } else {
-                lines.last_mut().unwrap().push((c, dim));
+                lines
+                    .last_mut()
+                    .expect("`lines` starts with one line and only grows")
+                    .push((c, dim));
             }
         }
         // No header line (user feedback: the "[diffusion] block N step S/M" rows read as

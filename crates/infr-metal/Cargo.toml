@@ -23,10 +23,8 @@ tracing.workspace = true
 metal.workspace = true
 objc.workspace = true
 
-# objc's `sel_impl!` (inside `msg_send!`) expands a `cfg(feature = "cargo-clippy")` check the
-# crate doesn't declare; register it so `-D warnings` builds don't reject `unexpected_cfgs`.
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
+[lints]
+workspace = true
 
 [dev-dependencies]
 # Also a regular dependency on macOS (above): `tests/policy.rs` and `tests/pcache_blob.rs` build

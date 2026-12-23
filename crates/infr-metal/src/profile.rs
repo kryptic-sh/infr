@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 #[derive(Default)]
-pub(crate) struct Profile {
+pub struct Profile {
     /// op name → (call count, total wall time spent in `run_op` for that op)
     per_op: HashMap<&'static str, (u64, Duration)>,
     /// op name → total GPU wall (commit+wait) attributed to that op — only populated under
@@ -65,7 +65,7 @@ impl Profile {
         if !self.per_op_gpu.is_empty() {
             let mut p = infr_core::prof::OpProf::new("metal", infr_core::prof::Unit::Device);
             for (name, d) in &self.per_op_gpu {
-                let calls = self.per_op.get(name).map(|(c, _)| *c).unwrap_or(1);
+                let calls = self.per_op.get(name).map_or(1, |(c, _)| *c);
                 p.add_n(*name, d.as_secs_f64() * 1e6, calls);
             }
             p.flush();

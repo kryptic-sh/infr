@@ -477,8 +477,7 @@ impl MetalBackend {
                 let cap_ok = self
                     .pipelines
                     .get(kern)
-                    .map(|pl| pl.max_total_threads_per_threadgroup() >= nsg as u64 * 32)
-                    .unwrap_or(false);
+                    .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= nsg as u64 * 32);
                 if cap_ok {
                     let pso = self.pipelines.get(kern)?;
                     let mut p = (rows as u32).to_ne_bytes().to_vec();
@@ -606,8 +605,7 @@ impl MetalBackend {
             };
             self.pipelines
                 .get(kn)
-                .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                .unwrap_or(false)
+                .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= 128)
         };
         if fq8 {
             let kern = if hd == 64 {
@@ -659,8 +657,7 @@ impl MetalBackend {
             && vq8_kern.is_some_and(|kn| {
                 self.pipelines
                     .get(kn)
-                    .map(|pl| pl.max_total_threads_per_threadgroup() >= vnsg as u64 * 32)
-                    .unwrap_or(false)
+                    .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= vnsg as u64 * 32)
             });
         let kern = if vq8 {
             vq8_kern.unwrap()
@@ -818,8 +815,7 @@ impl MetalBackend {
         let pipe_ok = |name: &'static str, threads: u64| {
             self.pipelines
                 .get(name)
-                .map(|pl| pl.max_total_threads_per_threadgroup() >= threads)
-                .unwrap_or(false)
+                .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= threads)
         };
         // The split kernels REQUIRE their full NSG*32-thread threadgroup: every simdgroup
         // owns a strided KV slice, so a smaller launch would silently skip positions and

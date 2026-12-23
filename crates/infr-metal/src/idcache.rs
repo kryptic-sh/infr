@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_BUFFER_UID: AtomicU64 = AtomicU64::new(1);
 
 /// Stamp the next allocation identity. See [`BufId::uid`].
-pub(crate) fn next_buffer_uid() -> u64 {
+pub fn next_buffer_uid() -> u64 {
     NEXT_BUFFER_UID.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -38,7 +38,7 @@ pub(crate) fn next_buffer_uid() -> u64 {
 /// `len` — the *slot*, which Metal recycles) plus *which* buffer it actually is (`uid` — the
 /// identity, which nothing recycles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BufId {
+pub struct BufId {
     /// `MTLBuffer::contents()` of the underlying buffer. Stable for the buffer's lifetime, and
     /// re-handed-out to an unrelated buffer after it.
     pub(crate) addr: usize,
@@ -50,7 +50,7 @@ pub(crate) struct BufId {
 
 /// A `HashMap` from a buffer to state derived from that buffer's bytes, which only ever hands back
 /// state derived from *that* buffer. See the module docs.
-pub(crate) struct IdCache<V> {
+pub struct IdCache<V> {
     map: HashMap<(usize, usize), (u64, V)>,
 }
 

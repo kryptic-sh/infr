@@ -121,7 +121,7 @@ fn ms(d: Duration) -> f64 {
 /// then the next lever is a build-time `.metallib`, not anything about this cache — and the log
 /// should say so rather than leave the next person to re-derive it.
 fn report(blob: &std::path::Path, cold: &PipelineCacheStats, warm: &PipelineCacheStats) {
-    let blob_kib = std::fs::metadata(blob).map(|m| m.len()).unwrap_or(0) as f64 / 1024.0;
+    let blob_kib = std::fs::metadata(blob).map_or(0, |m| m.len()) as f64 / 1024.0;
     let row = |label: &str, c: String, w: String| eprintln!("│ {label:<30} {c:>14} {w:>14}");
     eprintln!("┌── metal pipeline cache ─────────────────────────────────────────");
     row("", "COLD".into(), "WARM".into());
@@ -287,25 +287,22 @@ fn pipelines_round_trip_through_the_persisted_binary_archive() {
     // ── 1. COLD. Nothing on disk: every pipeline is compiled and added to a fresh archive.
     let (cold_out, cold) = run_once(Config::default());
     eprintln!("cold : {cold:?}");
-    let blob = match cold.blob.clone() {
-        Some(p) => p,
-        // A device with no binary-archive support is a legitimate configuration, not a failure —
-        // the backend just runs uncached. The archive half below is meaningless there, so it is
-        // reported as skipped in the log; what still holds is that an uncached backend never
-        // claims a cache hit and computes the same answer every launch.
-        None => {
-            eprintln!("skip: no pipeline archive on this device — archive round trip not tested");
-            assert!(!cold.seeded, "an uncached run cannot be seeded");
-            assert_eq!(cold.hits, 0, "an uncached run cannot hit");
-            let (again_out, again) = run_once(Config::default());
-            assert!(
-                again.blob.is_none() && !again.seeded && again.hits == 0,
-                "a second uncached run must not find a cache: {again:?}"
-            );
-            assert_bit_identical("a second uncached run", &cold_out, &again_out);
-            std::env::remove_var("XDG_CACHE_HOME");
-            return;
-        }
+    // A device with no binary-archive support is a legitimate configuration, not a failure —
+    // the backend just runs uncached. The archive half below is meaningless there, so it is
+    // reported as skipped in the log; what still holds is that an uncached backend never
+    // claims a cache hit and computes the same answer every launch.
+    let Some(blob) = cold.blob.clone() else {
+        eprintln!("skip: no pipeline archive on this device — archive round trip not tested");
+        assert!(!cold.seeded, "an uncached run cannot be seeded");
+        assert_eq!(cold.hits, 0, "an uncached run cannot hit");
+        let (again_out, again) = run_once(Config::default());
+        assert!(
+            again.blob.is_none() && !again.seeded && again.hits == 0,
+            "a second uncached run must not find a cache: {again:?}"
+        );
+        assert_bit_identical("a second uncached run", &cold_out, &again_out);
+        std::env::remove_var("XDG_CACHE_HOME");
+        return;
     };
     assert!(
         blob.starts_with(&dir),

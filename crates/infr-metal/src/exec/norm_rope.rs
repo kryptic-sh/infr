@@ -202,8 +202,7 @@ impl MetalBackend {
         let wide_pso = self.pipelines.get("softmax_wide_f32").ok();
         let cap = wide_pso
             .as_ref()
-            .map(|pl| pl.max_total_threads_per_threadgroup() as usize)
-            .unwrap_or(0);
+            .map_or(0, |pl| pl.max_total_threads_per_threadgroup() as usize);
         if let (SoftmaxTier::Wide, Some(pso)) = (softmax_tier(cap), &wide_pso) {
             let bx = self.ensure_device(r, x)?;
             let bd = self.dev_dst(r, dst, rows * dim)?;

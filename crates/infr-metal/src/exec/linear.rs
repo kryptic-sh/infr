@@ -657,8 +657,7 @@ impl MetalBackend {
                 && ks_kern.is_some_and(|kn| {
                     self.pipelines
                         .get(kn)
-                        .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                        .unwrap_or(false)
+                        .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= 128)
                 });
             if ks {
                 (ks_kern.unwrap(), groups * 128, 128)

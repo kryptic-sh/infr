@@ -4,19 +4,19 @@
 /// The key entries per lane (`KPL`) the DeltaNet kernels are instantiated for, in the order of
 /// the executor's per-variant kernel name lists. The 32 lanes of a simdgroup split a key head, so
 /// a head runs only on the instantiation whose `KPL * 32` is exactly its width.
-pub(crate) const DELTANET_KPL: [usize; 4] = [1, 2, 4, 8];
+pub const DELTANET_KPL: [usize; 4] = [1, 2, 4, 8];
 
 /// Index into [`DELTANET_KPL`] of the DeltaNet kernel instantiation for key-head width `kd`, or
 /// `None` when no instantiation fits it and the op must take the host path. A wider instantiation
 /// is never a fallback: its lanes would walk `lane * KPL + j` past `kd`, into the next head's
 /// state.
-pub(crate) fn deltanet_kpl_index(kd: usize) -> Option<usize> {
+pub fn deltanet_kpl_index(kd: usize) -> Option<usize> {
     DELTANET_KPL.iter().position(|&kpl| kpl * 32 == kd)
 }
 
 /// The two f16 flash prefill kernel shapes, which read the KV cache in different block sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FlashKernel {
+pub enum FlashKernel {
     /// `attnflash_f16kv`: one simdgroup per 8-query tile, two 8-row score fragments per step.
     Single,
     /// `attnflash2_f16kv_*` / `attnflash2_c128_*`: cooperative, 8-row KV fragments.
@@ -35,7 +35,7 @@ pub(crate) enum FlashKernel {
 ///   serial per-query loop that stops at its own newest key, `pos + rows - 1`.
 /// - `Coop`: 8-row fragments from a block-aligned start, skipped once they begin past the
 ///   newest key, so reads end at the 8-row boundary past `pos + rows - 1`.
-pub(crate) fn flash_kv_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize {
+pub fn flash_kv_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize {
     match kernel {
         FlashKernel::Single => {
             let full = rows / 8 * 8;
@@ -51,25 +51,20 @@ pub(crate) fn flash_kv_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -
 }
 
 /// Can `kernel` run `rows` queries at `pos` over K/V buffers holding `cap_rows` rows?
-pub(crate) fn flash_kv_reads_fit(
-    kernel: FlashKernel,
-    pos: usize,
-    rows: usize,
-    cap_rows: usize,
-) -> bool {
+pub fn flash_kv_reads_fit(kernel: FlashKernel, pos: usize, rows: usize, cap_rows: usize) -> bool {
     flash_kv_rows_read(kernel, pos, rows) <= cap_rows
 }
 
 /// The multiple Metal's KV caches (and the f16 dequant scratch) round their row capacity up to:
 /// the largest flash block, so a cache holding the context rounded up to it holds every row
 /// either flash kernel reads for any prefill that fits the context.
-pub(crate) const KV_ROW_ALIGN: usize = 16;
+pub const KV_ROW_ALIGN: usize = 16;
 
 /// The attention kernel families the executor chooses between for a cache read as f16 (natively
 /// or through the dequant scratch) or f32. The q8, native-q4 and canvas paths are decided before
 /// this; the executor maps each family to its kernel name for the head size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AttnKernel {
+pub enum AttnKernel {
     /// Cooperative flash at 128 KV positions per step (the 4-row, many-head, hd 128 shape).
     Flash2C128,
     /// Cooperative flash, per head-size instantiation (hd 64/128/256).
@@ -89,7 +84,7 @@ pub(crate) enum AttnKernel {
 /// A pipeline [`select_attention`] asks the device about: does it exist and take the threadgroup
 /// width its kernel needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AttnPipe {
+pub enum AttnPipe {
     Flash2C128,
     Flash2,
     Vec,
@@ -99,7 +94,7 @@ pub(crate) enum AttnPipe {
 
 /// The launch shape [`select_attention`] routes on.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AttnShape {
+pub struct AttnShape {
     /// The kernels read f16 K/V (an f16 cache or the dequant scratch); f32 otherwise.
     pub(crate) f16: bool,
     pub(crate) rows: usize,
@@ -122,7 +117,7 @@ pub(crate) struct AttnShape {
 /// buffers hold every row it reads ([`flash_kv_reads_fit`]). Otherwise the split-KV family serves
 /// short-launch or long-context shapes (vector flash first on f16, then 32-way, then 8-way, each
 /// gated on its pipeline) and the plain kernel the rest.
-pub(crate) fn select_attention<E>(
+pub fn select_attention<E>(
     s: &AttnShape,
     mut usable: impl FnMut(AttnPipe) -> Result<bool, E>,
 ) -> Result<AttnKernel, E> {
@@ -179,7 +174,7 @@ pub(crate) fn select_attention<E>(
 /// every token; a first request, or a jump past double, gets exactly what it asked for. Doubling
 /// never takes a request that fits the device past `max`; one that does not fit is asked for as
 /// is, so the allocation error names its size.
-pub(crate) fn scratch_capacity(have: Option<usize>, need: usize, max: usize) -> Option<usize> {
+pub fn scratch_capacity(have: Option<usize>, need: usize, max: usize) -> Option<usize> {
     match have {
         Some(cap) if cap >= need => None,
         Some(cap) => {
@@ -200,7 +195,7 @@ pub(crate) fn scratch_capacity(have: Option<usize>, need: usize, max: usize) -> 
 /// baked `pos`/`kv_len` of every single-row `Attention` with it. Every other op either reads no
 /// position or reads one this override does not reach, and the match below decides each op by
 /// name, with no catch-all arm, so a new `Op` cannot be admitted without a decision here.
-pub(crate) fn static_walk_live_positions(
+pub fn static_walk_live_positions(
     g: &infr_core::graph::Graph,
 ) -> Result<infr_core::tensor::TensorId, &'static str> {
     use infr_core::graph::{AttnMask, Op};

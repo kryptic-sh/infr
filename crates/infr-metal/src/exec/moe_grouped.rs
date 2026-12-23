@@ -6,11 +6,11 @@ use infr_core::tensor::DType;
 
 /// Threads per threadgroup the `*_cmm_id` kernels are written for. The encoder narrows a
 /// threadgroup to its pipeline's limit, and in a narrower one they compute a wrong tile.
-pub(super) const CMM_ID_THREADS: usize = 128;
+pub const CMM_ID_THREADS: usize = 128;
 
 /// The route's `[gate, up, down]` kernels for the three expert banks' dtypes, each Q4_K or Q6_K.
 /// The down one (`_w`) also applies the routing weight.
-pub(super) fn cmm_id_kernels(gate: DType, up: DType, down: DType) -> [&'static str; 3] {
+pub fn cmm_id_kernels(gate: DType, up: DType, down: DType) -> [&'static str; 3] {
     let kernel = |dt: DType, weighted: bool| match (dt, weighted) {
         (DType::Q4K, false) => "linear_q4k_cmm_id",
         (DType::Q4K, true) => "linear_q4k_cmm_id_w",
@@ -23,7 +23,7 @@ pub(super) fn cmm_id_kernels(gate: DType, up: DType, down: DType) -> [&'static s
 /// Whether the route takes these shapes and every one of `kernels`. `limit` gives a pipeline's
 /// threads-per-threadgroup limit, or `None` when it cannot be built; it is asked only for shapes
 /// the route takes, so that no other op builds these pipelines.
-pub(super) fn takes_grouped(
+pub fn takes_grouped(
     rows: usize,
     ne: usize,
     nffx: usize,

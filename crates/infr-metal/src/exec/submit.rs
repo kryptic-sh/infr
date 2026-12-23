@@ -290,7 +290,6 @@ impl MetalBackend {
     /// Resolve a counter-sample range to raw u64 timestamps. metal-rs 0.33's
     /// `resolve_counter_range` computes its copy size from an EMPTY vec (0 bytes) and then
     /// `set_len`s over uninitialized memory — this reads the returned NSData directly.
-    #[allow(unexpected_cfgs)]
     fn resolve_counters(csb: &metal::CounterSampleBufferRef, len: u64) -> Vec<u64> {
         use objc::{msg_send, sel, sel_impl};
         unsafe {

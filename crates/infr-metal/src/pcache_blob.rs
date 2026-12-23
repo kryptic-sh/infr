@@ -36,6 +36,8 @@
 //! poisoned-blob tripwire. It is a sub-layout of one producer's bytes, not a second cache format:
 //! a manifest that fails to parse is simply a MISS, exactly like a failed checksum.
 
+use std::fmt::Write;
+
 /// Cap on a decoded manifest, so a corrupt (but checksum-valid, i.e. faithfully-stored garbage
 /// from a bug on OUR side) header cannot make us allocate wildly. The real kernel set is ~300
 /// names; four thousand is unreachable slack.
@@ -51,7 +53,7 @@ const MAX_NAME_LEN: usize = 256;
 /// `None` for anything [`decode`] would reject — too many names, an empty or over-long name, no
 /// archive bytes. Stored anyway, such a payload would decode to a miss on every later launch, so
 /// the cache would silently never hit; refusing here lets the caller give up visibly instead.
-pub(crate) fn encode(names: &[String], archive: &[u8]) -> Option<Vec<u8>> {
+pub fn encode(names: &[String], archive: &[u8]) -> Option<Vec<u8>> {
     if names.len() > MAX_NAMES
         || names.iter().any(|n| n.is_empty() || n.len() > MAX_NAME_LEN)
         || archive.is_empty()
@@ -75,7 +77,7 @@ pub(crate) fn encode(names: &[String], archive: &[u8]) -> Option<Vec<u8>> {
 /// The archive bytes are NOT validated here (they cannot be — only Metal can say whether it will
 /// load them). `pcache` hands them to `newBinaryArchiveWithDescriptor:` and treats a rejection as
 /// a recovery, not an error.
-pub(crate) fn decode(payload: &[u8]) -> Option<(Vec<String>, Vec<u8>)> {
+pub fn decode(payload: &[u8]) -> Option<(Vec<String>, Vec<u8>)> {
     let count = u32::from_le_bytes(payload.get(..4)?.try_into().ok()?) as usize;
     if count > MAX_NAMES {
         return None;
@@ -104,7 +106,7 @@ pub(crate) fn decode(payload: &[u8]) -> Option<(Vec<String>, Vec<u8>)> {
 /// Everything that makes a previously-serialized archive WRONG for this launch, in the order it is
 /// laid into the key. Plain data so this module stays device-free — `pcache` fills it in from the
 /// live `MTLDevice`.
-pub(crate) struct KeyInputs<'a> {
+pub struct KeyInputs<'a> {
     /// `infr_core::kernel_cache::fnv1a(msl_source())`. `msl_source()` is assembled at RUN time (it
     /// embeds the IQ2/IQ3 grids emitted from the host tables), so hashing the actual string covers
     /// every kernel edit by construction and no build-script fingerprint can drift from it.
@@ -158,13 +160,13 @@ impl KeyInputs<'_> {
 ///
 /// An empty result means "no usable device name" and the caller declines to cache rather than
 /// sharing one `metal-pipelines-.bin` between devices.
-pub(crate) fn device_token(raw: &str) -> String {
+pub fn device_token(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
         if b.is_ascii_alphanumeric() {
             out.push(b.to_ascii_lowercase() as char);
         } else {
-            out.push_str(&format!("_{b:02x}"));
+            let _ = write!(out, "_{b:02x}");
         }
     }
     out

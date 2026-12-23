@@ -5,7 +5,7 @@ use super::*;
 /// One recorded dispatch: everything `encode_tg` needs to re-encode it verbatim. The buffer clones
 /// are retains, so the tape keeps every transient (intermediate activations, cached weights) alive
 /// across replays — replaying reuses the exact buffers the recording ran on.
-pub(crate) struct TapeEntry {
+pub struct TapeEntry {
     pub(super) pso: Pso,
     pub(super) bufs: Vec<MtlBuffer>,
     /// Per-buffer byte offset for `set_buffer` (parallel to `bufs`; all zero except the
@@ -27,7 +27,7 @@ pub(crate) struct TapeEntry {
 /// mirror, no transient allocation, no routing. Ops whose behavior depends on the position use
 /// DYNAMIC-POS kernels that read the bound positions buffer (`attnvec_dyn_*`, `writekv_dyn_f16`;
 /// RoPE already reads it), so the recorded params stay valid for every token.
-pub(crate) struct Tape {
+pub struct Tape {
     /// Fingerprint of (op discriminants, tensor count, bound buffers): a tape is replayed only for
     /// a graph with the identical op sequence over the identical bindings. Baked pos /
     /// kv_len MAY differ across tokens — the dynamic-pos kernels ignore them by construction.
@@ -341,8 +341,7 @@ impl MetalBackend {
         let fits = self
             .pipelines
             .get(kern)
-            .map(|pl| pl.max_total_threads_per_threadgroup() >= need)
-            .unwrap_or(false);
+            .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= need);
         (!fits).then_some(
             "this device's dynamic-position attention pipeline allows fewer threads per \
              threadgroup than the kernel needs",

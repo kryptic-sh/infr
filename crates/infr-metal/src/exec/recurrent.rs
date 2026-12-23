@@ -300,8 +300,7 @@ impl MetalBackend {
                 let fits = std::iter::once(dn_kern).chain(norm_kern).all(|name| {
                     self.pipelines
                         .get(name)
-                        .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                        .unwrap_or(false)
+                        .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= 128)
                 });
                 if fits {
                     let bq = self.ensure_device(r, q)?;

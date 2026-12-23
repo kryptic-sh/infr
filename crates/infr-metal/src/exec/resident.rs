@@ -3,6 +3,7 @@
 
 use super::*;
 use infr_core::tensor::TensorDesc;
+use std::fmt::Write;
 
 /// Every quantization with a native Metal Linear kernel that reads the raw GGUF blocks, as
 /// `(dtype, kernel, needs kernels.metal.kquant_native)`. `weight_qui` picks its kernel from here and
@@ -106,10 +107,11 @@ pub(super) fn f32_cache_cause(dt: DType, usage: CacheUse, m: &MetalCfg) -> Strin
             .filter(|&&(_, _, gated)| gated)
             .map(|&(d, _, _)| format!("{d:?}"))
             .collect();
-        advice.push_str(&format!(
+        let _ = write!(
+            advice,
             " {} are also native with kernels.metal.kquant_native on.",
             off.join(" / ")
-        ));
+        );
     }
     format!("{cause}. {advice}")
 }
@@ -120,7 +122,7 @@ pub(super) fn f32_cache_cause(dt: DType, usage: CacheUse, m: &MetalCfg) -> Strin
 /// `weight = (d*sc)*code + (dmin*m)` — bit-for-bit the `dequant` reference (same f32 multiplies).
 /// Q4_K lands at ~6.1 bpw resident and Q6_K at ~8.1, vs 32 for a dequant-to-f32 weight; decode
 /// GEMV is bound on exactly this stream.
-pub(crate) struct QuiWeight {
+pub struct QuiWeight {
     pub(super) codes: MtlBuffer,
     pub(super) scm: MtlBuffer,
     pub(super) dd: MtlBuffer,

@@ -116,7 +116,7 @@ struct State {
 
 /// One device's persisted pipeline archive: the shared on-disk cache, the live `MTLBinaryArchive`,
 /// and the bookkeeping that keeps the two in step.
-pub(crate) struct ArchiveCache {
+pub struct ArchiveCache {
     disk: KernelCache,
     archive: BinaryArchive,
     /// The blob path, for deriving temp paths. (`disk.path()` is `Some` whenever we exist — a
@@ -459,12 +459,9 @@ fn seed_archive(
 ) -> std::result::Result<(BinaryArchive, PathBuf), String> {
     let tmp = temp_path(blob, "archive-in");
     std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    let url = match file_url(&tmp) {
-        Some(u) => u,
-        None => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err("cache path is not valid UTF-8".to_string());
-        }
+    let Some(url) = file_url(&tmp) else {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("cache path is not valid UTF-8".to_string());
     };
     let desc = BinaryArchiveDescriptor::new();
     desc.set_url(&url);
@@ -558,8 +555,7 @@ fn sweep_stale_temps(blob: &Path) {
         let stale = e
             .metadata()
             .and_then(|m| m.modified())
-            .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() > TEMP_TTL)
-            .unwrap_or(false);
+            .is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() > TEMP_TTL);
         if stale {
             let _ = std::fs::remove_file(e.path());
         }

@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 /// How a dispatch reached the encoder.
 #[derive(Clone, Copy)]
-pub(crate) enum DispatchVia {
+pub enum DispatchVia {
     /// Encoded on the spot: a graph walk, a standalone dispatch or the chain's position advance.
     Encode,
     /// Re-encoded from the decode replay tape (`encode_tape`).
@@ -27,7 +27,7 @@ pub(crate) enum DispatchVia {
 
 /// The kernel names dispatched since [`MetalBackend::observe_dispatches`] last turned it on.
 #[derive(Default)]
-pub(crate) struct DispatchLog {
+pub struct DispatchLog {
     on: AtomicBool,
     all: Mutex<BTreeSet<&'static str>>,
     replayed: Mutex<BTreeSet<&'static str>>,

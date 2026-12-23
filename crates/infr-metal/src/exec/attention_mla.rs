@@ -8,12 +8,12 @@ use super::*;
 /// MIRRORS `constant constexpr uint MLA_MAX_KEY_LEN` in `shaders/attention.metal`. The kernel
 /// cannot reject a dispatch that does not fit, so the `Op::Mla` arm checks it here;
 /// `mla_shader_bounds_match_host` parses the shader source and fails if the two ever drift.
-pub(crate) const MLA_MAX_KEY_LEN: u32 = 576;
+pub const MLA_MAX_KEY_LEN: u32 = 576;
 
 /// Capacity of `mla_f16kv_one`'s `float vacc[]` — the V accumulator, `kv_lora_rank` wide.
 /// MIRRORS `constant constexpr uint MLA_MAX_KV_LORA_RANK` in `shaders/attention.metal`; see
 /// [`MLA_MAX_KEY_LEN`].
-pub(crate) const MLA_MAX_KV_LORA_RANK: u32 = 512;
+pub const MLA_MAX_KV_LORA_RANK: u32 = 512;
 
 impl MetalBackend {
     pub(super) fn mla(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {

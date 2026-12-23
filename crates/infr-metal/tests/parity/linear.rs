@@ -27,7 +27,7 @@ fn ref_linear(x: &[f32], w: &[f32], m: usize, in_f: usize, out_f: usize) -> Vec<
 // Linear (m=1, K-quant) immediately followed by a residual Add: the backend's peephole fuses the
 // pair into `linear_*_add` (one dispatch, Add's dst written directly). Compare against the CPU
 // reference running the UNFUSED pair — the fusion must be invisible.
-pub(super) fn check_linear_add_fusion(dtype: DType, wbytes: Vec<u8>, in_f: usize, out_f: usize) {
+pub fn check_linear_add_fusion(dtype: DType, wbytes: Vec<u8>, in_f: usize, out_f: usize) {
     let xs = rand_f32(in_f, 91);
     let res = rand_f32(out_f, 92);
     let mut g = Graph::new();
@@ -97,7 +97,7 @@ fn linear_add_fusion_q6k_parity() {
 
 // Shared quant-Linear parity check: Metal dequants `wbytes` (via infr_gguf) and matmuls; compare to
 // a reference that dequants the SAME bytes and matmuls — isolates Metal's quant-weight path.
-pub(super) fn check_quant_linear_parity(
+pub fn check_quant_linear_parity(
     dtype: DType,
     wbytes: Vec<u8>,
     m: usize,
@@ -107,7 +107,7 @@ pub(super) fn check_quant_linear_parity(
     check_quant_linear_parity_tol(dtype, wbytes, m, in_f, out_f, 1e-3);
 }
 
-pub(super) fn check_quant_linear_parity_tol(
+pub fn check_quant_linear_parity_tol(
     dtype: DType,
     wbytes: Vec<u8>,
     m: usize,
@@ -118,7 +118,7 @@ pub(super) fn check_quant_linear_parity_tol(
     check_quant_linear_parity_impl(dtype, wbytes, m, in_f, out_f, tol, false);
 }
 
-pub(super) fn check_quant_linear_parity_impl(
+pub fn check_quant_linear_parity_impl(
     dtype: DType,
     wbytes: Vec<u8>,
     m: usize,
@@ -173,7 +173,7 @@ pub(super) fn check_quant_linear_parity_impl(
 // reading its rows at `w_off` (the runner's combined-QKV shape — `Op::Linear.w_off`). Every
 // slice must match a reference matmul over the dequant of just that slice's rows; the
 // non-zero offsets exercise the byte-offset binds into the codes/scm/dd streams.
-pub(super) fn check_linear_woff(
+pub fn check_linear_woff(
     dtype: DType,
     wbytes: Vec<u8>,
     m: usize,

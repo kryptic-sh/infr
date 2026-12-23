@@ -8,7 +8,7 @@ use infr_core::tensor::DType;
 /// The weight's native-read dtype, and the row-tiled (`_rt`) and cooperative (`_cmm`) kernels its
 /// shape allows. A weight none of them takes goes to a plain kernel, which takes any width.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct FloatShapes {
+pub struct FloatShapes {
     pub(super) f16_native: bool,
     pub(super) f32_native: bool,
     pub(super) bf16_native: bool,
@@ -19,7 +19,7 @@ pub(super) struct FloatShapes {
     pub(super) rt: Option<&'static str>,
 }
 
-pub(super) fn float_shapes(
+pub fn float_shapes(
     wdt: DType,
     m: usize,
     in_f: usize,

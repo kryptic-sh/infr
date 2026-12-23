@@ -39,8 +39,8 @@ mod submit;
 use replay::{dyn_attnvec_kern, replay_fp};
 #[cfg(test)]
 use replay::{replay_gpu_decode_op_supported, replay_shape};
-pub(crate) use replay::{Tape, TapeEntry};
-pub(crate) use resident::QuiWeight;
+pub use replay::{Tape, TapeEntry};
+pub use resident::QuiWeight;
 use resident::{bytes_to_f32, CacheUse, Loc, Resident};
 #[cfg(test)]
 use resident::{f32_cache_cause, native_quant_kernel, NATIVE_QUANT_KERNELS};

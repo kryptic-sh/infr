@@ -12,7 +12,7 @@ use super::*;
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq4xs<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ4XS_QK,
         0,
         "vec_dot_iq4xs: in_f must be a multiple of 256"
     );
@@ -44,15 +44,15 @@ pub(super) fn iq4xs_ls_minus_32(scales_h: u16, scales_l: &[u8], ib: usize) -> i3
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_iq4xs_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
-    let nb = in_f / 256;
+    let nb = in_f / IQ4XS_QK;
     let mut sumf = 0f32;
     for b in 0..nb {
-        let blk = &row[b * 136..b * 136 + 136];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+        let d = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
         let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
         let scales_l = &blk[4..8];
-        let qs = &blk[8..136];
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let qs = &blk[8..IQ4XS_BYTES];
+        let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
         let mut isum = 0i32;
         for ib in 0..8usize {
             let qsb = &qs[ib * 16..ib * 16 + 16];
@@ -83,19 +83,19 @@ pub(super) fn vec_dot_iq4xs_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
-    let nb = in_f / 256;
+    let nb = in_f / IQ4XS_QK;
     let mut sumf = 0f32;
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones_i16 = _mm256_set1_epi16(1i16);
     // Codebook table broadcast into both 128-bit lanes for lane-local pshufb.
     let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
     for b in 0..nb {
-        let blk = &row[b * 136..b * 136 + 136];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+        let d = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
         let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
         let scales_l = &blk[4..8];
-        let qs = &blk[8..136];
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let qs = &blk[8..IQ4XS_BYTES];
+        let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
         let mut isum = 0i32;
         for ib in 0..8usize {
             // 16 code bytes → xmm; nibbles → 32 codes ([lo16 | hi16]).
@@ -134,18 +134,18 @@ pub(super) unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_iq4xs_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
-    let nb = in_f / 256;
+    let nb = in_f / IQ4XS_QK;
     let mut sumf = 0f32;
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones_i16_z = _mm512_set1_epi16(1i16);
     let table_z = _mm512_broadcast_i32x4(load128(&KVALUES_IQ4NL, 0));
     for b in 0..nb {
-        let blk = &row[b * 136..b * 136 + 136];
-        let d = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+        let d = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
         let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
         let scales_l = &blk[4..8];
-        let qs = &blk[8..136];
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let qs = &blk[8..IQ4XS_BYTES];
+        let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
         let mut isum = 0i32;
         for k in 0..4usize {
             let ib = 2 * k;
@@ -198,7 +198,7 @@ pub(crate) fn vec_dot_iq4xs_batch<const CAP: bool>(
     out: &mut [f32],
 ) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % IQ4XS_QK,
         0,
         "vec_dot_iq4xs_batch: in_f must be a multiple of 256"
     );
@@ -214,21 +214,21 @@ pub(crate) fn vec_dot_iq4xs_batch<const CAP: bool>(
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_iq4xs_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ4XS_QK;
     // Pre-expand codebook weights (signed i8), (ls−32) scales, and d ONCE per super-block.
     let mut d_arr = vec![0f32; nb];
     let mut ls_arr = vec![0i32; nb * 8];
-    let mut w_flat = vec![0i8; nb * 256];
+    let mut w_flat = vec![0i8; nb * IQ4XS_QK];
     for b in 0..nb {
-        let blk = &row[b * 136..b * 136 + 136];
-        d_arr[b] = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+        d_arr[b] = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
         let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
         let scales_l = &blk[4..8];
-        let qs = &blk[8..136];
+        let qs = &blk[8..IQ4XS_BYTES];
         for ib in 0..8usize {
             ls_arr[b * 8 + ib] = iq4xs_ls_minus_32(scales_h, scales_l, ib);
             let qsb = &qs[ib * 16..ib * 16 + 16];
-            let dst = &mut w_flat[b * 256 + ib * 32..b * 256 + ib * 32 + 32];
+            let dst = &mut w_flat[b * IQ4XS_QK + ib * 32..b * IQ4XS_QK + ib * 32 + 32];
             for j in 0..16usize {
                 dst[j] = KVALUES_IQ4NL[(qsb[j] & 0xF) as usize];
                 dst[j + 16] = KVALUES_IQ4NL[(qsb[j] >> 4) as usize];
@@ -239,10 +239,10 @@ pub(super) fn vec_dot_iq4xs_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, ou
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
             let mut isum = 0i32;
             for ib in 0..8usize {
-                let w = &w_flat[b * 256 + ib * 32..b * 256 + ib * 32 + 32];
+                let w = &w_flat[b * IQ4XS_QK + ib * 32..b * IQ4XS_QK + ib * 32 + 32];
                 let a = &q8b[ib * 32..ib * 32 + 32];
                 let mut dot = 0i32;
                 for i in 0..32usize {
@@ -270,20 +270,20 @@ pub(super) unsafe fn vec_dot_iq4xs_batch_avx2(
 ) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / IQ4XS_QK;
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones_i16 = _mm256_set1_epi16(1i16);
     let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
 
     let mut d_arr = vec![0f32; nb];
     let mut ls_arr = vec![0i32; nb * 8];
-    let mut w_flat = vec![0i8; nb * 256];
+    let mut w_flat = vec![0i8; nb * IQ4XS_QK];
     for b in 0..nb {
-        let blk = &row[b * 136..b * 136 + 136];
-        d_arr[b] = rdf16(&blk[0..2]);
+        let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+        d_arr[b] = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
         let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
         let scales_l = &blk[4..8];
-        let qs = &blk[8..136];
+        let qs = &blk[8..IQ4XS_BYTES];
         for ib in 0..8usize {
             ls_arr[b * 8 + ib] = iq4xs_ls_minus_32(scales_h, scales_l, ib);
             let codes16 = load128(qs, ib * 16);
@@ -295,7 +295,10 @@ pub(super) unsafe fn vec_dot_iq4xs_batch_avx2(
             ));
             let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
             let w = _mm256_shuffle_epi8(table, codes);
-            _mm256_storeu_si256(w_flat[b * 256 + ib * 32..].as_mut_ptr() as *mut __m256i, w);
+            _mm256_storeu_si256(
+                w_flat[b * IQ4XS_QK + ib * 32..].as_mut_ptr() as *mut __m256i,
+                w,
+            );
         }
     }
 
@@ -303,10 +306,10 @@ pub(super) unsafe fn vec_dot_iq4xs_batch_avx2(
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
             let mut isum = 0i32;
             for ib in 0..8usize {
-                let w = load256(&w_flat, b * 256 + ib * 32);
+                let w = load256(&w_flat, b * IQ4XS_QK + ib * 32);
                 let a = load256(q8b, ib * 32);
                 let w_abs = _mm256_abs_epi8(w);
                 let a_signed = _mm256_sign_epi8(a, w);

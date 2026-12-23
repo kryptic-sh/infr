@@ -13,14 +13,14 @@ use super::*;
 /// `chunk*128 + l*32 + m`. Block = 66 bytes: `[u8 qs[64]]`, `[f16 d]`. `in_f` must be a multiple of
 /// 256; `ds[b]` is the block's `d` (one per super-block, unlike the per-32 grid scales).
 fn tq2_0_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
-    let nb = in_f / 256;
-    let mut weights = vec![0i8; nb * 256];
+    let nb = in_f / TQ2_0_QK;
+    let mut weights = vec![0i8; nb * TQ2_0_QK];
     let mut ds = vec![0f32; nb];
     for b in 0..nb {
-        let blk = &row[b * 66..b * 66 + 66];
-        let qs = &blk[0..64];
-        ds[b] = rdf16(&blk[64..66]);
-        let base = b * 256;
+        let blk = &row[b * TQ2_0_BYTES..b * TQ2_0_BYTES + TQ2_0_BYTES];
+        let qs = &blk[0..TQ2_0_D];
+        ds[b] = rdf16(&blk[TQ2_0_D..TQ2_0_D + 2]);
+        let base = b * TQ2_0_QK;
         let mut outoff = 0usize;
         // Two 32-byte chunks (chunk 0 → qs[0..32], chunk 1 → qs[32..64]).
         for chunk in 0..2usize {
@@ -44,18 +44,18 @@ fn tq2_0_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_tq2_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % TQ2_0_QK,
         0,
         "vec_dot_tq2_0: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
+    let nb = in_f / TQ2_0_QK;
     let (weights, ds) = tq2_0_expand_row(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let w = &weights[b * 256..b * 256 + 256];
-        let a = &q8.qs[b * 256..b * 256 + 256];
+        let w = &weights[b * TQ2_0_QK..b * TQ2_0_QK + TQ2_0_QK];
+        let a = &q8.qs[b * TQ2_0_QK..b * TQ2_0_QK + TQ2_0_QK];
         let mut iprod = 0i32;
-        for i in 0..256usize {
+        for i in 0..TQ2_0_QK {
             iprod += w[i] as i32 * a[i] as i32;
         }
         sumf += ds[b] * q8.d[b] * iprod as f32;
@@ -70,21 +70,21 @@ pub(crate) fn vec_dot_tq2_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_tq2_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % TQ2_0_QK,
         0,
         "vec_dot_tq2_0_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / TQ2_0_QK;
     let (weights, ds) = tq2_0_expand_row(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let w = &weights[b * 256..b * 256 + 256];
-            let a = &q8.qs[b * 256..b * 256 + 256];
+            let w = &weights[b * TQ2_0_QK..b * TQ2_0_QK + TQ2_0_QK];
+            let a = &q8.qs[b * TQ2_0_QK..b * TQ2_0_QK + TQ2_0_QK];
             let mut iprod = 0i32;
-            for i in 0..256usize {
+            for i in 0..TQ2_0_QK {
                 iprod += w[i] as i32 * a[i] as i32;
             }
             sumf += ds[b] * q8.d[b] * iprod as f32;
@@ -95,6 +95,17 @@ pub(crate) fn vec_dot_tq2_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut
 
 /// TQ1_0's digit multipliers: digit `n` of a byte `b` is `((b·TQ1_POW3[n]) as u16 · 3) >> 8`.
 pub(super) const TQ1_POW3: [u8; 6] = [1, 3, 9, 27, 81, 243];
+
+/// The `qs` and `qh` byte counts of one `QK`-element block of the TQ1_0 codec.
+const fn tq1_0_split(qk: usize) -> (usize, usize) {
+    ((qk - 4 * qk / 64) / 5, qk / 64)
+}
+
+/// Bytes of one `QK`-element block of the TQ1_0 codec: its `qs` and `qh` bytes and an f16 `d`.
+const fn tq1_0_block_bytes(qk: usize) -> usize {
+    let (n_qs, n_qh) = tq1_0_split(qk);
+    n_qs + n_qh + 2
+}
 
 /// Expand a whole weight row of the TQ1_0 codec on `QK`-element blocks to signed `i8` ternary
 /// weights ONCE, alongside each block's `d` — mirrors `dequant_block` of `DType::Tq1_0`
@@ -109,8 +120,16 @@ pub(super) const TQ1_POW3: [u8; 6] = [1, 3, 9, 27, 81, 243];
 /// with digit `n` of its byte `m` at `n·c + m`; then the `QK / 64` `qh` bytes, digit `n` of byte
 /// `h` at `n·(QK / 64) + h`. `in_f` must be a multiple of `QK`; `ds[b]` is block `b`'s `d`.
 fn tq1_0_expand_row<const QK: usize>(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
-    let (n_qs, n_qh) = ((QK - 4 * QK / 64) / 5, QK / 64);
-    let bpb = n_qs + n_qh + 2;
+    let (n_qs, n_qh) = tq1_0_split(QK);
+    let bpb = tq1_0_block_bytes(QK);
+    const {
+        let spec = match QK {
+            TQ1_0_QK => TQ1_0_BYTES,
+            PTQ1_0_QK => PTQ1_0_BYTES,
+            _ => panic!("the TQ1_0 codec ships on TQ1_0 and PTQ1_0 blocks only"),
+        };
+        assert!(tq1_0_block_bytes(QK) == spec);
+    };
     let nb = in_f / QK;
     let mut weights = vec![0i8; nb * QK];
     let mut ds = vec![0f32; nb];
@@ -148,18 +167,18 @@ fn tq1_0_expand_row<const QK: usize>(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_tq1_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % TQ1_0_QK,
         0,
         "vec_dot_tq1_0: in_f must be a multiple of 256"
     );
-    let nb = in_f / 256;
-    let (weights, ds) = tq1_0_expand_row::<256>(row, in_f);
+    let nb = in_f / TQ1_0_QK;
+    let (weights, ds) = tq1_0_expand_row::<TQ1_0_QK>(row, in_f);
     let mut sumf = 0f32;
     for b in 0..nb {
-        let w = &weights[b * 256..b * 256 + 256];
-        let a = &q8.qs[b * 256..b * 256 + 256];
+        let w = &weights[b * TQ1_0_QK..b * TQ1_0_QK + TQ1_0_QK];
+        let a = &q8.qs[b * TQ1_0_QK..b * TQ1_0_QK + TQ1_0_QK];
         let mut iprod = 0i32;
-        for i in 0..256usize {
+        for i in 0..TQ1_0_QK {
             iprod += w[i] as i32 * a[i] as i32;
         }
         sumf += ds[b] * q8.d[b] * iprod as f32;
@@ -174,21 +193,21 @@ pub(crate) fn vec_dot_tq1_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_tq1_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % TQ1_0_QK,
         0,
         "vec_dot_tq1_0_batch: in_f must be a multiple of 256"
     );
     let m = q8s.len();
-    let nb = in_f / 256;
-    let (weights, ds) = tq1_0_expand_row::<256>(row, in_f);
+    let nb = in_f / TQ1_0_QK;
+    let (weights, ds) = tq1_0_expand_row::<TQ1_0_QK>(row, in_f);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
-            let w = &weights[b * 256..b * 256 + 256];
-            let a = &q8.qs[b * 256..b * 256 + 256];
+            let w = &weights[b * TQ1_0_QK..b * TQ1_0_QK + TQ1_0_QK];
+            let a = &q8.qs[b * TQ1_0_QK..b * TQ1_0_QK + TQ1_0_QK];
             let mut iprod = 0i32;
-            for i in 0..256usize {
+            for i in 0..TQ1_0_QK {
                 iprod += w[i] as i32 * a[i] as i32;
             }
             sumf += ds[b] * q8.d[b] * iprod as f32;
@@ -234,12 +253,17 @@ fn vec_dot_i8_blocks_q8x32<const QK: usize>(
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_ptq1_0_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
-        in_f % 128,
+        in_f % PTQ1_0_QK,
         0,
         "vec_dot_ptq1_0_batch: in_f must be a multiple of 128"
     );
-    let (weights, ds) = tq1_0_expand_row::<128>(row, in_f);
-    vec_dot_i8_blocks_q8x32::<128>(&weights, &ds, q8s, in_f, out);
+    let (weights, ds) = tq1_0_expand_row::<PTQ1_0_QK>(row, in_f);
+    vec_dot_i8_blocks_q8x32::<PTQ1_0_QK>(&weights, &ds, q8s, in_f, out);
+}
+
+/// Bytes of one `QK`-weight block of the Q1_0 codec: an f16 `d` and `QK / 8` bytes of signs.
+const fn q1_0_block_bytes(qk: usize) -> usize {
+    2 + qk / 8
 }
 
 /// Expand a whole weight row of the Q1_0 codec on `QK`-element blocks (`[f16 d][u8 qs[QK / 8]]`:
@@ -248,7 +272,15 @@ pub(crate) fn vec_dot_ptq1_0_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: 
 /// each block's `d` — mirrors `dequant_block` of either format EXACTLY. `in_f` must be a multiple
 /// of `QK`.
 fn q1_0_expand_row<const QK: usize>(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
-    let bpb = 2 + QK / 8;
+    let bpb = q1_0_block_bytes(QK);
+    const {
+        let spec = match QK {
+            Q1_0_QK => Q1_0_BYTES,
+            PQ1_0_QK => PQ1_0_BYTES,
+            _ => panic!("the Q1_0 codec ships on Q1_0 and PQ1_0 blocks only"),
+        };
+        assert!(q1_0_block_bytes(QK) == spec);
+    };
     let nb = in_f / QK;
     let mut weights = vec![0i8; nb * QK];
     let mut ds = vec![0f32; nb];
@@ -279,7 +311,7 @@ pub(crate) fn vec_dot_q1_0_batch<const QK: usize>(
 ) {
     const {
         assert!(
-            QK == 64 || QK == 128,
+            QK == PQ1_0_QK || QK == Q1_0_QK,
             "the Q1_0 codec ships at 64 and 128 only"
         )
     };
@@ -311,7 +343,8 @@ pub(crate) fn vec_dot_q2_0_batch<const CAP: bool, const QK: usize>(
 ) {
     const {
         assert!(
-            QK == 64 || QK == 128,
+            QK == Q2_0_QK && q2_0_block_bytes(QK) == Q2_0_BYTES
+                || QK == PQ2_0_QK && q2_0_block_bytes(QK) == PQ2_0_BYTES,
             "the Q2_0 codec ships at 64 and 128 only"
         )
     };

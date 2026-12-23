@@ -30,7 +30,7 @@ pub(crate) fn vec_dot_q8_0<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) ->
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_q8_0_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
-    let bpr = 34usize; // bytes per Q8_0 weight block (32 elems)
+    let bpr = Q8_0_BYTES; // bytes per Q8_0 weight block (32 elems)
     let nb_super = in_f / 256; // activation super-blocks
     let mut sumf = 0f32;
     for b in 0..nb_super {
@@ -38,10 +38,12 @@ pub(super) fn vec_dot_q8_0_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
         for s in 0..8usize {
             let wb = b * 8 + s;
             let blk = &row[wb * bpr..wb * bpr + bpr];
-            let d_w = rdf16(&blk[0..2]);
-            let qw = &blk[2..34];
-            let qx = &q8.qs[b * 256 + s * 32..b * 256 + s * 32 + 32];
-            let iprod: i32 = (0..32).map(|i| qw[i] as i8 as i32 * qx[i] as i32).sum();
+            let d_w = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
+            let qw = &blk[2..Q8_0_BYTES];
+            let qx = &q8.qs[b * 256 + s * Q8_0_QK..b * 256 + s * Q8_0_QK + Q8_0_QK];
+            let iprod: i32 = (0..Q8_0_QK)
+                .map(|i| qw[i] as i8 as i32 * qx[i] as i32)
+                .sum();
             sumf += d8 * d_w * iprod as f32;
         }
     }
@@ -56,7 +58,7 @@ pub(super) fn vec_dot_q8_0_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_q8_0_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
-    let bpr = 34usize;
+    let bpr = Q8_0_BYTES;
     let nb_super = in_f / 256;
     assert!(
         row.len() >= nb_super.saturating_mul(8 * bpr)
@@ -71,9 +73,9 @@ pub(super) unsafe fn vec_dot_q8_0_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 
         for s in 0..8usize {
             let wb = b * 8 + s;
             let blk = &row[wb * bpr..wb * bpr + bpr];
-            let d_w = rdf16(&blk[0..2]);
+            let d_w = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
             let qw = load256(blk, 2);
-            let qx = load256(&q8.qs, b * 256 + s * 32);
+            let qx = load256(&q8.qs, b * 256 + s * Q8_0_QK);
             // sign trick: qx_signed = sign(qw) * qx;  abs(qw) stays unsigned
             let qw_abs = _mm256_abs_epi8(qw);
             let qx_signed = _mm256_sign_epi8(qx, qw);
@@ -95,7 +97,7 @@ pub(super) unsafe fn vec_dot_q8_0_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_q8_0_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
-    let bpr = 34usize;
+    let bpr = Q8_0_BYTES;
     let nb_super = in_f / 256;
     assert!(
         row.len() >= nb_super.saturating_mul(8 * bpr)
@@ -112,13 +114,13 @@ pub(super) unsafe fn vec_dot_q8_0_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> 
             let s1 = 2 * k + 1;
             let wb0 = b * 8 + s0;
             let wb1 = b * 8 + s1;
-            let d_w0 = rdf16(&row[wb0 * bpr..wb0 * bpr + 2]);
-            let d_w1 = rdf16(&row[wb1 * bpr..wb1 * bpr + 2]);
+            let d_w0 = rdf16(&row[wb0 * bpr + Q8_0_D..wb0 * bpr + Q8_0_D + 2]);
+            let d_w1 = rdf16(&row[wb1 * bpr + Q8_0_D..wb1 * bpr + Q8_0_D + 2]);
             // Load weight i8 bytes (32 each, non-contiguous due to f16 header)
             let qw0 = load256(row, wb0 * bpr + 2);
             let qw1 = load256(row, wb1 * bpr + 2);
             // Load 64 contiguous activation bytes as zmm (s0*32 and s1*32 are adjacent)
-            let qx_z = load512(&q8.qs, b * 256 + s0 * 32);
+            let qx_z = load512(&q8.qs, b * 256 + s0 * Q8_0_QK);
             // Sign trick at ymm level (no avx512 sign_epi8)
             let qx0 = _mm512_castsi512_si256(qx_z);
             let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
@@ -149,7 +151,7 @@ pub(super) unsafe fn vec_dot_q8_0_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> 
 pub(super) fn vec_dot_q8_0_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
     let nb_super = in_f / 256;
-    let bpr = 34usize;
+    let bpr = Q8_0_BYTES;
 
     // Pre-read weight scales and i8 values (no nibble extraction needed for Q8_0).
     let mut dw_arr = vec![0f32; nb_super * 8];
@@ -159,10 +161,10 @@ pub(super) fn vec_dot_q8_0_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out
         for s in 0..8usize {
             let wb = b * 8 + s;
             let blk = &row[wb * bpr..wb * bpr + bpr];
-            dw_arr[b * 8 + s] = rdf16(&blk[0..2]);
-            let src = &blk[2..34];
-            let dst = &mut qw_flat[b * 256 + s * 32..b * 256 + s * 32 + 32];
-            for i in 0..32 {
+            dw_arr[b * 8 + s] = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
+            let src = &blk[2..Q8_0_BYTES];
+            let dst = &mut qw_flat[b * 256 + s * Q8_0_QK..b * 256 + s * Q8_0_QK + Q8_0_QK];
+            for i in 0..Q8_0_QK {
                 dst[i] = src[i] as i8;
             }
         }
@@ -174,9 +176,9 @@ pub(super) fn vec_dot_q8_0_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out
         for b in 0..nb_super {
             let d8 = q8.d[b];
             for s in 0..8usize {
-                let qw = &qw_flat[b * 256 + s * 32..b * 256 + s * 32 + 32];
-                let qx = &q8.qs[b * 256 + s * 32..b * 256 + s * 32 + 32];
-                let iprod: i32 = (0..32).map(|i| qw[i] as i32 * qx[i] as i32).sum();
+                let qw = &qw_flat[b * 256 + s * Q8_0_QK..b * 256 + s * Q8_0_QK + Q8_0_QK];
+                let qx = &q8.qs[b * 256 + s * Q8_0_QK..b * 256 + s * Q8_0_QK + Q8_0_QK];
+                let iprod: i32 = (0..Q8_0_QK).map(|i| qw[i] as i32 * qx[i] as i32).sum();
                 sumf += d8 * dw_arr[b * 8 + s] * iprod as f32;
             }
         }
@@ -189,15 +191,16 @@ pub(super) fn vec_dot_q8_0_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out
 /// run. Integer and f16 copies only, so every tier's dot reads the same values.
 #[cfg(target_arch = "x86_64")]
 pub(super) fn q8_0_decode(row: &[u8], nb_super: usize, dec: &mut rows::Q8_0Dec) {
-    let bpr = 34usize;
+    let bpr = Q8_0_BYTES;
     dec.dw.resize(nb_super * 8, 0.0);
     dec.qw.resize(nb_super * 256, 0);
     for b in 0..nb_super {
         for s in 0..8usize {
             let wb = b * 8 + s;
             let blk = &row[wb * bpr..wb * bpr + bpr];
-            dec.dw[b * 8 + s] = rdf16(&blk[0..2]);
-            dec.qw[b * 256 + s * 32..b * 256 + s * 32 + 32].copy_from_slice(&blk[2..34]);
+            dec.dw[b * 8 + s] = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
+            dec.qw[b * 256 + s * Q8_0_QK..b * 256 + s * Q8_0_QK + Q8_0_QK]
+                .copy_from_slice(&blk[2..Q8_0_BYTES]);
         }
     }
 }
@@ -224,8 +227,8 @@ pub(super) unsafe fn vec_dot_q8_0_dec_avx2(dec: &rows::Q8_0Dec, q8s: &[Q8], out:
         for b in 0..nb_super {
             let d8 = q8.d[b];
             for s in 0..8usize {
-                let qw = load256(qw_flat, b * 256 + s * 32);
-                let qx = load256(&q8.qs, b * 256 + s * 32);
+                let qw = load256(qw_flat, b * 256 + s * Q8_0_QK);
+                let qx = load256(&q8.qs, b * 256 + s * Q8_0_QK);
                 let qw_abs = _mm256_abs_epi8(qw);
                 let qx_signed = _mm256_sign_epi8(qx, qw);
                 let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
@@ -262,10 +265,10 @@ pub(super) unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], 
             for k in 0..4usize {
                 let s0 = 2 * k;
                 let s1 = 2 * k + 1;
-                let qw0 = load256(qw_flat, b * 256 + s0 * 32);
-                let qw1 = load256(qw_flat, b * 256 + s1 * 32);
+                let qw0 = load256(qw_flat, b * 256 + s0 * Q8_0_QK);
+                let qw1 = load256(qw_flat, b * 256 + s1 * Q8_0_QK);
                 // Load 64 contiguous activation bytes
-                let qx_z = load512(&q8.qs, b * 256 + s0 * 32);
+                let qx_z = load512(&q8.qs, b * 256 + s0 * Q8_0_QK);
                 let qx0 = _mm512_castsi512_si256(qx_z);
                 let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
                 let qw_abs0 = _mm256_abs_epi8(qw0);

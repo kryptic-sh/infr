@@ -9,8 +9,10 @@
 #[cfg(target_arch = "x86_64")]
 use crate::quant::{hadd_i32_xmm, hadd_i32_ymm};
 use crate::quant::{Q8x32, Q8};
+use infr_core::decode_spec::{block_layout, block_spec, ScaleRole};
 use infr_core::graph::Activation;
 use infr_core::math;
+use infr_core::tensor::DType;
 use infr_gguf::dequant::{
     e8m0_to_fp32_half, k4, rdf16, ue4m3_to_fp32, KVALUES_IQ4NL, KVALUES_MXFP4,
 };
@@ -20,6 +22,141 @@ use rows::RowDots;
 use std::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm256_loadu_si256, _mm512_loadu_si512, _mm_loadu_si128,
 };
+
+// ── Weight block geometry, from the decode spec ─────────────────────────────────────────────
+//
+// Per format these kernels slice: the elements of one block (`_QK`), its bytes (`_BYTES`), and
+// where the block's `d` (`_D`) and its `dmin` or `m` (`_MIN`) start.
+
+/// Where the scale of `role` starts in a `dtype` block. In a `const`, a format without that
+/// scale fails to compile.
+const fn scale_offset(dtype: DType, role: ScaleRole) -> usize {
+    let scales = block_spec(dtype).scales;
+    let mut i = 0;
+    while i < scales.len() {
+        if matches!(
+            (scales[i].role, role),
+            (ScaleRole::D, ScaleRole::D) | (ScaleRole::Min, ScaleRole::Min)
+        ) {
+            return scales[i].offset;
+        }
+        i += 1;
+    }
+    panic!("the format has no scale of this role")
+}
+
+const Q4_0_QK: usize = block_layout(DType::Q4_0).0;
+const Q4_0_BYTES: usize = block_layout(DType::Q4_0).1;
+const Q4_0_D: usize = scale_offset(DType::Q4_0, ScaleRole::D);
+
+const Q4_1_QK: usize = block_layout(DType::Q4_1).0;
+const Q4_1_BYTES: usize = block_layout(DType::Q4_1).1;
+const Q4_1_D: usize = scale_offset(DType::Q4_1, ScaleRole::D);
+const Q4_1_MIN: usize = scale_offset(DType::Q4_1, ScaleRole::Min);
+
+const Q5_0_QK: usize = block_layout(DType::Q5_0).0;
+const Q5_0_BYTES: usize = block_layout(DType::Q5_0).1;
+const Q5_0_D: usize = scale_offset(DType::Q5_0, ScaleRole::D);
+
+const Q5_1_QK: usize = block_layout(DType::Q5_1).0;
+const Q5_1_BYTES: usize = block_layout(DType::Q5_1).1;
+const Q5_1_D: usize = scale_offset(DType::Q5_1, ScaleRole::D);
+const Q5_1_MIN: usize = scale_offset(DType::Q5_1, ScaleRole::Min);
+
+const Q8_0_QK: usize = block_layout(DType::Q8_0).0;
+const Q8_0_BYTES: usize = block_layout(DType::Q8_0).1;
+const Q8_0_D: usize = scale_offset(DType::Q8_0, ScaleRole::D);
+
+const Q2K_QK: usize = block_layout(DType::Q2K).0;
+const Q2K_BYTES: usize = block_layout(DType::Q2K).1;
+const Q2K_D: usize = scale_offset(DType::Q2K, ScaleRole::D);
+const Q2K_MIN: usize = scale_offset(DType::Q2K, ScaleRole::Min);
+
+const Q3K_QK: usize = block_layout(DType::Q3K).0;
+const Q3K_BYTES: usize = block_layout(DType::Q3K).1;
+const Q3K_D: usize = scale_offset(DType::Q3K, ScaleRole::D);
+
+const Q4K_QK: usize = block_layout(DType::Q4K).0;
+const Q4K_BYTES: usize = block_layout(DType::Q4K).1;
+const Q4K_D: usize = scale_offset(DType::Q4K, ScaleRole::D);
+const Q4K_MIN: usize = scale_offset(DType::Q4K, ScaleRole::Min);
+
+const Q5K_QK: usize = block_layout(DType::Q5K).0;
+const Q5K_BYTES: usize = block_layout(DType::Q5K).1;
+const Q5K_D: usize = scale_offset(DType::Q5K, ScaleRole::D);
+const Q5K_MIN: usize = scale_offset(DType::Q5K, ScaleRole::Min);
+
+const Q6K_QK: usize = block_layout(DType::Q6K).0;
+const Q6K_BYTES: usize = block_layout(DType::Q6K).1;
+const Q6K_D: usize = scale_offset(DType::Q6K, ScaleRole::D);
+
+const IQ1S_QK: usize = block_layout(DType::Iq1S).0;
+const IQ1S_BYTES: usize = block_layout(DType::Iq1S).1;
+const IQ1S_D: usize = scale_offset(DType::Iq1S, ScaleRole::D);
+
+const IQ1M_QK: usize = block_layout(DType::Iq1M).0;
+const IQ1M_BYTES: usize = block_layout(DType::Iq1M).1;
+const IQ1M_D: usize = scale_offset(DType::Iq1M, ScaleRole::D);
+
+const IQ2XXS_QK: usize = block_layout(DType::Iq2Xxs).0;
+const IQ2XXS_BYTES: usize = block_layout(DType::Iq2Xxs).1;
+const IQ2XXS_D: usize = scale_offset(DType::Iq2Xxs, ScaleRole::D);
+
+const IQ2XS_QK: usize = block_layout(DType::Iq2Xs).0;
+const IQ2XS_BYTES: usize = block_layout(DType::Iq2Xs).1;
+const IQ2XS_D: usize = scale_offset(DType::Iq2Xs, ScaleRole::D);
+
+const IQ2S_QK: usize = block_layout(DType::Iq2S).0;
+const IQ2S_BYTES: usize = block_layout(DType::Iq2S).1;
+const IQ2S_D: usize = scale_offset(DType::Iq2S, ScaleRole::D);
+
+const IQ3XXS_QK: usize = block_layout(DType::Iq3Xxs).0;
+const IQ3XXS_BYTES: usize = block_layout(DType::Iq3Xxs).1;
+const IQ3XXS_D: usize = scale_offset(DType::Iq3Xxs, ScaleRole::D);
+
+const IQ3S_QK: usize = block_layout(DType::Iq3S).0;
+const IQ3S_BYTES: usize = block_layout(DType::Iq3S).1;
+const IQ3S_D: usize = scale_offset(DType::Iq3S, ScaleRole::D);
+
+const IQ4NL_QK: usize = block_layout(DType::Iq4Nl).0;
+const IQ4NL_BYTES: usize = block_layout(DType::Iq4Nl).1;
+const IQ4NL_D: usize = scale_offset(DType::Iq4Nl, ScaleRole::D);
+
+const IQ4XS_QK: usize = block_layout(DType::Iq4Xs).0;
+const IQ4XS_BYTES: usize = block_layout(DType::Iq4Xs).1;
+const IQ4XS_D: usize = scale_offset(DType::Iq4Xs, ScaleRole::D);
+
+const TQ1_0_QK: usize = block_layout(DType::Tq1_0).0;
+const TQ1_0_BYTES: usize = block_layout(DType::Tq1_0).1;
+const TQ1_0_D: usize = scale_offset(DType::Tq1_0, ScaleRole::D);
+
+const TQ2_0_QK: usize = block_layout(DType::Tq2_0).0;
+const TQ2_0_BYTES: usize = block_layout(DType::Tq2_0).1;
+const TQ2_0_D: usize = scale_offset(DType::Tq2_0, ScaleRole::D);
+
+const PTQ1_0_QK: usize = block_layout(DType::Ptq1_0).0;
+const PTQ1_0_BYTES: usize = block_layout(DType::Ptq1_0).1;
+
+// `exec::linear` picks the Q2_0 and Q1_0 codecs' instantiations by these.
+pub(crate) const Q2_0_QK: usize = block_layout(DType::Q2_0).0;
+const Q2_0_BYTES: usize = block_layout(DType::Q2_0).1;
+
+pub(crate) const PQ2_0_QK: usize = block_layout(DType::Pq2_0).0;
+const PQ2_0_BYTES: usize = block_layout(DType::Pq2_0).1;
+
+pub(crate) const Q1_0_QK: usize = block_layout(DType::Q1_0).0;
+const Q1_0_BYTES: usize = block_layout(DType::Q1_0).1;
+
+pub(crate) const PQ1_0_QK: usize = block_layout(DType::Pq1_0).0;
+const PQ1_0_BYTES: usize = block_layout(DType::Pq1_0).1;
+
+const MXFP4_QK: usize = block_layout(DType::Mxfp4).0;
+const MXFP4_BYTES: usize = block_layout(DType::Mxfp4).1;
+const MXFP4_D: usize = scale_offset(DType::Mxfp4, ScaleRole::D);
+
+const NVFP4_QK: usize = block_layout(DType::Nvfp4).0;
+const NVFP4_BYTES: usize = block_layout(DType::Nvfp4).1;
+const NVFP4_D: usize = scale_offset(DType::Nvfp4, ScaleRole::D);
 
 /// Load the 32 bytes starting at ELEMENT offset `off` of `s` into a ymm register.
 ///

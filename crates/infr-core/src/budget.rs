@@ -82,18 +82,24 @@ pub fn parse_kv_dtype(name: &str) -> Option<DType> {
 /// the KV dtype is chosen by [`parse_kv_dtype`], so the fallthrough is only ever reached for F32
 /// itself.
 pub fn kv_fmt_bytes(dt: DType, elems: usize) -> usize {
+    // Whole blocks only. Asked per arm: the fallthrough takes any dtype, block layout or none.
+    let blocks = || {
+        let (per_block, bytes) = block_layout(dt);
+        elems / per_block * bytes
+    };
     match dt {
-        DType::Q8_0 => (elems / 32 * 34).next_multiple_of(4),
-        // TurboQuant 128-elem blocks: turbo2 = 34 B, turbo3 = 50 B, turbo4 = 66 B.
-        DType::Turbo2 => elems / 128 * 34,
-        DType::Turbo3 => elems / 128 * 50,
-        DType::Turbo4 => elems / 128 * 66,
-        // Mainline low-bit KV quants (32-elem blocks) + bf16.
-        DType::Q4_0 | DType::Iq4Nl => elems / 32 * 18,
-        DType::Q4_1 => elems / 32 * 20,
-        DType::Q5_0 => elems / 32 * 22,
-        DType::Q5_1 => elems / 32 * 24,
-        DType::F16 | DType::Bf16 => elems * 2,
+        DType::Q8_0 => blocks().next_multiple_of(4),
+        // TurboQuant, the mainline low-bit KV quants, then the 16-bit floats.
+        DType::Turbo2
+        | DType::Turbo3
+        | DType::Turbo4
+        | DType::Q4_0
+        | DType::Iq4Nl
+        | DType::Q4_1
+        | DType::Q5_0
+        | DType::Q5_1
+        | DType::F16
+        | DType::Bf16 => blocks(),
         _ => elems * 4, // F32
     }
 }

@@ -18,10 +18,12 @@
 //! comments are STALE (32-elem era); the real sizes come from `QK_TURBO*=128` + the static_asserts.
 
 use half::f16;
+use infr_core::decode_spec::block_layout;
 use infr_core::tensor::DType;
 
 /// Elements per block, and per Walsh-Hadamard group.
-pub const QK: usize = 128;
+pub const QK: usize = block_layout(DType::Turbo2).0;
+const _: () = assert!(block_layout(DType::Turbo3).0 == QK && block_layout(DType::Turbo4).0 == QK);
 
 /// 1/sqrt(128) — the WHT normalization for a 128-element group.
 const INV_SQRT: f32 = 0.088_388_35;
@@ -71,19 +73,19 @@ struct Codec {
 
 const TURBO2: Codec = Codec {
     bits: 2,
-    block_bytes: 34,
+    block_bytes: block_layout(DType::Turbo2).1,
     centroids: &C2,
     mids: &M2,
 };
 const TURBO3: Codec = Codec {
     bits: 3,
-    block_bytes: 50,
+    block_bytes: block_layout(DType::Turbo3).1,
     centroids: &C3,
     mids: &M3,
 };
 const TURBO4: Codec = Codec {
     bits: 4,
-    block_bytes: 66,
+    block_bytes: block_layout(DType::Turbo4).1,
     centroids: &C4,
     mids: &M4,
 };

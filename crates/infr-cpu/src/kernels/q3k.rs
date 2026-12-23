@@ -35,7 +35,11 @@ pub(super) fn q3k_scales(scales_raw: &[u8]) -> [i16; 16] {
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q3k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
-    debug_assert_eq!(in_f % 256, 0, "vec_dot_q3k: in_f must be a multiple of 256");
+    debug_assert_eq!(
+        in_f % Q3K_QK,
+        0,
+        "vec_dot_q3k: in_f must be a multiple of 256"
+    );
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAP>() {
@@ -58,15 +62,15 @@ pub(crate) fn vec_dot_q3k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_q3k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
-    let nb = in_f / 256;
+    let nb = in_f / Q3K_QK;
     let mut sumf = 0f32;
     for b in 0..nb {
-        let blk = &row[b * 110..b * 110 + 110];
+        let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
         let hmask = &blk[0..32];
         let qs = &blk[32..96];
-        let sc = q3k_scales(&blk[96..108]);
-        let d = rdf16(&blk[108..110]);
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let sc = q3k_scales(&blk[96..Q3K_D]);
+        let d = rdf16(&blk[Q3K_D..Q3K_D + 2]);
+        let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
         let mut isum = 0i32;
         let mut is = 0usize;
         let mut qoff = 0usize;
@@ -109,19 +113,19 @@ pub(super) fn vec_dot_q3k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_q3k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
-    let nb = in_f / 256;
+    let nb = in_f / Q3K_QK;
     let mut sumf = 0f32;
     let mask_03 = _mm256_set1_epi8(0x03_u8 as i8);
     let four = _mm256_set1_epi8(4i8);
     let zero = _mm256_setzero_si256();
     let ones_i16 = _mm256_set1_epi16(1i16);
     for b in 0..nb {
-        let blk = &row[b * 110..b * 110 + 110];
+        let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
         let hmask = &blk[0..32];
         let qs = &blk[32..96];
-        let sc = q3k_scales(&blk[96..108]);
-        let d = rdf16(&blk[108..110]);
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let sc = q3k_scales(&blk[96..Q3K_D]);
+        let d = rdf16(&blk[Q3K_D..Q3K_D + 2]);
+        let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
         let hmask_ymm = load256(hmask, 0);
         let mut isum = 0i32;
         for n in 0..2usize {
@@ -163,18 +167,18 @@ pub(super) unsafe fn vec_dot_q3k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) unsafe fn vec_dot_q3k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
-    let nb = in_f / 256;
+    let nb = in_f / Q3K_QK;
     let mut sumf = 0f32;
     let mask_03 = _mm512_set1_epi8(0x03_u8 as i8);
     let four = _mm512_set1_epi8(4i8);
     let ones512 = _mm512_set1_epi16(1i16);
     for b in 0..nb {
-        let blk = &row[b * 110..b * 110 + 110];
+        let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
         let hmask = &blk[0..32];
         let qs = &blk[32..96];
-        let sc = q3k_scales(&blk[96..108]);
-        let d = rdf16(&blk[108..110]);
-        let q8b = &q8.qs[b * 256..b * 256 + 256];
+        let sc = q3k_scales(&blk[96..Q3K_D]);
+        let d = rdf16(&blk[Q3K_D..Q3K_D + 2]);
+        let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
         // qs[0..64] = both n halves contiguous → one zmm. hmask[0..32] broadcast to both lanes.
         let mut cur = load512(qs, 0);
         let hmask_ymm = load256(hmask, 0);
@@ -224,13 +228,13 @@ pub(super) unsafe fn vec_dot_q3k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
 fn q3k_decode_row(row: &[u8], nb: usize) -> (Vec<f32>, Vec<i32>, Vec<u8>) {
     let mut d_arr = vec![0f32; nb];
     let mut sc_arr = vec![0i32; nb * 16];
-    let mut q3_flat = vec![0u8; nb * 256];
+    let mut q3_flat = vec![0u8; nb * Q3K_QK];
     for b in 0..nb {
-        let blk = &row[b * 110..b * 110 + 110];
+        let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
         let hmask = &blk[0..32];
         let qs = &blk[32..96];
-        let sc = q3k_scales(&blk[96..108]);
-        d_arr[b] = rdf16(&blk[108..110]);
+        let sc = q3k_scales(&blk[96..Q3K_D]);
+        d_arr[b] = rdf16(&blk[Q3K_D..Q3K_D + 2]);
         for is in 0..16 {
             sc_arr[b * 16 + is] = sc[is] as i32;
         }
@@ -243,7 +247,7 @@ fn q3k_decode_row(row: &[u8], nb: usize) -> (Vec<f32>, Vec<i32>, Vec<u8>) {
                 for half in 0..2 {
                     let qbyte = &qs[qoff + half * 16..qoff + half * 16 + 16];
                     let hbyte = &hmask[half * 16..half * 16 + 16];
-                    let dst = &mut q3_flat[b * 256 + is * 16..b * 256 + is * 16 + 16];
+                    let dst = &mut q3_flat[b * Q3K_QK + is * 16..b * Q3K_QK + is * 16 + 16];
                     for l in 0..16 {
                         let low2 = (qbyte[l] >> shift) & 3;
                         let high = if hbyte[l] & m != 0 { 4u8 } else { 0 };
@@ -267,16 +271,16 @@ fn q3k_decode_row(row: &[u8], nb: usize) -> (Vec<f32>, Vec<i32>, Vec<u8>) {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn vec_dot_q3k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / Q3K_QK;
     let mut d_arr = vec![0f32; nb];
     let mut sc_arr = vec![0i32; nb * 16];
-    let mut q3_flat = vec![0u8; nb * 256];
+    let mut q3_flat = vec![0u8; nb * Q3K_QK];
     for b in 0..nb {
-        let blk = &row[b * 110..b * 110 + 110];
+        let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
         let hmask = &blk[0..32];
         let qs = &blk[32..96];
-        let sc = q3k_scales(&blk[96..108]);
-        d_arr[b] = rdf16(&blk[108..110]);
+        let sc = q3k_scales(&blk[96..Q3K_D]);
+        d_arr[b] = rdf16(&blk[Q3K_D..Q3K_D + 2]);
         for is in 0..16 {
             sc_arr[b * 16 + is] = sc[is] as i32;
         }
@@ -289,7 +293,7 @@ pub(super) fn vec_dot_q3k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out:
                 for half in 0..2 {
                     let qbyte = &qs[qoff + half * 16..qoff + half * 16 + 16];
                     let hbyte = &hmask[half * 16..half * 16 + 16];
-                    let dst = &mut q3_flat[b * 256 + is * 16..b * 256 + is * 16 + 16];
+                    let dst = &mut q3_flat[b * Q3K_QK + is * 16..b * Q3K_QK + is * 16 + 16];
                     for l in 0..16 {
                         let low2 = (qbyte[l] >> shift) & 3;
                         let high = if hbyte[l] & mp != 0 { 4u8 } else { 0 };
@@ -308,8 +312,8 @@ pub(super) fn vec_dot_q3k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out:
         let mut sumf = 0f32;
         for b in 0..nb {
             let mut isum = 0i32;
-            let flat = &q3_flat[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
             for is in 0..16usize {
                 let f = &flat[is * 16..is * 16 + 16];
                 let a = &q8b[is * 16..is * 16 + 16];
@@ -335,7 +339,7 @@ pub(super) fn vec_dot_q3k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out:
 pub(super) unsafe fn vec_dot_q3k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / Q3K_QK;
     let ones = _mm256_set1_epi16(1i16);
     let (d_arr, sc_arr, q3_flat) = q3k_decode_row(row, nb);
     for r in 0..m {
@@ -343,8 +347,8 @@ pub(super) unsafe fn vec_dot_q3k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize,
         let mut sumf = 0f32;
         for b in 0..nb {
             let mut isum = 0i32;
-            let flat = &q3_flat[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
             for c in 0..8usize {
                 let f = load256(flat, c * 32);
                 let a = load256(q8b, c * 32);
@@ -376,7 +380,7 @@ pub(super) unsafe fn vec_dot_q3k_batch_avx512bw(
 ) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / Q3K_QK;
     let ones512 = _mm512_set1_epi16(1i16);
     let (d_arr, sc_arr, q3_flat) = q3k_decode_row(row, nb);
     for r in 0..m {
@@ -384,8 +388,8 @@ pub(super) unsafe fn vec_dot_q3k_batch_avx512bw(
         let mut sumf = 0f32;
         for b in 0..nb {
             let mut isum = 0i32;
-            let flat = &q3_flat[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
             for cp in 0..4usize {
                 let f = load512(flat, cp * 64);
                 let a = load512(q8b, cp * 64);
@@ -418,15 +422,15 @@ pub(super) unsafe fn vec_dot_q3k_batch_avx512bw(
 pub(super) unsafe fn vec_dot_q3k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = in_f / Q3K_QK;
     let (d_arr, sc_arr, q3_flat) = q3k_decode_row(row, nb);
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
         for b in 0..nb {
             let mut isum = 0i32;
-            let flat = &q3_flat[b * 256..b * 256 + 256];
-            let q8b = &q8.qs[b * 256..b * 256 + 256];
+            let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
             for cp in 0..4usize {
                 let f = load512(flat, cp * 64);
                 let a = load512(q8b, cp * 64);
@@ -460,7 +464,7 @@ pub(crate) fn vec_dot_q3k_batch<const CAP: bool>(
     out: &mut [f32],
 ) {
     debug_assert_eq!(
-        in_f % 256,
+        in_f % Q3K_QK,
         0,
         "vec_dot_q3k_batch: in_f must be a multiple of 256"
     );

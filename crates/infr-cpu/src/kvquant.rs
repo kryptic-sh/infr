@@ -5,10 +5,19 @@
 //! The read side is the shared [`infr_gguf::dequant::dequant_block`] over the block-aligned prefix.
 
 use half::f16;
+use infr_core::decode_spec::block_layout;
 use infr_core::tensor::DType;
 use infr_gguf::dequant::KVALUES_IQ4NL;
 
-const QK: usize = 32; // all of these are 32-element blocks
+const QK: usize = block_layout(DType::Q4_0).0;
+// One block size for every format quantized here, and for the Q8_0 rows written beside them.
+const _: () = assert!(
+    block_layout(DType::Q4_1).0 == QK
+        && block_layout(DType::Q5_0).0 == QK
+        && block_layout(DType::Q5_1).0 == QK
+        && block_layout(DType::Iq4Nl).0 == QK
+        && block_layout(DType::Q8_0).0 == QK
+);
 
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

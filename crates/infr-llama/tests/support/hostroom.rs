@@ -117,8 +117,10 @@ pub struct OpenedRoom {
     /// (`WeightLoadCost::staging`).
     pub staging: u64,
     /// The device's name.
-    // The tolerance gate names the device from its listing instead.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "the tolerance gate names the device from its listing instead"
+    )]
     pub device: String,
 }
 

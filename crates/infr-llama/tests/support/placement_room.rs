@@ -20,7 +20,10 @@ pub const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
 pub const PRELOAD_WEIGHT_OVERHEAD_DIV: u64 = 50;
 
 /// `seam::with_preload_weight_overhead`: `bytes` plus its 2% pre-load weight/driver allowance.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "not every program that includes this file uses it"
+)]
 pub fn with_preload_weight_overhead(bytes: u64) -> u64 {
     bytes.saturating_add(bytes.div_ceil(PRELOAD_WEIGHT_OVERHEAD_DIV))
 }
@@ -41,8 +44,10 @@ pub const RESIDENT_LOAD_ALLOWANCE: u64 = 128 << 20;
 /// resident at any context: the automatic placement streams or pages the weights where it sees
 /// the shortfall before the load, and the runner refuses the session after the weights load where
 /// it does not, so a test that needs a resident run skips.
-// Not every file that includes this one prices a resident run by its floor.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "not every file that includes this one prices a resident run by its floor"
+)]
 pub fn resident_floor(model_bytes: u64, staging: u64) -> u64 {
     model_bytes + staging + POST_KV_DEVICE_RESERVE + RESIDENT_LOAD_ALLOWANCE
 }

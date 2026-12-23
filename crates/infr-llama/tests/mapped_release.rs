@@ -13,13 +13,12 @@
 //! nothing is released.
 
 // Each shared with other test files, which use more of them than this one does.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "this program uses a part of the shared module")]
 #[path = "support/hostroom.rs"]
 mod hostroom;
-#[allow(dead_code)]
+#[expect(dead_code, reason = "this program uses a part of the shared module")]
 #[path = "support/placement_room.rs"]
 mod placement_room;
-#[allow(dead_code)]
 #[path = "support/vram_settle.rs"]
 mod vram_settle;
 

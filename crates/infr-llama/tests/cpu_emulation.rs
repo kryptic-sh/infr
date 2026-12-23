@@ -4,7 +4,11 @@
 //! `production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier` on are plan 23 S4's:
 //! the CPU's own int8 path against the reference emulating it.
 
-#[allow(dead_code, unused_imports)]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "this program uses a part of the shared module"
+)]
 #[path = "support/forced.rs"]
 mod forced;
 

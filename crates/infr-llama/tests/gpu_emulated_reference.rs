@@ -13,7 +13,11 @@
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test gpu_emulated_reference -- --ignored`
 
-#[allow(dead_code, unused_imports)]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "this program uses a part of the shared module"
+)]
 #[path = "support/forced.rs"]
 mod forced;
 

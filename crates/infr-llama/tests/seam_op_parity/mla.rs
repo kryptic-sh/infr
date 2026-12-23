@@ -179,7 +179,10 @@ fn mla_attends(mask: AttnMask, abs: usize, kv_len: usize) -> std::ops::Range<usi
 /// The absorb/rope/softmax/output arithmetic still follows the same index formulas the CPU arm
 /// uses for `wk_b`/`wv_b` (B46's first bullet: this reference is not an independent oracle for
 /// weight ORIENTATION). Masking and ring addressing are the parts it derives independently.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a host reference takes the op's inputs and shape one by one"
+)]
 fn mla_ref(
     qi: &[f32],
     keys: &[Vec<f32>],

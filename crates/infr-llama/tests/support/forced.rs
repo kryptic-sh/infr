@@ -20,7 +20,10 @@ use std::fmt::Write as _;
 mod hostroom;
 /// The resident run's floor the gate's device-memory rule prices; shared with `cpu_backend/`,
 /// which uses more of it.
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "the gate prices a resident run by a part of the module"
+)]
 #[path = "placement_room.rs"]
 mod placement_room;
 /// The routed-expert (MoE) half: the synthetic model, the routing comparison, its self-check.
@@ -232,7 +235,7 @@ impl std::ops::DerefMut for Case {
 /// The largest logit difference between two runs of the same positions; NaN if either holds one.
 #[allow(
     dead_code,
-    reason = "not every test program that includes this module compares two runs"
+    reason = "not every program that includes this file uses it"
 )]
 pub fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
     assert_eq!(a.positions, b.positions);

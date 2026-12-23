@@ -18,7 +18,10 @@ use super::*;
 /// `attn_wo_a` block: for each token row and each group `g`,
 /// `oa[r, g*o_lora_rank + i] = Σ_d out[r, g*o_group_dim + d] * wo_a[g][i, d]`, then the plain
 /// `wo_b` Linear over the concatenated `[nt, o_lora_rank*n_groups]`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a host reference takes the op's inputs and shape one by one"
+)]
 fn grouped_out_proj_ref(
     out: &[f32],
     wo_a: &[f32],

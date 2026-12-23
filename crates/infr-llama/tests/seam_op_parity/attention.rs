@@ -149,7 +149,10 @@ fn qwen35_attn_core_writekv() {
 /// deliberate WRONG variant — the sink also contributing a value row (`Σ` gains `exp(sink-m)/l *
 /// V[extra]`), which is what "attention sinks" means in the register-token reading and is a
 /// different function from the one llama.cpp implements. The correct call passes `None` for it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a host reference takes the op's inputs and shape one by one"
+)]
 fn attention_sinks_ref(
     q: &[f32],
     k: &[f32],
@@ -376,7 +379,10 @@ fn attention_sinks_are_denominator_only() {
 /// `q·K[j]*scale` BEFORE the softmax max (`sc[j] = q·K[j]*scale + bias[row,j]`), indexed by key
 /// POSITION `j`. Sink combination follows `attention_sinks_ref` exactly (max first, then the
 /// denominator, never the numerator) — CSA carries both on the same op at once.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a host reference takes the op's inputs and shape one by one"
+)]
 fn attention_bias_ref(
     q: &[f32],
     k: &[f32],
@@ -1320,7 +1326,6 @@ struct CompCase {
 impl CompCase {
     /// A causal case with a full-context raw cache and `len` at the ubatch's widest visible count,
     /// which is what the V4 emit passes.
-    #[allow(clippy::too_many_arguments)]
     fn new(
         name: &'static str,
         rows: usize,

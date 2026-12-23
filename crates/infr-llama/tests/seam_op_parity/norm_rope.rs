@@ -497,7 +497,10 @@ fn rope_freq_factors_match_ggml_at_long_positions() {
 /// `backward` is `ggml_rope_ext_back`: `ggml_compute_forward_rope_back` runs the SAME kernel with
 /// `forward = false`, whose only effect is `sin_sign = -1` applied to the cached sine
 /// (`ggml_rope_cache_init`) — `cos` untouched. See `Op::Rope::backward`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a host reference takes the op's inputs and shape one by one"
+)]
 fn rope_ref(
     x: &[f32],
     positions: &[i32],

@@ -12,7 +12,11 @@
 //!   --run-ignored all --no-capture -E 'test(=generate_tolerance_offsets)'
 //! ```
 
-#[allow(dead_code, unused_imports)]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "this program uses a part of the shared module"
+)]
 #[path = "support/forced.rs"]
 mod forced;
 

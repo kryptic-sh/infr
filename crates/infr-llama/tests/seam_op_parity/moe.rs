@@ -8,7 +8,10 @@ use super::*;
 /// `bias` added to a selection-only copy → optional group-limited routing (per-group top-2 score,
 /// mask non-chosen groups to -inf) → descending top-`n_used` → renormalized weights × `scale` →
 /// per-expert `silu(gate·x)·(up·x)` → `down·` accumulate in top-k order.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a host reference takes the op's inputs and shape one by one"
+)]
 fn moe_ref(
     x: &[f32],
     router: &[f32],
@@ -473,7 +476,10 @@ fn moe_groups_bias_parity() {
 /// (and the `selection_probs` it consumes) is skipped. The routing weights stay
 /// `ggml_get_rows(probs, selected_experts)` — the ROUTER's probability at each hash-chosen expert —
 /// then `norm_w` renormalizes over the selected set and `w_scale` scales. They are NOT uniform.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a host reference takes the op's inputs and shape one by one"
+)]
 fn moe_v4_ref(
     x: &[f32],
     router: &[f32],

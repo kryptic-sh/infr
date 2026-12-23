@@ -11,7 +11,11 @@
 //! Run: `INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_kernel_inventory
 //! --run-ignored all --test-threads 1 --no-capture`
 
-#[allow(dead_code, unused_imports)]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "this program uses a part of the shared module"
+)]
 #[path = "support/forced.rs"]
 mod forced;
 

@@ -35,8 +35,10 @@ pub fn settled_use(vk: &infr_vulkan::VulkanBackend) -> u64 {
 /// waited for before this returns, so a run opened next is not placed beside memory that is no
 /// longer anyone's. For a reading a run's own backend would make, without leaving a second
 /// backend open during the run.
-// The in-crate limit tests read through their reader alone.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the in-crate limit tests read through their reader alone"
+)]
 pub fn on_fresh_backend<T>(
     reader: &infr_vulkan::VulkanBackend,
     open: impl FnOnce() -> Option<infr_vulkan::VulkanBackend>,

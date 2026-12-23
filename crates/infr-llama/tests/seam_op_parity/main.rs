@@ -129,7 +129,10 @@ fn gen(n: usize, salt: usize) -> Vec<f32> {
 ///
 /// Returns the selected indices AND the f64 scores, so callers can check their case is well posed
 /// (see `assert_scores_separated`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a host reference takes the op's inputs and shape one by one"
+)]
 fn lightning_indexer_ref(
     q: &[f32],
     keys: &[Vec<f32>],

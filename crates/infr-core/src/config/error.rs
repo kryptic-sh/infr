@@ -5,8 +5,9 @@ use std::path::PathBuf;
 /// Anything that can stop a `Config` from resolving.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    /// The config file could not be read.
-    #[error("config file {path}: {source}")]
+    /// The config file could not be read. The reason is the source, which the message leaves to
+    /// the chain.
+    #[error("config file {path} could not be read")]
     Io {
         /// The file we tried to read.
         path: PathBuf,

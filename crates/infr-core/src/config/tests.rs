@@ -2658,3 +2658,18 @@ fn a_value_that_is_not_utf8_is_an_error_naming_the_variable() {
     };
     super::load::env_layer(&unknown).expect("no other variable is read");
 }
+
+/// A config file that cannot be read: the message names the file, and the chain under it gives the
+/// system's reason once.
+#[test]
+fn the_chain_of_an_unreadable_config_file_says_the_reason_once() {
+    let os = std::fs::File::open("").expect_err("no file has an empty name");
+    let said = os.to_string();
+    let err = super::ConfigError::Io {
+        path: "infr.toml".into(),
+        source: os,
+    };
+    assert!(err.to_string().contains("infr.toml"), "{err}");
+    let chain = crate::error::tests::chain(&err);
+    assert_eq!(chain.matches(&said).count(), 1, "{chain}");
+}

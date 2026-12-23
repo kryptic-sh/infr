@@ -26,7 +26,9 @@ pub enum Error {
     /// `process::exit`) so the device is destroyed properly.
     #[error("aborted: shutdown requested")]
     Aborted,
-    #[error("io: {0}")]
+    /// Shown as the [`std::io::Error`] itself, whose text says what failed, and with its source,
+    /// so that a chain reads each once.
+    #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Other(String),
@@ -49,3 +51,26 @@ pub fn backend(msg: impl std::fmt::Display) -> Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+pub mod tests {
+    use super::Error;
+
+    /// `e` and each source under it, joined as a caller that prints the chain joins them.
+    pub fn chain(e: &(dyn std::error::Error + 'static)) -> String {
+        std::iter::successors(Some(e), |e| e.source())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ")
+    }
+
+    /// A caller that prints the whole chain reads what the system said once.
+    #[test]
+    fn the_chain_of_an_io_error_says_it_once() {
+        let os = std::fs::File::open("").expect_err("no file has an empty name");
+        let said = os.to_string();
+        let err = Error::from(os);
+        assert_eq!(err.to_string(), said);
+        assert_eq!(chain(&err), said);
+    }
+}

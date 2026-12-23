@@ -305,8 +305,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   starts with `loader: `.** The name stands in front, except that
   `unsupported: ` precedes it and a failed read of a streamed weight names the
   file in the middle. A file that cannot be opened is reported as
-  `<file>: <reason>`, with no `io: ` in front (`infr serve` puts `open gguf: `
-  there), and a failed streamed read starts with `io: `.
+  `<file>: <reason>` (`infr serve` puts `open gguf: ` there).
 - **Vulkan kernel names in logs and profiles changed for the float GEMV and GEMM
   shaders**, which now carry the newer family names, op first: `linear_*` is
   `native_gemv_*` (`linear_f16`, `linear_bf16`, `linear_res` and
@@ -467,6 +466,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An I/O error is said once.** A printed error chain repeated the system's
+  message. `infr_core::Error::Io` shows as the I/O error itself, with no `io: `
+  in front, and the source of an unreadable config file is left to the chain.
 - **An environment variable that is not UTF-8 is an error.** It read as unset,
   so the setting was silently left out.
 - **`HostPager::register` refuses another descriptor for a registered id.** It

@@ -146,15 +146,15 @@ corner.
   words in its private cache. Sizes run from 64 KiB to 1 GiB, capped by fixed
   limits (a fifth of the largest device-local heap, `maxStorageBufferRange`,
   `maxMemoryAllocationSize`) and by a quarter of the device memory free to the
-  process (after `kernels.vulkan.vram_limit`), which moves with load (leaving
-  20% idle headroom on `<= 4 GiB` discrete GPUs so `live` clears `fixed` and
-  caches to disk); four to a doubling; each is read once to warm, then three
-  times for at least 256 MiB each, timed by the segment timestamps on a queue
-  family that writes them, the fastest counting; a queue without timestamps
-  falls back to the wall time from before recording through the submit and wait,
-  which includes the recording and the submit's fixed cost and so reads the
-  small sizes low. Its buffers are plain device buffers, not activations, so
-  they leave the activation high-water mark alone, and a buffer that is not in
+  process (after `kernels.vulkan.max_vram`), which moves with load (leaving 20%
+  idle headroom on `<= 4 GiB` discrete GPUs so `live` clears `fixed` and caches
+  to disk); four to a doubling; each is read once to warm, then three times for
+  at least 256 MiB each, timed by the segment timestamps on a queue family that
+  writes them, the fastest counting; a queue without timestamps falls back to
+  the wall time from before recording through the submit and wait, which
+  includes the recording and the submit's fixed cost and so reads the small
+  sizes low. Its buffers are plain device buffers, not activations, so they
+  leave the activation high-water mark alone, and a buffer that is not in
   device-local memory refuses the sweep (0 for that process). The knee
   (`llc::knee`) takes the memory rate as the median of the top octave, the last
   size reading at least 1.5 times that as the end of the last cache level, that

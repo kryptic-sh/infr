@@ -1207,7 +1207,7 @@ const SPILL_BESIDE_TIER_ARENA: u64 = 512 * MIB;
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
-    const NAME: &str = "seam::model::vram_limit_tests::spill::\
+    const NAME: &str = "seam::model::max_vram_tests::spill::\
                         a_streamed_spill_is_priced_before_an_automatic_host_tier";
     let Some(path) =
         crate::util::test_hub_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")

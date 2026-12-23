@@ -330,7 +330,7 @@ fn linear_prefill_is_bit_identical_under_every_blocking() {
         (
             cfg.kernels.cpu.prefill_rows,
             cfg.kernels.cpu.prefill_tokens,
-            cfg.kernels.cpu.prefill_span,
+            cfg.kernels.cpu.prefill_span_tokens,
         ) = b;
         let be = CpuBackend::new_with(Arc::new(cfg));
         ceiling_held(tier);

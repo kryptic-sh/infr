@@ -44,7 +44,7 @@ The survey of the rest of the tree added these, all past the limits in
 | `infr-llama/tests/synthetic_deepseek2.rs`         | none       | 4,399 |
 | `infr-llama/tests/seam_op_parity.rs`              | none       | 9,243 |
 | `infr-metal/tests/parity.rs`                      | none       | 6,610 |
-| `infr-llama/src/seam/model/vram_limit_tests.rs`   | none       | 3,389 |
+| `infr-llama/src/seam/model/max_vram_tests.rs`     | none       | 3,389 |
 | `infr-vulkan/src/kernel_precision.rs`             | none       | 3,098 |
 
 Every change to one of these makes a reader or a model load thousands of lines

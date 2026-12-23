@@ -134,7 +134,7 @@ impl VulkanBackend {
         // tier. Borrowed, never cloned (R6); `cfg` itself moves onto the backend at the bottom of
         // this function.
         let vkcfg = &cfg.kernels.vulkan;
-        check_vram_limit(vkcfg.vram_limit)?;
+        check_max_vram(vkcfg.max_vram)?;
         let gpu_wait_timeout_ms =
             gpu_wait::checked_timeout_ms(cfg.device.gpu_wait_timeout_ms).map_err(be)?;
 
@@ -578,7 +578,7 @@ impl VulkanBackend {
         let pcache = cleanup.pcache.take();
         cleanup.armed = false;
 
-        let vram_limit = cfg.kernels.vulkan.vram_limit;
+        let max_vram = cfg.kernels.vulkan.max_vram;
         let vram_breakdown = cfg.prof.vram;
         // SAFETY (`Pool::new`'s contract, where each part is upheld):
         // - `device` outlives the pool, and the GPU is done with every block before it is freed or
@@ -627,7 +627,7 @@ impl VulkanBackend {
                 caps,
                 has_mem_budget,
                 budget_ceiling: OnceLock::new(),
-                vram_limit,
+                max_vram,
                 max_mem_alloc_size,
                 kv_alloc_cost: OnceLock::new(),
                 max_memory_allocations: u64::from(props.limits.max_memory_allocation_count),
@@ -696,7 +696,7 @@ impl VulkanBackend {
             }),
         };
 
-        post_init_probes(&backend, &device_probe, vram_limit, rte_f16_supported)?;
+        post_init_probes(&backend, &device_probe, max_vram, rte_f16_supported)?;
 
         Ok(backend)
     }

@@ -561,7 +561,7 @@ act_recycle_mb = 64
 # file = "my-tune.toml"  # rows in the table's schema, tried without a rebuild
 
 [kernels.cpu]
-spin = 32768 # spin-pool idle ceiling
+max_spins = 32768 # spin-pool idle ceiling
 spinpool = true
 repack_mb = 4096 # repack-cache budget, MiB
 reference = false # bit-reference kernels (no env twin)
@@ -569,7 +569,8 @@ core_spread = true # pool threads off each other's SMT siblings (Windows; no env
 # Prefill Linear cache blocking; unset = sized from this CPU's caches per thread.
 # prefill_rows = 64     # weight rows a task holds (INFR_CPU_PREFILL_ROWS)
 # prefill_tokens = 32   # tokens per block over them (INFR_CPU_PREFILL_TOKENS)
-# prefill_span = 512    # tokens per pass over the whole weight (INFR_CPU_PREFILL_SPAN)
+# prefill_span_tokens = 512    # tokens per pass over the whole weight
+# (INFR_CPU_PREFILL_SPAN_TOKENS)
 moe_blocking = false      # MoE expert GEMMs take the sizes above too (no env twin)
 moe_largest_first = false # MoE expert GEMM tasks largest bucket first (no env twin)
 # packed_tile = 8 # tokens a pass of the packed VNNI GEMM: 4, 6 or 8 (no env twin)
@@ -661,7 +662,9 @@ metal_debug = false
 # request. Needs api_keys: the server refuses to start with this on and no key.
 # prefix_cache_per_key = true
 
-max_tokens_cap = 131072
+# The most a reply may be when the request names its own `max_tokens`: a larger ask is cut
+# to this. A request that names none gets `sampling.max_new`.
+max_reply_tokens = 131072
 
 # Per-request wall-clock deadline, in seconds. 0 (the default) means NO deadline
 # — a deadline truncates a legitimate slow reply, so it is opt-in.

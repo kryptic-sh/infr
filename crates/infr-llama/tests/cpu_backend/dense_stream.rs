@@ -91,16 +91,21 @@ fn gpu_seam_dense_stream_matches_resident_and_cpu() {
         ids
     });
 
-    // `paging.early_submit`: the default cadence, then one that cuts the forward after its first
-    // dispatch and at every doubling after it — the most early cuts a streamed forward takes. This
-    // shows the output survives them; it does not show that `seed_barrier` is what orders the
-    // segments (the AMD Windows driver stays bit-identical without it, B185), and the cut counts
-    // themselves are asserted in infr-vulkan's `paged_early_submit`.
-    for early_submit in [infr_llama::EngineConfig::default().paging.early_submit, 1] {
+    // `paging.early_submit_dispatches`: the default cadence, then one that cuts the forward after
+    // its first dispatch and at every doubling after it — the most early cuts a streamed forward
+    // takes. This shows the output survives them; it does not show that `seed_barrier` is what
+    // orders the segments (the AMD Windows driver stays bit-identical without it, B185), and the
+    // cut counts themselves are asserted in infr-vulkan's `paged_early_submit`.
+    for early_submit_dispatches in [
+        infr_llama::EngineConfig::default()
+            .paging
+            .early_submit_dispatches,
+        1,
+    ] {
         let streamed = model_cfg(&path, |c| {
             c.paging.cache = Some(infr_core::SizeSpec::Bytes(STREAM_CACHE));
             c.paging.stats = true; // see `gpu_seam_paged_moe_matches_resident_and_cpu`
-            c.paging.early_submit = early_submit;
+            c.paging.early_submit_dispatches = early_submit_dispatches;
         });
         let mut streamed_ids = Vec::new();
         streamed
@@ -110,12 +115,12 @@ fn gpu_seam_dense_stream_matches_resident_and_cpu() {
         if let Some(resident_ids) = &resident_ids {
             assert_eq!(
                 &streamed_ids, resident_ids,
-                "dense streaming (early_submit={early_submit}) diverged from the all-resident GPU run"
+                "dense streaming (early_submit_dispatches={early_submit_dispatches}) diverged from the all-resident GPU run"
             );
         }
         assert_eq!(
             streamed_ids, cpu_ids,
-            "dense streaming (early_submit={early_submit}) diverged from the CPU reference"
+            "dense streaming (early_submit_dispatches={early_submit_dispatches}) diverged from the CPU reference"
         );
     }
 }

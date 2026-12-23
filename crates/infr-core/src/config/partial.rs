@@ -257,7 +257,7 @@ pub(crate) fn split_path(path: &str) -> (&str, Option<&str>) {
 /// sit next to each other):
 ///
 /// ```text
-/// cfg_struct! { ServeCfg / PartialServeCfg { max_tokens_cap: u32 = 131_072, } }
+/// cfg_struct! { ServeCfg / PartialServeCfg { max_reply_tokens: u32 = 131_072, } }
 /// ```
 macro_rules! cfg_struct {
     (

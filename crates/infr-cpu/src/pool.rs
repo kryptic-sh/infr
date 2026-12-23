@@ -122,7 +122,7 @@ pub(crate) struct SpinPool {
     /// `!kernels.cpu.spinpool`: run jobs through rayon instead.
     rayon_fallback: bool,
     /// CEILING for the adaptive per-worker spin budget, and the caller-side wait loop's
-    /// yield threshold — `kernels.cpu.spin`, read ONCE at construction.
+    /// yield threshold — `kernels.cpu.max_spins`, read ONCE at construction.
     ///
     /// Two measured failure modes bound the budget: too LONG and the spinning workers' SMT
     /// siblings throttle the op loop's SERIAL bookkeeping between pool ops (per-op profile:
@@ -235,7 +235,7 @@ impl<T> Drop for CollectGuard<'_, T> {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SpinPool {
     /// Thread count follows rayon's (`RAYON_NUM_THREADS` / available parallelism) so `-t` pins
-    /// both pools identically. Both knobs (`spin`, `spinpool`) are read out of `cfg` HERE and
+    /// both pools identically. Both knobs (`max_spins`, `spinpool`) are read out of `cfg` HERE and
     /// never again — see [`SpinPool::spin_limit`].
     pub(crate) fn new(cfg: &CpuCfg) -> Self {
         Self::with_threads(cfg, rayon::current_num_threads())
@@ -248,7 +248,7 @@ impl SpinPool {
         let n_threads = n_threads.max(1);
         let workers = n_threads - 1;
         let rayon_fallback = !cfg.spinpool;
-        let spin_limit = cfg.spin;
+        let spin_limit = cfg.max_spins;
         let shared = Arc::new(Shared {
             job: UnsafeCell::new(None),
             seq: AtomicUsize::new(0),
@@ -717,20 +717,20 @@ mod tests {
         assert_eq!(acc.load(Ordering::Relaxed), 200 * 32);
     }
 
-    /// `kernels.cpu.spin` reaches the two places it is used — the workers' adaptive-budget ceiling
-    /// and the caller-side wait loop's yield threshold — from the `CpuCfg` the pool was built with,
-    /// and the SHIPPED default is still `1 << 15`. This used to be a process-wide `OnceLock`
-    /// memo of the knob's env spelling, so a second pool could not see a different value at all;
-    /// two pools with different budgets in one test is what could not be written before.
+    /// `kernels.cpu.max_spins` reaches the two places it is used — the workers' adaptive-budget
+    /// ceiling and the caller-side wait loop's yield threshold — from the `CpuCfg` the pool was
+    /// built with, and the SHIPPED default is still `1 << 15`. This used to be a process-wide
+    /// `OnceLock` memo of the knob's env spelling, so a second pool could not see a different value
+    /// at all; two pools with different budgets in one test is what could not be written before.
     #[test]
     fn spin_budget_comes_off_the_config_per_pool() {
-        assert_eq!(CpuCfg::default().spin, 1 << 15);
+        assert_eq!(CpuCfg::default().max_spins, 1 << 15);
         let dflt = SpinPool::new(&CpuCfg::default());
         assert_eq!(dflt.spin_limit, 1 << 15);
         assert_eq!(dflt.shared.budget_cap.load(Ordering::Relaxed), 1 << 15);
 
         let tight = SpinPool::new(&CpuCfg {
-            spin: 4,
+            max_spins: 4,
             ..CpuCfg::default()
         });
         assert_eq!(tight.spin_limit, 4);
@@ -939,7 +939,7 @@ mod tests {
             for &spin in &[1u32 << 30, u32::MAX] {
                 let pool = SpinPool::with_threads(
                     &CpuCfg {
-                        spin,
+                        max_spins: spin,
                         ..CpuCfg::default()
                     },
                     PANIC_THREADS,

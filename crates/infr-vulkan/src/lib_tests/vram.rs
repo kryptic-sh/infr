@@ -32,14 +32,14 @@ fn clearing_vram_guard_disables_the_budget_check() {
     );
 }
 
-/// `kernels.vulkan.vram_limit` as a snapshot sees it: below the device's figure it becomes the
+/// `kernels.vulkan.max_vram` as a snapshot sees it: below the device's figure it becomes the
 /// total, the bytes in use stay what they were, and the free figure shrinks by what the limit
 /// took (to nothing when the limit is below what is in use); a percentage is of the device's
 /// figure; at or above that figure, `total`, `available` and `limited_from` are unchanged while
 /// `configured_limit` records the resolved limit; unset leaves `configured_limit` as `None`.
 /// Pure, so no GPU.
 #[test]
-fn vram_limit_caps_a_snapshot_and_never_raises_it() {
+fn max_vram_caps_a_snapshot_and_never_raises_it() {
     const GIB: u64 = 1 << 30;
     let snap = VramInfo {
         total: 24 * GIB,
@@ -133,26 +133,26 @@ fn vram_limit_caps_a_snapshot_and_never_raises_it() {
 
 /// A zero-byte limit is refused before any device work; every other spelling is accepted.
 #[test]
-fn a_zero_vram_limit_is_refused() {
-    let err = check_vram_limit(Some(SizeSpec::Bytes(0))).expect_err("a 0-byte limit");
-    assert!(err.to_string().contains("vram_limit is 0 bytes"), "{err}");
+fn a_zero_max_vram_is_refused() {
+    let err = check_max_vram(Some(SizeSpec::Bytes(0))).expect_err("a 0-byte limit");
+    assert!(err.to_string().contains("max_vram is 0 bytes"), "{err}");
     for ok in [None, Some(SizeSpec::Bytes(1)), Some(SizeSpec::Percent(0.5))] {
-        assert!(check_vram_limit(ok).is_ok(), "{ok:?}");
+        assert!(check_max_vram(ok).is_ok(), "{ok:?}");
     }
 }
 
-/// On real hardware: `kernels.vulkan.vram_limit` reaches the figures every budget reads and the
+/// On real hardware: `kernels.vulkan.max_vram` reaches the figures every budget reads and the
 /// guard that enforces them. A limit leaving the guard 1 GiB above what is in use refuses an
 /// allocation of that size, with an error naming the device's own figure, where the same
 /// device without the limit lets it through; a limit above the device's memory changes
 /// nothing. Drives `check_vram_budget` and an `alloc` the guard refuses, so it commits nothing.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn config_vram_limit_caps_the_budget_and_the_guard() {
+fn config_max_vram_caps_the_budget_and_the_guard() {
     const GIB: u64 = 1 << 30;
     let build = |limit: Option<SizeSpec>| {
         let mut cfg = test_config();
-        cfg.kernels.vulkan.vram_limit = limit;
+        cfg.kernels.vulkan.max_vram = limit;
         VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend::new_with")
     };
     let free = build(None);
@@ -308,7 +308,7 @@ fn wddm_discrete_heap_ceilings_cap_device_local_heaps_at_the_given_percent() {
         "host heaps stay uncapped"
     );
 
-    // Composing `WddmPhysical` with `INFR_VRAM_LIMIT` (`VramInfo::capped`):
+    // Composing `WddmPhysical` with `INFR_MAX_VRAM` (`VramInfo::capped`):
     // - A small limit (4 GiB on a 24 GiB card with 0.5 GiB used and 24 GiB idle budget) sees
     //   real driver usage (~3.5 GiB available), NOT 0 from subtracting the 15% WDDM headroom.
     // - A large limit (22 GiB) is still clamped to the 85% WDDM physical ceiling (~19.9 GiB).
@@ -336,7 +336,7 @@ fn wddm_discrete_heap_ceilings_cap_device_local_heaps_at_the_given_percent() {
     assert_eq!(
         small.available,
         (4 << 30) - idle_usage,
-        "a 4 GiB vram_limit on a 24 GiB WDDM card must leave ~3.5 GiB, not 0"
+        "a 4 GiB max_vram on a 24 GiB WDDM card must leave ~3.5 GiB, not 0"
     );
     let large = vram_info_from(
         &heaps_idle,
@@ -349,7 +349,7 @@ fn wddm_discrete_heap_ceilings_cap_device_local_heaps_at_the_given_percent() {
     assert_eq!(
         large.available,
         expected_cap - idle_usage,
-        "a 22 GiB vram_limit on a 24 GiB WDDM card must still be capped at the 85% WDDM ceiling"
+        "a 22 GiB max_vram on a 24 GiB WDDM card must still be capped at the 85% WDDM ceiling"
     );
 }
 

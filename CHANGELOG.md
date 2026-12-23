@@ -14,6 +14,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
   Vulkan like any other model. A caller that needs the architecture reads
   `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
+- **Ceilings are named `max_*` and durations name their unit.** Same values and
+  meanings; no old name is kept, and an old variable that is still set is
+  ignored without a word; an old key in a config file is warned about as
+  unknown, and `--set` refuses it.
+  - `kernels.vulkan.vram_limit` (`INFR_VRAM_LIMIT`) is `kernels.vulkan.max_vram`
+    (`INFR_MAX_VRAM`), and `infr_vulkan`'s `DeviceInfo::vram_limit` is
+    `max_vram`
+  - `serve.max_tokens_cap` (`INFR_MAX_TOKENS_CAP`) is `serve.max_reply_tokens`
+    (`INFR_SERVE_MAX_REPLY_TOKENS`)
+  - `kernels.cpu.spin` (`INFR_CPU_SPIN`) is `kernels.cpu.max_spins`
+    (`INFR_CPU_MAX_SPINS`)
+  - `kernels.cpu.prefill_span` (`INFR_CPU_PREFILL_SPAN`) is
+    `kernels.cpu.prefill_span_tokens` (`INFR_CPU_PREFILL_SPAN_TOKENS`)
+  - `paging.early_submit` is `paging.early_submit_dispatches`
+  - `kernels.metal.lmhead_mrv_uncapped` is `kernels.metal.lmhead_mrv`
+    (`INFR_METAL_LMHEAD_MRV` is unchanged)
+  - the probe variables `INFR_WDDM_PROBE_HOLD_S` and `_WAIT_S` are
+    `INFR_WDDM_PROBE_HOLD_SECS` and `_WAIT_SECS`
 - **A boolean setting states the positive, and so does its variable.** No old
   name is kept, and an old variable that is still set is ignored without a word;
   an old key in a config file is warned about as unknown, and `--set` refuses

@@ -44,9 +44,9 @@
 //!
 //! Knobs, all read by this test alone: `INFR_WDDM_PROBE_MIB` the load's total (the
 //! `DEFAULT_LOAD_MIB_*` constants, capped by [`LOAD_HEAP_SHARE`] of the heap),
-//! `INFR_WDDM_PROBE_STEP_MIB` a load step (`DEFAULT_STEP_MIB`), `INFR_WDDM_PROBE_HOLD_S` the
-//! steady interval in seconds (`DEFAULT_HOLD_S`; 0 skips it), `INFR_WDDM_PROBE_WAIT_S` the
-//! notification window in seconds (`DEFAULT_WAIT_S`; 0 skips it),
+//! `INFR_WDDM_PROBE_STEP_MIB` a load step (`DEFAULT_STEP_MIB`), `INFR_WDDM_PROBE_HOLD_SECS` the
+//! steady interval in seconds (`DEFAULT_HOLD_SECS`; 0 skips it), `INFR_WDDM_PROBE_WAIT_SECS` the
+//! notification window in seconds (`DEFAULT_WAIT_SECS`; 0 skips it),
 //! `INFR_WDDM_PROBE_RESERVE_FILL` non-zero to reserve during step 6 (off when unset or 0). Run on
 //! the device `INFR_DEV` names:
 //!
@@ -71,8 +71,8 @@ mod tests {
     /// The load's total on an integrated GPU, whose heap is much smaller.
     const DEFAULT_LOAD_MIB_INTEGRATED: u64 = 1024;
     const DEFAULT_STEP_MIB: u64 = 512;
-    const DEFAULT_HOLD_S: u64 = 60;
-    const DEFAULT_WAIT_S: u64 = 60;
+    const DEFAULT_HOLD_SECS: u64 = 60;
+    const DEFAULT_WAIT_SECS: u64 = 60;
     /// The load's share of the heap, at most, as (numerator, denominator).
     const LOAD_HEAP_SHARE: (u64, u64) = (3, 4);
     /// The checksum read's buffer: large enough to be a real share of a small card's memory.
@@ -575,14 +575,14 @@ mod tests {
             mib(heap_size)
         ));
         let hold = number(
-            "INFR_WDDM_PROBE_HOLD_S",
-            std::env::var("INFR_WDDM_PROBE_HOLD_S"),
-            DEFAULT_HOLD_S,
+            "INFR_WDDM_PROBE_HOLD_SECS",
+            std::env::var("INFR_WDDM_PROBE_HOLD_SECS"),
+            DEFAULT_HOLD_SECS,
         );
         let wait = number(
-            "INFR_WDDM_PROBE_WAIT_S",
-            std::env::var("INFR_WDDM_PROBE_WAIT_S"),
-            DEFAULT_WAIT_S,
+            "INFR_WDDM_PROBE_WAIT_SECS",
+            std::env::var("INFR_WDDM_PROBE_WAIT_SECS"),
+            DEFAULT_WAIT_SECS,
         );
         let step = number(
             "INFR_WDDM_PROBE_STEP_MIB",

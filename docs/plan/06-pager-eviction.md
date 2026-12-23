@@ -804,8 +804,8 @@ Read in step 1, measured before changing:
 ### 5. Paged decode without per-token recording or per-layer drains
 
 Measured under "A paged decode step, host and GPU"; the early-submit cadence
-(`paging.early_submit`) is the contained part and landed. What is left is
-larger, in order of what the numbers say it is worth:
+(`paging.early_submit_dispatches`) is the contained part and landed. What is
+left is larger, in order of what the numbers say it is worth:
 
 - **Replay a paged decode while nothing changes residency.** With every layer
   resident a paged decode token records the same dispatches every time: the

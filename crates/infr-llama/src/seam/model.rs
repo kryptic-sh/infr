@@ -664,7 +664,7 @@ mod spec_accept_stochastic_tests;
 mod pick_continuation_tests;
 
 #[cfg(test)]
-mod vram_limit_tests;
+mod max_vram_tests;
 
 #[cfg(test)]
 mod vram_fill_tests;

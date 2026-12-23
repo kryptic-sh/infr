@@ -145,7 +145,7 @@ impl Tiling {
             threads: threads.max(1),
             rows: cfg.prefill_rows,
             tokens: cfg.prefill_tokens,
-            span: cfg.prefill_span,
+            span: cfg.prefill_span_tokens,
         }
     }
 
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(auto(&x3d(), 16).blocks(per_row).units, PER_ROW_ROWS);
         let cfg = CpuCfg {
             prefill_tokens: Some(30),
-            prefill_span: Some(100),
+            prefill_span_tokens: Some(100),
             ..CpuCfg::default()
         };
         let tl = Tiling::new(x3d().per_thread(16, 32), 16, &cfg);
@@ -571,7 +571,7 @@ mod tests {
         let mut cfg = CpuCfg {
             prefill_rows: Some(20),
             prefill_tokens: Some(7),
-            prefill_span: Some(15),
+            prefill_span_tokens: Some(15),
             ..CpuCfg::default()
         };
         let tl = Tiling::new(c.per_thread(16, 32), 16, &cfg);
@@ -585,7 +585,7 @@ mod tests {
         );
         cfg.prefill_rows = Some(0);
         cfg.prefill_tokens = Some(0);
-        cfg.prefill_span = Some(0);
+        cfg.prefill_span_tokens = Some(0);
         let tl = Tiling::new(c.per_thread(16, 32), 16, &cfg);
         assert_eq!(
             tl.blocks(packed_q4k()),
@@ -604,7 +604,7 @@ mod tests {
         let cfg = CpuCfg {
             prefill_rows: Some(1 << 62),
             prefill_tokens: Some(usize::MAX),
-            prefill_span: Some(usize::MAX),
+            prefill_span_tokens: Some(usize::MAX),
             ..CpuCfg::default()
         };
         let s = Shape {

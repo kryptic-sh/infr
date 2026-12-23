@@ -1,4 +1,4 @@
-//! Memory pressure on a device with room to spare: `kernels.vulkan.vram_limit` caps what the Vulkan
+//! Memory pressure on a device with room to spare: `kernels.vulkan.max_vram` caps what the Vulkan
 //! backend reports, so the context fit, the KV format rungs and the allocation guard decide against
 //! a small device while the run itself uses a real GPU and a real model. Each test runs on the
 //! device the test environment names (`INFR_DEV`), skips without a GPU or without its model in the

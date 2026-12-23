@@ -544,10 +544,10 @@ In build order. Every test below is **proposed, not written**.
   - the tolerance gate: the `gpu_seam_tolerance_*` tests from AGENTS.md,
     serially on one device, with the `INFR_TOL_REFCACHE` mode stated beside the
     result;
-  - budget: `vram_limit_tests` in
-    `crates/infr-llama/src/seam/model/vram_limit_tests.rs`, and equality of the
-    context the fit chooses at several `INFR_VRAM_LIMIT` values (the fit was
-    tuned against gpu-allocator's block sizes);
+  - budget: `max_vram_tests` in
+    `crates/infr-llama/src/seam/model/max_vram_tests.rs`, and equality of the
+    context the fit chooses at several `INFR_MAX_VRAM` values (the fit was tuned
+    against gpu-allocator's block sizes);
   - memory, an `INFR_PROF_VRAM=1` A/B on each device below: the per-forward live
     `VkDeviceMemory` count sequence (the `vram forward N` lines' BEFORE and
     AFTER, hence also the gaps between one forward's AFTER and the next one's
@@ -605,7 +605,7 @@ In build order. Every test below is **proposed, not written**.
 
   **The owner's requirement (2026-12-15).** S4's evidence includes the RX 7900
   XTX with streamed models, not only the MX550: Qwen3-30B-A3B `Q4_K_M` under a
-  low `INFR_VRAM_LIMIT`, and a real model larger than the card's 24 GB, such as
+  low `INFR_MAX_VRAM`, and a real model larger than the card's 24 GB, such as
   Qwen3-30B-A3B `Q8_0`. Each run measures the opens per forward (the S4a
   counter) and decode and prefill t/s at depth 0, 16k and 32k, with the pooling
   threshold kept and lowered. The motivation is DeepSeek V4 and the large models
@@ -680,7 +680,7 @@ In build order. Every test below is **proposed, not written**.
     `heap_counted`), to rise by at least the bytes of the blocks, shared,
     personal and dedicated, the release destroyed in the memory types of those
     heaps (host types too on unified memory). It is unclamped because the
-    guard's own free figure is clamped per heap and at `vram_limit`, and on an
+    guard's own free figure is clamped per heap and at `max_vram`, and on an
     oversubscribed heap would never show the release; it is over the guard's
     heap set because the retry is judged on that sum. A first version summed the
     device-local heaps alone. On the Raphael iGPU (RADV, unified memory,
@@ -752,9 +752,9 @@ In build order. Every test below is **proposed, not written**.
     the refusal). `refuse_unallocatable_kv`'s doc states the rule. The served
     context does not take it, so the fit before the load and the re-clamp stay
     aligned. The differences of two room readings (`kv_committed`, the MoE
-    promotion's room freed since the load, `vram_limit_tests`'s `took` and
-    `left`) take it on both readings (`seam::room_with_reclaimable`), so a
-    release between them is not read as memory freed.
+    promotion's room freed since the load, `max_vram_tests`'s `took` and `left`)
+    take it on both readings (`seam::room_with_reclaimable`), so a release
+    between them is not read as memory freed.
     `overflow_spills_the_minimum_when_nothing_fits` then priced and placed
     71303168 bytes alike on RADV. On the MX550 (2 GB, NVIDIA) it placed 77594624
     bytes against a price of 69206016: the release that the placement ran at its
@@ -772,7 +772,7 @@ In build order. Every test below is **proposed, not written**.
     `RELEASE_SETTLE`. It runs at each cold init and, in a server with more than
     one slot, at the forks' check after the warmup, where it also drops the
     warmup's recycled activations. On `main` (`5800d299`, 2026-12-16), all 28/28
-    `vram_limit_tests` + `vram_fill_tests` (including the spill and near-budget
+    `max_vram_tests` + `vram_fill_tests` (including the spill and near-budget
     cases, plus the S4c `memory.post_kv_reserve_mib=128` deep fill) passed on
     the MX550 (see S4c and S5 below).
   - **S4c: near-budget block sizing, driven by a refusal.** On `main`. Both

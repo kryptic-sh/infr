@@ -7,7 +7,7 @@ use super::*;
 pub(super) fn post_init_probes(
     backend: &VulkanBackend,
     device_probe: &crate::caps::DeviceProbe,
-    vram_limit: Option<SizeSpec>,
+    max_vram: Option<SizeSpec>,
     rte_f16_supported: bool,
 ) -> Result<()> {
     // Before the backend allocates anything (the probes below are its first allocations), so
@@ -36,15 +36,15 @@ pub(super) fn post_init_probes(
     };
     backend.shared.budget_ceiling.get_or_init(|| ceiling);
 
-    // `kernels.vulkan.vram_limit`: say what every budget on this device will be measured
+    // `kernels.vulkan.max_vram`: say what every budget on this device will be measured
     // against, beside the device's own figure, so a limited run's numbers are not read as the
     // device's — and say so too when the limit is set but changes nothing.
-    if let Some(limit) = vram_limit {
+    if let Some(limit) = max_vram {
         let v = vram_info(&backend.shared, true);
         match v.limited_from {
             Some(real) => tracing::warn!(
                 "[infr] GPU: VRAM LIMIT — budgeting against {} of this device's {} \
-                 (INFR_VRAM_LIMIT / kernels.vulkan.vram_limit); the context fit, placement \
+                 (INFR_MAX_VRAM / kernels.vulkan.max_vram); the context fit, placement \
                  and the allocation guard all see the limit",
                 fmt_bytes(v.total),
                 fmt_bytes(real),

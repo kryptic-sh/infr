@@ -51,7 +51,7 @@ type HeapReading = (u64, bool, u64, u64);
 
 /// `heapBudget` less `heapUsage`, summed over the heaps the allocation guard counts
 /// ([`crate::heap_counted`]), signed and unclamped. The guard's own free figure clamps each heap
-/// at 0 and at the heap's size and saturates at `vram_limit`, so on an oversubscribed heap or
+/// at 0 and at the heap's size and saturates at `max_vram`, so on an oversubscribed heap or
 /// under a limit it does not rise by what a release freed; this difference does, and it is over
 /// the guard's heap set so that, on unified memory, a heap losing budget as another loses usage
 /// shows as no rise.
@@ -290,7 +290,7 @@ impl VulkanShared {
     /// should show. The unified-memory spill's own first decision (`device_local_room`) reads the
     /// device-local heaps alone, which the wait does not single out: the sum can reach its target
     /// while the device-local part still lags. The headroom is signed and unclamped because the
-    /// guard's own free figure is clamped per heap and at `vram_limit` and would then never show
+    /// guard's own free figure is clamped per heap and at `max_vram` and would then never show
     /// the release. A larger rise ends the wait at once. Without a live budget the guard reads
     /// `device_used`, which the frees have already moved; under Mesa ANV's budget ceiling
     /// (`BudgetCeiling::AnvTracked`) the driver's free figure does not follow this process's own

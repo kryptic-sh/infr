@@ -365,7 +365,7 @@ impl MetalBackend {
         // shared `infr_core::tier` band ([`MRV_BAND`]); the per-dtype kernel choice
         // above stays Metal's own.
         let band = infr_core::tier::MultiRowBand {
-            out_f_max: if self.metal().lmhead_mrv_uncapped {
+            out_f_max: if self.metal().lmhead_mrv {
                 usize::MAX
             } else {
                 MRV_BAND.out_f_max

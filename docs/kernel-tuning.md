@@ -10,9 +10,9 @@ parameter**, named `family.param` (and `family.param@qualifier` where it varies
 by quant format, e.g. `mmv_mw.decode_int8@q4_k`). `infr tune list` names every
 one, with its range, its default rule and its value on your device;
 `infr tune show` prints the device, its memory budget (including any configured
-`INFR_VRAM_LIMIT` / `kernels.vulkan.vram_limit` alongside the device's real
-total), the key the table matched it by, the matched table rows, and each value
-with the level it came from:
+`INFR_MAX_VRAM` / `kernels.vulkan.max_vram` alongside the device's real total),
+the key the table matched it by, the matched table rows, and each value with the
+level it came from:
 
 ```
 $ infr tune show --dev Vulkan0
@@ -316,7 +316,7 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   396,361,728 bytes over the load of Qwen3-0.6B, the floor (396,061,696) plus
   300,032 of the driver's own, while its `heapBudget` rose 983,040, so the room
   fell by 395,378,688, less than the floor. `weight_commit_over_floor_by_model`
-  (`crates/infr-llama/src/seam/model/vram_limit_tests/load_checks.rs`, ignored)
+  (`crates/infr-llama/src/seam/model/max_vram_tests/load_checks.rs`, ignored)
   prints that commitment over the floor per cached model, in parts per ten
   thousand of the floor, to size a device's row from the models it runs.
 
@@ -408,7 +408,7 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `DEDICATED_MIN` (32 MiB) whatever this says, and KV cache, weight and arena
   buffers are dedicated at any size. A dedicated activation costs a
   `vkAllocateMemory` every forward, and neither `memory.retain_mib` nor the
-  activation cache (`kernels.vulkan.act_recycle_mb`, which holds only buffers
+  activation cache (`kernels.vulkan.act_recycle_mib`, which holds only buffers
   that are not dedicated) keeps it; a pooled one is held by the cache, up to its
   budget, and its block by the retention rule. A pooled activation of
   `DEDICATED_MIN` or more opens a shared block at least its own size, whatever
@@ -609,7 +609,7 @@ Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
     Linux `MemAvailable`, so `heapBudget` transiently dips -128 MiB at +0 ms
     (net 0 MiB reclaimed) before rebounding +114–128 MiB at +2 ms.
     `VulkanShared::drain_staging_ring` now polls raw driver availability
-    (`vram_limit = None`, `held = false`) every 2 ms up to 100 ms until at least
+    (`max_vram = None`, `held = false`) every 2 ms up to 100 ms until at least
     3/4 of the counted ring bytes reappear (0 sleeps on synchronous drivers).
   - **GPU `vram_limit_tests` verification (2026-12-09):** **19/19 PASS** on
     Intel Xe1 (`Vulkan0`: `auto_ctx_before_the_load_is_the_ctx_after_it`
@@ -2567,8 +2567,8 @@ when `auto` or a ladder is selected
 3. a measurement: a read-bandwidth sweep over buffers from 64 KiB to 1 GiB (or
    less: a fifth of the largest device-local heap, the device's largest storage
    buffer and allocation, and a quarter of the device memory free to the process
-   after `kernels.vulkan.vram_limit`, so a `<= 4 GiB` discrete GPU leaves 20%
-   idle headroom for OS/driver VRAM reserves and still completes a full cached
+   after `kernels.vulkan.max_vram`, so a `<= 4 GiB` discrete GPU leaves 20% idle
+   headroom for OS/driver VRAM reserves and still completes a full cached
    sweep), four sizes to a doubling, each read until 256 MiB have gone by, the
    fastest of three reads counting. The figure is the size where the rate
    crosses halfway from the last cache level's to the memory's; 0 when the rates

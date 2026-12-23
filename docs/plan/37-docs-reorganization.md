@@ -262,8 +262,9 @@ each page.
 ### S10: `config.md` content
 
 **Content.** `config.md`, "What is tunable", misses 37 real config keys, for
-example `paging.layer_major`, `paging.layer_major_rows`, `paging.early_submit`,
-`paging.release_uploaded`, `paging.dram_bypass`, `kv.inline_decode`,
+example `paging.layer_major`, `paging.layer_major_rows`,
+`paging.early_submit_dispatches`, `paging.release_uploaded`,
+`paging.dram_bypass`, `kv.inline_decode`,
 `kernels.vulkan.{nc_fa, mmv_decode, mmv_o4, mmv_m4, mrow16, f8_prepack, i8_row_scale, fuse_add, gpu_pos, ...}`,
 seven `kernels.metal.*` keys, `multi.*_p2p` and `spec.mtp_*`. `AGENTS.md`
 requires every config key to be documented there. Regenerate the list from

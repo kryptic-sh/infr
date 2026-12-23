@@ -258,17 +258,17 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.vram_guard = flag(get, "INFR_VRAM_GUARD");
     // A limit that silently fell back to none would run a pressure test against the whole device.
     // Zero is refused too: elsewhere "0" often means "off", and a limit of nothing is never meant.
-    if let Some(s) = get("INFR_VRAM_LIMIT") {
+    if let Some(s) = get("INFR_MAX_VRAM") {
         let limit = crate::parse_size(&s)
             .filter(|l| *l != SizeSpec::Bytes(0))
             .ok_or_else(|| ConfigError::Env {
-                key: "INFR_VRAM_LIMIT",
+                key: "INFR_MAX_VRAM",
                 message: format!(
                     "expected a size above zero (`4g`, `1536m`, `50%`; unset for no limit), \
                      got {s:?}"
                 ),
             })?;
-        v.vram_limit = Some(Some(limit));
+        v.max_vram = Some(Some(limit));
     }
     v.act_recycle_mb = opt_mib(get, "INFR_ACT_RECYCLE_MB")?.flatten();
     v.moe_sm_pool = flag(get, "INFR_MOE_SM_POOL");
@@ -312,17 +312,17 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     m.conv1d_par = flag(get, "INFR_METAL_CONV1D_PAR");
     m.dn_gate_prep = flag(get, "INFR_METAL_DN_GATE_PREP");
     m.dn_norm_prep = flag(get, "INFR_METAL_DN_NORM_PREP");
-    m.lmhead_mrv_uncapped = presence(get, "INFR_METAL_LMHEAD_MRV");
+    m.lmhead_mrv = presence(get, "INFR_METAL_LMHEAD_MRV");
     m.deltanet = flag(get, "INFR_METAL_DELTANET");
     m.moe = flag(get, "INFR_METAL_MOE");
 
     // ── kernels.cpu ──────────────────────────────────────────────────────────
-    p.kernels.cpu.spin = num(get, "INFR_CPU_SPIN")?;
+    p.kernels.cpu.max_spins = num(get, "INFR_CPU_MAX_SPINS")?;
     p.kernels.cpu.spinpool = flag(get, "INFR_CPU_SPINPOOL");
     p.kernels.cpu.repack_mb = num(get, "INFR_CPU_REPACK_MB")?;
     p.kernels.cpu.prefill_rows = opt_num(get, "INFR_CPU_PREFILL_ROWS")?;
     p.kernels.cpu.prefill_tokens = opt_num(get, "INFR_CPU_PREFILL_TOKENS")?;
-    p.kernels.cpu.prefill_span = opt_num(get, "INFR_CPU_PREFILL_SPAN")?;
+    p.kernels.cpu.prefill_span_tokens = opt_num(get, "INFR_CPU_PREFILL_SPAN_TOKENS")?;
     // A debug switch whose whole point is the tier it names: a misspelt one is refused rather
     // than silently running the default.
     if let Some(raw) = get("INFR_CPU_MAX_TIER") {
@@ -402,9 +402,13 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
             .filter(|list| !list.is_empty())
     });
     p.serve.prefix_cache_per_key = flag(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY");
-    p.serve.max_tokens_cap = num::<u32>(get, "INFR_MAX_TOKENS_CAP")?;
-    if p.serve.max_tokens_cap == Some(0) {
-        return Err(bad_number("INFR_MAX_TOKENS_CAP", "a cap above zero", "0"));
+    p.serve.max_reply_tokens = num::<u32>(get, "INFR_SERVE_MAX_REPLY_TOKENS")?;
+    if p.serve.max_reply_tokens == Some(0) {
+        return Err(bad_number(
+            "INFR_SERVE_MAX_REPLY_TOKENS",
+            "a cap above zero",
+            "0",
+        ));
     }
     // NO `> 0` filter here, unlike the cap above: `0` is a MEANINGFUL value for this knob ("no
     // deadline"), not a bad one. Dropping it would make `INFR_REQUEST_TIMEOUT_SECS=0` mean "the

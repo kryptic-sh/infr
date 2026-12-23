@@ -617,7 +617,14 @@ int kv_iq4nl(uint idx) {
     return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
 }
 #endif
-#if defined(FMT_MXFP4) || defined(FMT_NVFP4)
+#if defined(FMT_MXFP4)
+// The MXFP4 nibble values, byte-packed 4-per-u32 for the reason given at KV_IQ4NL_W above.
+const uint KV_MXFP4_W[4] = uint[](0x03020100u, 0x0C080604u, 0xFDFEFF00u, 0xF4F8FAFCu);
+int kv_mxfp4(uint idx) {
+    return bitfieldExtract(int(KV_MXFP4_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
+}
+#endif
+#if defined(FMT_NVFP4)
 const int KV_MXFP4[16] = int[](0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);
 #endif
 #if defined(FMT_TQ1_0)
@@ -723,7 +730,20 @@ float dq(uint g) {
     uint j = g % 32u; uint bd = (g / 32u) * 17u;
     float d = e8m0_half(rb(bd));
     uint idx = (j < 16u) ? (rb(bd + 1u + j) & 0xFu) : (rb(bd + 1u + j - 16u) >> 4u);
-    return float(KV_MXFP4[idx]) * d;
+    return float(kv_mxfp4(idx)) * d;
+}
+#define HAVE_DQBLK
+// A 32-aligned run is one whole block: scale decoded once, the 16 qs bytes (unaligned, 17-byte
+// stride) as one quad; low nibbles -> v[0..16), high nibbles -> v[16..32).
+void dqblk(uint gstart, out float v[32]) {
+    uint bd = (gstart / 32u) * 17u;
+    float d = e8m0_half(rb(bd));
+    uvec4 q = rw4(bd + 1u);
+    for (uint w = 0u; w < 16u; w++) {
+        uint byteq = (q[w >> 2u] >> ((w & 3u) * 8u)) & 0xFFu;
+        v[w] = float(kv_mxfp4(byteq & 0xFu)) * d;
+        v[w + 16u] = float(kv_mxfp4(byteq >> 4u)) * d;
+    }
 }
 #endif
 
@@ -740,12 +760,13 @@ float dq(uint g) {
 
 #if defined(FMT_TQ1_0)
 // The TQ1_0 codec on TQ1_0_QK-element blocks: TQ1_0 is 256 (54 B), Prism ML's PTQ1_0 is 128
-// (28 B; its builds pass -DTQ1_0_QK=128u). Block: [u8 qs[3·QK/16]][u8 qh[QK/64]][f16 d], ternary
-// via pow-3: digit n of byte b is ((b·3^n mod 256)·3) >> 8, y = (digit - 1) * d. qs is two runs,
-// of QK/8 bytes then QK/16 (TQ1_0: 32 + 16; PTQ1_0: 16 + 8), digit n of a run's byte m at
-// n·(run length) + m; then qh, digit n of byte h at 15·QK/16 + n·(QK/64) + h.
+// (28 B; its builds pass -DTQ1_0_QK=128, unsuffixed so `#if` can read it). Block:
+// [u8 qs[3·QK/16]][u8 qh[QK/64]][f16 d], ternary via pow-3: digit n of byte b is
+// ((b·3^n mod 256)·3) >> 8, y = (digit - 1) * d. qs is two runs, of QK/8 bytes then QK/16 (TQ1_0:
+// 32 + 16; PTQ1_0: 16 + 8), digit n of a run's byte m at n·(run length) + m; then qh, digit n of
+// byte h at 15·QK/16 + n·(QK/64) + h.
 #ifndef TQ1_0_QK
-#define TQ1_0_QK 256u
+#define TQ1_0_QK 256
 #endif
 #define TQ1_0_C1 (TQ1_0_QK / 8u)
 #define TQ1_0_C2 (TQ1_0_QK / 16u)
@@ -766,6 +787,63 @@ float dq(uint g) {
     uint xi = (q * 3u) >> 8u;
     return float(int(xi) - 1) * d;
 }
+#define HAVE_DQBLK
+// pow3(n), n in 0..4, without indexing POW3 by a runtime value.
+uint tq1_0_pow3(uint n) { return n < 4u ? (0x1B090301u >> (8u * n)) & 0xFFu : 81u; }
+// A 32-aligned run never leaves its block. Its elements are 8 groups of 4, each group one source
+// word (its 4 bytes) read with one trit digit (PTQ1_0's last two groups apart, see below): `qA`
+// holds the words of groups 0..3 and `qB` of groups 4..7, and `mA`/`mB` one 3^digit per byte,
+// group by group. Every selection is by `run`, so no lane takes a branch of its own for them.
+void dqblk(uint gstart, out float v[32]) {
+    uint bd = (gstart / TQ1_0_QK) * (TQ1_0_DOFF + 2u);
+    uint run = (gstart % TQ1_0_QK) / 32u;
+#if TQ1_0_QK == 256
+    // Runs 0..4 are the 32 bytes of the first qs run at digit `run`; runs 5 and 6 are bytes
+    // 32..47 read twice, at two digits each; run 7 is bytes 32..47 at digit 4, then the qh word
+    // (bytes 48..51) once per digit. The second quad of run 7 starts at byte 36 and keeps its last
+    // word, so no read reaches past the block.
+    float d = f16tof32(ru16(bd + TQ1_0_DOFF));
+    uvec4 qA = rw4(bd + (run < 5u ? 0u : 32u));
+    uvec4 qB = rw4(bd + (run < 5u ? 16u : (run == 7u ? 36u : 32u)));
+    if (run == 7u) { qB = uvec4(qB.w); }
+    uint mA = run < 5u ? tq1_0_pow3(run) * 0x01010101u
+                       : (run == 5u ? 0x01010101u : (run == 6u ? 0x09090909u : 0x51515151u));
+    uint mB = run < 5u ? mA
+                       : (run == 5u ? 0x03030303u : (run == 6u ? 0x1B1B1B1Bu : 0x1B090301u));
+#elif TQ1_0_QK == 128
+    // The 28-byte block is 7 aligned words: `lo` is bytes 0..15, `hi` bytes 12..27, `mid` bytes
+    // 16..23 twice. Run 3's last two groups are the qh bytes: elements 120..127 are
+    // (n, h) = (0,0) (0,1) (1,0) (1,1), then digits 2 and 3 alike. Digit n + 1 of byte b is digit
+    // n of 3b mod 256, so `qh` carries the two qh bytes and their tripled twins and each group
+    // needs one multiplier only.
+    uint wb = bd >> 2u;
+    uvec4 lo = NW4(wb); uvec4 hi = NW4(wb + 3u);
+    float d = f16tof32(hi.w >> 16u);
+    uvec4 mid = hi.yzyz;
+    uint h = hi.w & 0xFFFFu;
+    uint h3 = ((h & 0xFFu) | ((h & 0xFF00u) << 8u)) * 3u;
+    uint qh = h | ((h3 & 0xFFu) << 16u) | ((h3 & 0x00FF0000u) << 8u);
+    uvec4 qA = run == 3u ? mid : lo;
+    uvec4 qB = run < 2u ? lo : (run == 2u ? mid : uvec4(mid.xy, qh, qh));
+    uint mA = run == 0u ? 0x01010101u : (run == 1u ? 0x09090909u
+                                        : (run == 2u ? 0x51515151u : 0x1B1B0909u));
+    uint mB = run == 0u ? 0x03030303u : (run == 1u ? 0x1B1B1B1Bu
+                                        : (run == 2u ? 0x03030101u : 0x09015151u));
+#else
+#error "TQ1_0_QK is 256 or 128"
+#endif
+    for (uint g = 0u; g < 8u; g++) {
+        uint x = g < 4u ? qA[g] : qB[g - 4u];
+        uint m = ((g < 4u ? mA : mB) >> (8u * (g & 3u))) & 0xFFu;
+        // dq()'s digit of two bytes at once, one per 16-bit lane: (b * m mod 256) * 3 >> 8.
+        uint e = (((x & 0x00FF00FFu) * m) & 0x00FF00FFu) * 3u;
+        uint o = ((((x >> 8u) & 0x00FF00FFu) * m) & 0x00FF00FFu) * 3u;
+        v[4u * g] = float(int((e >> 8u) & 3u) - 1) * d;
+        v[4u * g + 1u] = float(int((o >> 8u) & 3u) - 1) * d;
+        v[4u * g + 2u] = float(int(e >> 24u) - 1) * d;
+        v[4u * g + 3u] = float(int(o >> 24u) - 1) * d;
+    }
+}
 #endif
 
 #if defined(FMT_TQ2_0)
@@ -776,6 +854,22 @@ float dq(uint g) {
     uint chunk = p / 128u; uint rem = p % 128u; uint l = rem / 32u; uint m = rem % 32u;
     uint q = (rb(bd + chunk * 32u + m) >> (l * 2u)) & 3u;
     return (float(q) - 1.0) * d;
+}
+#define HAVE_DQBLK
+// A 32-aligned run is one half `chunk` and one code position `l`: 32 consecutive bytes (two
+// quads) read once, the same 2 bits of each.
+void dqblk(uint gstart, out float v[32]) {
+    uint p0 = gstart % 256u; uint bd = (gstart / 256u) * 66u;
+    float d = f16tof32(ru16(bd + 64u));
+    uint qoff = bd + (p0 / 128u) * 32u;
+    uint shift = 2u * ((p0 % 128u) / 32u);
+    uvec4 qA = rw4(qoff); uvec4 qB = rw4(qoff + 16u);
+    for (uint w8 = 0u; w8 < 8u; w8++) {
+        uint q4 = (((w8 < 4u) ? qA[w8] : qB[w8 - 4u]) >> shift) & 0x03030303u;
+        for (uint b = 0u; b < 4u; b++) {
+            v[w8 * 4u + b] = (float(bitfieldExtract(q4, int(8u * b), 2)) - 1.0) * d;
+        }
+    }
 }
 #endif
 
@@ -791,6 +885,17 @@ float dq(uint g) {
     uint p = g % Q1_0_QK; uint bd = (g / Q1_0_QK) * Q1_0_BPB;
     float d = f16tof32(ru16(bd));
     return ((rb(bd + 2u + p / 8u) >> (p % 8u)) & 1u) != 0u ? d : -d;
+}
+#define HAVE_DQBLK
+// A 32-aligned run is 32 consecutive sign bits of one block: scale decoded once, the signs as one
+// unaligned word.
+void dqblk(uint gstart, out float v[32]) {
+    uint bd = (gstart / Q1_0_QK) * Q1_0_BPB;
+    float d = f16tof32(ru16(bd));
+    uint bits = ru32u(bd + 2u + ((gstart % Q1_0_QK) >> 3u));
+    for (uint w = 0u; w < 32u; w++) {
+        v[w] = ((bits >> w) & 1u) != 0u ? d : -d;
+    }
 }
 #endif
 

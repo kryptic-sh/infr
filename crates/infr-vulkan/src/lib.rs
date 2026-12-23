@@ -46,6 +46,8 @@ mod precision_tokens;
 mod recorder;
 mod recycle;
 #[cfg(test)]
+mod run_decode_tests;
+#[cfg(test)]
 mod shader_scan;
 mod spec;
 #[cfg(test)]

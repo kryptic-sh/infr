@@ -189,6 +189,52 @@ above, and `docs/perf/devices/rx9060xt-amdwin.md` at `90540239` has it verbatim.
 
 ## Dated A/Bs
 
+### 2026-12-22: the run decode of `Q1_0` and `PTQ1_0`, before against after
+
+Setup:
+
+- Trees: old is `e179c15e`; new is `e179c15e` plus the 32-element run decode in
+  `native_decode.glsl` ([`../../models/bonsai.md`](../../models/bonsai.md)).
+  Release builds.
+- Device and driver: Vulkan0, AMD Windows 26.11.2.
+- Models: `prism-ml/Bonsai-1.7B-gguf:Q1_0` and
+  `prism-ml/Ternary-Bonsai-2-2B-gguf:PTQ1_0`.
+- Command:
+  `infr --config <empty file> bench <model> <shape> --dev Vulkan0 --json`, where
+  `<shape>` is `-p 512 -n 0 -r 5` (`pp512@d0`), `-p 0 -n 128 -r 3` (`tg128@d0`),
+  `-p 4096 -n 0 -d 16384 -r 2` (`pp4k@d16k`) or `-p 0 -n 128 -d 16384 -r 2`
+  (`tg128@d16k`). Default ubatch (1024), `f16` KV.
+- Arm order: old, new, new, old per cell, in one `gatr perf` window. No
+  llama.cpp arm in the first table.
+- Second table, run 2026-12-23, the same two builds: `pp512` at depth, infr
+  `bench <model> -p 512 -n 0 -d D -r 3` (default ubatch, 1024), the fork's
+  `llama-bench` (`PrismML-Eng/llama.cpp` `ba8becbe`, Release build, MSVC,
+  Vulkan) `-p 512 -n 0 -d D -r 3 -ub 512 -ngl 99`, `D` = 16384 or 32768, `f16`
+  KV. Arm order per cell: fork, old, new, new, old, fork, in one `gatr perf`
+  window after a warm-up run. `Q1_0` `pp512@d32k`: not run: context (the cell
+  needs 33280 tokens, the model is trained for 32768).
+
+| Model     | Shape      |   old 1 |   new 1 |   new 2 |   old 2 | old mean | new mean | new/old |
+| --------- | ---------- | ------: | ------: | ------: | ------: | -------: | -------: | ------: |
+| Q1_0 1.7B | pp512@d0   |  619.60 | 5093.74 | 5073.28 |  624.13 |   621.87 |  5083.51 |    8.17 |
+| Q1_0 1.7B | tg128@d0   |  114.31 |  274.81 |  276.18 |  113.39 |   113.85 |   275.50 |    2.42 |
+| Q1_0 1.7B | pp4k@d16k  |  492.30 | 2289.83 | 2286.85 |  490.03 |   491.16 |  2288.34 |    4.66 |
+| Q1_0 1.7B | tg128@d16k |   69.95 |  105.67 |  106.17 |   69.99 |    69.97 |   105.92 |    1.51 |
+| PTQ1_0 2B | pp512@d0   | 1398.64 | 4345.26 | 4357.36 | 1406.54 |  1402.59 |  4351.31 |    3.10 |
+| PTQ1_0 2B | tg128@d0   |   54.20 |  199.03 |  198.62 |   54.05 |    54.12 |   198.82 |    3.67 |
+| PTQ1_0 2B | pp4k@d16k  | 1146.52 | 2682.71 | 2682.94 | 1142.87 |  1144.69 |  2682.82 |    2.34 |
+| PTQ1_0 2B | tg128@d16k |   52.04 |  173.73 |  174.29 |   51.97 |    52.00 |   174.01 |    3.35 |
+
+| Model     | Shape      |  fork 1 |   old 1 |   new 1 |   new 2 |   old 2 |  fork 2 | old mean | new mean | fork mean | new/old | old/fork | new/fork |
+| --------- | ---------- | ------: | ------: | ------: | ------: | ------: | ------: | -------: | -------: | --------: | ------: | -------: | -------: |
+| Q1_0 1.7B | pp512@d16k | 3573.73 |  527.34 | 2459.19 | 2454.94 |  524.15 | 3513.77 |   525.75 |  2457.07 |   3543.75 |    4.67 |    0.148 |    0.693 |
+| PTQ1_0 2B | pp512@d16k | 3389.35 | 1263.51 | 2875.29 | 2888.93 | 1267.14 | 3356.48 |  1265.33 |  2882.11 |   3372.92 |    2.28 |    0.375 |    0.854 |
+| PTQ1_0 2B | pp512@d32k | 2958.77 | 1061.34 | 2021.17 | 2025.88 | 1060.05 | 2923.05 |  1060.70 |  2023.53 |   2940.91 |    1.91 |    0.361 |    0.688 |
+
+Verdict: every new run is above every old run, 1.51x to 8.17x, and at depth
+`pp512` is still below the fork (0.688 to 0.854); backs the run decode, which
+has no tuning parameter.
+
 ### 2026-12-13: `gemm.float_coopmat`, `true` against `false`
 
 The row `amd-proprietary-rdna4-float-coopmat-off` sets

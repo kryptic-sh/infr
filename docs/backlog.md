@@ -2078,23 +2078,25 @@ other sessions.
 - **Gaps on the RX 9060 XT (AMD Windows, `e154a719` against fork `ba8becb`,
   2026-12-22), biggest first; owner of the work: infr-windows-9060xt.**
   - **`PTQ1_0` decode and short turns:** tg128 54.4 / 332 t/s (0.164), pp2 39.2
-    / 492 (0.080). It runs the scalar `native_ptq1_0`, 116 us a dispatch where
-    `Q2_0`'s int8 kernel takes 19. `Q1_0` runs the same way. Slice E below.
+    / 492 (0.080), measured before the run decode: re-measure against the fork.
+    With it, `pp512` is 0.854 of the fork at d16k and 0.688 at d32k
+    ([what infr gained](perf/devices/rx9060xt-amdwin.md)). It runs the float
+    `native_ptq1_0`, 28 us a dispatch (profiled) where `Q2_0`'s int8 kernel
+    takes 19. `Q1_0` runs the same way. Slice E below.
   - **Prefill, `Q2_0` / `PQ2_0`:** 0.37 to 0.64 from pp512 up. The plain
     `native_gemm_*` tile is 79% (2-2B) to 89% (1.7B) of pp512's device time;
     `native_gemm_warp.comp` has no Bonsai build. At d16k it is only 55% on 2-2B,
     so the warp tile alone cannot close that cell.
   - **`Q1_0`, everything:** pp512 616 / 9479 (0.065), pp2 13.0 / 520 (0.025),
-    tg128 114 / 340 (0.334) on 1.7B. Its GEMM takes 8.6 times `Q2_0`'s time per
-    dispatch on the same shapes and body. Likely cause, not measured:
-    `native_decode.glsl` has no `dqblk` for `FMT_Q1_0`, `FMT_TQ1_0` or
-    `FMT_TQ2_0`, so each weight re-reads its block's scale.
-  - **Order:** `dqblk` for those formats, bit-identical; Slice E for `PTQ1_0`;
-    Slice E for `Q1_0` / `PQ1_0`; warp builds for `Q2_0` / `PQ2_0`; warp builds
-    for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
+    tg128 114 / 340 (0.334) on 1.7B, all measured before the run decode
+    (`dqblk`): re-measure against the fork. With it, `pp512@d16k` is 0.693 of
+    the fork ([A/B](perf/devices/rx9060xt-amdwin.md)).
+  - **Order:** Slice E for `PTQ1_0`; Slice E for `Q1_0` / `PQ1_0`; warp builds
+    for `Q2_0` / `PQ2_0`; warp builds for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
 - **Gaps on the RX 7900 XTX (RADV, `6101a09f` against fork `ba8becb`,
-  [`devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md), run 6).** The
-  same order as above fits:
+  [`devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md), run 6).** Its
+  `PTQ1_0` and `Q1_0` figures predate the run decode. The same order as above
+  fits:
   - **`PTQ1_0`:** 0.10 to 0.15 on pp2 to pp8 at d0, 0.29 to 0.36 on decode, 0.38
     to 0.62 on prefill from pp512 up.
   - **`Q1_0`:** 0.14 to 0.35 on pp2 to pp16 at d0, 0.40 on pp512 and tg128.
@@ -2149,8 +2151,7 @@ other sessions.
   - **Slice E (`PTQ1_0` & `Q1_0`/`PQ1_0` int8 `dp4a` Vulkan tiers):** SWAR
     base-3 unpack (even/odd byte `u32 * 3u`) → `dp4a` for 4-byte-aligned
     `PTQ1_0` (`28 B/128 elems`) + `TQ1_0`, and 5-op SWAR sign unpack → `dp4a`
-    for 1-bit `Q1_0`/`PQ1_0`, plus `HAVE_DQBLK` in `native_decode.glsl` and
-    measured `Int8` tolerance rows.
+    for 1-bit `Q1_0`/`PQ1_0`, and measured `Int8` tolerance rows.
 - **`PTQ1_0` (`docs/models/bonsai.md` S4, 2026-12-06) has the kernels `TQ1_0`
   has and no more:** the dense GEMV (`native_ptq1_0`), coopmat GEMM, the expert
   GEMVs and the embedding gather, all `native_decode.glsl`'s `TQ1_0` decode at
@@ -2163,6 +2164,37 @@ other sessions.
   sign-bit dp4a decode would be cheap).
 - Measure shallow and deep cells (16k and 32k) on Raphael under RADV, raw `t/s`
   beside every ratio.
+
+### B-RUN-DECODE-OTHER-DRIVERS — the run decode is unchecked off AMD Windows (2026-12-22)
+
+Owed on RADV, ANV and NVIDIA:
+
+- the old-against-new kernel output comparison,
+  `crates/infr-vulkan/tests/decode_output_dump.rs` (its doc gives the commands);
+- `run_decode_of_every_byte_matches_host_exactly`;
+- `gpu_seam_tolerance_bonsai_q1_0` and `gpu_seam_tolerance_bonsai2_ptq1_0`.
+  `Q1_0`'s RADV row is tight (worst 4.1278e-6 against a bound of 7.1e-6).
+
+`PQ1_0`, `TQ1_0`, `TQ2_0` and `MXFP4` have no tolerance gate, so the comparison
+is their only check of kernel outputs on other drivers.
+
+### B-PAGED-GEMV-MULTI-ROW-TESTS — the paged expert GEMVs are tested at one row (2026-12-22)
+
+`linear_native_id_paged` and `linear_native_id_multi_paged` are tested at
+`rows = 1` only, while short turns on a paged MoE use 2 rows and up. Nothing
+refuses an `ids` or `y` buffer too short for the rows and slots asked for.
+
+### B-NVFP4-RUN-DECODE — NVFP4 still decodes per element (2026-12-22)
+
+`native_decode.glsl`'s `FMT_NVFP4` has no `dqblk`, so it loops `dq()`. A run
+decode (two group scales from the block's scale word, 16 nibble bytes as one
+`NW4`) decodes every byte value exactly as `infr_gguf` does, on both GPUs here,
+but moves the expert and dense GEMVs' output on the Raphael iGPU (AMD Windows
+26.11.2): by up to 5e-6 absolute on outputs up to 36 (1.5e-4 relative on small
+ones), on synthetic banks of 768 by 192. The GEMM and the RX 9060 XT were bit
+identical. The likely cause, not shown, is the driver factoring a group's shared
+scale out of the accumulation. Decide: accept the shift, with tolerance rows for
+an NVFP4 model (none is cached here), or leave the format on the fallback.
 
 ### B-LM-HEAD-VRAM-WRITE-REPLAY — why the LM head's VRAM write loses its overlap under replay on the RX 7900 XTX (2026-12-07)
 

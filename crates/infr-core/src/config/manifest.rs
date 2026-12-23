@@ -358,6 +358,16 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          unset (infr-gguf/src/exl3/tests.rs).",
     ),
     (
+        "INFR_DECODE_DUMP_DIR",
+        "test/dev knob: where the ignored decode output dump writes each case's raw output \
+         (infr-vulkan/tests/decode_output_dump.rs).",
+    ),
+    (
+        "INFR_DECODE_DUMP_GEMM",
+        "test/dev knob: whether the ignored decode output dump runs its coopmat GEMM cases \
+         (infr-vulkan/tests/decode_output_dump.rs).",
+    ),
+    (
         "INFR_UMA_PROBE_MIB",
         "test/dev knob: the ignored UMA placement probe's bytes per arm \
          (infr-vulkan/src/uma_probe.rs).",

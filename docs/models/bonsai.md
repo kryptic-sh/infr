@@ -194,6 +194,40 @@ blocks.
    XTX), so it does not cover the YaRN gap; the re-measure with YaRN applied was
    done 2026-12-07 and the row stands (`docs/testing/gpu-tolerance.md`).
 
+### The run decode of `Q1_0` and the ternary formats (2026-12-22)
+
+`native_decode.glsl` gives `Q1_0` / `PQ1_0`, `TQ1_0` / `PTQ1_0`, `TQ2_0` and
+`MXFP4` a 32-element `dqblk`: the block's scale read once and the codes as whole
+words, where they re-read the scale and a byte for every weight. The decoded
+values are the same by construction. A kernel's sum over them is not `precise`,
+and a driver may now factor the shared `d` out of it (an `NVFP4` run decode
+moved the Raphael iGPU's output, likely for that reason, which is why that
+format has none), so the kernels' outputs are a measurement. A hash of each
+output of the dense, expert and paged GEMVs, the coopmat GEMM and the embedding
+gather (`crates/infr-vulkan/tests/decode_output_dump.rs`), over synthetic banks
+of the six formats and of `NVFP4`, was the same before and after for 66 of 66
+cases on the RX 9060 XT and 66 of 66 on the Raphael iGPU (`27f4b123` against
+that tree plus the decode), under AMD Windows 26.11.2. On the iGPU the GEMM
+cases were forced on: they run the cooperative matrix kernels although infr
+refuses that driver's f16 cooperative matrix there
+([`../backends/igpu.md`](../backends/igpu.md)). The residual (`_res`) builds of
+the dense GEMV were not compared.
+
+Device time per dispatch before and after, `e179c15e` against that tree plus the
+decode, `infr bench` under `INFR_PROF_OPS=1` (profiled, not a timing),
+`Bonsai-1.7B` `Q1_0` and `Ternary-Bonsai-2-2B` `PTQ1_0`:
+
+| Device       | Kernel (run)                 | Before  | After   |
+| ------------ | ---------------------------- | ------- | ------- |
+| RX 9060 XT   | `native_gemm_q1_0` (pp512)   | 7.4 ms  | 809 us  |
+| RX 9060 XT   | `native_gemm_ptq1_0` (pp512) | 2.7 ms  | 698 us  |
+| RX 9060 XT   | `native_q1_0` (tg128)        | 37.7 us | 17.1 us |
+| RX 9060 XT   | `native_ptq1_0` (tg128)      | 111 us  | 27.8 us |
+| Raphael iGPU | `native_q1_0` (pp512)        | 202 ms  | 98.0 ms |
+| Raphael iGPU | `native_ptq1_0` (pp512)      | 422 ms  | 88.4 ms |
+
+infr uses no cooperative matrix on the iGPU, so its prefill is the GEMV.
+
 ## Verification
 
 - **Format slices:** a dequant test against blocks from a real file. The fork's

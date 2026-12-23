@@ -222,12 +222,10 @@ impl DType {
 ///
 /// DELIBERATE EXCLUSIONS (these fall back to the looped id-GEMV expert path for prefill —
 /// correct, just slower; this doc is the SSOT for why each stays out):
-///   * `Tq1_0`/`Tq2_0` (ternary): the values ARE tiny signed ints, but TQ1_0's per-element
-///     base-3 digit extraction (a pow3-multiply + funnel per element, three different packing
-///     regions per 256-block) has no natural word-parallel nibble→int8 staging — the dp4a
-///     staging loop would degenerate into the same scalar decode the idm fallback already does;
-///     TQ2_0 would map, but no shipped MoE GGUF quantizes expert banks ternary, so neither earns
-///     a kernel until one does.
+///   * `Tq1_0`/`Tq2_0` (ternary): the values ARE tiny signed ints, but no int8 staging is written
+///     for them. TQ1_0's base-3 digits (three packing regions per 256-block) would need their own;
+///     the float decode reads them a word at a time, so that is work to do, not a bar. No shipped
+///     MoE GGUF quantizes expert banks ternary, so neither earns a kernel until one does.
 ///   * `Iq1S`/`Iq1M`/`Iq2Xxs`/`Iq2Xs`/`Iq3Xxs` (remaining grid i-quants): NOT ALU-impossible —
 ///     the original "grid gather + sign staging is ALU-bound" rationale was DISPROVEN by the
 ///     shared-memory grid-LUT staging fix (grid_init(); see build.rs::gen_grids) and the shipped

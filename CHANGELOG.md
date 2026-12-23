@@ -120,6 +120,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is refused by name at pipeline build instead of building an invalid pipeline,
   and the wide `rmsnorm` falls back to the narrow one. A driver that reports 0
   is not checked.
+- **`Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`, `TQ2_0` and `MXFP4` weights decode a
+  32-element run at a time on Vulkan.** `native_decode.glsl` gives each its own
+  `dqblk`: the block's scale is read once and the run's codes as whole words,
+  where the fallback re-read the scale and one byte for every weight. Every
+  kernel that reads these formats through it (dense and expert GEMVs, the
+  coopmat GEMM, the embedding gather) is affected. The decoded values are the
+  same by construction; kernel outputs, compared for every such kernel but the
+  dense GEMVs' residual (`_res`) builds, were identical before and after on an
+  RX 9060 XT and a Raphael iGPU under AMD Windows 26.11.2, and have not been
+  compared on another driver. On an RX 9060 XT, pp512 rose 3.1x (`PTQ1_0`) to
+  8.2x (`Q1_0`) and tg128 2.4x to 3.7x.
 - **The crates.io metadata is complete, and the packaging metadata comes from
   Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
   (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so

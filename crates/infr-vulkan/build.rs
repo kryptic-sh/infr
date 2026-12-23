@@ -1451,12 +1451,12 @@ fn main() {
         (
             "native_gemv",
             "native_ptq1_0",
-            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u"],
+            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
         ),
         (
             "native_gemv",
             "native_ptq1_0_res",
-            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u", "-DUSE_RES"],
+            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DUSE_RES"],
         ),
         ("native_gemv", "native_tq2_0", &["-DFMT_TQ2_0"]),
         (
@@ -1697,7 +1697,7 @@ fn main() {
         (
             "native_gemv_id",
             "native_id_ptq1_0",
-            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u"],
+            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
         ),
         ("native_gemv_id", "native_id_tq2_0", &["-DFMT_TQ2_0"]),
         ("native_gemv_id", "native_id_q2_0", &["-DFMT_Q2_0"]),
@@ -1825,7 +1825,7 @@ fn main() {
         (
             "native_gemv_id",
             "native_id_ptq1_0_paged",
-            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u", "-DPAGED"],
+            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DPAGED"],
         ),
         (
             "native_gemv_id",
@@ -1928,7 +1928,7 @@ fn main() {
         (
             "native_gemv_id_multi",
             "native_idm_ptq1_0",
-            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u"],
+            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
         ),
         ("native_gemv_id_multi", "native_idm_tq2_0", &["-DFMT_TQ2_0"]),
         ("native_gemv_id_multi", "native_idm_q2_0", &["-DFMT_Q2_0"]),
@@ -2054,7 +2054,7 @@ fn main() {
         (
             "native_gemv_id_multi",
             "native_idm_ptq1_0_paged",
-            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u", "-DPAGED"],
+            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DPAGED"],
         ),
         (
             "native_gemv_id_multi",
@@ -4218,7 +4218,7 @@ fn main() {
         (
             "embed_gather",
             "embed_gather_ptq1_0",
-            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u"],
+            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
         ),
         // I32 lookup-table row gather (Op::GatherI32): DeepSeek V4's token-id → expert-id
         // `ffn_gate_tid2eid` selection. Format-free (integers are copied), so one build.
@@ -4784,7 +4784,7 @@ fn main() {
         (
             "native_gemm",
             "native_gemm_ptq1_0",
-            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u"],
+            &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
         ),
         ("native_gemm", "native_gemm_tq2_0", &["-DFMT_TQ2_0"]),
         ("native_gemm", "native_gemm_q2_0", &["-DFMT_Q2_0"]),

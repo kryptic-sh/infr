@@ -71,8 +71,38 @@ The ratio is the one `infr compare` printed (two decimals).
 
 ## Dated A/Bs
 
-None recorded on this device. The 2026-12-13 WDDM video-memory budget probe is
-in `docs/perf/vulkan-uma-memory.md` ("The WDDM video-memory budget probe"); the
+### 2026-12-22: the run decode of `Q1_0` and `PTQ1_0`, before against after
+
+Setup:
+
+- Trees: old is `e179c15e`; new is `e179c15e` plus the 32-element run decode in
+  `native_decode.glsl` ([`../../models/bonsai.md`](../../models/bonsai.md)).
+  Release builds.
+- Device and driver: Vulkan1, AMD Windows 26.11.2.
+- Models: `prism-ml/Bonsai-1.7B-gguf:Q1_0` and
+  `prism-ml/Ternary-Bonsai-2-2B-gguf:PTQ1_0`.
+- Command:
+  `infr --config <empty file> bench <model> <shape> --dev Vulkan1 --json`, where
+  `<shape>` is `-p 512 -n 0 -r 1` (`pp512@d0`), `-p 0 -n 32 -r 2` (`tg32@d0`) or
+  `-p 512 -n 0 -d 2048 -r 1` (`pp512@d2048`). Default ubatch (128), `f16` KV.
+- Arm order: old, new, new, old per cell, under `gatr perf`. The second old run
+  of `PTQ1_0` `pp512@d2048` was not taken (about 20 minutes a run), so that
+  cell's old figure is one run. No llama.cpp arm.
+
+| Model     | Shape       | old 1 | new 1 | new 2 |   old 2 |     old mean | new mean | new/old |
+| --------- | ----------- | ----: | ----: | ----: | ------: | -----------: | -------: | ------: |
+| Q1_0 1.7B | pp512@d0    |  5.64 | 11.58 | 11.58 |    5.65 |         5.64 |    11.58 |    2.05 |
+| Q1_0 1.7B | tg32@d0     |  4.46 |  8.71 |  8.77 |    4.46 |         4.46 |     8.74 |    1.96 |
+| Q1_0 1.7B | pp512@d2048 |  5.59 | 11.34 | 11.34 |    5.59 |         5.59 |    11.34 |    2.03 |
+| PTQ1_0 2B | pp512@d0    |  2.40 | 11.35 | 11.34 |    2.40 |         2.40 |    11.35 |    4.73 |
+| PTQ1_0 2B | tg32@d0     |  1.66 |  7.28 |  7.29 |    1.68 |         1.67 |     7.29 |    4.37 |
+| PTQ1_0 2B | pp512@d2048 |  2.39 | 11.29 | 11.29 | not run | 2.39 (1 run) |    11.29 |    4.72 |
+
+Verdict: every new run is above every old run, 1.96x to 4.73x; backs the run
+decode, which has no tuning parameter.
+
+The 2026-12-13 WDDM video-memory budget probe is in
+`docs/perf/vulkan-uma-memory.md` ("The WDDM video-memory budget probe"); the
 2026-11-28/29 bring-up measurements are in `docs/backends/igpu.md` ("Tuning rows
 the Ryzen 5 7600 iGPU matches under the AMD Windows driver"),
 `docs/testing/gpu-tolerance.md` ("windows-9060xt-infr: the 2026-11-28/29

@@ -11,9 +11,9 @@
 //! real model reaches: **group-limited routing** (`n_expert_groups > 1`) and the **`exp_probs_b`
 //! router bias**. V2-Lite — the only DeepSeek small enough to run here — ships
 //! `expert_group_count = 1` and carries no bias tensor, so both branches were exercised only by
-//! `seam_op_parity.rs`'s op-level `moe_groups_bias_parity`, never through a model load.
+//! `seam_op_parity/moe.rs`'s op-level `moe_groups_bias_parity`, never through a model load.
 //!
-//! This file closes that: the routing metadata and the bias tensor come off DISK, through
+//! This test crate closes that: the routing metadata and the bias tensor come off DISK, through
 //! `Config::from_gguf` and the `wload`/`wpush`/emit lockstep in `seam/runner.rs`, into a real
 //! prefill on both backends.
 //!
@@ -58,9 +58,9 @@ use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
 // ─── the deepseek2 model description ─────────────────────────────────────────────
 
-/// Every dimension of the synthetic `deepseek2` model. The MLA relationships `config.rs` derives
-/// are spelled out on the fields that bind them; violating one is refused by the loader, which
-/// `deepseek2_mla_head_dims_match_reference` (config.rs) already pins.
+/// Every dimension of the synthetic `deepseek2` model. The MLA relationships `config/deepseek.rs`
+/// derives are spelled out on the fields that bind them; violating one is refused by the loader,
+/// which `deepseek2_mla_head_dims_match_reference` (`config_tests/deepseek.rs`) already pins.
 #[derive(Clone, Debug)]
 struct Ds2Dims {
     n_layer: usize,
@@ -102,7 +102,7 @@ struct Ds2Dims {
 }
 
 impl Ds2Dims {
-    /// The NOPE width, derived exactly as `config.rs` does.
+    /// The NOPE width, derived exactly as `config/deepseek.rs` does.
     fn qk_nope(&self) -> usize {
         self.key_length_mla - self.qk_rope_dim
     }
@@ -388,7 +388,7 @@ fn mla_model(arch: &str, d: &Ds2Dims, indexer: Option<&IndexerDims>) -> Syntheti
     SyntheticModel { meta, tensors }
 }
 
-/// [`mla_model`] as `deepseek2` — the arch every test above this line uses.
+/// [`mla_model`] as `deepseek2` — the arch every `deepseek2` test uses.
 fn deepseek2_model(d: &Ds2Dims) -> SyntheticModel {
     mla_model(infr_llama::arch::DEEPSEEK2, d, None)
 }
@@ -477,7 +477,7 @@ fn no_bias_model() -> SyntheticModel {
 // ─── running them ────────────────────────────────────────────────────────────────
 
 /// Serialize the Vulkan tests against each other: each `prefill_logits_vulkan` opens its own
-/// device session, and cargo runs a binary's tests in parallel. Mirrors `cpu_backend.rs`'s
+/// device session, and cargo runs a binary's tests in parallel. Mirrors `cpu_backend/main.rs`'s
 /// `test_serial_lock`, and poison-tolerant for the same reason.
 fn gpu_serial_lock() -> std::sync::MutexGuard<'static, ()> {
     static GPU_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -628,11 +628,12 @@ fn deepseek32_model_top_k(top_k: usize) -> SyntheticModel {
 /// The `deepseek2` twin of [`deepseek32_model`]: the SAME dims and the same (name-seeded) weights,
 /// minus the five indexer tensors and the three indexer keys.
 ///
-/// This is the "mask disabled" reference the two top-k cases below compare against, and it is an
-/// exact one rather than an approximation: the indexer's ONLY effect on the model is the additive
-/// score mask it hands `Op::Mla`, so an all-zero mask must leave the arithmetic bit-identical to a
-/// model that has no indexer at all. That holds only where the two arch strings give the same YaRN
-/// attention factor, so a comparison of the two runs both at [`at_v32_multiplier`].
+/// This is the "mask disabled" reference the two top-k cases in `deepseek32.rs` compare against,
+/// and it is an exact one rather than an approximation: the indexer's ONLY effect on the model is
+/// the additive score mask it hands `Op::Mla`, so an all-zero mask must leave the arithmetic
+/// bit-identical to a model that has no indexer at all. That holds only where the two arch strings
+/// give the same YaRN attention factor, so a comparison of the two runs both at
+/// [`at_v32_multiplier`].
 fn deepseek32_without_indexer_model() -> SyntheticModel {
     mla_model(infr_llama::arch::DEEPSEEK2, &ds32_dims(), None)
 }

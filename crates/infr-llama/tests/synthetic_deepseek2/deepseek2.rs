@@ -222,7 +222,7 @@ fn ds2_one_dense_layer_dims() -> Ds2Dims {
 /// residual: adding `wo·attn` to the stream twice is exactly a model whose `attn_output.weight` is
 /// scaled by 2, so no test that varies weights and compares outputs can tell the two apart. The
 /// emit did add it twice for the whole life of `MixerW::Mla`, on both backends, and nothing here
-/// or in `cpu_backend.rs` noticed — it cost V2-Lite 0.33 probability cosine against llama.cpp at a
+/// or in `cpu_backend/` noticed — it cost V2-Lite 0.33 probability cosine against llama.cpp at a
 /// ten-token prompt, and nothing short of an external oracle flagged it.
 ///
 /// The tolerance is set by the KV cache, which is f16: `kv_cmpr` makes the round trip through it

@@ -270,7 +270,8 @@ fn mtp_head_forward_finite() {
 /// CPU/Vulkan parity: the SAME trunk-captured `h` (CPU, per `mtp_head_forward_finite`'s doc — only
 /// the HEAD differs between the two calls below) drafted through the head on both backends must
 /// produce the IDENTICAL token sequence (dense head, no MoE/routing noise to legitimately diverge
-/// on — unlike the CPU/GPU generation goldens elsewhere in this file, which tolerate divergence).
+/// on — unlike the CPU/GPU generation goldens elsewhere in this test crate, which tolerate
+/// divergence).
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn mtp_head_cpu_vulkan_parity() {

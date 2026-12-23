@@ -5,7 +5,7 @@
 //! `opened_room`) that `cpu_backend`'s paged and resident tests, the tolerance gate on a discrete
 //! device and `mapped_release` check on top of it (`resident_device_verdict` for a resident run).
 //!
-//! Shared by `cpu_backend.rs`, `mapped_release.rs` and `support/forced.rs` (so `gpu_tolerance.rs`)
+//! Shared by `cpu_backend/`, `mapped_release.rs` and `support/forced.rs` (so `gpu_tolerance.rs`)
 //! through `#[path]`.
 
 /// Host bytes a resident load takes on a unified-memory device per byte of GGUF: the device copy,

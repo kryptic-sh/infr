@@ -3997,7 +3997,7 @@ The reference backend's own value is not exposed (no reference-mode prefill). On
 (16.520996 against 16.190592); the 2026-11-18 int8 activation split re-bless
 changed its greedy decode text from "a vast, dynamic body of water" to "a vast,
 vast body of saltwater" (the comment above `ERNIE4_5_GOLDEN` in
-`crates/infr-llama/tests/cpu_backend.rs`); its prefill logits were not
+`crates/infr-llama/tests/cpu_backend/ernie.rs`); its prefill logits were not
 re-measured. The docs on `SeamModel::generate_cpu_reference`,
 `seam_vulkan_matches_cpu`, `CpuBackend::reference` and `generate_dense_cpu_mode`
 say the int8 activation error can flip a near tie at Q4_K.
@@ -4028,7 +4028,8 @@ Third place is ` It` (1102) in both rows, about 1 logit further down. Before the
 2026-11-18 re-bless the golden was kept: the flip sits inside llama.cpp's own
 prefill-versus-decode spread. infr's France text has started the same way as
 llama.cpp's decode since the 2026-11-18 int8 activation split re-bless (the
-comment above `SMOLLM3_GOLDEN` in `crates/infr-llama/tests/cpu_backend.rs`).
+comment above `SMOLLM3_GOLDEN` in
+`crates/infr-llama/tests/cpu_backend/llama.rs`).
 
 ## Placement and the prefill chunk
 
@@ -6350,16 +6351,16 @@ the measured value and pass or fail
 op-level families this section first named for it are not in it: they are test
 binaries of `infr-vulkan`, which a shipped binary cannot run (B234).
 
-Before G4 (above) the GPU side of `crates/infr-llama/tests/cpu_backend.rs` was
-held by exact hashes of generated text, exact tokens against the CPU reference
-and whole-vocabulary logit cosines against the CPU. This is every one of them,
-the path it exercises, whether the tolerance gate exercises that path, and what
-was done (2026-11-23). "Production greedy" is `generate_dense_vulkan`: the
-batched prefill where the model has one, then the decode the model takes
-(chained on a device that chains, else one replay of a single recording per
-token, else the static per-token path). A test is retired only where the gate
-runs the same path on the same model file; everything else is in place,
-unchanged, with what it would take.
+Before G4 (above) the GPU side of `crates/infr-llama/tests/cpu_backend.rs` (now
+`cpu_backend/`) was held by exact hashes of generated text, exact tokens against
+the CPU reference and whole-vocabulary logit cosines against the CPU. This is
+every one of them, the path it exercises, whether the tolerance gate exercises
+that path, and what was done (2026-11-23). "Production greedy" is
+`generate_dense_vulkan`: the batched prefill where the model has one, then the
+decode the model takes (chained on a device that chains, else one replay of a
+single recording per token, else the static per-token path). A test is retired
+only where the gate runs the same path on the same model file; everything else
+is in place, unchanged, with what it would take.
 
 **Retired**, each now covered by the model's `gpu_seam_tolerance_*` test: its
 forced runs score the batched prefill's rows and the per-token decode's against
@@ -7897,7 +7898,7 @@ Recorded 2026-12-09 on the RX 7900 XTX and the Raphael iGPU (RADV), and
 
 Recorded 2026-12-09, when plan 23 S5h landed:
 
-- **Mirrors beside the floors.** `seam_op_parity.rs`'s `moe_ref`,
+- **Mirrors beside the floors.** `seam_op_parity/moe.rs`'s `moe_ref`,
   `select_experts` and `softmax_ref`, and the MoE parity tests' Vulkan halves,
   stay: they are the CPU routing semantics and the only check of the small-m
   arm's `native_id_f32`. In `moe_batched_ffn_widths.rs` the batched arm's

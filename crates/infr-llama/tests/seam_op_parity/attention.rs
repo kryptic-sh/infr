@@ -4,10 +4,10 @@ use super::*;
 
 /// FULL qwen35 attention core in ONE graph/command buffer: QkNormRope(K)→WriteKv (fused peephole,
 /// f16 cache write at rows>1) + WriteKv(V) + Attention — all reading/writing the SAME kc/vc cache
-/// buffers within a single execute. This is what the seam does but the isolated chain above does
-/// NOT: it tests (a) the fused K-QkNormRope→cache write at rows>1 and (b) the WriteKv→Attention
-/// read-after-write ordering inside one command buffer. If THIS diverges, the bug is the in-buffer
-/// KV write→read handshake (barrier) or the fused K path at batched rows.
+/// buffers within a single execute. This is what the seam does but the isolated chain in
+/// `norm_rope.rs` does NOT: it tests (a) the fused K-QkNormRope→cache write at rows>1 and (b) the
+/// WriteKv→Attention read-after-write ordering inside one command buffer. If THIS diverges, the bug
+/// is the in-buffer KV write→read handshake (barrier) or the fused K path at batched rows.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen35_attn_core_writekv() {
@@ -221,8 +221,8 @@ fn attention_sinks_ref(
 ///   by `scale`.
 ///
 /// q and the KV cache are f16 — the seam's real producer→consumer dtype flow, and what the Vulkan
-/// `attn_kv` family reads (`qknormrope_attn_chain` above pins the same convention). The CPU
-/// interpreter converts them to f32 on load, so both backends see identical values.
+/// `attn_kv` family reads (`qknormrope_attn_chain` in `norm_rope.rs` pins the same convention). The
+/// CPU interpreter converts them to f32 on load, so both backends see identical values.
 #[test]
 fn attention_sinks_are_denominator_only() {
     let cpu = infr_cpu::CpuBackend::new();

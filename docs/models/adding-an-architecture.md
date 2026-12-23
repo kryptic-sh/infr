@@ -85,7 +85,7 @@ composing existing `Op`s. If the family genuinely needs a new one:
    its `io()` names **every** buffer the body reads — the CPU backend panics on
    a read the `io()` did not declare, which is the check that catches this.
 2. implement it in `infr-cpu` first;
-3. add a parity case to `crates/infr-llama/tests/seam_op_parity.rs`;
+3. add a parity case to `crates/infr-llama/tests/seam_op_parity/`;
 4. implement it in `infr-vulkan` and `infr-metal`, each verified against the CPU
    result through that same parity test.
 
@@ -115,7 +115,7 @@ In this order:
 1. **Logits vs llama.cpp** on a fixed prompt — build the reference
    (`ref/llama.cpp`) and compare top-k on the CPU backend. Disagreement here is
    an arch bug; every later check is noise until it passes.
-2. **CPU golden** — add a case to `crates/infr-llama/tests/cpu_backend.rs`. The
+2. **CPU golden** — add a case to `crates/infr-llama/tests/cpu_backend/`. The
    goldens render a plain prompt through the model's own template, generate
    greedily, and lock an FNV-1a of the output. The CPU goldens are **not**
    `#[ignore]`d — each self-skips when its GGUF is not in the HF cache — so they

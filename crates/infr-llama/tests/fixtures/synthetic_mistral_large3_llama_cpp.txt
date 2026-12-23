@@ -1,5 +1,5 @@
 # llama.cpp logits for the synthetic Mistral-Large-3-shaped deepseek2 model
-# (`mistral_large3_model` in synthetic_deepseek2.rs) at the last position of each prompt,
+# (`mistral_large3_model` in synthetic_deepseek2/mistral_large3.rs) at the last position of each prompt,
 # one per vocabulary id.
 # llama.cpp version: 556 (030ebb5), run on the CPU (`--device none`); `llama-debug --list-devices`:
 #   Available devices:

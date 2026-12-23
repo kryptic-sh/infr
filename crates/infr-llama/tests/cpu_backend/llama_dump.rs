@@ -34,7 +34,7 @@ fn read_llama_debug_dump(bin: &std::path::Path) -> (Vec<u32>, Vec<f32>) {
 }
 
 /// **The external oracle.** infr's CPU prefill against llama.cpp's, on the same GGUF, over the
-/// token ids llama.cpp itself produced — the only check in this file that scores infr against
+/// token ids llama.cpp itself produced — the only check in this test crate that scores infr against
 /// another implementation instead of against its own past output.
 ///
 /// Ignored by default, and self-skips even under `--include-ignored` unless BOTH

@@ -290,7 +290,7 @@ fn gpu_seam_matches_cpu_deepseek2() {
 // So these tests exercise the `deepseek2` path at 671B/61-layer/256-expert
 // scale, and they are the FIRST time group-limited routing (`n_expert_groups`) and the
 // `exp_probs_b` router bias run on a real file rather than the synthetic GGUFs of
-// `tests/synthetic_deepseek2.rs`.
+// `tests/synthetic_deepseek2/`.
 //
 // The file is 245 GB of Q2_K across five shards and the box has 60 GB of RAM, so every weight
 // streams from disk through the host pager on EVERY forward: one prefill costs minutes and one

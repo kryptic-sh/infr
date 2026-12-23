@@ -16,7 +16,8 @@ families). llama.cpp reports ~1.5-2× generation speedup.
 > stochastic spec-accept. On CPU and Vulkan it was token-identical to the
 > target-only greedy path before it was parked; Metal has the path, but its
 > identity was not recorded. Tests: `mtp_*` in
-> `crates/infr-llama/tests/cpu_backend.rs`. How the Metal path measured is in
+> `crates/infr-llama/tests/cpu_backend/mtp.rs`. How the Metal path measured is
+> in
 > [`backends/metal.md`](../backends/metal.md#mtp-multi-token-prediction-infr_mtp1).
 
 ## The head, exactly (qwen35: ONE MTP layer, `n_layer_nextn = 1`)

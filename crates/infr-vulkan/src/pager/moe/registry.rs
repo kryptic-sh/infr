@@ -6,20 +6,20 @@ use super::*;
 /// [`MoePagerSession`]'s per-tensor registration table and the per-pool expert counts derived from
 /// it. Pure bookkeeping — no device, no buffers — so the promotion path's register/take-back
 /// arithmetic is testable without a GPU (see `commit_promotion`).
-pub(crate) struct Registrations {
+pub(in crate::pager) struct Registrations {
     /// `buffer_identity(placeholder)` -> (role, pool index, this layer's expert source, its expert
     /// count — what `stage_role` checks a routed id against), for every PAGED `_exps` tensor. A
     /// non-paged layer's gate/up/down buffer is never registered here — the adapter's lookup
     /// simply misses and falls through to the ordinary resident-weight path.
-    pub(crate) sources: HashMap<usize, (Role, usize, ExpertSource, u32)>,
+    pub(in crate::pager) sources: HashMap<usize, (Role, usize, ExpertSource, u32)>,
     /// Per pool: how many experts are registered into it — the experts of every layer
     /// [`MoePagerSession::register`] placed there. A pool with a slot for each of them never
     /// displaces one block to admit another (see [`MoePagerSession::request_fills`]).
-    pub(crate) registered: Vec<usize>,
+    pub(in crate::pager) registered: Vec<usize>,
 }
 
 impl Registrations {
-    pub(crate) fn new(n_pools: usize) -> Self {
+    pub(in crate::pager) fn new(n_pools: usize) -> Self {
         Self {
             sources: HashMap::new(),
             registered: vec![0; n_pools],
@@ -28,7 +28,7 @@ impl Registrations {
 
     /// Record `buf_id` as `pool`'s, giving back the experts an earlier registration of the same
     /// tensor held.
-    pub(crate) fn insert(
+    pub(in crate::pager) fn insert(
         &mut self,
         buf_id: usize,
         role: Role,
@@ -47,7 +47,7 @@ impl Registrations {
     /// Take every role of one layer out together. All of them at once, because the adapter's
     /// paged check reads only the gate role: unregistering the gate alone would send the layer
     /// down the resident arm while `up`/`down` were still served by the pager.
-    pub(crate) fn unregister_layer(&mut self, buf_ids: &[usize]) {
+    pub(in crate::pager) fn unregister_layer(&mut self, buf_ids: &[usize]) {
         for &buf_id in buf_ids {
             if let Some((_, pool, _, n)) = self.sources.remove(&buf_id) {
                 self.registered[pool] -= n as usize;
@@ -58,7 +58,10 @@ impl Registrations {
     /// Every registered role of one layer, as `(buf_id, role, source, n_expert)`, in `buf_ids`
     /// order. A tensor named twice in `buf_ids` (a fused gate_up bank binds the same placeholder to
     /// `gate_exps` and `up_exps`) appears once: the session registered it once.
-    pub(crate) fn layer_banks(&self, buf_ids: &[usize]) -> Vec<(usize, Role, ExpertSource, usize)> {
+    pub(in crate::pager) fn layer_banks(
+        &self,
+        buf_ids: &[usize],
+    ) -> Vec<(usize, Role, ExpertSource, usize)> {
         let mut seen = std::collections::HashSet::new();
         buf_ids
             .iter()
@@ -138,7 +141,7 @@ impl WeightAliases {
 /// no alias is installed, and the layer stays registered and paged, so the run keeps working
 /// exactly as it did before the attempt. Split out of [`MoePagerSession`] (no device in its inputs)
 /// so that rule is testable without a GPU.
-pub(crate) fn commit_promotion(
+pub(in crate::pager) fn commit_promotion(
     aliases: &mut WeightAliases,
     regs: &mut Registrations,
     buf_ids: &[usize],

@@ -197,8 +197,8 @@ times the fixed multiple. S2 takes this change of rule to the owner and does not
 land until the owner confirms. The ruling's floor measurements stay as the
 expectations to compare with.
 
-**The code S2 adds**, named from `crates/infr-llama/src/tolerance/shadow.rs`,
-`offsets.rs` and `offsets.toml` as on `main` today:
+**The code S2 adds**, named from `crates/infr-llama/src/tolerance/shadow.rs` and
+`shadow/`, `offsets.rs` and `offsets.toml` as on `main` today:
 
 - A `ShadowClass` variant for the pq2_0m KV write beside `Kv8`, derived from the
   `PrecisionReport`'s `WriteKv` format. Today `ShadowClass::from_math_and_kv`
@@ -210,7 +210,8 @@ expectations to compare with.
   `kv_dtype` pair, its name string, its emulation: the write quantizes with the
   `kvquant` codec, from the K and V the emulated path produces). Its
   `[[inputs.profile]]` fingerprint and `[[entry]]` rows in `offsets.toml`, and
-  its `BUDGETS` rows in `offsets.rs`, come from measuring it on the cases below.
+  its `BUDGETS` rows in `offsets/budgets.rs`, come from measuring it on the
+  cases below.
 - The profile's attention input precision: a rotated K stays f32 up to the
   write; a rotated Q is rounded to f16 once, after the rotation (both as the
   branch does).

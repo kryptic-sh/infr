@@ -169,7 +169,7 @@ pub(crate) fn bda_weight_breaches(
     bda_gemv_needs_chunk(dtype, in_f, out_f, 0, bda_chunk_caps(vk))
 }
 
-/// The maximum output-row count of a `[out_f, in_f]` weight per addressing unit. See [`OutRowChunk`].
+/// The alignment, in output rows, of a chunk's start in a chunked dense GEMV. See [`OutRowChunk`].
 pub(super) const BDA_CHUNK_ROW_ALIGN: usize = 64;
 
 /// One contiguous run of output rows (weight rows / vocab logits) that a chunked dense GEMV

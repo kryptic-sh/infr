@@ -433,7 +433,7 @@ fn presence_inverted_knobs_have_the_right_polarity() {
             _ => continue,
         };
         assert_eq!(
-            defaults.get_path(key.path).as_deref(),
+            defaults.path_value(key.path).as_deref(),
             Some(unset_repr),
             "{} unset must leave `{}` at {unset_repr}",
             key.env,
@@ -442,7 +442,7 @@ fn presence_inverted_knobs_have_the_right_polarity() {
         for value in ["", "0", "1"] {
             let cfg = Config::load_from_layers(&[env_layer(&[(key.env, value)])]);
             assert_eq!(
-                cfg.get_path(key.path).as_deref(),
+                cfg.path_value(key.path).as_deref(),
                 Some(set_repr),
                 "{}={value:?} must set `{}` to {set_repr} — presence, not value",
                 key.env,
@@ -475,7 +475,7 @@ fn flag_knobs_have_the_right_polarity() {
             "true"
         };
         assert_eq!(
-            defaults.get_path(key.path).as_deref(),
+            defaults.path_value(key.path).as_deref(),
             Some(unset),
             "{} unset must leave `{}` at {unset}",
             key.env,
@@ -496,7 +496,7 @@ fn flag_knobs_have_the_right_polarity() {
             );
             let cfg = Config::load_from_layers(&[layer]);
             assert_eq!(
-                cfg.get_path(key.path).as_deref(),
+                cfg.path_value(key.path).as_deref(),
                 Some(want),
                 "{}={value:?} must set `{}` to {want}",
                 key.env,
@@ -2405,7 +2405,7 @@ fn positive_switches_take_both_values_from_every_layer() {
         ("kernels.vulkan.replay", "INFR_SEAM_REPLAY"),
         ("debug.barrier", "INFR_BARRIER"),
     ] {
-        let got = |layers: &[PartialConfig]| Config::load_from_layers(layers).get_path(path);
+        let got = |layers: &[PartialConfig]| Config::load_from_layers(layers).path_value(path);
         assert_eq!(got(&[]).as_deref(), Some("true"), "{path}: default");
         let (section, key) = path.rsplit_once('.').expect("a section and a key");
         for (on, digit) in [(false, "0"), (true, "1")] {

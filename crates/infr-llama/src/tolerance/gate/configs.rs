@@ -148,13 +148,15 @@ pub fn overridden(config: &GpuConfig, user: &EngineConfig) -> Vec<Overridden> {
         .into_iter()
         .filter(|path| path != TUNE_PATH)
         .filter_map(|path| {
-            let set = user.get_path(&path)?;
-            let after = ran.get_path(&path)?;
-            (Some(&set) != default.get_path(&path).as_ref() && after != set).then_some(Overridden {
-                path,
-                set,
-                ran: after,
-            })
+            let set = user.path_value(&path)?;
+            let after = ran.path_value(&path)?;
+            (Some(&set) != default.path_value(&path).as_ref() && after != set).then_some(
+                Overridden {
+                    path,
+                    set,
+                    ran: after,
+                },
+            )
         })
         .collect();
     let (set_tune, ran_tune) = (&user.kernels.vulkan.tune, &ran.kernels.vulkan.tune);

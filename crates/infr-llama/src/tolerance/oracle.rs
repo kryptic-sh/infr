@@ -932,7 +932,7 @@ impl<'a> Oracle<'a> {
         }
         k.push_str("config\n");
         for path in crate::EngineConfig::all_paths() {
-            match ec.get_path(&path) {
+            match ec.path_value(&path) {
                 Some(v) => {
                     let _ = writeln!(k, "{path}={v:?}");
                 }

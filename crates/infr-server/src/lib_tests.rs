@@ -25,7 +25,7 @@ pub(super) fn test_router() -> Router {
 // --- HTTP endpoint tests (no Engine required) ---------------------------
 
 #[tokio::test]
-async fn test_health_returns_200() {
+async fn health_returns_200() {
     let resp = test_router()
         .oneshot(
             Request::builder()
@@ -102,7 +102,7 @@ async fn health_turns_503_with_no_body_once_any_hosted_backend_is_poisoned() {
 }
 
 #[tokio::test]
-async fn test_models_returns_200_with_expected_shape() {
+async fn models_returns_200_with_expected_shape() {
     let resp = test_router()
         .oneshot(
             Request::builder()

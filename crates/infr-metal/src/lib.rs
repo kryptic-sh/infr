@@ -129,6 +129,11 @@ impl Drop for ProfileSuppression<'_> {
 pub struct MetalBackend {
     /// This backend's identity, stamped on every buffer it allocates.
     id: BackendId,
+    /// Held by each `Backend` entry point that reads or writes a buffer's contents (`upload`,
+    /// `download`, `execute`, `execute_chain`), from before its first access until the GPU work it
+    /// submitted has been waited for, so no two of them run at once. Taken only there, never
+    /// below them, and before any other lock of this backend.
+    access: std::sync::Mutex<()>,
     device: Device,
     queue: CommandQueue,
     pipelines: shaders::Pipelines,
@@ -261,6 +266,7 @@ impl MetalBackend {
         let pipelines = shaders::Pipelines::build(&device, &cfg)?;
         Ok(Self {
             id: BackendId::fresh(),
+            access: std::sync::Mutex::new(()),
             device,
             queue,
             pipelines,
@@ -287,6 +293,16 @@ impl MetalBackend {
     /// pipeline warmup and depth materialization do not contaminate measured forwards.
     pub fn suppress_profiling(&self) -> impl Drop + '_ {
         self.profile_gate.suppress()
+    }
+
+    /// Take the lock over the contents of this backend's buffers (see `access`).
+    fn lock_access(&self) -> std::sync::MutexGuard<'_, ()> {
+        // A holder that panicked left no GPU work running, which the SAFETY comments need: every
+        // commit is followed directly by its wait, with nothing between them that can panic. It
+        // may have left buffer contents part-way through a step, for the caller to discard.
+        self.access
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// `b` as a buffer of this backend, or an error for one of any other.
@@ -497,8 +513,10 @@ impl Backend for MetalBackend {
         if src.len() > b.len {
             return Err(be(format!("upload: src {} > buffer {}", src.len(), b.len)));
         }
+        let _access = self.lock_access();
         // SAFETY: `src` fits the buffer (checked above). No API hands out a slice into a
-        // buffer's memory, so `src` does not overlap it.
+        // buffer's memory, so `src` does not overlap it. The buffer is this backend's and the
+        // access lock is held, so nothing else reads or writes it meanwhile.
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), b.raw.contents() as *mut u8, src.len());
         }
@@ -514,8 +532,10 @@ impl Backend for MetalBackend {
                 b.len
             )));
         }
+        let _access = self.lock_access();
         // SAFETY: `dst` is no longer than the buffer (checked above), and it cannot be a view
-        // of the buffer's memory, as no API hands one out.
+        // of the buffer's memory, as no API hands one out. The buffer is this backend's and the
+        // access lock is held, so nothing writes it meanwhile.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 b.raw.contents() as *const u8,
@@ -545,6 +565,7 @@ impl Backend for MetalBackend {
 
     fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
         self.check_bindings(plan, bindings)?;
+        let _access = self.lock_access();
         self.execute_graph(plan, bindings)
     }
 
@@ -555,6 +576,7 @@ impl Backend for MetalBackend {
         n: usize,
     ) -> Result<Option<Vec<u32>>> {
         self.check_bindings(plan, bindings)?;
+        let _access = self.lock_access();
         self.execute_graph_chain(plan, bindings, n)
     }
 

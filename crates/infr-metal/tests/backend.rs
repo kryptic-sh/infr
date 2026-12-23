@@ -8,6 +8,8 @@ use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc};
 use infr_metal::MetalBackend;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Barrier;
 
 #[test]
 #[ignore = "requires a Metal GPU"]
@@ -86,4 +88,57 @@ fn a_buffer_of_another_metal_backend_is_refused() {
         let err = res.expect_err(what).to_string();
         assert!(err.contains("another MetalBackend"), "{what}: {err}");
     }
+}
+
+/// An upload and a download of one buffer on two threads run one after the other, so a download
+/// sees one upload whole.
+///
+/// Without the lock the two copies overlap: the buffer is large, the writer copies the whole time
+/// the reader is reading, and both start together.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn a_download_never_sees_half_an_upload() {
+    const DOWNLOADS: usize = 200;
+    let be = MetalBackend::new().expect("open metal backend");
+    let len = 1 << 25;
+    let buf = be.alloc(len, BufferUsage::Activations).expect("alloc");
+    // Built up front, so the writer spends its time uploading and not filling its source.
+    let patterns = [vec![1u8; len], vec![2u8; len]];
+    be.upload(buf.as_ref(), &patterns[0]).expect("upload");
+    let start = Barrier::new(2);
+    let done = AtomicBool::new(false);
+    let uploads = AtomicUsize::new(0);
+    let (mut torn, mut uploaded, mut downloaded) = (0, 0, Ok(()));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            start.wait();
+            for pattern in patterns.iter().cycle() {
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                be.upload(buf.as_ref(), pattern).expect("upload");
+                uploads.fetch_add(1, Ordering::Relaxed);
+                // The lock is not fair: let the reader take it.
+                std::thread::yield_now();
+            }
+        });
+        let mut back = vec![0u8; len];
+        start.wait();
+        let before = uploads.load(Ordering::Relaxed);
+        // Nothing here panics before `done` is set, or the writer would never stop.
+        for _ in 0..DOWNLOADS {
+            downloaded = be.download(buf.as_ref(), &mut back);
+            if downloaded.is_err() {
+                break;
+            }
+            if patterns.iter().all(|p| *p != back) {
+                torn += 1;
+            }
+        }
+        uploaded = uploads.load(Ordering::Relaxed) - before;
+        done.store(true, Ordering::Relaxed);
+    });
+    downloaded.expect("download");
+    assert_eq!(torn, 0, "downloads that held parts of two uploads");
+    assert!(uploaded > 0, "the writer never ran between the downloads");
 }

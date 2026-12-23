@@ -477,8 +477,9 @@ impl MetalBackend {
             // position again, advancing a recurrent state twice, so a missing tape returns the
             // one id instead (see `Backend::execute_chain`).
             self.execute_graph(plan, bindings)?;
-            // SAFETY: the step has completed, and every `MetalBuffer` holds at least four
-            // shared, page-aligned bytes (`alloc`).
+            // SAFETY: the step has completed, every `MetalBuffer` holds at least four shared,
+            // page-aligned bytes (`alloc`), and `execute_chain` holds `MetalBackend::access`,
+            // so nothing writes them meanwhile.
             ids.push(unsafe { *(sampled_buf.raw.contents() as *const u32) });
             let recorded = self
                 .replay
@@ -497,7 +498,7 @@ impl MetalBackend {
         }
         let advance = self.pipelines.get("advance_position_i32")?;
         // Compared again under the lock that is held while the tape runs: another thread's
-        // `execute` or `compile` on this backend may have replaced or dropped it since.
+        // `compile` on this backend, which does not take `access`, may have dropped it since.
         let guard = self.replay.lock().unwrap();
         let Some(tape) = guard.as_ref().filter(|t| t.fp == fp) else {
             // A decline is only free before a step has run (see above).

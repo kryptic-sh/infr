@@ -287,7 +287,8 @@ fn live_position(g: &infr_core::graph::Graph, bindings: &Bindings) -> Option<u32
         return None;
     }
     // SAFETY: a shared-storage buffer's contents are CPU-visible and page-aligned, and this one
-    // holds at least the four bytes read.
+    // holds at least the four bytes read. Only an entry point holding `MetalBackend::access` gets
+    // here, so nothing writes them meanwhile.
     let v = unsafe { *(buf.raw.contents() as *const i32) };
     u32::try_from(v).ok()
 }
@@ -508,7 +509,8 @@ impl MetalBackend {
                 self.ensure_host(r, g, id)?;
                 let src: &[u8] = bytemuck::cast_slice(&r.vals[i]);
                 // SAFETY: the copy is clamped to both lengths, and `src` is the host mirror,
-                // not a view of the buffer it is copied into.
+                // not a view of the buffer it is copied into. The entry point holds
+                // `MetalBackend::access`, so nothing else reads or writes that buffer.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         src.as_ptr(),

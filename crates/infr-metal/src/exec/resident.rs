@@ -248,7 +248,8 @@ impl MetalBackend {
             buf.length()
         );
         let mut out = vec![0f32; n];
-        // SAFETY: the buffer holds `n` f32s (asserted), shared and page-aligned.
+        // SAFETY: the buffer holds `n` f32s (asserted), shared and page-aligned. The executor's
+        // caller holds `MetalBackend::access`, and every GPU write to it has been waited for.
         unsafe {
             std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), n);
         }
@@ -492,7 +493,8 @@ impl MetalBackend {
             buf.len
         );
         let mut v = vec![0u8; len];
-        // SAFETY: the range is inside the buffer (asserted), and `v` is a new allocation.
+        // SAFETY: the range is inside the buffer (asserted), and `v` is a new allocation. The
+        // executor's caller holds `MetalBackend::access`, so nothing writes the buffer meanwhile.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 (buf.raw.contents() as *const u8).add(off),

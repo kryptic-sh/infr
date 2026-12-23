@@ -338,6 +338,7 @@ fn swiglu_clamp_ref(gate: f64, up: f64, limit: Option<f64>) -> f64 {
 
 mod attention;
 mod compress_pool;
+mod eb_sample;
 mod elementwise;
 mod hadamard;
 mod hyper_connect;

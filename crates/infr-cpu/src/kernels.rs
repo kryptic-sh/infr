@@ -312,5 +312,4 @@ mod tier_tests;
 mod bench;
 
 #[cfg(test)]
-#[path = "kernels/kernel_tests.rs"]
 mod kernel_tests;

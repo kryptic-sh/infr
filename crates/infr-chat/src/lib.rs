@@ -16,6 +16,7 @@ mod logprob;
 mod pyformat;
 mod pystr;
 mod pyvalue;
+mod reasoning;
 mod stream;
 mod template;
 mod tojson;
@@ -23,16 +24,14 @@ mod tool_schemas;
 mod tools;
 
 pub use logprob::{TokenLogprob, TokenLogprobAlt};
+pub use reasoning::{split_channels, split_reasoning, split_think};
 pub use stream::{prompt_prefills_think, ChatStream, Delta};
 pub use template::{
     render_chat_jinja, render_chat_oai, render_chat_oai_thinking, render_chat_user,
     render_template, thinking_enabled, TemplateError,
 };
 pub use tool_schemas::{ParamTypes, ToolSchemas};
-pub use tools::{
-    parse_any_tool_calls, parse_hermes_tool_calls, parse_tool_calls, split_channels,
-    split_reasoning, split_think, ToolCall,
-};
+pub use tools::{parse_any_tool_calls, parse_hermes_tool_calls, parse_tool_calls, ToolCall};
 
 /// One chat message (OpenAI-shaped; tool fields preserved for the agentic round-trip).
 #[derive(Clone, Debug, Default)]

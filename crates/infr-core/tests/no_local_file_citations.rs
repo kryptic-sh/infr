@@ -68,7 +68,7 @@ const EXEMPTIONS: &[Exemption] = &[
         "the rule itself, naming a place that must not be cited",
     ),
     exempt(
-        "crates/infr-chat/src/tools.rs",
+        "crates/infr-chat/src/tools_tests.rs",
         "/tmp/x.txt",
         "tool-call argument in parser test data",
     ),

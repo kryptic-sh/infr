@@ -660,7 +660,7 @@ impl MetalBackend {
                     .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= vnsg as u64 * 32)
             });
         let kern = if vq8 {
-            vq8_kern.unwrap()
+            vq8_kern.expect("the q8 vector route checked its pipeline")
         } else {
             "attention_q8kv"
         };
@@ -875,9 +875,11 @@ impl MetalBackend {
         let kern = match (choice, f16) {
             (K::Flash2C128, _) => "attnflash2_c128_f16kv_hd128",
             // The selection only names these where the head size has an instantiation.
-            (K::Flash2, _) => standard_flash2_kern.unwrap(),
+            (K::Flash2, _) => {
+                standard_flash2_kern.expect("Flash2 is chosen only for a named pipeline")
+            }
             (K::Flash, _) => "attnflash_f16kv",
-            (K::Vec, _) => vec_kern.unwrap(),
+            (K::Vec, _) => vec_kern.expect("Vec is chosen only for a named pipeline"),
             (K::Split32, true) => "attnsplit32_f16kv",
             (K::Split, true) => "attnsplit_f16kv",
             (K::Plain, true) => "attention_f16kv",

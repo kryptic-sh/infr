@@ -482,7 +482,11 @@ impl MetalBackend {
             p.extend_from_slice(&(row0 as u32).to_ne_bytes());
             p
         };
-        let pso = self.pipelines.get(moe_expert_kerns(gdt).unwrap().0)?;
+        let pso = self.pipelines.get(
+            moe_expert_kerns(gdt)
+                .expect("the device path's gate checked")
+                .0,
+        )?;
         self.encode_tg_w(
             r,
             &pso,
@@ -499,7 +503,11 @@ impl MetalBackend {
             cr * n_used * (nffx / 2) * 32,
             32,
         );
-        let pso = self.pipelines.get(moe_expert_kerns(udt).unwrap().0)?;
+        let pso = self.pipelines.get(
+            moe_expert_kerns(udt)
+                .expect("the device path's gate checked")
+                .0,
+        )?;
         self.encode_tg_w(
             r,
             &pso,
@@ -534,7 +542,11 @@ impl MetalBackend {
             &p,
             cr * n_used * nffx,
         );
-        let pso = self.pipelines.get(moe_expert_kerns(ddt).unwrap().1)?;
+        let pso = self.pipelines.get(
+            moe_expert_kerns(ddt)
+                .expect("the device path's gate checked")
+                .1,
+        )?;
         self.encode_tg_w(
             r,
             &pso,
@@ -600,7 +612,7 @@ impl MetalBackend {
         // Router (host, mirroring the CPU reference). Structurally the same top-k selection,
         // but the logits use a naive f32 sum here vs the CPU's 8-accumulator dot, so the
         // summation order differs — top-k can pick differently on a near-tie logit.
-        let rw = self.weight_host(router, g, bindings);
+        let rw = self.weight_host(router, g, bindings)?;
         // Per-expert stacked-weight byte-slice sizes (each expert = an equal slice). Fused:
         // `gate_exps` holds BOTH roles ([ne, 2*nffx, n_expert]); `up_exps` is the SAME
         // handle (unused below).
@@ -618,14 +630,18 @@ impl MetalBackend {
             let s = Self::tensor_len(b, g.desc(up_exps)) / n_expert;
             (Some(b), dt, s)
         };
-        let dscale = down_scale.map(|id| self.weight_host(id, g, bindings));
+        let dscale = down_scale
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
         let hash_ids: Option<Vec<f32>> = expert_ids
             .map(|id| {
                 self.ensure_host(r, g, id)?;
                 Ok::<_, Error>(r.vals[id.0 as usize].clone())
             })
             .transpose()?;
-        let bias = exp_probs_b.map(|id| self.weight_host(id, g, bindings));
+        let bias = exp_probs_b
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
         let mut out = vec![0f32; rows * ne];
         for (row, orow) in out.chunks_mut(ne).enumerate() {
             let xr = &xs[row * ne..row * ne + ne];
@@ -677,13 +693,13 @@ impl MetalBackend {
             for &e in &idx {
                 // Dequant only this expert's slices, then matvec on the GPU.
                 let (gate, up) = if fused_gate_up {
-                    let full = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt);
+                    let full = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)?;
                     let full = self.gpu_matvec(xr, &full, ne, 2 * nffx)?;
                     (full[..nffx].to_vec(), full[nffx..].to_vec())
                 } else {
                     let ubuf = ubuf.as_ref().expect("split gate/up: up_exps missing");
-                    let gw = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt);
-                    let uw = bytes_to_f32(&Self::read_bytes_range(ubuf, e * ust, ust), udt);
+                    let gw = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)?;
+                    let uw = bytes_to_f32(&Self::read_bytes_range(ubuf, e * ust, ust), udt)?;
                     (
                         self.gpu_matvec(xr, &gw, ne, nffx)?,
                         self.gpu_matvec(xr, &uw, ne, nffx)?,
@@ -695,7 +711,7 @@ impl MetalBackend {
                         Some(l) => act_fn(act, gate[i].min(l)) * up[i].clamp(-l, l),
                     })
                     .collect();
-                let dw = bytes_to_f32(&Self::read_bytes_range(dbuf, e * dsz, dsz), ddt);
+                let dw = bytes_to_f32(&Self::read_bytes_range(dbuf, e * dsz, dsz), ddt)?;
                 let mut y = self.gpu_matvec(&actv, &dw, nffx, ne)?;
                 if let Some(ds) = &dscale {
                     let s = ds[e];

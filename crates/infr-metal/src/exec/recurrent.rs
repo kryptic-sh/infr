@@ -122,7 +122,7 @@ impl MetalBackend {
         self.ensure_host(r, g, x)?;
         self.ensure_host(r, g, state)?;
         let xs = r.vals[x.0 as usize].clone(); // [rows, channels]
-        let ws = self.weight_host(weight, g, bindings); // [channels, kernel]
+        let ws = self.weight_host(weight, g, bindings)?; // [channels, kernel]
         let st = &mut r.vals[state.0 as usize]; // [(kernel-1), channels], oldest first
         let out = host_causal_conv(&xs, &ws, st, rr, cc, kk, true);
         r.vals[dst.0 as usize] = out;
@@ -202,7 +202,7 @@ impl MetalBackend {
                 row[i % cc] * row[2 * cc + i % cc]
             })
             .collect();
-        let ws = self.weight_host(weight, g, bindings);
+        let ws = self.weight_host(weight, g, bindings)?;
         let st = &mut r.vals[state.0 as usize];
         let mut out = host_causal_conv(&bxs, &ws, st, rr, cc, kk, false);
         for (i, o) in out.iter_mut().enumerate() {
@@ -397,8 +397,8 @@ impl MetalBackend {
         let vf = r.vals[v.0 as usize].clone(); // [rows, nv*vd]
         let bf = r.vals[b.0 as usize].clone(); // [rows, nv]
         let af = r.vals[a.0 as usize].clone();
-        let acoef = self.weight_host(a_coef, g, bindings);
-        let dtb = self.weight_host(dt_bias, g, bindings);
+        let acoef = self.weight_host(a_coef, g, bindings)?;
+        let dtb = self.weight_host(dt_bias, g, bindings)?;
         let st = &mut r.vals[state.0 as usize]; // [nv, kd, vd]
         let mut out = vec![0f32; rr * nv * vd];
         let qscale = 1.0 / (kd as f32).sqrt();

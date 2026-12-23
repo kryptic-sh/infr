@@ -447,7 +447,10 @@ impl MetalBackend {
                     _ => None,
                 })
                 .expect("replay_shape checked QkNormRope/Rope");
-            r.posbuf = Some(metal_buf(bindings.get(positions).unwrap()).raw.clone());
+            let buf = bindings
+                .get(positions)
+                .expect("replay_shape checked bindings");
+            r.posbuf = Some(metal_buf(buf).raw.clone());
         }
         // Per-kind working-store setup, classified by the shared `infr_core::exec::Provision` (the
         // cpu interpreter makes the identical calls) — the one Metal-specific arm is the recording
@@ -460,7 +463,7 @@ impl MetalBackend {
                 Provision::Load => {
                     let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Input"));
                     let bytes = Self::read_tensor(buf, &decl.desc);
-                    r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype);
+                    r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype)?;
                 }
                 // A Weight (dequantized at its use site) or an in-place KV Input.
                 Provision::Skip => {}
@@ -501,8 +504,8 @@ impl MetalBackend {
         // writes_back`, the same set the cpu backend copies back.
         for id in infr_core::exec::write_back_targets(g) {
             let i = id.0 as usize;
-            if bindings.get(id).is_some() {
-                let b = metal_buf(bindings.get(id).unwrap());
+            if let Some(bound) = bindings.get(id) {
+                let b = metal_buf(bound);
                 // Direct-bound (recording): the GPU already wrote the bound buffer — nothing to
                 // copy, the trailing flush below makes it visible.
                 if matches!(&r.dev[i], Some(d) if d.contents() == b.raw.contents()) {

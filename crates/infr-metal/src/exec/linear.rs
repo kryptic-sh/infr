@@ -660,7 +660,11 @@ impl MetalBackend {
                         .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= 128)
                 });
             if ks {
-                (ks_kern.unwrap(), groups * 128, 128)
+                (
+                    ks_kern.expect("checked by the condition"),
+                    groups * 128,
+                    128,
+                )
             } else {
                 (qw.kern, groups * 32, 32)
             }

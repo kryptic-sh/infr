@@ -172,7 +172,7 @@ impl MetalBackend {
             if r.cb.is_none() {
                 r.cb = Some(self.queue.new_command_buffer().to_owned());
             }
-            let cb = r.cb.as_ref().unwrap();
+            let cb = r.cb.as_ref().expect("opened just above");
             // Counter profiling: every encoder carries a stage-boundary timestamp pair, so each
             // op's GPU time is measured IN CONTEXT (the batch still commits once). The walk ends
             // the encoder between ops; everything an op encodes lands in its encoder(s).
@@ -191,7 +191,10 @@ impl MetalBackend {
                 match r.csb.as_ref() {
                     Some(csb) if r.csb_idx + 2 <= CSB_CAPACITY => {
                         let desc = metal::ComputePassDescriptor::new();
-                        let att = desc.sample_buffer_attachments().object_at(0).unwrap();
+                        let att = desc
+                            .sample_buffer_attachments()
+                            .object_at(0)
+                            .expect("a pass descriptor has a fixed array of attachments");
                         att.set_sample_buffer(csb);
                         att.set_start_of_encoder_sample_index(r.csb_idx);
                         att.set_end_of_encoder_sample_index(r.csb_idx + 1);
@@ -205,7 +208,7 @@ impl MetalBackend {
                 cb.new_compute_command_encoder().to_owned()
             });
         }
-        let enc = r.enc.as_ref().unwrap();
+        let enc = r.enc.as_ref().expect("opened just above");
         self.note_dispatch(pso, DispatchVia::Encode);
         enc.set_compute_pipeline_state(pso);
         for (i, (b, off)) in bufs.iter().enumerate() {

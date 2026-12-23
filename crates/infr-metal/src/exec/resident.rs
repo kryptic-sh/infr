@@ -174,10 +174,10 @@ pub(super) struct Resident {
 
 /// Reinterpret raw buffer bytes as `f32` per `dtype` (dequantizing quant/f16/bf16, widening integer
 /// tensors). The host-side "read a tensor's value", matching `infr-cpu`'s `bytes_to_f32`.
-pub(super) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
+pub(super) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Result<Vec<f32>> {
     // Decoded per element, never cast: a weight slice of the GGUF mapping is only as aligned as the
     // file's `general.alignment`, which may be below 4.
-    match dtype {
+    Ok(match dtype {
         DType::I32 => bytes
             .as_chunks::<4>()
             .0
@@ -191,8 +191,8 @@ pub(super) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
             .map(|&c| u32::from_le_bytes(c) as f32)
             .collect(),
         // F32 / F16 / Bf16 / quants: the shared host dequant.
-        other => dequant_block(other, bytes).expect("metal backend: host dequant"),
-    }
+        other => dequant_block(other, bytes)?,
+    })
 }
 
 impl MetalBackend {
@@ -251,7 +251,7 @@ impl MetalBackend {
             r.dev[i] = Some(Arc::new(self.f32_buf(&r.vals[i])?));
             r.loc[i] = Loc::Device;
         }
-        Ok(r.dev[i].clone().unwrap())
+        Ok(r.dev[i].clone().expect("filled just above"))
     }
 
     /// Get (or allocate) the persistent device output buffer for a tensor, sized for `n` f32s.
@@ -266,7 +266,7 @@ impl MetalBackend {
         if !big_enough {
             r.dev[i] = Some(Arc::new(self.zeros_buf(n)?));
         }
-        Ok(r.dev[i].clone().unwrap())
+        Ok(r.dev[i].clone().expect("filled just above"))
     }
 
     /// Ensure a tensor's value is in the host mirror `vals`, flushing the batch and downloading from
@@ -281,7 +281,10 @@ impl MetalBackend {
         if r.loc[i] == Loc::Device {
             self.flush(r)?;
             let n = g.desc(id).numel();
-            r.vals[i] = Self::read_f32(r.dev[i].as_ref().unwrap(), n);
+            let dev = r.dev[i]
+                .as_ref()
+                .expect("a Device value has a device buffer");
+            r.vals[i] = Self::read_f32(dev, n);
             r.loc[i] = Loc::Host;
         }
         Ok(())
@@ -337,7 +340,7 @@ impl MetalBackend {
             )));
         }
         let bytes = Self::read_tensor(buf, g.desc(id));
-        let f = bytes_to_f32(&bytes, dt);
+        let f = bytes_to_f32(&bytes, dt)?;
         let w = Arc::new(self.f32_buf(&f)?);
         self.weight_cache.lock().unwrap().insert(key, w.clone());
         Ok(w)
@@ -395,8 +398,7 @@ impl MetalBackend {
             return Ok(w);
         }
         let bytes = Self::read_tensor(buf, g.desc(id));
-        let f = infr_gguf::dequant::dequant_factored(g.desc(id).dtype, &bytes)
-            .expect("infr-metal: dequant_factored on an unsupported (non-affine) dtype");
+        let f = infr_gguf::dequant::dequant_factored(g.desc(id).dtype, &bytes)?;
         let maxcode = f.codes.iter().copied().max().unwrap_or(0);
         let (kern, codes_bytes): (&'static str, Vec<u8>) = if maxcode < 16 {
             // two codes per byte, low nibble first
@@ -484,7 +486,7 @@ impl MetalBackend {
         id: TensorId,
         g: &infr_core::graph::Graph,
         bindings: &Bindings,
-    ) -> Vec<f32> {
+    ) -> Result<Vec<f32>> {
         let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Weight"));
         let desc = g.desc(id);
         bytes_to_f32(&Self::read_tensor(buf, desc), desc.dtype)

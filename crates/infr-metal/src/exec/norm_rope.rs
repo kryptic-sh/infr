@@ -114,7 +114,7 @@ impl MetalBackend {
         // Metal fallback: read post_norm weight from host, compute on host values.
         self.ensure_host(r, g, x)?;
         self.ensure_host(r, g, dst)?;
-        let w = self.weight_host(weight, g, bindings);
+        let w = self.weight_host(weight, g, bindings)?;
         let xs = &r.vals[x.0 as usize];
         let mut ds = r.vals[dst.0 as usize].clone();
         let (rows, dim) = (rows as usize, dim as usize);

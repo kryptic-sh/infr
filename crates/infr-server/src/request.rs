@@ -366,31 +366,7 @@ impl GenParams {
             Some(n) => return Err(unsupported("n", &format!("returning {n} choices"))),
         }
         let logprobs = req.logprobs.unwrap_or(false);
-        // llama.cpp's default when `logprobs` is true and `top_logprobs` is absent; an explicit 0
-        // asks for the chosen token's probability and no alternatives.
-        let top_logprobs = match whole_number("top_logprobs", req.top_logprobs.as_ref())? {
-            None if logprobs => MAX_TOP_LOGPROBS,
-            None | Some(0) => 0,
-            Some(k) if k < 0 => {
-                return Err(ParamError {
-                    param: "top_logprobs",
-                    message: format!("top_logprobs must be >= 0, got {k}"),
-                })
-            }
-            Some(k) if k > MAX_TOP_LOGPROBS as i64 => {
-                return Err(ParamError {
-                    param: "top_logprobs",
-                    message: format!("top_logprobs must be at most {MAX_TOP_LOGPROBS}, got {k}"),
-                })
-            }
-            Some(k) => k as usize,
-        };
-        if top_logprobs > 0 && !logprobs {
-            return Err(ParamError {
-                param: "top_logprobs",
-                message: "top_logprobs requires logprobs to be set to true".into(),
-            });
-        }
+        let top_logprobs = parse_top_logprobs(req.top_logprobs.as_ref(), logprobs)?;
 
         let rng = |param: &'static str,
                    v: Option<f32>,
@@ -406,59 +382,9 @@ impl GenParams {
             }
         };
 
-        let top_k = match req.top_k {
-            // 0 = "no top-k" in llama.cpp; negative is meaningless.
-            Some(k) if k < 0 => {
-                return Err(ParamError {
-                    param: "top_k",
-                    message: format!("top_k must be >= 0, got {k}"),
-                })
-            }
-            Some(k) => match i32::try_from(k).ok().and_then(|v| usize::try_from(v).ok()) {
-                Some(v) => Some(v),
-                None => {
-                    return Err(ParamError {
-                        param: "top_k",
-                        message: format!("top_k must be at most {}, got {k}", i32::MAX),
-                    })
-                }
-            },
-            None => None,
-        };
+        let top_k = parse_top_k(req.top_k)?;
 
-        let stop = match &req.stop {
-            None | Some(serde_json::Value::Null) => Vec::new(),
-            Some(serde_json::Value::String(s)) => vec![s.clone()],
-            Some(serde_json::Value::Array(a)) => {
-                let mut v = Vec::with_capacity(a.len());
-                for item in a {
-                    match item.as_str() {
-                        Some(s) => v.push(s.to_string()),
-                        None => {
-                            return Err(ParamError {
-                                param: "stop",
-                                message: "stop must be a string or an array of strings".into(),
-                            })
-                        }
-                    }
-                }
-                v
-            }
-            Some(_) => {
-                return Err(ParamError {
-                    param: "stop",
-                    message: "stop must be a string or an array of strings".into(),
-                })
-            }
-        };
-        if stop.len() > 4 {
-            return Err(ParamError {
-                param: "stop",
-                message: format!("at most 4 stop sequences are supported, got {}", stop.len()),
-            });
-        }
-        // An empty stop string would match at every position — drop it rather than dead-stop.
-        let stop: Vec<String> = stop.into_iter().filter(|s| !s.is_empty()).collect();
+        let stop = parse_stop(req.stop.as_ref())?;
 
         if let Some(p) = req.repeat_penalty {
             if !p.is_finite() || p <= 0.0 || !(1.0_f32 / p).is_finite() {
@@ -471,22 +397,7 @@ impl GenParams {
             }
         }
 
-        let repeat_last_n = match whole_number("repeat_last_n", req.repeat_last_n.as_ref())? {
-            None => None,
-            Some(k) if k < 0 => {
-                return Err(ParamError {
-                    param: "repeat_last_n",
-                    message: format!("repeat_last_n must be >= 0, got {k}"),
-                })
-            }
-            Some(k) if k > MAX_REPEAT_LAST_N as i64 => {
-                return Err(ParamError {
-                    param: "repeat_last_n",
-                    message: format!("repeat_last_n must be at most {MAX_REPEAT_LAST_N}, got {k}"),
-                })
-            }
-            Some(k) => Some(k as usize),
-        };
+        let repeat_last_n = parse_repeat_last_n(req.repeat_last_n.as_ref())?;
 
         let logit_bias = parse_logit_bias(req.logit_bias.as_ref())?;
 
@@ -531,6 +442,116 @@ impl GenParams {
             None => Ok(()),
         }
     }
+}
+
+/// `top_logprobs`, 0 when the request asks for no alternatives. It needs `logprobs`.
+fn parse_top_logprobs(v: Option<&serde_json::Value>, logprobs: bool) -> Result<usize, ParamError> {
+    // llama.cpp's default when `logprobs` is true and `top_logprobs` is absent; an explicit 0
+    // asks for the chosen token's probability and no alternatives.
+    let top_logprobs = match whole_number("top_logprobs", v)? {
+        None if logprobs => MAX_TOP_LOGPROBS,
+        None | Some(0) => 0,
+        Some(k) if k < 0 => {
+            return Err(ParamError {
+                param: "top_logprobs",
+                message: format!("top_logprobs must be >= 0, got {k}"),
+            })
+        }
+        Some(k) if k > MAX_TOP_LOGPROBS as i64 => {
+            return Err(ParamError {
+                param: "top_logprobs",
+                message: format!("top_logprobs must be at most {MAX_TOP_LOGPROBS}, got {k}"),
+            })
+        }
+        Some(k) => k as usize,
+    };
+    if top_logprobs > 0 && !logprobs {
+        return Err(ParamError {
+            param: "top_logprobs",
+            message: "top_logprobs requires logprobs to be set to true".into(),
+        });
+    }
+    Ok(top_logprobs)
+}
+
+/// `top_k`: absent, or a count that fits llama.cpp's signed 32-bit integer.
+fn parse_top_k(top_k: Option<i64>) -> Result<Option<usize>, ParamError> {
+    Ok(match top_k {
+        // 0 = "no top-k" in llama.cpp; negative is meaningless.
+        Some(k) if k < 0 => {
+            return Err(ParamError {
+                param: "top_k",
+                message: format!("top_k must be >= 0, got {k}"),
+            })
+        }
+        Some(k) => match i32::try_from(k).ok().and_then(|v| usize::try_from(v).ok()) {
+            Some(v) => Some(v),
+            None => {
+                return Err(ParamError {
+                    param: "top_k",
+                    message: format!("top_k must be at most {}, got {k}", i32::MAX),
+                })
+            }
+        },
+        None => None,
+    })
+}
+
+/// `stop` as a list: a string or an array of strings, empty ones dropped.
+fn parse_stop(v: Option<&serde_json::Value>) -> Result<Vec<String>, ParamError> {
+    let stop = match v {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::String(s)) => vec![s.clone()],
+        Some(serde_json::Value::Array(a)) => {
+            let mut v = Vec::with_capacity(a.len());
+            for item in a {
+                match item.as_str() {
+                    Some(s) => v.push(s.to_string()),
+                    None => {
+                        return Err(ParamError {
+                            param: "stop",
+                            message: "stop must be a string or an array of strings".into(),
+                        })
+                    }
+                }
+            }
+            v
+        }
+        Some(_) => {
+            return Err(ParamError {
+                param: "stop",
+                message: "stop must be a string or an array of strings".into(),
+            })
+        }
+    };
+    if stop.len() > 4 {
+        return Err(ParamError {
+            param: "stop",
+            message: format!("at most 4 stop sequences are supported, got {}", stop.len()),
+        });
+    }
+    // An empty stop string would match at every position — drop it rather than dead-stop.
+    Ok(stop.into_iter().filter(|s| !s.is_empty()).collect())
+}
+
+/// `repeat_last_n`: absent, or a window that fits llama.cpp's.
+fn parse_repeat_last_n(v: Option<&serde_json::Value>) -> Result<Option<usize>, ParamError> {
+    Ok(match whole_number("repeat_last_n", v)? {
+        None => None,
+        Some(k) if k < 0 => {
+            return Err(ParamError {
+                param: "repeat_last_n",
+                message: format!("repeat_last_n must be >= 0, got {k}"),
+            })
+        }
+        Some(k) if k > MAX_REPEAT_LAST_N as i64 => {
+            return Err(ParamError {
+                param: "repeat_last_n",
+                message: format!("repeat_last_n must be at most {MAX_REPEAT_LAST_N}, got {k}"),
+            })
+        }
+        Some(k) => Some(k as usize),
+    })
 }
 
 /// An integer count field (`n`, `top_logprobs`, `repeat_last_n`): absent or `null` is `None`,

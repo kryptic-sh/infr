@@ -3,7 +3,7 @@
 //! A kernel test that only compares outputs cannot tell the kernel it names from the fallback the
 //! executor takes when a pipeline allows fewer threads than the kernel needs
 //! (`max_total_threads_per_threadgroup`), so a green run may never have run the kernel. This log
-//! closes that: every dispatch site in `exec.rs` records the kernel's name through
+//! closes that: every dispatch site in the executor records the kernel's name through
 //! [`MetalBackend::note_dispatch`], and the tests read it back.
 //!
 //! The log is OFF until [`MetalBackend::observe_dispatches`] turns it on, so decode pays one

@@ -107,9 +107,9 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
     }
     assert!(
         bases > 20,
-        "the `kset!` scrape of exec.rs looks broken: only {bases} bases found"
+        "the `kset!` scrape of the executor looks broken: only {bases} bases found"
     );
-    // The split-k GEMV variants: every `linear_*_ks` literal in exec.rs.
+    // The split-k GEMV variants: every `linear_*_ks` literal in the executor.
     let mut ks = 0;
     for lit in exec.split('"').skip(1).step_by(2) {
         if lit.starts_with("linear_")
@@ -124,7 +124,7 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
     }
     assert!(
         ks > 3,
-        "the `_ks` scrape of exec.rs looks broken: only {ks} found"
+        "the `_ks` scrape of the executor looks broken: only {ks} found"
     );
 
     kernels.sort();
@@ -139,7 +139,7 @@ fn the_kernel_list_covers_every_cap_read_site() {
         .count();
     assert_eq!(
         cap_sites, CAP_READ_SITES,
-        "exec.rs reads a pipeline's thread cap {cap_sites} times, this test expects \
+        "the executor reads a pipeline's thread cap {cap_sites} times, this test expects \
          {CAP_READ_SITES}: list the kernel behind any new read in `cap_checked_kernels`, then \
          update `CAP_READ_SITES`"
     );
@@ -162,7 +162,7 @@ fn every_pipeline_binding_site_records_its_kernel_name() {
     assert_eq!(
         sites.len(),
         DISPATCH_SITES,
-        "exec.rs binds a pipeline {} times, this test expects {DISPATCH_SITES}",
+        "the executor binds a pipeline {} times, this test expects {DISPATCH_SITES}",
         sites.len()
     );
     for i in sites {
@@ -171,7 +171,7 @@ fn every_pipeline_binding_site_records_its_kernel_name() {
             .any(|l| l.contains("self.note_dispatch("));
         assert!(
             recorded,
-            "exec.rs line {}: `{}` is not preceded by `self.note_dispatch(`",
+            "executor source line {}: `{}` is not preceded by `self.note_dispatch(`",
             i + 1,
             lines[i].trim()
         );

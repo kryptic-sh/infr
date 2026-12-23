@@ -222,7 +222,7 @@ impl Pipelines {
     /// cost a cold start, never a run.
     ///
     /// Looking a pipeline up is not dispatching it: this records nothing. The dispatch sites in
-    /// `exec.rs` record the name when they encode it.
+    /// the executor record the name when they encode it.
     pub fn get(&self, name: &'static str) -> Result<Pso> {
         if let Some(state) = self.cache.lock().unwrap().get(name) {
             return Ok(Pso {

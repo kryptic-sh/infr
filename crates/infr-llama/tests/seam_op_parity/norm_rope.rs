@@ -107,7 +107,7 @@ fn qknormrope_parity_qwen35_dims() {
         maxerr(&c, &v)
     );
     // NOTE: qk_norm_rope writes f16 into `dst`; declaring `dst` f32 above reads f16-packed bytes as
-    // f32 → nominal max_err is huge (expected). The DECISIVE test is `qknormrope_attn_chain` below,
+    // f32 → nominal max_err is huge (expected). The DECISIVE test is `attention_reads_the_f16_q_that_qk_norm_rope_writes` below,
     // which chains QkNormRope→Attention exactly as the seam does (f16 producer→consumer, f32 out).
     let _ = (nan, c, v);
 }
@@ -118,7 +118,7 @@ fn qknormrope_parity_qwen35_dims() {
 /// comparison.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn qknormrope_attn_chain() {
+fn attention_reads_the_f16_q_that_qk_norm_rope_writes() {
     let Some(vk) = gpu() else {
         return;
     };

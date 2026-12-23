@@ -558,7 +558,7 @@ fn gr_check(name: &str, src: &[f32], idx: &[i32], dst_len: usize, gathers: &[GrP
 /// The identity gather returns its source, and a permutation permutes it — the identity checked
 /// against the source directly as well as against the reference.
 #[test]
-fn gather_rows_identity_and_permutation() {
+fn gather_rows_returns_and_permutes_its_source() {
     let (rows, n) = (6usize, 5usize);
     let src = gr_src(rows, n);
     let ident: Vec<i32> = (0..rows as i32).collect();
@@ -586,7 +586,7 @@ fn gather_rows_negative_index_fills() {
 
 /// A column window of a wider source row: `n` columns from `src_col`.
 #[test]
-fn gather_rows_source_column_offset() {
+fn gather_rows_reads_a_column_window_of_a_wider_row() {
     let src = gr_src(5, 10);
     let p = GrParams {
         src_stride: 10,
@@ -641,7 +641,7 @@ fn gather_rows_overlap_halves_into_one_destination() {
 /// The HCA layout at its real window: every block reads its own `DSV4_HCA_RATIO` rows in index
 /// order, enough output elements that the Vulkan dispatch spans many workgroups.
 #[test]
-fn gather_rows_hca_layout() {
+fn gather_rows_reads_each_hca_window_in_index_order() {
     let (blocks, window, d) = (2usize, 128usize, 5usize);
     let src_rows = window + 40;
     let src = gr_src(src_rows, d);
@@ -660,7 +660,7 @@ fn gather_rows_hca_layout() {
 /// An index past the source's rows: the CPU refuses it, and the Vulkan kernel, which cannot see
 /// index values when the host records it, writes the fill instead of reading past the buffer.
 #[test]
-fn gather_rows_out_of_range_index() {
+fn gather_rows_never_reads_past_its_source() {
     let src = gr_src(3, 2);
     let idx = [0, 3];
     let p = GrParams {

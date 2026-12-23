@@ -426,7 +426,7 @@ fn attn_kv_turbo4_parity() {
 /// K=V row (`build_attn_mha(q, k_all, k_all, …)`). The Metal run must match the CPU oracle on the
 /// same aliased graph, and must equal its own two-cache run bit for bit, since the bytes read are
 /// the same. The sinks build is the family V4 takes; `infr-llama`'s
-/// `attention_one_cache_as_k_and_v` covers the other tiers on CPU and Vulkan.
+/// `attention_reads_one_cache_as_both_k_and_v` covers the other tiers on CPU and Vulkan.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn attention_one_cache_as_k_and_v_parity() {

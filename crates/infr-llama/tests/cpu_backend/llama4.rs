@@ -20,7 +20,7 @@ fn llama4_scout() -> Option<PathBuf> {
 /// llama4 config parses as expected (MoE present, top-1, plain shared expert, iRoPE + L2-norm on).
 #[test]
 #[ignore = "needs Llama-4-Scout in the HF cache"]
-fn cpu_llama4_config() {
+fn cpu_llama4_config_carries_its_moe_and_rope_options() {
     let path = need_model!(llama4_scout(), "Llama-4-Scout");
     let model = model_default(&path);
     let cfg = model.config();

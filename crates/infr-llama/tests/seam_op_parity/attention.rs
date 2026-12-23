@@ -10,7 +10,7 @@ use super::*;
 /// is the in-buffer KV write→read handshake (barrier) or the fused K path at batched rows.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn qwen35_attn_core_writekv() {
+fn qwen35_attention_reads_the_kv_rows_its_own_graph_writes() {
     let Some(vk) = gpu() else {
         return;
     };
@@ -224,7 +224,7 @@ fn attention_sinks_ref(
 ///   by `scale`.
 ///
 /// q and the KV cache are f16 — the seam's real producer→consumer dtype flow, and what the Vulkan
-/// `attn_kv` family reads (`qknormrope_attn_chain` in `norm_rope.rs` pins the same convention). The
+/// `attn_kv` family reads (`attention_reads_the_f16_q_that_qk_norm_rope_writes` in `norm_rope.rs` pins the same convention). The
 /// CPU interpreter converts them to f32 on load, so both backends see identical values.
 #[test]
 fn attention_sinks_are_denominator_only() {
@@ -1042,7 +1042,7 @@ fn attention_key_bias_indexed_by_key_position_not_ring_row() {
 
 // ── One cache as both K and V (deepseek4's `build_attn_mha(q, k_all, k_all, …)`) ──────────────
 
-/// One `Op::Attention` shape for [`attention_one_cache_as_k_and_v`]: the caches are written by
+/// One `Op::Attention` shape for [`attention_reads_one_cache_as_both_k_and_v`]: the caches are written by
 /// `Op::WriteKv` inside the graph, so each backend quantizes them in its own layout (Vulkan's Q8_0
 /// is planar), and the query rows are the last `rows` of `kv_len`.
 struct AliasCase {
@@ -1201,7 +1201,7 @@ fn attention_alias_run(be: &dyn Backend, case: &AliasCase, mode: AliasMode) -> V
 /// A CPU arm that took a second guard on the aliased buffer deadlocks here instead of failing; the
 /// timeout is the signal.
 #[test]
-fn attention_one_cache_as_k_and_v() {
+fn attention_reads_one_cache_as_both_k_and_v() {
     let cases = [
         AliasCase {
             name: "f16 sinks prefill (deepseek4)",
@@ -1810,7 +1810,7 @@ fn attention_comp_segment_matches_concatenation_and_definition() {
 /// exactly its case red, and an unrelated error cannot pass for it. The accepted op runs on both
 /// backends as the control.
 #[test]
-fn attention_comp_segment_refusals() {
+fn every_unservable_attention_shape_is_refused_by_its_own_rule() {
     let c = CompCase::new("refusal", 2, 6, 2, 1, 8, 4);
     let (rows, kv_len) = (c.rows as u32, c.kv_len() as u32);
     // Declares the graph's tensors (all used by some case) and pushes `op(..)`.
@@ -2022,7 +2022,7 @@ fn attention_comp_segment_refusals() {
 /// masked (with no sink, the raw keys alone carry it). Head dims 64 and 512, with and without
 /// sinks.
 #[test]
-fn attention_comp_segment_multi_tile() {
+fn compressed_attention_over_several_tiles_matches_the_definition() {
     // Rows at positions 9002 and 9003 see 2250 and 2251 blocks: three tiles of the kernel.
     const POS: usize = 9002;
     // The kernel's compressed tile; the masked tile of row 0 is the second one.
@@ -2146,7 +2146,7 @@ fn attention_comp_segment_skips_masked_keys() {
 /// [`comp_ref`]). `top_k` is below every row's visible count, so the mask removes keys the
 /// causal rule alone would show, which the test asserts moves the output.
 #[test]
-fn indexer_topk_mask_two_segment_chain() {
+fn the_indexer_selection_masks_two_segment_attention_as_defined() {
     let cpu = infr_cpu::CpuBackend::new();
     // Positions 37..40 see 9, 9, 10, 10 blocks.
     let mut c = CompCase::new("chain", 4, 37, 4, 1, 48, 4);

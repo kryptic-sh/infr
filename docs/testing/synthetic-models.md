@@ -108,10 +108,10 @@ Measured on this machine today, `crates/infr-llama/tests/cpu_backend/` has **84
 `#[test]` functions**: 45 `#[ignore]`d, 6 `cfg(target_os = "macos")` (not
 compiled on Linux at all), leaving **33 that run under plain `cargo test`**. Of
 those 33, **6 self-skip** for a missing fixture and report as passed —
-`cpu_golden_qwen3moe`, `cpu_qwen35moe_prefill_finite`, `cpu_llama4_config`,
-`cpu_llama4_scout_greedy`, `cpu_diffusion_gemma_prefill_finite`,
-`cpu_diffusion_gemma_denoise_step`. A seventh,
-`cpu_prefill_matches_llama_debug_dump`, skips for a missing env var.
+`cpu_golden_qwen3moe`, `cpu_qwen35moe_prefill_finite`,
+`cpu_llama4_config_carries_its_moe_and_rope_options`, `cpu_llama4_scout_greedy`,
+`cpu_diffusion_gemma_prefill_finite`, `cpu_diffusion_gemma_denoise_step`. A
+seventh, `cpu_prefill_matches_llama_debug_dump`, skips for a missing env var.
 
 Worse, the `cpu_golden_qwen3_quant_*` tests (one per `QWEN3_QUANT_GOLDEN` row)
 skip the same way: only the `Q4_K_M` file is present locally, so 7 of the 8

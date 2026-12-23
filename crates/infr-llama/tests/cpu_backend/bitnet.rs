@@ -23,7 +23,7 @@ fn bitnet_b1_58_large() -> Option<PathBuf> {
 /// of the qk-norm / qkv-bias / gemma / moe / qwen35 gates. The FFN stays dense-gated (`moe` None).
 #[test]
 #[ignore = "needs bitnet_b1_58-large in the HF cache"]
-fn cpu_bitnet_config() {
+fn cpu_bitnet_config_sets_sub_norm_and_neox_rope() {
     let path = need_model!(bitnet_b1_58_large(), "bitnet_b1_58-large");
     let g = infr_gguf::Gguf::open(&path).expect("open bitnet gguf");
     assert_eq!(

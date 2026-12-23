@@ -400,7 +400,7 @@ impl CpuBackend {
     // qwen35moe shared-expert combine: `moe` (routed-MoE output) + sigmoid(`gate[r]`) *
     // `shexp` (the shared expert's own dense FFN output), row-broadcast — see the
     // `Op::MoeSharedExpertAdd` doc. Rows independent — spin-pool over rows, mirrors
-    // `Op::MulVec` in `exec/misc.rs` (bit-identical, no whole-input clone).
+    // `Op::MulVec` in `exec/arithmetic.rs` (bit-identical, no whole-input clone).
     pub(super) fn op_moe_shared_expert_add(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         let ExecCtx { vals, rc, .. } = cx;
         let Op::MoeSharedExpertAdd {

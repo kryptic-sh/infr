@@ -2,9 +2,10 @@
 
 use super::*;
 
+mod arithmetic;
 mod attention;
+mod data_movement;
 mod linear;
-mod misc;
 mod moe;
 mod norm_rope;
 mod recurrent;

@@ -34,7 +34,7 @@ fn walk(case: fn(f32) -> Option<(bool, bool)>) -> (u64, u64) {
 }
 
 /// Print one function's counts (to stdout explicitly: this file is test-only, which the
-/// repo's print lint cannot see, as it is declared from `mod.rs`) and return the second.
+/// repo's print lint cannot see, as it is declared from `math.rs`) and return the second.
 fn report(name: &str, (fires, differs): (u64, u64)) -> u64 {
     use std::io::Write;
     writeln!(

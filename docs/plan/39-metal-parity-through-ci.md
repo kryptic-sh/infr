@@ -121,7 +121,7 @@ and it is built.
   exceeds the runner's cap, the slice says the kernel is untestable there and
   which Mac evidence it waits for.
 - **Where a switch lives.** A Metal switch is a `MetalCfg` field
-  (`crates/infr-core/src/config/mod.rs`, with `env.rs`, `manifest.rs`,
+  (`crates/infr-core/src/config.rs`, with `env.rs`, `manifest.rs`,
   `docs/config.md` under `[kernels.metal]` and `infr.example.toml`). Thresholds
   live in `crates/infr-metal/src/policy.rs`. Every new `INFR_*` name goes
   through the config layer's guards, as `AGENTS.md` says.
@@ -316,7 +316,7 @@ and it is built.
   `B-METAL-DEQUANT-CACHE-MESSAGE`), since its doc comment still says the IQ2,
   IQ3, TQ and fp4 formats "fall here" though they have native kernels.
 - **Stale text fixed here:** the `MetalCfg` doc in
-  `crates/infr-core/src/config/mod.rs` naming `x86_64-apple-darwin`;
+  `crates/infr-core/src/config.rs` naming `x86_64-apple-darwin`;
   `docs/backends/metal.md` saying the tape fingerprint uses bound-buffer
   addresses (it uses buffer uids, `replay_fp`) and calling the llama family
   "replay-safe" (plain `Rope` never tapes, see S16).

@@ -650,8 +650,8 @@ fn exported_names(statement: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// The public functions one `src/math` file declares: its unindented `pub fn`s, and, in `mod.rs`
-/// (`exports`), the functions its `pub use` statements export.
+/// The public functions one `math` source file declares: its unindented `pub fn`s, and, in
+/// `src/math.rs` (`exports`), the functions its `pub use` statements export.
 fn scan_public_functions(text: &str, exports: bool) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = text
         .lines()
@@ -676,17 +676,21 @@ fn scan_public_functions(text: &str, exports: bool) -> Result<Vec<String>, Strin
     Ok(names)
 }
 
-/// The names of `infr_core::math`'s public functions, read from `src/math/*.rs`.
+/// The names of `infr_core::math`'s public functions, read from `src/math.rs` and
+/// `src/math/*.rs`.
 fn public_functions() -> Vec<String> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/math");
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = src.join("math.rs");
+    let children = std::fs::read_dir(src.join("math"))
+        .expect("read src/math")
+        .map(|entry| entry.expect("src/math entry").path());
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("read src/math") {
-        let path = entry.expect("src/math entry").path();
+    for path in std::iter::once(root.clone()).chain(children) {
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).expect("read a src/math file");
-        let exports = path.file_name().is_some_and(|n| n == "mod.rs");
+        let text = std::fs::read_to_string(&path).expect("read a math source file");
+        let exports = path == root;
         match scan_public_functions(&text, exports) {
             Ok(found) => names.extend(found),
             Err(e) => panic!("{}: {e}", path.display()),
@@ -736,7 +740,7 @@ fn a_glob_a_nested_group_and_a_missing_semicolon_fail_loudly() {
 /// Every public function is timed by some case or listed in [`NOT_TIMED`] with a reason, so a
 /// function added to the module without a case fails here.
 ///
-/// The scan is textual and errs towards demanding: an unindented `pub fn` that `mod.rs` does not
+/// The scan is textual and errs towards demanding: an unindented `pub fn` that `math.rs` does not
 /// re-export, or one under `#[cfg]`, is demanded anyway. That fails loudly, and a `NOT_TIMED`
 /// entry with the reason settles it.
 #[test]
@@ -745,7 +749,7 @@ fn every_public_function_has_a_case_or_a_reason() {
     for anchor in ["exp", "powf", "slice_fns", "sigmoid", "rope_freqs"] {
         assert!(
             public.iter().any(|n| n == anchor),
-            "the scan of src/math missed `{anchor}`: found {public:?}"
+            "the scan of the math sources missed `{anchor}`: found {public:?}"
         );
     }
     let cases = cases(1 << 8);

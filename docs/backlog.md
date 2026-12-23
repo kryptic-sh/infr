@@ -196,8 +196,8 @@ in the code:
 - **The sigmoid gate.** `mul_sigmoid.comp` computes `a / (1.0 + exp(-g))`, with
   one rounding after the denominator. The CPU's `gated_act_row`
   (`infr-cpu/src/kernels.rs`) takes `math::sigmoid_slice`, whose
-  `sigmoid_finish` (`infr-core/src/math/mod.rs`) rounds `1.0 / (1.0 + e)`, and
-  then multiplies by `a`.
+  `sigmoid_finish` (`infr-core/src/math.rs`) rounds `1.0 / (1.0 + e)`, and then
+  multiplies by `a`.
 - **DeltaNet's softplus.** `deltanet.comp` and `deltanet_gates_seq.comp` compute
   `log(1.0 + exp(-abs(x)))`; the CPU's `math::softplus` uses `ln_1p`.
   `deltanet_gates.comp` and `deltanet_chunked.comp`, on the other prefill
@@ -7448,7 +7448,7 @@ equal to HF's `lfs.oid`. Not covered:
 on:** nothing; findings and gaps
 
 **Stale single-connection figure.** `HubCfg::pull_jobs`'s doc
-(`crates/infr-core/src/config/mod.rs`) and `docs/config.md`, `[hub]`, quote one
+(`crates/infr-core/src/config.rs`) and `docs/config.md`, `[hub]`, quote one
 connection at 8.8 MB/s (measured 2026-08 on `unsloth/DeepSeek-V3.2-GGUF`
 shards). In the 2026-11-25 pull whose A/B is in `docs/config.md`, `[hub]`, one
 connection ran at 44 to 64 MB/s in the tails. The figure, and the claim built on

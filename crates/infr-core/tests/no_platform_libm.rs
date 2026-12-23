@@ -52,6 +52,9 @@ const FORBIDDEN: &[&str] = &[
 /// `infr_core::math` itself, which is not scanned: its own paths (`pub use pow::powf`) name
 /// its replacements, and its determinism rule (no platform math at all, stated in its module
 /// doc) is stricter than this lint.
+const MATH_ROOT: &str = "infr-core/src/math.rs";
+
+/// The rest of `infr_core::math`, not scanned either, for [`MATH_ROOT`]'s reason.
 const MATH_MODULE: &str = "infr-core/src/math/";
 
 #[test]
@@ -113,7 +116,7 @@ fn scan(crates: &Path) -> Report {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if rel.starts_with(MATH_MODULE) {
+        if rel == MATH_ROOT || rel.starts_with(MATH_MODULE) {
             continue;
         }
         offenders.append(&mut src.check(&rel));

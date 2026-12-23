@@ -77,8 +77,9 @@ pub(super) type MmqKern = (&'static str, &'static [u32]);
 /// `match dtype`, so the set can't drift; the callers pick the variant (tile/wide) and apply the
 /// paged +1 LUT binding. `resident_nb` is the resident binding count; paged is always
 /// `resident_nb + 1`, and the outlier-reading resident builds (`xp_hi`) also `+ 1`, for the
-/// remainders. `moe_mmq_table_matches_frozen_names` (in `#[cfg(test)]`) freezes the whole
-/// mapping so a refactor can't change any `(name, nb)` the two old tables produced.
+/// remainders. `moe_mmq_table_matches_frozen_names` (in `#[cfg(test)]`) freezes, for each dtype,
+/// the resident binding count, which slots are filled and each slot's kernel name, and holds each
+/// slot's SPIR-V to the built `<name>.spv`.
 pub(super) struct MoeMmqDesc {
     /// Resident (`_xp`) STORAGE_BUFFER binding count; the paged (`_xpg`) build adds one for the LUT.
     pub(super) resident_nb: usize,

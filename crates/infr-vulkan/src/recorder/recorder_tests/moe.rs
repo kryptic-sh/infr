@@ -54,7 +54,9 @@ fn moe_ep_band_remap_matches_host() {
 /// `MOE_MMQ_DTYPES`, the SAME `(kernel_name, nbind)` the two old hand-synced match tables did —
 /// resident (`_xp`/`_xp32` + Q4_K/Q6_K wide `_xp128`/`_xp32w`) and paged (`_xpg`/`_xpg32`,
 /// `nb = resident_nb + 1`). Golden is an independent stem+nb copy so a name/nb edit in
-/// `moe_mmq_desc` is caught here rather than at a mid-inference `unreachable!`.
+/// `moe_mmq_desc` is caught here rather than at a mid-inference `unreachable!`. Each entry's
+/// SPIR-V is compared with the built `<name>.spv`, so a name over another kernel's code is caught
+/// too.
 #[test]
 fn moe_mmq_table_matches_frozen_names() {
     use infr_core::DType as D;
@@ -140,6 +142,21 @@ fn moe_mmq_table_matches_frozen_names() {
         } else {
             assert!(d.xp_wide.is_none(), "{dt:?} must not carry xp_wide");
             assert!(d.xp_hi.is_none(), "{dt:?} must not carry xp_hi");
+        }
+        let mut kernels = vec![d.xp, d.xp32, d.xpg, d.xpg32];
+        if let Some((big, small)) = d.xp_wide {
+            kernels.extend([big, small]);
+        }
+        if let Some(hi) = &d.xp_hi {
+            kernels.extend([hi.xp, hi.xp32, hi.xp128, hi.xp32w]);
+        }
+        for (name, spv) in kernels {
+            let path = std::path::Path::new(env!("OUT_DIR")).join(format!("{name}.spv"));
+            let built = std::fs::read(&path).unwrap_or_else(|e| panic!("{name}.spv: {e}"));
+            assert!(
+                crate::kernels::spv_words(&built) == spv,
+                "{dt:?}: the SPIR-V under `{name}` is not the built {name}.spv"
+            );
         }
     }
     // A dtype outside the mmq set maps to None (drives the callers' `unreachable!`).

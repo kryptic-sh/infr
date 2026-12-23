@@ -187,6 +187,28 @@ fn recorded_bindings(
         .collect()
 }
 
+/// The streamed Linear weights a recording made at `slots` has to find a slot address for: every
+/// one `graph` reads, or none when nothing streams.
+fn recorded_streamed_weights(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    bindings: &Bindings,
+    slots: Option<&StreamedSlots>,
+) -> std::collections::HashSet<usize> {
+    match &slots {
+        Some(_) => be_
+            .dense_pager()
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|sess| streamed_linear_weights(sess, graph, bindings))
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+        None => std::collections::HashSet::new(),
+    }
+}
+
 /// Build the record-once decode replay: persistent scratch + params SSBO, one recording via the
 /// `_dyn` (params-driven) kernels for the pos-dependent ops. Only called for a [`decode_eligible`]
 /// graph.
@@ -233,18 +255,7 @@ fn record_decode_replay(
     let epoch = slots.as_ref().map(|s| s.epoch);
     // Every streamed Linear weight the graph reads, taken under the session's lock once: the walk
     // below checks each Linear against it without locking again.
-    let streamed: std::collections::HashSet<usize> = match &slots {
-        Some(_) => be_
-            .dense_pager()
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|sess| streamed_linear_weights(sess, graph, bindings))
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
-        None => std::collections::HashSet::new(),
-    };
+    let streamed = recorded_streamed_weights(be_, graph, bindings, slots.as_ref());
     let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
     unfuse_streamed_adds(&mut plan, graph, &scratch, bindings, |wid| {
         streamed.contains(&wid)

@@ -32,8 +32,8 @@
 // the adapter's `mmv_mw_choice` (decode and MTP verify) and `mrow_int8_prefill_dtypes` (ordinary
 // prefill) docs for the per-dtype policy; others keep the dequant mrow fallback). Q2_K/Q3_K's
 // dequant math is a direct port of `native_mmv_mw.comp`'s already host-reference-validated
-// FMT_Q2K/FMT_Q3K `dpsub` (see `mmv_mw_q2k_q3k_match_host_reference`) — weight-only unpack hoisted
-// out of the per-row loop the same way Q4_K/Q6_K already are here. FMT_Q5K mirrors FMT_Q4K's
+// FMT_Q2K/FMT_Q3K `mmv_dpsub` (see `mmv_mw_q2k_q3k_match_host_reference`) — weight-only unpack
+// hoisted out of the per-row loop the same way Q4_K/Q6_K already are here. FMT_Q5K mirrors FMT_Q4K's
 // word-parallel wdec exactly (same 6-bit packed scale/min layout, same f0/f1 accumulation shape),
 // plus a second aligned-u32 load for the 5th-bit `qh` plane — see the wdec doc below.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
@@ -99,7 +99,7 @@ shared float part[2u * MR * MAX_SG];     // one partial per (output, row, subgro
 // LDS as unsigned byte values in 16 separate 4-byte slots (16 distinct LDS banks on RDNA3,
 // avoiding bank conflicts and replacing 32x register-select + bitfieldExtract cascades per
 // sub-block).
-const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
+#include "kv_iq4nl_w.glsl"
 shared uint iq4_lut[16];
 #endif
 
@@ -120,11 +120,11 @@ shared uint iq4_lut[16];
 #include "wb_f16.glsl"
 // Shared by Q6_K and Q3_K's wdec (both re-bias an unsigned scale byte to signed) — unconditional
 // since each SPV build activates exactly one FMT_* define, so there is never a redefinition.
-int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
+#include "wb_sgn8.glsl"
 
 #if defined(FMT_Q3K) || defined(FMT_Q6K) || defined(FMT_Q8_0) || defined(FMT_Q4_0) \
     || defined(FMT_Q5_0) || defined(FMT_IQ4NL)
-// Unaligned u32 via two word loads + funnel shift — same helper as native_mmv_mw.comp's FMT_Q3K.
+// Unaligned u32 reads (wb_ru32u.glsl), shared with native_mmv_mw.comp's FMT_Q3K.
 // Q3_K's 110-byte blocks are only 2-aligned. Q6_K's 210-byte blocks are ALSO only 2-aligned (210 %
 // 4 == 2), so every odd-indexed super-block's `bd` sits at a byte offset that is 2 mod 4, not 0 —
 // unlike Q4_K (144 % 4 == 0) and Q5_K (176 % 4 == 0), a single word-aligned `NW(byte >> 2)` load is
@@ -134,18 +134,13 @@ int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
 // strides are ALL odd-word too — Q8_0 34 B, Q5_0 22 B, Q4_0/IQ4_NL 18 B, every one `% 4 == 2` — so
 // they need it as well (their `_1` twins, Q4_1 20 B and Q5_1 24 B, are word-aligned and use plain
 // single-word `NW()` loads).
-uint ru32u(uint byte) {
-    uint w0 = NW(byte >> 2u);
-    uint sh = (byte & 3u) << 3u;
-    if (sh == 0u) { return w0; }
-    return (w0 >> sh) | (NW((byte >> 2u) + 1u) << (32u - sh));
-}
+#include "wb_ru32u.glsl"
 #endif
 
 // Load four consecutive u32s starting at BYTE offset `bo` (any alignment) as a uvec4 —
-// == uvec4(ru32u(bo), ru32u(bo+4), ru32u(bo+8), ru32u(bo+12)), bit-identical. The four aligned
-// words come from ONE NW4 (fused global_load_b128, saddr base) instead of per-word scalar NW()
-// loads the vectorizer can't fuse — the same b128 shape Q4_K/Q5_K/Q6_K's wdec already uses,
+// == uvec4(wb_ru32u(bo), wb_ru32u(bo+4), wb_ru32u(bo+8), wb_ru32u(bo+12)), bit-identical. The four
+// aligned words come from ONE NW4 (fused global_load_b128, saddr base) instead of per-word scalar
+// NW() loads the vectorizer can't fuse — the same b128 shape Q4_K/Q5_K/Q6_K's wdec already uses,
 // extended to the odd-stride legacy formats. A +N-misaligned block funnels one tail word.
 uvec4 rw4(uint bo) {
     uint wb = bo >> 2u; uint sh = (bo & 3u) << 3u;
@@ -166,7 +161,7 @@ uvec4 rw4(uint bo) {
 #define ARM_SINGLE_DP
 // Unpack the 32-elem sub-block at element `gelem` into 8 packed-int8 words + its two scale
 // factors: f0 = d·sc (dot term), f1 = dmin·m (min term). Row r then contributes
-// f0·dact[r]·dp4a(qp, qa[r]) − f1·sact[r] — the same math as native_mmv.comp's dpsub.
+// f0·dact[r]·dp4a(qp, qa[r]) − f1·sact[r] — the same math as native_mmv.comp's mmv_dpsub.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 256u) * 144u; // super-block byte base
     uint sub = (gelem / 32u) & 7u;   // sub-block 0..7
@@ -250,8 +245,8 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 //
 // Word-parallel unpack (was byte-at-a-time: 8 wb_rb() loads for ql + 8 more for qh per 32-elem
 // sub-block — the dp4a-decode -25% AMD regression this rewrite targets). `ql`/`qh` are each loaded
-// as one aligned-OR-unaligned u32 per j (via `ru32u`, see its doc: bd is only 2-byte aligned on odd
-// super-blocks, so a plain `nw[]` word load would misread half of them) instead of 4 scalar byte
+// as one aligned-OR-unaligned u32 per j (via `wb_ru32u`, see its doc: bd is only 2-byte aligned on
+// odd super-blocks, so a plain `nw[]` word load would misread half of them) instead of 4 scalar byte
 // loads, then all 4 byte lanes are unpacked together with mask/shift, mirroring FMT_Q4K's nibble
 // trick and FMT_Q5K's qh-bit-plane trick:
 //   - nibble select: `qlw & 0x0F0F0F0F` (low) or `(qlw >> 4) & 0x0F0F0F0F` (high) — masking after
@@ -279,7 +274,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     // Hoist the 210-byte block's funnel out of the loop and b128 the quads. qoff/qhbase share a
     // fixed alignment (bd%4 = 2*block-parity, all other terms 4-multiples => both aligned on even
     // blocks, both +2 on odd). Even: read the two quads directly. Odd: slide a scalar tail word.
-    // Same funnel integers as ru32u — bit-identical.
+    // Same funnel integers as wb_ru32u — bit-identical.
     uint qwb = qoff >> 2u; uint qsh = (qoff & 3u) << 3u;
     uint hwb = qhbase >> 2u; uint hsh = (qhbase & 3u) << 3u;
     uvec4 qA = NW4(qwb); uvec4 qB = NW4(qwb + 4u);
@@ -310,8 +305,8 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
         }
     }
     uint scw = NW(scbase >> 2u) >> ((scbase & 2u) * 8u);
-    f0 = d * float(sgn8(scw & 0xFFu));
-    f1 = d * float(sgn8((scw >> 8u) & 0xFFu));
+    f0 = d * float(wb_sgn8(scw & 0xFFu));
+    f1 = d * float(wb_sgn8((scw >> 8u) & 0xFFu));
 }
 #endif
 
@@ -319,8 +314,8 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // Q3_K: [u8 hmask[32]][u8 qs[64]][u8 scales_raw[12]][f16 d] = 110 bytes, 256 elements. The 6-bit
 // scale covers 16 elements → two dp4a groups per 32-block; q = (low2 | hbit<<2) − 4 is SYMMETRIC
 // (∈ −4..3, fits a signed byte) so there is no min/Σa term — same f0/f1 shape as Q6_K's wdec.
-// Bit math is a direct port of native_mmv_mw.comp's FMT_Q3K `dpsub` (host-reference-validated by
-// `mmv_mw_q2k_q3k_match_host_reference`), just hoisting the weight-only unpack out of the
+// Bit math is a direct port of native_mmv_mw.comp's FMT_Q3K `mmv_dpsub` (host-reference-validated
+// by `mmv_mw_q2k_q3k_match_host_reference`), just hoisting the weight-only unpack out of the
 // per-row loop into a once-per-sub-block qp[8] + (f0,f1) pair, same shape as this file's Q4_K/Q6_K.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 256u) * 110u;
@@ -336,14 +331,15 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint is0 = p0 / 16u;
     uint sb0 = (aux[is0 >> 2u] >> ((is0 & 3u) * 8u)) & 0xFFu;
     uint sb1 = (aux[(is0 + 1u) >> 2u] >> (((is0 + 1u) & 3u) * 8u)) & 0xFFu;
-    f0 = d_all * float(sgn8(sb0) - 32);
-    f1 = d_all * float(sgn8(sb1) - 32);
+    f0 = d_all * float(wb_sgn8(sb0) - 32);
+    f1 = d_all * float(wb_sgn8(sb1) - 32);
     uint n = p0 / 128u;
     uint jj = (p0 % 128u) / 32u;
     uint shift = 2u * jj;
     uint jg = 4u * n + jj;          // hmask bit index for this run
     uint qb = bd + 32u + 32u * n;   // low-2-bit byte base for this run
-    // b128 the 8 low-2-bit words and the 8 hmask words as two rw4 quads each — same words as ru32u.
+    // b128 the 8 low-2-bit words and the 8 hmask words as two rw4 quads each — same words as
+    // wb_ru32u.
     uvec4 qL0 = rw4(qb); uvec4 qL1 = rw4(qb + 16u);
     uvec4 hM0 = rw4(bd); uvec4 hM1 = rw4(bd + 16u);
     for (uint j = 0u; j < 8u; j++) {
@@ -428,12 +424,13 @@ uint qh_spread(uint qh, uint base) {
 // two's-complement byte — the stored byte IS the dp4a operand, so there is NO unpack at all (no
 // nibble mask, no rebias, no codebook): 8 word loads and done. Symmetric, so no min term (f1 = 0)
 // and the shared f0·dact·dp − f1·sact arm degenerates to f0·dact·dp.
-// 34 % 4 == 2 → every odd block's `bd` is 2 mod 4; the qs words go through `ru32u` (see its doc).
+// 34 % 4 == 2 → every odd block's `bd` is 2 mod 4; the qs words go through `wb_ru32u` (see its
+// doc).
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 34u;
     f0 = wb_f16tof32(wb_ru16(bd));
     f1 = 0.0;
-    // b128 the 8 qs words as two rw4 quads (fused NW4 + funnel) — same words as ru32u per word.
+    // b128 the 8 qs words as two rw4 quads (fused NW4 + funnel) — same words as wb_ru32u per word.
     uvec4 q0 = rw4(bd + 2u); uvec4 q1 = rw4(bd + 18u);
     for (uint j = 0u; j < 8u; j++) { qp[j] = (j < 4u) ? q0[j] : q1[j - 4u]; }
 }
@@ -443,7 +440,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 #define ARM_SINGLE_DP
 #define ARM_NO_MIN
 // Q4_0: [f16 d][u8 qs[16]] = 18 bytes, 32 elements. w = (q − 8)·d — one scale, SYMMETRIC
-// zero-point, so no min term (f1 = 0). 18 % 4 == 2 → `ru32u` loads.
+// zero-point, so no min term (f1 = 0). 18 % 4 == 2 → `wb_ru32u` loads.
 // SWAR-safe rebias (q − 8, q ∈ 0..15, one code per byte lane): a 32-bit `- 0x08080808` would
 // borrow ACROSS byte lanes for any code < 8. Q6_K's identity instead: q + 120 ∈ [120,135] never
 // overflows a lane, and (x + 128) mod 256 == x ^ 128 for any 8-bit x, so
@@ -452,7 +449,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 18u;
     f0 = wb_f16tof32(wb_ru16(bd));
     f1 = 0.0;
-    uvec4 qv = rw4(bd + 2u); // b128 the 4 qs words (same words as ru32u per word)
+    uvec4 qv = rw4(bd + 2u); // b128 the 4 qs words (same words as wb_ru32u per word)
     for (uint j = 0u; j < 4u; j++) {
         uint w = qv[j];
         qp[j] = ((w & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
@@ -467,15 +464,15 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // Q5_0: [f16 d][u8 qh[4]][u8 qs[16]] = 22 bytes, 32 elements. w = (q5 − 16)·d, q5 = 4-bit nibble |
 // a 5th bit from the 32-bit `qh` plane: element j (< 16) takes bit j of qh, element 16+j takes bit
 // 16+j (llama.cpp's xh_0 = (qh >> j) << 4 & 0x10 / xh_1 = (qh >> (j+12)) & 0x10). Symmetric → no
-// min term. 22 % 4 == 2 → `ru32u` loads for BOTH qh and qs.
+// min term. 22 % 4 == 2 → `wb_ru32u` loads for BOTH qh and qs.
 // SWAR-safe rebias (q5 − 16, q5 ∈ 0..31): (q + 0x70707070) ^ 0x80808080 (112 = 128 − 16; q + 112 ≤
 // 143 never carries out of a lane) — same identity as Q4_0's 0x78 / Q6_K's 0x60.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 22u;
     f0 = wb_f16tof32(wb_ru16(bd));
     f1 = 0.0;
-    uint qh = ru32u(bd + 2u);
-    uvec4 qv = rw4(bd + 6u); // b128 the 4 qs words (same words as ru32u per word)
+    uint qh = wb_ru32u(bd + 2u);
+    uvec4 qv = rw4(bd + 6u); // b128 the 4 qs words (same words as wb_ru32u per word)
     for (uint j = 0u; j < 4u; j++) {
         uint w = qv[j];
         uint lo = (w & 0x0F0F0F0Fu) | (qh_spread(qh, j * 4u) << 4u);
@@ -545,7 +542,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 18u;
     f0 = wb_f16tof32(NW(bd >> 2u) >> ((bd & 2u) * 8u));
     f1 = 0.0;
-    uvec4 qv = rw4(bd + 2u); // b128 the 4 qs words (same words as ru32u per word)
+    uvec4 qv = rw4(bd + 2u); // b128 the 4 qs words (same words as wb_ru32u per word)
     for (uint j = 0u; j < 4u; j++) {
         uint q = qv[j];
         qp[j] = iq4_lut[q & 0xFu]
@@ -608,7 +605,8 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // 32-block (dl0/ml0 for elems 0..15, dl1/ml1 for elems 16..31) rather than Q4_K's one pair per
 // whole 32-block. That doesn't fit the shared f0/f1 `wdec` interface above (needs 4 scalars, not
 // 2), so Q2_K gets its own `wdec2k` + a dedicated accumulation branch in main() below. Direct port
-// of native_mmv_mw.comp's FMT_Q2K `dpsub` (host-reference-validated), weight-only unpack hoisted
+// of native_mmv_mw.comp's FMT_Q2K `mmv_dpsub` (host-reference-validated), weight-only unpack
+// hoisted
 // out of the per-row loop the same way. The min term needs PER-16 activation sums, which the
 // per-32-block `sact` can't split — same as the m=1 kernel, sub-sums are recomputed per row via
 // dp4a against packed ones (0x01010101).

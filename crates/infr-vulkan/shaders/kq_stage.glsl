@@ -157,7 +157,7 @@ uint unpack_q2_0(uint b) {
 #if defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
 // Byte-packed signed int8 LUT for IQ4_NL / IQ4_XS:
 // {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}.
-const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
+#include "kv_iq4nl_w.glsl"
 uint kv_iq4nl_byte(uint idx) {
     return (KV_IQ4NL_W[idx >> 2u] >> ((idx & 3u) << 3u)) & 0xFFu;
 }

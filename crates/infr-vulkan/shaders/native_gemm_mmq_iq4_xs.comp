@@ -96,12 +96,8 @@ shared float Bdl[BN];
 #include "wb_ru16.glsl"
 #include "wb_f16.glsl"
 
-// kvalues_iq4nl, byte-packed 4-per-u32 — see native_gemm_mmq_iq4_nl.comp's doc (kept local: these
-// mmq shaders are self-contained, no #include).
-const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
-int kv_iq4nl(uint idx) {
-    return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
-}
+// kvalues_iq4nl: the table and reader native_decode.glsl uses too.
+#include "kv_iq4nl.glsl"
 
 void main() {
 #ifdef STREAMED

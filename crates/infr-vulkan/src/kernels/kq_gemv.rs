@@ -1,4 +1,5 @@
-//! The fp32 K-quant matrix-vector kernels: the fma and 1-warp builds and their multi-row twins.
+//! The K-quant matrix-vector kernels: the fp32 fma and 1-warp builds, the experimental
+//! int8-activation warp builds, and their multi-row twins.
 
 use super::*;
 

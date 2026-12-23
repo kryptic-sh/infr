@@ -14,7 +14,7 @@ use infr_core::{backend::BufferUsage, error::Result, Backend};
 
 use super::{as_vk_buf, be, VulkanBackend};
 
-// ── SPIR-V compilation (once) ─────────────────────────────────────────────────
+// ── SPIR-V words (decoded once) ────────────────────────────────────────────────
 
 static MATMUL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 
@@ -176,9 +176,10 @@ impl VulkanBackend {
         )
         .map_err(be)?;
 
-        // Every transient handle below is registered here as it is created, so all of them are
-        // destroyed however this function leaves — including the dozen `?` early returns and the
-        // null-pipeline bail-out, which used to abandon whatever had been built so far.
+        // Every transient handle is registered in `tr` as it is created, here or in
+        // `matmul_pipeline`, so all of them are destroyed however this function leaves — including
+        // the dozen `?` early returns and the null-pipeline bail-out, which used to abandon
+        // whatever had been built so far.
         let mut tr = Transients::new(&self.shared);
 
         let (ds_layout, pipeline_layout, pipeline) = self.matmul_pipeline(&mut tr, spv)?;

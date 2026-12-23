@@ -126,8 +126,8 @@ impl ResponseFormat {
     /// The JSON schema the reply must match.
     pub fn schema(&self) -> serde_json::Value {
         match self {
-            ResponseFormat::JsonObject => serde_json::json!({"type": "object"}),
-            ResponseFormat::JsonSchema(schema) => schema.clone(),
+            Self::JsonObject => serde_json::json!({"type": "object"}),
+            Self::JsonSchema(schema) => schema.clone(),
         }
     }
 
@@ -254,7 +254,7 @@ pub struct StreamOptions {
 /// An optional integer field where `-1` means "not set". llama.cpp-style clients send `-1` for
 /// `seed` (random) and `max_tokens` (no explicit budget); refusing it as a negative number would
 /// turn those requests into a `400`. Any other negative value is still an error.
-pub(super) fn minus_one_is_unset<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+pub fn minus_one_is_unset<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: TryFrom<u64>,
@@ -339,7 +339,7 @@ impl ParamError {
 }
 
 /// OpenAI's upper bound for `top_logprobs`.
-pub(super) const MAX_TOP_LOGPROBS: usize = 20;
+pub const MAX_TOP_LOGPROBS: usize = 20;
 
 /// Upper bound for `repeat_last_n`, matching llama.cpp's signed 32-bit window size.
 const MAX_REPEAT_LAST_N: usize = i32::MAX as usize;
@@ -537,7 +537,7 @@ impl GenParams {
 /// and a whole number is that integer — `1.0` reads as `1`, as OpenAI's own validation reads it.
 /// Anything else is a 400 naming `param`, where typing the field as an integer made it a
 /// body-parse failure that named nothing.
-pub(super) fn whole_number(
+pub fn whole_number(
     param: &'static str,
     v: Option<&serde_json::Value>,
 ) -> Result<Option<i64>, ParamError> {
@@ -623,7 +623,7 @@ fn parse_logit_bias(v: Option<&LogitBiasArg>) -> Result<Vec<(u32, f32)>, ParamEr
 /// This function is only reached for a PRESENT value, so an object that lacks a usable
 /// `function.name` — or any non-string/non-object shape — is a MALFORMED forced-tool request and is
 /// a 400 ([`ParamError`]), NOT a silent downgrade to "auto" (audit finding 6).
-pub(super) fn tool_choice_str(v: &serde_json::Value) -> Result<Option<String>, ParamError> {
+pub fn tool_choice_str(v: &serde_json::Value) -> Result<Option<String>, ParamError> {
     match v {
         serde_json::Value::String(s) => Ok(Some(s.clone())),
         serde_json::Value::Object(_) => v
@@ -650,7 +650,7 @@ const TOOL_CHOICE_POLICIES: [&str; 3] = ["auto", "none", "required"];
 /// The request's `tools`, if any, are an array of function tools each with a string
 /// `function.name` — the one field every use of a tool reads. A malformed tool is the request's
 /// fault, refused here as a `400` naming `tools` rather than failing a grammar build later.
-pub(super) fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamError> {
+pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamError> {
     let bad = |message: String| ParamError {
         param: "tools",
         message,
@@ -694,7 +694,7 @@ pub(super) fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), Pa
 ///
 /// Same policy as the existing malformed-object 400s: a forced tool call the server cannot deliver
 /// is an error, never a quiet fallback to "auto" (audit finding 6).
-pub(super) fn validate_tool_choice(
+pub fn validate_tool_choice(
     tool_choice: Option<&str>,
     tools: Option<&serde_json::Value>,
 ) -> Result<(), ParamError> {
@@ -707,12 +707,10 @@ pub(super) fn validate_tool_choice(
     // `tools` may be absent, `null`, or an empty array — all "no tools offered".
     let names: Vec<&str> = tools
         .and_then(|t| t.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|t| t.get("function")?.get("name")?.as_str())
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("function")?.get("name")?.as_str())
+        .collect();
     if names.is_empty() {
         return Err(ParamError {
             param: "tool_choice",

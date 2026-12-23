@@ -3,7 +3,7 @@ use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-pub(super) fn user_msg() -> Vec<ChatMessage> {
+pub fn user_msg() -> Vec<ChatMessage> {
     vec![ChatMessage {
         role: "user".into(),
         content: "hi".into(),
@@ -15,7 +15,7 @@ pub(super) fn user_msg() -> Vec<ChatMessage> {
 
 /// Router backed by a headless state — no Engine, so /health and /v1/models work
 /// but /v1/chat/completions would return 500.  That's fine: we never call it here.
-pub(super) fn test_router() -> Router {
+pub fn test_router() -> Router {
     build_router(AppState::headless(
         "test-model",
         Arc::new(Config::default()),
@@ -125,10 +125,10 @@ async fn models_returns_200_with_expected_shape() {
 }
 
 /// The vocabulary every test generator reports, for the `logit_bias` id check.
-pub(super) const TEST_VOCAB: usize = 1000;
+pub const TEST_VOCAB: usize = 1000;
 
 /// What a test generator with nothing to say about its device reports.
-pub(super) fn cpu_status() -> GeneratorStatus {
+pub fn cpu_status() -> GeneratorStatus {
     GeneratorStatus {
         backend: "cpu",
         device: None,
@@ -139,7 +139,7 @@ pub(super) fn cpu_status() -> GeneratorStatus {
 
 /// A stub generator that streams back exactly one content delta naming the model it belongs to,
 /// so a routing test can prove WHICH generator answered.
-pub(crate) struct EchoGen(pub(crate) &'static str);
+pub struct EchoGen(pub(crate) &'static str);
 impl ChatGenerator for EchoGen {
     fn status(&self) -> GeneratorStatus {
         GeneratorStatus {
@@ -181,7 +181,7 @@ impl ChatGenerator for EchoGen {
 }
 
 /// A generator that reports one token's log probability and then its text.
-pub(super) struct LogprobGen;
+pub struct LogprobGen;
 impl ChatGenerator for LogprobGen {
     fn status(&self) -> GeneratorStatus {
         cpu_status()
@@ -229,7 +229,7 @@ impl ChatGenerator for LogprobGen {
     }
 }
 
-pub(super) fn multi_router() -> Router {
+pub fn multi_router() -> Router {
     let a: Arc<dyn ChatGenerator> = Arc::new(EchoGen("alpha"));
     let b: Arc<dyn ChatGenerator> = Arc::new(EchoGen("beta"));
     build_router(AppState::multi(
@@ -304,7 +304,7 @@ async fn unknown_model_falls_to_default() {
 
 // --- a chat request parsed from JSON ------------------------------------
 
-pub(super) fn req(raw: &str) -> ChatRequest {
+pub fn req(raw: &str) -> ChatRequest {
     serde_json::from_str(raw).unwrap()
 }
 
@@ -587,14 +587,14 @@ fn request_timeout_is_off_by_default_and_zero_means_unbounded() {
 /// One entry hosting `gen`, routed as `"m"` — the handler-level fixture the deadline tests
 /// need, since `non_streaming`/`streaming` take a `ModelEntry` and a deadline directly (the
 /// knob is in whole SECONDS, so driving these through the router could not stay sub-second).
-pub(super) fn deadline_entry(generator: Arc<dyn ChatGenerator>) -> ModelEntry {
+pub fn deadline_entry(generator: Arc<dyn ChatGenerator>) -> ModelEntry {
     AppState::new(generator, "m", 1, Arc::new(Config::default())).route("m")
 }
 
 /// The per-request context the two generation paths take, with a fresh (undrained) stats sink —
 /// the handler builds this from the request; a test that calls `streaming`/`non_streaming`
 /// directly has to build its own.
-pub(super) fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
+pub fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
     ReqCtx {
         id: next_req_id(),
         cid: "cid".into(),
@@ -608,7 +608,7 @@ pub(super) fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
     }
 }
 
-pub(super) async fn body_json(resp: Response) -> serde_json::Value {
+pub async fn body_json(resp: Response) -> serde_json::Value {
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&bytes).unwrap()
 }
@@ -617,7 +617,7 @@ pub(super) async fn body_json(resp: Response) -> serde_json::Value {
 
 /// A generator whose `chat` fails mid-stream. The streaming path must NOT relabel this as a
 /// clean `stop`; it must emit a terminal error frame, then `[DONE]`.
-pub(super) struct FailGen;
+pub struct FailGen;
 impl ChatGenerator for FailGen {
     fn status(&self) -> GeneratorStatus {
         cpu_status()
@@ -664,7 +664,7 @@ async fn slot_occupancy_counts_held_permits_across_models() {
 // --- wire contract: usage, context length, body rejections, hang-ups ----
 
 /// POST `body` to the chat route of `router` with a JSON content type.
-pub(super) async fn post_chat(router: Router, body: &str) -> Response {
+pub async fn post_chat(router: Router, body: &str) -> Response {
     router
         .oneshot(
             Request::builder()
@@ -679,7 +679,7 @@ pub(super) async fn post_chat(router: Router, body: &str) -> Response {
 }
 
 /// A generator that counts how often the server asks for its vocabulary size.
-pub(super) struct VocabCountingGen(pub(super) Arc<AtomicU64>);
+pub struct VocabCountingGen(pub(super) Arc<AtomicU64>);
 impl ChatGenerator for VocabCountingGen {
     fn status(&self) -> GeneratorStatus {
         cpu_status()
@@ -709,7 +709,7 @@ impl ChatGenerator for VocabCountingGen {
     }
 }
 
-pub(super) fn router_for(generator: Arc<dyn ChatGenerator>) -> Router {
+pub fn router_for(generator: Arc<dyn ChatGenerator>) -> Router {
     build_router(AppState::new(
         generator,
         "m",
@@ -843,7 +843,7 @@ async fn serving_with_a_partitioned_cache_and_no_key_fails_before_binding() {
 }
 
 /// The SSE frames of a streamed response, `data:` payloads in order.
-pub(super) async fn sse_frames(resp: Response) -> Vec<String> {
+pub async fn sse_frames(resp: Response) -> Vec<String> {
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     String::from_utf8(bytes.to_vec())
         .unwrap()
@@ -918,7 +918,7 @@ async fn the_bearer_check_does_not_wait_for_the_body() {
 
 /// Records the `response_format` each `chat` call was handed.
 #[derive(Default)]
-pub(super) struct FormatProbe(pub(super) std::sync::Mutex<Vec<Option<ResponseFormat>>>);
+pub struct FormatProbe(pub(super) std::sync::Mutex<Vec<Option<ResponseFormat>>>);
 impl ChatGenerator for FormatProbe {
     fn status(&self) -> GeneratorStatus {
         cpu_status()

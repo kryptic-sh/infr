@@ -3,7 +3,7 @@
 use super::*;
 
 /// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].
-pub(super) async fn chat_completions_handler(
+pub async fn chat_completions_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<ChatRequest>, JsonRejection>,
@@ -158,7 +158,7 @@ pub(super) async fn chat_completions_handler(
 // Non-streaming path
 // ---------------------------------------------------------------------------
 
-pub(super) async fn non_streaming(
+pub async fn non_streaming(
     entry: ModelEntry,
     prepared: Option<PreparedRequest>,
     messages: Vec<ChatMessage>,
@@ -285,7 +285,7 @@ pub(super) async fn non_streaming(
 // Streaming path (SSE)
 // ---------------------------------------------------------------------------
 
-pub(super) async fn streaming(
+pub async fn streaming(
     entry: ModelEntry,
     prepared: Option<PreparedRequest>,
     messages: Vec<ChatMessage>,

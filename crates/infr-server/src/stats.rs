@@ -17,7 +17,7 @@ use super::*;
 /// breaks when the wire format moves.
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn next_req_id() -> u64 {
+pub fn next_req_id() -> u64 {
     REQ_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -35,7 +35,7 @@ pub(super) fn next_req_id() -> u64 {
 /// into an average-since-boot. The lifetime counters in [`Self::lifetime`] exist for `/metrics`
 /// only, where the scraper takes the rate itself.
 #[derive(Debug, Default)]
-pub(super) struct ServeStats {
+pub struct ServeStats {
     /// Prompt tokens PREFILLED in this interval. Folded once per request, at completion — the real
     /// count from [`ChatOutcome`], which is not knowable before the generator has tokenized.
     interval_prompt_tokens: AtomicU64,
@@ -136,7 +136,7 @@ impl ServeStats {
 
 /// One interval's drained counters — the whole input to one periodic log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct StatsWindow {
+pub struct StatsWindow {
     elapsed: Duration,
     pub(super) prompt_tokens: u64,
     gen_tokens: u64,
@@ -199,7 +199,7 @@ fn per_second(n: u64, d: Duration) -> f64 {
 /// A guard rather than a matching `fetch_sub` because there are four ways out of the wait — got
 /// the permit, the semaphore closed, the request deadline expired, or the task was dropped — and a
 /// gauge that leaks on any of them reads as a permanently-queued request forever after.
-pub(super) struct QueuedGuard(Arc<ServeStats>);
+pub struct QueuedGuard(Arc<ServeStats>);
 
 impl QueuedGuard {
     pub(super) fn new(stats: Arc<ServeStats>) -> Self {
@@ -217,7 +217,7 @@ impl Drop for QueuedGuard {
 /// RAII gauge for [`ServeStats::active`]: a request holding a slot permit and generating. Moved
 /// INTO the blocking task alongside the permit, so it is released on exactly the same events the
 /// permit is — including an unwinding panic inside the decode closure.
-pub(super) struct ActiveGuard(Arc<ServeStats>);
+pub struct ActiveGuard(Arc<ServeStats>);
 
 impl ActiveGuard {
     pub(super) fn new(stats: Arc<ServeStats>) -> Self {
@@ -236,7 +236,7 @@ impl Drop for ActiveGuard {
 /// folded into [`ServeStats`] once, at completion — the request's own timing needs no sharing, and
 /// making it shared would put a second atomic (or worse) on the decode path for nothing.
 #[derive(Debug)]
-pub(super) struct ReqTally {
+pub struct ReqTally {
     started: Instant,
     /// When the FIRST delta arrived: the boundary between prefill and decode. `None` means the
     /// generation produced nothing.
@@ -310,7 +310,7 @@ impl ReqTally {
 
 /// One finished request, as the completion log line and [`ServeStats::fold_completion`] see it.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct ReqRecord {
+pub struct ReqRecord {
     pub(super) prompt_tokens: u32,
     pub(super) gen_tokens: u32,
     deltas: u64,
@@ -341,7 +341,7 @@ impl ReqRecord {
 
 /// Emit one request's completion line at INFO. The counterpart to the arrival line
 /// ([`log_request_start`]), joined to it by `req`.
-pub(super) fn log_request_done(req_id: u64, model: &str, stream: bool, rec: &ReqRecord) {
+pub fn log_request_done(req_id: u64, model: &str, stream: bool, rec: &ReqRecord) {
     tracing::info!(
         req = req_id,
         model,
@@ -357,7 +357,7 @@ pub(super) fn log_request_done(req_id: u64, model: &str, stream: bool, rec: &Req
 }
 
 /// One request's arrival, as its start line reports it.
-pub(super) struct RequestStart<'a> {
+pub struct RequestStart<'a> {
     /// The route that generates; two exist and the log line names which.
     pub(super) route: &'a str,
     pub(super) model: &'a str,
@@ -378,7 +378,7 @@ pub(super) struct RequestStart<'a> {
 /// **No prompt text, ever.** Counts only. Putting user prompt text into an operator's logs is a
 /// privacy decision that has been made in the negative — do not add a preview here, not even
 /// truncated, not even behind a flag.
-pub(super) fn log_request_start(req_id: u64, start: RequestStart<'_>) {
+pub fn log_request_start(req_id: u64, start: RequestStart<'_>) {
     let RequestStart {
         route,
         model,
@@ -408,7 +408,7 @@ pub(super) fn log_request_start(req_id: u64, start: RequestStart<'_>) {
 /// the same "0 disables" grammar as [`request_timeout`], and for the same reason: an operator
 /// piping this server's logs somewhere expensive needs a way to say no from the environment, over
 /// a config file that said yes.
-pub(super) fn stats_interval(cfg: &Config) -> Option<Duration> {
+pub fn stats_interval(cfg: &Config) -> Option<Duration> {
     let secs = cfg.serve.stats_interval_secs;
     (secs > 0).then(|| Duration::from_secs(secs))
 }
@@ -421,7 +421,7 @@ pub(super) fn stats_interval(cfg: &Config) -> Option<Duration> {
 /// is a plain tokio task, which cannot hold the process open by itself: when `serve_state` returns
 /// the runtime drops and the task goes with it. It emits one FINAL drain on the way out so the
 /// tokens generated in the last partial interval are not silently dropped.
-pub(super) async fn stats_reporter(state: AppState, period: Duration) {
+pub async fn stats_reporter(state: AppState, period: Duration) {
     const POLL: Duration = Duration::from_millis(50);
     let mut last = Instant::now();
     loop {

@@ -107,9 +107,9 @@ pub enum Finish {
 impl Finish {
     pub fn as_str(self) -> &'static str {
         match self {
-            Finish::Stop => "stop",
-            Finish::Length => "length",
-            Finish::ToolCalls => "tool_calls",
+            Self::Stop => "stop",
+            Self::Length => "length",
+            Self::ToolCalls => "tool_calls",
         }
     }
 }
@@ -852,7 +852,7 @@ fn matching_key(keys: &[&str], auth_header: Option<&str>) -> Option<usize> {
         .map(|(_, rest)| rest.trim())?;
     keys.iter().enumerate().fold(None, |found, (i, key)| {
         let hit = bool::from(tok.as_bytes().ct_eq(key.as_bytes()));
-        found.or(hit.then_some(i))
+        found.or_else(|| hit.then_some(i))
     })
 }
 

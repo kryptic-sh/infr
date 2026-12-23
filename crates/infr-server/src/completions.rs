@@ -14,7 +14,7 @@ const INPUT: &str = "prompt";
 /// A `/v1/completions` request (OpenAI's legacy wire format). Unknown fields are ignored, as on the
 /// chat route — `user` among them, which OpenAI clients send routinely.
 #[derive(Debug, Deserialize)]
-pub(crate) struct CompletionRequest {
+pub struct CompletionRequest {
     #[serde(default)]
     model: String,
     #[serde(default)]
@@ -233,7 +233,7 @@ fn text_usage_event(cid: &str, model: &str, created: i64, outcome: &ChatOutcome)
 }
 
 /// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].
-pub(crate) async fn completions_handler(
+pub async fn completions_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<CompletionRequest>, axum::extract::rejection::JsonRejection>,

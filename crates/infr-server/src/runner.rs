@@ -7,7 +7,7 @@ use super::*;
 /// for log lines). Armed at request admission so preparation, slot queueing and generation share
 /// one budget.
 #[derive(Clone, Copy)]
-pub(super) struct RequestDeadline {
+pub struct RequestDeadline {
     at: tokio::time::Instant,
     total: Duration,
 }
@@ -32,7 +32,7 @@ impl RequestDeadline {
 /// instrumentation wanted three more — at which point the next `String` inserted in the wrong slot
 /// is a bug the compiler cannot see.
 #[derive(Clone)]
-pub(super) struct ReqCtx {
+pub struct ReqCtx {
     /// Log-only, monotonic. See [`next_req_id`].
     pub(super) id: u64,
     /// The client-facing completion id (`chatcmpl-…`).
@@ -53,7 +53,7 @@ pub(super) struct ReqCtx {
 /// thread, admitted by the model's preparation bound ([`ModelEntry::prepares`]). Every route that
 /// readies a request before it queues goes through here, so they share one bound. A failure is
 /// already the response, counted and logged.
-pub(super) async fn prepare_bounded<T: Send + 'static>(
+pub async fn prepare_bounded<T: Send + 'static>(
     entry: &ModelEntry,
     ctx: &ReqCtx,
     f: impl FnOnce() -> T + Send + 'static,
@@ -154,7 +154,7 @@ async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Box<Resp
 /// deadline. Returns what `job` produced and whether the deadline cut it short. A failure is
 /// already the response, counted and logged; `input` is the request field an over-long prompt's
 /// error names.
-pub(super) async fn run_unary<T: Send + 'static>(
+pub async fn run_unary<T: Send + 'static>(
     entry: &ModelEntry,
     ctx: &ReqCtx,
     input: &'static str,
@@ -226,7 +226,7 @@ pub(super) async fn run_unary<T: Send + 'static>(
 
 /// One streamed generation's end of the SSE channel, handed by [`run_streamed`] to the route's job
 /// on its blocking thread.
-pub(super) struct StreamJob {
+pub struct StreamJob {
     tx: tokio::sync::mpsc::UnboundedSender<Result<Event, Infallible>>,
     /// The request's abort latch, which the generator polls.
     pub(super) cancel: Arc<AtomicBool>,
@@ -274,7 +274,7 @@ impl StreamJob {
 
 /// The streaming generation both routes share: wait for a slot, then hand `job` a [`StreamJob`]
 /// on a blocking thread holding it, and answer with the SSE stream the job writes into.
-pub(super) async fn run_streamed(
+pub async fn run_streamed(
     entry: &ModelEntry,
     ctx: &ReqCtx,
     job: impl FnOnce(StreamJob) + Send + 'static,
@@ -383,7 +383,7 @@ pub(super) async fn run_streamed(
 /// frame calls it; anything that unwinds or returns early does not, and the guard speaks for it.
 /// A flag rather than `std::thread::panicking()` because an early `return` is not a panic and still
 /// leaves the stream unterminated.
-pub(super) struct DoneGuard {
+pub struct DoneGuard {
     tx: tokio::sync::mpsc::UnboundedSender<Result<Event, Infallible>>,
     /// The request id, so the failure this guard reports joins its `request start` line.
     req_id: u64,

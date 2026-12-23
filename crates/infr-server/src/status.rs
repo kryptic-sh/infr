@@ -83,7 +83,7 @@ struct Slots {
 }
 
 /// Gated by the API key like `/v1/models`: it names every model and the hardware under them.
-pub(crate) async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
         return denied;
     }

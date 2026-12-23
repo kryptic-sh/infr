@@ -30,7 +30,7 @@ const CONTENT_TYPE_TEXT: &str = "text/plain; version=0.0.4; charset=utf-8";
 /// failed request's partial tokens are not counted here, and a long generation lands in one step
 /// when it ends.
 #[derive(Debug, Default)]
-pub(crate) struct Lifetime {
+pub struct Lifetime {
     ok: AtomicU64,
     failed: AtomicU64,
     prompt_tokens: AtomicU64,
@@ -60,7 +60,7 @@ impl Lifetime {
 
 /// Gated by the same bearer check as `/v1/models`, for the same reason: it names every hosted
 /// model. Prometheus sends the token through a scrape config's `authorization` block.
-pub(crate) async fn metrics_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn metrics_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
         return denied;
     }

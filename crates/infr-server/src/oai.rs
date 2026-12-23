@@ -157,7 +157,7 @@ pub struct DeltaPayload {
 // ---------------------------------------------------------------------------
 
 /// The request field a chat request's prompt comes from, which an over-long prompt's `400` names.
-pub(super) const CHAT_INPUT: &str = "messages";
+pub const CHAT_INPUT: &str = "messages";
 
 /// The OpenAI error envelope — `{"error": {"message": .., "type": ..}}` — that every failure this
 /// server reports is wrapped in, whether it leaves as an HTTP body or as an SSE frame.
@@ -167,18 +167,18 @@ pub(super) const CHAT_INPUT: &str = "messages";
 /// two of which were character-for-character identical; the third ([`param_error`]) adds `param` and
 /// `code` on top rather than being a different envelope. Building the common two fields here means
 /// a renamed key cannot reach only some of the responses.
-pub(super) fn error_body(msg: &str, ty: &str) -> serde_json::Value {
+pub fn error_body(msg: &str, ty: &str) -> serde_json::Value {
     serde_json::json!({"error": {"message": msg, "type": ty}})
 }
 
 /// A terminal SSE error frame: `data: {"error":{...}}`. Distinguishable from a normal
 /// `chat.completion.chunk` and from `[DONE]`, so a client can tell a mid-stream failure apart from a
 /// clean completion (audit finding 1).
-pub(super) fn sse_error_event(body: &serde_json::Value) -> Event {
+pub fn sse_error_event(body: &serde_json::Value) -> Event {
     Event::default().data(body.to_string())
 }
 
-pub(super) fn json_error(status: StatusCode, msg: String) -> Response {
+pub fn json_error(status: StatusCode, msg: String) -> Response {
     (status, Json(error_body(&msg, "server_error"))).into_response()
 }
 
@@ -192,7 +192,7 @@ pub(super) fn json_error(status: StatusCode, msg: String) -> Response {
 /// present even when null because SDKs read `error.code` on a 4xx. Appending them keeps the key
 /// order (`message`, `type`, `param`, `code`) the responses have always had; `serde_json`'s
 /// `preserve_order` makes that order observable on the wire.
-pub(super) fn invalid_request(
+pub fn invalid_request(
     status: StatusCode,
     param: Option<&str>,
     code: Option<&str>,
@@ -218,7 +218,7 @@ fn context_length_body(c: &ContextLengthExceeded, input: &str) -> serde_json::Va
 /// The `400` body for a generator error that is the request's fault — an over-long prompt, or a
 /// [`ParamError`] the generator could not honour — or `None` for a failure of the server's own.
 /// `input` is as for [`context_length_body`].
-pub(super) fn request_error_body(e: &anyhow::Error, input: &str) -> Option<serde_json::Value> {
+pub fn request_error_body(e: &anyhow::Error, input: &str) -> Option<serde_json::Value> {
     if let Some(c) = e.downcast_ref::<ContextLengthExceeded>() {
         return Some(context_length_body(c, input));
     }
@@ -227,7 +227,7 @@ pub(super) fn request_error_body(e: &anyhow::Error, input: &str) -> Option<serde
 }
 
 /// A generator error as an HTTP response: its typed body with a `400`, else a `500`.
-pub(super) fn error_response(e: &anyhow::Error, input: &str) -> Response {
+pub fn error_response(e: &anyhow::Error, input: &str) -> Response {
     match request_error_body(e, input) {
         Some(body) => (StatusCode::BAD_REQUEST, Json(body)).into_response(),
         None => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -237,7 +237,7 @@ pub(super) fn error_response(e: &anyhow::Error, input: &str) -> Response {
 /// A body the JSON extractor refused. Malformed JSON and wrong field types are a `400` (not axum's
 /// default `422`, which no OpenAI client expects); a body over the size limit keeps its `413` and a
 /// missing JSON content type its `415`, because those say something a client can fix differently.
-pub(super) fn body_rejection(e: JsonRejection) -> Response {
+pub fn body_rejection(e: JsonRejection) -> Response {
     let status = match e.status() {
         s @ (StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNSUPPORTED_MEDIA_TYPE) => s,
         _ => StatusCode::BAD_REQUEST,
@@ -247,7 +247,7 @@ pub(super) fn body_rejection(e: JsonRejection) -> Response {
 
 /// OpenAI-shaped 400 for a bad request parameter (`invalid_request_error`, with the offending
 /// `param` named). NOT a clamp and NOT a panic — see [`GenParams::from_request`].
-pub(super) fn param_error(param: Option<&str>, msg: String) -> Response {
+pub fn param_error(param: Option<&str>, msg: String) -> Response {
     invalid_request(StatusCode::BAD_REQUEST, param, None, msg)
 }
 
@@ -256,7 +256,7 @@ pub(super) fn param_error(param: Option<&str>, msg: String) -> Response {
 /// [`tool_call_id`] derives from it distinct (audit finding 4).
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn make_id() -> String {
+pub fn make_id() -> String {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -276,7 +276,7 @@ const TOOL_CALL_ID_ALPHABET: &[u8] =
 /// The wire id of the `idx`-th tool call in completion `cid`: a hash of the pair, spelled in
 /// [`TOOL_CALL_ID_ALPHABET`]. Deterministic, so the streaming and non-streaming paths agree, and
 /// distinct across completions because `cid` is (see [`make_id`]).
-pub(super) fn tool_call_id(cid: &str, idx: usize) -> String {
+pub fn tool_call_id(cid: &str, idx: usize) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     (cid, idx).hash(&mut h);
@@ -291,7 +291,7 @@ pub(super) fn tool_call_id(cid: &str, idx: usize) -> String {
         .collect()
 }
 
-pub(super) fn unix_ts() -> i64 {
+pub fn unix_ts() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -351,7 +351,7 @@ pub fn flatten_content(role: &str, v: &Option<serde_json::Value>) -> Result<Stri
     }
 }
 
-pub(super) fn dto_to_engine(dto: &ChatMessageDto) -> Result<ChatMessage, ParamError> {
+pub fn dto_to_engine(dto: &ChatMessageDto) -> Result<ChatMessage, ParamError> {
     Ok(ChatMessage {
         role: dto.role.clone(),
         content: flatten_content(&dto.role, &dto.content)?,

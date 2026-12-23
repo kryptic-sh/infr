@@ -20,7 +20,7 @@ const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
 /// The `Host` check every route but `/health` runs first: DNS-rebinding protection. A layer, like
 /// the bearer check, so a refused request is answered on its headers alone.
-pub(crate) async fn host_gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
+pub async fn host_gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
     // HTTP/2 carries the host as the URI authority instead of a `Host` header.
     let host = match req.headers().get(axum::http::header::HOST) {
         Some(v) => Some(v.to_str().unwrap_or_default()),
@@ -54,7 +54,7 @@ fn allowed_hosts(cfg: &Config) -> Option<&[String]> {
 /// Refuse a `serve.allowed_hosts` entry that could never match a `Host` header — a URL, a path, a
 /// wildcard pattern other than the bare `*` — at startup, instead of leaving it silently dead
 /// while the requests it was meant to admit get `403`s.
-pub(crate) fn check_allowed_hosts(cfg: &Config) -> anyhow::Result<()> {
+pub fn check_allowed_hosts(cfg: &Config) -> anyhow::Result<()> {
     for entry in allowed_hosts(cfg).unwrap_or_default() {
         let entry = entry.trim();
         if entry.is_empty() || entry == "*" {

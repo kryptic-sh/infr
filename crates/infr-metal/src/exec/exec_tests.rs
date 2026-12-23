@@ -41,7 +41,7 @@ fn msl_constexpr_u32(src: &str, name: &str) -> u32 {
 /// declared THROUGH the constants rather than with bare literals this test could not see.
 #[test]
 fn mla_shader_bounds_match_host() {
-    let src = include_str!("../shaders/attention.metal");
+    let src = include_str!("../../shaders/attention.metal");
     assert_eq!(
         msl_constexpr_u32(src, "MLA_MAX_KEY_LEN"),
         MLA_MAX_KEY_LEN,
@@ -219,7 +219,7 @@ fn replay_gpu_decode_op_eligibility() {
 
 #[test]
 fn embed_gather_msl_reads_raw_i32_ids() {
-    let src = include_str!("../shaders/embed_gather.metal");
+    let src = include_str!("../../shaders/embed_gather.metal");
     assert_eq!(
         src.matches("device const int*").count(),
         3,
@@ -233,7 +233,7 @@ fn embed_gather_msl_reads_raw_i32_ids() {
 
 #[test]
 fn sample_msl_has_position_dynamic_entrypoint() {
-    let src = include_str!("../shaders/elementwise_norms.metal");
+    let src = include_str!("../../shaders/elementwise_norms.metal");
     assert!(src.contains("kernel void sample_f32_dyn"));
     assert!(
         src.contains("positions[0]") && src.contains("& 63u"),
@@ -243,7 +243,7 @@ fn sample_msl_has_position_dynamic_entrypoint() {
 
 #[test]
 fn sample_msl_has_vocab_split_entrypoints() {
-    let src = include_str!("../shaders/elementwise_norms.metal");
+    let src = include_str!("../../shaders/elementwise_norms.metal");
     assert!(src.contains("kernel void sample_f32_stage1"));
     assert!(src.contains("kernel void sample_f32_stage2"));
     assert!(src.contains("kernel void sample_f32_stage2_dyn"));
@@ -251,20 +251,20 @@ fn sample_msl_has_vocab_split_entrypoints() {
 
 #[test]
 fn sample_stage1_tracks_selected_logits_per_lane() {
-    let src = include_str!("../shaders/elementwise_norms.metal");
+    let src = include_str!("../../shaders/elementwise_norms.metal");
     assert!(src.contains("uint used_mask = 0u"));
     assert!(src.contains("used_mask |= 1u << slot"));
 }
 
 #[test]
 fn qknormrope_uses_combined_sincos() {
-    let src = include_str!("../shaders/rope_ffn.metal");
+    let src = include_str!("../../shaders/rope_ffn.metal");
     assert_eq!(src.matches("sincos(ang, c)").count(), 2);
 }
 
 #[test]
 fn rmsnorm_has_vec4_decode_entrypoint() {
-    let src = include_str!("../shaders/elementwise_norms.metal");
+    let src = include_str!("../../shaders/elementwise_norms.metal");
     assert!(src.contains("kernel void rmsnorm_vec4_f32"));
     assert!(src.contains("device const float4* x"));
     assert!(src.contains("device const float4* w"));
@@ -282,7 +282,7 @@ fn rmsnorm_vec4_policy_only_targets_wide_decode_rows() {
 
 #[test]
 fn gated_rmsnorm_msl_fuses_silu_on_store() {
-    let src = include_str!("../shaders/elementwise_norms.metal");
+    let src = include_str!("../../shaders/elementwise_norms.metal");
     assert!(src.contains("kernel void gated_rmsnorm_f32"));
     assert!(src.contains("float silu = z / (1.0f + exp(-z))"));
 }
@@ -300,7 +300,7 @@ fn contains_tokens(src: &str, needle: &str) -> bool {
 
 #[test]
 fn deltanet_msl_has_hoisted_gate_scan() {
-    let src = include_str!("../shaders/deltanet.metal");
+    let src = include_str!("../../shaders/deltanet.metal");
     assert!(contains_tokens(src, "kernel void deltanet_gates_f32"));
     assert!(contains_tokens(src, "host_name(\"deltanet_gates_k4\")"));
     // The 8-row crossover itself: rows=4 measured NEUTRAL and rows=2 REGRESSED, so the
@@ -311,7 +311,7 @@ fn deltanet_msl_has_hoisted_gate_scan() {
 
 #[test]
 fn deltanet_msl_has_hoisted_qk_norm() {
-    let src = include_str!("../shaders/deltanet.metal");
+    let src = include_str!("../../shaders/deltanet.metal");
     assert!(contains_tokens(src, "kernel void deltanet_norm_f32_t"));
     assert!(contains_tokens(src, "host_name(\"deltanet_prepared_k4\")"));
     // Q/k prep first wins at 8 rows; 4 rows measured neutral because it stays inline.
@@ -321,7 +321,7 @@ fn deltanet_msl_has_hoisted_qk_norm() {
 
 #[test]
 fn conv1d_msl_has_parallel_prefill_passes() {
-    let src = include_str!("../shaders/deltanet.metal");
+    let src = include_str!("../../shaders/deltanet.metal");
     assert!(contains_tokens(src, "kernel void conv1d_silu_par_f32"));
     assert!(contains_tokens(src, "kernel void conv1d_shift_f32"));
     assert!(!prefer_conv1d_parallel(2, 4));

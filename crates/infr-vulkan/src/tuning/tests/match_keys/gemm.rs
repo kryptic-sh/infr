@@ -339,7 +339,7 @@ fn the_removed_device_i8_dot_name_is_not_read() {
 /// and reject invalid spellings or zero `min_m`.
 #[test]
 fn mmq_wide_defaults_overrides_and_validation() {
-    use crate::gemm::MmqWideTile::{Off, Tile128x128, Tile128x64};
+    use crate::kernels::MmqWideTile::{Off, Tile128x128, Tile128x64};
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
     const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";

@@ -353,7 +353,7 @@ pub(super) const INT8: &[Entry] = &[
     ),
     // Packed-int8-dot K-quant prefill GEMM for devices without an int8 cooperative matrix
     // (native_gemm_dp4a_kq.comp; the adapter's `dp4a_kq_ok`): BT tokens x BW weight rows per
-    // workgroup, TT x TW outputs per thread. MIRRORS `gemm::DP4A_KQ_TILE`.
+    // workgroup, TT x TW outputs per thread. MIRRORS `kernels::DP4A_KQ_TILE`.
     (
         "native_gemm_dp4a_kq",
         "native_gemm_dp4a_q4k",

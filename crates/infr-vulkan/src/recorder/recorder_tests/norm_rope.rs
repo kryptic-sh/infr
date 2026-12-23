@@ -71,7 +71,7 @@ fn rmsnorm_falls_back_to_the_narrow_kernel_on_a_small_device() {
     };
     let shape = crate::spec::Shape::Pinned(32);
     let wave64 = be.shared.wave64;
-    let wide_spv = crate::gemm::rmsnorm_wide_spv();
+    let wide_spv = crate::kernels::rmsnorm_wide_spv();
     assert!(!narrow_x.admits(wide_spv, shape, wave64));
     assert_eq!(few_subgroups.admits(wide_spv, shape, wave64), wave64);
     let (dim, eps) = (4096usize, 1e-6f32);
@@ -82,7 +82,7 @@ fn rmsnorm_falls_back_to_the_narrow_kernel_on_a_small_device() {
     // The subgroup-count limits first: the narrow build they dispatch stays in the cache, and a
     // cache hit is not checked again.
     for small in [few_subgroups, narrow_x] {
-        assert!(small.admits(crate::gemm::rmsnorm_spv(), shape, wave64));
+        assert!(small.admits(crate::kernels::rmsnorm_spv(), shape, wave64));
         crate::TEST_KERNEL_LIMITS.with(|l| l.set(Some(small)));
         let rec = be.recorder().unwrap();
         rec.rmsnorm(bx.as_ref(), bw.as_ref(), by.as_ref(), 1, dim, eps);

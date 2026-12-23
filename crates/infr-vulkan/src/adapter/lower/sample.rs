@@ -25,11 +25,11 @@ pub(in crate::adapter) fn sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     };
     // `sample_topk.comp` gathers candidates into `shared float gval[KMAX]`; a top_k of 1
     // is greedy and belongs to `Op::Argmax`.
-    if !(2..=crate::gemm::SAMPLE_KMAX).contains(&(*top_k as usize)) {
+    if !(2..=crate::kernels::SAMPLE_KMAX).contains(&(*top_k as usize)) {
         return Err(be(format!(
             "vulkan adapter: Op::Sample top_k {top_k} is outside the GPU sampler's \
              2..={} range",
-            crate::gemm::SAMPLE_KMAX
+            crate::kernels::SAMPLE_KMAX
         )));
     }
     let cand = pooled(pool, be_, "sample_cand", 2 * 256 * *top_k as usize * 4)?;

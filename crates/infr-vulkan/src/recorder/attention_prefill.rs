@@ -71,14 +71,14 @@ impl<'a> Recorder<'a> {
         // unless `attn_nonfa.qk_warp` = false forces the 4-warp/2×2 attn_qk.
         let qk_warp = nonfa_qk_warp(self.be.tuning());
         let (qk_name, qk_spv, qk_bn) = match (qk_warp, f16_scores) {
-            (true, false) => ("attn_qk_warp", crate::gemm::attn_qk_warp_spv(), 256u32),
+            (true, false) => ("attn_qk_warp", crate::kernels::attn_qk_warp_spv(), 256u32),
             (true, true) => (
                 "attn_qk_warp_s16",
-                crate::gemm::attn_qk_warp_s16_spv(),
+                crate::kernels::attn_qk_warp_s16_spv(),
                 256u32,
             ),
-            (false, false) => ("attn_qk", crate::gemm::attn_qk_spv(), 64u32),
-            (false, true) => ("attn_qk_s16", crate::gemm::attn_qk_s16_spv(), 64u32),
+            (false, false) => ("attn_qk", crate::kernels::attn_qk_spv(), 64u32),
+            (false, true) => ("attn_qk_s16", crate::kernels::attn_qk_s16_spv(), 64u32),
         };
         let three_pass = if f16_scores {
             om::ATTN_THREE_PASS_S16
@@ -109,13 +109,13 @@ impl<'a> Recorder<'a> {
         let ksm = if f16_scores {
             self.be.kernel(
                 "attn_softmax_s16",
-                crate::gemm::attn_softmax_s16_spv(),
+                crate::kernels::attn_softmax_s16_spv(),
                 1,
                 20,
             )
         } else {
             self.be
-                .kernel("attn_softmax", crate::gemm::attn_softmax_spv(), 2, 20)
+                .kernel("attn_softmax", crate::kernels::attn_softmax_spv(), 2, 20)
         };
         let sm_buffers = [Self::vkb(s), Self::vkb(s)];
         let mut ps = [0u8; 20];
@@ -149,9 +149,9 @@ impl<'a> Recorder<'a> {
         // forces the 4-warp.
         let pv_warp = nonfa_pv_warp(self.be.tuning(), hdu);
         let (pv_name, pv_spv, pv_bn) = if pv_warp {
-            ("attn_pv_warp", crate::gemm::attn_pv_warp_spv(), 128u32)
+            ("attn_pv_warp", crate::kernels::attn_pv_warp_spv(), 128u32)
         } else {
-            ("attn_pv", crate::gemm::attn_pv_spv(), 64u32)
+            ("attn_pv", crate::kernels::attn_pv_spv(), 64u32)
         };
         // attn_pv{,_warp}.comp derive `tilesN = hd/BN` as a comment-only precondition: hd<BN
         // div-by-zeros, a non-multiple hd truncates and never covers the top dims. All shipped head
@@ -190,7 +190,7 @@ impl<'a> Recorder<'a> {
             let total = mpad * nh as u32 * hdu;
             let kr = self
                 .be
-                .kernel("attn_pv_reduce", crate::gemm::attn_pv_reduce_spv(), 2, 8);
+                .kernel("attn_pv_reduce", crate::kernels::attn_pv_reduce_spv(), 2, 8);
             let mut pr = [0u8; 8];
             pr[0..4].copy_from_slice(&total.to_ne_bytes());
             pr[4..8].copy_from_slice(&n_splits.to_ne_bytes());
@@ -317,7 +317,7 @@ impl<'a> Recorder<'a> {
         // build (64 rows a workgroup, clamped K/V loads), ahead of the fold, `sg_rows` and
         // `row_own`; every other path keeps its build.
         let cm2 =
-            bound_off_warp && crate::gemm::flash_coopmat2_ok(self.be.caps(), self.be.tuning());
+            bound_off_warp && crate::kernels::flash_coopmat2_ok(self.be.caps(), self.be.tuning());
         // Plan 27 S1: `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
         // an address-read KV cache keeps the shared-O `_bda` build.
         let row_own = bound_off_warp && !cm2 && self.be.tuning().flash_row_own;
@@ -355,9 +355,9 @@ impl<'a> Recorder<'a> {
         };
         if n_splits == 1 && !warp && matches!(stage, FlashStage::Off) {
             let (fname, fspv): (&'static str, &[u32]) = if bm == 32 {
-                ("attn_flash_bm32", crate::gemm::attn_flash_bm32_spv())
+                ("attn_flash_bm32", crate::kernels::attn_flash_bm32_spv())
             } else {
-                ("attn_flash", crate::gemm::attn_flash_spv())
+                ("attn_flash", crate::kernels::attn_flash_spv())
             };
             let k = self.be.kernel_sg(fname, fspv, 4, 28, 32);
             let mut p = [0u8; 28];
@@ -412,51 +412,56 @@ impl<'a> Recorder<'a> {
         };
         let (pname, pspv): (&'static str, &[u32]) = match stage {
             FlashStage::Off if fold.is_some() => {
-                crate::gemm::attn_flash_own_fold_spv(fold.expect("checked").0)
+                crate::kernels::attn_flash_own_fold_spv(fold.expect("checked").0)
             }
-            FlashStage::Off if cm2 => ("attn_flash_cm2", crate::gemm::attn_flash_cm2_spv()),
-            FlashStage::Off if sg_rows => ("attn_flash_sg", crate::gemm::attn_flash_sg_spv()),
-            FlashStage::Stage => crate::gemm::attn_flash_partial_stage_spv(bm == 32),
+            FlashStage::Off if cm2 => ("attn_flash_cm2", crate::kernels::attn_flash_cm2_spv()),
+            FlashStage::Off if sg_rows => ("attn_flash_sg", crate::kernels::attn_flash_sg_spv()),
+            FlashStage::Stage => crate::kernels::attn_flash_partial_stage_spv(bm == 32),
             // Dequant on the warp-eligible geometry keeps the register-tiled warp path; otherwise
             // (hd!=128 impossible here, or `attn_flash.warp = false`) falls to the split-K partial
             // build.
-            FlashStage::Dequant(dt) if warp => crate::gemm::attn_flash_warp_deq_spv(dt, bm == 32)
-                .expect("attention_prefill_flash: no warp dequant-in-flash build for KV dtype"),
-            FlashStage::Dequant(dt) => crate::gemm::attn_flash_partial_deq_spv(dt, bm == 32)
+            FlashStage::Dequant(dt) if warp => {
+                crate::kernels::attn_flash_warp_deq_spv(dt, bm == 32)
+                    .expect("attention_prefill_flash: no warp dequant-in-flash build for KV dtype")
+            }
+            FlashStage::Dequant(dt) => crate::kernels::attn_flash_partial_deq_spv(dt, bm == 32)
                 .expect("attention_prefill_flash: no dequant-in-flash build for KV dtype"),
             FlashStage::Off => {
                 if row_own {
-                    crate::gemm::attn_flash_own_spv(bm)
+                    crate::kernels::attn_flash_own_spv(bm)
                 } else {
                     match (warp, bm, bda) {
                         (true, 32, true) => (
                             "attn_flash_warp_bm32_bda",
-                            crate::gemm::attn_flash_warp_bm32_bda_spv(),
+                            crate::kernels::attn_flash_warp_bm32_bda_spv(),
                         ),
                         (true, 32, false) => (
                             "attn_flash_warp_bm32",
-                            crate::gemm::attn_flash_warp_bm32_spv(),
+                            crate::kernels::attn_flash_warp_bm32_spv(),
                         ),
                         (true, _, true) => (
                             "attn_flash_warp_bda",
-                            crate::gemm::attn_flash_warp_bda_spv(),
+                            crate::kernels::attn_flash_warp_bda_spv(),
                         ),
-                        (true, _, false) => ("attn_flash_warp", crate::gemm::attn_flash_warp_spv()),
+                        (true, _, false) => {
+                            ("attn_flash_warp", crate::kernels::attn_flash_warp_spv())
+                        }
                         (false, 32, true) => (
                             "attn_flash_partial_bm32_bda",
-                            crate::gemm::attn_flash_partial_bm32_bda_spv(),
+                            crate::kernels::attn_flash_partial_bm32_bda_spv(),
                         ),
                         (false, 32, false) => (
                             "attn_flash_partial_bm32",
-                            crate::gemm::attn_flash_partial_bm32_spv(),
+                            crate::kernels::attn_flash_partial_bm32_spv(),
                         ),
                         (false, _, true) => (
                             "attn_flash_partial_bda",
-                            crate::gemm::attn_flash_partial_bda_spv(),
+                            crate::kernels::attn_flash_partial_bda_spv(),
                         ),
-                        (false, _, false) => {
-                            ("attn_flash_partial", crate::gemm::attn_flash_partial_spv())
-                        }
+                        (false, _, false) => (
+                            "attn_flash_partial",
+                            crate::kernels::attn_flash_partial_spv(),
+                        ),
                     }
                 }
             }
@@ -502,7 +507,7 @@ impl<'a> Recorder<'a> {
         // combine → attn
         let kc2 = self.be.kernel_sg(
             "attn_flash_combine",
-            crate::gemm::attn_flash_combine_spv(),
+            crate::kernels::attn_flash_combine_spv(),
             4,
             16,
             32,
@@ -531,9 +536,9 @@ impl<'a> Recorder<'a> {
     /// scratch before rows>1 attention). `q`/`attn` rows need NOT be tile-padded: pad rows stage
     /// zeros / are never written. The P·V loop's shape is the backend's `attn_nc_fa.pv_unroll8`;
     /// `attn_nc_fa.gqa_heads` lets a workgroup take 2 or 4 heads of one kv group (narrowed by
-    /// `gemm::attn_gqa_heads`), bit-identical to the one-head tiles, and `attn_nc_fa.rows = 64`
-    /// doubles a GQA tile's rows where `gemm::attn_nc_fa_rows` allows it, bit-identical to 32 (for
-    /// finite inputs).
+    /// `kernels::attn_gqa_heads`), bit-identical to the one-head tiles, and `attn_nc_fa.rows = 64`
+    /// doubles a GQA tile's rows where `kernels::attn_nc_fa_rows` allows it, bit-identical to 32
+    /// (for finite inputs).
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_nc_fa(
         &self,
@@ -551,15 +556,15 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
-        let gqa = crate::gemm::attn_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, nh, nkv);
-        let rows64 = crate::gemm::attn_nc_fa_rows(
+        let gqa = crate::kernels::attn_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, nh, nkv);
+        let rows64 = crate::kernels::attn_nc_fa_rows(
             self.tuning().attn_nc_fa_rows,
             gqa,
             hd,
             self.be.max_shared_memory_bytes(),
         );
         let (name, spv, bm) =
-            crate::gemm::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8, gqa, rows64)
+            crate::kernels::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8, gqa, rows64)
                 .expect("attention_prefill_nc_fa: hd gated <= 512");
         let k = self.be.kernel(name, spv, 4, 36);
         let mut p = [0u8; 36];
@@ -656,14 +661,17 @@ impl<'a> Recorder<'a> {
         let (rname, rspv): (&'static str, &[u32]) = match (br == 64, bda) {
             (true, true) => (
                 "attn_flash_reg_br64_bda",
-                crate::gemm::attn_flash_reg_br64_bda_spv(),
+                crate::kernels::attn_flash_reg_br64_bda_spv(),
             ),
             (true, false) => (
                 "attn_flash_reg_br64",
-                crate::gemm::attn_flash_reg_br64_spv(),
+                crate::kernels::attn_flash_reg_br64_spv(),
             ),
-            (false, true) => ("attn_flash_reg_bda", crate::gemm::attn_flash_reg_bda_spv()),
-            (false, false) => ("attn_flash_reg", crate::gemm::attn_flash_reg_spv()),
+            (false, true) => (
+                "attn_flash_reg_bda",
+                crate::kernels::attn_flash_reg_bda_spv(),
+            ),
+            (false, false) => ("attn_flash_reg", crate::kernels::attn_flash_reg_spv()),
         };
         let plen: usize = if bda { 48 } else { 32 };
         let kp = self.be.kernel_sg(rname, rspv, 6, plen as u32, 32);
@@ -701,7 +709,7 @@ impl<'a> Recorder<'a> {
         );
         let kc2 = self.be.kernel_sg(
             "attn_flash_combine",
-            crate::gemm::attn_flash_combine_spv(),
+            crate::kernels::attn_flash_combine_spv(),
             4,
             16,
             32,

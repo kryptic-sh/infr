@@ -39,7 +39,7 @@ fn splitk_reduce_matches_its_host_sum() {
         .unwrap();
     let out = be.alloc(n_elems * 4, BufferUsage::Readback).unwrap();
     let rec = be.recorder().unwrap();
-    let k = be.kernel("splitk_reduce", crate::gemm::splitk_reduce_spv(), 2, 12);
+    let k = be.kernel("splitk_reduce", crate::kernels::splitk_reduce_spv(), 2, 12);
     let mut push = [0u8; 12];
     push[0..4].copy_from_slice(&(n_elems as u32).to_ne_bytes());
     push[4..8].copy_from_slice(&(splits as u32).to_ne_bytes());

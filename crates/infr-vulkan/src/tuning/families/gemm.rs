@@ -362,7 +362,7 @@ pub(super) const PARAMS: &[Param] = &[
         family: "gemm",
         name: "mmq_wide",
         kind: Kind::Variant,
-        ty: Ty::Choice(crate::gemm::MmqWideTile::NAMES),
+        ty: Ty::Choice(crate::kernels::MmqWideTile::NAMES),
         axis: Axis::None,
         doc: "wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM tile \
               (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, PQ2_0, plain and two-code); \
@@ -371,11 +371,11 @@ pub(super) const PARAMS: &[Param] = &[
                intel-xe-lp-anv-integrated-gemm-mmq-wide, on integrated AMD RDNA2 under \
                AMD_PROPRIETARY via amd-proprietary-rdna2-integrated-mmq-wide, and on the NVIDIA \
                MX550 via nvidia-mx550-gemm-mmq-wide)",
-        default: |_, _| Value::Text(crate::gemm::MmqWideTile::Off.name().to_string()),
+        default: |_, _| Value::Text(crate::kernels::MmqWideTile::Off.name().to_string()),
         get: |t, _| Value::Text(t.gemm_mmq_wide.name().to_string()),
         set: |t, _, v| {
-            t.gemm_mmq_wide =
-                crate::gemm::MmqWideTile::from_name(v.text()).expect("validated as an MmqWideTile");
+            t.gemm_mmq_wide = crate::kernels::MmqWideTile::from_name(v.text())
+                .expect("validated as an MmqWideTile");
         },
     },
     Param {

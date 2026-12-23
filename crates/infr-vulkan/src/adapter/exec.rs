@@ -30,8 +30,8 @@ fn gqa_current(be_: &VulkanBackend, replay: &DecodeReplay, kv_len: usize) -> boo
     }
     let llc = be_.llc().bytes.unwrap_or(0);
     replay.gqa.iter().all(|d| {
-        let bytes = crate::gemm::decode_kv_bytes(kv_len, d.nkv, d.hd, d.element);
-        crate::gemm::attn_decode_gqa_heads(schedule, d.nh, d.nkv, d.hd, d.window, bytes, llc)
+        let bytes = crate::kernels::decode_kv_bytes(kv_len, d.nkv, d.hd, d.element);
+        crate::kernels::attn_decode_gqa_heads(schedule, d.nh, d.nkv, d.hd, d.window, bytes, llc)
             == d.heads
     })
 }

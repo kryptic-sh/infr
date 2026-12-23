@@ -747,7 +747,7 @@ pub(super) const MMV: &[Entry] = &[
     // Q5_K mmv_mw: the one-row int8 kernel. No decode tier dispatches it, only its parity tests
     // do (see the adapter's `mmv_mw_choice` doc). Same {plain,res} × WARPS∈{4,8} set as
     // Q2_K/Q3_K; `native_mmv_mw` is in SG16_SOURCES below, so `_sg16` twins get compiled too
-    // and wired in `gemm::native_mmv_mw_spv`.
+    // and wired in `kernels::native_mmv_mw_spv`.
     (
         "native_mmv_mw",
         "native_mmv_mw_q5k_w4",

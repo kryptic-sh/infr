@@ -393,9 +393,9 @@ fn every_f16_gemv_build_has_a_case_and_a_row() {
         assert_eq!(per_wg, width.per_wg);
         for c in SHAPES {
             let loaded = if c.mrow {
-                crate::gemm::native_mrow_f16_spv(per_wg).0
+                crate::kernels::native_mrow_f16_spv(per_wg).0
             } else {
-                crate::gemm::native_f16_build_spv(per_wg, c.res).0
+                crate::kernels::native_f16_build_spv(per_wg, c.res).0
             };
             assert_eq!(c.stem(&width), loaded, "{c:?}");
             judged.insert(loaded);

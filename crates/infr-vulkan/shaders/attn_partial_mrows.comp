@@ -52,8 +52,8 @@ const uint RB = 4u; // rows per group
 // each K and V element it loads serves GQA_G heads. Every head keeps its own scores, reduction
 // lanes and accumulators, in the same operations and the same order as the GQA_G = 1 build, so the
 // output is bit-identical to it; only the K/V loads are shared. The host narrows GQA_G to a
-// divisor of nh/nkv and to the device's shared memory (`gemm::attn_mrows_gqa_heads`), and the grid
-// shrinks to nh/GQA_G workgroups a chunk.
+// divisor of nh/nkv and to the device's shared memory (`kernels::attn_mrows_gqa_heads`), and the
+// grid shrinks to nh/GQA_G workgroups a chunk.
 #ifndef GQA_G
 #define GQA_G 1
 #endif
@@ -79,7 +79,7 @@ const uint HV = 2u;   // vec4 of the head dim a lane owns
 const uint NSG = 4u;  // subgroups in the workgroup
 #endif
 // -DSC_MAX=256 variant: half the score staging for chunk <= 256 — the residency probe. The host's
-// byte count for each build is `gemm::attn_mrows_shared_bytes`.
+// byte count for each build is `kernels::attn_mrows_shared_bytes`.
 #ifndef SC_MAX
 #define SC_MAX 512u
 #endif

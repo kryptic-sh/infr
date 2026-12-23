@@ -39,7 +39,7 @@ pub(super) fn coopmat_gemm(
         // ne=1152 projections sat on scalar mmq at ~10 TF under the old n%256 gate).
         // `gemm.mmq` off also skips mmq for A/B.
         let warp_ok = out_f.is_multiple_of(128)
-            && crate::gemm::native_gemm_warp_kernel_name(dt).is_some()
+            && crate::kernels::native_gemm_warp_kernel_name(dt).is_some()
             && be_.cfg().kernels.vulkan.gemm_warp;
         // int8 cooperative-matrix (WMMA) prefill GEMM — MEASUREMENT path, Q8_0 only
         // (crates/infr-vulkan/shaders/native_gemm_i8cm_q8_0.comp). `caps.i8_coopmat` is
@@ -197,7 +197,7 @@ fn f8cm_q8_gemm(
             out_f,
         );
     } else {
-        let use_cm2 = crate::gemm::f8cm_coopmat2_ok(be_.caps(), be_.tuning());
+        let use_cm2 = crate::kernels::f8cm_coopmat2_ok(be_.caps(), be_.tuning());
         rec.matmul_f8cm_q8_0(
             pool[&qa].as_ref(),
             pool[&srow].as_ref(),
@@ -280,7 +280,7 @@ fn i8cm_q8_gemm(
 /// `quant_linear`'s int8 cooperative-matrix K-quant GEMM.
 fn i8cm_kq_gemm(
     c: QuantCall<'_, '_>,
-    tile: crate::gemm::I8cmTile,
+    tile: crate::kernels::I8cmTile,
     out: &dyn Buffer,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
@@ -426,11 +426,11 @@ fn native_warp_gemm(
     let use_direct = direct_a
         && out_f.is_multiple_of(128)
         && k64
-        && crate::gemm::native_gemm_warp_n128_direct_kernel_name(dt).is_some();
+        && crate::kernels::native_gemm_warp_n128_direct_kernel_name(dt).is_some();
     let use_ag = !use_direct
         && out_f.is_multiple_of(128)
         && k64
-        && crate::gemm::native_gemm_warp_ag_kernel_name(dt).is_some()
+        && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some()
         && be_.cfg().kernels.vulkan.gemm_warp;
     let a16 = if use_ag {
         let mpad = m.div_ceil(64) * 64;
@@ -441,7 +441,7 @@ fn native_warp_gemm(
         None
     };
     let splits = be_.split_k_splits(m, in_f, out_f);
-    if splits > 1 && k64 && crate::gemm::native_gemm_warp_sk_kernel_name(dt).is_some() {
+    if splits > 1 && k64 && crate::kernels::native_gemm_warp_sk_kernel_name(dt).is_some() {
         let mpad = m.div_ceil(64) * 64;
         let pk = pooled(pool, be_, "splitk_part", splits * mpad * out_f * 4)?;
         let a: &dyn Buffer = match &a16 {

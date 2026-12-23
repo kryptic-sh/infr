@@ -64,7 +64,7 @@ fn mmv_mw_min_elems_default_and_override() {
 /// `[kernels.vulkan.tune]`, and `--set`), and rejects invalid spellings.
 #[test]
 fn mmv_mw_q2_warp_defaults_overrides_and_validation() {
-    use crate::gemm::Q2WarpMode::{K16Nr1, K16Nr2, Nr2, Off};
+    use crate::kernels::Q2WarpMode::{K16Nr1, K16Nr2, Nr2, Off};
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
     for (id, f) in fixtures() {

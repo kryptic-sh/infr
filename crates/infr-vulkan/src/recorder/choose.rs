@@ -58,9 +58,10 @@ pub(super) fn gemm_warp_tile_choice(
 /// The RM variant packs RM output rows into one workgroup (RM× the in-flight weight streams per
 /// wave) to feed enough MLP at low `out_f`, where the RM=1 grid (out_f workgroups) is too shallow
 /// to hide DRAM latency — the big GEMVs (lm_head/gate+up, out_f ≥ ~16k) already saturate on RM=1
-/// so they stay there. Only Q4_K/Q6_K have RM builds ([`crate::gemm::native_rm_streamed_build_spv`]).
-/// Tunable for A/B through the `gemv_rm.*` tuning parameters (`gemv_rm.enabled = false` forces
-/// the RM=1 path, `gemv_rm.rows` = 2|4 the factor, `gemv_rm.min_out`/`max_out` the out_f gate).
+/// so they stay there. Only Q4_K/Q6_K have RM builds
+/// ([`crate::kernels::native_rm_streamed_build_spv`]). Tunable for A/B through the `gemv_rm.*`
+/// tuning parameters (`gemv_rm.enabled = false` forces the RM=1 path, `gemv_rm.rows` = 2|4 the
+/// factor, `gemv_rm.min_out`/`max_out` the out_f gate).
 ///
 /// `t` is the backend's resolved tuning set, borrowed — a field read per GEMV, never a lookup.
 pub(super) fn native_rm_choice(
@@ -202,10 +203,10 @@ pub(super) fn expert_stride_bytes(dtype: infr_core::DType, stride: usize) -> u32
 
 /// The precision a 1-warp K-quant GEMV declares for its activation format: the f32 activations
 /// as they are, or quant_q8's plain int8 codes.
-pub(super) fn kq_warp_math(act: crate::gemm::KqWarpAct) -> Precision {
+pub(super) fn kq_warp_math(act: crate::kernels::KqWarpAct) -> Precision {
     match act {
-        crate::gemm::KqWarpAct::F32 => om::F32_LINEAR,
-        crate::gemm::KqWarpAct::ExpInt8 => om::int8(Q8_PLAIN),
+        crate::kernels::KqWarpAct::F32 => om::F32_LINEAR,
+        crate::kernels::KqWarpAct::ExpInt8 => om::int8(Q8_PLAIN),
     }
 }
 
@@ -255,7 +256,7 @@ pub(crate) fn moe_mmq_hi_ok(dtype: infr_core::DType) -> bool {
 
 /// The single dtype→kernel table (see [`MoeMmqDesc`]). `None` for any dtype outside the mmq set.
 pub(super) fn moe_mmq_desc(dtype: infr_core::DType) -> Option<MoeMmqDesc> {
-    use crate::gemm as g;
+    use crate::kernels as g;
     use infr_core::DType as D;
     let d = match dtype {
         D::Q4K => MoeMmqDesc {
@@ -703,7 +704,7 @@ pub(crate) fn mmv_mrow_variant(
         if res {
             return None;
         }
-        return crate::gemm::native_mmv_mrow_m16_spv(dtype).map(|(n, s)| (n, s, 2));
+        return crate::kernels::native_mmv_mrow_m16_spv(dtype).map(|(n, s)| (n, s, 2));
     }
     let packed_meta = o4.q4k_packed_meta;
     let o4 = mmv_o4(vk, in_f, o4);
@@ -712,11 +713,11 @@ pub(crate) fn mmv_mrow_variant(
     // load instead of the six or eight byte reads of `d`, `dmin` and the sub-block's scale bytes.
     // `mmv_mrow.q4k_packed_meta` A/Bs the pair.
     if o4 && dtype == infr_core::DType::Q4K && packed_meta {
-        if let Some((n, s)) = crate::gemm::native_mmv_mrow_q4k_meta_spv(m4, res) {
+        if let Some((n, s)) = crate::kernels::native_mmv_mrow_q4k_meta_spv(m4, res) {
             return Some((n, s, 4));
         }
     }
-    crate::gemm::native_mmv_mrow_variant_spv(dtype, o4, m4, res)
+    crate::kernels::native_mmv_mrow_variant_spv(dtype, o4, m4, res)
         .map(|(n, s)| (n, s, if o4 { 4 } else { 2 }))
 }
 
@@ -759,7 +760,7 @@ pub(crate) fn mmv_mrow_fuseq_variant(
     o4: MmvO4,
 ) -> Option<(&'static str, &'static [u32], u32)> {
     let o4 = mmv_o4(vk, in_f, o4);
-    crate::gemm::native_mmv_mrow_variant_fuseq_spv(dtype, o4, true, res)
+    crate::kernels::native_mmv_mrow_variant_fuseq_spv(dtype, o4, true, res)
         .map(|(n, s)| (n, s, if o4 { 4 } else { 2 }))
 }
 
@@ -900,7 +901,7 @@ pub(super) fn flash_kernel(
     plain: (&'static str, &'static [u32]),
 ) -> (&'static str, &'static [u32]) {
     if t.flash_fresh_acc {
-        crate::gemm::attn_flash_fresh_acc_spv(plain.0).unwrap_or(plain)
+        crate::kernels::attn_flash_fresh_acc_spv(plain.0).unwrap_or(plain)
     } else {
         plain
     }

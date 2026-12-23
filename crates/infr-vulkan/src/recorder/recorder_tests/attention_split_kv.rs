@@ -230,8 +230,8 @@ fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
     }
     // A device whose shared memory cannot hold the build runs the narrower one: say so.
     let max_shared = be.max_shared_memory_bytes();
-    let taken = crate::gemm::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared, subgroup);
-    if crate::gemm::attn_mrows_shared_bytes(gqa_heads, subgroup) > max_shared {
+    let taken = crate::kernels::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared, subgroup);
+    if crate::kernels::attn_mrows_shared_bytes(gqa_heads, subgroup) > max_shared {
         assert!(taken < gqa_heads, "narrowing ignored {max_shared} bytes");
         println!("skipped: gqa_heads {gqa_heads} needs more than {max_shared} shared bytes");
         return;

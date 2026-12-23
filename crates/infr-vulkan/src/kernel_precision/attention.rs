@@ -1363,7 +1363,7 @@ struct AttnRun {
     tags: Vec<DispatchTag>,
     /// The device ran cooperative matrices for this run.
     coopmat: bool,
-    /// `mla_sg`'s tier was open to the run (`gemm::mla_sg_tier`: the device pins the subgroup
+    /// `mla_sg`'s tier was open to the run (`kernels::mla_sg_tier`: the device pins the subgroup
     /// width its fixup sums, and the case left `mla.sg_enabled` on).
     mla_sg: bool,
     /// The subgroup width `attn_mrows` resolved to on this device (16 only where the device can
@@ -1428,7 +1428,7 @@ fn finish(be: &VulkanBackend, case: &AttnCase, got: Vec<f32>) -> AttnRun {
         ),
         tags: be.precision_log().tags(),
         coopmat: be.caps().f16_coopmat(),
-        mla_sg: crate::gemm::mla_sg_tier(be.tuning(), be.caps()),
+        mla_sg: crate::kernels::mla_sg_tier(be.tuning(), be.caps()),
         mrows_sg: be.tuning().attn_mrows_subgroup,
         unit: CoopmatUnit::of(facts.arch),
         chunk: crate::attn_chunk::static_chunk(case.kv, be.tuning().attn_decode_min_chunk),

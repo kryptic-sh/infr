@@ -20,7 +20,7 @@ pub(crate) mod tests {
 
     fn built(stem: &str) -> Vec<u32> {
         let path = format!("{}/{stem}.spv", env!("OUT_DIR"));
-        crate::gemm::spv_words(&std::fs::read(&path).expect("read spv"))
+        crate::kernels::spv_words(&std::fs::read(&path).expect("read spv"))
     }
 
     fn params(sg: u32, rows: u32) -> Shape {
@@ -152,7 +152,7 @@ pub(crate) mod tests {
     fn probe(be: &VulkanBackend, sg: u32, rows: u32) -> Vec<[u32; 5]> {
         let shape = params(sg, rows);
         let spv =
-            crate::gemm::spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/spec_probe.spv")));
+            crate::kernels::spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/spec_probe.spv")));
         let k = crate::ops::try_make_compute_kernel(
             &be.shared.device,
             be.shared.pipeline_cache,

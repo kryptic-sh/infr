@@ -145,7 +145,7 @@ pub(in crate::adapter) fn nc_gemm_choice(
         Some(NcGemm::KqFma { bn, splits })
     } else if t.caps.i8_dot && t.tuning.gemm_mmq && infr_core::tensor::moe_mmq_ok(dt) {
         Some(NcGemm::Mmq)
-    } else if crate::gemm::native_gemm_fma_kernel_name(dt).is_some() {
+    } else if crate::kernels::native_gemm_fma_kernel_name(dt).is_some() {
         Some(NcGemm::Fma)
     } else {
         None

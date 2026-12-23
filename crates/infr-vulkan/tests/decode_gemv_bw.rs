@@ -76,7 +76,7 @@ enum Col {
     Rm(u32),
     /// The subgroup kernel at this NR (`gemv_sg.rows`).
     Sg(u32),
-    /// A `gemv.variant` build (`gemm::GEMV_RM_V2_VARIANTS`).
+    /// A `gemv.variant` build (`kernels::GEMV_RM_V2_VARIANTS`).
     Variant(&'static str),
     /// `quant_q8` + `linear_mmv_mrow` at rows=1, on the tree column's backend and weights.
     Int8,

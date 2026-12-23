@@ -22,7 +22,7 @@ static MATMUL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 fn matmul_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/matmul_f32.spv"));
     // Reuse the shared byte→word decode instead of re-inlining it (AUDIT #6).
-    MATMUL_SPV.get_or_init(|| crate::gemm::spv_words(BYTES))
+    MATMUL_SPV.get_or_init(|| crate::kernels::spv_words(BYTES))
 }
 
 // ── workgroup tile size ───────────────────────────────────────────────────────

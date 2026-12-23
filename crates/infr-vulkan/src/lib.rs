@@ -82,10 +82,8 @@ pub use alloc::{GENERIC_WEIGHT_OVERHEAD_BP, VRAM_GUARD_MIN_ALLOC};
 pub use buffer::{decode_logits_direct, decode_logits_direct_for, mapped_device_local};
 pub use device_select::DeviceInfo;
 pub use ep::{EpBuffer, ExpertParallelBackend};
-pub use gemm::Q2WarpMode;
 pub use gpu_wait::{any_backend_poisoned, DEFAULT_GPU_WAIT_TIMEOUT_MS};
-// Its callers across the crate still say `crate::gemm`.
-use kernels as gemm;
+pub use kernels::Q2WarpMode;
 pub use kv_spill::{
     kv_overflow_no_budget_warning, kv_overflow_vram_cap, kv_spill_armed, kv_stays_in_vram,
     kv_vram_bytes,

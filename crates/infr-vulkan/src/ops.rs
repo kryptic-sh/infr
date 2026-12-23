@@ -774,7 +774,7 @@ impl VulkanBackend {
         dim: usize,
         eps: f32,
     ) -> Result<Vec<f32>> {
-        let k = self.kernel_sg("rmsnorm", crate::gemm::rmsnorm_spv(), 3, 12, 32);
+        let k = self.kernel_sg("rmsnorm", crate::kernels::rmsnorm_spv(), 3, 12, 32);
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -796,7 +796,7 @@ impl VulkanBackend {
         // recorder's `kernel("rope", …, 28)` — the kernel cache is shared by name, so a smaller
         // range here would create a pipeline layout that doesn't contain the shader's block
         // (VUID-VkComputePipelineCreateInfo-layout-10069).
-        let k = self.kernel("rope", crate::gemm::rope_spv(), 3, 28);
+        let k = self.kernel("rope", crate::kernels::rope_spv(), 3, 28);
         let mut push = [0u8; 28];
         push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
@@ -812,7 +812,7 @@ impl VulkanBackend {
 
     /// SwiGLU activation: `y[i] = silu(gate[i]) * up[i]`.
     pub fn silu_mul(&self, gate: &[f32], up: &[f32], n: usize) -> Result<Vec<f32>> {
-        let k = self.kernel("silu_mul", crate::gemm::silu_mul_spv(), 3, 36);
+        let k = self.kernel("silu_mul", crate::kernels::silu_mul_spv(), 3, 36);
         // Full params: the trailing `do_clamp`/`limit` pair stays zero (this eager helper has no
         // SwiGLU-clamp caller), but must be PUSHED or the shader reads stale words.
         let mut push = [0u8; 36];
@@ -822,7 +822,7 @@ impl VulkanBackend {
 
     /// Elementwise add: `y[i] = a[i] + b[i]`.
     pub fn add(&self, a: &[f32], b: &[f32], n: usize) -> Result<Vec<f32>> {
-        let k = self.kernel("add", crate::gemm::add_spv(), 3, 4);
+        let k = self.kernel("add", crate::kernels::add_spv(), 3, 4);
         self.run_kernel(
             k,
             &[a, b],
@@ -845,7 +845,7 @@ impl VulkanBackend {
         hd: usize,
     ) -> Result<Vec<f32>> {
         assert!(hd <= 128, "attention kernel supports hd<=128");
-        let kern = self.kernel("attention", crate::gemm::attention_spv(), 4, 16);
+        let kern = self.kernel("attention", crate::kernels::attention_spv(), 4, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -1019,7 +1019,7 @@ pub(crate) mod tests {
                 continue;
             }
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            let spv = crate::gemm::spv_words(&std::fs::read(&path).expect("read spv"));
+            let spv = crate::kernels::spv_words(&std::fs::read(&path).expect("read spv"));
             let mut consts = HashMap::new();
             let (mut w64, mut uses, mut cm, mut bad) = (false, false, false, Vec::new());
             let (mut elects, mut fadd_scans) = (0usize, 0usize);
@@ -1183,7 +1183,7 @@ pub(crate) mod tests {
     #[ignore = "requires a Vulkan GPU"]
     fn rope_angle_matches_f64() {
         let be = VulkanBackend::new().unwrap();
-        let spv = crate::gemm::spv_words(include_bytes!(concat!(
+        let spv = crate::kernels::spv_words(include_bytes!(concat!(
             env!("OUT_DIR"),
             "/rope_angle_test.spv"
         )));

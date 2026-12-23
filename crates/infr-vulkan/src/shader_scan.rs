@@ -197,7 +197,7 @@ pub(crate) fn compile_source(args: &[&str], source: &str) -> Vec<u32> {
         "glslc {flags:?} on an edited source failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    crate::gemm::spv_words(&out.stdout)
+    crate::kernels::spv_words(&out.stdout)
 }
 
 /// The scan of one stem's preprocessed source.

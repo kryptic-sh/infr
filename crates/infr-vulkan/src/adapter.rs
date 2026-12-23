@@ -121,7 +121,7 @@ struct DecodeReplay {
     /// the recorder's `attn_decode_replay_kernel` records them), so `execute` can record the tape
     /// again when the live depth moves a layer into another band of
     /// `attn_split.decode_gqa_heads`'s ladder.
-    gqa: Vec<crate::gemm::DecodeGqa>,
+    gqa: Vec<crate::kernels::DecodeGqa>,
     /// The op tap's copies this tape makes, when a test tapped the thread that recorded it.
     tap: Option<ForwardTap>,
     /// Transient GEMM/attention scratch the recording references. Empty for an eligible decode (all

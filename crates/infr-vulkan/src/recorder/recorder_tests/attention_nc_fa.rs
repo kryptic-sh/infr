@@ -80,12 +80,12 @@ fn nc_fa_backend_rows(pv_unroll8: bool, gqa_heads: usize, rows: usize) -> Vulkan
 /// Whether `be`'s device holds the 64-row `attn_nc_fa` builds' shared memory; says so when not,
 /// for the tests that need those builds to skip.
 fn nc_fa_rows64_fits(be: &VulkanBackend) -> bool {
-    let fits = be.max_shared_memory_bytes() >= crate::gemm::NC_FA_ROWS64_SHARED_BYTES;
+    let fits = be.max_shared_memory_bytes() >= crate::kernels::NC_FA_ROWS64_SHARED_BYTES;
     if !fits {
         println!(
             "SKIPPED: the device has {} B of shared memory, the 64-row attn_nc_fa builds need {} B",
             be.max_shared_memory_bytes(),
-            crate::gemm::NC_FA_ROWS64_SHARED_BYTES
+            crate::kernels::NC_FA_ROWS64_SHARED_BYTES
         );
     }
     fits
@@ -206,7 +206,7 @@ fn attention_prefill_nc_fa_matches_cpu() {
 /// every head-dim build, two to sixteen heads per kv head and MHA), in both P·V loop shapes.
 /// Each row's sums run in the same order in both, and the shared tile walks the one-head
 /// tile's key blocks, so no tolerance is owed. It also checks which builds ran: a shape whose
-/// heads per kv head the count does not divide narrows it (`gemm::attn_gqa_heads`).
+/// heads per kv head the count does not divide narrows it (`kernels::attn_gqa_heads`).
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn attention_prefill_nc_fa_gqa_is_bit_identical() {

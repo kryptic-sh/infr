@@ -378,7 +378,7 @@ mod tests {
             if path.extension().is_none_or(|e| e != "spv") {
                 continue;
             }
-            let words = crate::gemm::spv_words(&std::fs::read(&path).expect("read spv"));
+            let words = crate::kernels::spv_words(&std::fs::read(&path).expect("read spv"));
             let local = local_size(&words)
                 .unwrap_or_else(|| panic!("{} declares no readable LocalSize", path.display()));
             widest = widest.max(local.iter().product::<u32>());
@@ -389,7 +389,7 @@ mod tests {
             "no .spv files in OUT_DIR — the check ran over nothing"
         );
         assert_eq!(
-            local_size(crate::gemm::rmsnorm_wide_spv()),
+            local_size(crate::kernels::rmsnorm_wide_spv()),
             Some([widest, 1, 1]),
             "rmsnorm's -DWIDE build is the widest workgroup here"
         );
@@ -413,12 +413,12 @@ mod tests {
         // Real shaders: the GEMV recovers its flat index from gl_NumWorkGroups.x; the dp4a
         // K-quant GEMM reads only gl_WorkGroupID.
         assert!(reads_num_workgroups(
-            crate::gemm::native_streamed_build_spv(infr_core::DType::Q4K, false)
+            crate::kernels::native_streamed_build_spv(infr_core::DType::Q4K, false)
                 .expect("GEMV build")
                 .1
         ));
         assert!(!reads_num_workgroups(
-            crate::gemm::native_gemm_dp4a_kq_spv(infr_core::DType::Q4K)
+            crate::kernels::native_gemm_dp4a_kq_spv(infr_core::DType::Q4K)
                 .expect("dp4a build")
                 .1
         ));
@@ -428,7 +428,7 @@ mod tests {
     /// finds its f16 type and entry point, and adds exactly the two instructions (6 words).
     #[test]
     fn patches_a_real_f16_shader() {
-        let spv = crate::gemm::store_f16_spv();
+        let spv = crate::kernels::store_f16_spv();
         let got = with_rte_f16(spv).expect("store_f16 (the KV-cache store) has an f16 type");
         assert_eq!(got.len(), spv.len() + 6);
     }

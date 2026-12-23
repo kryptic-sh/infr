@@ -3665,10 +3665,11 @@ rows in `precision_table.rs` that name `B-S5F-LEFT` have no case:
   floor on Xe1, 1.137x on MX550). Owed: RDNA4 under RADV. The RX 9060 XT under
   AMD Windows ran the flash family and the wrong-tile fault on the `_bm32`
   builds only: its `maxComputeSharedMemorySize` is 32768 B. A device whose
-  subgroup range does not include the width `mla_sg` pins (`gemm::mla_sg_tier`)
-  prints the `mla_sg` cases and measurement class as skipped and still runs the
-  scalar `mla` cases. The backend does not refuse such a device: a wave64-only
-  one (or `kernels.vulkan.force_wave64`) runs with a range of 64 alone.
+  subgroup range does not include the width `mla_sg` pins
+  (`kernels::mla_sg_tier`) prints the `mla_sg` cases and measurement class as
+  skipped and still runs the scalar `mla` cases. The backend does not refuse
+  such a device: a wave64-only one (or `kernels.vulkan.force_wave64`) runs with
+  a range of 64 alone.
 
 ### B-S5G-LEFT — what plan 23 S5g leaves (2026-12-09)
 
@@ -4466,9 +4467,9 @@ became the global default in `82100dd7` (replacing the former
 `intel-xe-lp-anv-integrated-decode-gqa2` row): every layer the grouped builds do
 not cover still decodes through a one-head `SELF_CHUNK` build at depth. Head
 dims 256 and 512, sliding-window layers and a heads-per-KV ratio no grouped
-build divides (1, or an odd ratio; `gemm::attn_gqa_heads`) take `attn_decode`'s
-own `_dynac` builds. Other head dims, a quantized KV cache and the bound-SSBO
-dispatch take `attn_partial`'s (`attn_partial_dynac_bda`,
+build divides (1, or an odd ratio; `kernels::attn_gqa_heads`) take
+`attn_decode`'s own `_dynac` builds. Other head dims, a quantized KV cache and
+the bound-SSBO dispatch take `attn_partial`'s (`attn_partial_dynac_bda`,
 `attn_partial_dynac_q8_bda` and the like), not measured for the same gap
 (B-DECODE-GQA-LEFT).
 
@@ -8576,9 +8577,10 @@ tier". The pre-7e778ee numbers this entry used to carry are within noise of the
 removed one `Op::Add` per layer against a kernel that was 90%+ of the frame.
 
 **What shipped: `mla.comp`'s `-DMLA_SG` builds** (`mla_sg`, `mla_sg_ff`,
-`mla_sg_bias`, `mla_sg_ff_bias`), selected by `gemm::mla_sg_tier` and dispatched
-through `kernel_sg(.., MLA_SG_WIDTH)`. Two structural changes to the key loop,
-nothing else — same dispatch shape, same bindings, same push constants:
+`mla_sg_bias`, `mla_sg_ff_bias`), selected by `kernels::mla_sg_tier` and
+dispatched through `kernel_sg(.., MLA_SG_WIDTH)`. Two structural changes to the
+key loop, nothing else — same dispatch shape, same bindings, same push
+constants:
 
 - **One pass, not two.** The scalar build walks the key range twice (once for
   the row max, once to exponentiate), computing every `sq · K[j]` dot twice. The
@@ -14452,14 +14454,6 @@ decode arm and the `mmv_mrow` and plain `mmv` tiers of the fused-residual arm of
 and verify arms, the `mmv_mrow` tier, the `untiled_int8_chunk` prepass, and the
 two `mmv` tiers at its end. Moving them onto the helper removes the drift risk
 of copies; it is a pure move, to land apart from any behaviour change.
-
-### B-VULKAN-GEMM-ALIAS — `use kernels as gemm;` keeps the old module name (2026-12-23)
-
-**Tag:** cleanup · vulkan
-
-`infr-vulkan`'s `lib.rs` aliases `kernels` as `gemm`, so call sites across the
-crate still say `gemm::`. Renaming them and dropping the alias has to change
-`precision_tests.rs` too, which scans the sources for the text `crate::gemm::`.
 
 ### B-MMV-HOST-REF-METRIC — `mmv_mw_q2k_q3k_match_host_reference` fails on a cancelling sum (2026-12-23)
 

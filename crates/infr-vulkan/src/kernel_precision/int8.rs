@@ -675,7 +675,7 @@ fn cases_of(id: &'static str) -> Vec<Int8Case> {
         }
         "int8_dp4a" => {
             // Past one token tile, ragged, and the long dot product.
-            let tile = crate::gemm::DP4A_KQ_TILE;
+            let tile = crate::kernels::DP4A_KQ_TILE;
             assert!(N > tile.rows && N.is_multiple_of(tile.rows));
             for (dtype, stem) in [
                 (DType::Q4K, "native_gemm_dp4a_q4k"),
@@ -688,7 +688,7 @@ fn cases_of(id: &'static str) -> Vec<Int8Case> {
             }
         }
         "int8_i8cm" => {
-            use crate::gemm::I8cmTile;
+            use crate::kernels::I8cmTile;
             // The large tile's case takes two of its weight-row tiles.
             let l_n = 2 * I8cmTile::L.rows();
             assert!(N > I8cmTile::M.rows() && N.is_multiple_of(I8cmTile::M.rows()));
@@ -974,7 +974,7 @@ fn the_two_pass_mmq_declares_the_two_code_quantizer() {
         stem: "native_gemm_mmq_q4_0",
     };
     assert!(
-        crate::gemm::native_gemm_mmq_lo_spv(case.dtype).is_none(),
+        crate::kernels::native_gemm_mmq_lo_spv(case.dtype).is_none(),
         "{:?} has a fused two-code build, so it does not take the two-pass arm",
         case.dtype
     );

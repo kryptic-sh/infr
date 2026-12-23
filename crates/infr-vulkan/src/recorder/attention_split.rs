@@ -176,50 +176,57 @@ impl<'a> Recorder<'a> {
         let (p1name, p1spv) = if let Some(dt) = kv_ml {
             // Lever 1: mainline low-bit KV decode reads the cache INLINE (per-format FMT build).
             debug_assert!(bda && !k_q8 && !v_q8 && !batched);
-            crate::gemm::attn_partial_ml_kernel(dt, crate::gemm::attn_hd_spec_disabled(self.vk()))
+            crate::kernels::attn_partial_ml_kernel(
+                dt,
+                crate::kernels::attn_hd_spec_disabled(self.vk()),
+            )
         } else {
             match (k_q8, v_q8) {
-                (false, false) if crate::gemm::attn_hd_spec_disabled(self.vk()) => {
+                (false, false) if crate::kernels::attn_hd_spec_disabled(self.vk()) => {
                     match (bda, rows_x) {
                         (true, true) => (
                             "attn_partial_nohd_bda_rx",
-                            crate::gemm::attn_partial_nohd_bda_rx_spv(),
+                            crate::kernels::attn_partial_nohd_bda_rx_spv(),
                         ),
                         (true, false) => (
                             "attn_partial_nohd_bda",
-                            crate::gemm::attn_partial_nohd_bda_spv(),
+                            crate::kernels::attn_partial_nohd_bda_spv(),
                         ),
                         (false, true) => (
                             "attn_partial_nohd_rx",
-                            crate::gemm::attn_partial_nohd_rx_spv(),
+                            crate::kernels::attn_partial_nohd_rx_spv(),
                         ),
                         (false, false) => {
-                            ("attn_partial_nohd", crate::gemm::attn_partial_nohd_spv())
+                            ("attn_partial_nohd", crate::kernels::attn_partial_nohd_spv())
                         }
                     }
                 }
                 (false, false) if bda && rows_x => (
                     "attn_partial_bda_rx",
-                    crate::gemm::attn_partial_bda_rx_spv(),
+                    crate::kernels::attn_partial_bda_rx_spv(),
                 ),
-                (false, false) if bda => ("attn_partial_bda", crate::gemm::attn_partial_bda_spv()),
-                (false, false) if rows_x => ("attn_partial_rx", crate::gemm::attn_partial_rx_spv()),
-                (false, false) => ("attn_partial", crate::gemm::attn_partial_spv()),
+                (false, false) if bda => {
+                    ("attn_partial_bda", crate::kernels::attn_partial_bda_spv())
+                }
+                (false, false) if rows_x => {
+                    ("attn_partial_rx", crate::kernels::attn_partial_rx_spv())
+                }
+                (false, false) => ("attn_partial", crate::kernels::attn_partial_spv()),
                 (true, false) if bda => (
                     "attn_partial_kq8_bda",
-                    crate::gemm::attn_partial_kq8_bda_spv(),
+                    crate::kernels::attn_partial_kq8_bda_spv(),
                 ),
-                (true, false) => ("attn_partial_kq8", crate::gemm::attn_partial_kq8_spv()),
+                (true, false) => ("attn_partial_kq8", crate::kernels::attn_partial_kq8_spv()),
                 (false, true) if bda => (
                     "attn_partial_vq8_bda",
-                    crate::gemm::attn_partial_vq8_bda_spv(),
+                    crate::kernels::attn_partial_vq8_bda_spv(),
                 ),
-                (false, true) => ("attn_partial_vq8", crate::gemm::attn_partial_vq8_spv()),
+                (false, true) => ("attn_partial_vq8", crate::kernels::attn_partial_vq8_spv()),
                 (true, true) if bda => (
                     "attn_partial_q8_bda",
-                    crate::gemm::attn_partial_q8_bda_spv(),
+                    crate::kernels::attn_partial_q8_bda_spv(),
                 ),
-                (true, true) => ("attn_partial_q8", crate::gemm::attn_partial_q8_spv()),
+                (true, true) => ("attn_partial_q8", crate::kernels::attn_partial_q8_spv()),
             }
         };
         // Rows-BATCHED pass 1 (`attn_mrows.mode`, see the adapter's `batched_attn_ok`): one
@@ -245,7 +252,7 @@ impl<'a> Recorder<'a> {
         // Query heads of one kv head a rows-batched workgroup takes (`attn_mrows.gqa_heads`): the
         // `-DGQA_G` builds, whose grid has nh/mrows_gqa workgroups per chunk.
         let mrows_gqa = if batched {
-            crate::gemm::attn_mrows_gqa_heads(
+            crate::kernels::attn_mrows_gqa_heads(
                 self.tuning().attn_mrows_gqa_heads,
                 nh,
                 nkv,
@@ -256,7 +263,7 @@ impl<'a> Recorder<'a> {
             1
         };
         let (p1name, p1spv) = if batched {
-            crate::gemm::attn_mrows_kernel(mrows_gqa, bda, mrows_sg)
+            crate::kernels::attn_mrows_kernel(mrows_gqa, bda, mrows_sg)
                 .expect("attn_mrows_gqa_heads returns a built count")
         } else {
             (p1name, p1spv)
@@ -297,13 +304,13 @@ impl<'a> Recorder<'a> {
             // runtime-hd4 loops; the family's hd256/hd512 builds ARE that specialization, so honor
             // the knob by falling back to `attn_partial_nohd_bda` for those dims. hd == 128 is
             // unaffected by NO_HD_SPEC either way.
-            && (hd == 128 || !crate::gemm::attn_hd_spec_disabled(self.vk()));
+            && (hd == 128 || !crate::kernels::attn_hd_spec_disabled(self.vk()));
         // Query heads per workgroup: the `-DGQA_G` builds take several heads of one kv head, so
         // the grid below has nh/gqa workgroups per chunk.
         let gqa = if decode_only {
             let schedule = &self.tuning().attn_decode_gqa_heads;
             let size =
-                crate::gemm::decode_kv_bytes(kv_len, nkv, hd, if k_q8 || v_q8 { 1 } else { 2 });
+                crate::kernels::decode_kv_bytes(kv_len, nkv, hd, if k_q8 || v_q8 { 1 } else { 2 });
             // A fixed value needs no figure; reading it here is what can run the cache sweep, so
             // `execute` settles it before recording (plan 26's quiet point).
             let llc = if schedule.is_fixed() {
@@ -311,12 +318,12 @@ impl<'a> Recorder<'a> {
             } else {
                 self.be.llc().bytes.unwrap_or(0)
             };
-            crate::gemm::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc)
+            crate::kernels::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc)
         } else {
             1
         };
         let fast = if decode_only {
-            crate::gemm::attn_decode_kernel(hd, window > 0, false, gqa)
+            crate::kernels::attn_decode_kernel(hd, window > 0, false, gqa)
         } else {
             None
         };
@@ -328,7 +335,7 @@ impl<'a> Recorder<'a> {
         let p1_sg = if batched {
             mrows_sg
         } else {
-            crate::gemm::ATTN_DECODE_DSW
+            crate::kernels::ATTN_DECODE_DSW
         };
         let k1 = self.be.kernel_sg(p1name, p1spv, 6, plen as u32, p1_sg);
         let mut p1 = [0u8; 60];
@@ -392,7 +399,7 @@ impl<'a> Recorder<'a> {
         // occupancy. The combine is row-agnostic: rows*nh independent [n_chunks] partial sets.
         let k2 = self
             .be
-            .kernel("attn_combine", crate::gemm::attn_combine_spv(), 4, 16);
+            .kernel("attn_combine", crate::kernels::attn_combine_spv(), 4, 16);
         let ntile = if hd.is_multiple_of(4) { 4u32 } else { 1u32 };
         // attn_combine.comp splits hd as `hdt = hd/ntile`; a non-divisor ntile drops the top
         // hd-ntile*hdt dims (left uninitialized). ntile is 4 only when hd%4==0, else 1, so hd%ntile==0
@@ -458,15 +465,15 @@ impl<'a> Recorder<'a> {
         assert!(chunk <= 512, "attn_ktile probe: sc[] holds 512 keys");
         assert!(nh.is_multiple_of(nkv), "attn_ktile probe: nh % nkv != 0");
         let (p1name, p1spv) = match cfg {
-            0 => ("attn_ktile_w64", crate::gemm::attn_ktile_w64_spv()),
+            0 => ("attn_ktile_w64", crate::kernels::attn_ktile_w64_spv()),
             1 => (
                 "attn_ktile_w64_nopad",
-                crate::gemm::attn_ktile_w64_nopad_spv(),
+                crate::kernels::attn_ktile_w64_nopad_spv(),
             ),
-            2 => ("attn_ktile_w128", crate::gemm::attn_ktile_w128_spv()),
+            2 => ("attn_ktile_w128", crate::kernels::attn_ktile_w128_spv()),
             3 => (
                 "attn_ktile_w64_dw32",
-                crate::gemm::attn_ktile_w64_dw32_spv(),
+                crate::kernels::attn_ktile_w64_dw32_spv(),
             ),
             _ => panic!("attn_ktile probe: unknown cfg {cfg}"),
         };
@@ -506,7 +513,7 @@ impl<'a> Recorder<'a> {
         // pass 2: the STOCK combine, unchanged (rows == 1).
         let k2 = self
             .be
-            .kernel("attn_combine", crate::gemm::attn_combine_spv(), 4, 16);
+            .kernel("attn_combine", crate::kernels::attn_combine_spv(), 4, 16);
         let ntile = 4u32;
         let mut p2 = [0u8; 16];
         p2[0..4].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -568,35 +575,35 @@ impl<'a> Recorder<'a> {
         assert!(chunk <= 512, "attn_dsplit probe: sc[] holds 512 keys");
         assert!(nh.is_multiple_of(nkv), "attn_dsplit probe: nh % nkv != 0");
         let (p1name, p1spv) = match (width, wg) {
-            (1, 64) => ("attn_dsplit_w1", crate::gemm::attn_dsplit_w1_spv()),
-            (2, 64) => ("attn_dsplit_w2", crate::gemm::attn_dsplit_w2_spv()),
-            (4, 64) => ("attn_dsplit_w4", crate::gemm::attn_dsplit_w4_spv()),
-            (8, 64) => ("attn_dsplit_w8", crate::gemm::attn_dsplit_w8_spv()),
-            (16, 64) => ("attn_dsplit_w16", crate::gemm::attn_dsplit_w16_spv()),
-            (32, 64) => ("attn_dsplit_w32", crate::gemm::attn_dsplit_w32_spv()),
+            (1, 64) => ("attn_dsplit_w1", crate::kernels::attn_dsplit_w1_spv()),
+            (2, 64) => ("attn_dsplit_w2", crate::kernels::attn_dsplit_w2_spv()),
+            (4, 64) => ("attn_dsplit_w4", crate::kernels::attn_dsplit_w4_spv()),
+            (8, 64) => ("attn_dsplit_w8", crate::kernels::attn_dsplit_w8_spv()),
+            (16, 64) => ("attn_dsplit_w16", crate::kernels::attn_dsplit_w16_spv()),
+            (32, 64) => ("attn_dsplit_w32", crate::kernels::attn_dsplit_w32_spv()),
             (1, 128) => (
                 "attn_dsplit_w1_wg128",
-                crate::gemm::attn_dsplit_w1_wg128_spv(),
+                crate::kernels::attn_dsplit_w1_wg128_spv(),
             ),
             (2, 128) => (
                 "attn_dsplit_w2_wg128",
-                crate::gemm::attn_dsplit_w2_wg128_spv(),
+                crate::kernels::attn_dsplit_w2_wg128_spv(),
             ),
             (4, 128) => (
                 "attn_dsplit_w4_wg128",
-                crate::gemm::attn_dsplit_w4_wg128_spv(),
+                crate::kernels::attn_dsplit_w4_wg128_spv(),
             ),
             (8, 128) => (
                 "attn_dsplit_w8_wg128",
-                crate::gemm::attn_dsplit_w8_wg128_spv(),
+                crate::kernels::attn_dsplit_w8_wg128_spv(),
             ),
             (16, 128) => (
                 "attn_dsplit_w16_wg128",
-                crate::gemm::attn_dsplit_w16_wg128_spv(),
+                crate::kernels::attn_dsplit_w16_wg128_spv(),
             ),
             (32, 128) => (
                 "attn_dsplit_w32_wg128",
-                crate::gemm::attn_dsplit_w32_wg128_spv(),
+                crate::kernels::attn_dsplit_w32_wg128_spv(),
             ),
             _ => panic!("attn_dsplit probe: unknown (width {width}, wg {wg})"),
         };
@@ -636,7 +643,7 @@ impl<'a> Recorder<'a> {
         // pass 2: the STOCK combine, unchanged (rows == 1).
         let k2 = self
             .be
-            .kernel("attn_combine", crate::gemm::attn_combine_spv(), 4, 16);
+            .kernel("attn_combine", crate::kernels::attn_combine_spv(), 4, 16);
         let ntile = 4u32;
         let mut p2 = [0u8; 16];
         p2[0..4].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -739,7 +746,7 @@ impl<'a> Recorder<'a> {
     ) {
         let kl = self
             .be
-            .kernel("attn_live", crate::gemm::attn_live_spv(), 2, 12);
+            .kernel("attn_live", crate::kernels::attn_live_spv(), 2, 12);
         let mut p0 = [0u8; 12];
         p0[0..4].copy_from_slice(&(wg_per_chunk as u32).to_ne_bytes());
         p0[4..8].copy_from_slice(&(chunk as u32).to_ne_bytes());
@@ -873,27 +880,30 @@ impl<'a> Recorder<'a> {
         // `attn_live_prologue` per (nh, chunk, window, gqa) key — kv_len is identical for every
         // layer of a token, so the args buffer is shared across same-key attention ops instead of
         // re-derived per layer). Each f16 variant has a `_bda` device-address twin.
-        let (p1name, p1spv) = match (q8, crate::gemm::attn_hd_spec_disabled(self.vk()), bda) {
+        let (p1name, p1spv) = match (q8, crate::kernels::attn_hd_spec_disabled(self.vk()), bda) {
             (true, _, false) => (
                 "attn_partial_dynac_q8",
-                crate::gemm::attn_partial_dynac_q8_spv(),
+                crate::kernels::attn_partial_dynac_q8_spv(),
             ),
             (true, _, true) => (
                 "attn_partial_dynac_q8_bda",
-                crate::gemm::attn_partial_dynac_q8_bda_spv(),
+                crate::kernels::attn_partial_dynac_q8_bda_spv(),
             ),
             (false, true, false) => (
                 "attn_partial_dynac_nohd",
-                crate::gemm::attn_partial_dynac_nohd_spv(),
+                crate::kernels::attn_partial_dynac_nohd_spv(),
             ),
             (false, true, true) => (
                 "attn_partial_dynac_nohd_bda",
-                crate::gemm::attn_partial_dynac_nohd_bda_spv(),
+                crate::kernels::attn_partial_dynac_nohd_bda_spv(),
             ),
-            (false, false, false) => ("attn_partial_dynac", crate::gemm::attn_partial_dynac_spv()),
+            (false, false, false) => (
+                "attn_partial_dynac",
+                crate::kernels::attn_partial_dynac_spv(),
+            ),
             (false, false, true) => (
                 "attn_partial_dynac_bda",
-                crate::gemm::attn_partial_dynac_bda_spv(),
+                crate::kernels::attn_partial_dynac_bda_spv(),
             ),
         };
         // B7 slice 3a — DECODE-ONLY pass 1 on the REPLAY path (`attn_decode.comp -DUSE_PARAMS
@@ -924,9 +934,13 @@ impl<'a> Recorder<'a> {
         // range must cover the full declared block; the trailing 8 bytes stay zero and unread.
         // BDA push grows to 60 (k_lo/k_hi/v_lo/v_hi at 44..60); bound stays 44. n_buf stays 7.
         let plen: usize = if bda { 60 } else { 44 };
-        let k1 = self
-            .be
-            .kernel_sg(p1name, p1spv, 7, plen as u32, crate::gemm::ATTN_DECODE_DSW);
+        let k1 = self.be.kernel_sg(
+            p1name,
+            p1spv,
+            7,
+            plen as u32,
+            crate::kernels::ATTN_DECODE_DSW,
+        );
         let mut p1 = [0u8; 60];
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
         p1[8..12].copy_from_slice(&(nkv as u32).to_ne_bytes());
@@ -963,7 +977,7 @@ impl<'a> Recorder<'a> {
         // pass 2: combine over the live chunks
         let k2 = self.be.kernel(
             "attn_combine_live",
-            crate::gemm::attn_combine_live_spv(),
+            crate::kernels::attn_combine_live_spv(),
             5,
             16,
         );
@@ -1019,12 +1033,12 @@ impl<'a> Recorder<'a> {
             || chunk > crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
             // INFR_NO_ATTN_HD=1 A/Bs the hd 256/512 specialization; the family's hd256/hd512
             // builds ARE it, so leave those dims on `attn_partial_dynac_nohd_bda` when it is set.
-            || (hd != 128 && crate::gemm::attn_hd_spec_disabled(self.vk()))
+            || (hd != 128 && crate::kernels::attn_hd_spec_disabled(self.vk()))
         {
             return None;
         }
         let schedule = &self.tuning().attn_decode_gqa_heads;
-        let size = crate::gemm::decode_kv_bytes(kv_len, nkv, hd, if q8 { 1 } else { 2 });
+        let size = crate::kernels::decode_kv_bytes(kv_len, nkv, hd, if q8 { 1 } else { 2 });
         // A fixed value needs no figure; a ladder without one keeps one head. `execute` settles
         // the figure before recording (plan 26's quiet point).
         let llc = if schedule.is_fixed() {
@@ -1032,9 +1046,9 @@ impl<'a> Recorder<'a> {
         } else {
             self.be.llc().bytes.unwrap_or(0)
         };
-        let gqa = crate::gemm::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc);
+        let gqa = crate::kernels::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc);
 
-        let build = crate::gemm::attn_decode_kernel(hd, window > 0, true, gqa);
+        let build = crate::kernels::attn_decode_kernel(hd, window > 0, true, gqa);
         build.map(|(n, s)| (n, s, gqa))
     }
 
@@ -1056,7 +1070,7 @@ impl<'a> Recorder<'a> {
         let decision =
             self.attn_decode_replay_decision(kv_len, nh, nkv, hd, chunk, window, q8, bda);
         if let Some((_, _, gqa)) = decision {
-            self.gqa.borrow_mut().push(crate::gemm::DecodeGqa {
+            self.gqa.borrow_mut().push(crate::kernels::DecodeGqa {
                 nh,
                 nkv,
                 hd,
@@ -1110,19 +1124,19 @@ impl<'a> Recorder<'a> {
         kv_addr: Option<(u64, u64)>,
     ) {
         let bda = kv_addr.is_some();
-        let (p1name, p1spv) = match (crate::gemm::attn_hd_spec_disabled(self.vk()), bda) {
+        let (p1name, p1spv) = match (crate::kernels::attn_hd_spec_disabled(self.vk()), bda) {
             (true, false) => (
                 "attn_partial_dyn_nohd",
-                crate::gemm::attn_partial_dyn_nohd_spv(),
+                crate::kernels::attn_partial_dyn_nohd_spv(),
             ),
             (true, true) => (
                 "attn_partial_dyn_nohd_bda",
-                crate::gemm::attn_partial_dyn_nohd_bda_spv(),
+                crate::kernels::attn_partial_dyn_nohd_bda_spv(),
             ),
-            (false, false) => ("attn_partial_dyn", crate::gemm::attn_partial_dyn_spv()),
+            (false, false) => ("attn_partial_dyn", crate::kernels::attn_partial_dyn_spv()),
             (false, true) => (
                 "attn_partial_dyn_bda",
-                crate::gemm::attn_partial_dyn_bda_spv(),
+                crate::kernels::attn_partial_dyn_bda_spv(),
             ),
         };
         // Same fix as `attn_kv_split_dynac` above: attn_partial.comp's PC block is always 44
@@ -1165,7 +1179,7 @@ impl<'a> Recorder<'a> {
         // pass 2: combine (structure-only, unchanged from the push-constant path)
         let k2 = self
             .be
-            .kernel("attn_combine", crate::gemm::attn_combine_spv(), 4, 16);
+            .kernel("attn_combine", crate::kernels::attn_combine_spv(), 4, 16);
         let ntile = if hd.is_multiple_of(4) { 4u32 } else { 1u32 };
         // attn_combine.comp splits hd as `hdt = hd/ntile`; a non-divisor ntile drops the top
         // hd-ntile*hdt dims (left uninitialized). ntile is 4 only when hd%4==0, else 1, so hd%ntile==0

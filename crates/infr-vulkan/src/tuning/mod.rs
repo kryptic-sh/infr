@@ -522,7 +522,7 @@ pub(crate) struct Tuning {
     pub gemv_kq_warp_rows: usize,
     /// `gemv.kq_warp_act`: the activation format of `native_gemv_kq_warp` and its verify twin, f32
     /// or (experimental, `exp_int8`) quant_q8's int8 codes.
-    pub gemv_kq_warp_act: crate::gemm::KqWarpAct,
+    pub gemv_kq_warp_act: crate::kernels::KqWarpAct,
     /// `gemv_kq_fma.rows`: output rows per workgroup of `native_gemv_kq_fma` and its verify twin
     /// (4 or 8), or 0 for the fill heuristic (`Recorder::kq_fma_gemv_rows`).
     pub gemv_kq_fma_rows: usize,
@@ -581,7 +581,7 @@ pub(crate) struct Tuning {
     /// `mmv_mw.q2_warp`: 1-warp (32-lane) int8 dp4a `Q2_0` decode GEMV and its bit-identical
     /// multi-row MTP-verify twin (`native_mmv_q2_warp` / `native_mmv_q2_warp_mrow`): `off`, `nr2`,
     /// `k16_nr1`, or `k16_nr2`.
-    pub mmv_q2_warp: crate::gemm::Q2WarpMode,
+    pub mmv_q2_warp: crate::kernels::Q2WarpMode,
     /// `mmv_mrow.enabled`: the int8 multi-row GEMV arm; off keeps the f32 dequantising multi-row
     /// GEMV where it exists (the adapter's `mrow_arm`).
     pub mmv_mrow_enabled: bool,
@@ -654,13 +654,13 @@ pub(crate) struct Tuning {
     pub nonfa_qk_warp: bool,
     pub nonfa_pv_warp: bool,
     /// `attn_nc_fa.pv_unroll8`: the non-coopmat flash prefill takes its P·V-unrolled-by-8 builds
-    /// (`crate::gemm::attn_nc_fa_spv`), else their `-DPV_FULL_UNROLL` twins.
+    /// (`crate::kernels::attn_nc_fa_spv`), else their `-DPV_FULL_UNROLL` twins.
     pub attn_nc_fa_pv_unroll8: bool,
     /// `attn_nc_fa.gqa_heads`: the heads of one kv group a non-coopmat flash prefill workgroup
-    /// takes (1, 2 or 4; narrowed per layer by `crate::gemm::attn_gqa_heads`).
+    /// takes (1, 2 or 4; narrowed per layer by `crate::kernels::attn_gqa_heads`).
     pub attn_nc_fa_gqa_heads: usize,
     /// `attn_nc_fa.rows`: the query rows of a non-coopmat flash prefill workgroup, 32 or 64 (the
-    /// `_r64` GQA builds, `crate::gemm::attn_nc_fa_rows` says where they are taken).
+    /// `_r64` GQA builds, `crate::kernels::attn_nc_fa_rows` says where they are taken).
     pub attn_nc_fa_rows: usize,
     /// `attn_nc_fa.min_head_rows`: the fewest `rows * nkv` tiles below 64 rows that take the
     /// non-coopmat flash prefill (the adapter's `nc_fa_admits`).
@@ -673,7 +673,7 @@ pub(crate) struct Tuning {
     pub attn_decode_enabled: bool,
     /// `attn_split.decode_gqa_heads`: the query heads of one kv group a decode split-K workgroup
     /// takes (1, 2 or 4; `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K/V bytes
-    /// against `device.llc_bytes`, narrowed per layer by `crate::gemm::attn_decode_gqa_heads`).
+    /// against `device.llc_bytes`, narrowed per layer by `crate::kernels::attn_decode_gqa_heads`).
     pub attn_decode_gqa_heads: ladder::Schedule,
     /// `attn_split.rows_x`: small-m (`rows > 1`) static split-K pass 1 uses the row-major grid
     /// `(rows * group, n_chunks, nkv)` (`-DROWS_X` builds of `attn_partial.comp`, bit-identical
@@ -684,8 +684,8 @@ pub(crate) struct Tuning {
     pub attn_mrows_min_rows: usize,
     pub attn_mrows_min_kv: usize,
     /// `attn_mrows.gqa_heads`: the heads of one kv group a rows-batched workgroup takes (1, 2 or
-    /// 4; narrowed per layer by `crate::gemm::attn_mrows_gqa_heads` to a divisor of the heads per
-    /// kv head whose build fits the device's shared memory).
+    /// 4; narrowed per layer by `crate::kernels::attn_mrows_gqa_heads` to a divisor of the heads
+    /// per kv head whose build fits the device's shared memory).
     pub attn_mrows_gqa_heads: usize,
     /// `attn_mrows.subgroup`: the lanes of the subgroup the rows-batched pass-1 workgroup is pinned
     /// to (16 or 32). Already the width in use: a 16 the device cannot pin resolves to 32
@@ -693,7 +693,7 @@ pub(crate) struct Tuning {
     pub attn_mrows_subgroup: u32,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
-    /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::gemm::mla_sg_tier`).
+    /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::kernels::mla_sg_tier`).
     pub mla_sg_enabled: bool,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.
     pub moe_small_m: usize,
@@ -782,7 +782,7 @@ pub(crate) struct Tuning {
     pub gemm_mmq_lo: [bool; MMQ_DTYPES.len()],
     /// `gemm.mmq_wide`: tile width of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
     /// (`native_gemm_mmq_wide.comp`): `off`, `128x64`, or `128x128`.
-    pub gemm_mmq_wide: crate::gemm::MmqWideTile,
+    pub gemm_mmq_wide: crate::kernels::MmqWideTile,
     /// `gemm.mmq_wide_min_m`: fewest rows `m` that take `gemm.mmq_wide` instead of the 64x64 mmq
     /// tile.
     pub gemm_mmq_wide_min_m: usize,

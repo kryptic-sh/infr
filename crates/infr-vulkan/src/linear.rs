@@ -33,7 +33,7 @@ pub fn native_id_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the recorder's `is_some()` gate and its
     // `native_id_build_spv().expect()` load can never disagree — a name-table-only dtype used to be
     // a mid-inference panic (see AUDIT #1). The name is `build_spv`'s first tuple field.
-    crate::gemm::native_id_build_spv(dtype).map(|(name, _)| name)
+    crate::kernels::native_id_build_spv(dtype).map(|(name, _)| name)
 }
 
 /// Kernel cache name for the multi-slot id-indexed native GEMV; `None` for formats without it.
@@ -41,7 +41,7 @@ pub fn native_id_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
 pub fn native_idm_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift
     // (see AUDIT #1 and [`native_id_kernel_name`]).
-    crate::gemm::native_idm_build_spv(dtype).map(|(name, _)| name)
+    crate::kernels::native_idm_build_spv(dtype).map(|(name, _)| name)
 }
 
 /// Whether the Vulkan MoE expert paths can dispatch a bank of this dtype AT ALL — the id-indexed
@@ -247,7 +247,7 @@ pub fn native_gemm_kernel_name(dtype: infr_core::DType) -> &'static str {
 // The dense native-block pipeline's dtype set (a decode GEMV `native_*`, see
 // [`native_kernel_name`], AND a prefill coopmat GEMM `native_gemm_*`, see
 // [`native_gemm_kernel_name`]) and the `embed_gather` set (`Op::EmbedGather`, see
-// `gemm::embed_gather_kernel_name`) are `infr-core`'s tables: the CPU reference reads them, and
+// `kernels::embed_gather_kernel_name`) are `infr-core`'s tables: the CPU reference reads them, and
 // the reference cache's fingerprint hashes `infr-core` but not this crate. The MoE *stacked/
 // id-indexed* path (`native_id_*`/`native_idm_*`) covers the dense set PLUS F16/F32 (float expert
 // banks); use [`native_id_kernel_name`] for that.
@@ -443,84 +443,84 @@ mod tests {
     /// name/`&[u32]`-pointer lookups — no GPU.
     #[test]
     fn kernel_name_gate_matches_spv_source() {
-        use crate::gemm;
+        use crate::kernels;
         for &d in ALL_DTYPES {
-            // id / idm families (name table in this module, spv in gemm).
+            // id / idm families (name table in this module, spv in kernels).
             assert_eq!(
                 native_id_kernel_name(d),
-                gemm::native_id_build_spv(d).map(|(n, _)| n),
+                kernels::native_id_build_spv(d).map(|(n, _)| n),
                 "native_id gate vs spv disagree for {d:?}"
             );
             assert_eq!(
                 native_idm_kernel_name(d),
-                gemm::native_idm_build_spv(d).map(|(n, _)| n),
+                kernels::native_idm_build_spv(d).map(|(n, _)| n),
                 "native_idm gate vs spv disagree for {d:?}"
             );
             // Paged twins: the gate returns a name, the spv returns words — so pin availability
             // parity (the recorder gates on the name, loads the paged spv).
             assert_eq!(
                 native_id_paged_kernel_name(d).is_some(),
-                gemm::native_id_paged_build_spv(d).is_some(),
+                kernels::native_id_paged_build_spv(d).is_some(),
                 "native_id_paged gate vs spv availability disagree for {d:?}"
             );
             assert_eq!(
                 native_idm_paged_kernel_name(d).is_some(),
-                gemm::native_idm_paged_build_spv(d).is_some(),
+                kernels::native_idm_paged_build_spv(d).is_some(),
                 "native_idm_paged gate vs spv availability disagree for {d:?}"
             );
-            // embed_gather family (both in gemm).
+            // embed_gather family (both in kernels).
             assert_eq!(
-                gemm::embed_gather_kernel_name(d),
-                gemm::embed_gather_spv(d).map(|(n, _)| n),
+                kernels::embed_gather_kernel_name(d),
+                kernels::embed_gather_spv(d).map(|(n, _)| n),
                 "embed_gather gate vs spv disagree for {d:?}"
             );
             // The set the CPU reference reads (`infr-core`'s table) is exactly the set with a
             // shader, so editing one without the other fails here.
             assert_eq!(
                 embed_gather_supported(d),
-                gemm::embed_gather_spv(d).is_some(),
+                kernels::embed_gather_spv(d).is_some(),
                 "infr_core::tensor::EMBED_GATHER_DTYPES vs the embed_gather spv disagree for {d:?}"
             );
             // mmv families.
             for res in [false, true] {
                 assert_eq!(
-                    gemm::native_mmv_kernel_name(d, res),
-                    gemm::native_mmv_spv(d, res).map(|(n, _)| n),
+                    kernels::native_mmv_kernel_name(d, res),
+                    kernels::native_mmv_spv(d, res).map(|(n, _)| n),
                     "native_mmv gate vs spv disagree for {d:?} res={res}"
                 );
             }
             assert_eq!(
-                gemm::native_mmv_mrow_kernel_name(d),
-                gemm::native_mmv_mrow_variant_spv(d, false, false, false).map(|(n, _)| n),
+                kernels::native_mmv_mrow_kernel_name(d),
+                kernels::native_mmv_mrow_variant_spv(d, false, false, false).map(|(n, _)| n),
                 "native_mmv_mrow gate vs spv disagree for {d:?}"
             );
             assert_eq!(
-                gemm::native_mmv_mrow_m16_kernel_name(d),
-                gemm::native_mmv_mrow_m16_spv(d).map(|(n, _)| n),
+                kernels::native_mmv_mrow_m16_kernel_name(d),
+                kernels::native_mmv_mrow_m16_spv(d).map(|(n, _)| n),
                 "native_mmv_mrow_m16 gate vs spv disagree for {d:?}"
             );
             assert_eq!(
-                gemm::native_mrow_kernel_name(d),
-                gemm::native_mrow_spv(d).map(|(n, _)| n),
+                kernels::native_mrow_kernel_name(d),
+                kernels::native_mrow_spv(d).map(|(n, _)| n),
                 "native_mrow gate vs spv disagree for {d:?}"
             );
             assert_eq!(
-                gemm::native_gemm_fma_kernel_name(d),
-                gemm::native_gemm_fma_spv(d).map(|(n, _)| n),
+                kernels::native_gemm_fma_kernel_name(d),
+                kernels::native_gemm_fma_spv(d).map(|(n, _)| n),
                 "native_gemm_fma gate vs spv disagree for {d:?}"
             );
             // The non-coopmat mmq tier gates on `moe_mmq_ok` and loads this table.
             assert_eq!(
                 infr_core::tensor::moe_mmq_ok(d),
-                gemm::native_gemm_mmq_dense_spv(d).is_some(),
+                kernels::native_gemm_mmq_dense_spv(d).is_some(),
                 "nc_mmq gate vs native_gemm_mmq_dense_spv availability disagree for {d:?}"
             );
             // The non-coopmat tier gates the fp32 K-quant GEMM on the dtype alone, then loads a
             // build at whichever tile width it planned.
-            for bn in gemm::KQ_FMA_BN {
+            for bn in kernels::KQ_FMA_BN {
                 assert_eq!(
-                    gemm::native_gemm_kq_fma_supported(d),
-                    gemm::native_gemm_kq_fma_spv(d, bn).is_some(),
+                    kernels::native_gemm_kq_fma_supported(d),
+                    kernels::native_gemm_kq_fma_spv(d, bn).is_some(),
                     "native_gemm_kq_fma gate vs spv availability disagree for {d:?} bn={bn}"
                 );
             }
@@ -528,8 +528,8 @@ mod tests {
                 for res in [false, true] {
                     for sg16 in [false, true] {
                         assert_eq!(
-                            gemm::native_mmv_mw_kernel_name(d, res, warps, sg16),
-                            gemm::native_mmv_mw_spv(d, res, warps, sg16).map(|(n, _)| n),
+                            kernels::native_mmv_mw_kernel_name(d, res, warps, sg16),
+                            kernels::native_mmv_mw_spv(d, res, warps, sg16).map(|(n, _)| n),
                             "native_mmv_mw gate vs spv disagree {d:?} res={res} warps={warps} sg16={sg16}"
                         );
                     }
@@ -539,19 +539,19 @@ mod tests {
     }
 
     /// Every `(dtype, res, warps)` with `warps ∈ {4, 8}` that has a `sg16 = false` build in
-    /// `gemm::native_mmv_mw_spv` must also have a `sg16 = true` twin (so 16-lane-subgroup devices
-    /// match 32-lane coverage, including `Q5K`), and unsupported dtypes (such as `F32`) must return
-    /// `None`.
+    /// `kernels::native_mmv_mw_spv` must also have a `sg16 = true` twin (so 16-lane-subgroup
+    /// devices match 32-lane coverage, including `Q5K`), and unsupported dtypes (such as `F32`)
+    /// must return `None`.
     #[test]
     fn native_mmv_mw_spv_sg16_covers_every_sg32_w4_w8_build() {
-        use crate::gemm;
+        use crate::kernels;
         use infr_core::DType;
         for &d in ALL_DTYPES {
             for &warps in &[4u32, 8] {
                 for res in [false, true] {
-                    if gemm::native_mmv_mw_spv(d, res, warps, false).is_some() {
+                    if kernels::native_mmv_mw_spv(d, res, warps, false).is_some() {
                         assert!(
-                            gemm::native_mmv_mw_spv(d, res, warps, true).is_some(),
+                            kernels::native_mmv_mw_spv(d, res, warps, true).is_some(),
                             "native_mmv_mw_spv has sg16=false build for {d:?} res={res} \
                              warps={warps} but is missing sg16=true"
                         );
@@ -562,12 +562,12 @@ mod tests {
         for &warps in &[4u32, 8] {
             for res in [false, true] {
                 assert!(
-                    gemm::native_mmv_mw_spv(DType::Q5K, res, warps, true).is_some(),
+                    kernels::native_mmv_mw_spv(DType::Q5K, res, warps, true).is_some(),
                     "Q5K must have a sg16=true native_mmv_mw build for res={res} warps={warps}"
                 );
                 for sg16 in [false, true] {
                     assert!(
-                        gemm::native_mmv_mw_spv(DType::F32, res, warps, sg16).is_none(),
+                        kernels::native_mmv_mw_spv(DType::F32, res, warps, sg16).is_none(),
                         "F32 must not have a native_mmv_mw build for \
                          res={res} warps={warps} sg16={sg16}"
                     );
@@ -580,13 +580,13 @@ mod tests {
     /// Q4K and every other `MMV_MW_DTYPES` format.
     #[test]
     fn iq4xs_reports_mrow_residual() {
-        use crate::gemm;
+        use crate::kernels;
         use infr_core::DType::{Iq4Xs, Q4K};
         let vk = infr_core::config::VulkanCfg::default();
         let o4 =
             crate::recorder::MmvO4::of(&crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin"));
         assert!(
-            gemm::native_mmv_mrow_kernel_name(Iq4Xs).is_some(),
+            kernels::native_mmv_mrow_kernel_name(Iq4Xs).is_some(),
             "Iq4Xs should be plain-mrow eligible"
         );
         for in_f in [1024, 4096] {

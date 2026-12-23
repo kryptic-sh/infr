@@ -39,10 +39,10 @@ impl<'a> Recorder<'a> {
     ) {
         let name = gemm_proj_kernel(self.tuning(), m, n);
         let (spv, tiles_n) = match name {
-            "gemm_proj_warp" => (crate::gemm::gemm_proj_warp_spv(), n / 256),
-            "gemm_proj_warp_fa" => (crate::gemm::gemm_proj_warp_fa_spv(), n / 256),
-            "gemm_proj" => (crate::gemm::gemm_proj_spv(), n / 64),
-            "gemm_proj_fa" => (crate::gemm::gemm_proj_fa_spv(), n / 64),
+            "gemm_proj_warp" => (crate::kernels::gemm_proj_warp_spv(), n / 256),
+            "gemm_proj_warp_fa" => (crate::kernels::gemm_proj_warp_fa_spv(), n / 256),
+            "gemm_proj" => (crate::kernels::gemm_proj_spv(), n / 64),
+            "gemm_proj_fa" => (crate::kernels::gemm_proj_fa_spv(), n / 64),
             other => unreachable!("gemm_proj_kernel named `{other}`"),
         };
         self.label_gemm(name, m, k, n);
@@ -115,10 +115,10 @@ impl<'a> Recorder<'a> {
         // 64-bit address via the `_streamed` twin below, so no resident SPV is loaded here.
         let warp = if k.is_multiple_of(32) && self.vk().gemm_warp {
             if use_wide {
-                crate::gemm::native_gemm_warp_kernel_name(dtype).map(|_| 256usize)
+                crate::kernels::native_gemm_warp_kernel_name(dtype).map(|_| 256usize)
             } else if n.is_multiple_of(128) && k.is_multiple_of(64) {
                 // The narrow tile's k-stage is 64 wide with no tail guard.
-                crate::gemm::native_gemm_warp_n128_kernel_name(dtype).map(|_| 128usize)
+                crate::kernels::native_gemm_warp_n128_kernel_name(dtype).map(|_| 128usize)
             } else {
                 None
             }
@@ -154,12 +154,13 @@ impl<'a> Recorder<'a> {
             (Some(_), infr_core::DType::Q8_0) => "native_gemm_warp_q8_0_n128",
             _ => crate::linear::native_gemm_kernel_name(dtype),
         };
-        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
+        let name =
+            crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         self.label_gemm(name, m, k, n);
         // The weight is read by its 64-bit address (`w_addr`): the SAME tile the name pick chose,
         // arena base appended to the push, `a` bound as the binding-1 filler (the kernel reads the
         // weight by address, never an SSBO — the arena is NEVER bound as a descriptor).
-        let (kname, kspv) = crate::gemm::native_gemm_spv(name);
+        let (kname, kspv) = crate::kernels::native_gemm_spv(name);
         let push_size: u32 = 24;
         let kern = self.be.kernel_sg(kname, kspv, 3, push_size, 32);
         let groups_n = match warp {
@@ -204,7 +205,8 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemm_warp_cm8_build_spv(dtype).expect("cm8 GEMM spv");
+        let (name, spv) =
+            crate::kernels::native_gemm_warp_cm8_build_spv(dtype).expect("cm8 GEMM spv");
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel_sg(name, spv, 3, 16, 16);
         let mut push = [0u8; 16];
@@ -266,10 +268,10 @@ impl<'a> Recorder<'a> {
         // `gemm_warp.wide_tile` restores the old BN=256 tile for A/B.
         let (use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), m, n);
         let bm16 = bm16
-            .then(|| crate::gemm::native_gemm_warp_n128_ag_bm16_kernel_name(dtype))
+            .then(|| crate::kernels::native_gemm_warp_n128_ag_bm16_kernel_name(dtype))
             .flatten();
         let bm32 = small_bm
-            .then(|| crate::gemm::native_gemm_warp_n128_ag_bm32_kernel_name(dtype))
+            .then(|| crate::kernels::native_gemm_warp_n128_ag_bm32_kernel_name(dtype))
             .flatten();
         // Resident A_GLOBAL tile NAME the `_streamed` twin keys off — the weight is read by 64-bit
         // address, so nothing binds a resident SSBO; the getters report the tile name/availability.
@@ -279,7 +281,7 @@ impl<'a> Recorder<'a> {
         );
         let (name, bn, bm): (&str, usize, usize) = if use_wide {
             (
-                crate::gemm::native_gemm_warp_ag_kernel_name(dtype).expect("ag name"),
+                crate::kernels::native_gemm_warp_ag_kernel_name(dtype).expect("ag name"),
                 256,
                 64,
             )
@@ -289,16 +291,17 @@ impl<'a> Recorder<'a> {
             (name, 128, 32)
         } else {
             (
-                crate::gemm::native_gemm_warp_n128_ag_kernel_name(dtype).expect("ag n128 name"),
+                crate::kernels::native_gemm_warp_n128_ag_kernel_name(dtype).expect("ag n128 name"),
                 128,
                 64,
             )
         };
-        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
+        let name =
+            crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         self.label_gemm(name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked A_GLOBAL tile, arena base
         // appended to the push, `a16` doubles as the binding-1 filler.
-        let (kname, kspv) = crate::gemm::native_gemm_spv(name);
+        let (kname, kspv) = crate::kernels::native_gemm_spv(name);
         let push_size: u32 = 24;
         let kern = self.be.kernel_sg(kname, kspv, 3, push_size, 32);
         let mut push = [0u8; 24];
@@ -343,10 +346,10 @@ impl<'a> Recorder<'a> {
         // the _direct variants are only n128, and wide_grid≥128 never fires at the m these hit).
         let (_use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), m, n);
         let bm16 = bm16
-            .then(|| crate::gemm::native_gemm_warp_n128_direct_bm16_kernel_name(dtype))
+            .then(|| crate::kernels::native_gemm_warp_n128_direct_bm16_kernel_name(dtype))
             .flatten();
         let bm32 = small_bm
-            .then(|| crate::gemm::native_gemm_warp_n128_direct_bm32_kernel_name(dtype))
+            .then(|| crate::kernels::native_gemm_warp_n128_direct_bm32_kernel_name(dtype))
             .flatten();
         assert!(
             k.is_multiple_of(64),
@@ -358,14 +361,15 @@ impl<'a> Recorder<'a> {
             (name, 32)
         } else {
             (
-                crate::gemm::native_gemm_warp_n128_direct_kernel_name(dtype)
+                crate::kernels::native_gemm_warp_n128_direct_kernel_name(dtype)
                     .expect("_direct kernel name"),
                 64,
             )
         };
-        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
+        let name =
+            crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         self.label_gemm(name, m, k, n);
-        let (kname, kspv) = crate::gemm::native_gemm_spv(name);
+        let (kname, kspv) = crate::kernels::native_gemm_spv(name);
         let push_size: u32 = 24;
         let kern = self.be.kernel_sg(kname, kspv, 3, push_size, 32);
         let mut push = [0u8; 24];
@@ -426,15 +430,16 @@ impl<'a> Recorder<'a> {
             "matmul_native_splitk: the narrow tile stages k 64 at a time (got k={k})"
         );
         let name = if a_is_f16 {
-            crate::gemm::native_gemm_warp_sk_ag_kernel_name(dtype).expect("split-k ag name")
+            crate::kernels::native_gemm_warp_sk_ag_kernel_name(dtype).expect("split-k ag name")
         } else {
-            crate::gemm::native_gemm_warp_sk_kernel_name(dtype).expect("split-k name")
+            crate::kernels::native_gemm_warp_sk_kernel_name(dtype).expect("split-k name")
         };
-        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
+        let name =
+            crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         self.label_gemm(name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked split-K tile, arena base
         // appended AFTER the splits/mpad fields, `a` doubles as the binding-1 filler.
-        let (kname, kspv) = crate::gemm::native_gemm_spv(name);
+        let (kname, kspv) = crate::kernels::native_gemm_spv(name);
         let push_size: u32 = 32;
         let mpad = m.div_ceil(64) * 64;
         let kern = self.be.kernel_sg(kname, kspv, 3, push_size, 32);
@@ -461,7 +466,7 @@ impl<'a> Recorder<'a> {
         self.label_gemm("splitk_reduce", m, k, n);
         let rk = self
             .be
-            .kernel("splitk_reduce", crate::gemm::splitk_reduce_spv(), 2, 12);
+            .kernel("splitk_reduce", crate::kernels::splitk_reduce_spv(), 2, 12);
         let n_elems = mpad * n;
         let mut rp = [0u8; 12];
         rp[0..4].copy_from_slice(&(n_elems as u32).to_ne_bytes());
@@ -497,7 +502,7 @@ impl<'a> Recorder<'a> {
         self.label_gemm("native_gemm_mmq_q4k", m, k, n);
         let kern = self.be.kernel(
             "native_gemm_mmq_q4k",
-            crate::gemm::native_gemm_mmq_q4k_spv(),
+            crate::kernels::native_gemm_mmq_q4k_spv(),
             5,
             16,
         );
@@ -546,7 +551,7 @@ impl<'a> Recorder<'a> {
         self.label_gemm("native_gemm_mmq_q6k", m, k, n);
         let kern = self.be.kernel(
             "native_gemm_mmq_q6k",
-            crate::gemm::native_gemm_mmq_q6k_spv(),
+            crate::kernels::native_gemm_mmq_q6k_spv(),
             4,
             16,
         );
@@ -568,7 +573,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::matmul_mmq_at`] on the two-code activations (`quant_q8_lo`): one dispatch of the
-    /// dtype's `-DACT_LO` tile (`crate::gemm::native_gemm_mmq_lo_spv`), which dots both codes
+    /// dtype's `-DACT_LO` tile (`crate::kernels::native_gemm_mmq_lo_spv`), which dots both codes
     /// against each staged weight tile and adds the second code's term after the first's. `lo` is
     /// `[qa, dact, sact, qlo, slo]`.
     #[allow(clippy::too_many_arguments)]
@@ -584,7 +589,7 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         assert_native_k("matmul_mmq_lo_at", k);
-        let (name, spv) = crate::gemm::native_gemm_mmq_lo_spv(dtype)
+        let (name, spv) = crate::kernels::native_gemm_mmq_lo_spv(dtype)
             .expect("matmul_mmq_lo_at: dtype gated by native_gemm_mmq_lo_spv");
         let [qa, dact, sact, qlo, slo] = lo;
         let needs_sact = infr_core::tensor::moe_mmq_needs_sact(dtype);
@@ -639,8 +644,8 @@ impl<'a> Recorder<'a> {
     /// `nc_prefill_gemm` dispatches it for the non-coopmat prefill tier (`NcGemm::Mmq`: no usable
     /// f16 coopmat, packed int8 dot present — Intel Arc/ANV, integrated GPUs) and for a streamed
     /// Q4_K Linear on a coopmat device that no warp tile covers. Builds come from
-    /// `crate::gemm::native_gemm_mmq_dense_spv`: activations pre-quantized via `quant_q8`, `c` is
-    /// `ceil(m/64)*64` rows, requires `n%64`, `k%32`. `sact` (the per-32-block Σx term) is
+    /// `crate::kernels::native_gemm_mmq_dense_spv`: activations pre-quantized via `quant_q8`, `c`
+    /// is `ceil(m/64)*64` rows, requires `n%64`, `k%32`. `sact` (the per-32-block Σx term) is
     /// always passed but bound ONLY for the min-carrying dtypes
     /// (`infr_core::tensor::moe_mmq_needs_sact` — the same SSOT the `_xp` expert dispatch uses;
     /// Q2_K self-computes its narrower Σx in-shader). Same arena-by-address convention as
@@ -684,7 +689,7 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         assert_native_k("matmul_mmq_at", k);
-        let (name, spv) = crate::gemm::native_gemm_mmq_dense_spv(dtype)
+        let (name, spv) = crate::kernels::native_gemm_mmq_dense_spv(dtype)
             .expect("matmul_mmq_at: dtype gated by native_gemm_mmq_dense_spv");
         let needs_sact = infr_core::tensor::moe_mmq_needs_sact(dtype);
         self.label_gemm(name, m, k, n);
@@ -716,7 +721,7 @@ impl<'a> Recorder<'a> {
     pub(crate) fn matmul_mmq_wide_at(
         &self,
         dtype: infr_core::DType,
-        tile: crate::gemm::MmqWideTile,
+        tile: crate::kernels::MmqWideTile,
         qa: &dyn Buffer,
         dact: &dyn Buffer,
         sact: &dyn Buffer,
@@ -747,7 +752,7 @@ impl<'a> Recorder<'a> {
     pub(crate) fn matmul_mmq_wide_lo_at(
         &self,
         dtype: infr_core::DType,
-        tile: crate::gemm::MmqWideTile,
+        tile: crate::kernels::MmqWideTile,
         lo: [&dyn Buffer; 5],
         arena_addr: u64,
         w_base: usize,
@@ -775,7 +780,7 @@ impl<'a> Recorder<'a> {
     fn matmul_mmq_wide_codes(
         &self,
         dtype: infr_core::DType,
-        tile: crate::gemm::MmqWideTile,
+        tile: crate::kernels::MmqWideTile,
         codes: [&dyn Buffer; 3],
         lo: Option<[&dyn Buffer; 2]>,
         arena_addr: u64,
@@ -785,7 +790,7 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemm_mmq_wide_spv(dtype, tile, lo.is_some())
+        let (name, spv) = crate::kernels::native_gemm_mmq_wide_spv(dtype, tile, lo.is_some())
             .unwrap_or_else(|| {
                 panic!(
                     "matmul_mmq_wide: no build for ({dtype:?}, {tile:?}, lo={})",
@@ -864,7 +869,7 @@ impl<'a> Recorder<'a> {
         n: usize,
         splits: usize,
     ) -> bool {
-        let (name, spv) = crate::gemm::native_gemm_kq_fma_spv(dtype, bn)
+        let (name, spv) = crate::kernels::native_gemm_kq_fma_spv(dtype, bn)
             .expect("kq_fma_slices_at: dtype/tile gated by native_gemm_kq_fma_spv");
         debug_assert!(n.is_multiple_of(bn) && k.is_multiple_of(256) && w_base.is_multiple_of(256));
         debug_assert!(splits >= 1 && k.is_multiple_of(256 * splits));
@@ -950,7 +955,7 @@ impl<'a> Recorder<'a> {
         self.label_gemm("splitk_reduce", m, k, n);
         let rk = self
             .be
-            .kernel("splitk_reduce", crate::gemm::splitk_reduce_spv(), 2, 12);
+            .kernel("splitk_reduce", crate::kernels::splitk_reduce_spv(), 2, 12);
         let n_elems = mpad * n;
         let mut rp = [0u8; 12];
         rp[0..4].copy_from_slice(&(n_elems as u32).to_ne_bytes());
@@ -968,7 +973,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// Arena-addressed body of [`Self::matmul_fma`] (see `crate::gemm::native_gemm_fma_spv`):
+    /// Arena-addressed body of [`Self::matmul_fma`] (see `crate::kernels::native_gemm_fma_spv`):
     /// the weight read by 64-bit address `arena_addr` (a resident weight's BDA or a streamed pool
     /// slot's arena base). The vacated binding-1 slot takes a FILLER (`a`). The production entry:
     /// the adapter's `nc_prefill_gemm` calls it for the non-coopmat tier's `NcGemm::Fma` arm,
@@ -985,7 +990,7 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemm_fma_spv(dtype)
+        let (name, spv) = crate::kernels::native_gemm_fma_spv(dtype)
             .expect("matmul_fma_at: dtype gated by native_gemm_fma_spv");
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel(name, spv, 3, 24);

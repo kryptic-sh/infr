@@ -286,7 +286,7 @@ fn measure_rope_native_sincos() {
         v(
             "built rope",
             "rope",
-            crate::gemm::rope_spv(),
+            crate::kernels::rope_spv(),
             false,
             false,
             false,
@@ -302,7 +302,7 @@ fn measure_rope_native_sincos() {
         v(
             "built rope_ff",
             "rope_ff",
-            crate::gemm::rope_ff_spv(),
+            crate::kernels::rope_ff_spv(),
             true,
             false,
             false,

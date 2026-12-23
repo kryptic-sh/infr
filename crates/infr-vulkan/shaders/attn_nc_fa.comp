@@ -67,7 +67,7 @@
 // match on a windowed layer and there is no such build. The softmax keeps SM_T threads per row
 // (each takes SM_PASSES rows in turn), so a row's sum keeps its association; the QK and PV sums
 // are per element and do not depend on how many rows a thread holds. Shared memory is above the
-// 32 KB every device guarantees: the host (`gemm::attn_nc_fa_rows`) takes this build only where
+// 32 KB every device guarantees: the host (`kernels::attn_nc_fa_rows`) takes this build only where
 // `maxComputeSharedMemorySize` covers it.
 // Q/K/V f16, O f32. hd%4 (vec4 loads), hd ≤ HD_MAX. q/dst rows NOT required padded: q rows ≥
 // q_len stage as zeros and dst pad rows are never written (no Internal-buffer requirement).

@@ -174,7 +174,7 @@ pub(in crate::adapter) fn quant_linear(
         && be_.caps().f16_coopmat_8x8()
         && out_f.is_multiple_of(128)
         && in_f.is_multiple_of(64)
-        && crate::gemm::native_gemm_warp_cm8_build_spv(dt).is_some();
+        && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some();
     let is_gemm = cm8_ok
         || (gemm_ok
             && route_caps.is_none()
@@ -283,13 +283,13 @@ fn kq_gemv_route(
     if let Some((mode, act)) = kq_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
         let decode = mode == KqFma::Decode;
         match act {
-            crate::gemm::KqWarpAct::F32 if decode => {
+            crate::kernels::KqWarpAct::F32 if decode => {
                 rec.linear_kq_warp_at(dt, w.addr, w_off, xb, None, y, in_f, out_f);
             }
-            crate::gemm::KqWarpAct::F32 => {
+            crate::kernels::KqWarpAct::F32 => {
                 rec.linear_kq_warp_mrow_at(dt, w.addr, w_off, xb, y, m, in_f, out_f);
             }
-            crate::gemm::KqWarpAct::ExpInt8 => {
+            crate::kernels::KqWarpAct::ExpInt8 => {
                 let (tags, memo_tag) = if decode {
                     (Q8_TAGS_DECODE, "mmv")
                 } else {
@@ -654,7 +654,7 @@ fn per_row_gemv(
             && be_.caps().i8_dot
             && in_f.is_multiple_of(32)
             && in_f * out_f >= MMV_MIN_ELEMS
-            && crate::gemm::native_mmv_kernel_name(dt, false).is_some()
+            && crate::kernels::native_mmv_kernel_name(dt, false).is_some()
             // A `>= 2^32`-element lm_head is chunk-covered on the native dequant GEMV
             // (`linear_native`, below) but NOT on this int8 dp4a mmv tier — route a
             // breaching weight to the chunked path rather than wrap its u32 index (issue

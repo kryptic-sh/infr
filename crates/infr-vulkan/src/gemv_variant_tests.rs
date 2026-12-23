@@ -11,7 +11,7 @@
 // (`infr-core/tests/no_bare_print.rs`) reads its skip notices as test output.
 #[cfg(test)]
 mod tests {
-    use crate::gemm::{native_rm_v2_streamed_build_spv, GEMV_RM_V2_VARIANTS};
+    use crate::kernels::{native_rm_v2_streamed_build_spv, GEMV_RM_V2_VARIANTS};
     use crate::VulkanBackend;
     use infr_core::backend::{Backend, BufferUsage};
     use infr_core::DType;

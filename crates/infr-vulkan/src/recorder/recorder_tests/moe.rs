@@ -223,7 +223,7 @@ const COOPVEC_MOE_CASES: &[CoopvecMoeCase] = &[
 fn coopvec_moe_cases_take_their_grids() {
     let (mut single, mut row, mut exact_split, mut padded_split) = (false, false, false, false);
     for c in COOPVEC_MOE_CASES {
-        let groups = crate::gemm::idm_f16_coopvec_groups(c.rows, c.n_used, c.out_f);
+        let groups = crate::kernels::idm_f16_coopvec_groups(c.rows, c.n_used, c.out_f);
         let max_x = c.split_at.unwrap_or(Recorder::MAX_GROUP_COUNT_X);
         let grid = Recorder::wide_grid(groups, max_x);
         assert_eq!(

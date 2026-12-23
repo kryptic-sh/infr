@@ -285,7 +285,7 @@ pub(crate) mod tests {
                                 assert_eq!(name, want_name(1), "{tag}");
                                 assert_eq!(grid[0] as usize, nh * n_chunks, "{tag}");
                                 for (want, be) in &shared {
-                                    let taken = crate::gemm::attn_mrows_gqa_heads(
+                                    let taken = crate::kernels::attn_mrows_gqa_heads(
                                         *want, nh, nkv, max_shared, sg,
                                     );
                                     let got =
@@ -324,7 +324,7 @@ pub(crate) mod tests {
         assert!(finite_o > 0, "no planted case compared a finite o element");
         // Each shared build ran, unless this device's shared memory cannot hold it.
         for g in [2, 4] {
-            if crate::gemm::attn_mrows_shared_bytes(g, sg) > max_shared {
+            if crate::kernels::attn_mrows_shared_bytes(g, sg) > max_shared {
                 assert!(!reached[g], "g{g} ran past {max_shared} shared bytes");
                 println!("g{g} skipped: it needs more than {max_shared} shared bytes");
             } else {

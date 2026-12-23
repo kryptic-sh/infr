@@ -131,7 +131,7 @@ const uint SAK = BK + 8u;
 const uint SBK = BK + 8u;     // Bs is [BN][BK]
 
 // w_base: element offset into the weight grid (for stacked MoE experts: expert_id * out_f * in_f).
-// -DSTREAMED (dense layer streaming, see pager.rs `DensePagerSession` and native_gemm.comp's arm):
+// -DSTREAMED (dense layer streaming, see pager/dense.rs `DensePagerSession` and native_gemm.comp's arm):
 // the weight is read from the arena pool by 64-bit device address (native_weight_addr.glsl) instead
 // of the bound binding-1 SSBO — `arena_lo`/`arena_hi` (appended LAST so the split-K fields keep
 // their offsets) carry the resident slot's base BYTE address; the NW(i) chokepoint in

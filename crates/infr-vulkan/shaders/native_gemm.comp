@@ -21,7 +21,7 @@ const uint BN = 64u;
 const uint BK = 32u;
 
 // w_base: element offset into the weight grid (for stacked MoE experts: expert_id * out_f * in_f).
-// Streamed (dense layer streaming, see pager.rs `DensePagerSession`): the weight is read from the
+// Streamed (dense layer streaming, see pager/dense.rs `DensePagerSession`): the weight is read from the
 // arena pool by 64-bit device address instead of a bound SSBO — `w_base` keeps its element-offset
 // meaning (a fused-QKV slice offset), while `arena_lo`/`arena_hi` carry the resident slot's arena
 // base BYTE address (native_weight_addr.glsl). Mirrors native_gemv.comp's arm exactly: weight reads

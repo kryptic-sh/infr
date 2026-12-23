@@ -191,3 +191,26 @@ fn compare_mtp_arm_respects_mtp_enabled() {
     assert!(!should_compare_mtp(false));
     assert_eq!(should_compare_mtp(true), infr_llama::mtp::mtp_enabled());
 }
+
+#[test]
+fn a_bad_turn_is_refused_before_the_model_is_resolved() {
+    let cfg = Arc::new(Config::default());
+    let turns = ["nope".to_string()];
+    // A repo id the hub refuses before any request, so resolving it fails too.
+    let err = cmd_compare(
+        "org/re po",
+        "Vulkan0",
+        99,
+        0,
+        1,
+        0,
+        &[],
+        1,
+        &turns,
+        "",
+        &cfg,
+        &[],
+    )
+    .expect_err("a bad --turn");
+    assert!(err.to_string().contains("--turn"), "{err}");
+}

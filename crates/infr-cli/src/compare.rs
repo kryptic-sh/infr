@@ -315,6 +315,11 @@ pub fn cmd_compare(
     cfg: &Arc<Config>,
     globals: &[std::ffi::OsString],
 ) -> anyhow::Result<()> {
+    // Parsed before anything is loaded or run: a typo must not cost the cells before it.
+    let turns = turns
+        .iter()
+        .map(|t| Ok((t, parse_turn(t)?)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let mb = ModelBench::new(
         model,
         dev,
@@ -456,8 +461,7 @@ pub fn cmd_compare(
         }
     }
 
-    for t in turns {
-        let (pn, gn) = parse_turn(t)?;
+    for (t, (pn, gn)) in turns {
         hdr(&format!("TURN {t}")); // ingest P then generate G at session depth
         for &d in ctx {
             let ds = d.to_string();

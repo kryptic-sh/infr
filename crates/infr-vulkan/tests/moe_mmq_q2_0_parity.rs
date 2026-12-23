@@ -36,11 +36,7 @@ impl Rng {
 /// Synthetic VALID Q2_0 or PQ2_0 bank: random 2-bit codes (all of {0,1,2,3}), leading f16 d
 /// patched small.
 fn synth_q2(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
-    let (qk, bpb) = match dt {
-        DType::Q2_0 => (64usize, 18usize),
-        DType::Pq2_0 => (128usize, 34usize),
-        other => panic!("unexpected dtype {other:?}"),
-    };
+    let (qk, bpb) = infr_gguf::block_layout(dt);
     let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / qk * bpb);
     for _ in 0..n_elems / qk {
@@ -127,8 +123,9 @@ fn run_config(
     let mut gate_res = None;
     let mut down_res = None;
     if let Some((slots, _)) = paged {
-        let gate_sb = gate_stride / 64 * 18;
-        let down_sb = down_stride / 64 * 18;
+        let (block_elems, block_bytes) = infr_gguf::block_layout(dt);
+        let gate_sb = gate_stride / block_elems * block_bytes;
+        let down_sb = down_stride / block_elems * block_bytes;
         let mut gp = GpuPager::new(be, n_expert, slots, gate_sb).unwrap();
         let mut dp = GpuPager::new(be, n_expert, slots, down_sb).unwrap();
         let staging = be

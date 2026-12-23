@@ -301,296 +301,31 @@ pub fn greedy(
     runs: &[(&str, PathClass)],
     log: Log,
 ) -> Result<GreedyOutcome> {
-    let mut failures = Vec::new();
-    let mut bound_failures = Vec::new();
+    let mut checker = Checker {
+        key,
+        table,
+        reference,
+        test,
+        chain: test.model.engine_config().spec.decode_chain,
+        log,
+        failures: Vec::new(),
+        bound_failures: Vec::new(),
+        not_exercised: Vec::new(),
+        along: Vec::new(),
+    };
+    let prompts = prompts_of(test);
     let mut outcomes = Vec::new();
-    let mut not_exercised = Vec::new();
-    let chain = test.model.engine_config().spec.decode_chain;
-    let cfg = test.model.config();
-    let is_end = |id: u32| cfg.eos_ids.contains(&id) || id == cfg.eos;
-    let prompts: Vec<(String, &Vec<u32>)> = test
-        .prompts
-        .iter()
-        .enumerate()
-        .map(|(pi, ids)| (format!("prompt {pi}"), ids))
-        .chain(
-            test.chat_prompt
-                .iter()
-                .map(|ids| ("chat prompt".into(), ids)),
-        )
-        .collect();
-    // The reference's rows along a token sequence, kept for the configurations that chose the
-    // same one: (prompt, the reference's KV format, the tokens) to the run.
-    type Along = (usize, Option<(&'static str, &'static str)>, Vec<u32>);
-    let mut along: Vec<(Along, ForcedLogits)> = Vec::new();
     let mut ran = 0;
     for &(name, class) in runs.iter().filter(|r| GREEDY_CONFIGS.contains(&r.0)) {
         ran += 1;
-        let &GpuConfig {
-            edit,
-            reference_kv: kv,
-            ..
-        } = gpu_config(name)?;
-        let near = entry(reference.case.rows(), table, class)?.steady.near_tie;
-        let mut tokens = TokenScore::new(near);
-        let mut precision = PrecisionReport::default();
-        let mut routed = false;
-        for (pi, (label, ids)) in prompts.iter().enumerate() {
-            let at = format!("{name} {label} greedy");
-            let tail = |what: &str, chain: Option<usize>, ignore_eos: bool| -> Result<GreedyTail> {
-                test.model
-                    .greedy_tail_vulkan(
-                        |c| {
-                            edit(c);
-                            if let Some(n) = chain {
-                                c.spec.decode_chain = n;
-                            }
-                            c.sampling.ignore_eos |= ignore_eos;
-                        },
-                        ids,
-                        GREEDY_STEPS,
-                    )
-                    .with_context(|| format!("{at}, {what}"))
-            };
-            let replayed = tail("one replay per token", Some(1), false)?;
-            let chained = tail("chained", None, false)?;
-            precision.merge(&replayed.precision);
-            precision.merge(&chained.precision);
-            // One step more than the generations sample, so the driver has a row at the position
-            // of each generation's tail row.
-            let stepped = test
-                .model
-                .forced_logits(
-                    ForcedOn::Vulkan,
-                    edit,
-                    ids,
-                    GREEDY_STEPS + 1,
-                    PrefillHead::Off,
-                    None,
-                    |_, row| argmax(row),
-                )
-                .with_context(|| format!("{at}, teacher-forced driver"))?;
-            routed |= stepped.routing.is_some();
-            let (plen, v) = (ids.len(), stepped.vocab);
-            let decode_rows = &stepped.logits[stepped.prefill_rows * v..];
-            // Where the per-token path says a generation stops.
-            let own = &stepped.seq[plen..plen + GREEDY_STEPS];
-            let end = own.iter().position(|&id| is_end(id));
-            let want = end.map_or(GREEDY_STEPS, |s| s + 1);
-            let own = &own[..want];
-
-            for f in chain_off_failures(replayed.chained, replayed.chain_allowed) {
-                failures.push(format!("{at}: {f}"));
-            }
-            match chain_verdict(&chained, test.chains, GREEDY_STEPS, chain, want) {
-                ChainVerdict::Ok => {}
-                ChainVerdict::NotExercised(why) => {
-                    let line = format!("{key} {name}: {why}");
-                    if !not_exercised.contains(&line) {
-                        not_exercised.push(line);
-                    }
-                }
-                ChainVerdict::Fail(fs) => {
-                    failures.extend(fs.into_iter().map(|f| format!("{at}: {f}")))
-                }
-            }
-            for (what, run_chain, t) in [
-                ("chained", None, &chained),
-                ("replayed", Some(1), &replayed),
-            ] {
-                if t.recordings != 1 {
-                    failures.push(format!(
-                        "{at}: the {what} generation made {} decode recordings, not one replayed \
-                         for every step",
-                        t.recordings
-                    ));
-                }
-                // A token that differs is reported as that, also where it moved the stop.
-                let shared = t.ids.len().min(want);
-                if let Some(s) = (0..shared).find(|&s| t.ids[s] != own[s]) {
-                    failures.push(format!(
-                        "{at}: the {what} generation chose token {} at step {s} where the \
-                         per-token path chose {} (the two agree on the {s} steps before it)",
-                        t.ids[s], own[s]
-                    ));
-                    continue;
-                }
-                if (t.ids.len(), t.natural_stop) != (want, end.is_some()) {
-                    failures.push(format!(
-                        "{at}: the {what} generation sampled {} tokens{}, where the per-token \
-                         path {} after {want}",
-                        t.ids.len(),
-                        if t.natural_stop {
-                            " and stopped on an end token"
-                        } else {
-                            " and did not stop itself"
-                        },
-                        if end.is_some() {
-                            "reaches its end token"
-                        } else {
-                            "is still generating"
-                        },
-                    ));
-                    continue;
-                }
-                // The step after a resume at the prefill boundary reads nothing this generation
-                // left, so the same generation runs again with end tokens ignored: its whole
-                // length, the driver's tokens, and a session the step after it reads.
-                let full;
-                let (t, at_step) = if t.resumed_at_boundary {
-                    full = tail(&format!("{what}, end tokens ignored"), run_chain, true)?;
-                    precision.merge(&full.precision);
-                    let mut run_failures = Vec::new();
-                    if full.recordings != 1 {
-                        run_failures.push(format!(
-                            "{at}: the {what} generation with end tokens ignored made {} decode \
-                             recordings, not one replayed for every step",
-                            full.recordings
-                        ));
-                    }
-                    match boundary_resume_chain_verdict(
-                        &full,
-                        run_chain,
-                        test.chains,
-                        GREEDY_STEPS,
-                        chain,
-                    ) {
-                        ChainVerdict::Ok => {}
-                        ChainVerdict::NotExercised(why) => {
-                            let line = format!("{key} {name}: {why}");
-                            if !not_exercised.contains(&line) {
-                                not_exercised.push(line);
-                            }
-                        }
-                        ChainVerdict::Fail(fs) => {
-                            run_failures.extend(
-                                fs.into_iter()
-                                    .map(|f| format!("{at} ({what}, end tokens ignored): {f}")),
-                            );
-                        }
-                    }
-                    if !run_failures.is_empty() {
-                        failures.extend(run_failures);
-                        continue;
-                    }
-                    let own_full = &stepped.seq[plen..plen + GREEDY_STEPS];
-                    if full.ids != own_full || full.resumed_at_boundary {
-                        failures.push(format!(
-                            "{at}: the {what} generation with end tokens ignored sampled {:?} \
-                             where the per-token path chose {own_full:?}{}",
-                            full.ids,
-                            if full.resumed_at_boundary {
-                                ", and the step after it still resumed from the prefill boundary"
-                            } else {
-                                ""
-                            },
-                        ));
-                        continue;
-                    }
-                    (&full, GREEDY_STEPS)
-                } else {
-                    (t, want)
-                };
-                let driver = &decode_rows[at_step * v..(at_step + 1) * v];
-                if let Some((first, n)) = bit_diff(&t.row, driver) {
-                    failures.push(format!(
-                        "{at}: after the {what} generation the next step's logits differ from \
-                         the per-token path's at {n} of {v} tokens (first at token {first}): it \
-                         left other KV behind"
-                    ));
-                }
-            }
-            let bound = chained
-                .chain_allowed
-                .map_or("the runner never reached a chain".to_string(), |a| {
-                    format!("the backend allowed {}", chain_bound(a))
-                });
-            log(Event::Values(&format!(
-                "GREEDY {key} {name} {label} ({plen} tokens): chained {} of {} tokens ({bound}); \
-                 {} decode recording(s) for the per-token generation's {} tokens{}",
-                chained.chained,
-                chained.ids.len(),
-                replayed.recordings,
-                replayed.ids.len(),
-                if end.is_some() {
-                    ", which end on an end token"
-                } else {
-                    ""
-                },
-            )));
-
-            if routed {
-                continue;
-            }
-            // The production path's tokens against the reference forced along them.
-            let chosen = &chained.ids;
-            let m = chosen.len().min(GREEDY_STEPS);
-            let seq = (pi, kv, chosen[..m].to_vec());
-            let k = match along.iter().position(|(have, _)| *have == seq) {
-                Some(k) => k,
-                None => {
-                    let run = reference
-                        .oracle()
-                        .run(&Query {
-                            prompt: ids,
-                            steps: m,
-                            head: PrefillHead::Off,
-                            pick: Pick::Along(&chosen[..m]),
-                            route: None,
-                            kv,
-                        })
-                        .with_context(|| format!("{at}, the reference along its tokens"))?;
-                    along.push((seq, run));
-                    along.len() - 1
-                }
-            };
-            let run = &along[k].1;
-            let rows = &run.logits[run.prefill_rows * v..];
-            let mut one = TokenScore::new(near);
-            for (s, &id) in chosen[..m].iter().enumerate() {
-                if let Err(e) = one.add(plen - 1 + s, &rows[s * v..(s + 1) * v], id) {
-                    failures.push(format!("{at}: position {}: {e}", plen - 1 + s));
-                }
-            }
-            for viol in one.violations() {
-                let f = format!("{at}: {viol}");
-                bound_failures.push(f.clone());
-                failures.push(f);
-            }
-            tokens.merge(&one);
-        }
-        if routed {
-            not_exercised.push(format!(
-                "{key} {name}: a routed-expert model; its greedy tokens are not held to the \
-                 reference's"
-            ));
-            outcomes.push(GreedyRun {
-                name: name.to_string(),
-                class,
-                tokens: None,
-                precision,
-            });
-            continue;
-        }
-        log(Event::Values(&format!(
-            "{key} {name} ({class:?}), greedy:\n{}\nprecision:\n{precision}",
-            tokens.report()
-        )));
-        if tokens.scored < MIN_TOP1_SCORED {
-            failures.push(format!(
-                "{name} greedy: only {} of {} steps clear the {near}-nat near-tie margin (at \
-                 least {MIN_TOP1_SCORED} needed, or the token check is vacuous)",
-                tokens.scored,
-                tokens.scored + tokens.near_ties
-            ));
-        }
-        outcomes.push(GreedyRun {
-            name: name.to_string(),
-            class,
-            tokens: Some(tokens),
-            precision,
-        });
+        outcomes.push(checker.check_config(name, class, &prompts)?);
     }
+    let Checker {
+        mut failures,
+        bound_failures,
+        not_exercised,
+        ..
+    } = checker;
     if ran == 0 {
         failures.push(format!(
             "greedy: none of the case's runs is one of {GREEDY_CONFIGS:?}, so the chained and \
@@ -603,6 +338,512 @@ pub fn greedy(
         bound_failures,
         not_exercised,
     })
+}
+
+/// The prompts the check generates from, each with its label: the numbered prompts of `test`,
+/// then its chat prompt where it has one.
+fn prompts_of(test: &Case) -> Vec<(String, &Vec<u32>)> {
+    test.prompts
+        .iter()
+        .enumerate()
+        .map(|(pi, ids)| (format!("prompt {pi}"), ids))
+        .chain(
+            test.chat_prompt
+                .iter()
+                .map(|ids| ("chat prompt".into(), ids)),
+        )
+        .collect()
+}
+
+/// What a reference run along a token sequence is kept under: the prompt, the reference's KV
+/// format and the tokens.
+type Along = (usize, Option<(&'static str, &'static str)>, Vec<u32>);
+
+/// What the steps of one greedy check read and write.
+struct Checker<'a> {
+    key: &'a str,
+    table: &'a str,
+    reference: &'a Reference<'a>,
+    test: &'a Case,
+    /// `spec.decode_chain` of the engine configuration the model under test was loaded with.
+    chain: usize,
+    log: Log<'a>,
+    failures: Vec<String>,
+    bound_failures: Vec<String>,
+    not_exercised: Vec<String>,
+    /// The reference's rows along a token sequence, kept for the configurations that chose the
+    /// same one.
+    along: Vec<(Along, ForcedLogits)>,
+}
+
+/// One configuration the check drives, and what it accumulates over the prompts.
+struct ConfigRun<'a> {
+    name: &'a str,
+    gpu: &'static GpuConfig,
+    /// The row's steady near-tie margin.
+    near: f64,
+    tokens: TokenScore,
+    precision: PrecisionReport,
+    /// Whether any prompt so far was routed to experts.
+    routed: bool,
+}
+
+/// One prompt of one configuration.
+struct PromptRun<'a> {
+    pi: usize,
+    label: &'a str,
+    ids: &'a [u32],
+    /// What the failures and errors of this prompt and configuration are headed with.
+    at: String,
+}
+
+/// The runs of one prompt: the two production generations and the teacher-forced driver.
+struct Generations {
+    replayed: GreedyTail,
+    chained: GreedyTail,
+    stepped: ForcedLogits,
+}
+
+/// What the teacher-forced driver says of a prompt's generations.
+struct TokenPath<'a> {
+    /// The vocabulary size of the driver's rows.
+    v: usize,
+    decode_rows: &'a [f32],
+    /// The driver's tokens over the whole length a generation is asked for.
+    own_full: &'a [u32],
+    /// The tokens a generation must sample.
+    own: &'a [u32],
+    /// The step of the first end token, where there is one.
+    end: Option<usize>,
+}
+
+impl Checker<'_> {
+    /// Drive one configuration over every prompt and return what is reported of it.
+    fn check_config(
+        &mut self,
+        name: &str,
+        class: PathClass,
+        prompts: &[(String, &Vec<u32>)],
+    ) -> Result<GreedyRun> {
+        let gpu = gpu_config(name)?;
+        let near = entry(self.reference.case.rows(), self.table, class)?
+            .steady
+            .near_tie;
+        let mut config = ConfigRun {
+            name,
+            gpu,
+            near,
+            tokens: TokenScore::new(near),
+            precision: PrecisionReport::default(),
+            routed: false,
+        };
+        for (pi, (label, ids)) in prompts.iter().enumerate() {
+            let prompt = PromptRun {
+                pi,
+                label,
+                ids,
+                at: format!("{name} {label} greedy"),
+            };
+            self.check_prompt(&mut config, &prompt)?;
+        }
+        let ConfigRun {
+            tokens,
+            precision,
+            routed,
+            ..
+        } = config;
+        let key = self.key;
+        if routed {
+            self.not_exercised.push(format!(
+                "{key} {name}: a routed-expert model; its greedy tokens are not held to the \
+                 reference's"
+            ));
+            return Ok(GreedyRun {
+                name: name.to_string(),
+                class,
+                tokens: None,
+                precision,
+            });
+        }
+        (self.log)(Event::Values(&format!(
+            "{key} {name} ({class:?}), greedy:\n{}\nprecision:\n{precision}",
+            tokens.report()
+        )));
+        if tokens.scored < MIN_TOP1_SCORED {
+            self.failures.push(format!(
+                "{name} greedy: only {} of {} steps clear the {near}-nat near-tie margin (at \
+                 least {MIN_TOP1_SCORED} needed, or the token check is vacuous)",
+                tokens.scored,
+                tokens.scored + tokens.near_ties
+            ));
+        }
+        Ok(GreedyRun {
+            name: name.to_string(),
+            class,
+            tokens: Some(tokens),
+            precision,
+        })
+    }
+
+    /// Generate from one prompt, hold the generations to the per-token path, and, unless the
+    /// configuration is routed, their tokens to the reference.
+    fn check_prompt(&mut self, config: &mut ConfigRun, prompt: &PromptRun) -> Result<()> {
+        let runs = self.generate(config, prompt)?;
+        config.routed |= runs.stepped.routing.is_some();
+        let path = self.token_path(&runs.stepped, prompt.ids.len());
+
+        self.check_chains(config.name, prompt, &runs, path.own.len());
+        for (what, run_chain, t) in [
+            ("chained", None, &runs.chained),
+            ("replayed", Some(1), &runs.replayed),
+        ] {
+            self.hold_generation(config, prompt, &path, what, run_chain, t)?;
+        }
+        self.log_generations(config.name, prompt, &runs, path.end);
+
+        if config.routed {
+            return Ok(());
+        }
+        // The production path's tokens against the reference forced along them.
+        self.hold_to_reference(config, prompt, &path, &runs.chained.ids)
+    }
+
+    /// One production greedy generation from the prompt, at the chain `chain` where one is
+    /// given and ignoring end tokens where `ignore_eos`; `what` names it in an error.
+    fn tail(
+        &self,
+        config: &ConfigRun,
+        prompt: &PromptRun,
+        what: &str,
+        chain: Option<usize>,
+        ignore_eos: bool,
+    ) -> Result<GreedyTail> {
+        let &GpuConfig { edit, .. } = config.gpu;
+        let at = &prompt.at;
+        self.test
+            .model
+            .greedy_tail_vulkan(
+                |c| {
+                    edit(c);
+                    if let Some(n) = chain {
+                        c.spec.decode_chain = n;
+                    }
+                    c.sampling.ignore_eos |= ignore_eos;
+                },
+                prompt.ids,
+                GREEDY_STEPS,
+            )
+            .with_context(|| format!("{at}, {what}"))
+    }
+
+    /// Make a prompt's runs, merging the two generations' precision into the configuration's
+    /// before the driver runs.
+    fn generate(&self, config: &mut ConfigRun, prompt: &PromptRun) -> Result<Generations> {
+        let replayed = self.tail(config, prompt, "one replay per token", Some(1), false)?;
+        let chained = self.tail(config, prompt, "chained", None, false)?;
+        config.precision.merge(&replayed.precision);
+        config.precision.merge(&chained.precision);
+        // One step more than the generations sample, so the driver has a row at the position
+        // of each generation's tail row.
+        let &GpuConfig { edit, .. } = config.gpu;
+        let at = &prompt.at;
+        let stepped = self
+            .test
+            .model
+            .forced_logits(
+                ForcedOn::Vulkan,
+                edit,
+                prompt.ids,
+                GREEDY_STEPS + 1,
+                PrefillHead::Off,
+                None,
+                |_, row| argmax(row),
+            )
+            .with_context(|| format!("{at}, teacher-forced driver"))?;
+        Ok(Generations {
+            replayed,
+            chained,
+            stepped,
+        })
+    }
+
+    /// Where the per-token path says a generation from a prompt of `plen` tokens stops.
+    fn token_path<'s>(&self, stepped: &'s ForcedLogits, plen: usize) -> TokenPath<'s> {
+        let cfg = self.test.model.config();
+        let is_end = |id: u32| cfg.eos_ids.contains(&id) || id == cfg.eos;
+        let v = stepped.vocab;
+        let decode_rows = &stepped.logits[stepped.prefill_rows * v..];
+        let own_full = &stepped.seq[plen..plen + GREEDY_STEPS];
+        let end = own_full.iter().position(|&id| is_end(id));
+        let want = end.map_or(GREEDY_STEPS, |s| s + 1);
+        let own = &own_full[..want];
+        TokenPath {
+            v,
+            decode_rows,
+            own_full,
+            own,
+            end,
+        }
+    }
+
+    /// Judge both generations by how many of their tokens came from chained submits.
+    fn check_chains(&mut self, name: &str, prompt: &PromptRun, runs: &Generations, want: usize) {
+        let Generations {
+            replayed, chained, ..
+        } = runs;
+        let at = &prompt.at;
+        for f in chain_off_failures(replayed.chained, replayed.chain_allowed) {
+            self.failures.push(format!("{at}: {f}"));
+        }
+        match chain_verdict(chained, self.test.chains, GREEDY_STEPS, self.chain, want) {
+            ChainVerdict::Ok => {}
+            ChainVerdict::NotExercised(why) => self.note_not_exercised(name, &why),
+            ChainVerdict::Fail(fs) => self
+                .failures
+                .extend(fs.into_iter().map(|f| format!("{at}: {f}"))),
+        }
+    }
+
+    /// Record that a configuration allowed no chain, once for each configuration and reason.
+    fn note_not_exercised(&mut self, name: &str, why: &str) {
+        let key = self.key;
+        let line = format!("{key} {name}: {why}");
+        if !self.not_exercised.contains(&line) {
+            self.not_exercised.push(line);
+        }
+    }
+
+    /// Hold one generation, `t`, to the per-token path: its recordings, tokens, length and stop,
+    /// then its tail row's bits. A wrong token, length or stop ends the comparison.
+    fn hold_generation(
+        &mut self,
+        config: &mut ConfigRun,
+        prompt: &PromptRun,
+        path: &TokenPath,
+        what: &str,
+        run_chain: Option<usize>,
+        t: &GreedyTail,
+    ) -> Result<()> {
+        let at = &prompt.at;
+        let &TokenPath {
+            v,
+            decode_rows,
+            own,
+            end,
+            ..
+        } = path;
+        let want = own.len();
+        if t.recordings != 1 {
+            self.failures.push(format!(
+                "{at}: the {what} generation made {} decode recordings, not one replayed \
+                 for every step",
+                t.recordings
+            ));
+        }
+        // A token that differs is reported as that, also where it moved the stop.
+        let shared = t.ids.len().min(want);
+        if let Some(s) = (0..shared).find(|&s| t.ids[s] != own[s]) {
+            self.failures.push(format!(
+                "{at}: the {what} generation chose token {} at step {s} where the \
+                 per-token path chose {} (the two agree on the {s} steps before it)",
+                t.ids[s], own[s]
+            ));
+            return Ok(());
+        }
+        if (t.ids.len(), t.natural_stop) != (want, end.is_some()) {
+            self.failures.push(format!(
+                "{at}: the {what} generation sampled {} tokens{}, where the per-token \
+                 path {} after {want}",
+                t.ids.len(),
+                if t.natural_stop {
+                    " and stopped on an end token"
+                } else {
+                    " and did not stop itself"
+                },
+                if end.is_some() {
+                    "reaches its end token"
+                } else {
+                    "is still generating"
+                },
+            ));
+            return Ok(());
+        }
+        // The step after a resume at the prefill boundary reads nothing this generation
+        // left, so the same generation runs again with end tokens ignored: its whole
+        // length, the driver's tokens, and a session the step after it reads.
+        let full;
+        let (t, at_step) = if t.resumed_at_boundary {
+            let Some(rerun) = self.rerun_ignoring_end(config, prompt, path, what, run_chain)?
+            else {
+                return Ok(());
+            };
+            full = rerun;
+            (&full, GREEDY_STEPS)
+        } else {
+            (t, want)
+        };
+        let driver = &decode_rows[at_step * v..(at_step + 1) * v];
+        if let Some((first, n)) = bit_diff(&t.row, driver) {
+            self.failures.push(format!(
+                "{at}: after the {what} generation the next step's logits differ from \
+                 the per-token path's at {n} of {v} tokens (first at token {first}): it \
+                 left other KV behind"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Run a generation that resumed from the prefill boundary again with end tokens ignored,
+    /// and judge it. Returns the run where its tail row is still to be compared, `None` where
+    /// it has already failed.
+    fn rerun_ignoring_end(
+        &mut self,
+        config: &mut ConfigRun,
+        prompt: &PromptRun,
+        path: &TokenPath,
+        what: &str,
+        run_chain: Option<usize>,
+    ) -> Result<Option<GreedyTail>> {
+        let at = &prompt.at;
+        let &TokenPath { own_full, .. } = path;
+        let full = self.tail(
+            config,
+            prompt,
+            &format!("{what}, end tokens ignored"),
+            run_chain,
+            true,
+        )?;
+        config.precision.merge(&full.precision);
+        let mut run_failures = Vec::new();
+        if full.recordings != 1 {
+            run_failures.push(format!(
+                "{at}: the {what} generation with end tokens ignored made {} decode \
+                 recordings, not one replayed for every step",
+                full.recordings
+            ));
+        }
+        match boundary_resume_chain_verdict(
+            &full,
+            run_chain,
+            self.test.chains,
+            GREEDY_STEPS,
+            self.chain,
+        ) {
+            ChainVerdict::Ok => {}
+            ChainVerdict::NotExercised(why) => self.note_not_exercised(config.name, &why),
+            ChainVerdict::Fail(fs) => {
+                run_failures.extend(
+                    fs.into_iter()
+                        .map(|f| format!("{at} ({what}, end tokens ignored): {f}")),
+                );
+            }
+        }
+        if !run_failures.is_empty() {
+            self.failures.extend(run_failures);
+            return Ok(None);
+        }
+        if full.ids != own_full || full.resumed_at_boundary {
+            self.failures.push(format!(
+                "{at}: the {what} generation with end tokens ignored sampled {:?} \
+                 where the per-token path chose {own_full:?}{}",
+                full.ids,
+                if full.resumed_at_boundary {
+                    ", and the step after it still resumed from the prefill boundary"
+                } else {
+                    ""
+                },
+            ));
+            return Ok(None);
+        }
+        Ok(Some(full))
+    }
+
+    /// Log what one prompt's two generations did.
+    fn log_generations(
+        &mut self,
+        name: &str,
+        prompt: &PromptRun,
+        runs: &Generations,
+        end: Option<usize>,
+    ) {
+        let Generations {
+            replayed, chained, ..
+        } = runs;
+        let key = self.key;
+        let label = prompt.label;
+        let plen = prompt.ids.len();
+        let bound = chained
+            .chain_allowed
+            .map_or("the runner never reached a chain".to_string(), |a| {
+                format!("the backend allowed {}", chain_bound(a))
+            });
+        (self.log)(Event::Values(&format!(
+            "GREEDY {key} {name} {label} ({plen} tokens): chained {} of {} tokens ({bound}); \
+             {} decode recording(s) for the per-token generation's {} tokens{}",
+            chained.chained,
+            chained.ids.len(),
+            replayed.recordings,
+            replayed.ids.len(),
+            if end.is_some() {
+                ", which end on an end token"
+            } else {
+                ""
+            },
+        )));
+    }
+
+    /// Hold the tokens the production path chose to the reference forced along them.
+    fn hold_to_reference(
+        &mut self,
+        config: &mut ConfigRun,
+        prompt: &PromptRun,
+        path: &TokenPath,
+        chosen: &[u32],
+    ) -> Result<()> {
+        let &GpuConfig {
+            reference_kv: kv, ..
+        } = config.gpu;
+        let at = &prompt.at;
+        let plen = prompt.ids.len();
+        let &TokenPath { v, .. } = path;
+        let m = chosen.len().min(GREEDY_STEPS);
+        let seq = (prompt.pi, kv, chosen[..m].to_vec());
+        let k = match self.along.iter().position(|(have, _)| *have == seq) {
+            Some(k) => k,
+            None => {
+                let run = self
+                    .reference
+                    .oracle()
+                    .run(&Query {
+                        prompt: prompt.ids,
+                        steps: m,
+                        head: PrefillHead::Off,
+                        pick: Pick::Along(&chosen[..m]),
+                        route: None,
+                        kv,
+                    })
+                    .with_context(|| format!("{at}, the reference along its tokens"))?;
+                self.along.push((seq, run));
+                self.along.len() - 1
+            }
+        };
+        let run = &self.along[k].1;
+        let rows = &run.logits[run.prefill_rows * v..];
+        let mut one = TokenScore::new(config.near);
+        for (s, &id) in chosen[..m].iter().enumerate() {
+            if let Err(e) = one.add(plen - 1 + s, &rows[s * v..(s + 1) * v], id) {
+                self.failures
+                    .push(format!("{at}: position {}: {e}", plen - 1 + s));
+            }
+        }
+        for viol in one.violations() {
+            let f = format!("{at}: {viol}");
+            self.bound_failures.push(f.clone());
+            self.failures.push(f);
+        }
+        config.tokens.merge(&one);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

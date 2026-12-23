@@ -520,6 +520,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
 - A very large `--max-new` no longer overflows a one-shot reply.
+- **A `prism.hadamard` weight with no dimensions is refused** instead of
+  stopping the program.
 - **A model file that states a count or width it cannot back is refused with the
   key's name.** `block_count`, the expert count and the rope dimension are held
   to what the file's tensors carry, sizes past 32 bits are refused (embedding,

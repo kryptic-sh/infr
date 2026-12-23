@@ -225,7 +225,9 @@ fn input_width(
         .iter()
         .find(|t| t.name == name)
         .ok_or_else(|| anyhow!("prism.hadamard weight not found: {name}"))?;
-    let width = t.shape[0];
+    let Some(&width) = t.shape.first() else {
+        bail!("prism.hadamard weight {name} has no dimensions");
+    };
     ensure!(
         width.is_multiple_of(block),
         "prism.hadamard block size {block} does not divide input dimension {width} for \
@@ -429,7 +431,7 @@ impl PrismHadamard {
         }
         if latent_embd {
             ensure!(
-                tensor("token_embd.weight").is_some_and(|t| t.shape[0] == n_embd),
+                tensor("token_embd.weight").is_some_and(|t| t.shape.first() == Some(&n_embd)),
                 "prism.hadamard: token_embd.weight is not {n_embd} wide"
             );
         }
@@ -678,5 +680,36 @@ pub(crate) mod tests {
         for ((b, s), want) in back.iter().zip(&d).zip(&e) {
             assert!((b * s - want).abs() < 1e-5);
         }
+    }
+
+    /// A tensor may declare no dimension at all, which is no input width to fold.
+    #[test]
+    fn a_folded_weight_with_no_dimensions_is_refused() {
+        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+        let meta = [
+            ("version", Meta::U32(1)),
+            ("block_size", Meta::U32(2)),
+            ("transform", Meta::Str(TRANSFORM.into())),
+            ("axis", Meta::Str(AXIS.into())),
+            ("sign_mode", Meta::Str("identity".into())),
+            (
+                "weight_names",
+                Meta::StrArr(vec!["blk.0.attn_q.weight".into()]),
+            ),
+        ];
+        let model = SyntheticModel {
+            meta: meta.map(|(k, v)| (key(k), v)).into(),
+            tensors: vec![TensorSpec::new(
+                "blk.0.attn_q.weight",
+                Vec::new(),
+                Fill::Exact(vec![1.0]),
+            )],
+        };
+        let tmp = TempGguf::write("hadamard-no-dims", &model);
+        let g = Gguf::open(tmp.path()).expect("open GGUF fixture");
+        let why = PrismHadamard::from_gguf(&g, crate::arch::QWEN35, 1, 2, (0, 0, 0))
+            .expect_err("no dimensions")
+            .to_string();
+        assert!(why.contains("has no dimensions"), "{why}");
     }
 }

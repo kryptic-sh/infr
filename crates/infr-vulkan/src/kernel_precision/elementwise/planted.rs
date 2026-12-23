@@ -196,7 +196,7 @@ fn a_planted_wrong_argmax_tie_rule_disagrees_with_the_gpu() {
     );
 }
 
-/// The text of `stem`'s shader source, from the file `build.rs` compiles it from.
+/// The text of `stem`'s shader source, from the file the build script compiles it from.
 pub(super) fn source_of(stem: &str) -> (&'static [&'static str], String) {
     let args = crate::precision_table::BUILT_ARGS
         .iter()

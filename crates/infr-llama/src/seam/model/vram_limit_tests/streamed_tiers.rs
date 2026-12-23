@@ -446,7 +446,7 @@ fn default_ctx_streams_a_dense_model_past_the_limit_instead_of_refusing() {
 /// (tensors the run never uploads) absorbs the old budget's missed holdbacks. What this adds is
 /// the whole path at a room near the minimum, where a re-clamp refusal would arrive only after
 /// the full weight load; the fit-vs-measurement agreement is pinned arithmetically by
-/// `seam_helper_tests::the_pager_grant_leaves_the_fitted_context_its_room`. Heavy (loads the
+/// `seam_helper_tests::moe_fit::the_pager_grant_leaves_the_fitted_context_its_room`. Heavy (loads the
 /// model once) and model-gated: run it with `--include-ignored` on a GPU box.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]

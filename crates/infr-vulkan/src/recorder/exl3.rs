@@ -9,7 +9,7 @@ use super::*;
 /// The bit widths per weight the kernels decode (`infr_gguf::exl3::BITS`).
 const EXL3_BITS: std::ops::RangeInclusive<usize> = infr_gguf::exl3::BITS;
 /// Workgroup widths of `exl3_dequant`, in tiles: the values `exl3_dequant.tiles` admits, each a
-/// build of `build.rs`.
+/// build of the build list.
 const EXL3_DEQUANT_TILES: [usize; 3] = [2, 4, 8];
 /// Workgroup widths of `exl3_mmv`, in 16-column strips: the values `exl3_mmv.warps` admits.
 const EXL3_MMV_WARPS: [usize; 3] = [1, 2, 4];

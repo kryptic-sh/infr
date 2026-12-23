@@ -627,9 +627,10 @@ past these limits.
     (`infr-vulkan/src/precision_tests.rs`, which reads `recorder.rs` and the
     top-level `recorder/*.rs` files, skips `_tests` stems, and fails on a method
     head its `method_head` parser does not read), the raw-end allowlist in
-    `infr-vulkan`'s `lib.rs` tests, `no_platform_libm` and `no_bare_print`
-    (`infr-core/tests/`, the latter with its per-file report and harness lists),
-    and the config env and key scans (`infr-core/src/config/tests.rs`).
+    `infr-vulkan/src/lib_tests/staging.rs`, `no_platform_libm` and
+    `no_bare_print` (`infr-core/tests/`, the latter with its per-file report and
+    harness lists), and the config env and key scans
+    (`infr-core/src/config/tests.rs`).
   - **Test inventory.** A forgotten `mod x;` drops tests with a green gate.
     Compare `cargo nextest list --workspace --run-ignored all` before and after:
     the same tests by name, unless the move renames paths on purpose, in which

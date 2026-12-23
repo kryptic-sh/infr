@@ -68,6 +68,9 @@ fn deviation(reference: &[f32], got: &[f32]) -> (f32, f32) {
         })
 }
 
+/// The suffixes of the one-row int8 GEMV builds without a residual, one per layout.
+const INT8_LAYOUTS: [&str; 4] = ["", "_m4", "_o4", "_o4_m4"];
+
 /// A one-row GEMV kernel family, each its own column.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Col {
@@ -110,16 +113,14 @@ impl Col {
             (Self::Variant(v), DType::Q4K) | (Self::Variant(v @ "sg"), DType::Q6K) => {
                 Some(format!("native_{f}_rm2_{v}"))
             }
-            // The int8 decode set (`mmv_mw.decode_int8`'s generic default) holds Q4_K and Q6_K
-            // of these three; IQ4_XS decodes on the f32 path.
-            (Self::Int8, DType::Q4K | DType::Q6K) => Some(format!("native_mmv_mrow_{f}")),
+            (Self::Int8, _) => Some(format!("native_mmv_mrow_{f}")),
             _ => None,
         }
     }
 
     /// Whether `built`, the kernels this column's first dispatch built, are the ones [`Col::stem`]
-    /// claims. The int8 build carries a layout suffix the `mmv_*` knobs choose, so it matches on
-    /// the stem; the rest match exactly. One SG build serves every rows and width by
+    /// claims. The int8 build carries a layout suffix the `mmv_*` knobs choose, so it is one of
+    /// [`INT8_LAYOUTS`] on the stem; the rest match exactly. One SG build serves every rows and width by
     /// specialization, so its name shows neither: that the pinned `gemv_sg.rows` reaches the
     /// pipeline is what the library's `sg_gemv` cases check.
     fn runs(self, stem: &str, built: &[&str]) -> bool {
@@ -136,7 +137,9 @@ impl Col {
             return false;
         };
         match self {
-            Self::Int8 => name.starts_with(stem),
+            Self::Int8 => name
+                .strip_prefix(stem)
+                .is_some_and(|layout| INT8_LAYOUTS.contains(&layout)),
             _ => name == stem,
         }
     }
@@ -168,6 +171,17 @@ impl Col {
         t.push(("gemv.variant", variant.to_string()));
         t
     }
+}
+
+#[test]
+fn the_int8_column_takes_only_its_own_builds() {
+    let stem = Col::Int8.stem(DType::Iq4Xs).unwrap();
+    let ran = |name: &'static str| Col::Int8.runs(&stem, &["quant_q8", name]);
+    assert!(ran("native_mmv_mrow_iq4xs"));
+    assert!(ran("native_mmv_mrow_iq4xs_o4_m4"));
+    assert!(!ran("native_mmv_mrow_iq4xs_m4_res"));
+    assert!(!ran("native_mmv_mrow_iq4xs_other"));
+    assert!(!Col::Int8.runs(&stem, &["native_mmv_mrow_iq4xs"]));
 }
 
 #[test]

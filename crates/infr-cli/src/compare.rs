@@ -213,7 +213,13 @@ impl ModelBench {
 
     /// Run `llama-bench -o json` and pick the row matching (n_prompt, n_gen): -pg adds extra rows.
     fn llama(&self, np: usize, ng: usize, args: &[&str]) -> Option<f64> {
-        let out = self.llama_command(args).output().ok()?;
+        let out = match self.llama_command(args).output() {
+            Ok(out) => out,
+            Err(e) => {
+                tracing::warn!("running `{}` (np={np} ng={ng}): {e}", self.llama_bench);
+                return None;
+            }
+        };
         let rows: serde_json::Value = match serde_json::from_slice(&out.stdout) {
             Ok(v) => v,
             Err(_) => {
@@ -224,11 +230,17 @@ impl ModelBench {
                 return None;
             }
         };
-        rows.as_array()?.iter().find_map(|r| {
-            let p = r["n_prompt"].as_u64()? as usize;
-            let g = r["n_gen"].as_u64()? as usize;
-            (p == np && g == ng).then(|| r["avg_ts"].as_f64())?
-        })
+        let figure = rows.as_array().and_then(|rows| {
+            rows.iter().find_map(|r| {
+                let p = r["n_prompt"].as_u64()? as usize;
+                let g = r["n_gen"].as_u64()? as usize;
+                (p == np && g == ng).then(|| r["avg_ts"].as_f64())?
+            })
+        });
+        if figure.is_none() {
+            tracing::warn!("llama-bench printed no `avg_ts` row for np={np} ng={ng}: {rows}");
+        }
+        figure
     }
 
     /// The `llama-bench -o json` child [`llama`](Self::llama) runs: this harness's model, device

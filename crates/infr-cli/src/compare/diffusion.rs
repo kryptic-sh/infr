@@ -130,7 +130,13 @@ impl ModelBench {
             } else {
                 c.args(["-ngl", "999", "-dev", &self.dev]);
             }
-            let out = c.output().ok()?;
+            let out = match c.output() {
+                Ok(out) => out,
+                Err(e) => {
+                    tracing::warn!("running `{}`: {e}", cli.display());
+                    return None;
+                }
+            };
             Some(format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&out.stdout),

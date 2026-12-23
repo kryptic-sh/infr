@@ -164,6 +164,39 @@ fn a_failed_infr_cell_logs_what_it_said() {
     assert!(log.contains("the child ran out of memory"), "{log}");
 }
 
+/// A `llama-bench` or `llama-cli` that cannot be started says why, instead of an unexplained
+/// `NA` in the table.
+#[test]
+fn a_llama_tool_that_cannot_start_is_logged() {
+    let dir = std::env::temp_dir().join(format!("infr-no-such-{}", std::process::id()));
+    let mut mb = bench_harness("infr".into(), Vec::new());
+    mb.llama_bench = dir.join("llama-bench").to_string_lossy().into_owned();
+    let log = logged(|| assert_eq!(mb.llama(512, 0, &[]), None));
+    assert!(
+        log.contains("llama-bench") && log.contains("np=512"),
+        "{log}"
+    );
+    let log = logged(|| assert_eq!(mb.llama_cli_mtp(1), None));
+    assert!(log.contains("llama-cli"), "{log}");
+}
+
+/// A `llama-bench` that has no row for the shape says so. Unix only: the stub is a script.
+#[cfg(unix)]
+#[test]
+fn a_llama_bench_without_the_row_is_logged() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("infr-no-row-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("stub directory");
+    let exe = dir.join("llama-bench");
+    std::fs::write(&exe, "#!/bin/sh\necho '[]'\n").expect("write the stub");
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut mb = bench_harness("infr".into(), Vec::new());
+    mb.llama_bench = exe.to_string_lossy().into_owned();
+    let log = logged(|| assert_eq!(mb.llama(512, 0, &[]), None));
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(log.contains("no `avg_ts` row for np=512"), "{log}");
+}
+
 /// `cmd_compare` and `cmd_compare_sweep` both gate the MTP arm on `mtp_enabled()`.
 #[test]
 fn compare_mtp_arm_respects_mtp_enabled() {

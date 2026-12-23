@@ -79,8 +79,14 @@ impl ModelBench {
                 .args(["-n", &n])
                 .args(["--temp", "0", "--single-turn", "-no-cnv"])
                 .args(["--spec-type", "draft-mtp", "--spec-draft-n-max", "6"])
-                .output()
-                .ok()?;
+                .output();
+            let out = match out {
+                Ok(out) => out,
+                Err(e) => {
+                    tracing::warn!("running `{cli}`: {e}");
+                    return None;
+                }
+            };
             let combined = format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&out.stdout),

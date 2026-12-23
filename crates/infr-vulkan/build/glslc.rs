@@ -165,7 +165,9 @@ fn compile_parallel(glslc: &Path, out: &str, builds: &[&Build]) -> Result<(), St
 fn glslc_failure(glslc: &Path, what: &str, err: GlslcError) -> String {
     let shown = glslc_display(glslc);
     let (status, stderr) = match err {
-        GlslcError::Spawn(e) => return format!("cannot run {shown}: {e}\n{GLSLC_HELP}"),
+        GlslcError::Spawn(e) => {
+            return format!("cannot run {shown} to compile {what}: {e}\n{GLSLC_HELP}")
+        }
         GlslcError::Failed { status, stderr } => (status, stderr),
     };
     let version = Command::new(glslc)

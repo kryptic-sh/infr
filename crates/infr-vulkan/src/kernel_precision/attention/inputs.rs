@@ -1,0 +1,143 @@
+//! The seeded operands of the attention and latent attention cases.
+
+use super::*;
+
+/// A value uniform in `[-a, a)` from `rng`, rounded as `round` says.
+fn uniform(rng: &mut Lcg, a: f32, round: Round) -> f32 {
+    let u = (rng.bits() & 0xFF_FFFF) as f32 / (1u64 << 24) as f32;
+    emulate::round(round, (2.0 * u - 1.0) * a)
+}
+
+/// A value uniform in `[-a, a)` from `rng`, rounded to f16.
+fn uniform_f16(rng: &mut Lcg, a: f32) -> f32 {
+    uniform(rng, a, Round::F16)
+}
+
+/// The spread of Q's and K's elements: uniform in `[-QK_SPREAD, QK_SPREAD)`, so the scaled
+/// scores have a standard deviation near 2 whatever the head dim, and a row's weights run from
+/// near one down past `exp(-8)`, as a model's do.
+const QK_SPREAD: f32 = 2.5;
+
+/// The decades the values span, with random signs.
+const V_DECADES: f32 = 2.0;
+
+/// One attention op's operands, as the GPU reads them: Q `[rows, nh, hd]` (f16 values, uploaded
+/// as f32 and cast in the graph), K and V `[cap, nkv, hd]` in f16.
+pub(super) struct AttnInputs {
+    pub(super) q: Vec<f32>,
+    pub(super) k: Vec<f32>,
+    pub(super) v: Vec<f32>,
+    /// The cache's rows: `kv` rounded up to the 256-row tile every kernel may over-read.
+    pub(super) cap: usize,
+}
+
+/// The cache rows a case allocates.
+fn cache_rows(kv: usize) -> usize {
+    kv.div_ceil(256) * 256
+}
+
+/// Seeded operands for `case`, f16 values. Rows past `kv` in the cache are zero.
+pub(super) fn attn_inputs(case: &AttnCase, seed: u64) -> AttnInputs {
+    inputs_rounded(case, seed, Round::F16)
+}
+
+/// Seeded operands for `case` whose values are f32's own, most of them not f16 values: for
+/// `attn.comp`, which reads Q, K and V in f32 (`ATTN_F32_Q`), so a kernel that rounded any of
+/// them narrower would move its output.
+pub(super) fn f32_inputs(case: &AttnCase, seed: u64) -> AttnInputs {
+    inputs_rounded(case, seed, Round::None)
+}
+
+fn inputs_rounded(case: &AttnCase, seed: u64, round: Round) -> AttnInputs {
+    let mut rng = Lcg::new(seed ^ (case.rows * 7919 + case.kv * 31 + case.hd) as u64);
+    let cap = cache_rows(case.kv);
+    let q = (0..case.rows * case.nh * case.hd)
+        .map(|_| uniform(&mut rng, QK_SPREAD, round))
+        .collect();
+    let live = case.kv * case.nkv * case.hd;
+    let mut k = vec![0.0f32; cap * case.nkv * case.hd];
+    let mut v = k.clone();
+    for x in &mut k[..live] {
+        *x = uniform(&mut rng, QK_SPREAD, round);
+    }
+    for x in &mut v[..live] {
+        *x = emulate::round(round, rng.value(false, V_DECADES));
+    }
+    AttnInputs { q, k, v, cap }
+}
+
+/// Operands whose scores climb along the keys: every Q element near one and every key a ramp
+/// that raises the scaled score by `RAMP_SCORES` over the cache, plus noise on each score. Across
+/// a 32-key half block the rise is `32·RAMP_SCORES / kv`: at a few hundred keys that is far
+/// above the noise, so a row's running max moves inside every half block; at thousands it is
+/// near the noise, and the max moves inside many half blocks, not all. A kernel that blocks keys
+/// by another width than it declares then rounds much of its P against another max. The rise is
+/// gentle enough that a row's weight spreads over a few dozen keys.
+const RAMP_SCORES: f32 = 8.0;
+
+/// The noise on the ramp's Q and K elements.
+const RAMP_NOISE: f32 = 0.05;
+
+pub(super) fn ramp_inputs(case: &AttnCase, seed: u64) -> AttnInputs {
+    let mut inp = attn_inputs(case, seed);
+    let mut rng = Lcg::new(seed ^ 0x7a3d);
+    for x in &mut inp.q {
+        *x = emulate::round(Round::F16, 1.0 + uniform_f16(&mut rng, RAMP_NOISE));
+    }
+    let step = RAMP_SCORES / (case.kv as f32 * (case.hd as f32).sqrt());
+    let row = case.nkv * case.hd;
+    for (j, krow) in inp.k[..case.kv * row].chunks_mut(row).enumerate() {
+        for x in krow {
+            *x = emulate::round(
+                Round::F16,
+                step * j as f32 + uniform_f16(&mut rng, RAMP_NOISE),
+            );
+        }
+    }
+    inp
+}
+
+/// The latent attention operands: Q `[rows, nh, nope + rope]` (f32, its rope half zero), the
+/// latent cache `[cap, lora + rope]` in f16, and the f32 absorption and output weights.
+pub(super) struct MlaInputs {
+    pub(super) q: Vec<f32>,
+    pub(super) cache: Vec<f32>,
+    pub(super) wk: Vec<f32>,
+    pub(super) wv: Vec<f32>,
+    pub(super) cap: usize,
+}
+
+/// Seeded latent attention operands. The rope half of Q is zero, so the rotation the kernel
+/// applies to it (a transcendental pair of plan 23 S5g's) leaves it zero, and the scores are the
+/// absorbed query's dot with the latent half alone. The weights are scaled so the absorbed query
+/// is about Q's size.
+pub(super) fn mla_inputs(case: &AttnCase, seed: u64) -> MlaInputs {
+    let mut rng = Lcg::new(seed ^ (case.rows * 7919 + case.kv) as u64);
+    let qd = MLA_NOPE + MLA_ROPE;
+    let mut q = vec![0.0f32; case.rows * case.nh * qd];
+    for head in q.chunks_mut(qd) {
+        for x in &mut head[..MLA_NOPE] {
+            *x = uniform_f16(&mut rng, QK_SPREAD);
+        }
+    }
+    let key_len = MLA_LORA + MLA_ROPE;
+    let cap = cache_rows(case.kv);
+    let mut cache = vec![0.0f32; cap * key_len];
+    for x in &mut cache[..case.kv * key_len] {
+        *x = uniform_f16(&mut rng, QK_SPREAD);
+    }
+    let wscale = 1.0 / (MLA_NOPE as f32).sqrt();
+    let wk = (0..case.nh * MLA_LORA * MLA_NOPE)
+        .map(|_| rng.value(false, 1.0) * wscale)
+        .collect();
+    let wv = (0..case.nh * MLA_LORA * MLA_VHD)
+        .map(|_| rng.value(false, 1.0) / (MLA_LORA as f32).sqrt())
+        .collect();
+    MlaInputs {
+        q,
+        cache,
+        wk,
+        wv,
+        cap,
+    }
+}

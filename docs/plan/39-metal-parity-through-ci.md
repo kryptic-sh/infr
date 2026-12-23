@@ -73,8 +73,9 @@ and it is built.
   never saved under `main`'s key.
 - **Skip what an `infr-metal`-only run does not need:**
   `cargo build --workspace`, and `install-glslc` unless `whole_model` or
-  `clippy` is set: `infr-llama` depends on `infr-vulkan`, whose `build.rs` runs
-  `glslc`, so either input needs it and an `infr-metal`-only run does not.
+  `clippy` is set: `infr-llama` depends on `infr-vulkan`, whose build script
+  (`build/`) runs `glslc`, so either input needs it and an `infr-metal`-only run
+  does not.
 - **Inputs reach the shell through `env:`,** never interpolated into `run:`:
   `filter`, `tests` (default
   `--lib --test parity --test shared_decode_parity --test kernel_names --test backend --test device_facts --test policy`,
@@ -191,11 +192,11 @@ and it is built.
 
 - **Does:** a Metal arm in the teacher-forced tolerance comparison, scoring
   against the CPU reference, for dense models only (MoE waits for S9).
-  - `ForcedOn` (`crates/infr-llama/src/seam/mod.rs`) has `CpuReference`, `Cpu`
-    and `Vulkan`; add `Metal` (the variant is not `cfg`-gated, so it compiles on
-    Linux).
-  - `SeamModel::forced_logits` (`seam/model.rs`) gets the arm, and
-    `forced_run_metal` (`seam/mod.rs`) is modeled on `forced_run_vulkan`:
+  - `ForcedOn` (`crates/infr-llama/src/seam/forced.rs`) has `CpuReference`,
+    `Cpu` and `Vulkan`; add `Metal` (the variant is not `cfg`-gated, so it
+    compiles on Linux).
+  - `SeamModel::forced_logits` (`seam/model/forced.rs`) gets the arm, and
+    `forced_run_metal` (`seam/forced.rs`) is modeled on `forced_run_vulkan`:
     `MetalBackend::new_with`, `metal_upload_bind`, the forced run with
     `route_scores = false`, and the dispatched-kernel list from S1 where Vulkan
     reads its own. Precision stays `None` until S8.

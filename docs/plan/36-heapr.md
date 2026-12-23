@@ -587,7 +587,7 @@ In build order. Every test below is **proposed, not written**.
   allocates itself, which is the UMA spill, the KV host overflow, every P2P
   export and import, and `uma_probe.rs`'s host-pointer import. S5 moved the
   spill, the overflow and the system-placed staging ring into heapr and changed
-  the sum so they are not counted twice. The KV cost probe in `lib.rs` and
+  the sum so they are not counted twice. The KV cost probe in `probes.rs` and
   `wddm_probe.rs` allocate and free inside the probe, and are in no count.
   Tests: the existing `Commit` tests ported; a test that the count equals the
   adapter's live `VkDeviceMemory` after a random script and fails if a free path

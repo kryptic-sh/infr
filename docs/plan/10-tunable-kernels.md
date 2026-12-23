@@ -106,9 +106,9 @@ and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
 1. `layout(local_size_x_id = N)` compiled for SPIR-V 1.6 emits `LocalSizeId`,
    which needs the `maintenance4` device feature; compiled for SPIR-V 1.5 it
    emits a `WorkgroupSize`-decorated specialization constant that overrides the
-   literal `LocalSize`. `build.rs` targets 1.5 for every source that includes
-   `params.glsl`, so no feature is required, and `spirv::local_size_with` reads
-   the constant.
+   literal `LocalSize`. `build/glslc.rs` targets 1.5 for every source that
+   includes `params.glsl`, so no feature is required, and
+   `spirv::local_size_with` reads the constant.
 2. Writing only `local_size_x_id = N` gives a default of 1. The default must be
    written in both forms
    (`layout(local_size_x = 32) in; layout(local_size_x_id = N) in;`), and the

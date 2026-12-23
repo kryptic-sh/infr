@@ -125,9 +125,10 @@ is a separate later decision, not part of this plan.
   builder lives beside it.
 - `crates/infr-core/src/backend.rs` — `alloc`/`compile`/`execute` seam reused
   as-is; activations become persistent bindings.
-- `crates/infr-cpu/src/lib.rs` — home of the reference backward kernels.
-- `crates/infr-llama/src/seam/{model,runner}.rs` — the forward decode-graph
-  builder to mirror for a training-graph builder.
+- `crates/infr-cpu/src/exec.rs` and `exec/` — home of the reference backward
+  kernels.
+- `crates/infr-llama/src/seam/runner.rs` and `seam/runner/` — the forward
+  decode-graph builder to mirror for a training-graph builder.
 - `crates/infr-gguf/` — loader reused; writer is net-new.
 - `crates/infr-hub/`, tokenizer — reused unchanged.
 

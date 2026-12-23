@@ -70,9 +70,9 @@ elsewhere, as it did for DeepSeek.
 ## Stages
 
 Each is testable alone through the synthetic harness
-(`tests/synthetic_deepseek2.rs`). The harness writer first needs bool and
-integer array metadata, which it cannot emit today; that is a small
-`infr-testkit` change and part of stage 1.
+(`tests/synthetic_deepseek2/`). The harness writer first needs bool and integer
+array metadata, which it cannot emit today; that is a small `infr-testkit`
+change and part of stage 1.
 
 1. **Config and load, refusing at graph build.** The arch const and flag
    (widening `deepseek2` the way `deepseek32` does, auditing every read of that

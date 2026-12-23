@@ -23,9 +23,9 @@
 use anyhow::{anyhow, bail, ensure, Result};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::TensorId;
-use infr_core::{MetaValue, WeightSource};
+use infr_core::{MetaValue, Metadata, WeightSource};
 use infr_gguf::Gguf;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `prism.hadamard.transform`'s one supported value.
 const TRANSFORM: &str = "normalized-sylvester-walsh-hadamard";
@@ -76,6 +76,253 @@ pub(crate) struct GdnPerm {
     pub rep: usize,
 }
 
+/// The metadata key `prism.hadamard.{k}`.
+fn key(k: &str) -> String {
+    format!("prism.hadamard.{k}")
+}
+
+/// `prism.hadamard.{k}` as a string the file must carry.
+fn req_str<'a>(md: &'a Metadata, k: &str) -> Result<&'a str> {
+    md.str(&key(k))
+        .ok_or_else(|| anyhow!("prism.hadamard.{k} is missing or not a string"))
+}
+
+/// The contract's `tied_output`, checked against its version and the output head, or `None` when
+/// the file has no `prism.hadamard.version`.
+fn tied_output_of(g: &Gguf) -> Result<Option<bool>> {
+    let md = g.metadata();
+    let tied_output = match md.get(&key("tied_output")) {
+        None => false,
+        Some(MetaValue::Bool(b)) => *b,
+        Some(v) => bail!("prism.hadamard.tied_output is not a bool: {v:?}"),
+    };
+    let Some(version) = md.get(&key("version")) else {
+        // The reference reads `tied_output` alone too, and then requires version 2.
+        ensure!(
+            !tied_output,
+            "prism.hadamard.tied_output requires version 2"
+        );
+        return Ok(None);
+    };
+    let version = version
+        .as_u64()
+        .ok_or_else(|| anyhow!("prism.hadamard.version is not an integer: {version:?}"))?;
+    ensure!(
+        version == 1 || version == 2,
+        "unsupported prism.hadamard.version: {version}"
+    );
+    ensure!(
+        (version == 2) == tied_output,
+        "prism.hadamard version 2 requires tied_output=true; version 1 forbids it"
+    );
+    let has_output = g.tensors().iter().any(|t| t.name == "output.weight");
+    ensure!(
+        !(tied_output && has_output),
+        "prism.hadamard.tied_output requires output.weight to be absent"
+    );
+    Ok(Some(tied_output))
+}
+
+/// The block size, with the transform and axis the file names checked to be the supported ones.
+fn transform_block(md: &Metadata) -> Result<usize> {
+    let block = md
+        .u64(&key("block_size"))
+        .ok_or_else(|| anyhow!("prism.hadamard.block_size is missing or not an integer"))?;
+    ensure!(
+        block != 0 && block.is_power_of_two() && block <= u64::from(u32::MAX),
+        "invalid prism.hadamard.block_size: {block}"
+    );
+    // infr-only: the transform op holds a whole block in a workgroup's shared memory.
+    let max = infr_core::graph::HADAMARD_MAX_BLOCK;
+    ensure!(
+        block <= u64::from(max),
+        "unsupported prism.hadamard.block_size {block}: infr's transform takes blocks of at \
+         most {max}"
+    );
+    let block = block as usize;
+    let transform = req_str(md, "transform")?;
+    ensure!(
+        transform == TRANSFORM,
+        "unsupported prism.hadamard.transform: {transform}"
+    );
+    let axis = req_str(md, "axis")?;
+    ensure!(axis == AXIS, "unsupported prism.hadamard.axis: {axis}");
+    Ok(block)
+}
+
+/// The sign vector per input width that `sign_mode` asks for, already scaled by `1/√block`;
+/// `None` for `identity`.
+fn sign_vectors(
+    md: &Metadata,
+    sign_mode: &str,
+    block: usize,
+) -> Result<Option<BTreeMap<usize, Vec<f32>>>> {
+    let ints = |k: &str| -> Result<Vec<i64>> {
+        md.get(&key(k))
+            .and_then(MetaValue::as_arr)
+            .ok_or_else(|| anyhow!("prism.hadamard.{k} is missing or not an array"))?
+            .iter()
+            .map(|v| match v {
+                MetaValue::I64(x) => Ok(*x),
+                MetaValue::U64(x) => i64::try_from(*x)
+                    .map_err(|_| anyhow!("prism.hadamard.{k} holds {x}, out of range")),
+                _ => bail!("prism.hadamard.{k} holds a non-integer: {v:?}"),
+            })
+            .collect()
+    };
+    let scale = 1.0 / (block as f32).sqrt();
+    Ok(match sign_mode {
+        "identity" => None,
+        "explicit" => {
+            let widths = ints("sign_widths")?;
+            let values = ints("sign_values")?;
+            // Explicit mode with no widths would act as identity and change the model.
+            ensure!(
+                !widths.is_empty(),
+                "prism.hadamard.sign_mode is explicit but sign_widths is empty"
+            );
+            let mut table = BTreeMap::new();
+            let mut off = 0usize;
+            for &w in &widths {
+                let ok = w > 0
+                    && (w as u64).is_multiple_of(block as u64)
+                    && off + w as usize <= values.len();
+                ensure!(ok, "invalid prism.hadamard sign width: {w}");
+                let w = w as usize;
+                let vec = values[off..off + w]
+                    .iter()
+                    .map(|&v| match v {
+                        1 => Ok(scale),
+                        -1 => Ok(-scale),
+                        _ => bail!("prism.hadamard sign values must be +/-1"),
+                    })
+                    .collect::<Result<Vec<f32>>>()?;
+                ensure!(
+                    table.insert(w, vec).is_none(),
+                    "duplicate prism.hadamard sign width: {w}"
+                );
+                off += w;
+            }
+            ensure!(
+                off == values.len(),
+                "prism.hadamard.sign_values length mismatch"
+            );
+            Some(table)
+        }
+        other => bail!("unsupported prism.hadamard.sign_mode: {other}"),
+    })
+}
+
+/// The input width of the tensor `name`, checked against the block and the sign table.
+fn input_width(
+    g: &Gguf,
+    name: &str,
+    block: usize,
+    signs: Option<&BTreeMap<usize, Vec<f32>>>,
+) -> Result<usize> {
+    let t = g
+        .tensors()
+        .iter()
+        .find(|t| t.name == name)
+        .ok_or_else(|| anyhow!("prism.hadamard weight not found: {name}"))?;
+    let width = t.shape[0];
+    ensure!(
+        width.is_multiple_of(block),
+        "prism.hadamard block size {block} does not divide input dimension {width} for \
+         {name}"
+    );
+    if let Some(signs) = signs {
+        ensure!(
+            signs.contains_key(&width),
+            "prism.hadamard has no sign vector for width {width} ({name})"
+        );
+    }
+    Ok(width)
+}
+
+/// Which [`Site`]s of each layer are folded, whether the output head is, and the input widths
+/// of the folded weights.
+type FoldedWeights = (Vec<[bool; 4]>, bool, BTreeSet<usize>);
+
+/// Read `weight_names` into [`FoldedWeights`], refusing a name infr's graph does not transform
+/// the input of, and a site that lists only some of the weights reading its activation.
+fn folded_weights(
+    g: &Gguf,
+    weight_names: &[String],
+    n_layer: usize,
+    block: usize,
+    signs: Option<&BTreeMap<usize, Vec<f32>>>,
+) -> Result<FoldedWeights> {
+    let mut sites = vec![[false; 4]; n_layer];
+    let mut site_names: Vec<[Vec<&str>; 4]> = vec![Default::default(); n_layer];
+    let mut head = false;
+    let mut widths = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for name in weight_names {
+        ensure!(
+            seen.insert(name.as_str()),
+            "duplicate prism.hadamard weight: {name}"
+        );
+        if name == "output.weight" {
+            head = true;
+        } else {
+            let site = layer_weight(name).and_then(|(l, kind)| Some((l, site_of(kind)?)));
+            let Some((layer, site)) = site.filter(|&(l, _)| l < n_layer) else {
+                bail!(
+                    "prism.hadamard: weight '{name}' is not on a matmul path infr transforms \
+                     the input of"
+                );
+            };
+            sites[layer][site as usize] = true;
+            site_names[layer][site as usize].push(name);
+        }
+        widths.insert(input_width(g, name, block, signs)?);
+    }
+    // One transformed activation feeds every weight at a site, so a weight there that is not
+    // folded would read the wrong basis.
+    for (layer, names) in site_names.iter().enumerate() {
+        for site in [Site::MixerIn, Site::MixerOut, Site::FfnIn, Site::FfnDown] {
+            if !sites[layer][site as usize] {
+                continue;
+            }
+            for t in g.tensors() {
+                let same_site = layer_weight(&t.name)
+                    .is_some_and(|(l, kind)| l == layer && site_of(kind) == Some(site));
+                ensure!(
+                    !same_site || names[site as usize].contains(&t.name.as_str()),
+                    "prism.hadamard folds some but not all of the weights that read one \
+                     activation: {} is not listed",
+                    t.name
+                );
+            }
+        }
+    }
+    Ok((sites, head, widths))
+}
+
+/// The permutation `gdn_v_grouped` asks for, `None` when no `ssm_out` is folded or the value
+/// heads are already in grouped order. The tuple is the DeltaNet value width and value and key
+/// head counts, as [`PrismHadamard::from_gguf`] takes them.
+fn gdn_v_perm(
+    sites: &[[bool; 4]],
+    (d_inner, n_v, n_k): (usize, usize, usize),
+) -> Result<Option<GdnPerm>> {
+    if !sites.iter().any(|s| s[Site::MixerOut as usize]) {
+        return Ok(None);
+    }
+    ensure!(
+        n_k > 0 && n_v > 0 && n_v.is_multiple_of(n_k) && d_inner.is_multiple_of(n_v),
+        "prism.hadamard: bad GDN head geometry for ssm_out ({n_v} value heads, {n_k} key \
+         heads, {d_inner} wide)"
+    );
+    let perm = GdnPerm {
+        hd: d_inner / n_v,
+        nk: n_k,
+        rep: n_v / n_k,
+    };
+    Ok((perm.rep > 1).then_some(perm))
+}
+
 /// A parsed and checked `prism.hadamard` contract (see the module doc).
 #[derive(Clone, Debug)]
 pub struct PrismHadamard {
@@ -108,64 +355,11 @@ impl PrismHadamard {
         delta: (usize, usize, usize),
     ) -> Result<Option<Self>> {
         let md = g.metadata();
-        let key = |k: &str| format!("prism.hadamard.{k}");
-        let tied_output = match md.get(&key("tied_output")) {
-            None => false,
-            Some(MetaValue::Bool(b)) => *b,
-            Some(v) => bail!("prism.hadamard.tied_output is not a bool: {v:?}"),
-        };
-        let Some(version) = md.get(&key("version")) else {
-            // The reference reads `tied_output` alone too, and then requires version 2.
-            ensure!(
-                !tied_output,
-                "prism.hadamard.tied_output requires version 2"
-            );
+        let Some(tied_output) = tied_output_of(g)? else {
             return Ok(None);
         };
-        let version = version
-            .as_u64()
-            .ok_or_else(|| anyhow!("prism.hadamard.version is not an integer: {version:?}"))?;
-        ensure!(
-            version == 1 || version == 2,
-            "unsupported prism.hadamard.version: {version}"
-        );
-        ensure!(
-            (version == 2) == tied_output,
-            "prism.hadamard version 2 requires tied_output=true; version 1 forbids it"
-        );
-        let tensor = |name: &str| g.tensors().iter().find(|t| t.name == name);
-        let has_output = tensor("output.weight").is_some();
-        ensure!(
-            !(tied_output && has_output),
-            "prism.hadamard.tied_output requires output.weight to be absent"
-        );
-        let req_str = |k: &str| -> Result<&str> {
-            md.str(&key(k))
-                .ok_or_else(|| anyhow!("prism.hadamard.{k} is missing or not a string"))
-        };
-        let block = md
-            .u64(&key("block_size"))
-            .ok_or_else(|| anyhow!("prism.hadamard.block_size is missing or not an integer"))?;
-        ensure!(
-            block != 0 && block.is_power_of_two() && block <= u64::from(u32::MAX),
-            "invalid prism.hadamard.block_size: {block}"
-        );
-        // infr-only: the transform op holds a whole block in a workgroup's shared memory.
-        let max = infr_core::graph::HADAMARD_MAX_BLOCK;
-        ensure!(
-            block <= u64::from(max),
-            "unsupported prism.hadamard.block_size {block}: infr's transform takes blocks of at \
-             most {max}"
-        );
-        let block = block as usize;
-        let transform = req_str("transform")?;
-        ensure!(
-            transform == TRANSFORM,
-            "unsupported prism.hadamard.transform: {transform}"
-        );
-        let axis = req_str("axis")?;
-        ensure!(axis == AXIS, "unsupported prism.hadamard.axis: {axis}");
-        let sign_mode = req_str("sign_mode")?;
+        let block = transform_block(md)?;
+        let sign_mode = req_str(md, "sign_mode")?;
         let strs = |k: &str, required: bool| -> Result<Vec<String>> {
             match md.get(&key(k)) {
                 None if !required => Ok(Vec::new()),
@@ -182,65 +376,12 @@ impl PrismHadamard {
                     .collect(),
             }
         };
-        let ints = |k: &str| -> Result<Vec<i64>> {
-            md.get(&key(k))
-                .and_then(MetaValue::as_arr)
-                .ok_or_else(|| anyhow!("prism.hadamard.{k} is missing or not an array"))?
-                .iter()
-                .map(|v| match v {
-                    MetaValue::I64(x) => Ok(*x),
-                    MetaValue::U64(x) => i64::try_from(*x)
-                        .map_err(|_| anyhow!("prism.hadamard.{k} holds {x}, out of range")),
-                    _ => bail!("prism.hadamard.{k} holds a non-integer: {v:?}"),
-                })
-                .collect()
-        };
         let weight_names = strs("weight_names", true)?;
         ensure!(
             !weight_names.is_empty(),
             "prism.hadamard.weight_names is empty"
         );
-        let scale = 1.0 / (block as f32).sqrt();
-        let signs = match sign_mode {
-            "identity" => None,
-            "explicit" => {
-                let widths = ints("sign_widths")?;
-                let values = ints("sign_values")?;
-                // Explicit mode with no widths would act as identity and change the model.
-                ensure!(
-                    !widths.is_empty(),
-                    "prism.hadamard.sign_mode is explicit but sign_widths is empty"
-                );
-                let mut table = BTreeMap::new();
-                let mut off = 0usize;
-                for &w in &widths {
-                    let ok = w > 0
-                        && (w as u64).is_multiple_of(block as u64)
-                        && off + w as usize <= values.len();
-                    ensure!(ok, "invalid prism.hadamard sign width: {w}");
-                    let w = w as usize;
-                    let vec = values[off..off + w]
-                        .iter()
-                        .map(|&v| match v {
-                            1 => Ok(scale),
-                            -1 => Ok(-scale),
-                            _ => bail!("prism.hadamard sign values must be +/-1"),
-                        })
-                        .collect::<Result<Vec<f32>>>()?;
-                    ensure!(
-                        table.insert(w, vec).is_none(),
-                        "duplicate prism.hadamard sign width: {w}"
-                    );
-                    off += w;
-                }
-                ensure!(
-                    off == values.len(),
-                    "prism.hadamard.sign_values length mismatch"
-                );
-                Some(table)
-            }
-            other => bail!("unsupported prism.hadamard.sign_mode: {other}"),
-        };
+        let signs = sign_vectors(md, sign_mode, block)?;
         let gdn_v_grouped = match md.get(&key("gdn_v_grouped")) {
             None => false,
             Some(MetaValue::Bool(b)) => *b,
@@ -255,68 +396,8 @@ impl PrismHadamard {
             crate::arch::QWEN35
         );
 
-        let mut sites = vec![[false; 4]; n_layer];
-        let mut site_names: Vec<[Vec<&str>; 4]> = vec![Default::default(); n_layer];
-        let mut head = false;
-        let mut widths = std::collections::BTreeSet::new();
-        // The input width of `name`, checked against the block and the sign table.
-        let width_of = |name: &str| -> Result<usize> {
-            let t =
-                tensor(name).ok_or_else(|| anyhow!("prism.hadamard weight not found: {name}"))?;
-            let width = t.shape[0];
-            ensure!(
-                width.is_multiple_of(block),
-                "prism.hadamard block size {block} does not divide input dimension {width} for \
-                 {name}"
-            );
-            if let Some(signs) = &signs {
-                ensure!(
-                    signs.contains_key(&width),
-                    "prism.hadamard has no sign vector for width {width} ({name})"
-                );
-            }
-            Ok(width)
-        };
-        let mut seen = std::collections::BTreeSet::new();
-        for name in &weight_names {
-            ensure!(
-                seen.insert(name.as_str()),
-                "duplicate prism.hadamard weight: {name}"
-            );
-            if name == "output.weight" {
-                head = true;
-            } else {
-                let site = layer_weight(name).and_then(|(l, kind)| Some((l, site_of(kind)?)));
-                let Some((layer, site)) = site.filter(|&(l, _)| l < n_layer) else {
-                    bail!(
-                        "prism.hadamard: weight '{name}' is not on a matmul path infr transforms \
-                         the input of"
-                    );
-                };
-                sites[layer][site as usize] = true;
-                site_names[layer][site as usize].push(name);
-            }
-            widths.insert(width_of(name)?);
-        }
-        // One transformed activation feeds every weight at a site, so a weight there that is not
-        // folded would read the wrong basis.
-        for (layer, names) in site_names.iter().enumerate() {
-            for site in [Site::MixerIn, Site::MixerOut, Site::FfnIn, Site::FfnDown] {
-                if !sites[layer][site as usize] {
-                    continue;
-                }
-                for t in g.tensors() {
-                    let same_site = layer_weight(&t.name)
-                        .is_some_and(|(l, kind)| l == layer && site_of(kind) == Some(site));
-                    ensure!(
-                        !same_site || names[site as usize].contains(&t.name.as_str()),
-                        "prism.hadamard folds some but not all of the weights that read one \
-                         activation: {} is not listed",
-                        t.name
-                    );
-                }
-            }
-        }
+        let (sites, mut head, mut widths) =
+            folded_weights(g, &weight_names, n_layer, block, signs.as_ref())?;
 
         let inverse = strs("inverse_weight_names", false)?;
         let mut latent_embd = false;
@@ -327,12 +408,13 @@ impl PrismHadamard {
                 "prism.hadamard: weight '{name}' is not a verified inverse-after-lookup table"
             );
             ensure!(
-                !seen.contains(name.as_str()) && !latent_embd,
+                !weight_names.contains(name) && !latent_embd,
                 "duplicate prism.hadamard inverse weight: {name}"
             );
             latent_embd = true;
-            widths.insert(width_of(name)?);
+            widths.insert(input_width(g, name, block, signs.as_ref())?);
         }
+        let tensor = |name: &str| g.tensors().iter().find(|t| t.name == name);
         if tied_output {
             ensure!(
                 latent_embd,
@@ -341,7 +423,7 @@ impl PrismHadamard {
             head = true;
         } else {
             ensure!(
-                !(latent_embd && !has_output),
+                !(latent_embd && tensor("output.weight").is_none()),
                 "a tied Hadamard output requires version 2 and tied_output=true"
             );
         }
@@ -352,19 +434,8 @@ impl PrismHadamard {
             );
         }
 
-        let gdn_perm = if gdn_v_grouped && sites.iter().any(|s| s[Site::MixerOut as usize]) {
-            let (d_inner, n_v, n_k) = delta;
-            ensure!(
-                n_k > 0 && n_v > 0 && n_v.is_multiple_of(n_k) && d_inner.is_multiple_of(n_v),
-                "prism.hadamard: bad GDN head geometry for ssm_out ({n_v} value heads, {n_k} key \
-                 heads, {d_inner} wide)"
-            );
-            let perm = GdnPerm {
-                hd: d_inner / n_v,
-                nk: n_k,
-                rep: n_v / n_k,
-            };
-            (perm.rep > 1).then_some(perm)
+        let gdn_perm = if gdn_v_grouped {
+            gdn_v_perm(&sites, delta)?
         } else {
             None
         };

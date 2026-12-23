@@ -1,6 +1,7 @@
 //! Stored weight and KV-cache bytes widened to f32.
 
 use super::*;
+use crate::kernels::{Q8_0_BYTES, Q8_0_D, Q8_0_QK};
 
 /// Reinterpret raw buffer bytes as `f32` values per `dtype` (dequantizing quant/f16/bf16, widening
 /// integer position tensors). The universal "read a tensor's value on the host".
@@ -66,10 +67,10 @@ pub(crate) fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(need);
-    for b in 0..need.div_ceil(32) {
-        let off = b * 34;
+    for b in 0..need.div_ceil(Q8_0_QK) {
+        let off = b * Q8_0_BYTES + Q8_0_D;
         let d = half::f16::from_le_bytes([bytes[off], bytes[off + 1]]).to_f32();
-        for i in 0..32 {
+        for i in 0..Q8_0_QK {
             if out.len() == need {
                 break;
             }

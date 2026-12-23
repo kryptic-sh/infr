@@ -63,9 +63,9 @@ const Q5_1_BYTES: usize = block_layout(DType::Q5_1).1;
 const Q5_1_D: usize = scale_offset(DType::Q5_1, ScaleRole::D);
 const Q5_1_MIN: usize = scale_offset(DType::Q5_1, ScaleRole::Min);
 
-const Q8_0_QK: usize = block_layout(DType::Q8_0).0;
-const Q8_0_BYTES: usize = block_layout(DType::Q8_0).1;
-const Q8_0_D: usize = scale_offset(DType::Q8_0, ScaleRole::D);
+pub(crate) const Q8_0_QK: usize = block_layout(DType::Q8_0).0;
+pub(crate) const Q8_0_BYTES: usize = block_layout(DType::Q8_0).1;
+pub(crate) const Q8_0_D: usize = scale_offset(DType::Q8_0, ScaleRole::D);
 
 const Q2K_QK: usize = block_layout(DType::Q2K).0;
 const Q2K_BYTES: usize = block_layout(DType::Q2K).1;
@@ -77,18 +77,18 @@ const Q3K_BYTES: usize = block_layout(DType::Q3K).1;
 const Q3K_D: usize = scale_offset(DType::Q3K, ScaleRole::D);
 
 const Q4K_QK: usize = block_layout(DType::Q4K).0;
-const Q4K_BYTES: usize = block_layout(DType::Q4K).1;
-const Q4K_D: usize = scale_offset(DType::Q4K, ScaleRole::D);
-const Q4K_MIN: usize = scale_offset(DType::Q4K, ScaleRole::Min);
+pub(crate) const Q4K_BYTES: usize = block_layout(DType::Q4K).1;
+pub(crate) const Q4K_D: usize = scale_offset(DType::Q4K, ScaleRole::D);
+pub(crate) const Q4K_MIN: usize = scale_offset(DType::Q4K, ScaleRole::Min);
 
 const Q5K_QK: usize = block_layout(DType::Q5K).0;
-const Q5K_BYTES: usize = block_layout(DType::Q5K).1;
-const Q5K_D: usize = scale_offset(DType::Q5K, ScaleRole::D);
-const Q5K_MIN: usize = scale_offset(DType::Q5K, ScaleRole::Min);
+pub(crate) const Q5K_BYTES: usize = block_layout(DType::Q5K).1;
+pub(crate) const Q5K_D: usize = scale_offset(DType::Q5K, ScaleRole::D);
+pub(crate) const Q5K_MIN: usize = scale_offset(DType::Q5K, ScaleRole::Min);
 
 const Q6K_QK: usize = block_layout(DType::Q6K).0;
-const Q6K_BYTES: usize = block_layout(DType::Q6K).1;
-const Q6K_D: usize = scale_offset(DType::Q6K, ScaleRole::D);
+pub(crate) const Q6K_BYTES: usize = block_layout(DType::Q6K).1;
+pub(crate) const Q6K_D: usize = scale_offset(DType::Q6K, ScaleRole::D);
 
 const IQ1S_QK: usize = block_layout(DType::Iq1S).0;
 const IQ1S_BYTES: usize = block_layout(DType::Iq1S).1;

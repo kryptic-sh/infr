@@ -64,7 +64,7 @@ use tracing::{debug, info, warn};
 ///
 /// The HF bearer token ([`crate::http::token`]) is attached when the environment carries one, so a
 /// gated repo works the same on this path as on the metadata calls.
-pub(crate) fn download_to_blob(
+pub fn download_to_blob(
     url: &str,
     blobs: &Path,
     label: &str,
@@ -162,7 +162,7 @@ pub(crate) fn download_to_blob(
 /// The object being fetched: where it is, what to call it on screen, and the LFS sha256 and size HF
 /// says it has. Passed as one value because every stage of a download needs them — the request,
 /// the progress line, the identity a partial is bound to and the gate at the end.
-pub(crate) struct Object<'a> {
+pub struct Object<'a> {
     pub(crate) url: &'a str,
     pub(crate) label: &'a str,
     /// HF's advertised LFS sha256, or `None` for a non-LFS file (which is then unverifiable).
@@ -262,7 +262,7 @@ fn fetch_ranged(
             debug!("{label}: ranged partial has no usable plan; starting over");
         }
         parts::discard(ranged_tmp);
-        let stream_have = fs::metadata(&temps.stream).map(|m| m.len()).unwrap_or(0);
+        let stream_have = fs::metadata(&temps.stream).map_or(0, |m| m.len());
         // A capped download is a small side file (a companion, a directory's config or tokenizer)
         // that one request fetches whole. A budget of one connection is `hub.pull_jobs` 0 or 1,
         // which promises one request per file: not even the probe. And an object the hub already
@@ -351,7 +351,7 @@ fn fetch_stream(
     let (url, label) = (obj.url, obj.label);
     let (tmp, meta) = (temps.stream.as_path(), temps.meta.as_path());
     parts::discard(&temps.ranged); // nothing here can use a ranged partial
-    let have = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    let have = fs::metadata(tmp).map_or(0, |m| m.len());
     // Validator captured when THIS partial was first written; only meaningful with bytes on disk.
     let validator = (have > 0)
         .then(|| fs::read_to_string(meta).ok())
@@ -596,7 +596,7 @@ enum StreamError {
 
 impl From<std::io::Error> for StreamError {
     fn from(e: std::io::Error) -> Self {
-        StreamError::Io(e)
+        Self::Io(e)
     }
 }
 

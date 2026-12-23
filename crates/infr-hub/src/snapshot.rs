@@ -21,7 +21,7 @@ use tracing::{debug, warn};
 ///
 /// The link itself comes from [`link_blob`], which falls back to a hard link and then a copy on a
 /// filesystem without symlinks; the first such fallback in a process is logged once.
-pub(crate) fn link_into_snapshot(snap: &Path, filename: &str, hex: &str) -> Result<PathBuf> {
+pub fn link_into_snapshot(snap: &Path, filename: &str, hex: &str) -> Result<PathBuf> {
     static FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 
     let link = snap.join(check_relative(filename)?);
@@ -58,7 +58,7 @@ pub(crate) fn link_into_snapshot(snap: &Path, filename: &str, hex: &str) -> Resu
 /// Does `link` name SOME blob in `blobs` — a symlink whose target is a `blobs/<sha256>` entry, or
 /// a hard link to one — as far as can be told without the hub? A copy (the last link fallback) is
 /// not recognised: nothing local says which blob it was copied from.
-pub(crate) fn links_a_blob(link: &Path, filename: &str, blobs: &Path) -> bool {
+pub fn links_a_blob(link: &Path, filename: &str, blobs: &Path) -> bool {
     let symlinked = fs::read_link(link)
         .ok()
         .and_then(|t| t.file_name().and_then(|n| n.to_str()).map(str::to_owned))
@@ -84,7 +84,7 @@ pub(crate) fn links_a_blob(link: &Path, filename: &str, blobs: &Path) -> bool {
 /// - A copy (the last fallback) can only be judged by its size — the best check short of hashing
 ///   the whole file, which this fast path deliberately does not do. It is not a half-written copy:
 ///   copies are built under a temporary name and renamed into place whole.
-pub(crate) fn names_blob(link: &Path, target: &str) -> bool {
+pub fn names_blob(link: &Path, target: &str) -> bool {
     let Ok(meta) = fs::symlink_metadata(link) else {
         return false;
     };
@@ -109,7 +109,7 @@ pub(crate) fn names_blob(link: &Path, target: &str) -> bool {
 /// reads as "not cached" and re-downloads multiple GB on every run. The link must also stay valid
 /// when the whole hub dir is moved, and stay byte-identical to what `huggingface_hub` / llama.cpp
 /// would write, since the two share this cache (see the module header).
-pub(crate) fn blob_link_target(rel: &str, hex: &str) -> String {
+pub fn blob_link_target(rel: &str, hex: &str) -> String {
     // Depth of the link BELOW the repo dir = 2 (`snapshots/<commit>`) + directories inside `rel`.
     let dirs = Path::new(rel).components().count().saturating_sub(1);
     let mut target = String::new();
@@ -130,7 +130,7 @@ pub(crate) fn blob_link_target(rel: &str, hex: &str) -> String {
 /// `..` component) is not falsely rejected. Every snapshot-side path here is built from a filename
 /// the remote model API handed us, so an unvalidated join is an arbitrary-file-write primitive for
 /// a malicious or compromised API response.
-pub(crate) fn is_safe_relative(name: &str) -> bool {
+pub fn is_safe_relative(name: &str) -> bool {
     !name.is_empty()
         && Path::new(name)
             .components()
@@ -138,7 +138,7 @@ pub(crate) fn is_safe_relative(name: &str) -> bool {
 }
 
 /// [`is_safe_relative`] as a guard, naming the rejected value so a genuinely odd repo is debuggable.
-pub(crate) fn check_relative(name: &str) -> Result<&str> {
+pub fn check_relative(name: &str) -> Result<&str> {
     if is_safe_relative(name) {
         Ok(name)
     } else {
@@ -149,7 +149,7 @@ pub(crate) fn check_relative(name: &str) -> Result<&str> {
 }
 
 /// True for a lowercase hex sha256 digest: exactly 64 hex digits.
-pub(crate) fn is_sha256(s: &str) -> bool {
+pub fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn is_sha256(s: &str) -> bool {
 /// pid 1 on one mounted cache, an NFS home — so a pid-only name could be another live process's
 /// in-flight temp. Anything found at a name carrying our own token can only be our own leftover,
 /// so it is removed first; other processes' stale temps are left alone.
-pub(crate) fn fresh_temp_beside(path: &Path) -> Result<PathBuf> {
+pub fn fresh_temp_beside(path: &Path) -> Result<PathBuf> {
     static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
     let temp = temp_name(
         path,
@@ -174,15 +174,15 @@ pub(crate) fn fresh_temp_beside(path: &Path) -> Result<PathBuf> {
 }
 
 /// `.<name>.<pid>-<token>-<seq>.tmp` beside `path`, the token in hex.
-pub(crate) fn temp_name(path: &Path, pid: u32, token: u64, seq: usize) -> PathBuf {
-    let parent = path.parent().unwrap_or(Path::new("."));
+pub fn temp_name(path: &Path, pid: u32, token: u64, seq: usize) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     parent.join(format!(".{base}.{pid}-{token:016x}-{seq}.tmp"))
 }
 
 /// A random value fixed for the life of this process, from std's randomly keyed `RandomState` —
 /// the same source `infr_core`'s kernel cache uses for its marker names.
-pub(crate) fn process_token() -> u64 {
+pub fn process_token() -> u64 {
     static TOKEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *TOKEN.get_or_init(|| {
         use std::hash::{BuildHasher, Hasher};
@@ -191,7 +191,7 @@ pub(crate) fn process_token() -> u64 {
 }
 
 /// Remove a leftover at temporary name `temp` (see [`fresh_temp_beside`]); none there is fine.
-pub(crate) fn clear_stale_temp(temp: &Path) -> Result<()> {
+pub fn clear_stale_temp(temp: &Path) -> Result<()> {
     match fs::remove_file(temp) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::from(e)),
         _ => Ok(()),
@@ -201,8 +201,8 @@ pub(crate) fn clear_stale_temp(temp: &Path) -> Result<()> {
 /// Write `text` to `path` atomically, creating parent directories: the text goes to a unique
 /// temporary name beside it and is committed over `path` in one rename, so a reader — or a crash —
 /// sees the old contents or the new, never a torn or empty file.
-pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
-    let parent = path.parent().unwrap_or(Path::new("."));
+pub fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(Error::from)?;
     let temp = fresh_temp_beside(path)?;
     let written =

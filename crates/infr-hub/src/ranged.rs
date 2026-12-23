@@ -46,7 +46,7 @@ use tracing::{debug, warn};
 /// Why a ranged download stopped, split by what the caller must DO about it — the three outcomes
 /// need three different treatments of the bytes already on disk, and collapsing them is how a
 /// partial from a since-replaced upload gets continued.
-pub(crate) enum RangedError {
+pub enum RangedError {
     /// The object is not the one this partial belongs to (a re-upload, or a resize). The caller
     /// must DISCARD the partial and start over — continuing it is the splice.
     Changed(String),
@@ -67,7 +67,7 @@ pub(crate) enum RangedError {
 /// ([`Claim::take_share`]), takes more at chunk boundaries as other files give theirs back, and
 /// returns them as its workers finish, so the total in flight across every file of the model stays
 /// at `hub.pull_jobs`.
-pub(crate) fn run(
+pub fn run(
     obj: &Object,
     tmp: &Path,
     existing: Option<Plan>,
@@ -229,7 +229,7 @@ fn reconcile(
     if plan.oid.is_none() {
         plan.oid = expected_sha.map(str::to_string);
     }
-    plan.validator = probe.validator.clone();
+    plan.validator.clone_from(&probe.validator);
     Ok(plan)
 }
 
@@ -656,7 +656,7 @@ fn read_cell(
 /// Log a restart where the user will see it: a discarded partial is minutes or hours of transfer,
 /// and the reason it happened is the difference between "the repo was updated" and "something is
 /// wrong with this mirror".
-pub(crate) fn warn_restart(progress: &MultiProgress, why: &str) {
+pub fn warn_restart(progress: &MultiProgress, why: &str) {
     progress.suspend(|| warn!("{why}"));
 }
 

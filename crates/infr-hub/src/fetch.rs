@@ -26,7 +26,7 @@ use tracing::{debug, info, warn};
 ///
 /// [`Store::resolve_repo`]: crate::store::Store::resolve_repo
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn populate_snapshot(
+pub fn populate_snapshot(
     origin: &str,
     repo_dir: &Path,
     repo: &str,
@@ -64,7 +64,7 @@ pub(crate) fn populate_snapshot(
 ///
 /// [`is_safe_relative`]: crate::snapshot::is_safe_relative
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fetch_and_link(
+pub fn fetch_and_link(
     origin: &str,
     blobs: &Path,
     snap: &Path,
@@ -156,7 +156,7 @@ pub(crate) fn fetch_and_link(
 /// download is one request with no probe, which is the pre-concurrency behaviour and stays
 /// available for a metered link. A ranged partial already on disk is finished as ranges on that
 /// connection (see `HubCfg::pull_jobs`).
-pub(crate) fn fetch_all(
+pub fn fetch_all(
     origin: &str,
     blobs: &Path,
     snap: &Path,
@@ -268,7 +268,7 @@ const COMPANIONS: &[&str] = &["generation_config.json"];
 /// keys), so this is ~500x headroom — no plausible companion is ever refused — while bounding the
 /// worst case to a single megabyte of wasted I/O that is then deleted. The cap deliberately does
 /// NOT apply to the model blob path: a GGUF is legitimately multi-GB and is sha256-verified.
-pub(crate) const MAX_COMPANION_BYTES: u64 = 1 << 20;
+pub const MAX_COMPANION_BYTES: u64 = 1 << 20;
 
 /// Download any [`COMPANIONS`] the repo lists into `snap` (the GGUF's snapshot dir, so they sit
 /// beside it), content-addressed + symlinked exactly like the GGUF. Idempotent (skips a present
@@ -292,7 +292,7 @@ pub(crate) const MAX_COMPANION_BYTES: u64 = 1 << 20;
 /// them.
 ///
 /// [`repo_info`]: crate::listing::repo_info
-pub(crate) fn fetch_companions(
+pub fn fetch_companions(
     origin: &str,
     repo: &str,
     blobs: &Path,

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 /// Whether a repo's file list is a model directory: a `config.json` and weights as one
 /// `model.safetensors` or as an index of shards.
-pub(crate) fn is_model_dir(names: &[String]) -> bool {
+pub fn is_model_dir(names: &[String]) -> bool {
     let has = |n: &str| names.iter().any(|s| s == n);
     has(CONFIG) && (has(SINGLE) || has(INDEX))
 }
@@ -92,7 +92,7 @@ fn over_cap(cap: u64) -> String {
 /// Whether the snapshot `snap` holds a whole model directory: `config.json`, `tokenizer.json`, and
 /// every weight file its index names (or its single file). A link whose blob is gone counts as
 /// missing.
-pub(crate) fn cached(snap: &Path) -> bool {
+pub fn cached(snap: &Path) -> bool {
     snap.join(CONFIG).is_file()
         && snap.join(TOKENIZER).is_file()
         && weight_files(snap).is_ok_and(|files| files.iter().all(|f| snap.join(f).is_file()))
@@ -106,7 +106,7 @@ pub(crate) fn cached(snap: &Path) -> bool {
 /// A side file is HEADed for its LFS digest like any model file; one that is not in LFS has none
 /// to check against, so its download is capped at [`MAX_JSON_BYTES`], the most the loader reads of
 /// one; the shard index is capped at [`MAX_INDEX_BYTES`].
-pub(crate) fn populate(
+pub fn populate(
     origin: &str,
     repo_dir: &Path,
     repo: &str,

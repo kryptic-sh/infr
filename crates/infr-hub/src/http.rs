@@ -33,11 +33,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Budget for each wait of the small (few-KB) metadata calls. For the model API GET it bounds the
 /// wait for the response and then the wait for its whole body; for the HEADs, which have no body,
 /// only the wait for the response.
-pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+pub const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a body transfer may wait on the server: for the response headers, and for each read of
 /// the body. It bounds standing still, not total time, so a multi-GB transfer that keeps delivering
 /// is not cut off. A silent server fails the read and the partial is kept and resumed.
-pub(crate) const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The client used for BODY transfers (model blobs, companions). It carries [`BODY_STALL_TIMEOUT`],
 /// a bound on each wait and not on the transfer as a whole — see the module doc.
@@ -45,7 +45,7 @@ pub(crate) const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// ONE client shared by every concurrent shard download on purpose: a `reqwest::blocking::Client`
 /// is `Sync` and its connection pool is what lets N workers hold N sockets to the same host
 /// without N TLS handshakes' worth of setup each time one finishes.
-pub(crate) fn download_client() -> Result<&'static Client> {
+pub fn download_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
     shared(&CLIENT, "download", |b| b.timeout(BODY_STALL_TIMEOUT))
 }
@@ -59,7 +59,7 @@ pub(crate) fn download_client() -> Result<&'static Client> {
 ///
 /// reqwest reports a policy error only as "error following redirect", with the message in
 /// `source()`: read it through [`describe`].
-pub(crate) fn same_host_download_client() -> Result<&'static Client> {
+pub fn same_host_download_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
     shared(&CLIENT, "same-host download", |b| {
         b.timeout(BODY_STALL_TIMEOUT)
@@ -83,7 +83,7 @@ const OFF_HOST_REDIRECT: &str = "redirected off-host without an LFS sha256";
 
 /// The client for a body whose LFS sha256 is `oid`: [`download_client`] with one, the same-host
 /// one without.
-pub(crate) fn download_client_for(oid: Option<&str>) -> Result<&'static Client> {
+pub fn download_client_for(oid: Option<&str>) -> Result<&'static Client> {
     if oid.is_some() {
         download_client()
     } else {
@@ -94,7 +94,7 @@ pub(crate) fn download_client_for(oid: Option<&str>) -> Result<&'static Client> 
 /// A `reqwest` error with its whole cause chain: its own text alone is only "error following
 /// redirect" for a refused redirect, and "error sending request" for most connection failures,
 /// which hides the one line that says why.
-pub(crate) fn describe(e: &reqwest::Error) -> String {
+pub fn describe(e: &reqwest::Error) -> String {
     let mut text = e.to_string();
     let mut cause = std::error::Error::source(e);
     while let Some(c) = cause {
@@ -110,14 +110,14 @@ pub(crate) fn describe(e: &reqwest::Error) -> String {
 /// [`METADATA_TIMEOUT`] instead). Both are small, redirect-following requests that must not hang,
 /// which is what separates them from the download client; only [`head_client`]'s HEAD depends on
 /// seeing the 302 itself.
-pub(crate) fn api_client() -> Result<&'static Client> {
+pub fn api_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
     shared(&CLIENT, "API", |b| b.timeout(METADATA_TIMEOUT))
 }
 
 /// The client used by `head_lfs_sha`. Redirects stay DISABLED — load-bearing: the `X-Linked-Etag`
 /// sha256 is on huggingface.co's 302, not on the CDN's final 200, so following the redirect loses it.
-pub(crate) fn head_client() -> Result<&'static Client> {
+pub fn head_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
     shared(&CLIENT, "HEAD", |b| {
         b.timeout(METADATA_TIMEOUT)
@@ -148,7 +148,7 @@ fn shared(
 
 /// The HuggingFace access token, for gated/private repos. `HF_TOKEN` is HuggingFace's own spelling,
 /// shared with `huggingface_hub` and llama.cpp — not an `INFR_*` knob, so it is not configuration.
-pub(crate) fn token() -> Option<String> {
+pub fn token() -> Option<String> {
     usable_token(std::env::var("HF_TOKEN").ok())
 }
 
@@ -176,7 +176,7 @@ fn usable_token(raw: Option<String>) -> Option<String> {
 ///
 /// Neither ever waits for a permit, so the file workers, which each hold one for their whole life,
 /// can never be starved by range workers and nothing here can deadlock.
-pub(crate) struct ConnBudget {
+pub struct ConnBudget {
     free: AtomicUsize,
     /// What the budget was created with: `hub.pull_jobs`, at least one.
     capacity: usize,
@@ -189,7 +189,7 @@ pub(crate) struct ConnBudget {
 
 /// One connection's worth of the budget, returned when dropped. Held by the thread that owns the
 /// connection, so a panicking or early-returning worker cannot leak its slot.
-pub(crate) struct Permit<'a> {
+pub struct Permit<'a> {
     budget: &'a ConnBudget,
 }
 
@@ -201,7 +201,7 @@ impl Drop for Permit<'_> {
 
 impl ConnBudget {
     pub(crate) fn new(permits: usize) -> Self {
-        ConnBudget {
+        Self {
             free: AtomicUsize::new(permits),
             capacity: permits,
             starting: AtomicUsize::new(0),
@@ -281,7 +281,7 @@ impl ConnBudget {
 /// The count is what makes the split fair. Files that start together are registered before any of
 /// them takes a share, so each sizes its share against all of them rather than against whatever
 /// happened to be free when it got there first.
-pub(crate) struct Claim<'a> {
+pub struct Claim<'a> {
     budget: &'a ConnBudget,
     /// Still counted in `starting`.
     waiting: bool,

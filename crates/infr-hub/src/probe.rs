@@ -9,7 +9,7 @@ use tracing::debug;
 
 /// What the probe `HEAD` learned about the object: how big it is, and the validator to present on
 /// each range request.
-pub(crate) struct Probe {
+pub struct Probe {
     pub(crate) total: u64,
     pub(crate) validator: Option<String>,
 }
@@ -33,7 +33,7 @@ pub(crate) struct Probe {
 /// demonstration; the demonstration is every range request, each of which must come back `206`
 /// starting at the byte it asked for, and a server that advertised ranges and then declines one
 /// falls back to the single stream from there.
-pub(crate) fn probe(obj: &Object) -> Result<Option<Probe>> {
+pub fn probe(obj: &Object) -> Result<Option<Probe>> {
     let (url, label) = (obj.url, obj.label);
     let mut req = if obj.oid.is_some() {
         api_client()?.head(url)
@@ -111,7 +111,7 @@ fn check_total(label: &str, total: u64, lfs_size: Option<u64>) -> Result<()> {
 /// The `If-Range` validator a response offers: a strong `ETag` if present, else `Last-Modified`.
 /// Weak ETags (`W/...`) are skipped because RFC 9110 §13.1.5 requires strong comparison for
 /// `If-Range`.
-pub(crate) fn validator_of(headers: &reqwest::header::HeaderMap) -> Option<String> {
+pub fn validator_of(headers: &reqwest::header::HeaderMap) -> Option<String> {
     let strong_etag = headers
         .get(ETAG)
         .and_then(|v| v.to_str().ok())
@@ -130,7 +130,7 @@ pub(crate) fn validator_of(headers: &reqwest::header::HeaderMap) -> Option<Strin
 
 /// `bytes 200-299/1000` → `(200, 299, 1000)`. `None` for any other shape, including the `*/N`
 /// unsatisfied form and an unknown total (`.../*`), neither of which can plan a grid.
-pub(crate) fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+pub fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let rest = value.trim().strip_prefix("bytes ")?;
     let (span, total) = rest.split_once('/')?;
     let (first, last) = span.split_once('-')?;
@@ -143,7 +143,7 @@ pub(crate) fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
 
 /// `bytes */1000` → `1000`: the total a `416 Range Not Satisfiable` reports. `None` for any other
 /// shape, including a satisfied span.
-pub(crate) fn parse_unsatisfied_range(value: &str) -> Option<u64> {
+pub fn parse_unsatisfied_range(value: &str) -> Option<u64> {
     let total = value.trim().strip_prefix("bytes ")?.strip_prefix("*/")?;
     total.trim().parse().ok()
 }

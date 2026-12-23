@@ -25,10 +25,10 @@ use std::{
 /// loader follows the same convention to find a model's other shards at open, and two parsers are
 /// two conventions that can disagree about which files a model is. Re-exported at its old path so
 /// the download side (`pull.rs`) names it where it uses it.
-pub(crate) use infr_core::gguf_split::shard_set;
+pub use infr_core::gguf_split::shard_set;
 
 /// Default quant when an `hf:` ref gives only `org/repo` (matches llama.cpp's `-hf`).
-pub(crate) const DEFAULT_QUANT: &str = "Q4_K_M";
+pub const DEFAULT_QUANT: &str = "Q4_K_M";
 
 /// The HuggingFace Hub cache.
 pub struct Store {
@@ -84,7 +84,7 @@ impl Store {
             infr_plat::paths::cache_home(),
         )
         .ok_or_else(|| Error::Other("cannot determine cache directory".into()))?;
-        Ok(Store {
+        Ok(Self {
             hub: Self::legacy_hub_dir(hub, named_by_env),
         })
     }
@@ -221,7 +221,7 @@ impl Store {
 /// A git commit id as `huggingface_hub` accepts one: exactly 40 lowercase hex digits. Spelled out
 /// rather than `is_ascii_hexdigit`, which also takes uppercase. The name of a `snapshots/<commit>/`
 /// directory, whether it came from the Hub API or from `refs/main` on disk.
-pub(crate) fn is_commit_sha(s: &str) -> bool {
+pub fn is_commit_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -232,7 +232,7 @@ pub(crate) fn is_commit_sha(s: &str) -> bool {
 /// The same rule on every OS, so a `\`, a drive prefix (`C:`), or a rooted path is refused on Linux
 /// too: an id is not a path, and judging it with the host's path parser is how `org\..\..\x`
 /// passes on one platform and escapes the cache on another.
-pub(crate) fn check_repo_id(repo: &str) -> Result<&str> {
+pub fn check_repo_id(repo: &str) -> Result<&str> {
     let parts: Vec<&str> = repo.split('/').collect();
     let ok = (1..=2).contains(&parts.len())
         && parts.iter().all(|p| {
@@ -326,11 +326,7 @@ enum Match {
 /// sidecar (a vision projector, not the LM weights); only an explicit `*.gguf` filename can name
 /// one. The fallback prefers a real quant over an `F16`/`F32`/`BF16` master when both are present.
 /// The names are sorted first, so the pick does not depend on the listing order.
-pub(crate) fn pick_gguf(
-    names: &[String],
-    sel: Option<&str>,
-    allow_fallback: bool,
-) -> Option<String> {
+pub fn pick_gguf(names: &[String], sel: Option<&str>, allow_fallback: bool) -> Option<String> {
     let want = sel.unwrap_or(DEFAULT_QUANT);
     // An explicit filename names its file, an `mmproj` projector included; a quant never selects one.
     let explicit_file = want.to_lowercase().ends_with(".gguf");
@@ -372,7 +368,7 @@ pub(crate) fn pick_gguf(
 /// quant: the remote repo has no `DEFAULT_QUANT`, so the download fallback chose `chosen` and the
 /// user is told which file. `None` when a selector was given or the default quant itself was
 /// picked. Callers log it only where the file is actually used, once per run.
-pub(crate) fn fallback_notice(repo: &str, sel: Option<&str>, chosen: &str) -> Option<String> {
+pub fn fallback_notice(repo: &str, sel: Option<&str>, chosen: &str) -> Option<String> {
     if sel.is_some() || !matches!(gguf_match(chosen, DEFAULT_QUANT), Match::No) {
         return None;
     }
@@ -385,7 +381,7 @@ pub(crate) fn fallback_notice(repo: &str, sel: Option<&str>, chosen: &str) -> Op
 /// `name.mmproj-Q8_0.gguf`, `model-mmproj-f16.gguf`) — never the language-model weights, so it must
 /// not be served as the model. The base name carries an `mmproj` token (same boundaries as a quant,
 /// see [`gguf_match`]) or starts with `mmproj`.
-pub(crate) fn is_mmproj(name: &str) -> bool {
+pub fn is_mmproj(name: &str) -> bool {
     let base = base_name(name);
     base.to_lowercase().starts_with("mmproj") || !matches!(gguf_match(base, "mmproj"), Match::No)
 }

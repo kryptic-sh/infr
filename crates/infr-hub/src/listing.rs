@@ -8,7 +8,7 @@ use tracing::{debug, info};
 
 /// What a repo is pulled as.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Pick {
+pub enum Pick {
     /// One GGUF, named by its first shard.
     Gguf(String),
     /// A Hugging Face model directory ([`crate::hf_dir`]): a repo with safetensors weights and no
@@ -25,7 +25,7 @@ pub(crate) enum Pick {
 /// and no selector was given: a directory has no quants to choose between.
 ///
 /// [`fetch_companions`]: crate::fetch::fetch_companions
-pub(crate) fn repo_info(
+pub fn repo_info(
     origin: &str,
     repo: &str,
     sel: Option<&str>,
@@ -77,14 +77,14 @@ pub(crate) fn repo_info(
 }
 
 /// Log which file a bare `repo` fell back to, where the download path commits to pulling it.
-pub(crate) fn log_download_fallback(repo: &str, sel: Option<&str>, file: &str) {
+pub fn log_download_fallback(repo: &str, sel: Option<&str>, file: &str) {
     if let Some(msg) = crate::store::fallback_notice(repo, sel, file) {
         info!("{msg}");
     }
 }
 
 /// What to pull from a repo listing `names`, for selector `sel`; see [`repo_info`].
-pub(crate) fn pick(repo: &str, names: &[String], sel: Option<&str>) -> Result<Pick> {
+pub fn pick(repo: &str, names: &[String], sel: Option<&str>) -> Result<Pick> {
     if let Some(file) = crate::store::pick_gguf(names, sel, true) {
         // Reject a traversing `rfilename` at the boundary where it enters the system, before it
         // is ever joined onto a local path (`shard_set` derives more names from it, all sharing

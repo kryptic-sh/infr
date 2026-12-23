@@ -40,7 +40,7 @@ impl ModelRef {
         // path, even when its relative name looks like `org/repo`. An unrelated directory without
         // `config.json` does not shadow a Hub ref.
         if probe.is_file() || (probe.is_dir() && probe.join(CONFIG).is_file()) {
-            return Ok(ModelRef::Path(PathBuf::from(s)));
+            return Ok(Self::Path(PathBuf::from(s)));
         }
         // Legacy/explicit prefix is accepted but not required.
         let body = s
@@ -54,12 +54,12 @@ impl ModelRef {
             _ => (body.strip_suffix(':').unwrap_or(body), None),
         };
         if is_repo(repo) {
-            Ok(ModelRef::Repo {
+            Ok(Self::Repo {
                 repo: repo.to_owned(),
                 sel,
             })
         } else {
-            Ok(ModelRef::Path(PathBuf::from(s)))
+            Ok(Self::Path(PathBuf::from(s)))
         }
     }
 }

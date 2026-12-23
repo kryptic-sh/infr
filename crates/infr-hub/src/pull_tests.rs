@@ -1564,7 +1564,7 @@ struct Progress {
 
 impl Progress {
     fn new(hub: &TestHub, files: &[&str]) -> Self {
-        Progress {
+        Self {
             files: files.iter().map(|f| f.to_string()).collect(),
             asked: hub.bodies_asked(files),
             since: Instant::now(),

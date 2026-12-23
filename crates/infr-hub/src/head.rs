@@ -11,7 +11,7 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 /// The `resolve` URL for one file of a repo: what a browser would download.
-pub(crate) fn resolve_url(origin: &str, repo: &str, filename: &str) -> String {
+pub fn resolve_url(origin: &str, repo: &str, filename: &str) -> String {
     format!("{origin}/{repo}/resolve/main/{filename}")
 }
 
@@ -163,7 +163,7 @@ impl HeadFailure {
 
 /// Why [`head_lfs_sha_retrying`] gave up: the error to report, the underlying failure message, and
 /// whether the file was never answered for at all ([`HeadFailure::unanswered`]).
-pub(crate) struct HeadRefusal {
+pub struct HeadRefusal {
     pub(crate) error: Error,
     pub(crate) reason: String,
     pub(crate) unanswered: bool,
@@ -184,7 +184,7 @@ const HEAD_RETRY_BACKOFF: Duration = if cfg!(test) {
 /// [`head_lfs_sha`] with a transient failure retried up to [`HEAD_ATTEMPTS`] times. A definitive
 /// one fails at once with its own status, so an auth or not-found answer is reported as what it
 /// is. Either way the caller gets an error rather than a file downloaded unverified.
-pub(crate) fn head_lfs_sha_retrying(
+pub fn head_lfs_sha_retrying(
     origin: &str,
     repo: &str,
     filename: &str,

@@ -22,6 +22,7 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -45,7 +46,7 @@ const BODY_DELAY: Duration = Duration::from_millis(25);
 /// A parked body is kept alive for the download client's [`crate::http::BODY_STALL_TIMEOUT`] by
 /// [`HEARTBEAT`], so how long a gate stays shut does not depend on that timeout, for as long as the
 /// body has bytes to spare for it (see [`park`]).
-pub(crate) const GATE_DEADLINE: Duration = Duration::from_secs(20);
+pub const GATE_DEADLINE: Duration = Duration::from_secs(20);
 
 /// How often a parked body sends the client a byte of its payload. A client that waits on a silent
 /// connection gives up after [`crate::http::BODY_STALL_TIMEOUT`] (which bounds the wait for headers
@@ -75,7 +76,7 @@ struct FileEntry {
 
 /// One GET body this hub served, as the server saw it asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Served {
+pub struct Served {
     /// The `Range` the request carried, if any: `(first, last)` — `last` absent for an open
     /// `bytes=N-`.
     pub(crate) range: Option<(u64, Option<u64>)>,
@@ -176,7 +177,7 @@ struct Hold {
 /// A `206` that does not describe the bytes that were asked for — what a broken proxy or mirror
 /// can send, and what a resume must refuse to append.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum RangeFault {
+pub enum RangeFault {
     #[default]
     None,
     /// Serve the span one byte LATER than asked, and say so in `Content-Range`.
@@ -187,7 +188,7 @@ pub(crate) enum RangeFault {
     WrongTotal,
 }
 
-pub(crate) struct TestHub {
+pub struct TestHub {
     addr: SocketAddr,
     state: Arc<State>,
 }
@@ -213,7 +214,7 @@ impl TestHub {
                 std::thread::spawn(move || serve(&state, stream));
             }
         });
-        TestHub { addr, state }
+        Self { addr, state }
     }
 
     pub(crate) fn origin(&self) -> String {
@@ -553,8 +554,7 @@ impl TestHub {
             .lock()
             .unwrap()
             .get(name)
-            .map(|(_, peak)| *peak)
-            .unwrap_or(0)
+            .map_or(0, |(_, peak)| *peak)
     }
 
     /// The `Range` start offsets served for `name`, in the order they arrived.
@@ -1010,20 +1010,20 @@ fn response_head<'a>(
             _ => body.len(),
         };
         if fault != RangeFault::NoHeader {
-            head.push_str(&format!("Content-Range: bytes {first}-{last}/{total}\r\n"));
+            write!(head, "Content-Range: bytes {first}-{last}/{total}\r\n").expect("String write");
         }
     }
     let length = match state.head_length.lock().unwrap().get(file) {
         Some(lie) if method == "HEAD" => *lie,
         _ => slice.len() as u64,
     };
-    head.push_str(&format!("Content-Length: {length}\r\n"));
+    write!(head, "Content-Length: {length}\r\n").expect("String write");
     if !etag.is_empty() {
-        head.push_str(&format!("ETag: {etag}\r\n"));
+        write!(head, "ETag: {etag}\r\n").expect("String write");
     }
     if !advertised_sha.is_empty() {
-        head.push_str(&format!("X-Linked-Etag: \"{advertised_sha}\"\r\n"));
-        head.push_str(&format!("X-Linked-Size: {}\r\n", body.len()));
+        write!(head, "X-Linked-Etag: \"{advertised_sha}\"\r\n").expect("String write");
+        write!(head, "X-Linked-Size: {}\r\n", body.len()).expect("String write");
     }
     if advertise {
         head.push_str("Accept-Ranges: bytes\r\n");

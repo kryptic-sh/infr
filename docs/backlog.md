@@ -14569,3 +14569,36 @@ the emulated gate first: the precision log counts the sampler's one-op graph as
 a forward, and the CPU session never runs that graph, so `check_forwards_run`
 would refuse the run ("GPU n, emulated 0"). **To do:** leave the sampler graph
 out of the forward count, as the VRAM log does, then add the case.
+
+### B-MRV-ROW0-XE1 — the 8-row Q4_K verify kernel rounds row 0 differently from decode on the Xe1 (2026-12-24)
+
+**Tag:** vulkan · accuracy · intel
+
+`packed_metadata_matches_scalar_exact` (`tests/mmv_q4k_meta.rs`) fails on the
+Xe1 (ANV) and passes on the MX550, in its leg with `mmv_o4` off and `mmv_m4` on:
+row 0 of a run of 5 or 8 rows (`native_mmv_mrow_q4k`) differs in the last bit of
+some outputs from the same row in a run of up to 4 (`_m4`). The test stops at
+the first width; with the assert replaced by a print, all of 2048, 2560, 2816,
+6144 and 11008 differed, and 256 and 1536 did not.
+
+An integrated GPU takes the four-output build by default and passes. A discrete
+one runs these two kernels by default from width 2048 up (`o4_max_in_f`), so an
+Arc card on ANV may have the mismatch in its default path. Untested.
+
+**To do:** run the test on an Arc card; find what ANV evaluates in another order
+between the two builds. The exact bits are the test's claim, because verify must
+pick the token decode would: don't loosen it.
+
+### B-MOE-REAL-DIMS-2GB — `real_dims_all_grid_formats` fills a 2 GB card with banks it dropped (2026-12-24)
+
+**Tag:** vulkan · tests · nvidia
+
+The test (`tests/moe_id_gemv_real_dims.rs`) makes one expert bank at a time and
+drops it before the next, but weights live in `BdaWeightArena`, which by design
+frees nothing until the backend goes. On the MX550 the 20th bank is refused:
+1.96 GiB in use of 1.99 GiB allowed. The last 13 `Iq3S` banks and every format
+after them are never checked there.
+
+**To do:** a fresh backend per format, or one bank buffer reused. An arena that
+gives blocks back is a different, larger item:
+`docs/plan/18-serve-model-manager.md` says no plan builds one.

@@ -270,8 +270,9 @@ impl CpuBackend {
             n as usize,
         );
         if src.0 == dst.0 {
-            // Aliasing strided copy: clone the source rows (can't hold &s and &mut d on
-            // one Vec). Rare — kept correct rather than fast.
+            // Aliasing strided copy: can't hold &s and &mut d on one Vec, so clone the
+            // whole tensor and read the rows from the clone. Rare — kept correct rather
+            // than fast.
             let s = vals[src.0 as usize].clone();
             let d = &mut vals[dst.0 as usize];
             for r in 0..rows as usize {

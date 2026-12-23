@@ -429,9 +429,10 @@ impl CpuBackend {
     }
 }
 
-/// Borrow two *distinct* elements of a slice as `(&a, &mut b)` — used by `Op::Copy`/`CopyStrided`
-/// to read the source in place instead of cloning the whole tensor. Panics if `a == b` (callers
-/// handle the aliasing case separately with a temp).
+/// Borrow two *distinct* elements of a slice as `(&a, &mut b)` — used by `Op::Copy`,
+/// `Op::CopyStrided` and `Op::GatherRows` to read the source in place instead of cloning the whole
+/// tensor. Panics if `a == b`: the copies handle the aliasing case separately with a temp, and
+/// `check_gather_rows` refuses it.
 fn borrow_two_mut<T>(v: &mut [T], a: usize, b: usize) -> (&T, &mut T) {
     assert_ne!(a, b, "borrow_two_mut requires distinct indices");
     if a < b {

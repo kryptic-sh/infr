@@ -267,11 +267,9 @@ impl CpuBackend {
         };
         let n = n as usize;
         let xs = &vals[x.0 as usize];
-        // Pure elementwise map (no cross-element dependency) — safe to fan out over
-        // rayon with ZERO numeric change. At the lm_head's shape (256 rows × 262144
-        // vocab = ~67M `tanh` calls) this was the single most expensive scalar loop in
-        // the interpreter outside `Op::Linear`/`Op::MoeFfn`.
-        // Chunked (not per-element zip — 67M one-element items is pure plumbing).
+        // Pure elementwise map (no cross-element dependency), so it fans out over the
+        // backend's pool. Each task takes a chunk rather than one element, and runs
+        // the slice `tanh` over it.
         let mut out = rc.zeroed(n);
         self.pool().for_chunks_mut(&mut out, 4096, 4, &|c, oc| {
             let base = c * 4096;

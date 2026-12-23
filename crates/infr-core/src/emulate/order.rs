@@ -2,8 +2,8 @@
 //! sum in them: the lane and halving trees, the coopmat units' accumulates, the int8 kernels'
 //! block terms and the attention kernels' shapes.
 //!
-//! The harness items its comments name (tests and helpers such as `measure_reduction_orders`) are
-//! in `infr-vulkan`'s test-only `kernel_precision` module.
+//! The harness items named in the comments here and in the child modules (tests and helpers such as
+//! `measure_reduction_orders`) are in `infr-vulkan`'s test-only `kernel_precision` module.
 
 use super::BLOCK;
 

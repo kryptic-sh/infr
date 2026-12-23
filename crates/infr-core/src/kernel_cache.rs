@@ -41,12 +41,10 @@
 //!
 //! # ── THE TRIPWIRE ─────────────────────────────────────────────────────────────────────────────
 //!
-//! None of the above can catch the failure that actually happened: a blob that is perfectly
-//! WELL-FORMED but contains a kernel binary that HANGS THE GPU. (Real incident: a hung
-//! `native_idm_q5k_sg2` sat in the Vulkan pipeline cache and was re-seeded on every launch, so a
-//! 35B MoE returned all-zero logits or a device-lost — surviving reboots, reproducing at CI-green
-//! commits, and ignoring every code knob, because the poison was on DISK, not in the tree.) A
-//! checksum sees only the bytes we wrote, and they are exactly the bytes we wrote.
+//! None of the above can catch a blob that is perfectly WELL-FORMED but contains a kernel binary
+//! that HANGS THE GPU. It is seeded again on every launch, surviving reboots and ignoring every
+//! code knob, because the poison is on DISK, not in the tree. A checksum sees only the bytes we
+//! wrote, and they are exactly the bytes we wrote.
 //!
 //! So instead of validating the CONTENT, watch what HAPPENS after we hand it to the driver — the
 //! same dirty-bit trick a filesystem uses:
@@ -58,9 +56,9 @@
 //! 3. If a marker from a DEAD process is found at startup, that run seeded from this blob and then
 //!    died without a clean exit. The blob is not trustworthy: delete it and recompile.
 //!
-//! That closes the loop the incident was stuck in — a poisoned blob hangs the GPU, the run dies
-//! with a lost device, the marker survives, and the NEXT launch throws the blob away. One slow
-//! start instead of a hang that reproduces forever.
+//! That closes the loop: a poisoned blob hangs the GPU, the run dies with a lost device, the marker
+//! survives, and the NEXT launch throws the blob away. One slow start instead of a hang that
+//! reproduces forever.
 //!
 //! The false positive is deliberate and cheap: any unclean death (a crash, a power cut, SIGKILL)
 //! discards a perfectly good cache and costs one cold compile. The asymmetry is total — the other

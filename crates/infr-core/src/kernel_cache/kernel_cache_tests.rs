@@ -209,8 +209,8 @@ fn sibling_markers_are_independent() {
         "sibling caches must not share a marker"
     );
 
-    // Arm both, then disarm ONLY c1: c2's marker must survive (the bug was c1's disarm
-    // deleting the shared marker out from under a live c2).
+    // Arm both, then disarm ONLY c1: c2's marker must survive (a marker the two shared would let
+    // c1's disarm delete it from under a live c2).
     c1.arm(&path);
     c2.arm(&path);
     c1.disarm();

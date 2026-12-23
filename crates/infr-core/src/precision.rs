@@ -212,8 +212,9 @@ impl PhaseMath {
 
     /// The phase's non-exempt Linears computed in more than one class: int8 beside float, f16
     /// operands beside f32. Int8 dispatches with different activation quantizers are one class.
-    /// An f32 router is exempt only where [`DispatchTag::is_router_exempt`] holds, and a Linear
-    /// over a weight stored F32 computed in f32 is exempt ([`DispatchTag::is_f32_weight_exempt`]).
+    /// An f32 router is exempt as a router only where [`DispatchTag::is_router_exempt`] holds, and
+    /// a Linear over a weight stored F32 computed in f32 is exempt
+    /// ([`DispatchTag::is_f32_weight_exempt`]).
     pub fn mixed(&self) -> bool {
         let mut classes = self.linear.iter().map(|m| m.class());
         classes

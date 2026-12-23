@@ -51,8 +51,8 @@ use lru::{Lru, Node};
 use trace::{Call, Outcome};
 
 /// Opaque identifier for one pageable block. The pager never interprets this — callers pack
-/// whatever key space they need (an expert id, a `(layer, role, expert)` tuple, a layer index for
-/// the planned dense-streaming policy, ...) into it.
+/// whatever key space they need (an expert id, a `(layer, role, expert)` tuple, a block index for
+/// dense layer streaming, ...) into it.
 pub type BlockId = u32;
 
 /// Sentinel LUT value meaning "not resident" — mirrors what a device-side LUT buffer should hold
@@ -73,8 +73,7 @@ pub enum Resolution {
     Miss { slot: u32, evicted: Option<BlockId> },
 }
 
-/// Cumulative pager activity — the `INFR_PAGER_STATS` hit-rate counter the task's validation step
-/// asks for rides this.
+/// Cumulative pager activity, behind the `INFR_PAGER_STATS` hit-rate counter.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PagerStats {
     pub hits: u64,
@@ -216,17 +215,17 @@ impl Pager {
     /// # Panics
     /// If `n_slots == 0`. A zero-slot pager cannot satisfy even a one-block batch, so there is no
     /// correct behaviour to fall back to: the first `touch` would find `free` empty, find no
-    /// resident block to evict, and die inside `Self::take_slot` on an `expect` about that —
-    /// a panic that describes the wrong thing entirely, several frames away from the
-    /// mistake. Clamping to 1 instead would be worse than either: it manufactures a pager that
-    /// silently misses on EVERY touch and evicts the block the caller resolved a moment ago,
-    /// violating the within-batch safety invariant above for any batch wider than one block —
-    /// precisely the coherent-but-wrong failure this module refuses elsewhere (see `take_slot`'s
-    /// batch-overflow assert). The contract quoted above already makes the FLOOR the caller's job,
-    /// so a 0 here is a caller bug that must surface at the mistake. The in-tree callers reject a
-    /// 0-slot budget with a clean `Err` before constructing anything, so this can only fire for a
-    /// NEW caller that skipped that step — never on a shipping path. `new` also runs once per pool
-    /// at model load, so a check here costs nothing measurable.
+    /// resident block to evict, and panic inside `Self::take_slot` about that — a panic that
+    /// describes the wrong thing entirely, several frames away from the mistake. Clamping to 1
+    /// instead would be worse than either: it manufactures a pager that silently misses on EVERY
+    /// touch and evicts the block the caller resolved a moment ago, violating the within-batch
+    /// safety invariant above for any batch wider than one block — precisely the coherent-but-wrong
+    /// failure this module refuses elsewhere (see `take_slot`'s batch-overflow assert). The
+    /// contract quoted above already makes the FLOOR the caller's job, so a 0 here is a caller bug
+    /// that must surface at the mistake. The in-tree callers reject a 0-slot budget with a clean
+    /// `Err` before constructing anything, so this can only fire for a NEW caller that skipped that
+    /// step — never on a shipping path. `new` also runs once per pool at model load, so a check
+    /// here costs nothing measurable.
     pub fn new(n_slots: usize) -> Self {
         assert!(
             n_slots >= 1,
@@ -711,14 +710,15 @@ impl Pager {
 /// to [256 MiB, 2 GiB].
 ///
 /// Bigger halves = fewer pipeline rotations, and each rotation stalls the CPU on the other half's
-/// fence, so a miss-heavy steady state gets faster as the ring grows, until it levels off. The
-/// budget fraction keeps small explicit `INFR_CACHE` runs from spending most of their grant on
-/// staging instead of arena slots.
+/// fence, so a miss-heavy steady state gets faster as the ring grows. The gain ended at the clamp's
+/// upper bound (the figures are in `docs/internals/disk-streaming.md`). The budget fraction keeps
+/// small explicit `INFR_CACHE` runs from spending most of their grant on staging instead of arena
+/// slots.
 ///
 /// Pure budget arithmetic — no device types — so the seam's placement math can price the ring
-/// without reaching into a backend crate, and a second paging backend gets the same policy rather
-/// than a fourth copy of the clamp. The staging ring ITSELF (the buffers, the fences, the half
-/// rotation) stays per-backend.
+/// without reaching into a backend crate, and a second paging backend shares the policy rather than
+/// copying the clamp. The staging ring ITSELF (the buffers, the fences, the half rotation) stays
+/// per-backend.
 pub fn ring_bytes(pager_budget: u64, ring: Option<crate::SizeSpec>) -> usize {
     const MIB: u64 = 1024 * 1024;
     // A zero (or absent) override can never be honoured — a 0-byte ring means "never stage a

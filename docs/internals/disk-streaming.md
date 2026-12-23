@@ -26,7 +26,10 @@ The residency machinery is already block-agnostic and already has two policies:
   (scan-resistant, prefill sweeps) and `schedule` (cyclic sweep: a stable
   resident prefix of `n_slots − 1` blocks, within `(n_slots − 1)/(n_blocks − 1)`
   misses per pass of Belady's optimum — dense layer streaming). `ring_bytes`
-  prices the staging ring.
+  prices the staging ring. Its clamp's upper bound is where a larger ring
+  stopped helping: on Scout pp512 (miss-heavy steady state, ~22 GB staged per
+  rep) a 256 MiB ring gave 224 t/s, 1 GiB 324, 2 GiB 404, and larger rings no
+  more.
 - `infr_vulkan::pager::GpuPager` — a `Pager` plus a VRAM slot arena (BDA), a
   device LUT, and uploads through a reused pinned staging ring.
   `MoePagerSession` drives it with `(layer, role, expert)` blocks;
@@ -62,10 +65,10 @@ feature is **not** "make it possible". It is "make it not thrash":
 1. **Wrong eviction policy.** The page cache is recency-based. A dense forward
    pass is a cyclic sweep over the whole weight set, which is LRU's pathological
    case: every page evicted exactly before its next use. Same pathology
-   `Pager::touch_cold`/`schedule` exist to fix (that doc records the in-tree
-   measurement: 768/768 blocks re-uploaded per rep on Scout pp512 under plain
-   LRU). We can apply a near-optimal sweep policy per tier; the kernel cannot,
-   because it does not know the sweep order.
+   `Pager::touch_cold`/`schedule` exist to fix (measured in-tree on Scout pp512
+   under plain LRU: 768/768 blocks re-uploaded per rep). We can apply a
+   near-optimal sweep policy per tier; the kernel cannot, because it does not
+   know the sweep order.
 2. **No prefetch we control.** Kernel readahead is a sequential heuristic over
    file offsets. Our access order is known for the whole pass on dense, and one
    layer ahead for MoE on CPU (the router runs on the host), so reads can be
@@ -1195,22 +1198,21 @@ only the opt-in tiers whose kernel binds the weight buffer (`_cm8`, fp8, int8
 Q8_0 and bf16 coopmat), reads the narrow Q4_K mmq through its arena-addressed
 build, and keeps the chunked per-row GEMV for a weight past the u32 addressing
 cap (`bda_weight_breaches`). A non-coopmat grid past the x limit stays on its
-tiled GEMM, which splits it (`dispatch_wide`, since plan 13 S9). A resident
-weight takes that GEMV too at up to the multi-row band's 16 rows, where the
-multi-row GEMVs, which are not chunked, used to take a breaching weight; past 16
-rows the resident Linear still fails loudly, as before. With `gemm.cm8`,
-`gemm_f8cm.enabled`, `gemm.i8_coopmat_q8` or `gemm_bf16cm.enabled` set, a
-streamed Linear takes the next tier down from its resident twin, so the
-bit-identity below holds on the default configuration only. The
-quantised-activation memo is keyed by the activation only and its pooled scratch
-lives for the whole forward, so staging copies, early-submit cuts and ring
-rotations between two Linears that share `x` do not invalidate it;
-`streamed_quant_takes_the_resident_kernels` counts one quant pass per execution
-over three Linears on an evicting pool. The K-quant GEMVs (`gemv.kq_warp`,
-`gemv.kq_fma`) read the weight by address, so a streamed decode row or MTP
-verify batch takes the one its resident twin takes. No counter sees them, so
-`streamed_quant_takes_the_fp32_k_quant_gemvs` turns each on and asserts the
-dispatched kernel by name.
+tiled GEMM, which splits it (`dispatch_wide`). A resident weight takes that GEMV
+too at up to the multi-row band's 16 rows, where the multi-row GEMVs, which are
+not chunked, used to take a breaching weight; past 16 rows the resident Linear
+still fails loudly, as before. With `gemm.cm8`, `gemm_f8cm.enabled`,
+`gemm.i8_coopmat_q8` or `gemm_bf16cm.enabled` set, a streamed Linear takes the
+next tier down from its resident twin, so the bit-identity below holds on the
+default configuration only. The quantised-activation memo is keyed by the
+activation only and its pooled scratch lives for the whole forward, so staging
+copies, early-submit cuts and ring rotations between two Linears that share `x`
+do not invalidate it; `streamed_quant_takes_the_resident_kernels` counts one
+quant pass per execution over three Linears on an evicting pool. The K-quant
+GEMVs (`gemv.kq_warp`, `gemv.kq_fma`) read the weight by address, so a streamed
+decode row or MTP verify batch takes the one its resident twin takes. No counter
+sees them, so `streamed_quant_takes_the_fp32_k_quant_gemvs` turns each on and
+asserts the dispatched kernel by name.
 
 Observable: `VulkanBackend::i8cm_kq_counts` and the new `linear_tier_counts`
 (multi-row int8 and dequant GEMVs, dp4a K-quant GEMMs), asserted equal between a

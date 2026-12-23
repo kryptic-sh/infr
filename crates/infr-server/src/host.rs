@@ -1,7 +1,11 @@
 //! DNS-rebinding protection: the `Host` check every route but `/health` passes
 //! (`serve.allowed_hosts`).
 
-use std::net::SocketAddr;
+use std::{
+    net::SocketAddr,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use axum::{
     extract::{Request, State},
@@ -18,6 +22,35 @@ use crate::{configured_api_keys, invalid_request, AppState};
 /// the brackets a `Host` header spells them with.
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
+/// The shortest time between two warnings about refused hosts. Anyone who can reach the port can
+/// send refused requests as fast as they like, and each would otherwise be a log line.
+const HOST_REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// When the last refusal warning went out, and the refusals since it that had none.
+struct LogThrottle(Mutex<(Option<Instant>, u64)>);
+
+impl LogThrottle {
+    const fn new() -> Self {
+        Self(Mutex::new((None, 0)))
+    }
+
+    /// Record an event at `now`. `Some` when it is to be logged, with the count of those that were
+    /// not since the last one that was.
+    fn note(&self, now: Instant) -> Option<u64> {
+        // Two plain values, valid whatever a panicking holder left half done.
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (last, unlogged) = &mut *state;
+        if last.is_some_and(|t| now.saturating_duration_since(t) < HOST_REFUSAL_LOG_INTERVAL) {
+            *unlogged += 1;
+            return None;
+        }
+        *last = Some(now);
+        Some(std::mem::take(unlogged))
+    }
+}
+
+static HOST_REFUSALS: LogThrottle = LogThrottle::new();
+
 /// The `Host` check every route but `/health` runs first: DNS-rebinding protection. A layer, like
 /// the bearer check, so a refused request is answered on its headers alone.
 pub async fn host_gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
@@ -29,7 +62,13 @@ pub async fn host_gate(State(state): State<AppState>, req: Request, next: Next) 
     if host_allowed(&state.cfg, state.bind, host) {
         return next.run(req).await;
     }
-    tracing::warn!(host = ?host, "refused a request for a host not in serve.allowed_hosts");
+    if let Some(unlogged) = HOST_REFUSALS.note(Instant::now()) {
+        tracing::warn!(
+            host = ?host,
+            unlogged,
+            "refused a request for a host not in serve.allowed_hosts"
+        );
+    }
     invalid_request(
         StatusCode::FORBIDDEN,
         None,
@@ -151,6 +190,21 @@ mod tests {
         c.serve.api_keys = api_key.map(|k| vec![k.to_owned()]);
         c.serve.allowed_hosts = allowed.map(|l| l.iter().map(|h| h.to_string()).collect());
         c
+    }
+
+    #[test]
+    fn refusals_are_logged_once_per_interval_with_the_count_between() {
+        let log = LogThrottle::new();
+        let start = Instant::now();
+        let at = |d: Duration| log.note(start + d);
+        let short = HOST_REFUSAL_LOG_INTERVAL / 4;
+        assert_eq!(at(Duration::ZERO), Some(0));
+        assert_eq!(at(short), None);
+        assert_eq!(at(short * 2), None);
+        assert_eq!(at(HOST_REFUSAL_LOG_INTERVAL), Some(2));
+        assert_eq!(at(HOST_REFUSAL_LOG_INTERVAL + short), None);
+        assert_eq!(at(HOST_REFUSAL_LOG_INTERVAL * 3), Some(1));
+        assert_eq!(at(HOST_REFUSAL_LOG_INTERVAL * 5), Some(0));
     }
 
     fn addr(s: &str) -> Option<SocketAddr> {

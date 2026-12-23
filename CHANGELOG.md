@@ -290,6 +290,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   share for reading, now fails to load, and the error says so and names it.
   Linux and macOS behave as before.
 
+- **`infr serve` warns about refused `Host` headers at most once a minute**,
+  with the count of those it did not log (`unlogged`).
 - **A `stop` sequence sent to `infr serve` is limited to 4096 bytes.** A longer
   one is answered `400` naming `stop`.
 - **A model that fails to load names the file once, and its message no longer

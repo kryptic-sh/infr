@@ -1,12 +1,12 @@
 //! Interleaved 8-row weight packs (Q4_K, Q6_K) for the VNNI GEMM path, and the GEMM kernels
 //! that consume them — the (layer, expert) repack-cache payload.
 #[cfg(target_arch = "x86_64")]
+use crate::kernels::{Q4K_BYTES, Q4K_D, Q4K_MIN, Q5K_BYTES, Q5K_D, Q5K_MIN, Q6K_BYTES, Q6K_D};
+#[cfg(target_arch = "x86_64")]
 use crate::pool::SendPtr;
 #[cfg(target_arch = "x86_64")]
 use crate::quant::Q8;
 pub(crate) use infr_core::config::PackedTile;
-#[cfg(target_arch = "x86_64")]
-use infr_core::decode_spec::block_layout;
 use infr_core::tensor::DType;
 #[cfg(target_arch = "x86_64")]
 use infr_gguf::dequant::{k4, rdf16};
@@ -153,8 +153,8 @@ pub(crate) unsafe fn q4k_pack_group_into(
     pg.msc.resize(nb * 64, 0);
     pg.d.resize(nb * 8, 0.0);
     pg.dmin.resize(nb * 8, 0.0);
-    const Q4K_BYTES: usize = block_layout(DType::Q4K).1;
-    const Q5K_BYTES: usize = block_layout(DType::Q5K).1;
+    // Both formats' scales are read at Q4_K's offsets.
+    const { assert!(Q5K_D == Q4K_D && Q5K_MIN == Q4K_MIN) };
     let bsz = match dt {
         DType::Q4K => Q4K_BYTES,
         DType::Q5K => Q5K_BYTES,
@@ -163,8 +163,8 @@ pub(crate) unsafe fn q4k_pack_group_into(
     for b in 0..nb {
         for i in 0..8 {
             let blk = &rows[i][b * bsz..b * bsz + bsz];
-            d_rows[i] = rdf16(&blk[0..2]);
-            dmin_rows[i] = rdf16(&blk[2..4]);
+            d_rows[i] = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+            dmin_rows[i] = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
             let scales = &blk[4..16];
             for s in 0..8usize {
                 let (sc, mv) = k4(s, scales);
@@ -581,7 +581,6 @@ pub(crate) struct Q6kPackGroup {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q6k_pack_group_into(pg: &mut Q6kPackGroup, rows: [&[u8]; 8], nb: usize) {
     use std::arch::x86_64::*;
-    const Q6K_BYTES: usize = block_layout(DType::Q6K).1;
     const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
     // Every element below is overwritten, so a resize (not a zero fill) is enough.
     pg.ilv.resize(nb * 2048, 0);
@@ -595,8 +594,8 @@ pub(crate) unsafe fn q6k_pack_group_into(pg: &mut Q6kPackGroup, rows: [&[u8]; 8]
             let blk = &rows[i][b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
             let ql = &blk[0..128];
             let qh = &blk[128..192];
-            let scales = &blk[192..208];
-            d_rows[i] = rdf16(&blk[208..Q6K_BYTES]);
+            let scales = &blk[192..Q6K_D];
+            d_rows[i] = rdf16(&blk[Q6K_D..Q6K_D + 2]);
             for (st, sv) in sc_rows[i].iter_mut().enumerate() {
                 *sv = scales[st] as i8 as i32;
             }

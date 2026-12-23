@@ -17,6 +17,7 @@ use crate::repack::{
     q6k_pack_and_gemm_group, GemmOut,
 };
 use crate::repack::{packed_group_bytes, PackedTile, Q4kPack};
+use infr_core::decode_spec::block_layout;
 use infr_core::graph::MoeGating;
 use infr_core::math;
 use infr_core::tensor::DType;
@@ -57,7 +58,10 @@ pub(crate) fn expert_acts_kind(dt: DType, in_f: usize, int8_ok: bool) -> ActsKin
         && in_f.is_multiple_of(256)
     {
         ActsKind::Super
-    } else if int8_ok && matches!(dt, DType::Q8_0 | DType::Q5_0) && in_f.is_multiple_of(32) {
+    } else if int8_ok
+        && matches!(dt, DType::Q8_0 | DType::Q5_0)
+        && in_f.is_multiple_of(block_layout(dt).0)
+    {
         ActsKind::Blk32
     } else {
         ActsKind::Raw

@@ -10,7 +10,10 @@
 //! [`decode_span`] for which formats share `bytes_to_f32`'s own decode and which have
 //! hand-written copies), and the dot keeps [`Dots::dot`]'s lane order.
 use crate::bytes_to_f32;
-use crate::kernels::{dot_scalar, fma_twin, Dots};
+use crate::kernels::{
+    dot_scalar, fma_twin, Dots, Q4K_BYTES, Q4K_D, Q4K_MIN, Q5K_BYTES, Q5K_D, Q5K_MIN, Q6K_D,
+    Q8_0_BYTES, Q8_0_D,
+};
 use infr_core::tensor::DType;
 use infr_gguf::dequant::{expand_factored, factor_block, has_factored_form, k4, rdf16};
 
@@ -194,10 +197,10 @@ fn expand(sc: f32, mn: f32, codes: impl Iterator<Item = u8>, out: &mut [f32]) {
 /// Q4_K (144 bytes, 256 elements): 8 sub-blocks of 32, 6-bit `(sc, m)` each from `k4`; the
 /// factored form stores `(sc, -m)` against `(d, dmin)`.
 fn q4k_block(blk: &[u8], out: &mut [f32]) {
-    let d = rdf16(&blk[0..2]);
-    let dmin = rdf16(&blk[2..4]);
+    let d = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+    let dmin = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
     let scales = &blk[4..16];
-    let qs = &blk[16..144];
+    let qs = &blk[16..Q4K_BYTES];
     for j in 0..4 {
         let q = &qs[j * 32..j * 32 + 32];
         for (s, hi) in [(2 * j, false), (2 * j + 1, true)] {
@@ -216,11 +219,11 @@ fn q4k_block(blk: &[u8], out: &mut [f32]) {
 
 /// Q5_K (176 bytes, 256 elements): Q4_K's scales with a fifth code bit per element from `qh`.
 fn q5k_block(blk: &[u8], out: &mut [f32]) {
-    let d = rdf16(&blk[0..2]);
-    let dmin = rdf16(&blk[2..4]);
+    let d = rdf16(&blk[Q5K_D..Q5K_D + 2]);
+    let dmin = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
     let scales = &blk[4..16];
     let qh = &blk[16..48];
-    let qs = &blk[48..176];
+    let qs = &blk[48..Q5K_BYTES];
     for j in 0..4 {
         let q = &qs[j * 32..j * 32 + 32];
         let (u1, u2) = (1u8 << (2 * j), 2u8 << (2 * j));
@@ -251,8 +254,8 @@ fn q5k_block(blk: &[u8], out: &mut [f32]) {
 fn q6k_block(blk: &[u8], out: &mut [f32]) {
     let ql = &blk[0..128];
     let qh = &blk[128..192];
-    let scales = &blk[192..208];
-    let d = rdf16(&blk[208..210]);
+    let scales = &blk[192..Q6K_D];
+    let d = rdf16(&blk[Q6K_D..Q6K_D + 2]);
     for half in 0..2 {
         let (ql, qh) = (
             &ql[half * 64..half * 64 + 64],
@@ -285,10 +288,12 @@ fn q6k_block(blk: &[u8], out: &mut [f32]) {
 /// simplified to `d·q`: for a finite `d` the two are equal, but they differ in the sign of zero
 /// at `q == 0` and for an infinite `d`, and the reference computes this form.
 fn q8_0_block(blk: &[u8], out: &mut [f32]) {
-    let d = rdf16(&blk[0..2]);
+    let d = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
     let scf = d * 1.0;
     let mnf = d * (-128i16) as f32;
-    let codes = blk[2..34].iter().map(|&q| (q as i8 as i16 + 128) as u8);
+    let codes = blk[2..Q8_0_BYTES]
+        .iter()
+        .map(|&q| (q as i8 as i16 + 128) as u8);
     expand(scf, mnf, codes, out);
 }
 

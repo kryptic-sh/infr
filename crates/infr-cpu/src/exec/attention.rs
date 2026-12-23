@@ -1,6 +1,7 @@
 //! Attention, the KV-cache write and the ops around them.
 
 use super::*;
+use crate::kernels::{Q8_0_BYTES, Q8_0_QK};
 
 /// Query rows one `Op::Attention` task runs for one head; see the dispatch there.
 pub(crate) const ATTN_QUERY_BLOCK: usize = 16;
@@ -74,9 +75,12 @@ impl CpuBackend {
                 DType::Q8_0 => {
                     // `base`/`n` are element counts and rows are 32-aligned (the runner
                     // gates on it), so blocks never straddle a write.
-                    debug_assert!(base % 32 == 0 && n % 32 == 0);
-                    let off = base / 32 * 34;
-                    crate::kvquant::quantize_q8_0_row(&s[..n], &mut d[off..off + n / 32 * 34]);
+                    debug_assert!(base % Q8_0_QK == 0 && n % Q8_0_QK == 0);
+                    let off = base / Q8_0_QK * Q8_0_BYTES;
+                    crate::kvquant::quantize_q8_0_row(
+                        &s[..n],
+                        &mut d[off..off + n / Q8_0_QK * Q8_0_BYTES],
+                    );
                 }
                 DType::Bf16 => {
                     let df: &mut [u16] = bytemuck::cast_slice_mut(&mut d);
@@ -88,14 +92,14 @@ impl CpuBackend {
                     // TurboQuant: each 128-elem group (a head_dim slice) → one block
                     // (L2-norm + WHT + 2/3/4-bit PolarQuant). base/n are 128-aligned (the
                     // runner gates head_dim%128), so blocks never straddle a write.
-                    debug_assert!(base % 128 == 0 && n % 128 == 0);
+                    debug_assert!(base % crate::turbo::QK == 0 && n % crate::turbo::QK == 0);
                     let bb = crate::turbo::block_bytes(dt);
-                    let blk0 = base / 128;
-                    for b in 0..n / 128 {
+                    let blk0 = base / crate::turbo::QK;
+                    for b in 0..n / crate::turbo::QK {
                         let off = (blk0 + b) * bb;
                         crate::turbo::quantize_block(
                             dt,
-                            &s[b * 128..b * 128 + 128],
+                            &s[b * crate::turbo::QK..b * crate::turbo::QK + crate::turbo::QK],
                             &mut d[off..off + bb],
                         );
                     }
@@ -103,10 +107,11 @@ impl CpuBackend {
                 dt if crate::kvquant::supported(dt) => {
                     // Mainline low-bit KV quants (q4_0/q4_1/q5_0/q5_1/iq4_nl): quantize the
                     // f32 activations into 32-elem blocks. base/n are 32-aligned (kv_align_ok).
-                    debug_assert!(base % 32 == 0 && n % 32 == 0);
-                    let bb = infr_gguf::nbytes(dt, 32);
-                    let off = (base / 32) * bb;
-                    crate::kvquant::quantize_row(dt, &s[..n], &mut d[off..off + n / 32 * bb]);
+                    let qk = crate::kvquant::QK;
+                    debug_assert!(base % qk == 0 && n % qk == 0);
+                    let bb = infr_gguf::nbytes(dt, qk);
+                    let off = (base / qk) * bb;
+                    crate::kvquant::quantize_row(dt, &s[..n], &mut d[off..off + n / qk * bb]);
                 }
                 _ => {
                     let df: &mut [f32] = bytemuck::cast_slice_mut(&mut d);

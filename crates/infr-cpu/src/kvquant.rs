@@ -9,7 +9,7 @@ use infr_core::decode_spec::block_layout;
 use infr_core::tensor::DType;
 use infr_gguf::dequant::KVALUES_IQ4NL;
 
-const QK: usize = block_layout(DType::Q4_0).0;
+pub(crate) const QK: usize = block_layout(DType::Q4_0).0;
 // One block size for every format quantized here, and for the Q8_0 rows written beside them.
 const _: () = assert!(
     block_layout(DType::Q4_1).0 == QK

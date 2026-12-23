@@ -4,15 +4,15 @@
 use super::build::BuildCx;
 use super::prefill::{batched_prefill, PrefillCtx};
 use super::{resident_after_gen, GatedPlan, PrefillTap, SessionBufs};
-use crate::seam::routing::{RouteAsk, RouteBufs};
+use crate::seam::routing::{RouteAsk, RouteBufs, RouteTap};
 use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
-use chain::{chain_step, Chain};
+use chain::{can_chain, chain_step, snapshot_at_boundary, Chain};
 use infr_core::backend::{Backend, Buffer, BufferUsage, Capabilities};
 use infr_core::tensor::DType;
 use infr_gguf::Gguf;
-use replay::{record_plan, replays};
+use replay::{record_plan, replays, Replay};
 use step::{run_step, take_token};
 
 mod chain;
@@ -193,38 +193,9 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         gpu_sample,
         build,
     } = cx;
-    let SessionBufs {
-        kbufs,
-        vbufs,
-        host_logits,
-        ..
-    } = bufs;
+    let SessionBufs { host_logits, .. } = bufs;
     // ── drive ───────────────────────────────────────────────────────────────────────
-    // The per-call decode IO buffers. These are `be.alloc`s, and on Vulkan an `alloc` zero-fills
-    // through a one-shot command buffer — i.e. it RECORDS, so it needs the baton exactly like a
-    // step does (see `StepGate`: the command pool is externally synchronised, and the backend hands
-    // its handle out from under the mutex). Scoped so the baton is released before the prefill loop
-    // below, which takes its own per-chunk turn.
-    let (tok_id_buf, dec_ids_buf, u_buf) = {
-        let _gp = req.and_then(|r| r.gate_pass());
-        let tok_id_buf = be
-            .alloc(4, BufferUsage::Readback)
-            .map_err(|e| anyhow!("{e}"))?;
-        // GPU embed gather: the decode loop's 4-byte token-id input (replaces the n_embd*4 host
-        // embed + hidden upload when `gpu_embed`).
-        let dec_ids_buf = be
-            .alloc(4, BufferUsage::Staging)
-            .map_err(|e| anyhow!("{e}"))?;
-        // GPU stochastic sampling: the host-drawn uniform(s) for `Op::Sample`'s `u` Input — a 64-slot
-        // ring (mirrors the chained id-log ring), indexed by `pos & 63` in BOTH the per-token and
-        // chained paths so a record-once recording can be replayed either way (see adapter.rs
-        // `Recorder::sample_topk_chain`). Sized 64*4 unconditionally: the same buffer is bound whether
-        // or not this decode ever actually chains.
-        let u_buf = be
-            .alloc(64 * 4, BufferUsage::Staging)
-            .map_err(|e| anyhow!("{e}"))?;
-        (tok_id_buf, dec_ids_buf, u_buf)
-    };
+    let (tok_id_buf, dec_ids_buf, u_buf) = alloc_step_io(be, req)?;
     // Chained decode: when the graph both GATHERS from an id input and SAMPLES an id output,
     // bind them to the SAME buffer — within one iteration the gather reads before the sampler
     // writes, and across chained iterations the sampler's id feeds the next gather directly
@@ -352,65 +323,17 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // re-entering the non-reentrant ticket lock (any inner `_gp` in the decode loop or mutations
     // block drops before `ro` does).
     let ro = GatedPlan::new(req, if dyn_replay { record_plan(&cx)? } else { None });
-    // Chained decode (Vulkan): run N decode iterations in ONE submission — the sampled id feeds
-    // the next iteration's embed gather on-device (shared `id_out` slot), params self-advance,
-    // and the N ids come back from the replay's id ring in one readback. Falls back to the
-    // per-token path whenever any step needs host work (grammar, logits_out, temp sampling's
-    // per-step uniform) or the backend declines. INFR_DECODE_CHAIN sets N (default 8, 0/1 off).
-    // gemma4-E2B can't chain: its per-layer token-embedding rows (`ipl_buf`) are host-gathered
-    // per FED token — chained iterations 2..n would read the first token's stale rows. Lifting
-    // this needs the per-layer table resident + gathered on-device (task #28 follow-up).
-    // Temperature sampling chains too (`gpu_sample`): `Op::Sample`'s `u` ring lets the SAME
-    // recording replay chained — see adapter.rs `Recorder::sample_topk_chain`. The gate reads
-    // `kernels.vulkan.gpu_pos` (`INFR_NO_GPU_POS`) on every backend: without it a Vulkan recording
-    // cannot advance its own positions and declines every chunk (`Backend::execute_chain`), so
-    // not attempting one saves its uploads. Metal never reads the key, so turning it off there
-    // gives up chains Metal could have run.
-    let can_chain = gpu_embed
-        && (gpu_argmax || gpu_sample)
-        // A chain feeds each step's sampled id on the device, with no host step between them to
-        // upload a selection or read one back.
-        && route_ask.is_none()
-        && ro.is_some()
-        && cx.chain_n >= 2
-        && cx.bufs.ipl_buf.is_none()
-        // A chain feeds each step the id the device sampled; a decode feed replaces that id.
-        && decode_feed.is_none()
-        && ec.kernels.vulkan.gpu_pos;
-    // A recurrent model (qwen35, LFM3): a chain runs every one of its steps on the device, so a turn
-    // that stops partway leaves the recurrent state past what `cached` will record. Snapshot it
-    // here, at the prefill boundary, where it has consumed exactly `decode_start` tokens, so the
-    // next turn can resume from this point instead of re-prefilling from zero (`Start::Resume`,
-    // from `session_start`). One copy per generation, and only when a chain can run: the per-token
-    // path never runs past its stop. Best effort: the context fit prices this second copy of the
-    // state (`kv_bytes_estimate_fmt`), but the device can still refuse it (another process, a
-    // context the caller pinned). That must not fail a request whose prefill is already paid for;
-    // without the snapshot a turn after a mid-chain stop just re-prefills from zero. A refusal is
-    // remembered so it is neither retried nor logged per turn.
-    if c.has_recurrent_state()
-        && !*delta_snapshot_refused
-        && can_chain
-        && decode_start > 0
-        && max_new >= 2
-        && be.max_decode_chain() >= 2
-    {
-        let _gp = req.and_then(|r| r.gate_pass());
-        if let Err(e) =
-            crate::seam::weights::snapshot_delta(be, c, kbufs, vbufs, mtp_delta_ckpt, decode_start)
-        {
-            crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
-            *delta_snapshot_refused = true;
-            tracing::warn!(
-                "[infr] no snapshot of the recurrent state at the prefill boundary ({e}); \
-                 on this slot, a turn after a stop mid-chain re-prefills from zero"
-            );
-        }
-    }
+    let can_chain = can_chain(&cx, route_ask, ro.is_some());
+    snapshot_at_boundary(
+        &cx,
+        can_chain,
+        decode_start,
+        delta_snapshot_refused,
+        mtp_delta_ckpt,
+    );
     // Every forward from here on feeds one position: the decode phase of the precision report, a
     // prompt this call did not batch-prefill included.
     be.op_phase(infr_core::precision::Phase::Decode);
-    let end = prompt.len() + max_new;
-    let mut pos = decode_start;
     let mut st = DecodeState {
         out: Vec::new(),
         cur: prompt.to_vec(),
@@ -433,6 +356,112 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         dec_setup: std::time::Duration::ZERO,
         dec_exec: std::time::Duration::ZERO,
     };
+    decode_loop(
+        &cx,
+        &mut st,
+        &ro,
+        route,
+        &mut on_token,
+        can_chain,
+        decode_start,
+    )?;
+    // TEARDOWN IS GPU WORK TOO. The record-once replay plan owns a Vulkan command buffer, and
+    // dropping it runs `RecordedCmd::drop` -> `vkQueueWaitIdle` + `vkFreeCommandBuffers`. Left to
+    // fall out of scope at the end of this function it would do that OUTSIDE the baton — and N
+    // sequences finishing at once would then hit the queue and the command pool concurrently, which
+    // is exactly the "externally synchronised" rule Vulkan states for both. The validation layer
+    // caught this (UNASSIGNED-Threading-MultipleThreads-Write on VkQueue) even though every
+    // *stepping* call site was already gated: the leak was in the destructor, not the hot loop.
+    //
+    // So take one last turn and drop it deliberately. (The prefill chunk plans are declared INSIDE
+    // their gated scope, so they already drop before that scope's baton is released — drop order is
+    // reverse-declaration and `_gp` is declared first.)
+    #[cfg(feature = "mutations")]
+    plant_negated_row(&cx, ro.is_some(), st.last_written, v_fmt)?;
+    // `GatedPlan::drop` acquires the `StepGate` baton before releasing the inner plan, so this
+    // explicit drop (as well as any `?` or unwind above) tears down the command buffer under the
+    // baton without double-acquiring it.
+    drop(ro);
+    report_stages(prof, prof_dec, prompt.len(), &st);
+    // Record what the KV cache now holds for the next turn's prefix diff, straight from the
+    // per-step `last_written` bookkeeping (`resident_after_gen`): exactly the tokens whose KV rows
+    // were actually written by a kept token. This excludes the final sampled token (pushed to
+    // `out` but never fed back), the `max_new == 0` un-fed frontier (the loop breaks before
+    // feeding it — recording it corrupted the next "session cache warming" turn), and any
+    // grammar-forced tokens queued past the frontier that a break left un-fed. On every run where
+    // the old `prompt ++ out[..out.len()-1]` was already correct this is byte-identical to it.
+    *cached = resident_after_gen(&st.cur, st.last_written);
+    check_act_reserve(&cx, &caps, max_ctx, e2b);
+    // Plan 14 Q's safe point: every forward of this call has drained (the replay tape was dropped
+    // under a gate above), so a paged MoE expert layer may be promoted into VRAM before the next
+    // call. The policy itself decides — room freed since load, confirmed by a second reading,
+    // never during a forward — and takes the request's step gate around the promotion.
+    crate::seam::promote_moe_expert_layer(be, moe_promotion, req);
+    let stats = GenStats {
+        // The tokens actually PREFILLED this call (the un-cached suffix) — the TTFT-honest count.
+        n_prompt: prompt.len() - start,
+        prompt_secs: st.prompt_t.as_secs_f64(),
+        n_gen: st.decode_n,
+        decode_secs: st.decode_t.as_secs_f64(),
+        n_cached: start,
+        // Only the callers that lower `max_new` to the context left know it was lowered.
+        ctx_full: false,
+        natural_stop: st.natural_stop,
+        grammar_stuck: st.grammar_stuck,
+        n_chained: st.chained_n,
+        decode_chain_allowed: st.chain_allowed,
+    };
+    Ok((st.out, stats))
+}
+
+/// The decode loop's three small buffers: the sampled id read back, the fed id, and the
+/// sampling uniforms.
+type StepIo = (Box<dyn Buffer>, Box<dyn Buffer>, Box<dyn Buffer>);
+
+fn alloc_step_io(be: &dyn Backend, req: Option<&crate::sampling::RequestCtx>) -> AResult<StepIo> {
+    // The per-call decode IO buffers. These are `be.alloc`s, and on Vulkan an `alloc` zero-fills
+    // through a one-shot command buffer — i.e. it RECORDS, so it needs the baton exactly like a
+    // step does (see `StepGate`: the command pool is externally synchronised, and the backend hands
+    // its handle out from under the mutex). Scoped so the baton is released before the prefill
+    // loop, which takes its own per-chunk turn.
+    let _gp = req.and_then(|r| r.gate_pass());
+    let tok_id_buf = be
+        .alloc(4, BufferUsage::Readback)
+        .map_err(|e| anyhow!("{e}"))?;
+    // GPU embed gather: the decode loop's 4-byte token-id input (replaces the n_embd*4 host
+    // embed + hidden upload when `gpu_embed`).
+    let dec_ids_buf = be
+        .alloc(4, BufferUsage::Staging)
+        .map_err(|e| anyhow!("{e}"))?;
+    // GPU stochastic sampling: the host-drawn uniform(s) for `Op::Sample`'s `u` Input — a 64-slot
+    // ring (mirrors the chained id-log ring), indexed by `pos & 63` in BOTH the per-token and
+    // chained paths so a record-once recording can be replayed either way (see adapter.rs
+    // `Recorder::sample_topk_chain`). Sized 64*4 unconditionally: the same buffer is bound whether
+    // or not this decode ever actually chains.
+    let u_buf = be
+        .alloc(64 * 4, BufferUsage::Staging)
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok((tok_id_buf, dec_ids_buf, u_buf))
+}
+
+/// Feed one position, or one chained chunk, at a time from `decode_start` until the turn ends.
+fn decode_loop<F: FnMut(u32)>(
+    cx: &DecodeCx<'_, '_>,
+    st: &mut DecodeState<'_>,
+    ro: &GatedPlan<'_, Replay<'_>>,
+    mut route: Option<&mut RouteTap<'_>>,
+    on_token: &mut F,
+    can_chain: bool,
+    decode_start: usize,
+) -> AResult<()> {
+    let DecodeCx {
+        req,
+        prompt,
+        max_new,
+        ..
+    } = *cx;
+    let end = prompt.len() + max_new;
+    let mut pos = decode_start;
     while pos < end {
         // `max_new == 0` (prefill-only: bench pp, session cache warming) must still FEED the
         // prompt: models without a batched-prefill path (MoE with non-Q4_K expert banks, E2B
@@ -465,7 +494,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
             && pos + 1 == st.cur.len()
             && st.logits_out.is_none()
         {
-            match chain_step(&cx, &mut st, &ro, &mut on_token, pos)? {
+            match chain_step(cx, st, ro, on_token, pos)? {
                 Chain::Declined => {}
                 Chain::Stopped => break,
                 Chain::Advanced(fed) => {
@@ -474,25 +503,33 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
                 }
             }
         }
-        let ran = run_step(&cx, &mut st, &ro, route.as_deref_mut(), pos)?;
-        if take_token(&cx, &mut st, &ran, &mut on_token)? {
+        let ran = run_step(cx, st, ro, route.as_deref_mut(), pos)?;
+        if take_token(cx, st, &ran, on_token)? {
             break;
         }
         pos += 1;
     }
-    // TEARDOWN IS GPU WORK TOO. The record-once replay plan owns a Vulkan command buffer, and
-    // dropping it runs `RecordedCmd::drop` -> `vkQueueWaitIdle` + `vkFreeCommandBuffers`. Left to
-    // fall out of scope at the end of this function it would do that OUTSIDE the baton — and N
-    // sequences finishing at once would then hit the queue and the command pool concurrently, which
-    // is exactly the "externally synchronised" rule Vulkan states for both. The validation layer
-    // caught this (UNASSIGNED-Threading-MultipleThreads-Write on VkQueue) even though every
-    // *stepping* call site was already gated: the leak was in the destructor, not the hot loop.
-    //
-    // So take one last turn and drop it deliberately. (The prefill chunk plans are declared INSIDE
-    // their gated scope, so they already drop before that scope's baton is released — drop order is
-    // reverse-declaration and `_gp` is declared first.)
-    #[cfg(feature = "mutations")]
-    if let (Some(_), Some(last)) = (ro.as_ref(), st.last_written) {
+    Ok(())
+}
+
+/// The planted mistake that negates the newest V row of a replayed decode.
+#[cfg(feature = "mutations")]
+fn plant_negated_row(
+    cx: &DecodeCx<'_, '_>,
+    planned: bool,
+    last_written: Option<usize>,
+    v_fmt: DType,
+) -> AResult<()> {
+    let DecodeCx {
+        be,
+        c,
+        req,
+        bufs,
+        decode_start,
+        ..
+    } = *cx;
+    let SessionBufs { vbufs, .. } = bufs;
+    if let (true, Some(last)) = (planned, last_written) {
         if crate::mutation::negates_last_row(c, last > decode_start) {
             if v_fmt != DType::F16 {
                 return Err(anyhow!(
@@ -509,10 +546,11 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
                 .map_err(|e| anyhow!("{e}"))?;
         }
     }
-    // `GatedPlan::drop` acquires the `StepGate` baton before releasing the inner plan, so this
-    // explicit drop (as well as any `?` or unwind above) tears down the command buffer under the
-    // baton without double-acquiring it.
-    drop(ro);
+    Ok(())
+}
+
+/// The `prof.stages` report of one call.
+fn report_stages(prof: bool, prof_dec: bool, prompt_len: usize, st: &DecodeState<'_>) {
     if prof {
         let ts = |d: std::time::Duration, n: usize| {
             if d.as_secs_f64() > 0.0 {
@@ -523,9 +561,9 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         };
         tracing::info!(
             "[cpu prof] prompt {} tok in {:.2}s ({:.1} tok/s) | decode {} tok in {:.2}s ({:.2} tok/s)",
-            prompt.len(),
+            prompt_len,
             st.prompt_t.as_secs_f64(),
-            ts(st.prompt_t, prompt.len()),
+            ts(st.prompt_t, prompt_len),
             st.decode_n,
             st.decode_t.as_secs_f64(),
             ts(st.decode_t, st.decode_n),
@@ -539,35 +577,6 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
             st.dec_exec.as_secs_f64() * 1e3 / st.decode_n as f64,
         );
     }
-    // Record what the KV cache now holds for the next turn's prefix diff, straight from the
-    // per-step `last_written` bookkeeping (`resident_after_gen`): exactly the tokens whose KV rows
-    // were actually written by a kept token. This excludes the final sampled token (pushed to
-    // `out` but never fed back), the `max_new == 0` un-fed frontier (the loop breaks before
-    // feeding it — recording it corrupted the next "session cache warming" turn), and any
-    // grammar-forced tokens queued past the frontier that a break left un-fed. On every run where
-    // the old `prompt ++ out[..out.len()-1]` was already correct this is byte-identical to it.
-    *cached = resident_after_gen(&st.cur, st.last_written);
-    check_act_reserve(&cx, &caps, max_ctx, e2b);
-    // Plan 14 Q's safe point: every forward of this call has drained (the replay tape was dropped
-    // under a gate above), so a paged MoE expert layer may be promoted into VRAM before the next
-    // call. The policy itself decides — room freed since load, confirmed by a second reading,
-    // never during a forward — and takes the request's step gate around the promotion.
-    crate::seam::promote_moe_expert_layer(be, moe_promotion, req);
-    let stats = GenStats {
-        // The tokens actually PREFILLED this call (the un-cached suffix) — the TTFT-honest count.
-        n_prompt: prompt.len() - start,
-        prompt_secs: st.prompt_t.as_secs_f64(),
-        n_gen: st.decode_n,
-        decode_secs: st.decode_t.as_secs_f64(),
-        n_cached: start,
-        // Only the callers that lower `max_new` to the context left know it was lowered.
-        ctx_full: false,
-        natural_stop: st.natural_stop,
-        grammar_stuck: st.grammar_stuck,
-        n_chained: st.chained_n,
-        decode_chain_allowed: st.chain_allowed,
-    };
-    Ok((st.out, stats))
 }
 
 /// Compare the activation reserve the context was sized with against the peak the backend saw.

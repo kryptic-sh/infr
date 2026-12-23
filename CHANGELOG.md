@@ -467,6 +467,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`HostPager::register` refuses another descriptor for a registered id.** It
+  replaced the old one, while a resident slot still held its bytes.
 - **A block read survives a thread the system refuses.** The streaming reader
   panicked; it now reads the pieces on the threads it has.
 - **A host paging arena that cannot be allocated is an error.** It aborted the

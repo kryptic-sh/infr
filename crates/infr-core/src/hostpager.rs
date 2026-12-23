@@ -26,6 +26,7 @@
 use crate::blockio::{BlockDesc, BlockIo};
 use crate::error::{Error, Result};
 use crate::pager::{BlockId, Insert, Pager, PagerStats, Resolution};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -239,7 +240,12 @@ impl HostPager {
     }
 
     /// Declare where one block's bytes live. Called once per block at load; a block must be
-    /// registered before it can be pinned.
+    /// registered before it can be pinned. Registering an id again with the same descriptor
+    /// changes nothing.
+    ///
+    /// # Errors
+    /// For a block larger than a slot, and for an id already registered with another descriptor:
+    /// a resident slot holds the bytes of the one it was filled from.
     pub fn register(&self, desc: BlockDesc) -> Result<()> {
         let n = desc.nbytes();
         if n > self.slot_bytes {
@@ -248,7 +254,18 @@ impl HostPager {
                 desc.id, self.slot_bytes
             )));
         }
-        self.lock().descs.insert(desc.id, desc);
+        match self.lock().descs.entry(desc.id) {
+            Entry::Vacant(v) => {
+                v.insert(desc);
+            }
+            Entry::Occupied(o) if *o.get() == desc => {}
+            Entry::Occupied(_) => {
+                return Err(Error::backend(format!(
+                    "host pager: block {} is already registered with other extents",
+                    desc.id
+                )));
+            }
+        }
         Ok(())
     }
 

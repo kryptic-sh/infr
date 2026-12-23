@@ -715,6 +715,19 @@ fn a_block_larger_than_the_slot_is_rejected_at_registration() {
     assert!(err.to_string().contains("slot stride is 16"), "{err}");
 }
 
+/// A slot holds the bytes of the descriptor it was filled from, so an id cannot come to mean other
+/// bytes. Registering what is already there changes nothing.
+#[test]
+fn registering_an_id_again_needs_the_same_descriptor() {
+    let io = Arc::new(FakeIo::new());
+    let p = HostPager::new(2, 16, io).expect("host pager");
+    p.register(desc(1, 16)).expect("register");
+    p.register(desc(1, 16)).expect("the same descriptor again");
+    let err = p.register(desc(1, 8)).expect_err("another descriptor");
+    assert!(err.to_string().contains("already registered"), "{err}");
+    assert_eq!(p.block_bytes(1), Some(16));
+}
+
 #[test]
 fn new_rejects_overflowing_arena_size_and_slot_counts_past_u32_max() {
     let io = Arc::new(FakeIo::new());

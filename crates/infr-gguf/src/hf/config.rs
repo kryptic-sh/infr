@@ -6,10 +6,8 @@
 //! (`conversion/qwen.py`'s `Qwen2Model` and `Qwen3Model`, `conversion/lfm3.py`'s `LFM3Model`) for
 //! anything it adds, and `gguf-py`'s `TensorNameMap` for the tensor names.
 
-use infr_core::{
-    error::{Error, Result},
-    loader::{MetaValue, Metadata},
-};
+use crate::{Error, Result};
+use infr_core::loader::{MetaValue, Metadata};
 use serde_json::Value;
 
 /// The GGUF name of the output head (`lm_head.weight`).
@@ -51,13 +49,15 @@ impl Arch {
             .and_then(Value::as_array)
             .and_then(|a| a.first())
             .and_then(Value::as_str)
-            .ok_or_else(|| Error::Loader("config.json: no architectures[0] class name".into()))?;
+            .ok_or_else(|| {
+                Error::malformed("config.json: no architectures[0] class name".into())
+            })?;
         ARCHES
             .iter()
             .find(|(name, _)| *name == class)
             .map(|&(_, arch)| arch)
             .ok_or_else(|| {
-                Error::Unsupported(format!(
+                Error::unsupported(format!(
                     "config.json: architecture {class} is not supported for safetensors loading \
                      (supported: {})",
                     ARCHES
@@ -90,7 +90,7 @@ impl Arch {
         match cfg.get("tie_word_embeddings") {
             None | Some(Value::Null) => Ok(default),
             Some(Value::Bool(b)) => Ok(*b),
-            Some(v) => Err(Error::Loader(format!(
+            Some(v) => Err(Error::malformed(format!(
                 "config.json: tie_word_embeddings = {v} is not a bool"
             ))),
         }
@@ -100,7 +100,7 @@ impl Arch {
     /// naming a tensor this mapping does not know (which the converter would refuse too).
     pub(super) fn tensor_name(self, name: &str) -> Result<Option<String>> {
         let unknown =
-            || Error::Unsupported(format!("safetensors: no GGUF name for tensor '{name}'"));
+            || Error::unsupported(format!("safetensors: no GGUF name for tensor '{name}'"));
         let mapped = match (self, name) {
             (_, "model.embed_tokens.weight") => TOKEN_EMBD.to_string(),
             (Self::Qwen2 | Self::Qwen3, "model.norm.weight") => "output_norm.weight".to_string(),
@@ -163,7 +163,7 @@ impl Arch {
     pub(super) fn gguf_shape(self, name: &str, mut shape: Vec<usize>) -> Result<Vec<usize>> {
         if self == Self::Lfm3 && name.ends_with(".shortconv.conv.weight") {
             if shape.len() != 3 || shape[1] != 1 {
-                return Err(Error::Loader(format!(
+                return Err(Error::malformed(format!(
                     "safetensors: {name} has shape {:?}, not [channels, 1, width]",
                     shape.iter().rev().collect::<Vec<_>>()
                 )));
@@ -182,10 +182,10 @@ pub(super) fn field<'a>(cfg: &'a Value, keys: &[&str]) -> Option<&'a Value> {
 
 pub(super) fn required_u64(cfg: &Value, keys: &[&str]) -> Result<u64> {
     field(cfg, keys)
-        .ok_or_else(|| Error::Loader(format!("config.json: {} is missing", keys[0])))?
+        .ok_or_else(|| Error::malformed(format!("config.json: {} is missing", keys[0])))?
         .as_u64()
         .ok_or_else(|| {
-            Error::Loader(format!(
+            Error::malformed(format!(
                 "config.json: {} is not an unsigned integer",
                 keys[0]
             ))
@@ -196,7 +196,7 @@ fn optional_u64(cfg: &Value, keys: &[&str]) -> Result<Option<u64>> {
     field(cfg, keys)
         .map(|v| {
             v.as_u64().ok_or_else(|| {
-                Error::Loader(format!(
+                Error::malformed(format!(
                     "config.json: {} is not an unsigned integer",
                     keys[0]
                 ))
@@ -210,10 +210,10 @@ fn optional_u64(cfg: &Value, keys: &[&str]) -> Result<Option<u64>> {
 pub(super) fn f32_key(v: &Value, key: &str) -> Result<MetaValue> {
     let x = v
         .as_f64()
-        .ok_or_else(|| Error::Loader(format!("config.json: {key} = {v} is not a number")))?;
+        .ok_or_else(|| Error::malformed(format!("config.json: {key} = {v} is not a number")))?;
     let f = x as f32;
     if !f.is_finite() {
-        return Err(Error::Loader(format!(
+        return Err(Error::malformed(format!(
             "config.json: {key} = {v} overflows f32"
         )));
     }
@@ -236,13 +236,13 @@ pub(super) fn metadata(arch: Arch, cfg: &Value) -> Result<Metadata> {
             // math: a file that sets them would run as something else here.
             if let Some(act) = cfg.get("hidden_act").and_then(Value::as_str) {
                 if act != "silu" {
-                    return Err(Error::Unsupported(format!(
+                    return Err(Error::unsupported(format!(
                         "config.json: {a} with hidden_act = {act:?} (only silu is supported)"
                     )));
                 }
             }
             if cfg.get("use_sliding_window").and_then(Value::as_bool) == Some(true) {
-                return Err(Error::Unsupported(format!(
+                return Err(Error::unsupported(format!(
                     "config.json: {a} with use_sliding_window = true is not supported"
                 )));
             }
@@ -321,12 +321,12 @@ fn rope(
     let param = |name: &str| params.and_then(|p| p.get(name)).filter(|v| !v.is_null());
     if let Some(p) = params {
         if !p.is_object() {
-            return Err(Error::Loader(format!(
+            return Err(Error::malformed(format!(
                 "config.json: rope_scaling = {p} is not an object"
             )));
         }
         if p.get("full_attention").is_some() || p.get("sliding_attention").is_some() {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "config.json: per-attention-type rope_parameters are not supported".into(),
             ));
         }
@@ -349,9 +349,9 @@ fn rope(
     let Some(ty) = param("rope_type").or_else(|| param("type")) else {
         return Ok(());
     };
-    let ty = ty
-        .as_str()
-        .ok_or_else(|| Error::Loader(format!("config.json: rope_type = {ty} is not a string")))?;
+    let ty = ty.as_str().ok_or_else(|| {
+        Error::malformed(format!("config.json: rope_type = {ty} is not a string"))
+    })?;
     let factor = param("factor");
     match (ty, factor) {
         ("default", _) => {}
@@ -372,7 +372,7 @@ fn rope(
                 .or_else(|| field(cfg, &["original_max_position_embeddings"]))
                 .and_then(Value::as_u64)
                 .ok_or_else(|| {
-                    Error::Loader(
+                    Error::malformed(
                         "config.json: yarn rope_scaling needs original_max_position_embeddings"
                             .into(),
                     )
@@ -383,7 +383,7 @@ fn rope(
             );
             if let Some(v) = param("truncate") {
                 let b = v.as_bool().ok_or_else(|| {
-                    Error::Loader(format!(
+                    Error::malformed(format!(
                         "config.json: rope_scaling.truncate = {v} is not a bool"
                     ))
                 })?;
@@ -406,12 +406,12 @@ fn rope(
             }
         }
         (ty @ ("linear" | "yarn"), None) => {
-            return Err(Error::Loader(format!(
+            return Err(Error::malformed(format!(
                 "config.json: {ty} rope scaling has no factor"
             )))
         }
         (other, _) => {
-            return Err(Error::Unsupported(format!(
+            return Err(Error::unsupported(format!(
                 "config.json: rope scaling type {other:?} is not supported for safetensors \
                  loading (supported: linear and yarn)"
             )))

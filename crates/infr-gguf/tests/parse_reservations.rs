@@ -5,8 +5,7 @@
 //! never refuses requests (returning null would abort instead of failing an assertion); while
 //! armed it records the largest single allocation request.
 
-use infr_core::error::Error;
-use infr_gguf::Gguf;
+use infr_gguf::{Error, Gguf};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::io::Write;
@@ -159,8 +158,8 @@ fn header_counts_do_not_amplify_reservations() {
         ("large string array", arr_file.path(), arr_hdr.len()),
     ] {
         let (res, peak) = measure_peak(|| Gguf::open(path).map(|_| ()));
-        let Err(Error::Loader(msg)) = res else {
-            panic!("{label}: expected Error::Loader, got {res:?}");
+        let Err(Error::Malformed { what: msg, .. }) = res else {
+            panic!("{label}: expected Error::Malformed, got {res:?}");
         };
         // Pin that the parse actually reached element 0 (past header checks and `with_capacity`),
         // failing inside `Reader::ensure` on the `u64::MAX` string length rather than short-

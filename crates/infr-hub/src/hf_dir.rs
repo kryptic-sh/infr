@@ -80,10 +80,7 @@ fn weight_files(dir: &Path) -> Result<Vec<String>> {
 fn index_file_names(reader: impl Read, cap: u64) -> std::result::Result<BTreeSet<String>, String> {
     read_index_files(reader, cap)
         .map(|by_file| by_file.into_keys().collect())
-        .map_err(|e| match e {
-            Error::Loader(msg) => msg,
-            other => other.to_string(),
-        })
+        .map_err(|e| e.to_string())
 }
 
 /// The refusal of a shard index larger than `cap` bytes.

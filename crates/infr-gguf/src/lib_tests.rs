@@ -242,7 +242,7 @@ fn the_file_range_reads_what_the_mapping_reads() {
 
 // ── malformed / truncated header hardening ────────────────────────────────
 
-/// A bogus near-`usize::MAX` string length prefix must surface as `Error::Loader`,
+/// A bogus near-`usize::MAX` string length prefix must surface as `Error::Malformed`,
 /// never overflow `pos + n` (debug panic / release wrap → slice panic).
 #[test]
 fn oversized_string_length_errors() {
@@ -255,13 +255,13 @@ fn oversized_string_length_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     assert!(
-        matches!(err, Err(Error::Loader(_))),
-        "oversized string length should be Error::Loader, got {err:?}"
+        matches!(err, Err(Error::Malformed { .. })),
+        "oversized string length should be Error::Malformed, got {err:?}"
     );
 }
 
-/// `general.alignment == 0` must be rejected, not cause a div-by-zero panic in
-/// `pos.div_ceil(alignment)`.
+/// `general.alignment == 0` must be rejected: there is no multiple of zero to round the data
+/// region's start up to.
 #[test]
 fn zero_alignment_errors() {
     let mut b: Vec<u8> = Vec::new();
@@ -275,8 +275,8 @@ fn zero_alignment_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     assert!(
-        matches!(err, Err(Error::Loader(_))),
-        "zero alignment should be Error::Loader, got {err:?}"
+        matches!(err, Err(Error::Malformed { .. })),
+        "zero alignment should be Error::Malformed, got {err:?}"
     );
 }
 
@@ -294,13 +294,13 @@ fn non_pow2_alignment_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     assert!(
-        matches!(err, Err(Error::Loader(_))),
-        "non-pow2 alignment should be Error::Loader, got {err:?}"
+        matches!(err, Err(Error::Malformed { .. })),
+        "non-pow2 alignment should be Error::Malformed, got {err:?}"
     );
 }
 
 /// A `UINT32` power-of-two alignment above `MAX_ALIGNMENT` (such as `1 << 31`, 2 GiB) passes
-/// the type and lower-bound checks, and must be rejected with an `Error::Loader` naming the
+/// the type and lower-bound checks, and must be rejected with an `Error::Malformed` naming the
 /// value and the cap.
 #[test]
 fn oversized_alignment_errors() {
@@ -314,8 +314,8 @@ fn oversized_alignment_errors() {
     push_u32(&mut b, 1u32 << 31); // power of two, above MAX_ALIGNMENT
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
-    let Err(Error::Loader(msg)) = err else {
-        panic!("oversized alignment should be Error::Loader, got {err:?}");
+    let Err(Error::Malformed { what: msg, .. }) = err else {
+        panic!("oversized alignment should be Error::Malformed, got {err:?}");
     };
     assert!(msg.contains(&(1u32 << 31).to_string()), "{msg}");
     assert!(msg.contains(&MAX_ALIGNMENT.to_string()), "{msg}");
@@ -445,7 +445,7 @@ fn the_array_budget_spans_the_whole_file() {
     assert!(matches!(first, MetaValue::Arr(v) if v.len() == 3));
     assert_eq!(r.remaining_array_elements, 2);
     let err = r.read_meta_value(9);
-    let Err(Error::Loader(msg)) = err else {
+    let Err(Error::Malformed { what: msg, .. }) = err else {
         panic!("second 3-element array should exceed remaining budget of 2, got {err:?}");
     };
     assert!(msg.contains("budget of 2") && !msg.contains("EOF"), "{msg}");
@@ -518,7 +518,7 @@ fn an_unsupported_ggml_type_error_names_the_tensor() {
     let b = build_with_tensors(&[("blk.0.mystery.weight", &[4], 43, 0)], 16);
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
-    let Err(Error::Unsupported(msg)) = err else {
+    let Err(Error::Unsupported { what: msg, .. }) = err else {
         panic!("unsupported ggml type should be Error::Unsupported, got {err:?}");
     };
     assert!(
@@ -546,8 +546,8 @@ fn oversized_n_dims_errors() {
     push_u64(&mut b, 0); // offset
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
-    let Err(Error::Loader(msg)) = err else {
-        panic!("n_dims > 4 should be Error::Loader, got {err:?}");
+    let Err(Error::Malformed { what: msg, .. }) = err else {
+        panic!("n_dims > 4 should be Error::Malformed, got {err:?}");
     };
     assert!(msg.contains("tensor0") && msg.contains('5'), "{msg}");
 }
@@ -600,8 +600,8 @@ fn duplicate_tensor_name_errors() {
     b.extend_from_slice(&[0u8; 64]);
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
-    let Err(Error::Loader(msg)) = err else {
-        panic!("duplicate tensor name should be Error::Loader, got {err:?}");
+    let Err(Error::Malformed { what: msg, .. }) = err else {
+        panic!("duplicate tensor name should be Error::Malformed, got {err:?}");
     };
     assert!(msg.contains("tensor0"), "{msg}");
     assert!(msg.contains("duplicate"), "{msg}");
@@ -646,12 +646,12 @@ fn build_with_alignment(
     b
 }
 
-/// Open `bytes` as a GGUF and return the `Error::Loader` message it must fail with.
+/// Open `bytes` as a GGUF and return the `Error::Malformed` message it must fail with.
 fn open_error(bytes: &[u8]) -> String {
     let tmp = write_temp_gguf(bytes);
     match Gguf::open(tmp.path()).map(|_| ()) {
-        Err(Error::Loader(msg)) => msg,
-        other => panic!("expected Error::Loader, got {other:?}"),
+        Err(Error::Malformed { what: msg, .. }) => msg,
+        other => panic!("expected Error::Malformed, got {other:?}"),
     }
 }
 
@@ -711,8 +711,8 @@ fn a_legacy_group_128_q2_0_file_is_refused_with_a_hint() {
     );
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
-    let Err(Error::Loader(msg)) = err else {
-        panic!("legacy group-128 Q2_0 file should be Error::Loader, got {err:?}");
+    let Err(Error::Unsupported { what: msg, .. }) = err else {
+        panic!("legacy group-128 Q2_0 file should be Error::Unsupported, got {err:?}");
     };
     assert!(msg.contains("'n'"), "{msg}");
     assert!(msg.contains("offset 544, expected 576"), "{msg}");
@@ -738,8 +738,8 @@ fn a_tensor_at_the_wrong_offset_is_refused() {
         );
         let tmp = write_temp_gguf(&b);
         let err = Gguf::open(tmp.path()).map(|_| ());
-        let Err(Error::Loader(msg)) = err else {
-            panic!("misplaced tensor should be Error::Loader, got {err:?}");
+        let Err(Error::Malformed { what: msg, .. }) = err else {
+            panic!("misplaced tensor should be Error::Malformed, got {err:?}");
         };
         let want = format!("offset {}, expected {first_len}", first_len + 32);
         assert!(msg.contains("'b'") && msg.contains(&want), "{msg}");
@@ -754,8 +754,8 @@ fn tensors_out_of_header_order_are_refused() {
     let b = build_with_tensors(&[("a", &[4], GGML_F32, 32), ("b", &[4], GGML_F32, 0)], 64);
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
-    let Err(Error::Loader(msg)) = err else {
-        panic!("out-of-order tensors should be Error::Loader, got {err:?}");
+    let Err(Error::Malformed { what: msg, .. }) = err else {
+        panic!("out-of-order tensors should be Error::Malformed, got {err:?}");
     };
     assert!(
         msg.contains("'a'") && msg.contains("offset 32, expected 0"),
@@ -853,7 +853,11 @@ fn a_legacy_q2_0_file_ending_in_q2_0_gets_the_hint() {
         &[("n", &[4], GGML_F32, 0), ("w", &[Q2_0_ROW], GGML_Q2_0, 32)],
         32 + 544,
     );
-    let msg = open_error(&b);
+    let tmp = write_temp_gguf(&b);
+    let err = Gguf::open(tmp.path()).map(|_| ());
+    let Err(Error::Unsupported { what: msg, .. }) = err else {
+        panic!("legacy group-128 Q2_0 file should be Error::Unsupported, got {err:?}");
+    };
     assert!(
         msg.contains("'w'") && msg.contains("end of the file"),
         "{msg}"
@@ -881,8 +885,8 @@ fn a_tensor_past_the_end_of_the_file_is_refused() {
     let b = build_with_tensors(&[("a", &[4], GGML_F32, 0), ("b", &[8], GGML_F32, 32)], 48);
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
-    let Err(Error::Loader(msg)) = err else {
-        panic!("truncated file should be Error::Loader, got {err:?}");
+    let Err(Error::Malformed { what: msg, .. }) = err else {
+        panic!("truncated file should be Error::Malformed, got {err:?}");
     };
     assert!(
         msg.contains("'b'") && msg.contains("end of the file"),
@@ -926,7 +930,7 @@ fn huge_kv_count_errors_gracefully() {
 /// level costs the file only 12 bytes (u32 elem_type + u64 count), so a small crafted
 /// file nests tens of thousands deep and overflows the stack — a SIGSEGV/abort the
 /// caller cannot catch, and reachable from "open this downloaded model". The depth
-/// ceiling must turn that into a plain `Error::Loader`.
+/// ceiling must turn that into a plain `Error::Malformed`.
 #[test]
 fn deeply_nested_metadata_array_errors() {
     let mut b: Vec<u8> = Vec::new();
@@ -949,11 +953,11 @@ fn deeply_nested_metadata_array_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     match err {
-        Err(Error::Loader(msg)) => assert!(
+        Err(Error::Malformed { what: msg, .. }) => assert!(
             msg.contains("nesting"),
             "should fail on the depth guard, not incidentally on EOF: {msg}"
         ),
-        other => panic!("deeply nested array should be Error::Loader, got {other:?}"),
+        other => panic!("deeply nested array should be Error::Malformed, got {other:?}"),
     }
 }
 
@@ -996,8 +1000,8 @@ fn tensor_byte_count_overflow_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     assert!(
-        matches!(err, Err(Error::Loader(_))),
-        "overflowing F32 byte count should be Error::Loader, got {err:?}"
+        matches!(err, Err(Error::Malformed { .. })),
+        "overflowing F32 byte count should be Error::Malformed, got {err:?}"
     );
 }
 
@@ -1040,13 +1044,13 @@ fn misaligned_quant_numel_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     match err {
-        Err(Error::Loader(msg)) => {
+        Err(Error::Malformed { what: msg, .. }) => {
             assert!(
                 msg.contains("tensor0") && msg.contains("256"),
                 "error should name the tensor and its block size: {msg}"
             );
         }
-        other => panic!("misaligned quant numel should be Error::Loader, got {other:?}"),
+        other => panic!("misaligned quant numel should be Error::Malformed, got {other:?}"),
     }
 }
 
@@ -1102,11 +1106,11 @@ fn misaligned_i2s_numel_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     match err {
-        Err(Error::Loader(msg)) => assert!(
+        Err(Error::Malformed { what: msg, .. }) => assert!(
             msg.contains("tensor0") && msg.contains("i2_s"),
             "error should name the tensor and the i2_s packing: {msg}"
         ),
-        other => panic!("misaligned i2_s numel should be Error::Loader, got {other:?}"),
+        other => panic!("misaligned i2_s numel should be Error::Malformed, got {other:?}"),
     }
 }
 
@@ -1120,11 +1124,11 @@ fn partial_group_i2s_numel_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     match err {
-        Err(Error::Loader(msg)) => assert!(
+        Err(Error::Malformed { what: msg, .. }) => assert!(
             msg.contains("tensor0") && msg.contains("i2_s"),
             "error should name the tensor and the i2_s packing: {msg}"
         ),
-        other => panic!("partial-group i2_s numel should be Error::Loader, got {other:?}"),
+        other => panic!("partial-group i2_s numel should be Error::Malformed, got {other:?}"),
     }
 
     // One whole group still opens and dequantises to its full length.
@@ -1148,11 +1152,11 @@ fn misaligned_tensor_offset_errors() {
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
     match err {
-        Err(Error::Loader(msg)) => assert!(
+        Err(Error::Malformed { what: msg, .. }) => assert!(
             msg.contains("tensor0") && msg.contains("offset 2"),
             "error should name the tensor and its offset: {msg}"
         ),
-        other => panic!("misaligned tensor offset should be Error::Loader, got {other:?}"),
+        other => panic!("misaligned tensor offset should be Error::Malformed, got {other:?}"),
     }
 }
 
@@ -1306,10 +1310,11 @@ fn shard_list(g: &Gguf) -> Vec<(&Path, u64)> {
         .collect()
 }
 
+/// Open `path` and return the whole message of the `Error::Malformed` it must fail with.
 fn open_err(path: &Path) -> String {
     match Gguf::open(path).map(|_| ()) {
-        Err(Error::Loader(msg)) => msg,
-        other => panic!("expected an Error::Loader, got {other:?}"),
+        Err(e @ Error::Malformed { .. }) => e.to_string(),
+        other => panic!("expected an Error::Malformed, got {other:?}"),
     }
 }
 
@@ -1551,11 +1556,10 @@ fn the_weight_watch_covers_every_shard() {
 fn a_missing_shard_errors_by_name() {
     let (_dir, paths) = two_shard_fixture();
     std::fs::remove_file(&paths[1]).expect("remove shard 2");
-    let msg = open_err(&paths[0]);
-    assert!(
-        msg.contains("m-Q4_K_M-00002-of-00002.gguf") && msg.contains("shard 2 of 2"),
-        "{msg}"
-    );
+    let err = Gguf::open(&paths[0]).map(drop).expect_err("no shard 2");
+    assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    let msg = err.to_string();
+    assert!(msg.contains("m-Q4_K_M-00002-of-00002.gguf"), "{msg}");
 }
 
 /// A shard whose `split.no` disagrees with the position its filename claims means the files
@@ -1571,7 +1575,7 @@ fn a_shard_no_disagreeing_with_its_filename_errors() {
     assert!(
         msg.contains("m-Q4_K_M-00002-of-00002.gguf")
             && msg.contains(KEY_SPLIT_NO)
-            && msg.contains("shard 2 of 2"),
+            && msg.contains(&format!("declares {KEY_SPLIT_NO} = 2 (shard 3)")),
         "{msg}"
     );
 }
@@ -1606,8 +1610,7 @@ fn a_split_count_mismatch_between_shards_errors() {
     let msg = open_err(&paths[0]);
     assert!(
         msg.contains("m-Q4_K_M-00002-of-00002.gguf")
-            && msg.contains(KEY_SPLIT_COUNT)
-            && msg.contains('5'),
+            && msg.contains(&format!("declares {KEY_SPLIT_COUNT} = 5 but")),
         "{msg}"
     );
 }
@@ -1623,7 +1626,8 @@ fn a_filename_total_disagreeing_with_split_count_errors() {
     ]);
     let msg = open_err(&paths[0]);
     assert!(
-        msg.contains("m-Q4_K_M-00001-of-00002.gguf") && msg.contains('7'),
+        msg.contains("m-Q4_K_M-00001-of-00002.gguf")
+            && msg.contains(&format!("declares {KEY_SPLIT_COUNT} = 7")),
         "{msg}"
     );
 }
@@ -1651,7 +1655,7 @@ fn a_tensor_total_disagreeing_with_split_tensors_count_errors() {
     ]);
     let msg = open_err(&paths[0]);
     assert!(
-        msg.contains(KEY_SPLIT_TENSORS_COUNT) && msg.contains('4') && msg.contains('3'),
+        msg.contains("hold 3 tensors") && msg.contains(&format!("{KEY_SPLIT_TENSORS_COUNT} = 4")),
         "{msg}"
     );
 }

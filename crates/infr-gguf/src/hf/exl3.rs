@@ -17,12 +17,8 @@
 //! file does not name is refused at open, never guessed.
 
 use super::config::Arch;
-use crate::{safetensors::StTensor, ShardParts};
-use infr_core::{
-    error::{Error, Result},
-    loader::TensorInfo,
-    tensor::DType,
-};
+use crate::{safetensors::StTensor, Error, Result, ShardParts};
+use infr_core::{loader::TensorInfo, tensor::DType};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -136,7 +132,9 @@ pub(super) struct Collector {
 /// checked. A `quantization_config` of another method is not this module's: it returns `false`,
 /// and the stored tensors are refused by name as before.
 pub(super) fn declared(cfg: &Value) -> Result<bool> {
-    let bad = |what: String| Error::Loader(format!("config.json: quantization_config {what}"));
+    let text = |what: String| format!("config.json: quantization_config {what}");
+    let bad = |what: String| Error::malformed(text(what));
+    let unread = |what: String| Error::unsupported(text(what));
     let Some(q) = cfg.get("quantization_config").filter(|v| !v.is_null()) else {
         return Ok(false);
     };
@@ -148,22 +146,16 @@ pub(super) fn declared(cfg: &Value) -> Result<bool> {
         _ => return Ok(false),
     }
     if let Some(k) = q.keys().find(|k| !CONFIG_KEYS.contains(&k.as_str())) {
-        return Err(Error::Unsupported(
-            bad(format!(
-                "has the key {k:?}, which this reader does not know"
-            ))
-            .to_string(),
-        ));
+        return Err(unread(format!(
+            "has the key {k:?}, which this reader does not know"
+        )));
     }
     match q.get("version").and_then(Value::as_str) {
         Some(SUPPORTED_VERSION) => {}
         other => {
-            return Err(Error::Unsupported(
-                bad(format!(
-                    "version is {other:?}, but only EXL3 version {SUPPORTED_VERSION:?} is read"
-                ))
-                .to_string(),
-            ))
+            return Err(unread(format!(
+                "version is {other:?}, but only EXL3 version {SUPPORTED_VERSION:?} is read"
+            )))
         }
     }
     // Targets only: a head may be stored unquantized (`head_bits` 16), and each tensor's own `K`,
@@ -214,7 +206,7 @@ impl Collector {
             return Ok(Some(t));
         };
         if !self.declared {
-            return Err(Error::Unsupported(format!(
+            return Err(Error::unsupported(format!(
                 "safetensors: tensor '{}' is an EXL3 tensor, but config.json has no \
                  quantization_config with quant_method \"{QUANT_METHOD}\"",
                 t.name
@@ -230,7 +222,7 @@ impl Collector {
             Suffix::Scale => &mut group.scale,
         };
         if slot.is_some() {
-            return Err(Error::Loader(format!(
+            return Err(Error::malformed(format!(
                 "safetensors: tensor '{}' is stored twice",
                 t.name
             )));
@@ -253,7 +245,7 @@ impl Collector {
             return Ok(weights);
         }
         if self.groups.is_empty() {
-            return Err(Error::Loader(
+            return Err(Error::malformed(
                 "config.json declares an EXL3 quantization_config, but no tensor in the \
                  directory is an EXL3 linear (no .trellis)"
                     .into(),
@@ -263,12 +255,12 @@ impl Collector {
             let weight_name = arch
                 .tensor_name(&format!("{stem}.weight"))?
                 .ok_or_else(|| {
-                    Error::Unsupported(format!(
+                    Error::unsupported(format!(
                         "safetensors: EXL3 linear '{stem}' is a weight the converter drops"
                     ))
                 })?;
             if self.seen.contains_key(&format!("{stem}.bias")) {
-                return Err(Error::Unsupported(format!(
+                return Err(Error::unsupported(format!(
                     "EXL3 linear '{stem}' has a bias ('{stem}.bias'), which is not read yet: \
                      the EXL3 linear takes none until execution is implemented"
                 )));
@@ -288,7 +280,10 @@ impl Collector {
             };
             // Each tensor goes into the shard it is stored in, under its GGUF name.
             let mut add = |part: &Part, name: String, dtype: DType, shape: Vec<usize>| {
-                parts[part.0].tensors.push(TensorInfo {
+                let shard = parts
+                    .get_mut(part.0)
+                    .expect("a tensor's shard is the index of the part it was read into");
+                shard.tensors.push(TensorInfo {
                     name,
                     shape,
                     dtype,
@@ -322,8 +317,9 @@ impl Collector {
         weights: &BTreeMap<String, Exl3Weight>,
         arch: Arch,
     ) -> Result<()> {
-        let bad =
-            |what: String| Error::Loader(format!("{QUANTIZATION_CONFIG}: tensor_storage {what}"));
+        let bad = |what: String| {
+            Error::malformed(format!("{QUANTIZATION_CONFIG}: tensor_storage {what}"))
+        };
         let modules = storage
             .get("tensor_storage")
             .and_then(Value::as_object)
@@ -357,7 +353,7 @@ impl Collector {
                     exl3_modules.insert(module, bits);
                 }
                 Some(other) => {
-                    return Err(Error::Unsupported(format!(
+                    return Err(Error::unsupported(format!(
                         "{QUANTIZATION_CONFIG}: module '{module}' has quant_format {other:?}, \
                          which is not read"
                     )))
@@ -456,7 +452,7 @@ struct Linear<'a> {
 
 /// Validate one linear's stored tensors.
 fn linear<'a>(stem: &str, g: &'a Group, parts: &[ShardParts]) -> Result<Linear<'a>> {
-    let bad = |what: String| Error::Loader(format!("safetensors: EXL3 linear '{stem}': {what}"));
+    let bad = |what: String| Error::malformed(format!("safetensors: EXL3 linear '{stem}': {what}"));
     let (Some(trellis), Some(suh), Some(svh)) = (&g.trellis, &g.suh, &g.svh) else {
         let missing: Vec<&str> = [
             ("trellis", g.trellis.is_none()),
@@ -473,7 +469,7 @@ fn linear<'a>(stem: &str, g: &'a Group, parts: &[ShardParts]) -> Result<Linear<'
         )));
     };
     if let Some((_, t)) = &g.scale {
-        return Err(Error::Unsupported(format!(
+        return Err(Error::unsupported(format!(
             "safetensors: '{}' is a per-tensor scale, which ExLlamaV3 no longer writes and this \
              reader does not take",
             t.name
@@ -490,12 +486,14 @@ fn linear<'a>(stem: &str, g: &'a Group, parts: &[ShardParts]) -> Result<Linear<'
                 t.name, t.dtype, t.shape
             )));
         }
-        let p = &parts[*shard];
-        let at = p.data_region_start + t.begin;
+        let p = parts
+            .get(*shard)
+            .expect("a tensor's shard is the index of the part it was read into");
         let value = p
-            .mmap
-            .get(at..at + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .data_region_start
+            .checked_add(t.begin)
+            .and_then(|at| p.mmap.get(at..)?.first_chunk())
+            .map(|&b| u32::from_le_bytes(b))
             .ok_or_else(|| bad(format!("marker '{}' is outside the file", t.name)))?;
         if value != expect {
             return Err(bad(format!(
@@ -503,7 +501,7 @@ fn linear<'a>(stem: &str, g: &'a Group, parts: &[ShardParts]) -> Result<Linear<'
                 t.name
             )));
         }
-        return Err(Error::Unsupported(format!(
+        return Err(Error::unsupported(format!(
             "safetensors: EXL3 linear '{stem}' uses the {codebook} codebook, which is not \
              implemented (only the default 3inst codebook is read)"
         )));
@@ -518,7 +516,7 @@ fn linear<'a>(stem: &str, g: &'a Group, parts: &[ShardParts]) -> Result<Linear<'
     };
     if words % TILE != 0 {
         let k = words as f64 / TILE as f64;
-        return Err(Error::Unsupported(format!(
+        return Err(Error::unsupported(format!(
             "safetensors: EXL3 linear '{stem}' has {k} bits per weight ({words} words per \
              tile), a half-integer width, which is not implemented (whole widths {}..={} only)",
             BITS.start(),

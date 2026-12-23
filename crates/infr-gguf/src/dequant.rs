@@ -1,7 +1,7 @@
 //! Pure dequantization kernels — DType + bytes → f32. No GGUF parsing, no weight loading.
 //! They live in `infr-gguf`, below `infr-llama`, so that `infr-cpu` can use them without
 //! depending on `infr-llama`, which depends on it.
-use anyhow::{bail, Result};
+use crate::{Error, Result};
 use infr_core::decode_spec::block_layout;
 
 mod affine;
@@ -21,7 +21,11 @@ pub use ternary::I2S_GROUP_ELEMS;
 /// host-side dequant entry point.
 ///
 /// `bytes` must be whole elements or blocks of `dtype` (for I2S: empty, or whole code groups and
-/// the trailing scale); any other length is refused.
+/// the trailing scale).
+///
+/// # Errors
+/// [`Error::Malformed`] for any other length, [`Error::Unsupported`] for a dtype with no host
+/// decoder.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> {
     use infr_core::DType::*;
@@ -81,21 +85,27 @@ pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> 
             } else {
                 let lane = I2S_GROUP_ELEMS / 4;
                 if bytes.len() <= 4 || !(bytes.len() - 4).is_multiple_of(lane) {
-                    bail!(
+                    return Err(malformed(format_args!(
                         "I2S slice of {} bytes is malformed (expected 0 or 4 + a positive \
                          multiple of {lane} bytes)",
                         bytes.len()
-                    );
+                    )));
                 }
                 dequant_codebook(I2S, bytes)
             }
         }
         d if is_codebook_quant(d) => dequant_codebook(d, bytes),
-        infr_core::DType::Exl3 => bail!(
-            "EXL3 trellis tiles have no per-row dequant (`infr_gguf::exl3` decodes a whole \
-             matrix)"
-        ),
-        other => bail!("unsupported dtype {other:?} (host dequant wants F16/F32/BF16/quant)"),
+        infr_core::DType::Exl3 => {
+            return Err(unsupported(format_args!(
+                "EXL3 trellis tiles have no per-row dequant (`infr_gguf::exl3` decodes a whole \
+                 matrix)"
+            )))
+        }
+        other => {
+            return Err(unsupported(format_args!(
+                "dtype {other:?} (host dequant wants F16/F32/BF16/quant)"
+            )))
+        }
     })
 }
 
@@ -106,9 +116,27 @@ pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> 
 #[inline]
 fn check_whole(dtype: infr_core::DType, len: usize, unit: usize, units: &str) -> Result<()> {
     if !len.is_multiple_of(unit) {
-        bail!("{dtype:?} slice of {len} bytes is not whole {unit}-byte {units}");
+        return Err(malformed(format_args!(
+            "{dtype:?} slice of {len} bytes is not whole {unit}-byte {units}"
+        )));
     }
     Ok(())
+}
+
+// The errors of the dequant paths are built out of line: built in place, the construction changes
+// how the compiler lays out the block loops.
+#[cfg_attr(feature = "profile", infr_prof::skip)]
+#[cold]
+#[inline(never)]
+fn malformed(what: std::fmt::Arguments<'_>) -> Error {
+    Error::malformed(what.to_string())
+}
+
+#[cfg_attr(feature = "profile", infr_prof::skip)]
+#[cold]
+#[inline(never)]
+fn unsupported(what: std::fmt::Arguments<'_>) -> Error {
+    Error::unsupported(what.to_string())
 }
 
 /// f32 → f16, saturating to ±65504 (f16 max) instead of overflowing to ±inf. Preserves NaN. Used
@@ -122,6 +150,14 @@ pub fn f32_to_f16_sat(x: f32) -> half::f16 {
     } else {
         half::f16::from_f32(x.clamp(-F16_MAX, F16_MAX))
     }
+}
+
+/// The first `N` bytes of `b`, which the caller has cut to that length: a fixed-width field.
+// per-call leaf, too small to probe (see docs/perf/playbook.md)
+#[cfg_attr(feature = "profile", infr_prof::skip)]
+#[inline(always)]
+fn field<const N: usize>(b: &[u8]) -> [u8; N] {
+    *b.first_chunk().expect("cut to the field's width")
 }
 
 // per-call leaf, too small to probe (see docs/perf/playbook.md)

@@ -3,8 +3,8 @@
 //! `rope_freqs` tensor that carries the full-attention layers' partial rope.
 
 use super::config::{f32_key, field, required_u64};
+use crate::{Error, Result};
 use infr_core::{
-    error::{Error, Result},
     loader::{MetaValue, TensorInfo},
     DType,
 };
@@ -34,9 +34,9 @@ fn layers(cfg: &Value, block_count: u64) -> Result<Vec<Layer>> {
     let types = cfg
         .get("layer_types")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Loader("config.json: lfm3 needs a layer_types list".into()))?;
+        .ok_or_else(|| Error::malformed("config.json: lfm3 needs a layer_types list".into()))?;
     if types.len() as u64 != block_count {
-        return Err(Error::Loader(format!(
+        return Err(Error::malformed(format!(
             "config.json: layer_types has {} entries for {block_count} layers",
             types.len()
         )));
@@ -47,7 +47,7 @@ fn layers(cfg: &Value, block_count: u64) -> Result<Vec<Layer>> {
             Some("conv") => Ok(Layer::Conv),
             Some("full_attention") => Ok(Layer::Full),
             Some("sliding_attention") => Ok(Layer::Sliding),
-            _ => Err(Error::Unsupported(format!(
+            _ => Err(Error::unsupported(format!(
                 "config.json: lfm3 layer type {t} is not supported"
             ))),
         })
@@ -57,17 +57,17 @@ fn layers(cfg: &Value, block_count: u64) -> Result<Vec<Layer>> {
 /// `rope_parameters[kind]`, an object or absent.
 fn rope_params<'a>(cfg: &'a Value, kind: &str) -> Result<Option<&'a Value>> {
     let params = field(cfg, &["rope_parameters"]).ok_or_else(|| {
-        Error::Loader("config.json: lfm3 needs rope_parameters per attention type".into())
+        Error::malformed("config.json: lfm3 needs rope_parameters per attention type".into())
     })?;
     if !params.is_object() {
-        return Err(Error::Loader(format!(
+        return Err(Error::malformed(format!(
             "config.json: rope_parameters = {params} is not an object"
         )));
     }
     match params.get(kind).filter(|v| !v.is_null()) {
         None => Ok(None),
         Some(p) if p.is_object() => Ok(Some(p)),
-        Some(p) => Err(Error::Loader(format!(
+        Some(p) => Err(Error::malformed(format!(
             "config.json: rope_parameters.{kind} = {p} is not an object"
         ))),
     }
@@ -82,7 +82,7 @@ fn check_rope_type(p: &Value, kind: &str, allowed: &[&str]) -> Result<()> {
     {
         None => "default",
         Some(v) => v.as_str().ok_or_else(|| {
-            Error::Loader(format!(
+            Error::malformed(format!(
                 "config.json: lfm3 {kind} rope_type = {v} is not a string"
             ))
         })?,
@@ -90,7 +90,7 @@ fn check_rope_type(p: &Value, kind: &str, allowed: &[&str]) -> Result<()> {
     if allowed.contains(&ty) {
         return Ok(());
     }
-    Err(Error::Unsupported(format!(
+    Err(Error::unsupported(format!(
         "config.json: lfm3 {kind} rope type {ty:?} is not supported (supported: {})",
         allowed.join(", ")
     )))
@@ -109,8 +109,9 @@ pub(super) fn metadata(
     )?;
     let layers = layers(cfg, block_count)?;
     let kv = required_u64(cfg, &["num_key_value_heads", "n_kv_heads"])?;
-    let kv = i64::try_from(kv)
-        .map_err(|_| Error::Loader(format!("config.json: num_key_value_heads = {kv} overflows")))?;
+    let kv = i64::try_from(kv).map_err(|_| {
+        Error::malformed(format!("config.json: num_key_value_heads = {kv} overflows"))
+    })?;
     // `set_gguf_parameters`: the KV head count per layer, 0 on a conv layer, which is how the
     // GGUF tells the two kinds apart.
     put(
@@ -148,14 +149,14 @@ pub(super) fn metadata(
     // ([`built_tensors`]), which is all `proportional` rope is. The converter writes no scaling
     // keys for either type, so any other type is refused rather than run unscaled.
     let full = rope_params(cfg, "full_attention")?.ok_or_else(|| {
-        Error::Loader("config.json: lfm3 needs rope_parameters.full_attention".into())
+        Error::malformed("config.json: lfm3 needs rope_parameters.full_attention".into())
     })?;
     check_rope_type(full, "full_attention", &["default", "proportional"])?;
     let theta = full
         .get("rope_theta")
         .filter(|v| !v.is_null())
         .ok_or_else(|| {
-            Error::Loader("config.json: rope_parameters.full_attention has no rope_theta".into())
+            Error::malformed("config.json: rope_parameters.full_attention has no rope_theta".into())
         })?;
     put(&k("rope.freq_base"), f32_key(theta, "rope_theta")?);
     // The sliding layers rotate every pair: the converter has no key for a partial or scaled
@@ -167,7 +168,7 @@ pub(super) fn metadata(
             .filter(|v| !v.is_null())
         {
             if f.as_f64() != Some(1.0) {
-                return Err(Error::Unsupported(format!(
+                return Err(Error::unsupported(format!(
                     "config.json: lfm3 sliding_attention partial_rotary_factor = {f} is not \
                      supported"
                 )));
@@ -186,12 +187,12 @@ pub(super) fn metadata(
 pub(super) fn built_tensors(cfg: &Value) -> Result<Vec<(TensorInfo, Arc<[u8]>)>> {
     let head_dim = required_u64(cfg, &["head_dim"])?;
     let full = rope_params(cfg, "full_attention")?.ok_or_else(|| {
-        Error::Loader("config.json: lfm3 needs rope_parameters.full_attention".into())
+        Error::malformed("config.json: lfm3 needs rope_parameters.full_attention".into())
     })?;
     let partial = match full.get("partial_rotary_factor").filter(|v| !v.is_null()) {
         None => 1.0,
         Some(v) => v.as_f64().ok_or_else(|| {
-            Error::Loader(format!(
+            Error::malformed(format!(
                 "config.json: partial_rotary_factor = {v} is not a number"
             ))
         })?,
@@ -200,7 +201,7 @@ pub(super) fn built_tensors(cfg: &Value) -> Result<Vec<(TensorInfo, Arc<[u8]>)>>
     // `int(partial * head_dim) // 2` in f64, as Python computes it.
     let rotated = (partial * head_dim as f64).trunc();
     if !(partial > 0.0 && partial <= 1.0) || rotated < 2.0 {
-        return Err(Error::Loader(format!(
+        return Err(Error::malformed(format!(
             "config.json: partial_rotary_factor = {partial} rotates no pair of a {head_dim}-wide \
              head"
         )));
@@ -209,7 +210,9 @@ pub(super) fn built_tensors(cfg: &Value) -> Result<Vec<(TensorInfo, Arc<[u8]>)>>
     let pairs_usize = usize::try_from(pairs)
         .ok()
         .filter(|_| pairs <= MAX_PAIRS)
-        .ok_or_else(|| Error::Loader(format!("config.json: head_dim = {head_dim} is too large")))?;
+        .ok_or_else(|| {
+            Error::malformed(format!("config.json: head_dim = {head_dim} is too large"))
+        })?;
     let bytes: Vec<u8> = (0..pairs)
         .map(|i| if i < rotated { 1.0f32 } else { UNROTATED })
         .flat_map(f32::to_le_bytes)

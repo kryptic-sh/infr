@@ -11,6 +11,7 @@
 //!   llama.cpp PR #24423's `conversion/diffusion_gemma.py` (tensor names / keys)
 
 pub mod dequant;
+mod error;
 pub mod exl3;
 mod file;
 mod hf;
@@ -24,6 +25,7 @@ mod tensor_bytes;
 pub use tensor_bytes::TensorBytes;
 pub mod watch;
 
+pub use error::{Error, Result};
 pub use layout::{block_layout, ggml_type_of, nbytes};
 
 use file::map_file;
@@ -43,7 +45,6 @@ use split::{KEY_SPLIT_NO, KEY_SPLIT_TENSORS_COUNT};
 
 use infr_core::{
     blockio::{FileStamp, ShardHandle},
-    error::{Error, Result},
     loader::{Metadata, TensorInfo},
     WeightSource,
 };
@@ -167,7 +168,17 @@ impl Gguf {
     /// and metadata are presented under the GGUF names llama.cpp's converter would give them, so
     /// everything downstream reads it as it reads a GGUF. Only unquantised weights (F32, F16, BF16)
     /// of the architectures the `hf` module maps are read; anything else is refused by name.
+    ///
+    /// # Errors
+    /// [`Error::Io`] when a file cannot be read, [`Error::Malformed`] when one breaks its format or
+    /// the files disagree, [`Error::Unsupported`] for what infr does not read, and
+    /// [`Error::Changed`] when a file moves while it is mapped. Each names the file or directory.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_unnamed(path).map_err(|e| e.at(path))
+    }
+
+    /// [`Self::open`], with the errors that name no file still naming none.
+    fn open_unnamed(path: &Path) -> Result<Self> {
         if path.is_dir() {
             return hf::open_dir(path);
         }
@@ -188,22 +199,22 @@ impl Gguf {
     pub(crate) fn with_built(mut self, built: Vec<(TensorInfo, Arc<[u8]>)>) -> Result<Self> {
         for (mut info, bytes) in built {
             if self.tensors.iter().any(|t| t.name == info.name) {
-                return Err(Error::Loader(format!(
+                return Err(Error::malformed(format!(
                     "a built tensor '{}' would shadow one of the same name",
                     info.name
                 )));
             }
             let numel = checked_numel(&info.shape).ok_or_else(|| {
-                Error::Loader(format!("built tensor '{}' shape overflows", info.name))
+                Error::malformed(format!("built tensor '{}' shape overflows", info.name))
             })?;
             let want = checked_tensor_nbytes(info.dtype, numel).ok_or_else(|| {
-                Error::Loader(format!(
+                Error::malformed(format!(
                     "built tensor '{}' of {:?} {:?} has no byte count",
                     info.name, info.dtype, info.shape
                 ))
             })?;
             if bytes.len() != want || info.nbytes != bytes.len() {
-                return Err(Error::Loader(format!(
+                return Err(Error::malformed(format!(
                     "built tensor '{}' holds {} bytes, not the {} its {:?} {:?} takes",
                     info.name,
                     bytes.len(),
@@ -267,10 +278,14 @@ impl Gguf {
     ///
     /// A tensor the loader built (a Hugging Face directory's converter transform) is in no file
     /// and is refused by name: its bytes come from [`Self::tensor_bytes_arc`] only.
+    ///
+    /// # Errors
+    /// [`Error::NoTensor`] for a name the model has no tensor under, [`Error::Unsupported`] for a
+    /// built tensor, [`Error::Malformed`] for a range outside its file.
     pub fn tensor_file_range(&self, name: &str) -> Result<(u64, usize)> {
         match self.resolve(name)? {
             Located::Mapped { shard, off, len } => Ok((shard.file_base + off as u64, len)),
-            Located::Built(_) => Err(Error::Loader(format!(
+            Located::Built(_) => Err(Error::unsupported(format!(
                 "tensor '{name}' was built at load and is in no file"
             ))),
         }
@@ -310,7 +325,10 @@ impl Gguf {
             .tensors
             .iter()
             .find(|t| t.name == name)
-            .ok_or_else(|| Error::Loader(format!("tensor not found: '{name}'")))?;
+            .ok_or_else(|| Error::NoTensor {
+                path: None,
+                name: name.to_owned(),
+            })?;
         // `shards` is ordered by `file_base` and each covers its whole file, so the shard holding
         // an offset is the last one starting at or before it. A single-file model has one shard at
         // base 0, so this is always index 0 and the arithmetic below is the identity it used to be.
@@ -319,16 +337,16 @@ impl Gguf {
             .partition_point(|s| s.file_base <= info.offset)
             .saturating_sub(1);
         let shard = &self.shards[idx];
+        let bad = |what: String| Error::malformed(what).at(&shard.path);
         let off = usize::try_from(info.offset - shard.file_base)
-            .map_err(|_| Error::Loader(format!("tensor '{name}' offset overflows usize")))?;
+            .map_err(|_| bad(format!("tensor '{name}' offset overflows usize")))?;
         let end = off
             .checked_add(info.nbytes)
-            .ok_or_else(|| Error::Loader(format!("tensor '{name}' byte range overflows usize")))?;
+            .ok_or_else(|| bad(format!("tensor '{name}' byte range overflows usize")))?;
         if end > shard.mmap.len() {
-            return Err(Error::Loader(format!(
-                "tensor '{name}' byte range {off}..{end} exceeds the {} bytes of {}",
-                shard.mmap.len(),
-                shard.path.display()
+            return Err(bad(format!(
+                "tensor '{name}' byte range {off}..{end} exceeds the {} bytes of the file",
+                shard.mmap.len()
             )));
         }
         Ok(Located::Mapped {
@@ -369,7 +387,7 @@ impl WeightSource for Gguf {
     ///
     /// The slice lifetime is tied to `&self` (i.e. the `Gguf` struct keeps
     /// every shard's `Mmap` alive).
-    fn tensor_bytes(&self, name: &str) -> Result<&[u8]> {
+    fn tensor_bytes(&self, name: &str) -> infr_core::Result<&[u8]> {
         Ok(match self.resolve(name)? {
             Located::Mapped { shard, off, len } => &shard.mmap[off..off + len],
             Located::Built(bytes) => bytes,

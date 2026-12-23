@@ -25,8 +25,8 @@ infr-plat.workspace = true
 memmap2.workspace = true
 serde_json.workspace = true
 half.workspace = true
-anyhow.workspace = true
 serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 infr-plat = { workspace = true, features = ["test-support"] }

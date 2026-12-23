@@ -17,10 +17,8 @@ use super::{
     },
     read_json, read_optional_bytes,
 };
-use infr_core::{
-    error::{Error, Result},
-    loader::{MetaValue, Metadata},
-};
+use crate::{Error, Result};
+use infr_core::loader::{MetaValue, Metadata};
 use serde_json::Value;
 use std::path::Path;
 
@@ -56,8 +54,14 @@ const SPECIAL: [(&str, &str); 7] = [
     ("mask", "tokenizer.ggml.mask_token_id"),
 ];
 
+/// A `tokenizer.json` that is not what the format says.
 fn bad(what: impl std::fmt::Display) -> Error {
-    Error::Loader(format!("tokenizer.json: {what}"))
+    Error::malformed(format!("tokenizer.json: {what}"))
+}
+
+/// A well-formed `tokenizer.json` of a kind infr does not read.
+fn unread(what: impl std::fmt::Display) -> Error {
+    Error::unsupported(format!("tokenizer.json: {what}"))
 }
 
 /// The `tokenizer.ggml.pre` name `arch`'s `tokenizer.json` must match, after checking that it
@@ -72,19 +76,19 @@ fn pre_tokenizer(arch: Arch, tok: &Value) -> Result<&'static str> {
     };
     let model = &tok["model"];
     if model["type"] != "BPE" || model["byte_fallback"] == true {
-        return Err(bad(format!(
+        return Err(unread(format!(
             "{a} expects a byte-level BPE model without byte fallback"
         )));
     }
     if model["ignore_merges"].as_bool().unwrap_or(false) != ignore_merges {
-        return Err(bad(format!(
+        return Err(unread(format!(
             "{a} expects ignore_merges = {ignore_merges}, as llama.cpp's `{pre_name}` pre-type \
              tokenizes"
         )));
     }
     let normalizer = &tok["normalizer"];
     if !(normalizer.is_null() || normalizer["type"] == "NFC") {
-        return Err(bad(format!("{a}: unexpected normalizer {normalizer}")));
+        return Err(unread(format!("{a}: unexpected normalizer {normalizer}")));
     }
     let pre = &tok["pre_tokenizer"];
     let steps = pre["pretokenizers"].as_array().map(Vec::as_slice);
@@ -98,13 +102,13 @@ fn pre_tokenizer(arch: Arch, tok: &Value) -> Result<&'static str> {
                 && byte_level["use_regex"] == false
                 && byte_level["add_prefix_space"] == false);
     if !ok {
-        return Err(bad(format!(
+        return Err(unread(format!(
             "{a}: the pre-tokenizer is not the split + byte-level sequence llama.cpp's \
              `{pre_name}` pre-type implements: {pre}"
         )));
     }
     if tok["decoder"]["type"] != "ByteLevel" {
-        return Err(bad(format!("{a} expects a ByteLevel decoder")));
+        return Err(unread(format!("{a} expects a ByteLevel decoder")));
     }
     Ok(pre_name)
 }
@@ -119,7 +123,7 @@ pub(super) fn metadata(
     md: &mut Metadata,
 ) -> Result<()> {
     let tok = read_json(dir, TOKENIZER)?
-        .ok_or_else(|| Error::Loader(format!("{}: no tokenizer.json", dir.display())))?;
+        .ok_or_else(|| Error::malformed("no tokenizer.json".into()).at(dir))?;
     let mut tcfg = read_json(dir, TOKENIZER_CONFIG)?.unwrap_or(Value::Null);
     // `SpecialVocab`: a config with no BOS (or EOS) text takes its CLS (or SEP) text instead.
     if let Value::Object(o) = &mut tcfg {
@@ -166,7 +170,7 @@ pub(super) fn metadata(
             add_eos = Some(false);
         }
         p => {
-            return Err(bad(format!(
+            return Err(unread(format!(
                 "post_processor {} is not supported",
                 p["type"]
             )))
@@ -267,16 +271,13 @@ fn chat_template(dir: &Path, tcfg: &Value) -> Result<Option<String>> {
                     .is_some_and(|x| x.eq_ignore_ascii_case("jinja"))
             });
         if named {
-            return Err(Error::Unsupported(format!(
-                "{}: named additional chat templates are not supported yet",
-                extra.display()
-            )));
+            return Err(Error::unsupported(
+                "named additional chat templates are not supported yet".into(),
+            )
+            .at(&extra));
         }
         let template = String::from_utf8(bytes).map_err(|e| {
-            Error::Loader(format!(
-                "{}: not valid UTF-8: {e}",
-                dir.join(CHAT_TEMPLATE_JINJA).display()
-            ))
+            Error::malformed(format!("not valid UTF-8: {e}")).at(&dir.join(CHAT_TEMPLATE_JINJA))
         })?;
         return Ok(Some(template));
     }
@@ -287,10 +288,10 @@ fn chat_template(dir: &Path, tcfg: &Value) -> Result<Option<String>> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) => Ok(Some(s)),
-        Value::Array(_) => Err(Error::Unsupported(format!(
+        Value::Array(_) => Err(Error::unsupported(format!(
             "{source}: a list of named chat templates is not supported yet"
         ))),
-        other => Err(Error::Loader(format!(
+        other => Err(Error::malformed(format!(
             "{source}: chat_template = {other} is neither a string nor a list"
         ))),
     }
@@ -328,7 +329,7 @@ fn vocab(
         // supported vocabularies; anything else would need the real round trip, so it is refused.
         let identity = a["normalized"] == true || text.bytes().all(|b| b.is_ascii_graphic());
         if !identity {
-            return Err(bad(format!(
+            return Err(unread(format!(
                 "added token {id} ({text:?}) needs a tokenizer round trip to name it, which is \
                  not supported"
             )));
@@ -346,7 +347,7 @@ fn vocab(
     // making us build that many placeholder strings.
     if let Some(declared) = cfg.get("vocab_size").filter(|v| !v.is_null()) {
         if declared.as_u64() != Some(embd_rows as u64) {
-            return Err(Error::Loader(format!(
+            return Err(Error::malformed(format!(
                 "config.json: vocab_size = {declared}, but the token embedding has {embd_rows} \
                  rows"
             )));

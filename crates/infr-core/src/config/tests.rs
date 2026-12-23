@@ -83,7 +83,7 @@ fn default_config_matches_documented_defaults() {
     // cpu, serve.
     assert_eq!(d.kernels.cpu.max_spins, 1 << 15);
     assert!(d.kernels.cpu.spinpool);
-    assert_eq!(d.kernels.cpu.repack_mb, 4096);
+    assert_eq!(d.kernels.cpu.repack_mib, 4096);
     assert!(!d.kernels.cpu.reference);
     // RM: the Metal `MTLBinaryArchive` pipeline cache is ON by default, for the same reason — a
     // launch should not re-run the driver's AIR → ISA back end for every kernel. Env-key-less too.
@@ -286,15 +286,15 @@ fn bad_value_is_an_error_not_a_silent_default() {
 fn mib_and_size_string_spellings() {
     // Mib: trimmed, then `u64` — so a float, a negative and an empty value are all refused.
     for raw in ["", "1.5", "-1"] {
-        let err = try_env_layer(&[("INFR_KV_OVERFLOW_VRAM_MB", raw)])
+        let err = try_env_layer(&[("INFR_KV_OVERFLOW_VRAM_MIB", raw)])
             .expect_err("a non-integer MiB count must be refused");
         let text = err.to_string();
-        assert!(text.contains("INFR_KV_OVERFLOW_VRAM_MB"), "{text}");
+        assert!(text.contains("INFR_KV_OVERFLOW_VRAM_MIB"), "{text}");
         assert!(text.contains(&format!("{raw:?}")), "{text}");
     }
     // …and the accepted spelling, whitespace and all, reaches the field in MiB.
-    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_KV_OVERFLOW_VRAM_MB", "  512  ")])]);
-    assert_eq!(cfg.kv.overflow_vram_mb, Some(512));
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_KV_OVERFLOW_VRAM_MIB", "  512  ")])]);
+    assert_eq!(cfg.kv.overflow_vram_mib, Some(512));
 
     // Size: `1GiB` is NOT the shared grammar's spelling (`1g` is) — it is refused, not read as a
     // `1`-byte ring.
@@ -347,24 +347,24 @@ fn zero_and_suffixed_numbers_are_refused_where_they_mean_nothing() {
     assert!(try_env_layer(&[("INFR_UBATCH", "abc")]).is_err());
 }
 
-/// `INFR_ACT_RECYCLE_MB` is a MiB count where `0` is a real value (the cache off); anything that
+/// `INFR_ACT_RECYCLE_MIB` is a MiB count where `0` is a real value (the cache off); anything that
 /// is not a whole number is refused, naming the variable and the value.
 #[test]
 fn the_activation_recycle_budget_reads_zero_as_off_and_refuses_garbage() {
-    let default = Config::default().kernels.vulkan.act_recycle_mb;
+    let default = Config::default().kernels.vulkan.act_recycle_mib;
     assert_eq!(default, 64);
     for (raw, want) in [("0", 0), (" 16 ", 16)] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_ACT_RECYCLE_MB", raw)])]);
+        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_ACT_RECYCLE_MIB", raw)])]);
         assert_eq!(
-            cfg.kernels.vulkan.act_recycle_mb, want,
-            "INFR_ACT_RECYCLE_MB={raw:?}"
+            cfg.kernels.vulkan.act_recycle_mib, want,
+            "INFR_ACT_RECYCLE_MIB={raw:?}"
         );
     }
     for raw in ["", "1.5", "-1", "banana"] {
-        let err = try_env_layer(&[("INFR_ACT_RECYCLE_MB", raw)])
+        let err = try_env_layer(&[("INFR_ACT_RECYCLE_MIB", raw)])
             .expect_err("a malformed MiB count must be refused");
         let text = err.to_string();
-        assert!(text.contains("INFR_ACT_RECYCLE_MB"), "{text}");
+        assert!(text.contains("INFR_ACT_RECYCLE_MIB"), "{text}");
         assert!(text.contains(&format!("{raw:?}")), "{text}");
     }
 }
@@ -1541,8 +1541,8 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// escape hatch.
     const S2: &[&str] = &[
         "INFR_KV_OVERFLOW",
-        "INFR_KV_OVERFLOW_RESERVE_MB",
-        "INFR_KV_OVERFLOW_VRAM_MB",
+        "INFR_KV_OVERFLOW_RESERVE_MIB",
+        "INFR_KV_OVERFLOW_VRAM_MIB",
         "INFR_FUSE_ADD",
         "INFR_PAGER_RING",
     ];
@@ -1557,7 +1557,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_CPU_PREFILL_ROWS",
         "INFR_CPU_PREFILL_SPAN_TOKENS",
         "INFR_CPU_PREFILL_TOKENS",
-        "INFR_CPU_REPACK_MB",
+        "INFR_CPU_REPACK_MIB",
         "INFR_CPU_MAX_SPINS",
         "INFR_MOE_COUNTS_DEBUG",
         "INFR_MOE_COUNTS_DUMP",
@@ -1618,7 +1618,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// from `Config` now, and the rest of the pager plumbing landed in S6; and the
     /// whole recorder/adapter/gemm hot-path tier, which is S5b.
     const S5A: &[&str] = &[
-        "INFR_ACT_RECYCLE_MB",
+        "INFR_ACT_RECYCLE_MIB",
         "INFR_DEBUG_COOPMAT",
         "INFR_DEV",
         "INFR_FORCE_WAVE64",
@@ -2000,6 +2000,26 @@ fn removed_host_transport_spellings_are_not_read() {
             ("INFR_EP_HOST", "1"),
         ],
         &[],
+    );
+}
+
+/// The settings that held MiB under an `_mb` name.
+/// Turns red if an alias for one of them reappears.
+#[test]
+fn removed_mb_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_KV_OVERFLOW_VRAM_MB", "1"),
+            ("INFR_KV_OVERFLOW_RESERVE_MB", "1"),
+            ("INFR_ACT_RECYCLE_MB", "1"),
+            ("INFR_CPU_REPACK_MB", "1"),
+        ],
+        &[
+            ("kv.overflow_vram_mb", "512"),
+            ("kv.overflow_reserve_mb", "128"),
+            ("kernels.vulkan.act_recycle_mb", "128"),
+            ("kernels.cpu.repack_mb", "128"),
+        ],
     );
 }
 

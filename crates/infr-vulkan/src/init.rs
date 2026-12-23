@@ -517,7 +517,7 @@ impl VulkanBackend {
         );
 
         // The held-buffer cache's budget, in bytes (`recycle.rs`).
-        let act_recycle_bytes = vkcfg.act_recycle_mb.saturating_mul(1 << 20);
+        let act_recycle_bytes = vkcfg.act_recycle_mib.saturating_mul(1 << 20);
 
         // ── on-disk pipeline cache (see `pcache.rs`) ───────────────────────────
         cleanup.pcache = crate::pcache::PcachePersist::new(&props, vkcfg.pipeline_cache_disk);

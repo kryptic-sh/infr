@@ -531,7 +531,7 @@ fn the_forks_check_prices_their_spill_from_the_room_after_the_release() {
 /// Arming the spill changes no window the re-clamp serves: for an auto-sized session, every
 /// room where the re-clamp without `kv.overflow` serves a window (in the session's formats or
 /// in q8_0) gives the same window and formats with it, on a resident and on a streamed session,
-/// over every `paging.layer_major` setting, with and without `kv.overflow_reserve_mb`; where
+/// over every `paging.layer_major` setting, with and without `kv.overflow_reserve_mib`; where
 /// it refuses, the armed one spills the minimum or refuses. Rooms from below the minimum's
 /// need to past the window's.
 #[test]
@@ -547,7 +547,7 @@ fn arming_the_spill_serves_the_windows_it_served() {
                 let config = |overflow: bool| {
                     let mut ec = EngineConfig::default();
                     ec.kv.overflow = overflow;
-                    ec.kv.overflow_reserve_mb = margin;
+                    ec.kv.overflow_reserve_mib = margin;
                     ec.device.ubatch = Some(ub);
                     ec.device.ubatch_specified = true;
                     ec.paging.layer_major = layer_major;
@@ -809,7 +809,7 @@ fn kv_spill_split_divides_the_cache_it_prices() {
     );
 }
 
-/// The diagnostic cap (`kv.overflow_vram_mb`) is part of the split as it is of the allocation:
+/// The diagnostic cap (`kv.overflow_vram_mib`) is part of the split as it is of the allocation:
 /// on a device with room for the whole cache, the split keeps in device memory exactly the
 /// buffers whose requested bytes, added in allocation order, stay within the cap (one that
 /// would pass it goes to system RAM and a smaller one after it can still fit), priced at what
@@ -858,7 +858,7 @@ fn kv_spill_split_keeps_to_the_cap() {
 /// The spill reserve's terms at known values, on gemma-3-12b at 8192 tokens and a 512-row
 /// chunk: the layer-major stream is 16 chunks of 512 rows of 3840 f32s (125 829 120 bytes)
 /// where placement prices one — streamed unless `paging.layer_major` is off, resident only when
-/// it is forced on — the generic driver's reserve, the margin `kv.overflow_reserve_mb` in
+/// it is forced on — the generic driver's reserve, the margin `kv.overflow_reserve_mib` in
 /// bytes, and the total their sum with the activation reserve: dropping any term from the
 /// total, or pricing one where placement does not, fails.
 #[test]
@@ -879,7 +879,7 @@ fn kv_spill_reserve_is_its_terms() {
     ] {
         let mut ec = EngineConfig::default();
         ec.paging.layer_major = layer_major;
-        ec.kv.overflow_reserve_mb = margin;
+        ec.kv.overflow_reserve_mib = margin;
         let case = format!("layer_major {layer_major:?}, margin {margin:?}, streamed {streamed}");
         let terms = super::kv_spill_reserve_terms(&cfg, &ec, ctx, ub, streamed, driver);
         assert_eq!(

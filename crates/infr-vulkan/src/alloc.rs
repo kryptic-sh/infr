@@ -1083,7 +1083,7 @@ impl VulkanBackend {
                 // propagating — the whole point of overflow mode is to degrade to host, never to
                 // hard-error.
                 //
-                // `INFR_KV_OVERFLOW_VRAM_MB` (diagnostic) additionally caps CUMULATIVE KV-in-VRAM
+                // `INFR_KV_OVERFLOW_VRAM_MIB` (diagnostic) additionally caps CUMULATIVE KV-in-VRAM
                 // bytes: it forces a partial (or, at 0, whole-host) spill on a model that would
                 // otherwise fit entirely, so the mix path is exercisable on small models and the
                 // whole-host case is reproducible apples-to-apples for benchmarking. It gates ONLY

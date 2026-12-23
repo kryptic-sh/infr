@@ -28,7 +28,7 @@ pub struct VramInfo {
     pub configured_limit: Option<u64>,
     /// Device memory this backend holds that nothing uses, which [`available`](Self::available)
     /// counts as room but the allocation guard counts as in use: the activation buffers held for
-    /// reuse (`recycle.rs`, up to `kernels.vulkan.act_recycle_mb`) and, on a device that reports
+    /// reuse (`recycle.rs`, up to `kernels.vulkan.act_recycle_mib`) and, on a device that reports
     /// a live budget, the pool's empty device-local blocks (each memory type's last block, and
     /// those `memory.retain_mib` keeps). Both are still allocated; the guard gives them back only
     /// when an allocation needs them (held buffers come back to the device only with the blocks

@@ -18,7 +18,7 @@ What happens today (`alloc_scratch` and `ScratchPool` in
   set across layers, so what is left to share is inside a layer.
 - Op-internal scratch is pooled by (tag, bytes), so layers already share it.
 - The recycler (`recycle.rs`) catches both as they are dropped: by exact size,
-  up to `kernels.vulkan.act_recycle_mb` in all, and never an activation of
+  up to `kernels.vulkan.act_recycle_mib` in all, and never an activation of
   `memory.act_pool_max_mib` or more.
 - The expert cache gets what is left after the weights, the KV cache, the
   staging, `dense_act_reserve_at` and the post-KV reserve (`moe_expert_budget`).

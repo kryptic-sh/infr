@@ -745,7 +745,7 @@ fn spill_logits(
 /// window, the spill prompt prefilled in several chunks and a few tokens decoded, the last
 /// prompt token's logits and the decoded tokens compared bit for bit against the same run with
 /// the cache resident. The spilled layers read every row of the prompt from system RAM. Spilled
-/// once by `kv.overflow_vram_mb` capping the cache's device memory at half of it, on a device
+/// once by `kv.overflow_vram_mib` capping the cache's device memory at half of it, on a device
 /// with room for all of it, and once by the room itself ([`B12_ROOM`]), through the placement
 /// and reserve the spill tests check. Not on a unified-memory device, where nothing spills.
 #[test]
@@ -840,7 +840,7 @@ fn spilled_kv_gives_the_logits_of_a_resident_one() {
             u64::MAX,
             Box::new(move |c: &mut EngineConfig| {
                 c.kv.overflow = true;
-                c.kv.overflow_vram_mb = Some(half_mib);
+                c.kv.overflow_vram_mib = Some(half_mib);
             }),
         ),
         (
@@ -1358,11 +1358,11 @@ fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
         let mut cfg = overflow_cfg(limit, Some(want), None);
         // This case is the whole cache in system RAM, as the test above says. The room a
         // small-heap device's reserves leave can now hold a buffer or two, so pin the
-        // diagnostic cap at 0 (`kv.overflow_vram_mb`) and keep the cache off the device.
+        // diagnostic cap at 0 (`kv.overflow_vram_mib`) and keep the cache off the device.
         std::sync::Arc::get_mut(&mut cfg)
             .expect("a fresh config")
             .kv
-            .overflow_vram_mb = Some(0);
+            .overflow_vram_mib = Some(0);
         let model = SeamModel::load_with(&path, None, cfg).expect("model load");
         let ran = spilled_run(&model, |m| m.vulkan_session(want))?;
         ensure(ran.ctx == want, || {

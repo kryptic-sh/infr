@@ -14,6 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
   Vulkan like any other model. A caller that needs the architecture reads
   `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
+- **Settings that hold MiB are named `_mib`.** Same values; no old name is kept:
+  `kv.overflow_vram_mb`, `kv.overflow_reserve_mb`,
+  `kernels.vulkan.act_recycle_mb` and `kernels.cpu.repack_mb` end in `_mib`, and
+  so do their variables (`INFR_KV_OVERFLOW_VRAM_MIB`,
+  `INFR_KV_OVERFLOW_RESERVE_MIB`, `INFR_ACT_RECYCLE_MIB`,
+  `INFR_CPU_REPACK_MIB`).
 - **Every boolean `INFR_*` variable reads one grammar.** Unset leaves the
   setting alone; an empty value, `0`, `false`, `off` and `no` are off; `1`,
   `true`, `on` and `yes` are on (ASCII case ignored); any other value is refused

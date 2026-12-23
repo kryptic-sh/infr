@@ -69,13 +69,13 @@ pub(crate) const KV_SPILL: SpillNouns<'static> = SpillNouns {
 };
 
 /// Diagnostic cap (in MiB) on CUMULATIVE KV bytes the VRAM-first spill will place in device-local
-/// VRAM before spilling the rest to host: `INFR_KV_OVERFLOW_VRAM_MB`. Unset ⇒ no cap (spill only
+/// VRAM before spilling the rest to host: `INFR_KV_OVERFLOW_VRAM_MIB`. Unset ⇒ no cap (spill only
 /// when VRAM is genuinely full). `0` ⇒ nothing resident (whole-host, the slice-1 case). Its ONLY
 /// purpose is to make the partial-spill mix and the whole-host case reproducible on models that
 /// would otherwise fit entirely — for tests and apples-to-apples benchmarking. Gates KV placement
 /// alone, never the real VRAM guard. Ignored when `INFR_KV_OVERFLOW` is off.
 ///
-/// Carried on the `Config` in MiB (`kv.overflow_vram_mb`); the byte conversion is this accessor's.
+/// Carried on the `Config` in MiB (`kv.overflow_vram_mib`); the byte conversion is this accessor's.
 ///
 /// KEEP (reviewed 2026-08-01; that report was folded into docs/backlog.md and deleted, so the
 /// reasoning lives here rather than behind a citation). One read site, and a YAGNI sweep flagged it
@@ -84,7 +84,7 @@ pub(crate) const KV_SPILL: SpillNouns<'static> = SpillNouns {
 /// where the model would otherwise fit — i.e. what lets a placement bug be re-created on a machine
 /// that is not the one that hit it. The feature it serves is opt-in either way.
 pub fn kv_overflow_vram_cap(cfg: &infr_core::config::Config) -> Option<u64> {
-    infr_core::budget::mib_bytes(cfg.kv.overflow_vram_mb)
+    infr_core::budget::mib_bytes(cfg.kv.overflow_vram_mib)
 }
 
 /// `INFR_KV_OVERFLOW`'s placement rule for one KV buffer of `bytes`: it goes to device memory when

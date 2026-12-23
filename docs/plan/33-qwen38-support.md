@@ -67,7 +67,7 @@ Qwen3.5-4B's, with exactly two differences:
   is inline; the 27B ships MTP as a separate file (see below);
 - the 27B has `output.weight` — it does not tie its LM head, and the `untied_lm`
   check in `seam/runner.rs` already detects the untied case, and
-  `seam/runner/weight_order.rs` loads it.
+  `seam/runner/weight_order/model_wide.rs` loads it.
 
 The metadata-key sets differ only by `qwen35.nextn_predict_layers` and
 provenance/imatrix keys. So this classifies as **"only metadata differs"** under

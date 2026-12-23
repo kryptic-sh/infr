@@ -72,10 +72,10 @@ must match what the converter wrote into the file.
 
 `crates/infr-llama/src/seam/weights.rs` holds the per-layer handle structs
 (`LayerW`, `FfnW`, …); the `upload_*` functions in
-`crates/infr-llama/src/seam/runner/weight_order.rs` are what actually upload
-each block, each beside its `declare_*`. A new tensor means a handle field plus
-a site in both, gated on the config flag from step 3 — not an unconditional
-load, which breaks every other family.
+`crates/infr-llama/src/seam/runner/weight_order.rs` and its modules are what
+actually upload each block, each beside its `declare_*`. A new tensor means a
+handle field plus a site in both, gated on the config flag from step 3 — not an
+unconditional load, which breaks every other family.
 
 ## 5. Build the graph (and, if needed, a new op)
 

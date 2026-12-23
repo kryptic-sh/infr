@@ -508,7 +508,7 @@ near-zero-probability experts.
   `moe_topk.comp` must select on the biased score and weight from the unbiased.
 - YaRN ramp precomputation at load.
 - A new `MixerW::Mla(MlaW { .. })` variant plus a third branch in each of the
-  three lockstep loops in the runner (`wload` and `wpush` in
+  three lockstep walks in the runner (`load_weights` and `declare_weights` in
   `runner/weight_order.rs`, emit in `runner/layer.rs`). The file's own comments
   say these MUST mirror; getting them out of step is silent corruption.
 

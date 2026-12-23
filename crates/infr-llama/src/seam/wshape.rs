@@ -54,7 +54,7 @@ pub(crate) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>
         }
         return None;
     }
-    let delta = c.qwen35 && !c.is_qwen35_attn_layer(l);
+    let delta = c.is_qwen35_delta_layer(l);
     let shortconv = c.is_shortconv_layer(l);
     let mla = c.deepseek2 && !c.deepseek4;
     // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, LFM's short

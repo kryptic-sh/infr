@@ -6036,8 +6036,8 @@ guessed):
 - **For a directory, the engine widens `.bias`, the short-convolution weight and
   every norm weight**: of what a directory can load today (qwen2, qwen3, lfm3),
   `wload` widens a bf16/f16 bias, a bf16 `shortconv.conv.weight` and every norm
-  weight (`NORM_WEIGHT_STEMS` in `seam/runner/weight_order.rs`) to f32, as the
-  converter writes them. (`wload` widens more for other files: any non-F32
+  weight (`NORM_WEIGHT_STEMS` in `seam/runner/weight_order/bytes.rs`) to f32, as
+  the converter writes them. (`wload` widens more for other files: any non-F32
   `ssm_conv1d` or `shortconv.conv` weight, and deepseek2's `attn_k_b` /
   `attn_v_b`, which it dequantizes.) The widened biases are checked on CPU only:
   the qwen2, qwen3 and lfm3 pair tests are bit-identical, and

@@ -1050,14 +1050,12 @@ pub(crate) fn generate_dense_backend_bound(
         // the room read is the one the split is priced from and the placement decides on, and no
         // release falls between the two readings `kv_committed` is taken over.
         let readings = memory.map(|memory| crate::seam::placement_room(memory, spill));
-        let (room, reclaimable) = (readings.map(|r| r.0), readings.map(|r| r.1));
         // The guard's room plus what the backend gives back before it refuses a KV buffer
         // (`DeviceMemory::reclaimable`): what `refuse_unallocatable_kv` may refuse against
         // without refusing a run the guard's release-and-retry admits, and the first of the two
         // readings `kv_committed` is taken over.
-        let placement_room = room.map(|r| r.saturating_add(reclaimable.unwrap_or(0)));
-        // The heap readings behind `room`, taken beside it after the release, where the KV span
-        // starts.
+        let placement_room = readings.map(|(room, reclaimable)| room.saturating_add(reclaimable));
+        // The heap readings beside `readings`, taken after the release, where the KV span starts.
         #[cfg(test)]
         let heaps_before_kv = fresh
             .as_ref()
@@ -1277,9 +1275,9 @@ pub(crate) fn generate_dense_backend_bound(
             #[cfg(test)]
             kv_committed,
             #[cfg(test)]
-            room_after_weights: room,
+            room_after_weights: readings.map(|(room, _)| room),
             #[cfg(test)]
-            reclaimable_after_weights: room.and(reclaimable),
+            reclaimable_after_weights: readings.map(|(_, reclaimable)| reclaimable),
             #[cfg(test)]
             staging_ring,
             #[cfg(test)]

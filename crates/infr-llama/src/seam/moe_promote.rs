@@ -72,7 +72,7 @@ impl MoePromotion {
             be.capabilities().unified_memory,
             memory.live_budget(),
             ec.paging.cache.is_some(),
-            Some(room_with_reclaimable(memory)),
+            room_with_reclaimable(memory),
         )
     }
 
@@ -82,13 +82,13 @@ impl MoePromotion {
         unified_memory: bool,
         live: bool,
         explicit_cache: bool,
-        baseline: Option<u64>,
+        baseline: u64,
     ) -> Option<Self> {
         if paged_layers == 0 || unified_memory || !live || explicit_cache {
             return None;
         }
         Some(Self {
-            baseline: baseline?,
+            baseline,
             retry_at: None,
         })
     }
@@ -110,19 +110,18 @@ impl MoePromotion {
 pub(super) fn plan_promotion(
     promo: &mut MoePromotion,
     now: std::time::Instant,
-    mut room: impl FnMut() -> Option<u64>,
-    act_peak: Option<u64>,
+    mut room: impl FnMut() -> u64,
+    act_peak: u64,
     layers: Vec<PagedMoeLayer>,
     mut sleep: impl FnMut(),
 ) -> Option<PagedMoeLayer> {
     if layers.is_empty() || !promo.may_ask(now) {
         return None;
     }
-    let act_peak = act_peak?;
     let banks: Vec<u64> = layers.iter().map(|l| l.bytes).collect();
     let baseline = promo.baseline;
     let picked = confirm_promotion(
-        || room().unwrap_or(baseline).saturating_sub(baseline),
+        || room().saturating_sub(baseline),
         |room| next_promotable(room, &banks, act_peak, MOE_PROMOTE_SLACK),
         &mut sleep,
     )?;
@@ -149,8 +148,8 @@ pub(crate) fn promote_moe_expert_layer(
     let Some(layer) = plan_promotion(
         promo,
         now,
-        || Some(room_with_reclaimable(memory)),
-        Some(memory.activation_peak()),
+        || room_with_reclaimable(memory),
+        memory.activation_peak(),
         memory.moe_paged_layers(),
         || std::thread::sleep(MOE_PROMOTE_CONFIRM),
     ) else {

@@ -503,9 +503,21 @@ impl MetalBackend {
             )?;
         }
 
-        // Write back Outputs (and mutated f32 Inputs, e.g. recurrent state) to their bound buffers;
-        // the in-place KV caches are already current. Shared predicate — `infr_core::exec::
-        // writes_back`, the same set the cpu backend copies back.
+        self.write_back(g, bindings, &mut r)?;
+        // Close any trailing batch (an Internal-only tail never pulled to host).
+        self.flush(&mut r)?;
+        Ok(r.tape.take())
+    }
+
+    /// Write the Outputs (and mutated f32 Inputs, e.g. recurrent state) back to their bound
+    /// buffers; the in-place KV caches are already current. The set is the shared
+    /// `infr_core::exec::writes_back`, the one the cpu backend copies back.
+    fn write_back(
+        &self,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+        r: &mut Resident,
+    ) -> Result<()> {
         for id in infr_core::exec::write_back_targets(g) {
             let i = id.0 as usize;
             if let Some(bound) = bindings.get(id) {
@@ -516,7 +528,7 @@ impl MetalBackend {
                     continue;
                 }
                 // Pull the value back to the host mirror (flushes the batch if it's still on-device).
-                self.ensure_host(&mut r, g, id)?;
+                self.ensure_host(r, g, id)?;
                 let src: &[u8] = bytemuck::cast_slice(&r.vals[i]);
                 // SAFETY: the copy is clamped to both lengths, and `src` is the host mirror,
                 // not a view of the buffer it is copied into.
@@ -529,9 +541,7 @@ impl MetalBackend {
                 }
             }
         }
-        // Close any trailing batch (an Internal-only tail never pulled to host).
-        self.flush(&mut r)?;
-        Ok(r.tape.take())
+        Ok(())
     }
 
     fn run_op(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {

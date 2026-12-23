@@ -56,14 +56,16 @@ impl tracing::Subscriber for EventLines {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// With `prof.vram` on, every `Backend::execute` logs one `vram forward N` line, numbered from
-/// 1, whose counts equal the live object counts read just before and just after that execute;
-/// with it off, none. The Add-only graph allocates nothing in an execute, so every forward
-/// reads `k -> k`: this checks the numbering and that the logged numbers are the reads around
-/// each execute, not which of the two reads is BEFORE. No cheap shape makes the count move
-/// reliably: a dedicated block (a tensor of `DEDICATED_MIN` or more) is freed when the execute
-/// ends, since only a buffer in a shared block is held for reuse (`VkBuffer::drop`), and a
-/// smaller one may or may not open a shared block, which the blocks already open decide.
+/// With `prof.vram` on, every `Backend::execute` of a forward logs one `vram forward N` line,
+/// numbered from 1, whose counts equal the live object counts read just before and just after
+/// that execute; the sampler's one-op `Op::EbSample` graph is not a forward, and logs no line
+/// and takes no number. With it off, none. The Add-only graph allocates nothing in an execute,
+/// so every forward reads `k -> k`: this checks the numbering and that the logged numbers are
+/// the reads around each execute, not which of the two reads is BEFORE. No cheap shape makes
+/// the count move reliably: a dedicated block (a tensor of `DEDICATED_MIN` or more) is freed
+/// when the execute ends, since only a buffer in a shared block is held for reuse
+/// (`VkBuffer::drop`), and a smaller one may or may not open a shared block, which the blocks
+/// already open decide.
 /// Run with
 /// `cargo nextest run -p infr-vulkan --locked --run-ignored all -E 'test(=tests::vram_prof::vram_forward_lines_follow_each_execute)'`.
 #[test]
@@ -82,7 +84,23 @@ fn vram_forward_lines_follow_each_execute() {
         n: N as u32,
     });
     let ones = infr_testkit::f32_bytes(&[1.0; N]);
-    // The logged lines, and the live object counts read around each execute.
+    // The sampler's graph: one row of `V` logits, its uniform and the temperature divisor.
+    const V: usize = 4;
+    let mut s = Graph::new();
+    let f32d = |len| TensorDesc::new(vec![len], DType::F32);
+    let x = s.input(TensorDesc::new(vec![1, V], DType::F32));
+    let draws = s.input(f32d(2));
+    let [argmax, entropy, sampled] = [(); 3].map(|()| s.output(f32d(1)));
+    s.push(Op::EbSample {
+        x,
+        draws,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        rows: 1,
+        n: V as u32,
+    });
+    // The logged lines, and the live object counts read around each forward.
     let forwards = |vram: bool| {
         let mut cfg = test_config();
         cfg.prof.vram = vram;
@@ -100,10 +118,28 @@ fn vram_forward_lines_follow_each_execute() {
             .bind(a, bufs[0].as_ref())
             .bind(b, bufs[1].as_ref())
             .bind(dst, bufs[2].as_ref());
+        let sample_plan = be.compile(&s).expect("compile the sampler");
+        let sample_bufs: Vec<_> = [V, 2, 1, 1, 1]
+            .into_iter()
+            .map(|len| {
+                let buf = be.alloc(len * 4, BufferUsage::Activations).expect("alloc");
+                be.upload(buf.as_ref(), &ones[..len * 4]).expect("upload");
+                buf
+            })
+            .collect();
+        let mut sample_binds = Bindings::new();
+        for (id, buf) in [x, draws, argmax, entropy, sampled]
+            .into_iter()
+            .zip(&sample_bufs)
+        {
+            sample_binds.bind(id, buf.as_ref());
+        }
         let lines = Arc::new(Mutex::new(Vec::new()));
         let mut read = Vec::new();
         tracing::subscriber::with_default(EventLines(lines.clone()), || {
             for _ in 0..3 {
+                be.execute(sample_plan.as_ref(), &sample_binds)
+                    .expect("execute the sampler");
                 let before = be.shared.memory_counts();
                 be.execute(plan.as_ref(), &binds).expect("execute");
                 read.push((before, be.shared.memory_counts()));

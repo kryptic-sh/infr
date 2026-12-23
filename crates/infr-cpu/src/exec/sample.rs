@@ -27,10 +27,14 @@ pub(crate) fn sample_token(logits: &[f32], uu: f32, top_k: usize, temp: f32, top
 ///
 /// The working row is a per-thread buffer grown once to `n` and kept, not one made per call: a
 /// denoise step calls this, and a fresh buffer the size of the vocabulary every step costs.
+///
+/// # Panics
+/// If `u` is not empty, and `n` is 0 or `logits` is shorter than `u.len() * n`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn eb_sample_rows(logits: &[f32], n: usize, u: &[f32], temp_inv: f32) -> Vec<(u32, f32, u32)> {
     thread_local! {
-        static SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+        static SCRATCH: std::cell::RefCell<Vec<f32>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     (0..u.len())
         .into_par_iter()

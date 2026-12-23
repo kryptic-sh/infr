@@ -5,7 +5,7 @@
 // read from the wrong offset changes the result, which a float sum would not.
 //
 // -DSWEEP (`bw_sweep`) reads the buffer `passes` times in one dispatch, for the last-level cache
-// sweep (`llc.rs`): a buffer that fits a cache is served from it on every pass after the first,
+// sweep (`llc/sweep.rs`): a buffer that fits a cache is served from it on every pass after the first,
 // and one dispatch keeps the dispatch cost out of a small buffer's time. Each pass starts one
 // workgroup further into the buffer, so a thread does not find its own words of the last pass in
 // its compute unit's private cache. Nothing in production dispatches the plain build; the sweep

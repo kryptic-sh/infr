@@ -122,7 +122,7 @@ const ACCESSORS: &[Accessor] = &[
     // in production dispatches it.
     unprofiled("bw_check").test_only(),
     // SPIR-V for the last-level cache sweep's read (`bw_check.comp` built with `-DSWEEP`); see
-    // `llc.rs`.
+    // `llc/sweep.rs`.
     unprofiled("bw_sweep"),
     // SPIR-V for the fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM, Q8_0 only, WIDE tile
     // (BM=64xBN=256, same warptile shape as `native_gemm_warp`) — gated behind `gemm_f8cm.enabled=true` +

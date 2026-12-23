@@ -5,7 +5,7 @@
 //   active, wherever the driver placed them in the wave. Its virtual subgroup is the whole
 //   workgroup: id 0, lane = gl_LocalInvocationIndex, and the plain subgroup operations, which
 //   span exactly the active lanes.
-// - Any larger workgroup is a multiple of 64 wide in x (`ops::tests` checks every module), so the
+// - Any larger workgroup is a multiple of 64 wide in x (`subgroup::tests` checks every module), so the
 //   host asks for full subgroups and each one holds 64 invocations. Its virtual subgroups are the
 //   two 32-lane halves of each, and the operations are clustered at 32.
 //

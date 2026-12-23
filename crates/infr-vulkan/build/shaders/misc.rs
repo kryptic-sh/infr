@@ -161,7 +161,7 @@ pub(super) const PROBES: &[Entry] = &[
     ("splitk_reduce", "splitk_reduce", &[]),
     ("bw_scan", "bw_scan", &[]),
     ("bw_check", "bw_check", &[]),
-    // The last-level cache sweep's read (`llc.rs`), run when the figure is first read.
+    // The last-level cache sweep's read (`llc/sweep.rs`), run when the figure is first read.
     ("bw_check", "bw_sweep", &["-DSWEEP"]),
     // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMMs read
     // their `csub[i]` elements with — dispatched at init when such a tier could run; the

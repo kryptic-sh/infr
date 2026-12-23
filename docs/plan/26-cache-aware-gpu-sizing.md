@@ -156,11 +156,11 @@ corner.
   and so reads the small sizes low. Its buffers are plain device buffers, not
   activations, so they leave the activation high-water mark alone, and a buffer
   that is not in device-local memory refuses the sweep (0 for that process). The
-  knee (`llc::knee`) takes the memory rate as the median of the top octave, the
-  last size reading at least 1.5 times that as the end of the last cache level,
-  that level's rate as the best within two octaves below it (so a faster L2
-  under an Infinity Cache does not count), and the effective size as where the
-  rate crosses halfway between the two, interpolated on log size.
+  knee (`llc::sweep::knee`) takes the memory rate as the median of the top
+  octave, the last size reading at least 1.5 times that as the end of the last
+  cache level, that level's rate as the best within two octaves below it (so a
+  faster L2 under an Infinity Cache does not count), and the effective size as
+  where the rate crosses halfway between the two, interpolated on log size.
 - **Where it is kept.** Beside the pipeline cache, in the infr cache directory:
   `vk-llc-<vendor>-<device>-<name-hash>.bin` (the name hash keeps two cards that
   share a PCI id, the RX 7900 XT and XTX at 0x744c, in separate files), sealed

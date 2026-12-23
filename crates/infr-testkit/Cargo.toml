@@ -12,6 +12,8 @@ homepage.workspace = true
 # production dependency graph. Not published.
 publish = false
 
+[lints]
+
 [dependencies]
 # The agnostic seam the harness drives a backend through (`Backend`/`Graph`/`Op`) plus the shared
 # block-decode spec it synthesizes weights from.

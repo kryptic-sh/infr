@@ -86,17 +86,17 @@ enum Suffix {
 }
 
 impl Suffix {
-    const ALL: [(&'static str, Suffix); 6] = [
-        (".trellis", Suffix::Trellis),
-        (".suh", Suffix::Suh),
-        (".svh", Suffix::Svh),
-        (".mcg", Suffix::Mcg),
-        (".mul1", Suffix::Mul1),
-        (".scale", Suffix::Scale),
+    const ALL: [(&'static str, Self); 6] = [
+        (".trellis", Self::Trellis),
+        (".suh", Self::Suh),
+        (".svh", Self::Svh),
+        (".mcg", Self::Mcg),
+        (".mul1", Self::Mul1),
+        (".scale", Self::Scale),
     ];
 
     /// The stem and suffix of an EXL3 tensor name, `None` for any other name.
-    fn split(name: &str) -> Option<(&str, Suffix)> {
+    fn split(name: &str) -> Option<(&str, Self)> {
         Self::ALL
             .iter()
             .find_map(|&(s, kind)| name.strip_suffix(s).map(|stem| (stem, kind)))

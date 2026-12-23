@@ -10,6 +10,8 @@ authors.workspace = true
 homepage.workspace = true
 build = "build/main.rs"
 
+[lints]
+
 [features]
 # Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live
 # (`docs/perf/playbook.md`). Off by default: a normal build has no profiling code.

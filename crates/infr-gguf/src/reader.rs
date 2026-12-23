@@ -14,7 +14,7 @@ use infr_core::{
 /// file's remaining byte length still lets a crafted count on a real-sized file request tens of
 /// GiB before parsing anything and abort on OOM. Real headers hold at most a few thousand entries
 /// and grow via `push`/`insert` past this cap.
-pub(super) const RESERVE_CAP: usize = 1024;
+pub const RESERVE_CAP: usize = 1024;
 
 /// Per-file element budget across all metadata arrays in one GGUF shard (16 Mi elements).
 ///
@@ -22,7 +22,7 @@ pub(super) const RESERVE_CAP: usize = 1024;
 /// entries expands many times on the heap. Decremented at every array header on [`Reader`] so a
 /// file cannot bypass the cap by splitting elements across many arrays, while leaving wide
 /// headroom over real vocabularies and sign tables (typically under 1 Mi elements total).
-pub(super) const MAX_META_ARRAY_ELEMENTS: u64 = 16 << 20;
+pub const MAX_META_ARRAY_ELEMENTS: u64 = 16 << 20;
 
 /// Hard ceiling on how deeply metadata ARRAY values (GGUF type 9) may nest.
 ///
@@ -39,7 +39,7 @@ pub(super) const MAX_META_ARRAY_ELEMENTS: u64 = 16 << 20;
 const MAX_META_DEPTH: usize = 64;
 
 /// Human-readable GGUF metadata value type name for diagnostics.
-pub(super) fn gguf_type_name(vtype: u32) -> &'static str {
+pub fn gguf_type_name(vtype: u32) -> &'static str {
     match vtype {
         0 => "UINT8",
         1 => "INT8",
@@ -70,7 +70,7 @@ fn min_encoded_size(vtype: u32) -> Result<u64> {
     }
 }
 
-pub(super) struct Reader<'a> {
+pub struct Reader<'a> {
     buf: &'a [u8],
     pub(super) pos: usize,
     pub(super) remaining_array_elements: u64,

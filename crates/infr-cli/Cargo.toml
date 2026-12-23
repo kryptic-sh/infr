@@ -10,6 +10,8 @@ repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
 
+[lints]
+
 [[bin]]
 name = "infr"
 path = "src/main.rs"

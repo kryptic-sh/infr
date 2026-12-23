@@ -17,8 +17,8 @@ use std::{collections::HashMap, fs::File, path::Path};
 
 // ─── constants ────────────────────────────────────────────────────────────────
 
-pub(super) const GGUF_MAGIC: u32 = 0x46554747; // b"GGUF" little-endian
-pub(super) const DEFAULT_ALIGNMENT: usize = 32; // GGUF_DEFAULT_ALIGNMENT
+pub const GGUF_MAGIC: u32 = 0x46554747; // b"GGUF" little-endian
+pub const DEFAULT_ALIGNMENT: usize = 32; // GGUF_DEFAULT_ALIGNMENT
 
 /// Upper bound on `general.alignment`.
 ///
@@ -27,7 +27,7 @@ pub(super) const DEFAULT_ALIGNMENT: usize = 32; // GGUF_DEFAULT_ALIGNMENT
 /// 32-bit targets or push `data_region_start` gigabytes past the header. 16 MiB leaves ~19
 /// binary orders of magnitude of headroom over the spec default (32) and any page/GPU alignment
 /// constraint, while keeping `div_ceil(a) * a` safely bounded for any in-file cursor position.
-pub(super) const MAX_ALIGNMENT: usize = 16 << 20;
+pub const MAX_ALIGNMENT: usize = 16 << 20;
 
 /// Maximum number of dimensions a GGUF tensor may declare — ggml's `GGML_MAX_DIMS`.
 ///
@@ -43,7 +43,7 @@ const MAX_TENSOR_DIMS: usize = 4;
 ///
 /// UNENFORCED INVARIANT: the file is not modified while the returned `Mmap` is live — see
 /// [`Gguf::open`].
-pub(super) fn map_file(path: &Path) -> Result<(File, FileStamp, Mmap)> {
+pub fn map_file(path: &Path) -> Result<(File, FileStamp, Mmap)> {
     let file = File::open(path)?;
     // Stamped BEFORE mapping, so any write that lands after it — including one between here
     // and the map — moves the stamp and is caught by whoever checks it later.

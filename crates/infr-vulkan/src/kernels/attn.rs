@@ -437,8 +437,8 @@ pub(crate) const MLA_SG_WIDTH: u32 = 32;
 /// * `caps` must be able to pin `MLA_SG_WIDTH` — the tier's cross-subgroup fixup sums exactly
 ///   `128 / MLA_SG_WIDTH` slots, so a workgroup split into any other number of subgroups would
 ///   read uninitialized shared memory. (The backend already refuses a device that cannot pin 32,
-///   in `init.rs`; this is the check at the point of use, so the kernel does not depend on that
-///   one staying where it is.)
+///   in `init/features.rs`; this is the check at the point of use, so the kernel does not depend
+///   on that one staying where it is.)
 /// * The tuning parameter `mla.sg_enabled` = false forces the scalar two-pass builds.
 ///
 /// False on any count degrades to the plain `mla*` builds, which need no subgroup capability

@@ -1048,9 +1048,10 @@ pub(super) fn quant_linear(
     // ── NON-COOPMAT prefill GEMM tier (never taken when `caps.f16_coopmat`, except for a bf16
     // weight with `gemm.float_coopmat` off, or a quantized one with `gemm.quant_coopmat` off —
     // zero effect on coopmat-capable defaults). The Intel Arc A770 (Mesa ANV) enumerates f16
-    // coopmat only at M=8,N=8,K=16 — `caps.f16_coopmat()` is false there (see init.rs) — but HAS
-    // packed int8 dot, and prefill GEMMs previously fell all the way to the per-row scalar GEMVs
-    // (the field-measured 10-30x prefill gap; decode was already at parity).
+    // coopmat only at M=8,N=8,K=16 — `caps.f16_coopmat()` is false there (see
+    // init/capabilities.rs) — but HAS packed int8 dot, and prefill GEMMs previously fell all the
+    // way to the per-row scalar GEMVs (the field-measured 10-30x prefill gap; decode was already
+    // at parity).
     // This tier remains the Arc DEFAULT; the opt-in `cm8_ok` XMX tier above takes only
     // the Linears it covers, and only under `gemm.cm8`.
     // Three arms (`nc_gemm_choice`), same padded-dst convention as `is_gemm`:
@@ -1068,8 +1069,8 @@ pub(super) fn quant_linear(
     //    shared-memory fma warptile (`matmul_fma_at`, native_gemm_fma.comp — no subgroup
     //    ops, no f16 exts; bf16 reads stay native, no f32 upconvert).
     // All read the weight by 64-bit address, so a streamed weight takes the same tier.
-    // Exercisable on coopmat hardware via INFR_NO_COOPMAT=1 (init.rs's force-disable test
-    // knob — drops the device feature itself, a faithful simulation). INFR_NO_MMQ_FALLBACK=1
+    // Exercisable on coopmat hardware via INFR_NO_COOPMAT=1 (init/capabilities.rs's force-disable
+    // test knob — drops the device feature itself, a faithful simulation). INFR_NO_MMQ_FALLBACK=1
     // disables the WHOLE tier (every arm) for A/B against the scalar floor.
     let nc = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
     // A `>= 2^32`-element weight (a big-vocab lm_head/embed) can only take the CHUNKED GEMV
@@ -1123,13 +1124,13 @@ pub(super) fn quant_linear(
             // the existing Q4_K-mmq / warp-coopmat / off-tier arms below, which are untouched.
             // fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM — Q8_0 only
             // (crates/infr-vulkan/shaders/native_gemm_f8cm_q8_0.comp). `caps.f8_coopmat` is
-            // hardware enumeration only (RDNA4/Navi44 confirmed, see init.rs `coopmat_f8`);
-            // this dispatch ALSO requires `gemm_f8cm.enabled = true` (default off) because — unlike
-            // `i8cm_ok` below — this kernel hasn't been run/measured on real fp8-coopmat
-            // hardware at all yet (this dev box has none), so the opt-in stays until an RDNA4
-            // pass validates correctness. Checked AHEAD of `i8cm_ok`: both are Q8_0-only
-            // measurement tiers, so when a caller opts into fp8 it takes priority. Default
-            // behavior (unset) is completely unaffected — new, additive branch ahead of the
+            // hardware enumeration only (RDNA4/Navi44 confirmed, see `coopmat_f8` in
+            // init/capabilities.rs); this dispatch ALSO requires `gemm_f8cm.enabled = true`
+            // (default off) because — unlike `i8cm_ok` below — this kernel hasn't been run/measured
+            // on real fp8-coopmat hardware at all yet (this dev box has none), so the opt-in stays
+            // until an RDNA4 pass validates correctness. Checked AHEAD of `i8cm_ok`: both are
+            // Q8_0-only measurement tiers, so when a caller opts into fp8 it takes priority.
+            // Default behavior (unset) is completely unaffected — new, additive branch ahead of the
             // i8cm / Q4_K-mmq / warp-coopmat / off-tier arms below, which are untouched.
             //
             // Shape gate mirrors `warp_ok`'s f16 warptile pick: WIDE (BN=256, BK=32) needs
@@ -1155,14 +1156,14 @@ pub(super) fn quant_linear(
             // SAME production kernel (crates/infr-vulkan/shaders/native_gemm_warp.comp) that
             // `native_gemm_warp_bf16` (the f16-operand path below) already uses; only the
             // coopmat A/B operand type differs, so it should match that kernel's speed while
-            // keeping bf16's full exponent range. `caps.bf16_coopmat` is hardware enumeration
-            // only (RDNA4/Navi44 confirmed, see init.rs `coopmat_bf16`); this dispatch ALSO
-            // requires `gemm_bf16cm.enabled = true` (default off) because this variant hasn't been
-            // run/measured on real bf16-coopmat hardware at all yet (this dev box has none), so
-            // the opt-in stays until an RDNA4 pass validates correctness. Default behavior
+            // keeping bf16's full exponent range. `caps.bf16_coopmat` is hardware enumeration only
+            // (RDNA4/Navi44 confirmed, see `coopmat_bf16` in init/capabilities.rs); this dispatch
+            // ALSO requires `gemm_bf16cm.enabled = true` (default off) because this variant hasn't
+            // been run/measured on real bf16-coopmat hardware at all yet (this dev box has none),
+            // so the opt-in stays until an RDNA4 pass validates correctness. Default behavior
             // (unset) is completely unaffected: Bf16 keeps routing through the existing
-            // `native_dense_supported` arm below (`native_gemm_warp_bf16`, the f16-operand
-            // path), byte-identical to before this branch existed. Shape gate mirrors
+            // `native_dense_supported` arm below (`native_gemm_warp_bf16`, the f16-operand path),
+            // byte-identical to before this branch existed. Shape gate mirrors
             // `f8_wide`/`f8_narrow`: WIDE (BN=256, BK=32) needs out_f%256==0 && in_f%32==0;
             // NARROW_N (BN=128, BK=64) needs out_f%128==0 && in_f%64==0.
             let bf16cm_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);

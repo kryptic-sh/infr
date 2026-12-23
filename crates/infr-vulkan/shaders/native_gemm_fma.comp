@@ -2,12 +2,12 @@
 // Non-coopmat float-weight prefill GEMM ("fma-warp" tier): C[m,n] = A[m,k]·Wᵀ, W = [n,k] raw
 // f16/bf16/f32 words, A f32 activations. This is the REAL middle tier of the capability ladder
 // for devices without a usable 16x16x16 f16 cooperative matrix (Intel Arc/ANV enumerates f16
-// coopmat only at M=8,N=8,K=16 — see init.rs `has_coop_matrix`): every other "warp" GEMM here is
-// coopmat SPIR-V, so before this kernel a float-weight prefill GEMM fell all the way to the
-// per-row scalar GEMVs (`linear`/`linear_native_off`), re-streaming the whole weight once per
-// row — the 10-30x Arc prefill gap. Selected by the adapter's non-coopmat tier
-// (`nc_fma`, gated `!caps.f16_coopmat`); it does not need to beat the coopmat tile, it needs to
-// amortize each weight element across a 64-row tile.
+// coopmat only at M=8,N=8,K=16 — see init/capabilities.rs `has_coop_matrix`): every other "warp"
+// GEMM here is coopmat SPIR-V, so before this kernel a float-weight prefill GEMM fell all the way
+// to the per-row scalar GEMVs (`linear`/`linear_native_off`), re-streaming the whole weight once
+// per row — the 10-30x Arc prefill gap. Selected by the adapter's non-coopmat tier (`nc_fma`, gated
+// `!caps.f16_coopmat`); it does not need to beat the coopmat tile, it needs to amortize each weight
+// element across a 64-row tile.
 //
 // Design constraints (Intel Arc audit — the target this ships for, tuned blind on RADV):
 //  • NO subgroup ops and no workgroup-layout dependence on gl_SubgroupSize: Arc subgroups are

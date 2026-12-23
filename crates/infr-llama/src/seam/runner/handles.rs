@@ -80,7 +80,7 @@ pub(crate) struct DecodeHandles {
     pub(super) yarn_ff: Option<TensorId>,
     // gemma4 E2B host-gathered per-layer TOKEN embedding rows `[n_layer*npl]` — the graph Input
     // the driver binds `ipl_buf` to; the GPU prologue turns this into the layer loop's actual
-    // per-layer input vector (see `per_layer_inp` inside `build_graph`).
+    // per-layer input vector (see `per_layer_inp` in `emit_prologue`).
     pub(super) pl_tok_in: Option<TensorId>,
     // Phase-B perf: DiffusionGemma in-graph self-conditioning inputs/weight — `Some` only when
     // `build_graph` was called with `gpu_sc: Some(true)` (see `build_graph`'s doc). `sc_logits` is

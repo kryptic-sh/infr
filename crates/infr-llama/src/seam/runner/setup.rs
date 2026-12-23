@@ -103,8 +103,8 @@ pub(super) fn host_feed(
         && ec.spec.gpu_embed;
     // DeepSeek V4 hash-routed MoE: `build_graph` declares the token-id Input for its
     // `Op::GatherI32` selection gathers even when `gpu_embed` is false, so the decode loop uploads
-    // the id and the binder binds it under this flag too. Mirrors `build_graph`'s own `hash_gather`
-    // (which is per-SPAN; V4 is only ever built as the whole model, see the assert there).
+    // the id and the binder binds it under this flag too. Mirrors `declare_inputs`'s
+    // `hash_gather`, over the whole model where that one is per span.
     let hash_ids = c.deepseek4 && (0..c.n_layer).any(|l| c.is_hash_moe_layer(l));
     // gemma4-E2B: gather the per-layer TOKEN embedding rows on-device too (the same
     // Op::EmbedGather, table = per_layer_token_embd, scale = sqrt(npl)) — the last host-side

@@ -1,10 +1,10 @@
 //! One call's graph builder: what each build is asked for.
 use super::layer::{emit_layer, LayerCtx};
 use super::prologue::{emit_prologue, PrologueCtx};
-use super::scratch::{declare_scratch, Scratch};
+use super::scratch::declare_scratch;
 use super::tail::{emit_hc_head, emit_lm_head, TailCtx};
-use super::weight_order::{declare_weights, DeclareCtx, Declared, Ones, SelfCond};
-use super::DecodeHandles;
+use super::weight_order::{declare_weights, DeclareCtx, Declared, Ones};
+use super::{f32d, DecodeHandles};
 use crate::seam::routing::{RouteAsk, RouteHandles};
 use crate::Config;
 use infr_core::backend::{Backend, Buffer};
@@ -92,36 +92,37 @@ pub(super) struct BuildCx<'a> {
 // candidate, and the teacher-forced harness's prefill head, which may ask for any trailing
 // run of a chunk's rows (logits output = [logits_rows, vocab], 0 <= logits_rows <= batch).
 // `logits_rows == 0` builds a HEADLESS graph (no logits Output, no LM-head tail at all) —
-// the batched-prefill chunks, whose logits nothing consumes (task #27).
+// the batched-prefill chunks, whose logits nothing consumes.
 // `denoise`: build the DiffusionGemma canvas-denoise variant of this layer stack instead of
 // the ordinary causal forward — see docs/models/diffusion-gemma.md's "Seam extensions". `batch` is the
 // canvas length C, `start_pos` the prompt length P (unchanged meaning: WriteKv still lands at
 // row P, Attention's kv_len is still `start_pos+batch` = P+C, positions are still bound
 // per-row P..P+C-1 by the caller) — ONLY the attention mask and the per-layer output scalar
-// change. Never true for any existing caller (all pass `false`).
-// `gpu_sc`: Phase-B/D perf, DiffusionGemma in-graph self-conditioning (see
-// docs/models/diffusion-gemma.md's Phase-B and the reference's `dg_canvas_embed`) — `None` for every
-// ordinary caller (CPU denoise included: it keeps the Phase-A host `diffusion_self_cond`
-// path, so `hidden` is already the fully-baked residual). `Some(sc_on)` from the Vulkan AND
-// Metal denoise call sites: `hidden` there holds the RAW scaled canvas embedding (no SC add, no
-// norm) and this flag additionally emits the SC subgraph (`sc_on == true`) and/or the
-// weightless canvas-embed post-norm (always, when `Some`) INSIDE the graph. Baked into the
-// cached plan (the `(cc,p,sc_on)` key — see `DenoiseCache`) rather than a runtime gate, so the
-// compiled graph never branches at execute time.
+// change. Only the denoise call (`denoise.rs`) passes `true`.
+// `gpu_sc`: DiffusionGemma in-graph self-conditioning, for speed (see the reference's
+// `dg_canvas_embed`) — `None` for every ordinary caller (CPU denoise included: it keeps the
+// host `diffusion_self_cond` path, so `hidden` is already the fully-baked residual).
+// `Some(sc_on)` from the Vulkan AND Metal denoise call sites: `hidden` there holds the RAW
+// scaled canvas embedding (no SC add, no norm) and this flag additionally emits the SC
+// subgraph (`sc_on == true`) and/or the weightless canvas-embed post-norm (always, when
+// `Some`) INSIDE the graph. Baked into the cached plan (the `(cc,p,sc_on)` key — see
+// `DenoiseCache`) rather than a runtime gate, so the compiled graph never branches at execute
+// time.
 // `h_tap` (MTP, issue #33): also expose the LM-head input as a second graph Output
-// (`DecodeHandles::h_out`) — see that field's doc. `false` for every existing call site;
-// `true` only from the decode loop / speculative-VERIFY call sites when the caller
-// passed `h_out: Some(_)` to `generate_dense_backend`.
-// `dyn_sc_scale` (Vulkan-only perf, docs/models/diffusion-gemma.md's Phase-B "sc round-trip"
-// elimination): only meaningful when `gpu_sc == Some(true)`. `true` declares an EXTRA 1-element
+// (`DecodeHandles::h_out`) — see that field's doc. `true` only from the decode loop and the
+// speculative-VERIFY call, when their caller passed `h_out: Some(_)` to
+// `generate_dense_backend`.
+// `dyn_sc_scale` (Vulkan-only perf, which keeps the self-conditioning logits on the device
+// between steps): only meaningful when `gpu_sc == Some(true)`. `true` declares an EXTRA 1-element
 // Input (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's `Op::Softmax::scale_buf`
 // instead of baking `scale: 1.0` — the denoise call site uploads a 4-byte scalar there each
 // step instead of premultiplying + reuploading the whole `[batch, vocab]` `sc_logits_in`.
 // `false` for every other call site (Metal keeps the original host-premultiply path).
+// What remains here is one-time wiring of handles into the prologue's, the layers' and the
+// head's contexts, so it is not cut further.
 pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHandles) {
     let BuildCx {
         c,
-        e2b,
         ne,
         nh,
         npl,
@@ -131,8 +132,6 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         act,
         max_ctx,
         k_fmt,
-        rf_buf,
-        yff_buf,
         gpu_ple,
         wspecs,
         layer_has_epb,
@@ -157,119 +156,29 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         logits_rows,
         denoise,
         gpu_sc,
-        dyn_sc_scale,
         h_tap,
         gpu_argmax,
         gpu_sample,
         copy_logits_to_host,
-        use_ids,
-        mtp_verify,
-        span,
+        ..
     } = args;
-    let (l_first, l_end) = match &span {
-        Some(r) => (r.start, r.end),
-        None => (0, c.n_layer),
-    };
-    // A partial span's last layer is not `output_norm`'s input, so an LM head over it would be
-    // reading a half-computed residual stream. Every span caller is headless by construction
-    // (batched prefill); this is the guard that keeps it that way.
-    assert!(
-        l_end == c.n_layer || logits_rows == 0,
-        "a partial layer span cannot carry the LM head (logits_rows={logits_rows})"
-    );
-    assert!(
-        !copy_logits_to_host || logits_rows > 0,
-        "cannot copy logits to host on a headless build (logits_rows={logits_rows})"
-    );
-    // gemma4-E2B's layer loop reads `per_layer_inp`, which the PROLOGUE computes — a span that
-    // skips the prologue has no way to hand it over (it is a whole `[batch, n_layer*npl]`
-    // tensor, not part of the residual stream). E2B prefills token-by-token today and never
-    // asks for a span; reject it here rather than emit a graph with an unbound read.
-    assert!(
-        l_first == 0 || !e2b,
-        "gemma4-E2B cannot start a layer span past layer 0 (per_layer_inp is prologue-built)"
-    );
-    // DeepSeek V4's residual is the widened `[batch, hc_mult, n_embd]` stream, which only the
-    // model head collapses back to `[batch, n_embd]`; `hidden` is just the embedding it is
-    // widened from. A PARTIAL layer span therefore carries the wide stream itself, in a
-    // caller-owned Input (`DecodeHandles::hc_resid`): the span that starts the stack widens
-    // `hidden` into it, every span advances it in place, and no partial span runs the head.
-    let hc_carry = c.deepseek4 && (l_first, l_end) != (0, c.n_layer);
-    let mut g = Graph::new();
-    g.mtp_verify = mtp_verify;
-    // A layer span is a part of the model's forward: it answers `has_routed_experts` for the
-    // model, so a span without an expert layer lowers its Linears as the others do.
-    g.part_of_routed = span.is_some() && (0..c.n_layer).any(|l| c.is_moe_layer(l));
-    // DiffusionGemma: force the per-execute STATIC path for every graph of this model (see
-    // `Graph::no_decode_replay`). The record-once replay's `_dyn` kernels agree with the
-    // static recording only to float-reassociation noise; the entropy-bound denoise loop
-    // chaotically amplifies that noise on the ONE committed-prefix KV row the decode loop
-    // writes per prefill call (the frontier token) into different accepted tokens — default
-    // and `INFR_SEAM_REPLAY=0` runs produced different text. Only the rows==1 decode
-    // graph is ever replay-eligible anyway (batched prefill/denoise are rows>1), and DG has
-    // no autoregressive decode loop — its per-prefill decode is exactly one token — so this
-    // costs nothing while making both modes bit-identical.
-    g.no_decode_replay = c.diffusion_gemma;
-    #[cfg(feature = "mutations")]
-    crate::mutation::opt_out_of_replay(c, &mut g);
-    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
-    // DeepSeek V4 hash-routed MoE: every such layer gathers its expert selection from its own
-    // `ffn_gate_tid2eid` table BY TOKEN ID, so the graph needs the ids whether or not the
-    // EMBEDDING is gathered on-device — `gpu_embed` gates on a `token_embd` dtype the gather
-    // kernels cover, which a model can fail while still being hash-routed. The ids Input is
-    // therefore declared for either reason; only `use_ids` also makes `hidden` an Internal.
-    // On a host-embedded span (`use_ids == false`) the chunked prefill binds these ids from a
-    // buffer of their own (`PfChunk::ids`), since its `input` then holds the f32 rows.
-    let hash_gather = c.deepseek4 && (l_first..l_end).any(|l| c.is_hash_moe_layer(l));
-    // GPU embed gather: `hidden` becomes an Internal computed by the Op::EmbedGather pushed
-    // just before the first layer op (after the table weight handle is declared) — unless a
-    // layer span asked for it in a caller-owned buffer, where the gather writes the Input.
-    let tok_ids =
-        (use_ids || hash_gather).then(|| g.input(TensorDesc::new(vec![batch], DType::I32)));
-    let hidden = if use_ids && span.is_none() {
-        g.internal(f32d(batch * ne))
-    } else {
-        g.input(f32d(batch * ne))
-    };
-    let positions = g.input(TensorDesc::new(vec![batch], DType::I32));
-    let rope_freqs = rf_buf.as_ref().map(|(_, n)| g.input(f32d(*n)));
-    // DeepSeek V2+ YaRN per-pair frequency divisors (qk_rope_dim/2 floats) — a per-step f32
-    // Input like `rope_freqs` (uploaded once into `yff_buf`, rebound every execute).
-    let yarn_ff = yff_buf.as_ref().map(|(_, n)| g.input(f32d(*n)));
-    // gemma4 E2B per-(token,layer) TOKEN embedding rows `[batch, n_layer*npl]` — host-gathered
-    // + dequanted (the big `per_layer_token_embd` table stays off-VRAM, gathered per token).
-    // The full `per_layer_inp` consumed by the layer loop is computed from this on the GPU
-    // (model_proj GEMV + RMSNorm), in `emit_prologue`, once its weights are declared.
-    // On-device per-layer gather (`gpu_ple` + a token-ids build): the rows become an
-    // Internal filled by an Op::EmbedGather from the resident table — `pl_gathered` marks
-    // that the driver must NOT bind it (DecodeHandles.pl_tok_in goes out as None).
-    let pl_gathered = use_ids && gpu_ple;
-    let pl_tok_in = if e2b {
-        Some(if pl_gathered {
-            g.internal(f32d(batch * c.n_layer * npl))
-        } else {
-            g.input(f32d(batch * c.n_layer * npl))
-        })
-    } else {
-        None
-    };
-    // Phase-B perf: previous-step canvas logits `[batch, vocab]`, premultiplied by temp_inv on
-    // the HOST before upload (keeps `Op::Softmax`'s `scale` a constant 1.0 across steps whose
-    // temp_inv legitimately changes, so this same plan replays — see the denoise call site).
-    let sc_logits_in = if gpu_sc == Some(true) {
-        Some(g.input(f32d(batch * c.vocab)))
-    } else {
-        None
-    };
-    // Vulkan-only perf: the SC softmax's per-step temperature divisor, read from a 4-byte
-    // device buffer instead of baked into the plan (see `dyn_sc_scale`'s doc above and
-    // `Op::Softmax::scale_buf`). `None` keeps the SC subgraph's Softmax at the original
-    // `scale: 1.0` (host-premultiplied `sc_logits_in` — Metal's path).
-    let temp_inv_id = if gpu_sc == Some(true) && dyn_sc_scale {
-        Some(g.input(f32d(1)))
-    } else {
-        None
-    };
+    let LayerSpan {
+        l_first,
+        l_end,
+        hc_carry,
+    } = layer_span(bx, &args);
+    let mut g = new_graph(c, &args);
+    let GraphInputs {
+        tok_ids,
+        hidden,
+        positions,
+        rope_freqs,
+        yarn_ff,
+        pl_gathered,
+        pl_tok_in,
+        sc_logits_in,
+        temp_inv_id,
+    } = declare_inputs(&mut g, bx, &args, l_first..l_end);
     let (k_cache, v_cache, comp) = declare_kv(&mut g, bx);
     // The compressor plan of this graph's positions, per tier, with the per-step inputs it
     // declares (`crate::seam::dsv4_emit::Dsv4Tiers`).
@@ -317,14 +226,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         hc_head,
         w_embd,
         w_ple,
-        self_cond:
-            SelfCond {
-                pre_norm: sc_pre_norm_id,
-                gate: sc_gate_id,
-                up: sc_up_id,
-                down: sc_down_id,
-                embt: sc_embt_id,
-            },
+        self_cond,
         mp_w,
         pn_w,
         ones:
@@ -339,7 +241,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         hadamard,
         exl3_signs,
     } = declare_weights(&mut g, &cx);
-    // `logits_rows == 0` (task #27): a HEADLESS graph — the chunked batched-prefill path,
+    // `logits_rows == 0`: a HEADLESS graph — the chunked batched-prefill path,
     // whose per-chunk logits nothing ever consumes (the sampler reads the decode loop's own
     // fresh logits for the LAST prompt token; earlier rows' logits were always discarded).
     // No logits Output is declared and the whole LM-head tail (output_norm RmsNorm over the
@@ -348,15 +250,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     let logits = (logits_rows > 0).then(|| g.output(f32d(c.vocab * logits_rows)));
 
     let s = declare_scratch(&mut g, bx, batch, start_pos, hc_carry, exl3_signs);
-    let Scratch {
-        hn,
-        hcw,
-        hcr,
-        hc_normed,
-        hc_hmixes,
-        hc_pre,
-        ..
-    } = s;
+    let hn = s.hn;
     let exl3_rot = &s.exl3_rot;
     // One dense transformer projection: `dst = x · Wᵀ`, between its rotations when native.
     let lin = |g: &mut Graph,
@@ -398,15 +292,10 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         pn_w,
         gpu_sc,
         sc_logits_in,
-        sc_embt_id,
-        sc_pre_norm_id,
-        sc_gate_id,
-        sc_up_id,
-        sc_down_id,
+        self_cond: &self_cond,
         temp_inv_id,
         router_ones,
-        hcr,
-        hcw,
+        hc: s.hc,
     };
     let per_layer_inp = emit_prologue(&mut g, &pro);
 
@@ -471,11 +360,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         hc_head,
         hc_carry,
         hc_ones,
-        hcr,
-        hcw,
-        hc_normed,
-        hc_hmixes,
-        hc_pre,
+        hc: s.hc,
     };
     emit_hc_head(&mut g, &tail);
     let (h_out, logits_host, tok_id, u_in) = emit_lm_head(&mut g, &tail);
@@ -488,7 +373,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             yarn_ff,
             pl_tok_in: if pl_gathered { None } else { pl_tok_in },
             sc_logits: sc_logits_in,
-            sc_embt: sc_embt_id,
+            sc_embt: self_cond.embt,
             temp_inv: temp_inv_id,
             logits,
             logits_host,
@@ -499,12 +384,197 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             k_cache,
             v_cache,
             comp,
-            hc_resid: hc_carry.then_some(hcr[0]),
+            hc_resid: hc_carry.then_some(s.hc.hcr[0]),
             step_i32,
             route: route_h,
             weights,
         },
     )
+}
+
+/// The layers one graph holds, `l_first..l_end`, and whether it carries DeepSeek V4's widened
+/// stream.
+struct LayerSpan {
+    l_first: usize,
+    l_end: usize,
+    hc_carry: bool,
+}
+
+/// The span `args` asks for, after refusing the builds it cannot carry.
+fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
+    let BuildCx { c, e2b, .. } = *bx;
+    let BuildArgs {
+        logits_rows,
+        copy_logits_to_host,
+        ref span,
+        ..
+    } = *args;
+    let (l_first, l_end) = match span {
+        Some(r) => (r.start, r.end),
+        None => (0, c.n_layer),
+    };
+    // A partial span's last layer is not `output_norm`'s input, so an LM head over it would be
+    // reading a half-computed residual stream. Every span caller is headless by construction
+    // (batched prefill); this is the guard that keeps it that way.
+    assert!(
+        l_end == c.n_layer || logits_rows == 0,
+        "a partial layer span cannot carry the LM head (logits_rows={logits_rows})"
+    );
+    assert!(
+        !copy_logits_to_host || logits_rows > 0,
+        "cannot copy logits to host on a headless build (logits_rows={logits_rows})"
+    );
+    // gemma4-E2B's layer loop reads `per_layer_inp`, which the PROLOGUE computes — a span that
+    // skips the prologue has no way to hand it over (it is a whole `[batch, n_layer*npl]`
+    // tensor, not part of the residual stream). E2B prefills token-by-token today and never
+    // asks for a span; reject it here rather than emit a graph with an unbound read.
+    assert!(
+        l_first == 0 || !e2b,
+        "gemma4-E2B cannot start a layer span past layer 0 (per_layer_inp is prologue-built)"
+    );
+    // DeepSeek V4's residual is the widened `[batch, hc_mult, n_embd]` stream, which only the
+    // model head collapses back to `[batch, n_embd]`; `hidden` is just the embedding it is
+    // widened from. A PARTIAL layer span therefore carries the wide stream itself, in a
+    // caller-owned Input (`DecodeHandles::hc_resid`): the span that starts the stack widens
+    // `hidden` into it, every span advances it in place, and no partial span runs the head.
+    let hc_carry = c.deepseek4 && (l_first, l_end) != (0, c.n_layer);
+    LayerSpan {
+        l_first,
+        l_end,
+        hc_carry,
+    }
+}
+
+/// An empty graph with the flags the backends read off it.
+fn new_graph(c: &Config, args: &BuildArgs) -> Graph {
+    let mut g = Graph::new();
+    g.mtp_verify = args.mtp_verify;
+    // A layer span is a part of the model's forward: it answers `has_routed_experts` for the
+    // model, so a span without an expert layer lowers its Linears as the others do.
+    g.part_of_routed = args.span.is_some() && (0..c.n_layer).any(|l| c.is_moe_layer(l));
+    // DiffusionGemma: force the per-execute STATIC path for every graph of this model (see
+    // `Graph::no_decode_replay`). The record-once replay's `_dyn` kernels agree with the
+    // static recording only to float-reassociation noise; the entropy-bound denoise loop
+    // chaotically amplifies that noise on the ONE committed-prefix KV row the decode loop
+    // writes per prefill call (the frontier token) into different accepted tokens — default
+    // and `INFR_SEAM_REPLAY=0` runs produced different text. Only the rows==1 decode
+    // graph is ever replay-eligible anyway (batched prefill/denoise are rows>1), and DG has
+    // no autoregressive decode loop — its per-prefill decode is exactly one token — so this
+    // costs nothing while making both modes bit-identical.
+    g.no_decode_replay = c.diffusion_gemma;
+    #[cfg(feature = "mutations")]
+    crate::mutation::opt_out_of_replay(c, &mut g);
+    g
+}
+
+/// The graph's per-step Inputs ahead of the KV caches. `hidden` is an Internal instead where
+/// the graph gathers the embedding itself, and so is `pl_tok_in` with `pl_gathered`.
+struct GraphInputs {
+    tok_ids: Option<TensorId>,
+    hidden: TensorId,
+    positions: TensorId,
+    rope_freqs: Option<TensorId>,
+    yarn_ff: Option<TensorId>,
+    pl_gathered: bool,
+    pl_tok_in: Option<TensorId>,
+    sc_logits_in: Option<TensorId>,
+    temp_inv_id: Option<TensorId>,
+}
+
+/// Declare them; the order fixes their tensor ids. `layers` is the span the graph holds.
+fn declare_inputs(
+    g: &mut Graph,
+    bx: &BuildCx<'_>,
+    args: &BuildArgs,
+    layers: std::ops::Range<usize>,
+) -> GraphInputs {
+    let BuildCx {
+        c,
+        e2b,
+        ne,
+        npl,
+        rf_buf,
+        yff_buf,
+        gpu_ple,
+        ..
+    } = *bx;
+    let BuildArgs {
+        batch,
+        gpu_sc,
+        dyn_sc_scale,
+        use_ids,
+        ref span,
+        ..
+    } = *args;
+    // DeepSeek V4 hash-routed MoE: every such layer gathers its expert selection from its own
+    // `ffn_gate_tid2eid` table BY TOKEN ID, so the graph needs the ids whether or not the
+    // EMBEDDING is gathered on-device — `gpu_embed` gates on a `token_embd` dtype the gather
+    // kernels cover, which a model can fail while still being hash-routed. The ids Input is
+    // therefore declared for either reason; only `use_ids` also makes `hidden` an Internal.
+    // On a host-embedded span (`use_ids == false`) the chunked prefill binds these ids from a
+    // buffer of their own (`PfChunk::ids`), since its `input` then holds the f32 rows.
+    let hash_gather = c.deepseek4 && layers.into_iter().any(|l| c.is_hash_moe_layer(l));
+    // GPU embed gather: `hidden` becomes an Internal computed by the Op::EmbedGather pushed
+    // just before the first layer op (after the table weight handle is declared) — unless a
+    // layer span asked for it in a caller-owned buffer, where the gather writes the Input.
+    let tok_ids =
+        (use_ids || hash_gather).then(|| g.input(TensorDesc::new(vec![batch], DType::I32)));
+    let hidden = if use_ids && span.is_none() {
+        g.internal(f32d(batch * ne))
+    } else {
+        g.input(f32d(batch * ne))
+    };
+    let positions = g.input(TensorDesc::new(vec![batch], DType::I32));
+    let rope_freqs = rf_buf.as_ref().map(|(_, n)| g.input(f32d(*n)));
+    // DeepSeek V2+ YaRN per-pair frequency divisors (qk_rope_dim/2 floats) — a per-step f32
+    // Input like `rope_freqs` (uploaded once into `yff_buf`, rebound every execute).
+    let yarn_ff = yff_buf.as_ref().map(|(_, n)| g.input(f32d(*n)));
+    // gemma4 E2B per-(token,layer) TOKEN embedding rows `[batch, n_layer*npl]` — host-gathered
+    // + dequanted (the big `per_layer_token_embd` table stays off-VRAM, gathered per token).
+    // The full `per_layer_inp` consumed by the layer loop is computed from this on the GPU
+    // (model_proj GEMV + RMSNorm), in `emit_prologue`, once its weights are declared.
+    // On-device per-layer gather (`gpu_ple` + a token-ids build): the rows become an
+    // Internal filled by an Op::EmbedGather from the resident table — `pl_gathered` marks
+    // that the driver must NOT bind it (DecodeHandles.pl_tok_in goes out as None).
+    let pl_gathered = use_ids && gpu_ple;
+    let pl_tok_in = if e2b {
+        Some(if pl_gathered {
+            g.internal(f32d(batch * c.n_layer * npl))
+        } else {
+            g.input(f32d(batch * c.n_layer * npl))
+        })
+    } else {
+        None
+    };
+    // The previous step's canvas logits `[batch, vocab]`. Without `dyn_sc_scale` the HOST
+    // premultiplies them by temp_inv before upload (keeps `Op::Softmax`'s `scale` a constant 1.0
+    // across steps whose temp_inv legitimately changes, so this same plan replays — see the
+    // denoise call site).
+    let sc_logits_in = if gpu_sc == Some(true) {
+        Some(g.input(f32d(batch * c.vocab)))
+    } else {
+        None
+    };
+    // Vulkan-only perf: the SC softmax's per-step temperature divisor, read from a 4-byte
+    // device buffer instead of baked into the plan (see `dyn_sc_scale`'s doc on `build_graph`
+    // and `Op::Softmax::scale_buf`). `None` keeps the SC subgraph's Softmax at the original
+    // `scale: 1.0` (host-premultiplied `sc_logits_in` — Metal's path).
+    let temp_inv_id = if gpu_sc == Some(true) && dyn_sc_scale {
+        Some(g.input(f32d(1)))
+    } else {
+        None
+    };
+    GraphInputs {
+        tok_ids,
+        hidden,
+        positions,
+        rope_freqs,
+        yarn_ff,
+        pl_gathered,
+        pl_tok_in,
+        sc_logits_in,
+        temp_inv_id,
+    }
 }
 
 /// Every layer's K/V cache Inputs (or recurrent state) and V4's compressed-tier Inputs.
@@ -522,7 +592,6 @@ fn declare_kv(
         v_fmt,
         ..
     } = *cx;
-    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
     // KV cache dtype: f16 by default (halves memory vs f32, tightens CPU↔GPU parity); Q8_0
     // per-side when the runner enabled it (see `k_fmt`/`v_fmt` at the cache alloc). ONLY the
     // persistent caches take this dtype — the roped q16/k16 staging stays f16

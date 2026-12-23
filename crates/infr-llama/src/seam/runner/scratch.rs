@@ -1,9 +1,29 @@
 //! One graph's scratch tensors, declared once for all its layers.
 use super::build::BuildCx;
+use super::deltanet::DeltaScratch;
+use super::dsv4::Dsv4Scratch;
+use super::f32d;
+use super::mla::IndexerScratch;
 use crate::seam::exl3::Rotations;
+use crate::Config;
 use infr_core::graph::Graph;
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use std::collections::HashMap;
+
+/// DeepSeek V4's hyper-connection scratch: the widened residual stream and the mixing
+/// buffers.
+#[derive(Clone, Copy)]
+pub(super) struct HcScratch {
+    /// The stream's width, `hc_mult * n_embd`.
+    pub(super) hcw: usize,
+    pub(super) hcr: [TensorId; 2],
+    pub(super) hc_normed: TensorId,
+    pub(super) hc_mixes: TensorId,
+    pub(super) hc_hmixes: TensorId,
+    pub(super) hc_pre: TensorId,
+    pub(super) hc_post: TensorId,
+    pub(super) hc_comb: TensorId,
+}
 
 /// The scratch of one graph, shared by the layer stack and the head.
 pub(super) struct Scratch {
@@ -19,27 +39,9 @@ pub(super) struct Scratch {
     pub(super) mla_k16: Option<TensorId>,
     pub(super) mla_kv_cmpr: Option<TensorId>,
     pub(super) mla_rope: Option<TensorId>,
-    pub(super) hcw: usize,
-    pub(super) hcr: [TensorId; 2],
-    pub(super) hc_normed: TensorId,
-    pub(super) hc_mixes: TensorId,
-    pub(super) hc_hmixes: TensorId,
-    pub(super) hc_pre: TensorId,
-    pub(super) hc_post: TensorId,
-    pub(super) hc_comb: TensorId,
-    pub(super) d4_qa: TensorId,
-    pub(super) d4_kv: TensorId,
-    pub(super) d4_rq: TensorId,
-    pub(super) d4_rkv: TensorId,
-    pub(super) d4_xg: TensorId,
-    pub(super) d4_og: TensorId,
-    pub(super) d4_oa: TensorId,
-    pub(super) ix_top_k: usize,
-    pub(super) ix_q: Option<TensorId>,
-    pub(super) ix_k: Option<TensorId>,
-    pub(super) ix_w: Option<TensorId>,
-    pub(super) ix_topk: Option<TensorId>,
-    pub(super) ix_mask: Option<TensorId>,
+    pub(super) hc: HcScratch,
+    pub(super) d4: Dsv4Scratch,
+    pub(super) ix: IndexerScratch,
     pub(super) qkvbuf: Option<TensorId>,
     pub(super) gbuf: TensorId,
     pub(super) ubuf: TensorId,
@@ -54,26 +56,11 @@ pub(super) struct Scratch {
     pub(super) moe_out: TensorId,
     pub(super) shexp_gate: TensorId,
     pub(super) qg: TensorId,
-    pub(super) q35_cc: usize,
-    pub(super) q35_di: usize,
-    pub(super) q35_nk: usize,
-    pub(super) q35_kd: usize,
-    pub(super) q35_nv: usize,
-    pub(super) q35_vd: usize,
-    pub(super) q35_keydim: usize,
-    pub(super) dn_qkvbuf: TensorId,
-    pub(super) dn_zbuf: TensorId,
-    pub(super) dn_convout: TensorId,
-    pub(super) dn_qbuf: TensorId,
-    pub(super) dn_kbuf: TensorId,
-    pub(super) dn_vbuf: TensorId,
-    pub(super) dn_bbuf: TensorId,
-    pub(super) dn_abuf: TensorId,
-    pub(super) dn_out: TensorId,
+    pub(super) dn: DeltaScratch,
     pub(super) lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
 }
 
-/// Declare them, in the order the backends bind by.
+/// Declare them; the order fixes their tensor ids.
 pub(super) fn declare_scratch(
     g: &mut Graph,
     cx: &BuildCx<'_>,
@@ -96,7 +83,6 @@ pub(super) fn declare_scratch(
         fuse_gu,
         ..
     } = *cx;
-    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
     let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16);
     // scratch (sized to the per-layer max × batch; ops reallocate dst, so these are upper bounds)
     let hn = g.internal(f32d(batch * ne));
@@ -110,9 +96,9 @@ pub(super) fn declare_scratch(
     let q = g.internal(f32d(batch * max_qrow));
     let k = g.internal(f32d(batch * max_kvrow));
     let v = g.internal(f32d(batch * max_kvrow));
-    // QkNorm+RoPE writes f16 (the GPU `qk_norm_rope` is f32-in→f16-out, can't be in place; the GPU
-    // attention reads f16 q). q16/k16 hold the f16 normed+roped q/k for the q/k-norm (qwen3/gemma)
-    // path; the llama RoPE-only path stays in f32 q/k. Free on the CPU (its store is f32 regardless).
+    // The roped q and k are f16: QkNorm+RoPE (the GPU `qk_norm_rope` is f32-in→f16-out, can't be
+    // in place) and RoPE alone both write `q16`/`k16`, and the GPU attention reads f16 q. Free on
+    // the CPU (its store is f32 regardless).
     let q16 = g.internal(f16d(batch * max_qrow));
     let k16 = g.internal(f16d(batch * max_kvrow));
     let attn = g.internal(f32d(batch * max_qrow));
@@ -138,10 +124,107 @@ pub(super) fn declare_scratch(
     } else {
         None
     };
-    // DeepSeek V4 scratch (docs/models/deepseek-v4.md § "The ratio-0 layer emit"), all f32 and
-    // all `.max(1)`-guarded so a non-V4 model (`hc_mult`/`o_lora_rank`/… all 0) still gets
-    // valid, harmlessly-tiny allocations — the same convention as the E2B/qwen35 scratch
-    // above.
+    let hc = declare_hc(g, c, batch, ne, hc_carry);
+    let d4 = declare_dsv4(g, c, batch, nh);
+    let ix = declare_indexer(g, c, batch, start_pos);
+    // Fused-QKV prefill staging: the wide GEMM writes [batch, qrow+2·kvrow] here, then three
+    // CopyStrided ops split it into q/k/v. Decode (batch==1) skips it (offset GEMVs).
+    let qkvbuf = if fuse_qkv && batch > 1 {
+        Some(g.internal(f32d(batch * (max_qrow + 2 * max_kvrow))))
+    } else {
+        None
+    };
+    // Separate gate/up scratch, or one combined [batch, 2*nff] gu buffer when fused — declare
+    // only the shape in use (Internal buffers are allocated by the backend even if never read).
+    let (gbuf, ubuf, gubuf) = if fuse_gu {
+        let gu = g.internal(f32d(batch * 2 * nff));
+        (gu, gu, gu)
+    } else {
+        let gb = g.internal(f32d(batch * nff));
+        let ub = g.internal(f32d(batch * nff));
+        (gb, ub, gb)
+    };
+    let actbuf = g.internal(f32d(batch * nff));
+    let sub = g.internal(f32d(batch * ne));
+    // E2B per-layer embed scratch: gate `[npl]` and projected `[ne]`.
+    let plg = g.internal(f32d(batch * npl.max(1)));
+    let plp = g.internal(f32d(batch * ne));
+
+    // diffusion-gemma dual-FFN scratch (see docs/models/diffusion-gemma.md's FFN wiring): the dense
+    // branch's own output (`d_out`, before summing with the MoE branch), the router's own
+    // input row (`router_tmp` — a DIFFERENT normalization of `attn_out` than either FFN
+    // branch reads), the MoE branch's input (`moe_in`) and raw output (`moe_out`). Harmlessly
+    // allocated (but unused) on every other arch, like the E2B scratch above and the qwen35
+    // scratch below.
+    let d_out = g.internal(f32d(batch * ne));
+    let router_tmp = g.internal(f32d(batch * ne));
+    let moe_in = g.internal(f32d(batch * ne));
+    let moe_out = g.internal(f32d(batch * ne));
+    // qwen35moe shared-expert gate scratch: one raw (pre-sigmoid) logit per token, the
+    // `Op::Linear(out_f=1)` output that `Op::MoeSharedExpertAdd` sigmoids — see its doc.
+    // Harmlessly allocated (but unused) on every other arch, like the scratch above.
+    let shexp_gate = g.internal(f32d(batch));
+
+    // qwen35 attention out-gate scratch (the interleaved q+gate trap — see docs/models/qwen35.md):
+    // `qg` holds the RAW `attn_q` projection (`[batch, nh*2*hd]`, q and gate interleaved per
+    // head), and the query's `QkNormRope` and the post-attention `GatedAct(Sigmoid)` both read it
+    // there, with a stride. Unused (but harmlessly allocated) on every other arch, exactly like
+    // the E2B scratch above.
+    let qg = g.internal(f32d(batch * max_qrow * 2));
+    let _gate_a = g.internal(f32d(batch * max_qrow));
+
+    let dn = declare_delta(g, c, batch);
+    // LFM3 scratch, declared only for LFM3: the short convolution's B | C | X in-projection and
+    // its output, and the attention layers' per-head gate logits.
+    let lfm_scratch = c.lfm3.then(|| {
+        (
+            g.internal(f32d(batch * 3 * ne)),
+            g.internal(f32d(batch * ne)),
+            g.internal(f32d(batch * nh)),
+        )
+    });
+
+    Scratch {
+        hn,
+        exl3_rot,
+        q,
+        k,
+        v,
+        q16,
+        k16,
+        attn,
+        mla_q,
+        mla_k16,
+        mla_kv_cmpr,
+        mla_rope,
+        hc,
+        d4,
+        ix,
+        qkvbuf,
+        gbuf,
+        ubuf,
+        gubuf,
+        actbuf,
+        sub,
+        plg,
+        plp,
+        d_out,
+        router_tmp,
+        moe_in,
+        moe_out,
+        shexp_gate,
+        qg,
+        dn,
+        lfm_scratch,
+    }
+}
+
+/// The hyper-connection scratch, all f32. The internals are `.max(1)`-guarded so a non-V4 model
+/// (`hc_mult` 0) still gets valid, harmlessly-tiny allocations — the same convention as the
+/// E2B/qwen35 scratch. With `hc_carry`, `hcr[0]`, which carries a partial layer span's stream, is
+/// an Input.
+fn declare_hc(g: &mut Graph, c: &Config, batch: usize, ne: usize, hc_carry: bool) -> HcScratch {
+    // DeepSeek V4 scratch (docs/models/deepseek-v4.md § "The ratio-0 layer emit").
     //
     //   hcr[0..2]  [batch, hc_mult*n_embd]  the widened residual stream, PING-PONGED: every
     //              output element of `Op::HyperConnectPost` reads every `src` stream of its
@@ -170,6 +253,20 @@ pub(super) fn declare_scratch(
     let hc_pre = g.internal(f32d(batch * c.hc_mult.max(1)));
     let hc_post = g.internal(f32d(batch * c.hc_mult.max(1)));
     let hc_comb = g.internal(f32d(batch * (c.hc_mult * c.hc_mult).max(1)));
+    HcScratch {
+        hcw,
+        hcr,
+        hc_normed,
+        hc_mixes,
+        hc_hmixes,
+        hc_pre,
+        hc_post,
+        hc_comb,
+    }
+}
+
+/// The DeepSeek V4 attention's scratch, `.max(1)`-guarded like [`declare_hc`]'s.
+fn declare_dsv4(g: &mut Graph, c: &Config, batch: usize, nh: usize) -> Dsv4Scratch {
     //   d4_qa      [batch, q_lora_rank]     the normed low-rank query intermediate
     //   d4_kv      [batch, head_dim]        the single MQA key/value row
     //   d4_rq      [batch, n_head*rope_dim] the rope TAIL of every q head, packed
@@ -187,9 +284,22 @@ pub(super) fn declare_scratch(
     let d4_xg = g.internal(f32d(batch * d4_hdg.max(1)));
     let d4_og = g.internal(f32d(batch * c.o_lora_rank.max(1)));
     let d4_oa = g.internal(f32d(batch * (c.o_group_count * c.o_lora_rank).max(1)));
-    // deepseek32 lightning-indexer scratch. All f32: the k row is LayerNormed (so it never
-    // leaves f16 range) but staying f32 also keeps the `Rope → WriteKv` peephole off it —
-    // that fusion only fires on an f16 rope dst, and its fused kernels have no NEOX build.
+    Dsv4Scratch {
+        d4_qa,
+        d4_kv,
+        d4_rq,
+        d4_rkv,
+        d4_xg,
+        d4_og,
+        d4_oa,
+    }
+}
+
+/// deepseek32 lightning-indexer scratch, declared only for deepseek32.
+fn declare_indexer(g: &mut Graph, c: &Config, batch: usize, start_pos: usize) -> IndexerScratch {
+    // All f32: the k row is LayerNormed (so it never leaves f16 range) but staying f32 also
+    // keeps the `Rope → WriteKv` peephole off it — that fusion only fires on an f16 rope dst,
+    // and its fused kernels have no NEOX build.
     //   ix_q    [batch, indexer_n_head * indexer_head_size]  queries, roped in place
     //   ix_k    [batch, indexer_head_size]                   the ONE shared key row (MQA)
     //   ix_w    [batch, indexer_n_head]                      per-head weights (indexer_proj·x)
@@ -198,66 +308,36 @@ pub(super) fn declare_scratch(
     // `ix_topk`/`ix_mask` are sized by the SELECTION, so they scale with the context, not with
     // the model: `batch * kv_len` f32 is the mask's whole cost (see `Op::TopkMask`).
     let ix_top_k = c.indexer_top_k.min(start_pos + batch);
-    let (ix_q, ix_k, ix_w, ix_topk, ix_mask) = if c.deepseek32 {
-        (
-            Some(g.internal(f32d(batch * c.indexer_n_head * c.indexer_head_size))),
-            Some(g.internal(f32d(batch * c.indexer_head_size))),
-            Some(g.internal(f32d(batch * c.indexer_n_head))),
-            Some(g.internal(TensorDesc::new(vec![batch * ix_top_k], DType::I32))),
-            Some(g.internal(f32d(batch * (start_pos + batch)))),
-        )
-    } else {
-        (None, None, None, None, None)
-    };
-    // Fused-QKV prefill staging: the wide GEMM writes [batch, qrow+2·kvrow] here, then three
-    // CopyStrided ops split it into q/k/v. Decode (batch==1) skips it (offset GEMVs).
-    let qkvbuf = if fuse_qkv && batch > 1 {
-        Some(g.internal(f32d(batch * (max_qrow + 2 * max_kvrow))))
-    } else {
-        None
-    };
-    // Separate gate/up scratch, or one combined [batch, 2*nff] gu buffer when fused — declare
-    // only the shape in use (Internal buffers are allocated by the backend even if never read).
-    let (gbuf, ubuf, gubuf) = if fuse_gu {
-        let gu = g.internal(f32d(batch * 2 * nff));
-        (gu, gu, gu)
-    } else {
-        let gb = g.internal(f32d(batch * nff));
-        let ub = g.internal(f32d(batch * nff));
-        (gb, ub, gb)
-    };
-    let actbuf = g.internal(f32d(batch * nff));
-    let sub = g.internal(f32d(batch * ne));
-    // E2B per-layer embed scratch: gate `[npl]` and projected `[ne]`.
-    let plg = g.internal(f32d(batch * npl.max(1)));
-    let plp = g.internal(f32d(batch * ne));
+    if !c.deepseek32 {
+        return IndexerScratch {
+            ix_top_k,
+            ix_q: None,
+            ix_k: None,
+            ix_w: None,
+            ix_topk: None,
+            ix_mask: None,
+        };
+    }
+    let ix_q = g.internal(f32d(batch * c.indexer_n_head * c.indexer_head_size));
+    let ix_k = g.internal(f32d(batch * c.indexer_head_size));
+    let ix_w = g.internal(f32d(batch * c.indexer_n_head));
+    let ix_topk = g.internal(TensorDesc::new(vec![batch * ix_top_k], DType::I32));
+    let ix_mask = g.internal(f32d(batch * (start_pos + batch)));
+    IndexerScratch {
+        ix_top_k,
+        ix_q: Some(ix_q),
+        ix_k: Some(ix_k),
+        ix_w: Some(ix_w),
+        ix_topk: Some(ix_topk),
+        ix_mask: Some(ix_mask),
+    }
+}
 
-    // diffusion-gemma dual-FFN scratch (see docs/models/diffusion-gemma.md's FFN wiring): the dense
-    // branch's own output (`d_out`, before summing with the MoE branch), the router's own
-    // input row (`router_tmp` — a DIFFERENT normalization of `attn_out` than either FFN
-    // branch reads), the MoE branch's input (`moe_in`) and raw output (`moe_out`). Harmlessly
-    // allocated (but unused) on every other arch, like the E2B/qwen35 scratch above.
-    let d_out = g.internal(f32d(batch * ne));
-    let router_tmp = g.internal(f32d(batch * ne));
-    let moe_in = g.internal(f32d(batch * ne));
-    let moe_out = g.internal(f32d(batch * ne));
-    // qwen35moe shared-expert gate scratch: one raw (pre-sigmoid) logit per token, the
-    // `Op::Linear(out_f=1)` output that `Op::MoeSharedExpertAdd` sigmoids — see its doc.
-    // Harmlessly allocated (but unused) on every other arch, like the scratch above.
-    let shexp_gate = g.internal(f32d(batch));
-
-    // qwen35 attention out-gate scratch (the interleaved q+gate trap — see docs/models/qwen35.md):
-    // `qg` holds the RAW `attn_q` projection (`[batch, nh*2*hd]`, q and gate interleaved per
-    // head); `gate_a` holds the split-out gate, packed like `q` (`[batch, nh*hd]`), consumed by
-    // the post-attention `GatedAct(Sigmoid)`. Unused (but harmlessly allocated) on every other
-    // arch, exactly like the E2B scratch above.
-    let qg = g.internal(f32d(batch * max_qrow * 2));
-    let _gate_a = g.internal(f32d(batch * max_qrow));
-
-    // qwen35 gated-DeltaNet mixer scratch (see docs/models/qwen35.md), reused across every DeltaNet
-    // layer exactly like `hn`/`sub` above (qwen35's SSM dims are uniform across layers, unlike
-    // gemma4's per-layer varying attention dims). `.max(1)`-guarded so a non-qwen35 model (every
-    // q35_* dim is 0) still gets a valid, harmlessly-tiny allocation.
+/// qwen35 gated-DeltaNet mixer scratch (see docs/models/qwen35.md), reused across every
+/// DeltaNet layer exactly like `hn`/`sub` (qwen35's SSM dims are uniform across layers, unlike
+/// gemma4's per-layer varying attention dims). `.max(1)`-guarded so a non-qwen35 model (every
+/// q35_* dim is 0) still gets a valid, harmlessly-tiny allocation.
+fn declare_delta(g: &mut Graph, c: &Config, batch: usize) -> DeltaScratch {
     let q35_cc = c.q35_conv_channels();
     let q35_di = c.ssm_d_inner;
     let q35_nk = c.q35_num_k_heads();
@@ -274,71 +354,7 @@ pub(super) fn declare_scratch(
     let dn_bbuf = g.internal(f32d(batch * q35_nv.max(1)));
     let dn_abuf = g.internal(f32d(batch * q35_nv.max(1)));
     let dn_out = g.internal(f32d(batch * (q35_nv * q35_vd).max(1)));
-    // LFM3 scratch, declared only for LFM3: the short convolution's B | C | X in-projection and
-    // its output, and the attention layers' per-head gate logits.
-    let lfm_scratch = c.lfm3.then(|| {
-        (
-            g.internal(f32d(batch * 3 * ne)),
-            g.internal(f32d(batch * ne)),
-            g.internal(f32d(batch * nh)),
-        )
-    });
-
-    Scratch {
-        hn,
-        exl3_rot,
-        q,
-        k,
-        v,
-        q16,
-        k16,
-        attn,
-        mla_q,
-        mla_k16,
-        mla_kv_cmpr,
-        mla_rope,
-        hcw,
-        hcr,
-        hc_normed,
-        hc_mixes,
-        hc_hmixes,
-        hc_pre,
-        hc_post,
-        hc_comb,
-        d4_qa,
-        d4_kv,
-        d4_rq,
-        d4_rkv,
-        d4_xg,
-        d4_og,
-        d4_oa,
-        ix_top_k,
-        ix_q,
-        ix_k,
-        ix_w,
-        ix_topk,
-        ix_mask,
-        qkvbuf,
-        gbuf,
-        ubuf,
-        gubuf,
-        actbuf,
-        sub,
-        plg,
-        plp,
-        d_out,
-        router_tmp,
-        moe_in,
-        moe_out,
-        shexp_gate,
-        qg,
-        q35_cc,
-        q35_di,
-        q35_nk,
-        q35_kd,
-        q35_nv,
-        q35_vd,
-        q35_keydim,
+    DeltaScratch {
         dn_qkvbuf,
         dn_zbuf,
         dn_convout,
@@ -348,6 +364,12 @@ pub(super) fn declare_scratch(
         dn_bbuf,
         dn_abuf,
         dn_out,
-        lfm_scratch,
+        q35_cc,
+        q35_di,
+        q35_nk,
+        q35_kd,
+        q35_nv,
+        q35_vd,
+        q35_keydim,
     }
 }

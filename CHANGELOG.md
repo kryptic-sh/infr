@@ -464,6 +464,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A block read survives a thread the system refuses.** The streaming reader
+  panicked; it now reads the pieces on the threads it has.
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
 - **A slot's reset runs in its turn.** Under `--parallel` above 1, zeroing a

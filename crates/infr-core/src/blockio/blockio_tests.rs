@@ -751,3 +751,58 @@ fn a_failed_read_is_an_io_error_of_the_same_kind() {
     );
     assert!(err.to_string().contains("reading block 2"), "{err}");
 }
+
+/// A thread the system refuses costs concurrency, not the read. The child process asks for a stack
+/// no system can give, so every thread it asks for is refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_block_read_survives_refused_threads() {
+    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .arg("blockio::tests::reads_a_split_block_with_threads_refused")
+        .env("RUST_MIN_STACK", (1u64 << 50).to_string())
+        .output()
+        .expect("run the child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("threads refused: true"), "{stdout}{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "the child of a_block_read_survives_refused_threads, which refuses it its threads"]
+fn reads_a_split_block_with_threads_refused() {
+    let refused = std::thread::Builder::new().spawn(|| ()).is_err();
+    println!("threads refused: {refused}");
+    let len = 4 * MIN_CHUNK;
+    let (f, bytes) = ramp_file(len);
+    let io = FileBlockIo::open(f.path()).expect("open");
+    let desc = BlockDesc {
+        id: 3,
+        extents: vec![BlockExtent { offset: 0, len }],
+    };
+    assert!(plan_pieces(&desc.extents).expect("plan").len() > 1);
+    let mut dst = vec![0u8; len];
+    io.read_block(&desc, &mut dst).expect("read");
+    assert!(dst == bytes, "the block differs from its file");
+}
+
+/// How often [`the_earliest_failed_piece_is_the_one_reported`] reads: one thread sometimes takes
+/// every piece, and only a read that threads share tells a wrong choice among their failures.
+const FAILED_PIECE_ROUNDS: usize = 100;
+
+/// Of several reads that fail, the error is that of the piece earliest in the destination.
+#[test]
+fn the_earliest_failed_piece_is_the_one_reported() {
+    let (f, _) = ramp_file(64);
+    let io = FileBlockIo::open(f.path()).expect("open");
+    // The first piece is in the file; the others start past its end.
+    let pieces =
+        [0u64, 100, 200, 300].map(|offset| (&io.shards[0], BlockExtent { offset, len: 16 }));
+    let mut dst = vec![0u8; 64];
+    for round in 0..FAILED_PIECE_ROUNDS {
+        let (_, failed, _) = read_pieces(&pieces, &mut dst).expect_err("short reads");
+        assert_eq!(failed.offset, 100, "round {round}");
+    }
+}

@@ -37,6 +37,7 @@ use infr_plat::fileio::{read_exact_at, reopen_for_reads};
 use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// One contiguous byte range of the model file.
@@ -486,8 +487,12 @@ fn plan_pieces(extents: &[BlockExtent]) -> Result<Vec<BlockExtent>> {
 ///
 /// Ordering is preserved by construction rather than by sequencing the reads: each piece is handed
 /// a disjoint `&mut` sub-slice of `dst` carved at the position that piece belongs at, so the reads
-/// may complete in any order and still land where they must. Nothing is shared between them — the
-/// files are read at explicit offsets, so there is no cursor to race on.
+/// may complete in any order and still land where they must. The files are read at explicit
+/// offsets, so there is no cursor to race on.
+///
+/// The pieces wait in one queue that the calling thread drains beside a thread for each other
+/// piece, so a thread the system refuses costs concurrency and nothing else. When more than one
+/// read fails, the error is that of the piece earliest in `dst`.
 fn read_pieces<'a>(
     pieces: &[(&'a ShardIo, BlockExtent)],
     dst: &mut [u8],
@@ -506,34 +511,43 @@ fn read_pieces<'a>(
     }
     debug_assert!(rest.is_empty(), "the pieces must cover dst exactly");
 
-    // The calling thread takes the last piece rather than parking on a join, so a single-piece
-    // block spawns nothing at all and the common case costs no threads.
-    let Some((last_shard, last, last_dst)) = placed.pop() else {
-        return Ok(());
+    // The calling thread reads too, so a single-piece block spawns nothing at all and the common
+    // case costs no threads.
+    let helpers = placed.len().saturating_sub(1);
+    let queue = Mutex::new(placed.into_iter().enumerate());
+    // Reads pieces until the queue is empty; returns the earliest one that failed.
+    let drain = || {
+        let mut failed = None;
+        loop {
+            // Nothing under this lock can panic halfway, so a poisoned queue is still whole.
+            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some((i, (shard, e, buf))) = next else {
+                break failed;
+            };
+            if let Err(err) = read_exact_at(shard.file(), buf, e.offset) {
+                failed.get_or_insert((i, (shard, e, err)));
+            }
+        }
     };
-    let mut first_err = None;
-    std::thread::scope(|s| {
-        let handles: Vec<_> = placed
-            .into_iter()
-            .map(|(shard, e, buf)| {
-                s.spawn(move || {
-                    read_exact_at(shard.file(), buf, e.offset).map_err(|err| (shard, e, err))
-                })
-            })
-            .collect();
-        first_err = read_exact_at(last_shard.file(), last_dst, last.offset)
-            .map_err(|err| (last_shard, last, err))
-            .err();
+    let first_err = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(helpers);
+        for _ in 0..helpers {
+            // `Scope::spawn` panics where the system has no thread to give; this does not.
+            let Ok(h) = std::thread::Builder::new().spawn_scoped(s, drain) else {
+                break;
+            };
+            handles.push(h);
+        }
+        let mut failed = vec![drain()];
         for h in handles {
             // A panicking reader is a bug in this function, not an I/O condition: propagate it
             // rather than reporting a block that was never filled as read, with its own message.
-            if let Err(e) = h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)) {
-                first_err.get_or_insert(e);
-            }
+            failed.push(h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
         }
+        failed.into_iter().flatten().min_by_key(|&(i, _)| i)
     });
     match first_err {
-        Some(e) => Err(e),
+        Some((_, e)) => Err(e),
         None => Ok(()),
     }
 }

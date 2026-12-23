@@ -712,25 +712,33 @@ fn unreplayable_decode_graph() -> (Graph, [TensorId; 8]) {
     (unsupported, ids)
 }
 
-#[test]
-#[ignore = "requires a Metal GPU"]
-fn replay_gpu_decode_ops_observe_dynamic_inputs() {
-    // Head width 256 has the smallest `attnvec_threads` need, so it is the width the runner's
-    // pipeline caps admit (docs/backends/metal.md).
-    const HD: usize = 256;
-    const TEST: &str = "replay_gpu_decode_ops_observe_dynamic_inputs";
-    let be = MetalBackend::new().expect("Metal backend");
-    let kernel = dyn_attnvec_kern(DType::F16, HD);
-    if let Err(why) = be.kernel_fits(kernel, attnvec_threads(HD)) {
-        infr_testkit::not_exercised(TEST, &why);
-        return;
-    }
+/// The bound tensors of [`replayable_decode_graph`].
+struct DecodeTensors {
+    rope_x: TensorId,
+    positions: TensorId,
+    rope_weight: TensorId,
+    norm_weight: TensorId,
+    q: TensorId,
+    k_cache: TensorId,
+    v_cache: TensorId,
+    ids: TensorId,
+    table: TensorId,
+    gathered: TensorId,
+    logits: TensorId,
+    uniform: TensorId,
+    sampled: TensorId,
+    greedy: TensorId,
+}
+
+/// A decode graph of head width `hd` the tape records: rope, gated norm, attention, then the
+/// embedding gather and both samplers.
+fn replayable_decode_graph(hd: usize) -> (Graph, DecodeTensors) {
     let mut g = Graph::new();
 
-    let rope_x = g.input(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    let rope_x = g.input(TensorDesc::new(vec![1, 1, hd], DType::F32));
     let positions = g.input(TensorDesc::new(vec![1], DType::I32));
-    let rope_weight = g.weight(TensorDesc::new(vec![HD], DType::F32));
-    let rope_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    let rope_weight = g.weight(TensorDesc::new(vec![hd], DType::F32));
+    let rope_dst = g.internal(TensorDesc::new(vec![1, 1, hd], DType::F32));
     g.push(Op::QkNormRope {
         x: rope_x,
         weight: rope_weight,
@@ -738,16 +746,16 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
         dst: rope_dst,
         rows: 1,
         n_head: 1,
-        head_dim: HD as u32,
-        rope_dim: HD as u32,
+        head_dim: hd as u32,
+        rope_dim: hd as u32,
         theta: 10_000.0,
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
     });
 
-    let norm_weight = g.weight(TensorDesc::new(vec![HD], DType::F32));
-    let norm_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    let norm_weight = g.weight(TensorDesc::new(vec![hd], DType::F32));
+    let norm_dst = g.internal(TensorDesc::new(vec![1, 1, hd], DType::F32));
     g.push(Op::GatedRmsNorm {
         x: rope_x,
         weight: norm_weight,
@@ -755,14 +763,14 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
         dst: norm_dst,
         rows: 1,
         n_head: 1,
-        head_dim: HD as u32,
+        head_dim: hd as u32,
         eps: 1e-6,
     });
 
-    let q = g.input(TensorDesc::new(vec![1, 1, HD], DType::F32));
-    let k_cache = g.input(TensorDesc::new(vec![8, 1, HD], DType::F16));
-    let v_cache = g.input(TensorDesc::new(vec![8, 1, HD], DType::F16));
-    let attn_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
+    let q = g.input(TensorDesc::new(vec![1, 1, hd], DType::F32));
+    let k_cache = g.input(TensorDesc::new(vec![8, 1, hd], DType::F16));
+    let v_cache = g.input(TensorDesc::new(vec![8, 1, hd], DType::F16));
+    let attn_dst = g.internal(TensorDesc::new(vec![1, 1, hd], DType::F32));
     g.push(Op::Attention {
         q,
         k_cache,
@@ -772,7 +780,7 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
         kv_len: 1,
         n_head: 1,
         n_kv: 1,
-        head_dim: HD as u32,
+        head_dim: hd as u32,
         scale: 0.0625,
         mask: AttnMask::Causal,
         pos: 0,
@@ -782,14 +790,14 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
     });
 
     let ids = g.input(TensorDesc::new(vec![1], DType::I32));
-    let table = g.weight(TensorDesc::new(vec![8, HD], DType::F16));
-    let gathered = g.output(TensorDesc::new(vec![1, HD], DType::F32));
+    let table = g.weight(TensorDesc::new(vec![8, hd], DType::F16));
+    let gathered = g.output(TensorDesc::new(vec![1, hd], DType::F32));
     g.push(Op::EmbedGather {
         ids,
         table,
         dst: gathered,
         rows: 1,
-        ne: HD as u32,
+        ne: hd as u32,
         scale: 1.0,
     });
 
@@ -812,6 +820,55 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
         n: 128,
         rows: 1,
     });
+    let tensors = DecodeTensors {
+        rope_x,
+        positions,
+        rope_weight,
+        norm_weight,
+        q,
+        k_cache,
+        v_cache,
+        ids,
+        table,
+        gathered,
+        logits,
+        uniform,
+        sampled,
+        greedy,
+    };
+    (g, tensors)
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn replay_gpu_decode_ops_observe_dynamic_inputs() {
+    // Head width 256 has the smallest `attnvec_threads` need, so it is the width the runner's
+    // pipeline caps admit (docs/backends/metal.md).
+    const HD: usize = 256;
+    const TEST: &str = "replay_gpu_decode_ops_observe_dynamic_inputs";
+    let be = MetalBackend::new().expect("Metal backend");
+    let kernel = dyn_attnvec_kern(DType::F16, HD);
+    if let Err(why) = be.kernel_fits(kernel, attnvec_threads(HD)) {
+        infr_testkit::not_exercised(TEST, &why);
+        return;
+    }
+    let (g, t) = replayable_decode_graph(HD);
+    let DecodeTensors {
+        rope_x,
+        positions,
+        rope_weight,
+        norm_weight,
+        q,
+        k_cache,
+        v_cache,
+        ids,
+        table,
+        gathered,
+        logits,
+        uniform,
+        sampled,
+        greedy,
+    } = t;
 
     let alloc = |bytes: &[u8]| -> Box<dyn Buffer> {
         let buf = be

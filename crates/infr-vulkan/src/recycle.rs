@@ -399,7 +399,11 @@ impl VulkanBackend {
     /// activation tally like any other and fills it as `alloc` and `alloc_uninit` fill a new one.
     pub(crate) fn recycled_activations(&self, bytes: usize) -> Option<VkBuffer> {
         let held = {
-            let mut cache = self.shared.act_recycler.lock().unwrap();
+            let mut cache = self
+                .shared
+                .act_recycler
+                .lock()
+                .expect("act_recycler lock poisoned");
             let held = cache.take(bytes)?;
             self.shared
                 .act_held

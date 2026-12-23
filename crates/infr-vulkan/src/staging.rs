@@ -99,7 +99,10 @@ impl VulkanShared {
     /// queue, and this wait makes it complete, not just queued ahead, before the recording starts.
     /// A lock and a check when no load is running.
     pub(crate) fn settle_staging_ring(&self) -> Result<()> {
-        let mut guard = self.staging_ring.lock().unwrap();
+        let mut guard = self
+            .staging_ring
+            .lock()
+            .expect("staging_ring lock poisoned");
         let Some(ring) = guard.as_mut() else {
             return Ok(());
         };
@@ -125,7 +128,7 @@ impl VulkanShared {
     pub(crate) fn staging_ring_busy(&self) -> bool {
         self.staging_ring
             .lock()
-            .unwrap()
+            .expect("staging_ring lock poisoned")
             .as_ref()
             .is_some_and(|r| r.busy.iter().any(|&b| b))
     }
@@ -138,7 +141,11 @@ impl VulkanShared {
 #[doc(hidden)]
 pub fn staging_ring_bytes(buf: &dyn Buffer) -> Option<u64> {
     let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
-    let ring = vk_buf.shared.staging_ring.lock().unwrap();
+    let ring = vk_buf
+        .shared
+        .staging_ring
+        .lock()
+        .expect("staging_ring lock poisoned");
     Some(
         ring.as_ref()
             .map_or(0, |r| r.bufs.iter().map(|b| b.mem_size).sum()),
@@ -275,7 +282,11 @@ impl VulkanBackend {
         src: &[u8],
     ) -> Result<()> {
         let device = &self.shared.device;
-        let mut guard = self.shared.staging_ring.lock().unwrap();
+        let mut guard = self
+            .shared
+            .staging_ring
+            .lock()
+            .expect("staging_ring lock poisoned");
         if guard.is_none() {
             *guard = Some(self.make_staging_ring()?);
         }
@@ -396,7 +407,7 @@ impl VulkanBackend {
         mut slot: impl FnMut() -> Result<VkBuffer>,
     ) -> Result<StagingRing> {
         let device = &self.shared.device;
-        let pool = *self.shared.cmd_pool.lock().unwrap();
+        let pool = *self.shared.cmd_pool.lock().expect("cmd_pool lock poisoned");
         // SAFETY: `pool` is this device's command pool; its external synchronisation is the
         // caller's (`VulkanShared::cmd_pool`).
         let cmds = unsafe {

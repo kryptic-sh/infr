@@ -81,7 +81,7 @@ impl VulkanBackend {
             .shared
             .kernels
             .lock()
-            .unwrap()
+            .expect("kernels lock poisoned")
             .keys()
             .copied()
             .collect();
@@ -93,7 +93,7 @@ impl VulkanBackend {
     /// build a route dispatched.
     #[cfg(test)]
     pub(crate) fn built_kernel_params(&self, name: &str) -> Vec<crate::spec::KernelParams> {
-        let map = self.shared.kernels.lock().unwrap();
+        let map = self.shared.kernels.lock().expect("kernels lock poisoned");
         map.get(name)
             .into_iter()
             .flat_map(|by_params| by_params.keys().filter_map(|&p| p))
@@ -290,7 +290,7 @@ impl VulkanBackend {
             .shared
             .base_pipelines
             .lock()
-            .unwrap()
+            .expect("base_pipelines lock poisoned")
             .keys()
             .map(|&(name, _)| name)
             .collect();
@@ -320,7 +320,11 @@ impl VulkanBackend {
             "loading weights",
             infr_core::progress::Unit::Bytes,
         );
-        *self.shared.weight_pb.lock().unwrap() = Some(pb);
+        *self
+            .shared
+            .weight_pb
+            .lock()
+            .expect("weight_pb lock poisoned") = Some(pb);
         WeightProgress {
             shared: self.shared.clone(),
         }

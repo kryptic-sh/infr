@@ -119,7 +119,10 @@ impl VulkanBackend {
             )));
         }
         let want = (size as u64).max(1).next_multiple_of(BDA_WEIGHT_ALIGN);
-        let mut guard = self.bda_weight_arena.lock().unwrap();
+        let mut guard = self
+            .bda_weight_arena
+            .lock()
+            .expect("bda_weight_arena lock poisoned");
         let arena = guard.get_or_insert_with(BdaWeightArena::default);
 
         // First-fit over ALL open blocks, not just the last: a big tensor opens an exact-size

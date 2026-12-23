@@ -180,7 +180,11 @@ impl VulkanBackend {
                 }
             )));
         }
-        let ext_fd = self.shared.external_memory_fd.as_ref().unwrap();
+        let ext_fd = self
+            .shared
+            .external_memory_fd
+            .as_ref()
+            .expect("p2p_supported found the fd extension's loader");
         let device = &self.shared.device;
         let ht = handle_type.vk();
 
@@ -299,7 +303,11 @@ impl VulkanBackend {
             )));
         }
         import_same_driver(export.driver_id, self.shared.driver_id)?;
-        let ext_fd = self.shared.external_memory_fd.as_ref().unwrap();
+        let ext_fd = self
+            .shared
+            .external_memory_fd
+            .as_ref()
+            .expect("p2p_supported found the fd extension's loader");
         let device = &self.shared.device;
         let ht = export.handle_type.vk();
 

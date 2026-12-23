@@ -65,7 +65,10 @@ impl DeviceMemory for VulkanBackend {
     /// cannot be asked for on every safe point.
     fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize]) -> Result<()> {
         Self::promote_moe_layer(self, buf_ids)?;
-        let mut table = self.moe_paged_layers.lock().unwrap();
+        let mut table = self
+            .moe_paged_layers
+            .lock()
+            .expect("moe_paged_layers lock poisoned");
         if let Some(entry) = table.get_mut(layer) {
             if entry.0 == buf_ids {
                 *entry = (Vec::new(), 0);

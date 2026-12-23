@@ -202,7 +202,7 @@ impl AllReduce {
                         if p == r {
                             continue;
                         }
-                        let export = exports[p].as_ref().expect("export set");
+                        let export = exports[p].as_ref().expect("the exports were made above");
                         match ranks[r].p2p_import(export) {
                             Ok(buf) => imported[r][p] = Some(buf),
                             Err(e) => {
@@ -251,7 +251,9 @@ impl AllReduce {
                     if p == r {
                         continue;
                     }
-                    let exp = export_sems[p].as_ref().expect("export sem set");
+                    let exp = export_sems[p]
+                        .as_ref()
+                        .expect("the semaphores were exported above");
                     match ranks[r].tp_import_timeline(exp) {
                         Ok(imp) => import_sems[r][p] = Some(imp),
                         Err(e) => {
@@ -387,8 +389,12 @@ impl AllReduce {
             //    its timeline semaphore = v when the copy completes (+ releases the export to
             //    QUEUE_FAMILY_EXTERNAL for the cross-device read). ──────────────────────────────────
             for p in 0..w {
-                let ex = self.exports[p].as_ref().expect("p2p export");
-                let sem = self.export_sems[p].as_ref().expect("export sem");
+                let ex = self.exports[p]
+                    .as_ref()
+                    .expect("P2P mode exports every producer");
+                let sem = self.export_sems[p]
+                    .as_ref()
+                    .expect("semaphore mode exports every producer");
                 let cmd = ranks[p].tp_submit_copy_signal(
                     bufs[p].as_ref(),
                     ex.buffer(),
@@ -409,10 +415,19 @@ impl AllReduce {
                     if p == r {
                         continue;
                     }
-                    let imp = self.imported[r][p].as_ref().expect("p2p import");
-                    let sc = self.scratch[r][p].as_ref().expect("scratch");
+                    let imp = self.imported[r][p]
+                        .as_ref()
+                        .expect("P2P mode imports every peer");
+                    let sc = self.scratch[r][p]
+                        .as_ref()
+                        .expect("every rank and peer has a scratch buffer");
                     copies.push((imp.as_ref(), sc.as_ref(), self.bytes));
-                    waits.push((self.import_sems[r][p].as_ref().expect("import sem"), v));
+                    waits.push((
+                        self.import_sems[r][p]
+                            .as_ref()
+                            .expect("semaphore mode imports every peer"),
+                        v,
+                    ));
                 }
                 let cmd = ranks[r].tp_submit_copies_wait(&copies, &waits)?;
                 gat_cmds.push((r, cmd));
@@ -458,7 +473,9 @@ impl AllReduce {
         // ── publish: each rank copies its partial into its exported buffer, then RELEASES that
         //    buffer's queue-family ownership to QUEUE_FAMILY_EXTERNAL (the cross-device read). ─────
         for p in 0..w {
-            let ex = self.exports[p].as_ref().expect("p2p export");
+            let ex = self.exports[p]
+                .as_ref()
+                .expect("P2P mode exports every producer");
             ranks[p].p2p_publish_copy(bufs[p].as_ref(), ex.buffer(), self.bytes)?;
         }
         // ── gather: each rank ACQUIRES every peer's exported buffer from QUEUE_FAMILY_EXTERNAL then
@@ -468,8 +485,12 @@ impl AllReduce {
                 if p == r {
                     continue;
                 }
-                let imp = self.imported[r][p].as_ref().expect("p2p import");
-                let sc = self.scratch[r][p].as_ref().expect("scratch");
+                let imp = self.imported[r][p]
+                    .as_ref()
+                    .expect("P2P mode imports every peer");
+                let sc = self.scratch[r][p]
+                    .as_ref()
+                    .expect("every rank and peer has a scratch buffer");
                 ranks[r].p2p_gather_copy(imp.as_ref(), sc.as_ref(), self.bytes)?;
             }
         }
@@ -493,7 +514,9 @@ impl AllReduce {
                 if p == r {
                     continue;
                 }
-                let sc = self.scratch[r][p].as_ref().expect("scratch");
+                let sc = self.scratch[r][p]
+                    .as_ref()
+                    .expect("every rank and peer has a scratch buffer");
                 ranks[r].upload(sc.as_ref(), &host[p])?;
             }
         }
@@ -514,7 +537,9 @@ impl AllReduce {
                 if p == r {
                     continue;
                 }
-                let sc = self.scratch[r][p].as_ref().expect("scratch");
+                let sc = self.scratch[r][p]
+                    .as_ref()
+                    .expect("every rank and peer has a scratch buffer");
                 b.bind(self.scratch_tids[k], sc.as_ref());
                 k += 1;
             }

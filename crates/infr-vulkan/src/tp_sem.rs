@@ -330,7 +330,7 @@ impl VulkanBackend {
         }
         let device = &self.shared.device;
         let qf = self.shared.queue_family_index;
-        let pool = *self.shared.cmd_pool.lock().unwrap();
+        let pool = *self.shared.cmd_pool.lock().expect("cmd_pool lock poisoned");
         // SAFETY: `pool` is this device's command pool; its external synchronisation is the
         // caller's (`VulkanShared::cmd_pool`).
         let cmd = unsafe {

@@ -13,8 +13,11 @@ impl VulkanBackend {
         // A poisoned backend allocates nothing (see `gpu_wait`).
         self.shared.live()?;
         let session = crate::pager::MoePagerSession::new(self, layout)?;
-        *self.moe_pager.lock().unwrap() = Some(session);
-        self.moe_paged_layers.lock().unwrap().clear();
+        *self.moe_pager.lock().expect("moe_pager lock poisoned") = Some(session);
+        self.moe_paged_layers
+            .lock()
+            .expect("moe_paged_layers lock poisoned")
+            .clear();
         Ok(())
     }
 
@@ -24,7 +27,10 @@ impl VulkanBackend {
     /// [`Self::paged_moe_layers`] reads it back in layer order, so the promotion
     /// policy asks for its next layer without scanning the tensor set.
     pub fn note_paged_layer(&self, layer: usize, buf_id: usize, bank_bytes: u64) {
-        let mut table = self.moe_paged_layers.lock().unwrap();
+        let mut table = self
+            .moe_paged_layers
+            .lock()
+            .expect("moe_paged_layers lock poisoned");
         if table.len() <= layer {
             table.resize_with(layer + 1, Default::default);
         }
@@ -40,12 +46,17 @@ impl VulkanBackend {
         // The session is the truth: without it nothing can page. This also covers a promotion
         // taken through `promote_moe_layer` directly rather than
         // `DeviceMemory::promote_paged_moe_layer`, which is what clears the table entry.
-        if self.moe_pager.lock().unwrap().is_none() {
+        if self
+            .moe_pager
+            .lock()
+            .expect("moe_pager lock poisoned")
+            .is_none()
+        {
             return Vec::new();
         }
         self.moe_paged_layers
             .lock()
-            .unwrap()
+            .expect("moe_paged_layers lock poisoned")
             .iter()
             .enumerate()
             .filter(|(_, (ids, _))| !ids.is_empty())
@@ -59,8 +70,11 @@ impl VulkanBackend {
 
     /// Register one paged layer's role tensor with the session `init_moe_pager` already installed
     /// — called from the seam's weight-load closure instead of uploading the tensor's full bytes.
-    /// Panics if no session is installed (a caller bug: `init_moe_pager` must run first); errors
-    /// if the layout has no pool matching the tensor's (role, per-expert bytes).
+    /// Errors if the layout has no pool matching the tensor's (role, per-expert bytes).
+    ///
+    /// # Panics
+    ///
+    /// Without [`Self::init_moe_pager`] first: the seam opens the pager before it registers.
     pub fn register_paged_expert(
         &self,
         role: crate::pager::Role,
@@ -70,7 +84,7 @@ impl VulkanBackend {
     ) -> Result<()> {
         self.moe_pager
             .lock()
-            .unwrap()
+            .expect("moe_pager lock poisoned")
             .as_mut()
             .expect("register_paged_expert called before init_moe_pager")
             .register(role, buf_id, source, n_expert)
@@ -103,7 +117,7 @@ impl VulkanBackend {
         // One lock section: snapshot what to upload and stop the layer's fills. Nothing holds the
         // session across the uploads below.
         let (stopped, banks) = {
-            let mut guard = self.moe_pager.lock().unwrap();
+            let mut guard = self.moe_pager.lock().expect("moe_pager lock poisoned");
             let Some(sess) = guard.as_mut() else {
                 return Ok(()); // no paged model: nothing is paged, nothing to promote
             };
@@ -127,8 +141,11 @@ impl VulkanBackend {
         // same lock order the adapter uses (`weight_aliases` then `moe_pager`), so a forward that
         // starts in between finds the alias and records against the resident bank.
         {
-            let mut aliases = self.weight_aliases.write().unwrap();
-            let mut guard = self.moe_pager.lock().unwrap();
+            let mut aliases = self
+                .weight_aliases
+                .write()
+                .expect("weight_aliases lock poisoned");
+            let mut guard = self.moe_pager.lock().expect("moe_pager lock poisoned");
             let sess = guard
                 .as_mut()
                 .ok_or_else(|| be("promote_moe_layer: the MoE pager session went away"))?;
@@ -150,7 +167,7 @@ impl VulkanBackend {
     /// the session is gone.
     fn retire_pager(&self) -> bool {
         let stopped = {
-            let mut guard = self.moe_pager.lock().unwrap();
+            let mut guard = self.moe_pager.lock().expect("moe_pager lock poisoned");
             let Some(sess) = guard.as_mut() else {
                 return false;
             };
@@ -194,7 +211,7 @@ impl VulkanBackend {
                 ))
             })?;
             let bank = {
-                let guard = self.moe_pager.lock().unwrap();
+                let guard = self.moe_pager.lock().expect("moe_pager lock poisoned");
                 guard
                     .as_ref()
                     .ok_or_else(|| be("promote_moe_layer: the MoE pager session went away"))?
@@ -226,7 +243,7 @@ impl VulkanBackend {
     ) -> std::sync::RwLockReadGuard<'_, crate::pager::WeightAliases> {
         self.weight_aliases
             .read()
-            .expect("weight alias lock is never poisoned")
+            .expect("weight_aliases lock poisoned")
     }
 
     /// `INFR_PAGER_STATS=1` reporting hook — a no-op when no paged model is loaded. Also where
@@ -235,8 +252,17 @@ impl VulkanBackend {
     /// A run whose every expert layer was promoted has no session left, but it is not a run that
     /// never paged: the aliases say the layers are resident. That is what the line below reports.
     pub fn print_moe_pager_stats(&self) {
-        let promoted = !self.weight_aliases.read().unwrap().is_empty();
-        match self.moe_pager.lock().unwrap().as_mut() {
+        let promoted = !self
+            .weight_aliases
+            .read()
+            .expect("weight_aliases lock poisoned")
+            .is_empty();
+        match self
+            .moe_pager
+            .lock()
+            .expect("moe_pager lock poisoned")
+            .as_mut()
+        {
             Some(s) => {
                 if let Err(e) = s.flush_trace() {
                     tracing::warn!("[moe pager] {e}");
@@ -254,7 +280,7 @@ impl VulkanBackend {
     /// admitted as fills (`pager::MoePagerSession::fills`, also counted among the misses) — or
     /// `None` when no paged model is loaded.
     pub fn moe_pager_totals(&self) -> Option<(infr_core::pager::PagerStats, u64)> {
-        let guard = self.moe_pager.lock().unwrap();
+        let guard = self.moe_pager.lock().expect("moe_pager lock poisoned");
         let sess = guard.as_ref()?;
         let mut total = infr_core::pager::PagerStats::default();
         for (_, s, _) in sess.pool_stats() {
@@ -269,7 +295,7 @@ impl VulkanBackend {
     /// over every pool — or `None` when no weight of the loaded model streams. A replayed decode
     /// step stages nothing and is not counted (see `pager::DensePagerSession::pool_stats`).
     pub fn dense_pager_totals(&self) -> Option<crate::pager::DenseTotals> {
-        let guard = self.dense_pager.lock().unwrap();
+        let guard = self.dense_pager.lock().expect("dense_pager lock poisoned");
         let sess = guard.as_ref()?;
         let mut t = crate::pager::DenseTotals {
             groups: sess.n_streamed(),
@@ -298,13 +324,16 @@ impl VulkanBackend {
         // A poisoned backend allocates nothing (see `gpu_wait`).
         self.shared.live()?;
         let session = crate::pager::DensePagerSession::new(self, layout)?;
-        *self.dense_pager.lock().unwrap() = Some(session);
+        *self.dense_pager.lock().expect("dense_pager lock poisoned") = Some(session);
         Ok(())
     }
 
     /// Register one streamed dense block with the session `init_dense_pager` installed — called
-    /// from the seam's weight-load closure instead of uploading the block's full bytes. Panics if
-    /// no session is installed (a caller bug: `init_dense_pager` must run first).
+    /// from the seam's weight-load closure instead of uploading the block's full bytes.
+    ///
+    /// # Panics
+    ///
+    /// Without [`Self::init_dense_pager`] first: the seam opens the pager before it registers.
     pub fn register_dense_stream(
         &self,
         pool: usize,
@@ -313,7 +342,7 @@ impl VulkanBackend {
     ) -> Result<()> {
         self.dense_pager
             .lock()
-            .unwrap()
+            .expect("dense_pager lock poisoned")
             .as_mut()
             .expect("register_dense_stream called before init_dense_pager")
             .register(pool, buf_id, source)
@@ -322,7 +351,12 @@ impl VulkanBackend {
     /// `INFR_PAGER_STATS=1` reporting hook — a no-op when no dense-streamed model is loaded. Also
     /// flushes `paging.trace`, as [`Self::print_moe_pager_stats`] does.
     pub fn print_dense_pager_stats(&self) {
-        if let Some(s) = self.dense_pager.lock().unwrap().as_mut() {
+        if let Some(s) = self
+            .dense_pager
+            .lock()
+            .expect("dense_pager lock poisoned")
+            .as_mut()
+        {
             if let Err(e) = s.flush_trace() {
                 tracing::warn!("[dense pager] {e}");
             }

@@ -124,7 +124,10 @@ impl VulkanBackend {
     /// The buffer lives as long as the backend, which is as long as the model it serves (each
     /// loaded model owns its backend, like its weight arenas), so unloading the model frees it.
     pub fn provision_exl3_scratch(&self, bytes: usize) -> Result<()> {
-        let mut slot = self.exl3_scratch.lock().unwrap();
+        let mut slot = self
+            .exl3_scratch
+            .lock()
+            .expect("exl3_scratch lock poisoned");
         if slot.as_ref().is_some_and(|b| b.len_bytes() >= bytes) {
             return Ok(());
         }
@@ -142,7 +145,7 @@ impl VulkanBackend {
     pub fn exl3_scratch(&self, bytes: usize) -> Result<std::sync::Arc<dyn Buffer>> {
         self.exl3_scratch
             .lock()
-            .unwrap()
+            .expect("exl3_scratch lock poisoned")
             .as_ref()
             .filter(|b| b.len_bytes() >= bytes)
             .cloned()
@@ -564,7 +567,13 @@ impl VulkanBackend {
         }
         if usage == BufferUsage::Weights {
             let buf = self.bda_weight_alloc(bytes)?;
-            if let Some(pb) = self.shared.weight_pb.lock().unwrap().as_ref() {
+            if let Some(pb) = self
+                .shared
+                .weight_pb
+                .lock()
+                .expect("weight_pb lock poisoned")
+                .as_ref()
+            {
                 pb.inc(bytes as u64);
             }
             return Ok(buf);
@@ -665,7 +674,13 @@ impl VulkanBackend {
         // Advance the weight-load progress bar for host-weights too (the single funnel every
         // weight upload passes through, so no loader can forget to account for a tensor).
         if matches!(usage, BufferUsage::HostWeights) {
-            if let Some(pb) = self.shared.weight_pb.lock().unwrap().as_ref() {
+            if let Some(pb) = self
+                .shared
+                .weight_pb
+                .lock()
+                .expect("weight_pb lock poisoned")
+                .as_ref()
+            {
                 pb.inc(bytes as u64);
             }
         }

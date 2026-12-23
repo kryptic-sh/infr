@@ -13,7 +13,7 @@ impl VulkanBackend {
     pub(crate) fn one_shot(&self, f: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
         self.shared.live()?;
         let device = &self.shared.device;
-        let pool = *self.shared.cmd_pool.lock().unwrap();
+        let pool = *self.shared.cmd_pool.lock().expect("cmd_pool lock poisoned");
 
         // SAFETY: `pool` is this device's command pool; its external synchronisation is the
         // caller's (`VulkanShared::cmd_pool`).

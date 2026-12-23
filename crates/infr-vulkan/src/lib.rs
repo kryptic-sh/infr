@@ -329,7 +329,10 @@ impl VulkanBackend {
     /// `pos * freq` bit for bit. Uploaded on the first use of a shape and kept for the backend's
     /// life: recordings that bind it, replay tapes included, never outlive it.
     pub fn rope_freq_table(&self, theta: f32, rope_dim: usize) -> Result<Arc<dyn Buffer>> {
-        let mut tables = self.rope_freq_tables.lock().unwrap();
+        let mut tables = self
+            .rope_freq_tables
+            .lock()
+            .expect("rope_freq_tables lock poisoned");
         if let Some(b) = tables.get(&(theta.to_bits(), rope_dim)) {
             return Ok(Arc::clone(b));
         }
@@ -521,7 +524,13 @@ impl Backend for VulkanBackend {
         // During a weight load this goes through the REUSED, pipelined staging ring; anywhere else
         // (and for a tensor larger than the ring's slot on a non-load path) it is a single
         // synchronous copy.
-        if self.shared.weight_pb.lock().unwrap().is_some() {
+        if self
+            .shared
+            .weight_pb
+            .lock()
+            .expect("weight_pb lock poisoned")
+            .is_some()
+        {
             return self.upload_staged_ring(vk_dst.buffer, vk_dst.sub_offset as u64, src);
         }
 
@@ -735,17 +744,23 @@ impl Backend for VulkanBackend {
     }
 
     fn moe_paged(&self) -> bool {
-        self.moe_pager.lock().unwrap().is_some()
+        self.moe_pager
+            .lock()
+            .expect("moe_pager lock poisoned")
+            .is_some()
     }
 
     fn dense_paged(&self) -> bool {
-        self.dense_pager.lock().unwrap().is_some()
+        self.dense_pager
+            .lock()
+            .expect("dense_pager lock poisoned")
+            .is_some()
     }
 
     fn dense_holds_every_block(&self) -> bool {
         self.dense_pager
             .lock()
-            .unwrap()
+            .expect("dense_pager lock poisoned")
             .as_ref()
             .is_some_and(crate::pager::DensePagerSession::holds_every_block)
     }

@@ -151,7 +151,7 @@ pub fn vram_sample_forward(s: &VulkanShared, counts: (MemoryCounts, MemoryCounts
     s.vram_checkpoints
         .peaks
         .lock()
-        .unwrap()
+        .expect("peaks lock poisoned")
         .note(usage, tallied, VramAt::Forward(n));
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use infr_core::emulate::order::{BlockSum, Int8Order, Lanes, Term};
 use infr_core::precision::{Inconsistent, Int8Act, Math};
-use infr_core::TensorDesc;
+use infr_core::{TensorDesc, TensorId};
 
 /// A graph holding one Linear and one Attention over a q8_0 K and an f16 V cache.
 pub(super) fn graph() -> (Graph, Op, Op) {
@@ -599,17 +599,18 @@ fn an_f32_weight_declared_over_a_non_f32_weight_is_inconsistent() {
     );
 }
 
-/// Plan 23 S5i through `PrecisionLog` + real `precision_table::TABLE` stems:
-/// - An int8-expert phase (`Op::MoeFfn` experts + `Op::MoeRoute` / `Part::Router`) with an
-///   f32 router (`native_gemv_f32_v4`, `native_gemv_f32_mo`) is NOT mixed.
-/// - A dense f32 `Op::Linear` running the exact same `native_gemv_f32_v4` kernel in an int8 phase
-///   is not the router (`OpRole::Linear != OpRole::Router`), but its weight is stored F32, so
-///   it is exempt as an F32-stored Linear and the phase is not mixed.
-/// - A router running on a non-router f32 kernel (`native_gemm_fma_f32`) is not the router but
-///   is exempt as an F32-stored Linear; one on a widened-weight kernel (`native_q8_0`) mixes.
-/// - A router declared int8 conflicts.
-#[test]
-fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict() {
+/// The ops of the router cases: a dense F32 `Op::Linear`, a standalone `Op::MoeRoute` with an F32
+/// router, and an `Op::MoeFfn` with an F32 router over Q4_K expert banks.
+struct RouterOps {
+    g: Graph,
+    lin: Op,
+    route: Op,
+    moe: Op,
+    w_f32: TensorId,
+    w_q4k: TensorId,
+}
+
+fn router_ops() -> RouterOps {
     use infr_core::graph::MoeGating;
     let mut g = Graph::new();
     let t = |g: &mut Graph, dt| g.internal(TensorDesc::new(vec![64], dt));
@@ -663,12 +664,26 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
         swiglu_clamp: None,
         expert_ids: None,
     };
+    RouterOps {
+        g,
+        lin,
+        route,
+        moe,
+        w_f32,
+        w_q4k,
+    }
+}
 
-    // 1. Int8-expert phase with f32 router (`MoeRoute` + `MoeFfn` Part::Router) -> NOT mixed.
+/// An int8-expert phase with f32 router (`MoeRoute` + `MoeFfn` Part::Router) -> NOT mixed. Then a
+/// dense `Op::Linear` in the same log.
+fn check_router_exempt_then_dense_linear(ops: &RouterOps) {
+    let RouterOps {
+        g, lin, route, moe, ..
+    } = ops;
     let log = PrecisionLog::default();
     log.enable();
     log.set_phase(Phase::Prefill);
-    log.begin_op(&g, 0, &route);
+    log.begin_op(g, 0, route);
     run(
         &log,
         Mark::Math(F32_WEIGHT_LINEAR),
@@ -677,7 +692,7 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
         &[Y],
     );
     run(&log, Mark::Neutral, "moe_topk", &[Y], &[Y]);
-    log.begin_op(&g, 1, &moe);
+    log.begin_op(g, 1, moe);
     log.set_part(Part::Router);
     run(
         &log,
@@ -722,9 +737,9 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
         crate::precision_table::check_tag(&t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
     }
 
-    // 2. Adding a dense f32 `Op::Linear` over its F32-stored weight on the EXACT SAME
-    //    `native_gemv_f32_mrow8_v4` kernel -> not a router, but exempt as an F32-stored Linear.
-    log.begin_op(&g, 2, &lin);
+    // Then adding a dense f32 `Op::Linear` over its F32-stored weight on the EXACT SAME
+    // `native_gemv_f32_mrow8_v4` kernel -> not a router, but exempt as an F32-stored Linear.
+    log.begin_op(g, 2, lin);
     run(
         &log,
         Mark::Math(F32_WEIGHT_LINEAR),
@@ -740,10 +755,13 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
     for t in log.tags() {
         crate::precision_table::check_tag(&t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
     }
+}
 
-    // 3. Router on a non-router kernel -> not the exempt router: over an F32-stored weight
-    //    (`native_gemm_fma_f32`) it is exempt as an F32-stored Linear, over a widened one
-    //    (`native_q8_0`) it mixes.
+/// A router on a non-router kernel -> not the exempt router: over an F32-stored weight
+/// (`native_gemm_fma_f32`) it is exempt as an F32-stored Linear, over a widened one
+/// (`native_q8_0`) it mixes.
+fn check_non_router_kernel(ops: &RouterOps) {
+    let RouterOps { g, moe, .. } = ops;
     for (kernel, prec, mixed) in [
         ("native_gemm_fma_f32", F32_WEIGHT_LINEAR, false),
         ("native_q8_0", F32_LINEAR, true),
@@ -751,7 +769,7 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
         let log = PrecisionLog::default();
         log.enable();
         log.set_phase(Phase::Prefill);
-        log.begin_op(&g, 0, &moe);
+        log.begin_op(g, 0, moe);
         log.set_part(Part::Router);
         run(&log, Mark::Math(prec), kernel, &[X], &[Y]);
         log.set_part(Part::ExpertsGateUp);
@@ -775,12 +793,15 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
         assert!(r.prefill.router.is_empty(), "{kernel}: {r}");
         assert!(r.prefill.inconsistent.is_empty(), "{kernel}: {r}");
     }
+}
 
-    // 4. Router declared int8 -> CONFLICTS (and fails `check_tag`).
+/// A router declared int8 -> CONFLICTS (and fails `check_tag`).
+fn check_int8_router_conflicts(ops: &RouterOps) {
+    let RouterOps { g, moe, .. } = ops;
     let log = PrecisionLog::default();
     log.enable();
     log.set_phase(Phase::Decode);
-    log.begin_op(&g, 0, &moe);
+    log.begin_op(g, 0, moe);
     log.set_part(Part::Router);
     run(
         &log,
@@ -800,20 +821,23 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
     let r = log.report();
     assert_eq!(
         r.decode.conflicts,
-        vec![(graph_id(&g), 0, Part::Router)],
+        vec![(graph_id(g), 0, Part::Router)],
         "{r}"
     );
     assert!(log
         .tags()
         .iter()
         .any(|t| t.role == OpRole::Router && crate::precision_table::check_tag(t).is_err()));
+}
 
-    // 5. `Weight::F32` is held to each part's own weight: over the F32 router it agrees, over
-    //    the Q4_K expert banks it is inconsistent.
+/// `Weight::F32` is held to each part's own weight: over the F32 router it agrees, over
+/// the Q4_K expert banks it is inconsistent.
+fn check_f32_weight_per_part(ops: &RouterOps) {
+    let RouterOps { g, moe, .. } = ops;
     let log = PrecisionLog::default();
     log.enable();
     log.set_phase(Phase::Prefill);
-    log.begin_op(&g, 0, &moe);
+    log.begin_op(g, 0, moe);
     log.set_part(Part::Router);
     run(
         &log,
@@ -839,20 +863,23 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
         .map(|i| (i.kernel, i.weight))
         .collect();
     assert_eq!(flagged, vec![("f32_on_q4k", Some(DType::Q4K))], "{r}");
+}
 
-    // 6. The down bank is checked on its own: F32 gate and up banks beside a Q4_K down bank
-    //    pass `Weight::F32` in `ExpertsGateUp` and flag it in `ExpertsDown`.
+/// The down bank is checked on its own: F32 gate and up banks beside a Q4_K down bank
+/// pass `Weight::F32` in `ExpertsGateUp` and flag it in `ExpertsDown`.
+fn check_f32_weight_on_the_down_bank(ops: &RouterOps) {
+    let RouterOps { g, moe, w_f32, .. } = ops;
     let mut moe_q4k_down = moe.clone();
     if let Op::MoeFfn {
         gate_exps, up_exps, ..
     } = &mut moe_q4k_down
     {
-        (*gate_exps, *up_exps) = (w_f32, w_f32);
+        (*gate_exps, *up_exps) = (*w_f32, *w_f32);
     }
     let log = PrecisionLog::default();
     log.enable();
     log.set_phase(Phase::Prefill);
-    log.begin_op(&g, 0, &moe_q4k_down);
+    log.begin_op(g, 0, &moe_q4k_down);
     log.set_part(Part::ExpertsGateUp);
     run(
         &log,
@@ -878,17 +905,22 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
         .map(|i| (i.kernel, i.weight))
         .collect();
     assert_eq!(flagged, vec![("down_on_q4k", Some(DType::Q4K))], "{r}");
+}
 
-    // 7. A standalone `Op::MoeRoute` files under `Part::Whole`: `Weight::F32` over a Q4_K
-    //    router weight is flagged there.
+/// A standalone `Op::MoeRoute` files under `Part::Whole`: `Weight::F32` over a Q4_K
+/// router weight is flagged there.
+fn check_f32_weight_on_a_standalone_route(ops: &RouterOps) {
+    let RouterOps {
+        g, route, w_q4k, ..
+    } = ops;
     let mut route_q4k = route.clone();
     if let Op::MoeRoute { router, .. } = &mut route_q4k {
-        *router = w_q4k;
+        *router = *w_q4k;
     }
     let log = PrecisionLog::default();
     log.enable();
     log.set_phase(Phase::Prefill);
-    log.begin_op(&g, 0, &route_q4k);
+    log.begin_op(g, 0, &route_q4k);
     run(
         &log,
         Mark::Math(F32_WEIGHT_LINEAR),
@@ -905,6 +937,26 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
         .map(|i| (i.kernel, i.weight))
         .collect();
     assert_eq!(flagged, vec![("route_on_q4k", Some(DType::Q4K))], "{r}");
+}
+
+/// Plan 23 S5i through `PrecisionLog` + real `precision_table::TABLE` stems:
+/// - An int8-expert phase (`Op::MoeFfn` experts + `Op::MoeRoute` / `Part::Router`) with an
+///   f32 router (`native_gemv_f32_v4`, `native_gemv_f32_mo`) is NOT mixed.
+/// - A dense f32 `Op::Linear` running the exact same `native_gemv_f32_v4` kernel in an int8 phase
+///   is not the router (`OpRole::Linear != OpRole::Router`), but its weight is stored F32, so
+///   it is exempt as an F32-stored Linear and the phase is not mixed.
+/// - A router running on a non-router f32 kernel (`native_gemm_fma_f32`) is not the router but
+///   is exempt as an F32-stored Linear; one on a widened-weight kernel (`native_q8_0`) mixes.
+/// - A router declared int8 conflicts.
+#[test]
+fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict() {
+    let ops = router_ops();
+    check_router_exempt_then_dense_linear(&ops);
+    check_non_router_kernel(&ops);
+    check_int8_router_conflicts(&ops);
+    check_f32_weight_per_part(&ops);
+    check_f32_weight_on_the_down_bank(&ops);
+    check_f32_weight_on_a_standalone_route(&ops);
 }
 
 /// The recorder's code, each file with its path under `src/`: `recorder.rs`, whose test modules

@@ -20,6 +20,7 @@ use std::cell::UnsafeCell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 /// One in-flight job: an index-space of `n_tasks`, claimed dynamically by all threads.
 type Job = &'static (dyn Fn(usize) + Sync);
@@ -109,9 +110,12 @@ impl Shared {
     }
 }
 
+/// What one worker thread runs.
+type Worker = Box<dyn FnOnce() + Send>;
+
 pub struct SpinPool {
     shared: Arc<Shared>,
-    handles: Vec<std::thread::JoinHandle<()>>,
+    handles: Vec<JoinHandle<()>>,
     /// The placement every worker took and the caller takes during [`SpinPool::place_caller`]:
     /// [`infr_plat::cpu::spread_placement`] for this pool's threads, read once on the thread that
     /// built the pool, when `kernels.cpu.core_spread` is set. An affinity change after that is
@@ -245,6 +249,17 @@ impl SpinPool {
     /// least one) instead of rayon's count, for a test that needs workers whatever the machine
     /// (miri reports one CPU).
     pub(crate) fn with_threads(cfg: &CpuCfg, n_threads: usize) -> Self {
+        Self::with_spawner(cfg, n_threads, |b, work| b.spawn(work))
+    }
+
+    /// [`SpinPool::with_threads`] with each worker started by `spawn`. When the OS refuses one,
+    /// the pool runs on the threads it has, down to the caller alone: every job's result is the
+    /// same at any thread count.
+    fn with_spawner(
+        cfg: &CpuCfg,
+        n_threads: usize,
+        mut spawn: impl FnMut(std::thread::Builder, Worker) -> std::io::Result<JoinHandle<()>>,
+    ) -> Self {
         let n_threads = n_threads.max(1);
         let workers = n_threads - 1;
         let rayon_fallback = !cfg.spinpool;
@@ -268,23 +283,32 @@ impl SpinPool {
             .core_spread
             .then(|| infr_plat::cpu::spread_placement(n_threads))
             .flatten();
-        let handles = (0..workers)
-            .map(|me| {
-                let sh = shared.clone();
-                let placement = placement.clone();
-                std::thread::Builder::new()
-                    .name(format!("infr-spin-{me}"))
-                    .spawn(move || {
-                        // The worker lives as long as the pool, so its placement is never
-                        // cleared; the thread exits with it.
-                        if let Some(p) = &placement {
-                            apply_or_warn(p);
-                        }
-                        worker_loop(me, sh)
-                    })
-                    .expect("spin-pool: spawn failed")
-            })
-            .collect();
+        let mut handles = Vec::with_capacity(workers);
+        for me in 0..workers {
+            let sh = shared.clone();
+            let placement = placement.clone();
+            let work: Worker = Box::new(move || {
+                // The worker lives as long as the pool, so its placement is never cleared; the
+                // thread exits with it.
+                if let Some(p) = &placement {
+                    apply_or_warn(p);
+                }
+                worker_loop(me, sh)
+            });
+            let named = std::thread::Builder::new().name(format!("infr-spin-{me}"));
+            match spawn(named, work) {
+                Ok(h) => handles.push(h),
+                Err(e) => {
+                    tracing::warn!(
+                        "spin-pool: the OS refused worker {me} of {workers}, running on {} \
+                         threads: {e}",
+                        me + 1
+                    );
+                    break;
+                }
+            }
+        }
+        let workers = handles.len();
         Self {
             shared,
             handles,
@@ -588,6 +612,27 @@ impl Drop for SpinPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The OS refusing a thread (here the third of the workers asked) leaves a pool over the
+    /// threads it did start, which runs every task.
+    #[test]
+    fn a_refused_worker_leaves_a_smaller_pool() {
+        let mut started = 0;
+        let pool = SpinPool::with_spawner(&CpuCfg::default(), 4, |b, work| {
+            if started == 2 {
+                return Err(std::io::Error::other("no more threads"));
+            }
+            started += 1;
+            b.spawn(work)
+        });
+        assert_eq!(pool.threads(), 3);
+        let ran = std::sync::atomic::AtomicUsize::new(0);
+        pool.run(64, &|_| {
+            ran.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(ran.load(Ordering::Relaxed), 64);
+    }
+
     use std::sync::atomic::AtomicU64;
 
     #[test]

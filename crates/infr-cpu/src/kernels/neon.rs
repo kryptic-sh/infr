@@ -29,7 +29,9 @@ const TILE: usize = 4;
 #[inline]
 #[target_feature(enable = "neon")]
 fn ld_s8(s: &[i8], off: usize) -> int8x16_t {
-    let c: &[i8; 16] = s[off..off + 16].try_into().unwrap();
+    let c: &[i8; 16] = s[off..off + 16]
+        .try_into()
+        .expect("the slice has the array's length");
     // SAFETY: `c` is 16 readable bytes.
     unsafe { vld1q_s8(c.as_ptr()) }
 }
@@ -38,7 +40,9 @@ fn ld_s8(s: &[i8], off: usize) -> int8x16_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn ld_u8(s: &[u8], off: usize) -> uint8x16_t {
-    let c: &[u8; 16] = s[off..off + 16].try_into().unwrap();
+    let c: &[u8; 16] = s[off..off + 16]
+        .try_into()
+        .expect("the slice has the array's length");
     // SAFETY: `c` is 16 readable bytes.
     unsafe { vld1q_u8(c.as_ptr()) }
 }
@@ -47,7 +51,9 @@ fn ld_u8(s: &[u8], off: usize) -> uint8x16_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn st_s8(s: &mut [i8], off: usize, v: int8x16_t) {
-    let c: &mut [i8; 16] = (&mut s[off..off + 16]).try_into().unwrap();
+    let c: &mut [i8; 16] = (&mut s[off..off + 16])
+        .try_into()
+        .expect("the slice has the array's length");
     // SAFETY: `c` is 16 writable bytes.
     unsafe { vst1q_s8(c.as_mut_ptr(), v) }
 }
@@ -71,8 +77,8 @@ fn hsum4(v: [int32x4_t; 4]) -> [i32; 4] {
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
 fn dots32<const N: usize>(w: &[i8], a: [&[i8]; N]) -> [[i32; 8]; N] {
-    let w: &[i8; 256] = w.try_into().unwrap();
-    let a: [&[i8; 256]; N] = a.map(|a| a.try_into().unwrap());
+    let w: &[i8; 256] = w.try_into().expect("the slice has the array's length");
+    let a: [&[i8; 256]; N] = a.map(|a| a.try_into().expect("the slice has the array's length"));
     let mut out = [[0i32; 8]; N];
     for q in 0..2 {
         let mut acc = [[vdupq_n_s32(0); 4]; N];
@@ -100,8 +106,8 @@ fn dots32<const N: usize>(w: &[i8], a: [&[i8]; N]) -> [[i32; 8]; N] {
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
 fn dots16<const N: usize>(w: &[i8], a: [&[i8]; N]) -> [[i32; 16]; N] {
-    let w: &[i8; 256] = w.try_into().unwrap();
-    let a: [&[i8; 256]; N] = a.map(|a| a.try_into().unwrap());
+    let w: &[i8; 256] = w.try_into().expect("the slice has the array's length");
+    let a: [&[i8; 256]; N] = a.map(|a| a.try_into().expect("the slice has the array's length"));
     let mut out = [[0i32; 16]; N];
     for q in 0..4 {
         let mut acc = [[vdupq_n_s32(0); 4]; N];

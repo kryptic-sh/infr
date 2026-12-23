@@ -3,14 +3,15 @@
 use super::*;
 
 /// Refuse a stream count the fixed-size per-token scratch every backend uses cannot hold. See
-/// `infr_core::graph::HYPER_CONNECT_MAX_MULT`; `what` names the op for the panic message.
-fn hyper_check_hc(hc: usize, what: &str) {
+/// `infr_core::graph::HYPER_CONNECT_MAX_MULT`; `what` names the op in the message.
+fn hyper_check_hc(hc: usize, what: &str) -> Result<()> {
     let max = infr_core::graph::HYPER_CONNECT_MAX_MULT as usize;
-    assert!(
+    ensure!(
         hc >= 1 && hc <= max,
         "{what}: hc_mult {hc} outside the supported 1..={max} (every shipped DeepSeek V4 config \
          uses 4; the GPU kernels hold a token's whole hc*hc mixing matrix in a fixed-size array)"
     );
+    Ok(())
 }
 
 /// One token's Sinkhorn normalisation for `Op::HyperConnectMix`: in place over the `hc*hc` logit
@@ -279,7 +280,7 @@ impl CpuBackend {
         };
         // Strided reads (qwen35's q+g interleave) are wired only into QkNormRope, and
         // no emitter strides this op; refuse rather than read the rows as packed.
-        assert_eq!(x_stride, 0, "QkNorm: strided x is not supported");
+        ensure!(x_stride == 0, "QkNorm: strided x is not supported");
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
         let xs = &vals[x.0 as usize];
         // `None` = V4's weightless Q norm (bare `ggml_rms_norm` per head): the scale is
@@ -378,7 +379,7 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::Rope` here")
         };
         // As for QkNorm: only QkNormRope reads strided rows.
-        assert_eq!(x_stride, 0, "Rope: strided x is not supported");
+        ensure!(x_stride == 0, "Rope: strided x is not supported");
         let (rows, nh, hd, rd) = (
             rows as usize,
             n_head as usize,
@@ -557,8 +558,8 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::HyperConnectMix` here")
         };
         let (rows, hc) = (rows as usize, hc as usize);
-        hyper_check_hc(hc, "cpu Op::HyperConnectMix");
-        assert!(
+        hyper_check_hc(hc, "cpu Op::HyperConnectMix")?;
+        ensure!(
             n_iter >= 1,
             "cpu Op::HyperConnectMix: n_iter {n_iter} — Sinkhorn runs at least one \
                  normalisation over src"
@@ -637,7 +638,7 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::HyperConnectPre` here")
         };
         let (rows, hc, ne) = (rows as usize, hc as usize, n_embd as usize);
-        hyper_check_hc(hc, "cpu Op::HyperConnectPre");
+        hyper_check_hc(hc, "cpu Op::HyperConnectPre")?;
         let xs = &vals[x.0 as usize];
         let ws = &vals[weights.0 as usize];
         let mut out = rc.zeroed(rows * ne);
@@ -670,7 +671,7 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::HyperConnectPost` here")
         };
         let (rows, hc, ne) = (rows as usize, hc as usize, n_embd as usize);
-        hyper_check_hc(hc, "cpu Op::HyperConnectPost");
+        hyper_check_hc(hc, "cpu Op::HyperConnectPost")?;
         let xs = &vals[x.0 as usize];
         let rs = &vals[residual.0 as usize];
         let ps = &vals[post.0 as usize];

@@ -217,6 +217,18 @@ compiled, and so needs the GPU suites on the changed routes and a speed check of
 the recording cost. Declined for the shared-rules slice (plan 47), which changes
 nothing a GPU runs.
 
+### B-CPU-MIRI-SPINPOOL-ONE-THREAD — the Miri job reaches `collect` and `for_chunk_runs_mut` on one thread only (2026-12-24)
+
+`.github/workflows/cron.yml` says its Miri run checks `SpinPool`'s raw base
+pointer crossed between threads. Read in `infr-cpu/src/pool.rs`, not run:
+`SpinPool::new` takes rayon's thread count and Miri reports one CPU, so it has
+no worker and `run` is a serial loop. The tests built with `with_threads` call
+only `run`, so `SendPtr`, `for_chunk_runs_mut`, `collect` and `CollectGuard`
+never see a second thread. Building `spin_pool_chunks_and_collect`,
+`spin_pool_chunk_runs_cover_the_data_once` and
+`collect_drops_completed_values_when_another_task_panics` with `with_threads`
+would close it. Verifying needs a nightly toolchain with Miri.
+
 ### B-GPU-CPU-FORMULA-SPLITS — three ops the GPU computes by another formula than the CPU reference (2026-12-23)
 
 In these a GPU kernel and the CPU reference differ in the formula, not only in a

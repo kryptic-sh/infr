@@ -33,7 +33,7 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::LightningIndexer` here")
         };
-        assert!(
+        ensure!(
             block_ratio >= 1,
             "cpu Op::LightningIndexer: block_ratio 0 — a key covers at least one \
                  position"
@@ -47,12 +47,12 @@ impl CpuBackend {
             pos as usize,
             block_ratio as usize,
         );
-        assert!(
+        ensure!(
             kv_len > 0 && top_k > 0,
             "cpu Op::LightningIndexer: kv_len {kv_len} / top_k {top_k} — an indexer \
                  over no keys selects nothing; the caller skips it (and its TopkMask)"
         );
-        assert!(
+        ensure!(
             top_k <= kv_len,
             "cpu Op::LightningIndexer: top_k {top_k} exceeds kv_len {kv_len} — there \
                  are not that many keys to name (llama.cpp clamps with \
@@ -65,10 +65,10 @@ impl CpuBackend {
         // position back to 0 eligible, so a wrapped cache could not serve this op).
         let kbuf = bindings
             .get(k_cache)
-            .expect("cpu backend: unbound indexer k_cache");
+            .expect("`check_bindings` found it bound");
         let kguard = cpu_buf(kbuf).read();
         let cap_rows = g.desc(k_cache).numel() / hd.max(1);
-        assert!(
+        ensure!(
             cap_rows >= kv_len,
             "cpu Op::LightningIndexer: indexer cache holds {cap_rows} rows but kv_len \
                  is {kv_len} — a wrapped indexer cache has already lost keys this op must \
@@ -143,7 +143,7 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::TopkMask` here")
         };
-        assert!(
+        ensure!(
             kv_len > 0 && top_k > 0,
             "cpu Op::TopkMask: kv_len {kv_len} / top_k {top_k} — a mask over no keys \
                  selects nothing; the caller skips it"
@@ -158,7 +158,7 @@ impl CpuBackend {
                 // i32 index carried as a u32 bit pattern in the f32 slot — the
                 // convention `Op::LightningIndexer` writes and `Op::Argmax` uses.
                 let j = ids[t * top_k + s].to_bits() as usize;
-                assert!(
+                ensure!(
                     j < kv_len,
                     "cpu Op::TopkMask: index {j} at (row {t}, slot {s}) is past \
                          kv_len {kv_len} — the indices did not come from a matching \
@@ -185,7 +185,7 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::CompressPool` here")
         };
         let (blocks, window, ne) = (blocks as usize, window as usize, n_embd as usize);
-        assert!(
+        ensure!(
             window >= 1 && ne >= 1,
             "cpu Op::CompressPool: window {window} / n_embd {ne} — a block pools at \
                  least one row of at least one channel"
@@ -193,7 +193,7 @@ impl CpuBackend {
         let vs = &vals[values.0 as usize];
         let ss = &vals[scores.0 as usize];
         let need = blocks * window * ne;
-        assert!(
+        ensure!(
             vs.len() >= need && ss.len() >= need,
             "cpu Op::CompressPool: values {} / scores {} too small for blocks \
                  {blocks}, window {window}, n_embd {ne} (needs {need})",

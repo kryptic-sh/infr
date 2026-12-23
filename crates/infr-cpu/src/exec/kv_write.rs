@@ -46,7 +46,9 @@ impl CpuBackend {
         // touched, not the whole `max_ctx`-sized cache. The cache's dtype, read from the
         // graph, picks how a row is stored: cast to f16 or bf16, quantized to Q8_0, a
         // TurboQuant or a `kvquant` format, and otherwise copied as f32.
-        let buf = bindings.get(cache).expect("cpu backend: unbound KV cache");
+        let buf = bindings
+            .get(cache)
+            .expect("`check_bindings` found it bound");
         let mut d = cpu_buf(buf).owned();
         // SWA ring cache: position p lands at row p % cap_rows — the ring only ever
         // recycles rows whose positions the sliding-window mask already excludes (see

@@ -141,6 +141,10 @@ impl CpuBuffer {
             ),
         }
     }
+    /// Whether [`Self::owned`] has storage to hand out.
+    pub(crate) fn is_owned(&self) -> bool {
+        matches!(self.store, CpuStore::Owned(_))
+    }
     /// Mutable owned storage; panics for mapped (read-only) weights.
     pub(crate) fn owned(&self) -> std::sync::MutexGuard<'_, Vec<u8>> {
         match &self.store {
@@ -167,9 +171,12 @@ impl Buffer for CpuBuffer {
 }
 
 pub fn cpu_buf(b: &dyn Buffer) -> &CpuBuffer {
-    b.as_any()
-        .downcast_ref::<CpuBuffer>()
-        .expect("cpu backend: buffer is not a CpuBuffer (mixed backends?)")
+    try_cpu_buf(b).expect("cpu backend: buffer is not a CpuBuffer (mixed backends?)")
+}
+
+/// [`cpu_buf`] for a buffer a caller handed in: `None` for another backend's.
+pub fn try_cpu_buf(b: &dyn Buffer) -> Option<&CpuBuffer> {
+    b.as_any().downcast_ref::<CpuBuffer>()
 }
 
 /// Check whether a graph binds one OWNED buffer to `held` and to any of `others`, for an op that
@@ -198,17 +205,6 @@ pub fn check_relock(
         }
     }
     Ok(())
-}
-
-/// Panic-returning wrapper around [`check_relock`] for ops whose existing contract refuses
-/// relocking via panic.
-///
-/// # Panics
-/// Naming the op and both operands, when two of them are the same owned buffer.
-pub fn refuse_relock(op: &str, held: (&str, &dyn Buffer), others: &[(&str, Option<&dyn Buffer>)]) {
-    if let Err(msg) = check_relock(op, held, others) {
-        panic!("{msg}");
-    }
 }
 
 #[cfg(test)]

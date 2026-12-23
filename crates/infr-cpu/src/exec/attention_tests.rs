@@ -45,10 +45,10 @@ fn mla_refuses_one_owned_buffer_bound_to_the_cache_and_a_weight() {
         bind.bind(wv_b, wvb.as_ref());
         bind.bind(dst, yb.as_ref());
         let plan = be.compile(&g).unwrap();
-        let msg = super::watchdog::panic_of(|| {
-            let _ = be.execute(plan.as_ref(), &bind);
-        })
-        .expect("the doubly bound cache was not refused");
+        let msg = be
+            .execute(plan.as_ref(), &bind)
+            .expect_err("the doubly bound cache was not refused")
+            .to_string();
         assert!(
             msg.contains("Op::Mla: k_cache and wk_b are bound to the same owned buffer"),
             "{msg}"

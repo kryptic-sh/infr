@@ -1019,8 +1019,8 @@ fn hyper_connect_post_parity() {
 /// dispatch), so it has to be shown to fire rather than assumed. `HYPER_CONNECT_MAX_MULT + 1`
 /// must be refused — loudly, before anything is dispatched — on every backend.
 ///
-/// CPU refuses by panicking (the interpreter has no error channel in the op loop, like every other
-/// precondition there); Vulkan refuses with an `Err` from compile or execute.
+/// Each refuses with an `Err` that names `hc_mult`: the CPU from execute, Vulkan from compile or
+/// execute.
 #[test]
 fn hyper_connect_refuses_hc_above_the_bound() {
     let hc = infr_core::graph::HYPER_CONNECT_MAX_MULT as usize + 1;
@@ -1064,10 +1064,12 @@ fn hyper_connect_refuses_hc_above_the_bound() {
         be.execute(plan.as_ref(), &b)
     };
 
-    let cpu = std::panic::catch_unwind(|| go(&infr_cpu::CpuBackend::new()));
+    let e =
+        go(&infr_cpu::CpuBackend::new()).expect_err("CPU accepted hc past HYPER_CONNECT_MAX_MULT");
+    let msg = e.to_string();
     assert!(
-        cpu.is_err(),
-        "CPU accepted hc = {hc}, past HYPER_CONNECT_MAX_MULT"
+        msg.contains("hc_mult"),
+        "CPU refused hc = {hc} for the wrong reason: {msg}"
     );
     if let Some(vk) = gpu() {
         let e = go(&vk).expect_err("Vulkan accepted hc past HYPER_CONNECT_MAX_MULT");

@@ -138,7 +138,8 @@ impl Attend<'_> {
         let mut key_rows = ring_rows(lo, cap_rows);
         let (quads, tail) = sc_raw.as_chunks_mut::<KEYS>();
         for quad in quads {
-            let jr: [usize; KEYS] = std::array::from_fn(|_| key_rows.next().unwrap());
+            let jr: [usize; KEYS] =
+                std::array::from_fn(|_| key_rows.next().expect("one item per array slot"));
             *quad = ks.dot_n(dots, qrow, jr.map(krow), hd);
         }
         for (scj, jr) in tail.iter_mut().zip(key_rows) {
@@ -287,7 +288,9 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::Attention` here")
         };
         if let Err(e) = infr_core::graph::check_attention(g, op) {
-            panic!("cpu backend: {e}");
+            return Err(infr_core::error::Error::backend(format!(
+                "cpu backend: {e}"
+            )));
         }
         op_tap::record(op_tap::TappedOp::Attention { rows });
         let (rows, kv_len, nh, nkv, hd) = (
@@ -312,17 +315,21 @@ impl CpuBackend {
         };
         // K and V live in their persistent buffers, each in its cache's dtype; attention
         // reads at most `kv_len` rows of them, never the whole `max_ctx` cache.
-        let kbuf = bindings.get(k_cache).expect("cpu backend: unbound k_cache");
-        let vbuf = bindings.get(v_cache).expect("cpu backend: unbound v_cache");
+        let kbuf = bindings
+            .get(k_cache)
+            .expect("`check_bindings` found it bound");
+        let vbuf = bindings
+            .get(v_cache)
+            .expect("`check_bindings` found it bound");
         // `k_cache` and `v_cache` stay locked while `comp.cache` and `sinks` are read
         // below; refuse any owned-buffer alias before taking either guard so a second
         // lock on the same non-reentrant mutex cannot deadlock.
         let comp_buf = comp.map(|c| {
             bindings
                 .get(c.cache)
-                .expect("cpu backend: unbound compressed cache")
+                .expect("`check_bindings` found it bound")
         });
-        let sinks_buf = sinks.map(|s| bindings.get(s).expect("cpu backend: unbound Weight"));
+        let sinks_buf = sinks.map(|s| bindings.get(s).expect("`check_bindings` found it bound"));
         let attn_others = [("comp.cache", comp_buf), ("sinks", sinks_buf)];
         check_relock("Op::Attention", ("k_cache", kbuf), &attn_others)
             .map_err(|m| self.refuse(m))?;
@@ -369,7 +376,7 @@ impl CpuBackend {
         let cs = comp.map(|c| {
             let cbuf = bindings
                 .get(c.cache)
-                .expect("cpu backend: unbound compressed cache");
+                .expect("`check_bindings` found it bound");
             let bias = c.bias.map(|b| &vals[b.0 as usize][..]);
             let seg = attn_kv::comp_rows(
                 self.pool(),

@@ -449,6 +449,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr pull` names a bad shard index once.** A refused
   `model.safetensors.index.json` was reported as its path followed by its file
   name again.
+- **The CPU backend panicked on a graph or buffer it could not run.** A weight
+  or input that an op touches left unbound, a buffer of another backend, one
+  with fewer bytes than its F32, F16, BF16, I32 or U32 tensor takes, a read-only
+  buffer for a tensor the walk writes, a copy longer than its buffer, one owned
+  buffer bound to two operands that an expert FFN, router, MLA or attention op
+  compares before locking them, and op arguments that an op's own checks refuse
+  are now errors from `execute`, `upload` or `download`. A spin-pool worker the
+  OS refuses to start leaves a smaller pool.
 - **The CPU backend panicked on a graph with an empty output**, or with a
   `Linear` of no tokens. Both run now, the output staying empty.
 - **Every graph allocated a query-wide f32 tensor that nothing read.** It is

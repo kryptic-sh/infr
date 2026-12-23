@@ -146,7 +146,13 @@ pub(super) fn k4_all(scales: &[u8]) -> (u64, u64) {
     const KMASK1: u32 = 0x3f3f_3f3f;
     const KMASK2: u32 = 0x0f0f_0f0f;
     const KMASK3: u32 = 0x0303_0303;
-    let w = |i: usize| u32::from_le_bytes(scales[4 * i..4 * i + 4].try_into().unwrap());
+    let w = |i: usize| {
+        u32::from_le_bytes(
+            scales[4 * i..4 * i + 4]
+                .try_into()
+                .expect("the slice has the array's length"),
+        )
+    };
     let (u0, u1, u2) = (w(0), w(1), w(2));
     let sc_lo = u0 & KMASK1;
     let sc_hi = (u2 & KMASK2) | (((u0 >> 6) & KMASK3) << 4);

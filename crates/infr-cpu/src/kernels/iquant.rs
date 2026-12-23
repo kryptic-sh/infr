@@ -144,8 +144,16 @@ pub(super) fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
         let qs = &blk[2..66]; // 64 bytes: 8 sub-blocks × (aux0[4] grid idx + aux1[4] sign+scale)
         for ib32 in 0..8usize {
             let off = ib32 * 8;
-            let aux0 = u32::from_le_bytes(qs[off..off + 4].try_into().unwrap());
-            let aux1 = u32::from_le_bytes(qs[off + 4..off + 8].try_into().unwrap());
+            let aux0 = u32::from_le_bytes(
+                qs[off..off + 4]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            );
+            let aux1 = u32::from_le_bytes(
+                qs[off + 4..off + 8]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            );
             let db = d * (0.5 + (aux1 >> 28) as f32) * 0.25;
             let aux0_bytes = aux0.to_le_bytes();
             #[expect(
@@ -269,7 +277,11 @@ pub(super) fn iq1s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
         let mut outoff = 0usize;
         let mut qs_off = 0usize;
         for ib in 0..8usize {
-            let qh = u16::from_le_bytes(qh_raw[2 * ib..2 * ib + 2].try_into().unwrap());
+            let qh = u16::from_le_bytes(
+                qh_raw[2 * ib..2 * ib + 2]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            );
             // Per-32 scale & delta (constant across the 4 groups-of-8 in this sub-block).
             let dl = d * (2.0 * ((qh >> 12) & 7) as f32 + 1.0);
             let delta = if qh & 0x8000 != 0 {
@@ -395,10 +407,26 @@ pub(super) fn iq1m_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
         let qh = &blk[32..48]; // 16 bytes
         let scales_raw = &blk[IQ1M_D..IQ1M_BYTES]; // 8 bytes = 4 × u16 LE
         let sc = [
-            u16::from_le_bytes(scales_raw[0..2].try_into().unwrap()),
-            u16::from_le_bytes(scales_raw[2..4].try_into().unwrap()),
-            u16::from_le_bytes(scales_raw[4..6].try_into().unwrap()),
-            u16::from_le_bytes(scales_raw[6..8].try_into().unwrap()),
+            u16::from_le_bytes(
+                scales_raw[0..2]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            ),
+            u16::from_le_bytes(
+                scales_raw[2..4]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            ),
+            u16::from_le_bytes(
+                scales_raw[4..6]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            ),
+            u16::from_le_bytes(
+                scales_raw[6..8]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            ),
         ];
         // `d` is a f16 packed into the high nibble of each scale word.
         let d_bits: u16 =
@@ -569,7 +597,11 @@ pub(super) fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
             for l in 0..4usize {
                 let g = ib32 * 4 + l; // group index within block (0..32)
                 let qoff = (ib32 * 4 + l) * 2;
-                let qs16 = u16::from_le_bytes(qs_raw[qoff..qoff + 2].try_into().unwrap());
+                let qs16 = u16::from_le_bytes(
+                    qs_raw[qoff..qoff + 2]
+                        .try_into()
+                        .expect("the slice has the array's length"),
+                );
                 let grid_idx = (qs16 & 511) as usize; // 9-bit → IQ2XS_GRID[512]
                 let sign_idx = (qs16 >> 9) as usize; // 7-bit → KSIGNS_IQ2XS[128]
                 let grid_u64 = IQ2XS_GRID[grid_idx];
@@ -824,7 +856,11 @@ pub(super) fn iq3xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
         let mut outoff = 0usize; // element offset within block (0..256)
         let mut qs_off = 0usize;
         for ib32 in 0..8usize {
-            let aux32 = u32::from_le_bytes(sas[4 * ib32..4 * ib32 + 4].try_into().unwrap());
+            let aux32 = u32::from_le_bytes(
+                sas[4 * ib32..4 * ib32 + 4]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            );
             let db = d * (0.5 + (aux32 >> 28) as f32) * 0.5;
             for l in 0..4usize {
                 let sign_idx = ((aux32 >> (7 * l)) & 127) as usize;

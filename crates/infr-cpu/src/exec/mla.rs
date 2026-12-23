@@ -42,7 +42,9 @@ impl CpuBackend {
             if let Err(e) =
                 infr_core::graph::check_score_bias(g, b, rows, kv_len, "Op::Mla key_bias")
             {
-                panic!("cpu backend: {e}");
+                return Err(infr_core::error::Error::backend(format!(
+                    "cpu backend: {e}"
+                )));
             }
         }
         let (rows, kv_len, nh, qhd, kv_lora, np, qkr, vhd) = (
@@ -58,13 +60,16 @@ impl CpuBackend {
         let key_len = kv_lora + qkr;
         let qs = &vals[q.0 as usize];
         // K cache: one key_len-wide row per token. V = first kv_lora columns of same row.
-        let kbuf = bindings.get(k_cache).expect("cpu backend: unbound k_cache");
+        let kbuf = bindings
+            .get(k_cache)
+            .expect("`check_bindings` found it bound");
         // `k_cache` stays locked while `weight` may read `wk_b` and `wv_b`.
-        refuse_relock(
+        check_relock(
             "Op::Mla",
             ("k_cache", kbuf),
             &[("wk_b", bindings.get(wk_b)), ("wv_b", bindings.get(wv_b))],
-        );
+        )
+        .map_err(infr_core::error::Error::backend)?;
         let kguard = cpu_buf(kbuf).read();
         let cap_rows = g.desc(k_cache).numel() / key_len.max(1);
         let need = kv_len.min(cap_rows) * key_len;

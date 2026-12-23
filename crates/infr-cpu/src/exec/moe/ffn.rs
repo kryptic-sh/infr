@@ -68,7 +68,7 @@ struct StageInputs<'a> {
 }
 
 /// Binds the op's buffers, refusing any two that would lock one owned buffer twice.
-fn bind_ffn<'a>(bindings: &'a Bindings<'a>, op: &Op) -> FfnBufs<'a> {
+fn bind_ffn<'a>(bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBufs<'a>> {
     let Op::MoeFfn {
         router,
         gate_exps,
@@ -82,21 +82,26 @@ fn bind_ffn<'a>(bindings: &'a Bindings<'a>, op: &Op) -> FfnBufs<'a> {
     else {
         unreachable!("`exec_op` sends only `Op::MoeFfn` here")
     };
-    let rbuf = bindings.get(router).expect("cpu backend: unbound router");
+    let rbuf = bindings
+        .get(router)
+        .expect("`check_bindings` found it bound");
     let gbuf = bindings
         .get(gate_exps)
-        .expect("cpu backend: unbound gate_exps");
+        .expect("`check_bindings` found it bound");
     let dbuf = bindings
         .get(down_exps)
-        .expect("cpu backend: unbound down_exps");
+        .expect("`check_bindings` found it bound");
     // The op holds the router's lock and then every bank's together: the router may share an
     // owned buffer with none of the others, and no two banks one with each other. `down_scale`
     // and `exp_probs_b` are read under the router's lock alone, so they may share with each
     // other or with a bank.
-    let ubuf_any =
-        (!fused_gate_up).then(|| bindings.get(up_exps).expect("cpu backend: unbound up_exps"));
+    let ubuf_any = (!fused_gate_up).then(|| {
+        bindings
+            .get(up_exps)
+            .expect("`check_bindings` found it bound")
+    });
     let opt = |id: Option<TensorId>| id.and_then(|id| bindings.get(id));
-    refuse_relock(
+    check_relock(
         "Op::MoeFfn",
         ("router", rbuf),
         &[
@@ -106,21 +111,24 @@ fn bind_ffn<'a>(bindings: &'a Bindings<'a>, op: &Op) -> FfnBufs<'a> {
             ("down_scale", opt(down_scale)),
             ("exp_probs_b", opt(exp_probs_b)),
         ],
-    );
-    refuse_relock(
+    )
+    .map_err(infr_core::error::Error::backend)?;
+    check_relock(
         "Op::MoeFfn",
         ("gate_exps", gbuf),
         &[("up_exps", ubuf_any), ("down_exps", Some(dbuf))],
-    );
+    )
+    .map_err(infr_core::error::Error::backend)?;
     if let Some(u) = ubuf_any {
-        refuse_relock("Op::MoeFfn", ("up_exps", u), &[("down_exps", Some(dbuf))]);
+        check_relock("Op::MoeFfn", ("up_exps", u), &[("down_exps", Some(dbuf))])
+            .map_err(infr_core::error::Error::backend)?;
     }
-    FfnBufs {
+    Ok(FfnBufs {
         router: rbuf,
         gate: gbuf,
         up: ubuf_any,
         down: dbuf,
-    }
+    })
 }
 
 /// Each bucket's token count, and the o-major offsets of its gate_up outputs, `out_gu` rows a
@@ -163,7 +171,7 @@ impl CpuBackend {
         // `weight_before` folds the routing weight into gate/up BEFORE the activation,
         // so a clamp alongside it would clamp the weighted values — a combination no
         // reference defines (llama4 has no clamp, V4 has no weight_before).
-        assert!(
+        ensure!(
             swiglu_clamp.is_none() || (!matches!(act, Activation::Sigmoid) && !weight_before),
             "cpu Op::MoeFfn: swiglu_clamp is defined for the gated SiLU/GELU forms \
                  with output-side weighting only (llama.cpp clamps in its LLM_FFN_SILU \
@@ -172,7 +180,7 @@ impl CpuBackend {
         // Hash routing supplies the selection outright, so the two SELECTION-only
         // inputs have nothing left to act on — llama.cpp nulls `exp_probs_b` on a hash
         // layer for exactly this reason. Refuse rather than ignore them silently.
-        assert!(
+        ensure!(
             expert_ids.is_none() || (exp_probs_b.is_none() && n_expert_groups <= 1),
             "cpu Op::MoeFfn: expert_ids (hash routing) supplies the selection, so \
                  exp_probs_b (bias: {}) and group routing (groups: {n_expert_groups}) \
@@ -376,7 +384,7 @@ impl CpuBackend {
         // expert FFN independently per row — the reference semantics for the GPU
         // adapter's GPU-routed batched form.
         let rows = xs.len() / ne;
-        let bufs = bind_ffn(bindings, op);
+        let bufs = bind_ffn(bindings, op)?;
         // The router stays locked to the end of the op, the banks from `moe_banks` on.
         let rbytes = cpu_buf(bufs.router).read();
         let rdt = g.desc(router).dtype;

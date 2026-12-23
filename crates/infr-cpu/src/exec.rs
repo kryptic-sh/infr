@@ -2,8 +2,18 @@
 
 use super::*;
 
+/// `assert!` for what a graph says: the op arm returns the message as the backend's error.
+macro_rules! ensure {
+    ($cond:expr, $($arg:tt)+) => {
+        if !$cond {
+            return Err(infr_core::error::Error::backend(format!($($arg)+)));
+        }
+    };
+}
+
 mod arithmetic;
 mod attention;
+mod bindings;
 mod data_movement;
 mod key_reduction;
 mod kv_write;
@@ -35,7 +45,9 @@ impl CpuBackend {
         let g = &plan
             .as_any()
             .downcast_ref::<GraphPlan>()
-            .expect("cpu backend: plan is not a GraphPlan")
+            .ok_or_else(|| {
+                infr_core::error::Error::backend("cpu backend: plan is not a GraphPlan")
+            })?
             .graph;
         // The interpreter never replays, and a graph built for replay is wrong when walked: every
         // execute would decode at the baked position (see `Graph::replay_only`).
@@ -47,6 +59,7 @@ impl CpuBackend {
                     .into(),
             ));
         }
+        bindings::check_bindings(g, bindings)?;
         // The f32 dots' compilation, chosen once for the whole graph and copied into every op's
         // loops (`kernels::Dots`).
         let dots = Dots::resolve::<CAPPED>();
@@ -233,7 +246,15 @@ impl CpuBackend {
             }
             if let Some(buf) = bindings.get(id) {
                 let mut d = cpu_buf(buf).owned();
-                d.copy_from_slice(bytemuck::cast_slice(&vals[id.0 as usize]));
+                let src: &[u8] = bytemuck::cast_slice(&vals[id.0 as usize]);
+                if d.len() != src.len() {
+                    return Err(bindings::refused(
+                        g,
+                        id,
+                        format!("is {} bytes, and its buffer is {}", src.len(), d.len()),
+                    ));
+                }
+                d.copy_from_slice(src);
             }
         }
         Ok(())
@@ -278,7 +299,12 @@ impl CpuBackend {
         move |id: TensorId| -> Arc<Vec<f32>> {
             let buf = bindings.get(id).expect("cpu backend: unbound Weight");
             let key = (cpu_buf(buf).uid, g.desc(id).dtype);
-            if let Some(w) = self.weight_cache.lock().unwrap().get(&key) {
+            if let Some(w) = self
+                .weight_cache
+                .lock()
+                .expect("no thread panics while holding this lock")
+                .get(&key)
+            {
                 return w.clone();
             }
             let bytes = cpu_buf(buf).read();

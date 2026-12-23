@@ -826,3 +826,48 @@ fn moe_ffn_refuses_one_owned_buffer_bound_to_two_banks() {
         );
     })
 }
+
+#[test]
+fn a_read_only_buffer_is_refused_wherever_it_would_be_written() {
+    let (n_expert, eb) = (4usize, paged::MIN_PAGED_BYTES / 4);
+    let io = Arc::new(MemIo::new(vec![0u8; n_expert * eb], Duration::ZERO));
+    let bank = paged::Pageable {
+        nbytes: n_expert * eb,
+        reads: paged::Reads::Experts {
+            n_expert,
+            n_used: 1,
+            layer: 0,
+        },
+    };
+    let store =
+        Arc::new(paged::PagedWeights::new(&paged::plan_pools(1 << 30, &[bank]), io, None).unwrap());
+    let b = store
+        .register_experts(&[(0, n_expert * eb)], n_expert)
+        .unwrap()
+        .expect("an expert pool");
+    let be = CpuBackend::new();
+    let wb = be.paged_experts_weight(store.clone(), b, n_expert * eb);
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![4], DType::F32));
+    let yi = g.output(TensorDesc::new(vec![4], DType::F32));
+    g.push(Op::Add {
+        a: xi,
+        b: xi,
+        dst: yi,
+        n: 4,
+    });
+    let xb = be.alloc(16, BufferUsage::Activations).unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(xi, xb.as_ref()).bind(yi, wb.as_ref());
+    let got = be
+        .execute(be.compile(&g).unwrap().as_ref(), &bind)
+        .expect_err("a read-only output was taken");
+    assert!(got.to_string().contains("its buffer is read-only"), "{got}");
+    let got = be
+        .upload(wb.as_ref(), &[0; 4])
+        .expect_err("a read-only buffer was written");
+    assert!(
+        got.to_string().contains("not a writable CPU buffer"),
+        "{got}"
+    );
+}

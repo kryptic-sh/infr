@@ -58,7 +58,11 @@ fn q5_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, V
         let blk = &row[b * bpr..b * bpr + bpr];
         d_arr[b] = rdf16(&blk[Q5_1_D..Q5_1_D + 2]);
         m_arr[b] = rdf16(&blk[Q5_1_MIN..Q5_1_MIN + 2]);
-        let qh = u32::from_le_bytes(blk[4..8].try_into().unwrap());
+        let qh = u32::from_le_bytes(
+            blk[4..8]
+                .try_into()
+                .expect("the slice has the array's length"),
+        );
         let qs = &blk[8..Q5_1_BYTES];
         let f = &mut flat[b * Q5_1_QK..b * Q5_1_QK + Q5_1_QK];
         for j in 0..16 {
@@ -198,7 +202,11 @@ pub(in crate::kernels) fn vec_dot_q5_1_32_batch_scalar(
         let mut sumf = 0f32;
         for b in 0..nb {
             let blk = &row[b * bpr..b * bpr + bpr];
-            let qh = u32::from_le_bytes(blk[4..8].try_into().unwrap());
+            let qh = u32::from_le_bytes(
+                blk[4..8]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            );
             let qs = &blk[8..Q5_1_BYTES];
             let q8b = &q8.qs[b * Q5_1_QK..b * Q5_1_QK + Q5_1_QK];
             let mut iprod = 0i32;

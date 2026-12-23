@@ -378,7 +378,10 @@ impl PagedWeights {
 
     /// Reserve `n` consecutive block ids in `pool`.
     fn take_ids(&self, pool: usize, n: u32) -> u32 {
-        let mut next = self.next_block.lock().unwrap();
+        let mut next = self
+            .next_block
+            .lock()
+            .expect("no thread panics while holding this lock");
         let first = next[pool];
         next[pool] += n;
         first
@@ -480,7 +483,10 @@ impl PagedWeights {
     /// runs, and a pool at its floor keeps none.
     pub fn done_keep_share(&self, bank: PagedExperts, banks_per_op: usize) -> usize {
         let n_expert = bank.n_expert();
-        let registered = self.next_block.lock().unwrap()[bank.pool] as usize;
+        let registered =
+            self.next_block
+                .lock()
+                .expect("no thread panics while holding this lock")[bank.pool] as usize;
         let banks = (registered / n_expert.max(1)).max(1);
         let spare = self.pools[bank.pool]
             .n_slots()
@@ -493,7 +499,10 @@ impl PagedWeights {
     /// decides how many (`Backend::host_streams`). A pool that holds all of its blocks reads each
     /// once per session whatever the order, and one with no slot caches nothing to save.
     pub fn streams(&self) -> bool {
-        let next = self.next_block.lock().unwrap();
+        let next = self
+            .next_block
+            .lock()
+            .expect("no thread panics while holding this lock");
         self.pools
             .iter()
             .zip(next.iter())

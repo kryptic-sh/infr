@@ -254,12 +254,15 @@ impl CpuBackend {
             None => rxs,
         };
         let rows = rxs.len() / ne;
-        let rbuf = bindings.get(router).expect("cpu backend: unbound router");
-        refuse_relock(
+        let rbuf = bindings
+            .get(router)
+            .expect("`check_bindings` found it bound");
+        check_relock(
             "Op::MoeRoute",
             ("router", rbuf),
             &[("exp_probs_b", exp_probs_b.and_then(|id| bindings.get(id)))],
-        );
+        )
+        .map_err(infr_core::error::Error::backend)?;
         let logits_all = {
             let rbytes = cpu_buf(rbuf).read();
             moe::router_logits::<CAPPED>(

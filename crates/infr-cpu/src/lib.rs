@@ -38,7 +38,7 @@ mod repack;
 mod simd;
 
 pub use buffer::CpuBuffer;
-use buffer::{check_relock, cpu_buf, next_buffer_uid, refuse_relock, Bank, CpuStore};
+use buffer::{check_relock, cpu_buf, next_buffer_uid, try_cpu_buf, Bank, CpuStore};
 pub(crate) use dequant::{
     bytes_to_f32, dequant_cache_prefix, dequant_prefix_q8_0, f32_row, tensor_slice,
 };
@@ -498,7 +498,13 @@ impl CpuBackend {
         in_f: usize,
         out_f: usize,
     ) -> Arc<Q4kPack> {
-        if let Some(p) = self.repack_cache.lock().unwrap().0.get(&key) {
+        if let Some(p) = self
+            .repack_cache
+            .lock()
+            .expect("no thread panics while holding this lock")
+            .0
+            .get(&key)
+        {
             return p.clone();
         }
         assert!(
@@ -509,18 +515,29 @@ impl CpuBackend {
         let pack = Arc::new(unsafe { q4k_pack(w, in_f, out_f) });
         let bytes = pack.bytes();
         // Re-check under the lock: another thread may have inserted `key` between our miss and here.
-        let mut guard = self.repack_cache.lock().unwrap();
+        let mut guard = self
+            .repack_cache
+            .lock()
+            .expect("no thread panics while holding this lock");
         repack::cache_insert_if_absent(&mut guard, key, pack, bytes, self.repack_budget_bytes())
     }
 
     /// Fetch-or-build a dequantized weight from `weight_cache` under its `(buffer uid, dtype)` key
     /// (see `weight_cache`'s doc). `bytes` is dequantized per `key.1` on a miss.
     pub(crate) fn cached_weight(&self, key: (u64, DType), bytes: &[u8]) -> Arc<Vec<f32>> {
-        if let Some(w) = self.weight_cache.lock().unwrap().get(&key) {
+        if let Some(w) = self
+            .weight_cache
+            .lock()
+            .expect("no thread panics while holding this lock")
+            .get(&key)
+        {
             return w.clone();
         }
         let w = Arc::new(bytes_to_f32(bytes, key.1));
-        self.weight_cache.lock().unwrap().insert(key, w.clone());
+        self.weight_cache
+            .lock()
+            .expect("no thread panics while holding this lock")
+            .insert(key, w.clone());
         w
     }
 
@@ -528,11 +545,16 @@ impl CpuBackend {
     fn rope_freqs(&self, theta: f32, rope_dim: usize) -> Arc<[f32]> {
         self.rope_freq_cache
             .lock()
-            .unwrap()
+            .expect("no thread panics while holding this lock")
             .entry((theta.to_bits(), rope_dim))
             .or_insert_with(|| math::rope_freqs(theta, rope_dim).into())
             .clone()
     }
+}
+
+/// The error of an upload or download whose buffer cannot take or give the bytes asked.
+fn copy_error(what: &str) -> infr_core::error::Error {
+    infr_core::error::Error::backend(format!("cpu backend: {what}"))
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -627,14 +649,24 @@ impl Backend for CpuBackend {
     }
 
     fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> Result<()> {
-        let mut d = cpu_buf(dst).owned();
-        d[..src.len()].copy_from_slice(src);
+        let dst = try_cpu_buf(dst)
+            .filter(|b| b.is_owned())
+            .ok_or_else(|| copy_error("upload: the destination is not a writable CPU buffer"))?;
+        dst.owned()
+            .get_mut(..src.len())
+            .ok_or_else(|| copy_error("upload: the source is longer than the destination"))?
+            .copy_from_slice(src);
         Ok(())
     }
 
     fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> Result<()> {
-        let s = cpu_buf(src).read();
-        dst.copy_from_slice(&s[..dst.len()]);
+        let src = try_cpu_buf(src)
+            .ok_or_else(|| copy_error("download: the source is not a CPU buffer"))?;
+        let s = src.read();
+        let s = s
+            .get(..dst.len())
+            .ok_or_else(|| copy_error("download: the destination is longer than the source"))?;
+        dst.copy_from_slice(s);
         Ok(())
     }
 

@@ -48,7 +48,7 @@ pub(super) fn log_expert_counts(
                 .iter()
                 .map(|&bm| c.div_ceil(bm).max(1) * bm - c)
                 .min()
-                .unwrap()
+                .expect("three tile sizes, so a minimum")
         })
         .sum();
     tracing::info!(

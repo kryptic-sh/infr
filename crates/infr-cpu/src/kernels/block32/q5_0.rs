@@ -43,7 +43,11 @@ pub(in crate::kernels) fn q5_0_expand_codes(row: &[u8], nb: usize, dec: &mut row
     for b in 0..nb {
         let blk = &row[b * bpr..b * bpr + bpr];
         dec.d[b] = rdf16(&blk[Q5_0_D..Q5_0_D + 2]);
-        let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
+        let qh = u32::from_le_bytes(
+            blk[2..6]
+                .try_into()
+                .expect("the slice has the array's length"),
+        );
         let qs = &blk[6..Q5_0_BYTES];
         let f = &mut dec.codes[b * Q5_0_QK..b * Q5_0_QK + Q5_0_QK];
         for j in 0..16 {
@@ -172,7 +176,11 @@ pub(in crate::kernels) fn vec_dot_q5_0_32_batch_scalar(
         let mut sumf = 0f32;
         for b in 0..nb {
             let blk = &row[b * bpr..b * bpr + bpr];
-            let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
+            let qh = u32::from_le_bytes(
+                blk[2..6]
+                    .try_into()
+                    .expect("the slice has the array's length"),
+            );
             let qs = &blk[6..Q5_0_BYTES];
             let q8b = &q8.qs[b * Q5_0_QK..b * Q5_0_QK + Q5_0_QK];
             let mut iprod = 0i32;

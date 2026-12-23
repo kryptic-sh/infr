@@ -55,7 +55,11 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
                 let blk = &rows[i][b * bpr..b * bpr + bpr];
                 d_w[i][b] = rdf16(&blk[d_at..d_at + 2]);
                 if q5 {
-                    let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
+                    let qh = u32::from_le_bytes(
+                        blk[2..6]
+                            .try_into()
+                            .expect("the slice has the array's length"),
+                    );
                     let qs = &blk[6..Q5_0_BYTES];
                     for j in 0..16 {
                         let xh0 = ((qh >> j) << 4) & 0x10;

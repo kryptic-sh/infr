@@ -501,7 +501,8 @@ pub fn expert_gemm_range<const CAPPED: bool>(
                     continue;
                 }
                 let mut it = cols.chunks_mut(count);
-                let outs: [&mut [f32]; 8] = std::array::from_fn(|_| it.next().unwrap());
+                let outs: [&mut [f32]; 8] =
+                    std::array::from_fn(|_| it.next().expect("one item per array slot"));
                 vec_dot_q4k_batch8::<CAPPED>(rows, q8s, in_f, outs);
                 o += 8;
             }
@@ -551,7 +552,8 @@ pub fn expert_gemm_range<const CAPPED: bool>(
                 let rows: [&[u8]; 8] =
                     std::array::from_fn(|i| &wbytes[(o + i) * bpr..(o + i) * bpr + bpr]);
                 let mut it = cols.chunks_mut(count);
-                let outs: [&mut [f32]; 8] = std::array::from_fn(|_| it.next().unwrap());
+                let outs: [&mut [f32]; 8] =
+                    std::array::from_fn(|_| it.next().expect("one item per array slot"));
                 vec_dot_q32_batch8::<CAPPED>(rows, q8s, in_f, outs, q5);
                 o += 8;
             }

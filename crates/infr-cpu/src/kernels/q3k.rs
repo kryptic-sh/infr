@@ -13,9 +13,21 @@ const _: () = assert!(Q3K_QK >= 256);
 #[inline]
 pub(super) fn q3k_scales(scales_raw: &[u8]) -> [i16; 16] {
     let mut aux = [0u32; 4];
-    aux[0] = u32::from_le_bytes(scales_raw[0..4].try_into().unwrap());
-    aux[1] = u32::from_le_bytes(scales_raw[4..8].try_into().unwrap());
-    aux[2] = u32::from_le_bytes(scales_raw[8..12].try_into().unwrap());
+    aux[0] = u32::from_le_bytes(
+        scales_raw[0..4]
+            .try_into()
+            .expect("the slice has the array's length"),
+    );
+    aux[1] = u32::from_le_bytes(
+        scales_raw[4..8]
+            .try_into()
+            .expect("the slice has the array's length"),
+    );
+    aux[2] = u32::from_le_bytes(
+        scales_raw[8..12]
+            .try_into()
+            .expect("the slice has the array's length"),
+    );
     let kmask1: u32 = 0x0303_0303;
     let kmask2: u32 = 0x0f0f_0f0f;
     let tmp = aux[2];

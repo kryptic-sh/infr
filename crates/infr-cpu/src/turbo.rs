@@ -194,7 +194,7 @@ fn pack(c: &Codec, buf: &[f32; QK], body: &mut [u8]) -> f32 {
                 recon_sq += c.centroids[idx] * c.centroids[idx];
             }
         }
-        _ => unreachable!(),
+        _ => unreachable!("the caller matched a turbo dtype"),
     }
     recon_sq
 }
@@ -225,7 +225,7 @@ fn unpack_rot(c: &Codec, blk: &[u8], out: &mut [f32; QK]) {
                 out[j] = c.centroids[idx] * norm;
             }
         }
-        _ => unreachable!(),
+        _ => unreachable!("the caller matched a turbo dtype"),
     }
 }
 

@@ -466,7 +466,7 @@ impl CpuBackend {
         // mmap, dequantizing inside the dot — no full f32 materialization. GGUF rows are
         // block-aligned, so each row is an equal `bytes/out_f` slice. Output rows are
         // independent → fan out over the backend's pool.
-        let buf = bindings.get(w).expect("cpu backend: unbound Weight");
+        let buf = bindings.get(w).expect("`check_bindings` found it bound");
         let bytes = cpu_buf(buf).read();
         let dt = g.desc(w).dtype;
         // `w_off` (elements, row-aligned) selects a projection's rows inside a

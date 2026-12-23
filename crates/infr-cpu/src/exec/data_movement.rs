@@ -30,7 +30,9 @@ impl CpuBackend {
             table: g.desc(table).dtype,
         });
         let (rows, ne) = (rows as usize, ne as usize);
-        let buf = bindings.get(table).expect("cpu backend: unbound Weight");
+        let buf = bindings
+            .get(table)
+            .expect("`check_bindings` found it bound");
         let bytes = cpu_buf(buf).read();
         let dt = g.desc(table).dtype;
         let total_rows = g.desc(table).numel().checked_div(ne).unwrap_or(0);
@@ -98,11 +100,12 @@ impl CpuBackend {
         // plain integers (`bytes_to_f32`'s I32 arm) — the same representation
         // `Op::MoeFfn::expert_ids` reads back.
         let (rows, ne) = (rows as usize, ne as usize);
-        let buf = bindings.get(table).expect("cpu backend: unbound Weight");
+        let buf = bindings
+            .get(table)
+            .expect("`check_bindings` found it bound");
         let dt = g.desc(table).dtype;
-        assert_eq!(
-            dt,
-            DType::I32,
+        ensure!(
+            dt == DType::I32,
             "cpu Op::GatherI32: the table must be an I32 tensor"
         );
         // Widen only the ROWS asked for, straight out of the raw (mmap'd) table bytes
@@ -172,8 +175,8 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::GatherRows` here")
         };
-        let n_src =
-            infr_core::graph::check_gather_rows(g, op).unwrap_or_else(|e| panic!("cpu {e}"));
+        let n_src = infr_core::graph::check_gather_rows(g, op)
+            .map_err(|e| infr_core::error::Error::backend(format!("cpu {e}")))?;
         let (rows, idx_off, ss, sc, n) = (
             rows as usize,
             idx_off as usize,

@@ -23,7 +23,7 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::GatedAct` here")
         };
-        assert!(
+        ensure!(
             swiglu_clamp.is_none() || !matches!(act, Activation::Sigmoid),
             "cpu Op::GatedAct: swiglu_clamp is defined for the gated SiLU/GELU forms \
                  only (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"
@@ -80,7 +80,7 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::GatedActFused` here")
         };
-        assert!(
+        ensure!(
             swiglu_clamp.is_none() || !matches!(act, Activation::Sigmoid),
             "cpu Op::GatedActFused: swiglu_clamp is defined for the gated SiLU/GELU \
                  forms only (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"

@@ -306,7 +306,11 @@ macro_rules! dot_n_f16_body {
         let (ac, _) = $a[..chunks * 8].as_chunks::<8>();
         for (c, av) in ac.iter().enumerate() {
             for (k, b) in $bs.iter().enumerate() {
-                let bv = $widen(b[c * 16..c * 16 + 16].first_chunk::<16>().unwrap());
+                let bv = $widen(
+                    b[c * 16..c * 16 + 16]
+                        .first_chunk::<16>()
+                        .expect("the slice has the array's length"),
+                );
                 for j in 0..8 {
                     acc[k][j] = av[j].mul_add(bv[j], acc[k][j]);
                 }

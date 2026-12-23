@@ -41,7 +41,7 @@ pub(super) fn embed_gather_folds(
 }
 
 /// `(elem_cap, byte_cap)` from a backend's Vulkan config. `None` (unset) = the real u32 cap.
-/// Values below `MIN_BDA_CHUNK_CAP` (`0` and `1`) are refused at config load from every source,
+/// Values below `MIN_BDA_CHUNK_SIZE` (`0` and `1`) are refused at config load from every source,
 /// and [`check_bda_chunk_cap`] refuses a cap too small to split any breaching dense weight at
 /// model load. A weight that reaches a cap is split into output-row chunks in the dense GEMV; the
 /// embedding gather folds rows into the 64-bit base instead (`embed_gather_folds`).
@@ -59,19 +59,19 @@ pub(crate) fn bda_chunk_caps(vk: &infr_core::config::VulkanCfg) -> (u64, u64) {
 // it, which a per-backend `Config` cannot express. Compiled only under `cfg(test)`.
 #[cfg(test)]
 thread_local! {
-    static TEST_CHUNK_CAP: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+    static TEST_BDA_CHUNK_SIZES: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 fn test_chunk_cap_override() -> Option<(u64, u64)> {
-    TEST_CHUNK_CAP.with(|c| c.get())
+    TEST_BDA_CHUNK_SIZES.with(|c| c.get())
 }
 
 #[cfg(test)]
 pub(super) fn with_bda_chunk_caps<R>(elem_cap: u64, byte_cap: u64, f: impl FnOnce() -> R) -> R {
-    let prev = TEST_CHUNK_CAP.with(|c| c.replace(Some((elem_cap, byte_cap))));
+    let prev = TEST_BDA_CHUNK_SIZES.with(|c| c.replace(Some((elem_cap, byte_cap))));
     let r = f();
-    TEST_CHUNK_CAP.with(|c| c.set(prev));
+    TEST_BDA_CHUNK_SIZES.with(|c| c.set(prev));
     r
 }
 

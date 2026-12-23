@@ -252,7 +252,7 @@ impl CpuBackend {
 
     /// Stages A to D, timed: returns the gate_up outputs, the split up outputs and the pairs'
     /// expert outputs.
-    fn ffn_stages<const CAP: bool>(
+    fn ffn_stages<const CAPPED: bool>(
         &self,
         st: &FfnStage<'_>,
         inputs: StageInputs<'_>,
@@ -285,7 +285,7 @@ impl CpuBackend {
             #[cfg(target_arch = "x86_64")]
             (&banks.gate, gate_key.0, gate_key.1),
         );
-        let (gu_all, up_all) = self.gate_up_gemms::<CAP>(
+        let (gu_all, up_all) = self.gate_up_gemms::<CAPPED>(
             st,
             &acts,
             (&banks.gate, banks.up.as_ref()),
@@ -308,7 +308,7 @@ impl CpuBackend {
         // when it is scattered; a separate un-transpose pass over a whole-layer o-major buffer
         // would read a fresh line per element (stride `count`).
         let t_d = std::time::Instant::now();
-        let y_pairs = self.down_gemms::<CAP>(st, d_kind, &dacts, &banks.down, down_scale, rc);
+        let y_pairs = self.down_gemms::<CAPPED>(st, d_kind, &dacts, &banks.down, down_scale, rc);
         let t_down = t_d.elapsed();
         if prof_ops {
             log_stage_times(&st.pairs.buckets, [t_gather, t_gate_up, t_act, t_down]);
@@ -316,7 +316,7 @@ impl CpuBackend {
         Ok([gu_all, up_all, y_pairs])
     }
 
-    pub(in crate::exec) fn op_moe_ffn<const CAP: bool>(
+    pub(in crate::exec) fn op_moe_ffn<const CAPPED: bool>(
         &self,
         cx: ExecCtx<'_>,
         op: &Op,
@@ -412,7 +412,7 @@ impl CpuBackend {
         let pool = self.pool();
         // ── Router: ONE batched matvec over every row (router_x is tiny, `[n_expert, ne]`), so
         // its weight is read once for all the rows rather than once a row.
-        let logits_all: Vec<f32> = moe::router_logits::<CAP>(
+        let logits_all: Vec<f32> = moe::router_logits::<CAPPED>(
             pool,
             &rbytes,
             rdt,
@@ -510,7 +510,7 @@ impl CpuBackend {
             weight_before,
             down_scale: &dscale,
         };
-        let [gu_all, up_all, y_pairs] = self.ffn_stages::<CAP>(&st, inputs, prof_ops, rc)?;
+        let [gu_all, up_all, y_pairs] = self.ffn_stages::<CAPPED>(&st, inputs, prof_ops, rc)?;
 
         // ── Stage E: accumulate each row's expert contributions in rank order (the order of
         // `RouteRow::idx`): f32 addition does not associate, so the order fixes the bits.

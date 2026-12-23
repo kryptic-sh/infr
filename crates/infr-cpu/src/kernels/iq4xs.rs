@@ -10,7 +10,7 @@ use super::*;
 /// the per-sub-block `(ls−32)` scale folds into the SAME i32 integer epilogue Q6_K uses.
 #[inline]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq4xs<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub(crate) fn vec_dot_iq4xs<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ4XS_QK,
         0,
@@ -18,14 +18,14 @@ pub(crate) fn vec_dot_iq4xs<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::avx512::<CAP>() {
+        if crate::simd::avx512::<CAPPED>() {
             // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
             // its activation block as range-checked sub-slices of their exact sizes, and loads
             // inside them at offsets the block layout fixes (the load helpers assert each in debug
             // builds).
             return unsafe { vec_dot_iq4xs_avx512bw(row, q8, in_f) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_iq4xs_avx2(row, q8, in_f) };
         }
     }
@@ -194,7 +194,7 @@ pub(super) unsafe fn vec_dot_iq4xs_avx512bw(row: &[u8], q8: &Q8, in_f: usize) ->
 /// `pshufb`) is done ONCE into a flat signed-i8 buffer, then reused across all `m` token
 /// activations — amortising the decode the single-token path would repeat per token.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq4xs_batch<const CAP: bool>(
+pub(crate) fn vec_dot_iq4xs_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8],
     in_f: usize,
@@ -207,7 +207,7 @@ pub(crate) fn vec_dot_iq4xs_batch<const CAP: bool>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_iq4xs_batch_avx2(row, q8s, in_f, out) };
         }
     }

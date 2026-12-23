@@ -213,16 +213,16 @@ fn an_mtp_verify_batch_is_not_admitted_to_flash_prefill() {
             "{rows} rows, verify"
         );
     }
-    let last = SPLIT_K_ROW_LIMIT - 1;
+    let last = SPLIT_K_END_ROWS - 1;
     assert!(flash_prefill_admits(last, 8, 32_000, false, &t));
     assert!(!flash_prefill_admits(last, 8, 32_000, true, &t));
     // From the limit up flash admits at any depth, a verify batch included.
-    assert!(flash_prefill_admits(SPLIT_K_ROW_LIMIT, 8, 1_024, false, &t));
-    assert!(flash_prefill_admits(SPLIT_K_ROW_LIMIT, 8, 1_024, true, &t));
+    assert!(flash_prefill_admits(SPLIT_K_END_ROWS, 8, 1_024, false, &t));
+    assert!(flash_prefill_admits(SPLIT_K_END_ROWS, 8, 1_024, true, &t));
 }
 
 /// The non-coopmat flash tier (`attn_nc_fa`) refuses an MTP-verify batch below the split-K row
-/// limit on the same terms as the coopmat one, and keeps one of `SPLIT_K_ROW_LIMIT` rows or
+/// limit on the same terms as the coopmat one, and keeps one of `SPLIT_K_END_ROWS` rows or
 /// more.
 #[test]
 fn an_mtp_verify_batch_is_not_admitted_to_nc_fa() {
@@ -232,16 +232,16 @@ fn an_mtp_verify_batch_is_not_admitted_to_nc_fa() {
             rows, 8, 128, 32_000, false, false, false, true, mtp_verify, &t,
         )
     };
-    let last = SPLIT_K_ROW_LIMIT - 1;
+    let last = SPLIT_K_END_ROWS - 1;
     assert!(admits(16, false));
     assert!(!admits(16, true));
     assert!(admits(last, false));
     assert!(!admits(last, true));
-    assert!(admits(SPLIT_K_ROW_LIMIT, true));
+    assert!(admits(SPLIT_K_END_ROWS, true));
 }
 
 /// `attn_nc_fa` takes the flash row floor with its own `attn_nc_fa.min_head_rows`: below
-/// `SPLIT_K_ROW_LIMIT` rows a shape stays on the split-K tier until `rows * nkv` clears it,
+/// `SPLIT_K_END_ROWS` rows a shape stays on the split-K tier until `rows * nkv` clears it,
 /// whatever the coopmat floor `attn_flash.min_head_rows` says, while that many rows or more
 /// are admitted at any depth.
 #[test]
@@ -524,7 +524,7 @@ fn an_mtp_verify_batch_is_not_admitted_to_the_batched_attention_tier() {
     }
     // From the split-K row limit up the batch keeps its route.
     assert!(batched_attn_ok(
-        SPLIT_K_ROW_LIMIT,
+        SPLIT_K_END_ROWS,
         8,
         128,
         t.attn_mrows_min_kv,

@@ -50,7 +50,7 @@ fn task_keys(threads: usize, n: usize, rows: usize, n_head: usize, head_dim: usi
 /// built in `buf`'s storage, so a caller that hands back the previous op's score buffer (the
 /// executor's `Recycler`) does not map a fresh `rows × keys` allocation per op.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn score<const CAP: bool>(
+pub(crate) fn score<const CAPPED: bool>(
     pool: &SpinPool,
     buf: Vec<f32>,
     q: &[f32],
@@ -67,7 +67,7 @@ pub(crate) fn score<const CAP: bool>(
     sc.clear();
     sc.resize(n * rows, 0.0);
     let per = task_keys(pool.threads(), n, rows, nh, hd);
-    let dots = Dots::resolve::<CAP>();
+    let dots = Dots::resolve::<CAPPED>();
     pool.for_chunks_mut(&mut sc, per * rows, 1, &|c, piece| {
         let (j0, nk) = (c * per, piece.len() / rows);
         // Keys are widened one group at a time, so the group and every query head stay in L1

@@ -4,7 +4,7 @@
 use super::*;
 
 impl CpuBackend {
-    pub(super) fn op_lightning_indexer<const CAP: bool>(
+    pub(super) fn op_lightning_indexer<const CAPPED: bool>(
         &self,
         cx: ExecCtx<'_>,
         op: &Op,
@@ -97,7 +97,7 @@ impl CpuBackend {
         // `rows × keys` f32, in a buffer an earlier op of this execute freed when one
         // fits (the previous CSA layer's scores, given back below).
         let buf = rc.for_overwrite(his.iter().copied().max().unwrap_or(0) * rows);
-        let sc = indexer::score::<CAP>(self.pool(), buf, qs, ws, keys, nh, hd, scale, &his);
+        let sc = indexer::score::<CAPPED>(self.pool(), buf, qs, ws, keys, nh, hd, scale, &his);
         let mut out = vec![0f32; rows * top_k];
         let tap = indexer_tap::active().then(|| std::sync::Mutex::new(Vec::new()));
         self.pool()

@@ -264,7 +264,7 @@ void main() {
     // Ring row capacity (attn_ring.glsl's RROW): position j lives at cache row j % rcap. Identity
     // on a full-context cache (every live j < kv_len <= rcap).
 #include "attn_ring.glsl"
-    uint rcap = ATTN_RING_CAP(hd);
+    uint rcap = ATTN_RING_CAPACITY(hd);
 
     if (li < BM) {
         mrow[li] = -1e30;

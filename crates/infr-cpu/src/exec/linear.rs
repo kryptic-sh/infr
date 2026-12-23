@@ -26,23 +26,23 @@ pub(crate) type Blk32Batch = fn(&[u8], &[Q8x32], usize, &mut [f32]);
 /// native-32-block formats (64-block for Q2_0, PQ1_0 and NVFP4, 128-block for PQ2_0, PTQ1_0 and
 /// Q1_0, whose blocks span several activation blocks) on an `in_f` of whole blocks, and Q8_0 where
 /// [`q8_0_needs_blk32`].
-pub(crate) fn blk32_batch<const CAP: bool>(dt: DType, in_f: usize) -> Option<Blk32Batch> {
+pub(crate) fn blk32_batch<const CAPPED: bool>(dt: DType, in_f: usize) -> Option<Blk32Batch> {
     // Whole weight blocks of `dt`: each kernel below drops a partial one.
     let whole = in_f.is_multiple_of(block_layout(dt).0);
     Some(match dt {
-        DType::Q8_0 if q8_0_needs_blk32(dt, in_f) => vec_dot_q8_0_32_batch::<CAP>,
-        DType::Q5_0 if whole => vec_dot_q5_0_32_batch::<CAP>,
-        DType::Q5_1 if whole => vec_dot_q5_1_32_batch::<CAP>,
-        DType::Q4_0 if whole => vec_dot_q4_0_32_batch::<CAP>,
-        DType::Q4_1 if whole => vec_dot_q4_1_32_batch::<CAP>,
-        DType::Iq4Nl if whole => vec_dot_iq4nl_32_batch::<CAP>,
-        DType::Mxfp4 if whole => vec_dot_mxfp4_32_batch::<CAP>,
-        DType::Q2_0 if whole => vec_dot_q2_0_batch::<CAP, Q2_0_QK>,
-        DType::Pq2_0 if whole => vec_dot_q2_0_batch::<CAP, PQ2_0_QK>,
+        DType::Q8_0 if q8_0_needs_blk32(dt, in_f) => vec_dot_q8_0_32_batch::<CAPPED>,
+        DType::Q5_0 if whole => vec_dot_q5_0_32_batch::<CAPPED>,
+        DType::Q5_1 if whole => vec_dot_q5_1_32_batch::<CAPPED>,
+        DType::Q4_0 if whole => vec_dot_q4_0_32_batch::<CAPPED>,
+        DType::Q4_1 if whole => vec_dot_q4_1_32_batch::<CAPPED>,
+        DType::Iq4Nl if whole => vec_dot_iq4nl_32_batch::<CAPPED>,
+        DType::Mxfp4 if whole => vec_dot_mxfp4_32_batch::<CAPPED>,
+        DType::Q2_0 if whole => vec_dot_q2_0_batch::<CAPPED, Q2_0_QK>,
+        DType::Pq2_0 if whole => vec_dot_q2_0_batch::<CAPPED, PQ2_0_QK>,
         DType::Ptq1_0 if whole => vec_dot_ptq1_0_batch,
         DType::Q1_0 if whole => vec_dot_q1_0_batch::<Q1_0_QK>,
         DType::Pq1_0 if whole => vec_dot_q1_0_batch::<PQ1_0_QK>,
-        DType::Nvfp4 if whole => vec_dot_nvfp4_batch::<CAP>,
+        DType::Nvfp4 if whole => vec_dot_nvfp4_batch::<CAPPED>,
         _ => return None,
     })
 }
@@ -133,25 +133,25 @@ fn per_row_blocks(
 /// more. At AVX-512 it lost at both prompt sizes on a Ryzen 5 7600, so it keeps the batch
 /// kernel's fixed schedule there. The figures are in `docs/perf/cpu.md`.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn q8_0_decodes_once<const CAP: bool>() -> bool {
-    !simd::avx512::<CAP>()
+pub(crate) fn q8_0_decodes_once<const CAPPED: bool>() -> bool {
+    !simd::avx512::<CAPPED>()
 }
 
 /// Whether a prefill `Op::Linear` of `m` tokens over this weight runs on
 /// [`CpuBackend::linear_packed`]: Q4_K, Q5_K or Q6_K with at least one full 8-row group, at
 /// least [`repack::packed_min_tokens`] tokens, at the AVX-512 VNNI tier.
 #[cfg(target_arch = "x86_64")]
-fn linear_packed_ok<const CAP: bool>(dt: DType, in_f: usize, out_f: usize, m: usize) -> bool {
+fn linear_packed_ok<const CAPPED: bool>(dt: DType, in_f: usize, out_f: usize, m: usize) -> bool {
     matches!(dt, DType::Q4K | DType::Q5K | DType::Q6K)
         && out_f >= 8
         && in_f.is_multiple_of(256)
         && m >= repack::packed_min_tokens(dt)
-        && simd::vnni::<CAP>()
+        && simd::vnni::<CAPPED>()
 }
 
 /// The packed GEMM is x86_64-only, so off it no Linear takes that route.
 #[cfg(not(target_arch = "x86_64"))]
-const fn linear_packed_ok<const CAP: bool>(
+const fn linear_packed_ok<const CAPPED: bool>(
     _dt: DType,
     _in_f: usize,
     _out_f: usize,
@@ -267,7 +267,7 @@ impl CpuBackend {
     /// activation part ([`Q8::hi`]) get it added as every route adds it (`dense +
     /// vec_dot_hi(..)`, through [`HiBatch`]).
     #[cfg(target_arch = "x86_64")]
-    fn linear_packed<const CAP: bool>(
+    fn linear_packed<const CAPPED: bool>(
         &self,
         dt: DType,
         wbytes: &[u8],
@@ -340,9 +340,9 @@ impl CpuBackend {
                 let o = 8 * groups + i;
                 let row = &wbytes[o * bpr..(o + 1) * bpr];
                 match dt {
-                    DType::Q4K => vec_dot_q4k_batch::<CAP>(row, q8s, in_f, col),
-                    DType::Q5K => vec_dot_q5k_batch::<CAP>(row, q8s, in_f, col),
-                    _ => vec_dot_q6k_batch::<CAP>(row, q8s, in_f, col),
+                    DType::Q4K => vec_dot_q4k_batch::<CAPPED>(row, q8s, in_f, col),
+                    DType::Q5K => vec_dot_q5k_batch::<CAPPED>(row, q8s, in_f, col),
+                    _ => vec_dot_q6k_batch::<CAPPED>(row, q8s, in_f, col),
                 }
             });
             if let Some(hb) = &HiBatch::new(dt, in_f, q8s) {
@@ -363,7 +363,7 @@ impl CpuBackend {
     /// [`prefill::for_decoded_rows_mut`]'s blocking and returns true; returns false, writing
     /// nothing, where there is no such kernel, and the caller runs the batch kernels.
     #[cfg(target_arch = "x86_64")]
-    fn linear_rows<'w, const CAP: bool>(
+    fn linear_rows<'w, const CAPPED: bool>(
         &self,
         dt: DType,
         in_f: usize,
@@ -389,17 +389,17 @@ impl CpuBackend {
             true
         }
         match dt {
-            DType::Q8_0 if !q8s.is_empty() && q8_0_decodes_once::<CAP>() => {
-                go(self, dt, Q8_0Rows::<CAP>::new(in_f), row, q8s, out_t)
+            DType::Q8_0 if !q8s.is_empty() && q8_0_decodes_once::<CAPPED>() => {
+                go(self, dt, Q8_0Rows::<CAPPED>::new(in_f), row, q8s, out_t)
             }
             DType::Q4K if !q8s.is_empty() => {
-                go(self, dt, Q4kRows::<CAP>::new(in_f), row, q8s, out_t)
+                go(self, dt, Q4kRows::<CAPPED>::new(in_f), row, q8s, out_t)
             }
             DType::Q6K if !q8s.is_empty() => {
-                go(self, dt, Q6kRows::<CAP>::new(in_f), row, q8s, out_t)
+                go(self, dt, Q6kRows::<CAPPED>::new(in_f), row, q8s, out_t)
             }
             DType::Q5_0 if !q8s32.is_empty() => {
-                go(self, dt, Q5_0Rows::<CAP>::new(in_f), row, q8s32, out_t)
+                go(self, dt, Q5_0Rows::<CAPPED>::new(in_f), row, q8s32, out_t)
             }
             _ => false,
         }
@@ -407,7 +407,7 @@ impl CpuBackend {
 
     /// Off x86-64 there are no decode-once kernels: every per-row route runs the batch kernels.
     #[cfg(not(target_arch = "x86_64"))]
-    fn linear_rows<'w, const CAP: bool>(
+    fn linear_rows<'w, const CAPPED: bool>(
         &self,
         _dt: DType,
         _in_f: usize,
@@ -421,7 +421,7 @@ impl CpuBackend {
 }
 
 impl CpuBackend {
-    pub(super) fn op_linear<const CAP: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<bool> {
+    pub(super) fn op_linear<const CAPPED: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<bool> {
         let ExecCtx {
             g,
             bindings,
@@ -527,9 +527,9 @@ impl CpuBackend {
         }
         // One token (decode) is the hot path.
         if m == 1 {
-            self.linear_one_token::<CAP>(&args, &mut out);
+            self.linear_one_token::<CAPPED>(&args, &mut out);
         } else {
-            self.linear_prefill::<CAP>(&args, rc, &mut out);
+            self.linear_prefill::<CAPPED>(&args, rc, &mut out);
         }
         tap(&out);
         rc.set(vals, dst.0 as usize, out);
@@ -599,7 +599,7 @@ impl CpuBackend {
     /// `Op::Linear` of one token: `out` is its `out_f` values. Dispatches on the weight dtype to
     /// the fastest per-row kernel: integer Q8×Q4_K/Q6_K dots (quantize the activation once),
     /// direct f16/bf16/f32 dots, else fall back to dequant-to-f32 + dot. All fan out over rows.
-    fn linear_one_token<const CAP: bool>(&self, l: &LinearArgs<'_>, out: &mut [f32]) {
+    fn linear_one_token<const CAPPED: bool>(&self, l: &LinearArgs<'_>, out: &mut [f32]) {
         let LinearArgs {
             dt,
             xs,
@@ -616,7 +616,7 @@ impl CpuBackend {
         // runs ([`blk32_batch`], so the same whole-block guard), on a one-row
         // batch, so a row's result does not depend on how many rows share its
         // `Op::Linear`.
-        let blk32 = blk32_batch::<CAP>(dt, in_f);
+        let blk32 = blk32_batch::<CAPPED>(dt, in_f);
         let q8_32: Option<[Q8x32; 1]> = blk32.is_some().then(|| [quantize_q8_32(xrow)]);
         // Rows per claimed task: enough tasks for every thread to take two,
         // but no smaller than `DECODE_ROWS_MIN` (per-row claims would be all
@@ -627,7 +627,7 @@ impl CpuBackend {
             // The int8 kernels on the 256-element activation: the dense dot,
             // plus the sparse part's for a row that has one (`vec_dot_hi`).
             if let Some(q) = q8.as_ref() {
-                let dense = vec_dot_q8_any::<CAP>(dt, row, q, in_f);
+                let dense = vec_dot_q8_any::<CAPPED>(dt, row, q, in_f);
                 dst_o[0] = if q.hi.is_empty() {
                     dense
                 } else {
@@ -650,7 +650,7 @@ impl CpuBackend {
 
     /// `Op::Linear` of several tokens: `out` is the row-major `[m, out_f]` result, written in
     /// full.
-    fn linear_prefill<const CAP: bool>(
+    fn linear_prefill<const CAPPED: bool>(
         &self,
         l: &LinearArgs<'_>,
         rc: &mut recycle::Recycler,
@@ -686,12 +686,12 @@ impl CpuBackend {
         };
         // AVX-512 VNNI: Q4_K, Q5_K and Q6_K run the packed 8-row GEMM straight
         // into the row-major output, with no o-major temp to transpose after.
-        let packed = linear_packed_ok::<CAP>(dt, in_f, out_f, m);
+        let packed = linear_packed_ok::<CAPPED>(dt, in_f, out_f, m);
         #[cfg(test)]
         let packed = packed && !self.per_row_only.load(std::sync::atomic::Ordering::Relaxed);
         if packed {
             #[cfg(target_arch = "x86_64")]
-            self.linear_packed::<CAP>(dt, wbytes, in_f, out_f, &q8s, out);
+            self.linear_packed::<CAPPED>(dt, wbytes, in_f, out_f, &q8s, out);
             #[cfg(not(target_arch = "x86_64"))]
             unreachable!("linear_packed_ok is false off x86_64");
         } else {
@@ -704,25 +704,25 @@ impl CpuBackend {
             // decode-once kernels at AVX2, the batch kernel at the scalar tier
             // and off x86-64.
             #[cfg(target_arch = "x86_64")]
-            let q4k_tiles = dt == DType::Q4K && simd::avx512::<CAP>();
+            let q4k_tiles = dt == DType::Q4K && simd::avx512::<CAPPED>();
             #[cfg(not(target_arch = "x86_64"))]
             let q4k_tiles = false;
             if q4k_tiles && out_f >= 2 {
-                self.linear_q4k_tiles::<CAP>(l, tiling, &q8s, &mut out_t);
-            } else if let Some(kernel) = blk32_batch::<CAP>(dt, in_f) {
+                self.linear_q4k_tiles::<CAPPED>(l, tiling, &q8s, &mut out_t);
+            } else if let Some(kernel) = blk32_batch::<CAPPED>(dt, in_f) {
                 // The native-32-block weights, and Q8_0 where `q8_0_needs_blk32`,
                 // on the Q8x32 activation.
                 let q8s32: Vec<Q8x32> = self
                     .pool()
                     .collect(m, &|r| quantize_q8_32(&xs[r * in_f..r * in_f + in_f]));
-                if !self.linear_rows::<CAP>(dt, in_f, &[], &q8s32, &row, &mut out_t) {
+                if !self.linear_rows::<CAPPED>(dt, in_f, &[], &q8s32, &row, &mut out_t) {
                     let b = per_row_blocks(tiling, l, q8s32[0].bytes());
                     prefill::for_blocks_mut(self.pool(), &mut out_t, m, 1, b, &|o, t, c| {
                         kernel(row(o), &q8s32[t.clone()], in_f, &mut c[t]);
                     });
                 }
-            } else if !self.linear_rows::<CAP>(dt, in_f, &q8s, &[], &row, &mut out_t) {
-                self.linear_per_row_batch::<CAP>(l, tiling, &q8s, &mut out_t);
+            } else if !self.linear_rows::<CAPPED>(dt, in_f, &q8s, &[], &row, &mut out_t) {
+                self.linear_per_row_batch::<CAPPED>(l, tiling, &q8s, &mut out_t);
             }
             // The sparse activation parts (empty `q8s` on the 32-block and float
             // routes, so nothing runs there).
@@ -735,7 +735,7 @@ impl CpuBackend {
     /// Fill a prefill `Op::Linear`'s o-major `out_t` from Q4_K weights on the multi-row tiles.
     /// Takes `out_f >= 2`. The route is for AVX-512, where the tiles share the activation loads
     /// across their rows; below it they are correct but pointless.
-    fn linear_q4k_tiles<const CAP: bool>(
+    fn linear_q4k_tiles<const CAPPED: bool>(
         &self,
         l: &LinearArgs<'_>,
         tiling: &prefill::Tiling,
@@ -778,7 +778,7 @@ impl CpuBackend {
                 let o = g * 8;
                 let mut outs = dc.chunks_mut(m).map(|c| &mut c[t.clone()]);
                 let outs: [&mut [f32]; 8] = std::array::from_fn(|_| outs.next().expect("8 rows"));
-                vec_dot_q4k_batch8::<CAP>(
+                vec_dot_q4k_batch8::<CAPPED>(
                     std::array::from_fn(|i| row(o + i)),
                     &q8s[t.clone()],
                     in_f,
@@ -792,11 +792,11 @@ impl CpuBackend {
                 self.pool().for_chunks_mut(g2_t, 2 * m, 1, &|pair, dc| {
                     let o = groups8 * 8 + pair * 2;
                     let (chunk_a, chunk_b) = dc.split_at_mut(m);
-                    vec_dot_q4k_batch2::<CAP>(row(o), row(o + 1), q8s, in_f, chunk_a, chunk_b);
+                    vec_dot_q4k_batch2::<CAPPED>(row(o), row(o + 1), q8s, in_f, chunk_a, chunk_b);
                 });
             }
             if rem % 2 != 0 {
-                vec_dot_q4k_batch::<CAP>(row(out_f - 1), q8s, in_f, odd_t);
+                vec_dot_q4k_batch::<CAPPED>(row(out_f - 1), q8s, in_f, odd_t);
             }
         } else {
             // Small out_f < 8: fall back to 2-row tile.
@@ -805,17 +805,17 @@ impl CpuBackend {
             self.pool().for_chunks_mut(even_t, 2 * m, 1, &|pair, dc| {
                 let o = pair * 2;
                 let (chunk_a, chunk_b) = dc.split_at_mut(m);
-                vec_dot_q4k_batch2::<CAP>(row(o), row(o + 1), q8s, in_f, chunk_a, chunk_b);
+                vec_dot_q4k_batch2::<CAPPED>(row(o), row(o + 1), q8s, in_f, chunk_a, chunk_b);
             });
             if out_f % 2 != 0 {
-                vec_dot_q4k_batch::<CAP>(row(out_f - 1), q8s, in_f, odd_t);
+                vec_dot_q4k_batch::<CAPPED>(row(out_f - 1), q8s, in_f, odd_t);
             }
         }
     }
 
     /// Fill a prefill `Op::Linear`'s o-major `out_t` on the per-row batch kernel of its dtype:
     /// the int8 ones on `q8s`, the float ones on the activations as they are.
-    fn linear_per_row_batch<const CAP: bool>(
+    fn linear_per_row_batch<const CAPPED: bool>(
         &self,
         l: &LinearArgs<'_>,
         tiling: &prefill::Tiling,
@@ -840,13 +840,13 @@ impl CpuBackend {
             let q = || &q8s[t.clone()];
             let x = |r: usize| &xs[r * in_f..r * in_f + in_f];
             match dt {
-                DType::Q4K => vec_dot_q4k_batch::<CAP>(row, q(), in_f, chunk),
-                DType::Q6K => vec_dot_q6k_batch::<CAP>(row, q(), in_f, chunk),
-                DType::Q8_0 => vec_dot_q8_0_batch::<CAP>(row, q(), in_f, chunk),
-                DType::Q5K => vec_dot_q5k_batch::<CAP>(row, q(), in_f, chunk),
-                DType::Q2K => vec_dot_q2k_batch::<CAP>(row, q(), in_f, chunk),
-                DType::Q3K => vec_dot_q3k_batch::<CAP>(row, q(), in_f, chunk),
-                DType::Iq4Xs => vec_dot_iq4xs_batch::<CAP>(row, q(), in_f, chunk),
+                DType::Q4K => vec_dot_q4k_batch::<CAPPED>(row, q(), in_f, chunk),
+                DType::Q6K => vec_dot_q6k_batch::<CAPPED>(row, q(), in_f, chunk),
+                DType::Q8_0 => vec_dot_q8_0_batch::<CAPPED>(row, q(), in_f, chunk),
+                DType::Q5K => vec_dot_q5k_batch::<CAPPED>(row, q(), in_f, chunk),
+                DType::Q2K => vec_dot_q2k_batch::<CAPPED>(row, q(), in_f, chunk),
+                DType::Q3K => vec_dot_q3k_batch::<CAPPED>(row, q(), in_f, chunk),
+                DType::Iq4Xs => vec_dot_iq4xs_batch::<CAPPED>(row, q(), in_f, chunk),
                 DType::Iq2S => vec_dot_iq2s_batch(row, q(), in_f, chunk),
                 DType::Iq2Xs => vec_dot_iq2xs_batch(row, q(), in_f, chunk),
                 DType::Iq2Xxs => vec_dot_iq2xxs_batch(row, q(), in_f, chunk),

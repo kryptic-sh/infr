@@ -2894,9 +2894,9 @@ int8 expert GEMMs (`matmul_mmq_experts` and `matmul_mmq_experts_paged`) past
 `moe.small_m`, on a device with an accelerated int8 dot; off, every MoE prefill
 keeps the small-batch expert path at any row count. The seam reads it through
 `Backend::moe_experts_int8` and holds such a model's prefill chunk at
-`MOE_SMALL_M_CHUNK_CAP`, the rows that path was measured at, exactly as it does
-for a device without the int8 dot (a full chunk through the path can hang the
-GPU). `moe_mmq.*` only picks a tile inside the arms.
+`MOE_SMALL_M_CHUNK_MAX_ROWS`, the rows that path was measured at, exactly as it
+does for a device without the int8 dot (a full chunk through the path can hang
+the GPU). `moe_mmq.*` only picks a tile inside the arms.
 
 Recorded 2026-11-25, when the fix for the synthetic deepseek2 Q8_0 NaN landed
 (for backlog B-MOE-EXPERT-TILE):
@@ -2910,7 +2910,7 @@ its last 32 columns, so the synthetic deepseek2 file with Q8_0 banks
 fix sends such a width to the small-m id-GEMV arm
 (`infr_core::tensor::moe_expert_gemm_widths_ok`, read by both adapter arms),
 makes `expert_grid_x_or_refuse` refuse it by name, and caps the model's Vulkan
-prefill chunk at `MOE_SMALL_M_CHUNK_CAP` through the placement pins
+prefill chunk at `MOE_SMALL_M_CHUNK_MAX_ROWS` through the placement pins
 (`moe_small_m_chunk_cap`, read by `ubatch_rows`).
 
 The pre-fix repro ran clean under `VK_LAYER_KHRONOS_validation` on the discrete

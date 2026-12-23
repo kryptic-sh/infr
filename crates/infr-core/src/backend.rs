@@ -377,7 +377,7 @@ pub fn initial_submit_dispatch_cap(integrated: bool, slow: bool) -> usize {
 pub fn submit_cap_from_measurement(elapsed_ns: u64, dispatches: usize) -> usize {
     /// Never split below this — a submit is not free, and a cap this small means something other
     /// than dispatch cost (a first-forward pipeline compile, a stalled host) dominated the sample.
-    const MIN_CAP: usize = 16;
+    const MIN_SPLIT_DISPATCHES: usize = 16;
     /// A cap at or above this covers any forward we record, so it means "never split".
     const UNLIMITED_ABOVE: usize = 1 << 20;
     if dispatches == 0 || elapsed_ns == 0 {
@@ -388,7 +388,7 @@ pub fn submit_cap_from_measurement(elapsed_ns: u64, dispatches: usize) -> usize 
     if cap >= UNLIMITED_ABOVE {
         0
     } else {
-        cap.max(MIN_CAP)
+        cap.max(MIN_SPLIT_DISPATCHES)
     }
 }
 

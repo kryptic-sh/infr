@@ -25,7 +25,7 @@ pub(super) fn softcap_reference(x: &[f32], cap: f32) -> Vec<Bounded> {
             c.mul(
                 Bounded::exact(v)
                     .div(c)
-                    .clamp(-SAFE_TANH_LIMIT, SAFE_TANH_LIMIT)
+                    .clamp(-SAFE_TANH_MAX_ARG, SAFE_TANH_MAX_ARG)
                     .tanh(),
             )
         })

@@ -196,7 +196,7 @@ impl CpuBackend {
         })
     }
 
-    pub(in crate::exec) fn op_moe_route<const CAP: bool>(
+    pub(in crate::exec) fn op_moe_route<const CAPPED: bool>(
         &self,
         cx: ExecCtx<'_>,
         op: &Op,
@@ -262,7 +262,7 @@ impl CpuBackend {
         );
         let logits_all = {
             let rbytes = cpu_buf(rbuf).read();
-            moe::router_logits::<CAP>(
+            moe::router_logits::<CAPPED>(
                 self.pool(),
                 &rbytes,
                 rdt,

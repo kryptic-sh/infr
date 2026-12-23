@@ -83,7 +83,7 @@ thread_local! {
     /// Per-test-thread stand-in for [`max_storage_buffer_range`] at buffer creation, so a test can
     /// reach [`check_bindable_size`] with buffers this machine can allocate without lowering the
     /// process-wide limit under the tests running beside it.
-    pub(crate) static TEST_BIND_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_BIND_MAX_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Activation and KV-cache buffers are bound `WHOLE_SIZE` (a KV cache as the store→read barrier's
@@ -95,7 +95,7 @@ thread_local! {
 pub(crate) fn check_bindable_size(bytes: usize) -> Result<()> {
     let limit = max_storage_buffer_range() as u64;
     #[cfg(test)]
-    let limit = TEST_BIND_LIMIT.with(|l| l.get()).unwrap_or(limit);
+    let limit = TEST_BIND_MAX_BYTES.with(|l| l.get()).unwrap_or(limit);
     let span = fill_span(bytes);
     if span > limit {
         return Err(be(format!(

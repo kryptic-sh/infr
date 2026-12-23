@@ -195,7 +195,7 @@ impl<'a> Recorder<'a> {
         // This device's limit sits far above every tensor a test can allocate, so the unit tests
         // lower it on their own thread to see the assert fire.
         #[cfg(test)]
-        let range_cap = tests::VKB_RANGE_CAP
+        let range_cap = tests::VKB_RANGE_MAX_BYTES
             .with(std::cell::Cell::get)
             .unwrap_or(range_cap);
         assert!(

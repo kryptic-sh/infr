@@ -23,11 +23,11 @@ pub use sample::eb_sample_rows;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl CpuBackend {
-    /// The graph interpreter, compiled once per `CAP` (`crate::simd`): every SIMD dispatch in it
-    /// takes `::<CAP>`, so the uncapped compilation decides the kernel tier from the CPU's
+    /// The graph interpreter, compiled once per `CAPPED` (`crate::simd`): every SIMD dispatch in it
+    /// takes `::<CAPPED>`, so the uncapped compilation decides the kernel tier from the CPU's
     /// features alone (a constant on a build that has them) and the capped one asks the
     /// `kernels.cpu.max_tier` ceiling at every dispatch, on every thread.
-    pub(super) fn execute_with<const CAP: bool>(
+    pub(super) fn execute_with<const CAPPED: bool>(
         &self,
         plan: &dyn Plan,
         bindings: &Bindings,
@@ -49,7 +49,7 @@ impl CpuBackend {
         }
         // The f32 dots' compilation, chosen once for the whole graph and copied into every op's
         // loops (`kernels::Dots`).
-        let dots = Dots::resolve::<CAP>();
+        let dots = Dots::resolve::<CAPPED>();
 
         // The op loop runs on this thread, which takes a share of every pool job: give it the
         // pool's placement for the walk. A graph with a Linear is about to use the pool, so it is
@@ -190,7 +190,7 @@ impl CpuBackend {
                 moe_counts,
                 moe_counts_dump,
             };
-            if !self.exec_op::<CAP>(cx, op)? {
+            if !self.exec_op::<CAPPED>(cx, op)? {
                 continue;
             }
             if let Some(t0) = __t0 {
@@ -380,7 +380,7 @@ impl CpuBackend {
 
     /// Run ONE graph op over `cx`. `Ok(false)` when the op is done but not to be timed: the
     /// `Linear` routes that leave early, whose time the per-op profile does not count.
-    fn exec_op<const CAP: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<bool> {
+    fn exec_op<const CAPPED: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<bool> {
         match op {
             Op::GatedAct { .. } => self.op_gated_act(cx, op)?,
             Op::GatedActFused { .. } => self.op_gated_act_fused(cx, op)?,
@@ -413,16 +413,16 @@ impl CpuBackend {
             Op::Argmax { .. } => self.op_argmax(cx, op)?,
             Op::ArgmaxProb { .. } => self.op_argmax_prob(cx, op)?,
             Op::MoeSharedExpertAdd { .. } => self.op_moe_shared_expert_add(cx, op)?,
-            Op::MoeFfn { .. } => self.op_moe_ffn::<CAP>(cx, op)?,
-            Op::MoeRoute { .. } => self.op_moe_route::<CAP>(cx, op)?,
-            Op::Linear { .. } => return self.op_linear::<CAP>(cx, op),
+            Op::MoeFfn { .. } => self.op_moe_ffn::<CAPPED>(cx, op)?,
+            Op::MoeRoute { .. } => self.op_moe_route::<CAPPED>(cx, op)?,
+            Op::Linear { .. } => return self.op_linear::<CAPPED>(cx, op),
             Op::WriteKv { .. } => self.op_write_kv(cx, op)?,
             Op::Attention { .. } => self.op_attention(cx, op)?,
             Op::AttnTemp { .. } => self.op_attn_temp(cx, op)?,
             Op::HeadGate { .. } => self.op_head_gate(cx, op)?,
             Op::GatherRows { .. } => self.op_gather_rows(cx, op)?,
             Op::Mla { .. } => self.op_mla(cx, op)?,
-            Op::LightningIndexer { .. } => self.op_lightning_indexer::<CAP>(cx, op)?,
+            Op::LightningIndexer { .. } => self.op_lightning_indexer::<CAPPED>(cx, op)?,
             Op::TopkMask { .. } => self.op_topk_mask(cx, op)?,
             Op::CompressPool { .. } => self.op_compress_pool(cx, op)?,
         }

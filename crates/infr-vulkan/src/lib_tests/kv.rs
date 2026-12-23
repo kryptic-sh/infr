@@ -303,14 +303,14 @@ fn kv_alloc_cost_prices_every_probe_by_its_class() {
 /// `maxMemoryAllocationCount` (4096 is the minimum Vulkan guarantees), and admitted below it.
 #[test]
 fn kv_allocation_past_the_allocation_count_is_refused() {
-    const LIMIT: u64 = 4096;
-    assert!(admit_memory_allocation(LIMIT - 1, LIMIT).is_ok());
-    for live in [LIMIT, LIMIT + 1] {
-        let msg = admit_memory_allocation(live, LIMIT)
+    const MAX_ALLOCATIONS: u64 = 4096;
+    assert!(admit_memory_allocation(MAX_ALLOCATIONS - 1, MAX_ALLOCATIONS).is_ok());
+    for live in [MAX_ALLOCATIONS, MAX_ALLOCATIONS + 1] {
+        let msg = admit_memory_allocation(live, MAX_ALLOCATIONS)
             .expect_err("an allocation past the limit must be refused")
             .to_string();
         assert!(
-            msg.contains(&format!("allocation {} of the {LIMIT}", live + 1))
+            msg.contains(&format!("allocation {} of the {MAX_ALLOCATIONS}", live + 1))
                 && msg.contains("maxMemoryAllocationCount"),
             "{msg}"
         );

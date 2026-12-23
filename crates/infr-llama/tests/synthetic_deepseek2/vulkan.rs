@@ -78,8 +78,8 @@ fn grouped_q8_experts_model(n_ff_exp: usize) -> SyntheticModel {
 /// The longest prompt [`gpu_synthetic_deepseek2_q8_experts_prefill_matches_cpu`] sweeps to.
 /// Prefill batches all but the last token, so its largest chunk is one row past the expert GEMMs'
 /// BM=64 row tile, and at `n_ff_exp` 32 one row past the small-m chunk cap
-/// (`infr_core::tensor::MOE_SMALL_M_CHUNK_CAP`): a second chunk.
-const Q8_EXPERTS_MAX_PROMPT: usize = infr_core::tensor::MOE_SMALL_M_CHUNK_CAP + 2;
+/// (`infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`): a second chunk.
+const Q8_EXPERTS_MAX_PROMPT: usize = infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS + 2;
 
 /// The bound on Vulkan's logits against the CPU's on [`grouped_q8_experts_model`], as a fraction
 /// of the CPU logits' RMS: the two round the quantized experts' activations differently, a few
@@ -124,12 +124,12 @@ fn gpu_synthetic_deepseek2_q8_experts_prefill_matches_cpu() {
 
 /// [`grouped_q8_experts_model`]'s narrow width, whose expert FFN takes the small-m path at every
 /// chunk height, so the seam caps its Vulkan prefill chunk at
-/// `infr_core::tensor::MOE_SMALL_M_CHUNK_CAP` rows.
+/// `infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS` rows.
 const Q8_EXPERTS_NARROW_FF: usize = 32;
 
 /// A prompt of several capped prefill chunks and a partial one: it fits the synthetic file's
 /// context, and the chunks it splits into are each the cap's height but the last.
-const Q8_EXPERTS_LONG_PROMPT: usize = 3 * infr_core::tensor::MOE_SMALL_M_CHUNK_CAP + 6;
+const Q8_EXPERTS_LONG_PROMPT: usize = 3 * infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS + 6;
 
 /// **A long prompt on the narrow Q8_0-banked file matches the CPU on Vulkan**, through several
 /// prefill chunks of the small-m cap (the cap itself is checked by the seam's

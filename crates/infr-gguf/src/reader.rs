@@ -14,7 +14,7 @@ use infr_core::{
 /// file's remaining byte length still lets a crafted count on a real-sized file request tens of
 /// GiB before parsing anything and abort on OOM. Real headers hold at most a few thousand entries
 /// and grow via `push`/`insert` past this cap.
-pub const RESERVE_CAP: usize = 1024;
+pub const RESERVE_MAX_ENTRIES: usize = 1024;
 
 /// Per-file element budget across all metadata arrays in one GGUF shard (16 Mi elements).
 ///
@@ -88,7 +88,7 @@ impl<'a> Reader<'a> {
 
     /// Bytes left to read from the current cursor. Bounds how many encoded elements can still fit
     /// in the file (not a safe `with_capacity` size on its own, since decoded entries are much
-    /// larger than their encoded bytes; see [`RESERVE_CAP`]).
+    /// larger than their encoded bytes; see [`RESERVE_MAX_ENTRIES`]).
     pub(super) fn remaining(&self) -> usize {
         self.buf.len() - self.pos
     }
@@ -259,8 +259,9 @@ impl<'a> Reader<'a> {
                 }
                 self.remaining_array_elements -= count;
                 // Fixed reservation cap: decoded `MetaValue` slots are far larger than encoded
-                // bytes, so `Vec::push` grows past `RESERVE_CAP` as elements are actually read.
-                let mut arr = Vec::with_capacity(count.min(RESERVE_CAP as u64) as usize);
+                // bytes, so `Vec::push` grows past `RESERVE_MAX_ENTRIES` as elements are actually
+                // read.
+                let mut arr = Vec::with_capacity(count.min(RESERVE_MAX_ENTRIES as u64) as usize);
                 for _ in 0..count {
                     arr.push(self.read_meta_value_at_depth(elem_type, depth + 1)?);
                 }

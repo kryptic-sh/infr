@@ -25,7 +25,7 @@ thread_local! {
     /// How many `dispatch_wide` calls on this test thread took the 2-D split.
     pub(super) static WIDE_SPLITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Overrides the `maxStorageBufferRange` `Recorder::vkb` holds a sub-tensor bind to.
-    pub(super) static VKB_RANGE_CAP: std::cell::Cell<Option<u64>> =
+    pub(super) static VKB_RANGE_MAX_BYTES: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
 }
 

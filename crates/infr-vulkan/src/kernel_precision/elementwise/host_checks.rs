@@ -81,7 +81,7 @@ fn the_planted_edits_find_their_lines() {
     }
 }
 
-/// [`SAFE_TANH_LIMIT`] and GELU's constants are what the shaders write.
+/// [`SAFE_TANH_MAX_ARG`] and GELU's constants are what the shaders write.
 #[test]
 fn the_softcap_clamp_is_the_shaders() {
     let tanh = std::fs::read_to_string(
@@ -90,9 +90,9 @@ fn the_softcap_clamp_is_the_shaders() {
     .expect("read safe_tanh.glsl");
     assert!(
         tanh.contains(&format!(
-            "const float SAFE_TANH_LIMIT = {SAFE_TANH_LIMIT:.1};"
+            "const float SAFE_TANH_MAX_ARG = {SAFE_TANH_MAX_ARG:.1};"
         )),
-        "safe_tanh.glsl's clamp is not {SAFE_TANH_LIMIT}"
+        "safe_tanh.glsl's clamp is not {SAFE_TANH_MAX_ARG}"
     );
     let (_, act) = source_of("gelu_mul");
     assert!(act.contains("0.7978845608028654 * (g + 0.044715 * g * g * g)"));
@@ -153,7 +153,8 @@ fn a_host_f32_evaluation_sits_inside_each_bound() {
         .iter()
         .zip(&up)
         .map(|(&g, &u)| {
-            let t = (GELU_K * (g + GELU_C * g * g * g)).clamp(-SAFE_TANH_LIMIT, SAFE_TANH_LIMIT);
+            let t =
+                (GELU_K * (g + GELU_C * g * g * g)).clamp(-SAFE_TANH_MAX_ARG, SAFE_TANH_MAX_ARG);
             0.5 * g * (1.0 + t.tanh()) * u
         })
         .collect();
@@ -175,7 +176,11 @@ fn a_host_f32_evaluation_sits_inside_each_bound() {
     let x = logits(4096, 1);
     let cap32: Vec<f32> = x
         .iter()
-        .map(|&v| 30.0 * (v / 30.0).clamp(-SAFE_TANH_LIMIT, SAFE_TANH_LIMIT).tanh())
+        .map(|&v| {
+            30.0 * (v / 30.0)
+                .clamp(-SAFE_TANH_MAX_ARG, SAFE_TANH_MAX_ARG)
+                .tanh()
+        })
         .collect();
     check("softcap", &cap32, &softcap_reference(&x, 30.0));
     let x = rope_x(3);

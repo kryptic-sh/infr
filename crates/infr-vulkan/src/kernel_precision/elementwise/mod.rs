@@ -166,7 +166,7 @@ pub(super) const RSQRT_ULPS: f64 = 2.0;
 const SPEC_SINCOS_ABS: f64 = 1.0 / 2048.0;
 
 /// `safe_tanh.glsl`'s clamp, which [`the_softcap_clamp_is_the_shaders`] reads back.
-const SAFE_TANH_LIMIT: f32 = 10.0;
+const SAFE_TANH_MAX_ARG: f32 = 10.0;
 
 /// The lanes of the subgroups every reducing kernel here pins (`kernel_sg(.., 32)`).
 const SUBGROUP: usize = 32;

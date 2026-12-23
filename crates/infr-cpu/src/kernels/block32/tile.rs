@@ -124,7 +124,7 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
 /// 8-row tile dispatcher for the native-32-block dots (Q8_0/Q5_0): the interleaved VNNI kernel
 /// on capable hardware, else 8x the per-row batch kernel.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q32_batch8<const CAP: bool>(
+pub(crate) fn vec_dot_q32_batch8<const CAPPED: bool>(
     rows: [&[u8]; 8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -133,7 +133,7 @@ pub(crate) fn vec_dot_q32_batch8<const CAP: bool>(
 ) {
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::vnni::<CAP>() {
+        if crate::simd::vnni::<CAPPED>() {
             // SAFETY: the check licenses the tier. The kernel cuts each weight block and activation
             // block as a range-checked sub-slice of its exact size before loading from it.
             return unsafe { vec_dot_q32_batch8_ilv_vnni(rows, q8s, in_f, outs, q5) };
@@ -143,9 +143,9 @@ pub(crate) fn vec_dot_q32_batch8<const CAP: bool>(
     let [mut_o0, mut_o1, mut_o2, mut_o3, mut_o4, mut_o5, mut_o6, mut_o7] = outs;
     let per = |row: &[u8], out: &mut [f32]| {
         if q5 {
-            vec_dot_q5_0_32_batch::<CAP>(row, q8s, in_f, out);
+            vec_dot_q5_0_32_batch::<CAPPED>(row, q8s, in_f, out);
         } else {
-            vec_dot_q8_0_32_batch::<CAP>(row, q8s, in_f, out);
+            vec_dot_q8_0_32_batch::<CAPPED>(row, q8s, in_f, out);
         }
     };
     per(r0, mut_o0);

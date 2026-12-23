@@ -301,18 +301,18 @@ fn the_watchdog_cut_survives_early_submit() {
     let ws = weights();
     let x = infr_testkit::gen_f32(DIM, 7);
     let want = reference(&ws, &x);
-    const CAP: usize = 2;
-    let be = backend(CAP, Some(CAP));
+    const CADENCE: usize = 2;
+    let be = backend(CADENCE, Some(CADENCE));
     let (cuts, ys) = streamed(&be, &ws, &x, Ring::Rotating);
-    println!("early_submit_dispatches={CAP}, submit_dispatches={CAP}: {cuts:?}");
+    println!("early_submit_dispatches={CADENCE}, submit_dispatches={CADENCE}: {cuts:?}");
     assert!(cuts.watchdog > 0, "the splitter never cut: {cuts:?}");
     assert_eq!(
         cuts.early, 0,
         "a cut at the splitter's cap was attributed to the cadence: {cuts:?}"
     );
     assert!(
-        be.submit_cap_now() <= CAP && be.submit_cap_now() > 0,
-        "the splitter's cap moved off {CAP}: {}",
+        be.submit_cap_now() <= CADENCE && be.submit_cap_now() > 0,
+        "the splitter's cap moved off {CADENCE}: {}",
         be.submit_cap_now()
     );
     assert_bitwise("early_submit_dispatches=2, cap=2", &ys, &want);

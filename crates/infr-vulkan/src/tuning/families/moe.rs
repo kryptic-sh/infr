@@ -26,7 +26,7 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "the routed experts' batched and paged int8 expert GEMMs \
               (matmul_mmq_experts and matmul_mmq_experts_paged) past moe.small_m; off, every MoE \
               prefill keeps the small-batch expert path at any row count, and the seam holds the \
-              model's prefill chunk at MOE_SMALL_M_CHUNK_CAP (read through Backend::moe_experts_int8)",
+              model's prefill chunk at MOE_SMALL_M_CHUNK_MAX_ROWS (read through Backend::moe_experts_int8)",
         rule: "true",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.moe_int8_experts),

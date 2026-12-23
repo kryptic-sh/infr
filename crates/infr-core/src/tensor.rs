@@ -329,8 +329,8 @@ pub const MOE_EXPERT_GEMM_TILE_N: usize = 64;
 /// (`n_ff_exp`, or twice it when gate and up are fused) can take the batched expert GEMMs: both
 /// GEMM widths (`gate_up_width` for gate/up, `ne` for down) must be whole numbers of
 /// [`MOE_EXPERT_GEMM_TILE_N`]. A shape that is not takes the small-m expert path instead. The
-/// Vulkan adapter's batched arms and the seam's prefill chunk cap ([`MOE_SMALL_M_CHUNK_CAP`]) both
-/// read this.
+/// Vulkan adapter's batched arms and the seam's prefill chunk cap ([`MOE_SMALL_M_CHUNK_MAX_ROWS`])
+/// both read this.
 pub fn moe_expert_gemm_widths_ok(gate_up_width: usize, ne: usize) -> bool {
     gate_up_width.is_multiple_of(MOE_EXPERT_GEMM_TILE_N)
         && ne.is_multiple_of(MOE_EXPERT_GEMM_TILE_N)
@@ -344,7 +344,7 @@ pub fn moe_expert_gemm_widths_ok(gate_up_width: usize, ne: usize) -> bool {
 /// `moe_small_m_threshold` in infr-vulkan's adapter), which is also the ceiling of the
 /// `moe.small_m` tuning range. Past it nothing has measured the path, and its per-(row, slot,
 /// column) workgroups at a full default chunk are what that doc records hanging the GPU.
-pub const MOE_SMALL_M_CHUNK_CAP: usize = 64;
+pub const MOE_SMALL_M_CHUNK_MAX_ROWS: usize = 64;
 
 pub type Shape = Vec<usize>;
 

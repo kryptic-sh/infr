@@ -10,7 +10,7 @@ use super::*;
 /// Block stride is 20 bytes (`[f16 d][f16 m][u8 qs[16]]`), not Q4_0's 18. Reuses the same `Q8x32`
 /// activation as Q4_0 unchanged; `iprod` is the identical `maddubs/dpbusd` unsigned·signed dot.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_q4_1_32_batch<const CAP: bool>(
+pub(crate) fn vec_dot_q4_1_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -23,13 +23,13 @@ pub(crate) fn vec_dot_q4_1_32_batch<const CAP: bool>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::vnni::<CAP>() {
+        if crate::simd::vnni::<CAPPED>() {
             // SAFETY (every arm): the check licenses the tier, and each kernel runs
             // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
             // `out` are long enough.
             return unsafe { vec_dot_q4_1_32_batch_vnni(row, q8s, in_f, out) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_q4_1_32_batch_avx2(row, q8s, in_f, out) };
         }
     }

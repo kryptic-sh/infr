@@ -16,7 +16,7 @@ use infr_core::tensor::DType;
 /// `Op::MoeFfn` and `Op::MoeRoute` both route on these, so the two cannot select differently.
 /// `tile` is the packed GEMM's token tile for the router weight, where it takes that route.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn router_logits<const CAP: bool>(
+pub(crate) fn router_logits<const CAPPED: bool>(
     pool: &SpinPool,
     rbytes: &[u8],
     rdt: DType,
@@ -55,7 +55,7 @@ pub(crate) fn router_logits<const CAP: bool>(
     pool.for_chunks_mut(&mut lt, 8 * rows, 1, &|c, dst| {
         let o0 = c * 8;
         let o1 = (o0 + 8).min(n_expert);
-        expert_gemm_range::<CAP>(
+        expert_gemm_range::<CAPPED>(
             rbytes,
             rdt,
             ne,

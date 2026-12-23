@@ -4,12 +4,12 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 /// The prompt budget [`RawGen`] counts against, in its tokens (one per byte).
-const RAW_LIMIT: u32 = 64;
+const RAW_PROMPT_MAX_TOKENS: u32 = 64;
 
 /// Echoes the raw prompt back in two pieces, so a test sees exactly what reached `complete`,
 /// and keeps the params it was handed. It counts one token per prompt byte against
-/// [`RAW_LIMIT`], and refuses an empty prompt the way the engine does — with an error that is
-/// not the request's typed fault.
+/// [`RAW_PROMPT_MAX_TOKENS`], and refuses an empty prompt the way the engine does — with an error
+/// that is not the request's typed fault.
 #[derive(Default)]
 struct RawGen {
     seen: std::sync::Mutex<Option<GenParams>>,
@@ -38,7 +38,7 @@ impl ChatGenerator for RawGen {
         anyhow::bail!("chat not used")
     }
     fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
-        Ok(Some((prompt.len() as u32, Some(RAW_LIMIT))))
+        Ok(Some((prompt.len() as u32, Some(RAW_PROMPT_MAX_TOKENS))))
     }
     fn complete(
         &self,
@@ -572,7 +572,7 @@ async fn without_a_count_an_empty_prompt_gets_what_any_prompt_would() {
 /// on a stream too, where it must still be a `400` and not a `200` with an error frame.
 #[tokio::test]
 async fn an_over_long_prompt_names_prompt_and_both_counts() {
-    let long = "x".repeat(RAW_LIMIT as usize + 1);
+    let long = "x".repeat(RAW_PROMPT_MAX_TOKENS as usize + 1);
     for stream in [false, true] {
         let body = format!(r#"{{"prompt":"{long}","stream":{stream}}}"#);
         let (st, out) = post(&body).await;
@@ -582,16 +582,24 @@ async fn an_over_long_prompt_names_prompt_and_both_counts() {
         assert_eq!(v["error"]["code"], "context_length_exceeded");
         let msg = v["error"]["message"].as_str().unwrap();
         assert!(
-            msg.contains(&format!("maximum context length is {RAW_LIMIT} tokens")),
+            msg.contains(&format!(
+                "maximum context length is {RAW_PROMPT_MAX_TOKENS} tokens"
+            )),
             "{msg}"
         );
         assert!(
-            msg.contains(&format!("your prompt resulted in {} tokens", RAW_LIMIT + 1)),
+            msg.contains(&format!(
+                "your prompt resulted in {} tokens",
+                RAW_PROMPT_MAX_TOKENS + 1
+            )),
             "{msg}"
         );
     }
     // At the budget exactly it fits.
-    let fits = format!(r#"{{"prompt":"{}"}}"#, "x".repeat(RAW_LIMIT as usize));
+    let fits = format!(
+        r#"{{"prompt":"{}"}}"#,
+        "x".repeat(RAW_PROMPT_MAX_TOKENS as usize)
+    );
     assert_eq!(post(&fits).await.0, StatusCode::OK);
 }
 

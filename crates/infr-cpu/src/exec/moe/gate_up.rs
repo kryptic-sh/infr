@@ -147,7 +147,7 @@ impl CpuBackend {
 
     /// Stage B of `Op::MoeFfn`: the gate_up GEMMs, o-major per bucket. Returns the gate_up
     /// outputs and, for split banks, the up outputs.
-    pub(super) fn gate_up_gemms<const CAP: bool>(
+    pub(super) fn gate_up_gemms<const CAPPED: bool>(
         &self,
         st: &FfnStage<'_>,
         acts: &GateUpActs,
@@ -208,7 +208,7 @@ impl CpuBackend {
         };
         {
             let tasks = gemm_tasks(out_gu);
-            let g_blk = moe::stage_blocking::<CAP>(
+            let g_blk = moe::stage_blocking::<CAPPED>(
                 self.tiling(),
                 gdt,
                 g_kind,
@@ -231,7 +231,7 @@ impl CpuBackend {
                         (o1 - o0) * count,
                     )
                 };
-                self.note_expert_task(expert_gemm_range::<CAP>(
+                self.note_expert_task(expert_gemm_range::<CAPPED>(
                     gb.expert(e),
                     gdt,
                     ne,
@@ -247,7 +247,7 @@ impl CpuBackend {
             });
             if !fused_gate_up {
                 let ub = ub.expect("split gate/up: up_exps missing");
-                let u_blk = moe::stage_blocking::<CAP>(
+                let u_blk = moe::stage_blocking::<CAPPED>(
                     self.tiling(),
                     udt,
                     u_kind,
@@ -270,7 +270,7 @@ impl CpuBackend {
                             (o1 - o0) * count,
                         )
                     };
-                    self.note_expert_task(expert_gemm_range::<CAP>(
+                    self.note_expert_task(expert_gemm_range::<CAPPED>(
                         ub.expert(e),
                         udt,
                         ne,

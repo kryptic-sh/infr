@@ -502,7 +502,7 @@ mod tests {
 
     const MIB: u64 = 1 << 20;
     const POLL: Duration = Duration::from_millis(1);
-    const CAP: Duration = Duration::from_millis(40);
+    const WAIT_MAX: Duration = Duration::from_millis(40);
 
     /// A two-heap part's heaps: host (heap 0) and device-local (heap 1), with the host heap's
     /// budget and the device-local heap's usage as given.
@@ -538,19 +538,19 @@ mod tests {
                 &before,
                 gone,
                 playing(vec![lagging.clone()]),
-                CAP,
+                WAIT_MAX,
                 POLL
             ),
             "a device-local rise the host heap's budget loss cancels is not the release"
         );
-        assert!(started.elapsed() >= CAP, "it waited out its cap");
+        assert!(started.elapsed() >= WAIT_MAX, "it waited out its cap");
         assert!(
             wait_for_rise(
                 true,
                 &before,
                 gone,
                 playing(vec![lagging, caught_up]),
-                CAP,
+                WAIT_MAX,
                 POLL
             ),
             "a rise of the destroyed bytes ends the wait"
@@ -568,7 +568,7 @@ mod tests {
             &before,
             gone,
             playing(vec![after]),
-            CAP,
+            WAIT_MAX,
             POLL
         ));
     }
@@ -584,7 +584,7 @@ mod tests {
             &before,
             gone,
             playing(vec![after]),
-            CAP,
+            WAIT_MAX,
             POLL
         ));
     }
@@ -599,17 +599,17 @@ mod tests {
             &before,
             33 * MIB,
             playing(vec![after]),
-            CAP,
+            WAIT_MAX,
             POLL
         ));
-        assert!(started.elapsed() < CAP);
+        assert!(started.elapsed() < WAIT_MAX);
     }
 
     #[test]
     fn the_settle_ends_at_its_cap_whatever_the_figure_reads() {
-        assert!(!settled(0, 1, CAP - POLL, CAP));
-        assert!(settled(0, 1, CAP, CAP));
-        assert!(settled(1, 1, Duration::ZERO, CAP));
+        assert!(!settled(0, 1, WAIT_MAX - POLL, WAIT_MAX));
+        assert!(settled(0, 1, WAIT_MAX, WAIT_MAX));
+        assert!(settled(1, 1, Duration::ZERO, WAIT_MAX));
     }
 
     #[test]
@@ -625,7 +625,7 @@ mod tests {
             &before,
             20 * MIB,
             playing(vec![host_back.clone()]),
-            CAP,
+            WAIT_MAX,
             POLL
         ));
         assert!(!wait_for_rise(
@@ -633,7 +633,7 @@ mod tests {
             &before,
             30 * MIB,
             playing(vec![host_back]),
-            CAP,
+            WAIT_MAX,
             POLL
         ));
     }

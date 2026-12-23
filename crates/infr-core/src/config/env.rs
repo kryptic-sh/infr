@@ -102,7 +102,7 @@ fn opt_size(get: Get, key: &'static str) -> Result<Option<Option<SizeSpec>>, Con
         .transpose()
 }
 
-/// A BDA chunk cap: trimmed `u64`, at least [`super::MIN_BDA_CHUNK_CAP`].
+/// A BDA chunk cap: trimmed `u64`, at least [`super::MIN_BDA_CHUNK_SIZE`].
 fn chunk_cap(get: Get, key: &'static str) -> Result<Option<Option<u64>>, ConfigError> {
     let Some(v) = get(key) else {
         return Ok(None);
@@ -111,10 +111,10 @@ fn chunk_cap(get: Get, key: &'static str) -> Result<Option<Option<u64>>, ConfigE
         .trim()
         .parse::<u64>()
         .map_err(|_| bad_number(key, "a whole number", &v))?;
-    if n < super::MIN_BDA_CHUNK_CAP {
+    if n < super::MIN_BDA_CHUNK_SIZE {
         return Err(bad_number(
             key,
-            &format!("a cap of at least {}", super::MIN_BDA_CHUNK_CAP),
+            &format!("a cap of at least {}", super::MIN_BDA_CHUNK_SIZE),
             &v,
         ));
     }
@@ -276,7 +276,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.gpu_pos = flag(get, "INFR_GPU_POS");
     v.fuse_add = flag(get, "INFR_FUSE_ADD");
 
-    // A cap below `MIN_BDA_CHUNK_CAP` is refused like garbage.
+    // A cap below `MIN_BDA_CHUNK_SIZE` is refused like garbage.
     v.bda_chunk_elems = chunk_cap(get, "INFR_BDA_CHUNK_ELEMS")?;
     v.bda_chunk_bytes = chunk_cap(get, "INFR_BDA_CHUNK_BYTES")?;
 

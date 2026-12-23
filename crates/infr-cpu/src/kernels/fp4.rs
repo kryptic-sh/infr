@@ -10,7 +10,7 @@ use super::*;
 /// codebook weight is signed i8 and the activation is int8 → Q8_0's `abs(w)`/`sign(w)·a` maddubs
 /// trick. No `bsum` term (no offset). Dispatches vnni → avx2 → scalar.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_iq4nl_32_batch<const CAP: bool>(
+pub(crate) fn vec_dot_iq4nl_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -23,13 +23,13 @@ pub(crate) fn vec_dot_iq4nl_32_batch<const CAP: bool>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::vnni::<CAP>() {
+        if crate::simd::vnni::<CAPPED>() {
             // SAFETY (every arm): the check licenses the tier, and each kernel runs
             // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
             // `out` are long enough.
             return unsafe { vec_dot_iq4nl_32_batch_vnni(row, q8s, in_f, out) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_iq4nl_32_batch_avx2(row, q8s, in_f, out) };
         }
     }
@@ -224,7 +224,7 @@ pub(super) fn vec_dot_iq4nl_32_batch_scalar(
 /// `d·as·Σ(KV[code_i]·qa_i)` form, and the accumulation order — matches IQ4_NL. Dispatches vnni →
 /// avx2 → scalar.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_mxfp4_32_batch<const CAP: bool>(
+pub(crate) fn vec_dot_mxfp4_32_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -237,13 +237,13 @@ pub(crate) fn vec_dot_mxfp4_32_batch<const CAP: bool>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::vnni::<CAP>() {
+        if crate::simd::vnni::<CAPPED>() {
             // SAFETY (every arm): the check licenses the tier, and each kernel runs
             // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
             // `out` are long enough.
             return unsafe { vec_dot_mxfp4_32_batch_vnni(row, q8s, in_f, out) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_mxfp4_32_batch_avx2(row, q8s, in_f, out) };
         }
     }
@@ -441,7 +441,7 @@ pub(super) fn vec_dot_mxfp4_32_batch_scalar(
 /// 16-element signed int dot, one f32 multiply, summed over the 4 sub-blocks (no offset/min term).
 /// `in_f` must be a multiple of 64. Dispatches vnni → avx2 → scalar.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn vec_dot_nvfp4_batch<const CAP: bool>(
+pub(crate) fn vec_dot_nvfp4_batch<const CAPPED: bool>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
@@ -455,13 +455,13 @@ pub(crate) fn vec_dot_nvfp4_batch<const CAP: bool>(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd::vnni::<CAP>() {
+        if crate::simd::vnni::<CAPPED>() {
             // SAFETY (every arm): the check licenses the tier, and each kernel runs
             // `assert_q8x32_batch_bounds` before its first load, so the row, every activation and
             // `out` are long enough.
             return unsafe { vec_dot_nvfp4_batch_vnni(row, q8s, in_f, out) };
         }
-        if crate::simd::avx2::<CAP>() {
+        if crate::simd::avx2::<CAPPED>() {
             return unsafe { vec_dot_nvfp4_batch_avx2(row, q8s, in_f, out) };
         }
     }

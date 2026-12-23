@@ -197,7 +197,7 @@ void main() {
     // shared with `attn_partial.comp`); on a full-context cache every processed j < kv_len <= rcap,
     // so it is the identity there and a RING build stays correct (just pays the modulo).
 #include "attn_ring.glsl"
-    uint rcap = ATTN_RING_CAP(hd);
+    uint rcap = ATTN_RING_CAPACITY(hd);
 #else
 #define RROW(j) (j)
 #endif

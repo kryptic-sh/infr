@@ -319,7 +319,7 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     // gate/up or down width the expert GEMMs' column tile does not divide takes it too
     // (`infr_core::tensor::moe_expert_gemm_widths_ok`: they cover whole tiles only and
     // would leave the rest of the output unwritten). The small-m path is correct at any
-    // row count but was measured only up to `infr_core::tensor::MOE_SMALL_M_CHUNK_CAP`
+    // row count but was measured only up to `infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`
     // rows, and a full default chunk through it can hang the GPU (see
     // `moe_small_m_threshold`), so the seam caps such a model's prefill chunk at that
     // height; this arm does not bound `rows` itself.

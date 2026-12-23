@@ -80,7 +80,7 @@ pub fn dense_act_reserve_at(s: &PlainShape, want_ctx: usize, ubatch: usize) -> u
             want_ctx
         };
         // One chunk's tile allocates at most one binding, a `u32` range
-        // (`seam::NONFA_TILE_BIND_CAP`).
+        // (`seam::NONFA_TILE_BIND_MAX_BYTES`).
         (4 * s.n_head * kv_span.next_multiple_of(256)).min((u64::from(u32::MAX) / rows) as usize)
     };
     // The expert scratch, per (row, expert) pair: gate+up and the activated intermediate in f32,

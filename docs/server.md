@@ -267,12 +267,12 @@ These status codes are provisional.
 Recorded 2026-11-21, when `response_format` JSON mode shipped:
 
 - **JSON mode narrows numbers.** A number the schema leaves unbounded is limited
-  (`NUMBER_LIMIT`, `NUMBER_STEP` in `infr-llama/src/grammar/caps.rs`) and
-  exponent form is never produced, so `6.02e23` cannot be written. The fraction
-  limit is coarser than llama.cpp's because llguidance's `multipleOf` matcher
-  does its arithmetic in 32 bits. Strings, array lengths and nesting are not
-  bounded, as in llama.cpp, so a reply can still run to `max_tokens` inside a
-  string.
+  (`NUMBER_MAX_MAGNITUDE`, `NUMBER_STEP` in `infr-llama/src/grammar/caps.rs`)
+  and exponent form is never produced, so `6.02e23` cannot be written. The
+  fraction limit is coarser than llama.cpp's because llguidance's `multipleOf`
+  matcher does its arithmetic in 32 bits. Strings, array lengths and nesting are
+  not bounded, as in llama.cpp, so a reply can still run to `max_tokens` inside
+  a string.
 - **The schema guard over-refuses by design** (`grammar/shape.rs`,
   `grammar/caps.rs`). It exists because llguidance compiles recursively and a
   stack overflow aborts the process: a flat `$ref` chain killed the server

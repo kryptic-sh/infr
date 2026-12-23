@@ -323,7 +323,7 @@ void main() {
     // positions the sliding-window mask (lo/j0) already excludes, so this mapping is exact. On a
     // full-context cache every processed j < kv_len <= rcap, so RROW is an identity there.
 #include "attn_ring.glsl"
-    uint rcap = ATTN_RING_CAP(hd);
+    uint rcap = ATTN_RING_CAPACITY(hd);
     // QK via subgroup reduction (one key per subgroup-iteration; vec4 coalesced K reads). Each lane's
     // query vec4(s) are loop-invariant across keys → hold in registers (no q_sh, no barrier).
     uint sg = gl_SubgroupID;            // 0..1

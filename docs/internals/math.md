@@ -280,7 +280,7 @@ were bare calls to the widest kernel. gemma-3-1b's pp512 fell 3-8%
 12.38 with the check, 11.71 with the check put back to the constant). Hoisting
 the check to once per op, or keeping the narrow tiers out of line, recovered
 part of it, not all. What did: two compilations of the whole interpreter
-(`CpuBackend::execute_with::<CAP>`), chosen once per graph from
+(`CpuBackend::execute_with::<CAPPED>`), chosen once per graph from
 `infr_core::simd::capped()`. With no ceiling the interpreter is `main`'s code
 with every dispatch the constant; under a ceiling every dispatch asks it, on
 every thread (`crate::simd` in `infr-cpu`).
@@ -426,7 +426,7 @@ slower than a native build on the same CPU.
 `#[target_feature(enable = "avx2,fma,f16c")]`. Same operations in the same
 order, all fused, so the same bits. Which one runs is chosen once per graph, not
 per call: the interpreter resolves a `Dots` token at its start
-(`Dots::resolve::<CAP>()`, which reads one cached CPU flag and, under a
+(`Dots::resolve::<CAPPED>()`, which reads one cached CPU flag and, under a
 `kernels.cpu.max_tier` ceiling, asks the ceiling) and every op's loops call its
 methods, a branch on a register. A kernel task that runs outside the interpreter
 (the MoE expert GEMM, the lightning indexer) resolves its own. Only `resolve`

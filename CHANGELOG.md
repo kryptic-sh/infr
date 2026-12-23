@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
   Vulkan like any other model. A caller that needs the architecture reads
   `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
+- **The multi-GPU transport variables are named for their keys.**
+  `INFR_PIPELINE_HOST`, `INFR_TP_HOST` and `INFR_EP_HOST` are
+  `INFR_PIPELINE_P2P`, `INFR_TP_P2P` and `INFR_EP_P2P`, with the opposite
+  meaning: the old variable set to anything staged through host RAM, which is
+  now `0`.
 - **`infr_core::config`'s `get_path` getter is `path_value`** on `Config` and
   its sections.
 - **Public constants say what they bound.** `infr_core`'s `MIN_BDA_CHUNK_CAP` is

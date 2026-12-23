@@ -584,11 +584,11 @@ cfg_struct! {
         tensor_parallel: Option<Vec<usize>> = None,
         /// `INFR_EXPERT_PARALLEL`: minimum **1** device — the three minimums differ, preserve them.
         expert_parallel: Option<Vec<usize>> = None,
-        /// `INFR_PIPELINE_HOST` (inverted): its ABSENCE selects the P2P transport.
+        /// `INFR_PIPELINE_P2P`: move data GPU to GPU rather than through host RAM.
         pipeline_p2p: bool = true,
-        /// `INFR_TP_HOST` (inverted).
+        /// `INFR_TP_P2P`.
         tp_p2p: bool = true,
-        /// `INFR_EP_HOST` (inverted).
+        /// `INFR_EP_P2P`.
         ep_p2p: bool = true,
     }
 }

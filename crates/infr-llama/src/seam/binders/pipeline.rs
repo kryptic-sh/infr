@@ -78,7 +78,7 @@ pub(crate) fn generate_dense_vulkan_pipeline(
             b.capabilities().name
         })
         .collect::<Vec<_>>();
-    // `multi.pipeline_p2p` (`INFR_PIPELINE_HOST` inverted): its ABSENCE selects P2P.
+    // `multi.pipeline_p2p` (`INFR_PIPELINE_P2P`): P2P unless turned off.
     let use_p2p = ec.multi.pipeline_p2p;
     let pb = infr_vulkan::PipelineBackend::new(backends, layer_map.clone(), use_p2p)
         .map_err(|e| anyhow!("{e}"))?;

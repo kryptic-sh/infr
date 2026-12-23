@@ -71,7 +71,7 @@ impl SimdTier {
     /// This architecture's tiers, narrowest first: the tiers a CPU running this build can have,
     /// which every "each tier the host has" loop walks.
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    pub const ALL: [SimdTier; 1] = [SimdTier::Scalar];
+    pub const ALL: [Self; 1] = [Self::Scalar];
 
     /// Every tier of every architecture: the names `kernels.cpu.max_tier` accepts.
     pub const NAMED: [Self; 5] = [

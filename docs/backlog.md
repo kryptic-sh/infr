@@ -14910,7 +14910,13 @@ paths, shows which kernels differ:
 - **The hd256 and hd512 builds** are identical in every shape.
 - The distance grows with depth, from 79 ulp at 40 keys to 14,979 ulp at 32,768.
   It is the largest of any output, small ones included, so it says nothing about
-  the error. `attn_decode_matches_its_emulation` passes on this driver.
+  the error.
+- **How accurate the differing kernels are on this driver is not known.** No
+  test holds an `attn_decode*` kernel to a reference:
+  `attn_decode_matches_its_emulation` runs `attn_kv` and `attn_partial`. They
+  were covered only by being bit-identical to `attn_partial`, which the one-head
+  hd128 build and `attn_decode_swa` no longer are. The one-head build runs
+  models with a 128-wide head and as many kv heads as query heads.
 
 **What a user sees: nothing within one run on this card.** Under this driver
 `attn_split.decode_gqa_heads` is a fixed 2 on both devices, a layer's head
@@ -14926,6 +14932,9 @@ a ladder, which does change with depth, are for the Xe1 (ANV), the MX550
 
 - Compare the driver's machine code of `attn_decode`, `attn_partial` and
   `attn_decode_g2` at hd128 gqa8 kv2048 c512.
+- Score `attn_partial`, `attn_decode`, `attn_decode_g2` and `attn_decode_swa`
+  against an f64 host reference at every shape, and add a precision case that
+  runs `attn_decode*` itself.
 - Then pin the sum, and time today's kernel against it at 16k and 32k, on this
   driver and under RADV. The tests stay as strict as they are.
 - Until then a run on 26.12.1 is expected to fail both tests at that shape with

@@ -1,7 +1,18 @@
 use super::*;
+use crate::fetch::{fetch_all, fetch_companions, MAX_COMPANION_BYTES};
+use crate::head::resolve_url;
+use crate::http::ConnBudget;
+use crate::listing::pick;
 use crate::parts;
+use crate::snapshot::{
+    blob_link_target, check_relative, clear_stale_temp, fresh_temp_beside, is_safe_relative,
+    is_sha256, link_into_snapshot, names_blob, process_token, temp_name,
+};
 use crate::testhttp::TestHub;
-use std::time::Instant;
+use infr_plat::link::link_blob;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

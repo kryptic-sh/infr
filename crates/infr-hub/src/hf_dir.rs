@@ -6,8 +6,9 @@
 //! Only the files the loader reads are fetched. A repo's other files — pickle weights, a second
 //! copy of the weights in another layout, README and images — are left on the hub.
 
+use crate::fetch::{fetch_all, fetch_and_link, fetch_companions};
 use crate::http::ConnBudget;
-use crate::pull::{fetch_all, fetch_and_link, fetch_companions, write_text_atomic};
+use crate::snapshot::write_text_atomic;
 use indicatif::MultiProgress;
 use infr_core::error::{Error, Result};
 use infr_gguf::hf_layout::{
@@ -100,7 +101,7 @@ pub(crate) fn cached(snap: &Path) -> bool {
 /// Build `snapshots/<commit>/` in `repo_dir` as a model directory and return it: the side files
 /// first (the index among them says which weight files there are), then the weights, then the
 /// companions every pull fetches, and only then `refs/main`, for the reason
-/// [`crate::pull::populate_snapshot`] gives.
+/// [`crate::fetch::populate_snapshot`] gives.
 ///
 /// A side file is HEADed for its LFS digest like any model file; one that is not in LFS has none
 /// to check against, so its download is capped at [`MAX_JSON_BYTES`], the most the loader reads of

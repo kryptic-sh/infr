@@ -426,9 +426,9 @@ block, costed in `docs/perf/playbook.md`, and it turns a silent-wrong-output
 class into an error.
 
 **Considered and rejected: an advisory `flock`.** `infr` cannot corrupt its own
-mapping in the first place — `pull.rs` downloads to a temp and renames, nothing
-anywhere opens a blob for writing — so a lock has no in-house writer to conflict
-with. And it does not bind the writer that actually matters:
+mapping in the first place — `download.rs` downloads to a temp and renames,
+nothing anywhere opens a blob for writing — so a lock has no in-house writer to
+conflict with. And it does not bind the writer that actually matters:
 `cp new.gguf live.gguf` opens the destination `O_TRUNC` and takes no lock, nor
 does any editor, nor llama.cpp. If it is ever revisited, the machinery is
 `infr_plat::lock::FileLock` (`flock` on Unix, `LockFileEx` on Windows; see

@@ -7361,7 +7361,7 @@ a 10-token prompt (CPU and Vulkan, 5/5 top-5, same argmax). Not verified:
 **Tag:** concurrent-pull slice coverage · **Blocked on:** nothing; each line is
 a gap, stated so the coverage claim stays honest
 
-`hub.pull_jobs` and `pull::fetch_all` are covered by six tests against a local
+`hub.pull_jobs` and `fetch::fetch_all` are covered by six tests against a local
 HTTP origin (`infr-hub/src/testhttp.rs`) — all files land, the bound is asserted
 on the peak the SERVER observed, `jobs = 1` stays sequential, a planted partial
 resumes under concurrency, a stale `If-Range` restarts rather than splices, a

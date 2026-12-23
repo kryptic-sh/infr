@@ -7,12 +7,16 @@
 //! the same files — see `store` for the layout.
 
 mod download;
+mod fetch;
+mod head;
 mod hf_dir;
 mod http;
+mod listing;
 mod model_ref;
 mod parts;
 mod pull;
 mod ranged;
+mod snapshot;
 mod store;
 #[cfg(test)]
 mod testhttp;

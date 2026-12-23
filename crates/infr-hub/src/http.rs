@@ -162,7 +162,7 @@ fn usable_token(raw: Option<String>) -> Option<String> {
 /// The pull's whole allowance of simultaneous body transfers, handed out one permit per connection.
 ///
 /// There are now TWO things that want to open connections — several FILES of a model at once
-/// ([`crate::pull::fetch_all`]) and several RANGES of one file ([`crate::ranged`]) — and they must
+/// ([`crate::fetch::fetch_all`]) and several RANGES of one file ([`crate::ranged`]) — and they must
 /// not multiply. One budget shared by both is what makes the total bound `hub.pull_jobs` rather
 /// than `pull_jobs × pull_jobs`: a 236-shard repo starts every permit on a file of its own, a
 /// single-file repo spends them all on ranges of that file, and permits a finished file gives back

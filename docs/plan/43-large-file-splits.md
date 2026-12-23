@@ -129,8 +129,6 @@ By decision, with the reason:
   reads one of them.
 - The Metal `.metal` sources: each is at most 1,410 lines, one domain per file,
   already concatenated by `MSL_PARTS`.
-- `infr-hub/src/pull.rs`: 1,056 production lines of one responsibility (pulling
-  a repo's files into the HF cache), inside the 1,500-line split line.
 - The test-only `kernel_precision` harnesses: split by family, and
   `kernel_precision.rs` is under the test-file limit since plan 41's S0a.
 - The test files under 3,000 lines.

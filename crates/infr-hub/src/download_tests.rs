@@ -1,5 +1,5 @@
 use super::*;
-use crate::pull::MAX_COMPANION_BYTES;
+use crate::fetch::MAX_COMPANION_BYTES;
 use crate::testhttp::{RangeFault, TestHub};
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

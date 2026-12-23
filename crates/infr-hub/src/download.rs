@@ -3,7 +3,7 @@
 //! whether the bytes become a content-addressed blob at all.
 //!
 //! Everything here is about ONE file. Which files a model is made of, and how many are fetched at a
-//! time, belongs to [`crate::pull`]; how one file is split across connections belongs to
+//! time, belongs to [`crate::pull`] and [`crate::fetch`]; how one file is split across connections belongs to
 //! [`crate::ranged`], and what an interrupted split leaves on disk to [`crate::parts`].
 
 use crate::http::{describe, download_client_for, token, Claim};
@@ -39,7 +39,7 @@ use tracing::{debug, info, warn};
 /// landed on disk — the whole point of a cap on an unverified download. `None` means uncapped and
 /// is what the model-blob path passes: a GGUF is legitimately multi-GB, and its integrity comes
 /// from `expected` instead. The capped callers are the small files that may arrive without a
-/// digest: a companion ([`crate::pull::MAX_COMPANION_BYTES`]), a model directory's side files
+/// digest: a companion ([`crate::fetch::MAX_COMPANION_BYTES`]), a model directory's side files
 /// (`infr_gguf::hf_layout::MAX_JSON_BYTES`) and its shard index
 /// (`infr_gguf::hf_layout::MAX_INDEX_BYTES`). The advertised `Content-Length` is checked first
 /// as a courtesy (fail before writing a byte) but is never trusted on its own — it is

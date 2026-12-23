@@ -190,7 +190,7 @@ fn a_failed_read_leaves_no_resident_block() {
     );
 }
 
-/// B134: a hit pinned with `Insert::Mru` must promote the block, so the eviction victim is
+/// A hit pinned with `Insert::Mru` must promote the block, so the eviction victim is
 /// the least RECENTLY used block, not the earliest admitted one.
 #[test]
 fn an_mru_hit_protects_the_block_from_the_next_eviction() {
@@ -253,7 +253,7 @@ fn a_demoted_block_is_evicted_first_and_kept_until_then() {
     p.demote(99); // never registered: nothing to do
 }
 
-/// B134: across several hits, eviction follows LAST use, not admission: each eviction takes
+/// Across several hits, eviction follows LAST use, not admission: each eviction takes
 /// the block whose most recent pin is oldest.
 #[test]
 fn eviction_follows_the_order_of_last_use() {
@@ -293,7 +293,7 @@ impl BlockIo for PanicOnceIo {
     }
 }
 
-/// B135: a panic out of a block read must release the slot exactly as an `Err` does. Left
+/// A panic out of a block read must release the slot exactly as an `Err` does. Left
 /// `Loading`, the block would park every later `pin` or `fill` of it on the condvar forever,
 /// so the retry runs on its own thread and a timeout is the failure.
 #[test]

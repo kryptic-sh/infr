@@ -67,7 +67,7 @@ pub enum DType {
     /// `suh` / `svh` scale vectors and the Hadamard rotations (`infr_gguf::Exl3Weight` names them).
     /// So it has no block geometry ([`crate::decode_spec::block_layout`] is `(0, 0)`), no per-row
     /// dequant and no GPU kernel yet: the CPU backend runs it from a whole-matrix host dequant at
-    /// load (plan 31 S7c), and every other path that would run or dequantize it refuses by name.
+    /// load, and every other path that would run or dequantize it refuses by name.
     Exl3,
     // fp4 quants
     Mxfp4,
@@ -213,7 +213,7 @@ impl DType {
 /// either silently falls back to the slow per-token path (adapter stricter) or compiles a graph
 /// the adapter then rejects at record time (runner stricter). Both gates derive from this list
 /// instead of re-enumerating it so a format added here PROPAGATES automatically instead of
-/// silently drifting; `moe_mmq_drift_test` in this module still checks the two crates' actual
+/// silently drifting; `moe_mmq_drift_test` (`infr-vulkan`'s adapter tests) checks the two crates' actual
 /// gate closures against it (a `DType` isn't `Hash`-derivable across crate boundaries in a way
 /// that lets the gates literally `use` this const in a `matches!`, so the arms are still
 /// hand-written per format — this list is what a reviewer/test diffs them against, and the

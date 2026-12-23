@@ -3,7 +3,7 @@
 use crate::error::Result;
 
 /// One expert layer a backend still serves from its paged-MoE cache, as the safe-point promotion
-/// policy reads it (plan 14 Q, `seam::MoePromotion`): the layer's index, the placeholder buffer
+/// policy reads it (`seam::MoePromotion`): the layer's index, the placeholder buffer
 /// identities its role banks were registered under, and the bytes a resident promotion of it takes.
 #[derive(Clone, Debug)]
 pub struct PagedMoeLayer {
@@ -55,7 +55,7 @@ pub trait DeviceMemory {
     /// reports it right now, with other processes' holdings and this process's own allocations
     /// already netted out — rather than a best-effort total. The safe-point MoE promotion policy
     /// only runs on a live budget: a figure that does not move with allocations cannot measure the
-    /// room a later free returned (plan 14 Q). The Vulkan backend answers with whether its driver
+    /// room a later free returned. The Vulkan backend answers with whether its driver
     /// reports `VK_EXT_memory_budget`.
     fn live_budget(&self) -> bool;
     /// The device memory a live session commits AFTER its KV cache — compute pipelines,
@@ -86,7 +86,7 @@ pub trait DeviceMemory {
     /// released with it.
     fn set_kv_spill_reserve(&self, bytes: u64);
     /// The expert layers this backend still serves from its paged-MoE cache, in layer order, with
-    /// the placeholder identities and resident bytes a promotion takes (plan 14 Q). Empty for a
+    /// the placeholder identities and resident bytes a promotion takes. Empty for a
     /// model that pages nothing, and for a paged model once every lazy layer has been promoted.
     ///
     /// The safe-point promotion policy reads this rather than re-deriving the set: a promoted layer

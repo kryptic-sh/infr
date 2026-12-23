@@ -1,6 +1,6 @@
-//! `infr-core` — shared types + the four pluggable seams:
-//! [`backend::Backend`] (GPU), [`loader::WeightSource`] (format), plus the
-//! [`graph::Graph`]/[`tensor`] vocabulary the model layer builds against.
+//! `infr-core` — shared types and the pluggable seams: [`backend::Backend`] (GPU) and
+//! [`loader::WeightSource`] (format), plus the [`graph::Graph`]/[`tensor`] vocabulary the model
+//! layer builds against.
 //!
 //! Nothing here is GPU- or model-specific. See docs/architecture.md.
 

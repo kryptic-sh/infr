@@ -1,4 +1,4 @@
-//! **The B9 guard**: no bare `print!`/`println!`/`eprint!`/`eprintln!` in production code.
+//! **The bare-print guard**: no bare `print!`/`println!`/`eprint!`/`eprintln!` in production code.
 //!
 //! Diagnostics belong on `tracing` — a library must never write to the process's streams
 //! directly, and a bare print carries no level, no fields and no filter, so `RUST_LOG` cannot

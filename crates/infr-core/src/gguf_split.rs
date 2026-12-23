@@ -31,7 +31,7 @@ pub struct Shard {
 /// `shard_set` on a filename taken from the HuggingFace sibling list, before any download and
 /// before `check_relative`, and `shard_set` materialises every name in `1..=total` into a `Vec`.
 /// Ten digits parse happily as `u32::MAX`, which is 4.29e9 `String`s — roughly 100 GB — allocated
-/// from one hostile filename (backlog B19).
+/// from one hostile filename.
 ///
 /// Rejected in the PARSER rather than in `shard_set` so every call site is covered by one check:
 /// `Store::resolve_repo` expands local snapshot names through the same helper, and `Gguf::open`
@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(parse_shard("m-000ab-of-00003.gguf"), None);
     }
 
-    /// B19: the shard total is REMOTE input and `shard_set` enumerates every name in `1..=total`
+    /// The shard total is REMOTE input and `shard_set` enumerates every name in `1..=total`
     /// before anything is downloaded, so an over-wide field must not parse at all.
     ///
     /// The 10-digit case is the one that mattered: both fields are the same length, so the

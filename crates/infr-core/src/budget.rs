@@ -16,8 +16,7 @@
 //!   context-fit ESTIMATES divide by. The two must agree; a test pins them against each other.
 //! - [`parse_switch`] / [`mib_bytes`] / [`reserve_bytes`] — the grammars and accessors the spill
 //!   knobs share (`empty`/`0` = off; a MiB count → bytes; the KV spill's extra reserve). The VALUES
-//!   come from the backend's [`Config`](crate::config::Config); nothing here reads the environment
-//!   (R3).
+//!   come from the backend's [`Config`](crate::config::Config); nothing here reads the environment.
 //! - [`SpillTally`] / [`SpillCounts`] / [`spill_report_line`] — the VRAM-first placement
 //!   bookkeeping and its banner. The counters and the message SKELETON are shared; every noun and
 //!   every device-specific clause is passed in ([`SpillNouns`]), and so is the byte formatter,

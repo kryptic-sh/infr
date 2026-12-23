@@ -1,5 +1,5 @@
 //! The roundings a GPU kernel declares (`crate::precision`), done on the host: the value rounding
-//! of an f16 or bf16 operand, and the int8 activation quantizers bit for bit. Plan 23 S3's
+//! of an f16 or bf16 operand, and the int8 activation quantizers bit for bit. The
 //! emulated reference applies these per op, and the per-kernel tests hold the GPU's own outputs
 //! to them.
 //!

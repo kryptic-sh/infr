@@ -31,7 +31,7 @@
 //! `core::intrinsics`, and anything in a dependency's source. None exists in the tree today;
 //! review has to catch them.
 //!
-//! **No exceptions.** Every call site moved to `infr_core::math` in slice S2 of the plan, and
+//! **No exceptions.** Every call site uses `infr_core::math`, and
 //! there is no allowlist or marker: a platform call anywhere in production code outside the
 //! math module fails the scan. A new use needs a function in `infr_core::math` instead.
 

@@ -510,13 +510,13 @@ impl VulkanBackend {
         }
         // KV cache (issue #74): these buffers carry `own_addr`. Most kernels that store, read or
         // dequantize KV go by it, binding the buffer only for barrier tracking; the TurboQuant
-        // pair, the f16-to-f16 copy and builds with no `_bda` twin (`attn_kv_sinks`) go by the
-        // binding. Unlike `Weights`, this is deliberately NOT an arena sub-allocation:
-        // each `kbufs[l]`/`vbufs[l]` (and its fork/checkpoint/MTP-draft twins) stays its OWN
-        // buffer object via the ordinary `make_buf_ex` path — the per-layer/per-side structure is
-        // unchanged, it just gains `SHADER_DEVICE_ADDRESS` usage + an `own_addr`.
-        // Smallest blast radius: only KV buffers get an address, not every `Activations`
-        // scratch/partial/logits allocation in the engine.
+        // pair, the f16-to-f16 copy, the coopmat flash prefill unless `attn_flash.kv_bda` is set
+        // and builds with no `_bda` twin (`attn_kv_sinks`) go by the binding. Unlike `Weights`,
+        // this is deliberately NOT an arena sub-allocation: each `kbufs[l]`/`vbufs[l]` (and its
+        // fork/checkpoint/MTP-draft twins) stays its OWN buffer object via the ordinary
+        // `make_buf_ex` path — the per-layer/per-side structure is unchanged, it just gains
+        // `SHADER_DEVICE_ADDRESS` usage + an `own_addr`. Smallest blast radius: only KV buffers get
+        // an address, not every `Activations` scratch/partial/logits allocation in the engine.
         //
         // Every KV buffer also gets its own DEDICATED `VkDeviceMemory`, whatever its size. A pooled
         // one could open a whole pool block that neither the context fit nor the VRAM

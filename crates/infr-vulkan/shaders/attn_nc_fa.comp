@@ -263,8 +263,8 @@ void main() {
     float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
     // Ring row capacity (attn_partial's RROW): position j lives at cache row j % rcap. Identity
     // on a full-context cache (every live j < kv_len <= rcap).
-    uint rcap = (pc.cap > 0u) ? pc.cap / (pc.nkv * hd) : 0u;
-#define RROW(j) ((rcap > 0u) ? ((j) % rcap) : (j))
+#include "attn_ring.glsl"
+    uint rcap = ATTN_RING_CAP(hd);
 
     if (li < BM) {
         mrow[li] = -1e30;

@@ -58,7 +58,9 @@ pub fn populate_snapshot(
     fetch_all(target, shards, jobs, progress)?;
     fetch_companions(target, siblings, progress);
     write_text_atomic(&target.repo_dir.join("refs").join("main"), target.commit)?;
-    Ok(snap.join(&shards[0]))
+    // The pull passes what `shard_set` returned, which is never empty.
+    let first = shards.first().expect("`shard_set` returns no empty set");
+    Ok(snap.join(first))
 }
 
 /// Download one file (or reuse its content-addressed blob) into the `target`'s snapshot as a

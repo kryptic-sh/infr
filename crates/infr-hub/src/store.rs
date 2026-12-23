@@ -152,7 +152,8 @@ impl Store {
             // back the canonical first shard (what a GGUF loader opens), matching the download path.
             let set = shard_set(&chosen);
             if set.iter().all(|f| snap.join(f).exists()) {
-                return Some(snap.join(&set[0]));
+                let first = set.first().expect("`shard_set` returns no empty set");
+                return Some(snap.join(first));
             }
         }
         None

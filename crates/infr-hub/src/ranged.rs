@@ -132,7 +132,7 @@ pub fn run(
     pb.suspend(|| {
         debug!(
             "{label}: {} of {} chunks left, {conns} connection(s)",
-            job.plan.lock().unwrap().remaining(),
+            job.plan.lock().expect(PLAN_LOCK).remaining(),
             job.chunks
         )
     });
@@ -233,6 +233,11 @@ fn reconcile(
     Ok(plan)
 }
 
+/// Why locking [`Job::plan`] cannot fail: it is never poisoned, since nothing run under it panics.
+/// That is [`Plan::remaining`], [`Plan::is_done`] and [`Plan::mark_done`] with a cell inside the
+/// grid, and [`parts::save`], which returns its errors.
+const PLAN_LOCK: &str = "no holder of the plan lock panics";
+
 /// Everything the chunk workers share. Immutable but for the plan (behind its lock), the claim
 /// cursor and the first error.
 struct Job<'a> {
@@ -332,7 +337,7 @@ fn worker<'s>(scope: &'s std::thread::Scope<'s, '_>, job: &'s Job<'s>, budget: &
         if i >= job.chunks {
             return;
         }
-        if job.plan.lock().unwrap().is_done(i) {
+        if job.plan.lock().expect(PLAN_LOCK).is_done(i) {
             continue; // landed in an earlier run
         }
         grow(scope, job, budget);
@@ -340,7 +345,7 @@ fn worker<'s>(scope: &'s std::thread::Scope<'s, '_>, job: &'s Job<'s>, budget: &
             Ok(next) => claimed = next,
             Err(e) => {
                 job.stop.store(true, Ordering::Relaxed);
-                let mut slot = job.err.lock().unwrap();
+                let mut slot = job.err.lock().expect("no holder of the error slot panics");
                 if slot.is_none() {
                     *slot = Some(e); // first failure wins; the rest are consequences of `stop`
                 }
@@ -363,7 +368,7 @@ fn span_end(job: &Job, i: usize) -> usize {
     if job.workers.load(Ordering::Acquire) > 1 {
         return i;
     }
-    let plan = job.plan.lock().unwrap();
+    let plan = job.plan.lock().expect(PLAN_LOCK);
     (i + 1..job.chunks)
         .take_while(|c| !plan.is_done(*c))
         .last()
@@ -647,7 +652,7 @@ fn read_cell(
     job.file
         .sync_data()
         .map_err(|e| Permanent(RangedError::Fatal(Error::from(e))))?;
-    let mut plan = job.plan.lock().unwrap();
+    let mut plan = job.plan.lock().expect(PLAN_LOCK);
     plan.mark_done(cell);
     parts::save(job.tmp, &plan).map_err(|e| Permanent(RangedError::Fatal(e)))?;
     Ok(())

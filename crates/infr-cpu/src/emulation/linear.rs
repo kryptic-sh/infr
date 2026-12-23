@@ -187,10 +187,15 @@ pub(crate) fn corr_rows(
 /// (`infr_gguf::dequant::expand_factored`'s `dmin·m`).
 fn block_mins(dt: DType, wrow: &[u8], in_f: usize) -> Vec<f32> {
     let (qpb, bpb) = infr_core::decode_spec::block_layout(dt);
+    assert!(
+        in_f.is_multiple_of(qpb) && wrow.len() == in_f / qpb * bpb,
+        "a {dt:?} row of {in_f} elements is whole blocks of {bpb} bytes, not {} bytes",
+        wrow.len()
+    );
     let mut codes = vec![0u8; qpb];
     let mut scm = vec![0i16; qpb / 16 * 2];
     let mut mins = Vec::with_capacity(in_f / emulate::BLOCK);
-    for blk in wrow.chunks(bpb).take(in_f / qpb) {
+    for blk in wrow.chunks_exact(bpb) {
         let [_, dmin] = infr_gguf::dequant::factor_block(dt, blk, &mut codes, &mut scm);
         let dmin = dmin.to_f32();
         for pair in scm.chunks(4) {

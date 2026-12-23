@@ -107,7 +107,7 @@ pub(super) struct MoeMmqHi {
 
 /// Whether the batched expert GEMM of `dtype` has a build reading the outlier quantizer's
 /// remainders ([`Recorder::matmul_mmq_experts_with`]).
-pub(crate) fn moe_mmq_hi_ok(dtype: infr_core::DType) -> bool {
+pub fn moe_mmq_hi_ok(dtype: infr_core::DType) -> bool {
     moe_mmq_desc(dtype).is_some_and(|d| d.xp_hi.is_some())
 }
 

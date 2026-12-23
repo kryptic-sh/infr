@@ -8,7 +8,7 @@ use super::*;
 // workgroup count a dispatch site computes. Thread-scoped like `TEST_BDA_CHUNK_SIZES`, and off
 // (`None`) until a test opens a capture. Compiled only under `cfg(test)`.
 #[cfg(test)]
-pub(crate) type TestGrids = Vec<(&'static str, [u32; 3])>;
+pub type TestGrids = Vec<(&'static str, [u32; 3])>;
 
 #[cfg(test)]
 thread_local! {
@@ -17,7 +17,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn note_test_grid(kernel: &'static str, grid: [u32; 3]) {
+pub fn note_test_grid(kernel: &'static str, grid: [u32; 3]) {
     TEST_GRIDS.with(|g| {
         if let Some(v) = g.borrow_mut().as_mut() {
             v.push((kernel, grid));
@@ -27,7 +27,7 @@ pub(crate) fn note_test_grid(kernel: &'static str, grid: [u32; 3]) {
 
 /// Run `f` and return what it returned with every grid it dispatched on this thread, in order.
 #[cfg(test)]
-pub(crate) fn capture_test_grids<R>(f: impl FnOnce() -> R) -> (R, TestGrids) {
+pub fn capture_test_grids<R>(f: impl FnOnce() -> R) -> (R, TestGrids) {
     let prev = TEST_GRIDS.with(|g| g.replace(Some(Vec::new())));
     let r = f();
     let grids = TEST_GRIDS.with(|g| g.replace(prev)).unwrap_or_default();

@@ -174,7 +174,7 @@ pub(super) fn mmv_o4(vk: &infr_core::config::VulkanCfg, in_f: usize, o4: MmvO4) 
 /// `mmv_mrow.o4_all_widths` tuning parameters (the latter on by default on an integrated GPU),
 /// and whether its Q4_K builds take their packed-metadata twin (`mmv_mrow.q4k_packed_meta`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MmvO4 {
+pub struct MmvO4 {
     /// Below this input width.
     pub max_in_f: usize,
     /// At every width.
@@ -200,7 +200,7 @@ impl MmvO4 {
 /// such build exists, so a tier gate that asks this before choosing the kernel can never pick a
 /// variant the recorder would then fail to find — the variant tables are sparse (the residual
 /// builds exist only at `m4`, none at all for some dtypes, and rows past 8 have no residual twin).
-pub(crate) fn mmv_mrow_variant(
+pub fn mmv_mrow_variant(
     vk: &infr_core::config::VulkanCfg,
     dtype: infr_core::DType,
     rows: usize,
@@ -234,7 +234,7 @@ pub(crate) fn mmv_mrow_variant(
 /// four-output build sums each output over 16 lanes and the two-output one, the 16-row builds
 /// among them, over 64; Q6_K scales its two halves before the accumulate. `None` for the formats
 /// not modelled. The precision table states the same orders per stem, read from the shader.
-pub(crate) fn mmv_mrow_order(dtype: infr_core::DType, outs: u32) -> Option<(Int8Order, bool)> {
+pub fn mmv_mrow_order(dtype: infr_core::DType, outs: u32) -> Option<(Int8Order, bool)> {
     use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q4_0, Q5_0, Q6K, Q8_0};
     let (term, min) = match dtype {
         Q4_0 | Q5_0 | Q8_0 | Q2_0 | Pq2_0 => (Term::ScaledThenMinusMin, false),
@@ -248,7 +248,7 @@ pub(crate) fn mmv_mrow_order(dtype: infr_core::DType, outs: u32) -> Option<(Int8
 
 /// What the recorder declares beside the precision of a [`mmv_mrow_variant`] build on a device
 /// with `reading`: [`mmv_mrow_order`] with the form the device computes its term in.
-pub(crate) fn mmv_mrow_declared(
+pub fn mmv_mrow_declared(
     reading: &Int8Reading,
     dtype: infr_core::DType,
     outs: u32,
@@ -260,7 +260,7 @@ pub(crate) fn mmv_mrow_declared(
 /// The FUSE_QUANT (`mmv_mw.fuse_quant`) twin of [`mmv_mrow_variant`] for a single decode row —
 /// the build [`Recorder::linear_mmv_mrow_fuseq`] dispatches. Only a few dtypes have one; `None`
 /// sends the caller to the separate-`quant_q8` route.
-pub(crate) fn mmv_mrow_fuseq_variant(
+pub fn mmv_mrow_fuseq_variant(
     vk: &infr_core::config::VulkanCfg,
     dtype: infr_core::DType,
     in_f: usize,
@@ -295,12 +295,7 @@ pub(super) fn gemm_proj_kernel(t: &crate::tuning::Tuning, m: usize, n: usize) ->
 /// compute units: `gemv_kq_fma.rows` when it names 4 or 8, else the heuristic. A workgroup runs
 /// `nr/4 * in_f/256` items over 8 slots; 8 rows only when that fills the last pass clearly better
 /// than 4 and still leaves `gemv_kq_fma.min_wg_per_cu` workgroups per compute unit.
-pub(crate) fn kq_fma_gemv_rows(
-    t: &crate::tuning::Tuning,
-    cu: usize,
-    in_f: usize,
-    out_f: usize,
-) -> usize {
+pub fn kq_fma_gemv_rows(t: &crate::tuning::Tuning, cu: usize, in_f: usize, out_f: usize) -> usize {
     if matches!(t.gemv_kq_fma_rows, 4 | 8) {
         return t.gemv_kq_fma_rows;
     }

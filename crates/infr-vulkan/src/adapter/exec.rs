@@ -83,7 +83,7 @@ fn replays(be_: &VulkanBackend, plan: &VkDecodePlan) -> bool {
 /// `Backend::decode_replay_ready`: the decision [`execute`] will make for `plan`, read off the
 /// compiled plan so the caller need not mirror it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn decode_replay_ready(be_: &VulkanBackend, plan: &dyn Plan) -> bool {
+pub fn decode_replay_ready(be_: &VulkanBackend, plan: &dyn Plan) -> bool {
     plan.as_any()
         .downcast_ref::<VkDecodePlan>()
         .is_some_and(|plan| replays(be_, plan))
@@ -120,7 +120,7 @@ fn refuse_replay_only(be_: &VulkanBackend, plan: &VkDecodePlan) -> Result<()> {
 /// One forward of `plan`, recorded or replayed: [`execute_plan`], counted in the precision log
 /// whichever it was, so the log numbers each forward of a graph as the runner ran it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
+pub fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
     let plan = plan
         .as_any()
         .downcast_ref::<VkDecodePlan>()
@@ -230,7 +230,7 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
 /// plan can't chain (ineligible graph, host-pos fallback, no device sampler, or n out of the
 /// ring's range) — the caller falls back to per-token `execute`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn execute_chain(
+pub fn execute_chain(
     be_: &VulkanBackend,
     plan: &dyn Plan,
     bindings: &Bindings,

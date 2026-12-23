@@ -51,7 +51,7 @@ const PLATEAU_SPAN: f64 = 4.0;
 
 /// One size of the sweep and the rate it read at.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Point {
+pub struct Point {
     pub bytes: u64,
     /// GB/s (10^9 bytes a second).
     pub gbs: f64,
@@ -59,7 +59,7 @@ pub(crate) struct Point {
 
 /// Where the read rate falls from the last cache level's to the memory's.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Knee {
+pub struct Knee {
     /// The effective cache size: where the rate crosses halfway between the two levels, in bytes.
     pub bytes: u64,
     /// The last cache level's rate, GB/s.
@@ -93,7 +93,7 @@ fn sweep_caps_from(heap: u64, available: u64, max_storage: u64, max_alloc: u64) 
 
 /// A finished sweep.
 #[derive(Clone, Debug)]
-pub(crate) struct Sweep {
+pub struct Sweep {
     /// Every size read, smallest first.
     pub points: Vec<Point>,
     /// `None` when the rates show no drop to a memory plateau inside the sweep.
@@ -167,7 +167,7 @@ fn mib(bytes: u64) -> String {
 /// Infinity Cache) does not count. The knee is where the rate crosses halfway between the two,
 /// interpolated on a log scale of size: halfway is robust to noise on both plateaus, and on a
 /// sharp drop it lands within one step of the capacity.
-pub(crate) fn knee(points: &[Point]) -> Option<Knee> {
+pub fn knee(points: &[Point]) -> Option<Knee> {
     let n = points.len();
     if n < TAIL_POINTS + 2 {
         return None;

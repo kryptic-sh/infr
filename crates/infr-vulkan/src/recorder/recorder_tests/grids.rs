@@ -21,10 +21,7 @@ fn vkb_refuses_a_sub_tensor_past_the_storage_range() {
     };
     assert_eq!(bind_at(4096).expect("a range within the limit binds"), 4096);
     let err = bind_at(1024).expect_err("a range past the limit must be refused");
-    let msg = err
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .unwrap_or_default();
+    let msg = err.downcast_ref::<String>().map_or_default(String::as_str);
     assert!(msg.contains("maxStorageBufferRange (1024)"), "{msg}");
 }
 

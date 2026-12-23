@@ -25,7 +25,7 @@ struct Decode {
 }
 
 impl Decode {
-    fn new(be_: &VulkanBackend) -> Decode {
+    fn new(be_: &VulkanBackend) -> Self {
         be_.record_precision();
         be_.op_phase(Phase::Decode);
         let graph = rope_attention(HEADS, 1, HD, ROWS);
@@ -61,7 +61,7 @@ impl Decode {
                 buf(&[0; HEADS * HD * 4], BufferUsage::Activations),
             ),
         ];
-        Decode {
+        Self {
             plan,
             graph,
             buffers,

@@ -320,7 +320,7 @@ impl<'a> Recorder<'a> {
         let rows_field = if batched {
             rows as u32
         } else {
-            canvas_lo.map(|lo| lo as u32 + 1).unwrap_or(0)
+            canvas_lo.map_or(0, |lo| lo as u32 + 1)
         };
         p1[40..44].copy_from_slice(&rows_field.to_ne_bytes());
         if let Some((k_addr, v_addr)) = kv_addr {

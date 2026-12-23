@@ -197,7 +197,7 @@ pub(crate) fn gen_shared_limits(out: &str) {
     let mut rs = header.to_string();
     for (name, limit, suffix) in limits {
         glsl += &format!("#define {name} {limit}{suffix}\n");
-        rs += &format!("pub(crate) const {name}: usize = {limit};\n");
+        rs += &format!("pub const {name}: usize = {limit};\n");
     }
     std::fs::write(format!("{out}/shared_limits.glsl"), glsl).expect("write shared_limits.glsl");
     std::fs::write(format!("{out}/shared_limits.rs"), rs).expect("write shared_limits.rs");

@@ -10,7 +10,7 @@ use super::*;
 /// dispatch, so a recorder that times none (every one on a fast device at its usual batch)
 /// creates nothing.
 #[derive(Default)]
-pub(crate) struct WatchStamps {
+pub struct WatchStamps {
     pool: vk::QueryPool,
     covered: Vec<Watched>,
 }

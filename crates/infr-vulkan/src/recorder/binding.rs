@@ -5,7 +5,7 @@ use super::*;
 
 /// A storage-buffer descriptor offset that is a multiple of this is valid on any device: it is the
 /// Vulkan spec's largest `minStorageBufferOffsetAlignment`.
-pub(crate) const STORAGE_OFFSET_ALIGN: usize = 256;
+pub const STORAGE_OFFSET_ALIGN: usize = 256;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {

@@ -6,7 +6,7 @@ use super::*;
 /// One resubmittable command buffer of a [`RecordedCmd`] (from [`Recorder::end_segment`]). Owns
 /// its command buffer + descriptor pools (whose sets bind the persistent decode buffers); a
 /// `RecordedCmd` frees them all on drop after the GPU drains.
-pub(crate) struct RecordedSegment {
+pub struct RecordedSegment {
     pub(super) cmd: vk::CommandBuffer,
     pub(super) pools: Vec<vk::DescriptorPool>,
     /// Dispatches recorded into this one segment, and its first and last kernel.

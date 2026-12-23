@@ -45,7 +45,7 @@ pub(super) fn embed_gather_folds(
 /// and [`check_bda_chunk_cap`] refuses a cap too small to split any breaching dense weight at
 /// model load. A weight that reaches a cap is split into output-row chunks in the dense GEMV; the
 /// embedding gather folds rows into the 64-bit base instead (`embed_gather_folds`).
-pub(crate) fn bda_chunk_caps(vk: &infr_core::config::VulkanCfg) -> (u64, u64) {
+pub fn bda_chunk_caps(vk: &infr_core::config::VulkanCfg) -> (u64, u64) {
     (
         vk.bda_chunk_elems.unwrap_or(BDA_CHUNK_UNIT_MAX),
         vk.bda_chunk_bytes.unwrap_or(BDA_CHUNK_UNIT_MAX),
@@ -156,7 +156,7 @@ pub fn check_bda_chunk_cap(
 /// verify or an all-position-logits request on a big-vocab model — must fail LOUDLY rather than
 /// wrap. The adapter guards the GEMM dispatch with this. (Decode m=1 and the per-row GEMV ARE
 /// chunk-covered — see [`Recorder::dispatch_gemv_chunked`].)
-pub(crate) fn bda_weight_breaches(
+pub fn bda_weight_breaches(
     dtype: infr_core::DType,
     in_f: usize,
     out_f: usize,

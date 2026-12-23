@@ -8,19 +8,19 @@ use super::*;
 /// dispatch with a larger chunk COUNT is an OOB shared-memory write. This is the device fact the
 /// shared [`infr_core::tier::cap_chunk_count`] / [`infr_core::tier::baked_chunk`] policy is
 /// parameterized by.
-pub(crate) const ATTN_MAX_CHUNKS: usize = crate::recorder::ATTN_MAX_CHUNKS;
+pub const ATTN_MAX_CHUNKS: usize = crate::recorder::ATTN_MAX_CHUNKS;
 
 /// `attn_partial.comp` stages one chunk's scores in `shared float sc[ATTN_PARTIAL_MAX_CHUNK]`, so a
 /// chunk of more keys is an OOB shared-memory write. Every chunk size the adapter hands that kernel
 /// is capped here first (the count then rises to cover the span); a span past
 /// `ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS` keys fits neither cap and does not take the split-K
 /// kernel.
-pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = crate::recorder::ATTN_PARTIAL_MAX_CHUNK;
+pub const ATTN_PARTIAL_MAX_CHUNK: usize = crate::recorder::ATTN_PARTIAL_MAX_CHUNK;
 
 /// The rows-batched split-K tier (`attn_partial_mrows_c256`) stages its chunk scores in a shared
 /// array sized by its `-DSC_MAX` build define (`build/shaders/attn.rs`): its fixed chunk, and its
 /// bound.
-pub(crate) const ATTN_MROWS_CHUNK: usize = crate::recorder::ATTN_MROWS_CHUNK;
+pub const ATTN_MROWS_CHUNK: usize = crate::recorder::ATTN_MROWS_CHUNK;
 
 /// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat flash
 /// prefill: [`small_m_deep_covers`] with the coopmat floor `attn_flash.min_head_rows`. The rest of
@@ -295,7 +295,7 @@ pub(super) fn nc_fa_admits(
 /// bound, measured on the RX 7900 XTX under RADV on Qwen3-1.7B Q4_K_M at d=32000: pp8 180.6 ->
 /// 286.1 t/s, pp4 159 -> 300.2, pp16 202 -> 352.8, with decode (its own floor) and shallow prefill
 /// unchanged (`B-SHORT-TURN-DEPTH`).
-pub(crate) const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::AttnSplitCfg {
+pub const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::AttnSplitCfg {
     target_chunks: 32,
     min_chunk: 64,
     max_chunk: ATTN_PARTIAL_MAX_CHUNK,
@@ -596,7 +596,7 @@ pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// one. Ordinary prefill's int8 win for Q3_K is therefore safe to ship on by default; Q3_K was
 /// later promoted to `true` on `mmv_mw.decode_int8` as well after re-measurement on the unified
 /// `native_mmv_mrow` kernel.
-pub(crate) fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
+pub fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
         Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
     };

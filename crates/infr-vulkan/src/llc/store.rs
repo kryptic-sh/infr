@@ -14,7 +14,7 @@ const STORE_MAGIC: [u8; 8] = *b"INFRLLC1";
 /// The store's file for a device: one per PCI vendor and device id, with a hash of the device
 /// name because two cards can share an id (0x744c is the RX 7900 XT and XTX), and the key that
 /// tells them apart cannot be read before the file is found.
-pub(crate) fn store_path(dir: &Path, facts: &DeviceFacts) -> PathBuf {
+pub fn store_path(dir: &Path, facts: &DeviceFacts) -> PathBuf {
     dir.join(format!(
         "vk-llc-{:08x}-{:08x}-{:016x}.bin",
         facts.vendor_id,
@@ -56,7 +56,7 @@ fn discard(path: &Path) {
 /// file, or another driver behind the same path). A file that cannot be read, or whose payload
 /// is not a positive figure, is removed, so a damaged one does not make every later process
 /// sweep.
-pub(crate) fn load(dir: &Path, facts: &DeviceFacts) -> Option<u64> {
+pub fn load(dir: &Path, facts: &DeviceFacts) -> Option<u64> {
     let path = store_path(dir, facts);
     let data = std::fs::read(&path).ok()?;
     match unseal(&data, STORE_MAGIC, &store_key(facts)) {
@@ -80,14 +80,14 @@ pub(crate) fn load(dir: &Path, facts: &DeviceFacts) -> Option<u64> {
 }
 
 /// Keep `llc_bytes` for this device and driver under `dir`.
-pub(crate) fn save(dir: &Path, facts: &DeviceFacts, llc_bytes: u64) -> std::io::Result<()> {
+pub fn save(dir: &Path, facts: &DeviceFacts, llc_bytes: u64) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let bytes = seal(STORE_MAGIC, &store_key(facts), &llc_bytes.to_le_bytes())?;
     write_sealed(&store_path(dir, facts), &bytes)
 }
 
 /// The infr cache directory the figure is kept in, `None` when the store is off.
-pub(crate) fn store_dir(cfg: &Config) -> Option<PathBuf> {
+pub fn store_dir(cfg: &Config) -> Option<PathBuf> {
     cfg.kernels
         .vulkan
         .pipeline_cache_disk
@@ -111,7 +111,7 @@ pub(super) mod tests {
             let dir =
                 std::env::temp_dir().join(format!("infr-llc-test-{}-{tag}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            Scratch(dir)
+            Self(dir)
         }
     }
 

@@ -12,7 +12,7 @@ use crate::VulkanBackend;
 
 /// Cached, reusable compute objects for one kernel. All fields are Vulkan handles (Copy).
 #[derive(Clone, Copy)]
-pub(crate) struct ComputeKernel {
+pub struct ComputeKernel {
     /// The cache key passed to [`VulkanBackend::kernel`] — the INFR_PROF_OPS auto-label: every
     /// recorder dispatch stamps its timestamp with this name (no manual stamp calls).
     pub name: &'static str,
@@ -74,7 +74,7 @@ impl ComputeKernel {
 /// Cheap non-cryptographic hash of a kernel's SPIR-V words — only used to catch a `name` reused
 /// with a different shader on a cache hit (see [`ComputeKernel::spv_hash`]). Computed once per
 /// build; the request side is only hashed inside the `debug_assert!`, so release builds skip it.
-pub(crate) fn hash_spv(spv: &[u32]) -> u64 {
+pub fn hash_spv(spv: &[u32]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     spv.hash(&mut h);
@@ -89,7 +89,7 @@ pub(crate) fn hash_spv(spv: &[u32]) -> u64 {
 /// pipeline for an unsupported coopmat config is exactly the case being probed for).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn try_make_compute_kernel(
+pub fn try_make_compute_kernel(
     device: &ash::Device,
     pcache: vk::PipelineCache,
     name: &'static str,
@@ -272,7 +272,7 @@ fn pipeline_error(name: &str, e: vk::Result) -> infr_core::error::Error {
 /// Create one compute pipeline of `shader` under `layout`: specialized with `constants`
 /// (`(constant_id, value)`, [`Shape::constants`]), the subgroup `pin`, and `flags`. Shared by a
 /// kernel's own pipeline and its `DISPATCH_BASE` twin, so the two can only differ by `flags`.
-pub(crate) fn create_pipeline(
+pub fn create_pipeline(
     device: &ash::Device,
     pcache: vk::PipelineCache,
     shader: vk::ShaderModule,
@@ -331,7 +331,7 @@ pub(crate) fn create_pipeline(
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
+pub fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
     unsafe {
         device.destroy_descriptor_pool(k.desc_pool, None);
         device.destroy_pipeline(k.pipeline, None);

@@ -34,11 +34,11 @@ use crate::tuning::resolve::TuningFile;
 use crate::tuning::{DeviceFacts, TuningReport};
 use crate::VulkanBackend;
 
-pub(crate) use store::store_dir;
+pub use store::store_dir;
 use store::{load, save, store_path};
 
 /// The tuning parameter this module settles.
-pub(crate) const KEY: &str = "device.llc_bytes";
+pub const KEY: &str = "device.llc_bytes";
 
 /// `device.llc_bytes` and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,7 +100,7 @@ fn settle(
 /// read once for the whole listing ([`crate::tuning::resolve::read_tuning_file`]), whose own
 /// warnings the listing gives once ([`crate::tuning::resolve::check_file`]) rather than once per
 /// device.
-pub(crate) fn listed(
+pub fn listed(
     facts: &DeviceFacts,
     cfg: &Config,
     file: &std::result::Result<Option<TuningFile>, String>,

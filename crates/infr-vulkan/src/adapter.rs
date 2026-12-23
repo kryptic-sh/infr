@@ -32,12 +32,12 @@ mod replay;
 mod tests;
 
 use choose::*;
-pub(crate) use choose::{
+pub use choose::{
     mrow_int8_prefill_dtypes, ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK, ATTN_PARTIAL_MAX_CHUNK, ATTN_SPLIT,
 };
 #[cfg(test)]
 use exec::*;
-pub(crate) use exec::{decode_replay_ready, execute, execute_chain};
+pub use exec::{decode_replay_ready, execute, execute_chain};
 use linear_route::*;
 #[cfg(test)]
 use lower::attention::ATTN_KV_MAX_HD;
@@ -55,7 +55,7 @@ use replay::*;
 /// eligible single-token decode graph, a lazily-built record-once replay (see [`DecodeReplay`]). An
 /// ineligible graph (prefill batch, gemma/E2B/MoE/qwen35 decode, …) re-records every `execute` — the
 /// unchanged static path.
-pub(crate) struct VkDecodePlan {
+pub struct VkDecodePlan {
     pub graph: Graph,
     /// True iff the graph is a qwen3-style decode the params-driven `_dyn` kernels can replay (see
     /// [`decode_eligible`]). Computed once at compile time.
@@ -68,7 +68,7 @@ pub(crate) struct VkDecodePlan {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VkDecodePlan {
     fn boxed(be_: &VulkanBackend, graph: &Graph) -> Box<dyn Plan> {
-        Box::new(VkDecodePlan {
+        Box::new(Self {
             graph: graph.clone(),
             eligible: decode_eligible(be_, graph),
             replay: Mutex::new(None),
@@ -139,14 +139,14 @@ fn is_forward(graph: &Graph) -> bool {
 }
 
 /// [`is_forward`] of a compiled plan's graph; a plan of another backend counts as a forward.
-pub(crate) fn plan_is_forward(plan: &dyn Plan) -> bool {
+pub fn plan_is_forward(plan: &dyn Plan) -> bool {
     plan.as_any()
         .downcast_ref::<VkDecodePlan>()
         .is_none_or(|p| is_forward(&p.graph))
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
+pub fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
     infr_core::graph::check_norm_weights_f32(graph)
         .map_err(|e| be(format!("vulkan adapter: {e}")))?;
     exl3_linear::check_rotated(graph)?;

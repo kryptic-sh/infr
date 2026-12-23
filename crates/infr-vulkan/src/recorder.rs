@@ -71,50 +71,50 @@ mod tests;
 mod work_cut;
 use work_cut::{account_work, WatchStamps};
 
-pub(crate) use bda_chunk::bda_weight_breaches;
+pub use bda_chunk::bda_weight_breaches;
 pub use bda_chunk::check_bda_chunk_cap;
 use bda_chunk::{bda_chunk_caps, bda_gemv_needs_chunk, embed_gather_folds};
 #[cfg(test)]
 use bda_chunk::{
     bda_out_f_chunks, with_bda_chunk_caps, OutRowChunk, BDA_CHUNK_ROW_ALIGN, BDA_CHUNK_UNIT_MAX,
 };
-pub(crate) use binding::STORAGE_OFFSET_ALIGN;
+pub use binding::STORAGE_OFFSET_ALIGN;
 #[cfg(test)]
-pub(crate) use checks::ATTN_SPLIT_MAX_HD;
+pub use checks::ATTN_SPLIT_MAX_HD;
 use checks::{
     assert_mrow_rows, assert_native_k, assert_residual_rows, assert_shared_limit,
     assert_split_limits, expert_grid_x, nc_gemm_groups,
 };
-pub(crate) use checks::{
+pub use checks::{
     kq_fma_grid_x, row_chunks, ATTN_FLASH_MAX_HD, ATTN_KV_MAX_HD, ATTN_MAX_CHUNKS,
     ATTN_MROWS_CHUNK, ATTN_MROWS_MAX_HD, ATTN_PARTIAL_MAX_CHUNK, DN_MAX_KD, F32_MO_MAX_TPO_LOG2,
     GEMV_MROW_ROWS, MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK, MMV_MROW_M16_ROWS, MMV_MROW_M4_ROWS,
     MMV_MROW_ROWS, QK_NORM_ROPE_MAX_HD, SAMPLE_KMAX,
 };
 #[cfg(test)]
-pub(crate) use dispatch::{capture_test_grids, note_test_grid, TestGrids};
+pub use dispatch::{capture_test_grids, note_test_grid, TestGrids};
 use pending::account_segment;
 pub use pending::PendingSegment;
 pub use recorded::RecordedCmd;
-pub(crate) use recorded::RecordedSegment;
+pub use recorded::RecordedSegment;
 use stamps::intern_label;
 
 #[cfg(test)]
 use choose::gemm_proj_warp;
 #[cfg(test)]
-pub(crate) use choose::mmv_mrow_order;
+pub use choose::mmv_mrow_order;
 use choose::{
     f32_mo_tpo_log2, gemm_proj_kernel, gemm_warp_tile_choice, gemm_warp_use_wide_off, kq_warp_math,
     native_id_sg_choice, native_rm_choice, native_sg_choice,
 };
-pub(crate) use choose::{
+pub use choose::{
     kq_fma_gemv_rows, mmv_mrow_declared, mmv_mrow_fuseq_variant, mmv_mrow_variant, MmvO4,
 };
-pub(crate) use choose_expert::moe_mmq_hi_ok;
+pub use choose_expert::moe_mmq_hi_ok;
 use choose_expert::{expert_stride_bytes, moe_mmq_desc, moe_mmq_tile_choice};
-pub(crate) use choose_prefill::{flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on};
+pub use choose_prefill::{flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on};
 #[cfg(test)]
-pub(crate) use choose_prefill::{
+pub use choose_prefill::{
     flash_fold_tile_shared_bytes, flash_kernel_name, flash_own_tile_shared_bytes,
     flash_reg_tile_shared_bytes, flash_routed_build, flash_tile_shared_bytes,
 };
@@ -143,7 +143,7 @@ pub enum FlashStage {
 /// the 30 DeltaNet layers: NCOL=1 → 10.07ms (2048 waves), NCOL=2 → 8.29ms (1024), NCOL=4 → 9.42ms
 /// (512), NCOL=8 → 14.06ms (256, register pressure). NOTE this is NOT a bandwidth-bound kernel: the
 /// 4x traffic cut from NCOL=1→4 bought only ~6%, which is what ruled the bandwidth theory out.
-pub(crate) const DN_SEQ_NCOL: usize = 2;
+pub const DN_SEQ_NCOL: usize = 2;
 
 /// The batched-MoE expert GEMMs' default column tile ([`infr_core::tensor::MOE_EXPERT_GEMM_TILE_N`],
 /// `BN` in the `native_gemm_mmq_*` EXPERT_GRID builds; the wide `_xp128`/`_xp32w` builds double
@@ -152,7 +152,7 @@ pub(crate) const DN_SEQ_NCOL: usize = 2;
 /// [`Recorder::matmul_mmq_experts_paged`] refuse one that is not, and the adapter's batched
 /// `MoeFfn` arms send such a shape to the small-m id-GEMV path instead
 /// ([`infr_core::tensor::moe_expert_gemm_widths_ok`]).
-pub(crate) const MOE_EXPERT_BN: usize = infr_core::tensor::MOE_EXPERT_GEMM_TILE_N;
+pub const MOE_EXPERT_BN: usize = infr_core::tensor::MOE_EXPERT_GEMM_TILE_N;
 
 /// The chunk `hadamard.comp`'s narrow build (`HAD_S`) holds: the widest block it serves.
 const HADAMARD_NARROW_BLOCK: usize = 128;
@@ -177,33 +177,33 @@ const MAX_DISPATCH_BINDINGS: usize = 16;
 /// Threads per `rope.comp` workgroup, one per (token, head): a rope grid is this many times fewer
 /// workgroups than the (token, head) pairs it covers. MIRRORS the shader's `local_size_x`;
 /// `rope_wg_matches_shader` fails on a drift.
-pub(crate) const ROPE_WG: usize = 64;
+pub const ROPE_WG: usize = 64;
 
 /// Threads per `attn.comp` workgroup, one per (token, head), as [`ROPE_WG`] is for rope.
 /// MIRRORS the shader's `local_size_x`; `attention_wg_matches_shader` fails on a drift.
-pub(crate) const ATTENTION_WG: usize = 64;
+pub const ATTENTION_WG: usize = 64;
 
 /// Threads per `splitk_reduce.comp` workgroup, one per output element.
 /// MIRRORS the shader's `local_size_x`; `splitk_reduce_wg_matches_shader` fails on a drift.
-pub(crate) const SPLITK_REDUCE_WG: usize = 64;
+pub const SPLITK_REDUCE_WG: usize = 64;
 
 /// Threads per `moe_ep_band_remap.comp` workgroup, one per packed (token, slot) assignment.
 /// MIRRORS the shader's `local_size_x`; `moe_ep_band_remap_wg_matches_shader` fails on a drift.
-pub(crate) const MOE_EP_BAND_REMAP_WG: usize = 64;
+pub const MOE_EP_BAND_REMAP_WG: usize = 64;
 
 /// 32-element blocks `quant_q8.comp` quantizes per workgroup, one subgroup each. MIRRORS the
 /// shader's `QUANT_Q8_BLOCKS_PER_WG`; `quant_q8_blocks_per_wg_matches_shader` fails on a drift.
-pub(crate) const QUANT_Q8_BLOCKS_PER_WG: usize = 8;
+pub const QUANT_Q8_BLOCKS_PER_WG: usize = 8;
 
 /// How far a block's largest activation must stand above every other one for `quant_q8.comp`'s
 /// `-DHI` build to carry it apart (the CPU's `HI_RATIO`, at one outlier per 32-element block).
 /// MIRRORS the shader's `QUANT_Q8_HI_RATIO`; `quant_q8_hi_ratio_matches_shader` fails on a drift.
-pub(crate) const QUANT_Q8_HI_RATIO: f32 = infr_core::emulate::HI_RATIO;
+pub const QUANT_Q8_HI_RATIO: f32 = infr_core::emulate::HI_RATIO;
 
 /// The second code of the two-code activations (`quant_q8.comp`'s `-DLO`) counts in steps of a
 /// block's `dact / QUANT_Q8_LO_DIV`; its consumers scale its term by the reciprocal. MIRRORS the
 /// shaders' `quant_lo.glsl`; `quant_q8_lo_div_matches_shader` fails on a drift.
-pub(crate) const QUANT_Q8_LO_DIV: f32 = infr_core::emulate::LO_DIV;
+pub const QUANT_Q8_LO_DIV: f32 = infr_core::emulate::LO_DIV;
 
 /// Which causal depthwise conv a shared conv dispatch records: qwen35's conv + SiLU
 /// (`Op::Conv1dSilu`) or LFM's gated short convolution (`Op::ShortConv`, the `-DSHORTCONV` builds
@@ -322,7 +322,7 @@ pub struct Recorder<'a> {
 
 /// K/V rows per tile the flash prefill kernels load (their BN): they read K up to `kv_len`
 /// rounded up to this (V past `kv_len` they stage as zeros instead).
-pub(crate) const FLASH_KV_TILE: usize = 64;
+pub const FLASH_KV_TILE: usize = 64;
 
 /// The shared-memory slab the `-DSTAGE` flash builds hold in place of the masked V tiles
 /// (`KVstg[BN*32]` f16).
@@ -335,7 +335,7 @@ const FLASH_SG_SHARED_BYTES: u32 = 4 * 1024 * 4;
 
 /// K/V rows the non-FA prefill pads `kv_len` to (the 8-warp `attn_qk`'s BN). `attn_qk` reads K up
 /// to it; `attn_pv` reads no V row at or past `kv_len`.
-pub(crate) const NONFA_KV_TILE: usize = 256;
+pub const NONFA_KV_TILE: usize = 256;
 // `attn_softmax` overwrites each row's scores with its f16 P chunk by chunk of 256 keys, which is
 // safe only when every row is a whole number of such chunks.
 const _: () = assert!(NONFA_KV_TILE.is_multiple_of(256));

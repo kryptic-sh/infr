@@ -11,16 +11,14 @@ use infr_core::{backend::BufferUsage, error::Result, Backend};
 
 use super::{as_vk_buf, be, VulkanBackend};
 
-pub(crate) use crate::compute_kernel::{
-    destroy_compute_kernel, try_make_compute_kernel, ComputeKernel,
-};
-pub(crate) use crate::subgroup::{subgroup_pin, SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH};
+pub use crate::compute_kernel::{destroy_compute_kernel, try_make_compute_kernel, ComputeKernel};
+pub use crate::subgroup::{subgroup_pin, SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH};
 
 /// What `rope_angle.glsl`'s `rope_sincos` may be off by, absolute, from the sine and cosine of
 /// its f32 angle over the rope domain: [`tests::rope_angle_matches_f64`] derives it and holds the
 /// kernel to it, and the per-kernel harness's rope family bounds the rotary kernels with it.
 #[cfg(test)]
-pub(crate) const ROPE_SINCOS_ABS: f64 = 1.0 / 4_194_304.0;
+pub const ROPE_SINCOS_ABS: f64 = 1.0 / 4_194_304.0;
 
 /// Set-0 descriptor binding for the one-shot eager runners (`run_kernel` and
 /// kernels/gemm.rs's eager/bench GEMMs). A [`ComputeKernel`]'s set layout carries PUSH_DESCRIPTOR_KHR
@@ -29,7 +27,7 @@ pub(crate) const ROPE_SINCOS_ABS: f64 = 1.0 / 4_194_304.0;
 /// pushes the set inside the command buffer in that case and only falls back to a pooled classic
 /// set (allocated up front from the kernel's pool) when the extension, and thus the flag, is
 /// absent. Build with [`VulkanBackend::eager_bind`]; record with [`EagerBind::bind`].
-pub(crate) struct EagerBind {
+pub struct EagerBind {
     /// `Some` iff the device lacks push descriptors (the classic-bind fallback).
     pooled_set: Option<vk::DescriptorSet>,
     /// One STORAGE_BUFFER info per binding 0..n_buf; owned here so the write structs built in
@@ -282,7 +280,7 @@ impl VulkanBackend {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
     use infr_core::backend::Buffer;
     use std::sync::Arc;
@@ -292,7 +290,7 @@ pub(crate) mod tests {
     /// angle divided by `ff[pair]` when given and its sine negated for the backward build, and
     /// lanes `rd..hd` passed through.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn host_rope(
+    pub fn host_rope(
         x: &[f32],
         t: usize,
         nh: usize,

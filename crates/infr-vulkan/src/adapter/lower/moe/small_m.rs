@@ -17,8 +17,8 @@ enum SmB {
 impl SmB {
     fn get<'a>(&'a self, pool: &'a ScratchPool) -> &'a dyn Buffer {
         match self {
-            SmB::Pool(k) => pool[k].as_ref(),
-            SmB::Own(b) => b.as_ref(),
+            Self::Pool(k) => pool[k].as_ref(),
+            Self::Own(b) => b.as_ref(),
         }
     }
 
@@ -26,7 +26,7 @@ impl SmB {
     /// buffer. Pooled buffers are owned by `pool` (drained into `transient` at the end of the loop),
     /// so `Pool` is a no-op here.
     fn into_transient(self, transient: &mut Vec<Box<dyn Buffer>>) {
-        if let SmB::Own(b) = self {
+        if let Self::Own(b) = self {
             transient.push(b);
         }
     }

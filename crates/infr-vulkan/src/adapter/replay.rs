@@ -201,8 +201,7 @@ fn recorded_streamed_weights(
             .lock()
             .unwrap()
             .as_ref()
-            .map(|sess| streamed_linear_weights(sess, graph, bindings))
-            .unwrap_or_default()
+            .map_or_default(|sess| streamed_linear_weights(sess, graph, bindings))
             .into_iter()
             .collect(),
         None => std::collections::HashSet::new(),

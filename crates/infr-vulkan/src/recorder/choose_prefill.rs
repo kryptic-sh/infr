@@ -5,7 +5,7 @@ use super::*;
 
 /// Shared memory a `bm`-row coopmat flash prefill tile needs: the default builds' bound
 /// ([`crate::FLASH_SHARED_PER_ROW`] a row), or the `-DSTAGE` builds' 908 a row plus their slab.
-pub(crate) fn flash_tile_shared_bytes(bm: u32, staged: bool) -> u32 {
+pub fn flash_tile_shared_bytes(bm: u32, staged: bool) -> u32 {
     if staged {
         908 * bm + FLASH_STAGE_SLAB_BYTES
     } else {
@@ -15,12 +15,12 @@ pub(crate) fn flash_tile_shared_bytes(bm: u32, staged: bool) -> u32 {
 
 /// Shared memory a `bm`-row `attn_flash_own` tile needs ([`crate::FLASH_OWN_SHARED_PER_ROW`] a
 /// row): the loop-carried O accumulators hold no `Os` slab.
-pub(crate) fn flash_own_tile_shared_bytes(bm: u32) -> u32 {
+pub fn flash_own_tile_shared_bytes(bm: u32) -> u32 {
     bm * crate::FLASH_OWN_SHARED_PER_ROW
 }
 
 /// Shared memory a `br`-row register-O flash tile (`attn_flash_reg`) needs.
-pub(crate) fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
+pub fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
     br * crate::FLASH_REG_SHARED_PER_ROW
 }
 
@@ -29,7 +29,7 @@ pub(crate) fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
 /// where the 64-row tile fits, the rows fill it and `attn_flash.force_bm32` is off, else 32 (with
 /// no check that 32 fits: docs/backlog.md B-FLASH-STAGE-32K). `row_own` is the `attn_flash_own`
 /// build's smaller tile (no `Os` slab, and the only unfolded family with a 16-row build).
-pub(crate) fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -> u32 {
+pub fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -> u32 {
     if row_own && n <= 16 {
         return 16;
     }
@@ -48,7 +48,7 @@ pub(crate) fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -
 /// Shared memory a `bm`-row GQA-folded `attn_flash_own` tile needs
 /// ([`crate::FLASH_OWN_FOLD_SHARED_PER_ROW`] a row): identical to the unfolded accumulator-O
 /// build because Q is staged through `Ps` in `BN`-column passes before the KV loop.
-pub(crate) fn flash_fold_tile_shared_bytes(bm: u32) -> u32 {
+pub fn flash_fold_tile_shared_bytes(bm: u32) -> u32 {
     bm * crate::FLASH_OWN_FOLD_SHARED_PER_ROW
 }
 
@@ -64,7 +64,7 @@ pub(crate) fn flash_fold_tile_shared_bytes(bm: u32) -> u32 {
 /// 32 and 8+ folded rows take the 32- and 16-row builds when they fit shared memory. The split
 /// count comes from [`crate::tuning::AttnSplit::fold_count`], because the fold shrinks the plain
 /// grid to one workgroup a (query tile, KV head).
-pub(crate) fn flash_fold_plan(
+pub fn flash_fold_plan(
     tuning: &crate::tuning::Tuning,
     shared: u32,
     compute_units: u32,
@@ -130,14 +130,14 @@ pub(super) fn flash_kernel(
 
 /// The name [`flash_kernel`] gives the plain build `plain`.
 #[cfg(test)]
-pub(crate) fn flash_kernel_name(t: &crate::tuning::Tuning, plain: &'static str) -> &'static str {
+pub fn flash_kernel_name(t: &crate::tuning::Tuning, plain: &'static str) -> &'static str {
     flash_kernel(t, (plain, &[])).0
 }
 
 /// Whether the hd=128 coopmat flash prefill may take the register-tiled warp builds: the tuning
 /// parameter `attn_flash.warp`. The adapter's fold plan (which sizes the partials scratch) and the
 /// recorder's build pick both read it, so the two cannot disagree.
-pub(crate) fn flash_warp_on(t: &crate::tuning::Tuning) -> bool {
+pub fn flash_warp_on(t: &crate::tuning::Tuning) -> bool {
     t.flash_warp
 }
 
@@ -159,12 +159,7 @@ pub(super) fn nonfa_pv_warp(t: &crate::tuning::Tuning, hd: u32) -> bool {
 /// recorder's own tile picks ([`flash_bm`], [`flash_reg_br`]). `intended` names the build on
 /// a 64 KB device; a `_br64` register-O name is a forced tile and kept.
 #[cfg(test)]
-pub(crate) fn flash_routed_build(
-    intended: &str,
-    shared: u32,
-    n: usize,
-    force_bm32: bool,
-) -> String {
+pub fn flash_routed_build(intended: &str, shared: u32, n: usize, force_bm32: bool) -> String {
     if let Some(plain) = intended.strip_suffix("_fa") {
         format!("{}_fa", flash_routed_build(plain, shared, n, force_bm32))
     } else if intended == "attn_flash_sg" {
@@ -194,7 +189,7 @@ pub(crate) fn flash_routed_build(
 
 /// The query-row tile `attention_prefill_flash_reg` takes on a device with `shared` bytes of
 /// shared memory: 128 where it fits, else 64 (with no check that 64 fits).
-pub(crate) fn flash_reg_br(shared: u32) -> u32 {
+pub fn flash_reg_br(shared: u32) -> u32 {
     if shared >= flash_reg_tile_shared_bytes(128) {
         128
     } else {

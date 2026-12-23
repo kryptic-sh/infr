@@ -73,10 +73,7 @@ fn assert_each_refuses(entries: &[Refusal]) {
     for (entry, says, call) in entries {
         let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
             .expect_err(&format!("{entry}: dispatched past `{says}`"));
-        let msg = err
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .unwrap_or_default();
+        let msg = err.downcast_ref::<String>().map_or_default(String::as_str);
         assert!(
             msg.contains(says.as_str()),
             "{entry}: panicked for another reason: {msg}"

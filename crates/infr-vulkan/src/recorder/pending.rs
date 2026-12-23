@@ -25,7 +25,7 @@ pub struct PendingSegment {
     /// Command buffers the same recorder submitted before this one ([`Recorder::rollover`]) and
     /// has not waited for, oldest first: waited before this one, which holds the descriptor pools
     /// they use.
-    pub(super) earlier: Vec<PendingSegment>,
+    pub(super) earlier: Vec<Self>,
     /// Dispatches in every command buffer the same recorder submitted before this one, waited
     /// for or not.
     pub(super) earlier_dispatches: usize,

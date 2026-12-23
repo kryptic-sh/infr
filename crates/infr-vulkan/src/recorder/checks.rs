@@ -44,14 +44,14 @@ pub(super) fn assert_split_limits(kernel: &str, hd: usize, chunk: usize, n_chunk
 
 /// The widest head `attn_partial.comp` takes: its query and V partials are unrolled for this many
 /// dims and no more.
-pub(crate) const ATTN_SPLIT_MAX_HD: usize = 512;
+pub const ATTN_SPLIT_MAX_HD: usize = 512;
 
 /// The widest head `attn_partial_mrows.comp` takes: one vec4 per lane over its 32-lane reduction.
-pub(crate) const ATTN_MROWS_MAX_HD: usize = 128;
+pub const ATTN_MROWS_MAX_HD: usize = 128;
 
 /// The log2 of `native_gemv_f32_mo.comp`'s workgroup size, which its `red[]` holds one slot a
 /// thread of.
-pub(crate) const F32_MO_MAX_TPO_LOG2: usize = 8;
+pub const F32_MO_MAX_TPO_LOG2: usize = 8;
 
 /// Refuse a fused residual on more than one row: the `-DUSE_RES` builds hold one row of it and add
 /// that row to every output row.
@@ -99,7 +99,7 @@ pub(super) fn assert_native_k(kernel: &str, in_f: usize) {
 /// [`Recorder::matmul_mmq_q6k`]): one workgroup per square output tile of the kernels' BM = BN.
 /// Recorded through `Recorder::dispatch_wide`, so a count past the x limit takes the 2-D split
 /// and the shaders rebuild the flat tile index.
-pub(crate) fn nc_gemm_groups(m: usize, n: usize) -> usize {
+pub fn nc_gemm_groups(m: usize, n: usize) -> usize {
     /// The kernels' output tile edge (`native_gemm_mmq*` / `native_gemm_fma.comp`).
     const TILE: usize = 64;
     m.div_ceil(TILE) * (n / TILE)
@@ -127,7 +127,7 @@ pub(super) fn expert_grid_x(
 
 /// The `(first row, row count)` of each chunk of `chunk` rows that `m` rows split into, the last
 /// one the remainder.
-pub(crate) fn row_chunks(m: usize, chunk: usize) -> impl Iterator<Item = (usize, usize)> {
+pub fn row_chunks(m: usize, chunk: usize) -> impl Iterator<Item = (usize, usize)> {
     (0..m)
         .step_by(chunk)
         .map(move |row0| (row0, chunk.min(m - row0)))
@@ -139,7 +139,7 @@ pub(crate) fn row_chunks(m: usize, chunk: usize) -> impl Iterator<Item = (usize,
 /// `Recorder::dispatch`, NOT `dispatch_wide`'s 2-D split: a wider one must be refused rather than
 /// truncated by a driver that enforces the limit. The adapter's plan (`kq_fma_plan`) asks this
 /// first and takes another kernel instead. Same shape as [`expert_grid_x`].
-pub(crate) fn kq_fma_grid_x(
+pub fn kq_fma_grid_x(
     m: usize,
     n: usize,
     bn: usize,

@@ -1,15 +1,15 @@
 //! The subgroup width a pipeline is pinned to, and the wave64 path's constants.
 
 /// `constant_id` of `W64` in `shaders/wave64.glsl`.
-pub(crate) const WAVE64_SPEC_ID: u32 = 1000;
+pub const WAVE64_SPEC_ID: u32 = 1000;
 
 /// The subgroup width the wave64 path pins every pipeline to.
-pub(crate) const WAVE64_WIDTH: u32 = 64;
+pub const WAVE64_WIDTH: u32 = 64;
 
 /// How a pipeline's subgroup is pinned: `requiredSubgroupSize`, and whether it is created with
 /// `REQUIRE_FULL_SUBGROUPS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SubgroupPin {
+pub struct SubgroupPin {
     pub size: u32,
     pub full: bool,
 }
@@ -23,7 +23,7 @@ pub(crate) struct SubgroupPin {
 /// 32-lane halves. A workgroup of at most 32 invocations cannot ask for it; `wave64.glsl` runs such
 /// a workgroup as one subgroup, which `VulkanBackend::new_with` checks once per device
 /// (`caps::check_wave64_layout`).
-pub(crate) fn subgroup_pin(
+pub fn subgroup_pin(
     required_sg: Option<u32>,
     wave64: bool,
     local_size: Option<[u32; 3]>,

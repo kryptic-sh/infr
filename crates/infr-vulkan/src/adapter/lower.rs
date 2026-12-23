@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) mod attention;
+pub(super) mod attention_mla;
 pub(super) mod linear;
 pub(super) mod misc;
 pub(super) mod moe;

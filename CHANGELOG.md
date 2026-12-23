@@ -116,6 +116,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan kernel names in logs and profiles changed for the float GEMV and GEMM
+  shaders**, which now carry the newer family names, op first: `linear_*` is
+  `native_gemv_*` (`linear_f16`, `linear_bf16`, `linear_res` and
+  `linear_f16_noext` are `native_gemv_{f16,bf16}_anyk[_res|_noext]`;
+  `linear_f32r*` and `linear_f32_mo` are `native_gemv_f32*`), `gemm_proj*` is
+  `native_gemm_f16` and `native_gemm_warp_f16`, and the untransposed
+  `matmul_f32`, `gemm_coopmat_tiled` and `gemm_warp` are `native_gemm_ab_f32`,
+  `native_gemm_ab_f16` and `native_gemm_warp_ab_f16`. Tuning parameters, config
+  keys and the shaders' code are unchanged.
 - **Log targets follow the modules the code moved to.** A `tracing` target is
   the module path, so a `RUST_LOG` filter naming a full path may need its new
   one (`infr_server::stats`, `infr::cmd::serve`); a filter on a crate name

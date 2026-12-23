@@ -139,7 +139,7 @@ pub(super) fn probe_support(
     // f16 coopmat: configs with f16 A AND B operands (accumulator/result f16 or f32), reduced
     // to ONE chosen (M,N,K) tile by `select_coopmat_shape`'s preference order: 16x16x16 first
     // (the shape every production coopmat shader is built for — every `coopmat<...,16,16,...>`
-    // declaration across gemm_coopmat*/gemm_warp/native_gemm*/attn_*/deltanet_prep), then
+    // declaration across native_gemm*/attn_*/deltanet_prep), then
     // 8x8x16 (Intel Arc/ANV XMX — ONLY under the `gemm.cm8` tuning parameter, and only the
     // `native_gemm_warp` `_cm8` builds exist at that shape; the pick itself waits for the
     // tuning set, below). Component types alone are NOT sufficient — an Intel A770 (Mesa

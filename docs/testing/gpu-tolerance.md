@@ -558,16 +558,16 @@ other int8 kernel families' forms have not been measured on inputs that round.
 **The data types** (`infr_core::precision::Math`), by the shaders that compute
 in them:
 
-| Tag                 | What computes in it                                                                                                                                                                                                                                                                                |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `F32`               | f32 arithmetic, activations not rounded on the way in: the dequantizing GEMVs (`linear_*`, `native_gemv*`), the fp32 GEMMs (`native_gemm_fma`, `native_gemm_kq_fma`), the scalar attention kernels (`attn_kv`, `attn_partial*`, `attn_decode`, `attn_nc_fa`), `mla`                                |
-| `F16-operand`       | f16 operands, f32 accumulation: the cooperative-matrix GEMMs (`gemm_proj*`, `native_gemm`, `native_gemm_warp`, bf16 weights included, whose operands are f16) and attention tiles (`attn_qk*`, `attn_pv`, `attn_pv_warp`, `attn_flash`, `attn_flash_partial`, `attn_flash_warp`, `attn_flash_reg`) |
-| `BF16-operand`      | bf16 operands, f32 accumulation: the opt-in bf16 cooperative-matrix GEMM (`gemm_bf16cm.enabled`) and native bf16 dot-product decode GEMV (`gemv.bf16_dot`)                                                                                                                                         |
-| `Int8/b32`          | activations quantized in 32-element blocks: `native_mmv*`, `native_gemm_mmq_*`, `native_gemm_dp4a_kq`, `native_gemm_i8cm_*`                                                                                                                                                                        |
-| `Int8/b32-outlier`  | the outlier quantizer's expert GEMMs (`quant_q8.experts_hi`)                                                                                                                                                                                                                                       |
-| `Int8/b32-two-code` | the two-code tiles (`gemm.mmq_lo`)                                                                                                                                                                                                                                                                 |
-| `Int8/row`          | the per-row-scale int8 cooperative-matrix GEMM (`kernels.vulkan.i8_row_scale`)                                                                                                                                                                                                                     |
-| `FP8`               | the opt-in FP8 cooperative-matrix GEMMs (`native_gemm_f8cm_q8_0`, `gemm_f8cm.enabled`)                                                                                                                                                                                                             |
+| Tag                 | What computes in it                                                                                                                                                                                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `F32`               | f32 arithmetic, activations not rounded on the way in: the dequantizing GEMVs (`native_gemv*`), the fp32 GEMMs (`native_gemm_fma`, `native_gemm_kq_fma`), the scalar attention kernels (`attn_kv`, `attn_partial*`, `attn_decode`, `attn_nc_fa`), `mla`                                                  |
+| `F16-operand`       | f16 operands, f32 accumulation: the cooperative-matrix GEMMs (`native_gemm_f16*`, `native_gemm`, `native_gemm_warp`, bf16 weights included, whose operands are f16) and attention tiles (`attn_qk*`, `attn_pv`, `attn_pv_warp`, `attn_flash`, `attn_flash_partial`, `attn_flash_warp`, `attn_flash_reg`) |
+| `BF16-operand`      | bf16 operands, f32 accumulation: the opt-in bf16 cooperative-matrix GEMM (`gemm_bf16cm.enabled`) and native bf16 dot-product decode GEMV (`gemv.bf16_dot`)                                                                                                                                               |
+| `Int8/b32`          | activations quantized in 32-element blocks: `native_mmv*`, `native_gemm_mmq_*`, `native_gemm_dp4a_kq`, `native_gemm_i8cm_*`                                                                                                                                                                              |
+| `Int8/b32-outlier`  | the outlier quantizer's expert GEMMs (`quant_q8.experts_hi`)                                                                                                                                                                                                                                             |
+| `Int8/b32-two-code` | the two-code tiles (`gemm.mmq_lo`)                                                                                                                                                                                                                                                                       |
+| `Int8/row`          | the per-row-scale int8 cooperative-matrix GEMM (`kernels.vulkan.i8_row_scale`)                                                                                                                                                                                                                           |
+| `FP8`               | the opt-in FP8 cooperative-matrix GEMMs (`native_gemm_f8cm_q8_0`, `gemm_f8cm.enabled`)                                                                                                                                                                                                                   |
 
 A weight stored narrower than f32 and widened exactly (a dequantized block, an
 f16 weight) is `F32`. Attention's operands are not all f32 even there: every
@@ -1692,17 +1692,17 @@ and `bonsai2-2b-pq2_0` in `gpu`:
 - By op family, against the emulation, as prefill / decode. A recurrent state is
   listed apart:
 
-  | Unit                                 | Worst block     | Worst tensor    |
-  | ------------------------------------ | --------------- | --------------- |
-  | RoPE (`qk_norm_rope`)                | 3.4e-4 / 2.9e-4 | 9.0e-6 / 6.1e-5 |
-  | DeltaNet, state                      | 5.2e-5 / 5.8e-6 | 2.3e-7 / 1.3e-7 |
-  | DeltaNet, output                     | 3.0e-5 / 4.8e-6 | 2.9e-7 / 3.6e-7 |
-  | attention                            | 8.8e-6 / 5.3e-6 | 1.2e-6 / 2.1e-6 |
-  | prefill LM head (`native_gemm_q2_0`) | 2.2e-6 / -      | 9.3e-7 / -      |
-  | norms, the gated norm included       | 1.0e-6 / 1.5e-6 | 5.0e-7 / 1.5e-6 |
-  | F32-weight Linears (`linear_f32r`)   | 7.2e-7 / 5.4e-7 | 2.9e-7 / 5.4e-7 |
-  | convolution, output                  | 3.8e-7 / 4.4e-7 | 7.9e-8 / 1.1e-7 |
-  | activations                          | 2.5e-7 / 2.8e-7 | 6.4e-8 / 1.4e-7 |
+  | Unit                                   | Worst block     | Worst tensor    |
+  | -------------------------------------- | --------------- | --------------- |
+  | RoPE (`qk_norm_rope`)                  | 3.4e-4 / 2.9e-4 | 9.0e-6 / 6.1e-5 |
+  | DeltaNet, state                        | 5.2e-5 / 5.8e-6 | 2.3e-7 / 1.3e-7 |
+  | DeltaNet, output                       | 3.0e-5 / 4.8e-6 | 2.9e-7 / 3.6e-7 |
+  | attention                              | 8.8e-6 / 5.3e-6 | 1.2e-6 / 2.1e-6 |
+  | prefill LM head (`native_gemm_q2_0`)   | 2.2e-6 / -      | 9.3e-7 / -      |
+  | norms, the gated norm included         | 1.0e-6 / 1.5e-6 | 5.0e-7 / 1.5e-6 |
+  | F32-weight Linears (`native_gemv_f32`) | 7.2e-7 / 5.4e-7 | 2.9e-7 / 5.4e-7 |
+  | convolution, output                    | 3.8e-7 / 4.4e-7 | 7.9e-8 / 1.1e-7 |
+  | activations                            | 2.5e-7 / 2.8e-7 | 6.4e-8 / 1.4e-7 |
 
   No difference in any unit: the int8 Linears, the embedding gather, the
   Hadamard transforms, the strided copies, the residual adds, the KV stores, the
@@ -1725,7 +1725,7 @@ and `bonsai2-2b-pq2_0` in `gpu`:
   | LM head (`native_gemm_q2_0`)                  | 1.7e-6        | 2.2e-6    |
   | `rmsnorm`                                     | 9.5e-7        | 8.0e-7    |
   | gated norm (`rmsnorm_gate`)                   | 3.3e-7        | 3.1e-7    |
-  | F32-weight Linears (`linear_f32r`)            | 3.2e-7        | 7.2e-7    |
+  | F32-weight Linears (`native_gemv_f32`)        | 3.2e-7        | 7.2e-7    |
   | activations (`silu_mul_fused`, `mul_sigmoid`) | 2.0e-7        | 2.5e-7    |
   | convolution                                   | 1.9e-7        | 2.3e-7    |
 
@@ -2148,9 +2148,9 @@ New on this device, ranked (accuracy first):
     (`native_gemm_warp_q4k_*`, `native_gemm_warp_q6k_*`): on `Int8` `gpu` and
     `gpu-ub32` prompt 0 also with Int8/b32 `native_mmv_mrow_q4k_m16` and
     `native_mmv_mrow_q6k_m16`; on the three `gpu-float*` configs, every prompt.
-  - `lfm3-f16` prefill mixes F32 `linear_f16` with F16-operand `gemm_proj` and
-    `native_gemm_warp_f16_sk` on `gpu`, `gpu-ub32` and `gpu-float-static`, every
-    prompt.
+  - `lfm3-f16` prefill mixes F32 `native_gemv_f16_anyk` with F16-operand
+    `native_gemm_f16` and `native_gemm_warp_f16_sk` on `gpu`, `gpu-ub32` and
+    `gpu-float-static`, every prompt.
 - **`NotEmulated`:** `qwen35-0.8b` is refused on every config ("the emulated GPU
   run filed no Linear at Prefill op 2 of graph fe8b76e00a54f0fa: the CPU built
   another graph than the GPU ran"), a graph-shape parity gap like EXL3's. Beyond
@@ -2293,9 +2293,9 @@ New on these devices, ranked (accuracy first):
   there; on the Raphael iGPU, which has no coopmat, it mixes F32 `native_q4k`
   with Int8/b32 `native_gemm_mmq_*_streamed` (and `native_gemm_dp4a_*` once),
   and on prompt 0 also with Int8/b32 `native_mmv_mrow_q4k_m16` and
-  `native_mmv_mrow_q6k_m16`. `lfm3-f16` prefill mixes F32 `linear_f16` with
-  F16-operand `gemm_proj` and `native_gemm_warp_f16_sk` on the XTX only, as on
-  the RX 9060 XT.
+  `native_mmv_mrow_q6k_m16`. `lfm3-f16` prefill mixes F32 `native_gemv_f16_anyk`
+  with F16-operand `native_gemm_f16` and `native_gemm_warp_f16_sk` on the XTX
+  only, as on the RX 9060 XT.
 - **`NotEmulated`, same as the RX 9060 XT's.** `qwen35-0.8b` is refused on every
   config on both devices (the graph-shape gap, above). `gpu-ub32` prompt 1 hits
   conflicted ops from the short tail chunk: `ernie-0.3b-q4` 109 ops and
@@ -2385,7 +2385,7 @@ New on these devices, ranked:
    `2.0000e-5` (1.67x); `lfm3-f16` `gpu`, `gpu-ub32`, `gpu-float-static`:
    `2.6760e-5` over `2.3032e-5` (1.16x). Every one of those runs also mixes F32
    and `F16-operand` in prefill (item 5). The `lfm3-f16` cells ran the float
-   coopmat GEMMs (`gemm_proj`, `native_gemm_warp_f16_sk`), the path
+   coopmat GEMMs (`native_gemm_f16`, `native_gemm_warp_f16_sk`), the path
    `B-LFM3-F16-COOPMAT-PREFILL-FIRST` and `B-RDNA4-COOPMAT-ACCUM` trace to
    RDNA4's one-signed WMMA accumulate under RADV; the Windows driver's RDNA4
    shows the same bias (2026-12-13 A/B, `docs/perf/devices/rx9060xt-amdwin.md`).
@@ -2411,10 +2411,10 @@ New on these devices, ranked:
    takes `native_q5_0`/`native_q8_0`); `lfm3` prefill mixes F32 `native_q4k`
    with `F16-operand` `native_gemm_warp_*` on `Vulkan0` (plus Int8/b32
    `native_mmv_mrow_*_m16` on prompt 0 of the quantized configs; `lfm3-f16`
-   mixes `linear_f16` with `gemm_proj`), and with Int8/b32 `native_gemm_mmq_*`
-   and `native_gemm_dp4a_*` on `Vulkan1` (`gpu` prompts 1 and 2, `gpu-ub32`
-   prompt 2). `gemma3-1b` and `qwen3-1.7b` prefill prompt 0 mix `F16-operand`
-   with Int8/b32 on `Vulkan0`, as under RADV coopmat.
+   mixes `native_gemv_f16_anyk` with `native_gemm_f16`), and with Int8/b32
+   `native_gemm_mmq_*` and `native_gemm_dp4a_*` on `Vulkan1` (`gpu` prompts 1
+   and 2, `gpu-ub32` prompt 2). `gemma3-1b` and `qwen3-1.7b` prefill prompt 0
+   mix `F16-operand` with Int8/b32 on `Vulkan0`, as under RADV coopmat.
 6. **`ub32` tail-chunk conflicts** (`B-EMULATION-S3B-GAPS`): `Vulkan0` prompt 1,
    `ernie-0.3b-q4` 109 ops, `lfm3-q4` 119, `qwen3-0.6b` 169, `qwen3-1.7b` 169;
    `Vulkan1`, `ernie-0.3b-q4` 1, `lfm3-q4` 12, `qwen3-0.6b` 56.
@@ -2696,9 +2696,9 @@ The RMS error, in units of `u·Σ|t|`, over that floor:
 
 | Case                                      | Floor  | RMS     | RMS/floor | Signed mean |
 | ----------------------------------------- | ------ | ------- | --------- | ----------- |
-| `gemm_proj` F16 m=4 k=512                 | 2.6812 | 10.8188 | 4.04      | +0.210      |
-| `gemm_proj` F16 m=64 k=512                | 1.4184 | 5.7315  | 4.04      | −0.022      |
-| `gemm_proj` F16 m=130 k=512               | 1.4259 | 5.7151  | 4.01      | −0.039      |
+| `native_gemm_f16` F16 m=4 k=512           | 2.6812 | 10.8188 | 4.04      | +0.210      |
+| `native_gemm_f16` F16 m=64 k=512          | 1.4184 | 5.7315  | 4.04      | −0.022      |
+| `native_gemm_f16` F16 m=130 k=512         | 1.4259 | 5.7151  | 4.01      | −0.039      |
 | `native_gemm_warp_f16_sk` F16 m=64 k=4096 | 1.4351 | 2.1415  | 1.49      | −0.010      |
 | `native_gemm_warp_bf16_n128` m=64 k=512   | 1.3857 | 5.9143  | 4.27      | −0.026      |
 | `native_gemm_warp_bf16_n128` m=130 k=512  | 1.3726 | 5.6773  | 4.14      | +0.003      |
@@ -2716,8 +2716,8 @@ aligns the two products and the accumulator at an exponent from the products'
 operand-exponent sums (not their values) and the accumulator's, truncates to 26
 bits below it, puts a fixed offset on each negative addend, and rounds once to
 nearest even; bf16 weights are rounded to f16 first. Measured matches on
-`Vulkan0` with a scratch probe that was not kept: 2048/2048 for `gemm_proj`
-(f16, k = 32, 64, 512), `native_gemm_bf16` (k = 32) and
+`Vulkan0` with a scratch probe that was not kept: 2048/2048 for
+`native_gemm_f16` (f16, k = 32, 64, 512), `native_gemm_bf16` (k = 32) and
 `native_gemm_warp_bf16_n128` (k = 64, 512, 4096), and 1024/1024 for
 `native_gemm_warp_f16_sk` at k = 4096, whose 512-long ranges each run the rule
 from zero before the f32 reduce. The harness's own transcription matches bit for
@@ -2737,8 +2737,8 @@ Measured on 2026-12-06 on the RX 7900 XTX under the AMD proprietary driver
 name (`B-COOPMAT-NEG-ZERO-PRODUCT`) is in `docs/backlog.md` on
 `origin/xtx-win/s6-pq2_0m-kv-parked`. The setup and the first and third findings
 are from `fe3e6284`: a prefill `Op::Linear` on an identity weight, int8 tiers
-off, through `gemm_proj` (F16), `native_gemm_warp_*_n128_ag` after `store_f16`
-(Q8_0, Q4_0) and `native_gemm_q2_0` (Q2_0), with the tests
+off, through `native_gemm_f16` (F16), `native_gemm_warp_*_n128_ag` after
+`store_f16` (Q8_0, Q4_0) and `native_gemm_q2_0` (Q2_0), with the tests
 `prefill_gemm_f16_operands_round_to_nearest_even` and
 `prefill_gemm_without_coopmat_keeps_f32_operands`.
 
@@ -2794,8 +2794,8 @@ error being a floor is the bias seen in `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
 **Measured (bit for bit, m = 64, n = 128, 8192 outputs per dump): the rule
 matches all 8192 on 32 of the 34 dumps, and 8191 of 8192 on the other two,
 `p331_f16` and `p331_bf16` (an unresolved edge, left open in `docs/backlog.md`
-`B-RDNA4-COOPMAT-ACCUM`). Experiments:** `gemm_proj` f16 with single pairs;
-products at K distance 2, 4, 8 and 16; 3 and 4 products in one group; one
+`B-RDNA4-COOPMAT-ACCUM`). Experiments:** `native_gemm_f16` f16 with single
+pairs; products at K distance 2, 4, 8 and 16; 3 and 4 products in one group; one
 product in each of a step's 4 groups; all-positive; all-negative;
 accumulator-then-pair; single products; random full k = 32, 64 and 512. bf16
 weights through `native_gemm_bf16` (k ≤ 32) and `native_gemm_warp_bf16_n128` (k
@@ -2804,29 +2804,30 @@ were also exact f16 values, so whether bf16 is converted to f16 first is not
 distinguished by that probe (the harness converts, as for RDNA3).
 
 **The probe** was a temporary ignored test in infr-vulkan, not kept: it ran
-`gemm_proj` and the BF16 GEMMs at m = 64, n = 128 on crafted operands of the
-form `sig × 2^e` (`sig` 1 to 63, so exact in f16 and bf16, with every product
-exact in f32, so only the accumulate can round) and dumped the outputs, which
-were fitted offline. The exponents span −10..10 for the sparse-position and
-single-product experiments, −4..4 for the K = 16 pairs, accumulator-then-pair,
-all-positive and all-negative ones, and −7..6 for the full k = 32, 64 and 512
-ones.
+`native_gemm_f16` and the BF16 GEMMs at m = 64, n = 128 on crafted operands of
+the form `sig × 2^e` (`sig` 1 to 63, so exact in f16 and bf16, with every
+product exact in f32, so only the accumulate can round) and dumped the outputs,
+which were fitted offline. The exponents span −10..10 for the sparse-position
+and single-product experiments, −4..4 for the K = 16 pairs,
+accumulator-then-pair, all-positive and all-negative ones, and −7..6 for the
+full k = 32, 64 and 512 ones.
 
 **Harness run on the RX 9060 XT (RADV GFX1200, Mesa 26.3.1, `AmdRdna4`):**
 
 - `float_gemm_coopmat_matches_its_emulation`: 7 of 7 PASS at 1.00x the floor,
-  floor order `CoopmatRdna4`: `gemm_proj` F16 k = 512 at m = 4, 64 and 130,
-  `native_gemm_warp_f16_sk` k = 4096 (split-K), and `native_gemm_warp_bf16_n128`
-  at k = 512 (m = 64, 130) and k = 4096. Summary:
+  floor order `CoopmatRdna4`: `native_gemm_f16` F16 k = 512 at m = 4, 64 and
+  130, `native_gemm_warp_f16_sk` k = 4096 (split-K), and
+  `native_gemm_warp_bf16_n128` at k = 512 (m = 64, 130) and k = 4096. Summary:
   `RAN float_gemm_coopmat on AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV): 7 cases, worst ratio to the bound 0.0311, worst RMS over its floor 1.000`.
 - `measure_reduction_orders`: "matches bit for bit" for every coopmat class
-  (`gemm_proj` k = 512, `native_gemm_warp_bf16_n128` k = 512 and 4096, and the
-  split-K `native_gemm_warp_f16_sk` k = 4096). That settles the split-K form the
-  probe did not cover.
-- The planted round-to-nearest test: `gemm_proj` modelled as a plain f32 sum
-  differs on 5719 of 8192 outputs, PASS; its host margin test measures the same
-  5719 of 8192 for RDNA4 and 7964 of 8192 for RDNA3, so the test's threshold is
-  per unit (`min_coopmat_rne_disagreement_percent`: RDNA3 90, RDNA4 60).
+  (`native_gemm_f16` k = 512, `native_gemm_warp_bf16_n128` k = 512 and 4096, and
+  the split-K `native_gemm_warp_f16_sk` k = 4096). That settles the split-K form
+  the probe did not cover.
+- The planted round-to-nearest test: `native_gemm_f16` modelled as a plain f32
+  sum differs on 5719 of 8192 outputs, PASS; its host margin test measures the
+  same 5719 of 8192 for RDNA4 and 7964 of 8192 for RDNA3, so the test's
+  threshold is per unit (`min_coopmat_rne_disagreement_percent`: RDNA3 90, RDNA4
+  60).
 - nextest: `3 tests run: 3 passed`.
 
 Recorded 2026-12-14, when the coopmat flash prefill on the same card was
@@ -5155,8 +5156,8 @@ Float row's of the time, 6.4e-3 worst KL):
   were not modelled. In the gate on this device
   `recorder::tests::matmul::matmul_native_splitk_f16_matches_cpu` (a split-K
   build within its own 5e-2 absolute bound) and
-  `kernels::tests::warp_gemm_matches_cpu` (the generic `gemm_warp` kernel, not a
-  native-block one) pass; neither bounds rounding.
+  `kernels::tests::warp_gemm_matches_cpu` (the generic `native_gemm_warp_ab_f16`
+  kernel, not a native-block one) pass; neither bounds rounding.
 - _The value moves with the summation **[ran, one reordering]**._
   `INFR_TUNE=split_k.fixed_grid=0` turns split-K off (the `n128_ag` builds run
   in place of `sk_ag` and `splitk_reduce`): position 13 measures 4.18e-3 and
@@ -6552,14 +6553,14 @@ in the code:
   ERNIE, `[2048, 128]` on Qwen3-30B-A3B, read off the files' headers).
   llama.cpp's quantizer leaves that tensor in whatever type it had
   (`llama-quant.cpp`: "do not quantize expert gating tensors"); it does not make
-  it F32. The F32 router takes `linear_f32r_v4` for a decode row and
-  `linear_f32r_mrow8_v4` (`linear_f32r_mrow4_v4` up to four rows) for a prefill
-  chunk, in the shipped and the Float configurations alike: the kernel lists
-  `INFR_TOL_ROWS=1` prints have the same router kernels in both (`linear_f32_mo`
-  takes the decode row where `gemv.kq_fma` is on). The dtype is not why it is
-  float: a quantized router would take `linear_native`, float activations too.
-  Kernel lists were read for both models: ERNIE on both GPUs, Qwen3-30B-A3B on
-  the integrated GPU (the second round's runs, below).
+  it F32. The F32 router takes `native_gemv_f32_v4` for a decode row and
+  `native_gemv_f32_mrow8_v4` (`native_gemv_f32_mrow4_v4` up to four rows) for a
+  prefill chunk, in the shipped and the Float configurations alike: the kernel
+  lists `INFR_TOL_ROWS=1` prints have the same router kernels in both
+  (`native_gemv_f32_mo` takes the decode row where `gemv.kq_fma` is on). The
+  dtype is not why it is float: a quantized router would take `linear_native`,
+  float activations too. Kernel lists were read for both models: ERNIE on both
+  GPUs, Qwen3-30B-A3B on the integrated GPU (the second round's runs, below).
 - **Its input is the float hidden state.** `router_x` is `hn`, the f32 RMSNorm
   output of the residual stream the routed experts read too (the MoE arm of
   `crates/infr-llama/src/seam/runner/ffn.rs`). The experts quantize their own
@@ -6798,18 +6799,18 @@ to 716.4 Float, about 5.6 times slower, which is the batched expert GEMM not
 being taken. Not timed: ERNIE, the integrated GPU, and the routed-experts-float
 configuration on its own. Structurally: one router GEMV per routed layer per
 token, F32 weights read in full each time, ERNIE 27 of 64 × 2560 (655,360 bytes
-each) and Qwen3-30B-A3B 48 of 128 × 2048 (1,048,576 bytes), on `linear_f32r_v4`
-for a decode row (`linear_f32_mo` under `gemv.kq_fma`) and
-`linear_f32r_mrow8_v4` for a prefill chunk, in every configuration: no extra
-activation pass (the router reads `hn` as it is), and nothing in the replayed or
-chained decode or the batched prefill changes for it. The alternatives that do
-move routing cost elsewhere: Float turns the dense decode GEMVs from
-`native_mmv_mrow_*` to the float `native_*_rm2`/`sg2` builds, and with `i8_dot`
-off the routed experts' batched prefill GEMM is not taken at all (its gate is
-`i8_dot`), so every prefill chunk goes through the per-row small-batch path. The
-A/B for the Float alternative (decode and prefill as separate runs,
-`-p 0 -n 128` and `-p 512 -n 0`; one run given both prints the decode figure
-only):
+each) and Qwen3-30B-A3B 48 of 128 × 2048 (1,048,576 bytes), on
+`native_gemv_f32_v4` for a decode row (`native_gemv_f32_mo` under `gemv.kq_fma`)
+and `native_gemv_f32_mrow8_v4` for a prefill chunk, in every configuration: no
+extra activation pass (the router reads `hn` as it is), and nothing in the
+replayed or chained decode or the batched prefill changes for it. The
+alternatives that do move routing cost elsewhere: Float turns the dense decode
+GEMVs from `native_mmv_mrow_*` to the float `native_*_rm2`/`sg2` builds, and
+with `i8_dot` off the routed experts' batched prefill GEMM is not taken at all
+(its gate is `i8_dot`), so every prefill chunk goes through the per-row
+small-batch path. The A/B for the Float alternative (decode and prefill as
+separate runs, `-p 0 -n 128` and `-p 512 -n 0`; one run given both prints the
+decode figure only):
 
 ```text
 INFR_DEV=Vulkan0 infr bench -p 512 -n 128 -r 5 <model.gguf>

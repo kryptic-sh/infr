@@ -2,7 +2,7 @@
 // Tiled dp4a (mmq) GEMM for stacked Q4_K experts: C[m,n] = A[m,k]·W[ids]ᵀ via hardware int8
 // dot-product. Activations are pre-quantized to int8 per 32-block (qa/dact/sact from quant_q8); the
 // Q4_K weight stays packed and is decoded ONCE per tile into shared (4-bit quants → int8, plus the
-// 6-bit sub-scale/min). Mirrors gemm_proj_mmq but reads native Q4_K blocks and uses the native sign
+// 6-bit sub-scale/min). Reads native Q4_K blocks and uses the native sign
 // (w = dl·q4 − mm). w_base = expert·stride. Register-blocked 64×64 tile, TM×TN=4×4 outputs/thread
 // (RADV int8 WMMA hangs → scalar dp4a). Requires n%64, k%32 (=Q4_K sub-block).
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require

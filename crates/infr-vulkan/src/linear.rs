@@ -266,8 +266,8 @@ pub fn dense_stream_supported(dtype: infr_core::DType) -> bool {
 /// The byte alignment a dense-streaming slot of `dtype` must start on, on top of holding a whole
 /// number of quant blocks. The native kernels read u32 words, so 4 is enough for them. The float
 /// kernels are the resident ones, written against the resident arena's `BDA_WEIGHT_ALIGN`
-/// placement (`linear_f32r`'s vec4 build declares a 16-byte `buffer_reference_align`), so a float
-/// slot is aligned the way a resident float weight is.
+/// placement (`native_gemv_f32`'s vec4 build declares a 16-byte `buffer_reference_align`), so a
+/// float slot is aligned the way a resident float weight is.
 pub fn dense_stream_slot_align(dtype: infr_core::DType) -> usize {
     match dtype {
         infr_core::DType::F16 | infr_core::DType::F32 => crate::BDA_WEIGHT_ALIGN as usize,
@@ -667,7 +667,7 @@ mod tests {
     }
 
     /// f32 weight: production entry is [`crate::Recorder::linear_f32`] (routes to the
-    /// `linear_f32r` mrow/vec4 family at rows>1 — see that fn's doc). Formerly covered by the
+    /// `native_gemv_f32` mrow/vec4 family at rows>1 — see that fn's doc). Formerly covered by the
     /// now-deleted eager `VulkanBackend::linear` (linear.rs), which bound the weight at raw offset
     /// 0 instead of through `vkb`'s sub-range — a latent bug for arena sub-tensors this rewrite
     /// also retires by construction (the weight here is a real `BufferUsage::Weights` allocation).

@@ -723,8 +723,8 @@ pub(crate) const Q8_FUSED: Int8Quant = Int8Quant {
     ..Q8_PLAIN
 };
 
-/// An f32 kernel over native f32 weights (no dequantization or widening): `linear_f32r*`,
-/// `linear_f32_mo`, `native_gemm_fma_f32`, `matmul_f32`, `e2b_gate`.
+/// An f32 kernel over native f32 weights (no dequantization or widening): `native_gemv_f32*`,
+/// `native_gemv_f32_mo`, `native_gemm_fma_f32`, `native_gemm_ab_f32`, `e2b_gate`.
 pub(crate) const F32_WEIGHT_LINEAR: Precision = Precision::Linear {
     act: Act::F32,
     weight: Weight::F32,

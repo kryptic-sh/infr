@@ -44,7 +44,7 @@ const CANARIES: &[&str] = &[
     "native_gemm_warp_bf16cm",
     "native_gemm_i8cm_q8_0_streamed",
     "native_gemm_dp4a_q4k",
-    "linear_f16",
+    "native_gemv_f16_anyk",
     "attn_flash_warp",
 ];
 

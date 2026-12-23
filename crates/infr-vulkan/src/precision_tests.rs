@@ -577,7 +577,7 @@ fn an_f32_weight_declared_over_a_non_f32_weight_is_inconsistent() {
     run(
         &log,
         Mark::Math(F32_WEIGHT_LINEAR),
-        "linear_f32r_v4",
+        "native_gemv_f32_v4",
         &[X],
         &[Y],
     );
@@ -601,8 +601,8 @@ fn an_f32_weight_declared_over_a_non_f32_weight_is_inconsistent() {
 
 /// Plan 23 S5i through `PrecisionLog` + real `precision_table::TABLE` stems:
 /// - An int8-expert phase (`Op::MoeFfn` experts + `Op::MoeRoute` / `Part::Router`) with an
-///   f32 router (`linear_f32r_v4`, `linear_f32_mo`) is NOT mixed.
-/// - A dense f32 `Op::Linear` running the exact same `linear_f32r_v4` kernel in an int8 phase
+///   f32 router (`native_gemv_f32_v4`, `native_gemv_f32_mo`) is NOT mixed.
+/// - A dense f32 `Op::Linear` running the exact same `native_gemv_f32_v4` kernel in an int8 phase
 ///   is not the router (`OpRole::Linear != OpRole::Router`), but its weight is stored F32, so
 ///   it is exempt as an F32-stored Linear and the phase is not mixed.
 /// - A router running on a non-router f32 kernel (`native_gemm_fma_f32`) is not the router but
@@ -672,7 +672,7 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
     run(
         &log,
         Mark::Math(F32_WEIGHT_LINEAR),
-        "linear_f32r_mrow8_v4",
+        "native_gemv_f32_mrow8_v4",
         &[X],
         &[Y],
     );
@@ -682,7 +682,7 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
     run(
         &log,
         Mark::Math(F32_WEIGHT_LINEAR),
-        "linear_f32r_mrow8_v4",
+        "native_gemv_f32_mrow8_v4",
         &[X],
         &[Y],
     );
@@ -723,19 +723,19 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
     }
 
     // 2. Adding a dense f32 `Op::Linear` over its F32-stored weight on the EXACT SAME
-    //    `linear_f32r_mrow8_v4` kernel -> not a router, but exempt as an F32-stored Linear.
+    //    `native_gemv_f32_mrow8_v4` kernel -> not a router, but exempt as an F32-stored Linear.
     log.begin_op(&g, 2, &lin);
     run(
         &log,
         Mark::Math(F32_WEIGHT_LINEAR),
-        "linear_f32r_mrow8_v4",
+        "native_gemv_f32_mrow8_v4",
         &[X],
         &[Y],
     );
     log.end_op();
     let r_dense = log.report();
     assert!(!r_dense.prefill.mixed(), "{r_dense}");
-    assert_eq!(r_dense.prefill.f32_weight, vec!["linear_f32r_mrow8_v4"]);
+    assert_eq!(r_dense.prefill.f32_weight, vec!["native_gemv_f32_mrow8_v4"]);
     assert!(r_dense.prefill.conflicts.is_empty(), "{r_dense}");
     for t in log.tags() {
         crate::precision_table::check_tag(&t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
@@ -818,7 +818,7 @@ fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict()
     run(
         &log,
         Mark::Math(F32_WEIGHT_LINEAR),
-        "linear_f32r_v4",
+        "native_gemv_f32_v4",
         &[X],
         &[Y],
     );

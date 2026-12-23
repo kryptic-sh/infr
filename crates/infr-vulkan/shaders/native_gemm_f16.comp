@@ -1,4 +1,5 @@
 #version 460
+// Its own source file: not a build of `native_gemm.comp`.
 // Projection GEMM for prefill: C[M,N] = A[M,K] · Wᵀ, where W is [N,K] (row-major [out,in], the
 // GGUF/our weight layout). A is f32 activations (converted to f16 in shared); W is f16, unpacked
 // from 2/uint during shared staging. Accumulate f32.
@@ -21,9 +22,9 @@ const uint BN = 64u;
 const uint BK = 32u;
 
 // Resident-BDA: the weight is read through a 64-bit buffer_reference into the resident arena
-// (base = arena_lo/arena_hi) instead of a bound SSBO — see linear_f32.comp's header for the
-// campaign rationale. Reads funnel through native_weight_addr.glsl's arena_word() (saddr scalar-base
-// global_load) rather than a divergent-index 64-bit deref — see that file's header.
+// (base = arena_lo/arena_hi) instead of a bound SSBO — see native_gemv_f32_thread.comp's header for
+// the campaign rationale. Reads funnel through native_weight_addr.glsl's arena_word() (saddr
+// scalar-base global_load) rather than a divergent-index 64-bit deref — see that file's header.
 layout(push_constant) uniform PC { uint m; uint n; uint k; uint arena_lo; uint arena_hi; } pc;
 layout(binding = 0) readonly buffer ABuf { float a[]; };       // [M, K] f32 activations
 layout(binding = 2) writeonly buffer CBuf { float c[]; };

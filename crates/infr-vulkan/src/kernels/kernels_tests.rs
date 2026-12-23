@@ -43,7 +43,9 @@ fn the_fresh_acc_stem_list_is_every_built_twin() {
             "{stem}"
         );
         if stem.starts_with("native_gemm") {
-            assert_eq!(native_gemm_fresh_acc_name(plain), Some(*stem));
+            // The f16 projection GEMMs have getters of their own and are not in the name map.
+            let mapped = !matches!(plain, "native_gemm_f16" | "native_gemm_warp_f16");
+            assert_eq!(native_gemm_fresh_acc_name(plain), mapped.then_some(*stem));
         }
     }
 }

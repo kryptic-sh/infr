@@ -8,9 +8,10 @@
 // in steps of 32 (64 bytes per step). `x` is rounded to f16 on the way in, so an activation past
 // f16's range becomes inf.
 //
-// Matches `linear_f16.comp` / `linear_res.comp`'s resident-BDA push-constant and binding layout:
-// weight is read through a 64-bit `buffer_reference` (`arena_lo`/`arena_hi`), shifted in 64-bit
-// arithmetic per 16-row tile so `matrixOffset` stays within `pc.in_f * 2` bytes and 64-byte aligned.
+// Matches `native_gemv_f16_anyk.comp` / `native_gemv_f16_anyk_res.comp`'s resident-BDA
+// push-constant and binding layout: weight is read through a 64-bit `buffer_reference`
+// (`arena_lo`/`arena_hi`), shifted in 64-bit arithmetic per 16-row tile so `matrixOffset` stays
+// within `pc.in_f * 2` bytes and 64-byte aligned.
 #extension GL_NV_cooperative_vector : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require

@@ -20,7 +20,7 @@ static MATMUL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn matmul_spv() -> &'static [u32] {
-    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/matmul_f32.spv"));
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_ab_f32.spv"));
     // Reuse the shared byte→word decode instead of re-inlining it (AUDIT #6).
     MATMUL_SPV.get_or_init(|| crate::kernels::spv_words(BYTES))
 }
@@ -168,7 +168,7 @@ impl VulkanBackend {
         // built unpinned on every path, the wave64 one included.
         let (shape, wave64) = (crate::spec::Shape::Driver, false);
         crate::caps::check_kernel_workgroup(
-            "matmul_f32",
+            "native_gemm_ab_f32",
             spv,
             shape,
             wave64,

@@ -74,9 +74,9 @@ void main() {
     GRID_INIT;
     uint lane = gl_SubgroupInvocationID; // 0..SG-1
     uint og = (pc.out_f + uint(NR) - 1u) / uint(NR); // output-row groups per (row, slot)
-    // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
-    // `slot_global` drives an UNGUARDED `ids[]` read below, so this needs an explicit bound (the
-    // per-lane `o < pc.out_f` checks further down don't protect that read).
+    // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_f16_anyk.comp's main()
+    // for why. `slot_global` drives an UNGUARDED `ids[]` read below, so this needs an explicit
+    // bound (the per-lane `o < pc.out_f` checks further down don't protect that read).
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (unit >= pc.rows * pc.n_used * og) { return; }
     uint slot_global = unit / og;                    // (row, slot) flattened — see native_gemv_id_multi

@@ -74,19 +74,20 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
 `queue.family` is on wherever it applies:
 
 - `gemv.kq_fma` turns on the fp32 decode GEMVs (`native_gemv_kq_fma` for
-  Q4_K/Q6_K with its MTP verify twin, `linear_f32_mo`, one-row bf16). Default:
-  on where the driver does not report an accelerated packed int8 dot
+  Q4_K/Q6_K with its MTP verify twin, `native_gemv_f32_mo`, one-row bf16).
+  Default: on where the driver does not report an accelerated packed int8 dot
   (`dot_accelerated` in `infr tune show --json`), on the NVIDIA MX550 by a
   device row (`nvidia-mx550-gemv-kq-fma`), and on integrated Intel Xe1 under
   Mesa ANV by a class row (`intel-xe-lp-anv-integrated-gemv-kq-fma`).
 - `gemv.kq_warp` turns on the 1-warp (32-lane), zero-barrier fp32 Q4_K/Q6_K
   decode GEMV (`native_gemv_kq_warp`) and its bit-identical multi-row MTP verify
   twin (`native_gemv_kq_warp_mrow`), taking precedence over `gemv.kq_fma` for
-  Q4_K/Q6_K decode and MTP verify while leaving `linear_f32_mo` and one-row
-  `linear_bf16` under `gemv.kq_fma`. Default: off, enabled on the NVIDIA MX550
-  by a device row (`nvidia-mx550-gemv-kq-warp`) and on integrated Intel Xe1
-  under Mesa ANV by a class row (`intel-xe-lp-anv-integrated-gemv-kq-warp`). The
-  rows stay on because they win decode on these devices (evidence in each row in
+  Q4_K/Q6_K decode and MTP verify while leaving `native_gemv_f32_mo` and one-row
+  `native_gemv_bf16_anyk` under `gemv.kq_fma`. Default: off, enabled on the
+  NVIDIA MX550 by a device row (`nvidia-mx550-gemv-kq-warp`) and on integrated
+  Intel Xe1 under Mesa ANV by a class row
+  (`intel-xe-lp-anv-integrated-gemv-kq-warp`). The rows stay on because they win
+  decode on these devices (evidence in each row in
   `crates/infr-vulkan/src/tuning/table.toml`), at the cost of F32 Linears beside
   the int8 ones in Qwen3.5's and gemma-3-1b's decode and the Qwen prefill tail,
   which the known-defect entries of `B-QWEN35-KQ-WARP-DECODE-MIXED` hold.
@@ -171,9 +172,10 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   (`m = 1`) GEMV (`native_f16_coopvec`, `native_f16_coopvec_res`, built from
   `native_gemv_f16_coopvec.comp`, `M = 16, K = 32`), gated on
   `caps.f16 && caps.coopvec_f16_f32`, `in_f % 32 == 0 && out_f % 16 == 0`, and
-  64-byte BDA alignment (unsupported shapes fall through cleanly to `linear_f16`
-  / `linear_res`). `caps.coopvec_f16_f32` (`cvecf16:y` on the startup banner)
-  means the device lists an F16-input / F16-matrix / F32-result entry in
+  64-byte BDA alignment (unsupported shapes fall through cleanly to
+  `native_gemv_f16_anyk` / `native_gemv_f16_anyk_res`). `caps.coopvec_f16_f32`
+  (`cvecf16:y` on the startup banner) means the device lists an F16-input /
+  F16-matrix / F32-result entry in
   `vkGetPhysicalDeviceCooperativeVectorPropertiesNV` and has the
   `vulkanMemoryModel` feature, beyond the `cooperativeVector` feature bit
   (`cvec:y`). Activations are rounded to f16 on the way in, so one past 65504
@@ -261,8 +263,8 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   leaves `gemv_kq_fma.min_wg_per_cu` (`0..=256`, default `4`) workgroups per
   compute unit.
 - `gemv_f32.mo_tpo_log2` (`auto` or `0`..`8`) pins log2 of the threads per
-  output of `linear_f32_mo`. `auto` (the default) takes 6 (64 threads) where a
-  row gives every thread two vec4s (`in_f / 4 >= 128`), else 5.
+  output of `native_gemv_f32_mo`. `auto` (the default) takes 6 (64 threads)
+  where a row gives every thread two vec4s (`in_f / 4 >= 128`), else 5.
 - `attn_split.decode_min_chunk` is the fewest keys per chunk of decode split-K
   attention. Default: 16 on a discrete device in the slow class (wave64-only, or
   neither matrix units nor an accelerated int8 dot), 64 elsewhere. It changes
@@ -517,8 +519,8 @@ changes no output bit:
 
 - **S3** (PR 107): `gemv.kq_fma`, on where the driver does not report an
   accelerated packed int8 dot. It selects the fp32 K-quant decode GEMV and its
-  verify twin, `linear_f32_mo` and the one-row bf16 reduction GEMV. Decode and
-  MTP verify take the K-quant kernels from one predicate ahead of every int8
+  verify twin, `native_gemv_f32_mo` and the one-row bf16 reduction GEMV. Decode
+  and MTP verify take the K-quant kernels from one predicate ahead of every int8
   route (`kq_fma_choice`), and the kernels' sums are `precise`, without which
   the verify twin was one ulp off its decode kernel on the RX 7900 XTX.
 - **S5** (PR 105): `attn_split.decode_min_chunk`, 16 on a discrete slow-class
@@ -944,8 +946,8 @@ its activations inline (the `_fuseq` builds) instead of a separate `quant_q8`
 dispatch, for the formats that have a fused build.
 
 `gemm_proj.warp_min_m` (`1..=max`, default `768`) is the fewest rows that take
-the 8-warp `BN=256` f16 projection GEMM (`gemm_proj_warp`) over the 64x64
-`gemm_proj`, where `out_f` is a multiple of 256.
+the 8-warp `BN=256` f16 projection GEMM (`native_gemm_warp_f16`) over the 64x64
+`native_gemm_f16`, where `out_f` is a multiple of 256.
 
 `gemm.i8_coopmat_q8` (default `false`) turns on the int8 cooperative-matrix Q8_0
 prefill GEMM (`native_gemm_i8cm_q8_0`) where `caps.i8_coopmat` holds and the
@@ -999,7 +1001,7 @@ configurations keep preflighting on the f16 cooperative-matrix GEMMs there.
 
 `gemm.float_coopmat` (default `true`) lets float-weight prefill Linears (F16,
 and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
-(`gemm_proj`, `gemm_proj_warp`, `native_gemm_warp_f16_sk`,
+(`native_gemm_f16`, `native_gemm_warp_f16`, `native_gemm_warp_f16_sk`,
 `native_gemm_warp_bf16*`). Off, those Linears take the non-coopmat fma GEMM
 (`native_gemm_fma_f16`, `native_gemm_fma_bf16`) instead, while attention,
 K-quant and int8 coopmat GEMMs stay on coopmat. It exists because the RDNA3
@@ -1276,17 +1278,18 @@ for Qwen3 with the change. The same figure without it is not on record
 `gemm.coopmat_fresh_acc` (default `false`; the row
 `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV) selects the
 fresh-accumulator twins (suffix `_fa`) of the cooperative-matrix f16 prefill
-GEMMs that float and K-quant weights take: `gemm_proj` and `gemm_proj_warp`, the
-`native_gemm_warp` F16 split-K and BF16 tiles, and the Q2_K, Q3_K, Q4_K, Q5_K
-and Q6_K tiles of every variant (plain, narrow, A_GLOBAL, split-K, direct and
-the bm32 and bm16 row tiles). Tiles of the other formats (Q4_0, Q5_0, Q5_1, Q8_0
-and the i-quants), the opt-in `_cm8` and `_bf16cm` tiles and the int8 and fp8
-coopmat tiers have no twin and keep their accumulate with the switch on. In a
-twin each BK k-tile multiply-accumulates into zero-initialised tile
-accumulators, and after the tile's k loop they are added into the running
-accumulators with an elementwise f32 add (round to nearest even); split-K
-applies it within each split. Everything else about the kernel is the same, and
-a default build is byte-identical to what it was before the variant existed.
+GEMMs that float and K-quant weights take: `native_gemm_f16` and
+`native_gemm_warp_f16`, the `native_gemm_warp` F16 split-K and BF16 tiles, and
+the Q2_K, Q3_K, Q4_K, Q5_K and Q6_K tiles of every variant (plain, narrow,
+A_GLOBAL, split-K, direct and the bm32 and bm16 row tiles). Tiles of the other
+formats (Q4_0, Q5_0, Q5_1, Q8_0 and the i-quants), the opt-in `_cm8` and
+`_bf16cm` tiles and the int8 and fp8 coopmat tiers have no twin and keep their
+accumulate with the switch on. In a twin each BK k-tile multiply-accumulates
+into zero-initialised tile accumulators, and after the tile's k loop they are
+added into the running accumulators with an elementwise f32 add (round to
+nearest even); split-K applies it within each split. Everything else about the
+kernel is the same, and a default build is byte-identical to what it was before
+the variant existed.
 
 Why: RDNA4's WMMA accumulate floors every term toward minus infinity relative to
 the accumulator's exponent (`B-RDNA4-COOPMAT-ACCUM`), and the bias grows with
@@ -1294,11 +1297,11 @@ the length of the accumulation run, which in the plain tile is the whole K. A
 twin cuts the run to the tile's BK. The run-length model (a model, not a
 measurement) and the harness error measured on the RX 9060 XT are below, in "The
 coopmat accumulate bias and the fresh accumulators, measured". The tiles' BK is
-32 (`gemm_proj`), 16 (`gemm_proj_warp`), 64 for the narrow `native_gemm_warp`
-tiles (split-K included; 32 under `BK32`) and 32 for the wide ones (64 under
-`BK64W`). The cost is a second accumulator set live per tile (the tile's
-accumulator fragments twice) and one f32 add per fragment per tile. No build
-uses the bm128 row tile; its accumulator set would be expected not to fit
+32 (`native_gemm_f16`), 16 (`native_gemm_warp_f16`), 64 for the narrow
+`native_gemm_warp` tiles (split-K included; 32 under `BK32`) and 32 for the wide
+ones (64 under `BK64W`). The cost is a second accumulator set live per tile (the
+tile's accumulator fragments twice) and one f32 add per fragment per tile. No
+build uses the bm128 row tile; its accumulator set would be expected not to fit
 alongside the second one. On the RX 9060 XT (RADV, release build,
 `RADV_DEBUG=shaderstats,nocache`, pipeline and shader caches off) every built
 twin compiles without spills: the ignored test `every_fresh_acc_twin_builds`
@@ -1328,9 +1331,9 @@ in u·Σ|t|:
 
 | Kernel                     | Case            | RMS    | Floor  | Mean                    |
 | -------------------------- | --------------- | ------ | ------ | ----------------------- |
-| gemm_proj                  | F16 m=4 k=512   | 5.8067 | 2.6812 | −3.6705                 |
-| gemm_proj                  | F16 m=64 k=512  | 3.1004 | 1.4184 | −2.5394                 |
-| gemm_proj                  | F16 m=130 k=512 | 3.0695 | 1.4259 | −2.5377                 |
+| native_gemm_f16            | F16 m=4 k=512   | 5.8067 | 2.6812 | −3.6705                 |
+| native_gemm_f16            | F16 m=64 k=512  | 3.1004 | 1.4184 | −2.5394                 |
+| native_gemm_f16            | F16 m=130 k=512 | 3.0695 | 1.4259 | −2.5377                 |
 | native_gemm_warp_f16_sk    | F16 m=64 k=4096 | 2.5968 | 1.4351 | −2.5110 (passes, 1.81x) |
 | native_gemm_warp_bf16_n128 | m=64 k=512      | 2.9222 | 1.3857 | −2.3427                 |
 | native_gemm_warp_bf16_n128 | m=130 k=512     | 2.8263 | 1.3726 | −2.3120                 |
@@ -1340,8 +1343,8 @@ The fma GEMMs (`float_gemm_fma_matches_its_emulation`) sit at 0.98 to 1.005x
 their floor.
 
 **Reading.** RDNA4's coopmat accumulate error is one-signed: the mean is −0.63
-(`gemm_proj` m=4) to −0.97 (`native_gemm_warp_f16_sk`) of the RMS. The RX 7900
-XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
+(`native_gemm_f16` m=4) to −0.97 (`native_gemm_warp_f16_sk`) of the RMS. The RX
+7900 XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
 `docs/testing/gpu-tolerance.md`, "The RDNA3 cooperative-matrix accumulate").
 RDNA4's accumulate is now fitted and modelled as `CoopmatUnit::Rdna4` in the
 per-kernel harness (`B-RDNA4-COOPMAT-ACCUM`, the one-signed bias is its plain
@@ -1377,9 +1380,9 @@ at `9d93d266`):
 
 | Kernel, case                            | Fresh (`_fa`)    | Plain            |
 | --------------------------------------- | ---------------- | ---------------- |
-| gemm_proj, F16 m=4 k=512                | 0.9499 / −0.8055 | 5.8067 / −3.6705 |
-| gemm_proj, F16 m=64 k=512               | 0.8604 / −0.7882 | 3.1004 / −2.5394 |
-| gemm_proj, F16 m=130 k=512              | 0.8650 / −0.7922 | 3.0695 / −2.5377 |
+| native_gemm_f16, F16 m=4 k=512          | 0.9499 / −0.8055 | 5.8067 / −3.6705 |
+| native_gemm_f16, F16 m=64 k=512         | 0.8604 / −0.7882 | 3.1004 / −2.5394 |
+| native_gemm_f16, F16 m=130 k=512        | 0.8650 / −0.7922 | 3.0695 / −2.5377 |
 | native_gemm_warp_f16_sk, m=64 k=4096    | 1.0128 / −1.0011 | 2.5968 / −2.5110 |
 | native_gemm_warp_bf16_n128, m=64 k=512  | 0.9479 / −0.8655 | 2.9222 / −2.3427 |
 | native_gemm_warp_bf16_n128, m=130 k=512 | 0.9665 / −0.8866 | 2.8263 / −2.3120 |
@@ -1408,9 +1411,9 @@ counted by the `*** SHADER STATS ***` header):
   `infr bench <model> -p P -n 0 -r 1` at P = 512 and 2048 on LFM3-F16,
   ERNIE-0.3B-F16, LFM3-Q4_K_M and Qwen3-1.7B-Q6_K, eight runs): 26 to 50 stat
   blocks per run, no spills, no scratch, and a highest VGPR count of 192 in all
-  eight. The `_fa` kernels that ran were `gemm_proj_fa`, `gemm_proj_warp_fa`,
-  `native_gemm_warp_f16_sk_fa`, `native_gemm_warp_{q4k,q6k}_n128_ag_fa` and
-  `_sk_ag_fa`.
+  eight. The `_fa` kernels that ran were `native_gemm_f16_fa`,
+  `native_gemm_warp_f16_fa`, `native_gemm_warp_f16_sk_fa`,
+  `native_gemm_warp_{q4k,q6k}_n128_ag_fa` and `_sk_ag_fa`.
 - **`gemm_warp.direct_a=true`** (fresh on, p512, LFM3-Q4_K_M and
   Qwen3-1.7B-Q6_K): 48 and 29 blocks, no spills, no scratch. The `_fa` kernels
   it added were `native_gemm_warp_{q4k,q6k}_n128_direct_fa` and
@@ -2793,9 +2796,9 @@ row where it wins:
 
 - `exl3.prefill_coopmat` (default `false` everywhere) lets the native path's
   multi-row linear take the f16 cooperative-matrix GEMM on a device that has it
-  (`gemm_proj`, or `native_gemm_warp_f16_sk` split along k). The coopmat GEMM
-  rounds the activations to f16 after the `suh` rotation, which spreads a first
-  token's massive activation over every lane; off, the linear takes
+  (`native_gemm_f16`, or `native_gemm_warp_f16_sk` split along k). The coopmat
+  GEMM rounds the activations to f16 after the `suh` rotation, which spreads a
+  first token's massive activation over every lane; off, the linear takes
   `native_gemm_fma_f16` (f32 activations, the same f16 `W_hat`), the GEMM a
   device without f16 cooperative matrices already runs. With
   `kernels.vulkan.mmq_fallback` off, the non-coopmat tier is off too and these

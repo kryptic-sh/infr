@@ -344,7 +344,7 @@ mod tests {
     }
 
     /// The real shader the fault is planted in, and the accumulator's declaration it edits.
-    const PLANTED_STEM: &str = "linear_f16";
+    const PLANTED_STEM: &str = "native_gemv_f16_anyk";
     const PLANTED_FROM: &str = "float acc";
     const PLANTED_TO: &str = "float16_t acc";
 

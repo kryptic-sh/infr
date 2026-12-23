@@ -78,15 +78,15 @@ impl Case {
         match self.dt {
             DType::F16 if gemm && caps.f16_coopmat() && flag(be, "gemm.float_coopmat") => {
                 // The split-K warptile where the planner splits (and its 64-wide k stage fits),
-                // else `gemm_proj`, either in its fresh-accumulator twin where that is on.
+                // else `native_gemm_f16`, either in its fresh-accumulator twin where that is on.
                 // Assumes the default `kernels.vulkan.gemm_warp`.
                 let split = be.split_k_splits(self.m, self.in_f, self.out_f) > 1
                     && self.in_f.is_multiple_of(64);
                 match (split, flag(be, "gemm.coopmat_fresh_acc")) {
                     (true, false) => "native_gemm_warp_f16_sk",
                     (true, true) => "native_gemm_warp_f16_sk_fa",
-                    (false, false) => "gemm_proj",
-                    (false, true) => "gemm_proj_fa",
+                    (false, false) => "native_gemm_f16",
+                    (false, true) => "native_gemm_f16_fa",
                 }
             }
             DType::F16 | DType::F32 if gemm => {
@@ -99,8 +99,8 @@ impl Case {
                     "native_gemm_fma_f32"
                 }
             }
-            DType::F16 if caps.f16 => "linear_f16",
-            DType::F16 => "linear_f16_noext",
+            DType::F16 if caps.f16 => "native_gemv_f16_anyk",
+            DType::F16 => "native_gemv_f16_anyk_noext",
             DType::F32 => f32_gemv_kernel(be, self.m, self.in_f),
             other => panic!("not a float case: {other:?}"),
         }
@@ -123,7 +123,10 @@ fn flag(be: &VulkanBackend, key: &str) -> bool {
 fn rounds_activations(kernel: &str) -> bool {
     matches!(
         kernel,
-        "gemm_proj" | "gemm_proj_fa" | "native_gemm_warp_f16_sk" | "native_gemm_warp_f16_sk_fa"
+        "native_gemm_f16"
+            | "native_gemm_f16_fa"
+            | "native_gemm_warp_f16_sk"
+            | "native_gemm_warp_f16_sk_fa"
     )
 }
 
@@ -133,7 +136,7 @@ fn backend(tune: &[(&str, &str)]) -> Result<VulkanBackend, impl std::fmt::Displa
     VulkanBackend::new_with(Arc::new(cfg))
 }
 
-/// The `linear_f32r` build the f32 GEMV dispatches for `rows` x `in_f` on `be`.
+/// The `native_gemv_f32` build the f32 GEMV dispatches for `rows` x `in_f` on `be`.
 fn f32_gemv_kernel(be: &VulkanBackend, rows: usize, in_f: usize) -> &'static str {
     let rec = be.recorder().expect("recorder");
     let name = rec.linear_f32_kernel(rows, in_f);
@@ -419,9 +422,9 @@ fn pinned_prefill(fresh_acc: bool) {
     // The names each case is held to follow the settings the backend resolved, so a pin that did
     // not apply would pass on other kernels without this.
     let pinned = if fresh_acc {
-        ["gemm_proj_fa", "native_gemm_warp_f16_sk_fa"]
+        ["native_gemm_f16_fa", "native_gemm_warp_f16_sk_fa"]
     } else {
-        ["gemm_proj", "native_gemm_warp_f16_sk"]
+        ["native_gemm_f16", "native_gemm_warp_f16_sk"]
     };
     for name in pinned {
         assert!(
@@ -433,7 +436,7 @@ fn pinned_prefill(fresh_acc: bool) {
 
 fn prefill(be: VulkanBackend, tune: &[(&str, &str)]) -> Vec<&'static str> {
     // The deep case below is the split-K one on a coopmat device; if the planner stopped splitting
-    // it, the case would quietly cover `gemm_proj` twice.
+    // it, the case would quietly cover `native_gemm_f16` twice.
     if be.capabilities().f16_coopmat() {
         assert!(
             be.split_k_splits(40, 1024, 128) > 1,

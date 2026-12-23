@@ -1,4 +1,5 @@
 #version 460
+// `_anyk`: any `in_f` and no element offset (`w_base`), unlike the `native_gemv_bf16.comp` builds.
 // f16-weight GEMV with fused residual: y = residual + x·Wᵀ. Cooperative-over-K; dispatch rows*out_f.
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -22,7 +23,8 @@ layout(binding = 3) buffer YB { float y[]; };              // [rows, out]
 shared float red[64];
 
 void main() {
-    // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
+    // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_f16_anyk.comp's main()
+    // for why.
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (unit >= pc.rows * pc.out_f) { return; }
     uint o = unit % pc.out_f;

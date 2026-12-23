@@ -99,8 +99,8 @@ const fn amd_windows(arch: &'static str, coopmat: bool, i8_dot: bool) -> DeviceS
 }
 
 /// `scope` restricted to runs whose resolved `gemm.float_coopmat` is on, for a cell that ran the
-/// F16/BF16 cooperative-matrix GEMMs (`gemm_proj`, `native_gemm_warp_f16_sk`): where a row turns
-/// the setting off, those Linears take the fma GEMM and the entry stops applying instead of
+/// F16/BF16 cooperative-matrix GEMMs (`native_gemm_f16`, `native_gemm_warp_f16_sk`): where a row
+/// turns the setting off, those Linears take the fma GEMM and the entry stops applying instead of
 /// going stale.
 const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
     match scope {
@@ -2122,8 +2122,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             linear_math: &["F32", "F16-operand"],
         },
         note: "LFM3-1.7B F16 gpu prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               linear_f16 with F16-operand gemm_proj and native_gemm_warp_f16_sk (prompts 0, \
-               1, 2), with gemm.float_coopmat=true forced; the default row turns it off",
+               native_gemv_f16_anyk with F16-operand native_gemm_f16 and native_gemm_warp_f16_sk \
+               (prompts 0, 1, 2), with gemm.float_coopmat=true forced; the default row turns it \
+               off",
     },
     KnownDefect {
         id: "lfm3-f16-gpu-ub32-first-kl-mean-rdna4-win",
@@ -2151,8 +2152,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             linear_math: &["F32", "F16-operand"],
         },
         note: "LFM3-1.7B F16 gpu-ub32 prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               linear_f16 with F16-operand gemm_proj and native_gemm_warp_f16_sk (prompts 0, \
-               1, 2), with gemm.float_coopmat=true forced; the default row turns it off",
+               native_gemv_f16_anyk with F16-operand native_gemm_f16 and native_gemm_warp_f16_sk \
+               (prompts 0, 1, 2), with gemm.float_coopmat=true forced; the default row turns it \
+               off",
     },
     KnownDefect {
         id: "lfm3-f16-gpu-float-static-first-kl-mean-rdna4-win",
@@ -2179,9 +2181,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
         },
-        note: "LFM3-1.7B F16 gpu-float-static prefill on AMD Windows RDNA4 (RX 9060 XT) mixes \
-               F32 linear_f16 with F16-operand gemm_proj and native_gemm_warp_f16_sk (prompts \
-               0, 1, 2), with gemm.float_coopmat=true forced; the default row turns it off",
+        note: "LFM3-1.7B F16 gpu-float-static prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
+               native_gemv_f16_anyk with F16-operand native_gemm_f16 and native_gemm_warp_f16_sk \
+               (prompts 0, 1, 2), with gemm.float_coopmat=true forced; the default row turns it \
+               off",
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-decode-mixed-f32-i8-rdna4-win",

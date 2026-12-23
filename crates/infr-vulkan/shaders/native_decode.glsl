@@ -151,7 +151,7 @@ void dqblk(uint gstart, out float v[32]) {
 // F16: contiguous IEEE half (no blocks/scale). y = unpackHalf2x16 — EXACT. Element e lives at
 // byte e*2 (packed 2-per-u32). Serves float weights that are UPLOADED as f16 (e.g. the
 // DiffusionGemma SC soft-embedding, host-built f16 [ne, vocab]) when a warptile shape needs the
-// native GEMM machinery (split-K) that the plain f16 `gemm_proj` kernel lacks.
+// native GEMM machinery (split-K) that the plain f16 `native_gemm_f16` kernel lacks.
 float dq(uint g) {
     return f16tof32(ru16(g * 2u));
 }

@@ -174,8 +174,8 @@ without including `wave64.glsl`.
   kernels where local size is the only, arbitrary, knob; (b) shared-memory tree
   or tiled kernels whose workgroup or tile is a real knob independent of width
   (the `native_gemm_mmq_*` family, `native_gemm_dp4a_kq`, `native_gemm_fma`,
-  `attn_nc_fa`, the tree GEMVs, `linear_*`, `attn_kv`, `lightning_indexer` and
-  others).
+  `attn_nc_fa`, the tree GEMVs, `native_gemv_f16_anyk*`, `native_gemv_f32*`,
+  `attn_kv`, `lightning_indexer` and others).
 
 **Where GCN loses time today [I]:** workgroups of 64 or more already fill each
 wave under the emulation. The waste is workgroups of at most 32 invocations,
@@ -521,10 +521,10 @@ turns it off where unusable). Specifically:
     one. Among the default coopmat tiers, `deltanet.prefill_mode` already routes
     around DeltaNet's coopmat `ChunkedSplit` path (`deltanet_route` takes it
     only when `mode != Chunked && f16_coopmat`); the f16-operand prefill GEMM /
-    `gemm_proj` (config `kernels.vulkan.gemm_warp` only) and coopmat flash /
-    non-flash attention have no tuning off switch today, so routing around them
-    still needs the mask; per-tier coopmat switches (true runs the coopmat tier)
-    belong with S13f/S13g.
+    `native_gemm_f16` (config `kernels.vulkan.gemm_warp` only) and coopmat flash
+    / non-flash attention have no tuning off switch today, so routing around
+    them still needs the mask; per-tier coopmat switches (true runs the coopmat
+    tier) belong with S13f/S13g.
   - `i8_dot`: stays a config mask (`kernels.vulkan.i8_dot` / `INFR_NO_I8DOT`,
     applied in the probe with the integer-dot feature and extension left off the
     device) — the single simulation mask, matching `coopmat` and `f16`, while

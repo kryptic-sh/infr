@@ -1404,8 +1404,8 @@ fn attention_q8_kv_prefill_off_tile_matches_host() {
 }
 
 /// Without `shaderFloat16` an f16-weight decode `Linear→Add` must stay unfused: the fused GEMV
-/// (`linear_res.comp`) does f16 arithmetic the device was not created with. The pair must still
-/// match the host, and the fused kernel must never have been built.
+/// (`native_gemv_f16_anyk_res.comp`) does f16 arithmetic the device was not created with. The pair
+/// must still match the host, and the fused kernel must never have been built.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn f16_linear_add_stays_unfused_without_shader_float16() {
@@ -1474,8 +1474,9 @@ fn f16_linear_add_stays_unfused_without_shader_float16() {
             .kernels
             .lock()
             .unwrap()
-            .contains_key("linear_res"),
-        "the f16 Linear+Add fused onto linear_res.comp on a device without shaderFloat16"
+            .contains_key("native_gemv_f16_anyk_res"),
+        "the f16 Linear+Add fused onto native_gemv_f16_anyk_res.comp on a device without \
+        shaderFloat16"
     );
 }
 

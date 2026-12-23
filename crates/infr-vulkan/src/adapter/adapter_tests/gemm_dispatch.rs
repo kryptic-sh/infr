@@ -213,7 +213,7 @@ fn coopmat_switch_kernels(
 
 /// The coopmat prefill GEMM kernels a dense Linear can build.
 fn is_coopmat_gemm(k: &&str) -> bool {
-    k.starts_with("gemm_proj") || k.starts_with("native_gemm_warp")
+    k.starts_with("native_gemm_f16") || k.starts_with("native_gemm_warp")
 }
 
 /// The dp4a int8 prefill GEMM kernels of the non-coopmat tier (the mmq family and the
@@ -223,8 +223,8 @@ fn is_dp4a_gemm(k: &&str) -> bool {
 }
 
 /// `gemm.float_coopmat` reaches the dispatch: by default an F16 and a BF16 prefill Linear
-/// build a cooperative-matrix GEMM (`gemm_proj*`, `native_gemm_warp_*`); with it off they build
-/// the non-coopmat fma GEMM (`native_gemm_fma_f16` / `native_gemm_fma_bf16`) and no coopmat
+/// build a cooperative-matrix GEMM (`native_gemm_f16*`, `native_gemm_warp_*`); with it off they
+/// build the non-coopmat fma GEMM (`native_gemm_fma_f16` / `native_gemm_fma_bf16`) and no coopmat
 /// one; a Q4_K Linear builds the same kernels either way. Reads which kernels were built,
 /// not the output values.
 #[test]
@@ -366,8 +366,8 @@ fn every_fresh_acc_twin_builds() {
             continue;
         }
         let (spv, push): (&[u32], u32) = match stem {
-            "gemm_proj_fa" => (crate::kernels::gemm_proj_fa_spv(), 20),
-            "gemm_proj_warp_fa" => (crate::kernels::gemm_proj_warp_fa_spv(), 20),
+            "native_gemm_f16_fa" => (crate::kernels::native_gemm_f16_fa_spv(), 20),
+            "native_gemm_warp_f16_fa" => (crate::kernels::native_gemm_warp_f16_fa_spv(), 20),
             // The split-K tiles carry the splits and mpad fields in their push block.
             _ if stem.contains("_sk") => (crate::kernels::native_gemm_spv(stem).1, 32),
             _ => (crate::kernels::native_gemm_spv(stem).1, 24),

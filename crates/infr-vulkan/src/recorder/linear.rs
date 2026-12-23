@@ -36,7 +36,8 @@ impl<'a> Recorder<'a> {
     /// `y[rows,out] = x[rows,in] · Wᵀ` (W stored `[out,in]` f16) — the `!caps.f16` tier: same shape
     /// as [`Self::linear`] but the weight buffer is read as packed u32 + `unpackHalf2x16` instead
     /// of a `float16_t` SSBO element, so it needs no shaderFloat16/Float16 SPIR-V capability. See
-    /// `linear_f16_noext.comp`. Correctness-first — not row-tiled like the f32 mrow variants.
+    /// `native_gemv_f16_anyk_noext.comp`. Correctness-first — not row-tiled like the f32 mrow
+    /// variants.
     pub fn linear_f16_noext(
         &self,
         w: &dyn Buffer,
@@ -54,10 +55,10 @@ impl<'a> Recorder<'a> {
 
     /// f32-weight GEMV `y = x·Wᵀ` — full-precision projection weights (gemma4 E2B's per-layer
     /// inp_gate/proj and qwen3moe's router ship as F32; reading them through the f16 kernel
-    /// produced garbage). Dispatches the `linear_f32r` family (see
+    /// produced garbage). Dispatches the `native_gemv_f32` family (see
     /// [`Self::linear_f32_at`]'s mrow/vec4 tile pick) — these weights are small, so the
-    /// simple kernels are fine. (The old eager thread-per-output `linear_f32.comp` is deleted;
-    /// see the note in `build/shaders/mmv.rs` where its entry used to live.)
+    /// simple kernels are fine. (The old eager thread-per-output `native_gemv_f32_thread.comp` is
+    /// deleted; see the note in `build/shaders/mmv.rs` where its entry used to live.)
     pub fn linear_f32(
         &self,
         w: &dyn Buffer,
@@ -113,9 +114,12 @@ impl<'a> Recorder<'a> {
             return;
         }
         self.label_gemv("lin_f16", rows, in_f, out_f);
-        let k = self
-            .be
-            .kernel("linear_f16", crate::kernels::linear_f16_spv(), 3, 20);
+        let k = self.be.kernel(
+            "native_gemv_f16_anyk",
+            crate::kernels::native_gemv_f16_anyk_spv(),
+            3,
+            20,
+        );
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -144,8 +148,8 @@ impl<'a> Recorder<'a> {
     ) {
         self.label_gemv("lin_f16_noext_streamed", rows, in_f, out_f);
         let k = self.be.kernel(
-            "linear_f16_noext",
-            crate::kernels::linear_f16_noext_spv(),
+            "native_gemv_f16_anyk_noext",
+            crate::kernels::native_gemv_f16_anyk_noext_spv(),
             3,
             20,
         );
@@ -165,10 +169,10 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// bf16-weight GEMV `y = x·Wᵀ` (`linear_bf16.comp`) — recorder-level twin of the eager
-    /// `ops::linear_bf16` (which owns its host round-trip); exists so the streamed parity test can
-    /// drive the resident kernel in a recorded submit. One workgroup per `(row, output)`, split
-    /// into a 2-D grid past the guaranteed grid width.
+    /// bf16-weight GEMV `y = x·Wᵀ` (`native_gemv_bf16_anyk.comp`) — recorder-level twin of the
+    /// eager `ops::linear_bf16` (which owns its host round-trip); exists so the streamed parity
+    /// test can drive the resident kernel in a recorded submit. One workgroup per `(row, output)`,
+    /// split into a 2-D grid past the guaranteed grid width.
     pub fn linear_bf16(
         &self,
         w: &dyn Buffer,
@@ -184,7 +188,8 @@ impl<'a> Recorder<'a> {
         self.linear_bf16_at(arena_addr, x, y, rows, in_f, out_f);
     }
 
-    /// `-DSTREAMED` twin of the bf16 GEMV (`linear_bf16.comp`; slice A4). Parity-test entry.
+    /// `-DSTREAMED` twin of the bf16 GEMV (`native_gemv_bf16_anyk.comp`; slice A4). Parity-test
+    /// entry.
     pub fn linear_bf16_at(
         &self,
         arena_addr: u64,
@@ -195,9 +200,12 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         self.label_gemv("lin_bf16", rows, in_f, out_f);
-        let k = self
-            .be
-            .kernel("linear_bf16", crate::kernels::linear_bf16_spv(), 3, 20);
+        let k = self.be.kernel(
+            "native_gemv_bf16_anyk",
+            crate::kernels::native_gemv_bf16_anyk_spv(),
+            3,
+            20,
+        );
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -216,12 +224,12 @@ impl<'a> Recorder<'a> {
 
     /// Which f32 GEMV build [`Self::linear_f32_at`] dispatches for `rows` × `in_f` when the
     /// weight's address is 16-byte aligned — public so the parity test can assert the shape it
-    /// meant to cover actually reached that kernel. (`linear_f32_mo` reads the weight as aligned
-    /// vec4s; at an unaligned address [`Self::linear_f32_at`] takes the `linear_f32r` build this
-    /// would name with `gemv.kq_fma` off.)
+    /// meant to cover actually reached that kernel. (`native_gemv_f32_mo` reads the weight as
+    /// aligned vec4s; at an unaligned address [`Self::linear_f32_at`] takes the `native_gemv_f32`
+    /// build this would name with `gemv.kq_fma` off.)
     ///
-    /// One row with a vec4-wide `in_f` takes `linear_f32_mo` where the tuning parameter
-    /// `gemv.kq_fma` is on (devices without an accelerated int8 dot), else `linear_f32r_v4`.
+    /// One row with a vec4-wide `in_f` takes `native_gemv_f32_mo` where the tuning parameter
+    /// `gemv.kq_fma` is on (devices without an accelerated int8 dot), else `native_gemv_f32_v4`.
     /// The two escapes govern different things: `INFR_NO_F32_MROW` (`f32_mrow`) turns off the
     /// ROW-TILED builds (several rows per workgroup, `rows > 1`), `INFR_NO_F32_V4` (`f32_v4`) the
     /// vec4 K stream. The one-row vec4 build has no row tiling, so only the vec4 escape reaches it.
@@ -233,21 +241,21 @@ impl<'a> Recorder<'a> {
         let v4 = in_f.is_multiple_of(4) && self.vk().f32_v4;
         let mrow = rows > 1 && self.vk().f32_mrow;
         if rows == 1 && v4 && self.tuning().gemv_kq_fma {
-            "linear_f32_mo"
+            "native_gemv_f32_mo"
         } else if rows == 1 && v4 {
-            "linear_f32r_v4"
+            "native_gemv_f32_v4"
         } else if mrow && v4 && rows <= 4 {
-            "linear_f32r_mrow4_v4"
+            "native_gemv_f32_mrow4_v4"
         } else if mrow && v4 {
-            "linear_f32r_mrow8_v4"
+            "native_gemv_f32_mrow8_v4"
         } else if mrow {
-            "linear_f32r_mrow8"
+            "native_gemv_f32_mrow8"
         } else {
-            "linear_f32r"
+            "native_gemv_f32"
         }
     }
 
-    /// Decode (m=1) f32 GEMV over `linear_f32_mo.comp` with `2^tpo_log2` threads per output
+    /// Decode (m=1) f32 GEMV over `native_gemv_f32_mo.comp` with `2^tpo_log2` threads per output
     /// (`tpo_log2` at most 8). Requires `in_f % 4 == 0` and a 16-byte-aligned `arena_addr`. The
     /// grid is one workgroup per `256 >> tpo_log2` outputs, split into two dimensions past the
     /// guaranteed grid width, which a vocabulary-sized `out_f` reaches.
@@ -262,9 +270,12 @@ impl<'a> Recorder<'a> {
     ) {
         debug_assert!(in_f.is_multiple_of(4) && arena_addr.is_multiple_of(16) && tpo_log2 <= 8);
         self.label_gemv("lin_f32_mo", 1, in_f, out_f);
-        let k = self
-            .be
-            .kernel("linear_f32_mo", crate::kernels::linear_f32_mo_spv(), 3, 20);
+        let k = self.be.kernel(
+            "native_gemv_f32_mo",
+            crate::kernels::native_gemv_f32_mo_spv(),
+            3,
+            20,
+        );
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -296,30 +307,30 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         let mut name = self.linear_f32_kernel(rows, in_f);
-        if name == "linear_f32_mo" {
+        if name == "native_gemv_f32_mo" {
             if arena_addr.is_multiple_of(16) {
                 let tpo_log2 = f32_mo_tpo_log2(self.tuning(), in_f);
                 self.linear_f32_mo_at(arena_addr, x, y, in_f, out_f, tpo_log2);
                 return;
             }
-            name = "linear_f32r_v4";
+            name = "native_gemv_f32_v4";
         }
         self.label_gemv("lin_f32_streamed", rows, in_f, out_f);
         let (spv, groups) = match name {
-            "linear_f32r_v4" => (crate::kernels::linear_f32r_v4_spv(), out_f as u32),
-            "linear_f32r_mrow4_v4" => (
-                crate::kernels::linear_f32r_mrow4_v4_spv(),
+            "native_gemv_f32_v4" => (crate::kernels::native_gemv_f32_v4_spv(), out_f as u32),
+            "native_gemv_f32_mrow4_v4" => (
+                crate::kernels::native_gemv_f32_mrow4_v4_spv(),
                 (out_f * rows.div_ceil(4)) as u32,
             ),
-            "linear_f32r_mrow8_v4" => (
-                crate::kernels::linear_f32r_mrow8_v4_spv(),
+            "native_gemv_f32_mrow8_v4" => (
+                crate::kernels::native_gemv_f32_mrow8_v4_spv(),
                 (out_f * rows.div_ceil(8)) as u32,
             ),
-            "linear_f32r_mrow8" => (
-                crate::kernels::linear_f32r_mrow8_spv(),
+            "native_gemv_f32_mrow8" => (
+                crate::kernels::native_gemv_f32_mrow8_spv(),
                 (out_f * rows.div_ceil(8)) as u32,
             ),
-            _ => (crate::kernels::linear_f32r_spv(), (rows * out_f) as u32),
+            _ => (crate::kernels::native_gemv_f32_spv(), (rows * out_f) as u32),
         };
         let k = self.be.kernel(name, spv, 3, 20);
         let mut push = [0u8; 20];
@@ -338,9 +349,9 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// Arena-addressed body of [`Self::linear_add`] (fused-residual f16 GEMV, `linear_res.comp`).
-    /// Production routes here through [`Self::linear_add`] (the weight's own BDA address); parity
-    /// tests call it directly with an explicit arena address.
+    /// Arena-addressed body of [`Self::linear_add`] (fused-residual f16 GEMV,
+    /// `native_gemv_f16_anyk_res.comp`). Production routes here through [`Self::linear_add`] (the
+    /// weight's own BDA address); parity tests call it directly with an explicit arena address.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_add_at(
         &self,
@@ -384,9 +395,12 @@ impl<'a> Recorder<'a> {
             );
             return;
         }
-        let k = self
-            .be
-            .kernel("linear_res", crate::kernels::linear_res_spv(), 4, 20);
+        let k = self.be.kernel(
+            "native_gemv_f16_anyk_res",
+            crate::kernels::native_gemv_f16_anyk_res_spv(),
+            4,
+            20,
+        );
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());

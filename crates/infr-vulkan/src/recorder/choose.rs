@@ -876,21 +876,22 @@ pub(crate) fn flash_fold_plan(
     Some((bm, n_splits))
 }
 
-/// Whether the f16 projection GEMM (`matmul_proj_at`) takes the 8-warp BN=256 `gemm_proj_warp`
-/// over the 64x64 `gemm_proj`: an output width of whole 256-column tiles and at least
-/// `gemm_proj.warp_min_m` rows.
+/// Whether the f16 projection GEMM (`matmul_proj_at`) takes the 8-warp BN=256
+/// `native_gemm_warp_f16` over the 64x64 `native_gemm_f16`: an output width of whole 256-column
+/// tiles and at least `gemm_proj.warp_min_m` rows.
 pub(super) fn gemm_proj_warp(t: &crate::tuning::Tuning, m: usize, n: usize) -> bool {
     m >= t.gemm_proj_warp_min_m && n.is_multiple_of(256)
 }
 
 /// The f16 projection GEMM kernel `matmul_proj_at` dispatches for `m` rows over `n` columns: the
-/// tile [`gemm_proj_warp`] picks, in its `gemm.coopmat_fresh_acc` twin where that switch is on.
+/// tile [`gemm_proj_warp`] picks, in its `gemm.coopmat_fresh_acc` twin where that switch is
+/// on.
 pub(super) fn gemm_proj_kernel(t: &crate::tuning::Tuning, m: usize, n: usize) -> &'static str {
     match (gemm_proj_warp(t, m, n), t.gemm_coopmat_fresh_acc) {
-        (true, false) => "gemm_proj_warp",
-        (true, true) => "gemm_proj_warp_fa",
-        (false, false) => "gemm_proj",
-        (false, true) => "gemm_proj_fa",
+        (true, false) => "native_gemm_warp_f16",
+        (true, true) => "native_gemm_warp_f16_fa",
+        (false, false) => "native_gemm_f16",
+        (false, true) => "native_gemm_f16_fa",
     }
 }
 
@@ -939,7 +940,7 @@ pub(crate) fn kq_fma_gemv_rows(
     }
 }
 
-/// log2 of the threads per output of the one-row `linear_f32_mo` GEMV: `gemv_f32.mo_tpo_log2`
+/// log2 of the threads per output of the one-row `native_gemv_f32_mo` GEMV: `gemv_f32.mo_tpo_log2`
 /// when set, else 64 threads, or 32 when a row is too short to give each thread two vec4s.
 pub(super) fn f32_mo_tpo_log2(t: &crate::tuning::Tuning, in_f: usize) -> u32 {
     t.gemv_f32_mo_tpo_log2

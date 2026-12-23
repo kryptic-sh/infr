@@ -672,7 +672,7 @@ lands.
            loose as the native path needs: an accuracy gap of the fallback, not
            hidden.
          - _The native prefill GEMM on an f16-coopmat GPU (fixed by default,
-           2026-12-09)._ The coopmat GEMM (`gemm_proj`,
+           2026-12-09)._ The coopmat GEMM (`native_gemm_f16`,
            `native_gemm_warp_f16_sk`) rounds the activations to f16, which fails
            the row at prefill position 0 on the RX 7900 XTX (Vulkan0, RADV:
            Qwen3's first token carries a massive activation that the `suh`

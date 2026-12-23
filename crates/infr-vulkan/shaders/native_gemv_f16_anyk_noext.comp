@@ -1,14 +1,16 @@
 #version 460
-// f16-weight GEMV y = x·Wᵀ — NO shaderFloat16 dependency. Fork of linear_f16.comp for devices
-// that lack VK_KHR_shader_float16/shaderFloat16 (which also implies no coopmat — f16 is a coopmat
-// prerequisite, see the caps.f16/caps.f16_coopmat() fallback ladder in the adapter's
+// `_anyk`: any `in_f` and no element offset (`w_base`), unlike the `native_gemv_bf16.comp` builds.
+// f16-weight GEMV y = x·Wᵀ — NO shaderFloat16 dependency. Fork of native_gemv_f16_anyk.comp for
+// devices that lack VK_KHR_shader_float16/shaderFloat16 (which also implies no coopmat — f16 is a
+// coopmat prerequisite, see the caps.f16/caps.f16_coopmat() fallback ladder in the adapter's
 // `float_linear`). The f16 weight buffer is read as packed uint32 words (2 halves/word, the exact
 // in-memory layout of a tightly-packed f16 array) and unpacked via `unpackHalf2x16`, a CORE GLSL
 // builtin requiring no extension — instead of declaring a `float16_t` SSBO element (which needs the
-// Float16 SPIR-V capability). Same dispatch shape as linear_f16.comp (one workgroup per output
-// element, 64 threads stride K, shared tree-reduce) and the same accumulation order, so results are
-// bit- (or near-bit-) identical to the f16 path modulo the dequant method. Correctness-first: no
-// row-tiling (unlike linear_f32's mrow variants) — this is the last-resort tier, not perf-tuned.
+// Float16 SPIR-V capability). Same dispatch shape as native_gemv_f16_anyk.comp (one workgroup per
+// output element, 64 threads stride K, shared tree-reduce) and the same accumulation order, so
+// results are bit- (or near-bit-) identical to the f16 path modulo the dequant method.
+// Correctness-first: no row-tiling (unlike native_gemv_f32's mrow variants) — this is the
+// last-resort tier, not perf-tuned.
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -34,7 +36,8 @@ float w_at(uint idx) {
 }
 
 void main() {
-    // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
+    // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_f16_anyk.comp's main()
+    // for why.
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x; // = r * out_f + o
     if (unit >= pc.rows * pc.out_f) { return; }
     uint o = unit % pc.out_f;

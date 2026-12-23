@@ -59,11 +59,13 @@ pub(crate) fn gen_gemm_map(out: &str, builds: &[Build]) {
     // the map is the exhaustive name→SPV switch, not a resident→twin remap. Keyed by dst_stem; the
     // arena is read by 64-bit address, so nothing binds a resident SSBO. native_gemv keeps its own
     // selector. Excludes dst names ending in `_streamed` (the dual-build keepers' suffixed twins:
-    // mmq / int8-coopmat, dispatched through their own getters).
+    // mmq / int8-coopmat, dispatched through their own getters), and the f16 projection GEMMs,
+    // which have getters of their own too.
     let mut gemm_names: Vec<String> = builds
         .iter()
-        .filter(|(_, dst, defines)| {
+        .filter(|(src, dst, defines)| {
             dst.starts_with("native_gemm")
+                && !matches!(src.as_str(), "native_gemm_f16" | "native_gemm_warp_f16")
                 && !dst.ends_with("_streamed")
                 && defines.iter().any(|d| d == "-DSTREAMED")
         })
@@ -103,8 +105,8 @@ pub(crate) fn gen_gemm_map(out: &str, builds: &[Build]) {
         }
     }
     map += "        _ => None,\n    }\n}\n";
-    // Every fresh-accumulator build, the `gemm_proj*` twins included, for the test that creates
-    // each one's pipeline (`every_fresh_acc_twin_builds`).
+    // Every fresh-accumulator build, the f16 projection twins included, for the test that
+    // creates each one's pipeline (`every_fresh_acc_twin_builds`).
     let mut fresh: Vec<&str> = builds
         .iter()
         .map(|(_, dst, _)| dst.as_str())

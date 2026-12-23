@@ -1,8 +1,8 @@
 #version 460
 // Native-block prefill GEMM, LARGE WARPTILE: C[M,N] = A[M,K] · Wᵀ, W = [N,K] raw GGUF blocks
 // dequantized in-shader during staging. Same mul_mm-style 8-warp/256-thread warptile as
-// gemm_proj_warp (BM=64 × BN=256 → warp 32×64 → 2×4 register-blocked 16×16 coopmat frags) — the
-// extra warps hide the W-dequant latency, and the 4× wider N tile amortizes each staged
+// native_gemm_warp_f16 (BM=64 × BN=256 → warp 32×64 → 2×4 register-blocked 16×16 coopmat frags) —
+// the extra warps hide the W-dequant latency, and the 4× wider N tile amortizes each staged
 // A-row/decoded W-column over 4× more math than the 64×64 native_gemm. BK=32 (one whole quant
 // sub-block per column per stage: BN=256 columns / 256 threads → each thread runs dqblk once).
 // -DFMT_* selects the format. Requires requiredSubgroupSize=32, N%256, K%32.

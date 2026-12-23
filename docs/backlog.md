@@ -1459,14 +1459,14 @@ sample, not fitted; it may be a limit on how far the accumulator is shifted.
 **Not probed:** f16 overflow, f32-subnormal accumulators (the model asserts a
 normal f32 or zero accumulator), −0 operands, the GEMM rule bit for bit on other
 drivers (keyed on the architecture, not the driver), and other tiles
-(`gemm_proj_warp`, `gemm_coopmat_*`, `native_gemm_warp_bf16cm`, the staged
-K-quant `native_gemm_*` tiles). For the attention tiles the evidence so far is
-matching mismatch counts under AMD Windows, output bits not compared and Q zero
-in those inputs (`docs/testing/gpu-tolerance.md`, "The flash emulation cases on
-the RX 9060 XT under AMD Windows"). Next: a bit-for-bit comparison with non-zero
-Q, before `CoopmatUnit::Rdna4` is wired into the attention floor, which still
-floors `attn_flash` as sequential; sequenced with plan 41. A coopmat device of
-any other architecture is still unmodelled.
+(`native_gemm_warp_f16`, `native_gemm_ab_f16`, `native_gemm_warp_bf16cm`, the
+staged K-quant `native_gemm_*` tiles). For the attention tiles the evidence so
+far is matching mismatch counts under AMD Windows, output bits not compared and
+Q zero in those inputs (`docs/testing/gpu-tolerance.md`, "The flash emulation
+cases on the RX 9060 XT under AMD Windows"). Next: a bit-for-bit comparison with
+non-zero Q, before `CoopmatUnit::Rdna4` is wired into the attention floor, which
+still floors `attn_flash` as sequential; sequenced with plan 41. A coopmat
+device of any other architecture is still unmodelled.
 
 **Consequence (2026-12-12):** the owner chose accuracy over the prefill speed,
 so RDNA4 RADV runs F16 and BF16 GEMMs on the fma path by default
@@ -2882,18 +2882,6 @@ reference (the coopmat prep contractions and the chunked scan's triangular solve
 are the candidates; the monolithic `chunked` kernel passes), and close it. The
 bound is not widened.
 
-### B-SHADER-NAMING-CLEANUP — normalize legacy Vulkan shader filenames (2026-12-04)
-
-**Kind:** low-priority naming cleanup in `crates/infr-vulkan/shaders/` (and
-their `build/shaders/` / `kernels/` / doc references).
-
-One legacy filename pattern still drifts from the current conventions
-(`AGENTS.md`, "Naming"):
-
-- **Float GEMV/GEMM prefixes:** older float kernels use `linear_*.comp`,
-  `matmul_f32.comp`, and `gemm_*.comp` alongside the newer `native_gemv*.comp` /
-  `native_mmv*.comp` / `native_gemm*.comp` families.
-
 ### B-UMA-PROBE-LEFT — what the placement probe leaves (2026-12-01)
 
 **Kind:** open items of plan 25's S0 probe (`uma_probe.rs`). The measurements,
@@ -3440,9 +3428,10 @@ The RMS table behind the heading's "4 to 12 times" and the fit are in
   The Raphael iGPU has no cooperative matrices, so it skips these cases. No
   non-AMD coopmat device has run them, so the "unmodelled" path has not printed
   on hardware.
-- Other tiles: `gemm_proj_warp`, `gemm_coopmat_*`, `gemm_warp`, the bf16-operand
-  `native_gemm_warp_bf16cm` tiles and the staged K-quant `native_gemm_*` tiles
-  have no case, and their accumulate is assumed to be the same unit's.
+- Other tiles: `native_gemm_warp_f16`, `native_gemm_ab_f16`,
+  `native_gemm_warp_ab_f16`, the bf16-operand `native_gemm_warp_bf16cm` tiles
+  and the staged K-quant `native_gemm_*` tiles have no case, and their
+  accumulate is assumed to be the same unit's.
 - Ranges: the fits used operands with exponents from −22 to 10 and the harness's
   `[1e-2, 1e2)` with 4096 and 2048 outliers; f16 overflow, an f32-subnormal
   accumulator and operands near f16's range ends were not probed
@@ -3476,9 +3465,10 @@ The RMS table behind the heading's "4 to 12 times" and the fit are in
   (`Order::SequentialFma`), so the accuracy evidence for the removal is the S7
   shadow runs, not this case.
 
-- Float GEMV variants no case reaches: `linear_res`, `linear_f16_noext`,
-  `linear_f32r`, `linear_f32r_mrow8`; and `matmul_*`, `gemm_coopmat_*` and
-  `gemm_warp`, which no recorder dispatch declares (`B-PRECISION-UNDECLARED`).
+- Float GEMV variants no case reaches: `native_gemv_f16_anyk_res`,
+  `native_gemv_f16_anyk_noext`, `native_gemv_f32`, `native_gemv_f32_mrow8`; and
+  `native_gemm_ab_f32`, `native_gemm_ab_f16` and `native_gemm_warp_ab_f16`,
+  which no recorder dispatch declares (`B-PRECISION-UNDECLARED`).
 - A case checks that exactly one dispatch carrying math has the expected stem,
   but not that the output buffer it reads came from that dispatch; a
   `prec: None` dispatch (a split-K reduce) is not tied to the output.
@@ -3492,8 +3482,9 @@ The RMS table behind the heading's "4 to 12 times" and the fit are in
   blocks are 32 wide), so that path is untested.
 - The cases pin `gemv.kq_fma` and the opt-in GEMV variants (`bfab1ad7`), so a
   device's own route is judged only where a case pins that route:
-  `linear_f32_mo` and `linear_bf16` at one shape each (512 wide), and the
-  `gemv.bf16_dot`, `gemv.subgroup_rotate` and `gemv.coopvec` kernels not at all.
+  `native_gemv_f32_mo` and `native_gemv_bf16_anyk` at one shape each (512 wide),
+  and the `gemv.bf16_dot`, `gemv.subgroup_rotate` and `gemv.coopvec` kernels not
+  at all.
 
 ### B-S5E-LEFT — what plan 23 S5e leaves (2026-12-09)
 
@@ -3791,9 +3782,9 @@ by its reviewer against the shaders and the recorder:
   `neutral()`.
 - `hyper_pre`, `hyper_post` and `hyper_mix` multiply (`Σ x[h]·w[h]`), but each
   dispatch calls `neutral()`.
-- `gemm_coopmat_tiled`, `gemm_warp` (f16 operands) and `matmul_f32` are
-  dispatched outside the recorder (`tuning/classes.rs`, `matmul.rs`), so no tag
-  declares them at all.
+- `native_gemm_ab_f16`, `native_gemm_warp_ab_f16` (f16 operands) and
+  `native_gemm_ab_f32` are dispatched outside the recorder (`tuning/classes.rs`,
+  `matmul.rs`), so no tag declares them at all.
 
 Each is a report defect, not a wrong result: the precision report and the
 emulated reference (`Emulation::from_report`) under-describe these phases.
@@ -7530,10 +7521,10 @@ DiffusionGemma-26B, plus a GPU the user allows them on.
 
 The spec guarantees 65,535 workgroups per dimension. The elementwise kernels,
 the KV store / quantise / dequantise family, rope, `qk_norm_rope`, `attn_kv`,
-`attention` and `linear_bf16` now go through `dispatch_wide`, and their shaders
-rebuild the flat index from the 2-D grid; a grid at or below the limit is
-dispatched exactly as before. A default prefill already takes the split on every
-device (`quant_q8` at 512 rows and a 4096-wide layer is 65,536 groups).
+`attention` and `native_gemv_bf16_anyk` now go through `dispatch_wide`, and
+their shaders rebuild the flat index from the 2-D grid; a grid at or below the
+limit is dispatched exactly as before. A default prefill already takes the split
+on every device (`quant_q8` at 512 rows and a 4096-wide layer is 65,536 groups).
 `elementwise_ops_split_wide_grids` forces a split for each converted kernel and
 compares every byte, with sentinel bytes past each buffer's end. Still on a flat
 or tiled grid, each needing real shader rework:
@@ -7675,8 +7666,9 @@ a silent fallback.
 - **`Op::Linear` with `w_off` on an F16 weight is still refused on Vulkan.** F32
   now rides a shifted `bufferDeviceAddress` base (the grouped output
   projection's caller); F16 would need the same at `matmul_proj` / `linear` /
-  `linear_f16_noext`, plus a `w_off % 2 == 0` obligation on the two that read
-  the weight as packed u32 words. Nothing produces an f16 `w_off` today.
+  `native_gemv_f16_anyk_noext`, plus a `w_off % 2 == 0` obligation on the two
+  that read the weight as packed u32 words. Nothing produces an f16 `w_off`
+  today.
 - **gemma4's V-norm and llama4's L2-norm still pass a ones-vector weight** to
   `Op::QkNorm`. They could pass `None` and drop a per-graph `head_dim`-float
   allocation each; the numbers are bit-identical (`x * s * 1.0` is `x * s` in
@@ -8832,7 +8824,7 @@ on `Vulkan0` (RADV GFX1200, Mesa 26.3.1):
   at one of the decode sites".
 - `kernel_precision::exl3::measure_exl3_prefill_coopmat` and
   `kernel_precision::float_gemm_coopmat_matches_its_emulation`: "dispatched
-  `native_gemm_fma_f16`, expected `gemm_proj`".
+  `native_gemm_fma_f16`, expected `native_gemm_f16`".
 - `recorder::exl3_tests::tests::exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for`:
   `["native_gemm_fma_f16"]`.
 
@@ -8862,7 +8854,7 @@ class.
   (unit-tested on `rx7900xtx-radv`, `rx9060xt-radv`, and `rx9060xt-amdwin`).
 - `recorder::exl3_tests::tests::exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for`
   pins `gemm.float_coopmat=true` across all three arms (unit-tested on the
-  RDNA3/RDNA4 fixtures) and accepts the `_fa` twins (`gemm_proj_fa`,
+  RDNA3/RDNA4 fixtures) and accepts the `_fa` twins (`native_gemm_f16_fa`,
   `native_gemm_warp_f16_sk_fa`) enabled by `radv-rdna4-coopmat-fresh-acc`.
 - **Left to close:** run all four tests on the RX 9060 XT under RADV and delete
   this entry once green there. All four pass on the RX 9060 XT under AMD Windows

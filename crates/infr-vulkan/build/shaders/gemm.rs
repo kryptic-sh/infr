@@ -4,11 +4,11 @@
 use super::Entry;
 
 pub(super) const PROJ: &[Entry] = &[
-    ("gemm_coopmat_tiled", "gemm_coopmat_tiled", &[]),
-    ("gemm_warp", "gemm_warp", &[]),
+    ("native_gemm_ab_f16", "native_gemm_ab_f16", &[]),
+    ("native_gemm_warp_ab_f16", "native_gemm_warp_ab_f16", &[]),
     ("quant_q8", "quant_q8", &[]),
-    ("gemm_proj", "gemm_proj", &[]),
-    ("gemm_proj_warp", "gemm_proj_warp", &[]),
+    ("native_gemm_f16", "native_gemm_f16", &[]),
+    ("native_gemm_warp_f16", "native_gemm_warp_f16", &[]),
 ];
 
 pub(super) const KQ_FMA: &[Entry] = &[
@@ -796,7 +796,7 @@ pub(super) const WARP: &[Entry] = &[
         &["-DFMT_Q8_0", "-DNARROW_N", "-DSPLIT_K", "-DA_GLOBAL"],
     ),
     // F16-weight SPLIT-K warptile (DG slice-7): the SC soft-embedding GEMM (m=canvas,
-    // k=vocab=262144, n=ne=2816) sat on the legacy `gemm_proj` BN=64 tile at ~6.5 TFLOPS —
+    // k=vocab=262144, n=ne=2816) sat on the legacy `native_gemm_f16` BN=64 tile at ~6.5 TFLOPS —
     // 4x slower than llama.cpp's same-shape f16 GEMM. Only the sk variant is instantiated:
     // the adapter routes F16 here ONLY when the narrow-grid split-K policy fires (deep-k,
     // underfilled grid); every other f16 GEMM keeps its existing `matmul_proj` route.

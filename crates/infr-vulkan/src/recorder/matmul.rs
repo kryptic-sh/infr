@@ -24,7 +24,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// `-DSTREAMED` twin of [`Self::matmul_proj`] (the coopmat f16 projection GEMM: see
-    /// `gemm_proj.comp`'s STREAMED doc). Same arena-by-address convention as
+    /// `native_gemm_f16.comp`'s STREAMED doc). Same arena-by-address convention as
     /// [`Self::matmul_mmq_at`] — the resident build's weight-SSBO slot (binding 1) takes a
     /// harmless FILLER (`a`) since the arena is never bound as a descriptor. The adapter's
     /// `float_linear` dispatches it for resident and streamed f16 weights alike.
@@ -39,10 +39,10 @@ impl<'a> Recorder<'a> {
     ) {
         let name = gemm_proj_kernel(self.tuning(), m, n);
         let (spv, tiles_n) = match name {
-            "gemm_proj_warp" => (crate::kernels::gemm_proj_warp_spv(), n / 256),
-            "gemm_proj_warp_fa" => (crate::kernels::gemm_proj_warp_fa_spv(), n / 256),
-            "gemm_proj" => (crate::kernels::gemm_proj_spv(), n / 64),
-            "gemm_proj_fa" => (crate::kernels::gemm_proj_fa_spv(), n / 64),
+            "native_gemm_warp_f16" => (crate::kernels::native_gemm_warp_f16_spv(), n / 256),
+            "native_gemm_warp_f16_fa" => (crate::kernels::native_gemm_warp_f16_fa_spv(), n / 256),
+            "native_gemm_f16" => (crate::kernels::native_gemm_f16_spv(), n / 64),
+            "native_gemm_f16_fa" => (crate::kernels::native_gemm_f16_fa_spv(), n / 64),
             other => unreachable!("gemm_proj_kernel named `{other}`"),
         };
         self.label_gemm(name, m, k, n);

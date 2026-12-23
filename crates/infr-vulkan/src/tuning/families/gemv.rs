@@ -26,7 +26,7 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "the fp32 decode GEMVs written for devices without an accelerated int8 dot: the \
               Q4_K/Q6_K GEMV on f32 activations (native_gemv_kq_fma, and its multi-row twin for \
-              MTP verify batches), the multi-output f32 GEMV (linear_f32_mo) and the bf16 \
+              MTP verify batches), the multi-output f32 GEMV (native_gemv_f32_mo) and the bf16 \
               reduction GEMV for one-row bf16 weights",
         rule: "true where the driver does not report the packed int8 dot as accelerated, where \
                they were measured; else false (rows turn it on for integrated Intel Xe1 under \
@@ -122,7 +122,7 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: Ty::Choice(&["auto", "0", "1", "2", "3", "4", "5", "6", "7", "8"]),
         axis: Axis::None,
-        doc: "log2 of the threads per output of the one-row f32 GEMV (linear_f32_mo, taken \
+        doc: "log2 of the threads per output of the one-row f32 GEMV (native_gemv_f32_mo, taken \
               under gemv.kq_fma); auto takes 6 (64 threads) where a row gives every thread two \
               vec4s (in_f / 4 >= 128), else 5",
         rule: "auto",

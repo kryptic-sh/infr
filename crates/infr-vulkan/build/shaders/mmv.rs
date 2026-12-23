@@ -4,7 +4,7 @@
 use super::Entry;
 
 pub(super) const LINEAR: &[Entry] = &[
-    ("linear_f16", "linear_f16", &[]),
+    ("native_gemv_f16_anyk", "native_gemv_f16_anyk", &[]),
     // Opt-in VK_NV_cooperative_vector F16 decode GEMV (`gemv.coopvec = true`, gated on
     // `caps.f16 && caps.coopvec_f16_f32 && rows == 1 && in_f % 32 == 0 &&
     // out_f % 16 == 0` and 64-byte BDA alignment). Default-off; compile-checked and spirv-val
@@ -21,17 +21,21 @@ pub(super) const LINEAR: &[Entry] = &[
     ("native_gemv_id_f16_coopvec", "native_idm_f16_coopvec", &[]),
     // !caps.f16 fallback (no shaderFloat16 ext): reads the f16 weight buffer as packed u32 +
     // unpackHalf2x16 (core GLSL) instead of a float16_t SSBO read.
-    ("linear_f16_noext", "linear_f16_noext", &[]),
-    ("linear_bf16", "linear_bf16", &[]),
-    // `linear_f32.comp` (the eager thread-per-output f32 GEMV) is GONE from this list: its sole
-    // consumer was the now-deleted eager `VulkanBackend::linear` (linear.rs) — production's f32
-    // Linear was ALREADY routing through the separate `linear_f32r` family below (rows>1 mrow/
-    // vec4 tiles + a plain rows<=1 arm), never through `linear_f32.comp`. So unlike
-    // linear_f16/linear_bf16 (whose `-DSTREAMED` twin IS the live production kernel), both of
-    // `linear_f32`'s builds were dead — same as `e2b_proj` below, just not called out in the
-    // audit by name.
-    ("linear_f32r", "linear_f32r", &[]),
-    ("linear_f32_mo", "linear_f32_mo", &[]),
+    (
+        "native_gemv_f16_anyk_noext",
+        "native_gemv_f16_anyk_noext",
+        &[],
+    ),
+    ("native_gemv_bf16_anyk", "native_gemv_bf16_anyk", &[]),
+    // `native_gemv_f32_thread.comp` (the eager thread-per-output f32 GEMV) is GONE from this list:
+    // its sole consumer was the now-deleted eager `VulkanBackend::linear` (linear.rs) —
+    // production's f32 Linear was ALREADY routing through the separate `native_gemv_f32` family
+    // below (rows>1 mrow/ vec4 tiles + a plain rows<=1 arm), never through
+    // `native_gemv_f32_thread.comp`. So unlike native_gemv_f16_anyk/native_gemv_bf16_anyk (whose
+    // `-DSTREAMED` twin IS the live production kernel), both of `native_gemv_f32_thread`'s builds
+    // were dead — same as `e2b_proj` below, just not called out in the audit by name.
+    ("native_gemv_f32", "native_gemv_f32", &[]),
+    ("native_gemv_f32_mo", "native_gemv_f32_mo", &[]),
     // Decode K-quant GEMV on f32 activations for GPUs without fast int8 dot (GCN).
     (
         "native_gemv_kq_fma",
@@ -222,18 +226,22 @@ pub(super) const KQ_WARP: &[Entry] = &[
         "exp_native_gemv_kq_warp_mrow_i8_q6k_nr4",
         &["-DFMT_Q6K", "-DINT8", "-DNR=4"],
     ),
-    ("linear_f32r", "linear_f32r_mrow8", &["-DMROW=8"]),
+    ("native_gemv_f32", "native_gemv_f32_mrow8", &["-DMROW=8"]),
     // One row, vec4 K stream: the decode-hot router GEMV (ERNIE-4.5 2560→64, qwen3moe
     // 2048→128) — see `Recorder::linear_f32_at`.
-    ("linear_f32r", "linear_f32r_v4", &["-DMROW=1", "-DVEC4"]),
     (
-        "linear_f32r",
-        "linear_f32r_mrow4_v4",
+        "native_gemv_f32",
+        "native_gemv_f32_v4",
+        &["-DMROW=1", "-DVEC4"],
+    ),
+    (
+        "native_gemv_f32",
+        "native_gemv_f32_mrow4_v4",
         &["-DMROW=4", "-DVEC4"],
     ),
     (
-        "linear_f32r",
-        "linear_f32r_mrow8_v4",
+        "native_gemv_f32",
+        "native_gemv_f32_mrow8_v4",
         &["-DMROW=8", "-DVEC4"],
     ),
     ("e2b_gate", "e2b_gate", &[]),
@@ -242,8 +250,8 @@ pub(super) const KQ_WARP: &[Entry] = &[
     // `e2b_proj_streamed_matches_resident` dispatched it (both the resident and streamed
     // builds), and that test is deleted along with it — there's no surviving entry point left
     // to exercise. Both builds and the shader itself (shaders/e2b_proj.comp) are gone too.
-    ("matmul_f32", "matmul_f32", &[]),
-    ("linear_res", "linear_res", &[]),
+    ("native_gemm_ab_f32", "native_gemm_ab_f32", &[]),
+    ("native_gemv_f16_anyk_res", "native_gemv_f16_anyk_res", &[]),
 ];
 
 pub(super) const GEMV: &[Entry] = &[

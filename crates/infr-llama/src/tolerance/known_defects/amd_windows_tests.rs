@@ -602,7 +602,7 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
             "{} must not apply under the other i8_dot class",
             defect.id
         );
-        // Only the LFM3-F16 cells ran the float coopmat GEMMs (`gemm_proj`,
+        // Only the LFM3-F16 cells ran the float coopmat GEMMs (`native_gemm_f16`,
         // `native_gemm_warp_f16_sk`); every other cell ran K-quant, int8 or fma kernels that the
         // setting does not touch. Those entries stop applying when it is off; the rest do not care.
         let mut fma_float = own.clone();

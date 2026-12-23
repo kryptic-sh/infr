@@ -18,8 +18,8 @@ pub enum Order {
     /// `lanes` threads, each with `vec` accumulators: element `e` is in chunk `e / vec`, which
     /// lane `chunk % lanes` takes, into accumulator `e % vec`; with `split2`, a lane's
     /// alternate chunks go to a second set of accumulators added to the first at the end
-    /// (`linear_f32_mo.comp`'s `a0`/`a1`). A lane's accumulators combine as `(x + y) + (z + w)`,
-    /// and the lanes by a halving tree (`red[t] += red[t + stride]`).
+    /// (`native_gemv_f32_mo.comp`'s `a0`/`a1`). A lane's accumulators combine as
+    /// `(x + y) + (z + w)`, and the lanes by a halving tree (`red[t] += red[t + stride]`).
     LaneTree {
         lanes: usize,
         vec: usize,
@@ -38,7 +38,7 @@ pub enum Order {
     /// weight: 64 lanes, each taking chunks of 8 elements added in `DOT8_CHUNK_ORDER`, two
     /// chunks 512 elements apart per step (`acc += dot(A) + dot(B)`) while a second exists and
     /// one otherwise, the lanes then summed by [`adjacent_tree`]. The chunk and lane orders are
-    /// what RADV's compiler produces, not what the source writes. `linear_bf16.comp` and
+    /// what RADV's compiler produces, not what the source writes. `native_gemv_bf16_anyk.comp` and
     /// `native_mrow_bf16` sum in [`Order::Dot8Rows`]' shape, which this stands for only at one
     /// chunk per lane, as at k = 512 (every case of theirs is there), and as a floor, not bit for
     /// bit: the order test runs `native_bf16` alone. The F16 multi-row builds are held to it at

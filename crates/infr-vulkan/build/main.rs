@@ -56,7 +56,7 @@ fn main() {
             }
             // Fresh-accumulator twin of the coopmat f16 GEMMs float and K-quant weights take
             // (`-DFRESH_ACC`, suffix `_fa`, picked by `gemm.coopmat_fresh_acc` through
-            // `native_gemm_fresh_acc_name` / the `gemm_proj*_fa` getters): each BK k-tile
+            // `native_gemm_fresh_acc_name` / the f16 projection `_fa` getters): each BK k-tile
             // accumulates from zero and is added into the running accumulators in f32. The default
             // builds stay byte-identical. `_cm8` and `_bf16cm` (resident-only, opt-in tiles) get
             // none.
@@ -70,7 +70,7 @@ fn main() {
                 "-DFMT_Q6K",
             ];
             let fresh_acc = match *src_stem {
-                "gemm_proj" | "gemm_proj_warp" => true,
+                "native_gemm_f16" | "native_gemm_warp_f16" => true,
                 "native_gemm_warp" => {
                     f.iter().any(|d| FRESH_ACC_FORMATS.contains(&d.as_str()))
                         && !f.iter().any(|d| d == "-DBF16CM" || d == "-DCM_M=8")
@@ -96,14 +96,15 @@ fn main() {
     // families that get a STREAMED build; `mechanism_b_resident` (below) marks the few whose
     // bound-SSBO build is STILL dispatched — every eager-runner / parity-recorder / production
     // consumer that used to justify a resident build for native_gemv(_sg/_rm/_rm_v2),
-    // linear_f16/linear_bf16, or conv1d_silu(_par)/e2b_gate is gone (retired alongside the resident
-    // paths themselves — production's `Recorder::conv1d_silu`/`conv1d_silu_batch`/`e2b_gate` now
-    // resolve the weight's own BDA address and dispatch the STREAMED build directly, same as every
-    // other ported family), so those families dropped out of the resident whitelist too. For every
-    // other family STREAMED is now the SOLE weight build — the bound-SSBO "resident" build is no
-    // longer emitted, and the only families with a genuinely-live resident build left are the
-    // mechanism-(b) ones (below), which is why the whitelist is named for that. The list below
-    // still enumerates which families qualify for a STREAMED twin at all:
+    // native_gemv_f16_anyk/native_gemv_bf16_anyk, or conv1d_silu(_par)/e2b_gate is gone (retired
+    // alongside the resident paths themselves — production's
+    // `Recorder::conv1d_silu`/`conv1d_silu_batch`/`e2b_gate` now resolve the weight's own BDA
+    // address and dispatch the STREAMED build directly, same as every other ported family), so
+    // those families dropped out of the resident whitelist too. For every other family STREAMED is
+    // now the SOLE weight build — the bound-SSBO "resident" build is no longer emitted, and the
+    // only families with a genuinely-live resident build left are the mechanism-(b) ones (below),
+    // which is why the whitelist is named for that. The list below still enumerates which families
+    // qualify for a STREAMED twin at all:
     //   * native_gemv / native_gemv_mrow / native_gemv_sg / native_gemv_rm / native_gemv_rm_v2 —
     //     decode/small-m GEMV family (any-m rows loop, spec-decode multi-row, subgroup-reduce
     //     projection band, multi-output-row, and its experimental variants). Both plain and
@@ -156,13 +157,20 @@ fn main() {
             | "native_gemv_id_multi_sg"
             | "native_mmv_id_q4_k" => !defines.iter().any(|d| d == "-DPAGED"),
             // The float-weight resident family: the dedicated f16/bf16 linear GEMVs (typed
-            // buffer_reference reads — see linear_f16.comp's STREAMED doc), the mrow/vec4-tiled
-            // `linear_f32r` family, and the non-coopmat fma prefill GEMM. `linear_f32.comp` (the
-            // eager thread-per-output f32 GEMV) is NOT here — see the base builds list above for why
-            // it's gone entirely. linear_res IS the fused-residual f16 GEMV file, included since
-            // the resident-BDA endgame deletes every bound-SSBO weight path.
-            "linear_f16" | "linear_f16_noext" | "linear_bf16" | "linear_f32r" | "linear_f32_mo"
-            | "native_gemv_kq_fma" | "linear_res" | "native_gemm_fma" => true,
+            // buffer_reference reads — see native_gemv_f16_anyk.comp's STREAMED doc), the
+            // mrow/vec4-tiled `native_gemv_f32` family, and the non-coopmat fma prefill GEMM.
+            // `native_gemv_f32_thread.comp` (the eager thread-per-output f32 GEMV) is NOT here —
+            // see the base builds list above for why it's gone entirely. native_gemv_f16_anyk_res
+            // IS the fused-residual f16 GEMV file, included since the resident-BDA endgame deletes
+            // every bound-SSBO weight path.
+            "native_gemv_f16_anyk"
+            | "native_gemv_f16_anyk_noext"
+            | "native_gemv_bf16_anyk"
+            | "native_gemv_f32"
+            | "native_gemv_f32_mo"
+            | "native_gemv_kq_fma"
+            | "native_gemv_f16_anyk_res"
+            | "native_gemm_fma" => true,
             // Model-specific float-weight kernels: qwen35's SSM depthwise conv1d+SiLU (both the
             // sequential and batch-pass-1 variants — conv1d_shift never reads the weight) and
             // gemma4 E2B's per-layer fused inp_gate GEMV. Same typed buffer_reference seam as the
@@ -170,17 +178,17 @@ fn main() {
             // sources gets a twin; NOT in `mechanism_b_resident` below — production's
             // `Recorder::conv1d_silu`/`conv1d_silu_batch`/`e2b_gate` now resolve the weight's own
             // BDA address and dispatch this STREAMED build directly (the old bound-SSBO resident
-            // build is dead), same as linear_f16/linear_bf16 above. (e2b_proj — the per-layer PROJ
-            // counterpart — is gone entirely: see the base builds list above.)
+            // build is dead), same as native_gemv_f16_anyk/native_gemv_bf16_anyk above. (e2b_proj —
+            // the per-layer PROJ counterpart — is gone entirely: see the base builds list above.)
             "conv1d_silu" | "conv1d_silu_par" | "e2b_gate" => true,
             // The coopmat f16/repacked-quant projection GEMM (prefill C=A·Wᵀ): the quant arms ride
-            // along on the shared WQ() seam — see gemm_proj.comp's STREAMED doc.
-            "gemm_proj" | "gemm_proj_warp" => true,
+            // along on the shared WQ() seam — see native_gemm_f16.comp's STREAMED doc.
+            "native_gemm_f16" | "native_gemm_warp_f16" => true,
             // int8-coopmat Q8_0 prefill GEMM (`gemm.i8_coopmat_q8` measurement kernel, base +
             // -DROW_SCALE): the raw Q8_0 weight byte read (a local `rb()`/`NW()` chokepoint, not
-            // native_decode.glsl's) gets the same inline-buffer_reference seam as gemm_proj — see
-            // native_gemm_i8cm_q8_0.comp's STREAMED doc. Both defines only affect the ACTIVATION
-            // scale source, never the weight binding.
+            // native_decode.glsl's) gets the same inline-buffer_reference seam as native_gemm_f16 —
+            // see native_gemm_i8cm_q8_0.comp's STREAMED doc. Both defines only affect the
+            // ACTIVATION scale source, never the weight binding.
             "native_gemm_i8cm_q8_0" => true,
             // Load-time Q8_0->E4M3 repack (feeds the -DPREPACK fp8-coopmat GEMM's prepacked weight
             // buffer): reads the Q8_0 source via the same native_decode.glsl NW() chokepoint as
@@ -200,18 +208,18 @@ fn main() {
     // native_gemm_warp's `_cm8`/`_bf16cm` coopmat tiles all bind a `BdaSub` sub-range via vkb and
     // read through the bound descriptor — their resident build IS live, which is why the whitelist
     // is named for that mechanism (nothing else qualifies any more). native_gemv/_sg/_rm/_rm_v2,
-    // linear_f16/linear_bf16, and conv1d_silu/conv1d_silu_par/e2b_gate used to be here too (the
-    // eager `VulkanBackend::linear_native`/`linear_{f16,bf16}`, the `Recorder::linear_native_{sg,
-    // rm,rm_v2}` parity dispatchers, and production's own `Recorder::conv1d_silu`/
-    // `conv1d_silu_batch`/`e2b_gate` all bound the weight as an SSBO), but every one of those
-    // callers is gone — the STREAMED twin is now the sole route everywhere
+    // native_gemv_f16_anyk/native_gemv_bf16_anyk, and conv1d_silu/conv1d_silu_par/e2b_gate used to
+    // be here too (the eager `VulkanBackend::linear_native`/`linear_{f16,bf16}`, the
+    // `Recorder::linear_native_{sg,rm,rm_v2}` parity dispatchers, and production's own
+    // `Recorder::conv1d_silu`/`conv1d_silu_batch`/`e2b_gate` all bound the weight as an SSBO), but
+    // every one of those callers is gone — the STREAMED twin is now the sole route everywhere
     // (`linear_native_at` and its `_sg`/`_rm`/`_rm_v2` siblings,
     // `Recorder::linear_at`/`linear_bf16_at`, and `Recorder::conv1d_silu`/
     // `conv1d_silu_batch`/`e2b_gate` themselves now resolve `device_addr()` and delegate to their
     // own `_streamed` twin), so dropping them from this whitelist just stops compiling the now-dead
     // bound-SSBO half. Everything else in a twin family (the dense/expert coopmat GEMM tiles, the
-    // mmv/mrow/id float and dequant GEMVs, embed_gather, gemm_proj, native_gemm_fma) was ALREADY
-    // STREAMED-only.
+    // mmv/mrow/id float and dequant GEMVs, embed_gather, native_gemm_f16, native_gemm_fma) was
+    // ALREADY STREAMED-only.
     // NOTE: `-DSTREAMED` is the ONLY reason the source of a dual family compiles twice, so it names
     // a real second build for EXACTLY these mechanism-(b) entries — the 5 emitted `_streamed` twins
     // (native_gemm_i8cm_q8_0 base + `_rowscale`, native_gemm_mmq_q4k/_q6k standalone, repack_q8_to_f8;

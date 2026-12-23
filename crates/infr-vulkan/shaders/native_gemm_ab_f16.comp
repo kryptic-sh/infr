@@ -1,4 +1,5 @@
 #version 460
+// `_ab`: C = A·B with B stored [K,N], not the [N,K] weight (C = A·Wᵀ) the other GEMMs take.
 // Tiled cooperative-matrix GEMM: C[M,N] = A[M,K] * B[K,N], row-major.
 // A,B f16; accumulate/output f32. Workgroup computes a 64x64 tile via 4 subgroups
 // (each 32x32 = 2x2 coopmat 16x16 fragments), staging A/B tiles in shared memory.

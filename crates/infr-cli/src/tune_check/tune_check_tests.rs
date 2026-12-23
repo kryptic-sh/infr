@@ -319,7 +319,7 @@ fn tune_check_report_says_pass_and_fail() {
                     prec: Some(f32_weight),
                     rounds: None,
                     kv: None,
-                    kernel: "linear_f32r_mrow8_v4",
+                    kernel: "native_gemv_f32_mrow8_v4",
                     router_row: true,
                     order: None,
                 },
@@ -348,7 +348,7 @@ fn tune_check_report_says_pass_and_fail() {
                     prec: Some(f32_weight),
                     rounds: None,
                     kv: None,
-                    kernel: "linear_f32r_v4",
+                    kernel: "native_gemv_f32_v4",
                     router_row: true,
                     order: None,
                 },
@@ -360,7 +360,7 @@ fn tune_check_report_says_pass_and_fail() {
         assert_eq!(pj["mixed"], false);
         assert_eq!(pj["router"], serde_json::json!(["F32"]));
         assert_eq!(pj["linear"], serde_json::json!(["Int8/b32"]));
-        assert_eq!(pj["f32_weight"], serde_json::json!(["linear_f32r_v4"]));
+        assert_eq!(pj["f32_weight"], serde_json::json!(["native_gemv_f32_v4"]));
     }
 
     let red = report(

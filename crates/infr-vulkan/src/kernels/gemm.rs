@@ -528,10 +528,10 @@ pub(crate) fn native_gemm_i8cm_q8_0_rowscale_spv(
 }
 
 /// Kernel-cache NAME of the LARGE-WARPTILE native-block prefill GEMM (8-warp BM=64×BN=256,
-/// gemm_proj_warp structure with in-shader native dequant) for `dtype`, or `None` if only the hot
-/// formats are compiled (the caller falls back to the 64×64 `native_gemm` kernel). Availability +
-/// kernel-cache NAME only — the SPIR-V is loaded via [`native_gemm_spv`]; the weight is read by
-/// 64-bit device address from the arena, so no resident SSBO tile is bound.
+/// native_gemm_warp_f16 structure with in-shader native dequant) for `dtype`, or `None` if only
+/// the hot formats are compiled (the caller falls back to the 64×64 `native_gemm` kernel).
+/// Availability and kernel-cache NAME only — the SPIR-V is loaded via [`native_gemm_spv`]; the
+/// weight is read by 64-bit device address from the arena, so no resident SSBO tile is bound.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
@@ -818,7 +818,13 @@ impl VulkanBackend {
         n: usize,
     ) -> Result<Vec<f32>> {
         assert!(m.is_multiple_of(128) && n.is_multiple_of(128) && k.is_multiple_of(16));
-        let kern = self.kernel_sg("gemm_warp", gemm_warp_spv(), 3, 12, 32);
+        let kern = self.kernel_sg(
+            "native_gemm_warp_ab_f16",
+            native_gemm_warp_ab_f16_spv(),
+            3,
+            12,
+            32,
+        );
         self.run_gemm(kern, a, b, m, k, n, (n / 128) as u32, (m / 128) as u32)
     }
 
@@ -836,7 +842,7 @@ impl VulkanBackend {
             m.is_multiple_of(64) && n.is_multiple_of(64) && k.is_multiple_of(32),
             "tiled coopmat GEMM needs m,n %64 and k %32 (got {m},{k},{n})"
         );
-        let kern = self.kernel_sg("gemm_coopmat_tiled", gemm_tiled_spv(), 3, 12, 32);
+        let kern = self.kernel_sg("native_gemm_ab_f16", native_gemm_ab_f16_spv(), 3, 12, 32);
         self.run_gemm(kern, a, b, m, k, n, (n / 64) as u32, (m / 64) as u32)
     }
 
@@ -844,7 +850,7 @@ impl VulkanBackend {
     /// conversion / transfer in the loop). Returns avg seconds per dispatch.
     #[doc(hidden)]
     pub fn bench_tiled_gemm(&self, m: usize, k: usize, n: usize, iters: usize) -> Result<f64> {
-        let kern = self.kernel_sg("gemm_coopmat_tiled", gemm_tiled_spv(), 3, 12, 32);
+        let kern = self.kernel_sg("native_gemm_ab_f16", native_gemm_ab_f16_spv(), 3, 12, 32);
         let a16 = vec![0u16; m * k];
         let b16 = vec![0u16; k * n];
         let buf_a = self.alloc(a16.len() * 2, BufferUsage::Staging)?;
@@ -894,7 +900,13 @@ impl VulkanBackend {
     /// Benchmark the mul_mm-style warp-tiled GEMM (m,n %128, k %16). Returns avg sec/dispatch.
     #[doc(hidden)]
     pub fn bench_warp_gemm(&self, m: usize, k: usize, n: usize, iters: usize) -> Result<f64> {
-        let kern = self.kernel_sg("gemm_warp", gemm_warp_spv(), 3, 12, 32);
+        let kern = self.kernel_sg(
+            "native_gemm_warp_ab_f16",
+            native_gemm_warp_ab_f16_spv(),
+            3,
+            12,
+            32,
+        );
         let a16 = vec![0u16; m * k];
         let b16 = vec![0u16; k * n];
         let buf_a = self.alloc(a16.len() * 2, BufferUsage::Staging)?;

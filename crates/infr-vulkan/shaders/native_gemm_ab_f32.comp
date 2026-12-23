@@ -1,4 +1,5 @@
 #version 460
+// `_ab`: C = A·B with B stored [K,N], not the [N,K] weight (C = A·Wᵀ) the other GEMMs take.
 // Naive f32 matmul C[m×n] = A[m×k] × B[k×n], one thread per output (16×16 tiles).
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 

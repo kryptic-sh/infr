@@ -670,8 +670,8 @@ fn linear_add_weight_ok(dt: infr_core::DType) -> bool {
 static LINEAR_ADD_WEIGHT_OK: fn(infr_core::DType) -> bool = linear_add_weight_ok;
 
 /// [`linear_add_weight_ok`] on a device without `shaderFloat16`: the f16 fused-residual GEMV
-/// (`linear_res.comp`) does f16 arithmetic, so an f16 weight stays unfused there and its Linear
-/// takes the `linear_f16_noext` GEMV, followed by the standalone Add.
+/// (`native_gemv_f16_anyk_res.comp`) does f16 arithmetic, so an f16 weight stays unfused there and
+/// its Linear takes the `native_gemv_f16_anyk_noext` GEMV, followed by the standalone Add.
 fn linear_add_weight_ok_no_f16(dt: infr_core::DType) -> bool {
     native_dense_supported(dt)
 }

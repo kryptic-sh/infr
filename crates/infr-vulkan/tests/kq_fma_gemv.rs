@@ -457,7 +457,9 @@ fn built_kq_fma_family(be: &VulkanBackend) -> Vec<&'static str> {
     be.built_kernel_names()
         .into_iter()
         .filter(|n| {
-            n.starts_with("native_gemv_kq_fma") || *n == "linear_f32_mo" || *n == "linear_bf16"
+            n.starts_with("native_gemv_kq_fma")
+                || *n == "native_gemv_f32_mo"
+                || *n == "native_gemv_bf16_anyk"
         })
         .collect()
 }
@@ -580,8 +582,8 @@ fn kq_fma_parameter_selects_the_decode_gemvs() {
         infr_testkit::case_inputs(infr_testkit::LinearCase::new(DType::Q4K, 1, IN_F, OUT_F));
     let q4k_vals = infr_testkit::dequant_oracle(DType::Q4K, &q4k_w);
     let cases: [(DType, &[u8], &str); 3] = [
-        (DType::F32, &f32_w, "linear_f32_mo"),
-        (DType::Bf16, &bf16_w, "linear_bf16"),
+        (DType::F32, &f32_w, "native_gemv_f32_mo"),
+        (DType::Bf16, &bf16_w, "native_gemv_bf16_anyk"),
         (DType::Q4K, &q4k_w, "native_gemv_kq_fma_q4k"),
     ];
     for on in [true, false] {

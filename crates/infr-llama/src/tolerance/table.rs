@@ -526,7 +526,7 @@ pub const TABLE: &[Entry] = &[
     // **Prefill GEMM class of the measuring devices.** The Xe1 and the MX550 ran
     // `native_gemm_fma_f16` on the scratch `W_hat` (an fma GEMM, f32 activations: neither reports
     // f16 cooperative matrices). The RX 7900 XTX (`Vulkan0`, RADV, 2026-12-09) has them and, with
-    // `exl3.prefill_coopmat` on, runs the f16-operand coopmat GEMM (`gemm_proj`,
+    // `exl3.prefill_coopmat` on, runs the f16-operand coopmat GEMM (`native_gemm_f16`,
     // `native_gemm_warp_f16_sk`) and fails this row at prefill position 0: prompt 2 first-row KL
     // 1.9458e-4 and prompt 1 7.0588e-5 (bound 5.3e-5), mean KL 1.96e-5 (prompt 0) and 3.67e-5
     // (prompt 1), both over the first-row mean bound 1.1e-5. Qwen3's first token carries a

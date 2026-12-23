@@ -1711,7 +1711,7 @@ fn router_role_emulates_f32_and_refuses_int8_router_conflict() {
     );
     let router_tag = DispatchTag {
         router_row: true,
-        kernel: "linear_f32r_v4",
+        kernel: "native_gemv_f32_v4",
         ..tag(
             Phase::Prefill,
             OpRole::Router,
@@ -1724,7 +1724,7 @@ fn router_role_emulates_f32_and_refuses_int8_router_conflict() {
     };
     let moe_router = DispatchTag {
         router_row: true,
-        kernel: "linear_f32r_v4",
+        kernel: "native_gemv_f32_v4",
         ..tag(
             Phase::Prefill,
             OpRole::Router,

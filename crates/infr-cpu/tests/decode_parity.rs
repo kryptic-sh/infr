@@ -141,7 +141,8 @@ fn reference_shorthand_is_the_config_field() {
 /// one (~4e-3). So this test states the production path's error BUDGET against the accurate path:
 /// inside `CPU_INT8_ACT_TOL` is rounding, outside it is a kernel bug — including a SIMD kernel that
 /// decodes a format wrongly on one machine's tier and not another's (see
-/// `kernels::kernel_tests::simd_tiers_match_the_scalar_kernel` for the per-tier version).
+/// `kernels::tier_tests::every_kernel_family_gives_the_scalar_bits_at_every_tier` for the per-tier
+/// version).
 #[test]
 fn cpu_production_matches_the_reference_backend() {
     let prod = infr_cpu::CpuBackend::new();

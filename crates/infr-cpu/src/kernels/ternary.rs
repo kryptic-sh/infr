@@ -339,7 +339,7 @@ pub(super) const fn q2_0_block_bytes(qk: usize) -> usize {
 }
 
 /// Expand one weight row's Q2_0-codec codes (2-bit, 0..3, the UNSIGNED pre-`−1` values) into a
-/// flat `[nb*QK]` u8 buffer ONCE per row (mirrors [`q4_0_expand_codes`] with a `QK`-weight block).
+/// flat `[nb*QK]` u8 buffer ONCE per row (mirrors `q4_0_expand_codes` with a `QK`-weight block).
 /// Layout `flat[b*QK + j]` = code j of block b, so it aligns 1:1 with `Q8x32::qs` (block b's
 /// sub-blocks occupy flat elements `b*QK + 32·sub ..`). `code j = (qs[j/4] >> ((j%4)*2))&3`.
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64

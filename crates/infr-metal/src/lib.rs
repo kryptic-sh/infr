@@ -390,16 +390,13 @@ impl Backend for MetalBackend {
             // positions buffer (see `exec::Tape`). The engine may compile the decode graph once
             // and re-execute it across the whole decode loop.
             decode_replay: true,
-            // The reference backend keeps the separate gate/up FFN form (no GatedActFused
-            // lowering); the runner's combined-gu upload stays Vulkan-only.
-            // One fused [2*nff, ne] gate+up Linear + GatedActFused per FFN — one dispatch and
-            // one contiguous weight stream instead of two.
+            // The runner uploads one [2*nff, ne] gate+up weight read by a single Linear and a
+            // `GatedActFused`, and, where the projections share a dtype, one wide QKV weight:
+            // fewer dispatches over one contiguous weight stream.
             combined_gu: true,
-            // Op::EmbedGather runs on-device (embed_gather.metal, DEC16_* native decode) for
-            // F16/BF16/Q8_0/Q4_0/Q5_0/Q4_K/Q6_K/IQ4_NL/IQ4_XS token_embd tables; the runner
-            // additionally format-gates via the shared
-            // `infr_core::tensor::embed_gather_supported` list (see the exec arm for the dtypes
-            // outside the Metal set, which error loudly).
+            // `Op::EmbedGather` runs on-device (embed_gather.metal, the DEC16_* native decode).
+            // The runner asks for the dtypes in `infr_core::tensor::embed_gather_supported`;
+            // the exec arm refuses one that has no kernel here (`metal_embed_gather_kern`).
             embed_gather: true,
             gpu_sample: true,
             // argmax_f32 is single-row (whole-buffer scan, no row offset); the MTP verify

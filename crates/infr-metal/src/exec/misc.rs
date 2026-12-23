@@ -185,11 +185,9 @@ impl MetalBackend {
     // RAW GGUF bytes are bound as-is (the kernels reuse linear_decode.metal's DEC16_* native
     // decode, no host repack, no dequant cache). One simdgroup per row.
     //
-    // Covered formats: F16, BF16, Q8_0, Q4_0, Q5_0, Q4_K, Q6_K, IQ4_NL, IQ4_XS — every
-    // dtype with a native 16-block decode in the MSL library. The runner gates gpu_embed
-    // on the SHARED format list (infr_core::tensor::embed_gather_supported), which is
-    // wider (Q4_1/Q5_1/Q2_K/Q3_K/Q5_K have factored-only Metal decode): those return
-    // Unsupported here and fail loudly rather than silently gathering garbage.
+    // `metal_embed_gather_kern` names the formats with a kernel. The runner gates gpu_embed on
+    // the shared list (`infr_core::tensor::embed_gather_supported`), which also holds formats
+    // without one: those return Unsupported here rather than gathering garbage.
     //
     // `ids` stays in its bound raw-I32 buffer. That buffer is stable across per-token
     // replay, and its bytes also match the uint token ID written by Argmax/Sample when
@@ -288,8 +286,8 @@ impl MetalBackend {
         Ok(())
     }
 
-    // Only produced when `Capabilities::combined_gu` is set — Metal leaves it false (the
-    // reference backend keeps the separate gate/up form), so this arm is unreachable.
+    // `GatedAct` over one [rows, 2*nff] input holding gate then up: what the runner emits for
+    // the fused weight upload (`Capabilities::combined_gu`).
     pub(super) fn gated_act_fused(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { r, .. } = cx;
         let Op::GatedActFused {

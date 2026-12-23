@@ -306,7 +306,7 @@ fn mib_and_size_string_spellings() {
         assert!(text.contains(&format!("{raw:?}")), "{text}");
     }
     let cfg = Config::load_from_layers(&[env_layer(&[("INFR_PAGER_RING", "1g")])]);
-    assert_eq!(cfg.paging.ring, Some(super::SizeSpec::Bytes(1 << 30)));
+    assert_eq!(cfg.paging.ring, Some(crate::SizeSpec::Bytes(1 << 30)));
 }
 
 /// `num_pos`-style knobs refuse `0` too, and a unit suffix on a plain number is refused; the error

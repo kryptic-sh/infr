@@ -1,6 +1,6 @@
 //! The partial-layer machinery: `cfg_struct!`, which generates BOTH halves of every config
-//! section (the resolved struct in [`super`] and its `Partial*` twin here), plus the value grammar
-//! (`ConfigValue`) the dotted-path setter needs.
+//! section (the resolved struct and its `Partial*` twin, both re-exported from [`super`]), plus
+//! the value grammar (`ConfigValue`) the dotted-path setter needs.
 //!
 //! Why one macro for both halves: a `PartialConfig` is the resolved `Config` with every leaf
 //! wrapped in `Option` — "this layer specified it" vs "it didn't". Writing the two by hand means
@@ -9,8 +9,9 @@
 //! accessors, so the TOML schema, `--set`'s path grammar and the tests' field probes are all THE
 //! SAME table by construction.
 //!
-//! The generated items land in [`super`] (that is where the macro is invoked), so `PartialConfig`
-//! and the per-section partials are re-exported from there; this module owns their behaviour.
+//! The generated items land where the macro is invoked: `PartialConfig` in [`super`], each
+//! section's partial in that section's module, re-exported from [`super`]. This module owns their
+//! behaviour.
 //!
 //! Fold rule: a layer only overrides a field it actually specifies. `merge` therefore keeps
 //! `self`'s value whenever `other`'s is `None` — a `None` never clobbers a `Some`.

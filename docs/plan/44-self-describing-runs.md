@@ -112,8 +112,8 @@ formats and in the file:
 - a binary (`llama-bench`) by its file name;
 - an override of a secret key is recorded by key with its value left out. A
   `SECRET_KEYS` list in `config::manifest`, checked against the config schema
-  (`Config::all_paths()`, `crates/infr-core/src/config.rs`) rather than `KEYS`
-  (which holds only keys with an `INFR_*` variable), names them;
+  (`Config::all_paths()`, `crates/infr-core/src/config/load.rs`) rather than
+  `KEYS` (which holds only keys with an `INFR_*` variable), names them;
   `serve.api_keys` is the first, and any key holding a credential is added to it
   with the key. A test fails on a secret key missing from the schema.
 

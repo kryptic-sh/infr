@@ -1,0 +1,360 @@
+//! Kernel tiers and tuning of each backend.
+
+use std::path::PathBuf;
+
+use super::partial::cfg_struct;
+use super::{ConfigError, TuneMap};
+use crate::SizeSpec;
+
+cfg_struct! {
+    /// How the Vulkan backend resolves its per-device tuning parameters (`infr-vulkan`'s `tuning`
+    /// module; `infr tune show` prints the result). The values themselves are set under
+    /// [`VulkanCfg::tune`].
+    TuningCfg / PartialTuningCfg {
+        /// `INFR_TUNE_FILE`: a tuning file of rows in the built-in table's schema, applied above
+        /// the built-in rows and below every config, environment and command-line setting. A
+        /// value in it that fails validation is a hard error, but for a device listing, which
+        /// prints `not known: the tuning does not resolve (…)` for the figure instead. Relative
+        /// to the config file's folder when set in a config file, to the working directory from
+        /// the environment or `--set`.
+        file: Option<PathBuf> = None,
+        /// `INFR_TUNE_ROWS`: apply the built-in table's device-class and device
+        /// rows. `false` resolves every parameter from its generic default (and the user's
+        /// settings) alone — on AMD's proprietary driver that includes turning off the int8
+        /// coopmat K-quant prefill GEMM and the CU-scaled split-K window, which are rows.
+        rows: bool = true,
+        /// `INFR_TUNE_DISABLE`: ids of table rows to ignore (built-in or tuning-file rows), so one
+        /// suspect row can be switched off without losing the rest.
+        disable: Vec<String> = Vec::new(),
+    }
+}
+
+cfg_struct! {
+    /// Vulkan kernel-tier selection. Every switch is named for the thing being ENABLED and is
+    /// `true` when the feature is on.
+    VulkanCfg / PartialVulkanCfg {
+        subs {
+            /// How the per-device tuning parameters are resolved.
+            tuning: TuningCfg => PartialTuningCfg,
+        }
+        leaves {
+        /// `INFR_TUNE` / `[kernels.vulkan.tune]` / `--set kernels.vulkan.tune.<key>=<value>`: the
+        /// user's per-device tuning settings, `family.param[@qualifier] = value` (`infr tune list`
+        /// names every parameter). An open map: its keys are checked for shape here and resolved
+        /// by the Vulkan backend, where an unknown key or an out-of-range value is a hard error.
+        tune: TuneMap = TuneMap::default(),
+        /// `INFR_COOPMAT`. ANDed with [`VulkanCfg::f16`] at the probe: with
+        /// `f16` off, coopmat is off regardless — preserve that AND.
+        coopmat: bool = true,
+        /// `INFR_F8_PREPACK`.
+        f8_prepack: bool = false,
+        /// `INFR_I8_ROW_SCALE`.
+        i8_row_scale: bool = false,
+        /// `INFR_F16`.
+        f16: bool = true,
+        /// `INFR_I8_DOT`.
+        i8_dot: bool = true,
+        /// `INFR_FORCE_WAVE64`: a TESTING knob. Run the wave64 emulation (every pipeline pinned to
+        /// subgroup 64, `shaders/wave64.glsl`'s 32-lane virtual subgroups, cooperative matrix off) on a device
+        /// that could pin 32, so the path wave64-only GPUs (AMD GCN) take can be exercised on RDNA.
+        /// Refuses the device if it cannot pin 64. Never faster: leave it off.
+        force_wave64: bool = false,
+
+        /// `INFR_GEMM_WARP`.
+        gemm_warp: bool = true,
+        /// `INFR_MMQ_FALLBACK`.
+        mmq_fallback: bool = true,
+        /// `INFR_MMV`.
+        mmv: bool = true,
+        /// `INFR_MMV_DECODE`. The site is `mmv_decode && mmv`.
+        mmv_decode: bool = false,
+        /// `INFR_MMV_M4`.
+        mmv_m4: bool = true,
+        /// `INFR_MMV_O4`.
+        mmv_o4: bool = true,
+        /// `INFR_MROW`.
+        mrow: bool = true,
+        /// `INFR_MROW16`.
+        mrow16: bool = true,
+        /// `INFR_F32_MROW`.
+        f32_mrow: bool = true,
+        /// `INFR_F32_V4`.
+        f32_v4: bool = true,
+
+        /// `INFR_NC_FA`.
+        nc_fa: bool = true,
+        /// `INFR_ATTN_HD_SPEC`: build the attention partial kernels with head-dim specialization.
+        attn_hd_spec: bool = true,
+
+        /// `INFR_DELTA_STRIDED`. Read by `infr-llama`'s runner, which emits the strided
+        /// `Op::DeltaNet` only on a backend reporting `Backend::deltanet_strided`.
+        delta_strided: bool = false,
+        /// `INFR_PUSH_DESC`.
+        push_desc: bool = true,
+        /// `INFR_PIPELINE_CACHE`.
+        pipeline_cache_disk: bool = true,
+        /// `INFR_VRAM_GUARD`: refuse an allocation past the device's budget.
+        vram_guard: bool = true,
+        /// `INFR_MAX_VRAM`: the most device memory each Vulkan device reports, in the shared
+        /// size grammar (a percentage is of the device's own figure). Caps the total and free
+        /// bytes `VulkanBackend::vram` returns, so the context fit, the placement budgets and the
+        /// allocation guard all budget against it; a limit at or above the device's memory does
+        /// nothing. Applied per device, to the figure the guard counts (every heap on a
+        /// unified-memory part). For testing memory pressure on a device with room to spare.
+        max_vram: Option<SizeSpec> = None,
+        /// `INFR_ACT_RECYCLE_MIB`: the most device memory, in MiB, the Vulkan backend keeps
+        /// allocated for the per-forward `Activations` buffers it hands out again. A forward
+        /// allocates and frees the same transient buffers, and the pool destroys a shared
+        /// block the moment its last buffer goes, so without this a forward opens and destroys
+        /// memory blocks every time. A dropped buffer in a shared block is held, and the next
+        /// request of exactly its size takes it back; the oldest are freed first when the cache
+        /// is over this figure. All of it is given back when an allocation is refused or fails
+        /// (which is then tried once more), when a KV buffer is refused for the allocation count,
+        /// when a unified-memory spill decision needs the room, and at teardown. Reads of the
+        /// free memory (`VulkanBackend::vram`) count the held bytes as available and drain
+        /// nothing. `0` turns the cache off. The default covers the per-forward transient set of
+        /// most of the models it was measured on, not every one.
+        act_recycle_mib: u64 = 64,
+        /// `INFR_MOE_SM_POOL`: take the small-batch MoE path's scratch buffers from a pool.
+        moe_sm_pool: bool = true,
+        /// `INFR_SEAM_REPLAY`: record a decode once and replay it. Read by the Vulkan adapter and
+        /// the llama runner.
+        replay: bool = true,
+        /// `INFR_GPU_POS`. Also read in `infr-llama`'s runner.
+        gpu_pos: bool = true,
+        /// `INFR_FUSE_ADD` — reaches the shared fusion pass as
+        /// `FusionCfg.linear_add.enabled`, not as a direct read.
+        fuse_add: bool = true,
+
+        /// `INFR_BDA_CHUNK_ELEMS`: element cap per BDA addressing unit. `None` =
+        /// `BDA_CHUNK_UNIT_MAX`. Values below [`MIN_BDA_CHUNK_SIZE`] (`0` and `1`) are
+        /// refused at config load from every source (environment, file, and `--set`).
+        /// Once a model's shapes are known at load time, a cap too small to split any
+        /// breaching dense weight along `out_f` is refused cleanly before allocation.
+        /// A weight that reaches a cap is split into output-row chunks in the dense
+        /// GEMV, and the embedding gather folds rows into the 64-bit base.
+        bda_chunk_elems: Option<u64> = None,
+        /// `INFR_BDA_CHUNK_BYTES`: byte cap per BDA addressing unit.
+        bda_chunk_bytes: Option<u64> = None,
+        }
+    }
+}
+
+cfg_struct! {
+    /// Metal kernel-tier selection. The kernel switches are on by default.
+    ///
+    /// Metal cannot be run on the dev box — its slice is compile-checked
+    /// (`cargo check -p infr-metal --target x86_64-apple-darwin`) and validated by macOS CI.
+    MetalCfg / PartialMetalCfg {
+        /// `INFR_METAL_F16_NATIVE`.
+        f16_native: bool = true,
+        /// `INFR_METAL_F32_NATIVE`.
+        f32_native: bool = true,
+        /// `INFR_METAL_BF16_NATIVE`.
+        bf16_native: bool = true,
+        /// `INFR_METAL_F16_CMM`.
+        f16_cmm: bool = true,
+        /// `INFR_METAL_BF16_CMM`.
+        bf16_cmm: bool = true,
+        /// `INFR_METAL_F32_CMM`.
+        f32_cmm: bool = true,
+        /// `INFR_METAL_F16_RT`.
+        f16_rt: bool = true,
+        /// `INFR_METAL_BF16_RT`.
+        bf16_rt: bool = true,
+        /// `INFR_METAL_F32_RT`.
+        f32_rt: bool = true,
+        /// `INFR_METAL_KQUANT_NATIVE`.
+        kquant_native: bool = true,
+        /// `INFR_METAL_Q5K_RT`.
+        q5k_rt: bool = true,
+        /// `INFR_METAL_RMSNORM_VEC4`.
+        rmsnorm_vec4: bool = true,
+        /// `INFR_METAL_CONV1D_PAR`.
+        conv1d_par: bool = true,
+        /// `INFR_METAL_DN_GATE_PREP`.
+        dn_gate_prep: bool = true,
+        /// `INFR_METAL_DN_NORM_PREP`.
+        dn_norm_prep: bool = true,
+        /// `INFR_METAL_LMHEAD_MRV`: lift the mrv `out_f` ceiling, so the LM head takes that GEMV
+        /// too.
+        lmhead_mrv: bool = false,
+        /// `INFR_METAL_DELTANET`: read by `exec/replay.rs` and `exec/recurrent.rs` with one
+        /// meaning.
+        deltanet: bool = true,
+        /// `INFR_METAL_MOE`: as [`MetalCfg::deltanet`].
+        moe: bool = true,
+        /// Persist the compiled `MTLComputePipelineState`s to disk as an `MTLBinaryArchive`
+        /// (`infr_core::kernel_cache`, `~/.cache/infr/metal-pipelines-<device>.bin`) and seed
+        /// pipeline creation from it on later launches instead of re-running the driver's
+        /// AIR → GPU-ISA back end for every kernel, every launch.
+        ///
+        /// This caches the BACK end only: `MTLLibrary` exposes no way to serialize the AIR it
+        /// compiled from MSL, so the ~340 KB front-end compile in `Pipelines::build` still runs
+        /// every launch (see `infr-metal/src/pcache.rs`).
+        ///
+        /// Has NO env key, like [`CpuCfg::reference`] — settable
+        /// with `--set kernels.metal.pipeline_cache=false` or the TOML file. Clear it to force
+        /// cold pipeline creation (bisecting a suspected cache bug); the cache is otherwise
+        /// self-invalidating on any source / device / OS / compile-option change.
+        pipeline_cache: bool = true,
+    }
+}
+
+cfg_struct! {
+    /// CPU backend knobs.
+    CpuCfg / PartialCpuCfg {
+        /// `INFR_CPU_MAX_SPINS`: spin-pool idle ceiling. Used to be a `OnceLock` memo; it is
+        /// now hoisted to a `SpinPool` field at construction, so it costs nothing per call AND a
+        /// second pool can hold a different value.
+        max_spins: u32 = 32768,
+        /// `INFR_CPU_SPINPOOL`: run jobs on the spin pool; off, they go through rayon.
+        spinpool: bool = true,
+        /// `INFR_CPU_REPACK_MIB`: repack-cache byte budget, in MiB.
+        repack_mib: usize = 4096,
+        /// `INFR_CPU_PREFILL_ROWS`: weight rows one prefill `Op::Linear` task holds while its
+        /// token blocks pass over them (with [`CpuCfg::moe_blocking`], also one `Op::MoeFfn`
+        /// expert GEMM task, up to its own rows), rounded down to the route's row group (eight
+        /// rows on the grouped kernels) and at least one group. Unset: sized from the caches one
+        /// compute thread gets (`infr_plat::cache`) on the packed GEMM, eight on the per-row
+        /// kernels. Speed only: every blocking gives the same bits.
+        prefill_rows: Option<usize> = None,
+        /// `INFR_CPU_PREFILL_TOKENS`: tokens in one block of a prefill `Op::Linear` task (with
+        /// [`CpuCfg::moe_blocking`], also of an `Op::MoeFfn` expert GEMM task), the activations
+        /// it keeps in cache across its weight rows (at least one). Unset: sized from the caches,
+        /// as [`CpuCfg::prefill_rows`].
+        prefill_tokens: Option<usize> = None,
+        /// `INFR_CPU_PREFILL_SPAN_TOKENS`: tokens one pass over the whole weight takes before the
+        /// next pass starts, the activations every compute thread shares in the last-level cache
+        /// (at least one). Unset: sized from the caches, as [`CpuCfg::prefill_rows`].
+        prefill_span_tokens: Option<usize> = None,
+        /// Cache-block the prefill `Op::MoeFfn` expert GEMMs as the prefill `Op::Linear` is
+        /// ([`CpuCfg::prefill_rows`] and [`CpuCfg::prefill_tokens`], per bucket of the tokens
+        /// routed to one expert; no span level). Speed only: every blocking gives the same bits.
+        /// Off: on a Ryzen 9 9950X3D it gained on `infr bench`'s prompt, whose routing sends
+        /// nearly every token to one expert, but not on real text (`docs/perf/cpu.md`, "MoE
+        /// expert GEMMs"). No env key, like [`CpuCfg::reference`]:
+        /// `--set kernels.cpu.moe_blocking=true` or the TOML file.
+        moe_blocking: bool = false,
+        /// Claim the prefill `Op::MoeFfn` expert GEMM tasks largest bucket first (longest
+        /// processing time first) instead of in expert order. Speed only: every output is
+        /// written by one task either way. Off: it lost on real text on a Ryzen 9 9950X3D
+        /// (`docs/perf/cpu.md`, "MoE expert GEMMs"). No env key, like [`CpuCfg::reference`]:
+        /// `--set kernels.cpu.moe_largest_first=true` or the TOML file.
+        moe_largest_first: bool = false,
+        /// The token tile of the packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K prefill and MoE
+        /// expert GEMMs): how many tokens one pass over a packed 8-row weight group feeds, `4`,
+        /// `6` or `8` ([`PackedTile`]; any other value is a config error). Unset: eight
+        /// (`docs/perf/cpu.md`, "Packed GEMM token tiles"). Speed only: every width gives the
+        /// same bits. No env key, like [`CpuCfg::reference`]: `--set kernels.cpu.packed_tile=4`
+        /// or the TOML file.
+        packed_tile: Option<PackedTile> = None,
+        /// `INFR_CPU_MAX_TIER`: the widest SIMD tier the CPU backend's kernels and
+        /// `infr_core::math`'s slice functions may run (`scalar`; `avx2`, `avx512` or
+        /// `avx512vnni` on x86-64; `dotprod` on aarch64: a [`crate::simd::SimdTier`] name; any
+        /// other value is a config error) instead of the widest the CPU supports. A ceiling, not
+        /// a demand: one above what the CPU has runs the CPU's widest, and so does another
+        /// architecture's tier. A debug switch: every tier gives the same bits, so this changes
+        /// only speed; it exists to run and test the narrow paths on a machine that has wider
+        /// ones. PROCESS-WIDE: every CPU backend
+        /// applies its value when it is built (unset = no ceiling), so the last backend built
+        /// decides the tier for all of them.
+        max_tier: Option<crate::simd::SimdTier> = None,
+        /// The bit-reference kernel path (`CpuBackend::reference()`). Has NO env key and never
+        /// had one — it is the model the rest of the campaign follows: a typed field on the
+        /// owning struct, chosen by the caller.
+        reference: bool = false,
+        /// Keep the spin pool's threads (and the thread running the graph, for the walk) on one
+        /// logical processor per allowed core, the OS still placing them among those, so no two
+        /// of them share a core's SMT siblings. Only when the pool's threads fit one per allowed
+        /// core; with more, the OS keeps every allowed logical processor. Never wider than the
+        /// process's or the pool-building thread's affinity, read once when the pool is built. Where the platform has no placement (`infr_plat::cpu::spread_placement`,
+        /// Windows only today) the OS places the threads whatever this says. No env key, like
+        /// [`CpuCfg::reference`]: `--set kernels.cpu.core_spread=false` or the TOML file.
+        core_spread: bool = true,
+    }
+}
+
+cfg_struct! {
+    /// Per-backend kernel tiers, plus the two backend-independent graph-shape gates.
+    KernelCfg / PartialKernelCfg {
+        subs {
+            /// Vulkan (`infr-vulkan`).
+            vulkan: VulkanCfg => PartialVulkanCfg,
+            /// Metal (`infr-metal`).
+            metal: MetalCfg => PartialMetalCfg,
+            /// CPU (`infr-cpu`).
+            cpu: CpuCfg => PartialCpuCfg,
+        }
+        leaves {
+            /// `INFR_QKV_FUSE`. A GRAPH-shape knob in `infr-llama`, not a Vulkan one.
+            qkv_fuse: bool = true,
+            /// `INFR_GATED_RMSNORM`, ANDed with `caps.gated_rmsnorm` at the site.
+            gated_rmsnorm: bool = true,
+        }
+    }
+}
+
+/// The token tile of the CPU backend's packed AVX-512 VNNI GEMM ([`CpuCfg::packed_tile`]): how
+/// many tokens one pass over a packed 8-row weight group feeds. A wider tile reads the group
+/// fewer times per token and holds more accumulators; every width gives the same bits, since
+/// each token's sums are its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PackedTile {
+    /// Four tokens a pass.
+    T4,
+    /// Six tokens a pass.
+    T6,
+    /// Eight tokens a pass.
+    T8,
+}
+
+impl PackedTile {
+    /// Every width, narrowest first.
+    pub const ALL: [PackedTile; 3] = [PackedTile::T4, PackedTile::T6, PackedTile::T8];
+
+    /// The tokens one pass feeds.
+    pub const fn tokens(self) -> usize {
+        match self {
+            PackedTile::T4 => 4,
+            PackedTile::T6 => 6,
+            PackedTile::T8 => 8,
+        }
+    }
+}
+
+impl std::str::FromStr for PackedTile {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        let n: usize = s.trim().parse().map_err(|_| ())?;
+        Self::ALL.into_iter().find(|t| t.tokens() == n).ok_or(())
+    }
+}
+
+impl std::fmt::Display for PackedTile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.tokens())
+    }
+}
+
+/// The smallest BDA chunk cap accepted by config validation (`0` and `1` are refused from every
+/// source: environment, config file, and `--set`).
+pub const MIN_BDA_CHUNK_SIZE: u64 = 2;
+
+impl VulkanCfg {
+    /// Refuse a BDA chunk cap below [`MIN_BDA_CHUNK_SIZE`] (`0` or `1`). Runs on the merged config
+    /// so the file and `--set` paths enforce the same lower bound as the environment layer.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let check = |path: &str, cap: Option<u64>| {
+            if let Some(n) = cap.filter(|&n| n < MIN_BDA_CHUNK_SIZE) {
+                return Err(ConfigError::Value {
+                    path: path.to_string(),
+                    message: format!("expected a cap of at least {MIN_BDA_CHUNK_SIZE}, got {n}"),
+                });
+            }
+            Ok(())
+        };
+        check("kernels.vulkan.bda_chunk_elems", self.bda_chunk_elems)?;
+        check("kernels.vulkan.bda_chunk_bytes", self.bda_chunk_bytes)
+    }
+}

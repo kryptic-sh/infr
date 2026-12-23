@@ -138,159 +138,20 @@ pub(in crate::adapter) fn linear(
             return Err(be("vulkan adapter: Linear w_off with fused residual"));
         }
         let (rr, yf) = (r(*residual)?, r(*final_dst)?);
-        if native_dense_supported(dt) {
-            match kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
-                Some((KqFma::Decode, crate::kernels::KqWarpAct::F32)) => {
-                    rec.linear_kq_warp(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
-                    return Ok(());
-                }
-                Some((KqFma::Decode, crate::kernels::KqWarpAct::ExpInt8)) => {
-                    let q8 = quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
-                    rec.linear_exp_kq_warp_i8(
-                        dt,
-                        w,
-                        0,
-                        pool[&q8.qa].as_ref(),
-                        pool[&q8.dact].as_ref(),
-                        Some(rr),
-                        yf,
-                        in_f,
-                        out_f,
-                    );
-                    return Ok(());
-                }
-                _ => {}
-            }
-            if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
-                rec.linear_kq_fma(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
-                return Ok(());
-            }
-            if let Some(Q2Warp::Decode(mode)) = q2_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
-                let nblk = in_f / 32;
-                let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-                let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-                let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-                rec.quant_q8(
-                    xb,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    1,
-                    in_f,
-                );
-                let arena_addr = w.device_addr().expect(
-                    "resident-BDA weight: linear_mmv_q2_warp_mode_at requires a u64 BDA \
-                     device address",
-                );
-                rec.linear_mmv_q2_warp_mode_at(
-                    dt,
-                    arena_addr,
-                    0,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    Some(rr),
-                    yf,
-                    in_f,
-                    out_f,
-                    mode,
-                );
-                return Ok(());
-            }
-            // The int8 decode GEMV takes precedence where `mmv_mw_choice` offers it;
-            // otherwise the scalar/old-mmv path.
-            let mw = !moe_decode_float(be_, graph)
-                && mmv_mw_choice(
-                    be_.caps(),
-                    &be_.cfg().kernels.vulkan,
-                    be_.tuning(),
-                    dt,
-                    in_f,
-                    out_f,
-                    true,
-                );
-            if mw {
-                // FUSE_QUANT opt-in (`mmv_mw.fuse_quant`): inline activation
-                // quantization, skip the separate quant_q8 dispatch. Only some dtypes
-                // have that build.
-                if be_.tuning().mmv_mw_fuse_quant
-                    && crate::recorder::mmv_mrow_fuseq_variant(
-                        &be_.cfg().kernels.vulkan,
-                        dt,
-                        in_f,
-                        true,
-                        crate::recorder::MmvO4::of(be_.tuning()),
-                    )
-                    .is_some()
-                {
-                    rec.linear_mmv_mrow_fuseq(dt, w, 0, xb, Some(rr), yf, 1, in_f, out_f);
-                    return Ok(());
-                }
-                let nblk = in_f / 32;
-                let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-                let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-                let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-                rec.quant_q8(
-                    xb,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    1,
-                    in_f,
-                );
-                // Decode (m=1) dispatches the SAME kernel/reduction as the m>=3 verify
-                // tier (`linear_mmv_mrow`, rows=1) — see `mmv_mw_choice`'s doc. This is
-                // the fix for the mmv_mw/mrow reassociation gap (README footnote 3):
-                // bit-identical to its m>=3 twin at the same position.
-                rec.linear_mmv_mrow(
-                    dt,
-                    w,
-                    0,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    Some(rr),
-                    yf,
-                    1,
-                    in_f,
-                    out_f,
-                );
-            } else if mmv_decode_enabled(&be_.cfg().kernels.vulkan)
-                && be_.tuning().mmv_decode_enabled
-                && be_.caps().i8_dot
-                && in_f % 32 == 0
-                && in_f * out_f >= MMV_MIN_ELEMS
-                && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
-            {
-                let nblk = in_f / 32;
-                let qa = pooled(pool, be_, "mmv_qa", in_f)?;
-                let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
-                let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
-                rec.quant_q8(
-                    xb,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    1,
-                    in_f,
-                );
-                rec.linear_add_mmv(
-                    dt,
-                    w,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    rr,
-                    yf,
-                    in_f,
-                    out_f,
-                );
-            } else {
-                rec.linear_add_native(dt, w, xb, rr, yf, m, in_f, out_f);
-            }
-        } else {
-            rec.linear_add(w, xb, rr, yf, m, in_f, out_f);
-        }
-        return Ok(());
+        let cx = FusedAddGemv {
+            be_,
+            graph,
+            rec,
+            dt,
+            w,
+            xb,
+            rr,
+            yf,
+            m,
+            in_f,
+            out_f,
+        };
+        return fused_add_gemv(cx, pool);
     }
     // Float weights take their own dispatch, shared with the streamed arm above. None of
     // the native-only tiers below has a float build (`float_weights_skip_native_tiers`).
@@ -328,5 +189,192 @@ pub(in crate::adapter) fn linear(
         memo_prev,
         mmv_memo,
     )?;
+    Ok(())
+}
+
+/// What [`fused_add_gemv`] records: the Linear's weight and input, the residual it adds and the
+/// buffer the sum goes to.
+struct FusedAddGemv<'a, 'r> {
+    be_: &'a VulkanBackend,
+    graph: &'a Graph,
+    rec: &'a Recorder<'r>,
+    dt: infr_core::DType,
+    w: &'a dyn Buffer,
+    xb: &'a dyn Buffer,
+    rr: &'a dyn Buffer,
+    yf: &'a dyn Buffer,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+}
+
+/// The GEMV of a fused Linear+Add: the kernel that adds the residual in place, by weight format
+/// and tuning.
+fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()> {
+    let FusedAddGemv {
+        be_,
+        graph,
+        rec,
+        dt,
+        w,
+        xb,
+        rr,
+        yf,
+        m,
+        in_f,
+        out_f,
+    } = cx;
+    if native_dense_supported(dt) {
+        match kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
+            Some((KqFma::Decode, crate::kernels::KqWarpAct::F32)) => {
+                rec.linear_kq_warp(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
+                return Ok(());
+            }
+            Some((KqFma::Decode, crate::kernels::KqWarpAct::ExpInt8)) => {
+                let q8 = quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
+                rec.linear_exp_kq_warp_i8(
+                    dt,
+                    w,
+                    0,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    Some(rr),
+                    yf,
+                    in_f,
+                    out_f,
+                );
+                return Ok(());
+            }
+            _ => {}
+        }
+        if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
+            rec.linear_kq_fma(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
+            return Ok(());
+        }
+        if let Some(Q2Warp::Decode(mode)) = q2_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
+            let nblk = in_f / 32;
+            let qa = pooled(pool, be_, "mmv_qa", in_f)?;
+            let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
+            let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
+            rec.quant_q8(
+                xb,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                1,
+                in_f,
+            );
+            let arena_addr = w.device_addr().expect(
+                "resident-BDA weight: linear_mmv_q2_warp_mode_at requires a u64 BDA \
+                     device address",
+            );
+            rec.linear_mmv_q2_warp_mode_at(
+                dt,
+                arena_addr,
+                0,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                Some(rr),
+                yf,
+                in_f,
+                out_f,
+                mode,
+            );
+            return Ok(());
+        }
+        // The int8 decode GEMV takes precedence where `mmv_mw_choice` offers it;
+        // otherwise the scalar/old-mmv path.
+        let mw = !moe_decode_float(be_, graph)
+            && mmv_mw_choice(
+                be_.caps(),
+                &be_.cfg().kernels.vulkan,
+                be_.tuning(),
+                dt,
+                in_f,
+                out_f,
+                true,
+            );
+        if mw {
+            // FUSE_QUANT opt-in (`mmv_mw.fuse_quant`): inline activation
+            // quantization, skip the separate quant_q8 dispatch. Only some dtypes
+            // have that build.
+            if be_.tuning().mmv_mw_fuse_quant
+                && crate::recorder::mmv_mrow_fuseq_variant(
+                    &be_.cfg().kernels.vulkan,
+                    dt,
+                    in_f,
+                    true,
+                    crate::recorder::MmvO4::of(be_.tuning()),
+                )
+                .is_some()
+            {
+                rec.linear_mmv_mrow_fuseq(dt, w, 0, xb, Some(rr), yf, 1, in_f, out_f);
+                return Ok(());
+            }
+            let nblk = in_f / 32;
+            let qa = pooled(pool, be_, "mmv_qa", in_f)?;
+            let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
+            let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
+            rec.quant_q8(
+                xb,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                1,
+                in_f,
+            );
+            // Decode (m=1) dispatches the SAME kernel/reduction as the m>=3 verify
+            // tier (`linear_mmv_mrow`, rows=1) — see `mmv_mw_choice`'s doc. This is
+            // the fix for the mmv_mw/mrow reassociation gap (README footnote 3):
+            // bit-identical to its m>=3 twin at the same position.
+            rec.linear_mmv_mrow(
+                dt,
+                w,
+                0,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                Some(rr),
+                yf,
+                1,
+                in_f,
+                out_f,
+            );
+        } else if mmv_decode_enabled(&be_.cfg().kernels.vulkan)
+            && be_.tuning().mmv_decode_enabled
+            && be_.caps().i8_dot
+            && in_f % 32 == 0
+            && in_f * out_f >= MMV_MIN_ELEMS
+            && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
+        {
+            let nblk = in_f / 32;
+            let qa = pooled(pool, be_, "mmv_qa", in_f)?;
+            let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
+            let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
+            rec.quant_q8(
+                xb,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                1,
+                in_f,
+            );
+            rec.linear_add_mmv(
+                dt,
+                w,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                rr,
+                yf,
+                in_f,
+                out_f,
+            );
+        } else {
+            rec.linear_add_native(dt, w, xb, rr, yf, m, in_f, out_f);
+        }
+    } else {
+        rec.linear_add(w, xb, rr, yf, m, in_f, out_f);
+    }
     Ok(())
 }

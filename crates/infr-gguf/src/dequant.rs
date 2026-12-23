@@ -1,6 +1,6 @@
 //! Pure dequantization kernels — DType + bytes → f32. No GGUF parsing, no weight loading.
-//! Extracted from `infr-llama::quant` so that `infr-cpu` can depend on `infr-gguf` without
-//! creating a cycle through `infr-llama`.
+//! They live in `infr-gguf`, below `infr-llama`, so that `infr-cpu` can use them without
+//! depending on `infr-llama`, which depends on it.
 use anyhow::{bail, Result};
 use infr_core::decode_spec::block_layout;
 

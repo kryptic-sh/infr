@@ -4,7 +4,7 @@ use crate::dequant::dequant_codebook;
 // ── IQ4_NL ──────────────────────────────────────────────────────────────────
 // Block: [half d][uint8 qs[16]], 32 elements, 18 bytes
 // y[j] = d * KVALUES_IQ4NL[qs[j] & 0xF]; y[j+16] = d * KVALUES_IQ4NL[qs[j] >> 4]
-// Reference: llama.cpp dequantize_row_iq4_nl (ggml-quants.c l.2653)
+// Reference: llama.cpp dequantize_row_iq4_nl (ggml-quants.c)
 #[test]
 fn iq4nl_single_block() {
     // d=1.0, qs[0]=0x80 (lo=0, hi=8)
@@ -32,7 +32,7 @@ fn iq4nl_single_block() {
 // ── IQ4_XS ──────────────────────────────────────────────────────────────────
 // Block: [half d][uint16 scales_h][uint8 scales_l[4]][uint8 qs[128]], 256 elements, 136 bytes
 // y = d*(ls-32) * KVALUES_IQ4NL[q4], ls is 6-bit per 32-elem sub-block
-// Reference: llama.cpp dequantize_row_iq4_xs (ggml-quants.c l.2671)
+// Reference: llama.cpp dequantize_row_iq4_xs (ggml-quants.c)
 #[test]
 fn iq4xs_single_block() {
     // d=1.0, scales: all sub-blocks have ls=32 → dl=d*(32-32)=0 → y=0
@@ -61,7 +61,7 @@ fn iq4xs_single_block() {
 // All-zero block: d=1.0, qh=0 → dl=1.0*(2*0+1)=1.0, delta=+0.125, grid_idx=0
 //   IQ1S_GRID[0] = 0xffffffffffffffff → gv=-1 for all j
 //   y[j] = 1.0 * (-1.0 + 0.125) = -0.875 for all 256 elements
-// Ref: llama.cpp dequantize_row_iq1_s (ggml-quants.c l.2578)
+// Ref: llama.cpp dequantize_row_iq1_s (ggml-quants.c)
 #[test]
 fn iq1s_single_block() {
     let d_bytes = half::f16::from_f32(1.0).to_bits().to_le_bytes();
@@ -84,7 +84,7 @@ fn iq1s_single_block() {
 // ── IQ1_M ───────────────────────────────────────────────────────────────────
 // Block: [u8 qs[32]][u8 qh[16]][u8 scales[8]], 56 bytes, QK_K=256
 // All-zero: scales=0 → d_bits=0 → d=0.0 → all y=0.0
-// Ref: llama.cpp dequantize_row_iq1_m (ggml-quants.c l.2603)
+// Ref: llama.cpp dequantize_row_iq1_m (ggml-quants.c)
 #[test]
 fn iq1m_single_block() {
     let block = vec![0u8; 56];
@@ -102,7 +102,7 @@ fn iq1m_single_block() {
 //   KSIGNS_IQ2XS[0] = 0 → no negations
 //   db = 1.0*(0.5+0)*0.25 = 0.125
 //   y = 0.125 * 8 = 1.0 for each of 8 elements × 4 groups = 32 elements
-// Ref: llama.cpp dequantize_row_iq2_xxs (ggml-quants.c l.2416)
+// Ref: llama.cpp dequantize_row_iq2_xxs (ggml-quants.c)
 #[test]
 fn iq2xxs_single_block() {
     let d_bytes = half::f16::from_f32(1.0).to_bits().to_le_bytes();
@@ -135,7 +135,7 @@ fn iq2xxs_single_block() {
 // All zeros: scales[0]=0 → db0=db1=0.125; qs16=0 → grid_idx=0, sign_idx=0
 //   IQ2XS_GRID[0] = 0x0808080808080808 → gv=8; KSIGNS[0]=0 → +1
 //   y = 0.125 * 8 = 1.0 for first 32 elements
-// Ref: llama.cpp dequantize_row_iq2_xs (ggml-quants.c l.2444)
+// Ref: llama.cpp dequantize_row_iq2_xs (ggml-quants.c)
 #[test]
 fn iq2xs_single_block() {
     let d_bytes = half::f16::from_f32(1.0).to_bits().to_le_bytes();
@@ -158,7 +158,7 @@ fn iq2xs_single_block() {
 // All zeros: scales=0 → db0=db1=0.125; qs_all[0]=0, qh[0]=0 → grid_idx=0
 //   IQ2S_GRID[0] = 0x0808080808080808 → gv=8; signs[32]=0 → +1
 //   y = 0.125 * 8 = 1.0 for all 256 elements
-// Ref: llama.cpp dequantize_row_iq2_s (ggml-quants.c l.2471)
+// Ref: llama.cpp dequantize_row_iq2_s (ggml-quants.c)
 #[test]
 fn iq2s_single_block() {
     let d_bytes = half::f16::from_f32(1.0).to_bits().to_le_bytes();
@@ -182,7 +182,7 @@ fn iq2s_single_block() {
 //   IQ3XXS_GRID[0] = 0x04040404 → gv for j=0..3: 4; KSIGNS[0]=0 → +1
 //   db = 1.0*(0.5+0)*0.5 = 0.25
 //   y = 0.25 * 4 = 1.0 for first 32 elements
-// Ref: llama.cpp dequantize_row_iq3_xxs (ggml-quants.c l.2503)
+// Ref: llama.cpp dequantize_row_iq3_xxs (ggml-quants.c)
 #[test]
 fn iq3xxs_single_block() {
     let d_bytes = half::f16::from_f32(1.0).to_bits().to_le_bytes();
@@ -205,7 +205,7 @@ fn iq3xxs_single_block() {
 // All zeros: scales=0 → db1=db2=1.0*(1+2*0)=1.0; qs=0, qh=0 → grid_idx=0
 //   IQ3S_GRID[0] = 0x01010101 → gv for j=0..3: 1; signs[0]=0 → +1
 //   y = 1.0 * 1 = 1.0 for all 256 elements
-// Ref: llama.cpp dequantize_row_iq3_s (ggml-quants.c l.2535)
+// Ref: llama.cpp dequantize_row_iq3_s (ggml-quants.c)
 #[test]
 fn iq3s_single_block() {
     let d_bytes = half::f16::from_f32(1.0).to_bits().to_le_bytes();

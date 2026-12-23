@@ -96,7 +96,7 @@ pub(super) fn dequant_tq1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
 /// not a multiple.
 pub const I2S_GROUP_ELEMS: usize = 128;
 
-/// TQ2_0: block = [u8 qs[64]][half d], 66 bytes, QK_K=256
+/// TQ2_0: block = `[u8 qs[64]][half d]`, 66 bytes, QK_K=256
 ///
 /// ```text
 /// 2 bits per element; 4 elements packed per byte; two 32-byte passes.

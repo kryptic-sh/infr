@@ -4,11 +4,11 @@ use infr_core::DType;
 
 /// MXFP4 / NVFP4 signed 4-bit codebook (E2M1 format × 2).
 ///
-/// Ref: llama.cpp ggml-common.h l.1116: `kvalues_mxfp4`
+/// Ref: llama.cpp ggml-common.h: `kvalues_mxfp4`
 pub const KVALUES_MXFP4: [i8; 16] = [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12];
 
 /// Decode an E8M0 exponent byte to float32, halved (= 2^(x-128)).
-/// Matches llama.cpp `ggml_e8m0_to_fp32_half` (ggml-impl.h l.477).
+/// Matches llama.cpp `ggml_e8m0_to_fp32_half` (ggml-impl.h).
 #[inline(always)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn e8m0_to_fp32_half(x: u8) -> f32 {
@@ -20,7 +20,7 @@ pub fn e8m0_to_fp32_half(x: u8) -> f32 {
 }
 
 /// Decode a UE4M3 byte (unsigned, 4 exp bits bias=7, 3 mantissa bits) to float32, halved.
-/// Matches llama.cpp `ggml_ue4m3_to_fp32` (ggml-impl.h l.502).
+/// Matches llama.cpp `ggml_ue4m3_to_fp32` (ggml-impl.h).
 #[inline(always)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn ue4m3_to_fp32(x: u8) -> f32 {
@@ -37,7 +37,7 @@ pub fn ue4m3_to_fp32(x: u8) -> f32 {
     raw * 0.5
 }
 
-/// MXFP4: block = [u8 e][u8 qs[16]], 17 bytes, QK_MXFP4=32
+/// MXFP4: block = `[u8 e][u8 qs[16]]`, 17 bytes, QK_MXFP4=32
 ///
 /// ```text
 /// E8M0 shared exponent + nibble-packed E2M1 4-bit values.
@@ -65,7 +65,7 @@ pub(super) fn dequant_mxfp4(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-/// NVFP4: block = [u8 d[4]][u8 qs[32]], 36 bytes, QK_NVFP4=64
+/// NVFP4: block = `[u8 d[4]][u8 qs[32]]`, 36 bytes, QK_NVFP4=64
 ///
 /// ```text
 /// 4 sub-blocks of 16 elements each; UE4M3 scale per sub-block.

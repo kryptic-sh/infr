@@ -2,8 +2,9 @@ use super::*;
 use crate::tests::f32_bytes;
 use infr_core::tensor::TensorDesc;
 
-/// Bind `bound` (raw bytes per tensor) and a buffer for `out`, and run `g` once.
-fn run_graph(g: &Graph, bound: &[(TensorId, Vec<u8>)], out: TensorId) {
+/// Bind `bound` (raw bytes per tensor) and a buffer for `out`, and run `g`, which must be
+/// refused: the error's text.
+fn refusal_of(g: &Graph, bound: &[(TensorId, Vec<u8>)], out: TensorId) -> String {
     let be = CpuBackend::new();
     let mut bufs = Vec::new();
     for (id, bytes) in bound {
@@ -19,7 +20,9 @@ fn run_graph(g: &Graph, bound: &[(TensorId, Vec<u8>)], out: TensorId) {
         b.bind(*id, buf.as_ref());
     }
     b.bind(out, ob.as_ref());
-    be.execute(be.compile(g).unwrap().as_ref(), &b).unwrap();
+    be.execute(be.compile(g).unwrap().as_ref(), &b)
+        .expect_err("the walk accepted it")
+        .to_string()
 }
 
 /// A graph with one strided `QkNorm` or `Rope`; `rope` picks which.
@@ -63,19 +66,19 @@ fn strided_head_op(rope: bool) -> (Graph, Vec<(TensorId, Vec<u8>)>, TensorId) {
 }
 
 /// `QkNorm` and `Rope` read packed rows only, so a strided `x` is refused rather than read as
-/// packed. Metal asserts the same.
+/// packed. Metal refuses it too.
 #[test]
-#[should_panic(expected = "strided x")]
 fn strided_qk_norm_is_refused() {
     let (g, bound, dst) = strided_head_op(false);
-    run_graph(&g, &bound, dst);
+    let got = refusal_of(&g, &bound, dst);
+    assert!(got.contains("strided x is not supported"), "{got}");
 }
 
 #[test]
-#[should_panic(expected = "strided x")]
 fn strided_rope_is_refused() {
     let (g, bound, dst) = strided_head_op(true);
-    run_graph(&g, &bound, dst);
+    let got = refusal_of(&g, &bound, dst);
+    assert!(got.contains("strided x is not supported"), "{got}");
 }
 
 /// `Op::RmsNormAdd` updates only rows `0..rows`, leaving trailing rows in `dst` untouched, and

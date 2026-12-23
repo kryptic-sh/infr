@@ -225,8 +225,9 @@ fn deltanet_scan_ref(
 // The head-parallel `deltanet_scan` must be BIT-IDENTICAL (exact f32 equality) to the naive
 // serial reference for BOTH the output and the mutated state, across a matrix of
 // (rows, n_vhead, n_khead, head_k, head_v) that spans: decode (rr==1) and prefill (rr>1),
-// GQA (nk < nv) and nk==nv, small dims, and a large multi-head case that forces the pool's
-// multi-task path (nv=16, kd=vd=128).
+// GQA (nk < nv) and nk==nv, small dims, head_k narrower and wider than head_v (equal widths
+// cannot tell one from the other), and large multi-head cases that force the pool's multi-task
+// path.
 #[test]
 fn deltanet_scan_bit_identical_to_serial() {
     // Deterministic pseudo-random pattern (no RNG): a cheap hashed ramp in [-1, 1).
@@ -248,6 +249,12 @@ fn deltanet_scan_bit_identical_to_serial() {
         (1, 4, 4, 32, 32),                          // decode, nk == nv
         (5, 16, 16, 128, 128),                      // large, multi-task, nk == nv
         (6, 16, 4, 128, 128),                       // large, multi-task, GQA
+        (1, 8, 2, 16, 32),                          // decode, kd < vd
+        (1, 8, 2, 32, 16),                          // decode, kd > vd
+        (4, 8, 2, 16, 32),                          // prefill, kd < vd
+        (4, 8, 2, 32, 16),                          // prefill, kd > vd
+        (6, 16, 4, 64, 128),                        // large, multi-task, kd < vd
+        (6, 16, 4, 128, 64),                        // large, multi-task, kd > vd
     ] {
         let qf: Vec<f32> = (0..rr * nk * kd).map(|i| pat(1, i)).collect();
         let kf: Vec<f32> = (0..rr * nk * kd).map(|i| pat(2, i)).collect();

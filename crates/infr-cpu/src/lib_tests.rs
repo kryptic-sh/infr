@@ -3,6 +3,9 @@ thread_local! {
     /// what the placement tests read to see the walk ran placed.
     pub(crate) static EXEC_PLACEMENT: std::cell::Cell<Option<infr_plat::cpu::Placement>> =
         const { std::cell::Cell::new(None) };
+    /// The per-op profile's labels of the last profiled `execute` on this thread.
+    pub(crate) static EXEC_TIMED_OPS: std::cell::Cell<Vec<String>> =
+        const { std::cell::Cell::new(Vec::new()) };
     /// The next `execute` on this thread panics once it has placed itself.
     pub(crate) static PANIC_IN_WALK: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };

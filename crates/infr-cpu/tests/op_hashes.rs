@@ -683,8 +683,8 @@ fn kv_format_cases() -> Vec<Case> {
 
 /// Shapes past the pool's size thresholds, where the work splits differently with the thread
 /// count: a decode `Op::Linear` whose rows per task range over `DECODE_ROWS_MIN..=MAX`, a decode
-/// attention over a deep f16 prefix read in place, and a lightning indexer
-/// with several score tasks (`SCORE_TASK_MACS_MIN`).
+/// attention over a deep f16 prefix read in place, and lightning indexers
+/// with several score tasks (`SCORE_TASK_MACS_MIN`), one of them sized by the thread count.
 fn threshold_cases() -> Vec<Case> {
     let mut v = vec![linear(DType::Q4K, 1, 512, 1024, false)];
     let (nkv, hd, kv_len, nh) = (2usize, 128usize, 160usize, 4usize);
@@ -723,6 +723,28 @@ fn threshold_cases() -> Vec<Case> {
     let q = c.input_f32(vec![rows, nh * hd], 143);
     let k = c.input_f32(vec![kv_len, hd], 144);
     let w = c.input_f32(vec![rows, nh], 145);
+    let idx = c.output(vec![rows, top_k], DType::I32);
+    v.push(c.push(Op::LightningIndexer {
+        q,
+        k_cache: k,
+        weights: w,
+        dst: idx,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        top_k: top_k as u32,
+        scale: 1.0 / ((hd * nh) as f32).sqrt(),
+        pos: pos as u32,
+        block_ratio: 1,
+    }));
+    // Enough keys that a thread's share, not the floor, sets the task size at small thread
+    // counts, so the split moves with the pool.
+    let (kv_len, pos) = (1024usize, 1016usize);
+    let mut c = Case::new("LightningIndexer, score tasks sized by the thread count");
+    let q = c.input_f32(vec![rows, nh * hd], 146);
+    let k = c.input_f32(vec![kv_len, hd], 147);
+    let w = c.input_f32(vec![rows, nh], 148);
     let idx = c.output(vec![rows, top_k], DType::I32);
     v.push(c.push(Op::LightningIndexer {
         q,
@@ -1730,6 +1752,10 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Linear Q4K m1 512x1024", 0x6574d4b7dcc95f0a),
     ("Attention decode f16, deep prefix", 0x86f55bcb60383105),
     ("LightningIndexer, several score tasks", 0x187bcf7e94afe7b1),
+    (
+        "LightningIndexer, score tasks sized by the thread count",
+        0x330843f98d8ad3dc,
+    ),
     ("HyperConnectMix", 0xffbe691ade250168),
     ("HyperConnectMix head", 0xebc31bdf6121f4a3),
     ("HyperConnectPre", 0x408fe1ed03183ef2),

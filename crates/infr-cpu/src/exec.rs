@@ -210,9 +210,7 @@ impl CpuBackend {
                 moe_counts,
                 moe_counts_dump,
             };
-            if !self.exec_op::<CAPPED>(cx, op)? {
-                continue;
-            }
+            self.exec_op::<CAPPED>(cx, op)?;
             if let Some(t0) = __t0 {
                 let e = op_times
                     .entry(infr_core::prof::op_label(op, g))
@@ -226,6 +224,10 @@ impl CpuBackend {
                 tap.record(g, last, &g.ops[last], true, |id| tap_hash(&vals, id));
             }
             tap.finish()?;
+        }
+        #[cfg(test)]
+        if prof_ops {
+            tests::EXEC_TIMED_OPS.set(op_times.keys().cloned().collect());
         }
         if prof_ops {
             // `Unit::Device`: on a host backend the wall time IS the execution time, so these rows
@@ -416,9 +418,8 @@ impl CpuBackend {
         move |m: String| self.refuse(format!("cpu backend: emulation: op {op_idx}: {m}"))
     }
 
-    /// Run ONE graph op over `cx`. `Ok(false)` when the op is done but not to be timed: the
-    /// `Linear` routes that leave early, whose time the per-op profile does not count.
-    fn exec_op<const CAPPED: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<bool> {
+    /// Run ONE graph op over `cx`.
+    fn exec_op<const CAPPED: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         match op {
             Op::GatedAct { .. } => self.op_gated_act(cx, op)?,
             Op::GatedActFused { .. } => self.op_gated_act_fused(cx, op)?,
@@ -453,7 +454,7 @@ impl CpuBackend {
             Op::MoeSharedExpertAdd { .. } => self.op_moe_shared_expert_add(cx, op)?,
             Op::MoeFfn { .. } => self.op_moe_ffn::<CAPPED>(cx, op)?,
             Op::MoeRoute { .. } => self.op_moe_route::<CAPPED>(cx, op)?,
-            Op::Linear { .. } => return self.op_linear::<CAPPED>(cx, op),
+            Op::Linear { .. } => self.op_linear::<CAPPED>(cx, op)?,
             Op::WriteKv { .. } => self.op_write_kv(cx, op)?,
             Op::Attention { .. } => self.op_attention(cx, op)?,
             Op::AttnTemp { .. } => self.op_attn_temp(cx, op)?,
@@ -464,7 +465,7 @@ impl CpuBackend {
             Op::TopkMask { .. } => self.op_topk_mask(cx, op)?,
             Op::CompressPool { .. } => self.op_compress_pool(cx, op)?,
         }
-        Ok(true)
+        Ok(())
     }
 }
 

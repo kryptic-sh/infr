@@ -458,6 +458,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before locking them, and op arguments that an op's own checks refuse are now
   errors from `execute`, `upload` or `download`. A spin-pool worker the OS
   refuses to start leaves a smaller pool.
+- **The CPU backend's per-op profile (`INFR_PROF_OPS`) left out `Linear` ops**
+  computed by the reference arm or by an emulated kernel arm, which in reference
+  mode is the largest op.
 - **The CPU backend panicked on a graph with an empty output**, or with a
   `Linear` of no tokens. Both run now, the output staying empty.
 - **Every graph allocated a query-wide f32 tensor that nothing read.** It is

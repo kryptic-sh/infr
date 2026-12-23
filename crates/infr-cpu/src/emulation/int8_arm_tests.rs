@@ -73,6 +73,7 @@ type Filed = (u32, &'static str, Option<ReduceOrder>);
 /// `counted` forwards the report says the run executed; run that many times in `sum_order`,
 /// each forward's output in turn.
 fn run_forwards(
+    cfg: infr_core::config::Config,
     dt: DType,
     x: &[f32],
     w: &[u8],
@@ -109,7 +110,7 @@ fn run_forwards(
         .unwrap_or_else(|r| panic!("{r}"))
         .with_sum_order(sum_order);
     let be = crate::CpuBackend::reference_emulating(
-        std::sync::Arc::new(infr_core::config::Config::default()),
+        std::sync::Arc::new(cfg),
         std::sync::Arc::new(emulation),
         false,
         false,
@@ -178,7 +179,7 @@ fn run(
     sum_order: SumOrder,
 ) -> Vec<u32> {
     let filed: Vec<Filed> = kernels.iter().map(|&(k, o)| (0, k, o)).collect();
-    run_forwards(dt, x, w, &filed, None, sum_order)
+    run_forwards(Default::default(), dt, x, w, &filed, None, sum_order)
         .unwrap_or_else(|e| panic!("{e:#}"))
         .remove(0)
 }
@@ -274,6 +275,7 @@ fn each_forward_is_computed_as_its_own_kernels_declared() {
     assert_ne!(ordered, plain);
     for (first, second) in [(Some(declared), None), (None, Some(declared))] {
         let got = run_forwards(
+            Default::default(),
             dt,
             &x,
             &w,
@@ -310,6 +312,7 @@ fn a_form_that_does_not_fit_the_weight_format_is_refused() {
         let (x, w) = (activations(in_f), weight(dt, in_f));
         let declared = order(64, term, form, BlockSum::SubgroupTree);
         let err = run_forwards(
+            Default::default(),
             dt,
             &x,
             &w,
@@ -402,4 +405,68 @@ fn a_computed_order_keys_the_cache_apart() {
         ordered.without_declared_orders().fingerprint(),
         uniform().fingerprint()
     );
+}
+
+/// The per-op profile times a `Linear` whichever way it is computed: by the arm an emulated
+/// reference picks, by the reference arm, and by the production kernels.
+#[test]
+fn the_profile_times_every_linear_route() {
+    use crate::tests::EXEC_TIMED_OPS;
+    let mut cfg = infr_core::config::Config::default();
+    cfg.prof.ops = true;
+    let (dt, in_f, term, form) = (DType::Q4K, 72 * BLOCK, formats()[3].2, formats()[3].3);
+    let (x, w) = (activations(in_f), weight(dt, in_f));
+    let timed = |route: &str, run: &dyn Fn()| {
+        EXEC_TIMED_OPS.set(Vec::new());
+        run();
+        let labels = EXEC_TIMED_OPS.take();
+        let found = labels.iter().any(|l| l.starts_with("Linear m=3 "));
+        (!found).then(|| route.to_string())
+    };
+    let filed = [(
+        0,
+        "native_gemm_int8",
+        Some(order(8, term, form, BlockSum::SubgroupTree)),
+    )];
+    let by_backend = |be: crate::CpuBackend| {
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![M, in_f], DType::F32));
+        let wi = g.weight(TensorDesc::new(vec![OUT_F, in_f], dt));
+        let yi = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        g.push(Op::Linear {
+            x: xi,
+            weight: wi,
+            dst: yi,
+            m: M as u32,
+            in_f: in_f as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        let xb = be.alloc(M * in_f * 4, BufferUsage::Activations).unwrap();
+        be.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+        let wb = be.alloc(w.len(), BufferUsage::Weights).unwrap();
+        be.upload(wb.as_ref(), &w).unwrap();
+        let yb = be.alloc(M * OUT_F * 4, BufferUsage::Activations).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(xi, xb.as_ref())
+            .bind(wi, wb.as_ref())
+            .bind(yi, yb.as_ref());
+        be.execute(be.compile(&g).unwrap().as_ref(), &bind).unwrap();
+    };
+    let shared = std::sync::Arc::new(cfg.clone());
+    let untimed: Vec<String> = [
+        timed("the emulated kernel arm", &|| {
+            run_forwards(cfg.clone(), dt, &x, &w, &filed, None, SumOrder::default()).unwrap();
+        }),
+        timed("the reference arm", &|| {
+            by_backend(crate::CpuBackend::reference_with(shared.clone()))
+        }),
+        timed("the production kernels", &|| {
+            by_backend(crate::CpuBackend::new_with(shared.clone()))
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(untimed.is_empty(), "not in the profile: {untimed:?}");
 }

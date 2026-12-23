@@ -424,7 +424,7 @@ impl CpuBackend {
 }
 
 impl CpuBackend {
-    pub(super) fn op_linear<const CAPPED: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<bool> {
+    pub(super) fn op_linear<const CAPPED: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         let ExecCtx {
             g,
             bindings,
@@ -478,7 +478,7 @@ impl CpuBackend {
         // The prefill routes size their blocks off the first token, and there is none here.
         if m == 0 {
             rc.set(vals, dst.0 as usize, Vec::new());
-            return Ok(true);
+            return Ok(());
         }
         let args = LinearArgs {
             dt,
@@ -530,7 +530,7 @@ impl CpuBackend {
             .map_err(min_err(op_idx))?;
             tap(&out);
             rc.set(vals, dst.0 as usize, out);
-            return Ok(false);
+            return Ok(());
         }
         if reference
             && (!matches!(dt, DType::F32 | DType::F16 | DType::Bf16)
@@ -541,7 +541,7 @@ impl CpuBackend {
             self.linear_reference(&args, lemu, reversed, explicit, rc, &mut out)?;
             tap(&out);
             rc.set(vals, dst.0 as usize, out);
-            return Ok(false);
+            return Ok(());
         }
         // One token (decode) is the hot path.
         if m == 1 {
@@ -551,7 +551,7 @@ impl CpuBackend {
         }
         tap(&out);
         rc.set(vals, dst.0 as usize, out);
-        Ok(true)
+        Ok(())
     }
 
     /// The reference arm: each weight row decoded to f32 and summed against the activations in

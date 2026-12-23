@@ -152,7 +152,7 @@ impl ArchCtx<'_> {
                     routed_weights_scale()?,
                 )
             } else if deepseek2 || deepseek4 {
-                // For the GLM 4.7 Lite test in `config_tests.rs`,
+                // For the GLM 4.7 Lite test in `config_tests/deepseek.rs`,
                 // `deepseek2.cpp::load_arch_hparams` sizes the vocabulary from
                 // `{arch}.vocab_size`, else the token list (not the embedding rows `vocab` is
                 // read from).

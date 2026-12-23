@@ -94,7 +94,7 @@ pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
             cached.clear();
             *written_end = 0;
             crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
-            zero_unrewindable_state(be, c, max_ctx, k_fmt, kbufs, vbufs, cbufs)?;
+            zero_unrewindable_state(be, c, req, max_ctx, k_fmt, kbufs, vbufs, cbufs)?;
             0
         }
     };
@@ -115,7 +115,7 @@ pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
             cached.clear();
             *written_end = 0;
             crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
-            zero_unrewindable_state(be, c, max_ctx, k_fmt, kbufs, vbufs, cbufs)?;
+            zero_unrewindable_state(be, c, req, max_ctx, k_fmt, kbufs, vbufs, cbufs)?;
         }
         0
     };
@@ -155,15 +155,24 @@ pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
 /// `-inf`) for a negative index, so no ring row stands in for it. Zeroing a cache would cost a
 /// context-sized upload for nothing; zeroing the rings is cheap and makes a reset session's state
 /// equal a fresh one's.
+///
+/// The uploads run in the request's turn on the GPU: this takes the step gate itself, so the
+/// caller must not hold it (the gate is not reentrant).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the state buffers of the three layer kinds, the geometry that sizes them and the request whose turn this is"
+)]
 fn zero_unrewindable_state(
     be: &dyn Backend,
     c: &Config,
+    req: Option<&crate::sampling::RequestCtx>,
     max_ctx: usize,
     k_fmt: DType,
     kbufs: &[Box<dyn Buffer>],
     vbufs: &[Box<dyn Buffer>],
     cbufs: &[Vec<Box<dyn Buffer>>],
 ) -> AResult<()> {
+    let _gp = req.and_then(|r| r.gate_pass());
     for l in 0..c.n_layer {
         let geometry = crate::seam::dsv4_comp_bufs(c, l, max_ctx, k_fmt);
         for (b, buf) in geometry.iter().zip(&cbufs[l]).filter(|(b, _)| b.ring) {
@@ -185,3 +194,7 @@ fn zero_unrewindable_state(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "slot_start_tests.rs"]
+mod tests;

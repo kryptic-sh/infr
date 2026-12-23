@@ -1313,10 +1313,10 @@ placement change is shown to move the epoch by
 `every_placement_change_moves_the_dense_epoch`.
 
 Every execute reachable from `ParallelSeam::generate`
-(`generate_dense_vulkan_session` into `generate_dense_backend_bound`) was traced
-to a `RequestCtx::gate_pass` scope on 2026-11-15: placement and the cold init,
-the prefix-seed KV copy, the recurrent-state restore and snapshot, the decode IO
-allocations, each prefill chunk or layer-major span, the record-once plan's
+(`generate_dense_vulkan_session` into `generate_dense_backend_bound`) runs
+inside a `RequestCtx::gate_pass` scope: placement and the cold init, the
+prefix-seed KV copy, the recurrent-state reset, restore and snapshot, the decode
+IO allocations, each prefill chunk or layer-major span, the record-once plan's
 build and its drop, and every decode-loop iteration (chained chunk, replayed
 step, per-token rebuild, and the logits, hidden-state and sampled-id readbacks).
 The verify and denoise branches are not reachable from it. The engine's warmup

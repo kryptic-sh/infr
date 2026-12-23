@@ -193,9 +193,9 @@ void main() {
 #ifdef RING
     // SWA ring cache: row capacity = cap / row width (cap = total cache ELEMENTS, always pushed).
     // Key/value POSITION j lives at row j % rcap — the ring only ever recycles rows whose positions
-    // the sliding-window mask (lo/j0) already excludes, so this mapping is exact. Copied from
-    // `attn_partial.comp`; on a full-context cache every processed j < kv_len <= rcap, so it is the
-    // identity there and a RING build stays correct (just pays the modulo).
+    // the sliding-window mask (lo/j0) already excludes, so this mapping is exact (attn_ring.glsl,
+    // shared with `attn_partial.comp`); on a full-context cache every processed j < kv_len <= rcap,
+    // so it is the identity there and a RING build stays correct (just pays the modulo).
 #include "attn_ring.glsl"
     uint rcap = ATTN_RING_CAP(hd);
 #else

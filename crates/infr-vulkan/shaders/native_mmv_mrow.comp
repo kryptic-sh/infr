@@ -33,9 +33,9 @@
 // prefill) docs for the per-dtype policy; others keep the dequant mrow fallback). Q2_K/Q3_K's
 // dequant math is a direct port of `native_mmv_mw.comp`'s already host-reference-validated
 // FMT_Q2K/FMT_Q3K `mmv_dpsub` (see `mmv_mw_q2k_q3k_match_host_reference`) — weight-only unpack
-// hoisted out of the per-row loop the same way Q4_K/Q6_K already are here. FMT_Q5K mirrors FMT_Q4K's
-// word-parallel wdec exactly (same 6-bit packed scale/min layout, same f0/f1 accumulation shape),
-// plus a second aligned-u32 load for the 5th-bit `qh` plane — see the wdec doc below.
+// hoisted out of the per-row loop the same way Q4_K/Q6_K already are here. FMT_Q5K mirrors
+// FMT_Q4K's word-parallel wdec exactly (same 6-bit packed scale/min layout, same f0/f1 accumulation
+// shape), plus a second aligned-u32 load for the 5th-bit `qh` plane — see the wdec doc below.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_integer_dot_product : require
@@ -205,8 +205,9 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // each element is 5 bits: a 4-bit nibble from `qs` (identical low/high-nibble-per-half-of-64
 // addressing to Q4_K) OR'd with a 5th bit from a `qh` bit-plane that is SHARED across all 8
 // sub-blocks (32 bytes covering all 256 elements; sub-block `sub` reads bit `sub` of each byte —
-// this is exactly llama.cpp's dequantize_row_q5_K u1/u2 shift-by-2-per-64-block sequence, reindexed: bit position
-// == sub because u1/u2 start at bits 0/1 and left-shift by 2 every 64-elem group).
+// this is exactly llama.cpp's dequantize_row_q5_K u1/u2 shift-by-2-per-64-block sequence,
+// reindexed: bit position == sub because u1/u2 start at bits 0/1 and left-shift by 2 every 64-elem
+// group).
 // Word-parallel unpack (mirrors Q4_K's wdec — NOT a byte-at-a-time loop, see the -5.8% Q4_K bug
 // this repo already fixed once): one aligned u32 load for the qs nibbles (same nibble-mask trick as
 // Q4_K) AND one aligned u32 load for the qh byte-plane, bit `sub` extracted from all 4 byte lanes
@@ -246,9 +247,9 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // Word-parallel unpack (was byte-at-a-time: 8 wb_rb() loads for ql + 8 more for qh per 32-elem
 // sub-block — the dp4a-decode -25% AMD regression this rewrite targets). `ql`/`qh` are each loaded
 // as one aligned-OR-unaligned u32 per j (via `wb_ru32u`, see its doc: bd is only 2-byte aligned on
-// odd super-blocks, so a plain `nw[]` word load would misread half of them) instead of 4 scalar byte
-// loads, then all 4 byte lanes are unpacked together with mask/shift, mirroring FMT_Q4K's nibble
-// trick and FMT_Q5K's qh-bit-plane trick:
+// odd super-blocks, so a plain `nw[]` word load would misread half of them) instead of 4 scalar
+// byte loads, then all 4 byte lanes are unpacked together with mask/shift, mirroring FMT_Q4K's
+// nibble trick and FMT_Q5K's qh-bit-plane trick:
 //   - nibble select: `qlw & 0x0F0F0F0F` (low) or `(qlw >> 4) & 0x0F0F0F0F` (high) — masking after
 //     the shift discards the cross-byte bits the `>>4` pulls in from the next lane, same as Q4_K.
 //   - 2-bit qh field: `((qhw >> qshift) & 0x03030303) << 4` — qshift < 8 so the mask likewise

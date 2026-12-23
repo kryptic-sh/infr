@@ -286,6 +286,26 @@ impl CpuResident {
     }
 }
 
+/// Run a one-shot generation, which has no session to trim its reply: `run` gets the reply budget,
+/// `max_new` held to the context a session would have (`--ctx`, else the trained one), and the KV
+/// capacity to allocate for it. A prompt that is itself past that context is not refused here; its
+/// reply is held to one context.
+fn run_one_shot(
+    cfg: &Config,
+    ec: &EngineConfig,
+    prompt_len: usize,
+    max_new: usize,
+    run: impl FnOnce(usize, usize) -> AResult<(Vec<u32>, GenStats)>,
+) -> AResult<(Vec<u32>, GenStats)> {
+    let ctx = crate::chat::cfg_ctx(ec, cfg.n_ctx_train).unwrap_or(cfg.n_ctx_train);
+    let room = ctx.checked_sub(prompt_len.saturating_add(1)).unwrap_or(ctx);
+    let reply = max_new.min(room);
+    let want_ctx = prompt_len.saturating_add(reply).saturating_add(1);
+    let (out, mut stats) = run(reply, want_ctx)?;
+    stats.ctx_full |= crate::ran_out_of_context(max_new, reply, &stats);
+    Ok((out, stats))
+}
+
 /// Greedy CPU generation for a decoder (Qwen3 / Llama / Gemma 3 / Gemma 4 dense+E2B / qwen3moe). The
 /// attention block is shared; the FFN is either a dense gated FFN or a routed-expert MoE bank; gemma4
 /// E2B adds per-layer input embeddings + KV-layer sharing. `prompt` is the full token prefix; returns
@@ -320,8 +340,8 @@ pub(crate) fn generate_dense_cpu(
 /// dtype, which flips greedy tokens at Q2_K and can still flip a near tie at Q4_K — so a
 /// backend-vs-backend token comparison must be scored against the reference mode.
 ///
-/// Each call allocates its own KV cache, sized to `prompt + max_new + 1`, and starts it empty: the
-/// resident carries the backend and its weights between calls, never a conversation.
+/// Each call allocates its own KV cache, sized to the prompt and the reply [`run_one_shot`] allows,
+/// and starts it empty: the resident carries the backend and its weights between calls, never a conversation.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[expect(
     clippy::too_many_arguments,
@@ -340,21 +360,12 @@ pub(crate) fn generate_dense_cpu_mode(
     req: Option<&crate::sampling::RequestCtx>,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
-    generate_dense_cpu_session(
-        res,
-        g,
-        cfg,
-        ec,
-        token_embd,
-        ple,
-        prompt,
-        max_new,
-        constraint,
-        req,
-        on_token,
-        &mut None,
-        prompt.len() + max_new + 1,
-    )
+    run_one_shot(cfg, ec, prompt.len(), max_new, |max_new, want_ctx| {
+        generate_dense_cpu_session(
+            res, g, cfg, ec, token_embd, ple, prompt, max_new, constraint, req, on_token,
+            &mut None, want_ctx,
+        )
+    })
 }
 
 /// [`generate_dense_cpu_mode`] with a caller-held [`SeamKv`], the CPU twin of
@@ -462,21 +473,13 @@ pub(crate) fn generate_dense_vulkan(
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
     let _scope = enter_model_scope(vk, cfg);
-    generate_dense_vulkan_session(
-        vk,
-        g,
-        cfg,
-        ec,
-        token_embd,
-        ple,
-        prompt,
-        max_new,
-        on_token,
-        &mut None,
-        prompt.len() + max_new + 1,
-        None, // constraint
-        None, // req: the one-shot runner is a sole sequence — config sampling, no gate
-    )
+    run_one_shot(cfg, ec, prompt.len(), max_new, |max_new, want_ctx| {
+        generate_dense_vulkan_session(
+            vk, g, cfg, ec, token_embd, ple, prompt, max_new, on_token, &mut None, want_ctx,
+            None, // constraint
+            None, // req: the one-shot runner is a sole sequence — config sampling, no gate
+        )
+    })
 }
 
 /// [`generate_dense_vulkan`] with a caller-held [`SeamKv`]: hold `state` (+ a `want_ctx` capacity)
@@ -573,21 +576,12 @@ pub(crate) fn generate_dense_metal(
     req: Option<&crate::sampling::RequestCtx>,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
-    generate_dense_metal_session(
-        mtl,
-        g,
-        cfg,
-        ec,
-        token_embd,
-        ple,
-        prompt,
-        max_new,
-        on_token,
-        &mut None,
-        prompt.len() + max_new + 1,
-        None,
-        req,
-    )
+    run_one_shot(cfg, ec, prompt.len(), max_new, |max_new, want_ctx| {
+        generate_dense_metal_session(
+            mtl, g, cfg, ec, token_embd, ple, prompt, max_new, on_token, &mut None, want_ctx, None,
+            req,
+        )
+    })
 }
 
 /// Persistent-session Metal seam runner — the Metal twin of [`generate_dense_vulkan_session`]:

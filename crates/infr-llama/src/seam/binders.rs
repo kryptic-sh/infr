@@ -242,10 +242,10 @@ fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
 }
 
 /// Drive `generate_dense_backend` as a ONE-SHOT (single conversation, no slot pool): fresh `None`
-/// state, `want_ctx = prompt + max_new + 1`, and the eight trailing hooks (constraint / verify /
-/// verify_ids / logits_out / h_out / denoise_req / req) all unused. The shared tail of the
-/// multi-GPU `generate_*` wrappers, run inside [`backend_chunk_scope`] so the prefill chunk is
-/// sized for `be`'s devices.
+/// state, a KV capacity and reply budget from [`run_one_shot`](super::run_one_shot), and the
+/// eight trailing hooks (constraint / verify / verify_ids / logits_out / h_out / denoise_req /
+/// req) all unused. The shared tail of the multi-GPU `generate_*` wrappers, run inside
+/// [`backend_chunk_scope`] so the prefill chunk is sized for `be`'s devices.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -263,21 +263,23 @@ pub(super) fn run_dense_oneshot(
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
     let _chunk = backend_chunk_scope(be, cfg);
-    generate_dense_backend(
-        be,
-        bind,
-        g,
-        cfg,
-        ec,
-        token_embd,
-        ple,
-        prompt,
-        max_new,
-        on_token,
-        &mut None,
-        prompt.len() + max_new + 1,
-        ForwardJob::default(),
-    )
+    super::run_one_shot(cfg, ec, prompt.len(), max_new, |max_new, want_ctx| {
+        generate_dense_backend(
+            be,
+            bind,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            ple,
+            prompt,
+            max_new,
+            on_token,
+            &mut None,
+            want_ctx,
+            ForwardJob::default(),
+        )
+    })
 }
 
 /// The Vulkan binder the one-shot verify forwards and MTP Vulkan paths share: check the BDA chunk

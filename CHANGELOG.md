@@ -510,6 +510,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   panicked; it now reads the pieces on the threads it has.
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
+- A very large `--max-new` no longer overflows: a one-shot reply (CPU, GPU and
+  multi-GPU) is held to the context (`--ctx`, else the model's trained one), as
+  a session's reply is, and reports that the context cut it.
 - **A slot's reset runs in its turn.** Under `--parallel` above 1, zeroing a
   slot's recurrent state holds the step gate, as each prefill chunk and decode
   step does.

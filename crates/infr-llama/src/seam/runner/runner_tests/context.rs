@@ -884,3 +884,45 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
         live.ctx
     );
 }
+
+/// Any `max_new` past the window is an overflow, the largest included: the check of the room
+/// does not add it to the prompt.
+#[test]
+fn the_largest_reply_budget_is_an_overflow() {
+    let (_g, cfg) = open_synthetic("llama-largest-reply", &llama_gguf("llama", None));
+    let err = super::reply_room(&cfg, &[1, 2, 3], usize::MAX, 64, false, false)
+        .expect_err("a reply that cannot fit");
+    assert!(err.is::<crate::ContextOverflow>(), "{err}");
+}
+
+/// A one-shot has no session to trim its reply, so it holds the reply to the model's context
+/// itself: a `max_new` however large generates up to that context and says it was cut there.
+#[test]
+fn a_one_shot_holds_any_reply_budget_to_the_context() {
+    let (g, mut cfg) = open_synthetic("llama-one-shot-cap", &llama_gguf("llama", None));
+    cfg.n_ctx_train = 24;
+    let ec = EngineConfig::default();
+    let mut res =
+        crate::seam::CpuResident::open(infr_cpu::CpuBackend::new(), &ec, &g, &cfg).expect("open");
+    let embd = std::sync::OnceLock::new();
+    let prompt: Vec<u32> = (0..10u32).map(|i| i % 4).collect();
+    let (out, stats) = crate::seam::generate_dense_cpu(
+        &mut res,
+        &g,
+        &cfg,
+        &ec,
+        TokenEmbd::new(&embd, &g, &cfg),
+        None,
+        &prompt,
+        usize::MAX,
+        None,
+        |_| {},
+    )
+    .expect("a reply past the context is trimmed, not refused");
+    assert!(!out.is_empty(), "the trimmed reply still generates");
+    assert!(prompt.len() + out.len() < cfg.n_ctx_train, "{}", out.len());
+    assert_eq!(
+        stats.ctx_full, !stats.natural_stop,
+        "a reply that did not stop by itself was cut by the context"
+    );
+}

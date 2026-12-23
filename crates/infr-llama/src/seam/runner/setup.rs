@@ -145,7 +145,8 @@ pub(super) fn reply_room(
     } else {
         max_new
     };
-    if prompt.len() + max_new + 1 > max_ctx {
+    // Compared with the room left, so that no `max_new` overflows a sum.
+    if max_new >= max_ctx.saturating_sub(prompt.len()) {
         return Err(crate::ContextOverflow {
             prompt: prompt.len(),
             gen: max_new,

@@ -158,10 +158,10 @@ is verified against. What is still missing:
 
 1. `infr-llama/src/arch.rs` — the `pub const`, plus `arch::TRANSFORMER` and
    `arch::ALL`. Neither list gates anything: `TRANSFORMER` is read once to
-   render the rejection message (`config.rs`), and `ALL` currently has **no
-   consumer at all**. They are documentation that happens to compile — adding to
-   them does not make the arch load.
-2. `infr-llama/src/config.rs`, the `match arch.as_str()` inside
+   render the rejection message (`config/parse.rs`), and `ALL` currently has
+   **no consumer at all**. They are documentation that happens to compile —
+   adding to them does not make the arch load.
+2. `infr-llama/src/config/parse.rs`, the `match arch.as_str()` inside
    `Config::from_gguf` — **this is the load gate**; an unknown arch fails here
    and nowhere else.
 3. `infr-cli/src/sampling_defaults.rs`, `arch_sampling` — recommended sampling

@@ -1,7 +1,10 @@
 //! The gemma family's reader: sliding windows, per-kind heads and diffusion-gemma's keys.
 
+use super::dimensions::{
+    kv_heads_dimension, positive_model_dimension, read_kv_heads_key, KvHeadsKey,
+};
 use super::rope::rope_dimension_count;
-use super::{kv_heads_dimension, positive_model_dimension, read_kv_heads_key, ArchCtx, KvHeadsKey};
+use super::ArchCtx;
 use crate::{check_per_layer_len, meta_f64, meta_u32, meta_u64, meta_value_kind};
 use anyhow::{bail, Context, Result};
 use infr_core::loader::MetaValue;

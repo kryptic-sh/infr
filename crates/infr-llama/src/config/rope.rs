@@ -1,6 +1,7 @@
 //! Rotary-embedding parameters: their validators, the file's scaling and the run-time YaRN.
 
-use super::{positive_model_dimension, ArchCtx, Config};
+use super::dimensions::positive_model_dimension;
+use super::{ArchCtx, Config};
 use crate::yarn::{Yarn, YARN_BETA_FAST, YARN_BETA_SLOW};
 use crate::{meta_f64, meta_u64, meta_value_kind};
 use anyhow::{bail, Result};

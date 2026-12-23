@@ -80,7 +80,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     // exactly the rows the MTP catch-up driver needs `h` for (docs/models/mtp.md's `process()`).
     // `h_tap` piggybacks on the SAME graph/execute, just an extra Output + download.
     let want_h = h_out.is_some();
-    // Phase-4 MTP profiling (issue #33, INFR_PROF_STAGES=1): split VERIFY's own wall time into
+    // MTP profiling (issue #33, INFR_PROF_STAGES=1): split VERIFY's own wall time into
     // graph-build / plan-compile / execute / download, and report `m` (the rows actually
     // reprocessed) + whether this call is a FULL reprefill (`start == 0` with a nonempty
     // history behind it, i.e. the qwen35 no-rewind fallback fired) vs the cheap incremental
@@ -88,7 +88,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     // code — see mtp.rs's `generate_mtp_spec_vulkan_timed` doc on the no-rewind cost.
     let time_verify = ec.prof.stages;
     let full_reprefill = start == 0 && m > 1;
-    // GPU-resident verify accept (issue #31, task #31): per-row Op::Argmax appended to the
+    // GPU-resident verify accept (issue #31): per-row Op::Argmax appended to the
     // batched forward — m u32 ids read back instead of the m×vocab f32 logits. Host-logits
     // fallback: grammar constraints (llguidance needs full logits), backends without the
     // multi-row kernel (Metal), and the A/B escapes (INFR_GPU_ARGMAX=0 covers all device

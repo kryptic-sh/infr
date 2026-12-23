@@ -26,24 +26,21 @@ pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
 /// layer's KV cache", shared by the runner's allocation, the graph declaration, the fork/seed
 /// copies and every footprint estimate. Multiply by a row count for a whole cache side.
 ///
-/// DeepSeek2 MLA caches ONE compressed row per token (`kv_lora_rank + qk_rope_dim` — 576 on
-/// V2-Lite) and has **no V cache at all**: V is an aliased prefix view of that same row, so the V
-/// side is 0 elements and its buffer/tensor is a placeholder ([`kv_side_elems`]). Every other arch
-/// stores `n_kv * head_dim` per side. Reading it off `layer_n_kv * layer_head_dim` for an MLA model
-/// yields `1 * 192` — a third of what the kernels index — which is exactly what `SeamKv::fork`,
-/// `SeamKv::seed_from` and the VRAM estimate each did while the allocation carried its own copy of
-/// the branch (docs/backlog.md B41).
+/// DeepSeek2 MLA caches ONE compressed row per token (`kv_lora_rank + qk_rope_dim`) and has **no
+/// V cache at all**: V is an aliased prefix view of that same row, so the V side is 0 elements and
+/// its buffer/tensor is a placeholder ([`kv_side_elems`]). Every other arch stores
+/// `n_kv * head_dim` per side. Reading an MLA layer's row off `layer_n_kv * layer_head_dim` gives
+/// less than the kernels index.
 ///
 /// **deepseek32 (V3.2) puts its lightning indexer's SECOND cache on that free V side**: one
 /// `indexer_head_size`-wide row per token per layer, on top of the compressed MLA row. It is a
 /// genuinely independent per-token cache written by its own `Op::WriteKv` and read by
 /// `Op::LightningIndexer`, and it is carried here — rather than as a third per-layer buffer — so
-/// that the SIX sites this helper feeds (allocation, graph declaration, `SeamKv::fork`,
-/// `SeamKv::seed_from`, and both VRAM estimates) size and copy it without any of them growing a
-/// private branch. Under-reserving it is exactly the failure B41 records. The precedent is
-/// `MixerW::DeltaNet`, which puts a qwen35 layer's recurrent `S` state in the same `v_cache[l]`
-/// slot; the difference is that DeltaNet's state is fixed-size and this one is per-token, which is
-/// what makes it fit the K side's own geometry.
+/// that every site this helper feeds (allocation, graph declaration, `SeamKv::fork`,
+/// `SeamKv::seed_from`, the VRAM estimates) sizes and copies it without growing a private branch.
+/// The precedent is `MixerW::DeltaNet`, which puts a qwen35 layer's recurrent `S` state in the
+/// same `v_cache[l]` slot; the difference is that DeltaNet's state is fixed-size and this one is
+/// per-token, which is what makes it fit the K side's own geometry.
 ///
 /// The indexer cache **must never ring**: `Op::LightningIndexer` masks causally only, so position 0
 /// stays eligible for every query row and every backend refuses a cache holding fewer rows than
@@ -230,7 +227,7 @@ pub fn kv_turbo_align_ok(cfg: &Config) -> bool {
 /// `unpackHalf2x16`, Metal's `mla_f16kv_one` takes `device const half*` — so any other dtype is
 /// REINTERPRETED rather than converted: silent wrong output, no error. (The CPU `Op::Mla` arm
 /// dequantizes through its own closure and is dtype-correct, which is why a CPU-vs-GPU parity run
-/// would show a correct oracle beside a wrong GPU and read as a kernel bug — docs/backlog.md B42.)
+/// would show a correct oracle beside a wrong GPU and read as a kernel bug.)
 ///
 /// So on every backend but `cpu`, a deepseek2 session is f16 on both sides. A format the USER named
 /// is REFUSED rather than downgraded behind their back; a format nothing asked for (the ladder's
@@ -456,19 +453,19 @@ const CTX_FIT_SEARCH_MAX_TOKENS: usize = 1 << 22;
 /// commits them, the upload staging past the reserve ([`staging_past_reserve`]) and the snapshot's
 /// post-KV reserve (`VramInfo::post_kv_reserve`, `memory.post_kv_reserve_mib`).
 ///
-/// Two things make it exact where the old estimator was not:
+/// Two things make it exact:
 ///
 ///  - **KV bytes are the real allocation**, not a bytes-per-token rate divided into a budget:
 ///    [`kv_bytes_estimate_fmt`] prices each layer's K and V buffers through the same
 ///    `kv_fmt_bytes` sizer the runner hands `Backend::alloc`, including the SWA ring's row cap
-///    and each side's own dtype. A `0.95` fudge factor used to stand in for the block-quant
-///    rounding and the ring split that this now computes directly.
+///    and each side's own dtype, so the block-quant rounding and the ring split are computed, not
+///    approximated.
 ///  - **The reserve is priced at the chunk height placement will ACTUALLY settle on.** A context
 ///    is accepted when it fits at ANY height in [`ubatch_candidates`], because the dense
 ///    placement sweep walks that same ladder and will shrink the prefill chunk to keep the
 ///    session resident. Pricing only the default 1024-row chunk here made the KV-format decision
-///    against an assumption placement then abandoned — which is exactly how gemma-3-12b talked
-///    itself into an unnecessary q8 cache at ctx 131072.
+///    against an assumption placement then abandons, and can choose a quantized cache that a
+///    shorter chunk does not need.
 ///
 /// Returns the RAW fit, which may be below [`MIN_SESSION_CTX`] (or `0`) — that is the signal the
 /// refuse rung reads. `None` for a pure recurrent-state arch: no per-token KV to size.

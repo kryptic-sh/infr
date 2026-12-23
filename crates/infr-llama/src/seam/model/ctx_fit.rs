@@ -70,8 +70,7 @@ impl SeamModel {
     /// bytes. The rung ladder is [`crate::seam::post_load_ctx`]'s, in order:
     ///
     ///  1. **f16 fits `want`** → use it, say nothing. (The overwhelmingly common case, and — since
-    ///     the fit now walks the same prefill-chunk ladder placement walks — the case gemma-3-12b
-    ///     at ctx 131072 belongs in and used to miss.)
+    ///     the fit walks the same prefill-chunk ladder placement walks.)
     ///  2. **f16 serves at least [`MIN_SESSION_CTX`](crate::seam::MIN_SESSION_CTX)** → clamp and
     ///     log, whether or not `kv.overflow` is on: the clamp comes before the spill (B62). The KV
     ///     format is never lowered on the way.

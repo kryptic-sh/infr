@@ -75,7 +75,7 @@ fn tiny_llama_gguf(tag: &str) -> infr_testkit::gguf::TempGguf {
     infr_testkit::gguf::TempGguf::write(tag, &tiny_llama_model())
 }
 
-/// B-BENCH-BANNER-KV-TYPE: `BenchPlacement` must report the K and V cache formats the session
+/// `BenchPlacement` must report the K and V cache formats the session
 /// actually built — including explicit `kv.type_k`/`kv.type_v`, an unset config (f16: the
 /// precision is never lowered on its own) and a live session whose formats differ from it.
 #[test]

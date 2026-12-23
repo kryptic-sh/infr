@@ -26,7 +26,7 @@ pub(super) fn can_chain(cx: &DecodeCx<'_, '_>, route_ask: Option<RouteAsk>, plan
     // per-step uniform) or the backend declines. INFR_DECODE_CHAIN sets N (default 8, 0/1 off).
     // gemma4-E2B can't chain: its per-layer token-embedding rows (`ipl_buf`) are host-gathered
     // per FED token — chained iterations 2..n would read the first token's stale rows. Lifting
-    // this needs the per-layer table resident + gathered on-device (task #28 follow-up).
+    // this needs the per-layer table resident + gathered on-device.
     // Temperature sampling chains too (`gpu_sample`): `Op::Sample`'s `u` ring lets the SAME
     // recording replay chained — see adapter.rs `Recorder::sample_topk_chain`. The gate reads
     // `kernels.vulkan.gpu_pos` (`INFR_GPU_POS`) on every backend: without it a Vulkan recording

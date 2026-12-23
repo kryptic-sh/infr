@@ -190,9 +190,8 @@ pub fn layer_major_prefill(
     let want = ec.paging.layer_major.unwrap_or(streaming);
     if want && !spannable {
         // gemma4-E2B: its layer stack reads `per_layer_inp`, which the graph PROLOGUE builds, so a
-        // span starting past layer 0 would read an unbound tensor. This is the gate — the matching
-        // `assert!` in `build_graph` is an internal invariant, and a streamed E2B model reached it
-        // as a PANIC on an ordinary `bench`/`run` until this arm existed. (DeepSeek V4's wider
+        // span starting past layer 0 would read an unbound tensor. This is the gate, and the
+        // matching `assert!` in `build_graph` is an internal invariant. (DeepSeek V4's wider
         // residual is carried by the spans themselves: `DecodeHandles::hc_resid`.)
         tracing::warn!(
             "layer-major prefill cannot split this architecture's layer stack (gemma4-E2B's \
@@ -369,15 +368,11 @@ pub(super) const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
 ///
 /// **`ubatch_specified` IS needed.**
 /// `INFR_UBATCH` is a two-consumer knob — the VALUE here, and the PRESENCE the placement
-/// sweeps read ([`user_pinned_ubatch`]) — and the two DISAGREE about an unusable value, exactly as
-/// the KV dtypes do. The old value site was
-/// `.parse().ok().filter(|&v| v > 0).unwrap_or_else(pin/default)` and the old presence site was a
-/// bare `is_err()` on the raw variable, so `INFR_UBATCH=0` (and `=abc`) yielded NO height
-/// while still disabling the sweep. That is not a corner case: `infr … -u 0` is the DOCUMENTED
-/// "stay adaptive" spelling and the CLI publishes it verbatim. Collapsing both readers onto
-/// `device.ubatch.is_some()` would silently re-enable the residency sweep for it, so `DeviceCfg`
-/// carries the presence flag separately and every input — valid value, `0`, garbage, unset — keeps
-/// today's behaviour bit-for-bit (R1).
+/// sweeps read ([`user_pinned_ubatch`]) — and the two DISAGREE about an unusable value, as the KV
+/// dtypes do: `INFR_UBATCH=0` (and garbage) yields NO height while still disabling the sweep. That
+/// is not a corner case: `infr … -u 0` is the DOCUMENTED "stay adaptive" spelling and the CLI
+/// publishes it verbatim. Collapsing both readers onto `device.ubatch.is_some()` would silently
+/// re-enable the residency sweep for it, so `DeviceCfg` carries the presence flag separately.
 ///
 /// Whatever the height, the scope's model cap ([`moe_small_m_chunk_cap`], pinned by
 /// [`enter_model_scope`] / [`PlacementPins::for_model`]) bounds it — an explicit `INFR_UBATCH`
@@ -482,10 +477,9 @@ pub const DENSE_UBATCH_LADDER: [usize; 3] = [512, 256, 128];
 /// **One ladder, two readers.** `vulkan_moe_binder`'s residency / streaming sweeps walk
 /// this to pick a height, and `SeamModel::kv_fit_ctx` walks the SAME list to decide how much
 /// context fits: a context is accepted when it fits at ANY height placement could settle on.
-/// Before this was shared, the fit math priced the DEFAULT 1024-row chunk's reserve while
-/// placement went on to pick 512 — the KV format was chosen against an assumption the very next
-/// step abandoned (gemma-3-12b: an unnecessary q8 cache at ctx 131072, while f16 at a 512-row
-/// chunk fits with room to spare). `dense_ubatch_ladder_is_the_only_one` guards the drift.
+/// Pricing the fit at one chunk height while placement may pick another chooses the KV format
+/// against an assumption placement then abandons. `dense_ubatch_ladder_is_the_only_one` guards
+/// the drift.
 ///
 /// Filtering to heights `< ubatch_rows(ec)` matters on an INTEGRATED GPU, whose default chunk is
 /// already below 512 ([`default_ubatch_rows`]): an unfiltered ladder would let a "shrink" sweep
@@ -569,17 +563,13 @@ pub fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
 ///
 /// Beside it, the session's DEFAULT prefill chunk (`default_ubatch`): what
 /// [`ubatch_rows`] answers when nothing above pinned one, fixed when the pins are made
-/// ([`PlacementPins::for_caps`]) from the class of the backend the session runs on. It used to be
-/// a process-global published by the first Vulkan device the process opened, so a second backend
-/// of another class (a CPU run beside an iGPU, a test binary that opened the iGPU first) took the
-/// first one's chunk.
+/// ([`PlacementPins::for_caps`]) from the class of the backend the session runs on, so that a
+/// process with backends of different classes gives each its own chunk.
 ///
-/// These were process-global `OnceLock`s, which LEAKED across models in a multi-model process
-/// (`infr multi` hosts N models, each its own `DenseVulkanSession`, and the server runs their
-/// generations CONCURRENTLY): a second model's `.set()` was a silent no-op, so it inherited model
-/// A's pinned chunk height — which may not fit B's VRAM. They now live PER SESSION
-/// (owned by `DenseVulkanSession`, entered via [`PlacementScope`] around each placement + generate),
-/// so each model's ladder decision is isolated.
+/// The pins live PER SESSION (owned by `DenseVulkanSession`, entered via [`PlacementScope`] around
+/// each placement + generate), not process-wide: a multi-model process (`infr multi` hosts N models,
+/// each its own session, and the server runs their generations CONCURRENTLY) must not let one
+/// model inherit another's chunk height, which may not fit its VRAM.
 /// The chunk height has ONE exception to "set once, then stable": the runner's post-load
 /// re-clamp ([`reclamp_ctx_to_live_room`]) may LOWER it, because the sweep that pinned it decided
 /// against an estimate of the weight bytes and the re-clamp knows the real ones. It still runs

@@ -82,7 +82,7 @@ pub struct DecodeHandles {
     // the driver binds `ipl_buf` to; the GPU prologue turns this into the layer loop's actual
     // per-layer input vector (see `per_layer_inp` in `emit_prologue`).
     pub(super) pl_tok_in: Option<TensorId>,
-    // Phase-B perf: DiffusionGemma in-graph self-conditioning inputs/weight — `Some` only when
+    // Perf: DiffusionGemma in-graph self-conditioning inputs/weight — `Some` only when
     // `build_graph` was called with `gpu_sc: Some(true)` (see `build_graph`'s doc). `sc_logits` is
     // the per-step Input (host-premultiplied previous canvas logits); `sc_embt` is the one-time
     // device weight bound from `SeamKv::sc_embt`, NOT from the ordinary `weights` upload loop.

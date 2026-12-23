@@ -1,6 +1,6 @@
 use super::reply_budget;
 
-/// B87: the cap the session paths share — a reply that fits is untouched, one that does not
+/// The cap the session paths share — a reply that fits is untouched, one that does not
 /// is cut to what the runner's `prompt + gen + 1 <= max_ctx` guard accepts, and a prompt that
 /// fills the window leaves nothing (one past it is the runner's overflow error to report).
 #[test]

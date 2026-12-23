@@ -87,7 +87,7 @@ pub(super) fn host_feed(
     e2b: bool,
     npl: usize,
 ) -> HostFeed {
-    // GPU embed gather (Op::EmbedGather, task #28): the host feeds token IDS (4 bytes each) and
+    // GPU embed gather (Op::EmbedGather): the host feeds token IDS (4 bytes each) and
     // the device gathers+dequantizes the embedding rows from the resident quantized table —
     // decode and prefill stop uploading f32 embedding rows entirely (a 512-token prefill chunk
     // was 4*n_embd*512 = ~8 MB of host-embedded f32; now it's 2 KB of ids). Tied-lm_head models

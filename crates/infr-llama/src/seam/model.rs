@@ -498,7 +498,7 @@ impl SeamModel {
     }
 
     /// Raw tokenizer accessor for callers outside this module that need incremental detok (the
-    /// diffusion decode loop, Phase 3) via the shared [`crate::stream_token`] helper.
+    /// diffusion decode loop) via the shared [`crate::stream_token`] helper.
     pub(crate) fn tokenizer(&self) -> &Tokenizer {
         &self.tokenizer
     }

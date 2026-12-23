@@ -217,10 +217,8 @@ impl MoeBinder<'_> {
         // Ordinary (non-paged, non-streamed) weight. A RESIDENT stacked expert bank addresses ONE
         // per-expert slice at a time (the arena kernels index `arena + expert * stride`), exactly
         // like the paged path above — so its whole-bank element count may legitimately exceed 2^32
-        // while each per-expert slice must not. This used to take the conservative WHOLE-tensor cap
-        // because the flag-off resident id kernels did whole-bank u32 element math; those kernels
-        // are gone (weights are u64 BDA-addressed only), so the slice cap is now correct. Every
-        // non-expert weight is still one whole-tensor addressing unit.
+        // while each per-expert slice must not: weights are u64 BDA-addressed, so the slice is the
+        // unit the cap is on. Every non-expert weight is one whole-tensor addressing unit.
         if moe_role_of(name).is_some() {
             let n_expert = cfg
                 .moe

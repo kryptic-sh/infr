@@ -46,7 +46,7 @@ pub fn verify_dense_metal2(
     Ok((logits, stats.prompt_secs))
 }
 
-/// DiffusionGemma Phase-1 validation: a causal prefill of `tokens` (a fresh one-shot forward, no
+/// DiffusionGemma validation: a causal prefill of `tokens` (a fresh one-shot forward, no
 /// session) through the CPU reference backend, returning the LAST token's raw (pre-softmax, post-
 /// softcap) logits. Rides the ordinary per-token decode loop (`max_new = 1`, the one generated
 /// token discarded) — MoE-compatible, unlike the batched `verify` path.

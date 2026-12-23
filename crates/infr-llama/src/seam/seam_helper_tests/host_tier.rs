@@ -26,10 +26,8 @@ fn cpu_arena_prices_the_kv_formats_the_cpu_runner_allocates() {
     );
 }
 
-/// The VRAM estimate must price the row the runner ALLOCATES. Before B41 it priced
-/// `2 x (n_kv x head_dim)` = 384 elements/token/layer against a reality of 576 K-only —
-/// under-reserving by exactly 1.5x, with the context clamp and the resident-fit sweep computing
-/// off that.
+/// The CPU repack reserve is priced only for a fused Q4_K expert bank on a VNNI path, at the
+/// configured budget.
 #[test]
 fn the_cpu_repack_cache_is_priced_only_where_it_can_fill() {
     let t = |name: &str, dtype| infr_core::loader::TensorInfo {

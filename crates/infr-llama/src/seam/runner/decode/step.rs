@@ -262,7 +262,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
                 host_logits.read(be, &mut st.logits)?;
             }
         }
-        // Phase-1 DiffusionGemma validation hook (see the param doc): this is the FIRST
+        // DiffusionGemma validation hook (see the param doc): this is the FIRST
         // is_decode row — the causal prefill's last-token logits — captured before sampling
         // touches `logits` (grammar-constrained steps overwrite it in place below).
         if let Some(out) = st.logits_out.take() {

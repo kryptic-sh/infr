@@ -615,9 +615,9 @@ pub(super) fn session_stable(
         .collect();
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
     // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
-    // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); Phase 1
-    // is the encoder-only causal prefill, so it reads `enc_layer_output_scale` — the decoder
-    // scalar is unused until the canvas denoise graph (Phase 2+).
+    // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); the causal
+    // prefill is encoder-only, so it reads `enc_layer_output_scale` — the decoder scalar is the
+    // canvas denoise graph's.
     let out_scale_name = if c.diffusion_gemma {
         "enc_layer_output_scale"
     } else {

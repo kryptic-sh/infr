@@ -5,7 +5,7 @@ use super::*;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SeamModel {
-    /// DiffusionGemma Phase-1 validation: a causal prefill of `tokens` on the CPU reference
+    /// DiffusionGemma validation: a causal prefill of `tokens` on the CPU reference
     /// backend, returning the LAST token's raw logits (`[vocab]`, pre-softmax, post-softcap). Not
     /// specific to diffusion-gemma — works for any arch on this seam — but this is its only
     /// caller today (see `docs/models/diffusion-gemma.md`).

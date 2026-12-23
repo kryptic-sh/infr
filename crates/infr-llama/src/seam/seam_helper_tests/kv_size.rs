@@ -235,7 +235,7 @@ fn kv_ladder_never_picks_q8_for_an_unset_pair() {
     }
 }
 
-// ── MLA (deepseek2) KV geometry + dtype gate — docs/backlog.md B41/B42 ───────────────────
+// ── MLA (deepseek2) KV geometry + dtype gate ──────────────────────────────────────────────
 
 /// The KV-geometry fields of DeepSeek-V2-Lite-Chat, as `cpu_deepseek2_config` prints them off
 /// the real GGUF (`n_layer=27 n_head=16 n_embd=2048 kv_lora_rank=512 qk_rope_dim=64
@@ -261,7 +261,7 @@ fn deepseek_v2_lite_kv() -> Config {
     }
 }
 
-/// The B41 defect in one assertion: an MLA layer's cached row is `kv_lora_rank + qk_rope_dim`
+/// An MLA layer's cached row is `kv_lora_rank + qk_rope_dim`
 /// with NO V side, not `n_kv * head_dim` on both sides.
 #[test]
 fn kv_row_elems_mla_is_the_compressed_row_with_no_v_side() {
@@ -575,7 +575,7 @@ fn mla_rows_are_block_aligned() {
     assert!(super::kv_row_align_ok(&qwen3_14b()));
 }
 
-/// B42: the GPU MLA kernels read the cache as f16 unconditionally, so a deepseek2 session on a
+/// The GPU MLA kernels read the cache as f16 unconditionally, so a deepseek2 session on a
 /// GPU backend is f16 on both sides — a NAMED non-f16 format is refused rather than silently
 /// downgraded, and the CPU backend (dtype-correct `Op::Mla`) is untouched.
 #[test]

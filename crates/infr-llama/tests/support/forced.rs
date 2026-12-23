@@ -758,8 +758,7 @@ pub fn measure(key: &str) {
         Some(d) => open_deep_case(key, d),
         None => open_case(key),
     };
-    let Some(case) = opened else {
-        eprintln!("skip: {key} not in the HF cache");
+    let Some(case) = required_case(opened, key) else {
         return;
     };
     if depth.is_some() {
@@ -1027,23 +1026,26 @@ fn test_device() -> Option<(bool, String, infr_vulkan::VulkanBackend)> {
 }
 
 /// [`open_case`], or `None` with a printed `skip:` line when the model is not downloaded (a
-/// failure instead under `INFR_TEST_REQUIRE_MODELS`).
+/// failure instead where `INFR_TEST_REQUIRE_MODELS` requires models).
 pub fn open_or_skip(key: &str) -> Option<Case> {
-    let case = open_case(key);
-    if case.is_none() {
-        not_downloaded(key);
-    }
-    case
+    required_case(open_case(key), key)
 }
 
-/// A missing model: a failure under `INFR_TEST_REQUIRE_MODELS`, else a printed `skip:` line.
-fn not_downloaded(key: &str) {
-    assert!(
-        std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_none(),
-        "{key} is not in the HF cache (or the directory its variable names), and \
-         INFR_TEST_REQUIRE_MODELS requires it"
-    );
-    eprintln!("skip: {key} not in the HF cache (or the directory its variable names)");
+/// `case`, the lookup of the model of `key`: with none, a failure where
+/// `INFR_TEST_REQUIRE_MODELS` requires models, else a printed `skip:` line.
+fn required_case(case: Option<Case>, key: &str) -> Option<Case> {
+    let policy = infr_testkit::RequireModels::from_env();
+    if case.is_none() {
+        // A key's model comes from the HF cache or from a directory a variable names.
+        let why =
+            format!("no model for {key} in the HF cache or in the directory its variable names");
+        assert!(
+            !policy.fails_missing_required(),
+            "{why}, and INFR_TEST_REQUIRE_MODELS requires it"
+        );
+        infr_testkit::note_skip(&why);
+    }
+    case
 }
 
 /// The device the `key` model's `bytes` of model files will run on, named, for a run that is

@@ -231,8 +231,9 @@ fn a_model_directory_samples_as_its_converted_gguf_declares() {
             .as_ref()
             .and_then(|s| s.snapshot_file(repo, "model.safetensors"))
             .and_then(|p| p.parent().map(PathBuf::from));
-        let (Some(dir), Some(twin)) = (dir, twin.filter(|p| p.is_file())) else {
-            eprintln!("skip: the {repo} checkout or its twin is not on disk");
+        let both = dir.zip(twin.filter(|p| p.is_file()));
+        let what = format!("the {repo} checkout or its twin");
+        let Some((dir, twin)) = infr_testkit::required_model(both, &what) else {
             continue;
         };
         let from_dir = generation_config_sampling(&dir);

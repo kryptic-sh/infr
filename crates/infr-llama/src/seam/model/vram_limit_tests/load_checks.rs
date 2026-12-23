@@ -600,7 +600,6 @@ fn weight_commit_over_floor_by_model() {
         ),
     ] {
         let Some(path) = crate::util::test_hub_gguf_optional(repo, file) else {
-            eprintln!("skip: {name} is not in the HF cache");
             continue;
         };
         let file_bytes = std::fs::metadata(&path).map_or(u64::MAX, |m| m.len());

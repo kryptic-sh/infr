@@ -552,9 +552,9 @@ fn a_dangling_quantization_config_json_symlink_is_refused_for_exl3() {
 /// runs). Skipped, with this message, when it is unset or the directory is absent.
 #[test]
 fn the_real_qwen3_exl3_model_reads_as_197_linears() {
-    // As the other model-backed tests: with `INFR_TEST_REQUIRE_MODELS` set, a missing model fails
-    // the test instead of skipping it.
-    let required = std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_some();
+    // As the other model-backed tests: where `INFR_TEST_REQUIRE_MODELS` requires models, a missing
+    // one fails the test instead of skipping it.
+    let required = infr_testkit::RequireModels::from_env().fails_missing_required();
     let dir = std::env::var_os("INFR_EXL3_DUMP_MODEL").map(std::path::PathBuf::from);
     let Some(dir) = dir.filter(|d| d.is_dir()) else {
         assert!(

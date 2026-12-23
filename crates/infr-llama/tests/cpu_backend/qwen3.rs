@@ -185,7 +185,8 @@ fn gpu_seam_bf16_matches_cpu() {
 // CPU quant coverage: the SAME prompt through every available quantization of Qwen3-0.6B — legacy
 // round (Q4_0), k-quants (Q2_K/Q4_K/Q5_K/Q6_K), high-bit (Q8_0), i-quant codebook (IQ4_XS), and float
 // (BF16). Each exercises a different dequant/dot path; the per-quant golden hash is locked.
-// Missing quants are skipped, except a row marked required (below). Refresh with `INFR_BLESS=1`.
+// Missing quants are skipped unless `INFR_TEST_REQUIRE_MODELS` asks for them (below). Refresh with
+// `INFR_BLESS=1`.
 // Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): Q4_K_M changed
 // with `QWEN3_GOLDEN`'s France case, identical natively on Windows and under WSL.
 // Every row re-checked 2026-11-19 with all eight files cached, identical natively on Windows and
@@ -194,9 +195,9 @@ fn gpu_seam_bf16_matches_cpu() {
 // their 32 tokens; Q6_K stops at "...Let me think. France's capital", and Q2_K opens with a
 // doubled `<think>`, repeats the question and never answers. Q5_K_M and BF16 give the same text.
 //
-// The last field marks a row CI must run: CI's golden job (`INFR_TEST_REQUIRE_MODELS`) downloads
-// only `Qwen3-0.6B-Q4_K_M.gguf`, so with that variable set a skipped Q4_K_M row fails, and the
-// others may skip.
+// The last field marks a row CI must run: CI's golden job (`INFR_TEST_REQUIRE_MODELS=1`) downloads
+// only `Qwen3-0.6B-Q4_K_M.gguf`, so there a skipped Q4_K_M row fails, and the others, whose models
+// are optional, may skip.
 const QWEN3_QUANT_GOLDEN: &[(&str, usize, u64, bool)] = &[
     ("IQ4_XS", 32, 0xd028ff03b524cb28, false),
     ("Q2_K", 32, 0x6442c2818c12ca56, false),
@@ -217,18 +218,17 @@ fn cpu_golden_qwen3_quant(quant: &str) {
         .find(|r| r.0 == quant)
         .unwrap_or_else(|| panic!("no golden row {quant}"));
     let bless = std::env::var("INFR_BLESS").is_ok();
-    let require = std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_some();
     let prompt = "The capital of France is";
-    // A row whose file is not cached is skipped, not failed, unless it is required and
-    // `INFR_TEST_REQUIRE_MODELS` is set. The skip line below shows only with `--nocapture` (a
-    // passing test's output is hidden), so it is for a person running the test by hand; the
-    // required row is what CI enforces.
-    let Some(path) = qwen3_quant(quant) else {
-        assert!(
-            !(require && required),
-            "Qwen3-0.6B {quant} is not in the HF cache, and INFR_TEST_REQUIRE_MODELS requires it"
-        );
-        eprintln!("qwen3 quant golden {quant}: skipped (not in the HF cache)");
+    // A row whose file is not cached is skipped, not failed, unless `INFR_TEST_REQUIRE_MODELS`
+    // asks for it; the required row is what CI enforces.
+    let found = qwen3_quant(quant);
+    let found = if required {
+        infr_testkit::required_model(found, &format!("Qwen3-0.6B {quant}"))
+    } else {
+        let file = format!("Qwen3-0.6B-{quant}.gguf");
+        infr_testkit::optional_model(found, "unsloth/Qwen3-0.6B-GGUF", &file)
+    };
+    let Some(path) = found else {
         return;
     };
     let model = model_default(&path);

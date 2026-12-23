@@ -219,16 +219,16 @@ pub(super) fn qwen35_08b() -> Option<std::path::PathBuf> {
 
 /// Qwen3-30B-A3B Q4_K_M, the expert-heavy MoE the paged-default-context tests use: 16.35 GiB
 /// of stacked expert banks and 0.93 GiB of always-resident weights. Deliberately outside the CI
-/// golden set (it is far too big for a runner to download), so it stays optional under
-/// `INFR_TEST_REQUIRE_MODELS`: a test using it self-skips where the model is not cached, and
-/// runs wherever it is.
+/// golden set (it is far too big for a runner to download), so it is an optional model
+/// ([`crate::util::test_hub_gguf_optional`]): a test using it skips where the model is not cached
+/// and runs wherever it is.
 pub(super) fn qwen3_30b() -> Option<std::path::PathBuf> {
     crate::util::test_hub_gguf_optional("unsloth/Qwen3-30B-A3B-GGUF", "Qwen3-30B-A3B-Q4_K_M.gguf")
 }
 
 /// Qwen3-8B Q6_K, the dense model B-VRAM-LIMIT-REFUSES-STREAM refused at a 3 GiB limit: 6.28
-/// GiB as loaded, larger than the limit. Deliberately outside the CI golden set, so it stays
-/// optional under `INFR_TEST_REQUIRE_MODELS` like [`qwen3_30b`].
+/// GiB as loaded, larger than the limit. Deliberately outside the CI golden set, so it is an
+/// optional model like [`qwen3_30b`].
 pub(super) fn qwen3_8b() -> Option<std::path::PathBuf> {
     crate::util::test_hub_gguf_optional("unsloth/Qwen3-8B-GGUF", "Qwen3-8B-Q6_K.gguf")
 }

@@ -202,8 +202,7 @@ fn gpu_seam_dense_stream_f16_matches_resident() {
     ];
     let mut ran = 0;
     for (name, path) in models {
-        let Some(path) = path else {
-            eprintln!("skip {name}: not in the HF cache");
+        let Some(path) = infr_testkit::required_model(path, name) else {
             continue;
         };
         let n = 8usize;
@@ -294,8 +293,7 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
     let n = 16usize;
     let (mut ran, mut short) = (0, 0);
     for (name, path, cache, cpu_oracle) in models {
-        let Some(path) = path else {
-            eprintln!("skip {name}: not in the HF cache");
+        let Some(path) = infr_testkit::required_model(path, name) else {
             continue;
         };
         // The cache that holds every block is the leg's own claim, so a device that cannot afford

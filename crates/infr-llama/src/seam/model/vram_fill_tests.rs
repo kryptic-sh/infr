@@ -183,10 +183,19 @@ mod tests {
             "prism-ml/Ternary-Bonsai-1.7B-gguf",
             "Ternary-Bonsai-1.7B-Q2_0_g64.gguf",
         );
+        let qwen3 = qwen3_06b();
+        if qwen3.is_none() {
+            eprintln!("skip: Qwen3-0.6B is not in the HF cache");
+        }
+        if qwen3.is_none() && bonsai.is_none() {
+            infr_testkit::note_skip(&format_args!(
+                "NOT RUN {}: neither of its models is cached",
+                infr_testkit::test_name()
+            ));
+        }
         let mut failed = Vec::new();
-        for (name, path) in [("Qwen3-0.6B", qwen3_06b()), ("Ternary-Bonsai-1.7B", bonsai)] {
+        for (name, path) in [("Qwen3-0.6B", qwen3), ("Ternary-Bonsai-1.7B", bonsai)] {
             let Some(path) = path else {
-                eprintln!("skip: {name} is not in the HF cache");
                 continue;
             };
             if let Err(why) = fill(name, &path) {

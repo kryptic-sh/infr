@@ -870,7 +870,9 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 ///
 /// * `INFR_TEST_GGUF` / `INFR_TEST_MODEL` / `INFR_LLAMA_DIFFUSION_CLI` — test/dev fixtures that
 ///   point at files on disk, deliberately left on the environment; `INFR_TEST_REQUIRE_MODELS`,
-///   which makes a test whose model is missing fail instead of skip (CI's golden jobs).
+///   read only by `infr-testkit`'s `require_models`, which also says which models are optional:
+///   unset, a test whose model is missing skips; `1`, a missing required model fails; `all`, a
+///   missing optional one fails too; any other value is refused.
 /// * `INFR_DECODE_DUMP_DIR` / `INFR_DECODE_DUMP_GEMM` — the ignored decode output dump's
 ///   optional raw-output directory and GEMM switch (`infr-vulkan/tests/decode_output_dump.rs`).
 /// * `INFR_UMA_PROBE_MIB` / `INFR_UMA_PROBE_ROUNDS` / `INFR_UMA_PROBE_DIR` — the ignored UMA

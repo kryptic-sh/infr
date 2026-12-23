@@ -534,11 +534,15 @@ session that learns another sends it to the orchestrator, which adds it here.
   CPU and the GPU agreeing: a defect in the shared graph is in both. Compare
   logits with llama.cpp's on the same token ids, at several prompt lengths, and
   run a model known to be good through the same harness.
-- A skipped test passes. Set `INFR_TEST_REQUIRE_MODELS=1` on GPU runs, where the
-  models should be there, and leave it unset for the full CPU gate, as CI does.
-  Search the log for `skip` before counting a pass as coverage: a driver that
-  cannot pin a subgroup width skips that width's tests, planted mistakes
-  included.
+- A skipped test passes. Set `INFR_TEST_REQUIRE_MODELS` on GPU runs, where the
+  models should be there: `1` fails a test whose required model is missing,
+  `all` one whose optional model (looked up through `test_hub_gguf_optional`, or
+  a quant-golden row not marked required) is missing too. Leave it unset for the
+  full CPU gate, as CI does. Search the log for `skip` before counting a pass as
+  coverage: a driver that cannot pin a subgroup width skips that width's tests,
+  planted mistakes included. nextest hides a passing test's output, so a GPU run
+  needs `--success-output immediate` or `--no-capture` for the skip lines to be
+  seen.
 - Print a command's exit code before filtering its output. A `grep` for results
   hides a failed build, and a pipe returns the last command's status, so
   `if pgrep … | cut …` is always true. A summary script that truncates can cut

@@ -199,30 +199,48 @@ mod windows_job;
 mod mapped;
 pub use mapped::{release_mapped, resident_bytes};
 
-/// Read macOS's VM statistics via `host_statistics64`, or `None` if the kernel call fails.
-///
-/// `mach_host_self()` returns a send right to the host port that is valid for the life of the
-/// process, so there is nothing to release. `HOST_VM_INFO64_COUNT` is the field count
-/// `host_statistics64` expects for the `HOST_VM_INFO64` flavor — passing anything else is how this
-/// call fails or truncates.
+/// The send right to the host port, taken once for the process, or `None` if this call could not
+/// get it. Every `mach_host_self` call adds a user reference to the task's right (XNU's
+/// `host_self_trap` copies out a send right), which only a deallocate counts down, so taking it per
+/// probe would pile them up.
 ///
 /// `libc` deprecated `mach_host_self` (only that one — `host_statistics64` and `vm_page_size` are
 /// current) in favour of the `mach2` crate, which would be a new dependency for one Mach trap that
 /// is not going anywhere. The expectation is scoped to the single call rather than the module so a
 /// future deprecation elsewhere still surfaces.
 #[cfg(target_os = "macos")]
-fn macos_vm_statistics64() -> Option<libc::vm_statistics64> {
-    let mut count = libc::HOST_VM_INFO64_COUNT;
-    // Zeroed, not uninitialized: the kernel writes only the fields its own revision of the struct
-    // has, which can be fewer than `libc` declares.
-    let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
-    // SAFETY: a Mach trap taking no arguments; the send right it returns is valid for the life of
-    // the process and needs no release.
+fn macos_host_port() -> Option<libc::mach_port_t> {
+    static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+    if let Some(&host) = HOST.get() {
+        return Some(host);
+    }
+    // SAFETY: a Mach trap taking no arguments, with nothing to get wrong.
     #[expect(
         deprecated,
         reason = "`libc` points to the `mach2` crate, a new dependency for one Mach trap"
     )]
     let host = unsafe { libc::mach_host_self() };
+    // XNU documents `host_self_trap` as returning the null port on a resource failure. That is not
+    // stored, so a later call asks again.
+    if host == libc::MACH_PORT_NULL as libc::mach_port_t {
+        return None;
+    }
+    // Two threads racing to fill the cell cost one extra reference, which is harmless.
+    Some(*HOST.get_or_init(|| host))
+}
+
+/// Read macOS's VM statistics via `host_statistics64`, or `None` if the kernel call fails.
+///
+/// `HOST_VM_INFO64_COUNT` is the size of the struct in `integer_t` words, which is the unit
+/// `host_statistics64` takes its `count` in — passing anything else is how this call fails or
+/// truncates.
+#[cfg(target_os = "macos")]
+fn macos_vm_statistics64() -> Option<libc::vm_statistics64> {
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // Zeroed, not uninitialized: the kernel writes only the fields its own revision of the struct
+    // has, which can be fewer than `libc` declares.
+    let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
+    let host = macos_host_port()?;
     // SAFETY: `stats` is sized for exactly `HOST_VM_INFO64_COUNT` `natural_t`s, and `count` holds
     // that number, which bounds what `host_statistics64` writes for the `HOST_VM_INFO64` flavor.
     let kr = unsafe {

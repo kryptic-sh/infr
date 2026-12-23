@@ -1,0 +1,731 @@
+//! The `Recorder`'s mmv GEMVs: the `linear_mmv*` entry points, their residual-add and
+//! id-indexed forms included.
+
+use super::*;
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<'a> Recorder<'a> {
+    /// `-DSTREAMED` twin of [`Self::linear_mmv`] (slice A2 build-variant: see
+    /// `crate::gemm::native_mmv_spv`). Same arena-by-address convention as
+    /// [`Self::linear_native_at`] — binding 0 (the resident build's weight SSBO) takes a
+    /// small FILLER (`qa`) since the arena is never bound as a descriptor. The adapter's
+    /// `quant_linear` dispatches it (the opt-in m=1 int8 decode GEMV) for resident and streamed
+    /// weights alike.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        assert_native_k("linear_mmv_at", in_f);
+        self.label_gemv("mmv_streamed", 1, in_f, out_f);
+        let (name, spv) =
+            crate::gemm::native_mmv_spv(dtype, false).expect("native mmv streamed spv");
+        let k = self.be.kernel(name, spv, 5, 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&1u32.to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(qa),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(y),
+            ],
+            1,
+            &push,
+            (out_f as u32).div_ceil(2),
+        );
+    }
+
+    /// `-DSTREAMED` twin of [`Self::linear_mmv_mrow`] (slice A2 build-variant: see
+    /// `crate::gemm::native_mmv_mrow_variant_spv`). Mirrors the resident dispatcher's
+    /// o4/m4/m16 routing EXACTLY (same env escapes) so a parity test comparing the two at the same
+    /// shape lands on the same layout variant. `residual`: fused `y = residual + x·Wᵀ`, same
+    /// legality rule as the resident dispatcher (`rows == 1` only — asserted; never legal at the
+    /// `rows > 8` m16 tier). Binding count grows 5→6 when `Some`, same shape as
+    /// [`Self::linear_mmv_mrow`]'s res arm — the arena address still rides the FILLER'd binding 0,
+    /// residual inserted right before the trailing `y` write.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_mrow_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        self.linear_mmv_mrow_rows_at(
+            dtype, arena_addr, w_base, qa, dact, sact, residual, y, 0, rows, in_f, out_f,
+        );
+    }
+
+    /// [`Self::linear_mmv_mrow_at`] over `m` quantized rows in chunks of `chunk` rows (the last one
+    /// the remainder), for a batch longer than the m16 band's rows (`MROW_BANDS`): each chunk's
+    /// result is the one a call on just its rows gives.
+    ///
+    /// The chunks write disjoint row ranges of `y` and read disjoint ranges of `qa`, `dact` and
+    /// `sact`, so all but the first run with barriers suppressed ([`Self::suppress_sync`]); the
+    /// next unsuppressed dispatch fences the batch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_mrow_chunked_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        y: &dyn Buffer,
+        m: usize,
+        chunk: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        debug_assert!(
+            !self.suppress.get(),
+            "the chunks' first dispatch must run unsuppressed to order after its producers, and \
+             turning suppression off afterwards would end a caller's batch early"
+        );
+        for (i, (row0, rows)) in row_chunks(m, chunk).enumerate() {
+            if i == 1 {
+                self.suppress_sync(true);
+            }
+            self.linear_mmv_mrow_rows_at(
+                dtype, arena_addr, w_base, qa, dact, sact, None, y, row0, rows, in_f, out_f,
+            );
+        }
+        self.suppress_sync(false);
+    }
+
+    /// One chunk of [`Self::linear_mmv_mrow_chunked_at`]: [`Self::linear_mmv_mrow_at`] over `rows`
+    /// rows starting at row `row0` of the quantized activations and of `y`. The kernel indexes both
+    /// from their bound offsets.
+    #[allow(clippy::too_many_arguments)]
+    fn linear_mmv_mrow_rows_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        row0: usize,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        debug_assert!((1..=16).contains(&rows));
+        debug_assert!(
+            row0 == 0 || residual.is_none(),
+            "a row range with a fused residual is not offset"
+        );
+        debug_assert!(
+            residual.is_none() || rows == 1,
+            "fused residual is decode-only (rows=1)"
+        );
+        assert_native_k("linear_mmv_mrow_at", in_f);
+        self.label_gemv("mmvr_streamed", rows, in_f, out_f);
+        if rows > 1 {
+            self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
+        }
+        let res = residual.is_some();
+        // Callers gate on this same lookup (`mmv_mrow_variant`), so a miss is a caller bug.
+        let (name, spv, outs) = mmv_mrow_variant(
+            self.vk(),
+            dtype,
+            rows,
+            in_f,
+            res,
+            MmvO4::of(self.be.tuning()),
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "linear_mmv_mrow_at: no int8 mrow build for {dtype:?} rows={rows} \
+                     in_f={in_f} residual={res} under the mmv_o4/mmv_m4 knobs"
+            )
+        });
+        let groups = (out_f as u32).div_ceil(outs);
+        let nbind = if res { 6 } else { 5 };
+        let k = self.be.kernel(name, spv, nbind, 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let nblk = in_f / 32;
+        let mut bufs = vec![
+            Self::vkb(qa),
+            Self::vkb_bytes(qa, row0 * in_f),
+            Self::vkb_bytes(dact, row0 * nblk * 2),
+            Self::vkb_bytes(sact, row0 * nblk * 2),
+        ];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb_bytes(y, row0 * out_f * 4));
+        self.math_in(om::int8(Q8_PLAIN), |reading| {
+            mmv_mrow_declared(reading, dtype, outs)
+        });
+        self.dispatch_wide(k, &bufs, 1, &push, groups);
+    }
+
+    /// 1-warp (32-lane) int8 dp4a `Q2_0` / `PQ2_0` decode GEMV (`native_mmv_q2_warp.comp`):
+    /// `y = x·Wᵀ`, or `y = residual + x·Wᵀ` with `residual`. Uses `mmv_mw.q2_warp` (`nr2`,
+    /// `k16_nr1`, or `k16_nr2`). Requires `in_f` and `w_base` aligned to the format's block size
+    /// (`64` for `Q2_0`, `128` for `PQ2_0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_q2_warp_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let mode = self.tuning().mmv_q2_warp;
+        self.linear_mmv_q2_warp_mode_at(
+            dtype, arena_addr, w_base, qa, dact, residual, y, in_f, out_f, mode,
+        );
+    }
+
+    /// [`Self::linear_mmv_q2_warp_at`] at an explicit [`crate::gemm::Q2WarpMode`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_q2_warp_mode_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        mode: crate::gemm::Q2WarpMode,
+    ) {
+        let outs = mode
+            .outputs_per_wg()
+            .expect("linear_mmv_q2_warp_mode_at: Q2WarpMode::Off cannot be dispatched");
+        let (name, spv) = crate::gemm::native_mmv_q2_warp_spv(dtype, mode, residual.is_some())
+            .expect("linear_mmv_q2_warp_mode_at: (dtype, mode) gated by native_mmv_q2_warp_spv");
+        let align = if dtype == infr_core::DType::Pq2_0 {
+            128
+        } else {
+            64
+        };
+        debug_assert!(in_f.is_multiple_of(align) && w_base.is_multiple_of(align));
+        self.label_gemv(name, 1, in_f, out_f);
+        // Pin `sg_pref` so decode and its multi-row MTP-verify twin always compile at the same
+        // subgroup width and execute the exact same reduction tree (bit-identical row for row).
+        let kern = self.be.kernel_sg(name, spv, 4, 20, self.sgp());
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let r = residual.unwrap_or(qa);
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(qa), Self::vkb(dact), Self::vkb(r), Self::vkb(y)],
+            1,
+            &push,
+            out_f.div_ceil(outs) as u32,
+        );
+    }
+
+    /// Multi-row MTP-verify twin of [`Self::linear_mmv_q2_warp_at`]
+    /// (`native_mmv_q2_warp_mrow.comp`): `y = x·Wᵀ` for `rows` input rows, MR=4 input rows per
+    /// workgroup sharing each 32-element sub-block's load and unpack. Bit-identical row-for-row to
+    /// [`Self::linear_mmv_q2_warp_at`] at the same `(dtype, Q2WarpMode)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_q2_warp_mrow_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let mode = self.tuning().mmv_q2_warp;
+        self.linear_mmv_q2_warp_mrow_mode_at(
+            dtype, arena_addr, w_base, qa, dact, y, rows, in_f, out_f, mode,
+        );
+    }
+
+    /// [`Self::linear_mmv_q2_warp_mrow_at`] at an explicit [`crate::gemm::Q2WarpMode`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_q2_warp_mrow_mode_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        mode: crate::gemm::Q2WarpMode,
+    ) {
+        let outs = mode
+            .outputs_per_wg()
+            .expect("linear_mmv_q2_warp_mrow_mode_at: Q2WarpMode::Off cannot be dispatched");
+        let (name, spv) = crate::gemm::native_mmv_q2_warp_mrow_spv(dtype, mode).expect(
+            "linear_mmv_q2_warp_mrow_mode_at: (dtype, mode) gated by native_mmv_q2_warp_mrow_spv",
+        );
+        let align = if dtype == infr_core::DType::Pq2_0 {
+            128
+        } else {
+            64
+        };
+        debug_assert!(in_f.is_multiple_of(align) && w_base.is_multiple_of(align));
+        self.label_gemv(name, rows, in_f, out_f);
+        if rows > 1 {
+            self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
+        }
+        // Match `linear_mmv_q2_warp_mode_at`'s subgroup pin so verify and decode always share the
+        // same subgroup width and reduction tree.
+        let kern = self.be.kernel_sg(name, spv, 3, 24, self.sgp());
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let tiles = out_f.div_ceil(outs) as u32;
+        let groups = rows.div_ceil(4) as u32;
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::Gemv,
+                crate::work::gemm_flops(rows, in_f, out_f),
+                crate::work::Split::WideGrid,
+            );
+        }
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(qa), Self::vkb(dact), Self::vkb(y)],
+            1,
+            &push,
+            tiles * groups,
+        );
+    }
+
+    /// `-DSTREAMED` twin of [`Self::linear_mmv_mw`] (slice A2 build-variant: see
+    /// `crate::gemm::native_mmv_mw_spv`). `residual`: fused `y = residual + x·Wᵀ`,
+    /// same convention as the resident fn — the `_res_streamed` SPV already exists in the build
+    /// table (see `native_mmv_mw_spv`'s `res` column), this wrapper just wasn't
+    /// exposing it until the resident-BDA routing fork in [`Self::linear_mmv_mw`] needed it (a
+    /// non-unified-mmv-row1 GPU can reach the fused-add peephole on a wave32-native device with a
+    /// resident-BDA weight).
+    ///
+    /// Returns [`infr_core::Error::Backend`] if no SPIR-V build exists for
+    /// `(dtype, residual.is_some(), warps, self.sg16())`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_mw_at(
+        &self,
+        dtype: infr_core::DType,
+        warps: u32,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) -> Result<()> {
+        assert_native_k("linear_mmv_mw_at", in_f);
+        let res = residual.is_some();
+        let (name, spv) = crate::gemm::native_mmv_mw_spv(dtype, res, warps, self.sg16())
+            .ok_or_else(|| {
+                be(format!(
+                    "no native_mmv_mw SPIR-V for dtype={dtype:?} res={res} warps={warps} sg16={}",
+                    self.sg16()
+                ))
+            })?;
+        self.label_gemv("mmv_mw_streamed", 1, in_f, out_f);
+        let nbind = if res { 6 } else { 5 };
+        let k = self.be.kernel_sg(name, spv, nbind, 24, self.sgp());
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&1u32.to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let mut bufs = vec![
+            Self::vkb(qa),
+            Self::vkb(qa),
+            Self::vkb(dact),
+            Self::vkb(sact),
+        ];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(y));
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(warps));
+        Ok(())
+    }
+
+    /// Multi-row int8 dp4a GEMV (`1 <= rows <= 16`): [`Self::linear_native_mrow`]'s shape with
+    /// `native_mmv.comp`'s integer-dot math — the weight sub-block is unpacked once into packed
+    /// int8 words and dp4a'd against every row's pre-quantized activation block (`qa`/`dact`/
+    /// `sact` from [`Self::quant_q8`] over `rows` rows). NUM_ROWS=2 outputs per workgroup
+    /// (grid = ceil(out_f/2)). Caller gates on `crate::gemm::native_mmv_mrow_kernel_name`.
+    ///
+    /// `rows == 1` is not a special case: it is THE m=1 decode kernel now (see
+    /// `native_mmv_mrow.comp`'s header). A row's math depends only on its own `qa`/`dact`/`sact`
+    /// slice and is bit-identical whether `rows` is 1 or 16 — same threads, same sub-block
+    /// striding, same accumulation order, same subgroupAdd width — which is exactly the guarantee
+    /// `mmv_row1_bit_identical` proves and MTP token-identity needs. `residual`: fused
+    /// `y = residual + x·Wᵀ` (only legal at `rows == 1`, the decode Linear+Add fusion — asserted)
+    /// or `None` for the plain `y = x·Wᵀ` write used at every `rows`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_mrow(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        debug_assert!((1..=16).contains(&rows));
+        debug_assert!(
+            residual.is_none() || rows == 1,
+            "fused residual is decode-only (rows=1)"
+        );
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: linear_mmv_mrow requires a u64 BDA device address");
+        self.linear_mmv_mrow_at(
+            dtype, arena_addr, w_base, qa, dact, sact, residual, y, rows, in_f, out_f,
+        );
+    }
+
+    /// FUSE_QUANT variant of [`Self::linear_mmv_mrow`] — reads f32 activations directly and
+    /// quantizes per 32-block inline, saving the separate `quant_q8` dispatch. Same push layout
+    /// and BDA weight convention, but bindings are reduced (no qa/dact/sact buffers).
+    /// Opt-in behind `mmv_mw.fuse_quant`; Q4_K/Q6_K only.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_mrow_fuseq(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        x: &dyn Buffer, // [rows, in_f] f32 activations
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: linear_mmv_mrow_fuseq requires a u64 BDA device address");
+        self.linear_mmv_mrow_fuseq_at(dtype, arena_addr, w_base, x, residual, y, rows, in_f, out_f);
+    }
+
+    /// [`Self::linear_mmv_mrow_fuseq`] for a weight read by 64-bit address `arena_addr` alone (a
+    /// resident weight's BDA, or a streamed slot's arena base).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_mrow_fuseq_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        x: &dyn Buffer, // [rows, in_f] f32 activations
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        debug_assert!(
+            (1..=4).contains(&rows),
+            "FUSE_QUANT is decode-only (rows<=4)"
+        );
+        debug_assert!(
+            residual.is_none() || rows == 1,
+            "fused residual is decode-only (rows=1)"
+        );
+        let res = residual.is_some();
+        // Callers gate on this same lookup (`mmv_mrow_fuseq_variant`), so a miss is a caller bug.
+        let (name, spv, outs) =
+            mmv_mrow_fuseq_variant(self.vk(), dtype, in_f, res, MmvO4::of(self.be.tuning()))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "linear_mmv_mrow_fuseq: no FUSE_QUANT build for {dtype:?} residual={res}"
+                    )
+                });
+        let nbind: usize = if res { 3 } else { 2 };
+        let k = self.be.kernel(name, spv, nbind, 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let groups = (out_f as u32).div_ceil(outs);
+        let mut bufs = vec![Self::vkb(x)];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(y));
+        // FILLER: the fused kernel has only 2-3 bindings but the BDA-read weight's SSBO slot
+        // (binding 0) must still be a legal descriptor. x is already at binding 0 — ok.
+        self.math(om::INT8_FUSED);
+        self.dispatch_wide(k, &bufs, 1, &push, groups);
+    }
+
+    /// Int8 dp4a decode GEMV (m=1): `y = x·Wᵀ` with `x` pre-quantized via [`Self::quant_q8`]
+    /// (qa/dact/sact). NUM_ROWS=2 — one workgroup per 2 consecutive outputs (`ceil(out_f/2)`
+    /// grid), the activation block read once for both. `w_base` = element offset (fused-QKV
+    /// slices). Caller gates on `crate::gemm::native_mmv_kernel_name`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: linear_mmv requires a u64 BDA device address");
+        self.linear_mmv_at(dtype, arena_addr, w_base, qa, dact, sact, y, in_f, out_f);
+    }
+
+    /// Int8 dp4a decode GEMV with fused residual add: `y = residual + x·Wᵀ` (see
+    /// [`Self::linear_mmv`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_add_mmv(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        residual: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: linear_add_mmv requires a u64 BDA device address");
+        self.linear_add_mmv_at(dtype, arena_addr, qa, dact, sact, residual, y, in_f, out_f);
+    }
+
+    /// `-DSTREAMED` twin of [`Self::linear_add_mmv`] (fused-residual int8 dp4a decode GEMV). Same
+    /// arena-by-address / FILLER convention as [`Self::linear_mmv_at`] — binding 0 (the
+    /// resident build's weight SSBO) takes a small FILLER (`qa`) since the arena is never bound as a
+    /// descriptor; `residual` is inserted right before the trailing `y` write (6 bindings total, vs
+    /// the plain arm's 5), and `arena_lo`/`arena_hi` are appended LAST to the push block. Reached
+    /// through [`Self::linear_add_mmv`] for a resident weight; a streamed weight never takes the
+    /// fused Linear+Add yet (the adapter's `execute_static` unfuses it).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_add_mmv_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        residual: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        assert_native_k("linear_add_mmv_at", in_f);
+        self.label_gemv("mmv_add_streamed", 1, in_f, out_f);
+        let (name, spv) =
+            crate::gemm::native_mmv_spv(dtype, true).expect("native mmv res streamed spv");
+        let k = self.be.kernel(name, spv, 6, 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&1u32.to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        // push[12..16] = w_base, 0 (the residual GEMV never reads stacked experts).
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(qa),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(residual),
+                Self::vkb(y),
+            ],
+            1,
+            &push,
+            (out_f as u32).div_ceil(2),
+        );
+    }
+
+    /// Multi-warp int8 dp4a decode GEMV (`native_mmv_mw.comp`, `warps` rows/block, subgroupAdd).
+    /// `residual` selects the fused-residual variant (extra `residual` binding).
+    ///
+    /// Returns [`infr_core::Error::Backend`] if `w` has no BDA device address or no SPIR-V build
+    /// exists for `(dtype, residual.is_some(), warps, self.sg16())`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_mw(
+        &self,
+        dtype: infr_core::DType,
+        warps: u32,
+        w: &dyn Buffer,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) -> Result<()> {
+        let arena_addr = w.device_addr().ok_or_else(|| {
+            be("resident-BDA weight: linear_mmv_mw requires a u64 BDA device address")
+        })?;
+        self.linear_mmv_mw_at(
+            dtype, warps, arena_addr, w_base, qa, dact, sact, residual, y, in_f, out_f,
+        )
+    }
+
+    /// Multi-slot id-indexed Q4_K dp4a (mmq) GEMV: like `linear_native_id_multi` but using hardware
+    /// int8 dot-product against pre-quantized activations (`qa`/`dact`/`sact` from `quant_q8`, shared
+    /// across slots). Q4_K weights only. `y` is [n_used, out_f].
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_id_multi_q4k(
+        &self,
+        w: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_used: usize,
+        stride: usize,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let arena_addr = w.device_addr().expect(
+            "resident-BDA weight: linear_mmv_id_multi_q4k requires a u64 BDA device address",
+        );
+        let stride_bytes = expert_stride_bytes(infr_core::DType::Q4K, stride);
+        self.linear_mmv_id_multi_q4k_at(
+            arena_addr,
+            stride_bytes,
+            qa,
+            dact,
+            sact,
+            ids,
+            n_used,
+            y,
+            in_f,
+            out_f,
+        );
+    }
+
+    /// `-DSTREAMED` twin of [`Self::linear_mmv_id_multi_q4k`] (slice A4 build-variant: see
+    /// `crate::gemm::native_mmv_id_q4k_spv`). Same BYTE-stride-on-the-pointer convention
+    /// as [`Self::linear_native_id_at`]; binding 0 takes a small FILLER (`qa`).
+    /// [`Self::linear_mmv_id_multi_q4k`] forks here when its weight buffer is arena-allocated
+    /// (`w.device_addr()`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_id_multi_q4k_at(
+        &self,
+        arena_addr: u64,
+        stride_bytes: u32,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_used: usize,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        assert_native_k("linear_mmv_id_multi_q4k_at", in_f);
+        let k = self.be.kernel(
+            "native_mmv_id_q4k",
+            crate::gemm::native_mmv_id_q4k_spv(),
+            6,
+            24,
+        );
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&stride_bytes.to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(qa),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(ids),
+                Self::vkb(y),
+            ],
+            1,
+            &push,
+            (n_used * out_f) as u32,
+        );
+    }
+}

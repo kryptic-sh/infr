@@ -1,0 +1,465 @@
+//! The server's generators: one serialised model, or N parallel KV slots.
+
+use super::*;
+
+/// Serve adapter for the seam-backed [`infr_llama::chat::ChatModel`]s (qwen35 on any backend, dense/MoE on the
+/// Vulkan seam or the CPU/Metal reference): renders the FULL OpenAI conversation — including tool
+/// specs and prior tool calls/results — through the model's own chat template
+/// (`infr_chat::render_chat_oai`, model-independent), generates through the SAME `ChatModel`
+/// primitive `infr run`/`bench` drive (persistent session ⇒ per-request suffix-only prefill), and
+/// streams through the same `ChatStream` splitter (reasoning/content/auto-parsed tool calls).
+/// Grammar-FORCED tool_choice and `response_format` build an llguidance constraint and generate
+/// through `generate_constrained` (llama.cpp-parity reliability); auto/none stream through the
+/// parser.
+/// SERIALISED: the backend is a `&mut`-only `ChatModel` with a single KV session, so concurrent
+/// requests take turns behind a `Mutex`. Used for CPU / Metal / diffusion-gemma, which have no
+/// multi-slot engine — `cmd_serve` pins those to `--parallel 1` so the queueing is explicit rather
+/// than a silent serialisation of a server the user asked to parallelise.
+pub(super) struct SeamGenerator {
+    pub(super) model: std::sync::Mutex<Box<dyn infr_llama::chat::ChatModel + Send>>,
+    pub(super) renderer: infr_llama::chat::OaiRenderer,
+    pub(super) watch: infr_llama::WeightWatch,
+    /// The backend label `/status` reports. Fixed at construction: reading anything off `model`
+    /// would wait on its lock, which a generation holds for its whole run.
+    pub(super) backend: &'static str,
+    /// The model's logits row length (`Config::vocab`), read once at construction for the same
+    /// reason: the server's `logit_bias` id check asks for it on the request path.
+    pub(super) vocab: usize,
+    /// [`infr_llama::chat::ChatModel::supports_constraint`], read at construction for the same
+    /// reason.
+    pub(super) constrains: bool,
+    /// [`infr_llama::chat::ChatModel::supports_logprobs`], read at construction for the same
+    /// reason: the server asks it on the request path, before queueing, and a generation holds
+    /// the model's lock for its whole run.
+    pub(super) logprobs: bool,
+    /// [`infr_llama::chat::ChatModel::max_prompt_tokens`], `0` while unknown: read at
+    /// construction, after every generation, and whenever a request is prepared while no
+    /// generation holds the model (a lazily opened session only knows its size once open), so a
+    /// request can be measured against it without waiting on the model's lock.
+    pub(super) max_prompt: std::sync::atomic::AtomicUsize,
+}
+
+impl SeamGenerator {
+    /// `tok` is the sidecar the model was loaded with, so the renderer encodes with the same
+    /// vocabulary.
+    pub(super) fn new(
+        gguf_path: &Path,
+        tok: Option<&Path>,
+        model: Box<dyn infr_llama::chat::ChatModel + Send>,
+        backend: &'static str,
+        cfg: Arc<Config>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            backend,
+            vocab: model.render_model().config().vocab,
+            constrains: model.supports_constraint(),
+            logprobs: model.supports_logprobs(),
+            max_prompt: model.max_prompt_tokens().unwrap_or(0).into(),
+            model: std::sync::Mutex::new(model),
+            renderer: infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?,
+            watch: infr_llama::WeightWatch::open_model(gguf_path)?,
+        })
+    }
+}
+
+/// CONCURRENT: N KV slots on the Vulkan seam, round-robin on the GPU at token granularity — see
+/// [`infr_llama::parallel::ParallelSeam`]. The `infr serve --parallel N` default path.
+pub(super) struct ParallelGenerator {
+    engine: infr_llama::parallel::ParallelSeam,
+    renderer: infr_llama::chat::OaiRenderer,
+    watch: infr_llama::WeightWatch,
+    /// The model's logits row length, as for [`SeamGenerator`].
+    vocab: usize,
+}
+
+impl ParallelGenerator {
+    /// `tok` is the sidecar the model was loaded with, as for [`SeamGenerator::new`].
+    pub(super) fn new(
+        gguf_path: &Path,
+        tok: Option<&Path>,
+        engine: infr_llama::parallel::ParallelSeam,
+        cfg: Arc<Config>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            vocab: engine.model().config().vocab,
+            engine,
+            renderer: infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?,
+            watch: infr_llama::WeightWatch::open_model(gguf_path)?,
+        })
+    }
+}
+
+/// The two things a serve backend must do, so the OpenAI wire logic (rendering, forced tool calls,
+/// stop sequences, reasoning/content splitting) lives in ONE place — [`run_chat`] — instead of being
+/// duplicated per backend.
+pub(super) trait GenBackend: Send + Sync {
+    fn renderer(&self) -> &infr_llama::chat::OaiRenderer;
+
+    /// This backend's weight-file watch, checked once per request in [`run_chat`]. Serving from a
+    /// mapping whose file has been overwritten is how a process starts returning confident
+    /// nonsense, so a served reply is worth one `fstat`.
+    fn weights(&self) -> &infr_llama::WeightWatch;
+
+    /// One token's decoded text and exact bytes, for `logprobs`. `None` leaves the entry empty.
+    fn token_text(&self, _id: u32) -> Option<(String, Vec<u8>)> {
+        None
+    }
+
+    /// Whether `id` is a special token the streamed text leaves out, so its `logprobs` entry
+    /// belongs to no returned text.
+    fn token_hidden(&self, _id: u32) -> bool {
+        false
+    }
+
+    /// The reply budget for a request that names none: `sampling.max_new` (`INFR_MAX_NEW`; the
+    /// default is `SamplingCfg`'s) off the config this backend's renderer was opened with. A
+    /// trait method rather than a free function because the config is per-backend state — and
+    /// the default body serves both generators, since both hold the same renderer (`run_chat`
+    /// used to read the `INFR_MAX_NEW` variable from the process environment here).
+    fn max_new_default(&self) -> usize {
+        self.renderer().engine_cfg().sampling.max_new
+    }
+
+    /// This sequence's own state: sampling config, abort latch, and (when the engine is
+    /// multi-slot) its turn on the GPU baton.
+    fn request_ctx(
+        &self,
+        sampling: infr_llama::sampling::RequestSampling,
+    ) -> infr_llama::sampling::RequestCtx;
+
+    /// Whether `generate` honours a constraint here; a request that needs one is refused up front
+    /// on a backend that would only fail it mid-generation.
+    fn can_constrain(&self) -> bool;
+
+    /// The longest prompt `generate` accepts, if known without waiting on a generation.
+    fn max_prompt_tokens(&self) -> Option<usize>;
+
+    fn generate(
+        &self,
+        prompt: &str,
+        max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
+        req: &infr_llama::sampling::RequestCtx,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats>;
+}
+
+impl GenBackend for SeamGenerator {
+    fn renderer(&self) -> &infr_llama::chat::OaiRenderer {
+        &self.renderer
+    }
+
+    fn weights(&self) -> &infr_llama::WeightWatch {
+        &self.watch
+    }
+
+    fn token_text(&self, id: u32) -> Option<(String, Vec<u8>)> {
+        self.renderer.token_text(id)
+    }
+
+    fn token_hidden(&self, id: u32) -> bool {
+        self.renderer.token_is_hidden(id)
+    }
+
+    fn request_ctx(
+        &self,
+        sampling: infr_llama::sampling::RequestSampling,
+    ) -> infr_llama::sampling::RequestCtx {
+        // No gate: this backend is serialised by the Mutex below, so there is never more than one
+        // sequence on the GPU to take turns with.
+        infr_llama::sampling::RequestCtx::new(sampling)
+    }
+
+    fn can_constrain(&self) -> bool {
+        self.constrains
+    }
+
+    fn max_prompt_tokens(&self) -> Option<usize> {
+        // Refresh from the model when no generation holds it — never wait for one: a session
+        // opened since the last read (by a warmup, or a generation that failed) is seen here.
+        if let Ok(model) = self.model.try_lock() {
+            self.max_prompt.store(
+                model.max_prompt_tokens().unwrap_or(0),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        match self.max_prompt.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            n => Some(n),
+        }
+    }
+
+    fn generate(
+        &self,
+        prompt: &str,
+        max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
+        req: &infr_llama::sampling::RequestCtx,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        let mut model = lock_recovered(&self.model);
+        let out = match constraint {
+            Some(c) => model.generate_constrained(prompt, max_new, c, Some(req), on_piece),
+            None => model.generate(prompt, max_new, Some(req), on_piece),
+        };
+        self.max_prompt.store(
+            model.max_prompt_tokens().unwrap_or(0),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        out
+    }
+}
+
+/// Take the serialised model even when a previous generation PANICKED while holding it.
+///
+/// The server survives a panicking generation (`spawn_blocking` turns it into a failed request),
+/// but the panic poisons this mutex, and an `expect` here would then fail every later request for
+/// the life of the process. A step that unwound half-way can leave the session's record of cached
+/// tokens describing work that never happened, so `reset_kv` drops that token/session state before
+/// reuse and the next request re-prefills from scratch. That is ALL it resets: state inside the
+/// backend that the panic broke (a lock it poisoned, a half-recorded submit) is not repaired, and
+/// requests that reach it will keep failing. Clearing the poison makes the reset happen once, not
+/// on every later request.
+pub(super) fn lock_recovered(
+    m: &std::sync::Mutex<Box<dyn infr_llama::chat::ChatModel + Send>>,
+) -> std::sync::MutexGuard<'_, Box<dyn infr_llama::chat::ChatModel + Send>> {
+    m.lock().unwrap_or_else(|poisoned| {
+        let mut model = poisoned.into_inner();
+        tracing::warn!("a previous generation panicked; discarding its KV session");
+        model.reset_kv();
+        m.clear_poison();
+        model
+    })
+}
+
+impl GenBackend for ParallelGenerator {
+    fn renderer(&self) -> &infr_llama::chat::OaiRenderer {
+        &self.renderer
+    }
+
+    fn weights(&self) -> &infr_llama::WeightWatch {
+        &self.watch
+    }
+
+    fn token_text(&self, id: u32) -> Option<(String, Vec<u8>)> {
+        self.renderer.token_text(id)
+    }
+
+    fn token_hidden(&self, id: u32) -> bool {
+        self.renderer.token_is_hidden(id)
+    }
+
+    fn request_ctx(
+        &self,
+        sampling: infr_llama::sampling::RequestSampling,
+    ) -> infr_llama::sampling::RequestCtx {
+        self.engine.request_ctx(sampling)
+    }
+
+    fn can_constrain(&self) -> bool {
+        true
+    }
+
+    /// The runner keeps one row of a slot for the first reply token (see `reply_budget`).
+    fn max_prompt_tokens(&self) -> Option<usize> {
+        Some(self.engine.max_ctx().saturating_sub(1))
+    }
+
+    fn generate(
+        &self,
+        prompt: &str,
+        max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
+        req: &infr_llama::sampling::RequestCtx,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        self.engine
+            .generate(prompt, max_new, constraint, req, |p| on_piece(p))
+    }
+}
+
+impl infr_server::ChatGenerator for SeamGenerator {
+    /// Only a Vulkan model can be poisoned. The process-wide flag is read because the model sits
+    /// behind a lock a generation holds, so its backend cannot be asked directly; the flag is
+    /// process-wide, so it also fires for a poisoned device this model does not use.
+    fn poisoned(&self) -> bool {
+        self.backend == "vulkan" && infr_vulkan::any_backend_poisoned()
+    }
+
+    /// Only the backend: the device, context and memory sit behind the model's lock, and the
+    /// backends served this way do not expose them through `ChatModel`.
+    fn status(&self) -> infr_server::GeneratorStatus {
+        infr_server::GeneratorStatus {
+            backend: self.backend,
+            device: None,
+            ctx_per_slot: None,
+            memory: None,
+        }
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.vocab
+    }
+
+    fn supports_logprobs(&self) -> bool {
+        self.logprobs
+    }
+
+    fn chat(
+        &self,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&str>,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_delta: &mut dyn FnMut(infr_chat::Delta),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        run_chat(self, messages, tools, tool_choice, params, cancel, on_delta)
+    }
+
+    fn prepare(
+        &self,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&str>,
+        params: &infr_server::GenParams,
+    ) -> anyhow::Result<Option<infr_server::PreparedRequest>> {
+        prepare_for_server(self, messages, tools, tool_choice, params).map(Some)
+    }
+
+    fn chat_prepared(
+        &self,
+        prepared: infr_server::PreparedRequest,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&str>,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_delta: &mut dyn FnMut(infr_chat::Delta),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        match prepared.into_state::<Prepared>() {
+            Some(p) => run_prepared(self, p, params, cancel, on_delta),
+            None => run_chat(self, messages, tools, tool_choice, params, cancel, on_delta),
+        }
+    }
+
+    fn complete(
+        &self,
+        prompt: &str,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_text: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        run_completion(self, prompt, params, cancel, on_text, None)
+    }
+
+    fn complete_with_logprobs(
+        &self,
+        prompt: &str,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_text: &mut dyn FnMut(&str),
+        on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        run_completion(self, prompt, params, cancel, on_text, Some(on_logprob))
+    }
+
+    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
+        Ok(Some(count_completion_tokens(self, prompt)?))
+    }
+}
+
+impl infr_server::ChatGenerator for ParallelGenerator {
+    fn poisoned(&self) -> bool {
+        // Always a Vulkan engine, so no backend check as in `SeamGenerator`.
+        infr_vulkan::any_backend_poisoned()
+    }
+
+    fn status(&self) -> infr_server::GeneratorStatus {
+        let vram = self.engine.vram();
+        infr_server::GeneratorStatus {
+            backend: "vulkan",
+            device: Some(self.engine.device_name()),
+            ctx_per_slot: Some(self.engine.max_ctx()),
+            memory: Some(infr_server::DeviceMemory {
+                total_bytes: vram.total,
+                available_bytes: vram.available,
+                device_total_bytes: vram.device_total(),
+                limit_bytes: vram.configured_limit,
+                live: vram.live,
+                unified: vram.uma,
+            }),
+        }
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.vocab
+    }
+
+    fn supports_logprobs(&self) -> bool {
+        true
+    }
+
+    fn chat(
+        &self,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&str>,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_delta: &mut dyn FnMut(infr_chat::Delta),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        run_chat(self, messages, tools, tool_choice, params, cancel, on_delta)
+    }
+
+    fn prepare(
+        &self,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&str>,
+        params: &infr_server::GenParams,
+    ) -> anyhow::Result<Option<infr_server::PreparedRequest>> {
+        prepare_for_server(self, messages, tools, tool_choice, params).map(Some)
+    }
+
+    fn chat_prepared(
+        &self,
+        prepared: infr_server::PreparedRequest,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&str>,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_delta: &mut dyn FnMut(infr_chat::Delta),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        match prepared.into_state::<Prepared>() {
+            Some(p) => run_prepared(self, p, params, cancel, on_delta),
+            None => run_chat(self, messages, tools, tool_choice, params, cancel, on_delta),
+        }
+    }
+
+    fn complete(
+        &self,
+        prompt: &str,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_text: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        run_completion(self, prompt, params, cancel, on_text, None)
+    }
+
+    fn complete_with_logprobs(
+        &self,
+        prompt: &str,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_text: &mut dyn FnMut(&str),
+        on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        run_completion(self, prompt, params, cancel, on_text, Some(on_logprob))
+    }
+
+    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
+        Ok(Some(count_completion_tokens(self, prompt)?))
+    }
+}

@@ -1,0 +1,357 @@
+//! The `Recorder`'s rotary position embeddings, in f32 and f16.
+
+use super::*;
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<'a> Recorder<'a> {
+    /// RoPE in place is allowed (`x` and `y` may be the same buffer). `pos_offset` shifts the
+    /// absolute position of the first row (for cached decode).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rope(
+        &self,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        // The per-pair frequencies (`rope_dim/2` floats): `VulkanBackend::rope_freq_table`
+        // for `theta` and `rope_dim`, the CPU reference's own table.
+        freqs: &dyn Buffer,
+        pos_offset: usize,
+        // YaRN per-pair frequency divisors (`rope_dim/2` floats) — binds at 2, after `freqs`, and
+        // selects the `rope_ff` kernel build (compile-time presence; the plain `rope` build has no
+        // ff binding).
+        freq_factors: Option<&dyn Buffer>,
+        // NEOX split-half pairing instead of the interleaved NORM one (`Op::Rope::neox`) — a
+        // second compile-time build rather than a push-constant branch, so the existing NORM
+        // pipelines and their push layout are untouched.
+        neox: bool,
+        // De-rope: negate `sin`, leave `cos` (`Op::Rope::backward` / `ggml_rope_ext_back`). Same
+        // compile-time-build treatment as `neox`. NORM only — deepseek4's de-rope is NORM, and a
+        // build nothing dispatches is a build nothing tests, so the adapter refuses neox+backward.
+        backward: bool,
+    ) {
+        let mut push = [0u8; 28];
+        push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        push[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+        // [24..28] out_base: 0 (in-place f32 rope has no output shift)
+        match freq_factors {
+            Some(ff) => {
+                let k = if neox {
+                    self.be
+                        .kernel("rope_ff_neox", crate::kernels::rope_ff_neox_spv(), 4, 28)
+                } else if backward {
+                    self.be
+                        .kernel("rope_ff_back", crate::kernels::rope_ff_back_spv(), 4, 28)
+                } else {
+                    self.be
+                        .kernel("rope_ff", crate::kernels::rope_ff_spv(), 4, 28)
+                };
+                self.neutral();
+                self.dispatch_wide(
+                    k,
+                    // ff BEFORE y: the trailing `n_out` bindings are the hazard-tracked writes,
+                    // and `y` (index 3) must be that write — binding ff last would mark the
+                    // read-only divisors as written and leave `y` untracked (same race as mla_ff).
+                    &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+            None => {
+                let k = if neox {
+                    self.be
+                        .kernel("rope_neox", crate::kernels::rope_neox_spv(), 3, 28)
+                } else if backward {
+                    self.be
+                        .kernel("rope_back", crate::kernels::rope_back_spv(), 3, 28)
+                } else {
+                    self.be.kernel("rope", crate::kernels::rope_spv(), 3, 28)
+                };
+                self.neutral();
+                self.dispatch_wide(
+                    k,
+                    &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+        }
+    }
+
+    /// Interleaved (llama NORM) RoPE writing f16 — the llama q/k analogue of `qk_norm_rope`'s
+    /// f16 output: `out_base` shifts the output row (0 for the Q scratch; `pos` for the fused
+    /// K cache write via the kv_write peephole). `freq_factors` (`rope_dim/2` per-pair angle
+    /// divisors — the llama3 `rope_freqs.weight`) selects the `rope_f16_ff` build and binds
+    /// before `y`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rope_f16(
+        &self,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        // The per-pair frequencies (`rope_dim/2` floats): `VulkanBackend::rope_freq_table`
+        // for `theta` and `rope_dim`, the CPU reference's own table.
+        freqs: &dyn Buffer,
+        pos_offset: usize,
+        out_base: usize,
+        freq_factors: Option<&dyn Buffer>,
+    ) {
+        let mut push = [0u8; 28];
+        push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        push[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
+        match freq_factors {
+            Some(ff) => {
+                let k = self
+                    .be
+                    .kernel("rope_f16_ff", crate::kernels::rope_f16_ff_spv(), 4, 28);
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+            None => {
+                let k = self
+                    .be
+                    .kernel("rope_f16", crate::kernels::rope_f16_spv(), 3, 28);
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+        }
+    }
+
+    /// Record-once variant of [`Self::rope_f16`]: pos from `params`; `out_base_mul` is the 0/1
+    /// multiplier the shader scales by pos (1 -> write cache row pos, 0 -> row 0 of the Q scratch).
+    /// `freq_factors` binds after `params` (the `rope_f16_dyn_ff` build).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rope_f16_dyn(
+        &self,
+        x: &dyn Buffer,
+        params: &dyn Buffer,
+        y: &dyn Buffer,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        // The per-pair frequencies (`rope_dim/2` floats): `VulkanBackend::rope_freq_table`
+        // for `theta` and `rope_dim`, the CPU reference's own table.
+        freqs: &dyn Buffer,
+        out_base_mul: usize,
+        freq_factors: Option<&dyn Buffer>,
+    ) {
+        let mut push = [0u8; 28];
+        push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        // [20..24] pos_offset: unused (from params)
+        push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
+        match freq_factors {
+            Some(ff) => {
+                let k = self.be.kernel(
+                    "rope_f16_dyn_ff",
+                    crate::kernels::rope_f16_dyn_ff_spv(),
+                    5,
+                    28,
+                );
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[
+                        Self::vkb(x),
+                        Self::vkb(params),
+                        Self::vkb(freqs),
+                        Self::vkb(ff),
+                        Self::vkb(y),
+                    ],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+            None => {
+                let k = self
+                    .be
+                    .kernel("rope_f16_dyn", crate::kernels::rope_f16_dyn_spv(), 4, 28);
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[
+                        Self::vkb(x),
+                        Self::vkb(params),
+                        Self::vkb(freqs),
+                        Self::vkb(y),
+                    ],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+        }
+    }
+
+    /// `-DKV_BDA` twin of [`Self::rope_f16`]: writes the f16 K cache at `y_addr`. `y` stays bound
+    /// at its (last) slot (inert) for the store→read barrier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rope_f16_at(
+        &self,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        pos_offset: usize,
+        out_base: usize,
+        freq_factors: Option<&dyn Buffer>,
+    ) {
+        let mut push = [0u8; 36];
+        push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        push[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[32..36].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        match freq_factors {
+            Some(ff) => {
+                let k = self.be.kernel(
+                    "rope_f16_ff_bda",
+                    crate::kernels::rope_f16_ff_bda_spv(),
+                    4,
+                    36,
+                );
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+            None => {
+                let k = self
+                    .be
+                    .kernel("rope_f16_bda", crate::kernels::rope_f16_bda_spv(), 3, 36);
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+        }
+    }
+
+    /// `-DKV_BDA` twin of [`Self::rope_f16_dyn`]: writes the f16 K cache at `y_addr` (pos from
+    /// `params`). `y` stays bound at its (last) slot (inert) for the store→read barrier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rope_f16_dyn_at(
+        &self,
+        x: &dyn Buffer,
+        params: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        out_base_mul: usize,
+        freq_factors: Option<&dyn Buffer>,
+    ) {
+        let mut push = [0u8; 36];
+        push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        // [20..24] pos_offset: unused (from params)
+        push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[32..36].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        match freq_factors {
+            Some(ff) => {
+                let k = self.be.kernel(
+                    "rope_f16_dyn_ff_bda",
+                    crate::kernels::rope_f16_dyn_ff_bda_spv(),
+                    5,
+                    36,
+                );
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[
+                        Self::vkb(x),
+                        Self::vkb(params),
+                        Self::vkb(freqs),
+                        Self::vkb(ff),
+                        Self::vkb(y),
+                    ],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+            None => {
+                let k = self.be.kernel(
+                    "rope_f16_dyn_bda",
+                    crate::kernels::rope_f16_dyn_bda_spv(),
+                    4,
+                    36,
+                );
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[
+                        Self::vkb(x),
+                        Self::vkb(params),
+                        Self::vkb(freqs),
+                        Self::vkb(y),
+                    ],
+                    1,
+                    &push,
+                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                );
+            }
+        }
+    }
+}

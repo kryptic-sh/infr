@@ -508,27 +508,19 @@ fn build_multi_split_seq(patterns: &[&str]) -> Result<PreSequence> {
     Ok(PreSequence::new(parts))
 }
 
-/// Build a SentencePiece tokenizer from a GGUF's embedded vocab (`tokenizer.ggml.model` `llama`
-/// or `gemma4`): a byte-fallback BPE model, not a Unigram lattice. gemma4 ships explicit merges;
-/// llama/gemma3 get merges reconstructed from the token scores. `<0xXX>` pieces serve as the
-/// byte fallback, found by their vocab strings; the control / unknown / user-defined token types
-/// register through [`register_token_types`]. The Metaspace replacement (▁) maps spaces;
-/// `add_space_prefix` controls the leading dummy space.
+/// Merge list for the greedy BPE. gemma4 ships explicit `merges` ("left right", ▁ for spaces);
+/// llama/gemma3 don't, so reconstruct them from the token scores the same way HF's SpmConverter
+/// builds `LlamaTokenizerFast` (the GGUF scores are negative merge RANKS, not unigram log-probs —
+/// a Unigram model would maximize their sum and wrongly split common words). For every piece, each
+/// split into two existing pieces is a candidate merge, globally ordered by the merged piece's
+/// score (descending = earliest), ties broken by piece ids; greedy BPE over these reproduces SPM.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn build_spm_tokenizer(md: &Metadata, model: &str) -> Result<Tokenizer> {
-    let token_strs = parse_tokens(md)?;
-    let vocab: std::collections::HashMap<String, u32> = token_strs
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.clone(), i as u32))
-        .collect();
-    // Merge list for the greedy BPE. gemma4 ships explicit `merges` ("left right", ▁ for spaces);
-    // llama/gemma3 don't, so reconstruct them from the token scores the same way HF's SpmConverter
-    // builds `LlamaTokenizerFast` (the GGUF scores are negative merge RANKS, not unigram log-probs —
-    // a Unigram model would maximize their sum and wrongly split common words). For every piece, each
-    // split into two existing pieces is a candidate merge, globally ordered by the merged piece's
-    // score (descending = earliest), ties broken by piece ids; greedy BPE over these reproduces SPM.
-    let merges: Vec<(String, String)> =
+fn spm_merges(
+    md: &Metadata,
+    token_strs: &[String],
+    vocab: &std::collections::HashMap<String, u32>,
+) -> Result<Vec<(String, String)>> {
+    Ok(
         if let Some(arr) = crate::md_arr(md, "tokenizer.ggml.merges")? {
             parse_merges(arr)?
         } else {
@@ -562,7 +554,25 @@ fn build_spm_tokenizer(md: &Metadata, model: &str) -> Result<Tokenizer> {
             cand.into_iter()
                 .map(|(_, _, _, l, r)| (l.to_string(), r.to_string()))
                 .collect()
-        };
+        },
+    )
+}
+
+/// Build a SentencePiece tokenizer from a GGUF's embedded vocab (`tokenizer.ggml.model` `llama`
+/// or `gemma4`): a byte-fallback BPE model, not a Unigram lattice. gemma4 ships explicit merges;
+/// llama/gemma3 get merges reconstructed from the token scores. `<0xXX>` pieces serve as the
+/// byte fallback, found by their vocab strings; the control / unknown / user-defined token types
+/// register through [`register_token_types`]. The Metaspace replacement (▁) maps spaces;
+/// `add_space_prefix` controls the leading dummy space.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn build_spm_tokenizer(md: &Metadata, model: &str) -> Result<Tokenizer> {
+    let token_strs = parse_tokens(md)?;
+    let vocab: std::collections::HashMap<String, u32> = token_strs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.clone(), i as u32))
+        .collect();
+    let merges = spm_merges(md, &token_strs, &vocab)?;
     let unk = crate::md_u32(md, "tokenizer.ggml.unknown_token_id")?
         .and_then(|i| token_strs.get(i as usize).cloned())
         .unwrap_or_else(|| "<unk>".to_string());

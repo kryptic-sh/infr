@@ -8,7 +8,7 @@
 //! and the handles declared over it), `attention`, `deltanet`, `shortconv`, `mla` and `dsv4` (each
 //! mixer's ops), `prefill` (the batched prefill) and `decode` (the decode loop around it).
 use super::routing::{emit_route, RouteAsk, RouteHandles};
-use super::sc::{build_sc_embt, diffusion_self_cond, DenoiseCache, EbReduced, SelfCondWeights};
+use super::sc::{build_sc_embt, diffusion_self_cond, DenoiseCache, SelfCondWeights};
 use super::weights::{FfnW, HcTriple, MixerW, MoeSharedW, SeamKv, SeamWeights, SessionStable};
 use super::BindWeight;
 use super::ForwardJob;
@@ -3658,6 +3658,7 @@ pub(crate) fn generate_dense_backend_bound(
                 pos_buf,
                 logits_buf,
                 sc_logits_buf,
+                eb: None,
             });
         }
         let build_secs = t_build0.elapsed().as_secs_f64();
@@ -3675,6 +3676,11 @@ pub(crate) fn generate_dense_backend_bound(
             );
         }
 
+        if let Some(cache) = denoise_cache.as_mut() {
+            if req.u.is_some() && cache.eb.is_none() {
+                cache.eb = Some(super::sc::EbPlan::new(be, cc, c.vocab)?);
+            }
+        }
         let dcache = denoise_cache.as_ref().expect("just ensured present above");
 
         be.upload(
@@ -3768,61 +3774,16 @@ pub(crate) fn generate_dense_backend_bound(
         let exec_secs = t_exec0.elapsed().as_secs_f64();
 
         let t_dl0 = std::time::Instant::now();
-        // Perf slice 3 (docs/models/diffusion-gemma.md): try the GPU entropy-bound sampler reducer on
-        // THIS step's freshly-written logits before falling back to the full `[cc, vocab]`
-        // download — see `EbReduced`'s doc. `req.u` is `None` for CPU/Metal (they never reach
-        // this branch's Vulkan-only `use_ping` path anyway) and for Vulkan callers that opt out.
-        let mut reduced_now: Option<EbReduced> = None;
-        if let Some(u_host) = req.u {
-            if u_host.len() != cc {
-                return Err(anyhow!(
-                    "denoise: u length {} != {cc} (canvas rows)",
-                    u_host.len()
-                ));
+        // Perf slice 3 (docs/models/diffusion-gemma.md): reduce THIS step's freshly written
+        // logits with `Op::EbSample` instead of downloading all `[cc, vocab]` of them — see
+        // `EbReduced`'s doc. `req.u` is `None` for CPU/Metal and for Vulkan callers that opt out.
+        let reduced_now = match req.u {
+            Some(u_host) => {
+                let eb = dcache.eb.as_ref().expect("built above for a call with u");
+                Some(eb.run(be, logits_out_buf, u_host, req.sample_temp_inv)?)
             }
-            let u_buf = be
-                .alloc(cc * 4, BufferUsage::Staging)
-                .map_err(|e| anyhow!("{e}"))?;
-            be.upload(u_buf.as_ref(), bytemuck::cast_slice(u_host))
-                .map_err(|e| anyhow!("{e}"))?;
-            let argmax_buf = be
-                .alloc(cc * 4, BufferUsage::Readback)
-                .map_err(|e| anyhow!("{e}"))?;
-            let entropy_buf = be
-                .alloc(cc * 4, BufferUsage::Readback)
-                .map_err(|e| anyhow!("{e}"))?;
-            let sampled_buf = be
-                .alloc(cc * 4, BufferUsage::Readback)
-                .map_err(|e| anyhow!("{e}"))?;
-            let ok = be
-                .eb_sample_reduce(
-                    logits_out_buf,
-                    u_buf.as_ref(),
-                    cc,
-                    c.vocab,
-                    req.sample_temp_inv,
-                    argmax_buf.as_ref(),
-                    entropy_buf.as_ref(),
-                    sampled_buf.as_ref(),
-                )
-                .map_err(|e| anyhow!("{e}"))?;
-            if ok {
-                let mut argmax = vec![0u32; cc];
-                be.download(argmax_buf.as_ref(), bytemuck::cast_slice_mut(&mut argmax))
-                    .map_err(|e| anyhow!("{e}"))?;
-                let mut entropy = vec![0f32; cc];
-                be.download(entropy_buf.as_ref(), bytemuck::cast_slice_mut(&mut entropy))
-                    .map_err(|e| anyhow!("{e}"))?;
-                let mut sampled = vec![0u32; cc];
-                be.download(sampled_buf.as_ref(), bytemuck::cast_slice_mut(&mut sampled))
-                    .map_err(|e| anyhow!("{e}"))?;
-                reduced_now = Some(EbReduced {
-                    argmax,
-                    entropy,
-                    sampled,
-                });
-            }
-        }
+            None => None,
+        };
         if reduced_now.is_none() {
             req.out_logits.resize(cc * c.vocab, 0.0);
             be.download(logits_out_buf, bytemuck::cast_slice_mut(req.out_logits))

@@ -333,8 +333,7 @@ pub(super) trait VkHooks: Send + Sync {
 /// compile and execute, the replay and chain answers, the paging answers and the KV layout,
 /// going through a hook where there is one, and it hands out the device's `memory()` whole. Every
 /// other method keeps the trait's default, not the device's: the KV overflow report, the
-/// weight-progress scope, `copy_kv_prefix`, `op_phase`, `host_streams`,
-/// `deltanet_strided` and `eb_sample_reduce`.
+/// weight-progress scope, `copy_kv_prefix`, `op_phase`, `host_streams` and `deltanet_strided`.
 pub(super) struct Hooked<H>(pub(super) H);
 
 impl<H> std::ops::Deref for Hooked<H> {

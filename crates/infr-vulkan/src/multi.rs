@@ -383,4 +383,32 @@ mod tests {
             assert_eq!(Some(caps.compute_units), want_cu, "{name}");
         }
     }
+
+    /// A wrapper has no device memory of its own to report: each hook answers as a backend without
+    /// a room does, whatever its ranks answer. One device per world; nothing runs on it.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn wrappers_report_no_device_memory_of_their_ranks() {
+        let Some(devs) = crate::test_gpus() else {
+            return; // no Vulkan — self-skip
+        };
+        let world = || vec![VulkanBackend::new_on(devs[0].index).expect("open device")];
+        let tp = crate::TensorParallelBackend::new(world(), 1, 1, 1, false).expect("tp");
+        let ep = crate::ExpertParallelBackend::new(world(), 4, false).expect("ep");
+        let pipe = crate::PipelineBackend::new(world(), vec![0], false).expect("pipeline");
+        let wrappers: [(&str, &dyn Backend); 3] = [
+            ("tensor-parallel", &tp),
+            ("expert-parallel", &ep),
+            ("pipeline", &pipe),
+        ];
+        for (name, be) in wrappers {
+            assert_eq!(be.device_alloc_room(), None, "{name}");
+            assert_eq!(be.device_reclaimable(), None, "{name}");
+            assert_eq!(be.post_kv_reserve(), None, "{name}");
+            assert_eq!(be.activation_peak(), None, "{name}");
+            assert!(!be.kv_spill_armed(), "{name}");
+            assert!(!be.live_budget(), "{name}");
+            assert!(be.moe_paged_layers().is_empty(), "{name}");
+        }
+    }
 }

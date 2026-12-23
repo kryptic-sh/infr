@@ -27,7 +27,8 @@ machines, to test big models held fully in memory.
 - **An AMD Strix Halo machine with 128 GB:** the unified-memory AMD path. See
   [integrated GPUs](backends/igpu.md) and
   [Vulkan memory placement](perf/vulkan-uma-memory.md).
-- **An NVIDIA DGX Spark:** unified-memory NVIDIA on Arm Linux.
+- **An NVIDIA DGX Spark with 128 GB:** the unified-memory NVIDIA path, on Arm
+  Linux. The 64 GB version some vendors sell is too small for the big models.
 
 ## Where the money goes
 

@@ -34,25 +34,27 @@ impl AlignedBytes {
     pub(super) fn zeroed(len: usize, align: usize) -> Self {
         let layout = Layout::from_size_align(len, align).expect("import layout");
         assert!(len > 0, "an empty import");
-        // A non-zero size, checked above.
+        // SAFETY: a non-zero size, checked above.
         let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
         let ptr = NonNull::new(ptr).unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
         Self { ptr, layout }
     }
 
     pub(super) fn as_mut_slice(&mut self) -> &mut [u8] {
-        // Owned, initialized (zeroed) and `layout.size()` long; `&mut self` makes it unique.
+        // SAFETY: owned, initialized (zeroed) and `layout.size()` long; `&mut self` makes it
+        // unique.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.layout.size()) }
     }
 }
 
 impl Drop for AlignedBytes {
     fn drop(&mut self) {
+        // SAFETY: `zeroed` allocated `ptr` with this `layout`, and only this drop frees it.
         unsafe { std::alloc::dealloc(self.ptr.as_ptr(), self.layout) };
     }
 }
 
-// The allocation is owned until drop and never moves.
+// SAFETY: the allocation is owned until drop and never moves.
 unsafe impl HostBytes for AlignedBytes {
     fn as_ptr(&self) -> *const u8 {
         self.ptr.as_ptr()
@@ -62,7 +64,8 @@ unsafe impl HostBytes for AlignedBytes {
     }
 }
 
-// A mapping stays at its address until the `Mmap` drops; moving the handle does not move it.
+// SAFETY: a mapping stays at its address until the `Mmap` drops; moving the handle does not
+// move it. That the file under it stays readable is what whoever mapped it vouched for.
 unsafe impl HostBytes for memmap2::Mmap {
     fn as_ptr(&self) -> *const u8 {
         <[u8]>::as_ptr(self)
@@ -72,6 +75,7 @@ unsafe impl HostBytes for memmap2::Mmap {
     }
 }
 
+// SAFETY: as for `Mmap`, above.
 unsafe impl HostBytes for memmap2::MmapMut {
     fn as_ptr(&self) -> *const u8 {
         <[u8]>::as_ptr(self)
@@ -100,6 +104,7 @@ impl<H: HostBytes> Drop for HostImport<'_, H> {
         // host bytes under a read in flight would hand the device memory it no longer owns.
         if self.be.one_shot(|_| {}).is_ok() && !self.be.shared.poisoned() {
             // The buffer (the device's alias) goes first, then the bytes it aliased.
+            // SAFETY: each field is dropped once, here in `drop`, and not touched again.
             unsafe {
                 ManuallyDrop::drop(&mut self.buf);
                 ManuallyDrop::drop(&mut self.host);
@@ -116,6 +121,8 @@ pub(super) fn import_alignment(sh: &VulkanShared) -> Option<usize> {
     }
     let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
     let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut host);
+    // SAFETY: the physical device was enumerated from this live instance, and `p2` with the
+    // struct chained to it outlives the call.
     unsafe {
         sh.instance
             .get_physical_device_properties2(sh.physical_device, &mut p2)
@@ -179,8 +186,11 @@ pub(super) fn import<H: HostBytes>(
         Ok(b) => b,
         Err(e) => return Err((host, format!("create_buffer: {e}"))),
     };
+    // SAFETY: `buffer` was just created on this device.
     let req = unsafe { sh.device.get_buffer_memory_requirements(buffer) };
     let fail = |host: H, why: String| {
+        // SAFETY: no submission has used `buffer`, and every caller returns after this, so it
+        // is destroyed once.
         unsafe { sh.device.destroy_buffer(buffer, None) };
         (host, why)
     };
@@ -211,10 +221,15 @@ pub(super) fn import<H: HostBytes>(
             ))
         }
     };
+    // SAFETY: `buffer` has no memory yet, and `memory` is of a type its requirements accept
+    // (`ty`, checked above) and at least as large as they ask (`len`, checked above).
     if let Err(e) = unsafe { sh.device.bind_buffer_memory(buffer, memory, 0) } {
+        // SAFETY: nothing uses `memory`, which is freed once, here.
         unsafe { sh.device.free_memory(memory, None) };
         return Err(fail(host, format!("bind_buffer_memory: {e}")));
     }
+    // SAFETY: `buffer` is bound, was created with `SHADER_DEVICE_ADDRESS` in memory allocated
+    // with `DEVICE_ADDRESS`, and the backend requires `bufferDeviceAddress`.
     let addr = unsafe {
         sh.device
             .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))

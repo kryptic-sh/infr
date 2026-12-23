@@ -51,8 +51,9 @@
 //! the device `INFR_DEV` names:
 //!
 //!   INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture
-// Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
-// (`infr-core/tests/no_bare_print.rs`) reads its output as test output.
+// `lib.rs` declares this file under `#[cfg(all(test, windows))]`, so the bare-print guard
+// (`infr-core/tests/no_bare_print.rs`) reads its output as test output. The `tests` module
+// gives the test its `wddm_probe::tests::…` path.
 #[cfg(test)]
 mod tests {
     use crate::recorder::Recorder;
@@ -120,7 +121,11 @@ mod tests {
         fn drop(&mut self) {
             // The device is idle before the free, so no submission (a fill that timed out, say)
             // still touches the memory; when that cannot be shown the buffer is leaked instead.
+            // SAFETY: the device is live, and only the probe's own thread submits to its
+            // queues, so none is in use by another thread during the wait.
             if unsafe { self.shared.device.device_wait_idle() }.is_ok() {
+                // SAFETY: the device is idle, and this value alone owns both handles, which
+                // are released once, here.
                 unsafe {
                     self.shared.device.destroy_buffer(self.buffer, None);
                     self.shared.device.free_memory(self.memory, None);
@@ -139,6 +144,8 @@ mod tests {
             .size(4096)
             .usage(vk::BufferUsageFlags::TRANSFER_DST)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: the device is live and `ci` outlives the call. The buffer is never bound or
+        // used, and is destroyed once, here.
         let bits = unsafe {
             let b = shared
                 .device
@@ -177,13 +184,18 @@ mod tests {
                 .sharing_mode(vk::SharingMode::EXCLUSIVE);
             let buffer = unsafe { sh.device.create_buffer(&ci, None) }
                 .map_err(|e| format!("create_buffer({bytes}): {e}"))?;
+            // SAFETY: `buffer` was just created on this device.
             let req = unsafe { sh.device.get_buffer_memory_requirements(buffer) };
             let ai = vk::MemoryAllocateInfo::default()
                 .allocation_size(req.size)
                 .memory_type_index(ty);
+            // SAFETY: the device is live and `ai` outlives the call. `ty` comes from
+            // `filler_type`, which asks a buffer of the same flags and usage, so this buffer
+            // accepts it.
             let memory = match unsafe { sh.device.allocate_memory(&ai, None) } {
                 Ok(m) => m,
                 Err(e) => {
+                    // SAFETY: nothing uses `buffer`, which is destroyed once: this returns.
                     unsafe { sh.device.destroy_buffer(buffer, None) };
                     return Err(format!(
                         "allocate_memory({} bytes, type {ty}): {e}",
@@ -192,12 +204,14 @@ mod tests {
                 }
             };
             // From here the value owns both, and its drop frees them on any failure below.
-            let filler = Filler {
+            let filler = Self {
                 shared: Arc::clone(sh),
                 buffer,
                 memory,
                 bytes,
             };
+            // SAFETY: `buffer` has no memory yet, and `memory` is of the size its requirements
+            // ask and of a type they accept.
             unsafe { sh.device.bind_buffer_memory(buffer, memory, 0) }
                 .map_err(|e| format!("bind_buffer_memory: {e}"))?;
             fill_all(be, &[&filler]).map_err(|e| format!("fill: {e}"))?;
@@ -210,6 +224,8 @@ mod tests {
         let t = Instant::now();
         be.one_shot(|cmd| {
             for f in fillers {
+                // SAFETY: `one_shot` hands a command buffer that is recording, and `f.buffer`
+                // is live (`f` is borrowed), bound and made with `TRANSFER_DST`.
                 unsafe {
                     be.shared
                         .device
@@ -240,7 +256,7 @@ mod tests {
                 .unwrap();
             let out = be.alloc(WORK_OUT_BYTES, BufferUsage::Activations).unwrap();
             let expected = Recorder::bw_check_expected(&words, WORK_BYTES / 16, WORK_GROUPS);
-            Work { src, out, expected }
+            Self { src, out, expected }
         }
 
         /// Seconds for one timed read, and whether its checksum was right.
@@ -286,6 +302,7 @@ mod tests {
                     split.unknown += bytes;
                     continue;
                 };
+                // SAFETY: `buffer` is that of `b`, which `self` keeps alive.
                 let bits = unsafe { be.shared.device.get_buffer_memory_requirements(*buffer) }
                     .memory_type_bits;
                 let heaps: Vec<usize> = (0..mp.memory_type_count as usize)
@@ -514,6 +531,8 @@ mod tests {
         let mut id = vk::PhysicalDeviceIDProperties::default();
         {
             let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+            // SAFETY: the physical device was enumerated from this live instance, and `p2`
+            // with the struct chained to it outlives the call.
             unsafe {
                 sh.instance
                     .get_physical_device_properties2(sh.physical_device, &mut p2)
@@ -562,6 +581,7 @@ mod tests {
 
     fn find_filler_heap(p: &Probe) -> FillerHeap {
         let sh = &p.shared;
+        // SAFETY: the backend's physical device was enumerated from its live instance.
         let mp = unsafe {
             sh.instance
                 .get_physical_device_memory_properties(sh.physical_device)

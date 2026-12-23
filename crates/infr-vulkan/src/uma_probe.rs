@@ -1,9 +1,9 @@
 //! Where can a GPU read its weights from, and what does each place cost to fill?
 //!
 //! One set of bytes is placed in every memory placement a weight could live in. Each arm is named
-//! `placement/upload`, after the two settings of plan 25 (`docs/plan/25-memory-paths.md`): the
-//! placement (`device_local`, or `system` memory the kernels read in place) and, for a
-//! device-local placement, how the bytes get there.
+//! `placement/upload`, after the two choices it makes: the placement (`device_local`, or
+//! `system` memory the kernels read in place) and, for a device-local placement, how the bytes
+//! get there.
 //!
 //! - `device_local/staged_today`: a `BufferUsage::Weights` buffer filled the way a model load
 //!   fills it today, block by block through the staging ring (`upload_staged_ring`), whose slots
@@ -38,8 +38,9 @@
 //! names:
 //!
 //!   INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib uma_probe -- --ignored --nocapture
-// Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
-// (`infr-core/tests/no_bare_print.rs`) reads its output as test output.
+// `lib.rs` declares this file under `#[cfg(test)]`, so the bare-print guard
+// (`infr-core/tests/no_bare_print.rs`) reads its output, and its submodules', as test output.
+// The `tests` module gives the tests their `uma_probe::tests::…` paths.
 #[cfg(test)]
 mod tests {
     mod arms;
@@ -56,6 +57,7 @@ mod tests {
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_core::error::Result;
     use infr_core::DType;
+    use std::fmt::Write as _;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -153,6 +155,8 @@ mod tests {
             .size(4096)
             .usage(BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: the device is live and `ci` outlives the call. The buffer is never bound or
+        // used, and is destroyed once, here.
         unsafe {
             let b = sh.device.create_buffer(&ci, None).expect("probe buffer");
             let bits = sh.device.get_buffer_memory_requirements(b).memory_type_bits;
@@ -215,6 +219,7 @@ mod tests {
             eprintln!("skip: no memory type takes a host allocation import");
             return;
         };
+        // SAFETY: the backend's physical device was enumerated from its live instance.
         let mp = unsafe {
             be.shared
                 .instance
@@ -259,6 +264,7 @@ mod tests {
     /// Read the device's memory and print what it offers.
     fn survey_memory(be: &VulkanBackend, caps: &infr_core::backend::Capabilities) -> MemoryFacts {
         let sh = &be.shared;
+        // SAFETY: the backend's physical device was enumerated from its live instance.
         let mp = unsafe {
             sh.instance
                 .get_physical_device_memory_properties(sh.physical_device)
@@ -325,7 +331,7 @@ mod tests {
             .map(|t| mp.memory_heaps[mp.memory_types[t as usize].heap_index as usize].size);
         println!(
             "device-local host-visible: {} -> {}",
-            dl_mapped.map_or("none".into(), |t| describe(&mp, t)),
+            dl_mapped.map_or_else(|| "none".into(), |t| describe(&mp, t)),
             match window {
                 Some(w) if w >= dl_heap_max => "the whole device-local heap (Resizable BAR)",
                 Some(_) => "a window smaller than the device-local heap (no Resizable BAR)",
@@ -334,8 +340,8 @@ mod tests {
         );
         println!(
             "the pool picks: GpuOnly (weights) -> {}; CpuToGpu (staging ring) -> {}",
-            weights_ty.map_or("none".into(), |t| describe(&mp, t)),
-            ring_ty.map_or("none".into(), |t| describe(&mp, t)),
+            weights_ty.map_or_else(|| "none".into(), |t| describe(&mp, t)),
+            ring_ty.map_or_else(|| "none".into(), |t| describe(&mp, t)),
         );
         let align = import_alignment(sh);
         println!("VK_EXT_external_memory_host: {align:?} (minImportedHostPointerAlignment)");
@@ -360,7 +366,7 @@ mod tests {
         // refuse the second arm.
         let room_mib = (be.vram().available / 4) as usize / MIB;
         let bytes = positive_count("INFR_UMA_PROBE_MIB", std::env::var("INFR_UMA_PROBE_MIB"))
-            .unwrap_or(if integrated { 512 } else { 1024.min(room_mib) })
+            .unwrap_or_else(|| if integrated { 512 } else { 1024.min(room_mib) })
             * MIB;
         assert!(
             bytes >= MIN_ARM,
@@ -402,9 +408,9 @@ mod tests {
         let w = be.alloc_uninit(bytes, BufferUsage::Weights).unwrap();
         let mem = format!(
             "weights {} (allocation {:?}); ring {}",
-            weights_ty.map_or("?".into(), |t| describe(&mp, t)),
+            weights_ty.map_or_else(|| "?".into(), |t| describe(&mp, t)),
             weights_flags(w.as_ref()),
-            ring_ty.map_or("?".into(), |t| describe(&mp, t)),
+            ring_ty.map_or_else(|| "?".into(), |t| describe(&mp, t)),
         );
         arms.push(Arm::new(
             "device_local/staged_today",
@@ -449,7 +455,7 @@ mod tests {
                     Ok(b) => {
                         let mut mem = describe(&mp, ty);
                         if n < bytes {
-                            mem += &format!(", capped at {} MiB by its heap", n / MIB);
+                            write!(mem, ", capped at {} MiB by its heap", n / MIB).unwrap();
                         }
                         arms.push(Arm::new("device_local/direct", mem, Store::Mapped(b), n));
                     }
@@ -1083,7 +1089,8 @@ mod tests {
             .unwrap();
         assert!(
             MIN_ARM >= largest_slice && MIN_ARM >= (ROUND_TRIPS - 1) * MIB + ROUND_TRIP,
-            "MIN_ARM ({MIN_ARM}) must cover the largest GEMV slice ({largest_slice}) and the last              round trip's window"
+            "MIN_ARM ({MIN_ARM}) must cover the largest GEMV slice ({largest_slice}) and the last \
+             round trip's window"
         );
         let cfg = infr_testkit::env_device_config();
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))

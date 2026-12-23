@@ -190,9 +190,9 @@ leaves:
   dedicated block of an explicit type (`Pool::allocate_in_type`).
 - **P2P export and import** (`p2p.rs`): external-memory dedicated allocations.
   Left raw.
-- **Probes:** the host-pointer import in `uma_probe.rs`, the `kq_fma`
-  `kv_alloc_cost` probe and the budget-ceiling probe. Raw allocate and free on
-  purpose, because they measure what the driver commits. Left raw.
+- **Probes:** the host-pointer import in `uma_probe/tests/import.rs`, the
+  `kq_fma` `kv_alloc_cost` probe and the budget-ceiling probe. Raw allocate and
+  free on purpose, because they measure what the driver commits. Left raw.
   (`uma_probe.rs`'s `mapped` helper calls `alloc_vram_mapped`, so S5 moved it.)
 
 **Features built around the allocator**, and where each lands:
@@ -386,11 +386,11 @@ path that the adapter takes, and `destroy_block` runs only on the clean path.
   default, as infr does now.
 - **Exact live-block count:** the adapter counts live `VkDeviceMemory`, so
   `maxMemoryAllocationCount` is enforced exactly. P2P and the host-pointer
-  import in `uma_probe.rs` are not in that count, so S3's total adds
-  `raw_memory_allocations`, which counts them (and, until S5 moved them into
-  heapr, the spill, the KV host overflow and the system-placed staging ring).
-  The KV cost probe and `wddm_probe.rs` free what they allocate inside the probe
-  and are in neither.
+  import in `uma_probe/tests/import.rs` are not in that count, so S3's total
+  adds `raw_memory_allocations`, which counts them (and, until S5 moved them
+  into heapr, the spill, the KV host overflow and the system-placed staging
+  ring). The KV cost probe and `wddm_probe.rs` free what they allocate inside
+  the probe and are in neither.
 - **Explicit-type requests** (`MemoryTypeSel::Explicit`) for the UMA spill, the
   KV host overflow and the system-placed staging ring (S5).
 - **Mapping:** a block is mapped exactly when its memory type is host-visible,
@@ -585,16 +585,16 @@ In build order. Every test below is **proposed, not written**.
   number-and-message half stays in infr. The count is exact for heapr's blocks
   only, so the total adds `raw_memory_allocations`: the memory the backend
   allocates itself, which is the UMA spill, the KV host overflow, every P2P
-  export and import, and `uma_probe.rs`'s host-pointer import. S5 moved the
-  spill, the overflow and the system-placed staging ring into heapr and changed
-  the sum so they are not counted twice. The KV cost probe in `probes.rs` and
-  `wddm_probe.rs` allocate and free inside the probe, and are in no count.
-  Tests: the existing `Commit` tests ported; a test that the count equals the
-  adapter's live `VkDeviceMemory` after a random script and fails if a free path
-  forgets to decrement; a test that a refusal leaves no half-made block. Shipped
-  rests on a run on Vulkan0 (RX 9060 XT, AMD Windows driver 26.11.2): "33 tests
-  run: 33 passed", and each of the five deliberate breaks of the code under test
-  went red.
+  export and import, and `uma_probe/tests/import.rs`'s host-pointer import. S5
+  moved the spill, the overflow and the system-placed staging ring into heapr
+  and changed the sum so they are not counted twice. The KV cost probe in
+  `probes.rs` and `wddm_probe.rs` allocate and free inside the probe, and are in
+  no count. Tests: the existing `Commit` tests ported; a test that the count
+  equals the adapter's live `VkDeviceMemory` after a random script and fails if
+  a free path forgets to decrement; a test that a refusal leaves no half-made
+  block. Shipped rests on a run on Vulkan0 (RX 9060 XT, AMD Windows driver
+  26.11.2): "33 tests run: 33 passed", and each of the five deliberate breaks of
+  the code under test went red.
 - **S4: block retention and trim, replacing the `Recycler` churn.** The design
   was decided in a design pass on 2026-12-15 and accepted: S4 is four slices,
   S4a to S4d, each with its own check. heapr 0.2.2 adds the one call S4 needed

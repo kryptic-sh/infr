@@ -117,6 +117,8 @@ impl<'b> Arm<'b> {
             Store::Mapped(b) => {
                 let ptr = b.mapped_ptr().expect("a mapped arm");
                 for (off, n) in blocks(src.len()) {
+                    // SAFETY: `off` is inside `src`, and every caller of `refill` passes as many
+                    // bytes as the arm's mapped buffer was made with.
                     copy_to_mapped(&src[off..off + n], unsafe { ptr.add(off) });
                 }
             }

@@ -34,7 +34,7 @@ impl LogThrottle {
     /// Record an event at `now`. `Some` when it is to be logged, with the count of those that were
     /// not since the last one that was.
     fn note(&self, now: Instant) -> Option<u64> {
-        // Two plain values, valid whatever a panicking holder left half done.
+        // Plain values, valid whatever a panicking holder left half done.
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (last, unlogged) = &mut *state;
         if last.is_some_and(|t| now.saturating_duration_since(t) < HOST_REFUSAL_LOG_INTERVAL) {

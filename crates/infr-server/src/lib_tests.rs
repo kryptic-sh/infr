@@ -415,7 +415,7 @@ fn auth_compares_full_token_not_a_prefix() {
 // --- the `serve.*` knobs, driven through a `Config` (never the environment) ------
 
 /// `serve.api_keys` decides whether auth is on, and empty entries still mean OFF — the grammar
-/// `INFR_API_KEYS=` has always had. Getting this backwards would turn an empty key into a
+/// `INFR_API_KEYS=` has. Getting this backwards would turn an empty key into a
 /// credential every request has to guess, so it is asserted explicitly.
 #[test]
 fn configured_api_keys_read_the_config_and_empty_still_means_no_auth() {

@@ -35,7 +35,7 @@ impl Finish {
 ///
 /// [`GenParams`] carries the request's PER-REQUEST sampling config (temperature/top_p/top_k/seed/
 /// penalties/stop/max_tokens). Every field is an `Option` whose `None` means "inherit the process
-/// default" — so a request that sends nothing generates EXACTLY as it did before this existed.
+/// default" — so a request that sends nothing generates with the process defaults.
 ///
 /// **`&self`, `Send + Sync`.** This is the whole concurrency contract: the server calls `chat` from
 /// N request tasks at once and the generator is responsible for its own slot allocation and GPU
@@ -165,7 +165,7 @@ pub trait ChatGenerator: Send + Sync {
     /// is a `400`, anything else a `500`.
     ///
     /// Never wait on a generation here: it runs while other requests generate. The default,
-    /// `Ok(None)`, prepares nothing, and the server calls [`chat`](Self::chat) as it always has.
+    /// `Ok(None)`, prepares nothing, and the server calls [`chat`](Self::chat).
     fn prepare(
         &self,
         _messages: &[ChatMessage],

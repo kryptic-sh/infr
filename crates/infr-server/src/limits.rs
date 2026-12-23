@@ -53,7 +53,7 @@ pub fn sse_keep_alive(cfg: &Config) -> Option<Duration> {
 pub const MAX_SSE_KEEPALIVE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The configured per-request wall-clock deadline, or `None` for "unbounded" — which is the
-/// DEFAULT (`serve.request_timeout_secs` = 0) and today's behaviour.
+/// DEFAULT (`serve.request_timeout_secs` = 0).
 ///
 /// `0` and unset are the same thing on purpose: the knob's whole grammar is "seconds, or 0 for no
 /// deadline", so an operator can disarm a deadline a config file set by exporting

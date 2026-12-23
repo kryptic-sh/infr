@@ -74,7 +74,7 @@ fn chat_request_with_tools_and_max_tokens() {
 #[test]
 fn absent_sampling_fields_stay_none() {
     // The whole point of Option-everything: a request that says nothing must not override the
-    // process defaults (INFR_TEMP/TOP_K/TOP_P), i.e. today's behavior is preserved exactly.
+    // process defaults (INFR_TEMP/TOP_K/TOP_P), so they stay in force.
     let p = GenParams::from_request(&req(
         r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#,
     ))
@@ -485,7 +485,7 @@ fn tool_choice_string_passes_through() {
 ///
 /// `OaiRenderer::tool_constraint` returns `None` as soon as `tools` is absent — without reading
 /// `tool_choice` at all — and `run_chat` treats that as "generate normally". So every case
-/// below used to produce ordinary assistant text while the client believed it had forced a
+/// below would produce ordinary assistant text while the client believed it had forced a
 /// call.
 #[test]
 fn a_forced_tool_choice_needs_tools_that_can_satisfy_it() {

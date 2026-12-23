@@ -261,10 +261,9 @@ async fn health_handler(State(state): State<AppState>) -> StatusCode {
 /// caller must not be able to inventory what is hosted (which names to try, how many devices are
 /// behind it, which private fine-tune is loaded) — that is reconnaissance.
 ///
-/// Returns a [`Response`] rather than `Json<ModelsResponse>` purely so the 401 can share the body
-/// shape the chat handler returns; the 200 body is byte-identical to what it has always been.
-/// With auth DISABLED (the default) [`auth_gate`] returns `None` and this is the same open endpoint
-/// as before — the localhost experience does not change.
+/// Returns a [`Response`] rather than `Json<ModelsResponse>` so the 401 can share the body shape
+/// the chat handler returns. With auth DISABLED (the default) [`auth_gate`] returns `None` and the
+/// endpoint is open.
 async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
         return denied;

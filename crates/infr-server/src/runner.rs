@@ -281,10 +281,10 @@ pub async fn run_streamed(
     // loop — which, under `--parallel N`, is holding the GPU baton. A bounded channel would make a
     // slow (or stalled) SSE client apply backpressure straight into that callback, so ONE
     // non-draining client would block the GPU step it is inside of and stall every OTHER sequence
-    // behind it: precisely the head-of-line blocking this whole change exists to remove. Decoupling
-    // the socket from the decode loop lets a slow or stalled client buffer up to `max_reply_tokens`
-    // serialized JSON SSE chunks per request (tens of MiB at the default `serve.max_reply_tokens`),
-    // which is the trade made to keep the shared decode loop unblocked.
+    // behind it: head-of-line blocking. Decoupling the socket from the decode loop lets a slow or
+    // stalled client buffer up to `max_reply_tokens` serialized JSON SSE chunks per request (tens
+    // of MiB at the default `serve.max_reply_tokens`), which is the trade made to keep the shared
+    // decode loop unblocked.
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
 
     // Same per-model admission gate as the non-streaming path. Taken BEFORE the SSE response is
@@ -371,11 +371,10 @@ pub async fn run_streamed(
 ///    `fold_failure`, and a `warn!` carrying the `req` id.
 ///
 /// The streaming path discards its `spawn_blocking` join handle, so a panic in
-/// `ChatGenerator::chat` unwinds past the `match res` and the `Err` arm never runs. Before this
-/// guard owned the failure path, the wire showed the role chunk and then `[DONE]` with no error
-/// frame and no terminal `finish_reason` — indistinguishable from a short success — while
-/// `interval_failed` AND `interval_completed` both stayed zero, so the throughput line under-
-/// reported the failure and the completion at once.
+/// `ChatGenerator::chat` unwinds past the `match res` and the `Err` arm never runs. Without the
+/// guard owning the failure path, the wire would show the role chunk and then `[DONE]` with no
+/// error frame and no terminal `finish_reason`, indistinguishable from a short success, and the
+/// throughput line would count neither a failure nor a completion.
 ///
 /// [`Self::settled`] is what separates the two cases. Every path that produces its own terminal
 /// frame calls it; anything that unwinds or returns early does not, and the guard speaks for it.

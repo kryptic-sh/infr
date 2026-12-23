@@ -53,7 +53,7 @@ pub async fn chat_completions_handler(
         created: unix_ts(),
         // Resolved and armed HERE, once, so preparation, slot queueing and generation share one
         // wall-clock budget and nothing reaches for the config from inside a blocking task.
-        // `None` (the default) = no deadline, exactly as before.
+        // `None` (the default) = no deadline.
         deadline: request_timeout(&state.cfg).and_then(RequestDeadline::arm),
         keep_alive: sse_keep_alive(&state.cfg),
         stream: req.stream,

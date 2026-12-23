@@ -657,7 +657,7 @@ impl ChatGenerator for CountGen {
 /// An over-long prompt is refused from its count — `400 context_length_exceeded`
 /// in OpenAI's wording, on a stream too (no `200` and error frame), and before it takes a
 /// slot: here the only slot is held throughout, and the refusal still arrives at once. A
-/// prompt that fits, or a generator that knows no limit, generates as before.
+/// prompt that fits, or a generator that knows no limit, generates as usual.
 #[tokio::test]
 async fn an_over_long_prompt_is_refused_before_it_takes_a_slot() {
     let long = Arc::new(CountGen {

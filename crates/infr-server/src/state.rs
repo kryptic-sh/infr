@@ -57,8 +57,7 @@ impl ModelEntry {
 
 /// Shared server state — a non-empty, ordered set of hosted `ModelEntry`s. A request is routed to
 /// the entry whose `id` matches its `model` field; an unknown/empty `model` falls to the DEFAULT
-/// (the first entry). The single-model server is just the one-entry case, so its behaviour — and the
-/// hot path — is byte-identical to before this became multi-model.
+/// (the first entry). The single-model server is just the one-entry case.
 #[derive(Clone)]
 pub struct AppState {
     /// Invariant: non-empty. `models[0]` is the default route.

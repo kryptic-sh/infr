@@ -111,7 +111,7 @@ fn the_live_delta_count_is_reconciled_against_the_real_token_count() {
 ///
 /// The reconciliation above only works because nothing drains between the deltas and the
 /// completion. When a reporter tick lands in that gap the deltas have already been published,
-/// and the retraction used to come out of whatever was generating next.
+/// and the retraction would come out of whatever was generating next.
 #[test]
 fn a_correction_never_retracts_another_requests_tokens() {
     let s = ServeStats::default();

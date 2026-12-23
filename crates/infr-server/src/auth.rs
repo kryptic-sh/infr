@@ -68,14 +68,13 @@ pub fn authorization(headers: &HeaderMap) -> Option<&str> {
 /// refused, `None` when it may proceed.
 ///
 /// Enforced ONLY when `serve.api_keys` (`INFR_API_KEYS`) configures a key; with none this returns
-/// `None` for everything, so the default localhost server stays open exactly as it was.
+/// `None` for everything, so the default localhost server stays open.
 ///
-/// It exists as ONE function because the gate is a policy, not a line of handler code: when
-/// `/v1/models` was left ungated, an unauthenticated caller could still enumerate every hosted
-/// model id off a server whose operator had set a key. A second handler spelling the check inline
-/// is how that happens again, and a third would drift on the message or the status. The 401 body is
-/// the shared [`error_body`](crate::error::error_body) envelope, so it deserializes the same as every other failure this
-/// server reports.
+/// It exists as ONE function because the gate is a policy, not a line of handler code: a route
+/// that skips it lets an unauthenticated caller inventory a server whose operator set a key, and a
+/// handler spelling the check inline would drift on the message or the status. The 401 body is the
+/// shared [`error_body`](crate::error::error_body) envelope, so it deserializes the same as every
+/// other failure this server reports.
 ///
 /// `/health` deliberately does NOT call this — see [`health_handler`](crate::health_handler).
 pub fn auth_gate(cfg: &Config, headers: &HeaderMap) -> Option<Response> {

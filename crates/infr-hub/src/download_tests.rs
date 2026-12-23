@@ -214,6 +214,55 @@ fn a_digestless_partial_without_a_validator_is_restarted_not_spliced() {
     assert_eq!(ranges, vec![None]);
 }
 
+/// A blob whose sha256 is the advertised one is the object, whatever size the hub states beside
+/// it: it is hashed and kept rather than downloaded on every pull.
+#[test]
+fn an_intact_blob_is_kept_when_the_stated_size_differs() {
+    let hub = TestHub::start();
+    let name = hub.add_shards("m-size", 1, 20_000).remove(0);
+    let body = hub.body(&name);
+    let sha = hub.sha(&name);
+    let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+    fs::write(dir.path().join(&sha), &body).unwrap();
+
+    let want = LfsOid {
+        sha: sha.clone(),
+        size: Some(body.len() as u64 + 1),
+    };
+    let url = format!("{}/org/repo/resolve/main/{name}", hub.origin());
+    let (_, hex, size) = download_to_blob(
+        &url,
+        dir.path(),
+        &name,
+        Some(&want),
+        None,
+        crate::http::ConnBudget::new(1).claim(),
+        &progress::group(),
+    )
+    .expect("the cached blob is the object");
+    assert_eq!((hex, size), (sha, body.len() as u64));
+    assert!(hub.served_bodies(&name).is_empty(), "downloaded again");
+}
+
+/// Confirming a cached blob can mean hashing all of it, so the file stops counting as one that is
+/// starting before that: the running downloads may take the spare connections meanwhile.
+#[test]
+fn a_file_being_hashed_no_longer_holds_back_growth() {
+    let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+    let sha = "0".repeat(64);
+    fs::write(dir.path().join(&sha), b"weights").unwrap();
+    let want = LfsOid { sha, size: None };
+    let budget = crate::http::ConnBudget::new(2);
+    let mut claim = budget.claim();
+    assert!(budget.try_grow().is_none());
+
+    assert!(held_blob(dir.path(), &want, &mut claim).is_none());
+    assert!(
+        budget.try_grow().is_some(),
+        "the file still counts as starting"
+    );
+}
+
 /// When `X-Linked-Size` is missing or malformed (`want.size == None`), `present_blob` must
 /// still verify the on-disk blob's content instead of reusing a truncated file by name alone.
 #[test]

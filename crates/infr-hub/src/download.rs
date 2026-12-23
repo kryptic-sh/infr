@@ -7,7 +7,8 @@
 //! belongs to [`crate::ranged`], and what an interrupted split leaves on disk to [`crate::parts`].
 
 use crate::blobs::{
-    finalize_hex, hash_file, partial_name, present_blob, ranged_partial_name, verify_sha, LfsOid,
+    finalize_hex, hash_file, partial_name, present_blob, ranged_partial_name, sized_blob,
+    verify_sha, LfsOid,
 };
 use crate::http::{describe, download_client_for, token, Claim};
 use crate::parts;
@@ -32,7 +33,7 @@ use tracing::{debug, info, warn};
 /// is KEPT so a later call resumes from where it stopped.
 ///
 /// When `expected` is `Some`, it is HF's advertised LFS sha256 (and size) and is used two ways: the
-/// download is skipped entirely if that content-addressed blob is already on disk at that size
+/// download is skipped entirely if that content-addressed blob is already on disk and intact
 /// ([`present_blob`]), and the downloaded bytes are
 /// verified against it before the blob is committed — a mismatch discards the temp and errors (a
 /// corrupt/truncated body, or a resume of a stale partial from a since-changed file, must never be
@@ -74,32 +75,16 @@ pub fn download_to_blob(
     progress: &MultiProgress,
 ) -> Result<(PathBuf, String, u64)> {
     fs::create_dir_all(blobs).map_err(Error::from)?;
-    // Content-addressed short-circuit: if we already know the sha and hold that blob, we're done.
+    // Content-addressed short-circuit: if we already know the sha and hold that blob at the stated
+    // size, we're done. A blob that needs hashing is left to the check under the lock, so that it
+    // is hashed once.
     if let Some(want) = expected {
-        if let Some((blob, size)) = present_blob(blobs, want) {
+        if let Some((blob, size)) = sized_blob(blobs, want) {
             debug!(
                 "blob {} already present ({size} bytes); skipping download of {label}",
                 want.sha
             );
             return Ok((blob, want.sha.clone(), size));
-        }
-        // Said here, once per file: `present_blob` is asked again under the lock (and by the
-        // caller before this), and only this first look reports what it found.
-        if let Ok(meta) = fs::metadata(blobs.join(&want.sha)) {
-            match want.size {
-                Some(size) => warn!(
-                    "blob {} holds {} bytes but the hub says the object is {}; downloading it \
-                     again",
-                    want.sha,
-                    meta.len(),
-                    size
-                ),
-                None => warn!(
-                    "blob {} ({} bytes) does not match its sha256; downloading it again",
-                    want.sha,
-                    meta.len()
-                ),
-            }
         }
     } else {
         debug!("no expected sha256 for {label}; download will not be integrity-checked");
@@ -143,11 +128,22 @@ pub fn download_to_blob(
             })?
         }
     };
-    // Re-check the content-addressed short-circuit now that we hold the lock: a racing process may
-    // have finished this exact blob while we waited.
+    // Checked again now that we hold the lock, this time by content where the size does not
+    // settle it: a racing process may have finished this exact blob while we waited.
     if let Some(want) = expected {
-        if let Some((blob, size)) = present_blob(blobs, want) {
+        if let Some((blob, size)) = held_blob(blobs, want, &mut claim) {
+            debug!(
+                "blob {} already present ({size} bytes); skipping download of {label}",
+                want.sha
+            );
             return Ok((blob, want.sha.clone(), size));
+        }
+        if let Ok(meta) = fs::metadata(blobs.join(&want.sha)) {
+            warn!(
+                "blob {} ({} bytes) could not be confirmed by its sha256; downloading it again",
+                want.sha,
+                meta.len()
+            );
         }
     }
 
@@ -157,6 +153,16 @@ pub fn download_to_blob(
         None => fetch_stream(&obj, &temps, max_bytes, progress)?,
     };
     commit(&obj, &temps, &tmp, blobs, &pb, progress)
+}
+
+/// [`present_blob`] for the holder of the file's download lock. Where there is a blob to hash, the
+/// file first stops counting as one that is starting ([`Claim::stand_aside`]), since the hash can
+/// take long and the running downloads may use the spare connections meanwhile.
+fn held_blob(blobs: &Path, want: &LfsOid, claim: &mut Claim<'_>) -> Option<(PathBuf, u64)> {
+    if sized_blob(blobs, want).is_none() && blobs.join(&want.sha).is_file() {
+        claim.stand_aside();
+    }
+    present_blob(blobs, want)
 }
 
 /// The object being fetched: where it is, what to call it on screen, and the LFS sha256 and size HF

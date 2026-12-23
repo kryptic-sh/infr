@@ -10999,8 +10999,6 @@ script). Refused or left:
   fails rather than keeping the file.
 - Temp files left by OTHER processes that crashed between link and rename are
   not swept; with the copy fallback one is model-sized.
-- A hostile hub that misreports a file's size can force a re-download on every
-  pull (the replacement only lands after its sha256 checks out).
 - **Run on Windows 11 on 2026-11-13** (and by CI's `windows-2025` test job): the
   `MoveFileExW` commit, the symlink → hard link → copy fallback (the refusals
   are injected, so the hard-link and copy arms run even where symlinks work) and

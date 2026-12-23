@@ -473,6 +473,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Speculative decoding on Metal no longer panics on the request after one whose
   draft session failed to open.
+- A cached blob whose sha256 matches the one the hub gives is kept when the hub
+  states another size for it, rather than downloaded again on every pull.
 - A Hugging Face repo id whose owner or name contains `--`, or starts or ends
   with `-`, is refused. The cache directory writes `/` as `--`, and each id now
   has a directory of its own.

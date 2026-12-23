@@ -1,7 +1,7 @@
 //! Getting files into a snapshot: which are already there, how many are fetched at a time, and
 //! the companions beside a GGUF. One file's bytes are [`crate::download`]'s business.
 
-use crate::blobs::{has_stream_partial, present_blob};
+use crate::blobs::{has_stream_partial, sized_blob};
 use crate::download::download_to_blob;
 use crate::head::{head_lfs_sha_retrying, resolve_url};
 use crate::http::{Claim, ConnBudget};
@@ -119,7 +119,7 @@ pub fn fetch_and_link(
         }
     };
     let hex = match &want {
-        Some(w) if present_blob(blobs, w).is_some() => {
+        Some(w) if sized_blob(blobs, w).is_some() => {
             debug!(
                 "hf:{repo}:{filename} blob already present; linking → {}",
                 w.sha

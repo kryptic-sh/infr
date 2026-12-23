@@ -17,32 +17,36 @@ pub struct LfsOid {
     pub(crate) size: Option<u64>,
 }
 
-/// The committed blob for `want` and its length, when one is on disk and confirmed intact:
-/// matching `want.size` when HF sent `X-Linked-Size`, or matching `want.sha` by hashing the blob
-/// when `X-Linked-Size` was missing or malformed.
-///
-/// A blob of any other size (or a mismatched digest when the size is unknown) is treated as
-/// absent, so the download runs again and its commit replaces it. The name alone is not proof of
-/// content: a crash between a blob's rename and its bytes reaching the disk can leave the right
-/// name on a short or empty file. When `X-Linked-Size` is present, comparing the size catches that
-/// case for the price of one `stat` without re-hashing multi-GB models on every run; when it is
-/// absent, hashing is the only check that refuses a truncated blob.
-pub fn present_blob(blobs: &Path, want: &LfsOid) -> Option<(PathBuf, u64)> {
+/// The committed blob for `want` and its length, when its size is the one HF stated in
+/// `X-Linked-Size`. It costs one `stat`, so a multi-GB model is not hashed again on every run.
+/// `None` says nothing about the content: [`present_blob`] decides that.
+pub fn sized_blob(blobs: &Path, want: &LfsOid) -> Option<(PathBuf, u64)> {
+    let size = want.size?;
     let blob = blobs.join(&want.sha);
     let meta = fs::metadata(&blob).ok()?;
-    if !meta.is_file() {
+    (meta.is_file() && meta.len() == size).then_some((blob, size))
+}
+
+/// The committed blob for `want` and its length, when one is on disk and confirmed intact: of the
+/// stated size ([`sized_blob`]), or else, when the size differs or HF sent none, hashing to
+/// `want.sha`.
+///
+/// Any other blob is treated as absent, so the download runs again and its commit replaces it. The
+/// name alone is not proof of content: a crash between a blob's rename and its bytes reaching the
+/// disk can leave the right name on a short or empty file.
+pub fn present_blob(blobs: &Path, want: &LfsOid) -> Option<(PathBuf, u64)> {
+    if let Some(hit) = sized_blob(blobs, want) {
+        return Some(hit);
+    }
+    let blob = blobs.join(&want.sha);
+    if !fs::metadata(&blob).ok()?.is_file() {
         return None;
     }
-    match want.size {
-        Some(size) => (meta.len() == size).then_some((blob, size)),
-        None => {
-            let mut hasher = Sha256::new();
-            let len = hash_file(&blob, &mut hasher).ok()?;
-            finalize_hex(hasher)
-                .eq_ignore_ascii_case(&want.sha)
-                .then_some((blob, len))
-        }
-    }
+    let mut hasher = Sha256::new();
+    let len = hash_file(&blob, &mut hasher).ok()?;
+    finalize_hex(hasher)
+        .eq_ignore_ascii_case(&want.sha)
+        .then_some((blob, len))
 }
 
 /// Assert the downloaded digest `hex` matches the `expected` LFS sha256 (case-insensitive). `None`

@@ -7,7 +7,7 @@ use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::precision::{
     classify, graph_id, Act, OpEntry, Phase, Precision, PrecisionReport, Round, Rounds,
 };
-use infr_core::{DType, TensorId};
+use infr_core::{DType, TensorDesc, TensorId};
 use infr_cpu::emulation::Emulation;
 use infr_cpu::CpuBackend;
 use infr_llama::seam::GraphShape;
@@ -140,6 +140,154 @@ pub fn assert_every_op_captured(tapped: &Tapped, report: &PrecisionReport) {
     );
 }
 
+/// The op family `op`'s figures are summed under.
+fn op_family(op: &Op) -> &'static str {
+    match op {
+        Op::Linear { .. } => "Linear",
+        Op::Hadamard { .. } => "Hadamard",
+        Op::DeltaNet { .. } => "DeltaNet",
+        Op::Conv1dSilu { .. } | Op::ShortConv { .. } => "convolution",
+        Op::Attention { .. } => "attention",
+        Op::RmsNorm { .. } | Op::QkNorm { .. } | Op::GatedRmsNorm { .. } => "norm",
+        Op::GatedAct { .. } | Op::GatedActFused { .. } => "activation",
+        Op::Rope { .. } | Op::QkNormRope { .. } => "RoPE",
+        Op::EmbedGather { .. } => "embedding",
+        other => other.kind(),
+    }
+}
+
+/// The recurrent state `op` reads and leaves updated, if it keeps one.
+fn state_of(op: &Op) -> Option<TensorId> {
+    match *op {
+        Op::Conv1dSilu { state, .. } | Op::ShortConv { state, .. } | Op::DeltaNet { state, .. } => {
+            Some(state)
+        }
+        _ => None,
+    }
+}
+
+/// The captured bytes of `id` among a unit's `list`.
+fn captured_of(list: &[(TensorId, Arc<Vec<u8>>)], id: TensorId) -> &Arc<Vec<u8>> {
+    &list
+        .iter()
+        .find(|(i, _)| *i == id)
+        .unwrap_or_else(|| panic!("tensor {} was not captured", id.0))
+        .1
+}
+
+/// Panic unless the captured bytes hang together along the run. Within a forward, a unit reads of
+/// a tensor an earlier unit wrote what that unit was captured leaving there. A recurrent state,
+/// which forwards of different graphs hand on, is zeros for the run's first forward, is for each
+/// later one what the forward before it left, and is changed by its op. The states are matched by
+/// their op's kind and its rank among that kind in its graph, so every graph has to hold every
+/// recurrent layer.
+pub fn assert_captures_chain(tapped: &Tapped) {
+    let mut states: BTreeMap<(&str, usize), Arc<Vec<u8>>> = BTreeMap::new();
+    let mut forward = None;
+    let mut written: HashMap<TensorId, &Arc<Vec<u8>>> = HashMap::new();
+    for u in &tapped.units {
+        let key = (u.phase, graph_id(&u.graph), u.forward);
+        if forward != Some(key) {
+            forward = Some(key);
+            written.clear();
+        }
+        let at = format!("{:?} forward {} ops {:?}", u.phase, u.forward, u.ops);
+        for (id, bytes) in &u.inputs {
+            if let Some(&left) = written.get(id) {
+                assert!(
+                    left == bytes,
+                    "{at}: tensor {} read other than the unit before left it",
+                    id.0
+                );
+            }
+        }
+        for &i in &u.ops {
+            let op = &u.graph.ops[i];
+            let Some(state) = state_of(op) else {
+                continue;
+            };
+            let nth = u.graph.ops[..i]
+                .iter()
+                .filter(|o| o.kind() == op.kind())
+                .count();
+            let before = captured_of(&u.inputs, state);
+            let after = captured_of(&u.outputs, state);
+            match states.insert((op.kind(), nth), after.clone()) {
+                Some(left) => assert!(
+                    left == *before,
+                    "{at}: state read other than the forward before left it"
+                ),
+                None => assert!(
+                    before.iter().all(|&b| b == 0),
+                    "{at}: the run's first state read is not zeros"
+                ),
+            }
+            assert!(before != after, "{at}: the op left its state unchanged");
+        }
+        written.extend(u.outputs.iter().map(|(id, bytes)| (*id, bytes)));
+    }
+}
+
+/// `unit` with the `x` and `dst` of each of its `Linear`s and `Hadamard`s, and the `dst` of each
+/// of its `CopyStrided`s, cut to the prefix the op uses: a scratch tensor is as wide as its
+/// widest user, and the bytes past that prefix are another op's. No other op's tensors are cut.
+fn trimmed(unit: &TappedUnit) -> TappedUnit {
+    let mut extent: HashMap<TensorId, usize> = HashMap::new();
+    for &i in &unit.ops {
+        let spans = match unit.graph.ops[i] {
+            Op::Linear {
+                x,
+                dst,
+                m,
+                in_f,
+                out_f,
+                ..
+            } => vec![(x, m, in_f), (dst, m, out_f)],
+            Op::Hadamard {
+                x, dst, rows, n, ..
+            } => vec![(x, rows, n), (dst, rows, n)],
+            Op::CopyStrided {
+                dst,
+                dst_stride,
+                rows,
+                ..
+            } => vec![(dst, rows, dst_stride)],
+            _ => Vec::new(),
+        };
+        for (id, rows, width) in spans {
+            let e = extent.entry(id).or_default();
+            *e = (*e).max(rows as usize * width as usize);
+        }
+    }
+    let mut graph = (*unit.graph).clone();
+    for (&id, &n) in &extent {
+        let decl = &mut graph.tensors[id.0 as usize];
+        if decl.kind != TensorKind::Weight && n < decl.desc.numel() {
+            decl.desc = TensorDesc::new(vec![n], decl.desc.dtype);
+        }
+    }
+    let cut = |list: &[(TensorId, Arc<Vec<u8>>)]| -> Vec<(TensorId, Arc<Vec<u8>>)> {
+        list.iter()
+            .map(|(id, bytes)| {
+                let desc = graph.desc(*id);
+                match desc.dtype.dense_bytes(desc.numel()) {
+                    Some(len) if extent.contains_key(id) && len < bytes.len() => {
+                        (*id, Arc::new(bytes[..len].to_vec()))
+                    }
+                    _ => (*id, bytes.clone()),
+                }
+            })
+            .collect()
+    };
+    let (inputs, outputs) = (cut(&unit.inputs), cut(&unit.outputs));
+    TappedUnit {
+        graph: Arc::new(graph),
+        inputs,
+        outputs,
+        ..unit.clone()
+    }
+}
+
 /// The int8 quantizer's block, in elements.
 const BLOCK: usize = 32;
 
@@ -171,6 +319,8 @@ pub struct Diff {
     pub row: f64,
     /// The worst 32-element block's, against that block's RMS.
     pub block: f64,
+    /// The row that block is in: of a state, a history slot or a value head.
+    pub block_row: usize,
     /// Each of the first [`FIRST_ROWS`] rows' own, `(row, worst block)`; `None` for a row the
     /// tensor does not have or none of whose elements is counted.
     pub first: [Option<(f64, f64)>; FIRST_ROWS],
@@ -197,13 +347,21 @@ impl Diff {
             rel_rms: larger(self.rel_rms, o.rel_rms),
             row: larger(self.row, o.row),
             block: larger(self.block, o.block),
+            block_row: match o.block.total_cmp(&self.block).is_gt() {
+                true => o.block_row,
+                false => self.block_row,
+            },
             first,
         }
     }
 
-    fn figures(&self) -> String {
+    pub fn figures(&self) -> String {
+        let at = match self.block != 0.0 {
+            true => format!(" in row {}", self.block_row),
+            false => String::new(),
+        };
         format!(
-            "{}/{} equal, max {:.3e}, rel rms {:.3e}, row {:.3e}, block {:.3e}",
+            "{}/{} equal, max {:.3e}, rel rms {:.3e}, row {:.3e}, block {:.3e}{at}",
             self.equal, self.total, self.max_abs, self.rel_rms, self.row, self.block
         )
     }
@@ -218,10 +376,35 @@ pub struct Row {
     /// Linear alone.
     pub int8: Vec<Site>,
     /// The unit's ops and kernels, without its shapes.
-    pub family: String,
+    pub kind: String,
+    /// The op family of the unit's first op.
+    pub family: &'static str,
+    /// The outputs that are not a recurrent state, against the emulation and the f32 reference.
     pub emulated: Diff,
     pub plain: Diff,
+    /// The recurrent state the unit left, against the two. Its rows are a state's (history slots,
+    /// value heads), not tokens. The flag is [`Row::f32_here`]'s, of the state.
+    pub state: Option<(Diff, Diff, bool)>,
+    /// Every emulated output that is not a state is byte-equal to its f32 output: an observation
+    /// of this unit's inputs, whatever the run filed for its ops.
+    pub f32_here: bool,
     pub line: String,
+}
+
+impl Row {
+    /// The worst block over the outputs and the state, against the emulation and the f32
+    /// reference.
+    fn worst_block(&self) -> (f64, f64) {
+        let (e, p, _) = self.state.unwrap_or_default();
+        (
+            larger(self.emulated.block, e.block),
+            larger(self.plain.block, p.block),
+        )
+    }
+
+    fn bit_equal(&self) -> bool {
+        self.emulated.bit_equal() && self.state.is_none_or(|(e, ..)| e.bit_equal())
+    }
 }
 
 /// The values of `bytes`, a tensor of `dtype`, and the bytes of one element.
@@ -267,7 +450,9 @@ fn diff(dtype: DType, width: usize, gpu: &[u8], cpu: &[u8], counted: &[bool]) ->
         if kept > 0 {
             let row_rel = rel(row_sq, row_norm);
             d.row = larger(d.row, row_rel);
-            d.block = larger(d.block, row_block);
+            if row_block.total_cmp(&d.block).is_gt() {
+                (d.block, d.block_row) = (row_block, r);
+            }
             if r < FIRST_ROWS {
                 d.first[r] = Some((row_rel, row_block));
             }
@@ -288,6 +473,20 @@ fn row_width(graph: &Graph, end: usize, tensor: TensorId) -> usize {
         .find(|(_, op)| op.io().1.contains(&tensor))
         .map(|(i, op)| match *op {
             Op::Linear { out_f, .. } => out_f,
+            Op::Hadamard { n, .. } => n,
+            Op::CopyStrided { dst_stride, .. } => dst_stride,
+            Op::Conv1dSilu { channels, .. } | Op::ShortConv { channels, .. } => channels,
+            // A state row is one value head's `head_k x head_v` matrix.
+            Op::DeltaNet {
+                state,
+                head_k,
+                head_v,
+                ..
+            } if state == tensor => head_k * head_v,
+            Op::DeltaNet {
+                n_vhead, head_v, ..
+            } => n_vhead * head_v,
+            Op::GatedAct { nff, .. } => nff,
             Op::RmsNorm { dim, .. } => dim,
             Op::Add { a, .. } => row_width(graph, i, a) as u32,
             Op::GatedActFused { nff, .. } => nff,
@@ -296,6 +495,12 @@ fn row_width(graph: &Graph, end: usize, tensor: TensorId) -> usize {
                 n_head, head_dim, ..
             }
             | Op::QkNormRope {
+                n_head, head_dim, ..
+            }
+            | Op::QkNorm {
+                n_head, head_dim, ..
+            }
+            | Op::GatedRmsNorm {
                 n_head, head_dim, ..
             }
             | Op::Attention {
@@ -569,6 +774,7 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
         .units
         .iter()
         .map(|unit| {
+            let unit = &trimmed(unit);
             let graph = unit_graph(unit);
             let emulating = CpuBackend::reference_emulating(
                 cfg.clone(),
@@ -581,6 +787,13 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
             let id = graph_id(&unit.graph);
             let in_place = unit.graph.in_place_inputs();
             let (mut to_emulated, mut to_plain) = (Diff::default(), Diff::default());
+            let mut state: Option<(Diff, Diff, bool)> = None;
+            let mut f32_here = true;
+            let states: Vec<TensorId> = unit
+                .ops
+                .iter()
+                .filter_map(|&i| state_of(&unit.graph.ops[i]))
+                .collect();
             let mut shapes = Vec::new();
             for (k, (tensor, gpu)) in unit.outputs.iter().enumerate() {
                 let dtype = unit.graph.desc(*tensor).dtype;
@@ -597,12 +810,26 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
                     unit.ops
                 );
                 shapes.push(format!("{}x{width}", gpu.len() / size / width));
-                // A cache written in place counts the elements some run changed, not the rest
-                // of its capacity.
+                // A strided copy counts what it writes, and a cache written in place the
+                // elements some run changed, not the rest of its capacity.
+                let strided = unit.ops.iter().find_map(|&i| match unit.graph.ops[i] {
+                    Op::CopyStrided {
+                        dst,
+                        dst_off,
+                        dst_stride,
+                        rows,
+                        n,
+                        ..
+                    } if dst == *tensor => Some([dst_off, dst_stride, rows, n].map(|v| v as usize)),
+                    _ => None,
+                });
                 let before = unit.inputs.iter().find(|(i, _)| i == tensor);
                 let counted: Vec<bool> = (0..gpu.len() / size)
-                    .map(|i| match before {
-                        Some((_, was)) if in_place.contains(tensor) => {
+                    .map(|i| match (strided, before) {
+                        (Some([off, stride, rows, n]), _) => i
+                            .checked_sub(off)
+                            .is_some_and(|i| i / stride < rows && i % stride < n),
+                        (None, Some((_, was))) if in_place.contains(tensor) => {
                             let r = i * size..(i + 1) * size;
                             [gpu.as_slice(), &emulated[k], &f32s[k]]
                                 .iter()
@@ -611,8 +838,17 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
                         _ => true,
                     })
                     .collect();
-                to_emulated = to_emulated.merge(diff(dtype, width, gpu, &emulated[k], &counted));
-                to_plain = to_plain.merge(diff(dtype, width, gpu, &f32s[k], &counted));
+                let e = diff(dtype, width, gpu, &emulated[k], &counted);
+                let p = diff(dtype, width, gpu, &f32s[k], &counted);
+                let same = emulated[k] == f32s[k];
+                if states.contains(tensor) {
+                    let (se, sp, all) = state.unwrap_or((Diff::default(), Diff::default(), true));
+                    state = Some((se.merge(e), sp.merge(p), all && same));
+                } else {
+                    f32_here &= same;
+                    to_emulated = to_emulated.merge(e);
+                    to_plain = to_plain.merge(p);
+                }
             }
             let first = unit.ops[0];
             let name = |shaped: bool| {
@@ -641,34 +877,66 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
                 })
                 .collect();
             let line = format!(
-                "{:?}{} L{} op{first} {} [{}] {}: emulation {}; f32 {}{}",
+                "{:?}{} L{} op{first} {} [{}] {}: emulation{} {}; f32 {}{}{}",
                 unit.phase,
                 unit.live_pos.map_or(String::new(), |p| format!(" pos {p}")),
                 layer(&unit.graph, first),
                 name(true),
                 used.join(","),
                 shapes.join(","),
+                mark(usize::from(f32_here), 1),
                 to_emulated.figures(),
                 to_plain.figures(),
+                state.map_or(String::new(), |(e, p, same)| format!(
+                    "; state: emulation{} {}; f32 {}",
+                    mark(usize::from(same), 1),
+                    e.figures(),
+                    p.figures()
+                )),
                 if int8.is_empty() { "" } else { " (int8 order)" },
             );
             Row {
                 phase: unit.phase,
                 forward: unit.forward,
                 int8,
-                family: format!("{} [{}]", name(false), used.join(",")),
+                kind: format!("{} [{}]", name(false), used.join(",")),
+                family: op_family(&unit.graph.ops[first]),
                 emulated: to_emulated,
                 plain: to_plain,
+                state,
+                f32_here,
                 line,
             }
         })
         .collect()
 }
 
+/// The mark of a name of which `same` units, of `units`, had an emulation byte-equal to the f32
+/// reference.
+fn mark(same: usize, units: usize) -> &'static str {
+    match same {
+        0 => "",
+        n if n == units => " (emulation = f32 here)",
+        _ => " (in part emulation = f32 here)",
+    }
+}
+
+/// `tables`, the worst figures by name, ranked by the worst block of row `row`: against the
+/// emulation, then against the f32 reference, a name that did not write the row last.
+pub fn rank_by_row(tables: &mut [(String, Diff, Diff)], row: usize) {
+    let block = |d: &Diff| d.first[row].map_or(-1.0, |(_, block)| block);
+    tables.sort_by(|a, b| {
+        block(&b.1)
+            .total_cmp(&block(&a.1))
+            .then(block(&b.2).total_cmp(&block(&a.2)))
+    });
+}
+
 /// The table in execution order (the prefill, and the first decode step); per phase, over every
-/// tapped forward, the `ranked` units with the worst 32-element block against the emulation; and
-/// for the first [`FIRST_ROWS`] rows of the prefill's first forward, each kind of unit's worst
-/// figures.
+/// tapped forward, the `ranked` units with the worst 32-element block against the emulation, the
+/// worst unit of each op family, and the worst figures of each op family and of each kind of
+/// unit, ranked by the worst block; and for each of the first [`FIRST_ROWS`] rows of the
+/// prefill's first forward, each kind of unit's worst figures, ranked by that row's worst block.
 pub fn print(rows: &[Row], ranked: usize) {
     println!("=== the prefill and the first decode step, in execution order");
     for r in rows.iter().filter(|r| r.forward == 0) {
@@ -681,29 +949,38 @@ pub fn print(rows: &[Row], ranked: usize) {
             .iter()
             .filter(|r| !r.int8.is_empty() && !r.emulated.bit_equal())
             .count();
-        let exact = of.iter().filter(|r| r.emulated.bit_equal()).count();
+        let exact = of.iter().filter(|r| r.bit_equal()).count();
         println!(
             "=== {phase:?}: {} units, {exact} bit-equal to the emulation; {int8} int8 Linears \
              with a declared order, {off} of them not bit-equal; top {ranked} by worst block",
             of.len()
         );
         of.sort_by(|a, b| {
-            b.emulated
-                .block
-                .total_cmp(&a.emulated.block)
-                .then(b.plain.block.total_cmp(&a.plain.block))
+            let (a, b) = (a.worst_block(), b.worst_block());
+            b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1))
         });
         for r in of.iter().take(ranked) {
             println!("{}", r.line);
         }
-        // Each kind of unit's worst whole-tensor, row and block figures.
-        println!("=== {phase:?}: worst figures by kind of unit");
-        for (family, e, p) in by_family(&of) {
-            println!(
-                "{family}: emulation rel rms {:.3e}, row {:.3e}, block {:.3e}; f32 rel rms \
-                 {:.3e}, row {:.3e}, block {:.3e}",
-                e.rel_rms, e.row, e.block, p.rel_rms, p.row, p.block
-            );
+        // `of` is ranked, so a family's first unit is its worst.
+        println!("=== {phase:?}: the worst unit of each op family");
+        let mut listed = BTreeSet::new();
+        for r in of.iter().filter(|r| listed.insert(r.family)) {
+            println!("{}: {}", r.family, r.line);
+        }
+        for (title, worst) in [
+            ("op family", worst_by(&of, |r| r.family, true)),
+            ("kind of unit", worst_by(&of, |r| &r.kind, true)),
+        ] {
+            // Each one's worst whole-tensor, row and block figures.
+            println!("=== {phase:?}: worst figures by {title}, by worst block");
+            for (name, e, p) in worst {
+                println!(
+                    "{name}: emulation rel rms {:.3e}, row {:.3e}, block {:.3e}; f32 rel rms \
+                     {:.3e}, row {:.3e}, block {:.3e}",
+                    e.rel_rms, e.row, e.block, p.rel_rms, p.row, p.block
+                );
+            }
         }
     }
     let prefill: Vec<&Row> = rows
@@ -717,9 +994,12 @@ pub fn print(rows: &[Row], ranked: usize) {
                 format!("row {r:.3e}, block {b:.3e}")
             })
         };
-        for (family, e, p) in by_family(&prefill) {
+        // A state's rows are not tokens, so no state is listed here.
+        let mut kinds = worst_by(&prefill, |r| &r.kind, false);
+        rank_by_row(&mut kinds, row);
+        for (name, e, p) in kinds {
             println!(
-                "{family}: emulation {}; f32 {}",
+                "{name}: emulation {}; f32 {}",
                 show(e.first[row]),
                 show(p.first[row])
             );
@@ -727,15 +1007,41 @@ pub fn print(rows: &[Row], ranked: usize) {
     }
 }
 
-/// The worst of the figures of each kind of unit in `rows`.
-fn by_family(rows: &[&Row]) -> Vec<(String, Diff, Diff)> {
-    let mut of: BTreeMap<&str, (Diff, Diff)> = BTreeMap::new();
-    for r in rows {
-        let (e, p) = of.entry(&r.family).or_default();
-        *e = e.merge(r.emulated);
-        *p = p.merge(r.plain);
+/// The worst of the figures of the outputs of `rows` under each `key`, and, under `states`, of
+/// their states, listed apart: ranked by the worst block against the emulation, then against the
+/// f32 reference. A name of whose units, all or some, the emulation was byte-equal to the f32
+/// reference says so ([`mark`]).
+pub fn worst_by<'a>(
+    rows: &[&'a Row],
+    key: impl Fn(&'a Row) -> &'a str,
+    states: bool,
+) -> Vec<(String, Diff, Diff)> {
+    // The figures, and of how many units under the name the emulation was the f32 output, of how
+    // many.
+    let mut of: BTreeMap<String, (Diff, Diff, usize, usize)> = BTreeMap::new();
+    for &r in rows {
+        let state = r.state.filter(|_| states);
+        for (name, figures) in [
+            (key(r).to_string(), Some((r.emulated, r.plain, r.f32_here))),
+            (format!("{} state", key(r)), state),
+        ] {
+            if let Some((emulated, plain, same)) = figures {
+                let (e, p, here, units) = of.entry(name).or_default();
+                *e = e.merge(emulated);
+                *p = p.merge(plain);
+                *here += usize::from(same);
+                *units += 1;
+            }
+        }
     }
-    of.into_iter()
-        .map(|(f, (e, p))| (f.to_string(), e, p))
-        .collect()
+    let mut worst: Vec<(String, Diff, Diff)> = of
+        .into_iter()
+        .map(|(name, (e, p, here, units))| (format!("{name}{}", mark(here, units)), e, p))
+        .collect();
+    worst.sort_by(|a, b| {
+        b.1.block
+            .total_cmp(&a.1.block)
+            .then(b.2.block.total_cmp(&a.2.block))
+    });
+    worst
 }

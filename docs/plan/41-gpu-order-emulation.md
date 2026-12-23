@@ -81,6 +81,10 @@ test holds the op's reduction bit for bit (through a copy that writes the sum
 out, as `elementwise::measure_elementwise_orders` already does for the norms and
 the softmax) and states what it leaves out.
 
+Where a kernel computes an op by another formula than the CPU reference
+(`B-GPU-CPU-FORMULA-SPLITS`), the plain CPU stays the reference for what is
+right, and it is the emulation that follows the GPU's formula.
+
 **"Fully modelled"** is defined by the kernel inventory (S0c), not by this
 plan's prose: a phase of a cell is fully modelled on a device when every kernel
 the inventory lists for it has a measured descriptor on that device and its
@@ -340,24 +344,27 @@ The Q2_0 and PQ2_0 builds' form is measured under RADV on RDNA2, RDNA3 and RDNA4
 by the in-tree test, `RAN 52 of 52` on each at `45e1b02c`
 (`docs/testing/gpu-tolerance.md`, "The precision report"). The Ternary-Bonsai-2
 gates, whose Linears are now computed in that order where a device declares it,
-are owed, and so is a Ternary-Bonsai-2 cell of the op tap: `gpu_op_tap.rs` runs
-gemma3-1b and ERNIE only, so the tap has never covered a 2-bit Linear.
+are owed. The op tap's Ternary-Bonsai-2 cells (`gpu_op_tap.rs`, Q2_0 and PQ2_0
+in `gpu`) ran on the RX 9060 XT with every int8 Linear bit-equal to the
+emulation (`docs/testing/gpu-tolerance.md`, "The op tap").
 
 The cells, re-measured at the default layout, are in
 `docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
 order moved": ERNIE's decode is closer on the XTX; on Raphael it passes only
 because the offset grew, so it is not fixed; gemma3's first row is farther on
 all three cards and still fails, unexplained, though the op tap shows the
-emulated int8 Linears equal the GPU's along its run on the XTX; and gemma3
-prompt 1 decode kl_mean on the XTX is newly over its bound (5.1350e-3 over
-4.9787e-3).
+emulated int8 Linears equal the GPU's along its run on the XTX and the RX 9060
+XT; and gemma3 prompt 1 decode kl_mean on the XTX is newly over its bound
+(5.1350e-3 over 4.9787e-3).
 
 Verification still owed: the tap shows the int8 Linears bit-equal along the four
 cells' runs (shown for gemma3 and ERNIE prompt 0, `gpu` and `gpu-ub32`, on the
-XTX; owed on the Raphael iGPU), and along a Ternary-Bonsai-2 run, for which the
-tap has no cell yet; the cells' figures under the other two layouts recorded
-(they are not expected to pass yet: the diagnosis says the Linears alone do not
-close the gap, a conclusion owed a re-check, "Why"); the CPU proving ground
+XTX and the RX 9060 XT, and for Ternary-Bonsai-2 prompt 0, `gpu`, on the RX 9060
+XT; owed on the Raphael iGPU); a measurement of which of the other ops'
+differences int8 quantization enlarges in the ops after them, and by how much;
+the cells' figures under the other two layouts recorded (they are not expected
+to pass yet: the diagnosis says the Linears alone do not close the gap, a
+conclusion owed a re-check, "Why"); the CPU proving ground
 (`tests/cpu_emulation.rs`) unchanged, since its tables carry no descriptor.
 
 **S2a.** For each built-in the inventory's kernels call (`inversesqrt`, `exp`,

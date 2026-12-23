@@ -1448,25 +1448,52 @@ tape's cache ops do not hold their position and depth in the graph, so they come
 from the replay's `params`; a RoPE reads its position from the `positions`
 input, which has to match. No error carries from one unit into the next.
 
+A scratch tensor is as wide as its widest user, so before a unit is rebuilt the
+`x` and `dst` of each of its `Linear`s and `Hadamard`s, and the `dst` of each of
+its `CopyStrided`s, are cut to the prefix the op uses (no other op's tensors are
+cut), and a strided copy counts the elements it writes. A recurrent state (the
+convolution's history, DeltaNet's `S`) is read and written by one op: it is
+captured on both sides of the op, and its figures are listed apart from the
+outputs', since its rows are history slots or value heads and not tokens.
+
+Only the projections, the attention and the KV stores have entries in the run's
+report, and a KV store's entry is a rounding, not arithmetic: an op can be
+rebuilt on the CPU in the same code for the emulation as for the f32 reference.
+So the output marks what it observes, `(emulation = f32 here)` on a unit whose
+emulated output is byte-equal to its f32 output on the captured inputs, and "in
+part" on a table row of which only some units are. A state and the outputs are
+each marked by their own bytes.
+
 One ignored test per cell runs prompt 0 along the CPU reference's tokens, as the
 gate does, the prefill and every decode step: gemma3-1b and `ernie-0.3b-q4`,
-each in the `gpu` and `gpu-ub32` configurations. Each asserts that:
+each in the `gpu` and `gpu-ub32` configurations, and Ternary-Bonsai-2 2B as
+`bonsai2-2b` (Q2_0) and `bonsai2-2b-pq2_0` in `gpu`. Each asserts that:
 
 - the tapped run's tokens, logits bit for bit, precision report and built
   kernels are the untapped run's;
 - every op of every forward was captured once;
+- what a unit read of a tensor an earlier unit of its forward wrote is what that
+  unit was captured leaving there;
+- a recurrent state is zeros for the run's first forward, is for each later one
+  what the forward before it left, and is changed by its op;
+- a Ternary-Bonsai-2 cell compared every op family of that model (Hadamard,
+  DeltaNet, convolution, Linear, attention, norm, activation, RoPE, embedding)
+  in the prefill and in decode;
 - every int8 Linear of every forward has a declared order, is among the tapped,
   and is bit-equal to the emulation;
 - where the GPU stored an output as f16, each op reading it declared that it
   reads f16, which is what rounds it in an emulated run.
 
 It prints every unit of the prefill and of the first decode step, then per phase
-the units farthest from the emulation and the worst figures of each kind of
-unit, and the same for the first two rows of the prefill's first forward. The
-figures, for the emulation and for the f32 reference, are the elements equal bit
-for bit, the largest difference, and the RMS difference over the RMS of the
-GPU's output: over the whole tensor, over its worst row, and over its worst
-block of 32 elements (the int8 quantizer's), by which the units are ranked.
+the units farthest from the emulation, the worst unit of each op family, and the
+worst figures of each op family and of each kind of unit, ranked by the worst
+block. For each of the first two rows of the prefill's first forward it prints
+the worst figures by kind of unit alone, ranked by that row's worst block, with
+no states. The figures, for the emulation and for the f32 reference, are the
+elements equal bit for bit, the largest difference, and the RMS difference over
+the RMS of the GPU's output: over the whole tensor, over its worst row, and over
+its worst block of 32 elements (the int8 quantizer's), by which the units are
+ranked.
 
 **What it does not show.**
 
@@ -1481,6 +1508,9 @@ block of 32 elements (the int8 quantizer's), by which the units are ranked.
   `MoeFfn`, a streamed weight, the replay's `e2b_gate` pair, and a chained
   decode, whose steps overwrite one recording's copies. Metal has no tap.
 - A cache written in place counts only the elements some run changed.
+- A strided copy that wrote outside its own elements is not seen in its own
+  figures, and nothing past the prefix an op uses of a wider scratch is
+  compared.
 - It measures each op alone, not how the differences compound through later ops.
 
 **gemma3-1b and `ernie-0.3b-q4` on the RX 7900 XTX** (RADV, Mesa 26.3.2,
@@ -1517,6 +1547,92 @@ So the distance between the gate's emulated run and its GPU run on gemma3's
 first row ("What computing the int8 Linears in the GPU's order moved") is not an
 emulated int8 Linear disagreeing with its kernel. How these differences compound
 into it is not measured.
+
+**gemma3-1b and `ernie-0.3b-q4` on the RX 9060 XT** (RADV, Mesa 26.3.1,
+2026-12-23, `45e1b02c` plus the change that added the Ternary-Bonsai-2 cells):
+
+- Every int8 Linear with a declared order is bit-equal to the emulation in all
+  four cells: in the prefill 156 (gemma3) and 108 (ERNIE), over the decode steps
+  3776 and 608. None lacks a declared order. Decode has fewer int8 Linears than
+  on the XTX: this card runs the Q4_K GEMVs of decode in f32
+  (`native_q4k_rm2_reg`).
+- Each model's `gpu-ub32` output equals its `gpu` output, line for line.
+- Worst 32-element block and worst whole tensor, against the emulation, as
+  prefill / decode. Of these rows, only the prefill's LM head has emulation
+  figures that are not the f32 reference's:
+
+  | Unit                                   | gemma3 block    | gemma3 tensor   | ERNIE block     | ERNIE tensor    |
+  | -------------------------------------- | --------------- | --------------- | --------------- | --------------- |
+  | RoPE                                   | 4.1e-4 / 4.2e-4 | 4.8e-5 / 8.4e-5 | 4.8e-4 / 3.6e-4 | 1.5e-5 / 1.9e-4 |
+  | attention                              | 3.9e-6 / 3.1e-6 | 6.5e-7 / 9.7e-7 | 8.7e-6 / 8.6e-6 | 1.2e-6 / 3.0e-6 |
+  | `gelu_mul_fused`, `silu_mul_fused`     | 3.9e-6 / 4.2e-6 | 1.9e-7 / 2.0e-7 | 2.8e-7 / 2.7e-7 | 7.1e-8 / 9.6e-8 |
+  | `rmsnorm`                              | 9.3e-7 / 1.4e-6 | 5.1e-7 / 1.3e-6 | 1.1e-6 / 1.1e-6 | 4.4e-7 / 1.1e-6 |
+  | prefill LM head (`native_gemm_warp`)   | 1.7e-6 / -      | 9.7e-7 / -      | 1.4e-6 / -      | 4.4e-7 / -      |
+  | decode f32 GEMV (`native_q4k_rm2_reg`) | - / 1.7e-6      | - / 8.7e-7      | - / 2.5e-6      | - / 4.2e-7      |
+
+- From the f32 reference, the int8 Linears' worst block is 5.6e-2 / 5.4e-2
+  (gemma3) and 3.0e-1 / 2.5e-1 (ERNIE), and the prefill LM head's 9.7e-4 and
+  1.7e-3.
+- In the first two rows of the prefill, the worst block is: gemma3,
+  `qk_norm_rope`'s, 2.2e-4 in row 0 and 4.1e-4 in row 1; ERNIE, the LM head's
+  6.7e-7 in row 0 and `rope_f16_bda`'s (the RoPE fused with the KV store) 7.6e-5
+  in row 1.
+
+**Ternary-Bonsai-2 2B on the RX 9060 XT** (the same run), `bonsai2-2b` (Q2_0)
+and `bonsai2-2b-pq2_0` in `gpu`:
+
+- Every int8 Linear with a declared order is bit-equal to the emulation, in each
+  cell: 126 in the prefill and 4064 over the decode steps. None lacks a declared
+  order.
+- 336 of the prefill's 521 units and 9659 of decode's 15168 are bit-equal to the
+  emulation.
+- PQ2_0's output equals Q2_0's line for line, the kernels' names aside, so the
+  figures below are both formats'.
+- The emulation is the f32 reference's for every unit but the int8 Linears and
+  the prefill's `native_gemm_q2_0`.
+- By op family, against the emulation, as prefill / decode. A recurrent state is
+  listed apart:
+
+  | Unit                                 | Worst block     | Worst tensor    |
+  | ------------------------------------ | --------------- | --------------- |
+  | RoPE (`qk_norm_rope`)                | 3.4e-4 / 2.9e-4 | 9.0e-6 / 6.1e-5 |
+  | DeltaNet, state                      | 5.2e-5 / 5.8e-6 | 2.3e-7 / 1.3e-7 |
+  | DeltaNet, output                     | 3.0e-5 / 4.8e-6 | 2.9e-7 / 3.6e-7 |
+  | attention                            | 8.8e-6 / 5.3e-6 | 1.2e-6 / 2.1e-6 |
+  | prefill LM head (`native_gemm_q2_0`) | 2.2e-6 / -      | 9.3e-7 / -      |
+  | norms, the gated norm included       | 1.0e-6 / 1.5e-6 | 5.0e-7 / 1.5e-6 |
+  | F32-weight Linears (`linear_f32r`)   | 7.2e-7 / 5.4e-7 | 2.9e-7 / 5.4e-7 |
+  | convolution, output                  | 3.8e-7 / 4.4e-7 | 7.9e-8 / 1.1e-7 |
+  | activations                          | 2.5e-7 / 2.8e-7 | 6.4e-8 / 1.4e-7 |
+
+  No difference in any unit: the int8 Linears, the embedding gather, the
+  Hadamard transforms, the strided copies, the residual adds, the KV stores, the
+  convolution's state and decode's argmax. The int8 Linears are bit-equal in
+  every step, which the test asserts; the others are shown bit for bit for the
+  prefill and the first decode step, and as a zero difference for the later
+  steps.
+
+- From the f32 reference, the int8 Linears' worst block is 1.7e-2 / 1.5e-2, and
+  the prefill LM head's 3.9e-4.
+- The worst block against the emulation in each of the prefill's first two rows,
+  by unit:
+
+  | Unit                                          | Row 0         | Row 1     |
+  | --------------------------------------------- | ------------- | --------- |
+  | RoPE                                          | no difference | 1.9e-4    |
+  | attention                                     | no difference | 4.4e-6    |
+  | int8 Linears                                  | bit-equal     | bit-equal |
+  | DeltaNet                                      | 3.0e-5        | 1.1e-5    |
+  | LM head (`native_gemm_q2_0`)                  | 1.7e-6        | 2.2e-6    |
+  | `rmsnorm`                                     | 9.5e-7        | 8.0e-7    |
+  | gated norm (`rmsnorm_gate`)                   | 3.3e-7        | 3.1e-7    |
+  | F32-weight Linears (`linear_f32r`)            | 3.2e-7        | 7.2e-7    |
+  | activations (`silu_mul_fused`, `mul_sigmoid`) | 2.0e-7        | 2.5e-7    |
+  | convolution                                   | 1.9e-7        | 2.3e-7    |
+
+So in this run a difference of the logits at row 0 does not come from RoPE or
+attention, which show no difference there. Which of the differences above int8
+quantization enlarges in the ops after them, and by how much, is not measured.
 
 ## The kernel inventory
 

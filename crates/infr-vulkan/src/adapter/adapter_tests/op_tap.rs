@@ -191,6 +191,97 @@ fn one_taped_replay_executed_twice_captures_each_executes_own_bytes() {
     }
 }
 
+/// A recurrent state is one tensor its op reads and writes: each replayed forward captures it as
+/// the op found it, which is what the forward before left, and as the op left it.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_replayed_state_is_captured_as_each_forward_found_and_left_it() {
+    const KERNEL: usize = 4;
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    be_.record_precision();
+    be_.op_phase(Phase::Decode);
+    let n = HEADS * HD;
+    let mut graph = rope_attention(HEADS, 1, HD, ROWS);
+    let f32d = |len: usize| TensorDesc::new(vec![len], DType::F32);
+    let state = graph.g.input(f32d((KERNEL - 1) * n));
+    let weight = graph.g.weight(f32d(n * KERNEL));
+    let conv = graph.g.output(f32d(n));
+    graph.g.push(Op::Conv1dSilu {
+        x: graph.dst,
+        weight,
+        state,
+        dst: conv,
+        rows: 1,
+        channels: n as u32,
+        kernel: KERNEL as u32,
+    });
+
+    let buf = |bytes: &[u8], usage| {
+        let b = be_.alloc(bytes.len(), usage).unwrap();
+        be_.upload(b.as_ref(), bytes).unwrap();
+        b
+    };
+    let f32s = |v: Vec<f32>| -> Vec<u8> { bytemuck::cast_slice(&v).to_vec() };
+    // Values the attention returns, so that the convolution has something to remember.
+    let f16s = |salt: usize| -> Vec<u8> {
+        values(ROWS * HD, salt)
+            .iter()
+            .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
+            .collect()
+    };
+    let zeros = vec![0u8; (KERNEL - 1) * n * 4];
+    let x = buf(&f32s(values(n, 1)), BufferUsage::Activations);
+    let qw = buf(&f32s(values(HD, 2)), BufferUsage::Weights);
+    let pos = buf(&[0; 4], BufferUsage::Staging);
+    let kc = buf(&f16s(3), BufferUsage::KvCache);
+    let vc = buf(&f16s(4), BufferUsage::KvCache);
+    let dst = buf(&vec![0; n * 4], BufferUsage::Activations);
+    let history = buf(&zeros, BufferUsage::Activations);
+    let w = buf(&f32s(values(n * KERNEL, 7)), BufferUsage::Weights);
+    let out = buf(&vec![0; n * 4], BufferUsage::Activations);
+    let mut bindings = Bindings::new();
+    for (id, b) in [
+        (graph.x, &x),
+        (graph.qw, &qw),
+        (graph.pos, &pos),
+        (graph.kc, &kc),
+        (graph.vc, &vc),
+        (graph.dst, &dst),
+        (state, &history),
+        (weight, &w),
+        (conv, &out),
+    ] {
+        bindings.bind(id, b.as_ref());
+    }
+    let plan = be_.compile(&graph.g).unwrap();
+
+    op_tap::start(|_, i| i == 2);
+    let mut left = vec![zeros];
+    for step in 0..2i32 {
+        be_.upload(pos.as_ref(), bytemuck::cast_slice(&[step]))
+            .unwrap();
+        be_.execute(plan.as_ref(), &bindings).unwrap();
+        let mut now = vec![0u8; (KERNEL - 1) * n * 4];
+        be_.download(history.as_ref(), &mut now).unwrap();
+        left.push(now);
+    }
+    let tapped = op_tap::take();
+    assert_eq!(be_.decode_recordings(), 1, "one tape, replayed twice");
+    assert_eq!(ops(&tapped), [vec![2], vec![2]]);
+    assert_ne!(left[0], left[1], "the first forward left the state");
+    assert_ne!(left[1], left[2], "the second forward left the state");
+    for (step, unit) in tapped.units.iter().enumerate() {
+        let of = |list: &[(TensorId, Arc<Vec<u8>>)]| {
+            let found = list.iter().find(|(i, _)| *i == state);
+            found.expect("the state").1.clone()
+        };
+        assert_eq!(*of(&unit.inputs), left[step], "read at step {step}");
+        assert_eq!(*of(&unit.outputs), left[step + 1], "left at step {step}");
+    }
+}
+
 /// A streamed Linear reads its weight from the arena, so the tap has no bytes to give for it: the
 /// buffer bound for the weight is a placeholder.
 #[test]

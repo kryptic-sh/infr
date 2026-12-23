@@ -6,6 +6,7 @@ mod arithmetic;
 mod attention;
 mod data_movement;
 mod key_reduction;
+mod kv_write;
 mod linear;
 mod mla;
 mod moe;

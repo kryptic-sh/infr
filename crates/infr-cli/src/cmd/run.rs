@@ -108,7 +108,8 @@ pub fn cmd_run(
 ) -> anyhow::Result<()> {
     use std::io::Write;
     let (gguf, tok) = resolve(model, cfg)?;
-    // Stamped next to the mapping it guards, then checked before every turn below.
+    // Stamped next to the mapping it guards; every generation below, one-shot or a chat turn, is
+    // checked before and after.
     let watch = infr_llama::WeightWatch::open_model(&gguf)?;
     // diffusion-gemma (block text-diffusion, Phase 3 — docs/models/diffusion-gemma.md): a cheap arch peek
     // (no full SeamModel load) so the default token budget below and the ChatModel selection further
@@ -132,80 +133,63 @@ pub fn cmd_run(
         2048
     };
 
-    // Multi-GPU PIPELINE (layer-split): `INFR_PIPELINE=Vulkan0,Vulkan1` splits ONE model's layers
-    // across the listed devices (weights + KV per-layer resident on their device, the residual
-    // handed across the boundary). One-shot (a single message), dense models only — a capacity
-    // path (run a model too big for one device), byte-identical to single-device. Unset ⇒ the
-    // normal persistent-session chat below (byte-for-byte unchanged).
-    if let Some(devices) = infr_llama::seam::pipeline_devices(cfg).map(<[usize]>::to_vec) {
+    // The multi-GPU modes run one-shot. Unset ⇒ the normal persistent-session chat below.
+    //
+    // PIPELINE (layer split), `INFR_PIPELINE=Vulkan0,Vulkan1`: ONE model's layers are split across
+    // the listed devices (weights + KV per layer resident on their device, the residual handed
+    // across the boundary). Dense models only: a capacity path (run a model too big for one
+    // device), byte-identical to single-device.
+    //
+    // TENSOR PARALLELISM, `INFR_TENSOR_PARALLEL`: each layer's weight matrices are SHARDED across
+    // the devices (column-parallel q/k/v/gate/up, row-parallel o/down) with a P2P all-reduce per
+    // attention + per FFN, which splits the single-stream decode's weight GEMV. Dense models only;
+    // output equals single-device to reduction-order tolerance.
+    //
+    // EXPERT PARALLELISM (MoE), `INFR_EXPERT_PARALLEL`: the model's experts are SPLIT across the
+    // devices (rank r owns experts [r·E/W, (r+1)·E/W)); the router + attention run replicated on
+    // every rank, each computes only its band's experts, and one P2P all-reduce per MoE layer
+    // combines the partial expert outputs. MoE models only; output equals single-device to
+    // reduction-order tolerance.
+    type Generate = fn(&infr_llama::SeamModel, &[usize], &str, usize) -> anyhow::Result<String>;
+    let multi_gpu: Option<(&str, &str, &[usize], Generate)> =
+        if let Some(devices) = infr_llama::seam::pipeline_devices(cfg) {
+            Some((
+                "INFR_PIPELINE",
+                "dense",
+                devices,
+                infr_llama::SeamModel::generate_dense_vulkan_pipeline,
+            ))
+        } else if let Some(devices) = infr_llama::seam::tensor_parallel_devices(cfg) {
+            Some((
+                "INFR_TENSOR_PARALLEL",
+                "dense",
+                devices,
+                infr_llama::SeamModel::generate_dense_vulkan_tp,
+            ))
+        } else if let Some(devices) = infr_llama::seam::expert_parallel_devices(cfg) {
+            Some((
+                "INFR_EXPERT_PARALLEL",
+                "MoE",
+                devices,
+                infr_llama::SeamModel::generate_moe_vulkan_ep,
+            ))
+        } else {
+            None
+        };
+    if let Some((var, kind, devices, generate)) = multi_gpu {
         let Some(msg) = message else {
             anyhow::bail!(
-                "INFR_PIPELINE runs one-shot: pass a message, e.g. \
-                 INFR_PIPELINE=Vulkan0,Vulkan1 infr run {model} \"your prompt\""
+                "{var} runs one-shot: pass a message, e.g. \
+                 {var}=Vulkan0,Vulkan1 infr run {model} \"your prompt\""
             );
         };
         if is_dg || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
-            anyhow::bail!("INFR_PIPELINE is a Vulkan dense path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion-gemma");
+            anyhow::bail!("{var} is a Vulkan {kind} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion-gemma");
         }
         let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
         let rendered = loaded.render_chat(msg)?;
-        let out = checked_one_shot(&watch, || {
-            loaded.generate_dense_vulkan_pipeline(&devices, &rendered, max_new)
-        })?;
-        // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
-        println!("{out}");
-        return Ok(());
-    }
-
-    // Multi-GPU TENSOR PARALLELISM: `INFR_TENSOR_PARALLEL=Vulkan0,Vulkan1` SHARDS each layer's weight
-    // matrices across the listed devices (column-parallel q/k/v/gate/up, row-parallel o/down) with a
-    // P2P all-reduce per attention + per FFN — the single-stream decode speedup (splits the weight
-    // GEMV). One-shot, dense models only; output equals single-device to reduction-order tolerance.
-    // Unset ⇒ the normal persistent-session chat below (byte-for-byte unchanged).
-    if let Some(devices) = infr_llama::seam::tensor_parallel_devices(cfg).map(<[usize]>::to_vec) {
-        let Some(msg) = message else {
-            anyhow::bail!(
-                "INFR_TENSOR_PARALLEL runs one-shot: pass a message, e.g. \
-                 INFR_TENSOR_PARALLEL=Vulkan0,Vulkan1 infr run {model} \"your prompt\""
-            );
-        };
-        if is_dg || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
-            anyhow::bail!("INFR_TENSOR_PARALLEL is a Vulkan dense path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion-gemma");
-        }
-        let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
-        let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
-        let rendered = loaded.render_chat(msg)?;
-        let out = checked_one_shot(&watch, || {
-            loaded.generate_dense_vulkan_tp(&devices, &rendered, max_new)
-        })?;
-        // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
-        println!("{out}");
-        return Ok(());
-    }
-
-    // Multi-GPU EXPERT PARALLELISM (MoE): `INFR_EXPERT_PARALLEL=Vulkan0,Vulkan1` SPLITS the model's
-    // experts across the listed devices (rank r owns experts [r·E/W, (r+1)·E/W)); the router +
-    // attention run replicated on every rank, each computes only its band's experts, and one P2P
-    // all-reduce per MoE layer combines the partial expert outputs — a capacity split + parallel
-    // expert compute. One-shot, MoE models only; output equals single-device to reduction-order
-    // tolerance. Unset ⇒ the normal persistent-session chat below (byte-for-byte unchanged).
-    if let Some(devices) = infr_llama::seam::expert_parallel_devices(cfg).map(<[usize]>::to_vec) {
-        let Some(msg) = message else {
-            anyhow::bail!(
-                "INFR_EXPERT_PARALLEL runs one-shot: pass a message, e.g. \
-                 INFR_EXPERT_PARALLEL=Vulkan0,Vulkan1 infr run {model} \"your prompt\""
-            );
-        };
-        if is_dg || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
-            anyhow::bail!("INFR_EXPERT_PARALLEL is a Vulkan MoE path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion-gemma");
-        }
-        let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
-        let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
-        let rendered = loaded.render_chat(msg)?;
-        let out = checked_one_shot(&watch, || {
-            loaded.generate_moe_vulkan_ep(&devices, &rendered, max_new)
-        })?;
+        let out = checked_one_shot(&watch, || generate(&loaded, devices, &rendered, max_new))?;
         // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
         println!("{out}");
         return Ok(());

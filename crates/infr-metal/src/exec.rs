@@ -1818,360 +1818,49 @@ impl MetalBackend {
     }
 
     fn run_op(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
-        let RunCtx {
-            idx,
-            g,
-            bindings,
-            r,
-        } = cx;
-        match *op {
-            Op::RmsNorm { .. } => self.rmsnorm(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::RmsNormAdd { .. } => self.rmsnorm_add(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::LayerNorm { .. } => self.layernorm(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Softmax { .. } => self.softmax(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::QkNorm { .. } => self.qk_norm(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::GatedRmsNorm { .. } => self.gated_rmsnorm(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Linear { .. } => self.linear(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Rope { .. } => self.rope(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::QkNormRope { .. } => self.qk_norm_rope(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Add { .. } => self.add(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::AddBias { .. } => self.add_bias(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Scale { .. } => self.scale(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::MulVec { .. } => self.mul_vec(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Hadamard { .. } => self.hadamard(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::AttnTemp { .. } => self.attn_temp(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Softcap { .. } => self.softcap(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Sample { .. } => self.sample(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::EmbedGather { .. } => self.embed_gather(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Argmax { .. } => self.argmax(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::ArgmaxProb { .. } => self.argmax_prob()?,
-            Op::GatedAct { .. } => self.gated_act(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::GatedActFused { .. } => self.gated_act_fused(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::WriteKv { .. } => self.write_kv(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Attention { .. } => self.attention(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::MoeFfn { .. } => self.moe_ffn(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Conv1dSilu { .. } => self.conv1d_silu(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::ShortConv { .. } => self.short_conv(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::HeadGate { .. } => self.head_gate(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::DeltaNet { .. } => self.deltanet(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Copy { .. } => self.copy(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::CopyStrided { .. } => self.copy_strided(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::Mla { .. } => self.mla(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::LightningIndexer { .. } => self.lightning_indexer(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::TopkMask { .. } => self.topk_mask(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::HyperConnectMix { .. } => self.hyper_connect_mix(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::HyperConnectPre { .. } => self.hyper_connect_pre(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::HyperConnectPost { .. } => self.hyper_connect_post(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::CompressPool { .. } => self.compress_pool(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::GatherRows { .. } => self.gather_rows(
-                RunCtx {
-                    idx,
-                    g,
-                    bindings,
-                    r,
-                },
-                op,
-            )?,
-            Op::MoeSharedExpertAdd { .. } => self.moe_shared_expert_add()?,
-            Op::GatherI32 { .. } => self.gather_i32()?,
-            Op::MoeRoute { .. } => self.moe_route()?,
+        match op {
+            Op::RmsNorm { .. } => self.rmsnorm(cx, op),
+            Op::RmsNormAdd { .. } => self.rmsnorm_add(cx, op),
+            Op::LayerNorm { .. } => self.layernorm(cx, op),
+            Op::Softmax { .. } => self.softmax(cx, op),
+            Op::QkNorm { .. } => self.qk_norm(cx, op),
+            Op::GatedRmsNorm { .. } => self.gated_rmsnorm(cx, op),
+            Op::Linear { .. } => self.linear(cx, op),
+            Op::Rope { .. } => self.rope(cx, op),
+            Op::QkNormRope { .. } => self.qk_norm_rope(cx, op),
+            Op::Add { .. } => self.add(cx, op),
+            Op::AddBias { .. } => self.add_bias(cx, op),
+            Op::Scale { .. } => self.scale(cx, op),
+            Op::MulVec { .. } => self.mul_vec(cx, op),
+            Op::Hadamard { .. } => self.hadamard(cx, op),
+            Op::AttnTemp { .. } => self.attn_temp(cx, op),
+            Op::Softcap { .. } => self.softcap(cx, op),
+            Op::Sample { .. } => self.sample(cx, op),
+            Op::EmbedGather { .. } => self.embed_gather(cx, op),
+            Op::Argmax { .. } => self.argmax(cx, op),
+            Op::ArgmaxProb { .. } => self.argmax_prob(),
+            Op::GatedAct { .. } => self.gated_act(cx, op),
+            Op::GatedActFused { .. } => self.gated_act_fused(cx, op),
+            Op::WriteKv { .. } => self.write_kv(cx, op),
+            Op::Attention { .. } => self.attention(cx, op),
+            Op::MoeFfn { .. } => self.moe_ffn(cx, op),
+            Op::Conv1dSilu { .. } => self.conv1d_silu(cx, op),
+            Op::ShortConv { .. } => self.short_conv(cx, op),
+            Op::HeadGate { .. } => self.head_gate(cx, op),
+            Op::DeltaNet { .. } => self.deltanet(cx, op),
+            Op::Copy { .. } => self.copy(cx, op),
+            Op::CopyStrided { .. } => self.copy_strided(cx, op),
+            Op::Mla { .. } => self.mla(cx, op),
+            Op::LightningIndexer { .. } => self.lightning_indexer(cx, op),
+            Op::TopkMask { .. } => self.topk_mask(cx, op),
+            Op::HyperConnectMix { .. } => self.hyper_connect_mix(cx, op),
+            Op::HyperConnectPre { .. } => self.hyper_connect_pre(cx, op),
+            Op::HyperConnectPost { .. } => self.hyper_connect_post(cx, op),
+            Op::CompressPool { .. } => self.compress_pool(cx, op),
+            Op::GatherRows { .. } => self.gather_rows(cx, op),
+            Op::MoeSharedExpertAdd { .. } => self.moe_shared_expert_add(),
+            Op::GatherI32 { .. } => self.gather_i32(),
+            Op::MoeRoute { .. } => self.moe_route(),
         }
-        Ok(())
     }
 }

@@ -18,7 +18,7 @@
 // `subgroupAdd` (`OpGroupNonUniformFAdd ... Reduce`), never a clustered one: the clustered form
 // makes ACO build a different reduction tree, and the point of this slice is that the output is
 // BIT-IDENTICAL to the `attn_partial` build it replaces, so no golden moves and no accuracy question
-// arises. `tests/attn_decode_parity.rs` asserts that on raw bits, and gemm.rs's
+// arises. `tests/attn_decode_parity.rs` asserts that on raw bits, and kernels/kernels_tests.rs's
 // `attn_decode_reduction_is_not_clustered` reads the Operation word out of the compiled SPIR-V.
 // (Measured caveat: on RADV/RDNA3 a FULL-WIDTH cluster happens to lower to the same tree, so the
 // clustered spelling did not actually move a bit here — but that is a driver accident, not a

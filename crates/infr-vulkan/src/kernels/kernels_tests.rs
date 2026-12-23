@@ -1,0 +1,1378 @@
+use super::*;
+use crate::caps::I8cmLayout;
+use crate::tuning::ladder::Schedule;
+use crate::VulkanBackend;
+
+/// Every tile name the dense warp GEMM family can pick for `dtype`: the plain, narrow,
+/// A_GLOBAL, split-K and A_DIRECT tiles of each row-tile height.
+fn warp_tile_names(dtype: infr_core::DType) -> Vec<&'static str> {
+    [
+        native_gemm_warp_kernel_name(dtype),
+        native_gemm_warp_n128_kernel_name(dtype),
+        native_gemm_warp_ag_kernel_name(dtype),
+        native_gemm_warp_n128_ag_kernel_name(dtype),
+        native_gemm_warp_sk_ag_kernel_name(dtype),
+        native_gemm_warp_sk_kernel_name(dtype),
+        native_gemm_warp_n128_ag_bm32_kernel_name(dtype),
+        native_gemm_warp_n128_ag_bm16_kernel_name(dtype),
+        native_gemm_warp_n128_direct_kernel_name(dtype),
+        native_gemm_warp_n128_direct_bm32_kernel_name(dtype),
+        native_gemm_warp_n128_direct_bm16_kernel_name(dtype),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The generated list of fresh-accumulator builds is every `_fa` stem the build emits (so
+/// `every_fresh_acc_twin_builds` cannot skip one), and each is the twin of a built plain
+/// stem, the dense-GEMM ones by the name map `native_gemm_routed_name` reads.
+#[test]
+fn the_fresh_acc_stem_list_is_every_built_twin() {
+    let built: Vec<&str> = crate::precision_table::BUILT_STEMS
+        .iter()
+        .copied()
+        .filter(|s| s.ends_with("_fa"))
+        .collect();
+    assert!(!built.is_empty());
+    assert_eq!(FRESH_ACC_STEMS, built.as_slice());
+    for stem in FRESH_ACC_STEMS {
+        let plain = stem.strip_suffix("_fa").expect("an `_fa` stem");
+        assert!(
+            crate::precision_table::BUILT_STEMS.contains(&plain),
+            "{stem}"
+        );
+        if stem.starts_with("native_gemm") {
+            assert_eq!(native_gemm_fresh_acc_name(plain), Some(*stem));
+        }
+    }
+}
+
+/// `gemm.coopmat_fresh_acc` routes each dense warp tile of an F16, BF16 or K-quant weight to
+/// its built `_fa` twin and every other format's tile to itself, and off routes every tile to
+/// itself.
+#[test]
+fn fresh_acc_routes_the_float_and_k_quant_warp_tiles_to_their_twins() {
+    use infr_core::DType::*;
+    let mut twinned = 0;
+    for dtype in [F16, Bf16, Q2K, Q3K, Q4K, Q5K, Q6K] {
+        for name in warp_tile_names(dtype) {
+            assert_eq!(native_gemm_routed_name(name, false), name);
+            let twin = native_gemm_routed_name(name, true);
+            assert_eq!(twin, format!("{name}_fa"), "{dtype:?}");
+            assert!(
+                crate::precision_table::BUILT_STEMS.contains(&twin),
+                "`{twin}` is not built"
+            );
+            twinned += 1;
+        }
+    }
+    assert!(twinned > 0, "no tile was routed");
+    for dtype in [Q4_0, Q5_0, Q5_1, Q8_0, Iq4Nl, Iq4Xs] {
+        let names = warp_tile_names(dtype);
+        assert!(!names.is_empty(), "{dtype:?} has no warp tile");
+        for name in names {
+            assert_eq!(native_gemm_routed_name(name, true), name, "{dtype:?}");
+        }
+    }
+    // The 64x64 tile of a format has no twin either.
+    assert_eq!(
+        native_gemm_routed_name(crate::linear::native_gemm_kernel_name(Q4K), true),
+        crate::linear::native_gemm_kernel_name(Q4K)
+    );
+}
+
+/// `attn_nc_fa.gqa_heads` narrows to a head count dividing the heads per kv head, so a GQA
+/// tile never spans two kv heads, and every count it can return has a build at every head
+/// dim, with the same row tile as the one-head build.
+#[test]
+fn attn_gqa_heads_divides_the_kv_group() {
+    // (want, nh, nkv, taken)
+    for (want, nh, nkv, g) in [
+        (1, 32, 8, 1),
+        (2, 32, 8, 2),
+        (4, 32, 8, 4),
+        (4, 16, 8, 2),
+        (2, 16, 8, 2),
+        (4, 16, 16, 1),
+        (2, 40, 8, 1),
+        (4, 48, 8, 2),
+        (4, 16, 1, 4),
+        (4, 4, 8, 1),
+        (4, 4, 0, 1),
+    ] {
+        assert_eq!(
+            attn_gqa_heads(want, nh, nkv),
+            g,
+            "want {want}, nh {nh}, nkv {nkv}"
+        );
+    }
+    for hd in [64, 128, 256, 512] {
+        for pv in [true, false] {
+            let one = attn_nc_fa_spv(hd, pv, 1, 32).expect("one-head build").2;
+            for g in [2, 4] {
+                let (name, _, bm) = attn_nc_fa_spv(hd, pv, g, 32).expect("GQA build");
+                assert!(name.ends_with(&format!("_g{g}")), "{name}");
+                assert_eq!(bm, one, "{name}: row tile");
+            }
+        }
+        assert!(attn_nc_fa_spv(hd, true, 3, 32).is_none());
+    }
+}
+
+/// `attn_nc_fa.rows = 64` takes the `_r64` build only for a GQA tile of hd <= 256 on a device
+/// whose shared memory holds it, and that build's tile is 64 rows; every other layer keeps
+/// the 32-row (or hd=512 16-row) build, and no 64-row build exists for a shape `attn_nc_fa_rows`
+/// would not take.
+#[test]
+fn attn_nc_fa_rows_takes_64_only_where_built_and_fitting() {
+    let fits = NC_FA_ROWS64_SHARED_BYTES;
+    for (want, gqa, hd, shared, rows) in [
+        (32, 2, 128, fits, 32),
+        (64, 2, 128, fits, 64),
+        (64, 4, 256, fits, 64),
+        (64, 2, 128, 65536, 64),
+        (64, 2, 128, fits - 1, 32),
+        (64, 2, 128, 32768, 32),
+        (64, 1, 128, fits, 32),
+        (64, 2, 257, fits, 32),
+        (64, 4, 512, fits, 32),
+    ] {
+        assert_eq!(
+            attn_nc_fa_rows(want, gqa, hd, shared),
+            rows,
+            "want {want}, gqa {gqa}, hd {hd}, shared {shared}"
+        );
+    }
+    for hd in [64, 128, 192, 256] {
+        for pv in [true, false] {
+            for g in [2, 4] {
+                let pvs = if pv { "" } else { "_pvfull" };
+                let ceil = if hd <= 128 { 128 } else { 256 };
+                let (name, _, bm) = attn_nc_fa_spv(hd, pv, g, 64).expect("64-row build");
+                assert_eq!(name, format!("attn_nc_fa_hd{ceil}{pvs}_g{g}_r64"));
+                assert_eq!(bm, 64, "{name}: row tile");
+            }
+            assert!(attn_nc_fa_spv(hd, pv, 1, 64).is_none());
+        }
+    }
+    for pv in [true, false] {
+        for g in [1, 2, 4] {
+            assert!(attn_nc_fa_spv(512, pv, g, 64).is_none());
+        }
+    }
+}
+
+/// The shared memory each `attn_nc_fa` module declares, read back from its SPIR-V, is what
+/// [`nc_fa_shared_bytes`] computes, so the formula behind [`NC_FA_ROWS64_SHARED_BYTES`] cannot
+/// drift from the shader. Every build but the gated `_r64` ones stays within the 32 KB every
+/// Vulkan device guarantees.
+#[test]
+fn nc_fa_builds_fit_their_shared_memory_budget() {
+    const GUARANTEED: usize = 32768; // `maxComputeSharedMemorySize` floor in the Vulkan spec
+    let mut seen = 0;
+    for hd in [128, 256, 512] {
+        for pv in [true, false] {
+            for g in [1, 2, 4] {
+                for rows in [32, 64] {
+                    let Some((name, words, bm)) = attn_nc_fa_spv(hd, pv, g, rows) else {
+                        continue;
+                    };
+                    let bytes = spirv_workgroup_bytes(words);
+                    assert_eq!(
+                        bytes,
+                        nc_fa_shared_bytes(bm, hd.next_power_of_two().max(128)),
+                        "{name}: the module's shared memory is not the formula's"
+                    );
+                    // The `_r64` builds are gated by `NC_FA_ROWS64_SHARED_BYTES`, the formula's
+                    // largest value for them, which the equality above ties to the module.
+                    if !name.ends_with("_r64") {
+                        assert!(bytes <= GUARANTEED, "{name} needs {bytes} bytes");
+                    }
+                    seen += 1;
+                }
+            }
+        }
+    }
+    // The loop ran over the builds there are: 6 one-head and GQA shapes per ceiling, and the
+    // `_r64` ones.
+    assert_eq!(seen, 6 * 3 + 8, "the build matrix changed");
+}
+
+/// The `attn_nc_fa` modules read f16 K/V/Q as raw `uvec2` words, so they need neither the
+/// `Float16` capability (`shaderFloat16`) nor `StorageBuffer16BitAccess`, which the gate
+/// `nc_fa_admits` never checks.
+#[test]
+fn nc_fa_builds_declare_no_f16_capability() {
+    // SPIR-V `Capability` enumerants (spirv.h).
+    const SHADER: u32 = 1;
+    const FLOAT16: u32 = 9;
+    const STORAGE_BUFFER_16BIT_ACCESS: u32 = 4433;
+    let mut seen = 0;
+    for hd in [128, 256, 512] {
+        for pv in [true, false] {
+            for g in [1, 2, 4] {
+                for rows in [32, 64] {
+                    let Some((name, words, _)) = attn_nc_fa_spv(hd, pv, g, rows) else {
+                        continue;
+                    };
+                    let caps = spirv_capabilities(words);
+                    // The scan sees the module's capabilities at all.
+                    assert!(caps.contains(&SHADER), "{name}: {caps:?}");
+                    assert!(!caps.contains(&FLOAT16), "{name} declares Float16");
+                    assert!(
+                        !caps.contains(&STORAGE_BUFFER_16BIT_ACCESS),
+                        "{name} declares StorageBuffer16BitAccess"
+                    );
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(seen, 6 * 3 + 8, "the build matrix changed");
+}
+
+/// [`NC_FA_ROWS64_SHARED_BYTES`] is what decides whether a device can take the 64-row
+/// `attn_nc_fa` builds; the shader declares the arrays. Its declarations (and no others) must
+/// be the ones the Rust side counts, and each `_r64` build must pass `-DROWS64`.
+#[test]
+fn nc_fa_rows64_shared_matches_shader() {
+    let src = include_str!("../../shaders/attn_nc_fa.comp");
+    for want in [
+        "const uint THREADS = 256u;",
+        "const uint BN = 64u;",
+        "const uint KC = 32u;",
+        "const uint VC = 64u;",
+        "const uint QP4 = KC / 4u + 1u;",
+        "const uint QS_PITCH = HD_MAX / 4u;",
+        "const uint QS_PITCH = QP4;",
+        "#if HD_MAX == 128 || HD_MAX == 512",
+        "#define Q_ONCE",
+        "const uint VP4 = VC / 4u;",
+        "const uint SP = BN + 4u;",
+        "const uint SP4 = SP / 4u;",
+        "const uint SM_T = THREADS / BM_ONE;",
+        "#define BM_ONE 32u",
+        "#define BM 64u",
+        "shared uvec2 Qs[BM * QS_PITCH];",
+        "shared uvec2 KVs[BN * VP4];",
+        "shared vec4 Ss[BM * SP4];",
+        "shared float redm[BM * SM_T];",
+        "shared float reds[BM * SM_T];",
+        "shared float mrow[BM];",
+        "shared float lrow[BM];",
+        "shared float corr[BM];",
+    ] {
+        assert!(src.contains(want), "attn_nc_fa.comp lacks `{want}`");
+    }
+    let shared = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("shared "))
+        .count();
+    assert_eq!(shared, 8, "attn_nc_fa.comp declares other shared memory");
+    let build = include_str!("../../build/shaders/attn.rs");
+    for hd in [128, 256] {
+        for pv in [true, false] {
+            for g in [2, 4] {
+                let (name, _, _) = attn_nc_fa_spv(hd, pv, g, 64).expect("64-row build");
+                let at = build
+                    .find(&format!("\"{name}\""))
+                    .unwrap_or_else(|| panic!("{name} not in build/shaders/attn.rs"));
+                let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+                for want in ["\"-DROWS64\"".to_string(), format!("\"-DGQA_G={g}u\"")] {
+                    assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+                }
+            }
+        }
+    }
+}
+
+/// The shared-memory bytes the host counts for the rows-batched builds are the ones the shader
+/// declares, at both subgroup widths: its declarations (and no others) are the ones counted
+/// (the 32-lane `vsh` and the 16-lane one sit in an `#if SG == 16` pair), and each build passes
+/// the `-DSC_MAX`, `-DGQA_G`, `-DKV_BDA` and `-DSG` it is named for. Every 32-lane build fits
+/// the 32 KB shared memory most devices report; the 16-lane four-head one does not, and
+/// `attn_mrows_gqa_heads` narrows it on a device that has less (see its test).
+#[test]
+fn attn_mrows_shared_matches_shader() {
+    let src = include_str!("../../shaders/attn_partial_mrows.comp");
+    for want in [
+        "const uint RB = 4u;",
+        "const uint NS = GQA_G * RB;",
+        "const uint SC = SC_MAX;",
+        "shared float sc[NS * SC];",
+        "shared float red[NS * 64u];",
+        "shared vec4 vsh[NS * 32u];",
+        "shared vec4 vsh[(NSG - 1u) * NS * 32u];",
+        "const uint NSG = 4u;",
+    ] {
+        assert!(src.contains(want), "attn_partial_mrows.comp lacks `{want}`");
+    }
+    let shared = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("shared "))
+        .count();
+    assert_eq!(
+        shared, 4,
+        "attn_partial_mrows.comp declares other shared memory"
+    );
+    let build = include_str!("../../build/shaders/attn.rs");
+    // (subgroup, gqa_heads, bytes): 4 rows of (256 scores + 64 lanes) floats and the V
+    // partials of every subgroup but the first, one vec4 per dimension vec4 (32).
+    for (sg, g, want) in [
+        (32, 1, 7168),
+        (32, 2, 14336),
+        (32, 4, 28672),
+        (16, 1, 11264),
+        (16, 2, 22528),
+        (16, 4, 45056),
+    ] {
+        assert_eq!(
+            attn_mrows_shared_bytes(g, sg),
+            want,
+            "gqa_heads {g} subgroup {sg}"
+        );
+        if sg == 32 {
+            assert!(want <= 32 * 1024, "gqa_heads {g} outgrew 32 KB");
+        }
+        for bda in [false, true] {
+            let (name, _) = attn_mrows_kernel(g, bda, sg).expect("a build");
+            assert_eq!(name.ends_with("_sg16"), sg == 16, "{name}");
+            let at = build
+                .find(&format!("\"{name}\""))
+                .unwrap_or_else(|| panic!("{name} not in build/shaders/attn.rs"));
+            let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+            let mut flags = vec!["\"-DSC_MAX=256u\"".to_string()];
+            if g > 1 {
+                flags.push(format!("\"-DGQA_G={g}\""));
+            }
+            if bda {
+                flags.push("\"-DKV_BDA\"".to_string());
+            }
+            if sg == 16 {
+                flags.push("\"-DSG=16\"".to_string());
+            }
+            for flag in flags {
+                assert!(entry.contains(&flag), "{name}: {entry} lacks {flag}");
+            }
+            assert_eq!(entry.contains("GQA_G"), g > 1, "{name}: {entry}");
+            assert_eq!(entry.contains("KV_BDA"), bda, "{name}: {entry}");
+            assert_eq!(entry.contains("-DSG=16"), sg == 16, "{name}: {entry}");
+        }
+    }
+    assert!(attn_mrows_kernel(3, false, 32).is_none());
+    assert!(attn_mrows_kernel(1, false, 8).is_none());
+}
+
+/// `attn_mrows.gqa_heads` narrows like `attn_nc_fa.gqa_heads`, then to a build whose shared
+/// memory the device has at the subgroup width in use, and every count it returns has a build
+/// in both form factors at both widths.
+#[test]
+fn attn_mrows_gqa_heads_narrows_to_a_built_shape() {
+    // (want, nh, nkv, max_shared, subgroup, taken)
+    for (want, nh, nkv, max_shared, sg, g) in [
+        (1, 32, 8, 65536, 32, 1),
+        (2, 32, 8, 65536, 32, 2),
+        (4, 32, 8, 65536, 32, 4),
+        (4, 32, 8, 32768, 32, 4),
+        (4, 32, 8, 28671, 32, 2),
+        (4, 32, 8, 16384, 32, 2),
+        (4, 32, 8, 14335, 32, 1),
+        (4, 16, 8, 65536, 32, 2),
+        (2, 16, 8, 65536, 32, 2),
+        (4, 8, 8, 65536, 32, 1),
+        (4, 24, 8, 65536, 32, 1),
+        (0, 32, 8, 65536, 32, 1),
+        (4, 32, 8, 65536, 16, 4),
+        (4, 32, 8, 45055, 16, 2),
+        (4, 32, 8, 32768, 16, 2),
+        (4, 32, 8, 22527, 16, 1),
+        (2, 32, 8, 22528, 16, 2),
+    ] {
+        let taken = attn_mrows_gqa_heads(want, nh, nkv, max_shared, sg);
+        assert_eq!(
+            taken, g,
+            "want {want}, nh {nh}, nkv {nkv}, shared {max_shared}, subgroup {sg}"
+        );
+        for bda in [false, true] {
+            let (name, _) = attn_mrows_kernel(taken, bda, sg).expect("a build for every count");
+            assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
+            assert_eq!(name.ends_with("_sg16"), sg == 16, "{name}");
+            let stem = name.strip_suffix("_sg16").unwrap_or(name);
+            assert_eq!(stem.ends_with("_bda"), bda, "{name}");
+        }
+    }
+}
+
+/// `attn_split.decode_gqa_heads` narrows like `attn_nc_fa.gqa_heads`, but only where the
+/// `-DGQA_G` decode builds exist (hd 128 without a window), and every count it returns there
+/// has a build in both form factors.
+#[test]
+fn attn_decode_gqa_heads_takes_only_built_shapes() {
+    // (want, nh, nkv, hd, window, taken)
+    for (want, nh, nkv, hd, window, g) in [
+        (4, 32, 8, 128, 0, 4),
+        (2, 32, 8, 128, 0, 2),
+        (1, 32, 8, 128, 0, 1),
+        (4, 16, 8, 128, 0, 2),
+        (4, 8, 8, 128, 0, 1),
+        (4, 32, 8, 128, 512, 1),
+        (4, 32, 8, 256, 0, 1),
+        (4, 32, 8, 64, 0, 1),
+    ] {
+        let taken = attn_decode_gqa_heads(&Schedule::Fixed(want), nh, nkv, hd, window, 10, 0);
+        assert_eq!(
+            taken, g,
+            "want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
+        );
+        for dynac in [false, true] {
+            if [128, 256, 512].contains(&hd) {
+                let (name, _) = attn_decode_kernel(hd, window > 0, dynac, taken)
+                    .expect("a build for every narrowed count");
+                assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
+            }
+        }
+    }
+    assert!(attn_decode_kernel(128, true, false, 2).is_none());
+    assert!(attn_decode_kernel(256, false, true, 4).is_none());
+}
+
+/// The built-in ladder groups a layer by how far its K and V together have outgrown the
+/// device's last-level cache, and never past one step of the heads per kv head.
+#[test]
+fn the_auto_ladder_groups_by_how_far_the_kv_outgrows_the_cache() {
+    let llc = 1_000_000u64;
+    assert_eq!(
+        DECODE_GQA_G4_AT_LLC, 4,
+        "the documented G=4 threshold (4x the cache)"
+    );
+    let gqa = |schedule: &Schedule, nh, nkv, hd, window, bytes| {
+        attn_decode_gqa_heads(schedule, nh, nkv, hd, window, bytes, llc)
+    };
+    // Four query heads a kv head (Qwen3-8B's 32 over 8): one head while the K/V fits, then
+    // two from one cache's worth and four from four.
+    for (bytes, want) in [
+        (0, 1),
+        (llc - 1, 1),
+        (llc, 2),
+        (4 * llc - 1, 2),
+        (4 * llc, 4),
+        (100 * llc, 4),
+    ] {
+        assert_eq!(
+            gqa(&Schedule::Auto, 32, 8, 128, 0, bytes),
+            want,
+            "K/V {bytes} against {llc}: heads"
+        );
+    }
+    // Two query heads a kv head (Qwen3-1.7B's 16 over 8): the G=4 step is clamped to 2.
+    assert_eq!(gqa(&Schedule::Auto, 16, 8, 128, 0, llc - 1), 1);
+    assert_eq!(gqa(&Schedule::Auto, 16, 8, 128, 0, llc), 2);
+    assert_eq!(gqa(&Schedule::Auto, 16, 8, 128, 0, 100 * llc), 2);
+    // One head a kv head, and a ratio no step divides: one.
+    assert_eq!(gqa(&Schedule::Auto, 8, 8, 128, 0, 100 * llc), 1);
+    assert_eq!(gqa(&Schedule::Auto, 9, 3, 128, 0, 100 * llc), 1);
+    // The gate: only hd 128 without a window has the grouped builds.
+    assert_eq!(gqa(&Schedule::Auto, 32, 8, 256, 0, 100 * llc), 1);
+    assert_eq!(gqa(&Schedule::Auto, 32, 8, 128, 512, 100 * llc), 1);
+}
+
+/// A fixed value forces at every depth, with no cache figure at all; a ladder needs the figure,
+/// so an unknown cache keeps one head. A row's own ladder replaces the built-in one.
+#[test]
+fn a_schedule_overrides_the_auto_ladder() {
+    let llc = 1_000_000u64;
+    for want in [1usize, 2, 4] {
+        let fixed = Schedule::Fixed(want as u64);
+        assert_eq!(
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 0),
+            want,
+            "a fixed {want} at an unknown cache"
+        );
+        assert_eq!(
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 1),
+            want,
+            "a fixed {want} at a shallow depth"
+        );
+        assert_eq!(
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 100 * llc, llc),
+            want,
+            "a fixed {want} at depth"
+        );
+    }
+    assert_eq!(
+        attn_decode_gqa_heads(&Schedule::Auto, 32, 8, 128, 0, 1 << 30, 0),
+        1,
+        "auto grouped against an unknown cache"
+    );
+    assert_eq!(
+        attn_decode_gqa_heads(
+            &Schedule::parse("1@0;4@2").unwrap(),
+            32,
+            8,
+            128,
+            0,
+            100 * llc,
+            0,
+        ),
+        1,
+        "a user ladder at an unknown cache"
+    );
+    let row = Schedule::parse("1@0;2@2").unwrap();
+    assert_eq!(
+        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 1, 1_000_000),
+        1,
+        "the row's ladder, not the built-in one"
+    );
+    assert_eq!(
+        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 2_000_000, 1_000_000),
+        2,
+    );
+}
+
+/// Every name the `gemv.variant` tuning parameter accepts has a build, and no build is
+/// missing from the list (a name probed over every dtype the family covers).
+#[test]
+fn gemv_variants_all_have_a_build() {
+    use infr_core::DType::{Q4K, Q6K};
+    for v in GEMV_RM_V2_VARIANTS {
+        assert!(
+            [Q4K, Q6K]
+                .iter()
+                .any(|&dt| native_rm_v2_streamed_build_spv(v, dt, false).is_some()),
+            "gemv variant `{v}` has no build"
+        );
+    }
+    for bogus in ["", " ", "none", "o4", "REG"] {
+        assert!(native_rm_v2_streamed_build_spv(bogus, Q4K, false).is_none());
+    }
+}
+
+/// [`I8cmTile`]'s extents are what the recorder sizes the grid and the adapter gates shapes
+/// by; the shader only knows the `-DTILE_*` defines `build/shaders/gemm.rs` hands each build. A
+/// drift would dispatch the wrong grid (rows never written) or admit shapes the tile cannot
+/// stage.
+#[test]
+fn i8cm_kq_tiles_match_build() {
+    let build = include_str!("../../build/shaders/gemm.rs");
+    for (dtype, fmt) in [
+        (infr_core::DType::Q4K, "Q4K"),
+        (infr_core::DType::Q5K, "Q5K"),
+        (infr_core::DType::Q6K, "Q6K"),
+        (infr_core::DType::Q3K, "Q3K"),
+        (infr_core::DType::Q2K, "Q2K"),
+        (infr_core::DType::Q2_0, "Q2_0"),
+        (infr_core::DType::Pq2_0, "Q2_0"),
+        (infr_core::DType::Q8_0, "Q8_0"),
+        (infr_core::DType::Q4_0, "Q4_0"),
+        (infr_core::DType::Q4_1, "Q4_1"),
+        (infr_core::DType::Iq4Nl, "IQ4_NL"),
+        (infr_core::DType::Iq4Xs, "IQ4_XS"),
+    ] {
+        for tile in [I8cmTile::L, I8cmTile::M] {
+            let (name, _) = native_gemm_i8cm_kq_spv(dtype, tile, I8cmLayout::Rdna3Interleaved)
+                .expect("i8cm build");
+            // The gfx12 build is the same entry with `-DI8CM_GFX12` added (build/main.rs's twin
+            // expansion), so it shares these defines.
+            let (gfx12, _) = native_gemm_i8cm_kq_spv(dtype, tile, I8cmLayout::Gfx12Blocked)
+                .expect("i8cm gfx12 build");
+            assert_eq!(gfx12, format!("{name}_gfx12"));
+            let at = build
+                .find(&format!("\"{name}\""))
+                .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));
+            let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+            for want in [
+                format!("\"-DFMT_{fmt}\""),
+                format!("\"-DTILE_BT={}u\"", tile.tokens()),
+                format!("\"-DTILE_BW={}u\"", tile.rows()),
+                format!("\"-DTILE_BKS={}u\"", tile.k_blocks()),
+            ] {
+                assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+            }
+        }
+    }
+}
+
+/// Each int8 coopmat GEMM has a distinct build per accumulator layout, under its own kernel
+/// name: a gfx12 lookup that fell back to the RDNA3 SPIR-V (a define that never reached the
+/// shader, a twin wired to the wrong file) would read the wrong rows on RDNA4.
+#[test]
+fn i8cm_layout_builds_are_distinct() {
+    use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
+    let (r, g) = (I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked);
+    let mut pairs = vec![
+        (native_gemm_i8cm_q8_0_spv(r), native_gemm_i8cm_q8_0_spv(g)),
+        (
+            native_gemm_i8cm_q8_0_streamed_spv(r),
+            native_gemm_i8cm_q8_0_streamed_spv(g),
+        ),
+        (
+            native_gemm_i8cm_q8_0_rowscale_spv(r),
+            native_gemm_i8cm_q8_0_rowscale_spv(g),
+        ),
+    ];
+    for dt in [
+        Q4K, Q5K, Q6K, Q3K, Q2K, Q2_0, Pq2_0, Q8_0, Q4_0, Q4_1, Iq4Nl, Iq4Xs,
+    ] {
+        for tile in [I8cmTile::L, I8cmTile::M] {
+            pairs.push((
+                native_gemm_i8cm_kq_spv(dt, tile, r).expect("build"),
+                native_gemm_i8cm_kq_spv(dt, tile, g).expect("build"),
+            ));
+        }
+    }
+    for ((rn, rs), (gn, gs)) in pairs {
+        assert_ne!(rn, gn, "one kernel cache name for both layouts");
+        assert!(gn.contains("_gfx12"), "{gn}");
+        assert_ne!(rs, gs, "{rn} and {gn} are the same SPIR-V");
+    }
+}
+
+/// [`dp4a_kq_lo_shared_bytes`] is what decides whether a device can take a two-code dp4a
+/// K-quant GEMM; kq_stage.glsl declares the arrays. Its row pitch, its shared declarations
+/// (and the GEMM's own: none), and the `-DACT_LO` builds' tile must be the ones the Rust side
+/// counts.
+#[test]
+fn dp4a_kq_lo_shared_matches_shader() {
+    let stage = include_str!("../../shaders/kq_stage.glsl");
+    let decls = [
+        "const uint QP = BK_STEP * 8u + 4u;",
+        "shared uint As[BT * QP];",
+        "shared uint Bs[BW * QP];",
+        "shared float Ad[BK_STEP * BT];",
+        "shared float Bd[BK_STEP * KSCALES * BW];",
+        "shared float Asum[BK_STEP * KSCALES * BT];",
+        "shared float Bmin[BK_STEP * KSCALES * BW];",
+        "shared uint As2[BT * QP];",
+        "shared float Asum2[BK_STEP * BT];",
+    ];
+    for want in decls {
+        assert!(stage.contains(want), "kq_stage.glsl lacks `{want}`");
+    }
+    let shared = |src: &str| {
+        src.lines()
+            .filter(|l| l.trim_start().starts_with("shared "))
+            .count()
+    };
+    assert_eq!(
+        shared(stage),
+        decls.len() - 1,
+        "kq_stage.glsl declares other shared memory"
+    );
+    assert_eq!(
+        shared(include_str!("../../shaders/native_gemm_dp4a_kq.comp")),
+        0,
+        "native_gemm_dp4a_kq.comp declares shared memory of its own"
+    );
+    // The Rust count, word by word, at the tile every build uses: Q6_K has two weight scales
+    // per block and no sums or mins.
+    let t = DP4A_KQ_TILE;
+    let qp = t.k_blocks * 8 + 4;
+    let common = 2 * t.tokens * qp + t.rows * qp + t.k_blocks * t.tokens;
+    assert_eq!(
+        dp4a_kq_lo_shared_bytes(infr_core::DType::Q6K),
+        4 * (common + 2 * t.k_blocks * t.rows)
+    );
+    for dt in [infr_core::DType::Q4K, infr_core::DType::Q5K] {
+        assert_eq!(
+            dp4a_kq_lo_shared_bytes(dt),
+            4 * (common + t.k_blocks * t.rows + 2 * t.k_blocks * t.tokens + t.k_blocks * t.rows)
+        );
+    }
+}
+
+/// [`mmq_wide_shared_bytes`] is what decides whether a device can take `native_gemm_mmq_wide`;
+/// verify its array list, sizes, and that every build stays strictly under 32 KB (the common
+/// desktop/mobile floor; `mmq_wide_ok` gates smaller devices against
+/// `maxComputeSharedMemorySize` at runtime).
+#[test]
+fn mmq_wide_shared_matches_shader() {
+    let src = include_str!("../../shaders/native_gemm_mmq_wide.comp");
+    let decls = [
+        "shared uvec4 As4[BM * (BK_BLKS * 2u)];",
+        "shared uvec4 As2_4[BM * (BK_BLKS * 2u)];",
+        "shared uint Bs[16u * BN];",
+        "shared float Ad[BK_BLKS * BM];",
+        "shared float Asum[BK_BLKS * BM];",
+        "shared float Alo[BK_BLKS * BM];",
+        "shared float Bdl[BK_BLKS * BN];",
+        "shared float Bmm[BK_BLKS * BN];",
+        "shared float Bdl[BK_BLKS * 2u * BN];",
+    ];
+    for want in decls {
+        assert!(
+            src.contains(want),
+            "native_gemm_mmq_wide.comp lacks `{want}`"
+        );
+    }
+    // `Bdl[BK_BLKS * BN]` appears in both FMT_Q4K and the Q5_0/Q8_0/Q2_0 `#else` arm.
+    let shared_lines = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("shared "))
+        .count();
+    assert_eq!(
+        shared_lines,
+        decls.len() + 1,
+        "native_gemm_mmq_wide.comp declares unexpected shared memory"
+    );
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q6K, Q8_0};
+    for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0, Pq2_0] {
+        assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, false), 0);
+        for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
+            for lo in [false, true] {
+                assert!(native_gemm_mmq_wide_spv(dt, tile, lo).is_some());
+                let bytes = mmq_wide_shared_bytes(dt, tile, lo);
+                assert!(
+                    bytes > 0 && bytes < 32 * 1024,
+                    "{dt:?} {tile:?} lo={lo}: {bytes} B exceeds 32 KB"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x64, false),
+        15_360
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x64, true),
+        24_576
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x128, false),
+        20_480
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x128, true),
+        29_696
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, false),
+        14_336
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, true),
+        22_528
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, false),
+        19_456
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, true),
+        27_648
+    );
+    for dt in [Q5_0, Q8_0, Q2_0, Pq2_0] {
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            13_824
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            22_016
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            18_432
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            26_624
+        );
+    }
+}
+
+/// [`DP4A_KQ_TILE`] is what the recorder sizes the grid and the adapter gates shapes by; the
+/// shader only knows the `-DTILE_*` defines `build/shaders/gemm.rs` hands each build. Also
+/// holds the staging's exact-division requirement (kq_stage.glsl: every thread moves the same
+/// number of activation halves and weight quarters per step).
+#[test]
+fn dp4a_kq_tile_matches_build() {
+    let build = include_str!("../../build/shaders/gemm.rs");
+    let t = DP4A_KQ_TILE;
+    let threads = (t.tokens / t.thread_tokens) * (t.rows / t.thread_rows);
+    assert_eq!(threads * t.thread_tokens * t.thread_rows, t.tokens * t.rows);
+    assert_eq!((t.tokens * t.k_blocks * 2) % threads, 0);
+    assert_eq!((t.rows * t.k_blocks * 4) % threads, 0);
+    for (dtype, fmt) in [
+        (infr_core::DType::Q4K, "Q4K"),
+        (infr_core::DType::Q5K, "Q5K"),
+        (infr_core::DType::Q6K, "Q6K"),
+    ] {
+        let (plain, _) = native_gemm_dp4a_kq_spv(dtype).expect("dp4a build");
+        let (lo, _) = native_gemm_dp4a_kq_lo_spv(dtype).expect("dp4a two-code build");
+        for name in [plain, lo] {
+            let at = build
+                .find(&format!("\"{name}\""))
+                .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));
+            let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+            if name == lo {
+                assert!(
+                    entry.contains("\"-DACT_LO\""),
+                    "{name}: {entry} lacks -DACT_LO"
+                );
+            }
+            for want in [
+                format!("\"-DFMT_{fmt}\""),
+                format!("\"-DTILE_BT={}u\"", t.tokens),
+                format!("\"-DTILE_BW={}u\"", t.rows),
+                format!("\"-DTILE_BKS={}u\"", t.k_blocks),
+                format!("\"-DTILE_TT={}u\"", t.thread_tokens),
+                format!("\"-DTILE_TW={}u\"", t.thread_rows),
+            ] {
+                assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+            }
+        }
+    }
+}
+
+/// [`native_gemm_kq_fma_shared_bytes`] is what decides whether a device can take the fp32
+/// K-quant prefill GEMM at a tile width; the shader declares the arrays. Its tile constants,
+/// its shared declarations (and no others), and the `-DBN` of each build must be the ones the
+/// Rust side counts.
+#[test]
+fn kq_fma_shared_matches_shader() {
+    let src = include_str!("../../shaders/native_gemm_kq_fma.comp");
+    for want in [
+        format!("const uint BM = {KQ_FMA_BM}u;"),
+        format!("const uint BK = {KQ_FMA_BK}u;"),
+        "shared vec4 As[BK][BM / 4u];".to_string(),
+        "shared vec4 Ws[BK][uint(BN) / 4u];".to_string(),
+    ] {
+        assert!(
+            src.contains(&want),
+            "native_gemm_kq_fma.comp lacks `{want}`"
+        );
+    }
+    let shared = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("shared "))
+        .count();
+    assert_eq!(
+        shared, 2,
+        "native_gemm_kq_fma.comp declares other shared memory"
+    );
+    let build = include_str!("../../build/shaders/gemm.rs");
+    for dtype in [
+        infr_core::DType::Q4_0,
+        infr_core::DType::Q4K,
+        infr_core::DType::Q6K,
+    ] {
+        for bn in KQ_FMA_BN {
+            let (name, _) = native_gemm_kq_fma_spv(dtype, bn).expect("kq_fma build");
+            let at = build
+                .find(&format!("\"{name}\""))
+                .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));
+            let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+            let want = format!("\"-DBN={bn}\"");
+            assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+        }
+    }
+}
+
+/// B7 slice 3a — the decode specialization's reduction must be a PLAIN subgroup reduce, never
+/// a clustered one. `attn_partial_dsplit.comp` (the width probe) spells the same width-32
+/// reduction as `subgroupClusteredAdd(., 32)`, and glslang emits `ClusteredReduce` for it;
+/// ACO then builds a different reduction tree and the output drifts ~1e-6 from
+/// `attn_partial`'s — enough to need every `gpu_seam_matches_cpu*` golden re-blessed.
+/// `attn_decode.comp` must stay on `subgroupAdd` so the bits match exactly.
+///
+/// Checked in the SPIR-V rather than trusted from the source, because the two spellings are a
+/// one-word edit apart and nothing else would notice: `OpGroupNonUniformFAdd` (opcode 350)
+/// carries its Operation right after the scope <id> — 0 = Reduce, 3 = ClusteredReduce.
+#[test]
+fn attn_decode_reduction_is_not_clustered() {
+    const OP_GROUP_NON_UNIFORM_FADD: u16 = 350;
+    const REDUCE: u32 = 0;
+    const CLUSTERED_REDUCE: u32 = 3;
+    // A SPIR-V module is a 5-word header then a stream of instructions; word 0 of each is
+    // (wordcount << 16) | opcode.
+    fn reduce_ops(spv: &[u32]) -> Vec<u32> {
+        let mut ops = Vec::new();
+        let mut i = 5usize;
+        while i < spv.len() {
+            let wc = (spv[i] >> 16) as usize;
+            assert!(
+                wc > 0 && i + wc <= spv.len(),
+                "malformed SPIR-V at word {i}"
+            );
+            if (spv[i] & 0xffff) as u16 == OP_GROUP_NON_UNIFORM_FADD {
+                // [0] opcode, [1] result type, [2] result id, [3] scope, [4] Operation
+                ops.push(spv[i + 4]);
+            }
+            i += wc;
+        }
+        ops
+    }
+    let mut family: Vec<(&'static str, &'static [u32])> = Vec::new();
+    for hd in [128usize, 256, 512] {
+        for swa in [false, true] {
+            for dynac in [false, true] {
+                family.push(attn_decode_kernel(hd, swa, dynac, 1).expect("family member"));
+            }
+        }
+    }
+    for gqa in [2, 4] {
+        for dynac in [false, true] {
+            family.push(attn_decode_kernel(128, false, dynac, gqa).expect("GQA member"));
+        }
+    }
+    assert_eq!(family.len(), 16, "the attn_decode family lost a member");
+    // The kernels being matched, so the invariant is pinned to a real reference rather
+    // than to a remembered fact about them.
+    family.push(("attn_partial_bda", attn_partial_bda_spv()));
+    family.push(("attn_partial_dynac_bda", attn_partial_dynac_bda_spv()));
+    for (name, spv) in family {
+        let ops = reduce_ops(spv);
+        assert!(
+            !ops.is_empty(),
+            "{name}: found no OpGroupNonUniformFAdd at all — this check matched nothing"
+        );
+        // Each ClusteredReduce must be the wave64.glsl twin of a plain Reduce (dead unless W64).
+        let reduces = ops.iter().filter(|&&o| o == REDUCE).count();
+        let clustered = ops.iter().filter(|&&o| o == CLUSTERED_REDUCE).count();
+        assert!(
+            reduces + clustered == ops.len() && clustered <= reduces,
+            "{name}: subgroup float add is not a plain Reduce (operations {ops:?}); \
+             3 = ClusteredReduce, which changes the reduction tree and breaks bit-identity"
+        );
+    }
+}
+
+#[test]
+fn bf16_gemv_variant_respects_caps_and_precedence() {
+    let mut caps = infr_core::backend::Capabilities::default();
+    let mut tuning = crate::tuning::Tuning::default();
+
+    // Off by default even when all caps are present.
+    caps.f16 = true;
+    caps.bf16 = true;
+    caps.bf16_dot = true;
+    caps.subgroup_rotate = true;
+    assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Default);
+
+    // gemv.subgroup_rotate alone.
+    tuning.gemv_subgroup_rotate = true;
+    assert_eq!(
+        bf16_gemv_variant(&caps, &tuning),
+        Bf16GemvVariant::SubgroupRotate
+    );
+
+    // gemv.bf16_dot takes precedence over gemv.subgroup_rotate when both are enabled.
+    tuning.gemv_bf16_dot = true;
+    assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Bf16Dot);
+
+    // Missing caps.bf16 falls back to SubgroupRotate (since sgrot is also enabled).
+    caps.bf16 = false;
+    assert_eq!(
+        bf16_gemv_variant(&caps, &tuning),
+        Bf16GemvVariant::SubgroupRotate
+    );
+
+    // Missing caps.subgroup_rotate as well falls back to Default.
+    caps.subgroup_rotate = false;
+    assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Default);
+
+    // Missing caps.f16 also gates bf16_dot off.
+    caps.bf16 = true;
+    caps.f16 = false;
+    assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Default);
+
+    // Missing caps.bf16_dot itself gates bf16_dot off even when f16 and bf16 are present.
+    caps.f16 = true;
+    caps.bf16_dot = false;
+    assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Default);
+
+    // Verify SPIR-V getters resolve each variant's compiled module name.
+    assert_eq!(
+        native_bf16_build_spv(Bf16GemvVariant::Default, false).0,
+        "native_bf16"
+    );
+    assert_eq!(
+        native_bf16_build_spv(Bf16GemvVariant::Default, true).0,
+        "native_bf16_res"
+    );
+    assert_eq!(
+        native_bf16_build_spv(Bf16GemvVariant::Bf16Dot, false).0,
+        "native_bf16_dot"
+    );
+    assert_eq!(
+        native_bf16_build_spv(Bf16GemvVariant::Bf16Dot, true).0,
+        "native_bf16_dot_res"
+    );
+    assert_eq!(
+        native_bf16_build_spv(Bf16GemvVariant::SubgroupRotate, false).0,
+        "native_bf16_sgrot"
+    );
+    assert_eq!(
+        native_bf16_build_spv(Bf16GemvVariant::SubgroupRotate, true).0,
+        "native_bf16_sgrot_res"
+    );
+    assert_eq!(
+        native_mrow_bf16_spv(Bf16GemvVariant::Default).0,
+        "native_mrow_bf16"
+    );
+    assert_eq!(
+        native_mrow_bf16_spv(Bf16GemvVariant::Bf16Dot).0,
+        "native_mrow_bf16_dot"
+    );
+    assert_eq!(
+        native_mrow_bf16_spv(Bf16GemvVariant::SubgroupRotate).0,
+        "native_mrow_bf16_sgrot"
+    );
+}
+
+#[test]
+fn f8cm_coopmat2_gate_requires_caps_and_both_tuning_flags() {
+    let mut caps = infr_core::backend::Capabilities::default();
+    let mut tuning = crate::tuning::Tuning::default();
+
+    // Off by default even when hardware reports both f8_coopmat and coopmat2.
+    caps.coopmat_f8 = Some(infr_core::backend::COOPMAT_TILE_16);
+    caps.coopmat2 = true;
+    assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+
+    // gemm_f8cm.enabled alone does not turn on coopmat2.
+    tuning.gemm_f8cm_enabled = true;
+    assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+
+    // Both tuning flags and both capabilities enable coopmat2.
+    tuning.gemm_f8cm_coopmat2 = true;
+    assert!(f8cm_coopmat2_ok(&caps, &tuning));
+
+    // Disabling gemm_f8cm.enabled disables coopmat2 even if gemm_f8cm.coopmat2 is true.
+    tuning.gemm_f8cm_enabled = false;
+    assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+    tuning.gemm_f8cm_enabled = true;
+
+    // Missing caps.coopmat2 gates off.
+    caps.coopmat2 = false;
+    assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+    caps.coopmat2 = true;
+
+    // Missing caps.f8_coopmat() gates off.
+    caps.coopmat_f8 = None;
+    assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+
+    // Verify both SPIR-V modules are embedded and non-empty.
+    assert!(!native_gemm_f8cm_cm2_q8_0_spv().is_empty());
+    assert!(!native_gemm_f8cm_cm2_q8_0_n128_spv().is_empty());
+}
+
+#[test]
+fn moe_f16_coopvec_gate_checks_caps_tuning_dtype_shape_and_alignment() {
+    use infr_core::DType;
+    let mut caps = infr_core::backend::Capabilities::default();
+    let mut tuning = crate::tuning::Tuning::default();
+    let ok = |c: &infr_core::backend::Capabilities,
+              t: &crate::tuning::Tuning,
+              dt: DType,
+              in_f: usize,
+              out_f: usize,
+              addr: u64,
+              stride: u32| moe_f16_coopvec_ok(c, t, dt, in_f, out_f, addr, stride);
+
+    // Off by default even when the device has both capabilities.
+    caps.f16 = true;
+    caps.coopvec = true;
+    caps.coopvec_f16_f32 = true;
+    assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
+
+    tuning.moe_coopvec = true;
+    assert!(ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
+    assert!(ok(&caps, &tuning, DType::F16, 32, 16, 64, 1024));
+
+    // A device with the coopvec feature but without the F16-in / F32-result combination (or
+    // without f16) never selects it.
+    caps.coopvec_f16_f32 = false;
+    assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
+    caps.coopvec = true;
+    caps.coopvec_f16_f32 = true;
+    caps.f16 = false;
+    assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
+    caps.f16 = true;
+
+    // F16 banks only.
+    assert!(!ok(&caps, &tuning, DType::Bf16, 64, 64, 0x1000, 8192));
+    assert!(!ok(&caps, &tuning, DType::Q8_0, 64, 64, 0x1000, 8192));
+
+    // Shape and alignment.
+    assert!(!ok(&caps, &tuning, DType::F16, 0, 64, 0x1000, 8192));
+    assert!(!ok(&caps, &tuning, DType::F16, 64, 0, 0x1000, 8192));
+    assert!(!ok(&caps, &tuning, DType::F16, 48, 64, 0x1000, 8192));
+    assert!(!ok(&caps, &tuning, DType::F16, 64, 24, 0x1000, 8192));
+    assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1020, 8192));
+    assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8160));
+
+    let (name, spv) = native_idm_f16_coopvec_spv();
+    assert_eq!(name, "native_idm_f16_coopvec");
+    assert!(!spv.is_empty());
+}
+
+#[test]
+fn flash_coopmat2_gate_requires_coopmat2_f16_coopmat_and_the_parameter() {
+    let mut caps = infr_core::backend::Capabilities::default();
+    let mut tuning = crate::tuning::Tuning::default();
+
+    // Off by default even on a device with both capabilities.
+    caps.coopmat2 = true;
+    caps.coopmat_f16 = Some(infr_core::backend::COOPMAT_TILE_16);
+    assert!(!flash_coopmat2_ok(&caps, &tuning));
+
+    tuning.flash_coopmat2 = true;
+    assert!(flash_coopmat2_ok(&caps, &tuning));
+
+    // A device without coopmat2 never selects it, whatever the parameter says.
+    caps.coopmat2 = false;
+    assert!(!flash_coopmat2_ok(&caps, &tuning));
+    caps.coopmat2 = true;
+
+    // Nor one without the 16x16x16 f16 tier.
+    caps.coopmat_f16 = None;
+    assert!(!flash_coopmat2_ok(&caps, &tuning));
+
+    assert!(!attn_flash_cm2_spv().is_empty());
+}
+
+/// The capabilities an `OpCapability` instruction declares in a SPIR-V module: its opcode is 17
+/// and it is two words long (SPIR-V specification, "OpCapability").
+fn spirv_capabilities(words: &[u32]) -> Vec<u32> {
+    const OP_CAPABILITY: u32 = (2 << 16) | 17;
+    // Skip the five-word header; walk instruction by instruction by each word count.
+    let mut caps = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let len = (words[i] >> 16) as usize;
+        if words[i] == OP_CAPABILITY {
+            caps.push(words[i + 1]);
+        }
+        i += len.max(1);
+    }
+    caps
+}
+
+/// Bytes of Workgroup (shared) storage a SPIR-V module declares: every `OpVariable` of storage
+/// class Workgroup, sized as its array length (an `OpConstant`) times its element's size, the
+/// element being a scalar int/float or a vector of them. Any other type is a panic, so a shader
+/// that starts declaring one fails loudly here instead of being undercounted.
+fn spirv_workgroup_bytes(words: &[u32]) -> usize {
+    use std::collections::HashMap;
+    // SPIR-V opcodes and the Workgroup storage class (spirv.h).
+    const OP_TYPE_INT: u32 = 21;
+    const OP_TYPE_FLOAT: u32 = 22;
+    const OP_TYPE_VECTOR: u32 = 23;
+    const OP_TYPE_ARRAY: u32 = 28;
+    const OP_TYPE_POINTER: u32 = 32;
+    const OP_CONSTANT: u32 = 43;
+    const OP_VARIABLE: u32 = 59;
+    const WORKGROUP: u32 = 4;
+    // Type id -> size in bytes (scalars and vectors), and the pointer / array / constant
+    // tables.
+    let mut size: HashMap<u32, usize> = HashMap::new();
+    let mut pointee: HashMap<u32, u32> = HashMap::new();
+    let mut array: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut constant: HashMap<u32, u32> = HashMap::new();
+    let mut vars = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let (op, len) = (words[i] & 0xffff, (words[i] >> 16) as usize);
+        let w = &words[i..i + len.max(1)];
+        match op {
+            OP_TYPE_INT | OP_TYPE_FLOAT => {
+                size.insert(w[1], w[2] as usize / 8);
+            }
+            OP_TYPE_VECTOR => {
+                size.insert(w[1], size[&w[2]] * w[3] as usize);
+            }
+            OP_TYPE_ARRAY => {
+                array.insert(w[1], (w[2], w[3]));
+            }
+            OP_TYPE_POINTER if w[2] == WORKGROUP => {
+                pointee.insert(w[1], w[3]);
+            }
+            OP_CONSTANT => {
+                constant.insert(w[2], w[3]);
+            }
+            // A variable's result type is its pointer type, which `pointee` resolves.
+            OP_VARIABLE if w[3] == WORKGROUP => vars.push(w[1]),
+            _ => {}
+        }
+        i += len.max(1);
+    }
+    vars.iter()
+        .map(|ptr| {
+            let ty = pointee[ptr];
+            let (elem, len) = array[&ty];
+            size[&elem] * constant[&len] as usize
+        })
+        .sum()
+}
+
+/// No coopvec build declares a capability infr never enables on the device:
+/// `ReplicatedCompositesEXT` (a `coopvecNV<..>(0.0)` constructor compiles to
+/// `OpConstantCompositeReplicateEXT`; VK_EXT_shader_replicated_composites is not enabled).
+#[test]
+fn coopvec_builds_declare_no_replicated_composites() {
+    // SPIR-V `Capability` enumerants (spirv.h).
+    const REPLICATED_COMPOSITES_EXT: u32 = 6024;
+    const COOPERATIVE_VECTOR_NV: u32 = 5394;
+    for (name, words) in [
+        native_f16_coopvec_spv(false),
+        native_f16_coopvec_spv(true),
+        native_idm_f16_coopvec_spv(),
+    ] {
+        let caps = spirv_capabilities(words);
+        // The scan sees the module's capabilities at all.
+        assert!(caps.contains(&COOPERATIVE_VECTOR_NV), "{name}: {caps:?}");
+        assert!(
+            !caps.contains(&REPLICATED_COMPOSITES_EXT),
+            "{name} declares ReplicatedCompositesEXT"
+        );
+    }
+}
+
+#[test]
+fn f16_coopvec_gemv_gate_checks_caps_tuning_shape_and_alignment() {
+    let mut caps = infr_core::backend::Capabilities::default();
+    let mut tuning = crate::tuning::Tuning::default();
+
+    // Off by default even when caps and shape qualify.
+    caps.f16 = true;
+    caps.coopvec = true;
+    caps.coopvec_f16_f32 = true;
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
+
+    // Enabled with valid decode shape and 64-byte aligned address.
+    tuning.gemv_coopvec = true;
+    assert!(f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
+    assert!(f16_coopvec_gemv_ok(&caps, &tuning, 1, 32, 16, 64));
+
+    // Capability guards.
+    caps.coopvec_f16_f32 = false;
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
+    caps.coopvec = true;
+    caps.coopvec_f16_f32 = true;
+    caps.f16 = false;
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
+    caps.f16 = true;
+
+    // Shape and alignment guards fall through cleanly (in_f % 32 == 0, out_f % 16 == 0,
+    // arena_addr % 64 == 0 per VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10097).
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 2, 64, 64, 0x1000));
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 0, 64, 64, 0x1000));
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 0, 64, 0x1000));
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 0, 0x1000));
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 16, 64, 0x1000));
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 24, 64, 0x1000));
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 24, 0x1000));
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 32));
+    assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1001));
+
+    // Verify both SPIR-V modules resolve with expected names and non-empty words.
+    let (name, spv) = native_f16_coopvec_spv(false);
+    assert_eq!(name, "native_f16_coopvec");
+    assert!(!spv.is_empty());
+    let (name_res, spv_res) = native_f16_coopvec_spv(true);
+    assert_eq!(name_res, "native_f16_coopvec_res");
+    assert!(!spv_res.is_empty());
+}
+
+fn cpu(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+    let mut c = vec![0f32; m * n];
+    for i in 0..m {
+        for j in 0..n {
+            let mut s = 0f32;
+            for kk in 0..k {
+                s += a[i * k + kk] * b[kk * n + j];
+            }
+            c[i * n + j] = s;
+        }
+    }
+    c
+}
+
+fn check(got: &[f32], want: &[f32], label: &str) {
+    let mut max_rel = 0f32;
+    for (g, w) in got.iter().zip(want.iter()) {
+        max_rel = infr_testkit::nan_max(max_rel, (g - w).abs() / w.abs().max(1.0));
+    }
+    println!("{label} max_rel_err = {max_rel:.4e}");
+    assert!(max_rel < 2e-2, "{label} rel err {max_rel} too high");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU with cooperative matrix"]
+fn coopmat_gemm_tiled_matches_cpu() {
+    let be = VulkanBackend::new().unwrap();
+    if !crate::test_has_f16_coopmat(&be, "coopmat_gemm_tiled_matches_cpu") {
+        return;
+    }
+    let (m, k, n) = (128usize, 96usize, 64usize); // m,n %64, k %32
+    let a: Vec<f32> = (0..m * k).map(|i| ((i % 13) as f32 - 6.0) * 0.05).collect();
+    let b: Vec<f32> = (0..k * n).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
+    let got = be.matmul_f16(&a, &b, m, k, n).unwrap();
+    check(&got, &cpu(&a, &b, m, k, n), "tiled");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn warp_gemm_matches_cpu() {
+    let be = VulkanBackend::new().unwrap();
+    if !crate::test_has_f16_coopmat(&be, "warp_gemm_matches_cpu") {
+        return;
+    }
+    for &(m, k, n) in &[
+        (128usize, 16usize, 128usize),
+        (256, 128, 256),
+        (128, 512, 128),
+    ] {
+        let a: Vec<f32> = (0..m * k).map(|i| ((i % 13) as f32 - 6.0) * 0.05).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
+        let got = be.matmul_warp(&a, &b, m, k, n).unwrap();
+        check(&got, &cpu(&a, &b, m, k, n), "warp");
+    }
+}
+
+#[test]
+#[ignore = "benchmark, requires GPU"]
+fn coopmat_gemm_bench() {
+    let be = VulkanBackend::new().unwrap();
+    if !crate::test_has_f16_coopmat(&be, "coopmat_gemm_bench") {
+        return;
+    }
+    for s in [1024usize, 2048, 4096] {
+        let dt = be.bench_tiled_gemm(s, s, s, 20);
+        let flops = 2.0 * (s as f64).powi(3);
+        println!(
+            "tiled coopmat GEMM {s}^3: {:.3} ms, {:.0} GFLOP/s",
+            dt * 1e3,
+            flops / dt / 1e9
+        );
+    }
+    // Attention shapes (per head, 32k ctx): QK=[512,128]·[128,32768], PV=[512,32768]·[32768,128]
+    for &(m, k, n, label) in &[
+        (512usize, 128usize, 32768usize, "QK m512 k128 n32k"),
+        (512, 32768, 128, "PV m512 k32k n128"),
+    ] {
+        let dt = be.bench_tiled_gemm(m, k, n, 20);
+        let flops = 2.0 * m as f64 * k as f64 * n as f64;
+        println!(
+            "tiled coopmat GEMM {label}: {:.3} ms, {:.0} GFLOP/s",
+            dt * 1e3,
+            flops / dt / 1e9
+        );
+    }
+    // mul_mm-style warp-tiled GEMM at the same shapes (m,n %128, k %16)
+    for &(m, k, n, label) in &[
+        (2048usize, 2048usize, 2048usize, "warp 2048^3"),
+        (512, 128, 32768, "warp QK m512 k128 n32k"),
+        (512, 32768, 128, "warp PV m512 k32k n128"),
+    ] {
+        let dt = be.bench_warp_gemm(m, k, n, 20);
+        let flops = 2.0 * m as f64 * k as f64 * n as f64;
+        println!(
+            "{label}: {:.3} ms, {:.0} GFLOP/s",
+            dt * 1e3,
+            flops / dt / 1e9
+        );
+    }
+}

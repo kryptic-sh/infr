@@ -1,0 +1,736 @@
+//! The attention kernels: flash, the no-combine prefill, MLA, the rows-batched and decode
+//! partials, and what chooses among them.
+
+use super::*;
+use crate::tuning::ladder::{Ladder, Schedule};
+
+/// SPIR-V for the non-coopmat shared-memory fma flash-attention prefill (the "nc_fa" tier, see
+/// `attn_nc_fa.comp`): fused QK^T → online softmax → PV for devices without a usable f16 coopmat
+/// (adapter/lower/attention.rs `nc_fa_ok`). One build per head-dim ceiling, each in two P·V loop
+/// shapes: `pv_unroll8` (`attn_nc_fa.pv_unroll8`) takes the loop unrolled `PV_UNROLL` keys at a
+/// time, else the `-DPV_FULL_UNROLL` twin whose plain loop the driver may unroll whole. `gqa_heads`
+/// is the heads of one kv group a workgroup takes (`attn_nc_fa.gqa_heads`, already narrowed by
+/// [`attn_gqa_heads`]): 1 is the one-head build, 2 and 4 the `-DGQA_G` `_g2`/`_g4` twins. `rows` is
+/// the row tile (`attn_nc_fa.rows`, already narrowed by [`attn_nc_fa_rows`]): 64 takes the
+/// `-DROWS64` `_r64` twin of a GQA build of hd <= 256, which only exists there. Returns the
+/// smallest head build that fits `hd` as `(kernel_cache_name, spv, BM row tile)`, where a workgroup
+/// covers BM / `gqa_heads` query rows of each of its heads; `None` for hd > 512, a `gqa_heads`
+/// other than 1, 2 or 4, or a `rows` of 64 without such a build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_nc_fa_spv(
+    hd: usize,
+    pv_unroll8: bool,
+    gqa_heads: usize,
+    rows: usize,
+) -> Option<(&'static str, &'static [u32], usize)> {
+    macro_rules! spv {
+        ($name:literal, $bm:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice(), $bm)
+        }};
+    }
+    Some(match (hd, pv_unroll8, gqa_heads, rows) {
+        (..=128, true, 2, 64) => spv!("attn_nc_fa_hd128_g2_r64", 64),
+        (..=128, false, 2, 64) => spv!("attn_nc_fa_hd128_pvfull_g2_r64", 64),
+        (..=256, true, 2, 64) => spv!("attn_nc_fa_hd256_g2_r64", 64),
+        (..=256, false, 2, 64) => spv!("attn_nc_fa_hd256_pvfull_g2_r64", 64),
+        (..=128, true, 4, 64) => spv!("attn_nc_fa_hd128_g4_r64", 64),
+        (..=128, false, 4, 64) => spv!("attn_nc_fa_hd128_pvfull_g4_r64", 64),
+        (..=256, true, 4, 64) => spv!("attn_nc_fa_hd256_g4_r64", 64),
+        (..=256, false, 4, 64) => spv!("attn_nc_fa_hd256_pvfull_g4_r64", 64),
+        (_, _, _, 64) => return None,
+        (..=128, true, 1, _) => spv!("attn_nc_fa_hd128", 32),
+        (..=128, false, 1, _) => spv!("attn_nc_fa_hd128_pvfull", 32),
+        (..=256, true, 1, _) => spv!("attn_nc_fa_hd256", 32),
+        (..=256, false, 1, _) => spv!("attn_nc_fa_hd256_pvfull", 32),
+        (..=512, true, 1, _) => spv!("attn_nc_fa_hd512", 16),
+        (..=512, false, 1, _) => spv!("attn_nc_fa_hd512_pvfull", 16),
+        (..=128, true, 2, _) => spv!("attn_nc_fa_hd128_g2", 32),
+        (..=128, false, 2, _) => spv!("attn_nc_fa_hd128_pvfull_g2", 32),
+        (..=256, true, 2, _) => spv!("attn_nc_fa_hd256_g2", 32),
+        (..=256, false, 2, _) => spv!("attn_nc_fa_hd256_pvfull_g2", 32),
+        (..=512, true, 2, _) => spv!("attn_nc_fa_hd512_g2", 16),
+        (..=512, false, 2, _) => spv!("attn_nc_fa_hd512_pvfull_g2", 16),
+        (..=128, true, 4, _) => spv!("attn_nc_fa_hd128_g4", 32),
+        (..=128, false, 4, _) => spv!("attn_nc_fa_hd128_pvfull_g4", 32),
+        (..=256, true, 4, _) => spv!("attn_nc_fa_hd256_g4", 32),
+        (..=256, false, 4, _) => spv!("attn_nc_fa_hd256_pvfull_g4", 32),
+        (..=512, true, 4, _) => spv!("attn_nc_fa_hd512_g4", 16),
+        (..=512, false, 4, _) => spv!("attn_nc_fa_hd512_pvfull_g4", 16),
+        _ => return None,
+    })
+}
+/// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile and head-dim ceiling
+/// `hd_max`: the query tile (`Qs`: the whole tile where the shader defines `Q_ONCE`, else a chunk
+/// of it), the f16 K/V block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`)
+/// and the per-row state (`mrow`, `lrow`, `corr`).
+/// `nc_fa_rows64_shared_matches_shader` reads the declarations back out of the shader.
+pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
+    const BN: usize = 64;
+    const UVEC2: usize = 2 * std::mem::size_of::<u32>(); // 4 f16 values
+    const QP4: usize = 32 / 4 + 1; // `QP4` of attn_nc_fa.comp: KC / 4 + 1
+    const VP4: usize = 64 / 4; // `VP4`: VC / 4
+    const SP: usize = BN + 4; // `SP`
+
+    // `Q_ONCE`, and so `QS_PITCH`, of attn_nc_fa.comp.
+    let qs = if hd_max == 128 || hd_max == 512 {
+        hd_max / 4
+    } else {
+        QP4
+    };
+    // `BM_ONE`, and `SM_T`: THREADS / BM_ONE.
+    let sm_t = 256 / if hd_max > 256 { 16 } else { 32 };
+    (bm * qs + BN * VP4) * UVEC2 + (bm * SP + 2 * bm * sm_t + 3 * bm) * std::mem::size_of::<f32>()
+}
+
+/// Shared memory, in bytes, of the largest `-DROWS64` `attn_nc_fa` build (hd<=128 and hd<=256, the
+/// only head dims it is built for). A device whose `maxComputeSharedMemorySize` is below it cannot
+/// build them.
+pub(crate) const NC_FA_ROWS64_SHARED_BYTES: u32 = {
+    let (a, b) = (nc_fa_shared_bytes(64, 128), nc_fa_shared_bytes(64, 256));
+    (if a > b { a } else { b }) as u32
+};
+
+/// The row tile (`attn_nc_fa.rows`) a layer takes when the parameter asks for `want`: 64 only for
+/// a GQA tile (`gqa_heads` after [`attn_gqa_heads`] is 2 or 4) of head dim at most 256 on a device
+/// whose `max_shared` covers [`NC_FA_ROWS64_SHARED_BYTES`], else 32. A one-head 64-row tile would
+/// span two one-head tiles' window bases, and the hd=512 build keeps its 16-row tile.
+pub(crate) fn attn_nc_fa_rows(want: usize, gqa_heads: usize, hd: usize, max_shared: u32) -> usize {
+    if want >= 64 && gqa_heads >= 2 && hd <= 256 && max_shared >= NC_FA_ROWS64_SHARED_BYTES {
+        64
+    } else {
+        32
+    }
+}
+/// The query heads an attention workgroup shares (`attn_nc_fa.gqa_heads` for [`attn_nc_fa_spv`],
+/// `attn_split.decode_gqa_heads` for [`attn_decode_kernel`]) for a layer of `nh` query heads over
+/// `nkv` kv heads when the parameter asks for `want`: the largest of 4, 2 and 1 that is at most
+/// `want` and divides the heads per kv head, so a workgroup's heads always read one kv head. MHA
+/// (`nh == nkv`) and an odd heads-per-kv count take 1.
+pub(crate) fn attn_gqa_heads(want: usize, nh: usize, nkv: usize) -> usize {
+    let hpk = nh.checked_div(nkv).unwrap_or(1).max(1);
+    [4, 2]
+        .into_iter()
+        .find(|&g| g <= want && hpk.is_multiple_of(g))
+        .unwrap_or(1)
+}
+
+// Levers 2 & 5 (kv-decode-perf-levers): shmem-staged coopMatLoad prefill variants (opt-in).
+const ATTN_FLASH_PARTIAL_STAGE_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_partial_stage.spv"));
+const ATTN_FLASH_PARTIAL_STAGE_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_partial_stage_bm32.spv"
+));
+const ATTN_FLASH_PARTIAL_DEQ_Q4_0_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_partial_deq_q4_0.spv"));
+const ATTN_FLASH_PARTIAL_DEQ_Q4_0_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_partial_deq_q4_0_bm32.spv"
+));
+const ATTN_FLASH_PARTIAL_DEQ_Q4_1_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_partial_deq_q4_1.spv"));
+const ATTN_FLASH_PARTIAL_DEQ_Q4_1_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_partial_deq_q4_1_bm32.spv"
+));
+const ATTN_FLASH_PARTIAL_DEQ_Q5_0_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_partial_deq_q5_0.spv"));
+const ATTN_FLASH_PARTIAL_DEQ_Q5_0_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_partial_deq_q5_0_bm32.spv"
+));
+const ATTN_FLASH_PARTIAL_DEQ_Q5_1_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_partial_deq_q5_1.spv"));
+const ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_partial_deq_q5_1_bm32.spv"
+));
+// Plan 27 S1: loop-carried O, rescale through a per-subgroup scratch (no Os slab).
+const ATTN_FLASH_OWN_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own.spv"));
+const ATTN_FLASH_OWN_BM32_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm32.spv"));
+const ATTN_FLASH_OWN_BM16_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm16.spv"));
+// Plan 27 S5: the GQA fold (a tile row is a (token, query head) pair) over the accumulator-O
+// build; off by default behind `attn_flash.gqa_fold`.
+const ATTN_FLASH_OWN_FOLD_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_fold.spv"));
+const ATTN_FLASH_OWN_FOLD_BM32_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_fold_bm32.spv"));
+const ATTN_FLASH_OWN_FOLD_BM16_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_fold_bm16.spv"));
+// Lever 2 on the warp kernel: dequant-in-flash builds that keep the register-tiled warp path.
+const ATTN_FLASH_WARP_DEQ_Q4_0_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp_deq_q4_0.spv"));
+const ATTN_FLASH_WARP_DEQ_Q4_0_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_warp_deq_q4_0_bm32.spv"
+));
+const ATTN_FLASH_WARP_DEQ_Q4_1_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp_deq_q4_1.spv"));
+const ATTN_FLASH_WARP_DEQ_Q4_1_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_warp_deq_q4_1_bm32.spv"
+));
+const ATTN_FLASH_WARP_DEQ_Q5_0_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp_deq_q5_0.spv"));
+const ATTN_FLASH_WARP_DEQ_Q5_0_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_warp_deq_q5_0_bm32.spv"
+));
+const ATTN_FLASH_WARP_DEQ_Q5_1_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp_deq_q5_1.spv"));
+const ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_warp_deq_q5_1_bm32.spv"
+));
+static ATTN_FLASH_PARTIAL_STAGE_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_STAGE_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q4_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q4_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q4_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q4_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q5_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q5_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q5_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_FOLD_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_FOLD_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_FOLD_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q4_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q4_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q4_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q4_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q5_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q5_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q5_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+/// Lever 5 (`attn_flash.stage`): f16-staged coopMatLoad build of the flash partial. Stages the K/V
+/// tile into a 32-wide `KVstg` shmem slab (reused K→V) and `coopMatLoad`s from shmem. `bm32` picks
+/// the small-tile twin.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_flash_partial_stage_spv(bm32: bool) -> (&'static str, &'static [u32]) {
+    if bm32 {
+        (
+            "attn_flash_partial_stage_bm32",
+            ATTN_FLASH_PARTIAL_STAGE_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_STAGE_BM32_SPV_BYTES)),
+        )
+    } else {
+        (
+            "attn_flash_partial_stage",
+            ATTN_FLASH_PARTIAL_STAGE_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_STAGE_SPV_BYTES)),
+        )
+    }
+}
+/// Lever 2 (`attn_flash.dequant`): dequant-in-flash build for a quantized KV cache — decodes the
+/// GGUF block cache to f16 in the stage (native_decode `dqblk`), skipping the dequant_kv_f16
+/// prepass. `None` for a format without a build. `bm32` picks the small-tile twin.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_flash_partial_deq_spv(
+    dt: infr_core::DType,
+    bm32: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
+    let (name, spv): (&'static str, &'static [u32]) = match (dt, bm32) {
+        (Q4_0, false) => (
+            "attn_flash_partial_deq_q4_0",
+            ATTN_FLASH_PARTIAL_DEQ_Q4_0_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q4_0_SPV_BYTES)),
+        ),
+        (Q4_0, true) => (
+            "attn_flash_partial_deq_q4_0_bm32",
+            ATTN_FLASH_PARTIAL_DEQ_Q4_0_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q4_0_BM32_SPV_BYTES)),
+        ),
+        (Q4_1, false) => (
+            "attn_flash_partial_deq_q4_1",
+            ATTN_FLASH_PARTIAL_DEQ_Q4_1_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q4_1_SPV_BYTES)),
+        ),
+        (Q4_1, true) => (
+            "attn_flash_partial_deq_q4_1_bm32",
+            ATTN_FLASH_PARTIAL_DEQ_Q4_1_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q4_1_BM32_SPV_BYTES)),
+        ),
+        (Q5_0, false) => (
+            "attn_flash_partial_deq_q5_0",
+            ATTN_FLASH_PARTIAL_DEQ_Q5_0_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q5_0_SPV_BYTES)),
+        ),
+        (Q5_0, true) => (
+            "attn_flash_partial_deq_q5_0_bm32",
+            ATTN_FLASH_PARTIAL_DEQ_Q5_0_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q5_0_BM32_SPV_BYTES)),
+        ),
+        (Q5_1, false) => (
+            "attn_flash_partial_deq_q5_1",
+            ATTN_FLASH_PARTIAL_DEQ_Q5_1_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q5_1_SPV_BYTES)),
+        ),
+        (Q5_1, true) => (
+            "attn_flash_partial_deq_q5_1_bm32",
+            ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV_BYTES)),
+        ),
+        _ => return None,
+    };
+    Some((name, spv))
+}
+/// Plan 27 S1: the warp flash partial with O in loop-carried accumulators (`attn_flash.row_own`).
+/// Same arithmetic and split boundaries as [`attn_flash_warp_spv`], so the output is
+/// bit-identical; it holds no `Os` slab. `bm` picks the 16-, 32- or 64-row build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
+    let (name, spv): (&'static str, &'static [u32]) = match bm {
+        16 => (
+            "attn_flash_own_bm16",
+            ATTN_FLASH_OWN_BM16_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_BM16_SPV_BYTES)),
+        ),
+        32 => (
+            "attn_flash_own_bm32",
+            ATTN_FLASH_OWN_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_BM32_SPV_BYTES)),
+        ),
+        _ => (
+            "attn_flash_own",
+            ATTN_FLASH_OWN_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_SPV_BYTES)),
+        ),
+    };
+    (name, spv)
+}
+/// Plan 27 S5: the GQA-folded flash prefill (a tile row is a (token, query head) pair), selected
+/// by `attn_flash.gqa_fold`. Same kernel and split layout as [`attn_flash_own_spv`]; `bm` picks
+/// the 16-, 32- or 64-row build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32]) {
+    let (name, spv): (&'static str, &'static [u32]) = match bm {
+        16 => (
+            "attn_flash_own_fold_bm16",
+            ATTN_FLASH_OWN_FOLD_BM16_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_OWN_FOLD_BM16_SPV_BYTES)),
+        ),
+        32 => (
+            "attn_flash_own_fold_bm32",
+            ATTN_FLASH_OWN_FOLD_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_OWN_FOLD_BM32_SPV_BYTES)),
+        ),
+        _ => (
+            "attn_flash_own_fold",
+            ATTN_FLASH_OWN_FOLD_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_FOLD_SPV_BYTES)),
+        ),
+    };
+    (name, spv)
+}
+/// The `attn_flash.fresh_acc` twin of the flash prefill build `plain`: its name and SPIR-V
+/// (`-DFRESH_ACC`: each KV block's P.V sums in a zeroed accumulator tile added into the running O
+/// in f32), or `None` for a build without one (the staged and dequant-in-flash builds, the
+/// non-warp partials and the hd-general `attn_flash`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_flash_fresh_acc_spv(plain: &str) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! twin {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                $name,
+                S.get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice(),
+            )
+        }};
+    }
+    Some(match plain {
+        "attn_flash_sg" => twin!("attn_flash_sg_fa"),
+        "attn_flash_own" => twin!("attn_flash_own_fa"),
+        "attn_flash_own_bm32" => twin!("attn_flash_own_bm32_fa"),
+        "attn_flash_own_bm16" => twin!("attn_flash_own_bm16_fa"),
+        "attn_flash_own_fold" => twin!("attn_flash_own_fold_fa"),
+        "attn_flash_own_fold_bm32" => twin!("attn_flash_own_fold_bm32_fa"),
+        "attn_flash_own_fold_bm16" => twin!("attn_flash_own_fold_bm16_fa"),
+        "attn_flash_warp" => twin!("attn_flash_warp_fa"),
+        "attn_flash_warp_bm32" => twin!("attn_flash_warp_bm32_fa"),
+        "attn_flash_warp_bda" => twin!("attn_flash_warp_bda_fa"),
+        "attn_flash_warp_bm32_bda" => twin!("attn_flash_warp_bm32_bda_fa"),
+        _ => return None,
+    })
+}
+/// Whether the opt-in `VK_NV_cooperative_matrix2` flash partial (`attn_flash_cm2`) may dispatch:
+/// `attn_flash.coopmat2` on a device that passed the coopmat2 gate and has the 16x16x16 f16
+/// cooperative-matrix tier the flash prefill runs on.
+pub(crate) fn flash_coopmat2_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+) -> bool {
+    caps.coopmat2 && caps.f16_coopmat() && tuning.flash_coopmat2
+}
+/// Lever 2 on the WARP kernel (`attn_flash.dequant`): dequant-in-flash build that KEEPS the fast
+/// register-tiled warp path — decodes the quantized GGUF block cache (Q4_0/Q4_1/Q5_0/Q5_1) to f16
+/// in the QK/PV stage (native_decode `dqblk`), skipping the dequant_kv_f16 prepass without dropping
+/// to the ~2x-slower `attn_flash_partial`. `None` for a format without a build. `bm32` picks the
+/// small-tile twin (small-m deep-kv split tiles / `attn_flash.force_bm32` coverage).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_flash_warp_deq_spv(
+    dt: infr_core::DType,
+    bm32: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
+    let (name, spv): (&'static str, &'static [u32]) = match (dt, bm32) {
+        (Q4_0, false) => (
+            "attn_flash_warp_deq_q4_0",
+            ATTN_FLASH_WARP_DEQ_Q4_0_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q4_0_SPV_BYTES)),
+        ),
+        (Q4_0, true) => (
+            "attn_flash_warp_deq_q4_0_bm32",
+            ATTN_FLASH_WARP_DEQ_Q4_0_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q4_0_BM32_SPV_BYTES)),
+        ),
+        (Q4_1, false) => (
+            "attn_flash_warp_deq_q4_1",
+            ATTN_FLASH_WARP_DEQ_Q4_1_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q4_1_SPV_BYTES)),
+        ),
+        (Q4_1, true) => (
+            "attn_flash_warp_deq_q4_1_bm32",
+            ATTN_FLASH_WARP_DEQ_Q4_1_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q4_1_BM32_SPV_BYTES)),
+        ),
+        (Q5_0, false) => (
+            "attn_flash_warp_deq_q5_0",
+            ATTN_FLASH_WARP_DEQ_Q5_0_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q5_0_SPV_BYTES)),
+        ),
+        (Q5_0, true) => (
+            "attn_flash_warp_deq_q5_0_bm32",
+            ATTN_FLASH_WARP_DEQ_Q5_0_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q5_0_BM32_SPV_BYTES)),
+        ),
+        (Q5_1, false) => (
+            "attn_flash_warp_deq_q5_1",
+            ATTN_FLASH_WARP_DEQ_Q5_1_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q5_1_SPV_BYTES)),
+        ),
+        (Q5_1, true) => (
+            "attn_flash_warp_deq_q5_1_bm32",
+            ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV_BYTES)),
+        ),
+        _ => return None,
+    };
+    Some((name, spv))
+}
+/// The subgroup width `mla.comp`'s `-DMLA_SG` builds are compiled against and the pipeline pins.
+/// The shader's own `MLA_SG_WIDTH` define must agree — `mla_sg_width_matches_host` reads it back
+/// out of the shader text and compares, because nothing in the toolchain ties the two together and
+/// a silent disagreement would leave `sgred[]` half-summed (a wrong score, not a crash).
+pub(crate) const MLA_SG_WIDTH: u32 = 32;
+
+/// Whether `Recorder::mla` takes the subgroup single-pass tier. Two conditions, both explicit:
+///
+/// * `caps` must be able to pin `MLA_SG_WIDTH` — the tier's cross-subgroup fixup sums exactly
+///   `128 / MLA_SG_WIDTH` slots, so a workgroup split into any other number of subgroups would
+///   read uninitialized shared memory. (The backend already refuses a device that cannot pin 32,
+///   in `init.rs`; this is the check at the point of use, so the kernel does not depend on that
+///   one staying where it is.)
+/// * The tuning parameter `mla.sg_enabled` = false forces the scalar two-pass builds.
+///
+/// False on any count degrades to the plain `mla*` builds, which need no subgroup capability
+/// at all. NOT a bit-identical A/B: the tier's online softmax sums the same terms in a different
+/// order.
+pub(crate) fn mla_sg_tier(
+    t: &crate::tuning::Tuning,
+    caps: &infr_core::backend::Capabilities,
+) -> bool {
+    t.mla_sg_enabled && caps.subgroup_min <= MLA_SG_WIDTH && MLA_SG_WIDTH <= caps.subgroup_max
+}
+
+/// Name + SPIR-V for MLA attention (`mla.comp`) — DeepSeek V2/V3 absorbed-form latent attention.
+///
+/// Three independent axes, hence the eight builds. `ff` is YaRN's per-pair frequency divisor
+/// binding (`-DFREQ_FACTORS`: the internal q_pe rope DIVIDES its angle by `ff[p]`); `bias` is
+/// deepseek32's additive `[rows, kv_len]` top-k score mask (`-DKEY_BIAS`, `Op::Mla::key_bias`) —
+/// those two decide the BINDING layout. `sg` is the tier: `-DMLA_SG` is the subgroup single-pass
+/// build, which needs the pinned wave32 the scalar builds do not, so its name must differ (kernels
+/// are cached by name, and `kernel_sg` and `kernel` would otherwise collide on one entry).
+///
+/// Returned as a pair, not as eight getters, so a caller cannot pair a name with another build's
+/// SPIR-V.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! mla_build {
+        ($name:literal, $spv:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                $name,
+                S.get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $spv, ".spv")))
+                })
+                .as_slice(),
+            )
+        }};
+    }
+    match (sg, ff, bias) {
+        (false, false, false) => mla_build!("mla", "mla"),
+        (false, true, false) => mla_build!("mla_ff", "mla_ff"),
+        (false, false, true) => mla_build!("mla_bias", "mla_bias"),
+        (false, true, true) => mla_build!("mla_ff_bias", "mla_ff_bias"),
+        (true, false, false) => mla_build!("mla_sg", "mla_sg"),
+        (true, true, false) => mla_build!("mla_sg_ff", "mla_sg_ff"),
+        (true, false, true) => mla_build!("mla_sg_bias", "mla_sg_bias"),
+        (true, true, true) => mla_build!("mla_sg_ff_bias", "mla_sg_ff_bias"),
+    }
+}
+
+/// `INFR_NO_ATTN_HD=1` (`kernels.vulkan.no_attn_hd_spec`) — select the `-DNO_HD_SPEC` attn_partial
+/// variants (general loops only).
+///
+/// Takes the knob as a BORROWED config: it used to be a `std::env::var` here, deliberately
+/// un-memoized because a `OnceLock` latched whatever the first attention record saw and made the
+/// knob unsettable from a test. Reading it off the recorder's backing `Config` removes both
+/// the memo question and the `getenv`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_hd_spec_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
+    vk.no_attn_hd_spec
+}
+
+/// The rows-batched split-K pass-1 build taking `gqa_heads` query heads of one kv head per
+/// workgroup (1, 2 or 4, already narrowed by [`attn_mrows_gqa_heads`]) in the bound or the
+/// device-address (`bda`) form, for a `subgroup` of 16 or 32 lanes (`attn_mrows.subgroup`). `None`
+/// for any other `gqa_heads` or `subgroup`.
+pub(crate) fn attn_mrows_kernel(
+    gqa_heads: usize,
+    bda: bool,
+    subgroup: u32,
+) -> Option<(&'static str, &'static [u32])> {
+    Some(match (subgroup, gqa_heads, bda) {
+        (32, 1, false) => ("attn_partial_mrows_c256", attn_partial_mrows_c256_spv()),
+        (32, 1, true) => (
+            "attn_partial_mrows_c256_bda",
+            attn_partial_mrows_c256_bda_spv(),
+        ),
+        (32, 2, false) => (
+            "attn_partial_mrows_c256_g2",
+            attn_partial_mrows_c256_g2_spv(),
+        ),
+        (32, 2, true) => (
+            "attn_partial_mrows_c256_g2_bda",
+            attn_partial_mrows_c256_g2_bda_spv(),
+        ),
+        (32, 4, false) => (
+            "attn_partial_mrows_c256_g4",
+            attn_partial_mrows_c256_g4_spv(),
+        ),
+        (32, 4, true) => (
+            "attn_partial_mrows_c256_g4_bda",
+            attn_partial_mrows_c256_g4_bda_spv(),
+        ),
+        (16, 1, false) => (
+            "attn_partial_mrows_c256_sg16",
+            attn_partial_mrows_c256_sg16_spv(),
+        ),
+        (16, 1, true) => (
+            "attn_partial_mrows_c256_bda_sg16",
+            attn_partial_mrows_c256_bda_sg16_spv(),
+        ),
+        (16, 2, false) => (
+            "attn_partial_mrows_c256_g2_sg16",
+            attn_partial_mrows_c256_g2_sg16_spv(),
+        ),
+        (16, 2, true) => (
+            "attn_partial_mrows_c256_g2_bda_sg16",
+            attn_partial_mrows_c256_g2_bda_sg16_spv(),
+        ),
+        (16, 4, false) => (
+            "attn_partial_mrows_c256_g4_sg16",
+            attn_partial_mrows_c256_g4_sg16_spv(),
+        ),
+        (16, 4, true) => (
+            "attn_partial_mrows_c256_g4_bda_sg16",
+            attn_partial_mrows_c256_g4_bda_sg16_spv(),
+        ),
+        _ => return None,
+    })
+}
+
+/// Shared memory, in bytes, of the `-DSC_MAX=256u` rows-batched builds taking `gqa_heads` heads at
+/// `subgroup` lanes: per (head, row) slot the score staging (`sc`), the reduction lanes (`red`) and
+/// the V partials of every subgroup but the first (`vsh`), of which a 64-invocation workgroup has
+/// `64 / subgroup - 1`. `attn_mrows_shared_matches_shader` reads the declarations back out of the
+/// shader.
+pub(crate) const fn attn_mrows_shared_bytes(gqa_heads: usize, subgroup: u32) -> u32 {
+    const RB: usize = 4;
+    const SC: usize = crate::adapter::ATTN_MROWS_CHUNK;
+    const WG: usize = 64;
+    const F32: usize = std::mem::size_of::<f32>();
+    const VEC4: usize = 4 * F32;
+    let extra_subgroups = WG / subgroup as usize - 1;
+    (gqa_heads * RB * (SC * F32 + WG * F32 + extra_subgroups * 32 * VEC4)) as u32
+}
+
+/// The heads of one kv group a rows-batched attention workgroup takes (`attn_mrows.gqa_heads`)
+/// for a layer of `nh` heads over `nkv` kv heads: [`attn_gqa_heads`]'s narrowing, further
+/// narrowed to the largest count whose `subgroup`-lane build fits `max_shared` bytes of shared
+/// memory.
+pub(crate) fn attn_mrows_gqa_heads(
+    want: usize,
+    nh: usize,
+    nkv: usize,
+    max_shared: u32,
+    subgroup: u32,
+) -> usize {
+    let mut g = attn_gqa_heads(want, nh, nkv);
+    while g > 1 && attn_mrows_shared_bytes(g, subgroup) > max_shared {
+        g /= 2;
+    }
+    g
+}
+
+/// Threads per workgroup of every `attn_decode.comp` build (its `local_size_x`).
+pub(crate) const ATTN_DECODE_WG: u32 = 64;
+
+/// Lanes that share one key's dot product in every `attn_decode.comp` build: the whole subgroup
+/// the pass is pinned to (`requiredSubgroupSize`, which the split-K pass 1 also pins its
+/// `attn_partial` fallback to), reduced by a plain (never clustered) `subgroupAdd`.
+pub(crate) const ATTN_DECODE_DSW: u32 = 32;
+
+/// The decode-only split-K pass-1 build for `(hd, swa, dynac)` with `gqa_heads` query heads per
+/// workgroup, or `None` when no member of the family covers the shape (the caller then keeps its
+/// general `attn_partial` selection).
+///
+/// `swa` is `window > 0`: those builds carry BOTH the window mask floor and the ring-row modulo,
+/// so they are correct on a ring cache and on a full-context one. `hd` must be exactly 128, 256 or
+/// 512 — every other head dim keeps `attn_partial`'s runtime `hd4` loops. `gqa_heads` 2 and 4
+/// (the `-DGQA_G` builds, see [`attn_decode_gqa_heads`]) exist for hd 128 without a window only.
+pub(crate) fn attn_decode_kernel(
+    hd: usize,
+    swa: bool,
+    dynac: bool,
+    gqa_heads: usize,
+) -> Option<(&'static str, &'static [u32])> {
+    Some(match (hd, swa, dynac, gqa_heads) {
+        (128, false, false, 1) => ("attn_decode", attn_decode_spv()),
+        (128, false, true, 1) => ("attn_decode_dynac", attn_decode_dynac_spv()),
+        (128, false, false, 2) => ("attn_decode_g2", attn_decode_g2_spv()),
+        (128, false, true, 2) => ("attn_decode_g2_dynac", attn_decode_g2_dynac_spv()),
+        (128, false, false, 4) => ("attn_decode_g4", attn_decode_g4_spv()),
+        (128, false, true, 4) => ("attn_decode_g4_dynac", attn_decode_g4_dynac_spv()),
+        (128, true, false, 1) => ("attn_decode_swa", attn_decode_swa_spv()),
+        (128, true, true, 1) => ("attn_decode_swa_dynac", attn_decode_swa_dynac_spv()),
+        (256, false, false, 1) => ("attn_decode_hd256", attn_decode_hd256_spv()),
+        (256, false, true, 1) => ("attn_decode_hd256_dynac", attn_decode_hd256_dynac_spv()),
+        (256, true, false, 1) => ("attn_decode_hd256_swa", attn_decode_hd256_swa_spv()),
+        (256, true, true, 1) => (
+            "attn_decode_hd256_swa_dynac",
+            attn_decode_hd256_swa_dynac_spv(),
+        ),
+        (512, false, false, 1) => ("attn_decode_hd512", attn_decode_hd512_spv()),
+        (512, false, true, 1) => ("attn_decode_hd512_dynac", attn_decode_hd512_dynac_spv()),
+        (512, true, false, 1) => ("attn_decode_hd512_swa", attn_decode_hd512_swa_spv()),
+        (512, true, true, 1) => (
+            "attn_decode_hd512_swa_dynac",
+            attn_decode_hd512_swa_dynac_spv(),
+        ),
+        _ => return None,
+    })
+}
+/// The query heads one `attn_decode` workgroup takes for a layer of `nh` heads over `nkv` kv heads
+/// when `attn_split.decode_gqa_heads` is `want`: its step for the layer's K/V size, [`attn_gqa_heads`]
+/// narrowing it to a count that divides the heads per kv head. Only hd 128 without a window has
+/// the `-DGQA_G` builds, so every other shape takes 1. `kv_bytes` is the layer's K and V together
+/// ([`decode_kv_bytes`]); `llc_bytes` is `device.llc_bytes`, 0 when it is not known — a fixed
+/// value still forces, but a ladder does not group against a figure that is not there.
+pub(crate) fn attn_decode_gqa_heads(
+    want: &Schedule,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    window: usize,
+    kv_bytes: u64,
+    llc_bytes: u64,
+) -> usize {
+    if hd != 128 || window != 0 {
+        return 1;
+    }
+    let heads = match want {
+        Schedule::Fixed(v) => *v,
+        _ if llc_bytes == 0 => 1,
+        _ => want.eval(&DECODE_GQA_LADDER, kv_bytes, llc_bytes),
+    };
+    attn_gqa_heads(usize::try_from(heads).unwrap_or(usize::MAX), nh, nkv)
+}
+
+/// The G=4 threshold of the built-in decode ladder, in multiples of `device.llc_bytes`. The
+/// 9060 XT's Qwen3-8B measurement is the deepest cell there at four caches' worth of K/V a
+/// layer, and four heads a workgroup wins it (plan 26 S2; `docs/perf/vulkan-long-context.md`).
+pub(crate) const DECODE_GQA_G4_AT_LLC: u64 = 4;
+
+/// The built-in ladder `attn_split.decode_gqa_heads = auto` runs: one query head a workgroup
+/// while a layer's K and V fit `device.llc_bytes`, two from one cache's worth, four from
+/// [`DECODE_GQA_G4_AT_LLC`]. A device's row can replace it with its own ladder.
+pub(crate) const DECODE_GQA_LADDER: Ladder =
+    Ladder::from_steps(&[(0, 1), (1000, 2), (DECODE_GQA_G4_AT_LLC * 1000, 4)]);
+
+/// The bytes a decode layer's K and V caches hold at `kv_len`: both tensors, `nkv * hd` elements
+/// a row at `element` bytes each (2 for f16, 1 for a Q8_0 cache; Q8's scales are ignored). The
+/// Q8 figure is unused until a grouped Q8 build exists: the grouped replay pass returns before
+/// it reaches this, so a Q8 cache never groups.
+pub(crate) fn decode_kv_bytes(kv_len: usize, nkv: usize, hd: usize, element: u8) -> u64 {
+    2 * (kv_len as u64) * (nkv as u64) * (hd as u64) * u64::from(element)
+}
+
+/// One decode attention's group decision as a replay tape recorded it, so the adapter can tell
+/// when the live depth has moved a layer into another ladder band and the tape must be recorded
+/// again ([`attn_decode_gqa_heads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DecodeGqa {
+    pub nh: usize,
+    pub nkv: usize,
+    pub hd: usize,
+    pub window: usize,
+    /// Bytes an element of this layer's K/V cache takes (2 f16, 1 Q8).
+    pub element: u8,
+    /// The query heads a workgroup takes, as recorded.
+    pub heads: usize,
+}
+
+/// (kernel name, SPIR-V) for the mainline-INLINE split-K decode partial pass (`attn_partial`,
+/// `-DKMAINLINE -DVMAINLINE -DFMT_* -DKV_BDA`) of the low-bit block quant `dt`. `nohd` selects the
+/// `-DNO_HD_SPEC` A/B twin (INFR_NO_ATTN_HD). Covers the formats with a coalesced inline vec4 decoder
+/// (q4_0/q4_1/q5_0/q5_1); iq4_nl (codebook gather) + other prepass dtypes keep the dequant→f16 path.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_partial_ml_kernel(
+    dt: infr_core::DType,
+    nohd: bool,
+) -> (&'static str, &'static [u32]) {
+    use infr_core::DType::*;
+    match (dt, nohd) {
+        (Q4_0, false) => ("attn_partial_ml_q4_0_bda", attn_partial_ml_q4_0_bda_spv()),
+        (Q4_0, true) => (
+            "attn_partial_ml_q4_0_nohd_bda",
+            attn_partial_ml_q4_0_nohd_bda_spv(),
+        ),
+        (Q4_1, false) => ("attn_partial_ml_q4_1_bda", attn_partial_ml_q4_1_bda_spv()),
+        (Q4_1, true) => (
+            "attn_partial_ml_q4_1_nohd_bda",
+            attn_partial_ml_q4_1_nohd_bda_spv(),
+        ),
+        (Q5_0, false) => ("attn_partial_ml_q5_0_bda", attn_partial_ml_q5_0_bda_spv()),
+        (Q5_0, true) => (
+            "attn_partial_ml_q5_0_nohd_bda",
+            attn_partial_ml_q5_0_nohd_bda_spv(),
+        ),
+        (Q5_1, false) => ("attn_partial_ml_q5_1_bda", attn_partial_ml_q5_1_bda_spv()),
+        (Q5_1, true) => (
+            "attn_partial_ml_q5_1_nohd_bda",
+            attn_partial_ml_q5_1_nohd_bda_spv(),
+        ),
+        _ => unreachable!("attn_partial_ml_kernel for non-inline-decode KV dtype {dt:?}"),
+    }
+}

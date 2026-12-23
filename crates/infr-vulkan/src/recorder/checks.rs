@@ -63,7 +63,7 @@ pub(super) fn assert_residual_rows(kernel: &str, residual: bool, rows: usize) {
     );
 }
 
-/// Reject a native-block dispatch whose K axis is off the 32-element sub-block grid.
+/// Refuses a native-block K off the 32-element sub-block grid.
 ///
 /// Every `native_decode.glsl` consumer walks K as `nsub = in_f / 32` whole 32-element sub-blocks —
 /// the `native_gemv*`, `native_mmv*` and `embed_gather` shader families. That integer division
@@ -76,21 +76,35 @@ pub(super) fn assert_residual_rows(kernel: &str, residual: bool, rows: usize) {
 /// (`embed_gather` differs in shape only — it writes inside the sub-block loop, so a short row
 /// leaves `dst` untouched instead — not in consequence.) The prefill MMQ GEMMs
 /// (`native_gemm_mmq_*`, `native_gemm_i8cm_q8_0`) floor K the same way (`nblk = k / BLK`, with
-/// every `BLK` dividing 32), so their `matmul_*` entry points assert it too.
+/// every `BLK` dividing 32), so their `matmul_*` entry points refuse it too.
 ///
 /// No GGUF reaches either case — quant block sizes are 32/64/128/256, and every float projection
 /// width in a real model is 32-aligned — so this guards the floor rather than lifting it with a
-/// masked tail block across the whole shader family. A hard `assert!` and not a `debug_assert!`:
-/// the failure being guarded is a plausible-looking RELEASE-build result, which is exactly what a
-/// debug-only check does not catch. Cost is two integer ops in front of a GPU dispatch.
-#[track_caller]
-pub(super) fn assert_native_k(kernel: &str, in_f: usize) {
-    assert!(
-        in_f != 0 && in_f.is_multiple_of(32),
+/// masked tail block across the whole shader family. Checked in release builds too: the failure
+/// being guarded is a plausible-looking RELEASE-build result. Cost is two integer ops in front of
+/// a GPU dispatch.
+///
+/// K comes from a graph's dimensions, so it is an error and not a panic.
+pub(super) fn check_native_k(kernel: &str, in_f: usize) -> Result<()> {
+    if in_f != 0 && in_f.is_multiple_of(32) {
+        return Ok(());
+    }
+    Err(be(format!(
         "{kernel}: native-block K must be a nonzero multiple of 32 (got in_f={in_f}) — the \
          shaders loop `nsub = in_f / 32` whole sub-blocks, so an off-grid K silently drops the \
          tail, and in_f < 32 silently yields all-zero output"
-    );
+    )))
+}
+
+impl Recorder<'_> {
+    /// [`check_native_k`] while recording: `false` fails the recording, and the caller records no
+    /// dispatch.
+    #[must_use]
+    pub(super) fn native_k_fits(&self, kernel: &str, in_f: usize) -> bool {
+        check_native_k(kernel, in_f)
+            .map_err(|e| self.fail(e))
+            .is_ok()
+    }
 }
 
 /// The flat workgroup grid of the dense tiled GEMMs without matrix units

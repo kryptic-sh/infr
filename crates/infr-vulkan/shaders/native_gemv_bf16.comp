@@ -62,7 +62,7 @@ layout(push_constant) uniform PC {
     uint rows; uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
 } pc;
 
-// Activations as vec4: assert_native_k enforces in_f % 32 == 0, so every row and 8-elem K step
+// Activations as vec4: Recorder::native_k_fits holds in_f % 32 == 0, so every row and 8-elem K step
 // is vec4-aligned. Binding 0 is the unused resident-slot filler (same convention as native_gemv).
 layout(binding = 1) readonly buffer XB { vec4 x4[]; };
 #ifdef USE_RES

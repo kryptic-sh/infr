@@ -82,8 +82,8 @@ pub use binding::STORAGE_OFFSET_ALIGN;
 #[cfg(test)]
 pub use checks::ATTN_SPLIT_MAX_HD;
 use checks::{
-    assert_mrow_rows, assert_native_k, assert_residual_rows, assert_shared_limit,
-    assert_split_limits, expert_gemv_needs, expert_grid_x, expert_lut_need, expert_mmv_needs,
+    assert_mrow_rows, assert_residual_rows, assert_shared_limit, assert_split_limits,
+    check_native_k, expert_gemv_needs, expert_grid_x, expert_lut_need, expert_mmv_needs,
     nc_gemm_groups, ExpertSlots,
 };
 pub use checks::{
@@ -305,7 +305,9 @@ pub struct Recorder<'a> {
     /// An error met while recording that a dispatch method cannot return: a kernel did not build
     /// ([`ComputeKernel::is_unbuilt`]), a descriptor set could not be allocated, a submit made in
     /// the middle of an op failed ([`Self::rollover`]), an expert GEMM's grid was refused
-    /// ([`Self::expert_grid_x_or_refuse`]), or the `DISPATCH_BASE` twin of a dispatch being cut
+    /// ([`Self::expert_grid_x_or_refuse`]), a graph's shape was one the kernels cannot read
+    /// ([`Self::expert_stride`], [`Self::native_k_fits`]), a binding was shorter than its dispatch
+    /// reads or writes ([`Self::bindings_fit`]), or the `DISPATCH_BASE` twin of a dispatch being cut
     /// could not be built ([`VulkanBackend::dispatch_base_pipeline`]). The open command buffer is
     /// then never submitted, and finishing the recorder returns this.
     failed: RefCell<Option<infr_core::error::Error>>,

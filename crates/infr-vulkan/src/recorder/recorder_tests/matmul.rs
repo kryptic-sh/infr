@@ -69,7 +69,7 @@ fn splitk_reduce_matches_its_host_sum() {
 /// The prefill MMQ / int8-coopmat GEMMs floor K to whole 32-element blocks in the shader, so
 /// an off-grid K must be refused at the entry point rather than silently dropping its tail
 /// (or, below one block, producing zeros). Each entry is called with an off-grid `k` and must
-/// panic with `assert_native_k`'s message before anything is dispatched.
+/// fail the recording with `Recorder::native_k_fits`'s message before anything is dispatched.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn mmq_gemm_entries_reject_off_grid_k() {
@@ -96,27 +96,45 @@ fn mmq_gemm_entries_reject_off_grid_k() {
     let entries: Vec<(&str, Call)> = vec![
         (
             "matmul_mmq_q4k",
-            Box::new(|| rec.matmul_mmq_q4k(qa, dact, sact, w, 0, c, m, k, n)),
+            Box::new(|| {
+                rec.matmul_mmq_q4k(qa, dact, sact, w, 0, c, m, k, n);
+                raise_recording_error(&rec);
+            }),
         ),
         (
             "matmul_mmq_q6k",
-            Box::new(|| rec.matmul_mmq_q6k(qa, dact, w, 0, c, m, k, n)),
+            Box::new(|| {
+                rec.matmul_mmq_q6k(qa, dact, w, 0, c, m, k, n);
+                raise_recording_error(&rec);
+            }),
         ),
         (
             "matmul_mmq_at",
-            Box::new(|| rec.matmul_mmq_at(DType::Q8_0, qa, dact, sact, addr, 0, c, m, k, n)),
+            Box::new(|| {
+                rec.matmul_mmq_at(DType::Q8_0, qa, dact, sact, addr, 0, c, m, k, n);
+                raise_recording_error(&rec);
+            }),
         ),
         (
             "matmul_i8cm_q8_0",
-            Box::new(|| rec.matmul_i8cm_q8_0(qa, dact, w, 0, c, m, k, n)),
+            Box::new(|| {
+                rec.matmul_i8cm_q8_0(qa, dact, w, 0, c, m, k, n);
+                raise_recording_error(&rec);
+            }),
         ),
         (
             "matmul_i8cm_q8_0_at",
-            Box::new(|| rec.matmul_i8cm_q8_0_at(qa, dact, addr, 0, c, m, k, n)),
+            Box::new(|| {
+                rec.matmul_i8cm_q8_0_at(qa, dact, addr, 0, c, m, k, n);
+                raise_recording_error(&rec);
+            }),
         ),
         (
             "matmul_i8cm_q8_0_rowscale",
-            Box::new(|| rec.matmul_i8cm_q8_0_rowscale(qa, dact, w, 0, c, m, k, n)),
+            Box::new(|| {
+                rec.matmul_i8cm_q8_0_rowscale(qa, dact, w, 0, c, m, k, n);
+                raise_recording_error(&rec);
+            }),
         ),
         (
             "matmul_mmq_experts",
@@ -138,7 +156,8 @@ fn mmq_gemm_entries_reject_off_grid_k() {
                     n,
                     1,
                     1,
-                )
+                );
+                raise_recording_error(&rec);
             }),
         ),
         (
@@ -162,7 +181,8 @@ fn mmq_gemm_entries_reject_off_grid_k() {
                     n,
                     1,
                     1,
-                )
+                );
+                raise_recording_error(&rec);
             }),
         ),
     ];

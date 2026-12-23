@@ -412,7 +412,7 @@ fn new_dtype_id_gemv_paged_matches_host_under_eviction_churn() {
 /// could tell from a real answer. The dense `Op::Linear` path had the identical hazard at
 /// `in_f = 8`.
 ///
-/// The floor is now asserted at dispatch rather than lifted. A partial sub-block is only decodable
+/// The floor is now refused at dispatch rather than lifted. A partial sub-block is only decodable
 /// for the three UNBLOCKED dtypes here (BF16/F16/F32); every blocked format's own GGUF layout
 /// already forbids a row shorter than its block, so a masked-tail kernel would have to be written
 /// into the whole `native_gemv*`/`native_mmv*`/`embed_gather` family to buy correctness in a case
@@ -420,12 +420,8 @@ fn new_dtype_id_gemv_paged_matches_host_under_eviction_churn() {
 ///
 /// Both halves are pinned so the guard cannot pass by rejecting everything: BF16 at the smallest
 /// LEGAL width (`in_f = 32`) still matches the host reference with a non-degenerate answer, and
-/// the same bank at `in_f = 8` panics instead of quietly writing zeros. The recorder survives the
-/// caught panic — the guard runs before any recording, so the segment below is finished normally
-/// and no in-flight recorder leaks its descriptor pools (the validation layer reports those at
-/// `vkDestroyDevice`). No panic-hook fiddling: `set_hook` is process-global and `cargo test` runs
-/// tests in parallel, so silencing it would swallow a genuinely failing test's backtrace too;
-/// libtest captures per-test stderr and prints it only on failure.
+/// the same bank at `in_f = 8` fails its recording instead of quietly writing zeros. The refusal
+/// takes its own recording, since a failed one submits nothing.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn id_gemv_multi_rejects_sub_block_in_f() {
@@ -470,37 +466,36 @@ fn id_gemv_multi_rejects_sub_block_in_f() {
         out_f,
         1,
     );
+    rec.finish().unwrap();
+
     // Same bank, same buffers, K one sub-block short of the floor.
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rec.linear_native_id_multi(
-            dt,
-            wbuf.as_ref(),
-            ids_buf.as_ref(),
-            n_expert,
-            stride,
-            x_buf.as_ref(),
-            false,
-            y.as_ref(),
-            8,
-            out_f,
-            1,
-        );
-    }));
-    let payload = caught.expect_err(
-        "in_f = 8 must be refused at dispatch: the kernel's `nsub = in_f / 32` loop runs zero \
-         times and writes dst all-zero, which no later check can distinguish from a real answer",
+    let rec = be.recorder().unwrap();
+    rec.linear_native_id_multi(
+        dt,
+        wbuf.as_ref(),
+        ids_buf.as_ref(),
+        n_expert,
+        stride,
+        x_buf.as_ref(),
+        false,
+        y.as_ref(),
+        8,
+        out_f,
+        1,
     );
-    let msg = payload
-        .downcast_ref::<String>()
-        .expect("the K guard panics with a formatted message")
-        .clone();
+    let msg = rec
+        .finish()
+        .expect_err(
+            "in_f = 8 must be refused at dispatch: the kernel's `nsub = in_f / 32` loop runs zero \
+             times and writes dst all-zero, which no later check can distinguish from a real answer",
+        )
+        .to_string();
     assert!(
         msg.contains("in_f=8") && msg.contains("multiple of 32"),
         "refused for the wrong reason: {msg}"
     );
-    rec.finish().unwrap();
 
-    // The legal-width dispatch recorded before the refusal still ran, and still agrees with the
+    // The legal-width dispatch, recorded before the refusal, agrees with the
     // host dequant — so the guard rejects the off-grid K only, and "all zeros" would be a
     // detectable answer here rather than a coincidence.
     let mut out = vec![0u8; n_expert * out_f * 4];

@@ -165,3 +165,166 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
     drop(entries);
     rec.finish().unwrap();
 }
+
+/// Run `call` on bindings of the `lens` bytes, then once more with each in turn four bytes
+/// short: the first records and runs, and each other fails the recording naming the short one.
+fn assert_refuses_each_short<const N: usize>(
+    be: &VulkanBackend,
+    kernel: &str,
+    lens: [(&str, usize); N],
+    call: impl Fn(&Recorder, [&dyn Buffer; N]),
+) {
+    for short in std::iter::once(None).chain((0..N).map(Some)) {
+        let bufs: [_; N] = std::array::from_fn(|i| {
+            let len = lens[i].1 - if short == Some(i) { 4 } else { 0 };
+            be.alloc(len, BufferUsage::Activations).unwrap()
+        });
+        let rec = be.recorder().unwrap();
+        call(&rec, bufs.each_ref().map(|b| b.as_ref()));
+        let Some(i) = short else {
+            rec.finish().unwrap();
+            continue;
+        };
+        let (what, need) = lens[i];
+        let err = rec
+            .finish()
+            .expect_err(&format!("{kernel}: dispatched past a short `{what}`"))
+            .to_string();
+        let says = format!(
+            "{kernel}: `{what}` holds {} bytes and the dispatch takes {need}",
+            need - 4
+        );
+        assert!(err.contains(&says), "{err}");
+    }
+}
+
+/// Each expert GEMV entry holds every binding to the bytes its dispatch reads or writes. The
+/// sizes are written out here, so a wrong figure in the recorder fails too.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn expert_gemv_entries_refuse_each_short_binding() {
+    use infr_core::DType;
+    let be = be_with(|_| {});
+    let (in_f, out_f, rows, n_used) = (256usize, 4usize, 2usize, 2usize);
+    // All zero, as are the activations, ids and LUT: every dispatch reads expert 0.
+    let arena = be.alloc(1 << 14, BufferUsage::Weights).unwrap();
+    let addr = arena.device_addr().unwrap();
+    let q8_stride = (in_f * out_f / 32 * 34) as u32;
+    let q4k_stride = (in_f * out_f / 256 * 144) as u32;
+    // One row of f32 activations in and out.
+    let (x1, y1) = (in_f * 4, out_f * 4);
+
+    assert_refuses_each_short(
+        &be,
+        "linear_native_id_at",
+        [("ids", 2 * 4), ("x", rows * x1), ("y", rows * y1)],
+        |rec, [ids, x, y]| {
+            rec.linear_native_id_at(
+                DType::Q8_0,
+                addr,
+                q8_stride,
+                ids,
+                1,
+                x,
+                y,
+                rows,
+                in_f,
+                out_f,
+            )
+        },
+    );
+    assert_refuses_each_short(
+        &be,
+        "linear_native_id_multi_at",
+        [
+            ("ids", rows * n_used * 4),
+            ("x", rows * n_used * x1),
+            ("y", rows * n_used * y1),
+        ],
+        |rec, [ids, x, y]| {
+            rec.linear_native_id_multi_at(
+                DType::Q8_0,
+                addr,
+                q8_stride,
+                ids,
+                n_used,
+                x,
+                true,
+                y,
+                in_f,
+                out_f,
+                rows,
+            )
+        },
+    );
+    assert_refuses_each_short(
+        &be,
+        "linear_native_id_paged",
+        [
+            ("ids", 2 * 4),
+            ("x", rows * x1),
+            ("y", rows * y1),
+            ("lut", 2 * 4),
+        ],
+        |rec, [ids, x, y, lut]| {
+            rec.linear_native_id_paged(
+                DType::Q8_0,
+                addr,
+                q8_stride,
+                lut,
+                ids,
+                1,
+                1,
+                x,
+                y,
+                rows,
+                in_f,
+                out_f,
+            )
+        },
+    );
+    assert_refuses_each_short(
+        &be,
+        "linear_native_id_multi_paged",
+        [
+            ("ids", rows * n_used * 4),
+            ("x", rows * x1),
+            ("y", rows * n_used * y1),
+            ("lut", 2 * 4),
+        ],
+        |rec, [ids, x, y, lut]| {
+            rec.linear_native_id_multi_paged(
+                DType::Q8_0,
+                addr,
+                q8_stride,
+                lut,
+                ids,
+                n_used,
+                1,
+                x,
+                false,
+                y,
+                in_f,
+                out_f,
+                rows,
+            )
+        },
+    );
+    // One row: the int8 activation, two f16 figures a 32-element block, the ids and the output.
+    assert_refuses_each_short(
+        &be,
+        "linear_mmv_id_multi_q4k_at",
+        [
+            ("qa", in_f),
+            ("dact", in_f / 32 * 2),
+            ("sact", in_f / 32 * 2),
+            ("ids", n_used * 4),
+            ("y", n_used * y1),
+        ],
+        |rec, [qa, dact, sact, ids, y]| {
+            rec.linear_mmv_id_multi_q4k_at(
+                addr, q4k_stride, qa, dact, sact, ids, n_used, y, in_f, out_f,
+            )
+        },
+    );
+}

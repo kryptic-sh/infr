@@ -23,7 +23,9 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        assert_native_k("matmul_mmq_q4k", k);
+        if !self.native_k_fits("matmul_mmq_q4k", k) {
+            return;
+        }
         self.label_gemm("native_gemm_mmq_q4k", m, k, n);
         let kern = self.be.kernel(
             "native_gemm_mmq_q4k",
@@ -58,7 +60,7 @@ impl<'a> Recorder<'a> {
     /// using hardware int8 dot-product (activations pre-quantized via `quant_q8`; the per-block sum is
     /// unused — Q6_K is symmetric, no min). `c` is `ceil(m/64)*64` rows. Faster than the coopmat-f16
     /// `matmul_native` for u6 weights. Requires `n%64`, and `k%256` so every weight row starts on a
-    /// Q6_K superblock (the shader addresses rows by whole 210-byte blocks); `assert_native_k`
+    /// Q6_K superblock (the shader addresses rows by whole 210-byte blocks); `native_k_fits`
     /// enforces only `k%32`, which every Q6_K tensor's `k%256` satisfies.
     #[expect(
         clippy::too_many_arguments,
@@ -75,7 +77,9 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        assert_native_k("matmul_mmq_q6k", k);
+        if !self.native_k_fits("matmul_mmq_q6k", k) {
+            return;
+        }
         self.label_gemm("native_gemm_mmq_q6k", m, k, n);
         let kern = self.be.kernel(
             "native_gemm_mmq_q6k",
@@ -119,7 +123,9 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        assert_native_k("matmul_mmq_lo_at", k);
+        if !self.native_k_fits("matmul_mmq_lo_at", k) {
+            return;
+        }
         let (name, spv) = crate::kernels::native_gemm_mmq_lo_spv(dtype)
             .expect("matmul_mmq_lo_at: dtype gated by native_gemm_mmq_lo_spv");
         let [qa, dact, sact, qlo, slo] = lo;
@@ -229,7 +235,9 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        assert_native_k("matmul_mmq_at", k);
+        if !self.native_k_fits("matmul_mmq_at", k) {
+            return;
+        }
         let (name, spv) = crate::kernels::native_gemm_mmq_dense_spv(dtype)
             .expect("matmul_mmq_at: dtype gated by native_gemm_mmq_dense_spv");
         let needs_sact = infr_core::tensor::moe_mmq_needs_sact(dtype);

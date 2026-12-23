@@ -134,6 +134,28 @@ fn embed_gather_refuses_a_forced_fold_on_an_unaligned_row() {
     );
 }
 
+/// A row the gather kernels cannot read is refused by `embed_gather` itself, with an error: one
+/// off the 32-element grid, and one on it that splits a block of its dtype.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn embed_gather_refuses_a_row_its_kernels_cannot_read() {
+    use infr_core::backend::BufferUsage;
+    use infr_core::DType;
+    let be = be_with(|_| {});
+    let buf = |usage| be.alloc(1 << 12, usage).unwrap();
+    let w = buf(BufferUsage::Weights);
+    let (ids, y) = (buf(BufferUsage::Activations), buf(BufferUsage::Activations));
+    let rec = be.recorder().unwrap();
+    for (dtype, ne) in [(DType::F16, 8), (DType::Q4K, 32)] {
+        let err = rec
+            .embed_gather(dtype, w.as_ref(), ids.as_ref(), y.as_ref(), 1, ne, 1.0)
+            .expect_err("a row the kernels cannot read")
+            .to_string();
+        assert!(err.contains(&format!("table row (ne={ne})")), "{err}");
+    }
+    rec.finish().unwrap();
+}
+
 /// The host picks `hadamard.comp`'s build by `HADAMARD_NARROW_BLOCK` and
 /// `HADAMARD_MAX_BLOCK`, and a shared array narrower than the block it is handed would leave
 /// output unwritten: the build list (`build/shaders/misc.rs`) must compile the two builds with

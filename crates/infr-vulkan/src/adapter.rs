@@ -498,11 +498,20 @@ fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
 fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
     if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>() {
         if let Some(ptr) = vb.mapped_ptr() {
-            infr_core::backend::check_copy_bytes(4, vb.len_bytes())?;
+            // A wait that failed may have left its submission running (see `gpu_wait`).
+            be_.shared.live()?;
+            if vb.len_bytes() < 4 {
+                return Err(be(format!(
+                    "vulkan adapter: the positions buffer holds {} bytes, fewer than the 4 of one \
+                     position",
+                    vb.len_bytes()
+                )));
+            }
             let mut b = [0u8; 4];
             // SAFETY: `ptr` is the persistent mapping of `vb`, borrowed here, and the check above
             // holds it to four bytes. No submission still running writes them: every forward,
-            // replay and chain waits for its own before it returns.
+            // replay and chain waits for its own before it returns, and `live` above refuses
+            // once a wait has failed.
             unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, b.as_mut_ptr(), 4) };
             return Ok(i32::from_le_bytes(b) as u32);
         }

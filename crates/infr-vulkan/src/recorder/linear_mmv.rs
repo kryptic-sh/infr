@@ -27,7 +27,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_native_k("linear_mmv_at", in_f);
+        if !self.native_k_fits("linear_mmv_at", in_f) {
+            return;
+        }
         self.label_gemv("mmv_streamed", 1, in_f, out_f);
         let (name, spv) =
             crate::kernels::native_mmv_spv(dtype, false).expect("native mmv streamed spv");
@@ -155,7 +157,9 @@ impl<'a> Recorder<'a> {
             "a row range with a fused residual is not offset"
         );
         assert_residual_rows("linear_mmv_mrow_at", residual.is_some(), rows);
-        assert_native_k("linear_mmv_mrow_at", in_f);
+        if !self.native_k_fits("linear_mmv_mrow_at", in_f) {
+            return;
+        }
         self.label_gemv("mmvr_streamed", rows, in_f, out_f);
         if rows > 1 {
             self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
@@ -376,8 +380,8 @@ impl<'a> Recorder<'a> {
     /// non-unified-mmv-row1 GPU can reach the fused-add peephole on a wave32-native device with a
     /// resident-BDA weight).
     ///
-    /// Returns [`infr_core::Error::Backend`] if no SPIR-V build exists for
-    /// `(dtype, residual.is_some(), warps, self.sg16())`.
+    /// Returns [`infr_core::Error::Backend`] if `in_f` is not a nonzero multiple of 32 or no
+    /// SPIR-V build exists for `(dtype, residual.is_some(), warps, self.sg16())`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
@@ -396,7 +400,7 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) -> Result<()> {
-        assert_native_k("linear_mmv_mw_at", in_f);
+        check_native_k("linear_mmv_mw_at", in_f)?;
         let res = residual.is_some();
         let (name, spv) = crate::kernels::native_mmv_mw_spv(dtype, res, warps, self.sg16())
             .ok_or_else(|| {
@@ -620,7 +624,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_native_k("linear_add_mmv_at", in_f);
+        if !self.native_k_fits("linear_add_mmv_at", in_f) {
+            return;
+        }
         self.label_gemv("mmv_add_streamed", 1, in_f, out_f);
         let (name, spv) =
             crate::kernels::native_mmv_spv(dtype, true).expect("native mmv res streamed spv");
@@ -652,8 +658,9 @@ impl<'a> Recorder<'a> {
     /// Multi-warp int8 dp4a decode GEMV (`native_mmv_mw.comp`, `warps` rows/block, subgroupAdd).
     /// `residual` selects the fused-residual variant (extra `residual` binding).
     ///
-    /// Returns [`infr_core::Error::Backend`] if `w` has no BDA device address or no SPIR-V build
-    /// exists for `(dtype, residual.is_some(), warps, self.sg16())`.
+    /// Returns [`infr_core::Error::Backend`] if `w` has no BDA device address, `in_f` is not a
+    /// nonzero multiple of 32, or no SPIR-V build exists for
+    /// `(dtype, residual.is_some(), warps, self.sg16())`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
@@ -742,7 +749,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_native_k("linear_mmv_id_multi_q4k_at", in_f);
+        if !self.native_k_fits("linear_mmv_id_multi_q4k_at", in_f) {
+            return;
+        }
         if !self.bindings_fit(
             "linear_mmv_id_multi_q4k_at",
             expert_mmv_needs(n_used, in_f, out_f),

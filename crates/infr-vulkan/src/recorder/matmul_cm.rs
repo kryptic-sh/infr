@@ -203,7 +203,9 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        assert_native_k("matmul_i8cm_q8_0", k);
+        if !self.native_k_fits("matmul_i8cm_q8_0", k) {
+            return;
+        }
         let (name, spv) = crate::kernels::native_gemm_i8cm_q8_0_spv(self.be.i8cm_build_layout());
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel_sg(name, spv, 4, 16, 32);
@@ -249,7 +251,9 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        assert_native_k("matmul_i8cm_q8_0_at", k);
+        if !self.native_k_fits("matmul_i8cm_q8_0_at", k) {
+            return;
+        }
         let (name, spv) =
             crate::kernels::native_gemm_i8cm_q8_0_streamed_spv(self.be.i8cm_build_layout());
         self.label_gemm(name, m, k, n);
@@ -292,7 +296,9 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        assert_native_k("matmul_i8cm_q8_0_rowscale", k);
+        if !self.native_k_fits("matmul_i8cm_q8_0_rowscale", k) {
+            return;
+        }
         let (name, spv) =
             crate::kernels::native_gemm_i8cm_q8_0_rowscale_spv(self.be.i8cm_build_layout());
         self.label_gemm(name, m, k, n);

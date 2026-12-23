@@ -9830,8 +9830,8 @@ Q2_0 warp entries (`recorder/linear_mmv.rs`), the `kq_fma` and `kq_warp` entries
 `kq_fma_slices_at` (`recorder/matmul_fma.rs`). By reading, a violation in
 release reads the wrong blocks or drops the end of a row, silently. The
 adapter's predicates check the same conditions first, so no route is known to
-break one. To do: make them release checks like `assert_native_k`, each with a
-test that goes red.
+break one. To do: make them release checks like `Recorder::native_k_fits`, each
+with a test that goes red.
 
 ## Whole-codebase correctness review 2026-08-30
 

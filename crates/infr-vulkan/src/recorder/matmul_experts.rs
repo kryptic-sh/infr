@@ -95,7 +95,9 @@ impl<'a> Recorder<'a> {
         n_expert: usize,
         n_used: usize,
     ) {
-        assert_native_k("matmul_mmq_experts", k);
+        if !self.native_k_fits("matmul_mmq_experts", k) {
+            return;
+        }
         // The stacked expert bank is read from its resident-BDA arena address, never a bound SSBO.
         // `pc.m` is REPURPOSED as the per-expert BYTE stride applied on the pointer
         // (`w_addr += uint64_t(ex) * uint64_t(pc.m)`, see the shaders' STREAMED EXPERT_GRID arm) —
@@ -154,6 +156,9 @@ impl<'a> Recorder<'a> {
         let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, bn) else {
             return;
         };
+        let Some(stride_bytes) = self.expert_stride(dtype, stride) else {
+            return;
+        };
         self.label_next(stage);
         // INFR_PROF_OP_SHAPES: itemize the stage label by tile kernel and shape
         // (`expert_down:native_gemm_mmq_q6k_xp:1536x2560`) — a model mixing down dtypes across
@@ -165,9 +170,6 @@ impl<'a> Recorder<'a> {
         let nb = desc.resident_nb + usize::from(hres.is_some());
         let kern = self.be.kernel(name, spv, nb, 24);
         let mut push = [0u8; 24];
-        let Some(stride_bytes) = self.expert_stride(dtype, stride) else {
-            return;
-        };
         push[0..4].copy_from_slice(&stride_bytes.to_ne_bytes()); // pc.m = per-expert BYTE stride
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
@@ -229,7 +231,9 @@ impl<'a> Recorder<'a> {
         n_expert: usize,
         n_used: usize,
     ) {
-        assert_native_k("matmul_mmq_experts_paged", k);
+        if !self.native_k_fits("matmul_mmq_experts_paged", k) {
+            return;
+        }
         let (small_tile, _) =
             moe_mmq_tile_choice(self.tuning(), dtype, rows, k, n, n_expert, n_used);
         let bm: usize = if small_tile { 32 } else { 64 };

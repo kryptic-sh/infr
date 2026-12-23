@@ -248,8 +248,10 @@ impl<'a> Recorder<'a> {
         // The shader gathers in whole 32-element sub-blocks (`nsub = ne / 32`), so a ragged tail of
         // `ne % 32` elements is left unwritten (uninitialized embedding rows) and `ne < 32` writes
         // nothing at all — the same silent-zeros class as the GEMV families, guarded the same way
-        // (see [`assert_native_k`], which also says why this is a hard assert and not debug-only).
-        assert_native_k("embed_gather_at (row width ne)", ne);
+        // (see [`check_native_k`], which also says why release builds check it too).
+        if !self.native_k_fits("embed_gather_at (row width ne)", ne) {
+            return;
+        }
         let (name, spv) =
             crate::kernels::embed_gather_spv(dtype).expect("embed_gather streamed spv");
         let k = self.be.kernel(name, spv, 3, 28);
@@ -889,7 +891,7 @@ impl<'a> Recorder<'a> {
 }
 
 /// Refuses an embedding row the gather kernels cannot read: they take whole 32-element sub-blocks
-/// (see `assert_native_k`), and a row is whole blocks of its dtype.
+/// (see `check_native_k`), and a row is whole blocks of its dtype.
 fn check_embed_row(dtype: infr_core::DType, ne: usize) -> Result<()> {
     let (block_elems, _) = infr_gguf::block_layout(dtype);
     if ne == 0 || !ne.is_multiple_of(32) || !ne.is_multiple_of(block_elems) {

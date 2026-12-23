@@ -32,8 +32,8 @@ pub(super) fn moe_mmq_tile_choice(
 /// (resident-BDA arena) id-indexed/expert-grid kernels apply on the 64-bit pointer (`w_addr +=
 /// uint64_t(ex) * uint64_t(pc.m)` / `arena + uint64_t(ids[slot]) * uint64_t(stride)`) — see
 /// `native_gemv_id.comp`'s and the `native_gemm_mmq_*.comp` family's `#elif defined(STREAMED)`
-/// docs. `stride` is always a whole number of the dtype's GGUF blocks (weight strides never split
-/// a block), so `stride_bytes = stride / block_elems * block_bytes` is exact.
+/// docs. `stride_bytes = stride / block_elems * block_bytes`, which is exact for a whole number of
+/// the dtype's GGUF blocks.
 ///
 /// The kernels read the expert's words from that address as `uint`s, so the byte stride must be a
 /// multiple of 4: an odd count of a 34- or 210-byte block is not, and misaligns every odd expert's

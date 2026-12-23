@@ -1040,5 +1040,24 @@ fn mmv_mw_unsupported_dtype_returns_error() {
         matches!(err_bda, infr_core::Error::Backend(ref msg) if msg.contains("BDA device address")),
         "expected Error::Backend mentioning missing BDA device address, got: {err_bda:?}"
     );
+    let err_k = rec
+        .linear_mmv_mw(
+            DType::Q5K,
+            4,
+            w.as_ref(),
+            0,
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            None,
+            y.as_ref(),
+            8,
+            out_f,
+        )
+        .expect_err("a width off the 32-element grid must return Err");
+    assert!(
+        matches!(err_k, infr_core::Error::Backend(ref msg) if msg.contains("got in_f=8")),
+        "expected Error::Backend naming the width, got: {err_k:?}"
+    );
     rec.discard().unwrap();
 }

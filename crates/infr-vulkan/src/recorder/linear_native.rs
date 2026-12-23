@@ -142,7 +142,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_native_k("linear_native_at", in_f);
+        if !self.native_k_fits("linear_native_at", in_f) {
+            return;
+        }
         self.label_gemv("gemv_streamed", rows, in_f, out_f);
         let (name, spv, math, per_wg) = self.native_gemv_build(dtype, NativeGemv::Plain);
         let k = self.be.kernel(name, spv, 3, 24);
@@ -286,7 +288,9 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         assert_mrow_rows("linear_native_mrow_at", rows, 2, GEMV_MROW_ROWS);
-        assert_native_k("linear_native_mrow_at", in_f);
+        if !self.native_k_fits("linear_native_mrow_at", in_f) {
+            return;
+        }
         self.label_gemv("mrow_streamed", rows, in_f, out_f);
         self.be
             .note_linear_tier(crate::LinearTierEvent::MrowDequant);
@@ -328,7 +332,9 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         nr: u32,
     ) {
-        assert_native_k("linear_native_sg_at", in_f);
+        if !self.native_k_fits("linear_native_sg_at", in_f) {
+            return;
+        }
         self.label_gemv("gemv_sg_streamed", 1, in_f, out_f);
         let (name, spv) = crate::kernels::native_sg_streamed_build_spv(dtype, false)
             .expect("native sg streamed spv");
@@ -389,7 +395,9 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         rm: u32,
     ) {
-        assert_native_k("linear_native_rm_at", in_f);
+        if !self.native_k_fits("linear_native_rm_at", in_f) {
+            return;
+        }
         self.label_gemv("gemv_rm_streamed", 1, in_f, out_f);
         let (name, spv) = crate::kernels::native_rm_streamed_build_spv(dtype, false, rm)
             .expect("native rm streamed spv");
@@ -448,7 +456,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_native_k("linear_native_rm_v2_at", in_f);
+        if !self.native_k_fits("linear_native_rm_v2_at", in_f) {
+            return;
+        }
         self.label_gemv("gemv_rm_v2_streamed", 1, in_f, out_f);
         let (name, spv) = crate::kernels::native_rm_v2_streamed_build_spv(variant, dtype, false)
             .expect("native rm_v2 streamed spv");
@@ -535,7 +545,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_native_k("linear_add_native_at", in_f);
+        if !self.native_k_fits("linear_add_native_at", in_f) {
+            return;
+        }
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -707,7 +719,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_native_k("linear_native_id_at", in_f);
+        if !self.native_k_fits("linear_native_id_at", in_f) {
+            return;
+        }
         if !self.bindings_fit(
             "linear_native_id_at",
             expert_gemv_needs(rows, in_f, out_f, ExpertSlots::One { slot }),
@@ -761,7 +775,9 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         rows: usize,
     ) {
-        assert_native_k("linear_native_id_multi_at", in_f);
+        if !self.native_k_fits("linear_native_id_multi_at", in_f) {
+            return;
+        }
         if !self.bindings_fit(
             "linear_native_id_multi_at",
             expert_gemv_needs(rows, in_f, out_f, ExpertSlots::All { n_used, x_per_slot }),
@@ -847,7 +863,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_native_k("linear_native_id_paged", in_f);
+        if !self.native_k_fits("linear_native_id_paged", in_f) {
+            return;
+        }
         let [ids_need, x_need, y_need] =
             expert_gemv_needs(rows, in_f, out_f, ExpertSlots::One { slot });
         if !self.bindings_fit(
@@ -920,7 +938,9 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         rows: usize,
     ) {
-        assert_native_k("linear_native_id_multi_paged", in_f);
+        if !self.native_k_fits("linear_native_id_multi_paged", in_f) {
+            return;
+        }
         let [ids_need, x_need, y_need] =
             expert_gemv_needs(rows, in_f, out_f, ExpertSlots::All { n_used, x_per_slot });
         if !self.bindings_fit(

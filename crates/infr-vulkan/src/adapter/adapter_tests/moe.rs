@@ -102,7 +102,7 @@ fn moe_ffn_graph_matches_host() {
     be_.op_phase(infr_core::precision::Phase::Decode);
     // ne/nff = 32 is the native-block K floor, not an arbitrary small number: the expert
     // id-GEMV decodes whole 32-element sub-blocks (`nsub = in_f/32`), and the recorder's
-    // `assert_native_k` refuses anything below or off that grid. See
+    // `Recorder::native_k_fits` refuses anything below or off that grid. See
     // `id_gemv_multi_rejects_sub_block_in_f` (infr-vulkan tests) for what the unguarded
     // dispatch used to return instead.
     let (ne, n_expert, n_used, nff) = (32usize, 4usize, 2usize, 32usize);

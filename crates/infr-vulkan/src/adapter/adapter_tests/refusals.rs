@@ -845,3 +845,22 @@ fn an_eager_runner_returns_the_error_of_a_failed_build() {
     });
     assert_eq!(builds, 1);
 }
+
+/// The mapped read of a position refuses a buffer too short to hold one, and any read once a wait
+/// has failed, when what was submitted may still be writing it.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_position_read_refuses_a_short_buffer_and_a_poisoned_backend() {
+    let be = VulkanBackend::new().unwrap();
+    let short = be.alloc(2, BufferUsage::Staging).unwrap();
+    let err = read_pos0(&be, short.as_ref())
+        .expect_err("two bytes hold no position")
+        .to_string();
+    assert!(err.contains("positions buffer holds 2 bytes"), "{err}");
+
+    let positions = be.alloc(4, BufferUsage::Staging).unwrap();
+    assert_eq!(read_pos0(&be, positions.as_ref()).unwrap(), 0);
+    let lost = be.shared.work_dropped("a planted loss");
+    let err = read_pos0(&be, positions.as_ref()).expect_err("poisoned");
+    assert_eq!(err.to_string(), lost.to_string());
+}

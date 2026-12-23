@@ -487,8 +487,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   resident and paged, where it read or wrote past the end of it.
 - **A graph shape the Vulkan backend's kernels cannot read is an error, not a
   panic:** a MoE expert stride that is not a whole number of blocks and of
-  4-byte words, or past a `u32`, and an embedding row that is not a multiple of
-  32 elements and of its dtype's block.
+  4-byte words, or past a `u32`, an embedding row that is not a multiple of 32
+  elements and of its dtype's block, and, on a native-block GEMV, GEMM or expert
+  dispatch, a row width that is not a nonzero multiple of 32.
 - **Every graph allocated a query-wide f32 tensor that nothing read.** It is
   gone, which frees 8 MiB for Qwen3.5-0.8B at 1024-row prefill chunks, and
   qwen35's activation reserve no longer counts it, which can change an

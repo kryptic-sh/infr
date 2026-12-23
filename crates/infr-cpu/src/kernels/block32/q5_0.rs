@@ -25,9 +25,9 @@ pub(crate) fn vec_dot_q5_0_32_batch<const CAP: bool>(
 }
 
 /// Expand one weight row's Q5_0 codes (5-bit, 0..31, the UNSIGNED pre-`−16` values) into a
-/// flat `[nb*32]` u8 buffer (`dec.codes`, with each block's scale in `dec.d`) ONCE per row
-/// — the scalar kernel re-decoded nibble+high-bit per (activation-row, block), which
-/// multiplied the decode cost by the batch size. Shared by the SIMD kernels; layout
+/// flat `[nb*32]` u8 buffer (`dec.codes`, with each block's scale in `dec.d`) ONCE per row:
+/// decoding nibble+high-bit per (activation-row, block) would multiply the decode cost by the
+/// batch size. Shared by the SIMD kernels; layout
 /// `flat[b*32 + j]` = code j of block b (j 0..15 = lo nibbles, 16..31 = hi).
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[inline]
@@ -54,12 +54,12 @@ pub(in crate::kernels) fn q5_0_expand_codes(row: &[u8], nb: usize, dec: &mut row
 /// The AVX2 per-token dots of [`vec_dot_q5_0_32_batch`] over a row
 /// [`q5_0_expand_codes`] decoded.
 ///
-/// # Safety
-/// The CPU must have `avx2`, and `dec` must be a whole decoded row.
-///
 /// One `maddubs(code_u8, q8_s8)` block dot per (row, block) — codes ≤31 × |q8| ≤127 can't
 /// saturate the i16 pair sums. Bit-identical to the scalar oracle (integer dot exact; the
 /// per-block f32 accumulation expression and order are unchanged).
+///
+/// # Safety
+/// The CPU must have `avx2`, and `dec` must be a whole decoded row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -98,11 +98,11 @@ pub(in crate::kernels) unsafe fn vec_dot_q5_0_32_dec_avx2(
 /// The AVX-512 VNNI per-token dots of [`vec_dot_q5_0_32_batch`] over a row
 /// [`q5_0_expand_codes`] decoded.
 ///
-/// # Safety
-/// The CPU must have `avx512bw,avx512vnni,avx512vl`, and `dec` must be a whole decoded row.
-///
 /// Two blocks per zmm, `dpbusd` in place of the maddubs+madd pair (see the AVX2 variant's
 /// bit-identity note; the two per-block f32 adds stay SEPARATE and in scalar order).
+///
+/// # Safety
+/// The CPU must have `avx512bw,avx512vnni,avx512vl`, and `dec` must be a whole decoded row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

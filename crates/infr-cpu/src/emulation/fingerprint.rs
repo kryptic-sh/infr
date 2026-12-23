@@ -38,9 +38,9 @@ impl Emulation {
                 .iter()
                 .map(|(&k, v)| format!("kv {} {v:?}", key_text(k, None))),
         );
-        // A line only where an order was filed, so a table with none keeps the text it had before
-        // the orders existed. It says whether the emulation computes in the order, which the
-        // orders filed do not: a kernel of the part may have declared none.
+        // A line only where an order was filed: a table with none writes nothing about orders.
+        // It says whether the emulation computes in the order, which the orders filed do not: a
+        // kernel of the part may have declared none.
         lines.extend(self.orders.iter().map(|(&(k, part), v)| {
             let computed = part == Part::Whole && self.computed.contains_key(&k);
             let computed = if computed { " computed" } else { "" };
@@ -70,8 +70,8 @@ impl Emulation {
         if let Some(a) = &self.uniform_attention {
             lines.push(format!("uniform attention {a:?}"));
         }
-        // Only the non-default order is written, so a table's fingerprint (and every cache entry
-        // keyed by it) stays what it was before the order existed.
+        // Only a non-default order is written: a fingerprint with no such line is that of the
+        // default order.
         if self.sum_order != SumOrder::Forward {
             lines.push(format!("sum_order {:?}", self.sum_order));
         }

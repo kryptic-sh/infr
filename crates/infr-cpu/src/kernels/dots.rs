@@ -542,7 +542,7 @@ fma_twin! {
 }
 
 fma_twin! {
-    /// [`Dots::axpy`]'s definition: the loop its call sites used to write in place.
+    /// [`Dots::axpy`]'s definition, as a plain loop.
     #[inline]
     fn axpy_scalar / axpy_fma (o: &mut [f32], v: &[f32], s: f32) {
         debug_assert_eq!(o.len(), v.len(), "axpy: o and v must have one length");

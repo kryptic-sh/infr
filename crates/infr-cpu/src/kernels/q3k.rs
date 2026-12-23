@@ -43,7 +43,10 @@ pub(crate) fn vec_dot_q3k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAP>() {
-            // SAFETY: avx512bw detected at runtime; pointer bounds checked by slice indexing.
+            // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
+            // its activation block as range-checked sub-slices of their exact sizes, and loads
+            // inside them at offsets the block layout fixes (the load helpers assert each in debug
+            // builds).
             return unsafe { vec_dot_q3k_avx512bw(row, q8, in_f) };
         }
         if crate::simd::avx2::<CAP>() {

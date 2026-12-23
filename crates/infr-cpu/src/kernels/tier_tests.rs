@@ -696,7 +696,7 @@ const HI_SCALES: [&[(f32, f32)]; 2] = [
 ];
 
 /// The sparse part's fast dot (`vec_dot_hi`, which reads only the weight elements at the part's
-/// codes) gives the bits of the one-row kernels it replaced (`vec_dot_hi_reference`: each part
+/// codes) gives the bits of the one-row kernels that define it (`vec_dot_hi_reference`: each part
 /// made whole and dotted by `vec_dot_q8_any`) at every tier the host has, for every format that
 /// takes `Q8` activations: on every pattern of `synth::spike_patterns` (one spike, two,
 /// several blocks, the first and last index of a block and of each sub-block size, the last

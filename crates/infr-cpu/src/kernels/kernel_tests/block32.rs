@@ -1,4 +1,4 @@
-//! `kernels/block32.rs`'s tests.
+//! The tests of the kernels in `kernels/block32/`.
 
 use super::*;
 

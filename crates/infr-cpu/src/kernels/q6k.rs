@@ -16,7 +16,11 @@ pub(crate) fn vec_dot_q6k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::avx512::<CAP>() {
-            // SAFETY: avx512bw detected at runtime; pointer bounds checked by slice indexing.
+            // SAFETY (both arms): the check licenses the tier. Each kernel cuts a weight block and
+            // the activation's codes as range-checked sub-slices of their exact sizes, and loads
+            // inside them at offsets the block layout fixes (the load helpers assert each in debug
+            // builds). The AVX-512 kernel also loads `q8.bsums16` from the whole array, unchecked
+            // in release: the `assert!`s at its top bound those loads.
             return unsafe { vec_dot_q6k_avx512bw(row, q8, in_f) };
         }
         if crate::simd::avx2::<CAP>() {
@@ -65,8 +69,8 @@ pub(super) fn vec_dot_q6k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
         }
         // INTEGER epilogue (llama.cpp's `ggml_vec_dot_q6_K_q8_K` shape): the scale-weighted
         // sub-block dots accumulate exactly in i32 (|Σ| < 2^29, no overflow possible), ONE f32
-        // multiply per super-block — fewer roundings than the old per-sub f32 chain, and the
-        // i32 sum is order-free, so SIMD variants no longer need an order-pinned f32 tail.
+        // multiply per super-block — fewer roundings than an f32 chain over the sub-blocks, and
+        // the i32 sum is order-free, so SIMD variants need no order-pinned f32 tail.
         let mut isum = 0i32;
         for sub in 0..16 {
             isum += scales[sub] as i8 as i32 * (sumi[sub] - 32 * bsum[sub]);
@@ -197,8 +201,8 @@ pub(super) unsafe fn vec_dot_q6k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// `_mm512_inserti64x4`; qh loads as a single 64-byte zmm (the two halves are contiguous). For
 /// each of the 4 q6 columns, both halves' q8 are also packed into one zmm, so a single
 /// `maddubs512 → madd512` covers 64 elements at once, the `madd` against the sub-blocks' scales
-/// (see the loop), so one horizontal sum per super-block replaces the sixteen per-sub-block ones
-/// this used to take. Bit-identical to the scalar kernel.
+/// (see the loop), so each super-block takes two horizontal sums (the scaled dots and the
+/// activation-sum term) and none per sub-block. Bit-identical to the scalar kernel.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -211,6 +215,7 @@ pub(super) unsafe fn vec_dot_q6k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
         row.len() >= nb * Q6K_BYTES,
         "vec_dot_q6k: row shorter than {nb} blocks"
     );
+    // `vec_dot_q6k`'s `unsafe` call relies on these: `q8.bsums16` is loaded from the whole array.
     assert!(q8.qs.len() >= nb * Q6K_QK && q8.bsums16.len() >= nb * 16 && q8.d.len() >= nb);
     let mask_0f_z = _mm512_set1_epi8(0x0F_u8 as i8);
     let mask_30_z = _mm512_set1_epi8(0x30_u8 as i8);
@@ -573,16 +578,13 @@ pub(super) unsafe fn vec_dot_q6k_dec_vnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &
     assert_q8_batch_bounds("vec_dot_q6k_dec_vnni", q8s, nb, true, out);
     let (d_arr, scales_arr, q6_flat) = (&dec.d, &dec.scales, &dec.q6);
 
-    // Per-token: `flat` is plain linear element order (see the store above: sub-block s = elems
-    // 16s..16s+16), so each super-block is 4 straight 64-byte chunks. Each chunk's madd yields
+    // Per-token: `flat` is plain linear element order (see `q6k_decode_vnni`: sub-block s = elems
+    // 16s..16s+16), so each super-block is 4 straight 64-byte chunks. Each chunk's `dpbusd` yields
     // 16 i32 lanes = 4 sub-blocks × 4 lanes; collapse in-register (2 permute+add steps per chunk,
-    // 3 cross-chunk permutes) into ONE zmm holding the 16 per-sub-block dots in order — replacing
-    // the 32-extract + 32-hadd storm the old loop paid per (row, super-block). The `-32` offset
-    // correction reads `q8.bsums16` (computed once at quantize time) instead of re-deriving the
-    // activation sums per weight row — the same values, so bit-identity holds, minus 262k
-    // redundant recomputes per lm_head GEMM. The f32 epilogue is UNCHANGED (ascending sub-block
-    // chain, then d·d8·s). Rows go in PAIRS sharing the weight loads so the two sequential f32
-    // chains overlap in the OoO window instead of exposing their latency back to back.
+    // 3 cross-chunk permutes) into ONE zmm holding the 16 per-sub-block dots in order, with no
+    // extract and horizontal add per sub-block. The `-32` offset correction reads `q8.bsums16`
+    // (computed once at quantize time) instead of re-deriving the activation sums per weight row.
+    // Rows go in PAIRS sharing the weight loads.
     let idx_pair = _mm512_set_epi32(14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1);
     let idx_half = _mm512_set_epi32(13, 12, 15, 14, 9, 8, 11, 10, 5, 4, 7, 6, 1, 0, 3, 2);
     let idx_q14 = _mm512_set_epi32(0, 0, 0, 0, 0, 0, 0, 0, 28, 24, 20, 16, 12, 8, 4, 0);
@@ -618,8 +620,8 @@ pub(super) unsafe fn vec_dot_q6k_dec_vnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &
         }};
     }
     // INTEGER epilogue in SIMD (see `vec_dot_q6k_scalar`): `Σ_s sc_s·(dp_s − 32·bsum_s)` fully
-    // in 16 i32 lanes (mullo + one reduce), replacing the order-pinned 16-step scalar f32 chain
-    // that used to dominate this kernel's critical path.
+    // in 16 i32 lanes (mullo + one reduce), then one f32 multiply: no order-pinned f32 chain over
+    // the sub-blocks on the critical path.
     macro_rules! q6k_epilogue {
         ($q8:expr, $b:expr, $sumi_z:expr, $scales_z:expr, $sumf:expr) => {{
             let bs = load512(&$q8.bsums16, $b * 16);

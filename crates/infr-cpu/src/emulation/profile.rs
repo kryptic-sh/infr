@@ -15,18 +15,19 @@ const PROFILE_Q8_PLAIN: Int8Quant = Int8Quant {
     rounding: QRound::TiesEven,
 };
 
-/// Canonical, device-independent data-type profiles representing Plan 23's compute and KV
-/// precision classes (excluding FP8 until `infr_core::emulate` emulates FP8). Each profile builds
+/// Canonical, device-independent data-type profiles, one per compute and KV
+/// precision class (excluding FP8 until `infr_core::emulate` emulates FP8). Each profile builds
 /// a deterministic [`Emulation`] (reusing `infr_core::emulate` and
 /// [`CpuBackend::reference_emulating`](crate::CpuBackend::reference_emulating)) and specifies any
 /// KV cache storage override needed to measure its offset from the f32 CPU reference.
 ///
-/// Every profile keeps [`Part::Router`] at [`LinearEmu::F32`], matching Plan 23 S5i's router
-/// precision contract. Profiles that use the default f16 KV cache leave `AttnEmu::k` and `v` as
-/// [`Round::None`] because the cache already stores f16 (matching `KvRead::Stored` in
-/// `infr-vulkan` and keeping in-place f16 KV reads fast); profiles with a `q8_0` KV cache round
-/// K/V to f16 before quantizing (`kv_source = Round::F16`) and on read (`AttnEmu::k/v = F16`),
-/// matching `quant_kv` and `KvRead::F16Inline` / `Rounds::KvDequantF16`.
+/// Every profile keeps [`Part::Router`] at [`LinearEmu::F32`], as the router precision contract
+/// requires: a router computes in f32 (`infr_core::precision`). Profiles that use the default f16
+/// KV cache leave `AttnEmu::k` and `v` as [`Round::None`] because the cache already stores f16
+/// (matching `KvRead::Stored` in `infr-vulkan` and keeping in-place f16 KV reads fast); profiles
+/// with a `q8_0` KV cache round K/V to f16 before quantizing (`kv_source = Round::F16`) and on
+/// read (`AttnEmu::k/v = F16`), matching `quant_kv` and `KvRead::F16Inline` /
+/// `Rounds::KvDequantF16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DataTypeProfile {
     /// Pure f32 reference anchor: no roundings beyond the CPU reference itself.

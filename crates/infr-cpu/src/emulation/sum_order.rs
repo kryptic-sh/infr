@@ -18,7 +18,7 @@
 /// own sums. That is enough to move f16 roundings downstream: the Linear outputs differ in the
 /// last f32 bits, and any value then rounded to f16 (a Q, K or V store, a KV cache write) lands
 /// on the other side of a rounding boundary wherever the f32 value sat within an ulp of one, which
-/// is the effect a GPU's own accumulation has on its run (plan 23 S9).
+/// is the effect a GPU's own accumulation has on its run.
 ///
 /// Where a table declares Int8 activations the dot is still over decoded f32 values, as every
 /// emulated Linear's is, so the orders reorder that f32 dot and not the GPU's integer one.
@@ -29,7 +29,7 @@
 /// `kl_max` limit has to include that spread, as the float classes' does; a defect smaller than
 /// the spread at a row is not seen at that row. `Int8` with a quantized KV cache takes no floor,
 /// for the reason the quantized-KV class takes none: the KV codes flip on rounding boundaries.
-/// Plan 23 S9 and `docs/testing/gpu-tolerance.md` have the evidence and the measurements.
+/// "The per-row `kl_max` floor" in `docs/testing/gpu-tolerance.md` says how the floor is taken.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SumOrder {
     /// What the emulating backend computes by default. For a quantized dtype, or a table that

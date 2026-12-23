@@ -430,7 +430,6 @@ pub fn render_chat_jinja(
 ///
 /// Errors carry the real cause ([`TemplateError`]) so serve can return the render error message
 /// instead of a bare 500.
-#[allow(clippy::too_many_arguments)]
 pub fn render_chat_oai(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
@@ -455,7 +454,10 @@ pub fn render_chat_oai(
 /// [`render_chat_oai`] with the template's `enable_thinking` given per call instead of read from
 /// `sampling.think` — for a request that must not reason (serve's `response_format`, whose
 /// grammar constrains the whole reply).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a public entry point; each argument is a separate input of one render"
+)]
 pub fn render_chat_oai_thinking(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
@@ -513,7 +515,10 @@ fn message_to_json(m: &ChatMessage) -> Value {
 
 /// Core renderer over a GGUF: pull the template + bos/eos out of the metadata, then delegate to
 /// [`render_template`]. Shared by every entry point so template handling lives in ONE place.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of one render, handed on by the public entry points"
+)]
 fn render_core(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
@@ -581,7 +586,6 @@ pub fn thinking_enabled(cfg: &Config) -> bool {
 /// `raise_exception`, `tojson` as llama.cpp writes it, `strftime_now`) and prompt context
 /// (`messages`, `tools`, bos/eos, `enable_thinking`). This is the GGUF-free seam — `render_core` wraps it, and
 /// template-compat regression tests feed known templates (e.g. Llama-3.x) straight through it.
-#[allow(clippy::too_many_arguments)]
 pub fn render_template(
     template: &str,
     msgs: Vec<Value>,

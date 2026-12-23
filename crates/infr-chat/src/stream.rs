@@ -79,6 +79,12 @@ struct TokenSpan {
     lps: Vec<crate::TokenLogprob>,
 }
 
+/// Where a stream's deltas go, with the token log probabilities still waiting for theirs.
+struct Sink<'a> {
+    on_delta: &'a mut dyn FnMut(Delta),
+    logprobs: &'a mut Vec<TokenSpan>,
+}
+
 /// Incremental scan for a bare-JSON tool call at the head of a content region: skips leading
 /// whitespace, then tracks brace depth outside JSON strings until the first object closes. Each
 /// call scans only the bytes appended since the last, so streaming stays linear in the reply.
@@ -341,16 +347,17 @@ impl ChatStream {
 
     fn emit(&mut self, final_flush: bool, on_delta: &mut dyn FnMut(Delta)) {
         let mut logprobs = std::mem::take(&mut self.logprobs);
-        self.emit_with(final_flush, on_delta, &mut logprobs);
+        self.emit_with(
+            final_flush,
+            &mut Sink {
+                on_delta,
+                logprobs: &mut logprobs,
+            },
+        );
         self.logprobs = logprobs;
     }
 
-    fn emit_with(
-        &mut self,
-        final_flush: bool,
-        on_delta: &mut dyn FnMut(Delta),
-        logprobs: &mut Vec<TokenSpan>,
-    ) {
+    fn emit_with(&mut self, final_flush: bool, out: &mut Sink<'_>) {
         const TO: &str = "<think>";
         const TC: &str = "</think>";
         // Channel-format head (E2B/gpt-oss: `<|channel>thought…<channel|>answer`): reasoning runs
@@ -362,18 +369,9 @@ impl ChatStream {
                 Some(f) => (f, false, Some(f + FINAL.len())),
                 None => (self.raw.len(), !final_flush, None),
             };
-            emit_region(
-                &self.raw,
-                hm,
-                r_end,
-                hold,
-                &mut self.sent_r,
-                true,
-                on_delta,
-                logprobs,
-            );
+            emit_region(&self.raw, hm, r_end, hold, &mut self.sent_r, true, out);
             if let Some(cs) = c_start {
-                self.emit_content(cs, final_flush, on_delta, logprobs);
+                self.emit_content(cs, final_flush, out);
             }
             return;
         }
@@ -415,16 +413,7 @@ impl ChatStream {
         if let Some((stop, end)) = lead {
             let unsent = self.sent_lead < end;
             let from = self.sent_lead;
-            emit_region(
-                &self.raw,
-                0,
-                stop,
-                false,
-                &mut self.sent_lead,
-                false,
-                on_delta,
-                logprobs,
-            );
+            emit_region(&self.raw, 0, stop, false, &mut self.sent_lead, false, out);
             note_shown(&mut self.shown_gap, &self.raw[from..self.sent_lead]);
             // The lead-in ends at `<think>`, so a stretch held at an opener in it is complete the
             // moment the opener arrives: settle it now, ahead of the reasoning that follows it.
@@ -438,8 +427,7 @@ impl ChatStream {
                     },
                     &mut self.shown_gap,
                     false,
-                    on_delta,
-                    logprobs,
+                    out,
                     stop,
                 );
                 self.sent_lead = end;
@@ -452,16 +440,7 @@ impl ChatStream {
                 Some(tc) => (tc, false),
                 None => (self.raw.len(), !final_flush),
             };
-            emit_region(
-                &self.raw,
-                rs,
-                r_end,
-                hold,
-                &mut self.sent_r,
-                true,
-                on_delta,
-                logprobs,
-            );
+            emit_region(&self.raw, rs, r_end, hold, &mut self.sent_r, true, out);
         }
         // Content region: after `</think>` (or from the start when there's no `<think>` at all), up to
         // a tool-call opener (whose block is buffered, not streamed) or the end.
@@ -471,35 +450,20 @@ impl ChatStream {
             None => None,
         };
         if let Some(cs) = c_start {
-            self.emit_content(cs, final_flush, on_delta, logprobs);
+            self.emit_content(cs, final_flush, out);
         }
     }
 
     /// Stream the content region starting at `cs` up to its first tool-call opener. On the final
     /// flush the stretch from that opener on is settled ([`settle_held`]).
-    fn emit_content(
-        &mut self,
-        cs: usize,
-        final_flush: bool,
-        on_delta: &mut dyn FnMut(Delta),
-        logprobs: &mut Vec<TokenSpan>,
-    ) {
+    fn emit_content(&mut self, cs: usize, final_flush: bool, out: &mut Sink<'_>) {
         let tool_open = self.tool_open_at(cs, final_flush).filter(|&t| t >= cs);
         let (c_end, hold) = match tool_open {
             Some(t) => (t, false),
             None => (self.raw.len(), !final_flush),
         };
         let from = cs + self.sent_c;
-        emit_region(
-            &self.raw,
-            cs,
-            c_end,
-            hold,
-            &mut self.sent_c,
-            false,
-            on_delta,
-            logprobs,
-        );
+        emit_region(&self.raw, cs, c_end, hold, &mut self.sent_c, false, out);
         note_shown(&mut self.shown_gap, &self.raw[from..cs + self.sent_c]);
         if let (true, Some(t), Some(tools)) = (final_flush, tool_open, &self.tools) {
             settle_held(
@@ -510,8 +474,7 @@ impl ChatStream {
                 },
                 &mut self.shown_gap,
                 true,
-                on_delta,
-                logprobs,
+                out,
                 t,
             );
         }
@@ -543,8 +506,7 @@ fn settle_held(
     rules: Rules<'_>,
     shown_gap: &mut Option<String>,
     at_end: bool,
-    on_delta: &mut dyn FnMut(Delta),
-    logprobs: &mut Vec<TokenSpan>,
+    out: &mut Sink<'_>,
     base: usize,
 ) {
     let Rules { tools, thinking } = rules;
@@ -556,7 +518,7 @@ fn settle_held(
         let (at, text) = match span {
             Span::Reasoning(r) => {
                 if !r.is_empty() {
-                    on_delta(Delta::Reasoning(r.to_owned()));
+                    (out.on_delta)(Delta::Reasoning(r.to_owned()));
                 }
                 continue;
             }
@@ -565,7 +527,7 @@ fn settle_held(
         // Dialect-aware: hermes JSON + qwen3.5/3.6 XML + gemma pipe-marker + llama3 bare JSON
         // (hermes-only here silently dropped every non-qwen3 model's calls over serve). The
         // parse records where kept bytes came from only when there are entries to place.
-        let (clean, calls) = if logprobs.is_empty() {
+        let (clean, calls) = if out.logprobs.is_empty() {
             let (clean, calls) = crate::tools::parse_any_tool_calls_traced::<()>(text, tools);
             (
                 crate::tools::Traced {
@@ -580,11 +542,7 @@ fn settle_held(
         let content = if calls.is_empty() {
             // Emitted verbatim, so the entries of the tokens it holds ride it.
             if !text.is_empty() {
-                emit_logprobs(
-                    logprobs,
-                    |s| s.start < at + text.len() && s.end > at,
-                    on_delta,
-                );
+                emit_logprobs(out, |s| s.start < at + text.len() && s.end > at);
             }
             text
         } else {
@@ -618,29 +576,28 @@ fn settle_held(
                 .collect();
             if !kept.is_empty() {
                 emit_logprobs(
-                    logprobs,
+                    out,
                     // `kept` ascends: the parser keeps bytes in their order.
                     |s| {
                         kept.get(kept.partition_point(|&o| o < s.start))
                             .is_some_and(|&o| o < s.end)
                     },
-                    on_delta,
                 );
             }
             &clean.text[lo..hi]
         };
         if !content.is_empty() {
             note_shown(shown_gap, content);
-            on_delta(Delta::Content(content.to_owned()));
+            (out.on_delta)(Delta::Content(content.to_owned()));
         }
         fired.extend(calls);
     }
     // The rest of the stretch is reasoning, markers or calls, none of which is content. A group
     // that runs on past the stretch's end stays for the content it may still reach.
     let end = base + held.len();
-    logprobs.retain(|s| s.start < base || s.end > end);
+    out.logprobs.retain(|s| s.start < base || s.end > end);
     for call in fired {
-        on_delta(Delta::ToolCall {
+        (out.on_delta)(Delta::ToolCall {
             name: call.name,
             arguments: serde_json::to_string(&call.arguments)
                 .expect("serde_json::Value always serializes"),
@@ -802,11 +759,8 @@ fn channel_thought_head(raw: &str) -> Option<usize> {
 
 /// Emit, in order, the entries of every token group `in_content` picks — those whose text the
 /// content delta about to go out carries — and forget them. Called just before that delta.
-fn emit_logprobs(
-    logprobs: &mut Vec<TokenSpan>,
-    in_content: impl Fn(&TokenSpan) -> bool,
-    on_delta: &mut dyn FnMut(Delta),
-) {
+fn emit_logprobs(out: &mut Sink<'_>, in_content: impl Fn(&TokenSpan) -> bool) {
+    let Sink { on_delta, logprobs } = out;
     logprobs.retain_mut(|s| {
         if in_content(s) {
             for lp in s.lps.drain(..) {
@@ -822,7 +776,6 @@ fn emit_logprobs(
 /// Emit the not-yet-sent slice of `raw[region_start .. region_end]` (past `*sent` bytes), holding back
 /// a marker-length tail when `hold` (so a partial marker isn't emitted mid-stream), clamped to a UTF-8
 /// boundary. Advances `*sent`.
-#[allow(clippy::too_many_arguments)]
 fn emit_region(
     raw: &str,
     region_start: usize,
@@ -830,8 +783,7 @@ fn emit_region(
     hold: bool,
     sent: &mut usize,
     reasoning: bool,
-    on_delta: &mut dyn FnMut(Delta),
-    logprobs: &mut Vec<TokenSpan>,
+    out: &mut Sink<'_>,
 ) {
     const HOLD: usize = 12; // > the longest marker, so a partial one never streams
     let abs = region_start + *sent;
@@ -848,7 +800,7 @@ fn emit_region(
     // the next push. A cut at the region's own end is structural and stands. Reasoning carries no
     // entries, so it is cut anywhere.
     if !reasoning && !(!hold && end == region_end) {
-        if let Some(s) = logprobs.iter().find(|s| s.start < end && s.end > end) {
+        if let Some(s) = out.logprobs.iter().find(|s| s.start < end && s.end > end) {
             if s.start <= abs {
                 return;
             }
@@ -864,15 +816,16 @@ fn emit_region(
     if reasoning {
         // A group wholly inside reasoning that has gone out can never be content: forget it now,
         // so a long reasoning span does not leave every content delta scanning its tokens.
-        logprobs.retain(|s| s.start < region_start || s.end > end);
+        out.logprobs
+            .retain(|s| s.start < region_start || s.end > end);
     } else {
-        emit_logprobs(logprobs, |s| s.start < end && s.end > abs, on_delta);
+        emit_logprobs(out, |s| s.start < end && s.end > abs);
     }
     let text = &raw[abs..end];
     if text.is_empty() {
         return;
     }
-    on_delta(if reasoning {
+    (out.on_delta)(if reasoning {
         Delta::Reasoning(text.to_owned())
     } else {
         Delta::Content(text.to_owned())

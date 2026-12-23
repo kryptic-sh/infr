@@ -111,10 +111,10 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
             h_tap: want_h,
             gpu_argmax: gpu_verify_ids,
             gpu_sample: false,
-            copy_logits_to_host: false, // copy_logits_to_host: verify uses HostLogits::direct
+            copy_logits_to_host: false, // verify uses HostLogits::direct
             use_ids: false,
-            mtp_verify: true, // mtp_verify: this IS the speculative-VERIFY batched forward
-            span: None,       // span: the whole model in one graph
+            mtp_verify: true, // this IS the speculative-VERIFY batched forward
+            span: None,       // the whole model in one graph
         },
     );
     let vbuild_secs = t_vbuild0.elapsed().as_secs_f64();

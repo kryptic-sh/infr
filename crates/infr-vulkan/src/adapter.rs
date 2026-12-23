@@ -212,9 +212,9 @@ fn is_kv_prepass(dt: infr_core::DType) -> bool {
 /// row-tile batching, so at the seam's normal prefill chunk size (`INFR_UBATCH`, 1024 rows by
 /// default) an UNBOUNDED value turns every prefill chunk into a multi-second single dispatch — this
 /// isn't just slow, it trips the amdgpu ring watchdog and device-losts the whole process
-/// (reproduced: `INFR_MOE_SMALL_M=100000` on a 1024-row chunk hangs the GPU; see `ubatch_rows`'s
-/// doc in `seam/placement.rs` for the same failure class with an unchunked prefill). A value past
-/// 64 is refused.
+/// (reproduced: `INFR_MOE_SMALL_M=100000` on a 1024-row chunk hangs the GPU; see the chunking
+/// comment in `seam/runner/prefill.rs` for the same failure class with an unchunked prefill). A
+/// value past 64 is refused.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn moe_small_m_threshold(be_: &VulkanBackend) -> usize {
     be_.tuning().moe_small_m

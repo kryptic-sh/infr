@@ -262,12 +262,12 @@ pub(super) fn denoise_forward(cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenS
                 gpu_sc: if gpu_sc { Some(plan_sc) } else { None },
                 dyn_sc_scale: dyn_sc,
                 h_tap: false,      // MTP h-tap: diffusion-gemma denoise never taps
-                gpu_argmax: false, // gpu_argmax: denoise samples via the EB reducer, not Op::Argmax
-                gpu_sample: false, // gpu_sample: same
-                copy_logits_to_host: false, // copy_logits_to_host: denoise binds sc_ping or direct Readback directly
-                use_ids: false, // use_ids: the canvas rows are soft-embeds, not token ids
-                mtp_verify: false, // mtp_verify: DG denoise is never an MTP-verify batch
-                span: None,     // span: the whole model in one graph
+                gpu_argmax: false, // denoise samples via the EB reducer, not Op::Argmax
+                gpu_sample: false, // same
+                copy_logits_to_host: false, // denoise binds sc_ping or direct Readback directly
+                use_ids: false,    // the canvas rows are soft-embeds, not token ids
+                mtp_verify: false, // DG denoise is never an MTP-verify batch
+                span: None,        // the whole model in one graph
             },
         );
         let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;

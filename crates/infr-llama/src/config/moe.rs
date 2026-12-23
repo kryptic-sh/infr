@@ -1,8 +1,7 @@
 //! The routed-expert (MoE) shape, which layers use it and the interleave step.
 
-use super::{
-    ernie4_5_moe_expert_ff, positive_model_dimension, ArchCtx, Config, SMOLLM3_NO_ROPE_STEP,
-};
+use super::ernie::ernie4_5_moe_expert_ff;
+use super::{positive_model_dimension, ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
 use crate::{md_arr, meta_f64, meta_u64};
 use anyhow::{bail, Context, Result};
 use infr_core::WeightSource;

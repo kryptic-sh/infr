@@ -905,8 +905,9 @@ size of every family):
 | deepseek2 / 32 / 4                                         | `yarn` (V4 on compressed layers only)                     | applied       |
 | smollm3, ernie4_5, qwen2, official qwen3, bitnet, deepseek | none (bitnet: `linear` factor 1)                          | nothing to do |
 
-Refused at load (`refuse_unapplied_rope` in `crates/infr-llama/src/config.rs`,
-with a test per rule), each error naming the arch and the key, type or factor:
+Refused at load (`refuse_unapplied_rope` in
+`crates/infr-llama/src/config/refusals.rs`, with a test per rule), each error
+naming the arch and the key, type or factor:
 
 - a declared scaling that changes an angle on an arch that does not apply it: an
   absent `rope.scaling.type` reads as `linear`, as in llama.cpp, and `none` or

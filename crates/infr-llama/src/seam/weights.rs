@@ -633,7 +633,8 @@ pub(super) fn invalidate_delta(ckpt: &mut Option<MtpDeltaCkpt>) {
 /// Allocate every layer's DeepSeek V4 compressed-tier buffers (`crate::seam::dsv4_comp_bufs`) for
 /// a `max_ctx`-token session whose raw cache is `k_fmt`: one list per layer, empty for a layer
 /// that has none. Their contents are not read before the session's first turn resets the rings
-/// and commits the blocks it attends (`runner::zero_unrewindable_state` has the invariant).
+/// and commits the blocks it attends (`runner::slot_start::zero_unrewindable_state`
+/// has the invariant).
 pub(super) fn alloc_dsv4_comp_bufs(
     be: &dyn Backend,
     cfg: &Config,

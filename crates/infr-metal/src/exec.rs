@@ -315,6 +315,45 @@ fn live_position(g: &infr_core::graph::Graph, bindings: &Bindings) -> Option<u32
     u32::try_from(v).ok()
 }
 
+/// What recording needs beyond a plain walk (`replay_shape` held): the tape must read and write
+/// the BOUND buffers, not per-execute host-mirror copies — the engine mutates the bound
+/// hidden/positions buffers between replays and reads logits from its bound buffer. So f32
+/// Inputs and Outputs are direct-bound as the tensor's device buffer, and the positions buffer
+/// (i32, named by the graph's QkNormRope) is stashed for the dynamic-pos kernels.
+fn bind_for_record(g: &infr_core::graph::Graph, bindings: &Bindings, r: &mut Resident) {
+    let direct = g.in_place_inputs();
+    for (i, decl) in g.tensors.iter().enumerate() {
+        let id = TensorId(i as u32);
+        if direct.contains(&id) {
+            continue;
+        }
+        let bound = match decl.kind {
+            TensorKind::Input if decl.desc.dtype == DType::F32 => true,
+            TensorKind::Output => true,
+            _ => false,
+        };
+        if bound {
+            let buf = metal_buf(bindings.get(id).expect("replay_shape checked bindings"));
+            r.dev[i] = Some(Arc::new(buf.raw.clone()));
+            if decl.kind == TensorKind::Input {
+                r.loc[i] = Loc::Device;
+            }
+        }
+    }
+    let positions = g
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => Some(*positions),
+            _ => None,
+        })
+        .expect("replay_shape checked QkNormRope/Rope");
+    let buf = bindings
+        .get(positions)
+        .expect("replay_shape checked bindings");
+    r.posbuf = Some(metal_buf(buf).raw.clone());
+}
+
 impl MetalBackend {
     /// Expand a quantized / dense-alt KV prefix (`ne` elements) into an f16 scratch buffer `out`,
     /// so the standard f16 attention kernels can read it (the Vulkan dequant->f16 prepass, ported
@@ -391,8 +430,7 @@ impl MetalBackend {
     ) -> Result<Option<Vec<TapeEntry>>> {
         // f32 host mirror for every Input/Internal/Output handle (mirrors the CPU interpreter); GPU
         // results stay on-device until a host op or the write-back needs them (see `Loc`/`Resident`).
-        // KV caches are written/read in place from their bound buffers (see `direct`).
-        let direct = g.in_place_inputs();
+        // KV caches are written/read in place from their bound buffers.
         let n = g.tensors.len();
         let mut r = Resident {
             vals: vec![Vec::new(); n],
@@ -416,43 +454,7 @@ impl MetalBackend {
             plan.skip
         };
         if record {
-            // Recording (`replay_shape` held): the tape must read/write the BOUND buffers, not
-            // per-execute host-mirror copies — the engine mutates the bound hidden/positions
-            // buffers between replays and reads logits from its bound buffer. So f32 Inputs and
-            // Outputs are direct-bound as the tensor's device buffer, and the positions buffer
-            // (i32, named by the graph's QkNormRope) is stashed for the dynamic-pos kernels.
-            for (i, decl) in g.tensors.iter().enumerate() {
-                let id = TensorId(i as u32);
-                if direct.contains(&id) {
-                    continue;
-                }
-                let bound = match decl.kind {
-                    TensorKind::Input if decl.desc.dtype == DType::F32 => true,
-                    TensorKind::Output => true,
-                    _ => false,
-                };
-                if bound {
-                    let buf = metal_buf(bindings.get(id).expect("replay_shape checked bindings"));
-                    r.dev[i] = Some(Arc::new(buf.raw.clone()));
-                    if decl.kind == TensorKind::Input {
-                        r.loc[i] = Loc::Device;
-                    }
-                }
-            }
-            let positions = g
-                .ops
-                .iter()
-                .find_map(|op| match op {
-                    Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => {
-                        Some(*positions)
-                    }
-                    _ => None,
-                })
-                .expect("replay_shape checked QkNormRope/Rope");
-            let buf = bindings
-                .get(positions)
-                .expect("replay_shape checked bindings");
-            r.posbuf = Some(metal_buf(buf).raw.clone());
+            bind_for_record(g, bindings, &mut r);
         }
         // Per-kind working-store setup, classified by the shared `infr_core::exec::Provision` (the
         // cpu interpreter makes the identical calls) — the one Metal-specific arm is the recording

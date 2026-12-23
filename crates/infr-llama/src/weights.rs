@@ -65,7 +65,7 @@ pub fn exl3_extra_bytes(g: &Gguf, mode: infr_core::Exl3Weights) -> u64 {
 /// The EXL3 LM head, which stays a dense F16 weight in [`infr_core::Exl3Weights::Native`] mode:
 /// its trellis would need a `W_hat` scratch as large as the dense head at every multi-row
 /// dispatch, and chunking it by output columns takes a kernel that reads a column range of the
-/// trellis (plan 31 S7d-3).
+/// trellis.
 pub const EXL3_DENSE_HEAD: &str = "output.weight";
 
 /// Whether `t` stays a packed trellis in `mode`: an EXL3 linear other than the LM head in

@@ -9,7 +9,7 @@ pub(super) struct MtpHandles {
     pub(super) positions: TensorId,
     pub(super) k_cache: TensorId,
     pub(super) v_cache: TensorId,
-    /// The 16 weight handles, in [`upload_mtp_head_bufs`]'s push order (index-parallel with
+    /// The weight handles, in [`upload_mtp_head_bufs`]'s push order (index-parallel with
     /// `MtpHeadSession::wbufs`).
     pub(super) weights: Vec<TensorId>,
     /// The lm_head GEMM's output, or `None` when built with `want_logits == false` (the catch-up
@@ -622,7 +622,7 @@ pub(super) fn build_mtp_graph(
 }
 
 /// [`build_mtp_draft_chain_graph`]'s tensor handles: the inputs bound once per `draft_chain` call
-/// (`id0`/`h0`/the `n_steps` `pos_s`/the head's own KV/the 16 weights/the embed table), plus the
+/// (`id0`/`h0`/the `n_steps` `pos_s`/the head's own KV/the weights/the embed table), plus the
 /// `n_steps` `Op::ArgmaxProb` id [`Output`](TensorId)s the host reads back after the ONE `execute`.
 pub(super) struct MtpChainHandles {
     pub(super) id0: TensorId,
@@ -630,7 +630,7 @@ pub(super) struct MtpChainHandles {
     pub(super) pos_s: Vec<TensorId>,
     pub(super) k_cache: TensorId,
     pub(super) v_cache: TensorId,
-    /// The 16 weight handles, same push order as [`MtpHandles::weights`].
+    /// The weight handles, same push order as [`MtpHandles::weights`].
     pub(super) weights: Vec<TensorId>,
     /// The head's own/main-model embedding table, uploaded as a device Weight so
     /// [`Op::EmbedGather`] can gather+dequantize each step's drafted token on-device (see

@@ -12,8 +12,8 @@
 //! aggregate throughput RISE with concurrency. We cannot express that today: [`infr_core::Op`]'s
 //! `Attention` binds exactly one `k_cache`/`v_cache`, one `kv_len` and one `pos` for all its query
 //! rows, so N rows cannot attend to N different KV caches in one dispatch. Getting there needs a
-//! per-row `(cache, kv_len, pos)` indirection (a block table) plumbed through ~8 recorder attention
-//! entry points and ~12 Vulkan shaders, plus the CPU/Metal backends, plus inverting this crate's
+//! per-row `(cache, kv_len, pos)` indirection (a block table) plumbed through the recorder's
+//! attention entry points and the Vulkan shaders, plus the CPU/Metal backends, plus inverting this crate's
 //! monolithic `generate_dense_backend` into a per-step API. That is a real project, and it is the
 //! ONLY thing standing between this engine and the mrow-kernel throughput win.
 //!

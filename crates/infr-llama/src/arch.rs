@@ -107,7 +107,7 @@ pub const DEEPSEEK2: &str = "deepseek2";
 /// `attention.q_lora_rank` is mandatory (there is no lite variant), so `Config::deepseek2` — the
 /// MLA/KV-geometry/MoE-shape gate — is TRUE for this string too and `Config::deepseek32` gates only
 /// what is new. llama.cpp keeps it in its own model class (`src/models/deepseek32.cpp`). The
-/// indexer's five per-layer tensors load and the seam emits the indexer, so this arch generates on
+/// indexer's per-layer tensors load and the seam emits the indexer, so this arch generates on
 /// the CPU and Vulkan backends. See docs/models/deepseek.md § Stage 3.
 pub const DEEPSEEK32: &str = "deepseek32";
 /// DeepSeek V4 (V4-Flash / V4-Pro): a genuinely different architecture, NOT an increment on

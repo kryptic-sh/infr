@@ -34,7 +34,7 @@ pub const SMOLLM3_NO_ROPE_STEP: usize = 4;
 /// `Default` is an ALL-ZERO placeholder, not a runnable model: [`Config::from_gguf`] is the only
 /// source of a real one. It exists so a test can name the two or three fields the arithmetic it is
 /// checking actually reads (`Config { n_layer: 48, n_kv: 8, ..Default::default() }`) instead of
-/// spelling out sixty irrelevant ones — see `seam_helper_tests`' KV-fit cases.
+/// spelling out every irrelevant one — see `seam_helper_tests`' KV-fit cases.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub n_layer: usize,
@@ -105,14 +105,12 @@ pub struct Config {
     /// autoregressive decode (no canvas/denoise). `false` for gemma4 dense (E2B/E4B).
     pub gemma4_moe: bool,
     /// diffusion-gemma: the canvas (denoise-target) length — `[prompt | canvas]` splits at
-    /// `n_tokens - canvas_length`. Phase 1 (prompt-only causal prefill) doesn't slice the canvas
-    /// off, but the field is parsed now so later phases don't need to touch `Config` again. `0`
-    /// for every non-diffusion-gemma model.
+    /// `n_tokens - canvas_length`. `0` for every non-diffusion-gemma model.
     pub canvas_length: usize,
     /// diffusion-gemma: the vocab id used to pad an unfinished canvas block (`tokenizer.ggml.
-    /// mask_token_id`). Unused until the denoise decode loop (Phase 3). `0` for every other model.
+    /// mask_token_id`). `0` for every other model.
     pub mask_token_id: u32,
-    /// diffusion-gemma: the entropy-bound sampler's parameters (Phase 3 — see
+    /// diffusion-gemma: the entropy-bound sampler's parameters (see
     /// `docs/models/diffusion-gemma.md`'s "Decode loop" section and `diffusion_generate_entropy_bound` in
     /// the reference `examples/diffusion/diffusion.cpp`). Parsed from `diffusion.eb_*` GGUF
     /// metadata with the reference's own fallbacks (`diffusion-cli.cpp`'s `meta_f`/`meta_i`
@@ -269,7 +267,7 @@ pub struct Config {
     pub deepseek2: bool,
     /// DeepSeek V3.2: `true` only for `arch == "deepseek32"`, which also sets
     /// [`Config::deepseek2`] (every MLA/KV/MoE gate is shared verbatim). This flag alone gates what
-    /// V3.2 adds: the three `indexer_*` hyperparameters below, the five per-layer lightning-indexer
+    /// V3.2 adds: the three `indexer_*` hyperparameters below, the per-layer lightning-indexer
     /// tensors the loader consumes, and the keys the reference reads UNCONDITIONALLY where
     /// `deepseek2` tolerates their absence (`attention.q_lora_rank`, `expert_gating_func`) plus its
     /// refusal of a non-MLA file. See docs/models/deepseek.md § Stage 3.
@@ -301,7 +299,7 @@ pub struct Config {
     /// GGUF may carry ONE value (broadcast to every layer) or a full array, which is why this is a
     /// `Vec` even for a uniform model — same shape as [`Config::n_ff_layers`]. Empty for every
     /// non-`deepseek4` model. **V4 clamps the gate PRE-SiLU** where every other arch clamps
-    /// post-SiLU; the graph slice owns that difference.
+    /// post-SiLU; the graph carries that difference.
     pub swiglu_clamp_exp: Vec<f32>,
     /// DeepSeek V4 (`{arch}.swiglu_clamp_shexp`): the same clamp for the SHARED expert. The
     /// reference falls back to [`Config::swiglu_clamp_exp`] when the key is absent, so these two are

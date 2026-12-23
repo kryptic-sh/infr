@@ -45,7 +45,7 @@ pub use weights::{load_mtp_head, resolve_own_embed_table, MtpHeadWeights, MtpTen
 
 /// MASTER KILL-SWITCH for the whole MTP self-speculative decode path — currently **DISABLED**.
 ///
-/// Every MTP entry point (the three `chat/{cpu,metal,vulkan}.rs` `INFR_MTP=1` gates, `infr bench`'s
+/// Every MTP entry point (the `chat/{cpu,metal,vulkan}.rs` `INFR_MTP=1` gates, `infr bench`'s
 /// `mtp` arm, `infr compare`'s `mtp128` column) routes through this. While it returns `false`:
 /// `INFR_MTP=1` is IGNORED with a warning, and a head-bearing GGUF (Qwen3.5-*-MTP) simply runs the
 /// ORDINARY non-speculative decode path — the `nextn` head tensors are left unused, which is
@@ -58,7 +58,7 @@ pub use weights::{load_mtp_head, resolve_own_embed_table, MtpHeadWeights, MtpTen
 /// same noise that plain decode absorbs harmlessly is enough to flip a close-margin greedy argmax
 /// across the two streams, so `mtp_spec_matches_target_only_greedy` fails. This is NOT a
 /// bit-identity bug (`mmv_row1_bit_identical` passes — decode and verify share one kernel) and NOT
-/// an accuracy cliff (all 13 `gpu_seam_matches_cpu_*` pass, output stays coherent). It is inherent
+/// an accuracy cliff (the `gpu_seam_matches_cpu_*` tests pass, output stays coherent). It is inherent
 /// quantization noise, and it was BLOCKING the int8 decode tier for Q6_K (+10% decode, +34%
 /// prefill) and others. Rather than hold every other dtype's win hostage to a speculative-decode
 /// path that was already our slowest row (0.59-0.78x vs llama.cpp), MTP is parked.

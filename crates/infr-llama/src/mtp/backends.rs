@@ -20,16 +20,16 @@ use super::{
 /// non-MTP path keeps a persistent per-conversation `DenseVulkanSession`; MTP's
 /// win is DECODE throughput (the thing `docs/models/mtp.md`'s 2.0x oracle number measures), not prefill
 /// reuse, so trading a little prefill cost for a MUCH simpler (and correct) session lifetime is
-/// the pragmatic call this phase makes — a real persistent MTP session hits a self-referential-
+/// the pragmatic call — a real persistent MTP session hits a self-referential-
 /// struct problem ([`MtpHeadSession`] borrows the backend + embedding table it's built from) that
 /// isn't worth solving until multi-turn MTP throughput is actually the bottleneck being chased.
 ///
 /// ## Round structure (ported from `speculative.cpp`'s `common_speculative_impl_draft_mtp` driver
 /// loop around the target decode, adapted to infr's own VERIFY primitive)
 /// 1. **Prime** (once): a single batched VERIFY forward over the WHOLE prompt captures `h` for
-///    EVERY prompt row in one shot (no chunked-prefill h gap for the prompt sizes this phase
-///    validates — a genuinely huge prompt would need the lazy-priming fallback `docs/models/mtp.md`
-///    sanctions instead: MTP attention over a partial-history KV degrades gracefully). `catch_up`
+///    EVERY prompt row in one shot (no chunked-prefill h gap for the prompt sizes validated —
+///    a genuinely huge prompt would need the lazy-priming fallback `docs/models/mtp.md` sanctions
+///    instead: MTP attention over a partial-history KV degrades gracefully). `catch_up`
 ///    primes the head over the whole prompt — mirrors `mtp_head_forward_finite`'s `prime_head` test
 ///    helper exactly (`shifted_h[0]` zero, `pending_h` = the last row).
 /// 2. **Cycle**: `draft` up to `n_max` tokens off `(id_last, pending_h)`; one batched VERIFY over

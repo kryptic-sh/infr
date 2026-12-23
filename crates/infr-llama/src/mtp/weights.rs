@@ -132,7 +132,7 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
 pub(super) type BindWeightFn<'a> =
     dyn Fn(&str, crate::seam::WBytes, DType, usize) -> Result<(Box<dyn Buffer>, DType)> + 'a;
 
-/// [`upload_mtp_head_bufs`]'s return shape: the 16 uploaded weight buffers, index-parallel with
+/// [`upload_mtp_head_bufs`]'s return shape: the uploaded weight buffers, index-parallel with
 /// their (effective dtype, element count) — the pair `build_mtp_graph` needs to declare each
 /// handle. Named purely to keep clippy's `type_complexity` lint quiet.
 type WBufs = (Vec<Box<dyn Buffer>>, Vec<(DType, usize)>);
@@ -177,7 +177,7 @@ pub fn resolve_own_embed_table(g: &Gguf, head: &MtpHeadWeights) -> Result<Option
     }
 }
 
-/// Upload the head's 16 graph weights (attention-layer set + NextN bridge; the order MUST match
+/// Upload the head's graph weights (attention-layer set + NextN bridge; the order MUST match
 /// `HeadWeights::declare` in `graph.rs` 1:1) through the caller's `bind_weight` — the
 /// SAME binder shape `seam`'s `BindWeight` uses (zero-copy mmap on CPU, padded upload on
 /// Vulkan — see `MtpHeadSession::new_cpu`/`new_vulkan`), so the head's tensors land in memory
@@ -241,7 +241,7 @@ pub(super) fn upload_mtp_head_bufs(
 /// Source tensor: the head's own `nextn.embed_tokens` when the GGUF ships one, else the main
 /// model's `token_embd.weight` (mirrors [`resolve_own_embed_table`]'s fallback — the SAME table
 /// [`MtpHeadSession::embed_table`]'s host-side dequantized copy comes from). Uploaded through the
-/// caller's `bind_weight` (the SAME per-backend binder the other 16 head weights use — zero-copy
+/// caller's `bind_weight` (the SAME per-backend binder the other head weights use — zero-copy
 /// mmap on CPU, padded upload on Vulkan), so its device layout matches every other resident weight.
 ///
 /// Gated on `Capabilities::embed_gather && Capabilities::argmax_prob` (both must hold for the

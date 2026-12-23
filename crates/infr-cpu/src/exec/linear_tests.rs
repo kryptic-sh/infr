@@ -4,6 +4,17 @@ use crate::synth::det_quant_rows;
 use crate::tests::f32_bytes;
 use infr_core::tensor::TensorDesc;
 
+/// `linear_packed` refuses a tier below the one its GEMM needs, whatever its caller checked.
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[should_panic(expected = "linear_packed: the packed GEMM needs")]
+fn linear_packed_refuses_a_tier_without_vnni() {
+    let be = CpuBackend::new();
+    crate::simd::with_tier(infr_core::simd::SimdTier::Scalar, || {
+        be.linear_packed::<true>(DType::Q4K, &[], 256, 8, &[], &mut []);
+    });
+}
+
 /// The packed prefill Linear writes the row-major output directly, with an `out_f % 8` tail
 /// on the per-row kernels: every element must be the single-token kernel's bits, for every
 /// dtype it takes, every token tile (`kernels.cpu.packed_tile`, unset and each width), a

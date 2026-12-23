@@ -321,3 +321,28 @@ fn expert_gemm_range_matches_the_single_token_kernels_bitwise() {
     }
     assert!(split > 0, "no row split");
 }
+
+/// `super_blocked` refuses a packed route at a tier below the one its GEMM needs, whatever chose
+/// the route.
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[should_panic(expected = "super_blocked: a packed route needs")]
+fn super_blocked_refuses_a_packed_route_without_vnni() {
+    crate::simd::with_tier(infr_core::simd::SimdTier::Scalar, || {
+        super_blocked::<true>(
+            ExpertRoute::Packed,
+            &[],
+            DType::Q4K,
+            256,
+            8,
+            &[],
+            None,
+            ExpertBlocking::NONE,
+            PackedTile::ALL[0],
+            0,
+            0,
+            &mut [],
+            &|_, _| {},
+        );
+    });
+}

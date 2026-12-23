@@ -274,6 +274,11 @@ impl CpuBackend {
         q8s: &[Q8],
         out: &mut [f32],
     ) {
+        assert!(
+            simd::vnni::<CAPPED>(),
+            "linear_packed: the packed GEMM needs AVX-512BW and AVX-512 VNNI, which this CPU or its \
+             tier ceiling lacks"
+        );
         let m = q8s.len();
         assert_eq!(out.len(), m * out_f);
         let (nb, bpr, groups) = (in_f / 256, wbytes.len() / out_f, out_f / 8);
@@ -303,8 +308,8 @@ impl CpuBackend {
             let hb = HiBatch::new(dt, in_f, q8span);
             self.pool().run(b.tasks(groups), &|task| {
                 let gs = b.task_units(task, groups);
-                // SAFETY: `linear_packed_ok` checked AVX-512BW + VNNI; each task writes only its
-                // own groups' rows `8 * gs.start..8 * gs.end` of `out`, which outlives the `run`.
+                // SAFETY: the `assert!` at the top of this function checked AVX-512BW + VNNI; each
+                // task writes only its own groups' rows `8 * gs.start..8 * gs.end` of `out`, which outlives the `run`.
                 unsafe {
                     repack::pack_and_gemm_groups(
                         dt,

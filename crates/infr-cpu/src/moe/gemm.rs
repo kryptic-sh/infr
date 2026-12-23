@@ -290,6 +290,11 @@ fn super_blocked<const CAPPED: bool>(
     let row = |o: usize| &wbytes[o * bpr..o * bpr + bpr];
     match route {
         ExpertRoute::Packed | ExpertRoute::PackedCached => {
+            assert!(
+                crate::simd::vnni::<CAPPED>(),
+                "super_blocked: a packed route needs AVX-512BW and AVX-512 VNNI, which this CPU or \
+                 its tier ceiling lacks"
+            );
             let tiled_end = o1.min(out_f / 8 * 8).max(o0);
             let groups = (tiled_end - o0) / 8;
             let held = (blk.held_rows / 8).max(1);
@@ -304,9 +309,9 @@ fn super_blocked<const CAPPED: bool>(
                             for g in run.clone() {
                                 let pg = &pack.groups[o0 / 8 + g];
                                 let out = gout.tokens_from(t.start);
-                                // SAFETY: both packed routes are picked only at the AVX-512 VNNI
-                                // tier (`expert_route`); `gout` is this call's own block, of
-                                // which group `g` writes its rows `8g..8g + 8`.
+                                // SAFETY: the `assert!` at the top of this arm checked AVX-512BW
+                                // + VNNI; `gout` is this call's own block, of which group `g`
+                                // writes its rows `8g..8g + 8`.
                                 unsafe {
                                     q4k_gemm_group_out(
                                         pg,

@@ -628,7 +628,7 @@ impl Backend for VulkanBackend {
     }
 
     fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
-        if !self.cfg.prof.vram {
+        if !self.cfg.prof.vram || !adapter::plan_is_forward(plan) {
             return adapter::execute(self, plan, bindings);
         }
         let (done, counts) = vram_count_around(

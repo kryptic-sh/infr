@@ -9,8 +9,8 @@ use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
 
 /// What differs between the backends of a [`DiffusionGemmaSession`]: how weights bind, the
-/// placement scope a call runs in, what a finished prefill reports, and whether the GPU
-/// entropy-bound reducer is requested. One implementation per backend, held by the session as a
+/// placement scope a call runs in, what a finished prefill reports, and whether the entropy-bound
+/// sample is taken on the GPU. One implementation per backend, held by the session as a
 /// trait object: its signatures name crate-private types (the weight binder, the placement
 /// scope), so it cannot be a bound on the public session type.
 trait Binding<B>: Send {
@@ -29,12 +29,12 @@ trait Binding<B>: Send {
     /// Runs once after each prefill (a denoise step would be far too noisy for it).
     fn after_prefill(&self, be: &B);
 
-    /// The `(sample_temp_inv, u)` a denoise hands the runner. A backend without the reducer
+    /// The `(sample_temp_inv, u)` a denoise hands the runner. A session that reduces on the host
     /// passes `(0.0, None)`: the same output, but no upload or readback buffers per step.
     fn reducer<'u>(&self, sample_temp_inv: f32, u: Option<&'u [f32]>) -> (f32, Option<&'u [f32]>);
 }
 
-/// The CPU reference backend: native upload, no placement, no reducer.
+/// The CPU reference backend: native upload, no placement, the sample taken on the host.
 struct CpuBinding;
 
 impl Binding<CpuBackend> for CpuBinding {

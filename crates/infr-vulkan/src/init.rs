@@ -190,7 +190,7 @@ impl VulkanBackend {
             ..
         } = features;
 
-        let (tiers, support) = probe_support(
+        let (tiers, mut support) = probe_support(
             entry,
             instance,
             physical_device,
@@ -200,42 +200,6 @@ impl VulkanBackend {
             &features,
             &cfg,
         )?;
-        let Tiers {
-            has_f16,
-            coopmat_f8,
-            coopmat_bf16,
-            has_f4_coopmat,
-            has_bf16,
-            has_bf16_dot,
-            has_f8,
-            has_coopmat2,
-            has_coopvec,
-            has_subgroup_rotate,
-            has_i8_dot,
-            ..
-        } = tiers;
-        let DeviceSupport {
-            device_probe,
-            device_arch,
-            driver_label,
-            props,
-            rte_f16_supported,
-            max_mem_alloc_size,
-            max_compute_workgroup_subgroups,
-            device_name,
-            subgroup_min,
-            subgroup_max,
-            integrated,
-            compute_units,
-            facts,
-            mut tuned,
-            mut tuning_report,
-            coopmat_f16,
-            coopmat_i8,
-            has_coopvec_f16_f32,
-            i8_dot_detected,
-        } = support;
-
         let (ext_ptrs, has_device_fault) = device_extensions(
             instance,
             physical_device,
@@ -246,13 +210,29 @@ impl VulkanBackend {
             &tiers,
         );
         settle_tier_params(
-            &mut tuned,
-            &mut tuning_report,
+            &mut support.tuned,
+            &mut support.tuning_report,
             sg_ops,
-            has_coopmat2,
-            coopmat_f16,
-            coopmat_f8,
+            tiers.has_coopmat2,
+            support.coopmat_f16,
+            tiers.coopmat_f8,
         );
+        let caps = capabilities(&tiers, &support, has_int8);
+        let DeviceSupport {
+            device_probe,
+            device_arch,
+            driver_label,
+            props,
+            rte_f16_supported,
+            max_mem_alloc_size,
+            max_compute_workgroup_subgroups,
+            integrated,
+            facts,
+            tuned,
+            mut tuning_report,
+            i8_dot_detected,
+            ..
+        } = support;
 
         let (queue_family_index, chosen_family) =
             choose_queue_family(instance, physical_device, &tuned, &mut tuning_report)?;
@@ -292,78 +272,6 @@ impl VulkanBackend {
         .map_err(|e| be(format!("create_command_pool: {e}")))?;
         // Register the pool too, so a later Err frees it alongside the device.
         cleanup.pool = cmd_pool;
-
-        // ── sg_pref: pinned subgroup size for the decode GEMV/reduction family ────────────────
-        // `device.sg_pref`: its generic default is the capability rule in `tuning::families`; a
-        // value other than 16 or 32 was refused by the tuning resolver, which names the setting. A
-        // 16 the device cannot pin (e.g. `INFR_TUNE=device.sg_pref=16` on RADV wave32:
-        // subgroup_min == 32) already came back as 32, with a warning,
-        // so the report and its hash carry the width in use (`tuning::families::in_use`). 32 is
-        // always pinnable here (hard-required by the feature queries).
-        let sg_pref = tuned.sg_pref;
-
-        let caps = Capabilities {
-            name: device_name,
-            f16: has_f16,
-            coopmat_f16,
-            // Extension AND feature bit, like every other capability here (see `vkext`).
-            f8: has_f8,
-            coopmat_f8,
-            f4_coopmat: has_f4_coopmat,
-            i8: has_int8,
-            i8_dot: has_i8_dot,
-            coopmat_i8,
-            bf16: has_bf16,
-            bf16_dot: has_bf16_dot,
-            coopmat_bf16,
-            coopmat2: has_coopmat2,
-            coopvec: has_coopvec,
-            coopvec_f16_f32: has_coopvec_f16_f32,
-            subgroup_min,
-            subgroup_max,
-            sg_pref,
-            subgroup_rotate: has_subgroup_rotate,
-            integrated,
-            compute_units,
-            default_ubatch: Some(tuned.submit_ubatch_rows),
-            max_shared_memory_bytes: props.limits.max_compute_shared_memory_size,
-            // An INTEGRATED_GPU has no VRAM to be separate FROM: its "device-local" heap is system
-            // DDR reached through the GART (proven on RADV RAPHAEL_MENDOCINO — see `vram_info`,
-            // which is the only consumer that matters today). A DISCRETE_GPU is never UMA, and
-            // that is the class this must not perturb, so key off the device type exactly like
-            // `integrated` above (llama.cpp's Vulkan backend sets its `uma` flag the same way).
-            // Note this is a strictly WEAKER claim than `integrated`, which additionally means
-            // "submits must stay under a TDR watchdog" — the two happen to coincide on Vulkan.
-            unified_memory: integrated,
-            // The seam adapter records the decode graph once and replays it (params-driven `_dyn`
-            // kernels); the runner compiles the eligible qwen3 decode graph once.
-            decode_replay: true,
-            combined_gu: true,
-            embed_gather: true,
-            gpu_sample: true,
-            argmax_rows: true,
-            argmax_prob: true,
-            // Fused per-head RMSNorm + SiLU gate multiply (qwen35 DeltaNet z-gate) — the
-            // `rmsnorm_gate` kernel (rmsnorm.comp's -DGATE build). Collapses QkNorm→GatedAct's
-            // read-after-write barrier into one dispatch. INFR_GATED_RMSNORM=0 forces the split
-            // form for A/B.
-            gated_rmsnorm: true,
-            // Every KV write/read kernel maps position -> row modulo the cache's row capacity
-            // (identity on full-context caches), so SWA layers may get window-sized ring caches.
-            kv_swa_ring: true,
-            // `execute_static`/the replay tape dispatch straight against the bound buffers (only
-            // `Internal` handles get backend scratch — see `alloc_scratch`), so an op writing a
-            // bound `Input` writes the caller's memory and the next execute sees it.
-            graph_input_inplace: true,
-            // An EXL3 weight stays packed and runs on the trellis kernels (plan 31 S7d-3), or,
-            // with `exl3.native` off, is dequantized on the host at load and uploaded as dense
-            // F16 (plan 31 S7d-1).
-            exl3: if tuned.exl3_native {
-                infr_core::Exl3Weights::Native
-            } else {
-                infr_core::Exl3Weights::DenseF16Unpadded
-            },
-        };
 
         // Publish this device's descriptor-range ceiling before anything can record a binding
         // against it (see `MAX_STORAGE_BUFFER_RANGE`).

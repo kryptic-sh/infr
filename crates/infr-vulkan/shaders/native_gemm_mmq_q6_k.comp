@@ -137,7 +137,7 @@ uint rw(uint byte) {
 }
 #include "wb_ru16.glsl"
 #include "wb_f16.glsl"
-#include "wb_sgn8_shift.glsl"
+#include "wb_sgn8.glsl"
 
 void main() {
 #ifdef STREAMED

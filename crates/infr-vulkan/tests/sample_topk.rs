@@ -1,46 +1,15 @@
 //! GPU stochastic sampler (`Recorder::sample_topk` / `Op::Sample`) vs the host reference: the same
 //! logits and the same uniform draw pick the same token here, for draws away from a CDF boundary
 //! (the shader's `exp` is not `math::exp`, so a seed need not reproduce the host's tokens in
-//! general). The reference below replicates `infr-llama::sampling::sample_logits` with the draw
-//! factored out (this crate can't depend on infr-llama); keep the two in sync.
+//! general). The reference below is `infr_core::sampling`, the bounded top-k core the host sampler
+//! and the CPU backend call, with the draw factored out.
 //! Run: cargo test -p infr-vulkan --test sample_topk -- --ignored --nocapture
 use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 fn host_sample(logits: &[f32], k: usize, temp: f32, top_p: f32, u: f32) -> u32 {
-    let cmp = |a: &usize, b: &usize| logits[*b].total_cmp(&logits[*a]).then_with(|| a.cmp(b));
-    let mut idx: Vec<usize> = (0..logits.len()).collect();
-    idx.select_nth_unstable_by(k - 1, cmp);
-    idx.truncate(k);
-    idx.sort_unstable_by(cmp);
-    let maxl = logits[idx[0]];
-    let mut probs: Vec<f32> = idx
-        .iter()
-        .map(|&i| infr_core::math::exp((logits[i] - maxl) / temp))
-        .collect();
-    let sum: f32 = probs.iter().sum();
-    for p in probs.iter_mut() {
-        *p /= sum;
-    }
-    let mut cum = 0.0;
-    let mut cutoff = probs.len();
-    for (j, &p) in probs.iter().enumerate() {
-        cum += p;
-        if cum >= top_p {
-            cutoff = j + 1;
-            break;
-        }
-    }
-    let total: f32 = probs[..cutoff].iter().sum();
-    let r = u * total;
-    let mut acc = 0.0;
-    for j in 0..cutoff {
-        acc += probs[j];
-        if r <= acc {
-            return idx[j] as u32;
-        }
-    }
-    idx[cutoff - 1] as u32
+    let (idx, probs) = infr_core::sampling::top_k_support(logits, k, temp, top_p);
+    idx[infr_core::sampling::draw(&probs, u).0] as u32
 }
 
 #[test]

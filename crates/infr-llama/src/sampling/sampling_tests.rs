@@ -1649,3 +1649,136 @@ fn step_gate_is_mutually_exclusive_and_fifo() {
     );
     assert_eq!(order.lock().unwrap().len(), 100);
 }
+
+/// The host sampler's bounded arm as it was before it called `infr_core::sampling`, kept word for
+/// word as the reference.
+fn old_bounded_support(
+    logits: &[f32],
+    temp: f32,
+    k: usize,
+    top_p: f32,
+    min_p: f32,
+) -> (Vec<usize>, Vec<f32>) {
+    let n = logits.len();
+    let min_logit = |maxl: f32| (min_p > 0.0).then(|| (maxl + math::ln(min_p)).min(maxl));
+    let cmp = |a: &usize, b: &usize| logits[*b].total_cmp(&logits[*a]).then_with(|| a.cmp(b));
+    let mut idx: Vec<usize> = (0..n).collect();
+    idx.select_nth_unstable_by(k - 1, cmp);
+    idx.truncate(k);
+    idx.sort_unstable_by(cmp);
+    let maxl = logits[idx[0]];
+    let mut probs: Vec<f32> = idx.iter().map(|&i| (logits[i] - maxl) / temp).collect();
+    math::exp_slice(&mut probs);
+    let sum: f32 = probs.iter().sum();
+    for p in probs.iter_mut() {
+        *p /= sum;
+    }
+    let mut cum = 0.0;
+    let mut cutoff = probs.len();
+    for (j, &p) in probs.iter().enumerate() {
+        cum += p;
+        if cum >= top_p {
+            cutoff = j + 1;
+            break;
+        }
+    }
+    if let Some(m) = min_logit(maxl) {
+        let kept = idx[..cutoff]
+            .iter()
+            .take_while(|&&i| logits[i] >= m)
+            .count();
+        cutoff = kept.max(1);
+    }
+    idx.truncate(cutoff);
+    probs.truncate(cutoff);
+    (idx, probs)
+}
+
+/// The host sampler's draw as it was before it called `infr_core::sampling`.
+fn old_draw(idx: &[usize], probs: &[f32], rng: &mut u64) -> u32 {
+    let total: f32 = probs.iter().sum();
+    let r = next_uniform(rng) * total;
+    if r == 0.0 {
+        return idx[argmax(probs)] as u32;
+    }
+    let mut acc = 0.0;
+    for (j, &p) in probs.iter().enumerate() {
+        acc += p;
+        if r <= acc {
+            return idx[j] as u32;
+        }
+    }
+    idx[idx.len() - 1] as u32
+}
+
+/// Over a bounded and a full-vocabulary `top_k`, `sample_logits` returns the old token and leaves
+/// the RNG where the old code left it. The full-vocabulary support did not change, so only its
+/// draw is compared against the old one.
+#[test]
+fn sample_logits_picks_and_draws_as_it_did_before_the_shared_core() {
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut compared = 0;
+    for n in [2usize, 7, 64, 1000, 4096] {
+        let distinct: Vec<f32> = (0..n)
+            .map(|_| next_uniform(&mut seed) * 20.0 - 10.0)
+            .collect();
+        let tied: Vec<f32> = distinct.iter().map(|v| (v / 4.0).round()).collect();
+        let mut masked = distinct.clone();
+        masked
+            .iter_mut()
+            .step_by(3)
+            .for_each(|v| *v = f32::NEG_INFINITY);
+        let mut nan = distinct.clone();
+        nan.iter_mut()
+            .skip(1)
+            .step_by(5)
+            .for_each(|v| *v = f32::NAN);
+        let mut inf = distinct.clone();
+        inf[n / 2] = f32::INFINITY;
+        for logits in [distinct, tied, masked, nan, inf] {
+            for top_k in [0, 2, 20, 64, n - 1, n, n + 7] {
+                if top_k == 1 {
+                    continue; // greedy: draws nothing and never reaches the support
+                }
+                for temp in [0.05f32, 0.6, 5.0] {
+                    for top_p in [0.0f32, 0.1, 0.95, 1.0, 1.5] {
+                        for min_p in [0.0f32, 0.05, 0.9, 2.0] {
+                            let s = Sampler {
+                                temp,
+                                top_k,
+                                top_p,
+                                min_p,
+                            };
+                            let (idx, probs) = if top_k != 0 && top_k < n {
+                                old_bounded_support(&logits, temp, top_k, top_p, min_p)
+                            } else {
+                                truncated_softmax(&logits, temp, top_k, top_p, min_p)
+                            };
+                            assert_eq!(
+                                truncated_dist(&logits, s).len(),
+                                idx.len(),
+                                "n={n} k={top_k} t={temp} p={top_p} min_p={min_p}"
+                            );
+                            // State 1 draws exactly 0, the branch a chosen seed would miss.
+                            for start in [1, seed] {
+                                let mut rng = start;
+                                let mut old_rng = start;
+                                for _ in 0..4 {
+                                    assert_eq!(
+                                        sample_logits(&logits, s, &mut rng),
+                                        old_draw(&idx, &probs, &mut old_rng),
+                                        "n={n} k={top_k} t={temp} p={top_p} min_p={min_p}"
+                                    );
+                                    assert_eq!(rng, old_rng);
+                                    compared += 1;
+                                }
+                            }
+                            next_uniform(&mut seed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(compared > 10_000, "only {compared} cases compared");
+}

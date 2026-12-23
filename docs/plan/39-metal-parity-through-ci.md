@@ -200,8 +200,8 @@ and it is built.
     `MetalBackend::new_with`, `metal_upload_bind`, the forced run with
     `route_scores = false`, and the dispatched-kernel list from S1 where Vulkan
     reads its own. Precision stays `None` until S8.
-  - `check_cached` (`tolerance/gate.rs`) hard-codes `ForcedOn::Vulkan` today; it
-    takes `on`. `tests/support/forced.rs` gets Metal's counterpart of
+  - `check_cached` (`tolerance/gate/verdict.rs`) hard-codes `ForcedOn::Vulkan`
+    today; it takes `on`. `tests/support/forced.rs` gets Metal's counterpart of
     `resident_device_for`. The Vulkan-only parts each get a decision:
     `check_cached`'s `greedy()` calls `SeamModel::greedy_tail_vulkan`, so Metal
     gets a greedy-tail arm or the greedy rows are skipped as `not_exercised`

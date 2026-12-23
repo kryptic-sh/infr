@@ -154,15 +154,15 @@ fn spm_merge_order_is_a_total_order_and_keeps_its_direction() {
     //
     //   * scores are not monotone in `(id_l, id_r)` — a real candidate list isn't either, since
     //     a candidate carries the MERGED piece's score alongside the two SPLIT pieces' ids. On
-    //     monotone data the old comparator's id tiebreak happens to agree with the scores and
+    //     monotone data that comparator's id tiebreak happens to agree with the scores and
     //     no cycle forms, so the sort completes and the bug hides.
     //   * enough elements that the sort actually runs its merge (n >= ~32); the insertion sort
     //     used for tiny slices does not detect the violation.
     //
-    // Under `partial_cmp().unwrap_or(Equal)` a NaN ties with every finite score, the id
-    // tiebreak then decides those pairs, and `NaN > y`, `y > z`, `z > NaN` becomes reachable —
-    // a cycle. `sort_by` detects it and panics. Verified: this exact shape panics with the old
-    // comparator at every n >= 32.
+    // Under `partial_cmp().unwrap_or(Equal)` a NaN ties with every finite score, the id tiebreak
+    // then decides those pairs, and `NaN > y`, `y > z`, `z > NaN` becomes reachable — a cycle.
+    // `sort_by` detects it and panics. Verified: this exact shape panics with that comparator at
+    // every n >= 32.
     let n = 128u32;
     let mut cand: Vec<(f64, u32, u32)> = (0..n)
         .map(|i| {
@@ -476,11 +476,11 @@ fn bpe_pre_chunks(pre: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// `llama-bpe` (Llama-3) and `qwen35` get llama.cpp's own regexes (`llm_tokenizer_bpe`'s
-/// `LLAMA3` and `QWEN35` arms), not the GPT-2 one they used to fall through to: Llama-3
-/// groups digits in threes, Qwen3.5 keeps a combining mark inside its letter run. Against
-/// llama.cpp's `ggml-vocab-llama-bpe.gguf` and `ggml-vocab-qwen35.gguf` fixtures this took
-/// the mismatching rows to none. `gpt-2` is the control: it IS the GPT-2 regex.
+/// `llama-bpe` (Llama-3) and `qwen35` get llama.cpp's own regexes (`llm_tokenizer_bpe`'s `LLAMA3`
+/// and `QWEN35` arms), not the GPT-2 one: Llama-3 groups digits in threes, Qwen3.5 keeps a
+/// combining mark inside its letter run. Against llama.cpp's `ggml-vocab-llama-bpe.gguf` and
+/// `ggml-vocab-qwen35.gguf` fixtures no row mismatches. `gpt-2` is the control: it IS the GPT-2
+/// regex.
 #[test]
 fn mapped_pre_types_split_like_the_reference() {
     assert_eq!(bpe_pre_chunks("llama-bpe", "3333 x"), ["333", "3", " x"]);

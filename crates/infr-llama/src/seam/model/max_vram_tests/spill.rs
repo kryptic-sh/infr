@@ -3,8 +3,8 @@
 use super::super::{open_backend, DenseVulkanSession, SeamModel};
 use super::harness::{
     device_holds, ensure, limited_cfg, limited_cfg_with, load, long_prompt, qwen3_06b, reader,
-    reader_with_room, retry_if_moved, retry_if_moved_with, slot, wrong, B12_ROOM, MIB,
-    RESIDUAL_SLACK,
+    reader_with_room, retry_if_moved, retry_if_moved_with, slot, wrong, MIB, RESIDUAL_SLACK,
+    SPILL_ROOM,
 };
 use super::vram_settle::settled_use;
 use crate::seam::{
@@ -17,13 +17,13 @@ use infr_core::{DType, SizeSpec};
 use infr_testkit::settle::SETTLE_SLACK;
 use std::sync::Arc;
 
-/// The KV precision is never lowered to fit an explicit context (decided 2026-12-13): on a
-/// limited device, the trained window Qwen3-0.6B's f16 cache cannot hold beside its weights
-/// ([`B12_ROOM`]), under the default configuration, is kept as asked in f16 with the part of
-/// the cache that does not fit placed in system RAM, where it used to be served in q8_0. The
-/// placement is read off the backend: host bytes beyond zero, device bytes within the room the
-/// weights left. On a unified-memory device, where the spill never arms, the window is refused
-/// before any weight loads, with the ways out named, and is not served in q8_0 either.
+/// The KV precision is never lowered to fit an explicit context (decided 2026-12-13): on a limited
+/// device, the trained window Qwen3-0.6B's f16 cache cannot hold beside its weights
+/// ([`SPILL_ROOM`]), under the default configuration, is kept as asked in f16 with the part of the
+/// cache that does not fit placed in system RAM. The placement is read off the backend: host bytes
+/// beyond zero, device bytes within the room the weights left. On a unified-memory device, where
+/// the spill never arms, the window is refused before any weight loads, with the ways out named,
+/// and is not served in q8_0 either.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn an_explicit_ctx_f16_cannot_hold_is_spilled_in_f16_never_served_in_q8() {
@@ -31,12 +31,12 @@ fn an_explicit_ctx_f16_cannot_hold_is_spilled_in_f16_never_served_in_q8() {
         eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
-    let Some(reader) = reader_with_room(B12_ROOM) else {
+    let Some(reader) = reader_with_room(SPILL_ROOM) else {
         return;
     };
     let unified = reader.capabilities().unified_memory;
     let run = || -> Result<(), String> {
-        let limit = settled_use(reader) + B12_ROOM;
+        let limit = settled_use(reader) + SPILL_ROOM;
         let probe =
             SeamModel::load_with(&path, None, default_spill_cfg(limit, None)).expect("model load");
         let want = probe.cfg.n_ctx_train;
@@ -92,19 +92,18 @@ fn an_explicit_ctx_f16_cannot_hold_is_spilled_in_f16_never_served_in_q8() {
         .unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// The runner's refusal after the weights load (B12), beside the largest window the pre-load
-/// fit accepts. Part 1: the largest explicit f16 window the fit accepts before the load
-/// (`fits`) runs as asked in f16 — the fit prices what the weights commit, the upload staging
-/// past the reserve and the driver's reserve. Part 2: an explicit f16 window (`over`) whose KV
-/// cache alone fits the whole device's `alloc_room` with 128 MiB + [`SETTLE_SLACK`] to spare
-/// (so `refuse_explicit_ctx` accepts it before the load) but exceeds the room left once the
-/// weights load — with `paging.cache` pinned to 64 MiB so placement completes the load instead
-/// of refusing on the streaming floor before the weights upload — is refused cleanly between
-/// the weight upload and the KV allocation by `refuse_unallocatable_kv(..., "after the
-/// weights", ...)` with the sizes, not by the allocation guard on one layer's buffer
-/// (docs/backlog.md B-PRELOAD-CLAMP). Both windows are sized against a probe with
-/// [`SETTLE_SLACK`] less room than the sessions get, so the desktop sharing the device moving
-/// a few MiB between the readings cannot push either one past its edge.
+/// The runner's refusal after the weights load, beside the largest window the pre-load fit accepts.
+/// Part 1: the largest explicit f16 window the fit accepts before the load (`fits`) runs as asked
+/// in f16 — the fit prices what the weights commit, the upload staging past the reserve and the
+/// driver's reserve. Part 2: an explicit f16 window (`over`) whose KV cache alone fits the whole
+/// device's `alloc_room` with 128 MiB + [`SETTLE_SLACK`] to spare (so `refuse_explicit_ctx` accepts
+/// it before the load) but exceeds the room left once the weights load — with `paging.cache` pinned
+/// to 64 MiB so placement completes the load instead of refusing on the streaming floor before the
+/// weights upload — is refused cleanly between the weight upload and the KV allocation by
+/// `refuse_unallocatable_kv(..., "after the weights", ...)` with the sizes, not by the allocation
+/// guard on one layer's buffer (docs/backlog.md B-PRELOAD-CLAMP). Both windows are sized against a
+/// probe with [`SETTLE_SLACK`] less room than the sessions get, so the desktop sharing the device
+/// moving a few MiB between the readings cannot push either one past its edge.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {
@@ -112,12 +111,12 @@ fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {
         eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
-    let Some(reader) = reader_with_room(B12_ROOM) else {
+    let Some(reader) = reader_with_room(SPILL_ROOM) else {
         return;
     };
     let run = || -> Result<(), String> {
         let used = settled_use(reader);
-        let limit = used + B12_ROOM;
+        let limit = used + SPILL_ROOM;
         let probe = load(&path, limit, None);
         // Both windows are taken at the edge of a room `SETTLE_SLACK` smaller than the
         // sessions get, so the desktop moving between this reading and theirs cannot push
@@ -221,14 +220,14 @@ fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {
     retry_if_moved("the windows beside the weights", run).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// The ladder's order under the default `kv.overflow` (B62) on a device whose room holds
-/// Qwen3-0.6B's trained window in neither cache format ([`B12_ROOM`]): the auto-sized window is
-/// clamped to what fits in VRAM before the load and runs at that, with its cache allocated whole
-/// in device memory. The fit before the load used to keep the trained window under `kv.overflow`
-/// (dense placement was then decided for it) and leave the re-clamp after the load to cut it.
+/// The ladder's order under the default `kv.overflow` on a device whose room holds Qwen3-0.6B's
+/// trained window in neither cache format ([`SPILL_ROOM`]): the auto-sized window is clamped to
+/// what fits in VRAM before the load and runs at that, with its cache allocated whole in device
+/// memory. A fit before the load that kept the trained window under `kv.overflow` would leave the
+/// re-clamp after the load to cut it.
 ///
-/// The backend placed none of the cache in system RAM, on either kind of device: on a discrete
-/// one a window the ladder serves whole is allocated as without the flag (B13's few KB a buffer
+/// The backend placed none of the cache in system RAM, on either kind of device: on a discrete one
+/// a window the ladder serves whole is allocated as without the flag (the few KB a buffer takes
 /// past its price must not send its last buffers to system RAM), and on a unified-memory one
 /// nothing spills at all. Where the budget is live and not unified, the allocation's commitment
 /// says the same. The explicit window that does not fit, which spills, is
@@ -240,11 +239,11 @@ fn overflow_clamps_an_auto_sized_ctx() {
         eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
-    let Some(reader) = reader_with_room(B12_ROOM) else {
+    let Some(reader) = reader_with_room(SPILL_ROOM) else {
         return;
     };
     let run = || -> Result<(), String> {
-        let limit = settled_use(reader) + B12_ROOM;
+        let limit = settled_use(reader) + SPILL_ROOM;
         let cfg = limited_cfg(limit, None);
         let model = SeamModel::load_with(&path, None, cfg).expect("model load");
         let trained = model.cfg.n_ctx_train;
@@ -353,15 +352,15 @@ struct SpilledRun {
     streamed: bool,
 }
 
-/// Open `open`'s session on `model`, run the spill prompt of several chunks and a short decode
-/// on it, and report where the backend placed the cache. On a device with a live budget that
-/// is not unified memory, also check what the spill left: when any of the cache went to device
-/// memory, the device memory free after it is at least the spill reserve the run was priced
-/// with (`kv_spill_reserve`), short by no more than [`RESIDUAL_SLACK`] a buffer placed there
-/// (what the driver takes per buffer past its price, B13); and the bytes the backend placed in
-/// device memory are the split `kv_spill_split` priced from the room the placement allocated
-/// from (`SeamKv::room_after_weights`, read after the backend gave back what it holds, plus
-/// what it still reports reclaimable), to within one buffer.
+/// Open `open`'s session on `model`, run the spill prompt of several chunks and a short decode on
+/// it, and report where the backend placed the cache. On a device with a live budget that is not
+/// unified memory, also check what the spill left: when any of the cache went to device memory, the
+/// device memory free after it is at least the spill reserve the run was priced with
+/// (`kv_spill_reserve`), short by no more than [`RESIDUAL_SLACK`] a buffer placed there (what the
+/// driver takes per buffer past its price); and the bytes the backend placed in device memory are
+/// the split `kv_spill_split` priced from the room the placement allocated from
+/// (`SeamKv::room_after_weights`, read after the backend gave back what it holds, plus what it
+/// still reports reclaimable), to within one buffer.
 fn spilled_run(
     model: &SeamModel,
     open: impl FnOnce(&SeamModel) -> anyhow::Result<DenseVulkanSession>,
@@ -473,12 +472,12 @@ fn spilled_run(
     Ok(run)
 }
 
-/// B62's first case: under `kv.overflow`, an explicit context neither cache format holds in
-/// device memory beside the weights (Qwen3-0.6B's trained window at [`B12_ROOM`]) opens as
-/// asked and runs a prefill of several chunks and a decode, with part of its cache in system
-/// RAM and nothing later refused ([`spilled_run`]'s checks). In the session's own f16 and with
-/// q8_0 set. On a unified-memory device, where a spill frees nothing, the window is refused
-/// when the session opens, before any weight loads, as it is without `kv.overflow`.
+/// The first overflow case: under `kv.overflow`, an explicit context neither cache format holds in
+/// device memory beside the weights (Qwen3-0.6B's trained window at [`SPILL_ROOM`]) opens as asked
+/// and runs a prefill of several chunks and a decode, with part of its cache in system RAM and
+/// nothing later refused ([`spilled_run`]'s checks). In the session's own f16 and with q8_0 set. On
+/// a unified-memory device, where a spill frees nothing, the window is refused when the session
+/// opens, before any weight loads, as it is without `kv.overflow`.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn overflow_spills_an_explicit_ctx_that_does_not_fit() {
@@ -486,13 +485,13 @@ fn overflow_spills_an_explicit_ctx_that_does_not_fit() {
         eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
-    let Some(reader) = reader_with_room(B12_ROOM) else {
+    let Some(reader) = reader_with_room(SPILL_ROOM) else {
         return;
     };
     let unified = reader.capabilities().unified_memory;
     for kv in [None, Some(DType::Q8_0)] {
         let run = || -> Result<(), String> {
-            let limit = settled_use(reader) + B12_ROOM;
+            let limit = settled_use(reader) + SPILL_ROOM;
             let probe = SeamModel::load_with(&path, None, overflow_cfg(limit, None, kv))
                 .expect("model load");
             let want = probe.cfg.n_ctx_train;
@@ -563,14 +562,14 @@ fn half_minimum_room(
     }
 }
 
-/// B62's second case: under `kv.overflow`, an auto-sized context for which not even the minimum
-/// fits in f16 opens at the minimum and runs a prefill of several chunks and a decode, with
+/// The second overflow case: under `kv.overflow`, an auto-sized context for which not even the
+/// minimum fits in f16 opens at the minimum and runs a prefill of several chunks and a decode, with
 /// part of its cache in system RAM and nothing later refused ([`spilled_run`]'s checks). The
-/// weights stay resident: the spill passes its room and host checks, so the fit keeps it
-/// instead of retaking with the layers streamed (decode re-reads every streamed weight each
-/// token, where a spill costs PCIe in proportion to depth). Goes red when the clamp prefers the
-/// streamed footprint to a spill that passes. On a unified-memory device it is refused when the
-/// session opens, as it is without `kv.overflow`.
+/// weights stay resident: the spill passes its room and host checks, so the fit keeps it instead of
+/// retaking with the layers streamed (decode re-reads every streamed weight each token, where a
+/// spill costs PCIe in proportion to depth). Goes red when the clamp prefers the streamed footprint
+/// to a spill that passes. On a unified-memory device it is refused when the session opens, as it
+/// is without `kv.overflow`.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn overflow_spills_the_minimum_when_nothing_fits() {
@@ -741,12 +740,12 @@ fn spill_logits(
 }
 
 /// A spilled cache gives the logits a cache wholly in device memory gives: Qwen3-0.6B's trained
-/// window, the spill prompt prefilled in several chunks and a few tokens decoded, the last
-/// prompt token's logits and the decoded tokens compared bit for bit against the same run with
-/// the cache resident. The spilled layers read every row of the prompt from system RAM. Spilled
-/// once by `kv.overflow_vram_mib` capping the cache's device memory at half of it, on a device
-/// with room for all of it, and once by the room itself ([`B12_ROOM`]), through the placement
-/// and reserve the spill tests check. Not on a unified-memory device, where nothing spills.
+/// window, the spill prompt prefilled in several chunks and a few tokens decoded, the last prompt
+/// token's logits and the decoded tokens compared bit for bit against the same run with the cache
+/// resident. The spilled layers read every row of the prompt from system RAM. Spilled once by
+/// `kv.overflow_vram_mib` capping the cache's device memory at half of it, on a device with room
+/// for all of it, and once by the room itself ([`SPILL_ROOM`]), through the placement and reserve
+/// the spill tests check. Not on a unified-memory device, where nothing spills.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn spilled_kv_gives_the_logits_of_a_resident_one() {
@@ -803,7 +802,7 @@ fn spilled_kv_gives_the_logits_of_a_resident_one() {
         );
         return;
     }
-    if let Err(why) = device_holds(reader, B12_ROOM) {
+    if let Err(why) = device_holds(reader, SPILL_ROOM) {
         eprintln!("skip: {why}");
         return;
     }
@@ -851,7 +850,7 @@ fn spilled_kv_gives_the_logits_of_a_resident_one() {
     for (name, limit, edit) in legs {
         let run = || -> Result<(), String> {
             let limit = if limit == 0 {
-                settled_use(reader) + B12_ROOM
+                settled_use(reader) + SPILL_ROOM
             } else {
                 limit
             };

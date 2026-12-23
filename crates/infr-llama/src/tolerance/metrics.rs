@@ -14,9 +14,8 @@ pub use routing::{RouteFlip, RouteScore};
 pub const TOPK_MASS: f64 = 0.99;
 
 /// The most tokens one row's top set takes, whatever mass they hold: a near-flat row (a synthetic
-/// model's, or a position the model has no idea about) would otherwise take most of the
-/// vocabulary, which is the whole-vocabulary cosine B60 showed cannot separate a match from a
-/// mismatch.
+/// model's, or a position the model has no idea about) would otherwise take most of the vocabulary,
+/// which is the whole-vocabulary cosine, and that cannot separate a match from a mismatch.
 pub const TOPK_MAX: usize = 64;
 
 /// One position's distances between a reference row and a row under test.

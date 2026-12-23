@@ -159,11 +159,10 @@ const NUCLEUS_PROBE_K: usize = 1024;
 /// Widening factor when [`NUCLEUS_PROBE_K`] candidates did not reach `top_p`.
 ///
 /// A near-uniform row can want the WHOLE vocab even at top_p 0.9, so the widening path is live
-/// code, not a defensive branch — it just has to get there in few passes, because each pass
-/// re-runs the O(n) selection. Doubling takes 8 passes to cross 128256 from 1024; ×8 takes 2
-/// (1024 → 8192 → n, see the `n / 2` snap below). Measured at n = 128256 / top_p = 1.0, back when
-/// that case still came through here: ×2 = 4.54ms per call, ×8 = 3.22ms, old heap = 5.27ms.
-/// `top_p >= 1` now skips the selection entirely (see [`truncated_softmax`]).
+/// code, not a defensive branch — it just has to get there in few passes, because each pass re-runs
+/// the O(n) selection. Doubling takes 8 passes to cross 128256 from 1024; ×8 takes 2 (1024 → 8192 →
+/// n, see the `n / 2` snap below). `top_p >= 1` skips the selection entirely (see
+/// [`truncated_softmax`]).
 const NUCLEUS_WIDEN: usize = 8;
 
 /// The value reported for a probability that underflowed to 0 in binary32, which has no finite

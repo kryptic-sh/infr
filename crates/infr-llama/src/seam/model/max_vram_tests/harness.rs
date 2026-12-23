@@ -12,18 +12,18 @@ use std::sync::Arc;
 pub(super) const MIB: u64 = 1 << 20;
 
 /// What the device's free memory may drop per KV buffer beyond the buffer's price
-/// (`Backend::kv_alloc_cost`): the residual measured on the integrated GPU, about 6 KB a
-/// buffer, which nothing prices (docs/backlog.md B13), with room to spare. The spill-reserve
+/// (`Backend::kv_alloc_cost`): the residual measured on the integrated GPU, about 6 KB a buffer,
+/// which nothing prices (`docs/backlog.md` B13 tracks it), with room to spare. The spill-reserve
 /// tests, which read the device's free memory, hold each buffer to it.
-/// [`clamped_kv_commits_no_more_than_its_buffers_price`] reads heap usage, which does not
-/// include that residual, and uses it only as a margin on its bound; a buffer placed in a
-/// shared block would open a whole block instead.
+/// [`clamped_kv_commits_no_more_than_its_buffers_price`] reads heap usage, which does not include
+/// that residual, and uses it only as a margin on its bound; a buffer placed in a shared block
+/// would open a whole block instead.
 pub(super) const RESIDUAL_SLACK: u64 = 16 * 1024;
 
-/// The room the B12 tests leave Qwen3-0.6B: its trained window fits in neither cache format
+/// The room the spill tests leave Qwen3-0.6B: its trained window fits in neither cache format
 /// beside its weights there, and part of it fits in each. A test run at it skips on a device
 /// without that much free ([`reader_with_room`]).
-pub(super) const B12_ROOM: u64 = 1880 * MIB;
+pub(super) const SPILL_ROOM: u64 = 1880 * MIB;
 
 /// Rooms drawn per sweep between its tightest and loosest, besides those two.
 const SEEDED_ROOMS: u64 = 3;

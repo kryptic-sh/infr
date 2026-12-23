@@ -4643,12 +4643,13 @@ Two test-side nits the review left for a follow-up: the four repeated
 `STREAM_CACHE` 200 MiB declarations in `cpu_backend/dense_stream.rs` want one
 module-level const, and each fallback test takes two `settled`-backed room
 readings where one `VramRoom::now()` would price both. In `max_vram_tests` every
-test at `B12_ROOM` skips there (the card has under 1880 MiB free with the reader
-open), as do the spilled-logits test (Qwen3-0.6B's trained window does not fit
-resident) and, where their room is past what is free, the two streamed-spill
-tests. The clamped-context sweeps (`clamped_sweeps`) run rooms up to 2600 and
-3200 MiB, past what the card has free, and are not held to `device_holds`: a
-room past it runs at the card's own room. Not changed, since they pass there.
+test at `SPILL_ROOM` skips there (the card has under 1880 MiB free with the
+reader open), as do the spilled-logits test (Qwen3-0.6B's trained window does
+not fit resident) and, where their room is past what is free, the two
+streamed-spill tests. The clamped-context sweeps (`clamped_sweeps`) run rooms up
+to 2600 and 3200 MiB, past what the card has free, and are not held to
+`device_holds`: a room past it runs at the card's own room. Not changed, since
+they pass there.
 
 The allowance is stated, not derived. What it was held against, on the MX550 on
 2026-11-30, from two runs (not one reading): a backend opened alone read an

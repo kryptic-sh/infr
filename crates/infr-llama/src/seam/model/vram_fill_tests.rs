@@ -99,8 +99,8 @@ mod tests {
             limited_cfg_with(u64::MAX, None, |c| {
                 c.kv.overflow = false;
                 // The user's own q8_0 cache: half the bytes a token, so the fitted window is the
-                // deepest the card serves, where the reserve is at its boundary. The cache is no
-                // longer lowered to q8_0 on its own, and an f16 cache fits half the depth.
+                // deepest the card serves, where the reserve is at its boundary. The cache is not
+                // lowered to q8_0 on its own, and an f16 cache fits half the depth.
                 c.kv.type_k = Some(DType::Q8_0);
                 c.kv.type_k_specified = true;
                 c.kv.type_v = Some(DType::Q8_0);

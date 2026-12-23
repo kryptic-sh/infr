@@ -586,7 +586,7 @@ pub const TABLE: &[Entry] = &[
 /// rather than a legitimate value: the int8-free runs of Qwen3-0.6B and gemma-3-1b on the
 /// integrated GPU, whose logits were NaN or off by about 1e6 when these rows were set
 /// (`docs/backlog.md`, B-DEEP-IGPU-FLOAT). gemma-3's cause was that driver's `tanh`, since clamped
-/// (`safe_tanh.glsl`), and its runs there now pass these rows; Qwen3's has not been re-run.
+/// (`safe_tanh.glsl`), and its runs there pass these rows; Qwen3's has not been re-run.
 ///
 /// **No ratchet**, as for [`TABLE`]. A row here looser than the same model's [`TABLE`] row is an
 /// accuracy gap at depth, recorded in `docs/backlog.md` (B-DEEP-TOLERANCE-GAPS) to be closed, not

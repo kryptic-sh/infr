@@ -6,12 +6,12 @@ use infr_gguf::Gguf;
 
 /// Build the gemma4 E2B per-layer-embedding host-gather metadata from the GGUF. `None` for models
 /// without per-layer embeddings. The big `per_layer_token_embd` table stays quantized in the mmap
-/// and is gathered + dequanted per token at forward time (mirrors llama.cpp, which classifies
-/// input embeddings as CPU-resident: "very little benefit to offloading the input layer"). The
+/// and is gathered + dequanted per token at forward time (mirrors llama.cpp, which classifies input
+/// embeddings as CPU-resident: "very little benefit to offloading the input layer"). The
 /// `per_layer_model_proj` / `per_layer_proj_norm` weights are NOT loaded here — they're small
 /// enough to native-upload to VRAM like any other weight (see `wload`/`wpush` in
-/// `seam/runner/weight_order.rs`) and the projection + RMSNorm now run as GPU graph ops instead of
-/// a host GEMV. Shared by the GPU and CPU loaders.
+/// `seam/runner/weight_order.rs`) and the projection + RMSNorm run as GPU graph ops. Shared by the
+/// GPU and CPU loaders.
 pub struct PerLayerEmbd {
     pub(crate) npl: usize,                       // per-layer embedding width (256)
     pub(crate) n_layer: usize,                   // number of layers (35)

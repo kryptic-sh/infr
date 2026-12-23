@@ -344,7 +344,7 @@ impl Chat {
         Ok(stats)
     }
 
-    /// Every backend now supports the interactive multi-turn REPL (kept for the CLI's call site).
+    /// Every backend supports the interactive multi-turn REPL (kept for the CLI's call site).
     pub fn supports_repl(&self) -> bool {
         true
     }

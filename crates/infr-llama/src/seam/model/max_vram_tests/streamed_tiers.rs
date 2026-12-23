@@ -32,11 +32,10 @@ fn only_the_streamed_retake_prices_the_residual_stream() {
 }
 
 /// A default context the whole footprint leaves no usable cache for is still servable when the
-/// model's expert banks can page, and the default-context fit now prices that before it
-/// refuses (`SeamModel::paged_preload_fit`). Qwen3-30B-A3B at the 10 GiB room: pricing every
-/// expert resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw), while
-/// pricing what stays resident beside the pager's arenas and upload ring leaves a usable
-/// window.
+/// model's expert banks can page, and the default-context fit prices that before it refuses
+/// (`SeamModel::paged_preload_fit`). Qwen3-30B-A3B at the 10 GiB room: pricing every expert
+/// resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw), while pricing what stays
+/// resident beside the pager's arenas and upload ring leaves a usable window.
 ///
 /// The paged fit is priced exactly as `paged_load_held` prices it: the resident tensors the
 /// binder does not page (`moe_bank_pages`, the arena floor's units), the pager's arena floor
@@ -162,12 +161,11 @@ fn a_paged_expert_tier_leaves_a_usable_default_context() {
     );
 }
 
-/// A dense default context the whole footprint leaves no usable cache for is still servable
-/// when the model's per-layer weights can stream, and the default-context fit now prices that
-/// before it refuses (`SeamModel::streamed_preload_fit`). Qwen3-8B Q6_K at the 3 GiB room:
-/// pricing its 6.28 GiB resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw
-/// for the dense half), while pricing what stays resident beside the streaming arenas leaves a
-/// usable window.
+/// A dense default context the whole footprint leaves no usable cache for is still servable when
+/// the model's per-layer weights can stream, and the default-context fit prices that before it
+/// refuses (`SeamModel::streamed_preload_fit`). Qwen3-8B Q6_K at the 3 GiB room: pricing its 6.28
+/// GiB resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw for the dense half),
+/// while pricing what stays resident beside the streaming arenas leaves a usable window.
 ///
 /// The streamed fit is priced exactly as `dense_stream_load_held` prices it: the tensors no
 /// streamable group covers (`dense_stream_groups`, at their arena floor), the arenas' slot
@@ -437,13 +435,13 @@ fn default_ctx_streams_a_dense_model_past_the_limit_instead_of_refusing() {
 /// `paged_fit_ctx` at the session's chunk for the fit), and the generation — where the
 /// re-clamp runs, after the weights are resident — must reach its end.
 ///
-/// The re-clamp only shrinks, so this end-to-end run cannot separate the fit from the
-/// re-clamp's measurement on its own: on Qwen3-30B-A3B the arena floor's conservative estimate
-/// (tensors the run never uploads) absorbs the old budget's missed holdbacks. What this adds is
-/// the whole path at a room near the minimum, where a re-clamp refusal would arrive only after
-/// the full weight load; the fit-vs-measurement agreement is pinned arithmetically by
-/// `seam_helper_tests::moe_fit::the_pager_grant_leaves_the_fitted_context_its_room`. Heavy (loads the
-/// model once) and model-gated: run it with `--include-ignored` on a GPU box.
+/// The re-clamp only shrinks, so this end-to-end run cannot separate the fit from the re-clamp's
+/// measurement on its own: on Qwen3-30B-A3B the arena floor's conservative estimate (tensors the
+/// run never uploads) absorbs holdbacks a budget misses. What this adds is the whole path at a room
+/// near the minimum, where a re-clamp refusal would arrive only after the full weight load; the
+/// fit-vs-measurement agreement is pinned arithmetically by
+/// `seam_helper_tests::moe_fit::the_pager_grant_leaves_the_fitted_context_its_room`. Heavy (loads
+/// the model once) and model-gated: run it with `--include-ignored` on a GPU box.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_paged_default_context_just_above_the_minimum_generates() {
@@ -462,8 +460,8 @@ fn a_paged_default_context_just_above_the_minimum_generates() {
         .saturating_add(staging)
         .saturating_add(crate::seam::POST_KV_DEVICE_RESERVE);
     // The room that makes the paged default fit `target` tokens: the fit is monotone in the
-    // allocator's room, so bisect it. Two minimums is just above `MIN_SESSION_CTX` and still
-    // inside the band the staging-and-reserve overstatement used to cost.
+    // allocator's room, so bisect it. Two minimums is just above `MIN_SESSION_CTX` and still inside
+    // the band an overstated staging and reserve would cost.
     let target = 2 * MIN_SESSION_CTX;
     let align = crate::seam::KvAlign::of(reader);
     // Under the pins the engine's session runs with (`vulkan_session_default_on`): the

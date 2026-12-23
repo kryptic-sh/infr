@@ -26,12 +26,13 @@ pub struct DenseSeamChat {
     /// design (`crate::mtp`'s "no cross-turn KV reuse" doc) — but that's an ordinary allocation,
     /// not a device re-init, so this field is what keeps `warmup()`'s call and every real chat
     /// turn on the SAME VkDevice/allocator/pipeline-cache instead of constructing a new one each
-    /// time (previously: two full Vulkan backends for a single-turn `INFR_MTP=1` run).
+    /// time.
     mtp_vk: Option<infr_vulkan::VulkanBackend>,
     /// Physical device this chat's session pins: `Some(idx)` = `VulkanN` (the multi-device path,
-    /// `new_on`), `None` = the default device (`new`, byte-identical to before). Threaded into
-    /// [`ensure_session`](Self::ensure_session) and [`ensure_mtp_backend`](Self::ensure_mtp_backend)
-    /// so the whole model — weights, KV, MTP trunk/head — lands on the one chosen GPU.
+    /// `new_on`), `None` = the default device (`new`). Threaded into
+    /// [`ensure_session`](Self::ensure_session) and
+    /// [`ensure_mtp_backend`](Self::ensure_mtp_backend) so the whole model — weights, KV, MTP
+    /// trunk/head — lands on the one chosen GPU.
     dev: Option<usize>,
 }
 

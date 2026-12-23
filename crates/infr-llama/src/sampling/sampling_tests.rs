@@ -166,10 +166,10 @@ fn forced_token_logprob_reports_certainty() {
     assert!(no_top.top.is_empty());
 }
 
-/// The PROCESS-default sampling config these tests layer their per-request overrides over —
-/// the shipped defaults, built as a value. This is what `Sampler::resolve` /
-/// `resolve_seed` take instead of reading the environment, so these tests no longer depend on
-/// (or perturb) `INFR_TEMP`/`INFR_SEED` at all and run in parallel with everything else.
+/// The PROCESS-default sampling config these tests layer their per-request overrides over — the
+/// shipped defaults, built as a value. This is what `Sampler::resolve` / `resolve_seed` take
+/// instead of reading the environment, so these tests neither depend on nor perturb
+/// `INFR_TEMP`/`INFR_SEED` and run in parallel with everything else.
 fn scfg() -> infr_core::config::SamplingCfg {
     infr_core::config::SamplingCfg::default()
 }
@@ -416,8 +416,8 @@ fn penalties_are_per_sequence() {
 
 /// **Finding 1 — repeat penalty is per-DISTINCT-token, not per-occurrence.** llama.cpp's
 /// `penalties` sampler divides a repeated token's positive logit by `repeat` exactly ONCE, no
-/// matter how many times it appears in the window. The old code walked the raw `recent` deque
-/// (with duplicates), so a token seen K times was scaled `repeat^K` — this fails under that bug.
+/// matter how many times it appears in the window. Walking the raw `recent` deque (with duplicates)
+/// would scale a token seen K times by `repeat^K`, and this fails under that bug.
 #[test]
 fn repeat_penalty_is_per_distinct_token_not_per_occurrence() {
     let ctx = RequestCtx::new(RequestSampling {
@@ -925,10 +925,10 @@ fn empty_support_behaves_the_same_in_both_draw_paths() {
     }
 }
 
-/// **Finding 4 — adjacent seeds must produce distinct streams.** `seed | 1` collapsed `2k` and
-/// `2k+1` onto the same odd xorshift state, so seeds 2 and 3 drew identical tokens. Seeds now go
-/// through SplitMix64, a bijection, and only a mixed state of 0 is remapped, so adjacent seeds
-/// land on different states.
+/// **Finding 4 — adjacent seeds must produce distinct streams.** `seed | 1` would collapse `2k` and
+/// `2k+1` onto the same odd xorshift state, so that seeds 2 and 3 draw identical tokens. Seeds go
+/// through SplitMix64, a bijection, and only a mixed state of 0 is remapped, so adjacent seeds land
+/// on different states.
 #[test]
 fn adjacent_seeds_produce_distinct_streams() {
     let logits: Vec<f32> = (0..64).map(|i| (i as f32 * 0.37).sin()).collect();
@@ -952,7 +952,7 @@ fn adjacent_seeds_produce_distinct_streams() {
     assert_ne!(
         draw(2),
         draw(3),
-        "adjacent seeds must differ (old `seed|1` collapsed 2 and 3 to the same stream)"
+        "adjacent seeds must differ (`seed|1` would collapse 2 and 3 to one stream)"
     );
     // Seed 0 (xorshift's forbidden zero state) still works and stays deterministic.
     assert_eq!(draw(0), draw(0), "seed 0 must be usable and reproducible");
@@ -1060,9 +1060,9 @@ fn a_small_seed_does_not_open_greedily() {
 }
 
 /// **Finding 5 (characterization) — the `top_k==0` heap/partial-select refactor must return the
-/// SAME token as the old full-vocab sort.** A pinned, distinct-logit vector across several seeds
-/// is compared against a byte-for-byte copy of the pre-refactor algorithm (`reference_full_sort`
-/// below). If the optimization ever changes the sampled token this fails.
+/// SAME token as a full-vocab sort.** A pinned, distinct-logit vector across several seeds is
+/// compared against that sort (`reference_full_sort` below). If the optimization ever changes the
+/// sampled token this fails.
 #[test]
 fn top_k_zero_matches_reference_full_sort() {
     let logits: Vec<f32> = (0..300).map(|i| (i as f32) * 0.05).collect();
@@ -1202,9 +1202,8 @@ fn has_duplicate_logits(logits: &[f32]) -> bool {
 /// token, and the token drawn inside it. A `top_k` at or above `n` cuts nothing and takes the
 /// same path; with a top-k that cuts, `top_p = 1.0` still gets the token check.
 ///
-/// **Tie caveat — what is and is not asserted.** The old implementation popped a `BinaryHeap`
-/// whose order among EQUAL keys is unspecified, and `reference_full_sort` sorts with
-/// `sort_unstable_by`, which is likewise free to permute ties. The new code breaks ties by
+/// **Tie caveat — what is and is not asserted.** `reference_full_sort` sorts with
+/// `sort_unstable_by`, whose order among EQUAL keys is unspecified. The sampler breaks ties by
 /// ascending index, so on a row with duplicate logits the two implementations can legitimately
 /// disagree about WHICH of two equal-logit tokens comes back. That disagreement is not a
 /// defect and it is not papered over by dropping the tied cases (they are the ones most likely
@@ -1646,9 +1645,10 @@ fn step_gate_is_mutually_exclusive_and_fifo() {
     assert_eq!(order.lock().unwrap().len(), 100);
 }
 
-/// The host sampler's bounded arm as it was before it called `infr_core::sampling`, kept word for
-/// word as the reference.
-fn old_bounded_support(
+/// The reference for a bounded `top_k`: the `k` highest logits, ties by ascending index, their
+/// softmax at `temp`, cut at the `top_p` mass and then at the `min_p` floor (which keeps at least
+/// one). Written apart from `infr_core::sampling`, which the sampler calls.
+fn reference_bounded_support(
     logits: &[f32],
     temp: f32,
     k: usize,
@@ -1690,8 +1690,9 @@ fn old_bounded_support(
     (idx, probs)
 }
 
-/// The host sampler's draw as it was before it called `infr_core::sampling`.
-fn old_draw(idx: &[usize], probs: &[f32], rng: &mut u64) -> u32 {
+/// The reference draw: the first token whose running mass reaches a uniform share of the total,
+/// or the most probable one when the uniform is exactly 0.
+fn reference_draw(idx: &[usize], probs: &[f32], rng: &mut u64) -> u32 {
     let total: f32 = probs.iter().sum();
     let r = next_uniform(rng) * total;
     if r == 0.0 {
@@ -1707,11 +1708,12 @@ fn old_draw(idx: &[usize], probs: &[f32], rng: &mut u64) -> u32 {
     idx[idx.len() - 1] as u32
 }
 
-/// Over a bounded and a full-vocabulary `top_k`, `sample_logits` returns the old token and leaves
-/// the RNG where the old code left it. The full-vocabulary support did not change, so only its
-/// draw is compared against the old one.
+/// Over a bounded and a full-vocabulary `top_k`, `sample_logits` returns the reference's token and
+/// leaves the RNG where the reference leaves it. With the full vocabulary only the draw is compared:
+/// the test takes its support there from [`truncated_softmax`], which the sampler itself uses, so
+/// comparing the support would prove nothing.
 #[test]
-fn sample_logits_picks_and_draws_as_it_did_before_the_shared_core() {
+fn sample_logits_picks_and_draws_as_the_reference_does() {
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut compared = 0;
     for n in [2usize, 7, 64, 1000, 4096] {
@@ -1746,7 +1748,7 @@ fn sample_logits_picks_and_draws_as_it_did_before_the_shared_core() {
                                 min_p,
                             };
                             let (idx, probs) = if top_k != 0 && top_k < n {
-                                old_bounded_support(&logits, temp, top_k, top_p, min_p)
+                                reference_bounded_support(&logits, temp, top_k, top_p, min_p)
                             } else {
                                 truncated_softmax(&logits, temp, top_k, top_p, min_p)
                             };
@@ -1758,14 +1760,14 @@ fn sample_logits_picks_and_draws_as_it_did_before_the_shared_core() {
                             // State 1 draws exactly 0, the branch a chosen seed would miss.
                             for start in [1, seed] {
                                 let mut rng = start;
-                                let mut old_rng = start;
+                                let mut reference_rng = start;
                                 for _ in 0..4 {
                                     assert_eq!(
                                         sample_logits(&logits, s, &mut rng),
-                                        old_draw(&idx, &probs, &mut old_rng),
+                                        reference_draw(&idx, &probs, &mut reference_rng),
                                         "n={n} k={top_k} t={temp} p={top_p} min_p={min_p}"
                                     );
-                                    assert_eq!(rng, old_rng);
+                                    assert_eq!(rng, reference_rng);
                                     compared += 1;
                                 }
                             }

@@ -186,20 +186,6 @@ blocks the queue; delete each once answered):
    lead it does not skip the Xe1's (0.093 and 0.148 nats), and the MX550's are
    not worked out. Recommended: (a) now, and (c) once the count of rows it would
    skip is known and a planted fault still fails. (b) loosens every row.
-7. **May the new Q2_K/Q3_K host test replace the old one?**
-   (`B-MMV-HOST-REF-METRIC`, asked 2026-12-23.) At a bound of 1e-7 to 2e-7 the
-   new test catches every planted mistake on the list, but two very small kinds
-   that the old test catches get past it, both next to an output that nearly
-   cancels: a scale of one sub-block off by a few millionths (for some Q2_K
-   sub-blocks; for most Q3_K ones the new test is the earlier one), and a
-   one-unit integer slip in a single row (at 1e-7, 20 of about 1.57 million
-   places on Q2_K 2048x6145 and 1 of about 786,000 on Q3_K 6144x2048). A slip in
-   every row, as a shader bug makes, is caught. These come from a replay of the
-   test's data on the CPU, not from a GPU. Options: (a) the new test only; (b)
-   the new test, with the old check kept on the five shapes where it passes on
-   the Xe1 and MX550, which loses nothing there but can fail again on a correct
-   card with another driver. The sixth, Q2_K 2048x6145, cannot keep it: it fails
-   there with no mistake planted. Recommended: (a).
 
 ### B-GPU-CPU-FORMULA-SPLITS — three ops the GPU computes by another formula than the CPU reference (2026-12-23)
 
@@ -14520,10 +14506,36 @@ test's f32 reference is.
 **What to do:** compare with an f64 host sum and score the error against the sum
 of the terms' sizes. Set a much tighter bound from measurements on every GPU we
 have. Planted mistakes (a dropped term, a wrong scale, row or zero point, an
-off-by-one in the last block) must each go red; if the new test misses one the
-old test catches, the old one stays and the question goes back to the owner. The
-model tolerance rows are not touched. Owner: infr-linux-intel-xe1-mx550, after
-the refactors land.
+off-by-one in the last block) must each go red. The new test replaces the old
+one (owner, 2026-12-23); the two small gaps that leaves are
+`B-MMV-HOST-REF-GAPS`. The model tolerance rows are not touched. Owner:
+infr-linux-intel-xe1-mx550, after the refactors land.
+
+### B-MMV-HOST-REF-GAPS — two very small errors the new Q2_K/Q3_K host test misses (2026-12-23)
+
+**Tag:** vulkan · tests · **Kind:** accepted for now (owner, 2026-12-23), to
+close later
+
+The new form of `mmv_mw_q2k_q3k_match_host_reference` (`B-MMV-HOST-REF-METRIC`)
+scores an error against the sum of the terms' sizes. The old one divided by the
+result, so next to an output that nearly cancels it also saw errors that the new
+one misses at a bound of 1e-7 to 2e-7:
+
+- **One sub-block's scale off by a few millionths.** For some Q2_K sub-blocks
+  the old test sees it slightly earlier (a relative error of about 1e-6 to 4e-6,
+  close to f32 rounding). For most Q3_K sub-blocks the new test is the earlier
+  one.
+- **A one-unit integer slip in one single row.** On Q2_K 2048x6145, 20 of about
+  1.57 million possible places at 1e-7 and 88 at 2e-7; on Q3_K 6144x2048, 1 and
+  12 of about 786,000. A slip in every row, as a shader bug makes, is caught.
+
+The figures come from a replay of the test's data on the CPU, not from a GPU.
+
+**To do:** find a check that sees both without failing on a correct card.
+Bringing back the division by the result is not one: on Q2_K 2048x6145 it fails
+with no mistake planted. Ideas, none tried: compare the integer sums exactly,
+apart from the float scales; or choose inputs whose outputs do not cancel. Plant
+both kinds and see them go red.
 
 ### B-VULKAN-DENSE-PAGER-LOCK — the static forward locks the dense pager once per op (2026-12-23)
 

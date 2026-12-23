@@ -2924,7 +2924,23 @@ GEMMs (`native_gemm_mmq_*_xp*`):
 
 - `moe_mmq.bm32_max_avg_rows` (`0..=256`, default `24`) is the max average rows
   per active expert (`rows * n_used / n_expert`) selecting `BM=32` over `BM=64`
-  (`0` disables `BM=32`).
+  (`0` disables `BM=32`). The small tile's fixed cost per workgroup is spread
+  over less work. The default of `24` came in with real model runs (`b3285b53`,
+  2026-07-08, RX 7900 XTX, 3 interleaved reps): Qwen3.6-MoE, at about 16 rows
+  per expert, went from 2714 to 2840 t/s at pp512 (llama.cpp 2979.5), and
+  Qwen3-30B-A3B, at about 32, stayed within noise, its tile unchanged (both arms
+  ran `BM=64`). So the small tile at about 16 rows is supported end to end.
+  Where the crossover lies, between about 16 and 32, rests on micro-benches that
+  passed each expert's weight stride too small, so experts read overlapping
+  weights: it needs re-measuring.
+  - Tried and declined: a separate, higher threshold for the gate/up stage than
+    for the down stage. An end-to-end interleaved `infr bench` pp512 A/B with
+    the split threshold wired in showed no measurable difference (about 3040 t/s
+    either way), with Qwen3-30B-A3B and Qwen3.6-MoE (`81378a0b`, 2026-07-08);
+    the record names neither the device nor the model of the figure.
+  - Down-stage against gate/up compute rate at production counts, profiled on a
+    DiffusionGemma Q4_K_M run on `Vulkan0` (2026-07-06, `8e01cb1e`): about 8.1
+    against 10.2 TFLOPS.
 - `moe_mmq.wide_bn_max_k` (`0..=65536`, default `1024`) is the max input width
   `k` for the `BM=64` expert tile to take the wide `BN=128` kernel (`_xp128`) on
   `Q4_K`/`Q6_K` (`0` disables `BM=64` wide-N).

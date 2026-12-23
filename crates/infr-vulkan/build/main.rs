@@ -4,17 +4,20 @@ mod glslc;
 mod shaders;
 
 use glslc::{compile_shaders, glslc_path, Build};
+use std::path::PathBuf;
 
 /// Compile GLSL compute shaders (which need features WGSL/naga can't express, e.g.
 /// cooperative matrix) to SPIR-V via `glslc` at build time. Output to OUT_DIR.
 fn main() {
     println!("cargo:rerun-if-changed=shaders");
-    let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     codegen::gen_grids(&out);
     codegen::gen_rope_limits(&out);
     codegen::gen_shared_limits(&out);
     let builds = with_streamed_twins(with_twins(&shaders::builds()));
-    accessors::gen_accessors(&out, &builds);
+    // `include_bytes!` takes `OUT_DIR` as text, so a build whose path is not text cannot work.
+    let out_text = out.to_str().expect("OUT_DIR is not UTF-8");
+    accessors::gen_accessors(out_text, &builds);
     let glslc = glslc_path();
     // The compiler the kernel-to-precision test preprocesses with (`glslc -E`), test-only.
     println!("cargo:rustc-env=INFR_TEST_GLSLC={}", glslc.display());

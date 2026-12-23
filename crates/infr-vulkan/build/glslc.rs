@@ -1,6 +1,7 @@
 //! The `glslc` driver: which compiler runs, its arguments, the parallel compile and the message a
 //! failed one stops the build with.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -9,19 +10,21 @@ use std::sync::Mutex;
 /// The arguments `glslc` compiles one build with, less its output path: the fixed flags, the
 /// include directory, the build's defines and its source. The kernel-to-precision test replays
 /// them under `-E` (see `BUILT_ARGS`), so it preprocesses what is compiled.
-pub(crate) fn glslc_args(out: &str, src_stem: &str, defines: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = GLSLC_FLAGS.iter().map(|f| f.to_string()).collect();
-    args.push(format!("-I{out}"));
-    args.extend(defines.iter().cloned());
+pub(crate) fn glslc_args(out: &Path, src_stem: &str, defines: &[String]) -> Vec<OsString> {
+    let mut args: Vec<OsString> = GLSLC_FLAGS.iter().map(OsString::from).collect();
+    let mut include = OsString::from("-I");
+    include.push(out);
+    args.push(include);
+    args.extend(defines.iter().map(OsString::from));
     let src = format!("shaders/{src_stem}.comp");
     // A source that takes `params.glsl` declares its workgroup size by specialization constant.
     // Targeting SPIR-V 1.5 keeps that a `WorkgroupSize` constant; 1.6 would make it `LocalSizeId`,
     // which needs the `maintenance4` device feature.
     let text = std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("read {src}: {e}"));
     if text.contains("#include \"params.glsl\"") {
-        args.push("--target-spv=spv1.5".to_string());
+        args.push("--target-spv=spv1.5".into());
     }
-    args.push(src);
+    args.push(src.into());
     args
 }
 
@@ -72,7 +75,7 @@ pub(crate) type Build = (String, String, Vec<String>);
 
 /// Compile every `(source stem, output stem, defines)` build to `{out}/{output stem}.spv`, the
 /// [`CANARIES`] first, and return the message to stop the build with if any compile fails.
-pub(crate) fn compile_shaders(glslc: &Path, out: &str, builds: &[Build]) -> Result<(), String> {
+pub(crate) fn compile_shaders(glslc: &Path, out: &Path, builds: &[Build]) -> Result<(), String> {
     for (src_stem, _, _) in builds {
         println!("cargo:rerun-if-changed=shaders/{src_stem}.comp");
     }
@@ -98,7 +101,7 @@ pub(crate) fn compile_shaders(glslc: &Path, out: &str, builds: &[Build]) -> Resu
 /// the outputs back in list order, so completion order is irrelevant. The first failure wins:
 /// workers start no new compile once one has failed, and failures already in flight are only
 /// counted, so the build stops with one message rather than one per worker.
-fn compile_parallel(glslc: &Path, out: &str, builds: &[&Build]) -> Result<(), String> {
+fn compile_parallel(glslc: &Path, out: &Path, builds: &[&Build]) -> Result<(), String> {
     let jobs = std::env::var("NUM_JOBS")
         .ok()
         .and_then(|n| n.parse::<usize>().ok())
@@ -121,7 +124,7 @@ fn compile_parallel(glslc: &Path, out: &str, builds: &[&Build]) -> Result<(), St
                     let run = Command::new(glslc)
                         .args(glslc_args(out, src_stem, defines))
                         .arg("-o")
-                        .arg(format!("{out}/{dst_stem}.spv"))
+                        .arg(out.join(format!("{dst_stem}.spv")))
                         .output();
                     let err = match run {
                         Ok(o) if o.status.success() => continue,

@@ -1,0 +1,405 @@
+//! The `Recorder`'s KV-cache stores, quantizers and dequantizes.
+
+use super::*;
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+impl<'a> Recorder<'a> {
+    /// Cast-copy f32 `src[0..n]` → f16 `dst[off..off+n]`: activations into an f16 GEMM operand, an
+    /// f32 KV cache into an f16 scratch, a cross-dtype copy.
+    pub fn store_f16(&self, src: &dyn Buffer, dst: &dyn Buffer, n: usize, off: usize) {
+        self.store_f16_cast(src, dst, n, off, 0, Rounds::F16)
+    }
+
+    /// [`Self::store_f16`] into the f16 KV cache, with a SOURCE element offset — the second half
+    /// of a KV write that crosses an SWA ring cache's wrap boundary reads the source's tail
+    /// (`src[src_off..]`).
+    pub fn store_f16_off(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        off: usize,
+        src_off: usize,
+    ) {
+        let kv = om::kv_store(false, infr_core::DType::F16);
+        self.store_f16_cast(src, dst, n, off, src_off, kv)
+    }
+
+    /// The f32 → f16 cast of [`Self::store_f16`] and [`Self::store_f16_off`], its dispatch marked
+    /// as rounding `rounds`.
+    fn store_f16_cast(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        off: usize,
+        src_off: usize,
+        rounds: Rounds,
+    ) {
+        let k = self
+            .be
+            .kernel("store_f16", crate::gemm::store_f16_spv(), 2, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(src_off as u32).to_ne_bytes());
+        // [12..16] cap: dyn-only (ring row modulo), zero here.
+        self.rounds(rounds);
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// `-DKV_BDA` twin of [`Self::store_f16_off`]: writes the f16 cache at `dst_addr`. `dst` stays
+    /// bound at slot 1 as the inert write descriptor keeping the store→read barrier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_f16_off_at(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        dst_addr: u64,
+        n: usize,
+        off: usize,
+        src_off: usize,
+    ) {
+        let k = self
+            .be
+            .kernel("store_f16_bda", crate::gemm::store_f16_bda_spv(), 2, 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(src_off as u32).to_ne_bytes());
+        // [12..16] cap: dyn-only, zero here.
+        push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// `-DKV_BDA` twin of [`Self::store_f16_dyn`]: writes the f16 cache at `dst_addr` (row from
+    /// `params`). `dst` stays bound at slot 2 (inert) for the store→read barrier.
+    pub fn store_f16_dyn_at(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        dst_addr: u64,
+        n: usize,
+        cap_rows: usize,
+    ) {
+        let k = self.be.kernel(
+            "store_f16_dyn_bda",
+            crate::gemm::store_f16_dyn_bda_spv(),
+            3,
+            24,
+        );
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Quantize `src[src_off..src_off+n]` → the Vulkan planar Q8_0 KV cache at element offset
+    /// `off`. `cap` = total cache elements (the scales region begins at byte `cap`). `src_f16`
+    /// selects the f16-source variant (the un-fused roped K staging); f32 otherwise (the V
+    /// projection). `n`/`off`/`src_off` are block-aligned (KV row width is a multiple of 32);
+    /// `src_off` > 0 only for the second half of a write crossing an SWA ring cache's wrap.
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_q8(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        off: usize,
+        cap: usize,
+        src_f16: bool,
+        src_off: usize,
+    ) {
+        // #74 (slice 5): BDA-only. `dst` (the planar-Q8 KV cache) is written by device address; it
+        // stays bound at slot 1 as an inert descriptor so Recorder::sync keeps the store→read barrier.
+        let dst_addr = dst
+            .device_addr()
+            .expect("store_q8: KV cache dst must have a device address (BufferUsage::KvCache)");
+        let (name, spv) = if src_f16 {
+            ("store_q8_f16", crate::gemm::store_q8_f16_spv())
+        } else {
+            ("store_q8", crate::gemm::store_q8_spv())
+        };
+        // Pinned like `quant_q8`: the block scale is one `subgroupMax` over the 32-lane workgroup.
+        let k = self.be.kernel_sg(name, spv, 2, 24, 32);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(cap as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(src_off as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        // One workgroup (32 lanes) per 32-element block.
+        self.rounds(om::kv_store(src_f16, infr_core::DType::Q8_0));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32) / 32,
+        );
+    }
+
+    /// Record-once decode variant of [`Recorder::store_q8`]: the write offset is `p_pos*n` (one KV
+    /// row at the token's position), `p_pos` read from the `params` SSBO so the buffer replays.
+    pub fn store_q8_dyn(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        cap: usize,
+        src_f16: bool,
+    ) {
+        // #74 (slice 5): BDA-only. `dst` (the planar-Q8 KV cache) is written by device address; it
+        // stays bound at slot 2 as an inert descriptor so Recorder::sync keeps the store→read barrier.
+        let dst_addr = dst
+            .device_addr()
+            .expect("store_q8_dyn: KV cache dst must have a device address (BufferUsage::KvCache)");
+        let (name, spv) = if src_f16 {
+            ("store_q8_f16_dyn", crate::gemm::store_q8_f16_dyn_spv())
+        } else {
+            ("store_q8_dyn", crate::gemm::store_q8_dyn_spv())
+        };
+        let k = self.be.kernel_sg(name, spv, 3, 24, 32);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        // [4..8] off: unused (from params). [12..16] src_off: always 0 here (a single decode row
+        // never crosses the ring wrap). The kernel derives the ring row capacity from cap/n.
+        push[8..12].copy_from_slice(&(cap as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(src_f16, infr_core::DType::Q8_0));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32) / 32,
+        );
+    }
+
+    /// Expand `n` elements of the planar Q8_0 cache → an f16 buffer (dequant the KV prefix so the
+    /// f16 flash / non-FA prefill kernels can read it; the persistent cache stays Q8). `cap` = total
+    /// cache elements (the planar scales region base).
+    pub fn dequant_q8_f16(&self, src: &dyn Buffer, dst: &dyn Buffer, n: usize, cap: usize) {
+        // #74 (slice 5): BDA-only. `src` (the planar-Q8 KV cache) is read by device address; it stays
+        // bound at slot 0 as an inert descriptor so Recorder::sync keeps the store→dequant-read barrier.
+        let src_addr = src.device_addr().expect(
+            "dequant_q8_f16: KV cache src must have a device address (BufferUsage::KvCache)",
+        );
+        let k = self
+            .be
+            .kernel("dequant_q8_f16", crate::gemm::dequant_q8_f16_spv(), 2, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(cap as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(src_addr as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&((src_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(Rounds::KvDequantF16);
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Quantize `src[0..n]` → the standard GGUF-block KV cache of `dt` at element offset `off` (one
+    /// thread per 32-block). `src_f16` = f16 source (roped K); f32 otherwise (V).
+    pub fn quant_kv(
+        &self,
+        dt: infr_core::DType,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        off: usize,
+        src_f16: bool,
+    ) {
+        // #74 (slice 5): BDA-only. `dst` (the GGUF-block KV cache) is written by device address; it
+        // stays bound at slot 1 as an inert descriptor so Recorder::sync keeps the store→read barrier.
+        let dst_addr = dst
+            .device_addr()
+            .expect("quant_kv: KV cache dst must have a device address (BufferUsage::KvCache)");
+        let (name, spv) = crate::gemm::quant_kv_kernel(dt, src_f16);
+        let k = self.be.kernel(name, spv, 2, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(src_f16, dt));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            ((n / 32) as u32).div_ceil(64),
+        );
+    }
+
+    /// Quantize `src[0..n]` → a TurboQuant KV cache of `dt` at element offset `off` (one thread per
+    /// 128-block: L2-norm + WHT + centroid). `src_f16` = f16 K source; f32 V otherwise.
+    pub fn quant_turbo(
+        &self,
+        dt: infr_core::DType,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        off: usize,
+        src_f16: bool,
+    ) {
+        let (name, spv) = crate::gemm::quant_turbo_kernel(dt, src_f16);
+        let k = self.be.kernel(name, spv, 2, 8);
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        self.rounds(om::kv_store(src_f16, dt));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            ((n / 128) as u32).div_ceil(64),
+        );
+    }
+
+    /// Expand `n` elements of a TurboQuant KV cache of `dt` → an f16 buffer (unpack + inverse WHT).
+    /// One thread per 128-block.
+    pub fn dequant_turbo_f16(
+        &self,
+        dt: infr_core::DType,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+    ) {
+        let (name, spv) = crate::gemm::dequant_turbo_kernel(dt);
+        let k = self.be.kernel(name, spv, 2, 4);
+        let mut push = [0u8; 4];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        self.rounds(Rounds::KvDequantF16);
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            ((n / 128) as u32).div_ceil(64),
+        );
+    }
+
+    /// Cast-store `src[0..n]` → a DENSE KV cache of `dst_dt` (F32/Bf16) at element offset `off`.
+    /// `src_f16` = f16 source (roped K); f32 otherwise (V). One thread per element.
+    pub fn store_kv_dense(
+        &self,
+        dst_dt: infr_core::DType,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        off: usize,
+        src_f16: bool,
+    ) {
+        // #74 (slice 5): BDA-only. `dst` (the dense KV cache) is written by device address; it stays
+        // bound at slot 1 as an inert descriptor so Recorder::sync keeps the store→read barrier.
+        let dst_addr = dst.device_addr().expect(
+            "store_kv_dense: KV cache dst must have a device address (BufferUsage::KvCache)",
+        );
+        let (name, spv) = crate::gemm::store_kv_dense_kernel(dst_dt, src_f16);
+        let k = self.be.kernel(name, spv, 2, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(src_f16, dst_dt));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Expand `n` elements of a standard-GGUF-block KV cache of `dt` → an f16 buffer (reuses the
+    /// native_decode `dq()`), so the f16 attention can read a quantized KV prefix. One thread/element.
+    pub fn dequant_kv_f16(
+        &self,
+        dt: infr_core::DType,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+    ) {
+        // #74 (slice 5): BDA-only. `src` (the GGUF-block KV cache) is read by device address; it stays
+        // bound at slot 0 as an inert descriptor so Recorder::sync keeps the store→dequant-read barrier.
+        let src_addr = src.device_addr().expect(
+            "dequant_kv_f16: KV cache src must have a device address (BufferUsage::KvCache)",
+        );
+        let (name, spv) = crate::gemm::dequant_kv_kernel(dt);
+        let k = self.be.kernel(name, spv, 2, 12);
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(src_addr as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&((src_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(Rounds::KvDequantF16);
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Cast-copy f32 `src[0..n]` → f16 `dst[row*n..]` (one KV row at position pos from `params`;
+    /// `cap_rows` = the cache's row capacity, so an SWA ring cache writes row `pos % cap_rows` —
+    /// identity on a full-context cache).
+    pub fn store_f16_dyn(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        cap_rows: usize,
+    ) {
+        let k = self
+            .be
+            .kernel("store_f16_dyn", crate::gemm::store_f16_dyn_spv(), 3, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        // [4..8] off: unused (computed as (pos % cap)*n from params). [8..12] src_off: 0.
+        push[12..16].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+}

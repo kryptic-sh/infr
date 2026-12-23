@@ -332,7 +332,7 @@ fn small_m_gate_up(
         );
         // llama4 weight-before-FFN: scale the fused gate|up GEMV output by the per-slot
         // routing weight (`wts`, one weight per (token,slot) = one row of `gubuf`) BEFORE
-        // the activation — see `moe_weight_scale`'s doc. `moe_accumulate` below is told
+        // the activation — see `moe_weight_scale`'s doc. `moe_accumulate` in `small_m_ffn` is told
         // `prescaled` so it doesn't apply the weight a second time.
         if *weight_before {
             rec.moe_weight_scale(gubuf.get(pool), wts.get(pool), n_slots, 2 * nff);

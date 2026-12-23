@@ -14,6 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
   Vulkan like any other model. A caller that needs the architecture reads
   `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
+- **`infr_core::config`'s `get_path` getter is `path_value`** on `Config` and
+  its sections.
 - **Public constants say what they bound.** `infr_core`'s `MIN_BDA_CHUNK_CAP` is
   `MIN_BDA_CHUNK_SIZE` and `MOE_SMALL_M_CHUNK_CAP` is
   `MOE_SMALL_M_CHUNK_MAX_ROWS`.

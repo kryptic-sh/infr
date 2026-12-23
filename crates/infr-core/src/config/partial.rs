@@ -37,7 +37,7 @@ pub enum SetPathError {
 pub trait ConfigValue: Sized {
     /// Parse a `--set` / TOML scalar into the field's type.
     fn parse_set(raw: &str) -> Result<Self, String>;
-    /// Render for `get_path` (diagnostics + the polarity tests).
+    /// Render for `path_value` (diagnostics + the polarity tests).
     fn to_display(&self) -> String;
     /// Set a path BELOW this leaf (`leaf.rest`). Only an open map (a leaf whose keys are not
     /// fixed by the schema, like `kernels.vulkan.tune`) accepts one; every other type refuses.
@@ -295,11 +295,11 @@ macro_rules! cfg_struct {
 
         impl $Name {
             /// Read one dotted path as a display string. `None` = no such path.
-            pub fn get_path(&self, path: &str) -> Option<String> {
+            pub fn path_value(&self, path: &str) -> Option<String> {
                 let (head, tail) = $crate::config::partial::split_path(path);
                 $(
                     if head == stringify!($sf) {
-                        return tail.and_then(|t| self.$sf.get_path(t));
+                        return tail.and_then(|t| self.$sf.path_value(t));
                     }
                 )*
                 $(

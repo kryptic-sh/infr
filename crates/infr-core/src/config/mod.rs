@@ -1230,8 +1230,8 @@ pub fn announce_file_diagnostics(file_layer: &PartialConfig, path: &Path) -> Opt
     let changed: Vec<String> = Config::all_paths()
         .into_iter()
         .filter(|p| p.starts_with("prof.") || p.starts_with("debug."))
-        .filter(|p| file_layer.is_path_set(p) && applied.get_path(p) != defaults.get_path(p))
-        .map(|p| format!("{p} = {}", applied.get_path(&p).unwrap_or_default()))
+        .filter(|p| file_layer.is_path_set(p) && applied.path_value(p) != defaults.path_value(p))
+        .map(|p| format!("{p} = {}", applied.path_value(&p).unwrap_or_default()))
         .collect();
     if changed.is_empty() {
         return None;

@@ -339,7 +339,7 @@ fn backend_drop_frees_device_after_moe_pager() {
 /// Run with: `cargo test -p infr-vulkan -- --ignored --nocapture`
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn test_matmul_f32() {
+fn matmul_f32_matches_the_host_product() {
     let backend = VulkanBackend::new().expect("VulkanBackend::new failed");
     let caps = backend.capabilities();
     println!("device: {}", caps.name);

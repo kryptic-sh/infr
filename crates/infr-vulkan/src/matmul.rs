@@ -68,10 +68,10 @@ fn checked_matmul_shape(
 /// bail-out, which abandoned the shader module and both layouts (backlog B26).
 ///
 /// The leak was narrow — this helper is `#[doc(hidden)]`, its only callers are `examples/smoke.rs`
-/// and `test_matmul_f32`, and nothing on a production path reaches it. It is fixed with a guard
-/// rather than by adding cleanup to each early return because the step-5 line in the function's own
-/// doc ("Destroys all transient Vulkan objects") is a factual claim, and a claim that holds only on
-/// the happy path is the kind the next reader trusts without checking.
+/// and `matmul_f32_matches_the_host_product`, and nothing on a production path reaches it. It is
+/// fixed with a guard rather than by adding cleanup to each early return because the step-5 line in
+/// the function's own doc ("Destroys all transient Vulkan objects") is a factual claim, and a claim
+/// that holds only on the happy path is the kind the next reader trusts without checking.
 ///
 /// Fields are filled in as each object is created; a handle still null was never created and is not
 /// destroyed. Destruction order is the reverse of creation, and the pool frees its descriptor sets
@@ -137,8 +137,9 @@ impl Drop for Transients<'_> {
 impl VulkanBackend {
     /// GPU f32 matmul: C[m×n] = A[m×k] × B[k×n].
     ///
-    /// ONE-SHOT bench/test helper (only callers are `examples/smoke.rs` and `test_matmul_f32`): it
-    /// rebuilds every Vulkan object per call and is NOT on any production path — hence `#[doc(hidden)]`.
+    /// ONE-SHOT bench/test helper (only callers are `examples/smoke.rs` and
+    /// `matmul_f32_matches_the_host_product`): it rebuilds every Vulkan object per call and is NOT
+    /// on any production path — hence `#[doc(hidden)]`.
     ///
     /// Decodes the built SPIR-V once (cached), then:
     /// 1. Creates a compute pipeline + descriptor set for this call.

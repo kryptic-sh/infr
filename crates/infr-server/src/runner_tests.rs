@@ -366,8 +366,8 @@ async fn queue_wait_counts_against_the_generation_deadline() {
 }
 
 /// A generator whose `chat` PANICS mid-stream, which is not the same as returning `Err`: the unwind
-/// skips every arm of the `match res` below it, so the only thing that runs was `DoneGuard`'s
-/// `[DONE]`.
+/// skips every arm of the `match res` below it, so only `DoneGuard`'s `Drop` is left to report the
+/// failure and send `[DONE]`.
 struct PanicGen;
 impl ChatGenerator for PanicGen {
     fn status(&self) -> GeneratorStatus {

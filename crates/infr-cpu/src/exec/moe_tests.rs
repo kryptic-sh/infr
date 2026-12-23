@@ -83,8 +83,8 @@ fn moe_group_routing_survives_a_nan_router_score() {
 /// its packed threshold), Q8_0 and Q5_0, at the host's tier and at AVX2 where the host has
 /// more (the decode-once routes differ between them). The activations carry sparse parts, so
 /// the sparse add runs after the blocked dense part (the rows past a bank's last 8-row group
-/// are `moe::tests`' to check). With many rows a bucket, the forced blockings must have run
-/// blocked on exactly the routes the rules, written here apart from `moe::expert_route`, give
+/// are `moe::gemm::tests`' to check). With many rows a bucket, the forced blockings must have run
+/// blocked on exactly the routes the rules, written here apart from `moe::gemm::expert_route`, give
 /// the op's stages (the gate stage on the cached pack where there is one), and with
 /// `kernels.cpu.moe_blocking` off on none. The packed formats also run every blocking at
 /// every packed token tile (`kernels.cpu.packed_tile`), against the unblocked op at the
@@ -196,7 +196,7 @@ fn moe_prefill_is_bit_identical_under_every_blocking() {
             .collect::<Vec<f32>>()
     };
     // The route a bucket of many tokens runs blocked on, on a `dt` bank (with a resident
-    // pack or not) at the active tier, from the routes' rules rather than `moe::expert_route`:
+    // pack or not) at the active tier, from the routes' rules rather than `moe::gemm::expert_route`:
     // the packed GEMM at VNNI (Q4_K, Q5_K, Q6_K; Q4_K on its pack where there is one), Q6_K's
     // decode-once kernel from AVX2, Q4_K's and Q8_0's below AVX-512, Q5_0's below VNNI.
     use moe::ExpertRoute;

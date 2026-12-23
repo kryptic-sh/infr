@@ -22,6 +22,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 mod attention;
+mod kv_mla;
 mod linear;
 mod misc;
 mod moe;

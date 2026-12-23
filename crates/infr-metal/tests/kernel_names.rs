@@ -9,11 +9,14 @@
 //! copy of the shader source, as happened once: the native-read KV kernels disappeared and
 //! q4_0 decode at depth ran 3x slower with zero errors anywhere) degrades performance invisibly
 //! instead of failing. This test turns that class red: it scrapes every kernel-shaped string
-//! literal out of exec.rs and its unit tests (exec_tests.rs) and asserts each one resolves in the
-//! library.
+//! literal out of the executor (exec.rs and the modules in exec/) and its unit tests
+//! (exec_tests.rs) and asserts each one resolves in the library.
 
-/// A string literal in exec.rs is "kernel-shaped" when it starts with one of the kernel-family
-/// prefixes. Names are scraped from the SOURCE (include_str! at compile time), so a new dispatch
+mod exec_source;
+use exec_source::exec_src;
+
+/// A string literal in the executor is "kernel-shaped" when it starts with one of the
+/// kernel-family prefixes. Names are scraped from the SOURCE (see `exec_src`), so a new dispatch
 /// site is covered automatically — no list to maintain. If a literal matches a prefix but is
 /// not meant to be a kernel, extend the exclusion below with a comment.
 const KERNEL_PREFIXES: &[&str] = &[
@@ -144,7 +147,7 @@ fn q4k_q5k_use_wide_headers_only_for_cooperative_prefill() {
 
 #[test]
 fn q5k_four_row_can_prefer_the_existing_row_tile() {
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     // The knob moved off the environment in the config campaign: `INFR_METAL_NO_Q5K_RT` is
     // now `kernels.metal.q5k_rt`, read once off the backend's config. The tripwire follows the
     // value, not the spelling.
@@ -177,7 +180,7 @@ fn f16_linear_reads_the_bound_weight_directly() {
     let shader = include_str!("../shaders/linear.metal");
     asserts_token_seq(shader, "kernel void linear_f16");
 
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     asserts_token_seq(exec, "DType::F16 if f16_native => (\"linear_f16\", 2u64)");
 }
 
@@ -186,7 +189,7 @@ fn f16_aligned_multirow_linear_uses_the_cooperative_tile() {
     let shader = include_str!("../shaders/moe.metal");
     asserts_token_seq(shader, "CMM_F16_KERNEL(linear_f16_cmm, DEC16_F16)");
 
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     asserts_token_seq(exec, "f16_native && m >= 8");
     asserts_token_seq(exec, "self.pipelines.get(\"linear_f16_cmm\")");
 }
@@ -196,14 +199,14 @@ fn f16_small_multirow_linear_uses_the_exact_row_tile() {
     let shader = include_str!("../shaders/moe.metal");
     asserts_token_seq(shader, "RT_KERNEL(linear_f16_rt, DEC16_F16)");
 
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     asserts_token_seq(exec, "let f16_rt = f16_native && (2..16).contains(&m)");
     asserts_token_seq(exec, "Some(\"linear_f16_rt\")");
 }
 
 #[test]
 fn f32_linear_reads_the_bound_weight_directly() {
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     // `INFR_METAL_NO_F32_NATIVE` became `kernels.metal.f32_native` in the config campaign;
     // the optimization is unchanged, only where the gate's value comes from.
     asserts_token_seq(
@@ -218,7 +221,7 @@ fn f32_aligned_multirow_linear_uses_the_cooperative_tile() {
     let shader = include_str!("../shaders/moe.metal");
     asserts_token_seq(shader, "CMM_F32_KERNEL(linear_f32_cmm, DEC16_F32)");
 
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     asserts_token_seq(exec, "f32_native && m >= 8");
     asserts_token_seq(exec, "self.pipelines.get(\"linear_f32_cmm\")");
 }
@@ -228,7 +231,7 @@ fn f32_small_multirow_linear_uses_the_exact_row_tile() {
     let shader = include_str!("../shaders/moe.metal");
     asserts_token_seq(shader, "RT_KERNEL(linear_f32_rt, DEC16_F32)");
 
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     asserts_token_seq(exec, "let f32_rt = f32_native && (2..16).contains(&m)");
     asserts_token_seq(exec, "Some(\"linear_f32_rt\")");
 }
@@ -239,7 +242,7 @@ fn bf16_linear_reads_the_bound_weight_directly() {
     asserts_token_seq(shader, "kernel void linear_bf16");
     asserts_token_seq(shader, "as_type<float>((uint)wo[i] << 16u)");
 
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     asserts_token_seq(
         exec,
         "DType::Bf16 if bf16_native => (\"linear_bf16\", 2u64)",
@@ -251,7 +254,7 @@ fn bf16_multirow_linear_uses_the_exact_row_tile() {
     let shader = include_str!("../shaders/moe.metal");
     asserts_token_seq(shader, "RT_KERNEL(linear_bf16_rt, DEC16_BF16)");
 
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     asserts_token_seq(exec, "let bf16_rt = bf16_native && m >= 2");
     asserts_token_seq(exec, "Some(\"linear_bf16_rt\")");
 }
@@ -261,7 +264,7 @@ fn bf16_aligned_multirow_linear_uses_the_cooperative_tile() {
     let shader = include_str!("../shaders/moe.metal");
     asserts_token_seq(shader, "CMM_BF16_KERNEL(linear_bf16_cmm, DEC16_BF16)");
 
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     asserts_token_seq(exec, "bf16_native && m >= 6");
     asserts_token_seq(exec, "self.pipelines.get(\"linear_bf16_cmm\")");
 }
@@ -291,11 +294,7 @@ fn a_tripwire_survives_reformatting_of_its_optimization() {
 fn every_dispatchable_kernel_exists_in_the_library() {
     // The executor's own unit tests dispatch kernels too (`exec_tests.rs`), so they are scraped
     // with it.
-    let src = [
-        include_str!("../src/exec.rs"),
-        include_str!("../src/exec_tests.rs"),
-    ]
-    .concat();
+    let src = [exec_src(), include_str!("../src/exec_tests.rs")].concat();
     // Scrape "..." literals. exec.rs kernel names are plain [a-z0-9_] identifiers.
     let mut names: Vec<String> = Vec::new();
     let mut rest = src.as_str();

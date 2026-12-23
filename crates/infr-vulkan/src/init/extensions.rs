@@ -28,6 +28,7 @@ pub(super) fn device_extensions(
         has_ext_mem_dma_buf,
         has_ext_mem_host,
         has_push_descriptor,
+        ..
     } = *present;
     let Features {
         has_ext_sem,
@@ -126,7 +127,7 @@ pub(super) fn device_extensions(
         ext_ptrs.push(c"VK_KHR_shader_subgroup_rotate".as_ptr());
     }
     // External-memory fd ops + dma-buf handle type for the cross-device P2P transport (gated —
-    // see the probe above). `VK_KHR_external_memory` itself is core in 1.1 and needs no enable.
+    // see the probe in `features.rs`). `VK_KHR_external_memory` itself is core in 1.1 and needs no enable.
     if has_ext_mem_fd {
         ext_ptrs.push(c"VK_KHR_external_memory_fd".as_ptr());
     }

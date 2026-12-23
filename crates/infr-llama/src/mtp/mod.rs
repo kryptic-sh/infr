@@ -99,17 +99,21 @@ pub fn should_use_mtp(cfg: &crate::Config, ec: &crate::EngineConfig) -> bool {
 /// perf-bottleneck visibility) use this to decide whether a model needs the extra measurement at
 /// all, cheaper than `Config::from_gguf` (which validates every other field too) for a check this
 /// narrow. Callers must ALSO check [`mtp_enabled`] — while MTP is parked this stays truthful about
-/// the FILE (the head really is there), it just must not be acted on.
+/// the FILE (the head really is there), it just must not be acted on. `false` for a file infr does
+/// not read.
+///
+/// # Errors
+/// When the file cannot be read or is damaged.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn has_mtp_head(path: &std::path::Path) -> bool {
-    let Ok(g) = Gguf::open(path) else {
-        return false;
+pub fn has_mtp_head(path: &std::path::Path) -> infr_gguf::Result<bool> {
+    let Some(g) = crate::arch::peek_header(path)? else {
+        return Ok(false);
     };
     let arch = g.metadata().str("general.architecture").unwrap_or("");
-    g.metadata()
+    Ok(g.metadata()
         .u64(&format!("{arch}.nextn_predict_layers"))
         .unwrap_or(0)
-        > 0
+        > 0)
 }
 
 #[cfg(test)]

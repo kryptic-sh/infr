@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::arch::arch_of`, `declared_sampling`, `unapplied_sampling_keys`
+  and `infr_llama::mtp::has_mtp_head` return `infr_gguf::Result`.** A file infr
+  does not read still answers "no"; one that cannot be read or is damaged is an
+  error.
 - **`infr_chat::render_chat_jinja` and `infr_chat::render_chat_user` return
   `Result<String, TemplateError>`** where they returned `Option<String>`.
 - **`infr_plat::signal::install_handlers` is an `unsafe fn`.** The latch it
@@ -520,6 +524,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
 - A very large `--max-new` no longer overflows a one-shot reply.
+- **A damaged or unreadable model file is reported where its header is only
+  peeked at.** The sampling defaults and `compare`'s MTP check took any failure
+  to open a file for a model that declares nothing.
 - **A `prism.hadamard` weight with no dimensions is refused** instead of
   stopping the program.
 - **A model file that states a count or width it cannot back is refused with the

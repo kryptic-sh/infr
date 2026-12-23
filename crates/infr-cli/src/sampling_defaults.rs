@@ -87,6 +87,15 @@ fn generation_config_path(gguf: &std::path::Path) -> Option<std::path::PathBuf> 
         .find(|p| p.is_file())
 }
 
+/// A header peek's answer, or the empty one with a warning when the file could not be read: the
+/// sampler then goes without it, which the user would not otherwise see. The error names the file.
+fn warn_unread<T: Default, E: std::fmt::Display>(peek: Result<T, E>) -> T {
+    peek.unwrap_or_else(|e| {
+        tracing::warn!("the model's sampling recommendation was not read: {e}");
+        T::default()
+    })
+}
+
 /// The model-aware sampling defaults for `gguf`: the [`arch_sampling`] family table, then any
 /// [`generation_config_sampling`] sibling, then the file's own `general.sampling.*` keys
 /// ([`infr_llama::arch::declared_sampling`]), each applied per field. The GGUF goes last because
@@ -95,12 +104,15 @@ fn generation_config_path(gguf: &std::path::Path) -> Option<std::path::PathBuf> 
 /// llama.cpp reads only the GGUF. Returns `(temp, top_k, top_p, source_label)` — the label is for
 /// the CLI banner so the effective sampler is never a mystery.
 fn model_sampling_defaults(gguf: &std::path::Path) -> (f32, usize, f32, String) {
-    let arch = infr_llama::arch::arch_of(gguf);
+    let arch = warn_unread(infr_llama::arch::arch_of(gguf));
     let (mut t, mut k, mut p) = arch.as_deref().map_or((0.6, 20, 0.95), arch_sampling);
     let mut src = arch.clone().unwrap_or_else(|| "default".to_string());
     for (layer, found) in [
         ("generation_config", generation_config_sampling(gguf)),
-        ("gguf", infr_llama::arch::declared_sampling(gguf)),
+        (
+            "gguf",
+            warn_unread(infr_llama::arch::declared_sampling(gguf)),
+        ),
     ] {
         let (next, contributed) = fold_sampling_layer(layer, (t, k, p), found);
         (t, k, p) = next;
@@ -175,7 +187,7 @@ pub fn apply_model_sampling_defaults(
     gguf: &std::path::Path,
 ) -> Arc<Config> {
     let (t, k, p, src) = model_sampling_defaults(gguf);
-    let unapplied = infr_llama::arch::unapplied_sampling_keys(gguf);
+    let unapplied = warn_unread(infr_llama::arch::unapplied_sampling_keys(gguf));
     if !unapplied.is_empty() {
         tracing::warn!(
             "the model declares sampling settings infr does not apply: {}; only {} are honoured",

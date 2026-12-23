@@ -237,7 +237,7 @@ fn a_model_directory_samples_as_its_converted_gguf_declares() {
             continue;
         };
         let from_dir = generation_config_sampling(&dir);
-        let declared = infr_llama::arch::declared_sampling(&twin);
+        let declared = infr_llama::arch::declared_sampling(&twin).expect("the header reads");
         assert!(
             declared.0.is_some() && declared.1.is_some() && declared.2.is_some() == top_p,
             "{repo}: the twin declares a sampler: {declared:?}"
@@ -265,7 +265,7 @@ fn unapplied_sampling_keys_are_the_ones_infr_ignores() {
             ("general.sampling.top_p", Meta::F32(0.9)),
         ],
     );
-    let applied_only = infr_llama::arch::unapplied_sampling_keys(&gguf);
+    let applied_only = infr_llama::arch::unapplied_sampling_keys(&gguf).expect("the header reads");
 
     sampling_fixture(
         &dir,
@@ -276,7 +276,7 @@ fn unapplied_sampling_keys_are_the_ones_infr_ignores() {
             ("general.name", Meta::Str("not a sampling key".into())),
         ],
     );
-    let mixed = infr_llama::arch::unapplied_sampling_keys(&gguf);
+    let mixed = infr_llama::arch::unapplied_sampling_keys(&gguf).expect("the header reads");
 
     std::fs::remove_file(&gguf).expect("remove gguf");
     std::fs::remove_dir(&dir).expect("remove temp dir");

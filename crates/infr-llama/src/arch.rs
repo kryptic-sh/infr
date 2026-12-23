@@ -171,17 +171,29 @@ pub const TRANSFORMER: &[&str] = &[
     LFM3,
 ];
 
+/// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
+/// where infr does not read the file, which loading it reports. A file that cannot be read or is
+/// damaged is an error here, so a peek never answers for it.
+pub(crate) fn peek_header(path: &std::path::Path) -> infr_gguf::Result<Option<infr_gguf::Gguf>> {
+    use infr_gguf::Error;
+    match infr_gguf::Gguf::open(path) {
+        Ok(g) => Ok(Some(g)),
+        Err(Error::Unsupported { .. } | Error::NoTensor { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Read `general.architecture` from a GGUF WITHOUT a full model load (mirrors
 /// [`crate::diffusion::is_diffusion_gemma`]'s cheap peek) — lets `infr run`/`serve` pick
-/// architecture-aware sampling defaults before paying a `SeamModel::load`. `None` if the file
-/// can't be opened or carries no architecture key.
-pub fn arch_of(path: &std::path::Path) -> Option<String> {
+/// architecture-aware sampling defaults before paying a `SeamModel::load`. `None` for a file
+/// infr does not read or that carries no architecture key.
+///
+/// # Errors
+/// When the file cannot be read or is damaged.
+pub fn arch_of(path: &std::path::Path) -> infr_gguf::Result<Option<String>> {
     use infr_core::WeightSource;
-    infr_gguf::Gguf::open(path).ok().and_then(|g| {
-        g.metadata()
-            .str("general.architecture")
-            .map(|s| s.to_string())
-    })
+    Ok(peek_header(path)?
+        .and_then(|g| g.metadata().str("general.architecture").map(str::to_string)))
 }
 
 /// The `general.sampling.*` keys [`declared_sampling`] applies. llama.cpp also applies the rest of
@@ -194,13 +206,16 @@ pub const APPLIED_SAMPLING_KEYS: [&str; 3] = [
 ];
 
 /// Every `general.sampling.*` key the GGUF at `path` carries that infr does not apply, sorted;
-/// empty when there are none or the file cannot be opened. A file that pairs a hot temperature
+/// empty when there are none or infr does not read the file. A file that pairs a hot temperature
 /// with `min_p` or a repeat penalty gets the temperature without its counterweight, so the caller
 /// warns with this list.
-pub fn unapplied_sampling_keys(path: &std::path::Path) -> Vec<String> {
+///
+/// # Errors
+/// When the file cannot be read or is damaged.
+pub fn unapplied_sampling_keys(path: &std::path::Path) -> infr_gguf::Result<Vec<String>> {
     use infr_core::WeightSource;
-    let Ok(g) = infr_gguf::Gguf::open(path) else {
-        return Vec::new();
+    let Some(g) = peek_header(path)? else {
+        return Ok(Vec::new());
     };
     let mut keys: Vec<String> = g
         .metadata()
@@ -212,19 +227,25 @@ pub fn unapplied_sampling_keys(path: &std::path::Path) -> Vec<String> {
         .cloned()
         .collect();
     keys.sort();
-    keys
+    Ok(keys)
 }
+
+/// `(temp, top_k, top_p)` as a file declares them.
+pub type DeclaredSampling = (Option<f32>, Option<usize>, Option<f32>);
 
 /// The sampler the GGUF itself declares: `general.sampling.temp` / `.top_k` / `.top_p`, which
 /// llama.cpp's converter seeds from the source checkout's `generation_config.json` (and which
 /// llama.cpp applies under any value the user set). Each field is independent; an absent or
 /// mistyped one is `None`. A negative `top_k` is llama.cpp's "keep all" and maps to infr's `0`.
-/// Cheap like [`arch_of`]: header only, no model load.
-pub fn declared_sampling(path: &std::path::Path) -> (Option<f32>, Option<usize>, Option<f32>) {
+/// Cheap like [`arch_of`]: header only, no model load. All `None` for a file infr does not read.
+///
+/// # Errors
+/// When the file cannot be read or is damaged.
+pub fn declared_sampling(path: &std::path::Path) -> infr_gguf::Result<DeclaredSampling> {
     use infr_core::loader::MetaValue;
     use infr_core::WeightSource;
-    let Ok(g) = infr_gguf::Gguf::open(path) else {
-        return (None, None, None);
+    let Some(g) = peek_header(path)? else {
+        return Ok((None, None, None));
     };
     let meta = g.metadata();
     let [temp, top_k, top_p] = APPLIED_SAMPLING_KEYS;
@@ -235,7 +256,7 @@ pub fn declared_sampling(path: &std::path::Path) -> (Option<f32>, Option<usize>,
             .and_then(MetaValue::as_u64)
             .and_then(|k| usize::try_from(k).ok()),
     };
-    (float(temp), top_k, float(top_p))
+    Ok((float(temp), top_k, float(top_p)))
 }
 
 /// Every architecture infr runs, across both paths.
@@ -261,3 +282,7 @@ pub const ALL: &[&str] = &[
     ERNIE4_5_MOE,
     LFM3,
 ];
+
+#[cfg(test)]
+#[path = "arch_tests.rs"]
+mod tests;

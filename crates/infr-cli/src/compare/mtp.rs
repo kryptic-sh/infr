@@ -27,7 +27,10 @@ impl ModelBench {
     /// Whether this model's GGUF ships an MTP head — gates the extra `mtp`/`MTP DECODE`
     /// measurements in `cmd_compare`/`cmd_compare_sweep` so non-MTP models pay nothing extra.
     pub(super) fn has_mtp_head(&self) -> bool {
-        infr_llama::mtp::has_mtp_head(&self.gguf_path)
+        infr_llama::mtp::has_mtp_head(&self.gguf_path).unwrap_or_else(|e| {
+            tracing::warn!("no MTP measurement: {e}");
+            false
+        })
     }
 
     /// Run `infr bench` and read the `mtp_ts` field `bench_mtp_tg`'s JSON output adds for

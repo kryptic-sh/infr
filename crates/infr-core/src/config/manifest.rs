@@ -21,8 +21,6 @@
 //! Three things read this table:
 //! - `config::tests::env_layer_reads_every_key` — set each key through the injected reader
 //!   and assert the layer noticed. This is what stops a knob being silently dropped mid-campaign.
-//! - `config::tests::presence_inverted_knobs_have_the_right_polarity` — the `""`/`"0"`/
-//!   `"1"` truth table for every `presence-inv` entry.
 //! - `config::tests::manifest_matches_the_tree` — a new `INFR_*` literal in `crates/*/src` or
 //!   `crates/*/tests` with no entry here fails the build's tests, so a feature branch cannot
 //!   re-introduce an ungoverned knob.
@@ -35,8 +33,6 @@
 pub enum Grammar {
     /// Set to anything (including empty) ⇒ the field is `true`.
     Presence,
-    /// Set to anything ⇒ the (positive) field is `false`. The value is not read.
-    PresenceInv,
     /// `budget::flag_from`: set and neither `""` nor `"0"` ⇒ `true`.
     Flag,
     /// `"0"` ⇒ `Some(false)`, any other value ⇒ `Some(true)`, unset ⇒ `None`.
@@ -252,12 +248,12 @@ knobs! {
     "INFR_GPU_EMBED"       => "spec.gpu_embed",       Flag,     Ignored, "1",           migrated;
 
     // ── multi ────────────────────────────────────────────────────────────────
-    "INFR_PIPELINE"        => "multi.pipeline",        DeviceList,  Error,   "0,1", migrated;
-    "INFR_TENSOR_PARALLEL" => "multi.tensor_parallel", DeviceList,  Error,   "0,1", migrated;
-    "INFR_EXPERT_PARALLEL" => "multi.expert_parallel", DeviceList,  Error,   "0",   migrated;
-    "INFR_PIPELINE_HOST"   => "multi.pipeline_p2p",    PresenceInv, Ignored, "1",   migrated;
-    "INFR_TP_HOST"         => "multi.tp_p2p",          PresenceInv, Ignored, "1",   migrated;
-    "INFR_EP_HOST"         => "multi.ep_p2p",          PresenceInv, Ignored, "1",   migrated;
+    "INFR_PIPELINE"        => "multi.pipeline",        DeviceList, Error,   "0,1", migrated;
+    "INFR_TENSOR_PARALLEL" => "multi.tensor_parallel", DeviceList, Error,   "0,1", migrated;
+    "INFR_EXPERT_PARALLEL" => "multi.expert_parallel", DeviceList, Error,   "0",   migrated;
+    "INFR_PIPELINE_P2P"    => "multi.pipeline_p2p",    Flag,       Ignored, "1",   migrated;
+    "INFR_TP_P2P"          => "multi.tp_p2p",          Flag,       Ignored, "1",   migrated;
+    "INFR_EP_P2P"          => "multi.ep_p2p",          Flag,       Ignored, "1",   migrated;
 
     // ── prof ─────────────────────────────────────────────────────────────────
     // One `INFR_PROF_*` prefix, and each name says what it does. Thirteen keys became eight: the
@@ -703,6 +699,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `INFR_WDDM_PROBE_HOLD_S`, `INFR_WDDM_PROBE_WAIT_S` — DEAD, removed after v0.9.1: The names
 ///   that lacked a unit or did not say they were ceilings. Held unread by
 ///   `config::tests::removed_unit_and_ceiling_spellings_are_not_read`. Do not add them to `Config`.
+/// - `INFR_PIPELINE_HOST`, `INFR_TP_HOST`, `INFR_EP_HOST`
+///   — DEAD, removed after v0.9.1: The transport variables that named the host path their value
+///   turned on. Held unread by `config::tests::removed_host_transport_spellings_are_not_read`. Do
+///   not add them to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -817,4 +817,7 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_CPU_PREFILL_SPAN",
     "INFR_WDDM_PROBE_HOLD_S",
     "INFR_WDDM_PROBE_WAIT_S",
+    "INFR_PIPELINE_HOST",
+    "INFR_TP_HOST",
+    "INFR_EP_HOST",
 ];

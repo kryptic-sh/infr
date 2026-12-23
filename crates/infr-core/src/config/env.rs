@@ -9,7 +9,7 @@
 //!
 //! **R5 — no behaviour here.** This module turns strings into `Option<T>` and nothing else. No
 //! clamping, no defaulting, no policy; a numeric value that does not parse is an error, never a
-//! fallback. The only "logic" is per-KEY grammar (presence vs `presence-inv` vs `flag_from` vs an
+//! fallback. The only "logic" is per-KEY grammar (presence vs `flag_from` vs an
 //! exact string literal), which IS the string→value step, and the keys that reject a bad value
 //! LOUDLY (every numeric, size and MiB knob among them).
 //!
@@ -31,11 +31,6 @@ pub type Get<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// `presence`: set to anything (including empty) ⇒ the feature is ON.
 fn presence(get: Get, key: &str) -> Option<bool> {
     get(key).map(|_| true)
-}
-
-/// `presence-inv`: the key's PRESENCE disables a feature whose field is positive.
-fn presence_inv(get: Get, key: &str) -> Option<bool> {
-    get(key).map(|_| false)
 }
 
 /// `budget::flag_from`: set and neither `""` nor `"0"` ⇒ on. NOT the same as `presence`.
@@ -358,9 +353,9 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.multi.pipeline = device_list(get, "INFR_PIPELINE", 2)?;
     p.multi.tensor_parallel = device_list(get, "INFR_TENSOR_PARALLEL", 2)?;
     p.multi.expert_parallel = device_list(get, "INFR_EXPERT_PARALLEL", 1)?;
-    p.multi.pipeline_p2p = presence_inv(get, "INFR_PIPELINE_HOST");
-    p.multi.tp_p2p = presence_inv(get, "INFR_TP_HOST");
-    p.multi.ep_p2p = presence_inv(get, "INFR_EP_HOST");
+    p.multi.pipeline_p2p = flag(get, "INFR_PIPELINE_P2P");
+    p.multi.tp_p2p = flag(get, "INFR_TP_P2P");
+    p.multi.ep_p2p = flag(get, "INFR_EP_P2P");
 
     // ── prof ─────────────────────────────────────────────────────────────────
     // Every key is `INFR_PROF_*`. The old spellings (INFR_PROF, INFR_PROF2, INFR_PROF2_SHAPES,

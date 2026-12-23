@@ -221,7 +221,7 @@ pub(crate) fn generate_dense_vulkan_tp(
             b.capabilities().name
         })
         .collect::<Vec<_>>();
-    // `multi.tp_p2p` (`INFR_TP_HOST` inverted): its ABSENCE selects P2P.
+    // `multi.tp_p2p` (`INFR_TP_P2P`): P2P unless turned off.
     let use_p2p = ec.multi.tp_p2p;
     let tp =
         infr_vulkan::TensorParallelBackend::new(backends, cfg.n_head, cfg.n_kv, cfg.n_ff, use_p2p)

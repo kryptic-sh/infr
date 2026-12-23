@@ -165,7 +165,7 @@ pub(crate) fn generate_moe_vulkan_ep(
             b.capabilities().name
         })
         .collect::<Vec<_>>();
-    // `multi.ep_p2p` (`INFR_EP_HOST` inverted): its ABSENCE selects P2P.
+    // `multi.ep_p2p` (`INFR_EP_P2P`): P2P unless turned off.
     let use_p2p = ec.multi.ep_p2p;
     let ep = infr_vulkan::ExpertParallelBackend::new(backends, moe.n_expert, use_p2p)
         .map_err(|e| anyhow!("{e}"))?;

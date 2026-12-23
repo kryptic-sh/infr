@@ -419,39 +419,6 @@ fn device_lists_reach_their_fields() {
 
 // ── Polarity ─────────────────────────────────────────────────────────────────
 
-/// The `presence-inv` truth table, for EVERY inverted knob in the manifest.
-///
-/// Unset ⇒ the field is `true` (feature ON); set to `""`, `"0"` or `"1"` ⇒ the field is
-/// `false` (feature OFF): only PRESENCE matters, so `INFR_TP_HOST=0` still stages through the
-/// host.
-#[test]
-fn presence_inverted_knobs_have_the_right_polarity() {
-    let defaults = Config::default();
-    for key in KEYS {
-        let (unset_repr, set_repr) = match key.grammar {
-            Grammar::PresenceInv => ("true", "false"),
-            _ => continue,
-        };
-        assert_eq!(
-            defaults.path_value(key.path).as_deref(),
-            Some(unset_repr),
-            "{} unset must leave `{}` at {unset_repr}",
-            key.env,
-            key.path
-        );
-        for value in ["", "0", "1"] {
-            let cfg = Config::load_from_layers(&[env_layer(&[(key.env, value)])]);
-            assert_eq!(
-                cfg.path_value(key.path).as_deref(),
-                Some(set_repr),
-                "{}={value:?} must set `{}` to {set_repr} — presence, not value",
-                key.env,
-                key.path
-            );
-        }
-    }
-}
-
 /// The `budget::flag_from` truth table, for EVERY `Grammar::Flag` knob in the manifest.
 ///
 /// Unset leaves the field at its default; `""` and `"0"` explicitly set it to `false` (so they
@@ -1570,7 +1537,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_DECODE_CHAIN",
         "INFR_PROF_STAGES",
         "INFR_PROF_DIFFUSION_TRACE",
-        "INFR_EP_HOST",
+        "INFR_EP_P2P",
         "INFR_EXPERT_PARALLEL",
         "INFR_KV_SLOTS",
         "INFR_KV_TYPE_K",
@@ -1588,12 +1555,12 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_MTP_REPRIME",
         "INFR_QKV_FUSE",
         "INFR_PIPELINE",
-        "INFR_PIPELINE_HOST",
+        "INFR_PIPELINE_P2P",
         "INFR_SPEC_DEBUG",
         "INFR_SPEC_DRAFT",
         "INFR_SPEC_K",
         "INFR_TENSOR_PARALLEL",
-        "INFR_TP_HOST",
+        "INFR_TP_P2P",
         "INFR_UBATCH",
         "INFR_UBATCH_PARALLEL",
     ];
@@ -1977,6 +1944,20 @@ fn removed_unit_and_ceiling_spellings_are_not_read() {
             ("paging.early_submit", "1"),
             ("kernels.metal.lmhead_mrv_uncapped", "true"),
         ],
+    );
+}
+
+/// The transport variables that named the host path their value turned on.
+/// Turns red if an alias for one of them reappears.
+#[test]
+fn removed_host_transport_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_PIPELINE_HOST", "1"),
+            ("INFR_TP_HOST", "1"),
+            ("INFR_EP_HOST", "1"),
+        ],
+        &[],
     );
 }
 

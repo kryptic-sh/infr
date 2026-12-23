@@ -338,7 +338,7 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         // EXCLUSIONS doc) and stay out; those experts keep the per-token path below.
         //
         // `MOE_MMQ_DTYPES` is the SINGLE SOURCE OF TRUTH this gate and infr-llama/seam/
-        // runner.rs's `moe_mmq_ok` both derive from — see its doc for why a mismatch here
+        // runner/session_init.rs's `moe_mmq_ok` both derive from — see its doc for why a mismatch here
         // either silently falls back to per-token prefill (this gate stricter) or compiles
         // a batched graph this adapter then rejects (that gate stricter), and
         // `moe_mmq_drift_test` (this crate's test suite) for the guard that catches drift.

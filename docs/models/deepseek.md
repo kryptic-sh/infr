@@ -509,8 +509,8 @@ near-zero-probability experts.
 - YaRN ramp precomputation at load.
 - A new `MixerW::Mla(MlaW { .. })` variant plus a third branch in each of the
   three lockstep loops in the runner (`wload` and `wpush` in
-  `runner/weight_order.rs`, emit in `runner.rs`). The file's own comments say
-  these MUST mirror; getting them out of step is silent corruption.
+  `runner/weight_order.rs`, emit in `runner/layer.rs`). The file's own comments
+  say these MUST mirror; getting them out of step is silent corruption.
 
 ### Done when
 

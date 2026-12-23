@@ -4,13 +4,21 @@
 use std::sync::OnceLock;
 
 mod attn;
+mod embed;
 mod gemm;
+mod gemv;
+mod gemv_id;
+mod kq_gemv;
 mod kv;
 mod mmv;
 mod sample;
 
 pub(crate) use attn::*;
+pub(crate) use embed::*;
 pub(crate) use gemm::*;
+pub(crate) use gemv::*;
+pub(crate) use gemv_id::*;
+pub use kq_gemv::*;
 pub(crate) use kv::*;
 pub use mmv::*;
 pub use sample::*;

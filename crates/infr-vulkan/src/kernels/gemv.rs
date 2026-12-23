@@ -1,0 +1,424 @@
+//! The dense dequantising matrix-vector kernels: the one-row and multi-row builds, the
+//! subgroup and cooperative-vector ones among them.
+
+use super::*;
+
+/// Kernel-cache NAME of the multi-row native GEMV (m = 2..8 — the spec-decode verify /
+/// short-suffix-prefill shape) for `dtype`, or `None` for formats without an mrow build (they keep
+/// the tiled GEMM route). Availability + name oracle; the SPIR-V (the sole, arena-addressed weight
+/// build) is loaded via [`native_mrow_spv`].
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+    // Delegate to the SPIR-V table the recorder loads, so the gate cannot name a missing build.
+    native_mrow_spv(dtype).map(|(name, _)| name)
+}
+
+/// Which `native_gemv_bf16.comp` build variant to dispatch for `DType::Bf16`.
+///
+/// Precedence when multiple opt-in tuning parameters are enabled:
+/// `gemv.bf16_dot` (requires `caps.f16 && caps.bf16 && caps.bf16_dot`) takes precedence over
+/// `gemv.subgroup_rotate` (requires `caps.subgroup_rotate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bf16GemvVariant {
+    Default,
+    Bf16Dot,
+    SubgroupRotate,
+}
+
+/// Select the `native_gemv_bf16.comp` build variant for the device's capabilities and tuning.
+pub(crate) fn bf16_gemv_variant(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+) -> Bf16GemvVariant {
+    if tuning.gemv_bf16_dot && caps.f16 && caps.bf16 && caps.bf16_dot {
+        Bf16GemvVariant::Bf16Dot
+    } else if tuning.gemv_subgroup_rotate && caps.subgroup_rotate {
+        Bf16GemvVariant::SubgroupRotate
+    } else {
+        Bf16GemvVariant::Default
+    }
+}
+
+/// Whether the opt-in `VK_NV_cooperative_vector` F16 decode (`m = 1`) GEMV (`native_f16_coopvec`
+/// / `native_f16_coopvec_res`) may dispatch for this device, tuning, shape, and BDA alignment. The
+/// device needs `caps.coopvec_f16_f32` (the F16-in / F32-result combination and the memory
+/// model), not just the `coopvec` feature bit.
+pub(crate) fn f16_coopvec_gemv_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    rows: usize,
+    in_f: usize,
+    out_f: usize,
+    arena_addr: u64,
+) -> bool {
+    caps.f16
+        && caps.coopvec_f16_f32
+        && tuning.gemv_coopvec
+        && rows == 1
+        && in_f > 0
+        && out_f > 0
+        && in_f.is_multiple_of(32)
+        && out_f.is_multiple_of(16)
+        && arena_addr.is_multiple_of(64)
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_f16_coopvec.comp` (`res = false`) and its
+/// `-DUSE_RES` fused-residual twin (`res = true`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_f16_coopvec_spv(res: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    if res {
+        v!("native_f16_coopvec_res")
+    } else {
+        v!("native_f16_coopvec")
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp`'s opt-in variants
+/// (`Bf16Dot` / `SubgroupRotate`) and default build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_bf16_build_spv(
+    variant: Bf16GemvVariant,
+    res: bool,
+) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    match (variant, res) {
+        (Bf16GemvVariant::Default, false) => v!("native_bf16"),
+        (Bf16GemvVariant::Default, true) => v!("native_bf16_res"),
+        (Bf16GemvVariant::Bf16Dot, false) => v!("native_bf16_dot"),
+        (Bf16GemvVariant::Bf16Dot, true) => v!("native_bf16_dot_res"),
+        (Bf16GemvVariant::SubgroupRotate, false) => v!("native_bf16_sgrot"),
+        (Bf16GemvVariant::SubgroupRotate, true) => v!("native_bf16_sgrot_res"),
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp -DMROW`'s opt-in variants
+/// (`Bf16Dot` / `SubgroupRotate`) and default build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_mrow_bf16_spv(variant: Bf16GemvVariant) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    match variant {
+        Bf16GemvVariant::Default => v!("native_mrow_bf16"),
+        Bf16GemvVariant::Bf16Dot => v!("native_mrow_bf16_dot"),
+        Bf16GemvVariant::SubgroupRotate => v!("native_mrow_bf16_sgrot"),
+    }
+}
+
+/// `(name, words)` of the build output `$name`, parsed once.
+macro_rules! named_spv {
+    ($name:literal) => {{
+        static S: OnceLock<Vec<u32>> = OnceLock::new();
+        let s = S
+            .get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"))))
+            .as_slice();
+        ($name, s)
+    }};
+}
+
+/// SPIR-V (kernel-cache name + words) for the F16 builds of `native_gemv_bf16.comp`, one-row and
+/// fused residual, with `per_wg` output rows per workgroup (`gemv.f16_rows`).
+///
+/// Kept out of [`native_streamed_build_spv`], which answers "is there a native GEMV for this
+/// dtype": the adapter sends float weights to `float_linear`, and nothing there selects these yet.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_f16_build_spv(per_wg: u32, res: bool) -> (&'static str, &'static [u32]) {
+    match (per_wg, res) {
+        (1, false) => named_spv!("native_f16"),
+        (1, true) => named_spv!("native_f16_res"),
+        (2, false) => named_spv!("native_f16_rm2"),
+        (2, true) => named_spv!("native_f16_rm2_res"),
+        (4, false) => named_spv!("native_f16_rm4"),
+        (4, true) => named_spv!("native_f16_rm4_res"),
+        _ => unreachable!("`gemv.f16_rows` admits only the built widths, not {per_wg}"),
+    }
+}
+
+/// The multi-row (`-DMROW`, `2 <= m <= 8`) twin of [`native_f16_build_spv`], and kept out of
+/// [`native_mrow_spv`] for the same reason.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_mrow_f16_spv(per_wg: u32) -> (&'static str, &'static [u32]) {
+    match per_wg {
+        1 => named_spv!("native_mrow_f16"),
+        2 => named_spv!("native_mrow_f16_rm2"),
+        4 => named_spv!("native_mrow_f16_rm4"),
+        _ => unreachable!("`gemv.f16_rows` admits only the built widths, not {per_wg}"),
+    }
+}
+
+/// The dense layer-streaming decode GEMV (kernel-cache name + SPIR-V): reads the weight from a
+/// `bufferDeviceAddress` arena pool by 64-bit address (native_weight_addr.glsl) instead of a bound
+/// SSBO — the ONLY weight build for this family (the bound-SSBO resident build died with the eager
+/// `VulkanBackend::linear_native` / `Recorder::linear_native_{sg,rm,rm_v2}` callers that were its
+/// sole consumers). The plain dequant GEMV of `Recorder::linear_native_routed_at`, resident and
+/// streamed, and the per-row fallback a breaching weight takes — see
+/// [`crate::recorder::Recorder::linear_native_at`] and [`crate::pager::DensePagerSession`].
+/// `res`: production dispatches fused-residual GEMVs too (the decode Linear+Add fusion,
+/// [`crate::recorder::Recorder::linear_add_native`]), so both arms are load-bearing. `None` for a
+/// dtype without a native GEMV build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_streamed_build_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, res) {
+        (Q8_0, false) => v!("native_q8_0"),
+        (Q8_0, true) => v!("native_q8_0_res"),
+        (Bf16, false) => v!("native_bf16"),
+        (Bf16, true) => v!("native_bf16_res"),
+        (Q4_0, false) => v!("native_q4_0"),
+        (Q4_0, true) => v!("native_q4_0_res"),
+        (Q4_1, false) => v!("native_q4_1"),
+        (Q4_1, true) => v!("native_q4_1_res"),
+        (Q5_0, false) => v!("native_q5_0"),
+        (Q5_0, true) => v!("native_q5_0_res"),
+        (Q5_1, false) => v!("native_q5_1"),
+        (Q5_1, true) => v!("native_q5_1_res"),
+        (Q2K, false) => v!("native_q2k"),
+        (Q2K, true) => v!("native_q2k_res"),
+        (Q3K, false) => v!("native_q3k"),
+        (Q3K, true) => v!("native_q3k_res"),
+        (Q4K, false) => v!("native_q4k"),
+        (Q4K, true) => v!("native_q4k_res"),
+        (Q5K, false) => v!("native_q5k"),
+        (Q5K, true) => v!("native_q5k_res"),
+        (Q6K, false) => v!("native_q6k"),
+        (Q6K, true) => v!("native_q6k_res"),
+        (Iq4Nl, false) => v!("native_iq4nl"),
+        (Iq4Nl, true) => v!("native_iq4nl_res"),
+        (Iq4Xs, false) => v!("native_iq4xs"),
+        (Iq4Xs, true) => v!("native_iq4xs_res"),
+        (Mxfp4, false) => v!("native_mxfp4"),
+        (Mxfp4, true) => v!("native_mxfp4_res"),
+        (Nvfp4, false) => v!("native_nvfp4"),
+        (Nvfp4, true) => v!("native_nvfp4_res"),
+        (Tq1_0, false) => v!("native_tq1_0"),
+        (Tq1_0, true) => v!("native_tq1_0_res"),
+        (Ptq1_0, false) => v!("native_ptq1_0"),
+        (Ptq1_0, true) => v!("native_ptq1_0_res"),
+        (Q1_0, false) => v!("native_q1_0"),
+        (Q1_0, true) => v!("native_q1_0_res"),
+        (Pq1_0, false) => v!("native_pq1_0"),
+        (Pq1_0, true) => v!("native_pq1_0_res"),
+        (Tq2_0, false) => v!("native_tq2_0"),
+        (Tq2_0, true) => v!("native_tq2_0_res"),
+        (Q2_0, false) => v!("native_q2_0"),
+        (Q2_0, true) => v!("native_q2_0_res"),
+        (Pq2_0, false) => v!("native_pq2_0"),
+        (Pq2_0, true) => v!("native_pq2_0_res"),
+        (Iq2Xxs, false) => v!("native_iq2xxs"),
+        (Iq2Xxs, true) => v!("native_iq2xxs_res"),
+        (Iq2Xs, false) => v!("native_iq2xs"),
+        (Iq2Xs, true) => v!("native_iq2xs_res"),
+        (Iq2S, false) => v!("native_iq2s"),
+        (Iq2S, true) => v!("native_iq2s_res"),
+        (Iq3Xxs, false) => v!("native_iq3xxs"),
+        (Iq3Xxs, true) => v!("native_iq3xxs_res"),
+        (Iq3S, false) => v!("native_iq3s"),
+        (Iq3S, true) => v!("native_iq3s_res"),
+        (Iq1S, false) => v!("native_iq1s"),
+        (Iq1S, true) => v!("native_iq1s_res"),
+        (Iq1M, false) => v!("native_iq1m"),
+        (Iq1M, true) => v!("native_iq1m_res"),
+        _ => None,
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for [`native_mrow_kernel_name`]'s pick — the multi-row GEMV's
+/// weight read from a `bufferDeviceAddress` arena; the sole weight build. Production dispatches it
+/// via [`crate::recorder::Recorder::linear_native_mrow`]; parity tests call the streamed entry
+/// directly with an explicit arena address (`tests/weight_addr_parity.rs`). `None` for a dtype
+/// without an mrow build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match dtype {
+        Q8_0 => v!("native_mrow_q8_0"),
+        Bf16 => v!("native_mrow_bf16"),
+        Q4_0 => v!("native_mrow_q4_0"),
+        Q4_1 => v!("native_mrow_q4_1"),
+        Q5_0 => v!("native_mrow_q5_0"),
+        Q5_1 => v!("native_mrow_q5_1"),
+        Q2K => v!("native_mrow_q2k"),
+        Q3K => v!("native_mrow_q3k"),
+        Q4K => v!("native_mrow_q4k"),
+        Q5K => v!("native_mrow_q5k"),
+        Q6K => v!("native_mrow_q6k"),
+        Iq4Nl => v!("native_mrow_iq4nl"),
+        Iq4Xs => v!("native_mrow_iq4xs"),
+        Q2_0 => v!("native_mrow_q2_0"),
+        Pq2_0 => v!("native_mrow_pq2_0"),
+        _ => None,
+    }
+}
+
+/// The multi-output-row decode GEMV (`RM` rows/workgroup, bit-identical per row to the RM=1 native
+/// GEMV) — kernel-cache name + SPIR-V, the ONLY weight build for this family (the bound-SSBO
+/// resident build died with the eager `Recorder::linear_native_rm` caller, its sole consumer). `rm`
+/// is 2 or 4; `res`: `linear_add_native`'s fallback route (RM=1..8 out_f band, reached when the SG
+/// route and the default "reg" variant route both miss — e.g. `gemv.variant = none`) dispatches
+/// this table with `res = true`, so the residual arm is load-bearing for
+/// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience. Only the
+/// K-quant formats that dominate decode (Q4_K/Q6_K) have RM builds; everything else stays on the
+/// RM=1 path.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_rm_streamed_build_spv(
+    dtype: infr_core::DType,
+    res: bool,
+    rm: u32,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, res, rm) {
+        (Q4K, false, 2) => v!("native_q4k_rm2"),
+        (Q4K, true, 2) => v!("native_q4k_rm2_res"),
+        (Q4K, false, 4) => v!("native_q4k_rm4"),
+        (Q4K, true, 4) => v!("native_q4k_rm4_res"),
+        (Q6K, false, 2) => v!("native_q6k_rm2"),
+        (Q6K, true, 2) => v!("native_q6k_rm2_res"),
+        (Q6K, false, 4) => v!("native_q6k_rm4"),
+        (Q6K, true, 4) => v!("native_q6k_rm4_res"),
+        _ => None,
+    }
+}
+
+/// Every variant name [`native_rm_v2_streamed_build_spv`] has a build for (for some dtype) —
+/// the values the `gemv.variant` tuning parameter accepts besides `none`.
+/// `gemv_variants_all_have_a_build` holds the two together.
+pub(crate) const GEMV_RM_V2_VARIANTS: &[&str] = &["reg", "sg", "dbuf", "wg128"];
+
+/// SPIR-V + kernel name for an experimental RM kernel variant (env-gated, default OFF) — the ONLY
+/// weight build for this family (the bound-SSBO resident build died with the eager
+/// `Recorder::linear_native_rm_v2` caller, its sole consumer). Returns (kernel_name, spv) for the
+/// given variant + dtype + res combination. `res`: `linear_add_native`'s default route (the "reg"
+/// variant, the `gemv.variant` escapes aside) dispatches THIS table with
+/// `res = true`, so the residual arm is load-bearing for
+/// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_rm_v2_streamed_build_spv(
+    variant: &str,
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (variant, dtype, res) {
+        ("sg", Q4K, false) => v!("native_q4k_rm2_sg"),
+        ("sg", Q4K, true) => v!("native_q4k_rm2_sg_res"),
+        ("sg", Q6K, false) => v!("native_q6k_rm2_sg"),
+        ("sg", Q6K, true) => v!("native_q6k_rm2_sg_res"),
+        ("dbuf", Q4K, false) => v!("native_q4k_rm2_dbuf"),
+        ("dbuf", Q4K, true) => v!("native_q4k_rm2_dbuf_res"),
+        ("wg128", Q4K, false) => v!("native_q4k_rm2_wg128"),
+        ("wg128", Q4K, true) => v!("native_q4k_rm2_wg128_res"),
+        ("reg", Q4K, false) => v!("native_q4k_rm2_reg"),
+        ("reg", Q4K, true) => v!("native_q4k_rm2_reg_res"),
+        _ => None,
+    }
+}
+
+/// The reassociation-tolerant subgroup+NUM_ROWS decode GEMV (`native_gemv_sg.comp`, one pinned
+/// subgroup per workgroup + subgroupAdd) — kernel-cache name + SPIR-V, the ONLY weight build for
+/// this family (the bound-SSBO resident build died with the eager `Recorder::linear_native_sg`
+/// caller, its sole consumer). NOT bit-identical to the tree GEMV — reordered accumulation; the
+/// caller must gate to the projection band and re-bless any changed golden. Only Q6_K has an SG
+/// build (see `native_sg_choice` on Q4_K). The subgroup width and the rows of a workgroup are
+/// specialization constants ([`crate::spec::KernelParams`]). `res`: `linear_add_native`'s SG route
+/// ([`crate::recorder::Recorder::linear_add_native`]) dispatches this with `res = true` before ever
+/// falling to RM, so the residual arm is load-bearing for
+/// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_sg_streamed_build_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, res) {
+        (Q6K, false) => v!("native_q6k_sg"),
+        (Q6K, true) => v!("native_q6k_sg_res"),
+        _ => None,
+    }
+}

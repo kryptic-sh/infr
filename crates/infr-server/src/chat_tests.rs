@@ -318,9 +318,9 @@ async fn usage_counts_the_whole_prompt_and_reports_the_cached_part() {
     assert_eq!(w.prompt_tokens, 1, "only the prefilled token is throughput");
 }
 
-/// `stream_options.include_usage` ends the stream with one chunk carrying `usage` and an
-/// empty `choices` array, after the finish chunk and before `[DONE]`. Without the option, no
-/// chunk carries `usage`.
+/// `stream_options.include_usage` ends the stream with one chunk carrying `usage` and an empty
+/// `choices` array, after the finish chunk and before `[DONE]`. Without the option, no chunk
+/// carries `usage`.
 #[tokio::test]
 async fn include_usage_ends_the_stream_with_a_usage_chunk() {
     let body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,
@@ -433,8 +433,8 @@ impl ChatGenerator for OverflowGen {
     }
 }
 
-/// An over-long prompt is the client's to fix — `400 context_length_exceeded`, which
-/// OpenAI clients act on, not the `500` they retry unchanged.
+/// An over-long prompt is the client's to fix — `400 context_length_exceeded`, which OpenAI clients
+/// act on, not the `500` they retry unchanged.
 #[tokio::test]
 async fn an_over_long_prompt_is_a_400_context_length_exceeded() {
     let resp = post_chat(
@@ -450,9 +450,9 @@ async fn an_over_long_prompt_is_a_400_context_length_exceeded() {
     assert_eq!(v["error"]["message"], "too long");
 }
 
-/// On a stream the `200` is already out, so the over-long prompt arrives as the terminal
-/// error frame — carrying the same typed error as the non-streaming `400`, not a generic
-/// `server_error` a client cannot tell from a crash — and `[DONE]` still closes the stream.
+/// On a stream the `200` is already out, so the over-long prompt arrives as the terminal error
+/// frame — carrying the same typed error as the non-streaming `400`, not a generic `server_error` a
+/// client cannot tell from a crash — and `[DONE]` still closes the stream.
 #[tokio::test]
 async fn an_over_long_prompt_on_a_stream_is_a_typed_error_frame() {
     let frames = sse_frames(

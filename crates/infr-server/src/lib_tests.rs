@@ -415,8 +415,8 @@ fn auth_compares_full_token_not_a_prefix() {
 // --- the `serve.*` knobs, driven through a `Config` (never the environment) ------
 
 /// `serve.api_keys` decides whether auth is on, and empty entries still mean OFF — the grammar
-/// `INFR_API_KEYS=` has. Getting this backwards would turn an empty key into a
-/// credential every request has to guess, so it is asserted explicitly.
+/// `INFR_API_KEYS=` has. Getting this backwards would turn an empty key into a credential every
+/// request has to guess, so it is asserted explicitly.
 #[test]
 fn configured_api_keys_read_the_config_and_empty_still_means_no_auth() {
     let mut cfg = Config::default();
@@ -852,8 +852,8 @@ pub async fn sse_frames(resp: Response) -> Vec<String> {
         .collect()
 }
 
-/// A body over the size limit is `413` and a body without a JSON content type `415` — not
-/// the `400` a malformed body gets — still in the OpenAI error envelope.
+/// A body over the size limit is `413` and a body without a JSON content type `415` — not the `400`
+/// a malformed body gets — still in the OpenAI error envelope.
 #[tokio::test]
 async fn oversized_and_untyped_bodies_keep_their_status() {
     let huge = format!(
@@ -890,8 +890,8 @@ async fn oversized_and_untyped_bodies_keep_their_status() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-/// The bearer check runs on the headers, before the body is read. A client without a
-/// token whose body never finishes arriving still gets its 401 at once.
+/// The bearer check runs on the headers, before the body is read. A client without a token whose
+/// body never finishes arriving still gets its 401 at once.
 #[tokio::test]
 async fn the_bearer_check_does_not_wait_for_the_body() {
     let mut cfg = Config::default();

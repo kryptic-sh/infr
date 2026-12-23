@@ -365,9 +365,9 @@ async fn queue_wait_counts_against_the_generation_deadline() {
     }
 }
 
-/// A generator whose `chat` PANICS mid-stream, which is not the same as returning `Err`: the
-/// unwind skips every arm of the `match res` below it, so the only thing that runs
-/// was `DoneGuard`'s `[DONE]`.
+/// A generator whose `chat` PANICS mid-stream, which is not the same as returning `Err`: the unwind
+/// skips every arm of the `match res` below it, so the only thing that runs was `DoneGuard`'s
+/// `[DONE]`.
 struct PanicGen;
 impl ChatGenerator for PanicGen {
     fn status(&self) -> GeneratorStatus {
@@ -561,15 +561,15 @@ async fn hang_up_reaches_the_generator(stream: bool) -> bool {
     reached
 }
 
-/// A non-streaming client that hangs up mid-generation cancels it, so its slot is not
-/// held to `max_tokens` for nobody.
+/// A non-streaming client that hangs up mid-generation cancels it, so its slot is not held to
+/// `max_tokens` for nobody.
 #[tokio::test]
 async fn a_non_streaming_hang_up_cancels_the_generation() {
     assert!(hang_up_reaches_the_generator(false).await);
 }
 
-/// A streaming client that hangs up while nothing is being sent — a long prefill — cancels
-/// the generation at once, not at the next delta.
+/// A streaming client that hangs up while nothing is being sent — a long prefill — cancels the
+/// generation at once, not at the next delta.
 #[tokio::test]
 async fn a_streaming_hang_up_during_prefill_cancels_the_generation() {
     assert!(hang_up_reaches_the_generator(true).await);
@@ -654,10 +654,10 @@ impl ChatGenerator for CountGen {
     }
 }
 
-/// An over-long prompt is refused from its count — `400 context_length_exceeded`
-/// in OpenAI's wording, on a stream too (no `200` and error frame), and before it takes a
-/// slot: here the only slot is held throughout, and the refusal still arrives at once. A
-/// prompt that fits, or a generator that knows no limit, generates as usual.
+/// An over-long prompt is refused from its count — `400 context_length_exceeded` in OpenAI's
+/// wording, on a stream too (no `200` and error frame), and before it takes a slot: here the only
+/// slot is held throughout, and the refusal still arrives at once. A prompt that fits, or a
+/// generator that knows no limit, generates as usual.
 #[tokio::test]
 async fn an_over_long_prompt_is_refused_before_it_takes_a_slot() {
     let long = Arc::new(CountGen {
@@ -751,9 +751,9 @@ async fn slow_stream_body(secs: u64) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-/// A stream that goes quiet past the keep-alive interval carries an SSE comment line,
-/// which parsers ignore and idle-timeout proxies count as traffic; `0` sends none. The reply
-/// itself is the same either way.
+/// A stream that goes quiet past the keep-alive interval carries an SSE comment line, which parsers
+/// ignore and idle-timeout proxies count as traffic; `0` sends none. The reply itself is the same
+/// either way.
 #[tokio::test]
 async fn a_quiet_stream_carries_keep_alive_comments_unless_disabled() {
     let comment = |body: &str| body.lines().any(|l| l.starts_with(':'));

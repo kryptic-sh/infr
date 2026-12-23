@@ -260,9 +260,9 @@ impl StreamJob {
 
     /// Report a failed generation as the stream's terminal frame. A mid-stream failure is NOT a
     /// clean `stop` — the error frame lets the client tell this apart from success (matching the
-    /// non-streaming 500). `[DONE]` still follows, via `DoneGuard`. A request's
-    /// own fault carries the same typed error the non-streaming path answers with a 400, so a
-    /// client can tell it from a crash; `input` is the field an over-long prompt's error names.
+    /// non-streaming 500). `[DONE]` still follows, via `DoneGuard`. A request's own fault carries
+    /// the same typed error the non-streaming path answers with a 400, so a client can tell it from
+    /// a crash; `input` is the field an over-long prompt's error names.
     pub(super) fn fail(&mut self, e: &anyhow::Error, input: &'static str) {
         let body = request_error_body(e, input)
             .unwrap_or_else(|| error_body(&e.to_string(), "server_error"));
@@ -295,11 +295,11 @@ pub async fn run_streamed(
         Err(resp) => return *resp,
     };
 
-    // Per-request abort latch: set when the client disconnects and polled by the generator's
-    // decode loop so it stops promptly and frees the GPU slot instead of running to `max_tokens`
-    // into a dead socket. A failed send ([`StreamJob::send`]) notices the
-    // hang-up only at the next delta; [`cancel_on_hangup`] notices it as it happens — during a
-    // long prefill, or while the stop matcher holds output back, no delta is being sent at all.
+    // Per-request abort latch: set when the client disconnects and polled by the generator's decode
+    // loop so it stops promptly and frees the GPU slot instead of running to `max_tokens` into a
+    // dead socket. A failed send ([`StreamJob::send`]) notices the hang-up only at the next delta;
+    // [`cancel_on_hangup`] notices it as it happens — during a long prefill, or while the stop
+    // matcher holds output back, no delta is being sent at all.
     let cancel = Arc::new(AtomicBool::new(false));
     let hangup_done = cancel_on_hangup(&tx, cancel.clone());
 

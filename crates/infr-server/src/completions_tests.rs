@@ -568,8 +568,8 @@ async fn without_a_count_an_empty_prompt_gets_what_any_prompt_would() {
     assert_eq!(empty, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
-/// A prompt past the model's budget names `prompt`, the budget and the prompt's own count —
-/// on a stream too, where it must still be a `400` and not a `200` with an error frame.
+/// A prompt past the model's budget names `prompt`, the budget and the prompt's own count — on a
+/// stream too, where it must still be a `400` and not a `200` with an error frame.
 #[tokio::test]
 async fn an_over_long_prompt_names_prompt_and_both_counts() {
     let long = "x".repeat(RAW_PROMPT_MAX_TOKENS as usize + 1);
@@ -634,8 +634,8 @@ impl ChatGenerator for OverflowGen {
     }
 }
 
-/// An overflow the generator reports names `prompt` too: a `400` when not streaming, the
-/// typed error frame when streaming.
+/// An overflow the generator reports names `prompt` too: a `400` when not streaming, the typed
+/// error frame when streaming.
 #[tokio::test]
 async fn a_generator_reported_overflow_names_prompt() {
     let (st, out) = post_to(router_for(Arc::new(OverflowGen)), r#"{"prompt":"a"}"#).await;
@@ -722,7 +722,8 @@ async fn a_body_without_a_json_content_type_keeps_its_415() {
 }
 
 /// Normal positive `repeat_penalty` values like `0.5` and `1.1` still pass on `/v1/completions`,
-/// while subnormals whose reciprocal overflows are refused (covered in `bad_requests_are_openai_400s`).
+/// while subnormals whose reciprocal overflows are refused (covered in
+/// `bad_requests_are_openai_400s`).
 #[tokio::test]
 async fn normal_repeat_penalty_values_pass() {
     for good in ["0.5", "1.1"] {

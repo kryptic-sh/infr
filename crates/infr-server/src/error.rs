@@ -20,8 +20,8 @@ pub fn error_body(msg: &str, ty: &str) -> serde_json::Value {
 }
 
 /// A terminal SSE error frame: `data: {"error":{...}}`. Distinguishable from a normal
-/// `chat.completion.chunk` and from `[DONE]`, so a client can tell a mid-stream failure apart from a
-/// clean completion.
+/// `chat.completion.chunk` and from `[DONE]`, so a client can tell a mid-stream failure apart from
+/// a clean completion.
 pub fn sse_error_event(body: &serde_json::Value) -> Event {
     Event::default().data(body.to_string())
 }

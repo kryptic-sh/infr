@@ -395,10 +395,9 @@ const MAX_REPEAT_LAST_N: usize = i32::MAX as usize;
 
 impl GenParams {
     /// Validate + normalise the request's sampling fields. Out-of-range values are a 400, NEVER a
-    /// silent clamp and never a panic (OpenAI's own ranges, and llama.cpp's for its
-    /// extensions).
-    /// `n > 1` is a 400 too: the server returns one choice, and a reply shaped as if it had more
-    /// would be wrong.
+    /// silent clamp and never a panic (OpenAI's own ranges, and llama.cpp's for its extensions).
+    /// An `n` above 1 is a 400 too: the server returns one choice, and a reply shaped as if it had
+    /// more would be wrong.
     ///
     /// # Errors
     ///
@@ -723,8 +722,8 @@ fn parse_logit_bias(v: Option<&LogitBiasArg>) -> Result<Vec<(u32, f32)>, ParamEr
 /// Normalise OpenAI `tool_choice` to a string the generator understands: `"auto"`/`"required"`/
 /// `"none"` pass through; a `{"type":"function","function":{"name":N}}` object becomes `N`.
 ///
-/// The caller has already handled ABSENT/`null` (that is "no choice" → `Ok(None)` at the call site).
-/// This function is only reached for a PRESENT value, so an object that lacks a usable
+/// The caller has already handled ABSENT/`null` (that is "no choice" → `Ok(None)` at the call
+/// site). This function is only reached for a PRESENT value, so an object that lacks a usable
 /// `function.name` — or any non-string/non-object shape — is a MALFORMED forced-tool request and is
 /// a 400 ([`ParamError`]), NOT a silent downgrade to "auto".
 pub fn tool_choice_str(v: &serde_json::Value) -> Result<Option<String>, ParamError> {
@@ -783,9 +782,8 @@ pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamErro
 /// [`tool_choice_str`] cannot do on its own — it never sees `tools`.
 ///
 /// Without this, both of these would produce ordinary unconstrained assistant text.
-/// `OaiRenderer::tool_constraint` returns `Ok(None)` the moment `tools` is absent,
-/// without ever looking at `tool_choice`, and `run_chat` reads that `None` as "no constraint
-/// wanted":
+/// `OaiRenderer::tool_constraint` returns `Ok(None)` the moment `tools` is absent, without ever
+/// looking at `tool_choice`, and `run_chat` reads that `None` as "no constraint wanted":
 ///
 /// - **A forced choice with no `tools`.** `"tool_choice":"required"` and no tools is a request the
 ///   server cannot honour — there is nothing to call — so it is a 400 rather than a silent

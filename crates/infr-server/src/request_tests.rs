@@ -484,9 +484,8 @@ fn tool_choice_string_passes_through() {
 /// A forced `tool_choice` the server cannot honour is a 400, not free text.
 ///
 /// `OaiRenderer::tool_constraint` returns `None` as soon as `tools` is absent — without reading
-/// `tool_choice` at all — and `run_chat` treats that as "generate normally". So every case
-/// below would produce ordinary assistant text while the client believed it had forced a
-/// call.
+/// `tool_choice` at all — and `run_chat` treats that as "generate normally". So every case below
+/// would produce ordinary assistant text while the client believed it had forced a call.
 #[test]
 fn a_forced_tool_choice_needs_tools_that_can_satisfy_it() {
     let tools = serde_json::json!([{"function": {"name": "bash"}}]);
@@ -623,8 +622,8 @@ async fn unsupported_and_invalid_sampling_fields_are_400s() {
     assert_eq!(resp.status(), StatusCode::OK, "{body}");
 }
 
-/// `-1` is the "unset" sentinel llama.cpp-style clients send for `seed` and `max_tokens`;
-/// it is accepted as unset, and any other negative value is still refused.
+/// `-1` is the "unset" sentinel llama.cpp-style clients send for `seed` and `max_tokens`; it is
+/// accepted as unset, and any other negative value is still refused.
 #[tokio::test]
 async fn minus_one_seed_and_max_tokens_mean_unset() {
     let p = GenParams::from_request(&req(

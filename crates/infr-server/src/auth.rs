@@ -26,8 +26,8 @@ pub async fn require_auth(State(state): State<AppState>, req: Request, next: Nex
 /// Optional bearer-token gate. `keys` is the configured API keys (`INFR_API_KEYS`), empty when auth
 /// is DISABLED — in which case every request is allowed (default; preserves existing localhost
 /// usage). When keys ARE configured, the request must carry `Authorization: Bearer <key>` with a
-/// token that matches one of them; the answer is the matching key's position in
-/// `keys`, which is what names the key's tenant, or `None` for a refusal.
+/// token that matches one of them; the answer is the matching key's position in `keys`, which is
+/// what names the key's tenant, or `None` for a refusal.
 ///
 /// The token comparison is CONSTANT TIME ([`subtle::ConstantTimeEq`]), not `==`. `str`/`[u8]`
 /// equality bails out at the first differing byte, so the time to answer a request grows with how

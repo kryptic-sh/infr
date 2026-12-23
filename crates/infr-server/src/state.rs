@@ -24,9 +24,9 @@ pub struct ModelEntry {
     pub(crate) id: Arc<str>,
     pub(crate) engine: Option<Arc<dyn ChatGenerator>>,
     pub(crate) slots: Arc<Semaphore>,
-    /// How many permits `slots` was created with (`--parallel N`, floored at 1). `Semaphore` reports
-    /// how many are AVAILABLE but not how many exist, and occupancy is the difference — so the
-    /// capacity has to be remembered here or the periodic line cannot say `2/4`.
+    /// How many permits `slots` was created with (`--parallel N`, floored at 1). `Semaphore`
+    /// reports how many are AVAILABLE but not how many exist, and occupancy is the difference — so
+    /// the capacity has to be remembered here or the periodic line cannot say `2/4`.
     pub(crate) capacity: usize,
     /// Admission to [`ChatGenerator::prepare`], with as many permits as `slots`. Preparation —
     /// template render, tokenization, grammar compile — runs on a blocking thread before a request
@@ -68,8 +68,8 @@ pub struct AppState {
     /// end up with auth disabled by forgetting to pass one.
     pub(crate) cfg: Arc<Config>,
     /// Server-wide request/throughput counters. Shared with the periodic reporter task
-    /// [`stats_reporter`](crate::stats::stats_reporter) that `serve_state` spawns; a state built for tests simply has no reporter
-    /// draining it.
+    /// [`stats_reporter`](crate::stats::stats_reporter) that `serve_state` spawns; a state built
+    /// for tests simply has no reporter draining it.
     pub(crate) stats: Arc<ServeStats>,
     /// When this state was built, for `/status`'s uptime.
     pub(crate) started: Instant,
@@ -108,7 +108,8 @@ impl AppState {
     /// Host SEVERAL models at once, each with its OWN generator and per-model slot count. Each
     /// `(model_id, generator, n_parallel)` becomes a routable entry; the FIRST is the default route
     /// (used for a request with an unknown or empty `model`). This is the multi-device host: pass a
-    /// generator pinned to each physical GPU and the server routes by model name — see `infr multi`.
+    /// generator pinned to each physical GPU and the server routes by model name — see
+    /// `infr multi`.
     ///
     /// # Panics
     ///

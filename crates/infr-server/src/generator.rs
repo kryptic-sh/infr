@@ -30,8 +30,8 @@ impl Finish {
 }
 
 /// Generation backend the server drives — it never knows the model/GPU underneath. Implemented by
-/// the CLI's per-arch adapters (`infr-cli`'s `ParallelGenerator` over `infr_llama::ParallelSeam` for
-/// the Vulkan seam; `SeamGenerator` wraps any `infr_llama::ChatModel` for the rest, including
+/// the CLI's per-arch adapters (`infr-cli`'s `ParallelGenerator` over `infr_llama::ParallelSeam`
+/// for the Vulkan seam; `SeamGenerator` wraps any `infr_llama::ChatModel` for the rest, including
 /// `DiffusionGemmaChat` — see `docs/models/diffusion-gemma.md`).
 ///
 /// [`GenParams`] carries the request's PER-REQUEST sampling config (temperature/top_p/top_k/seed/
@@ -40,11 +40,10 @@ impl Finish {
 ///
 /// **`&self`, `Send + Sync`.** This is the whole concurrency contract: the server calls `chat` from
 /// N request tasks at once and the generator is responsible for its own slot allocation and GPU
-/// turn-taking. A `&mut self`
-/// behind a lock held for a whole generation would make each request wait for the one before. An
-/// implementation that genuinely cannot run concurrently (CPU / Metal / diffusion today) keeps an
-/// internal `Mutex` and is served with `--parallel 1`, which is honest rather than silently
-/// serialising a server the user asked to parallelise.
+/// turn-taking. A `&mut self` behind a lock held for a whole generation would make each request
+/// wait for the one before. An implementation that genuinely cannot run concurrently (CPU / Metal /
+/// diffusion today) keeps an internal `Mutex` and is served with `--parallel 1`, which is honest
+/// rather than silently serialising a server the user asked to parallelise.
 pub trait ChatGenerator: Send + Sync {
     /// Run one chat turn.
     ///
@@ -73,9 +72,9 @@ pub trait ChatGenerator: Send + Sync {
         on_delta: &mut dyn FnMut(Delta),
     ) -> anyhow::Result<ChatOutcome>;
 
-    /// Continue `prompt` as raw text — no chat template, no reasoning/tool splitting — streaming the
-    /// decoded pieces to `on_text`. Backs `/v1/completions`; `cancel` and the return value behave as
-    /// in [`chat`](Self::chat). A prompt that comes to no tokens should fail with
+    /// Continue `prompt` as raw text — no chat template, no reasoning/tool splitting — streaming
+    /// the decoded pieces to `on_text`. Backs `/v1/completions`; `cancel` and the return value
+    /// behave as in [`chat`](Self::chat). A prompt that comes to no tokens should fail with
     /// [`ParamError::empty_prompt`], which the server answers as a `400` naming `prompt`, and an
     /// over-long one with a [`ContextLengthExceeded`] naming `prompt`.
     ///
@@ -103,9 +102,9 @@ pub trait ChatGenerator: Send + Sync {
         Ok(None)
     }
 
-    /// [`complete`](Self::complete) with per-token log probabilities. Default: refuse a request that
-    /// asked for them rather than return text without the promised data; backends that support the
-    /// dense seam override it. `on_text` still receives the generated text.
+    /// [`complete`](Self::complete) with per-token log probabilities. Default: refuse a request
+    /// that asked for them rather than return text without the promised data; backends that support
+    /// the dense seam override it. `on_text` still receives the generated text.
     fn complete_with_logprobs(
         &self,
         prompt: &str,
@@ -126,9 +125,9 @@ pub trait ChatGenerator: Send + Sync {
     }
 
     /// Where this generator runs and how much room it has, read fresh on each call, for
-    /// `GET /status` and the device gauges in `/metrics`. Report `None` for what the backend
-    /// cannot see rather than a placeholder. It must not wait on a generation: both routes call it
-    /// while requests are running.
+    /// `GET /status` and the device gauges in `/metrics`. Report `None` for what the backend cannot
+    /// see rather than a placeholder. It must not wait on a generation: both routes call it while
+    /// requests are running.
     fn status(&self) -> GeneratorStatus;
 
     /// Has the backend under this generator failed for good, so that every later request on it

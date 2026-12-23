@@ -791,312 +791,301 @@ fn print_result(variant: &str, outcome: &Outcome, correct: Option<bool>) {
     println!("RESULT variant={variant} outcome={status}{correct_s} {extra}");
 }
 
-fn main() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 || args[1] == "--list" {
-        eprintln!("usage: coopmat_int8_test <variant>");
-        eprintln!("int8 variants:");
-        for v in INT8_VARIANTS {
-            eprintln!("  {}", v.name);
+/// The `plain_add` variant: one dispatch, then the process exits with its outcome.
+fn run_plain_add() -> Result<(), String> {
+    let ctx = init_ctx()?;
+    let a: Vec<f32> = (0..64).map(|i| i as f32).collect();
+    let b: Vec<f32> = (0..64).map(|i| (i as f32) * 0.5).collect();
+    let a_bytes: Vec<u8> = a.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let b_bytes: Vec<u8> = b.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let spv = match compile_glsl(PLAIN_ADD_SHADER, "plain_add") {
+        Ok(w) => w,
+        Err(e) => {
+            println!("RESULT variant=plain_add outcome=COMPILE_ERROR msg={e:?}");
+            std::process::exit(4);
         }
-        eprintln!("  looped_k (K=256, 16 chained coopMatMulAdd)");
-        eprintln!("  multi_wg (2x2=4 concurrent workgroups)");
-        eprintln!("  fragment_layout (dump csub[i] -> (row,col) mapping, idea 1a)");
-        eprintln!("recovery-check variants:");
-        eprintln!("  f16_known_good");
-        eprintln!("  plain_add");
-        std::process::exit(1);
-    }
-    let name = args[1].as_str();
-
-    if name == "plain_add" {
-        let ctx = init_ctx()?;
-        let a: Vec<f32> = (0..64).map(|i| i as f32).collect();
-        let b: Vec<f32> = (0..64).map(|i| (i as f32) * 0.5).collect();
-        let a_bytes: Vec<u8> = a.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let b_bytes: Vec<u8> = b.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let spv = match compile_glsl(PLAIN_ADD_SHADER, "plain_add") {
-            Ok(w) => w,
-            Err(e) => {
-                println!("RESULT variant=plain_add outcome=COMPILE_ERROR msg={e:?}");
-                std::process::exit(4);
-            }
-        };
-        let (outcome, data) =
-            // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
-            unsafe { dispatch_one(&ctx, &spv, None, &a_bytes, &b_bytes, 64 * 4, (1, 1, 1)) }?;
-        let correct = data.map(|bytes| {
-            let c: Vec<f32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&c| f32::from_ne_bytes(c))
-                .collect();
-            c.iter()
-                .zip(a.iter().zip(b.iter()))
-                .all(|(cv, (av, bv))| (*cv - (av + bv)).abs() < 1e-6)
-        });
-        print_result("plain_add", &outcome, correct);
-        std::process::exit(match outcome {
-            Outcome::Completed(_) => 0,
-            Outcome::Timeout => 2,
-            _ => 3,
-        });
-    }
-
-    if name == "f16_known_good" {
-        let ctx = init_ctx()?;
-        // A[i][k] = (i+k)%5, B[k][j]=(k+j)%3, small values exact in f16.
-        let a_get = |i: usize, k: usize| ((i + k) % 5) as i32;
-        let b_get = |k: usize, j: usize| ((k + j) % 3) as i32;
-        let a16: Vec<half::f16> = (0..16)
-            .flat_map(|i| (0..16).map(move |k| half::f16::from_f32(a_get(i, k) as f32)))
+    };
+    let (outcome, data) =
+        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+        unsafe { dispatch_one(&ctx, &spv, None, &a_bytes, &b_bytes, 64 * 4, (1, 1, 1)) }?;
+    let correct = data.map(|bytes| {
+        let c: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_ne_bytes(c))
             .collect();
-        // b16 packed ColumnMajor to match the shader's coopMatLoad layout: buf[j*16+k] = B[k][j].
-        let mut b16_col = vec![half::f16::from_f32(0.0); 256];
-        for k in 0..16 {
-            for j in 0..16 {
-                b16_col[j * 16 + k] = half::f16::from_f32(b_get(k, j) as f32);
-            }
-        }
-        let a_bytes: Vec<u8> = a16.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let b_bytes: Vec<u8> = b16_col.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let spv = match compile_glsl(F16_KNOWN_GOOD_SHADER, "f16_known_good") {
-            Ok(w) => w,
-            Err(e) => {
-                println!("RESULT variant=f16_known_good outcome=COMPILE_ERROR msg={e:?}");
-                std::process::exit(4);
-            }
-        };
-        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
-        let (outcome, data) = unsafe {
-            dispatch_one(
-                &ctx,
-                &spv,
-                Some(32),
-                &a_bytes,
-                &b_bytes,
-                16 * 16 * 4,
-                (1, 1, 1),
-            )
-        }?;
-        let cpu_c = cpu_matmul16(&a_get, &b_get);
-        let correct = data.map(|bytes| {
-            let c: Vec<f32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&c| f32::from_ne_bytes(c))
-                .collect();
-            c.iter()
-                .zip(cpu_c.iter())
-                .all(|(gv, rv)| (*gv - (*rv as f32)).abs() < 1e-3)
-        });
-        print_result("f16_known_good", &outcome, correct);
-        std::process::exit(match outcome {
-            Outcome::Completed(_) => 0,
-            Outcome::Timeout => 2,
-            _ => 3,
-        });
-    }
+        c.iter()
+            .zip(a.iter().zip(b.iter()))
+            .all(|(cv, (av, bv))| (*cv - (av + bv)).abs() < 1e-6)
+    });
+    print_result("plain_add", &outcome, correct);
+    std::process::exit(match outcome {
+        Outcome::Completed(_) => 0,
+        Outcome::Timeout => 2,
+        _ => 3,
+    });
+}
 
-    if name == "looped_k" {
-        let ctx = init_ctx()?;
-        // A [16,256] row-major, B [256,16] column-major, K=256 (16 chained coopMatMulAdd calls
-        // into one accumulator) — the shape every real GEMM kernel actually uses.
-        let a_get = |i: usize, k: usize| ((i + k) % 5) as i32;
-        let b_get = |k: usize, j: usize| ((k + j) % 3) as i32;
-        let mut a_bytes = vec![0u8; 16 * 256];
-        for i in 0..16 {
-            for k in 0..256 {
-                a_bytes[i * 256 + k] = a_get(i, k) as u8;
-            }
+/// The `f16_known_good` variant: one dispatch, then the process exits with its outcome.
+fn run_f16_known_good() -> Result<(), String> {
+    let ctx = init_ctx()?;
+    // A[i][k] = (i+k)%5, B[k][j]=(k+j)%3, small values exact in f16.
+    let a_get = |i: usize, k: usize| ((i + k) % 5) as i32;
+    let b_get = |k: usize, j: usize| ((k + j) % 3) as i32;
+    let a16: Vec<half::f16> = (0..16)
+        .flat_map(|i| (0..16).map(move |k| half::f16::from_f32(a_get(i, k) as f32)))
+        .collect();
+    // b16 packed ColumnMajor to match the shader's coopMatLoad layout: buf[j*16+k] = B[k][j].
+    let mut b16_col = vec![half::f16::from_f32(0.0); 256];
+    for k in 0..16 {
+        for j in 0..16 {
+            b16_col[j * 16 + k] = half::f16::from_f32(b_get(k, j) as f32);
         }
-        let mut b_bytes = vec![0u8; 256 * 16];
+    }
+    let a_bytes: Vec<u8> = a16.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let b_bytes: Vec<u8> = b16_col.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let spv = match compile_glsl(F16_KNOWN_GOOD_SHADER, "f16_known_good") {
+        Ok(w) => w,
+        Err(e) => {
+            println!("RESULT variant=f16_known_good outcome=COMPILE_ERROR msg={e:?}");
+            std::process::exit(4);
+        }
+    };
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    let (outcome, data) = unsafe {
+        dispatch_one(
+            &ctx,
+            &spv,
+            Some(32),
+            &a_bytes,
+            &b_bytes,
+            16 * 16 * 4,
+            (1, 1, 1),
+        )
+    }?;
+    let cpu_c = cpu_matmul16(&a_get, &b_get);
+    let correct = data.map(|bytes| {
+        let c: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_ne_bytes(c))
+            .collect();
+        c.iter()
+            .zip(cpu_c.iter())
+            .all(|(gv, rv)| (*gv - (*rv as f32)).abs() < 1e-3)
+    });
+    print_result("f16_known_good", &outcome, correct);
+    std::process::exit(match outcome {
+        Outcome::Completed(_) => 0,
+        Outcome::Timeout => 2,
+        _ => 3,
+    });
+}
+
+/// The `looped_k` variant: one dispatch, then the process exits with its outcome.
+fn run_looped_k() -> Result<(), String> {
+    let ctx = init_ctx()?;
+    // A [16,256] row-major, B [256,16] column-major, K=256 (16 chained coopMatMulAdd calls
+    // into one accumulator) — the shape every real GEMM kernel actually uses.
+    let a_get = |i: usize, k: usize| ((i + k) % 5) as i32;
+    let b_get = |k: usize, j: usize| ((k + j) % 3) as i32;
+    let mut a_bytes = vec![0u8; 16 * 256];
+    for i in 0..16 {
         for k in 0..256 {
+            a_bytes[i * 256 + k] = a_get(i, k) as u8;
+        }
+    }
+    let mut b_bytes = vec![0u8; 256 * 16];
+    for k in 0..256 {
+        for j in 0..16 {
+            b_bytes[j * 256 + k] = b_get(k, j) as u8; // column-major: b[col*256+row]
+        }
+    }
+    let spv = match compile_glsl(INT8_LOOPED_K_SHADER, "looped_k") {
+        Ok(w) => w,
+        Err(e) => {
+            println!("RESULT variant=looped_k outcome=COMPILE_ERROR msg={e:?}");
+            std::process::exit(4);
+        }
+    };
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    let (outcome, data) = unsafe {
+        dispatch_one(
+            &ctx,
+            &spv,
+            Some(32),
+            &a_bytes,
+            &b_bytes,
+            16 * 16 * 4,
+            (1, 1, 1),
+        )
+    }?;
+    let cpu_c = {
+        let mut c = vec![0i32; 16 * 16];
+        for i in 0..16 {
             for j in 0..16 {
-                b_bytes[j * 256 + k] = b_get(k, j) as u8; // column-major: b[col*256+row]
-            }
-        }
-        let spv = match compile_glsl(INT8_LOOPED_K_SHADER, "looped_k") {
-            Ok(w) => w,
-            Err(e) => {
-                println!("RESULT variant=looped_k outcome=COMPILE_ERROR msg={e:?}");
-                std::process::exit(4);
-            }
-        };
-        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
-        let (outcome, data) = unsafe {
-            dispatch_one(
-                &ctx,
-                &spv,
-                Some(32),
-                &a_bytes,
-                &b_bytes,
-                16 * 16 * 4,
-                (1, 1, 1),
-            )
-        }?;
-        let cpu_c = {
-            let mut c = vec![0i32; 16 * 16];
-            for i in 0..16 {
-                for j in 0..16 {
-                    let mut s = 0i32;
-                    for k in 0..256 {
-                        s += a_get(i, k) * b_get(k, j);
-                    }
-                    c[i * 16 + j] = s;
+                let mut s = 0i32;
+                for k in 0..256 {
+                    s += a_get(i, k) * b_get(k, j);
                 }
-            }
-            c
-        };
-        let correct = data.map(|bytes| {
-            let c: Vec<i32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&c| i32::from_ne_bytes(c))
-                .collect();
-            c == cpu_c
-        });
-        print_result("looped_k", &outcome, correct);
-        std::process::exit(match outcome {
-            Outcome::Completed(_) => 0,
-            Outcome::Timeout => 2,
-            _ => 3,
-        });
-    }
-
-    if name == "multi_wg" {
-        let ctx = init_ctx()?;
-        // A [32,16] row-major, B [16,32] column-major, dispatch(2,2,1) -> 4 concurrent workgroups
-        // each computing an independent 16x16x16 tile into a shared [32,32] C.
-        let a_get = |i: usize, k: usize| ((i + k) % 5) as i32;
-        let b_get = |k: usize, j: usize| ((k + j) % 3) as i32;
-        let mut a_bytes = vec![0u8; 32 * 16];
-        for i in 0..32 {
-            for k in 0..16 {
-                a_bytes[i * 16 + k] = a_get(i, k) as u8;
+                c[i * 16 + j] = s;
             }
         }
-        let mut b_bytes = vec![0u8; 16 * 32];
+        c
+    };
+    let correct = data.map(|bytes| {
+        let c: Vec<i32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| i32::from_ne_bytes(c))
+            .collect();
+        c == cpu_c
+    });
+    print_result("looped_k", &outcome, correct);
+    std::process::exit(match outcome {
+        Outcome::Completed(_) => 0,
+        Outcome::Timeout => 2,
+        _ => 3,
+    });
+}
+
+/// The `multi_wg` variant: one dispatch, then the process exits with its outcome.
+fn run_multi_wg() -> Result<(), String> {
+    let ctx = init_ctx()?;
+    // A [32,16] row-major, B [16,32] column-major, dispatch(2,2,1) -> 4 concurrent workgroups
+    // each computing an independent 16x16x16 tile into a shared [32,32] C.
+    let a_get = |i: usize, k: usize| ((i + k) % 5) as i32;
+    let b_get = |k: usize, j: usize| ((k + j) % 3) as i32;
+    let mut a_bytes = vec![0u8; 32 * 16];
+    for i in 0..32 {
         for k in 0..16 {
+            a_bytes[i * 16 + k] = a_get(i, k) as u8;
+        }
+    }
+    let mut b_bytes = vec![0u8; 16 * 32];
+    for k in 0..16 {
+        for j in 0..32 {
+            b_bytes[j * 16 + k] = b_get(k, j) as u8; // column-major: b[col*16+row]
+        }
+    }
+    let spv = match compile_glsl(INT8_MULTI_WG_SHADER, "multi_wg") {
+        Ok(w) => w,
+        Err(e) => {
+            println!("RESULT variant=multi_wg outcome=COMPILE_ERROR msg={e:?}");
+            std::process::exit(4);
+        }
+    };
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    let (outcome, data) = unsafe {
+        dispatch_one(
+            &ctx,
+            &spv,
+            Some(32),
+            &a_bytes,
+            &b_bytes,
+            32 * 32 * 4,
+            (2, 2, 1),
+        )
+    }?;
+    let cpu_c = {
+        let mut c = vec![0i32; 32 * 32];
+        for i in 0..32 {
             for j in 0..32 {
-                b_bytes[j * 16 + k] = b_get(k, j) as u8; // column-major: b[col*16+row]
+                let mut s = 0i32;
+                for k in 0..16 {
+                    s += a_get(i, k) * b_get(k, j);
+                }
+                c[i * 32 + j] = s;
             }
         }
-        let spv = match compile_glsl(INT8_MULTI_WG_SHADER, "multi_wg") {
-            Ok(w) => w,
-            Err(e) => {
-                println!("RESULT variant=multi_wg outcome=COMPILE_ERROR msg={e:?}");
-                std::process::exit(4);
-            }
-        };
-        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
-        let (outcome, data) = unsafe {
-            dispatch_one(
-                &ctx,
-                &spv,
-                Some(32),
-                &a_bytes,
-                &b_bytes,
-                32 * 32 * 4,
-                (2, 2, 1),
-            )
-        }?;
-        let cpu_c = {
-            let mut c = vec![0i32; 32 * 32];
-            for i in 0..32 {
-                for j in 0..32 {
-                    let mut s = 0i32;
-                    for k in 0..16 {
-                        s += a_get(i, k) * b_get(k, j);
-                    }
-                    c[i * 32 + j] = s;
-                }
-            }
-            c
-        };
-        let correct = data.map(|bytes| {
-            let c: Vec<i32> = bytes
+        c
+    };
+    let correct = data.map(|bytes| {
+        let c: Vec<i32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| i32::from_ne_bytes(c))
+            .collect();
+        c == cpu_c
+    });
+    print_result("multi_wg", &outcome, correct);
+    std::process::exit(match outcome {
+        Outcome::Completed(_) => 0,
+        Outcome::Timeout => 2,
+        _ => 3,
+    });
+}
+
+/// The `fragment_layout` variant: one dispatch, then the process exits with its outcome.
+fn run_fragment_layout() -> Result<(), String> {
+    let ctx = init_ctx()?;
+    let mut m_bytes = vec![0u8; 16 * 16 * 4];
+    for r in 0..16usize {
+        for c in 0..16usize {
+            let v = (r * 16 + c) as i32;
+            let idx = r * 16 + c;
+            m_bytes[idx * 4..idx * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+        }
+    }
+    let dummy_b = vec![0u8; 4];
+    let out_size = (1 + 32 * 16) * 4;
+    let spv = match compile_glsl(INT8_FRAGMENT_LAYOUT_SHADER, "fragment_layout") {
+        Ok(w) => w,
+        Err(e) => {
+            println!("RESULT variant=fragment_layout outcome=COMPILE_ERROR msg={e:?}");
+            eprintln!("--- shader source ---\n{INT8_FRAGMENT_LAYOUT_SHADER}");
+            std::process::exit(4);
+        }
+    };
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    let (outcome, data) = unsafe {
+        dispatch_one(
+            &ctx,
+            &spv,
+            Some(32),
+            &m_bytes,
+            &dummy_b,
+            out_size,
+            (1, 1, 1),
+        )
+    }?;
+    match &outcome {
+        Outcome::Completed(_) => {
+            let bytes = data.ok_or("a completed dispatch read no output back")?;
+            let vals: Vec<i32> = bytes
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .map(|&c| i32::from_ne_bytes(c))
                 .collect();
-            c == cpu_c
-        });
-        print_result("multi_wg", &outcome, correct);
-        std::process::exit(match outcome {
-            Outcome::Completed(_) => 0,
-            Outcome::Timeout => 2,
-            _ => 3,
-        });
-    }
-
-    if name == "fragment_layout" {
-        let ctx = init_ctx()?;
-        let mut m_bytes = vec![0u8; 16 * 16 * 4];
-        for r in 0..16usize {
-            for c in 0..16usize {
-                let v = (r * 16 + c) as i32;
-                let idx = r * 16 + c;
-                m_bytes[idx * 4..idx * 4 + 4].copy_from_slice(&v.to_ne_bytes());
-            }
-        }
-        let dummy_b = vec![0u8; 4];
-        let out_size = (1 + 32 * 16) * 4;
-        let spv = match compile_glsl(INT8_FRAGMENT_LAYOUT_SHADER, "fragment_layout") {
-            Ok(w) => w,
-            Err(e) => {
-                println!("RESULT variant=fragment_layout outcome=COMPILE_ERROR msg={e:?}");
-                eprintln!("--- shader source ---\n{INT8_FRAGMENT_LAYOUT_SHADER}");
-                std::process::exit(4);
-            }
-        };
-        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
-        let (outcome, data) = unsafe {
-            dispatch_one(
-                &ctx,
-                &spv,
-                Some(32),
-                &m_bytes,
-                &dummy_b,
-                out_size,
-                (1, 1, 1),
-            )
-        }?;
-        match &outcome {
-            Outcome::Completed(_) => {
-                let bytes = data.ok_or("a completed dispatch read no output back")?;
-                let vals: Vec<i32> = bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|&c| i32::from_ne_bytes(c))
-                    .collect();
-                let len = vals[0];
-                println!("RESULT variant=fragment_layout outcome=COMPLETED length={len}");
-                for lane in 0..32usize {
-                    let mut row = format!("lane={lane}:");
-                    for i in 0..(len.max(0) as usize) {
-                        let v = vals[1 + lane * 16 + i];
-                        let r = v / 16;
-                        let c = v % 16;
-                        let _ = write!(row, " i={i}->(r={r},c={c},raw={v})");
-                    }
-                    println!("{row}");
+            let len = vals[0];
+            println!("RESULT variant=fragment_layout outcome=COMPLETED length={len}");
+            for lane in 0..32usize {
+                let mut row = format!("lane={lane}:");
+                for i in 0..(len.max(0) as usize) {
+                    let v = vals[1 + lane * 16 + i];
+                    let r = v / 16;
+                    let c = v % 16;
+                    let _ = write!(row, " i={i}->(r={r},c={c},raw={v})");
                 }
+                println!("{row}");
             }
-            _ => print_result("fragment_layout", &outcome, None),
         }
-        std::process::exit(match outcome {
-            Outcome::Completed(_) => 0,
-            Outcome::Timeout => 2,
-            _ => 3,
-        });
+        _ => print_result("fragment_layout", &outcome, None),
     }
+    std::process::exit(match outcome {
+        Outcome::Completed(_) => 0,
+        Outcome::Timeout => 2,
+        _ => 3,
+    });
+}
 
+/// One `INT8_VARIANTS` entry: one dispatch, then the process exits with its outcome.
+fn run_int8_variant(name: &str) -> Result<(), String> {
     let variant = match INT8_VARIANTS.iter().find(|v| v.name == name) {
         Some(v) => *v,
         None => {
@@ -1154,4 +1143,32 @@ fn main() -> Result<(), String> {
         Outcome::Timeout => 2,
         _ => 3,
     });
+}
+
+fn main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 || args[1] == "--list" {
+        eprintln!("usage: coopmat_int8_test <variant>");
+        eprintln!("int8 variants:");
+        for v in INT8_VARIANTS {
+            eprintln!("  {}", v.name);
+        }
+        eprintln!("  looped_k (K=256, 16 chained coopMatMulAdd)");
+        eprintln!("  multi_wg (2x2=4 concurrent workgroups)");
+        eprintln!("  fragment_layout (dump csub[i] -> (row,col) mapping, idea 1a)");
+        eprintln!("recovery-check variants:");
+        eprintln!("  f16_known_good");
+        eprintln!("  plain_add");
+        std::process::exit(1);
+    }
+    let name = args[1].as_str();
+
+    match name {
+        "plain_add" => run_plain_add(),
+        "f16_known_good" => run_f16_known_good(),
+        "looped_k" => run_looped_k(),
+        "multi_wg" => run_multi_wg(),
+        "fragment_layout" => run_fragment_layout(),
+        _ => run_int8_variant(name),
+    }
 }

@@ -385,6 +385,9 @@ session that learns another sends it to the orchestrator, which adds it here.
 
 - Show by the kernel log or a profile that the changed kernel runs in the cell
   you are about to time.
+- A short cell at `-r 3` can measure the clocks climbing. Print the reps; if
+  they still rise, run 20 and average the last 10. Alternate both tools and warm
+  both up: one that always runs last, or without a warm-up, gives a false ratio.
 - `infr bench` with `-n` above 0 reports only the decode, whatever `-p` says.
   Time a prompt with `-n 0`, and check the row counts in the log before calling
   a several-row kernel tested.

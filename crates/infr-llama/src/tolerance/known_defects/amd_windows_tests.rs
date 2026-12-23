@@ -10,6 +10,7 @@ use super::tests::{
 use super::*;
 use crate::tolerance::shadow::ShadowVerdict;
 use infr_core::precision::Math;
+use std::collections::BTreeSet;
 
 /// One thing a prompt's shadow verdict reported.
 enum Atom {

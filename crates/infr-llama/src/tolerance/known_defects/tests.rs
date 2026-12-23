@@ -7,6 +7,7 @@ use infr_core::precision::{
     Acc, Act, DispatchTag, Int8Act, Int8Block, Int8Quant, Int8Variant, Math, MinSum, OpRole, Part,
     Phase, Precision, PrecisionReport, QRound, ScaleType, Weight,
 };
+use std::collections::BTreeSet;
 
 const Q8_PLAIN: Int8Quant = Int8Quant {
     block: Int8Block::B32,

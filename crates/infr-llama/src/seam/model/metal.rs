@@ -1,5 +1,6 @@
 //! [`SeamModel`] on the Metal backend: the persistent session, generation and bench.
 
+use super::reply::ReplyStream;
 use super::*;
 
 /// A persistent Metal seam session — the Apple-GPU twin of [`DenseVulkanSession`]: owns the
@@ -55,11 +56,10 @@ impl SeamModel {
         max_new: usize,
         constraint: Option<&mut crate::grammar::Constraint>,
         req: Option<&crate::sampling::RequestCtx>,
-        mut on_piece: impl FnMut(&str),
+        on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
-        let mut acc: Vec<u32> = Vec::new();
-        let mut printed = crate::StreamOffsets::default();
+        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
         let slot = session.pool.pick(
             &session.be,
             &self.cfg,
@@ -77,7 +77,7 @@ impl SeamModel {
             self.per_layer_embd.as_ref(),
             &prompt_tokens,
             budget,
-            |id| stream_token(&self.tokenizer, &mut acc, &mut printed, id, &mut on_piece),
+            |id| reply.push(id),
             &mut session.pool.slots[slot],
             session.max_ctx,
             constraint,
@@ -85,13 +85,7 @@ impl SeamModel {
         );
         session.refresh_max_ctx(slot);
         let (_generated, mut stats) = res?;
-        finish_stream(
-            &self.tokenizer,
-            &acc,
-            &mut printed,
-            tail_flush(req),
-            &mut on_piece,
-        );
+        reply.finish(req);
         let effective_budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
         stats.ctx_full = crate::ran_out_of_context(max_new, effective_budget, &stats);
         Ok(stats)
@@ -107,13 +101,12 @@ impl SeamModel {
         prompt: &str,
         max_new: usize,
         req: Option<&crate::sampling::RequestCtx>,
-        mut on_piece: impl FnMut(&str),
+        on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
         let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("metal init: {e}"))?;
-        let mut acc: Vec<u32> = Vec::new();
-        let mut printed = crate::StreamOffsets::default();
+        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
         let (_generated, stats) = crate::seam::generate_dense_metal(
             &mtl,
             &self.gguf,
@@ -124,15 +117,9 @@ impl SeamModel {
             &prompt_tokens,
             max_new,
             req,
-            |id| stream_token(&self.tokenizer, &mut acc, &mut printed, id, &mut on_piece),
+            |id| reply.push(id),
         )?;
-        finish_stream(
-            &self.tokenizer,
-            &acc,
-            &mut printed,
-            tail_flush(req),
-            &mut on_piece,
-        );
+        reply.finish(req);
         Ok(stats)
     }
 

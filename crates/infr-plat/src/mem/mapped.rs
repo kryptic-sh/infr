@@ -32,10 +32,11 @@ use std::io;
 ///
 /// # Safety
 ///
-/// `bytes` must lie inside a shared, read-only, file-backed mapping (`memmap2::Mmap::map` over a
-/// file, for example). On Linux `MADV_DONTNEED` discards a private or anonymous page outright, and
-/// the next read of it returns zeros rather than the bytes the `&[u8]` promised; for a shared file
-/// mapping it returns the file's bytes again, which a read-only mapping guarantees are the same.
+/// `bytes` must lie inside a file-backed mapping that holds no private modification, such as one
+/// made by `memmap2::Mmap::map`, so that its pages read the same after they are dropped. On Linux
+/// `MADV_DONTNEED` discards a private page outright: anonymous memory (a heap or stack slice) reads
+/// back as zeros and a copy-on-write page of a file mapping loses the writes made to it, changing
+/// the bytes under whoever holds the `&[u8]`.
 pub unsafe fn release_mapped(bytes: &[u8]) -> io::Result<()> {
     if bytes.is_empty() {
         return Ok(());
@@ -59,8 +60,8 @@ pub unsafe fn release_mapped(bytes: &[u8]) -> io::Result<()> {
     {
         let (start, len) = page_span(bytes, page_size());
         // SAFETY: `start..start + len` covers only pages holding bytes of `bytes`, which the caller
-        // guarantees lie in a shared, read-only file mapping; `MADV_DONTNEED` there drops this
-        // process's page-table entries and a later read refaults the file's bytes.
+        // guarantees lie in a file mapping with no private modification; `MADV_DONTNEED` there
+        // drops this process's page-table entries and a later read refaults the same bytes.
         let rc = unsafe { libc::madvise(start as *mut libc::c_void, len, libc::MADV_DONTNEED) };
         if rc == 0 {
             Ok(())

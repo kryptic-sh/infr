@@ -65,8 +65,9 @@ case is documented at its definition rather than smoothed over:
   Windows (`VirtualUnlock`, `QueryWorkingSetEx`) and Linux
   (`madvise(MADV_DONTNEED)`, `/proc/self/pagemap`) and answer
   `ErrorKind::Unsupported` everywhere else, macOS included. `release_mapped` is
-  `unsafe`: on Linux `MADV_DONTNEED` zero-fills private or anonymous memory, so
-  it is sound only on a shared read-only file mapping, which
+  `unsafe`: on Linux `MADV_DONTNEED` discards private pages (anonymous memory
+  reads back as zeros, a copy-on-write page loses its writes), so it is sound
+  only on a file mapping with no private modification, which
   `infr_gguf::TensorBytes::release_resident` is the safe way to name.
 - **`localtime::strftime_local`** writes `%Z` as the C library names the zone:
   an abbreviation on Unix, the system's localized long name on Windows, where a

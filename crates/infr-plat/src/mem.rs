@@ -187,6 +187,8 @@ fn windows_memory_status() -> Option<windows::Win32::System::SystemInformation::
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
+    // SAFETY: `status` is a live, writable `MEMORYSTATUSEX` whose `dwLength` is its size, as the
+    // call requires.
     unsafe { GlobalMemoryStatusEx(&mut status).ok()? };
     Some(status)
 }

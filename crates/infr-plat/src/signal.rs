@@ -47,7 +47,8 @@ pub fn install_handlers(on_signal: fn(i32) -> bool) -> io::Result<()> {
     let _ = LATCH.set(on_signal);
 
     // SAFETY: a zeroed `sigaction` with a valid handler pointer and an empty mask is exactly what
-    // POSIX asks for; `trampoline` is async-signal-safe (see its own comment).
+    // POSIX asks for. `trampoline` is async-signal-safe as far as `on_signal` is, which this
+    // function requires of its caller (see above) and cannot check.
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = trampoline as *const () as usize;
@@ -103,6 +104,11 @@ fn signal_for(ctrl_type: u32) -> Option<i32> {
 }
 
 /// The installed console control handler. Runs on its own system-created thread.
+///
+/// # Safety
+///
+/// No conditions: it is `unsafe` only because `SetConsoleCtrlHandler` takes an `unsafe extern`
+/// function pointer.
 #[cfg(windows)]
 unsafe extern "system" fn console_handler(ctrl_type: u32) -> windows::Win32::Foundation::BOOL {
     use windows::Win32::Foundation::{FALSE, TRUE};

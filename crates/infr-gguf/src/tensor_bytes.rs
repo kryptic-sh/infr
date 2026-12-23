@@ -78,8 +78,8 @@ impl TensorBytes {
     pub fn release_resident(&self) -> std::io::Result<()> {
         match &self.backing {
             // SAFETY: a mapped `TensorBytes` is only built by `Gguf::tensor_bytes_arc`, over a
-            // shard mapping `map_file` made with `Mmap::map` from a file opened read-only:
-            // shared, read-only and file-backed, which is the contract `release_mapped` asks for.
+            // shard mapping `map_file` made with `Mmap::map` from a file opened read-only: a file
+            // mapping with no private modification, which is what `release_mapped` asks for.
             Backing::Mapped { .. } => unsafe { infr_plat::mem::release_mapped(self) },
             Backing::Built(_) => Ok(()),
         }

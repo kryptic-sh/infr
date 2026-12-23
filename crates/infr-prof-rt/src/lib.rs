@@ -184,12 +184,16 @@ fn run_at_exit_guarded(f: impl FnOnce() + std::panic::UnwindSafe) {
 
 fn global() -> &'static Global {
     GLOBAL.get_or_init(|| {
+        // SAFETY: the declaration is C's `int atexit(void (*)(void))`.
         extern "C" {
             fn atexit(cb: extern "C" fn()) -> i32;
         }
         extern "C" fn report_at_exit() {
             run_at_exit_guarded(report);
         }
+        // SAFETY: `report_at_exit` is a function of this program with the signature `atexit`
+        // takes, and no panic unwinds out of it (`run_at_exit_guarded` catches it). A non-zero
+        // result only means there will be no exit report, which nothing here can act on.
         unsafe {
             atexit(report_at_exit);
         }

@@ -112,6 +112,8 @@ use libc::strftime;
 
 // The `libc` crate declares no `strftime` for Windows. The UCRT exports this one, and `tm` there
 // is the same nine `int`s whichever width `time_t` has.
+// SAFETY: the signature below is the UCRT's
+// `size_t strftime(char *, size_t, const char *, const struct tm *)`.
 #[cfg(all(windows, target_env = "msvc"))]
 unsafe extern "C" {
     fn strftime(

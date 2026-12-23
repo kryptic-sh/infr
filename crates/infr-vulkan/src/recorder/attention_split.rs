@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// What [`Recorder::attn_split_decode_build`] decides from: the arguments of
+/// `attn_kv_split_impl` of the same names, and `bda`, whether K and V are read by address.
+struct SplitDecode {
+    batched: bool,
+    bda: bool,
+    kv_ml: Option<infr_core::DType>,
+    k_q8: bool,
+    v_q8: bool,
+    rows: usize,
+    canvas_lo: Option<usize>,
+    kv_len: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    chunk: usize,
+    window: usize,
+    cap: usize,
+    pos: usize,
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// Flash-decoding attention (q_len==1): split the KV range into `n_chunks` chunks of `chunk`,
@@ -272,65 +292,23 @@ impl<'a> Recorder<'a> {
         } else {
             (p1name, p1spv)
         };
-        // B7 slice 3a — DECODE-ONLY pass 1 (`attn_decode.comp`). Same chunk policy, same pm/pl/pacc
-        // layout, same 60-byte BDA push, same 6 bindings, so this is a kernel swap; pass 2 below is
-        // untouched. The grid is attn_partial's unless a `-DGQA_G` build takes several heads per
-        // workgroup (`gqa` below), which divides its head count. It is `attn_partial_bda`'s hd=128
-        // f16 inner loop with every other arm deleted, which is worth 120 → 96 VGPRs and 4.75 →
-        // 2.75 KB LDS (occupancy 12 → 16 waves/SIMD). The reduction is the same plain
-        // `subgroupAdd`, so the output is BIT-identical — `tests/attn_decode_parity.rs` asserts
-        // that on raw bits.
-        //
-        // Every condition below is an arm no member of the specialized family has. Two axes ARE
-        // covered (slice 3b): the head dim, via the `hd` argument to `attn_decode_kernel` (128 /
-        // 256 / 512 have their own builds, anything else falls back), and sliding-window, via the
-        // `-DSWA -DRING` builds.
-        //
-        // The ring-cache condition is the subtle one: `attn_partial` maps position j to cache row
-        // `j % (cap/(nkv*hd))` whenever `cap` is nonzero, and the NON-`SWA` builds assume the
-        // identity. `window == 0` already implies a full-context (non-ring) cache — only
-        // sliding-window layers are allocated as rings (`seam::kv_size`'s `window + ubatch` sizing) —
-        // but the row bound is checked rather than inferred, since a wrong answer here is silent
-        // garbage rather than a crash. `window > 0` needs no such check: those builds carry the
-        // modulo, which is the identity when the cache happens to be full-context.
-        let ring_safe = window > 0 || cap == 0 || pos < cap / (nkv * hd);
-        let decode_only = !batched
-            && self.be.tuning().attn_decode_enabled
-            && bda
-            && kv_ml.is_none()
-            && !k_q8
-            && !v_q8
-            && rows == 1
-            && canvas_lo.is_none()
-            && chunk <= crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
-            && ring_safe
-            // INFR_NO_ATTN_HD=1 exists to A/B the hd 256/512 specialization against the general
-            // runtime-hd4 loops; the family's hd256/hd512 builds ARE that specialization, so honor
-            // the knob by falling back to `attn_partial_nohd_bda` for those dims. hd == 128 is
-            // unaffected by NO_HD_SPEC either way.
-            && (hd == 128 || !crate::kernels::attn_hd_spec_disabled(self.vk()));
-        // Query heads per workgroup: the `-DGQA_G` builds take several heads of one kv head, so
-        // the grid below has nh/gqa workgroups per chunk.
-        let gqa = if decode_only {
-            let schedule = &self.tuning().attn_decode_gqa_heads;
-            let size =
-                crate::kernels::decode_kv_bytes(kv_len, nkv, hd, if k_q8 || v_q8 { 1 } else { 2 });
-            // A fixed value needs no figure; reading it here is what can run the cache sweep, so
-            // `execute` settles it before recording (plan 26's quiet point).
-            let llc = if schedule.is_fixed() {
-                0
-            } else {
-                self.be.llc().bytes.unwrap_or(0)
-            };
-            crate::kernels::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc)
-        } else {
-            1
-        };
-        let fast = if decode_only {
-            crate::kernels::attn_decode_kernel(hd, window > 0, false, gqa)
-        } else {
-            None
-        };
+        let (fast, gqa) = self.attn_split_decode_build(SplitDecode {
+            batched,
+            bda,
+            kv_ml,
+            k_q8,
+            v_q8,
+            rows,
+            canvas_lo,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            chunk,
+            window,
+            cap,
+            pos,
+        });
         let gqa = if fast.is_some() { gqa } else { mrows_gqa };
         let (p1name, p1spv) = fast.unwrap_or((p1name, p1spv));
         // The -DKV_BDA push grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits) → 60 bytes; the bound push is
@@ -400,6 +378,92 @@ impl<'a> Recorder<'a> {
             gz,
         );
         self.attn_split_combine([pm, pl, pacc], o, rows, nh, hd, n_chunks);
+    }
+
+    /// The decode-only pass-1 build [`Self::attn_kv_split_impl`] takes in place of the
+    /// per-row one, or `None`, and the query heads each of its workgroups takes (1 when this
+    /// is not a decode-only call).
+    fn attn_split_decode_build(
+        &self,
+        call: SplitDecode,
+    ) -> (Option<(&'static str, &'static [u32])>, usize) {
+        let SplitDecode {
+            batched,
+            bda,
+            kv_ml,
+            k_q8,
+            v_q8,
+            rows,
+            canvas_lo,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            chunk,
+            window,
+            cap,
+            pos,
+        } = call;
+        // B7 slice 3a — DECODE-ONLY pass 1 (`attn_decode.comp`). Same chunk policy, same pm/pl/pacc
+        // layout, same 60-byte BDA push, same 6 bindings, so this is a kernel swap; pass 2 below is
+        // untouched. The grid is attn_partial's unless a `-DGQA_G` build takes several heads per
+        // workgroup (`gqa` below), which divides its head count. It is `attn_partial_bda`'s hd=128
+        // f16 inner loop with every other arm deleted, which is worth 120 → 96 VGPRs and 4.75 →
+        // 2.75 KB LDS (occupancy 12 → 16 waves/SIMD). The reduction is the same plain
+        // `subgroupAdd`, so the output is BIT-identical — `tests/attn_decode_parity.rs` asserts
+        // that on raw bits.
+        //
+        // Every condition below is an arm no member of the specialized family has. Two axes ARE
+        // covered (slice 3b): the head dim, via the `hd` argument to `attn_decode_kernel` (128 /
+        // 256 / 512 have their own builds, anything else falls back), and sliding-window, via the
+        // `-DSWA -DRING` builds.
+        //
+        // The ring-cache condition is the subtle one: `attn_partial` maps position j to cache row
+        // `j % (cap/(nkv*hd))` whenever `cap` is nonzero, and the NON-`SWA` builds assume the
+        // identity. `window == 0` already implies a full-context (non-ring) cache — only
+        // sliding-window layers are allocated as rings (`seam::kv_size`'s `window + ubatch` sizing) —
+        // but the row bound is checked rather than inferred, since a wrong answer here is silent
+        // garbage rather than a crash. `window > 0` needs no such check: those builds carry the
+        // modulo, which is the identity when the cache happens to be full-context.
+        let ring_safe = window > 0 || cap == 0 || pos < cap / (nkv * hd);
+        let decode_only = !batched
+            && self.be.tuning().attn_decode_enabled
+            && bda
+            && kv_ml.is_none()
+            && !k_q8
+            && !v_q8
+            && rows == 1
+            && canvas_lo.is_none()
+            && chunk <= crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
+            && ring_safe
+            // INFR_NO_ATTN_HD=1 exists to A/B the hd 256/512 specialization against the general
+            // runtime-hd4 loops; the family's hd256/hd512 builds ARE that specialization, so honor
+            // the knob by falling back to `attn_partial_nohd_bda` for those dims. hd == 128 is
+            // unaffected by NO_HD_SPEC either way.
+            && (hd == 128 || !crate::kernels::attn_hd_spec_disabled(self.vk()));
+        // Query heads per workgroup: the `-DGQA_G` builds take several heads of one kv head, so
+        // the grid below has nh/gqa workgroups per chunk.
+        let gqa = if decode_only {
+            let schedule = &self.tuning().attn_decode_gqa_heads;
+            let size =
+                crate::kernels::decode_kv_bytes(kv_len, nkv, hd, if k_q8 || v_q8 { 1 } else { 2 });
+            // A fixed value needs no figure; reading it here is what can run the cache sweep, so
+            // `execute` settles it before recording (plan 26's quiet point).
+            let llc = if schedule.is_fixed() {
+                0
+            } else {
+                self.be.llc().bytes.unwrap_or(0)
+            };
+            crate::kernels::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc)
+        } else {
+            1
+        };
+        let fast = if decode_only {
+            crate::kernels::attn_decode_kernel(hd, window > 0, false, gqa)
+        } else {
+            None
+        };
+        (fast, gqa)
     }
 
     /// Pass 2 of [`Self::attn_kv_split_impl`]: merges each (row, head)'s `n_chunks` partials

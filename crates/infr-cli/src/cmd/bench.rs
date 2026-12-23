@@ -7,7 +7,10 @@ use crate::*;
 /// `llama-bench`'s workload (random ids everywhere, the decode included), which matters on a
 /// routed-expert model, where the ids choose the experts (`infr_llama::BenchWorkload`).
 /// `prefill_chunk` policy for the prefill batching (the engine's real path).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per `infr bench` flag"
+)]
 pub(crate) fn cmd_bench(
     model: &str,
     n_prompt: usize,
@@ -253,7 +256,10 @@ fn bench_mtp_tg(
 /// head (or `-pg`/`-n 0` bench calls), in which case this is BYTE-IDENTICAL to the pre-MTP output
 /// (falls straight through to `print_bench_avg`) — the "no new flags, unchanged output" guarantee
 /// for non-MTP models.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per part of the result line"
+)]
 fn print_bench_avg_mtp(
     samples: &[f64],
     label: &str,
@@ -423,7 +429,10 @@ fn placement_note(p: Option<&infr_llama::BenchPlacement>) -> String {
 /// run settled on. The JSON keeps `avg_ts` as its first key and only ADDS fields, so
 /// `llama-bench -o json` consumers (including this CLI's own `ModelBench::infr_json`) are
 /// unaffected.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per part of the result line"
+)]
 fn print_bench_avg(
     samples: &[f64],
     label: &str,
@@ -504,7 +513,10 @@ fn metal_bench_shape(
 /// Metal twin of [`cmd_bench_cpu`]: same pp/tg/pg + depth methodology on the Apple-GPU seam
 /// backend (`SeamModel::bench_metal`). On non-macOS this arm is unreachable (the backend crate
 /// compiles to nothing), so the whole body is cfg-gated.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the shape of one bench and how to report it"
+)]
 fn cmd_bench_metal(
     gguf: &Path,
     tok: Option<&Path>,
@@ -610,7 +622,10 @@ fn cmd_bench_metal(
 
 /// CPU-backend bench (`infr bench -ngl 0`): the GPU bench's pp/tg/pg metrics on the agnostic CPU
 /// reference path, using `SeamModel`'s token-level timing — directly comparable to `llama-bench -ngl 0`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the shape of one bench and how to report it"
+)]
 fn cmd_bench_cpu(
     gguf: &Path,
     tok: Option<&Path>,
@@ -703,7 +718,10 @@ pub(crate) struct DgBenchResult {
 /// threads for the entropy-bound sampler's per-position reduction; the shared prefill chunk size —
 /// DG's causal prefill rides the exact same `generate_dense_backend` chunked loop as every other
 /// arch) with no DG-specific wiring needed.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the model, shape and backend of one measurement"
+)]
 pub(crate) fn dg_bench_run(
     gguf: &Path,
     tok: Option<&Path>,
@@ -889,7 +907,10 @@ pub(crate) fn dg_bench_run(
 /// compare`'s DG arm instead shells `llama-diffusion-cli` from the fork directly, see
 /// `ModelBench::llama_diffusion`), so this drives [`dg_bench_run`] and formats its result. See
 /// `dg_bench_run`'s doc comment for the -p/-n/-d semantics.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the shape of one bench and how to report it"
+)]
 fn cmd_bench_diffusion_gemma(
     gguf: &Path,
     tok: Option<&Path>,

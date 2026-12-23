@@ -41,7 +41,10 @@ pub(crate) fn global_flag_args(overrides: &ConfigOverrides) -> Vec<std::ffi::OsS
 /// pp512 (prefill), tg128 (decode) and tg64 at `--sweep-depth` on both tools, print the matrix
 /// as it fills (a sweep is long — partial results beat silence), and finish with the ratios
 /// ranked worst-first so the next perf target is the top of the list.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per `infr compare` setting"
+)]
 pub(crate) fn cmd_compare_sweep(
     models: &[String],
     depth: usize,
@@ -254,7 +257,10 @@ struct ModelBench {
 }
 
 impl ModelBench {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one parameter per `infr compare` setting"
+    )]
     fn new(
         model: &str,
         dev: &str,
@@ -872,7 +878,10 @@ fn print_compare_row(label: String, i: anyhow::Result<f64>, l: Option<f64>) {
 ///   • CONTEXT LOAD — cold prefill of a repo/file dump (pp at each ctx size)
 ///   • REPLY @depth — decode a `gen`-token reply with a session already in context (tg @ depth)
 ///   • SESSION TURN — ingest P then generate G at session depth (pg, the realistic per-turn unit)
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per `infr compare` setting"
+)]
 pub(crate) fn cmd_compare(
     model: &str,
     dev: &str,

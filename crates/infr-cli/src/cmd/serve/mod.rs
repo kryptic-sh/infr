@@ -209,7 +209,6 @@ fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
 /// (`new_on`), so nothing crosses devices; the server dispatches a request to the generator for the
 /// model it names. Graceful shutdown drains EVERY device (the server aborts all in-flight requests,
 /// then each generator — and its backend — drops as `serve_multi` returns).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn cmd_multi(
     specs: &[String],
     addr: &str,

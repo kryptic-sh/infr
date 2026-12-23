@@ -210,7 +210,7 @@ pub(crate) fn load_1min() -> Option<f64> {
 }
 
 /// The first field of a `/proc/loadavg` line.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_loadavg(text: &str) -> Option<f64> {
     text.split_whitespace().next()?.parse().ok()
 }

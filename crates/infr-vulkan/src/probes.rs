@@ -570,9 +570,7 @@ pub fn listing_facts(
         (probe.subgroup_min, probe.subgroup_max)
     };
     tuning::DeviceFacts {
-        name: unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
-            .to_string_lossy()
-            .into_owned(),
+        name: device_name(props),
         vendor_id: probe.vendor_id,
         device_id: probe.device_id,
         driver: probe

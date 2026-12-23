@@ -676,3 +676,28 @@ fn pick_device_maps_each_request_to_its_index() {
         "{msg}"
     );
 }
+
+/// A driver's name that fills its array with no terminator is not read past it.
+#[test]
+fn an_unterminated_device_name_is_not_read_past_its_array() {
+    let mut props = vk::PhysicalDeviceProperties::default();
+    props.device_name.fill(b'a' as std::ffi::c_char);
+    props.pipeline_cache_uuid.fill(b'b');
+    assert_eq!(device_name(&props), "");
+    props.device_name[3] = 0;
+    assert_eq!(device_name(&props), "aaa");
+}
+
+/// An extension is matched by its whole name, and an unterminated entry matches nothing.
+#[test]
+fn an_extension_is_listed_by_its_whole_name() {
+    let mut ext = vk::ExtensionProperties::default();
+    for (dst, src) in ext.extension_name.iter_mut().zip(b"VK_KHR_x") {
+        *dst = *src as std::ffi::c_char;
+    }
+    assert!(lists_extension(&[ext], c"VK_KHR_x"));
+    assert!(!lists_extension(&[ext], c"VK_KHR_"));
+    assert!(!lists_extension(&[], c"VK_KHR_x"));
+    ext.extension_name.fill(b'a' as std::ffi::c_char);
+    assert!(!lists_extension(&[ext], c"VK_KHR_x"));
+}

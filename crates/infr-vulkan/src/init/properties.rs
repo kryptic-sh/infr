@@ -50,9 +50,7 @@ pub(super) fn query_properties(
     } else {
         maint3_props.max_memory_allocation_size
     };
-    let device_name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
-        .to_string_lossy()
-        .into_owned();
+    let device_name = device_name(&props);
     // (0,0) when subgroup-size-control is unsupported: can't pin any size — the adapter treats
     // that as "no 32-pin available" and uses the driver's default subgroup for the fallback.
     // Under `kernels.vulkan.force_wave64` the range reads [64, 64], so every tier decision

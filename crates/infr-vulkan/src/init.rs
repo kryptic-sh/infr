@@ -168,11 +168,7 @@ impl VulkanBackend {
         let avail_exts = unsafe { instance.enumerate_device_extension_properties(physical_device) }
             .map_err(|e| be(format!("enumerate device extensions: {e}")))?;
 
-        let has_ext = |name: &CStr| -> bool {
-            avail_exts
-                .iter()
-                .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) == name })
-        };
+        let has_ext = |name: &CStr| lists_extension(&avail_exts, name);
 
         let (present, features) =
             probe_features(instance, physical_device, &dev_props, &has_ext, &cfg)?;

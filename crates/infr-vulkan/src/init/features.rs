@@ -147,9 +147,7 @@ pub(super) fn probe_features(
     // somehow omits it, failing at init with a clear message instead of miscompiling a shader.
     if !has_bda {
         let p = unsafe { instance.get_physical_device_properties(physical_device) };
-        let name = unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
-            .to_string_lossy()
-            .into_owned();
+        let name = device_name(&p);
         return Err(be(device_address_refusal(&name, p.api_version)));
     }
     let has_f16 = chain.shader_f16_int8 && f16_feat.shader_float16 != 0;

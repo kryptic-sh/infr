@@ -327,6 +327,21 @@ pub fn device_type_str(t: vk::PhysicalDeviceType) -> &'static str {
     }
 }
 
+/// The device's name, read within its fixed array: empty when the driver did not terminate it.
+pub fn device_name(props: &vk::PhysicalDeviceProperties) -> String {
+    props
+        .device_name_as_c_str()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whether `exts` lists the extension `name`. An entry whose name the driver did not terminate
+/// within its array matches nothing.
+pub fn lists_extension(exts: &[vk::ExtensionProperties], name: &CStr) -> bool {
+    exts.iter().any(|e| e.extension_name_as_c_str() == Ok(name))
+}
+
 /// `pd`'s `deviceUUID`, or `None` when it has none to compare: a Vulkan 1.0 device (no
 /// `vkGetPhysicalDeviceProperties2` for it) or a driver reporting all zeros.
 fn device_uuid(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Option<[u8; vk::UUID_SIZE]> {
@@ -440,9 +455,7 @@ impl VulkanBackend {
                 DeviceId {
                     kind: p.device_type,
                     uuid: device_uuid(instance, pd),
-                    name: unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
-                        .to_string_lossy()
-                        .into_owned(),
+                    name: device_name(&p),
                 }
             })
             .collect();
@@ -592,10 +605,7 @@ impl VulkanBackend {
             };
             let exts =
                 unsafe { instance.enumerate_device_extension_properties(pd) }.unwrap_or_default();
-            let has = |name: &CStr| {
-                exts.iter()
-                    .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) == name })
-            };
+            let has = |name: &CStr| lists_extension(&exts, name);
             out.push(DeviceInfo {
                 index,
                 name,

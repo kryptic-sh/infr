@@ -4,7 +4,7 @@
 //! chunk boundary is a point where the online-softmax partials are merged and moving one changes
 //! the result's last bits:
 //!
-//! - the STATIC path (`INFR_SEAM_NO_REPLAY`, and every batched forward) pushes the chunk as a
+//! - the STATIC path (`INFR_SEAM_REPLAY=0`, and every batched forward) pushes the chunk as a
 //!   constant: [`static_chunk`];
 //! - the record-once REPLAY path bakes a floor from the cache's capacity ([`baked_min_chunk`])
 //!   and lets `attn_live.comp`, `attn_decode.comp` and `attn_partial.comp` (SELF_CHUNK) derive

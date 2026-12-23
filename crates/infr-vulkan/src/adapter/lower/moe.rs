@@ -4,7 +4,7 @@ use super::*;
 
 /// Small-m MoE scratch handle: a pooled `(tag, bytes)` key (the default — rides the per-execute
 /// `pool`, so ALL MoE layers share one buffer per tag and the alloc happens at most once), or an
-/// owned per-layer zero-filled `Backend::alloc` under the `INFR_NO_MOE_SM_POOL=1` escape. Resolve
+/// owned per-layer zero-filled `Backend::alloc` under the `INFR_MOE_SM_POOL=0` escape. Resolve
 /// with [`SmB::get`] at each use site (immutable pool indexing, same discipline as the batched
 /// arm's `pool[&k]`); the owned variant is drained into `transient` via [`SmB::into_transient`] so
 /// it outlives `rec.finish()` (pooled buffers are moved into `transient` at the end of the loop).
@@ -34,7 +34,7 @@ impl SmB {
 /// Allocate one small-m MoE scratch buffer of `elems` f32/u32 elements: pooled uninit by default
 /// (every buffer is fully written before it is read within the op — see the small-m arm's scratch
 /// doc for the per-buffer argument), or a fresh calloc-contract `Backend::alloc` when `no_pool`
-/// (the `INFR_NO_MOE_SM_POOL=1` A/B escape — each device-local zero-fill costs a one-shot submit +
+/// (the `INFR_MOE_SM_POOL=0` A/B escape — each device-local zero-fill costs a one-shot submit +
 /// queue_wait_idle, the exact per-layer overhead pooling kills).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn sm_buf(
@@ -701,8 +701,8 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     // device-local buffer through a one-shot submit + queue_wait_idle (~27us each), and at
     // qwen3moe's 48 MoE layers that was ~340 fence-waited submits of pure host stall
     // (decode never sees this — record-once replay allocs the pool once).
-    // `INFR_NO_MOE_SM_POOL=1` restores the per-layer zeroed allocs (A/B correctness oracle).
-    let no_pool = be_.cfg().kernels.vulkan.no_moe_sm_pool;
+    // `INFR_MOE_SM_POOL=0` restores the per-layer zeroed allocs (A/B correctness oracle).
+    let no_pool = !be_.cfg().kernels.vulkan.moe_sm_pool;
     let n_slots = rows * n_used;
     let logits = sm_buf(pool, be_, no_pool, "moe_sm_logits", rows * n_expert)?;
     let ids = sm_buf(pool, be_, no_pool, "moe_sm_ids", n_slots)?;

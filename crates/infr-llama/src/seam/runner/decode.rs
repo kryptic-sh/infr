@@ -260,8 +260,8 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // Vulkan's refusals (`decode_eligible` and its pagers) only to skip building a replay plan
     // that would be refused, and its scratch with it: a missing term costs that build, nothing
     // more. They are not Metal's rules (Metal answers for itself, and also accepts plans its
-    // static walk decodes with live positions). INFR_SEAM_NO_REPLAY=1 forces the per-token path (INFR_PROF_OPS
-    // per-op GPU timestamps work there; the replay path can't report them).
+    // static walk decodes with live positions). INFR_SEAM_REPLAY=0 forces the per-token path
+    // (INFR_PROF_OPS per-op GPU timestamps work there; the replay path can't report them).
     let dyn_replay = replays(be, c, ec, &caps, k_fmt, v_fmt, &h_out);
     // The routing tap's buffers for the per-token graphs (`RouteTap`), one row each: the
     // record-once plan and every per-token rebuild bind these, and each step uploads the

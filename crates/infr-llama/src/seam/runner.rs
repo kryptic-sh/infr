@@ -88,7 +88,7 @@ pub(crate) fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool 
 /// `Op::Linear.w_off`). Needs every layer to own all three projections in ONE native-supported
 /// dtype, uniform dims, and a backend that opted into combined weights — mixed-precision GGUFs
 /// (llama.cpp's Q4_K_M bumps attn_v to Q6_K on alternating layers) fail the uniform-dtype gate
-/// and keep the split form. `kernels.qkv_fuse` (`INFR_NO_QKV_FUSE`, inverted) forces the split form
+/// and keep the split form. `kernels.qkv_fuse` off (`INFR_QKV_FUSE=0`) forces the split form
 /// for A/B. Shared with the seam's dense-streaming plan — see [`fuse_gu_decision`].
 pub(crate) fn fuse_qkv_decision(
     combined_gu: bool,
@@ -419,7 +419,7 @@ pub(crate) fn generate_dense_backend_bound(
     // rmsnorm write is immediately read-after-write by the z-gate GatedAct — a real barrier on
     // backends that track hazards (Vulkan). `Op::GatedRmsNorm` collapses the pair into one
     // dispatch with bit-identical math (same reduction, elementwise gate multiply added on
-    // store). `kernels.gated_rmsnorm` (`INFR_NO_GATED_RMSNORM`, inverted) forces the split form
+    // store). `kernels.gated_rmsnorm` off (`INFR_GATED_RMSNORM=0`) forces the split form
     // for A/B (default = fuse).
     let fuse_gated_rmsnorm = caps.gated_rmsnorm && ec.kernels.gated_rmsnorm;
     // `INFR_DELTA_STRIDED` (an experimental Vulkan decode knob) only where the backend reads the

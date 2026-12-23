@@ -94,14 +94,13 @@ parameters) and the chained decode (`decode_chain`, several steps per submit,
 the production greedy path) are never run by a forced run, because forcing needs
 every step's logits and the chain does not read them back. They are held to the
 per-token path by a comparison of their own, which every gate case runs as well
-("The greedy check" below). The static per-token path
-(`kernels.vulkan.no_replay`, which production takes for some model families and
-quantized-KV configurations) is gated: every model runs a `gpu-float-static`
-configuration. A decode the replay could serve takes the replay's own lowering
-when it runs on the static path, with its position set from the host. Its bits
-are then the replayed decode's
-(`gpu_seam_tolerance_static_decode_is_the_replayed_bits`), so a paged MoE model,
-which never replays, decodes what the resident one does
+("The greedy check" below). The static per-token path (`kernels.vulkan.replay`
+off, which production takes for some model families and quantized-KV
+configurations) is gated: every model runs a `gpu-float-static` configuration. A
+decode the replay could serve takes the replay's own lowering when it runs on
+the static path, with its position set from the host. Its bits are then the
+replayed decode's (`gpu_seam_tolerance_static_decode_is_the_replayed_bits`), so
+a paged MoE model, which never replays, decodes what the resident one does
 (`gpu_seam_tolerance_paged_experts_are_the_resident_bits`). The static builds
 serve the graphs `graph_decode_refusal` refuses
 (`crates/infr-vulkan/src/adapter.rs`) and all of prefill.
@@ -213,7 +212,7 @@ What it says:
   whose shipped run is int8-free as well, the two build the same kernels).
 - **FloatNoCoopmat**: the Float configuration with the whole cooperative-matrix
   tier off as well (`vulkan_float_nocoopmat`: `kernels.vulkan.coopmat`, what
-  `INFR_NO_COOPMAT` sets), so the batched prefill's GEMMs take f32 operands on
+  `INFR_COOPMAT=0` sets), so the batched prefill's GEMMs take f32 operands on
   every device. Only gemma-3 has a row here, because only gemma-3's Float row is
   dominated by the f16 operands of the cooperative-matrix prefill GEMMs
   (`native_gemm_warp_*`); this class is its fine check of what still runs. With
@@ -235,7 +234,7 @@ What it says:
   `gemm.kq_fma` is set as well on a device without cooperative matrices, so do
   the Q4_0/Q4_K/Q6_K prefill Linears (the fp32 K-quant prefill GEMM). The rest
   stay int8: see "Mixing f32 and int8 prefill Linears" below. A device with no
-  packed int8 dot (or with `INFR_NO_I8DOT`) takes no int8 arm outside the
+  packed int8 dot (or with `INFR_I8_DOT=0`) takes no int8 arm outside the
   cooperative-matrix tier. Its shipped run is still not the Float run kernel for
   kernel: the Float configuration also sets `mrow = false`, which turns off the
   f32 dequant multi-row GEMV (`native_mrow_*`, 2 to 8 rows) along with the int8
@@ -1756,7 +1755,7 @@ score, a refusal or a cache key.
 `list_the_kernels_of_the_binding_cells`
 (`crates/infr-llama/tests/gpu_kernel_inventory.rs`) makes the cells' runs
 through the gate (`gate::evaluate_with`, so through the reference cache and the
-replayed decode; it never sets `INFR_SEAM_NO_REPLAY`), once per lane layout of
+replayed decode; it never sets `INFR_SEAM_REPLAY=0`), once per lane layout of
 the int8 GEMV. Each layout pins both `mmv_mrow` parameters, above any setting,
 environment variable or tuning file:
 
@@ -3630,8 +3629,8 @@ fixed tile, on either device.
 
 **Not verified:** the tile as contributed on any model but gemma-3 under the
 Windows driver; the routed-expert test with the parameter on and
-`INFR_NO_COOPMAT=1`, and with `INFR_NO_COOPMAT=1` alone; a model of 3B or more
-with the parameter on (the gate has none that takes the tile); another vendor's
+`INFR_COOPMAT=0`, and with `INFR_COOPMAT=0` alone; a model of 3B or more with
+the parameter on (the gate has none that takes the tile); another vendor's
 driver; and speed, on any device: no figure exists for the fixed tile, and a
 quiet-window A/B is owed before the parameter is recommended for speed.
 
@@ -4961,24 +4960,24 @@ On the integrated GPU the gate of 2026-11-22 ran the same filter with
 own. `infr-vulkan`'s bench and probe binaries stay out on purpose: some of them
 have lost the device on the integrated GPU.
 
-`INFR_FORCE_WAVE64=1` runs the wave64 path, `INFR_TUNE_NO_ROWS=1` the generic
+`INFR_FORCE_WAVE64=1` runs the wave64 path, `INFR_TUNE_ROWS=0` the generic
 tuning defaults, `INFR_TUNE=family.param=value` one tuning parameter forced,
 `INFR_TUNE_FILE` a tuning file's rows above the built-in table's,
 `INFR_TUNE_DISABLE=<row ids>` the table without those rows, and the capability
-masks `INFR_NO_COOPMAT`, `INFR_NO_F16` and `INFR_NO_I8DOT` the tiers of a device
+masks `INFR_COOPMAT=0`, `INFR_F16=0` and `INFR_I8_DOT=0` the tiers of a device
 without matrix units, without float16 or without the int8 dot (all of them reach
 these tests through `infr_testkit::honour_env`, with the value the CLI resolves
 from the same environment; the masks only clear, never set). Cargo runs an
 integration test from its package's directory, not the shell's, so give
 `INFR_TUNE_FILE` an absolute path. `INFR_DEV` picks the device through the same
 environment layer. That is how a device here stands in for one it is not:
-`INFR_NO_COOPMAT=1 INFR_TUNE=gemv.kq_fma=true,attn_split.decode_min_chunk=16`
+`INFR_COOPMAT=0 INFR_TUNE=gemv.kq_fma=true,attn_split.decode_min_chunk=16`
 scores every model on the prefill tier, decode kernels and attention chunking an
 RX 580 gets by default. `measure_gpu_tolerance` (also ignored) prints the full
 comparison for the models named in `INFR_TOL_MODELS` (keys of `MODELS` in
 `tests/support/forced.rs`), with `INFR_TOL_ONLY` to pick configurations and
 `INFR_TOL_PROMPTS`, `INFR_TOL_SUBMIT`, `INFR_TOL_HEAD`, `INFR_TOL_UBATCH` and
-`INFR_TOL_NO_REPLAY` as diagnosis knobs; it is what the table was set from. Two
+`INFR_TOL_REPLAY=0` as diagnosis knobs; it is what the table was set from. Two
 more knobs answer "is this row wrong, or only sensitive": `INFR_TOL_ROWS=1`
 prints every scored position's KL (and each top-1 that differs, with the
 reference's margin) and the kernels the run built, and `INFR_TOL_SPLIT=<tokens>`
@@ -5013,7 +5012,7 @@ Float ones with the whole cooperative-matrix tier off) were diagnosis too until
 for every model.
 
 **A tuning value left in the environment changes a gate verdict.** `INFR_TUNE`,
-`INFR_TUNE_FILE`, `INFR_TUNE_DISABLE`, `INFR_TUNE_NO_ROWS` and
+`INFR_TUNE_FILE`, `INFR_TUNE_DISABLE`, `INFR_TUNE_ROWS=0` and
 `INFR_FORCE_WAVE64` reach these tests on purpose, so a stray one is not ignored:
 with `INFR_TUNE=split_k.fixed_grid=0` set, gemma-3's Float worst KL on the RX
 7900 XTX under RADV went from 1.02e-2 to 4.18e-3, across the row's bound of the

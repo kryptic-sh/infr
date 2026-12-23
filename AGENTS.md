@@ -411,7 +411,7 @@ on every command. Run GPU commands one at a time.
   adds the large turn). Record both tools' `t/s`.
 - Per-op profiler: `INFR_PROF_OPS=1` prints per-kernel device time at exit
   (`INFR_PROF_OP_SHAPES=1` itemizes by shape). Decode replays an untimed
-  recording, so add `INFR_SEAM_NO_REPLAY=1` for decode op times.
+  recording, so add `INFR_SEAM_REPLAY=0` for decode op times.
   `INFR_PROF_STAGES=1` prints host-side stage timing; `INFR_PROF_VRAM=1` logs
   VRAM checkpoints, each costing a budget query and a mutex, with the live
   `VkDeviceMemory` count (P2P and UMA-probe imports included) on every

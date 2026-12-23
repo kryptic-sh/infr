@@ -354,7 +354,7 @@ impl DensePagerSession {
     ///   therefore earlier in submission order than every replay, and its second scope
     ///   (`COMPUTE_SHADER`, `SHADER_READ`) covers the replay's pointer reads, so a replay needs
     ///   no barrier of its own for the arena: the leading global barrier a GPU-position recording
-    ///   opens with is not what orders it, and a recording made with `INFR_NO_GPU_POS`, which has
+    ///   opens with is not what orders it, and a recording made with `INFR_GPU_POS=0`, which has
     ///   none, is ordered the same way. WAR: holding every block, a miss copies only into a free
     ///   slot, and a slot a recording reads is not free while its block stays placed. A block
     ///   leaves its slot only through a placement change ([`Self::forget_unsubmitted`] or a

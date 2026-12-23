@@ -1303,11 +1303,11 @@ What was built:
 The ordering argument is on `DensePagerSession::stage`: a replay reads only
 slots whose copies, with their trailing arena barrier, were submitted and waited
 before the recording was made, and that barrier's second scope covers the
-replay's pointer reads in either `INFR_NO_GPU_POS` mode; a slot a recording
-reads can be written only after its block leaves it, which moves the epoch. It
-assumes executes on one backend are serialised, which `serve --parallel` does
-with its step baton; the execute sites were traced, as the next paragraph lists.
-Every placement change is shown to move the epoch by
+replay's pointer reads in either `INFR_GPU_POS` mode; a slot a recording reads
+can be written only after its block leaves it, which moves the epoch. It assumes
+executes on one backend are serialised, which `serve --parallel` does with its
+step baton; the execute sites were traced, as the next paragraph lists. Every
+placement change is shown to move the epoch by
 `every_placement_change_moves_the_dense_epoch`.
 
 Every execute reachable from `ParallelSeam::generate`
@@ -1333,7 +1333,7 @@ Qwen3-1.7B Q4_K_M and ERNIE-4.5-0.3B F16), two after a forced epoch move
 `VulkanBackend::force_dense_epoch_move_after`), and a one-token prompt on an
 empty cache stages every block once, runs no static forward and replays from one
 recording (`synthetic_streamed_replay_stages_an_empty_cache_first`). Tokens are
-the resident run's and the streamed run's with `INFR_SEAM_NO_REPLAY` in every
+the resident run's and the streamed run's with `INFR_SEAM_REPLAY=0` in every
 case.
 
 Measured with the step 0 harness, the tree before the step and after it

@@ -153,7 +153,7 @@ Under the accuracy rule, each slice shows its output is in the right class.
   bit: twice in a row, streamed against resident, split grid against unsplit,
   paged against resident, and each decode kernel against its multi-row twin row
   for row. No hash goldens.
-- **The forced gate:** `INFR_NO_COOPMAT=1` with the lineup forced to float, with
+- **The forced gate:** `INFR_COOPMAT=0` with the lineup forced to float, with
   and without forced wave64, on both GPUs here. Every gated model's shipped runs
   must sit inside its Float row and build no int8 kernel; the harness scores a
   run against the class the backend reports, not a fixed one.

@@ -146,7 +146,7 @@ impl<'a> Recorder<'a> {
             dirty_transfer: std::cell::Cell::new(false),
             barriers: RefCell::new(0),
             indirect_pending: std::cell::Cell::new(false),
-            no_barrier: dbgcfg.no_barrier,
+            barrier: dbgcfg.barrier,
             full_barrier: dbgcfg.full_barrier,
             stages: profcfg.stages,
             prof_ops,

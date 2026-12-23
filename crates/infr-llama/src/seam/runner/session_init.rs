@@ -723,7 +723,7 @@ pub(super) fn session_stable(
     // baked once), and a backend that opted into combined weights.
     // NOTE: llama.cpp's Q4_K_M etc. bump attn_v to Q6_K on alternating layers, so mixed-precision
     // GGUFs (e.g. Qwen3-8B Q4_K_M: v = 18×Q4K + 18×Q6K) fail the uniform-dtype gate and keep the
-    // split form. INFR_NO_QKV_FUSE forces the split form for A/B (default unset = fuse; the split
+    // split form. INFR_QKV_FUSE=0 forces the split form for A/B (default unset = fuse; the split
     // form is bit-identical — same dots, same fixed-order sums).
     let fuse_qkv = fuse_qkv_decision(caps.combined_gu, g, c, ec);
     // Batched-prefill eligibility for MoE: every layer's expert banks must have a dp4a-mmq kernel

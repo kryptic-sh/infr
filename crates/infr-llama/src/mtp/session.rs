@@ -299,7 +299,7 @@ impl<'a> MtpHeadSession<'a> {
     /// and return `(id, prob, h_mtp)` — the drafted token id, its softmax top-1 probability, and
     /// the head's own hidden output to feed the NEXT step. Issue #33 follow-up to de35727's
     /// GPU-resident VERIFY accept: when the backend advertises `Capabilities::argmax_prob` (and
-    /// `INFR_NO_GPU_DRAFT_PROB` isn't set), builds the FUSED graph (`build_mtp_graph`'s
+    /// `INFR_GPU_DRAFT_PROB` isn't `0`), builds the FUSED graph (`build_mtp_graph`'s
     /// `fuse_prob`) so only 8 bytes read back instead of the whole `[vocab]` logits row — the
     /// profiler-measured dominant per-step draft cost was the host `top1_softmax` scan this
     /// replaces (~650-700us on a 151936-token vocab), not the download bytes themselves
@@ -424,7 +424,7 @@ impl<'a> MtpHeadSession<'a> {
 
     /// Whether [`forward_draft`](Self::forward_draft) should build the fused `Op::ArgmaxProb`
     /// graph: the backend must advertise the capability, and the `spec.gpu_draft_prob` A/B escape
-    /// (`INFR_NO_GPU_DRAFT_PROB`, inverted — byte-identity verification against the host
+    /// (`INFR_GPU_DRAFT_PROB` — byte-identity verification against the host
     /// `top1_softmax` path) must be on.
     fn gpu_draft_prob_enabled(&self) -> bool {
         self.be.capabilities().argmax_prob && self.ec.spec.gpu_draft_prob

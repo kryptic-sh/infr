@@ -32,7 +32,7 @@ pub fn force_wave64() -> bool {
 
 /// Apply the GPU-path knobs of the test environment to a config a helper built by hand: the forced
 /// wave64 path (which, like the masks below, only switches on: unset, it leaves a helper's own
-/// `true` alone); `INFR_TUNE_NO_ROWS` (`kernels.vulkan.tuning.rows`), which runs every tuning
+/// `true` alone); `INFR_TUNE_ROWS=0` (`kernels.vulkan.tuning.rows`), which runs every tuning
 /// parameter at its generic default, so a run with it set tests the kernels a device with no table
 /// row gets, and which unset leaves a helper's own `false` alone; `INFR_TUNE`
 /// (`kernels.vulkan.tune`), which forces single tuning parameters, so a run with
@@ -40,8 +40,8 @@ pub fn force_wave64() -> bool {
 /// `INFR_TUNE_FILE` (`kernels.vulkan.tuning.file`), a tuning file of rows applied above the
 /// built-in table's, and `INFR_TUNE_DISABLE` (`kernels.vulkan.tuning.disable`), the ids of table
 /// rows to ignore, each replacing the helper's own value when set, as a higher config layer does;
-/// and `INFR_NO_COOPMAT` (`kernels.vulkan.coopmat`),
-/// `INFR_NO_F16` (`kernels.vulkan.f16`) and `INFR_NO_I8DOT` (`kernels.vulkan.i8_dot`), which mask
+/// and `INFR_COOPMAT=0` (`kernels.vulkan.coopmat`),
+/// `INFR_F16=0` (`kernels.vulkan.f16`) and `INFR_I8_DOT=0` (`kernels.vulkan.i8_dot`), which mask
 /// the cooperative-matrix tiers, float16 and the packed int8 dot, so a run with them set tests the
 /// kernels a device without them gets. They only mask: unset, they leave a helper's own `false`
 /// alone. A test that pins a parameter itself adds its setting after this, at a higher level (see
@@ -69,7 +69,7 @@ fn env_device_config_in(layer: &PartialConfig) -> Config {
 }
 
 /// The tuning-resolution settings [`carry_gpu_knobs`] carries as a layer over the helper's config:
-/// the built-in rows switch (`INFR_TUNE_NO_ROWS`), the tuning file (`INFR_TUNE_FILE`) and the
+/// the built-in rows switch (`INFR_TUNE_ROWS`), the tuning file (`INFR_TUNE_FILE`) and the
 /// ids of the table rows to ignore (`INFR_TUNE_DISABLE`).
 const TUNING_LAYERED: &[&str] = &[
     "kernels.vulkan.tuning.rows",
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(named_vulkan_device_in(&env_layer(&[])), None, "unset");
     }
 
-    /// `INFR_TUNE`, `INFR_TUNE_NO_ROWS` and `INFR_FORCE_WAVE64` arrive, after what the helper set
+    /// `INFR_TUNE`, `INFR_TUNE_ROWS=0` and `INFR_FORCE_WAVE64` arrive, after what the helper set
     /// itself, and a knob that is not a GPU-path one does not.
     #[test]
     fn honour_env_keeps_the_helpers_own_settings() {
@@ -247,7 +247,7 @@ mod tests {
         carry_gpu_knobs(
             &env_layer(&[
                 ("INFR_TUNE", "gemv_sg.rows=4"),
-                ("INFR_TUNE_NO_ROWS", "1"),
+                ("INFR_TUNE_ROWS", "0"),
                 ("INFR_FORCE_WAVE64", "1"),
                 ("INFR_DEV", "Vulkan7"),
             ]),
@@ -273,20 +273,20 @@ mod tests {
         let cfg = env_device_config_in(&env_layer(&[
             ("INFR_DEV", "Vulkan7"),
             ("INFR_FORCE_WAVE64", "1"),
-            ("INFR_SEAM_NO_REPLAY", "1"),
+            ("INFR_SEAM_REPLAY", "0"),
         ]));
         assert_eq!(cfg.device.dev.as_deref(), Some("Vulkan7"));
         assert!(cfg.kernels.vulkan.force_wave64);
-        assert!(!cfg.kernels.vulkan.no_replay, "not a GPU-path knob");
+        assert!(cfg.kernels.vulkan.replay, "not a GPU-path knob");
         let unset = env_device_config_in(&env_layer(&[]));
         assert_eq!(unset.device.dev, None, "unset keeps the default pick");
     }
 
-    /// `INFR_TUNE_NO_ROWS` turns the built-in rows off in a hand-built config as a config loaded
+    /// `INFR_TUNE_ROWS=0` turns the built-in rows off in a hand-built config as a config loaded
     /// from the environment does; unset, it leaves a helper that turned them off itself alone.
     #[test]
     fn honour_env_carries_the_rows_switch() {
-        let layer = env_layer(&[("INFR_TUNE_NO_ROWS", "1")]);
+        let layer = env_layer(&[("INFR_TUNE_ROWS", "0")]);
         let want = Config::load_from_layers(std::slice::from_ref(&layer));
         assert!(!want.kernels.vulkan.tuning.rows);
         let mut cfg = Config::default();
@@ -348,20 +348,20 @@ mod tests {
         assert_eq!(cfg.kernels.vulkan.tuning.disable, ["own-row"]);
     }
 
-    /// `INFR_NO_COOPMAT`, `INFR_NO_F16` and `INFR_NO_I8DOT` mask their capability in a
+    /// `INFR_COOPMAT=0`, `INFR_F16=0` and `INFR_I8_DOT=0` mask their capability in a
     /// helper-built config, and their absence does not undo a helper that masked it itself.
     #[test]
     fn honour_env_carries_the_capability_masks() {
         type Field = fn(&mut Config) -> &mut bool;
         let cases: [(&str, Field); 3] = [
-            ("INFR_NO_COOPMAT", |c| &mut c.kernels.vulkan.coopmat),
-            ("INFR_NO_F16", |c| &mut c.kernels.vulkan.f16),
-            ("INFR_NO_I8DOT", |c| &mut c.kernels.vulkan.i8_dot),
+            ("INFR_COOPMAT", |c| &mut c.kernels.vulkan.coopmat),
+            ("INFR_F16", |c| &mut c.kernels.vulkan.f16),
+            ("INFR_I8_DOT", |c| &mut c.kernels.vulkan.i8_dot),
         ];
         for (env, field) in cases {
             let mut cfg = Config::default();
             assert!(*field(&mut cfg), "{env}");
-            carry_gpu_knobs(&env_layer(&[(env, "1")]), &mut cfg);
+            carry_gpu_knobs(&env_layer(&[(env, "0")]), &mut cfg);
             assert!(!*field(&mut cfg), "{env}");
             carry_gpu_knobs(&env_layer(&[]), &mut cfg);
             assert!(!*field(&mut cfg), "{env}");

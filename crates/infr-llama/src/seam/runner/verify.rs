@@ -91,8 +91,8 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     // GPU-resident verify accept (issue #31, task #31): per-row Op::Argmax appended to the
     // batched forward — m u32 ids read back instead of the m×vocab f32 logits. Host-logits
     // fallback: grammar constraints (llguidance needs full logits), backends without the
-    // multi-row kernel (Metal), and the A/B escapes (INFR_NO_GPU_ARGMAX covers all device
-    // argmax; INFR_NO_GPU_MTP_ACCEPT narrows to just this path).
+    // multi-row kernel (Metal), and the A/B escapes (INFR_GPU_ARGMAX=0 covers all device
+    // argmax; INFR_GPU_MTP_ACCEPT=0 narrows to just this path).
     let gpu_verify_ids = verify_ids.is_some()
         && constraint.is_none()
         && caps.argmax_rows

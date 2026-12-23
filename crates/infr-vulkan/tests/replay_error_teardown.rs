@@ -25,9 +25,9 @@ fn failed_replay_recording_frees_its_segment() {
     let log = gpuav_support::enable("replay-error");
     let mut cfg = infr_testkit::env_config();
     cfg.kernels.vulkan.push_desc = false;
-    // The leak under test is the replay path's; `INFR_SEAM_NO_REPLAY` in the environment would
+    // The leak under test is the replay path's; `INFR_SEAM_REPLAY=0` in the environment would
     // quietly route the execute through the static path instead.
-    cfg.kernels.vulkan.no_replay = false;
+    cfg.kernels.vulkan.replay = true;
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg))) else {
         eprintln!("skip: no Vulkan device");
         return;

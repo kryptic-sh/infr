@@ -19,6 +19,9 @@ the deeper reference.
 - **Device pages are owned by the machine they describe.** Only that machine
   edits a page under `perf/devices/`, only a measurement from it goes there, and
   the pages hold perf data only (see `perf/README.md`).
+- **A dated account keeps the names of its day.** A paragraph or table that
+  records a run (a date, sha or driver with its command) spells settings as they
+  were then; live instructions and reference follow a rename.
 - **Moves are kept apart from content edits.** A move-only commit changes no
   wording; links and indexes are updated in the same commit.
 

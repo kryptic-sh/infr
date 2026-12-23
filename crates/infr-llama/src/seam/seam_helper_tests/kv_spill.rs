@@ -626,7 +626,7 @@ fn kv_refuse_rung_reads_the_armed_spill() {
     let need = 512 * (mib as u64);
     // `refuse_unallocatable_kv` as it stood at HEAD 21c005f6: whether it refused.
     let before = |room: Option<u64>, ec: &EngineConfig| {
-        room.is_some_and(|r| !ec.kv.overflow && !ec.kernels.vulkan.no_vram_guard && need > r)
+        room.is_some_and(|r| !ec.kv.overflow && ec.kernels.vulkan.vram_guard && need > r)
     };
     for room in [None, Some(0), Some(need - 1), Some(need), Some(need + 1)] {
         for overflow in [false, true] {
@@ -634,7 +634,7 @@ fn kv_refuse_rung_reads_the_armed_spill() {
                 for unified in [false, true] {
                     let mut ec = EngineConfig::default();
                     ec.kv.overflow = overflow;
-                    ec.kernels.vulkan.no_vram_guard = no_guard;
+                    ec.kernels.vulkan.vram_guard = !no_guard;
                     let spill = infr_vulkan::kv_spill_armed(overflow, unified, true);
                     let refused = super::refuse_unallocatable_kv(
                         &ec,

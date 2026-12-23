@@ -1,8 +1,7 @@
 //! The config-file layer: TOML → [`PartialConfig`], plus the file lookup.
 //!
 //! **Format.** Section path == struct path, and the file speaks the POSITIVE field names —
-//! `gemm_warp = false`, never `no_gemm_warp`. The `INFR_NO_*` spellings exist only in the
-//! environment layer.
+//! `gemm_warp = false` — and so does the environment (`INFR_GEMM_WARP=0`).
 //!
 //! ```toml
 //! [device]

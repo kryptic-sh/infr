@@ -16,13 +16,13 @@ Everything is collected on `refactor/landing`, by rebase, without merge commits.
   same rules go, and what holds only here stays.
 - **S2 Settings and names** (`Breaking`, no old name kept). A boolean setting
   states the positive (`kernels.vulkan.no_replay`, `no_vram_guard`,
-  `no_attn_hd_spec`, `no_moe_sm_pool`, `tuning.disable`, `debug.no_barrier`,
-  `sampling.no_think`), its variable follows, and so do the `INFR_*_NO_*`
-  variables of settings that are positive already. A ceiling is `max_*`
-  (`kernels.vulkan.vram_limit`, `serve.max_tokens_cap`), and a bare number names
-  its unit. Constants named `_CAP` or `_LIMIT`, the CPU kernels' `CAP`
-  parameter, modules named `misc` or `util`, and tests named `test_…` get names
-  that say what they are.
+  `no_attn_hd_spec`, `no_moe_sm_pool`, `debug.no_barrier`, `sampling.no_think`),
+  its variable follows, and so do the `INFR_*_NO_*` variables of settings that
+  are positive already. `tuning.disable` stays: it is a list of row ids, not a
+  boolean. A ceiling is `max_*` (`kernels.vulkan.vram_limit`,
+  `serve.max_tokens_cap`), and a bare number names its unit. Constants named
+  `_CAP` or `_LIMIT`, the CPU kernels' `CAP` parameter, modules named `misc` or
+  `util`, and tests named `test_…` get names that say what they are.
 - **S3 Lints.** The eight shared clippy lints are declared in
   `[workspace.lints.clippy]`; a crate takes `lints.workspace = true` in the
   commit that makes it clean.

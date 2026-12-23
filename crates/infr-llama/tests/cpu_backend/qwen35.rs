@@ -6,7 +6,7 @@ use super::*;
 
 // Captured + verified coherent (qwen35 / Qwen3-Next: gated-DeltaNet + gated full-attention): "The
 // capital of France is **Paris**. It is the largest city …", a knight story ("Elara … Aethelgard").
-// Renders with thinking ON (the infr-wide default; INFR_NO_THINK turns it off).
+// Renders with thinking ON (the infr-wide default; INFR_THINK=0 turns it off).
 // Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): the knight
 // case's first line changed ("that could lead to" became "that leads to"); identical natively on
 // Windows and under WSL.

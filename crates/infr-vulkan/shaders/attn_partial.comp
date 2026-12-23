@@ -368,7 +368,7 @@ void main() {
     // hd=256/512 fast QK (gemma4's per-layer dims; hd4==32 keeps its 4-key path above): the
     // compile-time-constant hd4 unrolls the per-key dot (no dynamic qreg index, literal strides)
     // and software-pipelines 2 keys — 4 (hd=256) / 8 (hd=512) independent loads in flight per
-    // lane before the dependent subgroupAdds. -DNO_HD_SPEC (INFR_NO_ATTN_HD=1) compiles these
+    // lane before the dependent subgroupAdds. -DNO_HD_SPEC (INFR_ATTN_HD_SPEC=0) compiles these
     // out for A/B against the general loop below.
     else if (hd4 == 64u) {
         uint kb = pc.nkv * 64u;

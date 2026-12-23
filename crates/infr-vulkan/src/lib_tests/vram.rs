@@ -2,19 +2,19 @@
 
 use super::*;
 
-/// `kernels.vulkan.no_vram_guard` (`INFR_NO_VRAM_GUARD`) — a SANCTIONED negative field.
-/// Set, it turns the alloc-time budget check into a no-op; clear, an ask several times the
+/// `kernels.vulkan.vram_guard` (`INFR_VRAM_GUARD`).
+/// Off, it turns the alloc-time budget check into a no-op; on, an ask several times the
 /// device's capacity is refused. Drives `check_vram_budget` directly, so it asserts the guard
 /// itself and allocates nothing.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn config_no_vram_guard_disables_the_budget_check() {
-    let build = |off: bool| {
+fn clearing_vram_guard_disables_the_budget_check() {
+    let build = |guard: bool| {
         let mut cfg = test_config();
-        cfg.kernels.vulkan.no_vram_guard = off;
+        cfg.kernels.vulkan.vram_guard = guard;
         VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend::new_with")
     };
-    let guarded = build(false);
+    let guarded = build(true);
     let huge = guarded.vram().total.saturating_mul(4);
     assert!(
         guarded.check_vram_budget(huge).is_err(),
@@ -25,10 +25,10 @@ fn config_no_vram_guard_disables_the_budget_check() {
     assert!(guarded.check_vram_budget(1024).is_ok());
     drop(guarded);
 
-    let unguarded = build(true);
+    let unguarded = build(false);
     assert!(
         unguarded.check_vram_budget(huge).is_ok(),
-        "`no_vram_guard = true` must make the check a no-op"
+        "`vram_guard = false` must make the check a no-op"
     );
 }
 

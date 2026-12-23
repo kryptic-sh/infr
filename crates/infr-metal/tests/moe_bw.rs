@@ -1,6 +1,6 @@
 //! Probe: device vs host MoeFfn path at Qwen3-30B-A3B decode shapes (one token, one layer).
 //! Temporary evidence for the MoE-on-device work — run with
-//! `INFR_METAL_NOMOE=1` to force the host path for the comparison:
+//! `INFR_METAL_MOE=0` to force the host path for the comparison:
 //! `cargo test -p infr-metal --release --test moe_bw -- --ignored --nocapture`.
 #![cfg(target_os = "macos")]
 
@@ -133,7 +133,7 @@ fn moe_layer_wall() {
     let per = t0.elapsed().as_secs_f64() / (reps * nlayers) as f64;
     // The escape hatch is `kernels.metal.moe` now — read the label off the backend's OWN
     // config so it can never disagree with the arm that actually ran. `MetalBackend::new()` still
-    // folds the environment, so `INFR_METAL_NOMOE=1 cargo test …` drives this exactly as before.
+    // folds the environment, so `INFR_METAL_MOE=0 cargo test …` drives this exactly as before.
     let path = if be.cfg().kernels.metal.moe {
         "device"
     } else {

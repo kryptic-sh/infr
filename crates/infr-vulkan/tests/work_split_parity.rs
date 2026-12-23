@@ -204,7 +204,7 @@ fn case(label: &str, masks: &[(&str, &str)], dt: DType, rows: usize, dim: usize)
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_gemv_two_dimensional_grid() {
-    let masks = [("INFR_NO_COOPMAT", "1"), ("INFR_NO_I8DOT", "1")];
+    let masks = [("INFR_COOPMAT", "0"), ("INFR_I8_DOT", "0")];
     case("gemv 2-D", &masks, DType::Q4K, 64, 2048);
 }
 
@@ -213,7 +213,7 @@ fn gpu_seam_work_split_gemv_two_dimensional_grid() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_gemv_one_row_grid() {
-    let masks = [("INFR_NO_COOPMAT", "1"), ("INFR_NO_I8DOT", "1")];
+    let masks = [("INFR_COOPMAT", "0"), ("INFR_I8_DOT", "0")];
     case("gemv 1-D", &masks, DType::Q4K, 16, 2048);
 }
 
@@ -222,7 +222,7 @@ fn gpu_seam_work_split_gemv_one_row_grid() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_int8_gemm() {
-    let masks = [("INFR_NO_COOPMAT", "1")];
+    let masks = [("INFR_COOPMAT", "0")];
     case("int8 q4_k", &masks, DType::Q4K, 192, 2048);
     case("int8 q8_0", &masks, DType::Q8_0, 192, 2048);
 }
@@ -233,7 +233,7 @@ fn gpu_seam_work_split_int8_gemm() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_kill_switch_keeps_one_submit() {
-    let masks = [("INFR_NO_COOPMAT", "1"), ("INFR_NO_I8DOT", "1")];
+    let masks = [("INFR_COOPMAT", "0"), ("INFR_I8_DOT", "0")];
     let with = |extra: &[(&str, &str)]| {
         let mut v = masks.to_vec();
         v.extend_from_slice(extra);
@@ -275,7 +275,7 @@ fn gpu_seam_work_split_kill_switch_keeps_one_submit() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_slow_class_forward_under_the_default_budget() {
-    const MASKS: [(&str, &str); 2] = [("INFR_NO_COOPMAT", "1"), ("INFR_NO_I8DOT", "1")];
+    const MASKS: [(&str, &str); 2] = [("INFR_COOPMAT", "0"), ("INFR_I8_DOT", "0")];
     let Some(facts) = backend(&MASKS).map(|be| be.tuning_report().device.clone()) else {
         eprintln!("skip: no Vulkan device");
         return;

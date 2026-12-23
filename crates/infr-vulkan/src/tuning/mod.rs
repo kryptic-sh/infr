@@ -63,7 +63,7 @@ pub struct DeviceFacts {
     /// `maxComputeSharedMemorySize`, bytes.
     pub max_shared_memory: u32,
     /// The 16x16x16 f16 cooperative-matrix kernels are live (`Capabilities::f16_coopmat`, after
-    /// any forced mask such as `INFR_NO_COOPMAT` and the wave64 path's coopmat-off rule).
+    /// any forced mask such as `INFR_COOPMAT=0` and the wave64 path's coopmat-off rule).
     pub matrix_units: bool,
     /// The driver reports packed signed 4x8-bit dot products as accelerated
     /// (`integerDotProduct4x8BitPackedSignedAccelerated`): `false` where the int8 dot the

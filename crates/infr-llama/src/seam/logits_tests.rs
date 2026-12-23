@@ -777,7 +777,7 @@ mod tests {
         println!("host greedy: {N} ids match the device argmax, {dev_copies:?}");
     }
 
-    /// Host sampling, greedy on the static per-token decode path (`no_replay = true`): every step
+    /// Host sampling, greedy on the static per-token decode path (`replay = false`): every step
     /// copies in-graph inside its per-token forward command buffer with zero standalone copies.
     #[test]
     #[ignore = "requires a Vulkan GPU and Qwen3-0.6B"]
@@ -787,7 +787,7 @@ mod tests {
         const N: usize = 6;
         let edit = |ec: &mut crate::EngineConfig| {
             ec.spec.gpu_argmax = false;
-            ec.kernels.vulkan.no_replay = true;
+            ec.kernels.vulkan.replay = false;
         };
         let run = |direct| placed(direct, || m.greedy_tail_vulkan(edit, &prompt, N).unwrap());
         let (direct, direct_copies) = run(true);
@@ -810,7 +810,7 @@ mod tests {
         );
         assert_eq!(direct.ids, dev.ids, "the placements sampled differently");
         assert_eq!(bits(&direct.row), bits(&dev.row), "the step after differs");
-        println!("host greedy no_replay: {N} ids identical, {dev_copies:?}");
+        println!("host greedy static decode: {N} ids identical, {dev_copies:?}");
     }
 
     /// Host sampling, stochastic (temperature, top-k, a fixed seed, the device sampler off): the

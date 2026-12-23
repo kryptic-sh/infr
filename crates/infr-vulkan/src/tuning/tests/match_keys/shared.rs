@@ -146,7 +146,7 @@ fn rows_off_drops_the_driver_rows_and_says_so() {
         text.contains("rows: off") && text.contains("int8 cooperative-matrix"),
         "{text}"
     );
-    assert!(r.report.list(None).contains("INFR_TUNE_NO_ROWS"));
+    assert!(r.report.list(None).contains("INFR_TUNE_ROWS"));
 }
 
 /// Slice 1 of `B-TUNABLE-KERNEL-SHAPES`: all 13 newly exposed kernel-shape parameters resolve to

@@ -598,8 +598,8 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("store_f16_dyn"),
     unprofiled("attn_kv_dyn"),
     unprofiled("attn_partial_dyn"),
-    // A/B escape for the hd=256/512 attn_partial fast paths (INFR_NO_ATTN_HD=1): the same three f16
-    // form-factors compiled with -DNO_HD_SPEC, so a regression on those shapes is diagnosable
+    // A/B escape for the hd=256/512 attn_partial fast paths (INFR_ATTN_HD_SPEC=0): the same three
+    // f16 form-factors compiled with -DNO_HD_SPEC, so a regression on those shapes is diagnosable
     // against the general per-key loops.
     unprofiled("attn_partial_nohd"),
     unprofiled("attn_partial_dyn_nohd"),

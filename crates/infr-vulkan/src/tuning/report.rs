@@ -60,7 +60,7 @@ pub struct TuningReport {
 }
 
 /// What switching the table's rows off means, for `show` and `list`.
-pub const ROWS_OFF_NOTE: &str = "the built-in table's rows are off (`kernels.vulkan.tuning.rows = false` / `INFR_TUNE_NO_ROWS`): every value is its generic default. On AMD's proprietary driver that also turns off the int8 cooperative-matrix K-quant prefill GEMM and the compute-unit-scaled split-K window those rows enable, so prefill takes the f16 coopmat GEMM (about a third slower pp512 on the RX 7900 XTX). On an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG) under Mesa ANV it puts the prefill GEMMs back on one int8 code per activation, which fails gemma-3's tolerance rows there.";
+pub const ROWS_OFF_NOTE: &str = "the built-in table's rows are off (`kernels.vulkan.tuning.rows = false` / `INFR_TUNE_ROWS=0`): every value is its generic default. On AMD's proprietary driver that also turns off the int8 cooperative-matrix K-quant prefill GEMM and the compute-unit-scaled split-K window those rows enable, so prefill takes the f16 coopmat GEMM (about a third slower pp512 on the RX 7900 XTX). On an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG) under Mesa ANV it puts the prefill GEMMs back on one int8 code per activation, which fails gemma-3's tolerance rows there.";
 
 impl TuningReport {
     pub(crate) fn new(
@@ -257,7 +257,7 @@ impl TuningReport {
              came from.\n\
              kind: host = a dispatch threshold or count, variant = picks a kernel build, pin = a \
              subgroup width, fixed = equals a shader literal (reported, not settable).\n\
-             `kernels.vulkan.tuning.rows = false` (`INFR_TUNE_NO_ROWS`) drops the built-in table's \
+             `kernels.vulkan.tuning.rows = false` (`INFR_TUNE_ROWS=0`) drops the built-in table's \
              rows and leaves the generic defaults; on AMD's proprietary driver that turns off the \
              int8 cooperative-matrix prefill GEMM and the CU-scaled split-K window (slower \
              prefill).\n\n",

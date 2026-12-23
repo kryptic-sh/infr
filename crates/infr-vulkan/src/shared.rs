@@ -133,7 +133,7 @@ pub(crate) struct VulkanShared {
     /// pipeline creation after the first-ever launch reuses cached driver binaries. Null when
     /// creation failed (caching is then simply off — Vulkan accepts a null cache everywhere).
     pub(crate) pipeline_cache: vk::PipelineCache,
-    /// Disk persistence for `pipeline_cache`; `None` = INFR_NO_PIPELINE_CACHE or no cache dir.
+    /// Disk persistence for `pipeline_cache`; `None` = INFR_PIPELINE_CACHE=0 or no cache dir.
     pub(crate) pcache: Option<crate::pcache::PcachePersist>,
     /// Active weight-load progress bar (see [`VulkanBackend::weight_progress`]). Every
     /// `BufferUsage::Weights` allocation advances it, so no model loader can forget to tick it.

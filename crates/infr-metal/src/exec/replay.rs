@@ -76,8 +76,8 @@ pub(super) fn replay_gpu_decode_op_supported(op: &Op, g: &infr_core::graph::Grap
 /// instantiation (hd 64/128/256), and a QkNormRope must exist to name the positions buffer.
 ///
 /// `m` is the backend's [`MetalCfg`]: the Conv1dSilu/DeltaNet gates mirror their arms'
-/// `cfg.deltanet` (`INFR_METAL_NODELTA`) and the MoeFfn gate mirrors `cfg.moe`
-/// (`INFR_METAL_NOMOE`) — each key is read BOTH ways with one meaning.
+/// `cfg.deltanet` (`INFR_METAL_DELTANET`) and the MoeFfn gate mirrors `cfg.moe`
+/// (`INFR_METAL_MOE`) — each key is read BOTH ways with one meaning.
 pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: &MetalCfg) -> bool {
     use infr_core::graph::TensorKind;
     // The graph's own opt-out (DiffusionGemma), which the Vulkan adapter honours too.

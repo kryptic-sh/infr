@@ -525,7 +525,7 @@ fn overridden_settings_are_the_ones_the_edit_wrote_over() {
     let mut user = EngineConfig::default();
     user.device.ubatch = Some(77);
     kv_types(&mut user, "f16", "q4_0");
-    user.kernels.vulkan.no_replay = true;
+    user.kernels.vulkan.replay = false;
     assert_eq!(over("gpu", &user), []);
     assert_eq!(
         over("gpu-ub32", &user),
@@ -535,7 +535,7 @@ fn overridden_settings_are_the_ones_the_edit_wrote_over() {
             SMALL_UBATCH.to_string()
         )]
     );
-    // The static run sets `no_replay` to what the user already has.
+    // The static run sets `replay` to what the user already has.
     assert_eq!(over("gpu-float-static", &user), []);
     // Both halves of the KV pair the user gave are replaced by the q8 pair.
     let kv = over("gpu-kv-q8-float", &user);

@@ -11,8 +11,8 @@
 #   2. ./infr.toml
 #   3. $XDG_CONFIG_HOME/infr/config.toml, else ~/.config/infr/config.toml
 #
-# The file speaks the POSITIVE field names: `gemm_warp = false`, never
-# `no_gemm_warp`. The `INFR_NO_*` spellings exist only in the environment.
+# The file speaks the POSITIVE field names: `gemm_warp = false`, which
+# `INFR_GEMM_WARP=0` also does.
 #
 # Every ACTIVE line below is set to its shipped DEFAULT, so this file as-is
 # changes nothing. Commented lines show the grammar for knobs whose default is
@@ -78,8 +78,8 @@ ubatch_parallel = 256
 # Never stop at EOS. Bench pins this on for its own runs.
 ignore_eos = false
 
-# Suppress the model's `<think>` block where the template supports one.
-no_think = false
+# Let the model think (`<think>`) where its template supports it.
+think = true
 
 # ── kv cache ─────────────────────────────────────────────────────────────────
 
@@ -93,7 +93,7 @@ no_think = false
 # Prefix-cache slots (`infr serve` reuses a matching prefix across requests).
 slots = 4
 
-# The sliding-window ring cache (INFR_NO_KV_RING inverted).
+# The sliding-window ring cache (INFR_KV_RING).
 ring = true
 
 # Decode attention decodes a Q4_0/Q4_1/Q5_0/Q5_1 KV cache in the shader, a block
@@ -165,7 +165,7 @@ push_desc = true
 pipeline_cache_disk = true
 gpu_pos = true
 fuse_add = true
-no_replay = false # sanctioned negative: true DISABLES the decode replay tape
+replay = true # false records no decode replay tape
 # MiB of device memory kept allocated for the per-forward activation buffers, so a
 # forward does not open and destroy memory blocks every time; 0 turns it off.
 act_recycle_mb = 64
@@ -693,7 +693,7 @@ wide_dispatch = false
 chat = false
 moe_counts = false
 poison_uninit = false # fill fresh buffers with a poison pattern
-no_barrier = false
+barrier = true # false records no barriers, to see what depends on them
 full_barrier = false
 
 # ── hub ──────────────────────────────────────────────────────────────────────

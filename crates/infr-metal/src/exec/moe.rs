@@ -158,7 +158,7 @@ impl MetalBackend {
         // GEMV -> on-device top-k -> expert-BATCHED GEMV stages picking their weight
         // slices from the device expert table, weighted sum via a final reduce. Seven
         // dispatches, no expert bytes or activations on the host. Falls back to the host
-        // path below for other dtypes (INFR_METAL_NOMOE forces it); see `moe_ffn_on_device`.
+        // path below for other dtypes (INFR_METAL_MOE=0 forces it); see `moe_ffn_on_device`.
         if moe_ffn_on_device(op, g, self.metal()) {
             return self.moe_ffn_device(g, bindings, r, &args);
         }

@@ -488,8 +488,8 @@ pub(crate) fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'sta
     }
 }
 
-/// `INFR_NO_ATTN_HD=1` (`kernels.vulkan.no_attn_hd_spec`) — select the `-DNO_HD_SPEC` attn_partial
-/// variants (general loops only).
+/// `INFR_ATTN_HD_SPEC=0` (`kernels.vulkan.attn_hd_spec = false`) — select the `-DNO_HD_SPEC`
+/// attn_partial variants (general loops only).
 ///
 /// Takes the knob as a BORROWED config: it used to be a `std::env::var` here, deliberately
 /// un-memoized because a `OnceLock` latched whatever the first attention record saw and made the
@@ -497,7 +497,7 @@ pub(crate) fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'sta
 /// the memo question and the `getenv`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_hd_spec_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
-    vk.no_attn_hd_spec
+    !vk.attn_hd_spec
 }
 
 /// The rows-batched split-K pass-1 build taking `gqa_heads` query heads of one kv head per
@@ -702,8 +702,9 @@ pub(crate) struct DecodeGqa {
 
 /// (kernel name, SPIR-V) for the mainline-INLINE split-K decode partial pass (`attn_partial`,
 /// `-DKMAINLINE -DVMAINLINE -DFMT_* -DKV_BDA`) of the low-bit block quant `dt`. `nohd` selects the
-/// `-DNO_HD_SPEC` A/B twin (INFR_NO_ATTN_HD). Covers the formats with a coalesced inline vec4 decoder
-/// (q4_0/q4_1/q5_0/q5_1); iq4_nl (codebook gather) + other prepass dtypes keep the dequant→f16 path.
+/// `-DNO_HD_SPEC` A/B twin (INFR_ATTN_HD_SPEC=0). Covers the formats with a coalesced inline vec4
+/// decoder (q4_0/q4_1/q5_0/q5_1); iq4_nl (codebook gather) + other prepass dtypes keep the
+/// dequant→f16 path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_partial_ml_kernel(
     dt: infr_core::DType,

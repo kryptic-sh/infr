@@ -56,12 +56,12 @@ use super::{
 /// rejected rows just get overwritten by the next round's suffix prefill"). qwen35's gated-
 /// DeltaNet layers can't rewind that way (an append-only recurrent summary, not a per-position
 /// cache — `docs/models/qwen35.md`), so the loop checkpoints the recurrent state instead
-/// (`spec.mtp_ckpt`, on by default; `INFR_NO_MTP_CKPT` turns it off). `mtp_snapshot_delta` copies
+/// (`spec.mtp_ckpt`, on by default; `INFR_MTP_CKPT=0` turns it off). `mtp_snapshot_delta` copies
 /// the DeltaNet state at each clean committed boundary (after the prime and after every
 /// fully-accepted cycle), and `mtp_restore_delta` rolls back to it after a partial-accept cycle, so
 /// the next verify re-prefills only the committed suffix since that boundary. The boundary only
 /// advances on a full accept, so that suffix could grow without limit at a low accept rate;
-/// the re-prime pass (`spec.mtp_reprime`, off with `INFR_NO_MTP_REPRIME`) bounds it by
+/// the re-prime pass (`spec.mtp_reprime`, off with `INFR_MTP_REPRIME=0`) bounds it by
 /// re-prefilling the suffix
 /// as its own pass once the next verify would exceed `MTP_REPRIME_MAX_M` rows. Only with the
 /// checkpoint off does the `c.has_unrewindable_state()` branch of

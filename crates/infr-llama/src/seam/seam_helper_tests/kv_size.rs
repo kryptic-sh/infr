@@ -927,8 +927,8 @@ fn kv_refuse_rung_fires_only_when_the_guard_must_refuse() {
     // Overflow off, or the spill would let the sizes through and the assertion could not fail.
     let mut unguarded = EngineConfig::default();
     unguarded.kv.overflow = false;
-    unguarded.kernels.vulkan.no_vram_guard = true;
-    call(&sizes, Some(1), &unguarded).expect("INFR_NO_VRAM_GUARD must not refuse");
+    unguarded.kernels.vulkan.vram_guard = false;
+    call(&sizes, Some(1), &unguarded).expect("INFR_VRAM_GUARD=0 must not refuse");
 }
 
 /// A backend's KV row alignment pads every layer's capacity up to it — the global layers and

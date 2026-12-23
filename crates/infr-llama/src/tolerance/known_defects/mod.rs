@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 pub struct RunEnv {
     /// Whether the backend exposed live 16×16×16 f16 cooperative-matrix kernels
     /// (`Capabilities::f16_coopmat`: `false` on non-coopmat GPUs, forced wave64, and
-    /// `INFR_NO_COOPMAT`).
+    /// `INFR_COOPMAT=0`).
     pub has_f16_coopmat: bool,
     /// Whether the backend's resolved `gemm.float_coopmat` tuning value was on: F16 and BF16
     /// prefill GEMMs run on the cooperative matrices where the device has them. Read from the

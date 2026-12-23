@@ -77,7 +77,7 @@ fn default_config_matches_documented_defaults() {
     assert_eq!(d.kv.slots, 4);
     assert!(d.kv.ring);
 
-    // The mmv tier is ON by default — `INFR_NO_MMV` is presence-INV.
+    // The mmv tier is ON by default.
     assert!(d.kernels.vulkan.mmv);
     assert!(!d.kernels.vulkan.mmv_decode);
     // cpu, serve.
@@ -131,7 +131,7 @@ fn cli_overrides_env() {
 #[test]
 fn absent_layer_does_not_clobber() {
     let cfg = Config::load_from_layers(&[
-        env_layer(&[("INFR_SUBMIT_DISPATCHES", "4"), ("INFR_NO_GEMM_WARP", "1")]),
+        env_layer(&[("INFR_SUBMIT_DISPATCHES", "4"), ("INFR_GEMM_WARP", "0")]),
         // The file mentions ONLY [kv]; it must not reset the Vulkan section.
         file_layer("[kv]\nslots = 9\n"),
     ]);
@@ -421,9 +421,9 @@ fn device_lists_reach_their_fields() {
 
 /// The `presence-inv` truth table, for EVERY inverted knob in the manifest.
 ///
-/// `INFR_NO_FOO` unset ⇒ the field is `true` (feature ON); set to `""`, `"0"` or `"1"` ⇒ the field
-/// is `false` (feature OFF). The `"0"` row is the one that catches a wrong-grammar migration:
-/// only PRESENCE matters, so `INFR_NO_GEMM_WARP=0` still turns warp GEMM off.
+/// Unset ⇒ the field is `true` (feature ON); set to `""`, `"0"` or `"1"` ⇒ the field is
+/// `false` (feature OFF): only PRESENCE matters, so `INFR_TP_HOST=0` still stages through the
+/// host.
 #[test]
 fn presence_inverted_knobs_have_the_right_polarity() {
     let defaults = Config::default();
@@ -454,13 +454,14 @@ fn presence_inverted_knobs_have_the_right_polarity() {
 
 /// The `budget::flag_from` truth table, for EVERY `Grammar::Flag` knob in the manifest.
 ///
-/// Unset leaves the field at `false`; `""` and `"0"` explicitly set it to `false` (so they can
-/// turn off a flag enabled by a config file), while `"1"` and `"yes"` set it to `true`. This
-/// catches any `Grammar::Flag` entry wired through `presence()` instead of `flag()`.
+/// Unset leaves the field at its default; `""` and `"0"` explicitly set it to `false` (so they
+/// can turn off a flag enabled by a lower layer), while `"1"` and `"yes"` set it to `true`. This
+/// catches any `Grammar::Flag` entry wired through `presence()` instead of `flag()`, and any
+/// default that moved.
 #[test]
 fn flag_knobs_have_the_right_polarity() {
-    /// Config paths of `Grammar::Flag` keys whose default is on.
-    const DEFAULT_ON_FLAGS: &[&str] = &["kv.overflow"];
+    /// Config paths of `Grammar::Flag` keys whose default is off. Every other one is on.
+    const DEFAULT_OFF_FLAGS: &[&str] = &["paging.dram_bypass", "serve.prefix_cache_per_key"];
 
     let defaults = Config::default();
     let mut checked = 0;
@@ -468,11 +469,10 @@ fn flag_knobs_have_the_right_polarity() {
         if key.grammar != Grammar::Flag {
             continue;
         }
-        // The flags that default on, so `""` and `"0"` are what turn them off.
-        let unset = if DEFAULT_ON_FLAGS.contains(&key.path) {
-            "true"
-        } else {
+        let unset = if DEFAULT_OFF_FLAGS.contains(&key.path) {
             "false"
+        } else {
+            "true"
         };
         assert_eq!(
             defaults.get_path(key.path).as_deref(),
@@ -508,7 +508,7 @@ fn flag_knobs_have_the_right_polarity() {
     assert!(checked > 0, "the sweep must have visited some keys");
 }
 
-/// The three grammars that are NOT plain presence, spelled out because getting any of them wrong
+/// Grammars that are NOT plain presence, spelled out because getting any of them wrong
 /// is invisible to the goldens.
 #[test]
 fn non_presence_grammars_are_preserved() {
@@ -516,19 +516,6 @@ fn non_presence_grammars_are_preserved() {
     for (value, want) in [("", false), ("0", false), ("1", true), ("yes", true)] {
         let cfg = Config::load_from_layers(&[env_layer(&[("INFR_KV_OVERFLOW", value)])]);
         assert_eq!(cfg.kv.overflow, want, "INFR_KV_OVERFLOW={value:?}");
-    }
-    // Set AND != "0".
-    for (value, want) in [("", true), ("0", false), ("1", true)] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_NO_THINK", value)])]);
-        assert_eq!(cfg.sampling.no_think, want, "INFR_NO_THINK={value:?}");
-    }
-    // …and its inverted twin.
-    for (value, want) in [("", false), ("0", true), ("1", false)] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_CPU_NO_SPINPOOL", value)])]);
-        assert_eq!(
-            cfg.kernels.cpu.spinpool, want,
-            "INFR_CPU_NO_SPINPOOL={value:?}"
-        );
     }
     // `INFR_MTP=true` does nothing today — only "1" enables it.
     assert!(
@@ -926,7 +913,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_DSV4_GGUF_DIR",
         "INFR_DSV4_MOE_BENCH",
         "INFR_L4_N",
-        "INFR_L4_NOBOS",
+        "INFR_L4_BOS",
         "INFR_L4_PROMPT",
         "INFR_LLAMA_DEBUG",
         "INFR_LLAMA_DUMP",
@@ -942,7 +929,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TOL_SUBMIT",
         "INFR_TOL_UBATCH",
         "INFR_TOL_HEAD",
-        "INFR_TOL_NO_REPLAY",
+        "INFR_TOL_REPLAY",
         "INFR_TOL_ROWS",
         "INFR_TOL_SPLIT",
         "INFR_TOL_DEPTH",
@@ -1337,7 +1324,7 @@ fn dotted_path_setter_rejects_unknown_paths() {
 
     // …and env NAMES are deliberately not accepted: they are not 1:1 with fields.
     assert_eq!(
-        p.set_path("INFR_NO_GEMM_WARP", "1"),
+        p.set_path("INFR_GEMM_WARP", "0"),
         Err(SetPathError::Unknown)
     );
 }
@@ -1387,8 +1374,13 @@ fn file_set_diagnostics_are_announced() {
     let line = super::announce_file_diagnostics(&layer, Path::new("/etc/infr/config.toml"))
         .expect("a file that enables diagnostics must announce it");
     assert!(line.contains("/etc/infr/config.toml"), "{line}");
-    assert!(line.contains("prof.ops"), "{line}");
-    assert!(line.contains("debug.poison_uninit"), "{line}");
+    assert!(line.contains("prof.ops = true"), "{line}");
+    assert!(line.contains("debug.poison_uninit = true"), "{line}");
+
+    let off = file_layer("[debug]\nbarrier = false\n");
+    let line = super::announce_file_diagnostics(&off, Path::new("infr.toml"))
+        .expect("a file that turns the barriers off must say so");
+    assert!(line.ends_with("debug.barrier = false"), "{line}");
 
     // A file that touches nothing diagnostic says nothing.
     let quiet = file_layer("[kv]\nslots = 2\n");
@@ -1542,7 +1534,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_KV_OVERFLOW",
         "INFR_KV_OVERFLOW_RESERVE_MB",
         "INFR_KV_OVERFLOW_VRAM_MB",
-        "INFR_NO_FUSE_ADD",
+        "INFR_FUSE_ADD",
         "INFR_PAGER_RING",
     ];
 
@@ -1551,7 +1543,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// variable, so it is not in `KEYS`.)
     const S3: &[&str] = &[
         "INFR_CPU_MAX_TIER",
-        "INFR_CPU_NO_SPINPOOL",
+        "INFR_CPU_SPINPOOL",
         "INFR_CPU_OP_HASH",
         "INFR_CPU_PREFILL_ROWS",
         "INFR_CPU_PREFILL_SPAN",
@@ -1570,8 +1562,8 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// (`Sampler::from_cfg`), but `infr-cli`'s model-recommendation bridge
     /// (`set_default_sampling_env` + the DG bench arm) still reads `INFR_TEMP`/`INFR_TOP_K`/
     /// `INFR_TOP_P`/`INFR_SEED`/`INFR_IGNORE_EOS`/`INFR_MAX_NEW` from the environment until S8
-    /// deletes it, and `INFR_NO_THINK` is `infr-chat`'s until S7. Likewise `prof.prof`
-    /// (`infr-vulkan`'s recorder still reads it) and `kernels.vulkan.{delta_strided, no_replay,
+    /// deletes it, and `INFR_THINK` is `infr-chat`'s until S7. Likewise `prof.prof`
+    /// (`infr-vulkan`'s recorder still reads it) and `kernels.vulkan.{delta_strided, replay,
     /// gpu_pos}` (two-crate knobs — the llama half moved, S5b takes the Vulkan half).
     const S4: &[&str] = &[
         "INFR_CACHE",
@@ -1584,17 +1576,17 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_KV_TYPE_K",
         "INFR_KV_TYPE_V",
         "INFR_MTP",
-        "INFR_NO_GATED_RMSNORM",
-        "INFR_NO_GPU_ARGMAX",
-        "INFR_NO_GPU_DRAFT_PROB",
-        "INFR_NO_GPU_EMBED",
-        "INFR_NO_GPU_MTP_ACCEPT",
-        "INFR_NO_GPU_SAMPLE",
-        "INFR_NO_KV_RING",
-        "INFR_NO_MTP_CKPT",
-        "INFR_NO_MTP_DRAFT_CHAIN",
-        "INFR_NO_MTP_REPRIME",
-        "INFR_NO_QKV_FUSE",
+        "INFR_GATED_RMSNORM",
+        "INFR_GPU_ARGMAX",
+        "INFR_GPU_DRAFT_PROB",
+        "INFR_GPU_EMBED",
+        "INFR_GPU_MTP_ACCEPT",
+        "INFR_GPU_SAMPLE",
+        "INFR_KV_RING",
+        "INFR_MTP_CKPT",
+        "INFR_MTP_DRAFT_CHAIN",
+        "INFR_MTP_REPRIME",
+        "INFR_QKV_FUSE",
         "INFR_PIPELINE",
         "INFR_PIPELINE_HOST",
         "INFR_SPEC_DEBUG",
@@ -1621,12 +1613,12 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_DEBUG_COOPMAT",
         "INFR_DEV",
         "INFR_FORCE_WAVE64",
-        "INFR_NO_COOPMAT",
-        "INFR_NO_F16",
-        "INFR_NO_I8DOT",
-        "INFR_NO_PIPELINE_CACHE",
-        "INFR_NO_PUSH_DESC",
-        "INFR_NO_VRAM_GUARD",
+        "INFR_COOPMAT",
+        "INFR_F16",
+        "INFR_I8_DOT",
+        "INFR_PIPELINE_CACHE",
+        "INFR_PUSH_DESC",
+        "INFR_VRAM_GUARD",
         "INFR_POISON_UNINIT",
         "INFR_SUBMIT_DISPATCHES",
         "INFR_PROF_VRAM",
@@ -1640,7 +1632,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// `kernels.vulkan.bda_chunk_{elems,bytes}` (was two `AtomicU64` cells) become two `Recorder`
     /// fields resolved at construction.
     ///
-    /// This also closes the three two-crate knobs (`delta_strided`, `no_replay`, `gpu_pos` —
+    /// This also closes the three two-crate knobs (`delta_strided`, `replay`, `gpu_pos` —
     /// the `infr-llama` halves moved in S4) and `prof.prof`, which S4 had to leave behind.
     ///
     /// NOT here, deliberately: `paging.stats` (`INFR_PAGER_STATS`) — the pager still
@@ -1653,64 +1645,64 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_DEBUG_WIDE_DISPATCH",
         "INFR_DELTA_STRIDED",
         "INFR_F8_PREPACK",
-        "INFR_FULLBARRIER",
+        "INFR_FULL_BARRIER",
         "INFR_I8_ROW_SCALE",
         "INFR_KV_INLINE",
         "INFR_MMV_DECODE",
-        "INFR_NOBARRIER",
-        "INFR_NO_ATTN_HD",
-        "INFR_NO_F32_MROW",
-        "INFR_NO_F32_V4",
-        "INFR_NO_GEMM_WARP",
-        "INFR_NO_GPU_POS",
-        "INFR_NO_MMQ_FALLBACK",
-        "INFR_NO_MMV",
-        "INFR_NO_MMV_M4",
-        "INFR_NO_MMV_O4",
-        "INFR_NO_MOE_SM_POOL",
-        "INFR_NO_MROW",
-        "INFR_NO_MROW16",
-        "INFR_NO_NC_FA",
+        "INFR_BARRIER",
+        "INFR_ATTN_HD_SPEC",
+        "INFR_F32_MROW",
+        "INFR_F32_V4",
+        "INFR_GEMM_WARP",
+        "INFR_GPU_POS",
+        "INFR_MMQ_FALLBACK",
+        "INFR_MMV",
+        "INFR_MMV_M4",
+        "INFR_MMV_O4",
+        "INFR_MOE_SM_POOL",
+        "INFR_MROW",
+        "INFR_MROW16",
+        "INFR_NC_FA",
         "INFR_PROF_OPS",
         "INFR_PROF_OP_SHAPES",
-        "INFR_SEAM_NO_REPLAY",
+        "INFR_SEAM_REPLAY",
     ];
 
     /// S6 — `infr-metal` (20). The backend is now `INFR_*`-free.
     ///
     /// Metal: `MetalBackend::new_with(cfg)`, and the executor (`exec.rs` and `exec/`) reads
-    /// `self.metal()` (a borrow of the backend's `Config`) at each selector. Fifteen of the twenty are `INFR_METAL_NO_*`
-    /// `presence-inv` kill-switches; `INFR_METAL_NODELTA`/`INFR_METAL_NOMOE` are a
+    /// `self.metal()` (a borrow of the backend's `Config`) at each selector. Most are on-by-default
+    /// kernel switches; `INFR_METAL_DELTANET`/`INFR_METAL_MOE` are a
     /// read-both-ways pair collapsed onto ONE positive field each; `INFR_METAL_PROFILE` is the
     /// three-derived-boolean literal grammar (`is_ok()` / `== "2"` / `== "3"`), NOT an int level.
     ///
     /// `INFR_PAGER_STATS` is here at last: S5a moved the Vulkan pager.
     const S6: &[&str] = &[
         "INFR_METAL_LMHEAD_MRV",
-        "INFR_METAL_NODELTA",
-        "INFR_METAL_NOMOE",
-        "INFR_METAL_NO_BF16_CMM",
-        "INFR_METAL_NO_BF16_NATIVE",
-        "INFR_METAL_NO_BF16_RT",
-        "INFR_METAL_NO_CONV1D_PAR",
-        "INFR_METAL_NO_DN_GATE_PREP",
-        "INFR_METAL_NO_DN_NORM_PREP",
-        "INFR_METAL_NO_F16_CMM",
-        "INFR_METAL_NO_F16_NATIVE",
-        "INFR_METAL_NO_F16_RT",
-        "INFR_METAL_NO_F32_CMM",
-        "INFR_METAL_NO_F32_NATIVE",
-        "INFR_METAL_NO_F32_RT",
-        "INFR_METAL_NO_KQUANT_NATIVE",
-        "INFR_METAL_NO_Q5K_RT",
-        "INFR_METAL_NO_RMSNORM_VEC4",
+        "INFR_METAL_DELTANET",
+        "INFR_METAL_MOE",
+        "INFR_METAL_BF16_CMM",
+        "INFR_METAL_BF16_NATIVE",
+        "INFR_METAL_BF16_RT",
+        "INFR_METAL_CONV1D_PAR",
+        "INFR_METAL_DN_GATE_PREP",
+        "INFR_METAL_DN_NORM_PREP",
+        "INFR_METAL_F16_CMM",
+        "INFR_METAL_F16_NATIVE",
+        "INFR_METAL_F16_RT",
+        "INFR_METAL_F32_CMM",
+        "INFR_METAL_F32_NATIVE",
+        "INFR_METAL_F32_RT",
+        "INFR_METAL_KQUANT_NATIVE",
+        "INFR_METAL_Q5K_RT",
+        "INFR_METAL_RMSNORM_VEC4",
         "INFR_PROF_METAL_DEVICE_TIME",
         "INFR_PROF_METAL_DEBUG",
         "INFR_PAGER_STATS",
     ];
 
     /// S7 — the last four crates. `device.ctx` moved to the session-backed chats (`chat/mod.rs`'s
-    /// `cfg_ctx`/`cfg_ctx_spec` + the diffusion chat's own copy); `sampling.no_think` and
+    /// `cfg_ctx`/`cfg_ctx_spec` + the diffusion chat's own copy); `sampling.think` and
     /// `debug.chat` to `infr-chat`'s renderer, which now takes the `&Config` its callers own;
     /// `prof.profile_out` is PUSHED into `infr-prof-rt` at startup (its report runs from a C
     /// `atexit` hook with nothing to borrow); `serve.*` moved onto `AppState`.
@@ -1729,7 +1721,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_CTX",
         "INFR_DEBUG_CHAT",
         "INFR_MAX_TOKENS_CAP",
-        "INFR_NO_THINK",
+        "INFR_THINK",
         "INFR_PROF_OUT",
         "INFR_REQUEST_TIMEOUT_SECS",
         "INFR_SERVE_STATS_SECS",
@@ -1769,7 +1761,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_TUNE",
         "INFR_TUNE_DISABLE",
         "INFR_TUNE_FILE",
-        "INFR_TUNE_NO_ROWS",
+        "INFR_TUNE_ROWS",
         "INFR_SERVE_ALLOWED_HOSTS",
         "INFR_SERVE_SSE_KEEPALIVE_SECS",
         "INFR_SERVE_MAX_BODY_BYTES",
@@ -1888,6 +1880,80 @@ fn assert_not_read(envs: &[(&str, &str)], sets: &[(&str, &str)]) {
             "{path}: {warnings:?}"
         );
     }
+}
+
+/// The variables and keys that stated the negative, with `INFR_FULLBARRIER`, are not read in any
+/// layer. Turns red if an alias for one reappears.
+#[test]
+fn removed_negative_switch_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_NO_COOPMAT", "1"),
+            ("INFR_NO_F16", "1"),
+            ("INFR_NO_GEMM_WARP", "1"),
+            ("INFR_NO_MMQ_FALLBACK", "1"),
+            ("INFR_NO_MMV", "1"),
+            ("INFR_NO_MMV_M4", "1"),
+            ("INFR_NO_MMV_O4", "1"),
+            ("INFR_NO_MROW", "1"),
+            ("INFR_NO_MROW16", "1"),
+            ("INFR_NO_F32_MROW", "1"),
+            ("INFR_NO_F32_V4", "1"),
+            ("INFR_NO_NC_FA", "1"),
+            ("INFR_NO_PUSH_DESC", "1"),
+            ("INFR_NO_PIPELINE_CACHE", "1"),
+            ("INFR_NO_GPU_POS", "1"),
+            ("INFR_NO_FUSE_ADD", "1"),
+            ("INFR_NO_KV_RING", "1"),
+            ("INFR_NO_QKV_FUSE", "1"),
+            ("INFR_NO_GATED_RMSNORM", "1"),
+            ("INFR_NO_MTP_CKPT", "1"),
+            ("INFR_NO_MTP_REPRIME", "1"),
+            ("INFR_NO_MTP_DRAFT_CHAIN", "1"),
+            ("INFR_NO_GPU_DRAFT_PROB", "1"),
+            ("INFR_NO_GPU_MTP_ACCEPT", "1"),
+            ("INFR_NO_GPU_ARGMAX", "1"),
+            ("INFR_NO_GPU_SAMPLE", "1"),
+            ("INFR_NO_GPU_EMBED", "1"),
+            ("INFR_NO_THINK", "1"),
+            ("INFR_NO_VRAM_GUARD", "1"),
+            ("INFR_NO_MOE_SM_POOL", "1"),
+            ("INFR_METAL_NO_F16_NATIVE", "1"),
+            ("INFR_METAL_NO_F32_NATIVE", "1"),
+            ("INFR_METAL_NO_BF16_NATIVE", "1"),
+            ("INFR_METAL_NO_F16_CMM", "1"),
+            ("INFR_METAL_NO_BF16_CMM", "1"),
+            ("INFR_METAL_NO_F32_CMM", "1"),
+            ("INFR_METAL_NO_F16_RT", "1"),
+            ("INFR_METAL_NO_BF16_RT", "1"),
+            ("INFR_METAL_NO_F32_RT", "1"),
+            ("INFR_METAL_NO_KQUANT_NATIVE", "1"),
+            ("INFR_METAL_NO_Q5K_RT", "1"),
+            ("INFR_METAL_NO_RMSNORM_VEC4", "1"),
+            ("INFR_METAL_NO_CONV1D_PAR", "1"),
+            ("INFR_METAL_NO_DN_GATE_PREP", "1"),
+            ("INFR_METAL_NO_DN_NORM_PREP", "1"),
+            ("INFR_NO_I8DOT", "1"),
+            ("INFR_NO_ATTN_HD", "1"),
+            ("INFR_METAL_NODELTA", "1"),
+            ("INFR_METAL_NOMOE", "1"),
+            ("INFR_CPU_NO_SPINPOOL", "1"),
+            ("INFR_TUNE_NO_ROWS", "1"),
+            ("INFR_SEAM_NO_REPLAY", "1"),
+            ("INFR_NOBARRIER", "1"),
+            ("INFR_TOL_NO_REPLAY", "1"),
+            ("INFR_L4_NOBOS", "1"),
+            ("INFR_FULLBARRIER", "1"),
+        ],
+        &[
+            ("sampling.no_think", "true"),
+            ("debug.no_barrier", "true"),
+            ("kernels.vulkan.no_replay", "true"),
+            ("kernels.vulkan.no_vram_guard", "true"),
+            ("kernels.vulkan.no_attn_hd_spec", "true"),
+            ("kernels.vulkan.no_moe_sm_pool", "true"),
+        ],
+    );
 }
 
 /// The removed `kernels.vulkan.dp4a_kq` and its `INFR_NO_DP4A_KQ` (never released; the tuning
@@ -2295,12 +2361,48 @@ fn a_code_pin_is_the_highest_level_and_appends() {
 /// empty.
 #[test]
 fn a_layer_without_tuning_keys_has_no_tuning_map() {
-    assert!(env_layer(&[("INFR_NO_MMV", "1")])
+    assert!(env_layer(&[("INFR_MMV", "0")])
         .kernels
         .vulkan
         .tune
         .is_none());
     assert!(env_layer(&[]).is_empty());
+}
+
+/// The switches whose key once stated the negative: each is on by default, both values arrive
+/// from the file, the variable and `--set`, and each layer can undo the one below it.
+#[test]
+fn positive_switches_take_both_values_from_every_layer() {
+    for (path, env) in [
+        ("sampling.think", "INFR_THINK"),
+        ("kernels.vulkan.attn_hd_spec", "INFR_ATTN_HD_SPEC"),
+        ("kernels.vulkan.vram_guard", "INFR_VRAM_GUARD"),
+        ("kernels.vulkan.moe_sm_pool", "INFR_MOE_SM_POOL"),
+        ("kernels.vulkan.replay", "INFR_SEAM_REPLAY"),
+        ("debug.barrier", "INFR_BARRIER"),
+    ] {
+        let got = |layers: &[PartialConfig]| Config::load_from_layers(layers).get_path(path);
+        assert_eq!(got(&[]).as_deref(), Some("true"), "{path}: default");
+        let (section, key) = path.rsplit_once('.').expect("a section and a key");
+        for (on, digit) in [(false, "0"), (true, "1")] {
+            let want = on.to_string();
+            let file = file_layer(&format!("[{section}]\n{key} = {on}\n"));
+            assert_eq!(got(&[file]), Some(want.clone()), "{path}: file {on}");
+            let other = file_layer(&format!("[{section}]\n{key} = {}\n", !on));
+            assert_eq!(
+                got(&[other.clone(), env_layer(&[(env, digit)])]),
+                Some(want.clone()),
+                "{env}={digit} over the file"
+            );
+            let (cli, warnings) = cli::parse_reporting(&ConfigOverrides {
+                sets: vec![format!("{path}={on}")],
+                ..Default::default()
+            })
+            .expect("--set");
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(got(&[other, cli]), Some(want), "--set {path}={on}");
+        }
+    }
 }
 
 /// `kernels.vulkan.tuning.*`: the file path, the rows switch and the disable list, from the file
@@ -2321,7 +2423,7 @@ fn tuning_switches_parse() {
     assert!(!cfg.kernels.vulkan.tuning.rows);
     assert_eq!(cfg.kernels.vulkan.tuning.disable, vec!["a", "b"]);
     let cfg = Config::load_from_layers(&[env_layer(&[
-        ("INFR_TUNE_NO_ROWS", ""),
+        ("INFR_TUNE_ROWS", "0"),
         ("INFR_TUNE_DISABLE", "x, y"),
         ("INFR_TUNE_FILE", "t.toml"),
     ])]);

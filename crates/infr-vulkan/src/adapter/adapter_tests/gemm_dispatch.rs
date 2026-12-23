@@ -331,7 +331,7 @@ fn coopmat_fresh_acc_switch_flips_the_coopmat_gemm_to_its_twin() {
 /// failed build, and each name must then be in the backend's built set). The names come from
 /// the generated `FRESH_ACC_STEMS`, held equal to the `_fa` stems of `BUILT_STEMS` and
 /// non-empty, so a skipped or missing twin cannot pass. Run it under `RADV_DEBUG=shaderstats`
-/// with `INFR_NO_PIPELINE_CACHE=1 MESA_SHADER_CACHE_DISABLE=true` to read each shader's
+/// with `INFR_PIPELINE_CACHE=0 MESA_SHADER_CACHE_DISABLE=true` to read each shader's
 /// VGPRs, spills and scratch.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]

@@ -373,7 +373,7 @@ impl MetalBackend {
         if let Some(w) = self.qui_cache.lock().unwrap().get(key) {
             return Ok(w.clone());
         }
-        // INFR_METAL_NO_KQUANT_NATIVE routes the non-Q4_K/Q6_K K-quants (Q5_K/Q2_K/Q3_K) back
+        // INFR_METAL_KQUANT_NATIVE=0 routes the non-Q4_K/Q6_K K-quants (Q5_K/Q2_K/Q3_K) back
         // through the factored quik path (A/B + escape hatch). Q5_K reuses Q4_K's cheap 6-bit scale
         // extraction; Q2_K is affine (per-16 4-bit scale+min) and Q3_K is signed (per-16 6-bit
         // aux-shuffled scale + hmask high bit) — all decode the raw GGUF block so the narrower

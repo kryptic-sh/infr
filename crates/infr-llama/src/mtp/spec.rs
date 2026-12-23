@@ -14,8 +14,8 @@ pub const DEFAULT_N_MAX: usize = 6;
 /// `be` + a bind closure), so this drives Vulkan, Metal, or CPU by the caller's binder.
 ///
 /// GPU-resident accept (issue #31): the runner's VERIFY branch appends a per-row `Op::Argmax`
-/// when the backend supports it (`Capabilities::argmax_rows`; A/B escape via INFR_NO_GPU_ARGMAX
-/// or INFR_NO_GPU_MTP_ACCEPT) so only m×4 id bytes cross the bus, not the m×vocab f32 logits.
+/// when the backend supports it (`Capabilities::argmax_rows`; A/B escape via INFR_GPU_ARGMAX=0
+/// or INFR_GPU_MTP_ACCEPT=0) so only m×4 id bytes cross the bus, not the m×vocab f32 logits.
 /// When the device path is off (Metal, env A/B), the runner fills `logits` instead (ids left
 /// empty) and THIS function does the exact host argmax per row — either way the caller sees the
 /// same `[m]` id vector, bit-identical (both paths argmax the same f32 logits with strict-`>`
@@ -472,7 +472,7 @@ fn draft_cycle(
     } else if head_sess.can_draft_chain() && ec.spec.mtp_draft_chain {
         // Fused single-submission chain (issue #33 follow-up — see `draft_chain`'s doc for the
         // correctness argument): replaces `n_max_round` sequential submit→wait→readback
-        // round-trips with ONE compile+execute+download. `INFR_NO_MTP_DRAFT_CHAIN=1` A/B
+        // round-trips with ONE compile+execute+download. `INFR_MTP_DRAFT_CHAIN=0` A/B
         // escape keeps the old per-step `draft()` path for comparison.
         let cand = head_sess.draft_chain(id_last, pending_h, n_past, n_max_round)?;
         Ok((cand, Vec::new()))
@@ -705,7 +705,7 @@ pub(super) fn generate_mtp_spec_core(
     let ne = cfg.n_embd;
     let n_max = DEFAULT_N_MAX;
     let time_mtp = ec.prof.stages;
-    // qwen35 DeltaNet spec-decode rollback (default ON; A/B escape via INFR_NO_MTP_CKPT): snapshot
+    // qwen35 DeltaNet spec-decode rollback (default ON; A/B escape via INFR_MTP_CKPT=0): snapshot
     // the trunk's DeltaNet recurrent state at each clean committed boundary so a partial-accept
     // cycle rolls back to it and re-prefills only the short accepted suffix, instead of qwen35's
     // default full re-prefill-from-zero on the divergent feed (its append-only recurrent state
@@ -715,7 +715,7 @@ pub(super) fn generate_mtp_spec_core(
     // speedup): restoring an exact state snapshot + re-prefilling the same committed tokens yields
     // the same recurrence as prefilling them from zero.
     let mtp_ckpt = ec.spec.mtp_ckpt;
-    // Bounded rollback window (INFR_NO_MTP_REPRIME=1 A/B escape): the snapshot above only advances
+    // Bounded rollback window (INFR_MTP_REPRIME=0 A/B escape): the snapshot above only advances
     // on FULL-accept cycles, so at low accept rates (alpha≈0.5 on repetitive/dummy prompts —
     // full-accept probability ≈ alpha^n_max ≈ 2%) the boundary stalls and each cycle's verify
     // re-prefills a suffix that GROWS by (accepted+1) per cycle: measured verify m climbing 7→36

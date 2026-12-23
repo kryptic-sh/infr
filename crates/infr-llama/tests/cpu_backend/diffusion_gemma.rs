@@ -116,7 +116,7 @@ fn gpu_seam_matches_cpu_diffusion_gemma() {
     // is enough to nudge that neighbor out of top-5 on a max-entropy last-row distribution. The
     // model itself is correct on the non-coopmat tier — `diffusion_gemma_decode_matches_oracle`
     // decodes the right "…Paris." answer there, and the DENSE gemma-4 seam tests exact-match the
-    // CPU oracle under `INFR_NO_COOPMAT=1`. So gate on the DISTRIBUTION (cosine), with top-5
+    // CPU oracle under `INFR_COOPMAT=0`. So gate on the DISTRIBUTION (cosine), with top-5
     // overlap kept only as a fast-accept: this mirrors the sibling `_denoise` check's
     // `overlap || cos > …` shape and stays well above qwen3moe's shipped 0.5 floor.
     let overlap = cpu_top[..5].iter().any(|&(id, _)| id == gpu_top[0].0)
@@ -357,7 +357,7 @@ fn gpu_seam_matches_cpu_diffusion_gemma_denoise() {
 
 /// Regression (`Graph::no_decode_replay`): a DG session's prefill+denoise must produce
 /// BIT-IDENTICAL denoise logits whether the seam runs in its default mode or under
-/// `INFR_SEAM_NO_REPLAY=1` (the forced-static path the CPU reference/goldens track).
+/// `INFR_SEAM_REPLAY=0` (the forced-static path the CPU reference/goldens track).
 ///
 /// Before the fix, the default mode sent the prefill FRONTIER token — the one token every DG
 /// prefill call feeds through the per-token decode loop — through the record-once replay tape's
@@ -375,8 +375,8 @@ fn gpu_diffusion_gemma_denoise_replay_matches_static() {
     let path = need_model!(diffusion_gemma_model(), "diffusiongemma-26B-A4B");
     need_resident_room!(path, "diffusiongemma-26B-A4B");
     // The guard now only serializes this GPU test against the others: BOTH halves of
-    // `INFR_SEAM_NO_REPLAY` (the seam's replay gate and the Vulkan adapter's
-    // `decode_eligible`) read the per-model `kernels.vulkan.no_replay`, so the mode is
+    // `INFR_SEAM_REPLAY=0` (the seam's replay gate and the Vulkan adapter's
+    // `decode_eligible`) read the per-model `kernels.vulkan.replay`, so the mode is
     // entirely a value on the config below.
     let _tlk = test_serial_lock();
     let base = model_default(&path);
@@ -388,8 +388,8 @@ fn gpu_diffusion_gemma_denoise_replay_matches_static() {
         .expect("encode");
     let canvas: Vec<u32> = vec![mask_id; canvas_len];
 
-    let run = |no_replay: bool| -> Vec<f32> {
-        let model = model_cfg(&path, |c| c.kernels.vulkan.no_replay = no_replay);
+    let run = |static_decode: bool| -> Vec<f32> {
+        let model = model_cfg(&path, |c| c.kernels.vulkan.replay = !static_decode);
         let mut sess = model
             .diffusion_gemma_vulkan_session(tokens.len() + canvas_len + 8)
             .expect("vulkan session");
@@ -422,7 +422,7 @@ fn gpu_diffusion_gemma_denoise_replay_matches_static() {
         }
     }
     println!(
-        "default vs no_replay: {ndiff}/{} elements differ, maxabs={maxabs}, \
+        "default vs static_decode: {ndiff}/{} elements differ, maxabs={maxabs}, \
          argmax flips {argmax_flips}/{canvas_len}",
         replay.len()
     );

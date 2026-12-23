@@ -29,7 +29,7 @@ pub(super) fn can_chain(cx: &DecodeCx<'_, '_>, route_ask: Option<RouteAsk>, plan
     // this needs the per-layer table resident + gathered on-device (task #28 follow-up).
     // Temperature sampling chains too (`gpu_sample`): `Op::Sample`'s `u` ring lets the SAME
     // recording replay chained — see adapter.rs `Recorder::sample_topk_chain`. The gate reads
-    // `kernels.vulkan.gpu_pos` (`INFR_NO_GPU_POS`) on every backend: without it a Vulkan recording
+    // `kernels.vulkan.gpu_pos` (`INFR_GPU_POS`) on every backend: without it a Vulkan recording
     // cannot advance its own positions and declines every chunk (`Backend::execute_chain`), so
     // not attempting one saves its uploads. Metal never reads the key, so turning it off there
     // gives up chains Metal could have run.

@@ -4,7 +4,7 @@
 //! error; `execute` and `execute_chain` must refuse it instead, and `decode_replay_ready` must say
 //! no first so a caller that asks never gets that far.
 //!
-//! `kernels.vulkan.no_replay` is the switch that makes the same single-token decode graph
+//! `kernels.vulkan.replay = false` is the switch that makes the same single-token decode graph
 //! ineligible, so the two halves differ in nothing but the adapter's decision.
 //!
 //! Run: cargo test -p infr-vulkan --test replay_only_refusal -- --ignored --nocapture
@@ -16,9 +16,9 @@ use infr_core::{AttnMask, DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 
 /// A backend on the environment's device with record-once replay allowed or forced off.
-fn backend(no_replay: bool) -> Option<VulkanBackend> {
+fn backend(static_decode: bool) -> Option<VulkanBackend> {
     let mut cfg = infr_testkit::env_config();
-    cfg.kernels.vulkan.no_replay = no_replay;
+    cfg.kernels.vulkan.replay = !static_decode;
     let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)));
     if be.is_none() {
         eprintln!("skip: no Vulkan device");
@@ -116,16 +116,13 @@ fn a_replay_only_plan_the_adapter_will_not_replay_is_refused() {
     };
     eprintln!("vulkan device: {}", be.capabilities().name);
     let (ready, executed, chained) = run(&be, true, false);
-    assert!(
-        !ready,
-        "no_replay is set, yet the plan reports it will replay"
-    );
+    assert!(!ready, "replay is off, yet the plan reports it will replay");
     let err = executed
         .expect_err("a replay-only plan ran statically")
         .to_string();
     eprintln!("execute refused as intended: {err}");
     assert!(
-        err.contains("Graph::replay_only") && err.contains("no_replay"),
+        err.contains("Graph::replay_only") && err.contains("kernels.vulkan.replay is off"),
         "the refusal must name the flag and why the plan does not replay: {err}"
     );
     let err = chained

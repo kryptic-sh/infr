@@ -107,7 +107,7 @@ impl<'a> Recorder<'a> {
         // only the hot formats are compiled — everything else stays on the 64×64 kernel.
         // Tile pick: the wide BN=256 tile when its grid fills the device, else the NARROW BN=128
         // tile (same per-thread math, 2× the workgroups) — n=1024/2048 GEMMs underfilled a 96-wg
-        // part at 5-9 TFLOPS with the wide tile. INFR_NO_GEMM_WARP forces the 64×64 tile (A/B).
+        // part at 5-9 TFLOPS with the wide tile. INFR_GEMM_WARP=0 forces the 64×64 tile (A/B).
         // Empirically the wide tile only wins once its own grid saturates (~2× device capacity).
         let use_wide = gemm_warp_use_wide_off(self.tuning(), m, n);
         // `Some(bn)` selects a warptile (BN=256 wide or BN=128 narrow) for `dtype`; `None` falls

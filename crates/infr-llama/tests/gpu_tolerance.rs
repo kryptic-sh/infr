@@ -2049,11 +2049,11 @@ fn gpu_seam_tolerance_own_routing_is_the_selection_it_runs() {
 /// greedy check demands of a generation against the per-token path. The control: a paged model is
 /// never replayed, so the paged generation made no decode recording and the resident one made its
 /// one, and a generation that silently stayed resident cannot pass for a paged one. A run whose
-/// own configuration turns the replay off (`kernels.vulkan.no_replay`) leaves the control nothing
-/// to tell the two apart by, so it is left out; the static decode is held to the replayed one by
-/// `gpu_seam_tolerance_static_decode_is_the_replayed_bits`.
-/// A card short of room pages a model on its own, so while the two paths differed a model's
-/// output moved with the device's headroom.
+/// own configuration turns the replay off (`kernels.vulkan.replay = false`) leaves the control
+/// nothing to tell the two apart by, so it is left out; the static decode is held to the replayed
+/// one by `gpu_seam_tolerance_static_decode_is_the_replayed_bits`. A card short of room pages a
+/// model on its own, so while the two paths differed a model's output moved with the device's
+/// headroom.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
@@ -2073,7 +2073,7 @@ fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
         let edit = forced::gpu_config_edit(name);
         let mut probe = (**case.model.engine_config()).clone();
         edit(&mut probe);
-        if probe.kernels.vulkan.no_replay {
+        if !probe.kernels.vulkan.replay {
             continue;
         }
         let generate = |paged: bool| {
@@ -2128,7 +2128,7 @@ fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
 }
 
 /// The decode's bits do not depend on which path ran it. On the synthetic MoE and the synthetic
-/// dense model, a forced run on the static per-token decode (`kernels.vulkan.no_replay`) gives the
+/// dense model, a forced run on the static per-token decode (`kernels.vulkan.replay` off) gives the
 /// replayed decode's logits bit for bit at every position: a decode the replay could serve takes
 /// the replay's own lowering when it runs statically. The control: the replayed run built the
 /// replay's position advance (`params_advance`) and the static run did not, so each ran its own
@@ -2149,13 +2149,13 @@ fn gpu_seam_tolerance_static_decode_is_the_replayed_bits() {
     for key in [forced::SYNTHETIC_MOE, "synthetic-f32"] {
         let case = forced::open_case(key).expect("synthetic model");
         let r = forced::forced_reference(&case.model, &case.prompts[2], forced::N_DECODE);
-        let run = |no_replay: bool| {
+        let run = |static_decode: bool| {
             forced::forced_along(
                 &case.model,
                 ForcedOn::Vulkan,
                 |c: &mut infr_llama::EngineConfig| {
                     forced::gpu_config_edit("gpu")(c);
-                    c.kernels.vulkan.no_replay = no_replay;
+                    c.kernels.vulkan.replay = !static_decode;
                 },
                 PrefillHead::All,
                 &r,

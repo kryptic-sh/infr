@@ -32,8 +32,8 @@ pub(crate) struct ForwardJob<'a, 'r> {
     /// greedy ids into this (leaving `verify`'s logits vec EMPTY, so only `m * 4` bytes cross the
     /// bus, not `m * vocab * 4`). Falls back to the full-logits download (this vec left empty,
     /// `verify` filled as before) when the backend lacks `Capabilities::argmax_rows`, when a
-    /// grammar constraint needs host logits, or under `INFR_NO_GPU_ARGMAX` /
-    /// `INFR_NO_GPU_MTP_ACCEPT`. The caller must handle both shapes (`ids.is_empty()` is the host
+    /// grammar constraint needs host logits, or under `INFR_GPU_ARGMAX=0` /
+    /// `INFR_GPU_MTP_ACCEPT=0`. The caller must handle both shapes (`ids.is_empty()` is the host
     /// path).
     pub(crate) verify_ids: Option<&'a mut Vec<u32>>,
     /// Captures the LAST prompt token's raw logits (the per-token loop's first `is_decode` row,

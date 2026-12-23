@@ -13,7 +13,7 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_partial_mrows_c256",
         &["-DSC_MAX=ATTN_MROWS_CHUNK"],
     ),
-    // A/B escape (INFR_NO_ATTN_HD=1): compile out the hd=256/512 fast paths so a regression
+    // A/B escape (INFR_ATTN_HD_SPEC=0): compile out the hd=256/512 fast paths so a regression
     // on those shapes is diagnosable against the general loops (f16 form-factors only).
     ("attn_partial", "attn_partial_nohd", &["-DNO_HD_SPEC"]),
     // Plan 27 S6: row-major small-m grid (rows * g, n_chunks, nkv) for static rows > 1
@@ -252,7 +252,7 @@ pub(super) const ATTN: &[Entry] = &[
     // B7 slice 3a — DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.enabled =
     // false` falls the whole thing back to `attn_partial`). Same kernel source in the two
     // form-factors production dispatches: the STATIC push-constant build
-    // (Recorder::attn_kv_split_impl, used under INFR_SEAM_NO_REPLAY and by small-m callers at
+    // (Recorder::attn_kv_split_impl, used under INFR_SEAM_REPLAY=0 and by small-m callers at
     // rows==1) and the record-once SELF_CHUNK replay build (attn_kv_split_dynac_impl, what real
     // decode runs). K/V are always read by device address, so there is no bound-SSBO twin — the
     // host gate requires it.
@@ -342,7 +342,7 @@ pub(super) const ATTN: &[Entry] = &[
     // Q4/Q5 decode moves ¼ the traffic vs the dequant→f16 prepass + f16-scratch read. K and V
     // always share the cache dtype, so both sides route through one FMT (-DKMAINLINE -DVMAINLINE).
     // Always -DKV_BDA (the inline decode reads by device address). `_nohd` twin for
-    // INFR_NO_ATTN_HD A/B (matches the f16 `attn_partial_nohd_bda`). Selected by
+    // INFR_ATTN_HD_SPEC=0 A/B (matches the f16 `attn_partial_nohd_bda`). Selected by
     // Recorder::attn_kv_split_impl's `kv_ml` arm; adapter/lower/attention/route.rs's
     // `decode_inline` gate.
     (

@@ -223,8 +223,8 @@ impl<'a> Recorder<'a> {
     ///
     /// One row with a vec4-wide `in_f` takes `native_gemv_f32_mo` where the tuning parameter
     /// `gemv.kq_fma` is on (devices without an accelerated int8 dot), else `native_gemv_f32_v4`.
-    /// The two escapes govern different things: `INFR_NO_F32_MROW` (`f32_mrow`) turns off the
-    /// ROW-TILED builds (several rows per workgroup, `rows > 1`), `INFR_NO_F32_V4` (`f32_v4`) the
+    /// The two escapes govern different things: `INFR_F32_MROW=0` (`f32_mrow`) turns off the
+    /// ROW-TILED builds (several rows per workgroup, `rows > 1`), `INFR_F32_V4=0` (`f32_v4`) the
     /// vec4 K stream. The one-row vec4 build has no row tiling, so only the vec4 escape reaches it.
     /// It exists because the MoE router GEMV sits on decode's critical path once per layer and
     /// launches only out_f workgroups (64 on ERNIE-4.5-21B-A3B), so it is latency-bound like the

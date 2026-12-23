@@ -322,10 +322,10 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
             cpu_text = Some(cpu_text_of(&model, &rendered, n));
         }
         for chain in [8usize, 0] {
-            let cfg = |cache: Option<u64>, no_replay: bool| {
+            let cfg = |cache: Option<u64>, static_decode: bool| {
                 model_cfg(&path, |c| {
                     c.spec.decode_chain = chain;
-                    c.kernels.vulkan.no_replay = no_replay;
+                    c.kernels.vulkan.replay = !static_decode;
                     if let Some(b) = cache {
                         c.paging.cache = Some(infr_core::SizeSpec::Bytes(b));
                     }
@@ -344,22 +344,24 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
                     (resident, "the resident run")
                 }
             };
-            for (no_replay, want_rec) in [(false, 1), (true, 0)] {
+            for (static_decode, want_rec) in [(false, 1), (true, 0)] {
                 let (text, rec, totals) =
-                    stream_session_run(&cfg(Some(cache), no_replay), &rendered, n);
+                    stream_session_run(&cfg(Some(cache), static_decode), &rendered, n);
                 let t = totals.unwrap_or_else(|| panic!("{name}: nothing streamed"));
-                println!("{name}, chain {chain}, no_replay {no_replay}: {rec} recordings, {t:?}");
+                println!(
+                    "{name}, chain {chain}, static_decode {static_decode}: {rec} recordings, {t:?}"
+                );
                 assert_eq!(
                     t.vram.evictions, 0,
                     "{name}: the cache did not hold every block"
                 );
                 assert_eq!(
                     rec, want_rec,
-                    "{name}, chain {chain}, no_replay {no_replay}: decode recordings"
+                    "{name}, chain {chain}, static_decode {static_decode}: decode recordings"
                 );
                 assert_eq!(
                     text, want,
-                    "{name}, chain {chain}, no_replay {no_replay}: diverged from {from}"
+                    "{name}, chain {chain}, static_decode {static_decode}: diverged from {from}"
                 );
             }
         }

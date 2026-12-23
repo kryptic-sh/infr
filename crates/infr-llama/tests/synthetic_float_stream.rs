@@ -415,16 +415,16 @@ fn run(model: &infr_llama::SeamModel, prompt: &str, epoch_move: Option<u64>) -> 
 }
 
 /// `load_at` at the default chunk height, with the decode chain at `chain` steps (`0` = off) and
-/// the record-once replay off when `no_replay`.
+/// the record-once replay off when `static_decode`.
 fn load_decode(
     tmp: &TempGguf,
     cache: Option<u64>,
     chain: usize,
-    no_replay: bool,
+    static_decode: bool,
 ) -> infr_llama::SeamModel {
     load(tmp, |c| {
         c.spec.decode_chain = chain;
-        c.kernels.vulkan.no_replay = no_replay;
+        c.kernels.vulkan.replay = !static_decode;
         if let Some(b) = cache {
             c.paging.cache = Some(infr_core::SizeSpec::Bytes(b));
             c.paging.dram = Some(infr_core::SizeSpec::Bytes(0));
@@ -450,13 +450,13 @@ fn synthetic_streamed_decode_replays_while_every_block_is_held() {
             let resident = run(&load_decode(&tmp, None, chain, false), &prompt, None);
             assert!(resident.totals.is_none(), "{}: streamed", what("resident"));
             assert_eq!(resident.recordings, 1, "{}", what("resident"));
-            for (cache, no_replay, recordings, case) in [
+            for (cache, static_decode, recordings, case) in [
                 (HOLDS_ALL, false, 1, "holding every block"),
                 (HOLDS_ALL, true, 0, "holding every block, replay off"),
                 (EVICTS, false, 0, "evicting"),
             ] {
                 let streamed = run(
-                    &load_decode(&tmp, Some(cache), chain, no_replay),
+                    &load_decode(&tmp, Some(cache), chain, static_decode),
                     &prompt,
                     None,
                 );

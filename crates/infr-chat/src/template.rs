@@ -388,7 +388,7 @@ impl TemplateError {
 /// there's no template or it fails to render; callers turn that into an error (there is no
 /// fallback prompt format).
 ///
-/// `cfg` supplies the two knobs this renderer reads — `sampling.no_think` (`INFR_NO_THINK`) and
+/// `cfg` supplies the two knobs this renderer reads — `sampling.think` (`INFR_THINK`) and
 /// `debug.chat` (`INFR_DEBUG_CHAT`). It is a BORROWED parameter rather than a field on a renderer
 /// struct because `infr-chat` deliberately owns no state at all (no model, no backend, no cache
 /// beyond the compiled-template memo): every entry point here is a pure function of its inputs, and
@@ -453,7 +453,7 @@ pub fn render_chat_oai(
 }
 
 /// [`render_chat_oai`] with the template's `enable_thinking` given per call instead of read from
-/// `sampling.no_think` — for a request that must not reason (serve's `response_format`, whose
+/// `sampling.think` — for a request that must not reason (serve's `response_format`, whose
 /// grammar constrains the whole reply).
 #[allow(clippy::too_many_arguments)]
 pub fn render_chat_oai_thinking(
@@ -568,14 +568,13 @@ fn render_core(
     }
 }
 
-/// The `enable_thinking` a render gets by default, from `sampling.no_think` (the renderer used to
-/// read the `INFR_NO_THINK` variable from the process environment instead).
+/// The `enable_thinking` a render gets by default, from `sampling.think` (the renderer does not
+/// read the process environment).
 ///
-/// `INFR_NO_THINK=1` turns thinking OFF and `INFR_NO_THINK=0` is a NO-OP, matching the other
-/// `INFR_NO_*` toggles — that is the `SetNotZero` env grammar the config layer parses, so the
-/// polarity lives in exactly one place and this is a plain negation.
+/// `INFR_THINK=0` turns thinking OFF; unset leaves it to the config file, on by default. The
+/// env grammar is the config layer's, so it lives in exactly one place.
 pub fn thinking_enabled(cfg: &Config) -> bool {
-    !cfg.sampling.no_think
+    cfg.sampling.think
 }
 
 /// Render a raw chat-template STRING with the full infr jinja environment (pycompat,
@@ -918,21 +917,24 @@ mod template_tests {
         assert_eq!(b, "ONLY:hi");
     }
 
-    /// `sampling.no_think` drives the template's `enable_thinking`, read off a `Config` VALUE —
+    /// `sampling.think` drives the template's `enable_thinking`, read off a `Config` VALUE —
     /// never the environment (R7). The truth table the env layer feeds this with:
     ///
-    /// | `INFR_NO_THINK` | env layer emits | `sampling.no_think` | `enable_thinking` |
-    /// | --------------- | --------------- | ------------------- | ----------------- |
-    /// | unset           | `None`          | `false`             | `true`  (thinking) |
-    /// | `"0"`           | `None`          | `false`             | `true`  (NO-OP)    |
-    /// | `""`            | `Some(true)`    | `true`              | `false` (off)      |
-    /// | `"1"`           | `Some(true)`    | `true`              | `false` (off)      |
+    /// | `INFR_THINK` | env layer emits | `sampling.think` | `enable_thinking`  |
+    /// | ------------ | --------------- | ---------------- | ------------------ |
+    /// | unset        | `None`          | `true`           | `true`  (thinking) |
+    /// | `"1"`        | `Some(true)`    | `true`           | `true`  (thinking) |
+    /// | `""`         | `Some(false)`   | `false`          | `false` (off)      |
+    /// | `"0"`        | `Some(false)`   | `false`          | `false` (off)      |
     #[test]
-    fn no_think_config_drives_enable_thinking() {
+    fn the_think_switch_drives_enable_thinking() {
         let mut cfg = Config::default();
         assert!(thinking_enabled(&cfg), "default = thinking ON");
-        cfg.sampling.no_think = true;
-        assert!(!thinking_enabled(&cfg), "sampling.no_think = thinking OFF");
+        cfg.sampling.think = false;
+        assert!(
+            !thinking_enabled(&cfg),
+            "sampling.think = false: thinking OFF"
+        );
 
         // …and the flag really reaches the template context, printed as Python prints a bool.
         const PROBE: &str = "think={{ enable_thinking }}";
@@ -947,7 +949,7 @@ mod template_tests {
             thinking_enabled(&cfg),
         )
         .unwrap();
-        cfg.sampling.no_think = true;
+        cfg.sampling.think = false;
         let off = render_template(
             PROBE,
             msgs(),

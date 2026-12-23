@@ -472,7 +472,7 @@ impl VulkanBackend {
             argmax_prob: true,
             // Fused per-head RMSNorm + SiLU gate multiply (qwen35 DeltaNet z-gate) — the
             // `rmsnorm_gate` kernel (rmsnorm.comp's -DGATE build). Collapses QkNorm→GatedAct's
-            // read-after-write barrier into one dispatch. INFR_NO_GATED_RMSNORM forces the split
+            // read-after-write barrier into one dispatch. INFR_GATED_RMSNORM=0 forces the split
             // form for A/B.
             gated_rmsnorm: true,
             // Every KV write/read kernel maps position -> row modulo the cache's row capacity

@@ -94,7 +94,7 @@ struct DecodeReplay {
     /// (initialized to `[pos0-1, pos0]` at record time) — the adapter never touches it again.
     params: Box<dyn Buffer>,
     /// The recording starts with the device-side params increment; `execute` skips the host
-    /// `read_pos0` + params upload. INFR_NO_GPU_POS=1 at record time forces the old host path.
+    /// `read_pos0` + params upload. INFR_GPU_POS=0 at record time forces the old host path.
     self_advancing: bool,
     /// Chained-decode id ring (64 × u32, host-visible): the recording's trailing `id_log`
     /// dispatch writes `ring[pos & 63] = sampled id` each iteration; `execute_chain` reads the
@@ -150,7 +150,7 @@ pub(crate) fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan
     exl3_linear::check_rotated(graph)?;
     exl3_linear::provision_scratch(be_, graph)?;
     // Eligibility (record-once replay vs per-execute static recording) is a pure function of the
-    // graph shape and the backend's `kernels.vulkan.no_replay`, so decide it here, once. `execute`
+    // graph shape and the backend's `kernels.vulkan.replay`, so decide it here, once. `execute`
     // builds the replay lazily on first run.
     Ok(VkDecodePlan::boxed(be_, graph))
 }
@@ -269,9 +269,7 @@ enum DecodeRefusal {
 impl std::fmt::Display for DecodeRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {
-            Self::NoReplayKnob => {
-                f.write_str("kernels.vulkan.no_replay (INFR_SEAM_NO_REPLAY) is set")
-            }
+            Self::NoReplayKnob => f.write_str("kernels.vulkan.replay is off (INFR_SEAM_REPLAY=0)"),
             Self::GraphOptOut => f.write_str("the graph opted out (Graph::no_decode_replay)"),
             Self::StandaloneF16WriteKv { op } => {
                 write!(
@@ -315,18 +313,17 @@ impl std::fmt::Display for DecodeRefusal {
 /// Why [`decode_eligible`] refuses `graph`, or `None` when it replays.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn decode_refusal(be_: &VulkanBackend, graph: &Graph) -> Option<DecodeRefusal> {
-    // `kernels.vulkan.no_replay` (`INFR_SEAM_NO_REPLAY`) forces the static per-execute path
-    // (INFR_PROF_OPS timestamps work there; the replay path can't report them). ONE field read
-    // `is_ok()` here and `!no_replay` in the llama runner — both halves now come off the same
-    // `Config`.
-    if be_.cfg().kernels.vulkan.no_replay {
+    // `kernels.vulkan.replay = false` (`INFR_SEAM_REPLAY=0`) forces the static per-execute path
+    // (INFR_PROF_OPS timestamps work there; the replay path can't report them). The llama
+    // runner reads the same field.
+    if !be_.cfg().kernels.vulkan.replay {
         return Some(DecodeRefusal::NoReplayKnob);
     }
     graph_decode_refusal(graph)
 }
 
 /// Why `graph` itself could not replay, whatever the configuration says: [`decode_refusal`] less
-/// the `no_replay` knob. `None` for a single-token decode the replay lowering serves, which
+/// `replay = false`. `None` for a single-token decode the replay lowering serves, which
 /// `execute_static` then lowers the same way when it runs one.
 fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
     // Producer opt-out (see `Graph::no_decode_replay`): the replay tape's `_dyn` kernels are only
@@ -678,7 +675,7 @@ fn linear_add_weight_ok_no_f16(dt: infr_core::DType) -> bool {
 static LINEAR_ADD_WEIGHT_OK_NO_F16: fn(infr_core::DType) -> bool = linear_add_weight_ok_no_f16;
 
 /// This adapter's [`FusionCfg`](infr_core::fusion::FusionCfg): the `Linear→Add` residual fusion
-/// (`INFR_NO_FUSE_ADD` hatch) and the `Rope/QkNormRope→WriteKv` KV-write fusion. The adapter
+/// (`INFR_FUSE_ADD=0` hatch) and the `Rope/QkNormRope→WriteKv` KV-write fusion. The adapter
 /// hands it to `plan_fusions`, which returns the fused op indices and the absorbed ops to skip.
 fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
     infr_core::fusion::FusionCfg {
@@ -688,8 +685,8 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
             } else {
                 &LINEAR_ADD_WEIGHT_OK_NO_F16
             },
-            // `INFR_NO_FUSE_ADD` (config `kernels.vulkan.fuse_add`, positive polarity): PRESENCE
-            // of the env key — including `INFR_NO_FUSE_ADD=0` — turns the fold off.
+            // `INFR_FUSE_ADD` (config `kernels.vulkan.fuse_add`): off, the fold is
+            // off.
             enabled: be_.cfg().kernels.vulkan.fuse_add,
         }),
         kv_write: true,

@@ -60,8 +60,6 @@ impl MetalBackend {
         // Decode (few rows): the WIDE kernel — 8 simdgroups per row; the 32-lane form
         // is latency-bound on dim/32 serial loads (~20 us/launch at dim 1152). Prefill
         // keeps one simdgroup per row (the rows themselves fill the GPU).
-        // `var(..).is_err()` (not `var_os(..).is_none()`) to match every other
-        // INFR_METAL_NO_* kill-switch in this file — one spelling for one meaning.
         // Fetch each wide candidate PSO once and reuse it for the dispatch (the cap read
         // and the launch shared two lookups before). `.ok().filter(cap)` reproduces the
         // old `get(..).map(cap>=256).unwrap_or(false)` — a get error or a sub-cap pipeline

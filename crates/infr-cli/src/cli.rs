@@ -141,7 +141,7 @@ impl DeviceOpts {
 
 /// The shared SAMPLING flags for `run`/`serve` — the sibling of [`DeviceOpts`]. Same front-end
 /// pattern: every field is a `sampling.*` config knob (`INFR_TEMP`/`INFR_TOP_K`/`INFR_TOP_P`/
-/// `INFR_SEED`/`INFR_MAX_NEW`/`INFR_NO_THINK`) that the decode loop resolves, so
+/// `INFR_SEED`/`INFR_MAX_NEW`/`INFR_THINK`) that the decode loop resolves, so
 /// [`overrides`](SamplingOpts::overrides) fills the CLI config layer instead of writing the envs.
 ///
 /// NOT on `bench`: bench pins greedy so its numbers are deterministic, so exposing sampling there
@@ -175,11 +175,11 @@ pub(super) struct SamplingOpts {
     /// `-n` is taken by bench's `--n-gen` and serve's `--parallel`.)
     #[arg(long = "max-new", value_name = "N")]
     max_new: Option<usize>,
-    /// Force reasoning OFF for models that emit `<think>` (config `sampling.no_think` /
-    /// INFR_NO_THINK=1). Thinking is on by default where the template supports it.
+    /// Force reasoning OFF for models that emit `<think>` (config `sampling.think = false` /
+    /// INFR_THINK=0). Thinking is on by default where the template supports it.
     #[arg(long = "no-think", conflicts_with = "think")]
     no_think: bool,
-    /// Force reasoning ON, overriding an inherited INFR_NO_THINK (`sampling.no_think = false`).
+    /// Force reasoning ON, overriding an inherited INFR_THINK=0 (`sampling.think = true`).
     #[arg(long)]
     think: bool,
 }
@@ -204,13 +204,12 @@ impl SamplingOpts {
         if let Some(m) = self.max_new {
             layer.sampling.max_new = Some(m);
         }
-        // `--no-think`/`--think` are mutually exclusive (clap `conflicts_with`); each maps to the
-        // existing INFR_NO_THINK grammar (`=1` off, `=0`/unset on — see infr-chat template.rs),
-        // which the bridge re-publishes verbatim.
+        // `--no-think`/`--think` are mutually exclusive (clap `conflicts_with`); each sets
+        // `sampling.think`.
         if self.no_think {
-            layer.sampling.no_think = Some(true);
+            layer.sampling.think = Some(false);
         } else if self.think {
-            layer.sampling.no_think = Some(false);
+            layer.sampling.think = Some(true);
         }
     }
 }

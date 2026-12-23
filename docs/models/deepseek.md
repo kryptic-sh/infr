@@ -698,7 +698,7 @@ shown to go red before being trusted.
 #### Coverage gaps, stated plainly
 
 - The f32-activation row (`docs/perf/playbook.md`, "The activation-route
-  ladder") also drops coopmat from the ATTENTION kernels (`INFR_NO_COOPMAT`
+  ladder") also drops coopmat from the ATTENTION kernels (`INFR_COOPMAT=0`
   disables the device feature wholesale), so it is not a pure
   activation-precision A/B. Its pp512 matching the earlier `exact_linear_acts`
   measurement to within a point is what makes it trustworthy as one anyway.

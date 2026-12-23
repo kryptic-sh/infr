@@ -4366,26 +4366,6 @@ the staged build is chosen and its pipeline would fail to create. Gate the flash
 path on the tile it will take fitting, the staged builds on their own need, or
 shrink the slab for the 32-row tile.
 
-### B-MX550-BENCH-FAULTS — two Vulkan bench tests fault the MX550 (2026-12-24)
-
-**Tag:** vulkan · nvidia · tests
-
-`kq_fma_mrow_bw` and `moe_expert_row_tile_bench_real_skew` (`infr-vulkan`,
-ignored) lose the device on the MX550 under Linux, driver 620.85.02. They do it
-on `f9f6138c` too, so the refactor did not cause it. Test runs on this card
-leave out `test(_bw)` and `test(bench)`, so the other bench tests are not run
-there either.
-
-- **Evidence.** Each fails in a submit of one dispatch, with a memory fault in
-  the kernel log and not a timeout: `native_mrow_q4k` with Xid 13 "Out Of Range
-  Address", `native_gemm_mmq_q6k_xp32w` with Xid 13 "Misaligned Address".
-- **Not known.** Whether the test hands the kernel a buffer that is too short or
-  misaligned, or the kernel reads outside a correct one, which a model run could
-  then do as well.
-- **What it takes.** The shape at which each one faults, then the addresses it
-  uses against the buffer sizes. The fix goes into the test or the kernel, and
-  the two filters go away.
-
 ### B-MX550-SLOW-MODE — the MX550 drops into a slow mode under sustained prefill, default config included (2026-12-01)
 
 **Kind:** device or driver behaviour on the NVIDIA MX550 (TU117, proprietary

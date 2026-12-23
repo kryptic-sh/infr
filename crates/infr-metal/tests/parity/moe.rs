@@ -3,9 +3,8 @@
 use super::quant_synth::{synth_q4k, synth_q6k};
 use super::*;
 
-#[test]
-#[ignore = "requires a Metal GPU"]
-fn moe_ffn_parity() {
+// F32 experts take the host path.
+fn moe_f32_test(act: infr_core::graph::Activation) {
     let (ne, n_expert, n_used, nff) = (64usize, 8usize, 2usize, 128usize);
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![ne], DType::F32));
@@ -29,7 +28,7 @@ fn moe_ffn_parity() {
         n_used: n_used as u32,
         n_ff_exp: nff as u32,
         scale: 1.0,
-        act: infr_core::graph::Activation::Silu,
+        act,
         gating: infr_core::graph::MoeGating::Softmax,
         norm_w: true,
         weight_before: false,
@@ -50,10 +49,27 @@ fn moe_ffn_parity() {
     assert_parity(&g, &bound, dst, ne, 1e-3);
 }
 
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_parity() {
+    moe_f32_test(infr_core::graph::Activation::Silu);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_relu_squared_parity() {
+    moe_f32_test(infr_core::graph::Activation::ReluSquared);
+}
+
 // Quantized experts route to the DEVICE MoE path (router GEMV + on-device top-k + expert-table
 // GEMVs); the f32 test above keeps the host fallback covered. CPU is the oracle here (its MoE
 // matvec dequants the same bytes and dots in f32 — no Q8 activation quantization).
-fn moe_quant_test(dtype: DType, synth: fn(usize, u32) -> Vec<u8>, seed: u32) {
+fn moe_quant_test(
+    act: infr_core::graph::Activation,
+    dtype: DType,
+    synth: fn(usize, u32) -> Vec<u8>,
+    seed: u32,
+) {
     let (ne, n_expert, n_used, nff) = (256usize, 8usize, 3usize, 256usize);
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![ne], DType::F32));
@@ -77,7 +93,7 @@ fn moe_quant_test(dtype: DType, synth: fn(usize, u32) -> Vec<u8>, seed: u32) {
         n_used: n_used as u32,
         n_ff_exp: nff as u32,
         scale: 1.0,
-        act: infr_core::graph::Activation::Silu,
+        act,
         gating: infr_core::graph::MoeGating::Softmax,
         norm_w: true,
         weight_before: false,
@@ -103,13 +119,30 @@ fn moe_quant_test(dtype: DType, synth: fn(usize, u32) -> Vec<u8>, seed: u32) {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn moe_ffn_q4k_device_parity() {
-    moe_quant_test(DType::Q4K, synth_q4k, 80);
+    moe_quant_test(
+        infr_core::graph::Activation::Silu,
+        DType::Q4K,
+        synth_q4k,
+        80,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_relu_squared_device_parity() {
+    let act = infr_core::graph::Activation::ReluSquared;
+    moe_quant_test(act, DType::Q4K, synth_q4k, 80);
 }
 
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn moe_ffn_q6k_device_parity() {
-    moe_quant_test(DType::Q6K, synth_q6k, 90);
+    moe_quant_test(
+        infr_core::graph::Activation::Silu,
+        DType::Q6K,
+        synth_q6k,
+        90,
+    );
 }
 
 // Softmax gating with a router bias (ERNIE 4.5 MoE's router): the bias is added to the softmax
@@ -218,9 +251,8 @@ fn moe_ffn_softmax_bias_device_parity() {
 
 // Batched rows through the device MoE path (rows spanning two 256-row chunks): every row routes
 // independently; parity vs the CPU reference's per-row loop.
-#[test]
-#[ignore = "requires a Metal GPU"]
-fn moe_ffn_batched_rows_parity() {
+fn moe_batched_rows_test(act: infr_core::graph::Activation) {
+    use infr_core::graph::Activation;
     let (rows, ne, n_expert, n_used, nff) = (300usize, 256usize, 8usize, 3usize, 256usize);
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
@@ -244,7 +276,7 @@ fn moe_ffn_batched_rows_parity() {
         n_used: n_used as u32,
         n_ff_exp: nff as u32,
         scale: 1.0,
-        act: infr_core::graph::Activation::Silu,
+        act,
         gating: infr_core::graph::MoeGating::Softmax,
         norm_w: true,
         weight_before: false,
@@ -310,7 +342,12 @@ fn moe_ffn_batched_rows_parity() {
             let act: Vec<f32> = (0..nff)
                 .map(|i| {
                     let g = gate[i];
-                    (g / (1.0 + (-g).exp())) * up[i]
+                    let gated = match act {
+                        Activation::Silu => g / (1.0 + (-g).exp()),
+                        Activation::ReluSquared => g.max(0.0) * g.max(0.0),
+                        other => panic!("no reference here for {other:?}"),
+                    };
+                    gated * up[i]
                 })
                 .collect();
             let a16 = r16(&act);
@@ -329,6 +366,18 @@ fn moe_ffn_batched_rows_parity() {
         rows * ne,
     );
     assert_close(&reference, &mtl, 5e-3, "moe batched grouped");
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_batched_rows_parity() {
+    moe_batched_rows_test(infr_core::graph::Activation::Silu);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_batched_rows_relu_squared_parity() {
+    moe_batched_rows_test(infr_core::graph::Activation::ReluSquared);
 }
 
 /// `Op::MoeFfn` with V4's hash routing (pre-gathered `[rows, n_used]` expert ids) and the routed-
@@ -392,4 +441,58 @@ fn moe_ffn_hash_routing_parity() {
         (down, f32_bytes(&rand_f32(n_expert * ne * nff, 924))),
     ];
     assert_parity(&g, &bound, dst, rows * ne, 1e-3);
+}
+
+/// A clamp beside squared ReLU is refused by `Op::MoeFfn` too, before either path is taken.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_relu_squared_with_a_clamp_is_refused() {
+    let (ne, n_expert, nff) = (64usize, 4usize, 64usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::F32));
+    let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::F32));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: 2,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::ReluSquared,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: infr_core::graph::swiglu_clamp(1.0),
+        expert_ids: None,
+    });
+    let zeros = |n: usize| f32_bytes(&vec![0.0; n]);
+    refused(
+        &MetalBackend::new().expect("metal backend"),
+        &g,
+        &[
+            (x, zeros(ne)),
+            (router, zeros(n_expert * ne)),
+            (gate, zeros(n_expert * nff * ne)),
+            (up, zeros(n_expert * nff * ne)),
+            (down, zeros(n_expert * ne * nff)),
+        ],
+        dst,
+        "metal Op::MoeFfn: swiglu_clamp is defined for",
+    );
 }

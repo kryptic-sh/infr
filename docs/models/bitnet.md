@@ -22,7 +22,8 @@ pinned earlier, has `LLM_FFN_RELU_SQR`. Its current pin, isHuangXin/llama.cpp at
 `390c3077`, runs this architecture with `LLM_FFN_SILU`. Every other architecture
 infr runs agrees with llama.cpp `d8c5a344f` on the FFN activation, except
 `diffusion-gemma`, which has no file there and is not checked. Vulkan has no
-routed-expert arm for squared ReLU, since neither model has experts.
+routed-expert arm for squared ReLU, since neither model has experts. Metal's
+expert paths compute it.
 
 `bitnet-b1.58` is held to a reference by the `cpu_bitnet_*` tests. Plain
 `bitnet` and `TQ2_0` have no real-model test.
@@ -43,17 +44,22 @@ computes.
 
 ## Agreement
 
-`ggml-model-i2_s.gguf` on the CPU, last-position logits over the whole
-vocabulary. With squared ReLU, against transformers without the input rounding.
-Neither side rounds the inputs here, so this is infr's own difference. What
-makes it up (the `f16` weights' scale, the KV format, the order of sums) has not
-been separated.
+`ggml-model-i2_s.gguf` on the CPU (13th Gen Intel Core i7-1355U), last-position
+logits over the whole vocabulary. With squared ReLU, against transformers
+without the input rounding. Neither side rounds the inputs here, so this is
+infr's own difference. What makes it up (the `f16` weights' scale, the KV
+format, the order of sums) has not been separated.
 
 | Prompt tokens | Cosine    | Largest logit difference |
 | ------------- | --------- | ------------------------ |
 | 6             | 0.9999973 | 0.039                    |
 | 64            | 0.9999612 | 0.069                    |
 | 512           | 0.9999980 | 0.058                    |
+
+The table covers the whole vocabulary. The `cpu_bitnet_*` test compares only the
+ids stored in the fixture, where the cosines are 0.9999978, 0.9999708 and
+0.9999980 and the largest differences 0.029, 0.067 and 0.046 at 6, 64 and 512
+tokens, the same on a Ryzen 5 7600.
 
 Against the published model. These figures are infr's own difference above plus
 the 8-bit input rounding infr does not do:
@@ -77,6 +83,20 @@ logits over the whole vocabulary. The top token agrees at all three lengths.
 | 6             | 0.9999999983 | 0.0011                   |
 | 64            | 0.9999999495 | 0.0032                   |
 | 512           | 0.9999999955 | 0.0026                   |
+
+On an RX 9060 XT (RADV, Mesa 26.3.1), against that machine's CPU:
+
+| Prompt tokens | Cosine       | Largest logit difference |
+| ------------- | ------------ | ------------------------ |
+| 6             | 0.9999999977 | 0.0012                   |
+| 64            | 0.9999999776 | 0.0023                   |
+| 512           | 0.9999999934 | 0.0030                   |
+
+### Metal
+
+`infr-metal` computes squared ReLU in its gated kernels and on its expert paths,
+and refuses a clamp beside it. Its parity tests run it on synthetic tensors. No
+real-model run on Metal was made.
 
 ## What a user of the Microsoft GGUF sees
 

@@ -199,21 +199,13 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::GatedAct` here");
         };
-        if swiglu_clamp.is_some() && matches!(act, infr_core::graph::Activation::Sigmoid) {
-            return Err(Error::Unsupported(
-                "metal backend: Op::GatedAct swiglu_clamp needs a gated SiLU/GELU".into(),
-            ));
-        }
+        policy::check_gated_clamp("GatedAct", act, swiglu_clamp).map_err(Error::Unsupported)?;
         let (rows, nff) = (rows as usize, nff as usize);
         let bg = self.ensure_device(r, gate)?;
         let bu = self.ensure_device(r, up)?;
         let bd = self.dev_dst(r, dst, rows * nff)?;
         let pso = self.pipelines.get("gatedact_f32")?;
-        let act_code: u32 = match act {
-            infr_core::graph::Activation::Silu => 0,
-            infr_core::graph::Activation::Sigmoid => 2,
-            infr_core::graph::Activation::Gelu => 1,
-        };
+        let act_code = policy::gated_act_code(act);
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nff as u32).to_ne_bytes());
         p.extend_from_slice(&act_code.to_ne_bytes());
@@ -250,20 +242,13 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::GatedActFused` here");
         };
-        if swiglu_clamp.is_some() && matches!(act, infr_core::graph::Activation::Sigmoid) {
-            return Err(Error::Unsupported(
-                "metal backend: Op::GatedActFused swiglu_clamp needs a gated SiLU/GELU".into(),
-            ));
-        }
+        policy::check_gated_clamp("GatedActFused", act, swiglu_clamp)
+            .map_err(Error::Unsupported)?;
         let (rows, nff) = (rows as usize, nff as usize);
         let bg = self.ensure_device(r, gu)?;
         let bd = self.dev_dst(r, dst, rows * nff)?;
         let pso = self.pipelines.get("gatedactfused_f32")?;
-        let act_code: u32 = match act {
-            infr_core::graph::Activation::Silu => 0,
-            infr_core::graph::Activation::Gelu => 1,
-            infr_core::graph::Activation::Sigmoid => 2,
-        };
+        let act_code = policy::gated_act_code(act);
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nff as u32).to_ne_bytes());
         p.extend_from_slice(&act_code.to_ne_bytes());

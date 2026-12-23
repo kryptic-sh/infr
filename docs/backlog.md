@@ -2080,20 +2080,14 @@ pending".
   upstream (architectures, GGUF metadata keys, tokenizer or chat-template
   handling, sampling) and support each one, or record here why not.
 
-### B-BITNET-B158-ACTIVATION — Metal has no squared ReLU for `bitnet-b1.58` (2026-12-24)
+### B-BITNET-REAL-MODEL — BitNet paths no real model has run (2026-12-24)
 
-**Tag:** bitnet · metal · correctness
+**Tag:** bitnet · testing
 
-CPU and Vulkan run it (`docs/models/bitnet.md`). `infr-metal` does not compile
-with `Activation::ReluSquared`: four matches lack the arm, two in `exec/misc.rs`
-(`gated_act`, `gated_act_fused`) and two in `exec/moe.rs` (`act_fn` and the
-`act_code` of the expert path).
-
-- **What it takes.** Those arms, or a refusal by name; in
-  `shaders/rope_ffn.metal`, `gated_act` takes every code but 0 and 2 as GELU, so
-  a new code needs its own branch; and the clamp refusals in `exec/misc.rs` name
-  Sigmoid only.
-- **Also open.** Plain `bitnet` and `TQ2_0` have no real-model test.
+- Plain `bitnet` and `TQ2_0` have no real-model test.
+- `bitnet-b1.58` was never run as a real model on Metal (no Mac here). Its
+  squared ReLU there has only `infr-metal`'s parity tests on synthetic tensors,
+  and no run of those on a Mac is recorded yet.
 
 ### B-BITNET-INPUT-ROUNDING — BitNet's linear inputs are not rounded to 8 bits (2026-12-24)
 
@@ -2105,10 +2099,9 @@ token, scaled by that token's largest absolute value (`ActQuant` in
 transformers' `integrations/bitnet.py`), because it was trained that way. infr
 uses float inputs.
 
-- **Evidence.** With the right activation (B-BITNET-B158-ACTIVATION), against
-  the published reference at 6, 64 and 512 tokens: cosine 0.99514, 0.93350 and
-  0.99981, largest logit differences 0.90, 1.47 and 0.56. The top token agrees
-  in all three.
+- **Evidence.** With squared ReLU, against the published reference at 6, 64 and
+  512 tokens: cosine 0.99514, 0.93350 and 0.99981, largest logit differences
+  0.90, 1.47 and 0.56. The top token agrees in all three.
 - **What it takes.** The rounding before each BitNet linear on CPU, Vulkan and
   Metal, measured for speed as well.
 

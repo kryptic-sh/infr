@@ -217,3 +217,53 @@ fn a_float_linear_takes_no_tiled_kernel_its_switch_or_dtype_rules_out() {
         float_shapes::FloatShapes::default()
     );
 }
+
+/// A code with no arm in the shader's `gated_act` yields NaN there, and two activations on one
+/// code would run one of them as the other.
+#[test]
+fn every_activation_has_its_own_arm_in_the_gated_shader() {
+    use infr_core::graph::Activation;
+    let library = include_str!("../shaders/rope_ffn.metal");
+    let all = [
+        Activation::Silu,
+        Activation::Gelu,
+        Activation::Sigmoid,
+        Activation::ReluSquared,
+    ];
+    // A new activation does not compile here until it has an arm: add it to `all` with one.
+    for act in all {
+        match act {
+            Activation::Silu | Activation::Gelu | Activation::Sigmoid | Activation::ReluSquared => {
+            }
+        }
+    }
+    let mut codes = std::collections::BTreeSet::new();
+    for act in all {
+        let code = policy::gated_act_code(act);
+        assert!(codes.insert(code), "{act:?} shares code {code}");
+        assert!(
+            library.contains(&format!("if (act == {code}u)")),
+            "{act:?} (code {code}) has no arm in rope_ffn.metal"
+        );
+    }
+}
+
+#[test]
+fn a_clamp_is_refused_on_a_sigmoid_or_squared_relu_gate_only() {
+    use infr_core::graph::Activation;
+    for act in [Activation::Sigmoid, Activation::ReluSquared] {
+        let why = policy::check_gated_clamp("GatedAct", act, Some(1.0)).unwrap_err();
+        assert!(
+            why.contains("metal Op::GatedAct: swiglu_clamp is defined for"),
+            "{why}"
+        );
+        assert!(why.contains(&format!("got {act:?}")), "{why}");
+        assert_eq!(policy::check_gated_clamp("GatedAct", act, None), Ok(()));
+    }
+    for act in [Activation::Silu, Activation::Gelu] {
+        assert_eq!(
+            policy::check_gated_clamp("GatedAct", act, Some(1.0)),
+            Ok(())
+        );
+    }
+}

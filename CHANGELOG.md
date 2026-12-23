@@ -609,10 +609,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   product is `m` by `n` zeros.
 - **Microsoft's BitNet (`bitnet-b1.58`) gave wrong answers.** Its feed-forward
   layers ran with SiLU; they now use the squared ReLU the model was trained
-  with, on the CPU and Vulkan. infr still differs from the published model in
-  not rounding the input of each ternary layer to 8 bits. With Microsoft's own
-  GGUF, `infr run` and `/v1/chat/completions` still answer beside the question,
-  because of the file's chat template (`docs/models/bitnet.md`).
+  with, on the CPU, Vulkan and Metal. infr still differs from the published
+  model in not rounding the input of each ternary layer to 8 bits. With
+  Microsoft's own GGUF, `infr run` and `/v1/chat/completions` still answer
+  beside the question, because of the file's chat template
+  (`docs/models/bitnet.md`).
 - **`infr pull` names a bad shard index once.** A refused
   `model.safetensors.index.json` was reported as its path followed by its file
   name again.

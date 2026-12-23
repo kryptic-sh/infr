@@ -375,6 +375,34 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
     Err(why.into())
 }
 
+/// The code `gated_act` in `shaders/rope_ffn.metal` switches on to pick `act`'s arm.
+pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
+    use infr_core::graph::Activation;
+    match act {
+        Activation::Silu => 0,
+        Activation::Gelu => 1,
+        Activation::Sigmoid => 2,
+        Activation::ReluSquared => 3,
+    }
+}
+
+/// Refuses a SwiGLU clamp on an activation that defines none, as the CPU backend does. `op` names
+/// the op in the message.
+pub fn check_gated_clamp(
+    op: &str,
+    act: infr_core::graph::Activation,
+    swiglu_clamp: Option<f32>,
+) -> Result<(), String> {
+    use infr_core::graph::Activation;
+    if swiglu_clamp.is_some() && matches!(act, Activation::Sigmoid | Activation::ReluSquared) {
+        return Err(format!(
+            "metal Op::{op}: swiglu_clamp is defined for the gated SiLU/GELU forms only \
+             (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// The identity of one `MetalBackend`, which every buffer it allocates carries. A backend answers
 /// for its own buffers only, so it refuses any other's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

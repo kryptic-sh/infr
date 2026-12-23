@@ -829,7 +829,7 @@ pub enum Op {
         /// identity, so a gate above the limit and a gate below zero both move. Only
         /// [`Activation::Silu`] and [`Activation::Gelu`] carry it (the two the reference's gated
         /// arms use); a clamped [`Activation::Sigmoid`] or [`Activation::ReluSquared`] has no
-        /// caller, and the CPU and Vulkan backends refuse both.
+        /// caller, and every backend refuses both.
         /// `None` for every existing arch, so no current model's numerics move.
         swiglu_clamp: Option<f32>,
     },

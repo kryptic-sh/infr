@@ -147,6 +147,31 @@ fn run_multi(
         .collect()
 }
 
+/// Run `g`, whose output `out` holds one f32 per element, and assert that `be` refuses it with
+/// an error containing `want`.
+fn refused(be: &dyn Backend, g: &Graph, bound: &[(TensorId, Vec<u8>)], out: TensorId, want: &str) {
+    let mut bufs: Vec<(TensorId, Box<dyn Buffer>)> = Vec::new();
+    for (id, bytes) in bound {
+        let b = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+        be.upload(b.as_ref(), bytes).unwrap();
+        bufs.push((*id, b));
+    }
+    let ob = be
+        .alloc(g.desc(out).numel() * 4, BufferUsage::Activations)
+        .unwrap();
+    bufs.push((out, ob));
+    let mut binds = Bindings::new();
+    for (id, b) in &bufs {
+        binds.bind(*id, b.as_ref());
+    }
+    let plan = be.compile(g).unwrap();
+    let err = be
+        .execute(plan.as_ref(), &binds)
+        .expect_err("the graph must be refused")
+        .to_string();
+    assert!(err.contains(want), "{err}");
+}
+
 fn assert_close(cpu: &[f32], mtl: &[f32], tol: f32, what: &str) {
     assert_eq!(cpu.len(), mtl.len(), "{what}: length");
     for (i, (c, m)) in cpu.iter().zip(mtl.iter()).enumerate() {

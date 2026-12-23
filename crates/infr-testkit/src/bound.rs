@@ -83,16 +83,42 @@ impl Score {
         self.rms_ratio / self.rms_floor.max(RMS_FLOOR_EPSILON)
     }
 
+    /// How far the worst output is past its bound, as a failure message words it. The ratio is
+    /// infinite for a NaN or an infinity, and for any error where the bound is zero.
+    pub fn worst_output(&self) -> String {
+        if self.worst_ratio.is_infinite() {
+            return format!(
+                "output {} is not finite, or differs where its bound allows no difference",
+                self.worst_index
+            );
+        }
+        format!(
+            "output {} is {:.3}x its bound",
+            self.worst_index, self.worst_ratio
+        )
+    }
+
+    /// The worst output's ratio to its bound, as a report words it.
+    pub fn worst_in_bound(&self) -> String {
+        if self.worst_ratio.is_infinite() {
+            return format!(
+                "no finite ratio to the bound at output {}",
+                self.worst_index
+            );
+        }
+        format!(
+            "worst {:.4} of the bound at output {}",
+            self.worst_ratio, self.worst_index
+        )
+    }
+
     /// Both checks, or the first that fails.
     pub fn verdict(&self) -> Result<(), String> {
         if self.n == 0 {
             return Err("no output was scored".into());
         }
         if self.worst_ratio > 1.0 {
-            return Err(format!(
-                "output {} is {:.3}x its bound ({self})",
-                self.worst_index, self.worst_ratio
-            ));
+            return Err(format!("{} ({self})", self.worst_output()));
         }
         if self.rms_ratio > self.rms_limit() {
             return Err(format!(
@@ -106,11 +132,14 @@ impl Score {
 
 impl fmt::Display for Score {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let worst = self.worst_in_bound();
+        // An output that is not finite leaves no RMS or mean to print.
+        if !self.rms_ratio.is_finite() {
+            return write!(f, "{worst}, RMS not finite, over {} outputs", self.n);
+        }
         write!(
             f,
-            "worst {:.4} of the bound at output {}, RMS {:.4} ({:.2}x floor {:.4}) and mean {:+.4} of u·Σ|t|, over {} outputs",
-            self.worst_ratio,
-            self.worst_index,
+            "{worst}, RMS {:.4} ({:.2}x floor {:.4}) and mean {:+.4} of u·Σ|t|, over {} outputs",
             self.rms_ratio,
             self.rms_over_floor(),
             self.rms_floor,
@@ -222,6 +251,27 @@ mod tests {
         let want: Vec<f64> = (0..n).map(|i| 1.0 + i as f64).collect();
         let got = want.iter().map(|&w| w as f32).collect();
         (got, want, vec![MAG; n])
+    }
+
+    /// An output that is not finite, and any error where the bound is zero, has an infinite
+    /// ratio: it fails, and the message says why instead of printing the ratio.
+    #[test]
+    fn an_infinite_ratio_is_worded_without_a_number() {
+        for (got, bound) in [(1.0, 0.0), (f32::INFINITY, 1.0), (f32::NAN, 1.0)] {
+            let s = score_each(&[got], &[0.0], &[bound], &[bound], &[0.0]);
+            let why = s.verdict().expect_err("an infinite ratio");
+            assert!(
+                why.contains("is not finite, or differs where its bound allows no difference"),
+                "{got} within {bound}: {why}"
+            );
+            assert!(
+                why.contains("no finite ratio"),
+                "{got} within {bound}: {why}"
+            );
+            for number in ["infx", "inf of", "RMS inf", "NaN"] {
+                assert!(!why.contains(number), "{got} within {bound}: {why}");
+            }
+        }
     }
 
     #[test]

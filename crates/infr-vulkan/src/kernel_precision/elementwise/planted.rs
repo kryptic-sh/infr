@@ -172,7 +172,8 @@ fn a_planted_wrong_softcap_and_activation_exceed_the_bound() {
 }
 
 /// SiLU in place of squared ReLU (BitNet b1.58 run as `bitnet`) is the real SiLU kernel scored
-/// against squared ReLU's reference; the squared-ReLU kernel passes against the same one.
+/// against squared ReLU's reference; the squared-ReLU kernel passes against the same one. Both
+/// the separate and the fused gate/up form.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_silu_for_squared_relu_exceeds_the_bound() {
@@ -182,13 +183,27 @@ fn a_planted_silu_for_squared_relu_exceeds_the_bound() {
     };
     let (gate, up) = act_inputs(0x2e1);
     let want = act_reference(Activation::ReluSquared, None, &gate, &up);
-    let got = run_act(&be, ActKind::Silu, &gate, &up);
-    let (caught, rms) = judged("relu2_mul", &got, &want, None);
-    let err = verdict(&caught, rms).expect_err("SiLU must exceed squared ReLU's bound");
-    say!("planted SiLU for squared ReLU on {}: {err}", device_of(&be));
-    let got = run_act(&be, ActKind::ReluSquared, &gate, &up);
-    let (clean, rms) = judged("relu2_mul", &got, &want, None);
-    verdict(&clean, rms).unwrap_or_else(|why| panic!("the squared-ReLU kernel: {why}"));
+    let run = |kind: ActKind| {
+        let (got, grids) = crate::recorder::capture_test_grids(|| run_act(&be, kind, &gate, &up));
+        let stem = kind.stems()[0];
+        assert!(grids.iter().all(|(k, _)| *k == stem), "{grids:?}");
+        assert!(!grids.is_empty(), "{stem} did not run");
+        got
+    };
+    for (planted, real) in [
+        (ActKind::Silu, ActKind::ReluSquared),
+        (ActKind::SiluFused, ActKind::ReluSquaredFused),
+    ] {
+        let stem = real.stems()[0];
+        let (caught, rms) = judged(stem, &run(planted), &want, None);
+        let err = verdict(&caught, rms).expect_err("SiLU must exceed squared ReLU's bound");
+        say!(
+            "planted SiLU for squared ReLU ({stem}) on {}: {err}",
+            device_of(&be)
+        );
+        let (clean, rms) = judged(stem, &run(real), &want, None);
+        verdict(&clean, rms).unwrap_or_else(|why| panic!("{stem}: {why}"));
+    }
 }
 
 /// The tie rule has teeth: on the rows whose maximum is planted three times, a reference that

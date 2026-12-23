@@ -11,6 +11,10 @@ fn act_fn(act: infr_core::graph::Activation, g: f32) -> f32 {
         // gelu_pytorch_tanh: 0.5 g (1 + tanh(√(2/π)·(g + 0.044715 g³)))
         Activation::Gelu => math::gelu_tanh(g),
         Activation::Sigmoid => math::sigmoid(g),
+        Activation::ReluSquared => {
+            let r = g.max(0.0);
+            r * r
+        }
     }
 }
 
@@ -106,6 +110,8 @@ impl MetalBackend {
         // run on the Vulkan or CPU backend. The `exp_probs_b` selection bias is added to the
         // softmax probabilities on both paths (ERNIE 4.5 MoE's router).
         policy::check_moe_routing(op).map_err(Error::Unsupported)?;
+        // Both paths compute every activation, but clamp only the forms that define a clamp.
+        policy::check_gated_clamp("MoeFfn", act, swiglu_clamp).map_err(Error::Unsupported)?;
         let (ne, n_expert, n_used, nffx) = (
             ne as usize,
             n_expert as usize,
@@ -187,11 +193,7 @@ impl MetalBackend {
         let up_t = self.scratch_buf(cap * n_used * nffx, 3)?;
         let act_t = self.scratch_buf(cap * n_used * nffx, 4)?;
         let ydown = self.scratch_buf(cap * n_used * ne, 5)?;
-        let act_code: u32 = match act {
-            infr_core::graph::Activation::Silu => 0,
-            infr_core::graph::Activation::Gelu => 1,
-            infr_core::graph::Activation::Sigmoid => 2,
-        };
+        let act_code = policy::gated_act_code(act);
         // Expert-grouped GEMM for prefill-width rows (the llama.cpp mul_mm_id
         // shape): group the chunk's (token, slot) pairs by expert on-device, then
         // run the cooperative-GEMM tile per expert over its token group — MMA

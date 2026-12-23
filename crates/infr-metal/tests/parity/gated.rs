@@ -41,15 +41,20 @@ fn gatedact_gelu_parity() {
     gated_test(infr_core::graph::Activation::Gelu, 0, 52);
 }
 
+/// The gates are spread around zero, so both sides of the ReLU run.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn gatedact_relu_squared_parity() {
+    gated_test(infr_core::graph::Activation::ReluSquared, 0, 56);
+}
+
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn gatedact_upoff_parity() {
     gated_test(infr_core::graph::Activation::Silu, 128, 54);
 }
 
-#[test]
-#[ignore = "requires a Metal GPU"]
-fn gatedactfused_parity() {
+fn gated_fused_test(act: infr_core::graph::Activation, seed: u64) {
     let (rows, nff) = (3usize, 256usize);
     let mut g = Graph::new();
     let gu = g.input(TensorDesc::new(vec![rows, 2 * nff], DType::F32));
@@ -59,11 +64,79 @@ fn gatedactfused_parity() {
         dst,
         rows: rows as u32,
         nff: nff as u32,
-        act: infr_core::graph::Activation::Silu,
+        act,
         swiglu_clamp: None,
     });
-    let bound = vec![(gu, f32_bytes(&rand_f32(rows * 2 * nff, 270)))];
+    let bound = vec![(gu, f32_bytes(&rand_f32(rows * 2 * nff, seed)))];
     assert_parity(&g, &bound, dst, rows * nff, 1e-5);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn gatedactfused_parity() {
+    gated_fused_test(infr_core::graph::Activation::Silu, 270);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn gatedactfused_relu_squared_parity() {
+    gated_fused_test(infr_core::graph::Activation::ReluSquared, 271);
+}
+
+/// No clamped squared-ReLU form exists, so a `swiglu_clamp` beside it is refused by name, on the
+/// separate and the fused gate/up form.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn gated_relu_squared_with_a_clamp_is_refused() {
+    let be = MetalBackend::new().expect("metal backend");
+    let (rows, nff) = (2usize, 32usize);
+    let act = infr_core::graph::Activation::ReluSquared;
+    let swiglu_clamp = infr_core::graph::swiglu_clamp(1.0);
+
+    let mut separate = Graph::new();
+    let gate = separate.input(TensorDesc::new(vec![rows, nff], DType::F32));
+    let up = separate.input(TensorDesc::new(vec![rows, nff], DType::F32));
+    let dst = separate.output(TensorDesc::new(vec![rows, nff], DType::F32));
+    separate.push(Op::GatedAct {
+        gate,
+        up,
+        dst,
+        rows: rows as u32,
+        nff: nff as u32,
+        act,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp,
+    });
+    let zeros = f32_bytes(&vec![0.0; rows * nff]);
+    refused(
+        &be,
+        &separate,
+        &[(gate, zeros.clone()), (up, zeros.clone())],
+        dst,
+        "metal Op::GatedAct: swiglu_clamp is defined for",
+    );
+
+    let mut fused = Graph::new();
+    let gu = fused.input(TensorDesc::new(vec![rows, 2 * nff], DType::F32));
+    let dst = fused.output(TensorDesc::new(vec![rows, nff], DType::F32));
+    fused.push(Op::GatedActFused {
+        gu,
+        dst,
+        rows: rows as u32,
+        nff: nff as u32,
+        act,
+        swiglu_clamp,
+    });
+    refused(
+        &be,
+        &fused,
+        &[(gu, f32_bytes(&vec![0.0; rows * 2 * nff]))],
+        dst,
+        "metal Op::GatedActFused: swiglu_clamp is defined for",
+    );
 }
 
 // ── DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE ──────────────────────────────

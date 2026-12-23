@@ -365,10 +365,7 @@ pub(super) fn verdict(s: &Score, rms: bool) -> Result<(), String> {
         return Err("no output was scored".into());
     }
     if s.worst_ratio > 1.0 {
-        return Err(format!(
-            "output {} is {:.3}x its bound",
-            s.worst_index, s.worst_ratio
-        ));
+        return Err(s.worst_output());
     }
     Ok(())
 }
@@ -378,10 +375,7 @@ pub(super) fn shown(s: &Score, rms: bool) -> String {
     if rms {
         s.to_string()
     } else {
-        format!(
-            "worst {:.4} of the bound at output {}, over {} outputs (bound only)",
-            s.worst_ratio, s.worst_index, s.n
-        )
+        format!("{}, over {} outputs (bound only)", s.worst_in_bound(), s.n)
     }
 }
 

@@ -132,12 +132,20 @@ kernel void qknormrope_wide_f32(device const float* x   [[buffer(0)]],
     }
 }
 
-// ---- Gated FFN activation: dst[r,i] = act(gate[r,i]) * up[r, i + up_off]. act: 0=SiLU,1=GELU,2=Sigmoid
+// ---- Gated FFN activation: dst[r,i] = act(gate[r,i]) * up[r, i + up_off]. `act` is the code
+// `policy::gated_act_code` gives.
 inline float gated_act(uint act, float g) {
     if (act == 0u) return g / (1.0f + exp(-g));                       // SiLU
+    if (act == 1u)                                                    // GELU (gelu_pytorch_tanh)
+        return 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g)));
     if (act == 2u) return 1.0f / (1.0f + exp(-g));                    // Sigmoid
-    // GELU (gelu_pytorch_tanh)
-    return 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g)));
+    if (act == 3u) {                                                  // squared ReLU
+        float r = max(g, 0.0f);
+        return r * r;
+    }
+    // A code with no arm here cannot be refused from a kernel: NaN shows in the output, where
+    // any activation's value would pass for an answer.
+    return NAN;
 }
 // DeepSeek V4's per-layer SwiGLU clamp: y = act(min(g, limit)) * clamp(u, -limit, limit). The gate
 // bound is ONE-SIDED and applied BEFORE the activation (V4 clamps pre-SiLU where every other arch

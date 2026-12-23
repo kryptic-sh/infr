@@ -167,7 +167,7 @@ fn header() {
 /// One table row for `t`. A recorded trace is first checked against its recording, and the
 /// simulator's model of today's policy against the real pager, before anything is reported.
 fn report(t: &PoolTrace, overhead: f64) {
-    let stats = trace::replay(t).unwrap_or_else(|d| panic!("{}: replay diverged: {d}", t.label));
+    let stats = trace::replay(t).unwrap_or_else(|d| panic!("{}: replay failed: {d}", t.label));
     let cur = simulate(t.n_slots, &t.calls, &mut Recency::default());
     assert_eq!(
         (cur.hits, cur.misses, cur.evictions),
@@ -356,7 +356,7 @@ fn recorded_traces() {
 #[ignore = "needs recorded traces: set INFR_TEST_PAGER_TRACE"]
 fn recorded_trace_counters() {
     for t in recorded() {
-        let s = trace::replay(&t).unwrap_or_else(|d| panic!("{}: replay diverged: {d}", t.label));
+        let s = trace::replay(&t).unwrap_or_else(|d| panic!("{}: replay failed: {d}", t.label));
         println!(
             "{} ({}): hits={} misses={} evictions={} hit_rate={:.3} slots={}",
             t.label,

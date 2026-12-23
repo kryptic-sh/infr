@@ -66,7 +66,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 mod read;
-pub use read::{parse, replay, Divergence, ParseError, Parsed};
+pub use read::{parse, replay, Divergence, ParseError, Parsed, ReplayError};
 
 /// The first line of every trace file.
 pub const MAGIC: &str = "# infr pager trace v1";
@@ -148,6 +148,9 @@ pub enum Outcome {
 
 impl Call {
     /// Serve this call on `p` — the replay half of the trace.
+    ///
+    /// # Panics
+    /// As the [`Pager`] method the call names. [`replay`] checks each call before it serves it.
     pub fn apply(self, p: &mut Pager) -> Outcome {
         match self {
             Self::BeginBatch => {
@@ -591,7 +594,58 @@ mod tests {
             evicted: Some(2),
         });
         let d = replay(&trace).expect_err("an altered recording must not replay");
+        let ReplayError::Diverged(d) = d else {
+            panic!("not a divergence: {d}")
+        };
         assert_eq!(d.at, 2);
+    }
+
+    /// A trace that asks a pager for what it refuses is an error of the replay, not a panic.
+    #[test]
+    fn replay_refuses_what_a_pager_cannot_serve() {
+        use Call::{BeginBatch, Demote, Evict, ResolveAndPin, Touch, TouchGroup, Unpin};
+        let pin = |id| ResolveAndPin(id, Insert::Mru);
+        let cases: [(usize, Vec<Call>, &str); 11] = [
+            (2, vec![Unpin(1)], "holds no pin"),
+            (2, vec![pin(1), Evict(1)], "evicts a pinned block"),
+            (1, vec![pin(1), Touch(2)], "would evict a pinned block"),
+            (
+                1,
+                vec![BeginBatch, Touch(1), Touch(2)],
+                "touched in this batch",
+            ),
+            (2, vec![TouchGroup(1, 2)], "does not start a group"),
+            (
+                2,
+                vec![TouchGroup(0, 2), TouchGroup(0, 4)],
+                "another length",
+            ),
+            (2, vec![TouchGroup(0, 0)], "at least one block"),
+            (2, vec![TouchGroup(0, 2), Demote(0)], "grouped pool"),
+            (
+                2,
+                vec![TouchGroup(0, 1), Touch(u32::MAX)],
+                "past the last group",
+            ),
+            (0, vec![], "slot count"),
+            (usize::MAX, vec![], "slot count"),
+        ];
+        for (n_slots, calls, why) in cases {
+            let mut trace = PoolTrace::generated("refused", n_slots, 8);
+            trace.calls = calls;
+            let err = replay(&trace).expect_err(why);
+            assert!(err.to_string().contains(why), "{why}: {err}");
+        }
+    }
+
+    /// Grouping a pool counts the blocks already resident, so a block touched before the first
+    /// group touch is bounded as one touched after it is.
+    #[test]
+    fn replay_refuses_to_group_a_pool_holding_a_block_past_the_last_group() {
+        let mut trace = PoolTrace::generated("refused", 2, 8);
+        trace.calls = vec![Call::Touch(u32::MAX), Call::TouchGroup(0, 1)];
+        let err = replay(&trace).expect_err("past the last group");
+        assert!(err.to_string().contains("past the last group"), "{err}");
     }
 
     /// The writer and the parser agree on every op and outcome spelling.

@@ -17,6 +17,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Option<&str>`.
 - **`infr_vulkan::Recorder::sample` and its `moe_sample` shader are removed.**
   Nothing called it: `Op::Sample` runs on `Recorder::sample_topk`.
+- **`infr_core::pager::trace::replay` returns `ReplayError`**, `Divergence` or a
+  refusal of the trace: a call that no pager can serve, or a slot or group count
+  too large to allocate. A damaged trace used to panic it.
 - **`infr_core::fusion::dst_only_read_by_next` is private.** Nothing outside the
   module called it.
 - **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key

@@ -249,20 +249,112 @@ impl fmt::Display for Divergence {
     }
 }
 
+/// The most slots [`replay`] gives a pager, and the most groups it lets one hold: far past any
+/// pool that is recorded, and small enough to allocate. A trace's numbers come from a file.
+const MAX_REPLAY_SLOTS: u32 = 1 << 20;
+
+/// Why a trace could not be replayed to its end.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReplayError {
+    /// The pager answered a call otherwise than recorded.
+    Diverged(Divergence),
+    /// The pool's header asks for no slot, or for more than a replay gives.
+    Slots(usize),
+    /// A call that a pager cannot serve, as only a damaged or hand-made trace holds.
+    Refused {
+        /// Index into the pool's `calls`.
+        at: usize,
+        call: Call,
+        reason: &'static str,
+    },
+}
+
+impl fmt::Display for ReplayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Diverged(d) => d.fmt(f),
+            Self::Slots(n) => write!(
+                f,
+                "pager trace: a slot count of {n}, not in 1..={MAX_REPLAY_SLOTS}"
+            ),
+            Self::Refused { at, call, reason } => {
+                write!(f, "pager trace: call {at} ({call:?}) {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReplayError {}
+
+/// Why serving `call` on `p` would panic, or ask for unbounded memory; `None` when it may be
+/// served. These are the conditions the [`Pager`]'s entry points assert.
+fn refusal(p: &mut Pager, call: Call) -> Option<&'static str> {
+    let group_len = match call {
+        Call::TouchGroup(first, len) => {
+            if len == 0 {
+                return Some("touches a group of nothing: a group holds at least one block");
+            }
+            if p.group_len().is_some_and(|l| l != len) {
+                return Some("regroups a pool that is grouped by another length");
+            }
+            if !first.is_multiple_of(len) {
+                return Some("names a block that does not start a group");
+            }
+            Some(len)
+        }
+        _ => p.group_len(),
+    };
+    if let Some(len) = group_len {
+        // Grouping counts the blocks already resident, so they are bounded with the call's own.
+        let past = |id: BlockId| id / len >= MAX_REPLAY_SLOTS;
+        let resident = p.group_len().is_none() && p.resident.keys().any(|&id| past(id));
+        if resident || call.block().is_some_and(past) {
+            return Some("is of a block past the last group a replay counts");
+        }
+    }
+    let slot = call.block().and_then(|id| p.slot_of(id));
+    let pins = slot.map_or(0, |s| p.slots[s as usize].pins);
+    match call {
+        Call::Unpin(_) if pins == 0 => Some("unpins a block that holds no pin"),
+        Call::Evict(_) if pins > 0 => Some("evicts a pinned block"),
+        Call::Demote(_) if p.group_len().is_some() => Some("demotes a block of a grouped pool"),
+        Call::Touch(_) | Call::TouchCold(_) | Call::Schedule(_)
+            if slot.is_none() && p.free.is_empty() =>
+        {
+            let batches = p.cur_epoch != 0;
+            match p.coldest(batches, false) {
+                None => Some("finds no victim: every resident block was touched in this batch"),
+                Some(s) if p.slots[s as usize].pins > 0 => Some("would evict a pinned block"),
+                Some(_) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Replay `trace` into a fresh [`Pager`] of its slot count, checking every outcome against the
 /// recorded one (when there are recorded outcomes), and return the pager's final counters.
-pub fn replay(trace: &PoolTrace) -> Result<PagerStats, Divergence> {
+///
+/// # Errors
+/// A [`ReplayError`] at the first call whose outcome differs, or that no pager can serve.
+pub fn replay(trace: &PoolTrace) -> Result<PagerStats, ReplayError> {
+    if trace.n_slots == 0 || trace.n_slots > MAX_REPLAY_SLOTS as usize {
+        return Err(ReplayError::Slots(trace.n_slots));
+    }
     let mut p = Pager::new(trace.n_slots);
     for (at, &call) in trace.calls.iter().enumerate() {
+        if let Some(reason) = refusal(&mut p, call) {
+            return Err(ReplayError::Refused { at, call, reason });
+        }
         let replayed = call.apply(&mut p);
         if let Some(&recorded) = trace.outcomes.get(at) {
             if recorded != replayed {
-                return Err(Divergence {
+                return Err(ReplayError::Diverged(Divergence {
                     at,
                     call,
                     recorded,
                     replayed,
-                });
+                }));
             }
         }
     }

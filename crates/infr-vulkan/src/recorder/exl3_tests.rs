@@ -757,11 +757,11 @@ mod tests {
     }
 
     /// The native EXL3 prefill linear takes the f32-activation fma GEMM by default, even on a
-    /// device with f16 cooperative matrices, and the coopmat GEMM (`gemm_proj`, or its split-K
-    /// build, or their `_fa` twins) only with `exl3.prefill_coopmat` on. The route is asserted by
-    /// the GEMM kernels each run's backend built (a fresh backend per run, so only that run's
-    /// linear built one). Without f16 coopmat the default and `false` runs are still asserted;
-    /// only the `true` arm is skipped.
+    /// device with f16 cooperative matrices, and the coopmat GEMM (`native_gemm_f16`, or its
+    /// split-K build, or their `_fa` twins) only with `exl3.prefill_coopmat` on. The route is
+    /// asserted by the GEMM kernels each run's backend built (a fresh backend per run, so only that
+    /// run's linear built one). Without f16 coopmat the default and `false` runs are still
+    /// asserted; only the `true` arm is skipped.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for() {
@@ -820,7 +820,7 @@ mod tests {
         let gemms = |kernels: &[String]| -> Vec<String> {
             kernels
                 .iter()
-                .filter(|k| k.starts_with("native_gemm") || k.starts_with("gemm_proj"))
+                .filter(|k| k.starts_with("native_gemm"))
                 .cloned()
                 .collect()
         };
@@ -838,8 +838,8 @@ mod tests {
             on.len() == 1
                 && matches!(
                     on[0].as_str(),
-                    "gemm_proj"
-                        | "gemm_proj_fa"
+                    "native_gemm_f16"
+                        | "native_gemm_f16_fa"
                         | "native_gemm_warp_f16_sk"
                         | "native_gemm_warp_f16_sk_fa"
                 ),

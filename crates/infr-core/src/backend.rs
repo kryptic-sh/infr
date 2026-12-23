@@ -34,7 +34,7 @@ pub fn check_copy_bytes(bytes: usize, src_len: usize) -> Result<()> {
 
 /// The 16x16x16 (M,N,K) cooperative-matrix tile every production coopmat shader is built for
 /// (RADV/RDNA3+, NVIDIA — every `coopmat<...,16,16,...>` declaration across
-/// gemm_warp/native_gemm*/attn_*/deltanet_prep).
+/// native_gemm*/attn_*/deltanet_prep).
 pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
 /// The 8x8x16 (M,N,K) tile Intel Arc (Mesa ANV, XMX) enumerates for f16 — the ONLY non-16x16x16
 /// shape any kernel here is built for, and only `native_gemm_warp`'s `_cm8` variants at that

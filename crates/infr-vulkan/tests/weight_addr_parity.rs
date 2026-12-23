@@ -1171,7 +1171,7 @@ fn f16_noext_and_res_match_resident() {
 
     let c = run_case(
         &be,
-        "linear_f16_noext".to_string(),
+        "native_gemv_f16_anyk_noext".to_string(),
         DType::F16,
         in_f,
         out_f,
@@ -1184,7 +1184,7 @@ fn f16_noext_and_res_match_resident() {
 
     let c = run_case(
         &be,
-        "linear_res (fused residual)".to_string(),
+        "native_gemv_f16_anyk_res (fused residual)".to_string(),
         DType::F16,
         in_f,
         out_f,
@@ -1682,7 +1682,7 @@ fn e2b_gate_offset_invariant() {
     println!("ok: {}", c.name);
 }
 
-// ─── coopmat projection GEMM (gemm_proj / gemm_proj_warp) — this slice ────────────────────────
+// ─── coopmat projection GEMM (native_gemm_f16 / native_gemm_warp_f16) — this slice ───
 // f16 weight parity: proves the resident/streamed seam for the (sole) production arm.
 
 #[test]
@@ -1696,8 +1696,8 @@ fn gemm_proj_matches_resident() {
         eprintln!("skip: no 16x16x16 f16 coopmat on this device");
         return;
     }
-    // n%64==0, k%32==0; m=8 < 768 keeps BOTH legs on the non-warp gemm_proj kernel (matmul_proj /
-    // matmul_proj_at share the same `warp = m>=768 && n%256==0` gate).
+    // n%64==0, k%32==0; m=8 < 768 keeps BOTH legs on the non-warp native_gemm_f16 kernel
+    // (matmul_proj / matmul_proj_at share the same `warp = m>=768 && n%256==0` gate).
     let (m, k, n) = (8usize, 256usize, 64usize);
     let mpad = m.div_ceil(64) * 64;
 
@@ -1746,7 +1746,7 @@ fn gemm_proj_matches_resident() {
     // the mmq/fma parity cases — C is row-major so the first m*n elements are exactly rows 0..m).
     let real = m * n;
     let c = Case {
-        name: "gemm_proj".to_string(),
+        name: "native_gemm_f16".to_string(),
         resident: resident[..real].to_vec(),
         streamed_at0: streamed_at0[..real].to_vec(),
         streamed_atoff: streamed_atoff[..real].to_vec(),

@@ -84,37 +84,37 @@ const ACCESSORS: &[Accessor] = &[
     profiled("native_gemm_mmq_q4k"),
     // SPIR-V for the tiled Q6_K dp4a (mmq) GEMM (the MoE down projection).
     profiled("native_gemm_mmq_q6k"),
-    // The f16-weight decode GEMV (`linear_f16.comp`; weight read through a typed 64-bit
+    // The f16-weight decode GEMV (`native_gemv_f16_anyk.comp`; weight read through a typed 64-bit
     // buffer_reference — see the shader's STREAMED doc) — the ONLY weight build (the bound-SSBO
     // resident build died with the eager `VulkanBackend::linear_f16` caller, its sole consumer).
     // Production entry: [`crate::recorder::Recorder::linear_at`].
-    profiled("linear_f16"),
-    // `-DSTREAMED` twin SPIR-V of `linear_f16_noext` (slice A4; see the shader's
+    profiled("native_gemv_f16_anyk"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f16_anyk_noext` (slice A4; see the shader's
     // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-    profiled("linear_f16_noext"),
-    // The bf16-weight decode GEMV (`linear_bf16.comp`; weight read through a typed 64-bit
+    profiled("native_gemv_f16_anyk_noext"),
+    // The bf16-weight decode GEMV (`native_gemv_bf16_anyk.comp`; weight read through a typed 64-bit
     // buffer_reference — see the shader's STREAMED doc) — the ONLY weight build (the bound-SSBO
     // resident build died with the eager `VulkanBackend::linear_bf16` caller, its sole consumer).
     // Production entry: [`crate::recorder::Recorder::linear_bf16_at`].
-    profiled("linear_bf16"),
-    // `-DSTREAMED` twin SPIR-V of `linear_f32r` (slice A4; see the shader's
+    profiled("native_gemv_bf16_anyk"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32` (slice A4; see the shader's
     // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-    profiled("linear_f32r"),
-    // `-DSTREAMED` twin SPIR-V of `linear_f32r_mrow8` (slice A4; see the shader's
+    profiled("native_gemv_f32"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow8` (slice A4; see the shader's
     // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-    profiled("linear_f32r_mrow8"),
-    // `-DSTREAMED` twin SPIR-V of `linear_f32r_v4` (one row, vec4 K stream; see the shader's
+    profiled("native_gemv_f32_mrow8"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_v4` (one row, vec4 K stream; see the shader's
     // `MROW && VEC4` arm).
-    profiled("linear_f32r_v4"),
-    // `-DSTREAMED` twin SPIR-V of `linear_f32r_mrow4_v4` (slice A4; see the shader's
+    profiled("native_gemv_f32_v4"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow4_v4` (slice A4; see the shader's
     // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-    profiled("linear_f32r_mrow4_v4"),
-    // `-DSTREAMED` twin SPIR-V of `linear_f32r_mrow8_v4` (slice A4; see the shader's
+    profiled("native_gemv_f32_mrow4_v4"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow8_v4` (slice A4; see the shader's
     // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-    profiled("linear_f32r_mrow8_v4"),
-    // `-DSTREAMED` twin SPIR-V of `linear_res` (slice A4; see the shader's
+    profiled("native_gemv_f32_mrow8_v4"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f16_anyk_res` (slice A4; see the shader's
     // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-    profiled("linear_res"),
+    profiled("native_gemv_f16_anyk_res"),
     // SPIR-V for the probe-only sequential-read kernel (`bw_scan.comp`); see `tests/bw_scan.rs`.
     // Nothing in production dispatches it.
     unprofiled("bw_scan"),
@@ -220,21 +220,22 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_weight_scale"),
     // SPIR-V for the split-K reduce (sum the partials planes).
     profiled("splitk_reduce"),
-    profiled("gemm_coopmat_tiled").named("gemm_tiled_spv"),
-    profiled("gemm_warp"),
+    profiled("native_gemm_ab_f16"),
+    profiled("native_gemm_warp_ab_f16"),
     // SPIR-V for the activation int8 quantize pass (Q8 per block) feeding the dp4a mmq matmul.
     profiled("quant_q8"),
-    // `-DSTREAMED` twin SPIR-V of `gemm_proj` (the coopmat f16 projection GEMM, weight read through a
-    // typed 64-bit buffer_reference — see the shader's STREAMED doc). Parity-test entry.
-    profiled("gemm_proj"),
-    // `-DSTREAMED` twin SPIR-V of `gemm_proj_warp` (same STREAMED convention as `gemm_proj`).
-    // Parity-test entry.
-    profiled("gemm_proj_warp"),
-    // The `gemm.coopmat_fresh_acc` twin of `gemm_proj` (`-DFRESH_ACC`: each k-tile accumulates from
-    // zero and is added into the running accumulators in f32).
-    profiled("gemm_proj_fa"),
-    // The `gemm.coopmat_fresh_acc` twin of `gemm_proj_warp`, as [`gemm_proj_fa_spv`] is of `gemm_proj`.
-    profiled("gemm_proj_warp_fa"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemm_f16` (the coopmat f16 projection GEMM, weight read
+    // through a typed 64-bit buffer_reference — see the shader's STREAMED doc). Parity-test entry.
+    profiled("native_gemm_f16"),
+    // `-DSTREAMED` twin SPIR-V of `native_gemm_warp_f16` (same STREAMED convention as
+    // `native_gemm_f16`). Parity-test entry.
+    profiled("native_gemm_warp_f16"),
+    // The `gemm.coopmat_fresh_acc` twin of `native_gemm_f16` (`-DFRESH_ACC`: each k-tile
+    // accumulates from zero and is added into the running accumulators in f32).
+    profiled("native_gemm_f16_fa"),
+    // The `gemm.coopmat_fresh_acc` twin of `native_gemm_warp_f16`, as [`native_gemm_f16_fa_spv`] is
+    // of `native_gemm_f16`.
+    profiled("native_gemm_warp_f16_fa"),
     // SPIR-V for the subgroup-reduction flash-decoding pass-1 (split-K) kernel. Used by the recorder.
     profiled("attn_partial"),
     // Rows-batched split pass 1 (K/V streamed once per 4-row group; chunk <= 256).
@@ -627,7 +628,7 @@ const ACCESSORS: &[Accessor] = &[
     // K/V read by 64-bit device address (kv_addr.glsl) instead of bound SSBOs. Bound twins above stay
     // for kv_addr_parity.rs; production forks here via Recorder::attn_kv_at / attn_kv_dyn_at.
     unprofiled("attn_kv_bda"),
-    unprofiled("linear_f32_mo"),
+    unprofiled("native_gemv_f32_mo"),
     unprofiled("attn_kv_dyn_bda"),
     unprofiled("attn_kv_q8_bda"),
     unprofiled("attn_kv_kq8_bda"),

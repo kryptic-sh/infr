@@ -1,4 +1,5 @@
 #version 460
+// `_ab`: C = A·B with B stored [K,N], not the [N,K] weight (C = A·Wᵀ) the other GEMMs take.
 // Coopmat GEMM in llama.cpp mul_mm style: 3-level tiling — workgroup tile (BM×BN) → warp tile
 // (WM×WN) → register-blocked coopmat fragments (CMS_M×CMS_N of 16×16 each). C[M,N] = A[M,K]·B[K,N],
 // f16 in, f32 out. Each warp (subgroup) owns a WM×WN sub-tile and keeps CMS_M×CMS_N accumulators in

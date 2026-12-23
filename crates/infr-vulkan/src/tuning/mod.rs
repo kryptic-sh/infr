@@ -512,7 +512,8 @@ pub(crate) struct Tuning {
     /// `gemv.variant`: the multi-row decode GEMV build (`None` = the plain RM path).
     pub gemv_variant: Option<String>,
     /// `gemv.kq_fma`: the fp32 decode GEMVs for devices without an accelerated int8 dot
-    /// (`native_gemv_kq_fma` and its verify twin, `linear_f32_mo`, one-row `linear_bf16`).
+    /// (`native_gemv_kq_fma` and its verify twin, `native_gemv_f32_mo`, one-row
+    /// `native_gemv_bf16_anyk`).
     pub gemv_kq_fma: bool,
     /// `gemv.kq_warp`: the 1-warp (32-lane), zero-barrier fp32 K-quant decode GEMV
     /// (`native_gemv_kq_warp` and its bit-identical verify twin `native_gemv_kq_warp_mrow`).
@@ -529,7 +530,7 @@ pub(crate) struct Tuning {
     /// `gemv_kq_fma.min_wg_per_cu`: the fewest 8-row workgroups per compute unit the heuristic
     /// needs before it takes 8 rows.
     pub gemv_kq_fma_min_wg_per_cu: usize,
-    /// `gemv_f32.mo_tpo_log2`: log2 of the threads per output of the one-row `linear_f32_mo`
+    /// `gemv_f32.mo_tpo_log2`: log2 of the threads per output of the one-row `native_gemv_f32_mo`
     /// GEMV, or `None` for the row-length heuristic.
     pub gemv_f32_mo_tpo_log2: Option<u32>,
     /// `gemv.bf16_dot`: opt-in native bfloat16 dot-product decode/mrow GEMV (`native_bf16_dot*`,
@@ -746,8 +747,8 @@ pub(crate) struct Tuning {
     /// split-K aim, in workgroups per compute unit (the adapter's `KqFmaFill`).
     pub gemm_kq_fma_wide_fill_per_cu: usize,
     pub gemm_kq_fma_split_k_per_cu: usize,
-    /// `gemm_proj.warp_min_m`: fewest rows that take the 8-warp `gemm_proj_warp` f16 projection
-    /// GEMM over `gemm_proj`.
+    /// `gemm_proj.warp_min_m`: fewest rows that take the 8-warp `native_gemm_warp_f16` f16
+    /// projection GEMM over `native_gemm_f16`.
     pub gemm_proj_warp_min_m: usize,
     /// `gemm.i8_coopmat_q8`: the int8 cooperative-matrix Q8_0 prefill GEMM
     /// (`native_gemm_i8cm_q8_0`).

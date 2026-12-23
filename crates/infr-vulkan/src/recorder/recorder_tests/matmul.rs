@@ -357,8 +357,8 @@ fn nc_gemm_split_grid_matches_unsplit() {
 }
 
 /// `gemm.coopmat_fresh_acc` picks the `_fa` twin of the f16 projection GEMM `matmul_proj_at`
-/// dispatches and leaves the tile pick alone: off (the default) is `gemm_proj` and
-/// `gemm_proj_warp`, on is their twins, at each shape, and every name is a built kernel.
+/// dispatches and leaves the tile pick alone: off (the default) is `native_gemm_f16` and
+/// `native_gemm_warp_f16`, on is their twins, at each shape, and every name is a built kernel.
 #[test]
 fn fresh_acc_picks_the_twin_of_the_projection_gemm() {
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
@@ -366,9 +366,9 @@ fn fresh_acc_picks_the_twin_of_the_projection_gemm() {
     let on = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.coopmat_fresh_acc=true")]);
     // Under `gemm_proj.warp_min_m`, at it, and a width that is not whole 256 tiles.
     for (m, n, plain) in [
-        (64, 4096, "gemm_proj"),
-        (768, 4096, "gemm_proj_warp"),
-        (768, 4160, "gemm_proj"),
+        (64, 4096, "native_gemm_f16"),
+        (768, 4096, "native_gemm_warp_f16"),
+        (768, 4160, "native_gemm_f16"),
     ] {
         assert_eq!(gemm_proj_kernel(&off, m, n), plain, "m={m} n={n} off");
         let twin = format!("{plain}_fa");

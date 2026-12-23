@@ -1703,7 +1703,7 @@ mod tests {
             "{text}"
         );
         let stored = Inconsistent {
-            kernel: "linear_f32r_v4",
+            kernel: "native_gemv_f32_v4",
             declared: F32_WEIGHT,
             weight: Some(DType::Q8_0),
             ..i
@@ -1922,7 +1922,7 @@ mod tests {
             "MoeFfn",
             Part::Router,
             F32_WEIGHT,
-            "linear_f32r_mrow8_v4",
+            "native_gemv_f32_mrow8_v4",
             true,
         );
         let experts_gu = mk(
@@ -1949,7 +1949,7 @@ mod tests {
             "MoeRoute",
             Part::Whole,
             F32_WEIGHT,
-            "linear_f32r_mrow8_v4",
+            "native_gemv_f32_mrow8_v4",
             true,
         );
 
@@ -1991,7 +1991,7 @@ mod tests {
             "Linear",
             Part::Whole,
             F32_WEIGHT,
-            "linear_f32r_mrow8_v4",
+            "native_gemv_f32_mrow8_v4",
             true,
         );
         assert!(!dense_f32.is_router_exempt());
@@ -2005,7 +2005,10 @@ mod tests {
             with_dense.prefill.linear_kernels(),
             vec![(B32, "native_gemm_mmq_q4k_xp")]
         );
-        assert_eq!(with_dense.prefill.f32_weight, vec!["linear_f32r_mrow8_v4"]);
+        assert_eq!(
+            with_dense.prefill.f32_weight,
+            vec!["native_gemv_f32_mrow8_v4"]
+        );
 
         // 3a. Router on a non-router kernel (condition 1 missing) -> not the exempt router, but
         //     its weight is stored F32, so it is exempt as an F32-stored Linear: not mixed.
@@ -2054,7 +2057,10 @@ mod tests {
         );
 
         // 4. Router declared int8 (on either a router row or an int8 row) -> CONFLICTS.
-        for (router_row, kernel) in [(true, "linear_f32r_v4"), (false, "native_mmv_mrow_q4_0")] {
+        for (router_row, kernel) in [
+            (true, "native_gemv_f32_v4"),
+            (false, "native_mmv_mrow_q4_0"),
+        ] {
             let int8_router = mk(
                 0,
                 OpRole::Router,
@@ -2078,7 +2084,7 @@ mod tests {
             "MoeFfn",
             Part::Router,
             prec(Math::F16Operand, OpRole::Router),
-            "gemm_proj",
+            "native_gemm_f16",
             false,
         );
         assert!(f16_router.is_router_conflict());
@@ -2088,7 +2094,7 @@ mod tests {
             "MoeFfn",
             Part::Router,
             prec(Math::F32, OpRole::Router),
-            "linear_f16",
+            "native_gemv_f16_anyk",
             true,
         );
         assert!(!widened_claimed_router.is_router_exempt());
@@ -2112,26 +2118,26 @@ mod tests {
     #[test]
     fn an_f32_stored_linear_beside_int8_linears_does_not_mix_the_phase() {
         let int8 = tag(Phase::Prefill, OpRole::Linear, Some(B32), "mmq");
-        let f32_stored = linear_tag(Phase::Prefill, F32_WEIGHT, "linear_f32r_v4");
+        let f32_stored = linear_tag(Phase::Prefill, F32_WEIGHT, "native_gemv_f32_v4");
         assert!(f32_stored.is_f32_weight_exempt());
         let r = PrecisionReport::from_tags(&[int8, f32_stored], &[], &[]);
         assert!(!r.prefill.mixed(), "{r}");
         assert!(!r.mixed(), "{r}");
         assert_eq!(r.prefill.linear, vec![B32]);
         assert_eq!(r.prefill.linear_kernels(), vec![(B32, "mmq")]);
-        assert_eq!(r.prefill.f32_weight, vec!["linear_f32r_v4"]);
+        assert_eq!(r.prefill.f32_weight, vec!["native_gemv_f32_v4"]);
         assert_eq!(r.prefill.effective(), Some(MathClass::Int8));
         assert_eq!(
             r.prefill.ops[&(0, f32_stored.index)].math,
-            vec![(Part::Whole, F32_WEIGHT, "linear_f32r_v4")]
+            vec![(Part::Whole, F32_WEIGHT, "native_gemv_f32_v4")]
         );
         let text = r.to_string();
-        assert!(text.contains("prefill: Int8; linear Int8/b32; f32-weight linear_f32r_v4;"));
+        assert!(text.contains("prefill: Int8; linear Int8/b32; f32-weight native_gemv_f32_v4;"));
         // A merged report keeps it out of `mixed` too.
         let mut merged = r.clone();
         merged.merge(&PrecisionReport::from_tags(&[f32_stored], &[], &[]));
         assert!(!merged.prefill.mixed(), "{merged}");
-        assert_eq!(merged.prefill.f32_weight, vec!["linear_f32r_v4"]);
+        assert_eq!(merged.prefill.f32_weight, vec!["native_gemv_f32_v4"]);
 
         // A phase whose only Linears are over F32-stored weights classifies as F32, not empty.
         let alone = PrecisionReport::from_tags(&[f32_stored], &[], &[]);
@@ -2165,7 +2171,7 @@ mod tests {
             weight: Weight::F16 { exact: false },
             acc: Acc::F32,
         };
-        let narrowed = linear_tag(Phase::Prefill, f16_on_f32, "gemm_proj");
+        let narrowed = linear_tag(Phase::Prefill, f16_on_f32, "native_gemm_f16");
         assert!(!narrowed.is_f32_weight_exempt());
         let r = PrecisionReport::from_tags(&[int8, narrowed], &[], &[]);
         assert!(r.prefill.mixed(), "{r}");

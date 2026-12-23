@@ -36,9 +36,10 @@ shared float red[64];
 #include "wb_k4.glsl"
 
 void main() {
-    // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
-    // Total dispatched-should-be count is n_used*out_f (no `rows` here — decode-only caller); a
-    // padding workgroup's `slot` would otherwise OOB-read `ids[]` and OOB-write `y_buf[]`.
+    // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_f16_anyk.comp's main()
+    // for why. Total dispatched-should-be count is n_used*out_f (no `rows` here — decode-only
+    // caller); a padding workgroup's `slot` would otherwise OOB-read `ids[]` and OOB-write
+    // `y_buf[]`.
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (unit >= pc.n_used * pc.out_f) { return; }
     uint slot = unit / pc.out_f;

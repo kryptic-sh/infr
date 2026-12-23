@@ -312,8 +312,8 @@ fn mmv_mrow_matches_single_row_mmv() {
 }
 
 /// A backend on the test environment's device with the tuning parameter `gemv.kq_fma` forced:
-/// it decides whether a one-row f32 GEMV runs `linear_f32_mo` or `linear_f32r_v4`, and each of
-/// the two needs a test that runs it on every device, whatever the device's default.
+/// it decides whether a one-row f32 GEMV runs `native_gemv_f32_mo` or `native_gemv_f32_v4`, and
+/// each of the two needs a test that runs it on every device, whatever the device's default.
 fn backend_with_kq_fma(on: bool) -> Option<VulkanBackend> {
     let value = if on { "true" } else { "false" };
     let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("gemv.kq_fma", value)]);
@@ -326,34 +326,34 @@ fn backend_with_kq_fma(on: bool) -> Option<VulkanBackend> {
 
 /// Every f32 GEMV build must match a host f64 reference to f32 reassociation tolerance
 /// (vec4-lane accumulation + pairwise horizontal add reorders the K sum vs the scalar kernels —
-/// tolerance-level only): the `linear_f32r` family with `gemv.kq_fma` off (`linear_f32r_v4`
-/// rows=1, `linear_f32r_mrow4_v4` rows<=4, `linear_f32r_mrow8_v4`, and the in_f % 4 != 0 scalar
-/// kernels, which pin the whole dispatch table), and with it on the one-row shapes again, now on
-/// `linear_f32_mo` at both of its threads-per-output settings. Each side asserts the kernels it
-/// BUILT, so a shape that quietly took another kernel fails here.
+/// tolerance-level only): the `native_gemv_f32` family with `gemv.kq_fma` off (`native_gemv_f32_v4`
+/// rows=1, `native_gemv_f32_mrow4_v4` rows<=4, `native_gemv_f32_mrow8_v4`, and the in_f % 4 != 0
+/// scalar kernels, which pin the whole dispatch table), and with it on the one-row shapes again,
+/// now on `native_gemv_f32_mo` at both of its threads-per-output settings. Each side asserts the
+/// kernels it BUILT, so a shape that quietly took another kernel fails here.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn linear_f32_v4_matches_host() {
     // (rows, in_f, out_f, the kernel the shape must reach with `gemv.kq_fma` off).
     let off: &[(usize, usize, usize, &str)] = &[
-        (4, 1536, 256, "linear_f32r_mrow4_v4"), // the E2B per-layer proj shape
-        (2, 256, 1536, "linear_f32r_mrow4_v4"), // transposed direction
-        (6, 1536, 256, "linear_f32r_mrow8_v4"),
-        (1, 1536, 256, "linear_f32r_v4"),
-        (1, 2560, 64, "linear_f32r_v4"), // the ERNIE-4.5 MoE router shape
-        (1, 1000, 96, "linear_f32r_v4"), // in_f/4 = 250: a ragged last 64-lane stride
-        (1, 250, 64, "linear_f32r"),     // in_f % 4 != 0 → 1-row scalar kernel
-        (4, 250, 64, "linear_f32r_mrow8"), // in_f % 4 != 0 → scalar mrow8 fallback
+        (4, 1536, 256, "native_gemv_f32_mrow4_v4"), // the E2B per-layer proj shape
+        (2, 256, 1536, "native_gemv_f32_mrow4_v4"), // transposed direction
+        (6, 1536, 256, "native_gemv_f32_mrow8_v4"),
+        (1, 1536, 256, "native_gemv_f32_v4"),
+        (1, 2560, 64, "native_gemv_f32_v4"), // the ERNIE-4.5 MoE router shape
+        (1, 1000, 96, "native_gemv_f32_v4"), // in_f/4 = 250: a ragged last 64-lane stride
+        (1, 250, 64, "native_gemv_f32"),     // in_f % 4 != 0 → 1-row scalar kernel
+        (4, 250, 64, "native_gemv_f32_mrow8"), // in_f % 4 != 0 → scalar mrow8 fallback
     ];
     // ... and with it on: 64 threads per output, 32 for a short row, a ragged last stride, and
     // the shapes the parameter leaves alone.
     let on: &[(usize, usize, usize, &str)] = &[
-        (1, 1536, 256, "linear_f32_mo"),
-        (1, 2560, 64, "linear_f32_mo"),
-        (1, 256, 1536, "linear_f32_mo"), // in_f/4 = 64: 32 threads per output
-        (1, 1000, 97, "linear_f32_mo"),  // ragged stride, and a ragged last workgroup
-        (1, 250, 64, "linear_f32r"),
-        (4, 1536, 256, "linear_f32r_mrow4_v4"),
+        (1, 1536, 256, "native_gemv_f32_mo"),
+        (1, 2560, 64, "native_gemv_f32_mo"),
+        (1, 256, 1536, "native_gemv_f32_mo"), // in_f/4 = 64: 32 threads per output
+        (1, 1000, 97, "native_gemv_f32_mo"),  // ragged stride, and a ragged last workgroup
+        (1, 250, 64, "native_gemv_f32"),
+        (4, 1536, 256, "native_gemv_f32_mrow4_v4"),
     ];
     for (kq_fma, cases) in [(false, off), (true, on)] {
         let Some(be) = backend_with_kq_fma(kq_fma) else {
@@ -368,9 +368,9 @@ fn linear_f32_v4_matches_host() {
             );
         }
         let other = if kq_fma {
-            "linear_f32r_v4"
+            "native_gemv_f32_v4"
         } else {
-            "linear_f32_mo"
+            "native_gemv_f32_mo"
         };
         assert!(
             !built.contains(&other),
@@ -380,7 +380,7 @@ fn linear_f32_v4_matches_host() {
     eprintln!("linear_f32 (mo, v4 and scalar variants) == host reference");
 }
 
-/// `linear_f32_mo` at a vocabulary-sized output: 262144 outputs at 4 per workgroup is one more
+/// `native_gemv_f32_mo` at a vocabulary-sized output: 262144 outputs at 4 per workgroup is one more
 /// workgroup than the guaranteed grid width holds in one dimension, so the dispatch must split
 /// (`Recorder::dispatch_wide`) and the kernel recover its flat index. Every output is checked.
 #[test]

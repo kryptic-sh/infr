@@ -115,11 +115,11 @@ const CASE_IDS: [&str; 4] = [
 ];
 
 /// `gemv.kq_fma`: on, the one-row f32 and bf16 Linears take their fp32 decode kernels
-/// (`linear_f32_mo`, `linear_bf16`). `linear_f32_mo`'s threads per output are tunable per device
-/// (`gemv_f32.mo_tpo_log2`), and its order model ([`Order::LaneTree`], 64 lanes) assumes 6, so the
-/// case pins it. The opt-in GEMV variants (`gemv.bf16_dot` and `gemv.subgroup_rotate` for bf16,
-/// `gemv.coopvec` for one-row f16) take their Linear ahead of the default decode kernels, so both
-/// sets pin them off.
+/// (`native_gemv_f32_mo`, `native_gemv_bf16_anyk`). `native_gemv_f32_mo`'s threads per output are
+/// tunable per device (`gemv_f32.mo_tpo_log2`), and its order model ([`Order::LaneTree`], 64 lanes)
+/// assumes 6, so the case pins it. The opt-in GEMV variants (`gemv.bf16_dot` and
+/// `gemv.subgroup_rotate` for bf16, `gemv.coopvec` for one-row f16) take their Linear ahead of the
+/// default decode kernels, so both sets pin them off.
 const KQ_FMA: &[(&str, &str)] = &[
     ("gemv.kq_fma", "true"),
     ("gemv_f32.mo_tpo_log2", "6"),
@@ -129,7 +129,7 @@ const KQ_FMA: &[(&str, &str)] = &[
 ];
 
 /// `gemv.kq_fma` off, which every case that does not pin [`KQ_FMA`] pins: the one-row f32 and
-/// bf16 Linears then take `linear_f32r_v4` and `native_bf16` on every device. The parameter's
+/// bf16 Linears then take `native_gemv_f32_v4` and `native_bf16` on every device. The parameter's
 /// default and tuning rows differ by device, so an unpinned case's route would depend on the
 /// device it runs on.
 const NO_KQ_FMA: &[(&str, &str)] = &[
@@ -185,7 +185,7 @@ fn fresh_acc_of(tune: &[(&str, &str)]) -> bool {
 /// other kernel (which has none).
 fn fresh_acc_twin(stem: &'static str) -> &'static str {
     match stem {
-        "gemm_proj" => "gemm_proj_fa",
+        "native_gemm_f16" => "native_gemm_f16_fa",
         "native_gemm_warp_bf16_n128" => "native_gemm_warp_bf16_n128_fa",
         "native_gemm_warp_f16_sk" => "native_gemm_warp_f16_sk_fa",
         other => other,
@@ -314,16 +314,16 @@ fn expected_stem(case: &Case, coopmat: bool) -> &'static str {
 fn plain_expected_stem(case: &Case, coopmat: bool) -> &'static str {
     let kq = case.kq_fma();
     match (case.dtype, case.m, case.k) {
-        (DType::F32, 1, _) if kq => "linear_f32_mo",
-        (DType::F32, 1, _) => "linear_f32r_v4",
-        (DType::F16, 1, _) => "linear_f16",
-        (DType::Bf16, 1, _) if kq => "linear_bf16",
+        (DType::F32, 1, _) if kq => "native_gemv_f32_mo",
+        (DType::F32, 1, _) => "native_gemv_f32_v4",
+        (DType::F16, 1, _) => "native_gemv_f16_anyk",
+        (DType::Bf16, 1, _) if kq => "native_gemv_bf16_anyk",
         (DType::Bf16, 1, _) => "native_bf16",
-        (DType::F32, 4, _) if coopmat => "linear_f32r_mrow4_v4",
-        (DType::F32, ..) if coopmat => "linear_f32r_mrow8_v4",
+        (DType::F32, 4, _) if coopmat => "native_gemv_f32_mrow4_v4",
+        (DType::F32, ..) if coopmat => "native_gemv_f32_mrow8_v4",
         (DType::F32, ..) => "native_gemm_fma_f32",
         (DType::F16, _, LONG_K) if coopmat => "native_gemm_warp_f16_sk",
-        (DType::F16, ..) if coopmat => "gemm_proj",
+        (DType::F16, ..) if coopmat => "native_gemm_f16",
         (DType::F16, ..) => "native_gemm_fma_f16",
         (DType::Bf16, 4, _) => "native_mrow_bf16",
         (DType::Bf16, ..) if coopmat => "native_gemm_warp_bf16_n128",
@@ -552,15 +552,15 @@ fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     match stem {
         "native_gemm_fma_f32" | "native_gemm_fma_f16" | "native_gemm_fma_bf16" => Order::Sequential,
         s if s.starts_with("native_gemm_kq_fma_") => Order::SequentialFma { splits },
-        "gemm_proj" | "native_gemm_warp_bf16_n128" => coopmat(1),
+        "native_gemm_f16" | "native_gemm_warp_bf16_n128" => coopmat(1),
         "native_gemm_warp_f16_sk" => coopmat(splits),
-        "linear_f16" => lane_tree(64, 1, false),
-        "linear_f32r_v4" | "linear_f32r_mrow4_v4" | "linear_f32r_mrow8_v4" => {
+        "native_gemv_f16_anyk" => lane_tree(64, 1, false),
+        "native_gemv_f32_v4" | "native_gemv_f32_mrow4_v4" | "native_gemv_f32_mrow8_v4" => {
             lane_tree(64, 4, false)
         }
         // 2^6 threads per output for rows of 512 and more (`gemv_f32.mo_tpo_log2`).
-        "linear_f32_mo" => lane_tree(64, 4, true),
-        "linear_bf16" | "native_bf16" | "native_mrow_bf16" => Order::Dot8,
+        "native_gemv_f32_mo" => lane_tree(64, 4, true),
+        "native_gemv_bf16_anyk" | "native_bf16" | "native_mrow_bf16" => Order::Dot8,
         other => panic!("no reduction order for `{other}`: read its shader and add it"),
     }
 }
@@ -572,7 +572,7 @@ const FRESH_ACC_SUFFIX: &str = "_fa";
 /// which [`the_fresh_accumulator_runs_are_the_built_kernels_bk`] reads back from the preprocessed
 /// source of each twin.
 const FRESH_ACC_BK: &[(&str, usize)] = &[
-    ("gemm_proj", 32),
+    ("native_gemm_f16", 32),
     ("native_gemm_warp_bf16_n128", 64),
     ("native_gemm_warp_f16_sk", SPLIT_K_TILE_BK),
 ];
@@ -1482,19 +1482,19 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
         ),
         (
             "lane tree 64x1",
-            "linear_f16",
+            "native_gemv_f16_anyk",
             Case::new(DType::F16, 1, 512),
             ORDER_KS,
         ),
         (
             "lane tree 64x4",
-            "linear_f32r_v4",
+            "native_gemv_f32_v4",
             Case::new(DType::F32, 1, 512),
             ORDER_KS,
         ),
         (
             "lane tree 64x4, split",
-            "linear_f32_mo",
+            "native_gemv_f32_mo",
             Case::new(DType::F32, 1, 512).tuned(KQ_FMA),
             ORDER_KS,
         ),
@@ -1506,7 +1506,7 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
         ),
         (
             "coopmat",
-            "gemm_proj",
+            "native_gemm_f16",
             Case::new(DType::F16, 64, 512),
             &[512],
         ),
@@ -1524,7 +1524,7 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
         ),
         (
             "coopmat, fresh accumulators",
-            "gemm_proj",
+            "native_gemm_f16",
             Case::new(DType::F16, 64, 512).tuned(FRESH_ACC),
             &[512],
         ),
@@ -1649,22 +1649,24 @@ fn measure_reduction_orders() {
     sg_gemv::measure_sg_gemv_orders();
 }
 
-/// The share of outputs, in percent, on which modelling `linear_f16` as sequential must disagree
-/// with the GPU: the host-side share of the same inputs is
+/// The share of outputs, in percent, on which modelling `native_gemv_f16_anyk` as sequential must
+/// disagree with the GPU: the host-side share of the same inputs is
 /// `the_sequential_and_lane_tree_sums_of_the_exact_inputs_disagree_on_most_outputs`.
 const MIN_ORDER_DISAGREEMENT_PERCENT: usize = 80;
 
-/// The one order check that is a gate: `linear_f16` is 64 lanes each adding every 64th element,
-/// then a tree over the lanes, with a barrier between the two. No compiler can turn that into an
-/// element-order sum, so modelling it as `Sequential` must disagree with the GPU on most outputs
-/// of [`exact_inputs`], whatever the driver. It shows [`measure_reduction_orders`] can tell an
-/// order from another.
+/// The one order check that is a gate: `native_gemv_f16_anyk` is 64 lanes each adding every 64th
+/// element, then a tree over the lanes, with a barrier between the two. No compiler can turn that
+/// into an element-order sum, so modelling it as `Sequential` must disagree with the GPU on most
+/// outputs of [`exact_inputs`], whatever the driver. It shows [`measure_reduction_orders`] can tell
+/// an order from another.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
-    let Some(measured) = order_disagreements(Case::new(DType::F16, 1, 512), "linear_f16", &|_| {
-        Order::Sequential
-    }) else {
+    let Some(measured) = order_disagreements(
+        Case::new(DType::F16, 1, 512),
+        "native_gemv_f16_anyk",
+        &|_| Order::Sequential,
+    ) else {
         say!("SKIPPED the wrong order model: no Vulkan device");
         return;
     };
@@ -1673,18 +1675,21 @@ fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
     } = match measured {
         Ok(m) => m,
         Err(why) => {
-            say!("SKIPPED the wrong order model: this device does not run `linear_f16` ({why})");
+            say!(
+                "SKIPPED the wrong order model: this device does not run `native_gemv_f16_anyk` \
+                ({why})"
+            );
             return;
         }
     };
-    say!("linear_f16 modelled as Sequential on {device}: {differ} of {n} outputs differ");
+    say!("native_gemv_f16_anyk modelled as Sequential on {device}: {differ} of {n} outputs differ");
     assert!(
         differ * 100 >= n * MIN_ORDER_DISAGREEMENT_PERCENT,
         "{differ} of {n}"
     );
 }
 
-/// The share of outputs, in percent, on which modelling `gemm_proj` as a plain f32 sum must
+/// The share of outputs, in percent, on which modelling `native_gemm_f16` as a plain f32 sum must
 /// disagree with a GPU whose coopmat unit is `unit` (`None` for an unmodelled unit), on
 /// [`exact_inputs`] at m = 64 and k = 512. Each is set under what that unit's rule measures against
 /// a plain sum on the host (`plain_f32_and_the_coopmat_accumulates_disagree_on_most_exact_inputs`);
@@ -1699,10 +1704,11 @@ fn min_coopmat_rne_disagreement_percent(unit: CoopmatUnit) -> Option<usize> {
 }
 
 /// The planted round-to-nearest model: on a device whose coopmat unit is modelled (RDNA3's or
-/// RDNA4's WMMA), `gemm_proj` modelled as a plain f32 sum (each product rounded, added in order to
-/// nearest even) disagrees with the GPU on most outputs of [`exact_inputs`], where the unit's own
-/// [`Order`] matches. It shows the floor's model is the unit's, not an f32 accumulate that happens
-/// to land near it. Elsewhere it prints SKIPPED: another unit has no model to tell apart.
+/// RDNA4's WMMA), `native_gemm_f16` modelled as a plain f32 sum (each product rounded, added in
+/// order to nearest even) disagrees with the GPU on most outputs of [`exact_inputs`], where the
+/// unit's own [`Order`] matches. It shows the floor's model is the unit's, not an f32 accumulate
+/// that happens to land near it. Elsewhere it prints SKIPPED: another unit has no model to tell
+/// apart.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit() {
@@ -1941,12 +1947,12 @@ fn the_dispatch_check_names_the_wrong_kernel_and_the_wrong_count() {
         tag("copy_buffer", None),
     ];
     assert!(check_dispatch(&ok, "native_gemm_fma_f32").is_ok());
-    let wrong = check_dispatch(&ok, "gemm_proj").unwrap_err();
+    let wrong = check_dispatch(&ok, "native_gemm_f16").unwrap_err();
     assert!(
-        wrong.contains("dispatched `native_gemm_fma_f32`, expected `gemm_proj`"),
+        wrong.contains("dispatched `native_gemm_fma_f32`, expected `native_gemm_f16`"),
         "{wrong}"
     );
-    let none = check_dispatch(&[tag("copy_buffer", None)], "gemm_proj").unwrap_err();
+    let none = check_dispatch(&[tag("copy_buffer", None)], "native_gemm_f16").unwrap_err();
     assert!(none.contains("0 tagged dispatches"), "{none}");
     let two = [
         tag("native_gemm_fma_f32", Some(f32_weight)),
@@ -2373,7 +2379,12 @@ fn a_fresh_accumulator_twin_takes_its_plain_tiles_order_in_runs_of_its_bk() {
             Order::Sequential
         );
     }
-    assert!(std::panic::catch_unwind(|| order_of("linear_f16_fa", CoopmatUnit::Rdna4, 1)).is_err());
+    assert!(std::panic::catch_unwind(|| order_of(
+        "native_gemv_f16_anyk_fa",
+        CoopmatUnit::Rdna4,
+        1
+    ))
+    .is_err());
 }
 
 /// [`linear_run_config`] pins `gemm.float_coopmat = true` (and plain `gemm.coopmat_fresh_acc =

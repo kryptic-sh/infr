@@ -209,10 +209,10 @@ fn elementwise_ops_split_wide_grids() {
     const NQ8: usize = 32 * 11;
     // `quant_q8`: QUANT_Q8_BLOCKS_PER_WG blocks per workgroup, the last workgroup ragged.
     const NQ8B: usize = 32 * (QUANT_Q8_BLOCKS_PER_WG * 4 + 3);
-    // Workgroup-per-unit kernels (attn_kv, qk_norm_rope, linear_bf16).
+    // Workgroup-per-unit kernels (attn_kv, qk_norm_rope, native_gemv_bf16_anyk).
     const HD: usize = 64;
     const UNITS: usize = 5;
-    // `linear_f32_mo` outputs.
+    // `native_gemv_f32_mo` outputs.
     const N_MO: usize = 4 * 10 + 3;
     // `hadamard`: a workgroup per chunk of blocks, three blocks per row, so the last chunk
     // is ragged.

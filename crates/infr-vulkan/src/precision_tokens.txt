@@ -45,13 +45,6 @@ hyper_post
 hyper_pre
 id_log
 layernorm
-linear_f32_mo
-linear_f32r
-linear_f32r_mrow4_v4
-linear_f32r_mrow8
-linear_f32r_mrow8_v4
-linear_f32r_v4
-matmul_f32
 moe_accumulate
 moe_accumulate_scaled
 moe_bucket_count
@@ -66,6 +59,13 @@ moe_topk
 moe_weight_scale
 mul_sigmoid
 mul_vec
+native_gemm_ab_f32
+native_gemv_f32
+native_gemv_f32_mo
+native_gemv_f32_mrow4_v4
+native_gemv_f32_mrow8
+native_gemv_f32_mrow8_v4
+native_gemv_f32_v4
 params_advance
 rmsnorm
 rmsnorm_add
@@ -926,7 +926,7 @@ embed_gather_q5k
 embed_gather_q6k
 embed_gather_q8_0
 lightning_indexer
-linear_f16_noext
+native_gemv_f16_anyk_noext
 native_id_bf16
 native_id_bf16_paged
 native_id_f16
@@ -1201,7 +1201,63 @@ exp_native_gemv_kq_warp_mrow_i8_q6k_nr4
   6 qual precise
   1 type float16_t
 
-gemm_coopmat_tiled
+mla
+mla_bias
+mla_sg
+mla_sg_bias
+  1 call exact_div
+  1 call unpackHalf2x16
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  19 qual precise
+
+mla_ff
+mla_ff_bias
+mla_sg_ff
+mla_sg_ff_bias
+  2 call exact_div
+  1 call unpackHalf2x16
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  19 qual precise
+
+native_bf16
+native_bf16_res
+native_bf16_sgrot
+native_bf16_sgrot_res
+native_gemv_bf16_anyk
+  1 const MAX_SG=8u
+
+native_bf16_dot
+native_bf16_dot_res
+  1 const MAX_SG=8u
+  2 ctor bf16vec4
+  4 type bf16vec4
+
+native_f16
+native_f16_res
+native_f16_rm2
+native_f16_rm2_res
+native_f16_rm4
+native_f16_rm4_res
+  4 call unpackHalf2x16
+  1 const MAX_SG=8u
+
+native_f16_coopvec
+native_f16_coopvec_res
+native_idm_f16_coopvec
+rmsnorm_f16
+store_f16_bda
+store_f16_dyn_bda
+store_kv_f32
+  1 ctor float16_t
+  2 type float16_t
+
+native_gemm_ab_f16
   1 const BK=32u
   1 const BM=64u
   1 const BN=64u
@@ -1209,8 +1265,8 @@ gemm_coopmat_tiled
   4 coopmat float16_t
   4 type float16_t
 
-gemm_proj
 native_gemm_bf16
+native_gemm_f16
 native_gemm_iq1m
 native_gemm_iq1s
 native_gemm_iq2s
@@ -1248,113 +1304,6 @@ native_gemm_tq2_0
   3 ctor float16_t
   2 type float16_t
 
-gemm_proj_fa
-  1 call unpackHalf2x16
-  1 const BK=32u
-  1 const BM=64u
-  1 const BN=64u
-  10 coopmat float
-  4 coopmat float16_t
-  3 ctor float16_t
-  2 type float16_t
-
-gemm_proj_warp
-  1 call unpackHalf2x16
-  1 const BK=16u
-  1 const BM=64u
-  1 const BN=256u
-  1 const THREADS=256u
-  1 const WM=32u
-  1 const WN=64u
-  2 coopmat float
-  2 coopmat float16_t
-  3 ctor float16_t
-  2 type float16_t
-
-gemm_proj_warp_fa
-  1 call unpackHalf2x16
-  1 const BK=16u
-  1 const BM=64u
-  1 const BN=256u
-  1 const THREADS=256u
-  1 const WM=32u
-  1 const WN=64u
-  4 coopmat float
-  2 coopmat float16_t
-  3 ctor float16_t
-  2 type float16_t
-
-gemm_warp
-  1 const CMS_M=32u
-  1 const CMS_N=64u
-  1 const SAK=16u
-  1 const SBN=128u
-  1 const WARPS_M=128u
-  1 const WARPS_N=128u
-  2 coopmat float
-  2 coopmat float16_t
-  4 type float16_t
-
-linear_bf16
-native_bf16
-native_bf16_res
-native_bf16_sgrot
-native_bf16_sgrot_res
-  1 const MAX_SG=8u
-
-linear_f16
-linear_res
-  1 type float16_t
-
-mla
-mla_bias
-mla_sg
-mla_sg_bias
-  1 call exact_div
-  1 call unpackHalf2x16
-  1 const EXACT_DIV_CORRECTION_STEPS=16
-  1 const EXACT_DIV_INF=0x7f800000u
-  1 const EXACT_DIV_NEWTON_STEPS=3
-  1 const EXACT_DIV_SIGN=0x80000000u
-  19 qual precise
-
-mla_ff
-mla_ff_bias
-mla_sg_ff
-mla_sg_ff_bias
-  2 call exact_div
-  1 call unpackHalf2x16
-  1 const EXACT_DIV_CORRECTION_STEPS=16
-  1 const EXACT_DIV_INF=0x7f800000u
-  1 const EXACT_DIV_NEWTON_STEPS=3
-  1 const EXACT_DIV_SIGN=0x80000000u
-  19 qual precise
-
-native_bf16_dot
-native_bf16_dot_res
-  1 const MAX_SG=8u
-  2 ctor bf16vec4
-  4 type bf16vec4
-
-native_f16
-native_f16_res
-native_f16_rm2
-native_f16_rm2_res
-native_f16_rm4
-native_f16_rm4_res
-  4 call unpackHalf2x16
-  1 const MAX_SG=8u
-
-native_f16_coopvec
-native_f16_coopvec_res
-native_idm_f16_coopvec
-rmsnorm_f16
-store_f16_bda
-store_f16_dyn_bda
-store_kv_f32
-  1 ctor float16_t
-  2 type float16_t
-
 native_gemm_dp4a_q4k
 native_gemm_dp4a_q4k_lo
   1 call unpackHalf2x16
@@ -1389,6 +1338,16 @@ native_gemm_dp4a_q6k_lo
   1 const SB_BYTES=210u
   1 const TT=8u
   1 const TW=8u
+  2 type float16_t
+
+native_gemm_f16_fa
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=64u
+  10 coopmat float
+  4 coopmat float16_t
+  3 ctor float16_t
   2 type float16_t
 
 native_gemm_f8cm_cm2_q8_0
@@ -2082,6 +2041,17 @@ native_gemm_mmq_wide_q4k_128x64_lo
   1 const TN_CHUNK=4u
   2 type float16_t
 
+native_gemm_warp_ab_f16
+  1 const CMS_M=32u
+  1 const CMS_N=64u
+  1 const SAK=16u
+  1 const SBN=128u
+  1 const WARPS_M=128u
+  1 const WARPS_N=128u
+  2 coopmat float
+  2 coopmat float16_t
+  4 type float16_t
+
 native_gemm_warp_bf16
 native_gemm_warp_iq4nl
 native_gemm_warp_iq4xs
@@ -2214,6 +2184,32 @@ native_gemm_warp_bf16cm_n128
   2 coopmat float
   3 ctor bfloat16_t
   2 type bfloat16_t
+
+native_gemm_warp_f16
+  1 call unpackHalf2x16
+  1 const BK=16u
+  1 const BM=64u
+  1 const BN=256u
+  1 const THREADS=256u
+  1 const WM=32u
+  1 const WN=64u
+  2 coopmat float
+  2 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
+
+native_gemm_warp_f16_fa
+  1 call unpackHalf2x16
+  1 const BK=16u
+  1 const BM=64u
+  1 const BN=256u
+  1 const THREADS=256u
+  1 const WM=32u
+  1 const WN=64u
+  4 coopmat float
+  2 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
 
 native_gemm_warp_iq4nl_ag
 native_gemm_warp_iq4xs_ag
@@ -2493,6 +2489,10 @@ native_gemm_warp_q6k_n128_direct_bm32_fa
   2 coopmat float16_t
   3 ctor float16_t
   2 type float16_t
+
+native_gemv_f16_anyk
+native_gemv_f16_anyk_res
+  1 type float16_t
 
 native_gemv_kq_fma_mrow_q4k
 native_gemv_kq_fma_mrow_q4k_nr4

@@ -35,7 +35,8 @@ layout(binding = 3) buffer YB { float y_buf[]; };
 
 void main() {
     uint tiles = pc.out_f / 16u;
-    // Flat-index recovery for a possibly-2-D dispatch grid (see linear_f16.comp's main()).
+    // Flat-index recovery for a possibly-2-D dispatch grid (see native_gemv_f16_anyk.comp's
+    // main()).
     uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint unit = wg * 64u + gl_LocalInvocationID.x;
     if (unit >= pc.rows * pc.n_used * tiles) { return; }

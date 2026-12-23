@@ -1,4 +1,5 @@
 #version 460
+// `_anyk`: any `in_f` and no element offset (`w_base`), unlike the `native_gemv_bf16.comp` builds.
 // bf16-weight GEMV y = x·Wᵀ. Weights are a flat u16 stream packed 2-per-u32; each unpacks to f32 by
 // uintBitsToFloat(bf16_bits << 16) (bf16 IS the top 16 bits of an f32). Dispatch rows*out_f
 // workgroups. Resident-BDA: the weight is read through a 64-bit buffer_reference into the resident

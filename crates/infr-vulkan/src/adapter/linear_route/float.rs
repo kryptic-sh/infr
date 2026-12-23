@@ -10,26 +10,28 @@ use super::*;
 /// here, so a streamed float weight runs exactly the kernels its resident twin would, in the same
 /// routing. Every kernel here takes its weight's base as a 64-bit address — which is why the slot
 /// address is all a streamed weight needs — and the split-K warptile and the fma GEMM also take
-/// an element offset (`w_off`) on top of it; the GEMVs and `gemm_proj` take none.
+/// an element offset (`w_off`) on top of it; the GEMVs and `native_gemm_f16` take none.
 ///
 /// Routing, in order:
 ///  • f16 prefill on a coopmat device with `gemm.float_coopmat` on (`m > 1`, `out_f % 64`,
 ///    `in_f % 32`): the narrow-grid split-K warptile where `split_k_plan` asks for it (the
 ///    DiffusionGemma SC soft-embedding, m=256, k=262144, n=2816: 58 ms/step on the BN=64
-///    `gemm_proj` tile at ~6.5 TFLOPS against llama.cpp's 14.1 ms; the F16 decode is exact, see
-///    native_decode.glsl FMT_F16), else the coopmat `matmul_proj`.
+///    `native_gemm_f16` tile at ~6.5 TFLOPS against llama.cpp's 14.1 ms; the F16 decode is exact,
+///    see native_decode.glsl FMT_F16), else the coopmat `matmul_proj`.
 ///  • any float prefill without coopmat, or with `gemm.float_coopmat` off: the non-coopmat fma
 ///    warptile (`nc_gemm_choice`).
-///  • everything else: the f32 GEMV (`linear_f32r` family) or the f16 GEMV (`linear_f16`, or
-///    `linear_f16_noext` on a device without `shaderFloat16`).
+///  • everything else: the f32 GEMV (`native_gemv_f32` family) or the f16 GEMV
+///    (`native_gemv_f16_anyk`, or `native_gemv_f16_anyk_noext` on a device without
+///    `shaderFloat16`).
 ///
 /// `w_off` (`Op::Linear::w_off`, a row-aligned slice): F32 shifts the base address (DeepSeek V4's
 /// grouped output projection, `w_off = g * o_lora_rank * in_f`, is the caller; the synthetic V4
 /// fixture's f32 `wo_a` is what the CPU-vs-Vulkan parity test runs). F16 is refused rather than
-/// approximated: nothing in the tree produces an f16 `w_off`. `linear_f16` and `gemm_proj` have no
-/// offset field, so it would be a shifted base address, and `gemm_proj` and `linear_f16_noext`
-/// read the weight as u32 words (4-byte `buffer_reference_align`), which an odd-element shift
-/// breaks — an alignment rule every route would have to carry, with nothing to test it.
+/// approximated: nothing in the tree produces an f16 `w_off`. `native_gemv_f16_anyk` and
+/// `native_gemm_f16` have no offset field, so it would be a shifted base address, and
+/// `native_gemm_f16` and `native_gemv_f16_anyk_noext` read the weight as u32 words (4-byte
+/// `buffer_reference_align`), which an odd-element shift breaks — an alignment rule every route
+/// would have to carry, with nothing to test it.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::adapter) fn float_linear(
     be_: &VulkanBackend,
@@ -67,8 +69,8 @@ pub(in crate::adapter) fn float_linear(
         )));
     }
     let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
-    // Only f16 has a coopmat GEMM (`gemm_proj` stages the weight as f16 for the matrix cores);
-    // an f32 prefill on a coopmat device keeps the row-tiled f32 GEMV.
+    // Only f16 has a coopmat GEMM (`native_gemm_f16` stages the weight as f16 for the matrix
+    // cores); an f32 prefill on a coopmat device keeps the row-tiled f32 GEMV.
     //
     // A caller that turned the coopmat tier off, or `gemm.float_coopmat` off for an f16 weight,
     // sees the device as one without it, so the non-coopmat tier (the f32-activation fma GEMM for
@@ -143,12 +145,12 @@ pub(in crate::adapter) fn float_linear(
         // as f16 garbage.
         //
         // A `w_off` is a row-aligned slice of the weight (`w_off % in_f == 0`, `Op::Linear::w_off`'s
-        // contract) expressed as a shifted base ADDRESS, because `linear_f32r.comp` has no offset
-        // field. Alignment: the vec4 variant declares a 16-byte-aligned buffer_reference and is only
-        // chosen when `in_f % 4 == 0`, and `w_off` is a whole multiple of `in_f`, so `w_off * 4`
-        // bytes is a multiple of 16 exactly when that variant can run. The scalar variants need 4,
-        // which any f32 element offset satisfies. Asserted rather than assumed — a violation would
-        // read misaligned and is not otherwise detectable.
+        // contract) expressed as a shifted base ADDRESS, because `native_gemv_f32.comp` has no
+        // offset field. Alignment: the vec4 variant declares a 16-byte-aligned buffer_reference and
+        // is only chosen when `in_f % 4 == 0`, and `w_off` is a whole multiple of `in_f`, so
+        // `w_off * 4` bytes is a multiple of 16 exactly when that variant can run. The scalar
+        // variants need 4, which any f32 element offset satisfies. Asserted rather than assumed —
+        // a violation would read misaligned and is not otherwise detectable.
         if !w_off.is_multiple_of(in_f) {
             return Err(be(format!(
                 "vulkan adapter: Linear w_off {w_off} is not a whole multiple of in_f {in_f} — the \
@@ -162,10 +164,10 @@ pub(in crate::adapter) fn float_linear(
         Ok(())
     } else {
         // No shaderFloat16 (implies no coopmat too — f16 is a coopmat prerequisite):
-        // linear_f16.comp's `float16_t` read needs the Float16 SPIR-V capability the device lacks.
-        // linear_f16_noext.comp is the same dispatch shape reading the f16 weight as packed u32
-        // words and unpacking via the CORE `unpackHalf2x16` builtin instead — correctness-first,
-        // not perf-tuned (no row-tiling).
+        // native_gemv_f16_anyk.comp's `float16_t` read needs the Float16 SPIR-V capability the
+        // device lacks. native_gemv_f16_anyk_noext.comp is the same dispatch shape reading the f16
+        // weight as packed u32 words and unpacking via the CORE `unpackHalf2x16` builtin instead —
+        // correctness-first, not perf-tuned (no row-tiling).
         rec.linear_f16_noext_at(w_addr, xb, y, m, in_f, out_f);
         Ok(())
     }

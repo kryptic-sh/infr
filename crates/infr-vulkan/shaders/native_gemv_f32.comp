@@ -1,8 +1,11 @@
 #version 460
+// No `_anyk` in the f32 names: no f32 build is restricted the way the `native_gemv_bf16.comp`
+// builds are, so there is nothing for the suffix to tell apart.
 // f32-weight GEMV y = x·Wᵀ, REDUCTION shape: ONE workgroup per output element, 64 threads striding
-// K with a shared tree-reduce (the f32 twin of linear_f16). The thread-per-output linear_f32 keeps
-// the eager path, but a decode-hot GEMV with few outputs (the qwen3moe router: 2048→128 per layer)
-// launches only out_f/64 workgroups there — this shape launches out_f workgroups instead.
+// K with a shared tree-reduce (the f32 twin of native_gemv_f16_anyk). The thread-per-output
+// native_gemv_f32_thread keeps the eager path, but a decode-hot GEMV with few outputs (the qwen3moe
+// router: 2048→128 per layer) launches only out_f/64 workgroups there — this shape launches out_f
+// workgroups instead.
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -35,8 +38,8 @@ layout(binding = 2) buffer YB { float y[]; };              // [rows, out]
 shared float red[64 * MROW];
 
 void main() {
-    // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
-    // Grid = out_f * ceil(rows/MROW): a padding workgroup from an uneven split has unit >=
+    // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_f16_anyk.comp's main()
+    // for why. Grid = out_f * ceil(rows/MROW): a padding workgroup from an uneven split has unit >=
     // out_f*ceil(rows/MROW), which is caught below.
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint row_groups = (pc.rows + uint(MROW) - 1u) / uint(MROW);
@@ -82,7 +85,8 @@ void main() {
 shared float red[64 * MROW];
 
 void main() {
-    // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
+    // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_f16_anyk.comp's main()
+    // for why.
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint row_groups = (pc.rows + uint(MROW) - 1u) / uint(MROW);
     if (unit >= pc.out_f * row_groups) { return; }
@@ -119,7 +123,8 @@ void main() {
 shared float red[64];
 
 void main() {
-    // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
+    // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_f16_anyk.comp's main()
+    // for why.
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x; // = r * out_f + o
     if (unit >= pc.rows * pc.out_f) { return; }
     uint o = unit % pc.out_f;

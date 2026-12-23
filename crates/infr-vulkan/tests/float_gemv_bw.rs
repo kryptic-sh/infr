@@ -337,7 +337,8 @@ fn bf16_gemv_decode_and_mrow_parity() {
         println!("native_bf16_res {in_f}x{out_f}: OK");
     }
 
-    // 3. linear_bf16: aligned (in_f % 8 == 0, incl. mixed unrolled+tail 1536) AND odd in_f fallback.
+    // 3. native_gemv_bf16_anyk: aligned (in_f % 8 == 0, incl. mixed unrolled+tail 1536) AND odd
+    // in_f fallback.
     for (in_f, out_f) in [(256, 300), (1536, 64), (19, 37), (131, 65)] {
         let (bytes, wq) = make_bf16(in_f * out_f, &mut rnd);
         let w = be.alloc(bytes.len(), BufferUsage::Weights).unwrap();

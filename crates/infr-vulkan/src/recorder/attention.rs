@@ -327,7 +327,8 @@ impl<'a> Recorder<'a> {
             (true, true) => ("attn_kv_q8_bda", crate::kernels::attn_kv_q8_bda_spv()),
         };
         // n_buf stays 4 (q, K, V, o): slots 1/2 keep the KV binds the -DKV_BDA shader ignores — see
-        // the doc above (hazard-tracking only), mirroring the weight side's linear_f16 filler bind.
+        // the doc above (hazard-tracking only), mirroring the weight side's native_gemv_f16_anyk
+        // filler bind.
         let kern = self.be.kernel(name, spv, 4, 52);
         let mut push = [0u8; 52];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());

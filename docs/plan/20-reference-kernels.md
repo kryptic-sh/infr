@@ -76,8 +76,8 @@ Candidates, in `quant_linear` / `nc_gemm_choice` / `float_linear` order:
   the int8 multi-row GEMV (`native_mmv_mrow`, m = 3..16).
 - **Int8, two codes** (`gemm.mmq_lo`, non-coopmat tier only): prefill mean KL at
   the float runs' order (gemma-3 1e-6 to 3e-5), but still int8.
-- **f16 coopmat:** `native_gemm_warp*` and `gemm_proj*`, with activations and
-  weights in f16. bf16 weights are cast to f16 with nothing to saturate them
+- **f16 coopmat:** `native_gemm_warp*` and `native_gemm_f16*`, with activations
+  and weights in f16. bf16 weights are cast to f16 with nothing to saturate them
   (`native_gemm_warp.comp`, `CMTYPE(v[kk])` after the exact bf16 `dqblk`), so
   they lose bf16's range beyond f16's (a value from 65520 up becomes inf under
   round-to-nearest; the cast's rounding mode is the driver's); the f16
@@ -87,8 +87,8 @@ Candidates, in `quant_linear` / `nc_gemm_choice` / `float_linear` order:
   compensation); the per-row f32 dequant GEMV (`native_gemv`, through
   `Recorder::linear_native_routed_at` at rows = m); the f32 dequant multi-row
   GEMV (`native_gemv_mrow`); for float weights the fma tile (`native_gemm_fma`)
-  and the reduction GEMVs (`linear_f16`, `linear_f16_noext`, `linear_f32r`,
-  `linear_f32_mo`).
+  and the reduction GEMVs (`native_gemv_f16_anyk`, `native_gemv_f16_anyk_noext`,
+  `native_gemv_f32`, `native_gemv_f32_mo`).
 
 | Formats                                   | Most accurate today, measured                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Reference pick                                                          | Gap                                                                                       |
 | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -103,9 +103,10 @@ In precedence order: `native_gemv_kq_fma` and its verify twin (`gemv.kq_fma`,
 Q4_K/Q6_K, `precise` products and subgroup sums); `native_mmv_mrow` at rows = 1
 (int8); `native_gemv_sg`; `native_gemv_rm_v2` (`gemv.variant = reg`) and
 `native_gemv_rm`; `native_gemv`; for float weights the bf16 reduction GEMV,
-`linear_f32_mo`, `linear_f16` and `linear_f32r`. Only `native_gemv` has a figure
-against an f64 reference, and none of the f32 variants is compensated;
-`mmv_mw.moe_float` already keeps MoE graphs off int8 at decode.
+`native_gemv_f32_mo`, `native_gemv_f16_anyk` and `native_gemv_f32`. Only
+`native_gemv` has a figure against an f64 reference, and none of the f32
+variants is compensated; `mmv_mw.moe_float` already keeps MoE graphs off int8 at
+decode.
 
 - **Reference pick:** `native_gemv`, with `gemv.kq_fma`, `gemv_sg.enabled`,
   `gemv.variant` and `gemv_rm.enabled` off, until S2 ranks the variants.

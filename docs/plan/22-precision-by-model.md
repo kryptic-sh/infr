@@ -37,9 +37,10 @@ From `crates/infr-vulkan/src/tuning/fixtures.toml`:
 - **Dense prefill (m > 16):** (a) per-row f32 GEMV (Q4_K/Q6_K/Q4_0 get the plain
   f32 FMA tile `native_gemm_kq_fma` with `gemm.kq_fma`; Kahan compensation
   removed in plan 23 S10); (b) and (c) int8 (`dp4a_kq`, `mmq`); (d) the f16
-  coopmat GEMMs (`native_gemm_warp`, `gemm_proj`), int8 coopmat for K-quants
-  under the AMD Windows driver on RDNA3 (`amd-proprietary-i8cm-kq`). Metal: f16
-  coopmat. Float weights take `native_gemm_fma` (uncompensated f32) off coopmat.
+  coopmat GEMMs (`native_gemm_warp`, `native_gemm_f16`), int8 coopmat for
+  K-quants under the AMD Windows driver on RDNA3 (`amd-proprietary-i8cm-kq`).
+  Metal: f16 coopmat. Float weights take `native_gemm_fma` (uncompensated f32)
+  off coopmat.
 - **Small batches:** m = 2 is f32 everywhere; m = 3..16 is int8
   `native_mmv_mrow` only for weights of at least 8M elements in the formats of
   `mrow_int8_prefill_dtypes`.
@@ -178,8 +179,8 @@ worth measuring, in rough priority. None is run yet.
 - **M9** Per-model candidates: Intel one code against two on Qwen3-0.6B, LFM3
   and Llama; reuse the MX550 `gemm.kq_fma` per-model figures.
 - **M10** A Metal tolerance arm and rows (needs code).
-- **M11** f64 ranking of the decode GEMVs, `kq_fma`, `linear_f32_mo` and
-  `linear_bf16` included (plan 20 S2).
+- **M11** f64 ranking of the decode GEMVs, `kq_fma`, `native_gemv_f32_mo` and
+  `native_gemv_bf16_anyk` included (plan 20 S2).
 
 ## Not covered by the review
 

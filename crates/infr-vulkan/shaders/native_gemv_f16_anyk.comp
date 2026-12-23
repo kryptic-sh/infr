@@ -1,4 +1,5 @@
 #version 460
+// `_anyk`: any `in_f` and no element offset (`w_base`), unlike the `native_gemv_bf16.comp` builds.
 // f16-weight GEMV y = x·Wᵀ. ONE workgroup per output element: 64 threads stride the K dimension
 // (coalesced), then a shared-memory tree-reduce. Dispatch rows*out_f workgroups. Resident-BDA: the
 // weight is read through a 64-bit buffer_reference into the resident arena (base = arena_lo/

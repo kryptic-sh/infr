@@ -247,8 +247,8 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: uint(1, USIZE),
         axis: Axis::None,
-        doc: "fewest rows that take the 8-warp BN=256 f16 projection GEMM (gemm_proj_warp) over \
-              the 64x64 gemm_proj, where out_f % 256 == 0",
+        doc: "fewest rows that take the 8-warp BN=256 f16 projection GEMM (native_gemm_warp_f16) \
+              over the 64x64 native_gemm_f16, where out_f % 256 == 0",
         rule: "768",
         default: |_, _| Value::Uint(768),
         get: |t, _| Value::Uint(t.gemm_proj_warp_min_m as u64),
@@ -274,10 +274,11 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "the cooperative-matrix f16 and bf16 prefill GEMMs (gemm_proj, gemm_proj_warp, \
-              native_gemm_warp_f16_sk, native_gemm_warp_bf16*) for float-weight Linears; off, \
-              those Linears take the non-coopmat fma GEMM (native_gemm_fma_f16 / \
-              native_gemm_fma_bf16). Attention, K-quant and int8 coopmat GEMMs are unaffected",
+        doc: "the cooperative-matrix f16 and bf16 prefill GEMMs (native_gemm_f16, \
+              native_gemm_warp_f16, native_gemm_warp_f16_sk, native_gemm_warp_bf16*) for \
+              float-weight Linears; off, those Linears take the non-coopmat fma GEMM \
+              (native_gemm_fma_f16 / native_gemm_fma_bf16). Attention, K-quant and int8 coopmat \
+              GEMMs are unaffected",
         rule: "true (table rows turn it off on RDNA3 under RADV and on RDNA4 under RADV and \
                AMD Windows)",
         default: |_, _| Value::Bool(true),
@@ -309,7 +310,7 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "the fresh-accumulator twins (`_fa`) of the cooperative-matrix f16 prefill GEMMs \
-              float and K-quant weights take (gemm_proj, gemm_proj_warp, \
+              float and K-quant weights take (native_gemm_f16, native_gemm_warp_f16, \
               native_gemm_warp_f16_sk, native_gemm_warp_bf16* and the Q2_K to Q6_K \
               native_gemm_warp_* tiles): each BK k-tile accumulates into zeroed accumulators that \
               are then added into the running ones in f32, so the matrix unit's accumulate runs \

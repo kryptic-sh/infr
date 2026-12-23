@@ -576,8 +576,8 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Exact("gemm_proj"),
-            Stem::Exact("gemm_proj_fa"),
+            Stem::Exact("native_gemm_f16"),
+            Stem::Exact("native_gemm_f16_fa"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
@@ -589,8 +589,8 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Exact("gemm_proj_warp"),
-            Stem::Exact("gemm_proj_warp_fa"),
+            Stem::Exact("native_gemm_warp_f16"),
+            Stem::Exact("native_gemm_warp_f16_fa"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
@@ -602,8 +602,8 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("gemm_coopmat_"),
-            Stem::Exact("gemm_warp"),
+            Stem::Exact("native_gemm_ab_f16"),
+            Stem::Exact("native_gemm_warp_ab_f16"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
@@ -664,7 +664,7 @@ pub(crate) static TABLE: &[Row] = &[
         reason: pending!("S5d"),
     },
     Row {
-        stems: &[Stem::Prefix("native_gemm_warp_f16_")],
+        stems: &[Stem::Prefix("native_gemm_warp_f16_sk")],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
         narrow: &[],
@@ -748,7 +748,7 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("matmul_"),
+            Stem::Exact("native_gemm_ab_f32"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_WEIGHT_LINEAR],
@@ -800,10 +800,10 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Exact("linear_f32r_mrow4_v4"),
-            Stem::Exact("linear_f32r_mrow8_v4"),
-            Stem::Exact("linear_f32r_v4"),
-            Stem::Exact("linear_f32_mo"),
+            Stem::Exact("native_gemv_f32_mrow4_v4"),
+            Stem::Exact("native_gemv_f32_mrow8_v4"),
+            Stem::Exact("native_gemv_f32_v4"),
+            Stem::Exact("native_gemv_f32_mo"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_WEIGHT_LINEAR],
@@ -815,8 +815,8 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Exact("linear_f32r"),
-            Stem::Exact("linear_f32r_mrow8"),
+            Stem::Exact("native_gemv_f32"),
+            Stem::Exact("native_gemv_f32_mrow8"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_WEIGHT_LINEAR],
@@ -848,8 +848,8 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Exact("linear_f16"),
-            Stem::Exact("linear_bf16"),
+            Stem::Exact("native_gemv_f16_anyk"),
+            Stem::Exact("native_gemv_bf16_anyk"),
             Stem::Exact("native_bf16"),
             Stem::Exact("native_mrow_bf16"),
         ],
@@ -863,10 +863,10 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Exact("linear_f16_noext"),
-            Stem::Exact("linear_res"),
+            Stem::Exact("native_gemv_f16_anyk_noext"),
+            Stem::Exact("native_gemv_f16_anyk_res"),
             Stem::Prefix("native_bf16_sgrot"),
-            Stem::Prefix("native_gemv_"),
+            Stem::Prefix("native_gemv_kq_"),
             Stem::Prefix("native_id_"),
             Stem::Prefix("native_idm_bf16"),
             Stem::Prefix("native_idm_f32"),
@@ -2576,18 +2576,19 @@ mod tests {
         }
     }
 
-    /// Plan 23 S5i: the real table marks strictly the f32-weight router GEMV builds (`linear_f32*`)
-    /// as router rows, every router row allows only `F32_WEIGHT_LINEAR`, and non-router rows
-    /// (`linear_f16`, `native_gemm_fma_f32`, `native_q4k`, `native_mmv_mrow_q4k`) are not marked.
+    /// Plan 23 S5i: the real table marks strictly the f32-weight router GEMV builds
+    /// (`native_gemv_f32*`) as router rows, every router row allows only `F32_WEIGHT_LINEAR`, and
+    /// non-router rows (`native_gemv_f16_anyk`, `native_gemm_fma_f32`, `native_q4k`,
+    /// `native_mmv_mrow_q4k`) are not marked.
     #[test]
     fn every_router_row_allows_only_f32_weights_and_activations() {
         let router_stems = [
-            "linear_f32_mo",
-            "linear_f32r",
-            "linear_f32r_mrow4_v4",
-            "linear_f32r_mrow8",
-            "linear_f32r_mrow8_v4",
-            "linear_f32r_v4",
+            "native_gemv_f32",
+            "native_gemv_f32_mo",
+            "native_gemv_f32_mrow4_v4",
+            "native_gemv_f32_mrow8",
+            "native_gemv_f32_mrow8_v4",
+            "native_gemv_f32_v4",
         ];
         for stem in router_stems {
             assert!(
@@ -2609,14 +2610,14 @@ mod tests {
             "unexpected built stems marked router in TABLE"
         );
         for stem in [
-            "linear_f16",
-            "linear_bf16",
+            "native_gemv_f16_anyk",
+            "native_gemv_bf16_anyk",
             "native_q4k",
             "native_q8_0",
             "native_gemm_fma_f32",
             "native_gemm_mmq_q4k_xp",
             "native_mmv_mrow_q4k",
-            "gemm_proj",
+            "native_gemm_f16",
         ] {
             assert!(
                 !is_f32_router_kernel(stem),
@@ -2662,9 +2663,9 @@ mod tests {
         }
     }
 
-    /// Plan 23 S5i: `check_tag` accepts an f32 router on `linear_f32r_v4` (exempt) and a dense f32
-    /// Linear on `linear_f32r_v4` (not exempt), and rejects a router declared int8 (on either a
-    /// router kernel or an int8 kernel) and a mismatched `router_row` flag.
+    /// Plan 23 S5i: `check_tag` accepts an f32 router on `native_gemv_f32_v4` (exempt) and a dense
+    /// f32 Linear on `native_gemv_f32_v4` (not exempt), and rejects a router declared int8 (on
+    /// either a router kernel or an int8 kernel) and a mismatched `router_row` flag.
     #[test]
     fn check_tag_enforces_router_precision_and_flag() {
         use infr_core::precision::{DispatchTag, OpRole, Part, Phase};
@@ -2687,15 +2688,25 @@ mod tests {
             order: None,
         };
         // Valid f32 router: passes check_tag and is exempt.
-        let router_f32 = mk(OpRole::Router, "linear_f32r_v4", F32_WEIGHT_LINEAR, true);
+        let router_f32 = mk(
+            OpRole::Router,
+            "native_gemv_f32_v4",
+            F32_WEIGHT_LINEAR,
+            true,
+        );
         assert!(check_tag(&router_f32).is_ok());
         assert!(router_f32.is_router_exempt());
         // Valid dense f32 Linear on the same kernel: passes check_tag and is NOT exempt.
-        let dense_f32 = mk(OpRole::Linear, "linear_f32r_v4", F32_WEIGHT_LINEAR, true);
+        let dense_f32 = mk(
+            OpRole::Linear,
+            "native_gemv_f32_v4",
+            F32_WEIGHT_LINEAR,
+            true,
+        );
         assert!(check_tag(&dense_f32).is_ok());
         assert!(!dense_f32.is_router_exempt());
         // Router declared int8 on a router kernel: fails check_tag.
-        let router_int8_on_f32 = mk(OpRole::Router, "linear_f32r_v4", int8(Q8_PLAIN), true);
+        let router_int8_on_f32 = mk(OpRole::Router, "native_gemv_f32_v4", int8(Q8_PLAIN), true);
         assert!(check_tag(&router_int8_on_f32).is_err());
         // Router declared int8 on an int8 kernel: fails check_tag.
         let router_int8_on_dp4a = mk(

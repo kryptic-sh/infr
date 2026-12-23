@@ -475,7 +475,7 @@ llama.cpp at 702 and 1560.
 
 | Shape   | Kernel                                       | Dispatches | us each |
 | ------- | -------------------------------------------- | ---------: | ------: |
-| decode  | `linear_res`                                 |         36 |    21.0 |
+| decode  | `native_gemv_f16_anyk_res`                   |         36 |    21.0 |
 | decode  | `lin_f16:m1:1024x6144`                       |         18 |    36.8 |
 | decode  | `lin_f16:m1:1024x2048`                       |         18 |    21.5 |
 | decode  | `lin_vocab_out`                              |          1 |   257.6 |
@@ -488,11 +488,12 @@ llama.cpp at 702 and 1560.
 Why, from the code at `e20bcead`:
 
 - F16 and F32 weights go to `float_linear` before any quantized tier
-  (`float_weights_skip_native_tiers` pins it). Decode runs `linear_f16.comp`
-  (`linear_res.comp` with the residual fused): one 64-thread workgroup per
-  output, scalar 2-byte loads, a shared-memory tree reduction, no tuning family.
-  The quantized decode GEMV (`native_mmv_mrow.comp`) has several outputs per
-  workgroup, a subgroup reduction and 16-byte loads.
+  (`float_weights_skip_native_tiers` pins it). Decode runs
+  `native_gemv_f16_anyk.comp` (`native_gemv_f16_anyk_res.comp` with the residual
+  fused): one 64-thread workgroup per output, scalar 2-byte loads, a
+  shared-memory tree reduction, no tuning family. The quantized decode GEMV
+  (`native_mmv_mrow.comp`) has several outputs per workgroup, a subgroup
+  reduction and 16-byte loads.
 - Every m from 2 up runs `native_gemm_fma_f16`, a 64x64 FMA tile, because the
   `radv-rdna3-float-coopmat-off` row turns `gemm.float_coopmat` off on RDNA3
   RADV for accuracy (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`). At m=2 to 16 it

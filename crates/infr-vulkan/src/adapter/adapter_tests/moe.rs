@@ -2078,10 +2078,10 @@ fn moe_ffn_batched_split_q2_k_q3_k_scout_shape_matches_host() {
 }
 
 /// Plan 23 S5i GPU verification on a real int8 MoE prefill:
-/// 1. `Op::MoeRoute` + `Op::MoeFfn` with an F32 router (`linear_f32r*`) and Q4_K int8 experts
+/// 1. `Op::MoeRoute` + `Op::MoeFfn` with an F32 router (`native_gemv_f32*`) and Q4_K int8 experts
 ///    reports `mixed == false`, `router == [Math::F32]`, `linear` strictly Int8, zero
 ///    conflicts, and every dispatch tag passes `precision_table::check_tag`.
-/// 2. Adding a dense F32 `Op::Linear` (running the exact same `linear_f32r*` kernel!) to the
+/// 2. Adding a dense F32 `Op::Linear` (running the exact same `native_gemv_f32*` kernel!) to the
 ///    same int8 phase files it as an F32-stored Linear (`f32_weight`), not as the router, and
 ///    reports `mixed == false` while still passing `check_tag`.
 #[test]

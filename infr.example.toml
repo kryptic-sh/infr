@@ -249,7 +249,7 @@ act_recycle_mb = 64
 # Defaults: auto, 4.
 # "gemv_kq_fma.rows" = "auto"
 # "gemv_kq_fma.min_wg_per_cu" = 4
-# log2 of the threads per output of the one-row f32 GEMV (linear_f32_mo): auto
+# log2 of the threads per output of the one-row f32 GEMV (native_gemv_f32_mo): auto
 # or 0..8. auto takes 6 where in_f / 4 >= 128, else 5. Default: auto.
 # "gemv_f32.mo_tpo_log2" = "auto"
 # The subgroup expert (id-indexed) decode GEMV's own rows per workgroup (2, 4
@@ -460,7 +460,7 @@ act_recycle_mb = 64
 # unit: the wide BN=128 tile's floor and the split-K aim. Defaults: 1, 8.
 # "gemm_kq_fma.wide_fill_per_cu" = 1
 # "gemm_kq_fma.split_k_per_cu" = 8
-# Fewest rows that take the 8-warp f16 projection GEMM (gemm_proj_warp).
+# Fewest rows that take the 8-warp f16 projection GEMM (native_gemm_warp_f16).
 # Default: 768.
 # "gemm_proj.warp_min_m" = 768
 # int8 cooperative-matrix Q8_0 prefill GEMM (native_gemm_i8cm_q8_0; needs

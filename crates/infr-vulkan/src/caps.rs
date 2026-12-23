@@ -1,12 +1,12 @@
 //! Capability DECISIONS — the pure half of hardware detection.
 //!
-//! `init.rs` PROBES the device (extension strings, feature bits, property structs, cooperative-matrix
-//! enumeration); everything in here decides what to DO with those answers. The split is deliberate
-//! and load-bearing: this box has one RX 7900 XTX (RDNA3, RADV) and no NVIDIA, Intel or Apple part,
-//! so a decision that only exists inside the probe can never be exercised for those vendors. As
-//! free functions over plain structs, each rule below is unit-tested against synthetic NVIDIA /
-//! Intel Arc / AMD shapes — including the two drivers upstream has caught lying (see
-//! [`coopmat_trust`]).
+//! `init.rs` and `init/` PROBE the device (extension strings, feature bits, property structs,
+//! cooperative-matrix enumeration); everything in here decides what to DO with those answers. The
+//! split is deliberate and load-bearing: this box has one RX 7900 XTX (RDNA3, RADV) and no NVIDIA,
+//! Intel or Apple part, so a decision that only exists inside the probe can never be exercised for
+//! those vendors. As free functions over plain structs, each rule below is unit-tested against
+//! synthetic NVIDIA / Intel Arc / AMD shapes — including the two drivers upstream has caught lying
+//! (see [`coopmat_trust`]).
 //!
 //! Nothing here reads the environment, the config, or a `VkPhysicalDevice`.
 

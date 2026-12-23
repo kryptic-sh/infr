@@ -8,7 +8,7 @@
 #[path = "support/forced.rs"]
 mod forced;
 
-use forced::{argmax, synthetic_llama, synthetic_moe};
+use forced::{argmax, max_dev, synthetic_llama, synthetic_moe};
 use infr_core::precision::{
     Int8Block, Int8Quant, Int8Variant, MinSum, Part, PrecisionReport, QRound, Round, ScaleType,
 };
@@ -20,6 +20,7 @@ use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
 use infr_llama::tolerance::score_row;
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf};
+use infr_testkit::{nan_max, nan_max64};
 use std::sync::Arc;
 
 const N_DECODE: usize = 6;
@@ -87,14 +88,16 @@ fn same_bits(a: &ForcedLogits, b: &ForcedLogits) -> bool {
             .all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
-/// The largest logit difference between two runs of the same positions.
-fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
-    assert_eq!(a.positions, b.positions);
-    a.logits
-        .iter()
-        .zip(&b.logits)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, f32::max)
+/// A NaN logit is no distance from anything, so no bound holds it.
+#[test]
+fn a_nan_logit_makes_every_deviation_nan() {
+    let (_f, model) = open("emu-nan", &synthetic_llama(Fill::Quant(DType::Q4K)));
+    let clean = runs(&model, 0).reference;
+    let mut bad = clean.clone();
+    bad.logits[0] = f32::NAN;
+    assert!(max_dev(&clean, &bad).is_nan());
+    assert!(max_dev(&bad, &clean).is_nan());
+    assert!(largest_logit(&bad).is_nan());
 }
 
 fn no_edit(_: &mut EngineConfig) {}
@@ -520,7 +523,7 @@ fn quantizers(q8: ActSim) -> Emulation {
 }
 
 fn largest_logit(r: &ForcedLogits) -> f32 {
-    r.logits.iter().fold(0.0, |m, v| m.max(v.abs()))
+    r.logits.iter().fold(0.0, |m, v| nan_max(m, v.abs()))
 }
 
 /// The gate's logit deviation of `test` from `reference` (`score_row`), worst over the positions.
@@ -532,7 +535,7 @@ fn gate_dev(reference: &ForcedLogits, test: &ForcedLogits) -> f64 {
         .chunks(width)
         .zip(test.logits.chunks(width))
         .map(|(r, t)| score_row(r, t).expect("a scorable row").logit_dev)
-        .fold(0.0, f64::max)
+        .fold(0.0, nan_max64)
 }
 
 /// What the near-exact distance may be, in logits: [`EPS_OP`] (relative) for each of the Linears
@@ -616,6 +619,7 @@ fn production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot() {
             no_edit,
         );
         let mut rows = 0;
+        let mut zero_rows = 0;
         let mut worst = 0f64;
         for t in linear_tap::take() {
             assert_eq!(t.dtype, dt, "op {}", t.op_idx);
@@ -628,12 +632,19 @@ fn production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot() {
                     .map(|(&o, &e)| (f64::from(o) - e).powi(2))
                     .sum::<f64>()
                     .sqrt();
-                worst = worst.max(err / norm);
+                // A row of zeros has a zero exact dot, which only a zero output matches, and
+                // 0/0 is no figure.
+                zero_rows += usize::from(norm == 0.0);
+                let relative = if err == 0.0 { 0.0 } else { err / norm };
+                worst = nan_max64(worst, relative);
                 rows += 1;
             }
         }
         println!("{dt:?}: {rows} rows, worst per-op relative error {worst:.3e}");
-        assert!(rows > 0, "{dt:?}: the tap saw no row");
+        assert!(
+            rows > zero_rows,
+            "{dt:?}: the tap saw no row with a value in it"
+        );
         assert!(
             worst <= f64::from(EPS_OP),
             "{dt:?}: {worst:e} over {EPS_OP:e}"
@@ -704,15 +715,15 @@ fn a_planted_quantizer_bug_fails_the_emulated_check() {
         * all
             .iter()
             .map(|(r, _)| gate_dev(&r.reference, &r.production))
-            .fold(0.0, f64::max);
+            .fold(0.0, nan_max64);
     let emulated_bound = all
         .iter()
         .map(|(r, _)| emulated_bound(r))
-        .fold(0.0, f32::max);
+        .fold(0.0, nan_max);
     let clean = all
         .iter()
         .map(|(r, e)| max_dev(&r.production, e))
-        .fold(0.0, f32::max);
+        .fold(0.0, nan_max);
     assert!(
         clean <= emulated_bound,
         "clean production: {clean:e} over {emulated_bound:e}"
@@ -729,8 +740,8 @@ fn a_planted_quantizer_bug_fails_the_emulated_check() {
         let mut from_emu = 0f32;
         for (i, (r, emu)) in all.iter().enumerate() {
             let bug = emulating(&model, i as u32, r, quantizers(q8));
-            from_f32 = from_f32.max(gate_dev(&r.reference, &bug));
-            from_emu = from_emu.max(max_dev(&bug, emu));
+            from_f32 = nan_max64(from_f32, gate_dev(&r.reference, &bug));
+            from_emu = nan_max(from_emu, max_dev(&bug, emu));
         }
         inside += usize::from(from_f32 <= f32_bound);
         println!(

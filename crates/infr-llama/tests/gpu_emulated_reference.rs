@@ -17,6 +17,7 @@
 #[path = "support/forced.rs"]
 mod forced;
 
+use forced::max_dev;
 use infr_core::precision::{
     Act, KvRead, OpEntry, OpRole, Phase, Precision, PrecisionReport, Round,
 };
@@ -76,15 +77,6 @@ fn rms_dev(a: &ForcedLogits, b: &ForcedLogits) -> f64 {
         .map(|(x, y)| f64::from(x - y).powi(2))
         .sum();
     (sq / a.logits.len() as f64).sqrt()
-}
-
-fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
-    assert_eq!(a.positions, b.positions);
-    a.logits
-        .iter()
-        .zip(&b.logits)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, f32::max)
 }
 
 /// `op` without the summing order its kernels declared: an order belongs to their int8

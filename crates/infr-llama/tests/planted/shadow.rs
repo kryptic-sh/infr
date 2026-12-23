@@ -332,7 +332,7 @@ impl Prompt {
                     margin(r)
                 );
             }
-            worst = worst.max(of_phase.first().map_or(0.0, |r| margin(r)));
+            worst = infr_testkit::nan_max64(worst, of_phase.first().map_or(0.0, |r| margin(r)));
         }
         worst
     }

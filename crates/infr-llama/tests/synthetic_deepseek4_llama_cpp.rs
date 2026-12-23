@@ -971,7 +971,7 @@ fn indexer_robustness(
     IndexerRobustness {
         noise: (0..INDEXER_NOISE_SEEDS)
             .map(|seed| moved(INDEXER_NOISE, seed))
-            .fold(0.0, f32::max),
+            .fold(0.0, infr_testkit::nan_max),
         redraw: moved(INDEXER_REDRAW_NOISE, INDEXER_NOISE_SEEDS),
     }
 }

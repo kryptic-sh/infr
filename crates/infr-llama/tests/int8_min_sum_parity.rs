@@ -98,8 +98,21 @@ fn devs(a: &[f32], b: &[f32]) -> (f64, f32) {
         .iter()
         .zip(b)
         .map(|(x, y)| (x - y).abs())
-        .fold(0.0, f32::max);
+        .fold(0.0, infr_testkit::nan_max);
     ((sq / a.len() as f64).sqrt(), max)
+}
+
+/// Whether an emulation `rms` off the GPU is closer to it than one `other` off.
+fn closer(rms: f64, other: f64) -> bool {
+    rms < other
+}
+
+/// A NaN output has no distance from the GPU, so it is neither exact nor closer.
+#[test]
+fn a_nan_output_is_neither_exact_nor_closer() {
+    let (rms, max) = devs(&[1.0, f32::NAN], &[1.0, 2.0]);
+    assert!(max.is_nan(), "max {max}");
+    assert!(!closer(rms, 1.0), "rms {rms}");
 }
 
 #[test]
@@ -175,7 +188,9 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
             };
             let emulated = emulate(&report);
             let (rms, max) = devs(&emulated, &got);
-            let largest = got.iter().fold(0f32, |a, v| a.max(v.abs()));
+            let largest = got
+                .iter()
+                .fold(0f32, |a, v| infr_testkit::nan_max(a, v.abs()));
             eprintln!(
                 "{dt:?} m={m} {kernel} (largest |output| {largest:e}): GPU - emulated, \
                  declared {min:?}: rms {rms:e}, max {max:e}"
@@ -188,7 +203,7 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
             } else {
                 let (f_rms, f_max) = devs(&decoded, &got);
                 eprintln!("    taking the decoded sum: rms {f_rms:e}, max {f_max:e}");
-                if rms >= f_rms {
+                if !closer(rms, f_rms) {
                     failed.push(format!("{dt:?} m={m} {kernel}: not closer"));
                 }
             }

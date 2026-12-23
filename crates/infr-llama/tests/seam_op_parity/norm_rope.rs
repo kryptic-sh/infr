@@ -459,7 +459,7 @@ fn rope_freq_factors_match_ggml_at_long_positions() {
                             let e = (got[r * row + i] as f64 - want[i]).abs();
                             worst = nan_max64(worst, e / tol);
                             let miss = (plain[r * row + i] as f64 - want[i]).abs();
-                            plain_miss = plain_miss.max(miss / tol);
+                            plain_miss = nan_max64(plain_miss, miss / tol);
                         }
                     }
                 }

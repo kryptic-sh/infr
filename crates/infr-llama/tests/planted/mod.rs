@@ -416,8 +416,8 @@ fn run_case(
                     .into_iter()
                     .filter(|p| p.positions > 0)
                 {
-                    r.0 = r.0.max(p.kl.worst.value / bound.kl_max);
-                    r.1 = r.1.max(p.kl.mean() / bound.kl_mean);
+                    r.0 = infr_testkit::nan_max64(r.0, p.kl.worst.value / bound.kl_max);
+                    r.1 = infr_testkit::nan_max64(r.1, p.kl.mean() / bound.kl_mean);
                 }
             }
             None => *r = (f64::INFINITY, f64::INFINITY),

@@ -228,6 +228,21 @@ impl std::ops::DerefMut for Case {
     }
 }
 
+/// The largest logit difference between two runs of the same positions; NaN if either holds one.
+#[allow(
+    dead_code,
+    reason = "not every test program that includes this module compares two runs"
+)]
+pub fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
+    assert_eq!(a.positions, b.positions);
+    assert_eq!(a.logits.len(), b.logits.len(), "logit vector lengths");
+    a.logits
+        .iter()
+        .zip(&b.logits)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, infr_testkit::nan_max)
+}
+
 /// The [`Case`] for a [`MODELS`] key — [`gate::PROMPTS`] tokenized — or for `synthetic-f32` /
 /// `synthetic-f16` ([`synthetic_llama`] with f32 or f16 projections) or [`SYNTHETIC_MOE`]
 /// ([`synthetic_moe`]), each prompted with ids at the same three lengths; `None` when a cached

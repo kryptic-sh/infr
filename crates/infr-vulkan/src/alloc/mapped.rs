@@ -46,6 +46,8 @@ impl VulkanBackend {
             self.check_vram_budget(requirements.size)?;
         }
         // The host writes and reads this memory through `ptr` with no flush or invalidate.
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
         let mp = unsafe {
             self.shared
                 .instance
@@ -76,6 +78,8 @@ impl VulkanBackend {
                 "the dedicated block in memory type {ty} was not mapped"
             )));
         };
+        // SAFETY: `alloc` is a dedicated block of the requirements' size made for this unbound
+        // buffer.
         let bound = unsafe {
             self.shared.device.bind_buffer_memory(
                 buffer,
@@ -99,6 +103,8 @@ impl VulkanBackend {
         // Mirror `make_buf_ex`'s own-address computation: `device_address` here means the caller
         // already added `SHADER_DEVICE_ADDRESS` to the buffer's usage, and the block carries the
         // matching `DEVICE_ADDRESS` memory-allocate flag, so the query is valid.
+        // SAFETY: `buffer` was made with the device-address usage (the caller's `device_address`)
+        // and is bound to memory carrying the matching flag; the feature is enabled.
         let own_addr = device_address.then(|| unsafe {
             self.shared
                 .device
@@ -154,10 +160,13 @@ impl VulkanBackend {
             .size(create_size(size))
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: `buf_ci` is a local with a non-zero size (`create_size`).
         let buffer = unsafe { self.shared.device.create_buffer(&buf_ci, None) }
             .map_err(|e| be(format!("create_buffer(kv-host): {e}")))?;
+        // SAFETY: `buffer` was just created on this device.
         let requirements = unsafe { self.shared.device.get_buffer_memory_requirements(buffer) };
         if requirements.memory_type_bits & (1 << ty) == 0 {
+            // SAFETY: `buffer` is bound to nothing and held by nothing else.
             unsafe { self.shared.device.destroy_buffer(buffer, None) };
             return Err(be(
                 "INFR_KV_OVERFLOW: the host-visible overflow memory type is not compatible with a \
@@ -165,6 +174,8 @@ impl VulkanBackend {
                     .to_string(),
             ));
         }
+        // SAFETY: `alloc_vram_mapped` failed, so `buffer` is bound to nothing that lives and held
+        // by nothing else.
         // MappedUse::Spill (NOT charged to device_used), device_address=true,
         // budget_check=false (this is system RAM). On Err, `alloc_vram_mapped` leaves the buffer
         // to us.
@@ -196,8 +207,10 @@ impl VulkanBackend {
             .size(bytes as u64)
             .usage(BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: `ci` is a local; `bytes` is a staging slot's or a probe's size, never zero.
         let buffer = unsafe { self.shared.device.create_buffer(&ci, None) }
             .map_err(|e| be(format!("create_buffer: {e}")))?;
+        // SAFETY: `buffer` was just created on this device.
         let req = unsafe { self.shared.device.get_buffer_memory_requirements(buffer) };
         let made = if req.memory_type_bits & (1 << ty) == 0 {
             Err(be(format!("type {ty} does not accept a storage buffer")))
@@ -209,6 +222,8 @@ impl VulkanBackend {
             };
             self.alloc_vram_mapped(buffer, bytes, &req, ty, usage, true, counted)
         };
+        // SAFETY: nothing was made of `buffer`, so it is bound to nothing that lives and held by
+        // nothing else.
         made.inspect_err(|_| unsafe { self.shared.device.destroy_buffer(buffer, None) })
             .map(|mut buf| {
                 buf.location = Location::CpuToGpu;

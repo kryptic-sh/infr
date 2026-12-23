@@ -647,6 +647,8 @@ mod tests {
 
         let mut typed = vk::PhysicalDeviceShaderFloat16Int8Features::default();
         let mut f2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut typed);
+        // SAFETY: `pd` is the test backend's physical device, and `typed`, chained by ash, outlives
+        // the call.
         unsafe { instance.get_physical_device_features2(pd, &mut f2) };
 
         let mut raw = RawFloat16Int8 {
@@ -659,6 +661,8 @@ mod tests {
             p_next: std::ptr::from_mut(&mut raw).cast(),
             ..Default::default()
         };
+        // SAFETY: `raw` is `repr(C)` with the layout and `sType` of
+        // `VkPhysicalDeviceShaderFloat16Int8Features`, and outlives the call.
         unsafe { instance.get_physical_device_features2(pd, &mut f2_raw) };
 
         assert_eq!(

@@ -122,6 +122,8 @@ fn dedicated_commit(
     buffer: vk::Buffer,
     req: &vk::MemoryRequirements,
 ) -> Option<u64> {
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed.
     let mp = unsafe {
         s.instance
             .get_physical_device_memory_properties(s.physical_device)
@@ -144,6 +146,9 @@ fn dedicated_commit(
             dedicated = dedicated.buffer(b);
             info = info.push_next(&mut dedicated);
         }
+        // SAFETY: `info` and what it chains are locals; the type is one the buffer accepts and the
+        // size its requirement, and the device-address flag's feature is one device init requires.
+        // `buffer`, when dedicated to, is not bound to any memory.
         unsafe { s.device.allocate_memory(&info, None) }.ok()
     };
     let warm = allocate(None)?;
@@ -153,11 +158,14 @@ fn dedicated_commit(
             let before = process_heap_usage(s)?;
             let memory = allocate(Some(buffer))?;
             let after = process_heap_usage(s);
+            // SAFETY: `memory` was allocated just above and nothing was bound to it or submitted
+            // with it.
             unsafe { s.device.free_memory(memory, None) };
             added.push(after?.saturating_sub(before));
         }
         probe_attempt_commit(&added, req.size)
     });
+    // SAFETY: `warm` was allocated above and nothing was bound to it or submitted with it.
     unsafe { s.device.free_memory(warm, None) };
     measured.filter(|&c| c > 0)
 }
@@ -279,6 +287,7 @@ pub fn probe_kv_alloc_cost(s: &VulkanShared) -> (KvAllocCost, bool) {
                 .size(size)
                 .usage(BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
                 .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            // SAFETY: `ci` is a local with a non-zero size from `KV_COST_PROBES`.
             let buffer = match unsafe { s.device.create_buffer(&ci, None) } {
                 Ok(b) => b,
                 Err(e) => {
@@ -286,8 +295,10 @@ pub fn probe_kv_alloc_cost(s: &VulkanShared) -> (KvAllocCost, bool) {
                     return None;
                 }
             };
+            // SAFETY: `buffer` was just created on this device.
             let req = unsafe { s.device.get_buffer_memory_requirements(buffer) };
             let committed = dedicated_commit(s, buffer, &req);
+            // SAFETY: `buffer` was never bound or used by a command.
             unsafe { s.device.destroy_buffer(buffer, None) };
             Some(KvProbe {
                 size,
@@ -377,6 +388,9 @@ pub fn probe_coopmat2(
     let mut feat2 = vk::PhysicalDeviceFeatures2::default();
     feats.p_next = feat2.p_next;
     feat2.p_next = std::ptr::addr_of_mut!(feats).cast();
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed. The device lists the extension (checked above), and `feats`, chained at the head
+    // with its own `sType`, outlives the call.
     unsafe { instance.get_physical_device_features2(physical_device, &mut feat2) };
     probe.workgroup_scope = feats.workgroup_scope != 0;
     probe.flexible_dimensions = feats.flexible_dimensions != 0;
@@ -396,12 +410,16 @@ pub fn probe_coopmat2(
     let mut props2 = vk::PhysicalDeviceProperties2::default();
     cm2_props.p_next = props2.p_next;
     props2.p_next = std::ptr::addr_of_mut!(cm2_props).cast();
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed. The device lists the extension, and `cm2_props`, chained at the head with its own
+    // `sType`, outlives the call.
     unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
     probe.flexible_dimensions_max_dimension = cm2_props.flexible_dimensions_max_dimension;
 
     // The flexible-dimension shape list, through a `vkGetInstanceProcAddr` lookup because ash has
     // no wrapper. A missing entry point or a failed call leaves `flexible_dimensions_reported`
     // false, i.e. UNKNOWN, and the gate refuses rather than reading an empty list as agreement.
+    // SAFETY: `instance` is live and the name is NUL-terminated.
     let Some(raw) = (unsafe {
         entry.get_instance_proc_addr(
             instance.handle(),
@@ -410,8 +428,12 @@ pub fn probe_coopmat2(
     }) else {
         return probe;
     };
+    // SAFETY: the loader returned a non-null pointer for this command's name, and
+    // `PfnGetCoopmatFlexibleDimensionsNv` is the command's C signature.
     let get_dims: PfnGetCoopmatFlexibleDimensionsNv = unsafe { std::mem::transmute(raw) };
     let mut count = 0u32;
+    // SAFETY: `physical_device` lists the extension, `count` is a valid out-pointer, and a null
+    // list asks for the count alone.
     if unsafe { get_dims(physical_device, &mut count, std::ptr::null_mut()) } != vk::Result::SUCCESS
     {
         return probe;
@@ -434,6 +456,8 @@ pub fn probe_coopmat2(
         count as usize
     ];
     if count > 0
+        // SAFETY: `list` holds `count` entries, each with its `sType` set, and the command writes at
+        // most `count` of them.
         && unsafe { get_dims(physical_device, &mut count, list.as_mut_ptr()) }
             != vk::Result::SUCCESS
     {
@@ -500,6 +524,7 @@ pub fn probe_coopvec_combos(
     if !has_coopvec_ext {
         return Vec::new();
     }
+    // SAFETY: `instance` is live and the name is NUL-terminated.
     let Some(raw) = (unsafe {
         entry.get_instance_proc_addr(
             instance.handle(),
@@ -508,8 +533,12 @@ pub fn probe_coopvec_combos(
     }) else {
         return Vec::new();
     };
+    // SAFETY: the loader returned a non-null pointer for this command's name, and
+    // `PfnGetCooperativeVectorPropertiesNv` is the command's C signature.
     let get_props: PfnGetCooperativeVectorPropertiesNv = unsafe { std::mem::transmute(raw) };
     let mut count = 0u32;
+    // SAFETY: the device lists the extension (`has_coopvec_ext`), `count` is a valid out-pointer,
+    // and a null list asks for the count alone.
     if unsafe { get_props(physical_device, &mut count, std::ptr::null_mut()) }
         != vk::Result::SUCCESS
     {
@@ -527,6 +556,8 @@ pub fn probe_coopvec_combos(
     };
     let mut list = vec![blank; count as usize];
     if count > 0
+        // SAFETY: `list` holds `count` entries, each with its `sType` set, and the command writes at
+        // most `count` of them.
         && unsafe { get_props(physical_device, &mut count, list.as_mut_ptr()) }
             != vk::Result::SUCCESS
     {
@@ -649,6 +680,10 @@ pub fn probe_device_facts(
     if want_nv_sm {
         props2 = props2.push_next(&mut nv_sm);
     }
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed. Every struct chained is one this device exposes (the guards above), and each is a
+    // local that outlives the call. The call is core 1.1, which nothing here checks for a device
+    // that is only listed.
     unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
 
     crate::caps::DeviceProbe {
@@ -712,6 +747,8 @@ impl VulkanBackend {
             let vk_bufs = [as_vk_buf(dst.as_ref())?.buffer];
             let binding = self.eager_bind(&k, &vk_bufs)?;
             let shared = &self.shared;
+            // SAFETY: `cmd` is recording (`one_shot`, which waits for it); the pipeline, its layout
+            // and the bound set are `k`'s on this device, and the buffers bound outlive the wait.
             self.one_shot(|cmd| unsafe {
                 shared
                     .device
@@ -797,6 +834,9 @@ impl VulkanBackend {
             // store_f16's push block: n, dst offset, src offset, ring cap (unused here).
             let push: [u32; 4] = [input.len() as u32, 0, 0, 0];
             let shared = &self.shared;
+            // SAFETY: `cmd` is recording (`one_shot`, which waits for it); the pipeline, its layout
+            // and the bound set are `k`'s on this device, and the buffers bound outlive the wait.
+            // The push block is the size the kernel was built with.
             self.one_shot(|cmd| unsafe {
                 shared
                     .device
@@ -960,6 +1000,8 @@ impl VulkanBackend {
             ];
             let binding = self.eager_bind(&k, &vk_bufs)?;
             let shared = &self.shared;
+            // SAFETY: `cmd` is recording (`one_shot`, which waits for it); the pipeline, its layout
+            // and the bound set are `k`'s on this device, and the buffers bound outlive the wait.
             self.one_shot(|cmd| unsafe {
                 shared
                     .device

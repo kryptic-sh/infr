@@ -152,6 +152,8 @@ pub(super) fn announce_device(
     // when an iGPU either loads a model you didn't expect to fit or starts swapping. Print the
     // number it will actually budget against. Silent on every discrete device.
     if caps.unified_memory {
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
         let mp = unsafe { instance.get_physical_device_memory_properties(physical_device) };
         let (mut all, mut dev_local) = (0u64, 0u64);
         for heap in &mp.memory_heaps[..mp.memory_heap_count as usize] {

@@ -28,6 +28,8 @@ impl Drop for DeviceCleanup {
             pc.disarm();
         }
         if let Some(device) = &self.device {
+            // SAFETY: the constructor made these handles on `device` and failed before
+            // `VulkanShared` took them, so nothing was submitted with them; the device goes last.
             unsafe {
                 if self.pipeline_cache != vk::PipelineCache::null() {
                     device.destroy_pipeline_cache(self.pipeline_cache, None);

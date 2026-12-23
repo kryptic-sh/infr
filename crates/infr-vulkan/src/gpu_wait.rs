@@ -138,6 +138,7 @@ impl GpuWait {
         timeout_ms: u64,
         fault: Option<ash::ext::device_fault::Device>,
     ) -> Result<Self> {
+        // SAFETY: `device` is live and the create info is a default.
         let idle_fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
             .map_err(|e| be(format!("create the queue-idle fence: {e}")))?;
         Ok(Self {
@@ -156,6 +157,8 @@ impl GpuWait {
             .idle_fence
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: called for a device that is not poisoned, after its queue was drained, so no
+        // submit that signals the fence is pending.
         unsafe { device.destroy_fence(fence, None) };
     }
 }
@@ -284,6 +287,7 @@ impl VulkanShared {
         self.live()?;
         let t0 = Instant::now();
         let bound = self.gpu_wait.timeout_ns.load(Ordering::Relaxed);
+        // SAFETY: `fences` are this device's, and every caller passes at least one.
         let waited = unsafe { self.device.wait_for_fences(fences, true, bound) };
         match waited {
             Ok(()) => Ok(()),
@@ -346,6 +350,9 @@ impl VulkanShared {
             unsafe { self.submit_queue.submit_fence(&self.device, fence) }
         } else {
             let _held = self.submit_queue.hold();
+            // SAFETY: `submits` name live objects of this device (the caller's), `fence` is
+            // unsignalled (each wait resets it under the lock held here), and `_held` keeps out
+            // every submit that goes through `submit_queue`.
             unsafe { self.device.queue_submit(self.queue, submits, fence) }
         };
         if let Err(e) = submitted {
@@ -354,6 +361,7 @@ impl VulkanShared {
         self.wait_fences(&[fence], what)?;
         // A fence that cannot be reset stays signalled, and the next submit with it would be a
         // usage error whose wait returns at once, before its work: poison instead.
+        // SAFETY: the fence was just waited, under the lock held here.
         if let Err(e) = unsafe { self.device.reset_fences(&[fence]) } {
             return Err(self.poison_with(
                 format!("resetting the GPU wait fence after {} failed: {e}", what()),
@@ -464,6 +472,7 @@ impl VulkanShared {
     /// report and the closing sentence, and records the first failure.
     fn poison_with(&self, mut msg: String, fence: Option<vk::Fence>, lost: bool) -> Error {
         if let Some(f) = fence {
+            // SAFETY: `f` is a live fence of this device.
             let state = match unsafe { self.device.get_fence_status(f) } {
                 Ok(true) => "signalled".to_string(),
                 Ok(false) => "not signalled".to_string(),
@@ -474,6 +483,7 @@ impl VulkanShared {
         }
         let lost = lost
             || matches!(
+                // SAFETY: `f` is a live fence of this device.
                 fence.map(|f| unsafe { self.device.get_fence_status(f) }),
                 Some(Err(vk::Result::ERROR_DEVICE_LOST))
             );
@@ -504,6 +514,9 @@ impl VulkanShared {
         let get = fault.fp().get_device_fault_info_ext;
         let dev = self.device.handle();
         let mut counts = vk::DeviceFaultCountsEXT::default();
+        // SAFETY: the loader exists only where the extension and its feature were enabled, `dev`
+        // has reported itself lost, `counts` is a valid out-pointer and a null info asks for the
+        // counts alone.
         let r = unsafe { get(dev, &mut counts, std::ptr::null_mut()) };
         if r != vk::Result::SUCCESS {
             return format!("VK_EXT_device_fault: count query failed: {r}");
@@ -519,6 +532,8 @@ impl VulkanShared {
             p_vendor_infos: opt_mut_ptr(&mut vendors),
             ..Default::default()
         };
+        // SAFETY: `info` points at `addrs` and `vendors`, which hold the counts `counts` states;
+        // the vendor binary's size is zero.
         let r = unsafe { get(dev, &mut counts, &mut info) };
         if r != vk::Result::SUCCESS && r != vk::Result::INCOMPLETE {
             return format!("VK_EXT_device_fault: info query failed: {r}");
@@ -589,6 +604,9 @@ pub fn device_fault_supported(
     }
     let mut fault = vk::PhysicalDeviceFaultFeaturesEXT::default();
     let mut feat2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut fault);
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed. `fault` is chained only for a device that lists the extension, and outlives the
+    // call.
     unsafe { instance.get_physical_device_features2(physical_device, &mut feat2) };
     fault.device_fault != 0
 }

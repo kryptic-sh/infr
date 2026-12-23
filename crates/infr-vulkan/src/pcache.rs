@@ -113,6 +113,7 @@ impl PcachePersist {
         if cache == vk::PipelineCache::null() {
             return;
         }
+        // SAFETY: `device` and `cache` are the backend's live objects.
         let Ok(blob) = (unsafe { device.get_pipeline_cache_data(cache) }) else {
             return;
         };

@@ -529,6 +529,8 @@ impl Backend for VulkanBackend {
         let stg_ptr = staging
             .mapped_ptr()
             .ok_or_else(|| be("staging buffer is not mapped"))?;
+        // SAFETY: `staging` was just made `src.len()` bytes long, is mapped at `stg_ptr` and is
+        // held by nothing else.
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), stg_ptr, src.len()) };
 
         let stg_buf = staging.buffer;
@@ -545,6 +547,10 @@ impl Backend for VulkanBackend {
                 dst_offset: dst_off,
                 size,
             };
+            // SAFETY: `cmd` is recording (`one_shot`), which returns only once the copy has run, so
+            // both buffers are alive for it. The region is inside both: `check_extent` above, and
+            // `staging` is `src.len()` bytes. That `dst` is a buffer of this device is the
+            // caller's; nothing checks it.
             unsafe {
                 shared
                     .device
@@ -589,6 +595,8 @@ impl Backend for VulkanBackend {
 
         if let Some(ptr) = vk_src.mapped_ptr() {
             // Host-visible (Readback or Staging): direct read from the persistently-mapped pointer.
+            // SAFETY: `ptr` maps the `vk_src.size` bytes of `src` for as long as `src` lives,
+            // `dst.len()` fits them (`check_extent`), and `dst` is the caller's exclusive slice.
             unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, dst.as_mut_ptr(), dst.len()) };
         } else {
             // Readback path: device-local → staging → host.
@@ -607,6 +615,10 @@ impl Backend for VulkanBackend {
                     dst_offset: 0,
                     size,
                 };
+                // SAFETY: `cmd` is recording (`one_shot`), which returns only once the copy has
+                // run. The region is inside both: `check_extent` above, and `staging` is
+                // `dst.len()` bytes. That `src` is a buffer of this device is the caller's; nothing
+                // checks it.
                 unsafe {
                     shared
                         .device
@@ -620,6 +632,8 @@ impl Backend for VulkanBackend {
                 .mapped_ptr()
                 .ok_or_else(|| be("readback staging is not mapped"))?
                 as *const u8;
+            // SAFETY: `staging` is `dst.len()` bytes, mapped at `ptr`, and the copy that writes it
+            // has been waited.
             unsafe { std::ptr::copy_nonoverlapping(ptr, dst.as_mut_ptr(), dst.len()) };
             // `staging` dropped here.
         }

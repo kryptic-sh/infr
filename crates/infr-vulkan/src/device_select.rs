@@ -110,6 +110,9 @@ pub fn init_once<'a, T>(
 /// Load the Vulkan loader and create the shared instance (see [`SharedVk`] for what it is created
 /// with). The error texts are the ones the bench harness recognises as "no Vulkan here".
 pub fn create_shared_vk() -> Result<SharedVk> {
+    // SAFETY: loading the Vulkan loader runs its initialisers. It is the system's own library,
+    // found by the platform's search, and `SharedVk` keeps it loaded for the process's life, so no
+    // function pointer taken from it outlives it.
     let entry = unsafe { ash::Entry::load() }.map_err(|e| be(format!("ash::Entry::load: {e}")))?;
     let app_info = vk::ApplicationInfo::default()
         .application_name(c"infr")
@@ -117,6 +120,8 @@ pub fn create_shared_vk() -> Result<SharedVk> {
         .engine_name(c"infr-vulkan")
         .engine_version(vk::make_api_version(0, 0, 1, 0))
         .api_version(vk::API_VERSION_1_3);
+    // SAFETY: the create info and `app_info` live for the call and name no layer or extension. The
+    // instance is never destroyed, so no child of it can outlive it.
     let instance = unsafe {
         entry.create_instance(
             &vk::InstanceCreateInfo::default().application_info(&app_info),
@@ -345,6 +350,7 @@ pub fn lists_extension(exts: &[vk::ExtensionProperties], name: &CStr) -> bool {
 /// `pd`'s `deviceUUID`, or `None` when it has none to compare: a Vulkan 1.0 device (no
 /// `vkGetPhysicalDeviceProperties2` for it) or a driver reporting all zeros.
 fn device_uuid(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Option<[u8; vk::UUID_SIZE]> {
+    // SAFETY: `pd` is one of `instance`'s.
     let p = unsafe { instance.get_physical_device_properties(pd) };
     if p.api_version < vk::API_VERSION_1_1 {
         return None;
@@ -352,6 +358,8 @@ fn device_uuid(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Option<[u8; 
     let mut id = vk::PhysicalDeviceIDProperties::default();
     {
         let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+        // SAFETY: `pd` is one of `instance`'s and reports Vulkan 1.1 or later (checked above), and
+        // `id`, chained, outlives the call.
         unsafe { instance.get_physical_device_properties2(pd, &mut p2) };
     }
     Some(id.device_uuid).filter(|u| u.iter().any(|&b| b != 0))
@@ -446,11 +454,13 @@ impl VulkanBackend {
     pub(crate) fn physical_devices(
         instance: &ash::Instance,
     ) -> Result<(Vec<vk::PhysicalDevice>, Vec<DeviceId>)> {
+        // SAFETY: `instance` is live: it is never destroyed.
         let all = unsafe { instance.enumerate_physical_devices() }
             .map_err(|e| be(format!("enumerate_physical_devices: {e}")))?;
         let raw: Vec<DeviceId> = all
             .iter()
             .map(|&pd| {
+                // SAFETY: `pd` came from the enumeration above.
                 let p = unsafe { instance.get_physical_device_properties(pd) };
                 DeviceId {
                     kind: p.device_type,
@@ -582,8 +592,10 @@ impl VulkanBackend {
         let mut out = Vec::with_capacity(listed.len());
         for (index, pos) in listed {
             let pd = pdevices[pos];
+            // SAFETY: `pd` is one of `instance`'s.
             let p = unsafe { instance.get_physical_device_properties(pd) };
             let name = ids[pos].name.clone();
+            // SAFETY: `pd` is one of `instance`'s.
             let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
             let vram_bytes: u64 = (0..mp.memory_heap_count as usize)
                 .filter(|&h| {
@@ -604,6 +616,7 @@ impl VulkanBackend {
                 vram_bytes
             };
             let exts =
+                // SAFETY: `pd` is one of `instance`'s.
                 unsafe { instance.enumerate_device_extension_properties(pd) }.unwrap_or_default();
             let has = |name: &CStr| lists_extension(&exts, name);
             out.push(DeviceInfo {

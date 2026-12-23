@@ -165,6 +165,8 @@ impl VulkanBackend {
         let (physical_device, dev_props) = select_physical_device(instance, explicit_index, &cfg)?;
 
         // ── probe device extensions ────────────────────────────────────────────
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
         let avail_exts = unsafe { instance.enumerate_device_extension_properties(physical_device) }
             .map_err(|e| be(format!("enumerate device extensions: {e}")))?;
 
@@ -256,9 +258,13 @@ impl VulkanBackend {
         // of leaking it — see `DeviceCleanup`.
         cleanup.device = Some(device.clone());
 
+        // SAFETY: `device` was just created with one queue of family `queue_family_index`, and this
+        // takes that one.
         let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
         // ── command pool ───────────────────────────────────────────────────────
+        // SAFETY: `device` was just created with queue family `queue_family_index`, and the create
+        // info is a local.
         let cmd_pool = unsafe {
             device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
@@ -318,6 +324,8 @@ impl VulkanBackend {
         let external_semaphore_fd =
             has_ext_sem.then(|| ash::khr::external_semaphore_fd::Device::new(instance, &device));
 
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
         let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
         // Probed for UMA parts ONLY — on a discrete card the non-device-local heap is host RAM
         // across PCIe and must never receive a GpuOnly buffer (see `probe_uma_overflow_type`).
@@ -343,7 +351,7 @@ impl VulkanBackend {
 
         let max_vram = cfg.kernels.vulkan.max_vram;
         let vram_breakdown = cfg.prof.vram;
-        // SAFETY (`Pool::new`'s contract, where each part is upheld):
+        // SAFETY: `Pool::new`'s contract, where each part is upheld:
         // - `device` outlives the pool, and the GPU is done with every block before it is freed or
         //   the pool is dropped: `VulkanShared` owns both, and its `Drop` drains the queue
         //   (`wait_queue_idle`), returns without touching either when that fails (a hung device

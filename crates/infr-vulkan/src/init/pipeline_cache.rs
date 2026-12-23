@@ -22,6 +22,11 @@ pub(super) fn create_pipeline_cache(
         pc_info = pc_info.initial_data(&initial);
     }
     // A corrupt-but-well-enveloped blob can still fail creation: retry empty, never fatal.
+    // SAFETY: `device` is live and `pc_info`, with the `initial` bytes it points at, outlives the
+    // call. Vulkan asks that the bytes come from `vkGetPipelineCacheData` of this driver:
+    // `PcachePersist::load` returns only a blob whose checksum and driver key match, which does not
+    // prove who wrote the file.
+    // The fallback: `device` is live and its create info is a local.
     let pipeline_cache = unsafe { device.create_pipeline_cache(&pc_info, None) }
         .or_else(|_| unsafe {
             device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)

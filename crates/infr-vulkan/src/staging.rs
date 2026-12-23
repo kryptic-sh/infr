@@ -62,6 +62,9 @@ impl VulkanShared {
             0
         };
         let before = (counted_ring_bytes > 0).then(|| uncapped_vram_avail(self));
+        // SAFETY: every pending copy was waited and the backend is not poisoned, so no command
+        // buffer or fence of the ring is in use; all are this device's. The command pool's external
+        // synchronisation is the caller's (`VulkanShared::cmd_pool`).
         unsafe {
             let pool = *self
                 .cmd_pool
@@ -170,6 +173,8 @@ pub unsafe fn end_for_host(
     let mb = vk::MemoryBarrier::default()
         .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)
         .dst_access_mask(vk::AccessFlags::HOST_READ);
+    // SAFETY: the caller's contract (`# Safety` above): `cmd` is recording and of this device. `mb`
+    // outlives the call.
     unsafe {
         device.cmd_pipeline_barrier(
             cmd,
@@ -197,6 +202,8 @@ pub fn copy_to_mapped(src: &[u8], dst: *mut u8) {
     const PAR_CHUNK: usize = 2 * 1024 * 1024;
 
     if src.len() < PAR_MIN {
+        // SAFETY: the caller's `dst` takes `src.len()` bytes that `src`, borrowed, does not
+        // overlap.
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
         return;
     }
@@ -206,6 +213,7 @@ pub fn copy_to_mapped(src: &[u8], dst: *mut u8) {
     let base = dst as usize;
     src.par_chunks(PAR_CHUNK).enumerate().for_each(|(i, c)| {
         let off = i * PAR_CHUNK;
+        // SAFETY: as above; each chunk writes its own range of them.
         unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), (base + off) as *mut u8, c.len()) };
     });
 }
@@ -475,6 +483,8 @@ impl VulkanBackend {
         if self.shared.caps.unified_memory {
             return staging_vram_cap_from(true, &[]);
         }
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
         let mp = unsafe {
             self.shared
                 .instance
@@ -562,6 +572,8 @@ impl VulkanBackend {
     /// The memory type of the system-placed ring ([`system_ring_type`]) on this device, if it has
     /// one.
     pub(crate) fn system_ring_memory_type(&self) -> Option<u32> {
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
         let mp = unsafe {
             self.shared
                 .instance
@@ -571,6 +583,8 @@ impl VulkanBackend {
             .size(4096)
             .usage(BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: `ci` is a local, and the buffer is destroyed as soon as its requirements are
+        // read, never bound.
         let bits = unsafe {
             let b = self.shared.device.create_buffer(&ci, None).ok()?;
             let bits = self
@@ -643,6 +657,7 @@ impl VulkanBackend {
                 })?;
                 ring.busy[i] = false;
             }
+            // SAFETY: the fence is this ring's and not in flight: a busy slot was just waited.
             unsafe { device.reset_fences(&[ring.fences[i]]) }
                 .map_err(|e| be(format!("staging ring reset_fences: {e}")))?;
 
@@ -652,6 +667,12 @@ impl VulkanBackend {
             copy_to_mapped(&src[off..off + n], ptr);
 
             let cmd = ring.cmds[i];
+            // SAFETY: the slot's command buffer is not in flight (waited above); it, the slot's
+            // buffer and fence are the ring's. `dst_buf` with `dst_base + src.len()` inside it is
+            // what the caller passes (`upload` checks the extent). The ring's lock is held, but the
+            // queue's and the pool's external synchronisation is the caller's
+            // (`VulkanShared::cmd_pool`). Each copy is waited before a recording reads it
+            // (`settle_staging_ring`).
             unsafe {
                 device
                     .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
@@ -739,6 +760,8 @@ impl VulkanBackend {
     ) -> Result<StagingRing> {
         let device = &self.shared.device;
         let pool = *self.shared.cmd_pool.lock().unwrap();
+        // SAFETY: `pool` is this device's command pool; its external synchronisation is the
+        // caller's (`VulkanShared::cmd_pool`).
         let cmds = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
@@ -757,6 +780,7 @@ impl VulkanBackend {
         impl Drop for RingCleanup<'_> {
             fn drop(&mut self) {
                 let device = &self.shared.device;
+                // SAFETY: the fences and command buffers were created here and never submitted.
                 unsafe {
                     for f in self.fences.drain(..) {
                         device.destroy_fence(f, None);
@@ -781,6 +805,7 @@ impl VulkanBackend {
         for _ in 0..RING_SLOTS {
             bufs.push(slot()?);
             guard.fences.push(
+                // SAFETY: `device` is live and the create info is a default.
                 unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
                     .map_err(|e| be(format!("staging ring create_fence: {e}")))?,
             );
@@ -807,6 +832,8 @@ impl VulkanBackend {
         let device = &self.shared.device;
         let pool = *self.shared.cmd_pool.lock().unwrap();
 
+        // SAFETY: `pool` is this device's command pool; its external synchronisation is the
+        // caller's (`VulkanShared::cmd_pool`).
         let cmd = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
@@ -832,6 +859,8 @@ impl VulkanBackend {
                     .cmd_pool
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // SAFETY: the guard is armed only while `cmd` cannot be executing: it was not
+                // submitted, or its wait returned.
                 unsafe { self.shared.device.free_command_buffers(pool, &[self.cmd]) };
             }
         }
@@ -841,6 +870,7 @@ impl VulkanBackend {
             armed: true,
         };
 
+        // SAFETY: `cmd` was just allocated and is not recording.
         unsafe {
             device.begin_command_buffer(
                 cmd,
@@ -862,6 +892,7 @@ impl VulkanBackend {
                     | vk::AccessFlags::TRANSFER_WRITE,
             );
         let stages = vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER;
+        // SAFETY: `cmd` is recording and `mb` outlives the call.
         unsafe {
             device.cmd_pipeline_barrier(
                 cmd,
@@ -877,6 +908,7 @@ impl VulkanBackend {
         f(cmd);
 
         // `download` reads its staging copy on the host once this returns.
+        // SAFETY: `cmd` is recording and was allocated from this device's pool.
         unsafe { end_for_host(device, cmd) }.map_err(|e| be(format!("end_command_buffer: {e}")))?;
 
         let cmds = [cmd];
@@ -939,6 +971,9 @@ impl VulkanBackend {
         }
         let (sb, db) = (s.buffer, d.buffer);
         // one_shot's leading barrier and its wait order this copy against prior and later work.
+        // SAFETY: `cmd` is recording; every region was checked to lie inside both buffers above,
+        // and `one_shot` waits while both are borrowed. That they are buffers of this device is the
+        // caller's; nothing checks it.
         self.one_shot(move |cmd| unsafe {
             self.shared.device.cmd_copy_buffer(cmd, sb, db, &regions);
         })

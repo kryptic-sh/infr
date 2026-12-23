@@ -46,9 +46,12 @@ impl Drop for TpExportSemaphore {
     fn drop(&mut self) {
         // A submit that never completed may still wait on or signal it (see `gpu_wait`).
         if !self.shared.poisoned() {
+            // SAFETY: not poisoned. That no pending submit uses the semaphore rests on the caller
+            // waiting the queue idle before dropping it; nothing checks that.
             unsafe { self.shared.device.destroy_semaphore(self.sem, None) };
         }
         if self.fd >= 0 {
+            // SAFETY: `fd` is this export's own descriptor, closed once, here.
             unsafe { libc::close(self.fd) };
         }
     }
@@ -68,6 +71,8 @@ impl Drop for TpImportSemaphore {
     fn drop(&mut self) {
         // A submit that never completed may still wait on or signal it (see `gpu_wait`).
         if !self.shared.poisoned() {
+            // SAFETY: not poisoned. That no pending submit uses the semaphore rests on the caller
+            // waiting the queue idle before dropping it; nothing checks that.
             unsafe { self.shared.device.destroy_semaphore(self.sem, None) };
         }
     }
@@ -92,15 +97,19 @@ impl VulkanBackend {
         let ci = vk::SemaphoreCreateInfo::default()
             .push_next(&mut type_ci)
             .push_next(&mut export_ci);
+        // SAFETY: the create info and what it chains are locals, and `external_semaphore_fd` is
+        // `Some` only with the timeline feature enabled.
         let sem = unsafe { device.create_semaphore(&ci, None) }
             .map_err(|e| be(format!("tp_export_timeline create_semaphore: {e}")))?;
 
         let get = vk::SemaphoreGetFdInfoKHR::default()
             .semaphore(sem)
             .handle_type(ht);
+        // SAFETY: `sem` was just created exportable as `ht`, and the loader is this device's.
         let fd = match unsafe { ext.get_semaphore_fd(&get) } {
             Ok(fd) => fd,
             Err(e) => {
+                // SAFETY: `sem` was just created and nothing uses it.
                 unsafe { device.destroy_semaphore(sem, None) };
                 return Err(be(format!("tp_export_timeline vkGetSemaphoreFdKHR: {e}")));
             }
@@ -131,13 +140,16 @@ impl VulkanBackend {
             .semaphore_type(vk::SemaphoreType::TIMELINE)
             .initial_value(0);
         let ci = vk::SemaphoreCreateInfo::default().push_next(&mut type_ci);
+        // SAFETY: the create info and `type_ci` are locals, and the timeline feature is enabled.
         let sem = unsafe { device.create_semaphore(&ci, None) }
             .map_err(|e| be(format!("tp_import_timeline create_semaphore: {e}")))?;
 
         // dup: a successful import CONSUMES the fd it is given, so hand Vulkan a copy and let the
         // export keep (and eventually close) the original.
+        // SAFETY: `dup` only reads the descriptor table; a bad descriptor makes it return -1.
         let dup_fd: RawFd = unsafe { libc::dup(export.fd) };
         if dup_fd < 0 {
+            // SAFETY: `sem` was just created and nothing uses it.
             unsafe { device.destroy_semaphore(sem, None) };
             return Err(be(format!(
                 "tp_import_timeline dup(fd={}): {}",
@@ -150,9 +162,13 @@ impl VulkanBackend {
             .handle_type(ht)
             .flags(vk::SemaphoreImportFlags::empty()) // permanent import (shared payload)
             .fd(dup_fd);
+        // SAFETY: `sem` was just created on this device and `dup_fd` is a duplicate of a timeline
+        // semaphore's export. The spec asks for an opaque descriptor's importer to be the same
+        // physical device and driver as its exporter, which nothing here checks.
         match unsafe { ext.import_semaphore_fd(&import) } {
             Ok(()) => {}
             Err(e) => {
+                // SAFETY: the failed import took neither the descriptor nor a use of the semaphore.
                 unsafe {
                     libc::close(dup_fd);
                     device.destroy_semaphore(sem, None);
@@ -192,6 +208,8 @@ impl VulkanBackend {
             .command_buffers(&cmds)
             .signal_semaphores(&sems)
             .push_next(&mut tl);
+        // SAFETY: `cmd` was recorded and ended above, and `submit` and what it chains are locals.
+        // That `sem` is this device's, and the queue's external synchronisation, are the caller's.
         if let Err(e) = unsafe {
             self.shared
                 .device
@@ -232,6 +250,9 @@ impl VulkanBackend {
             .wait_semaphores(&wait_sems)
             .wait_dst_stage_mask(&wait_stages)
             .push_next(&mut tl);
+        // SAFETY: `cmd` was recorded and ended above, and `submit` and what it chains are locals.
+        // That the semaphores are this device's, and the queue's external synchronisation, are the
+        // caller's.
         if let Err(e) = unsafe {
             self.shared
                 .device
@@ -275,6 +296,8 @@ impl VulkanBackend {
     fn tp_submit_wait_free(&self, cmd: vk::CommandBuffer, what: &str) -> Result<()> {
         let cmds = [cmd];
         let submit = vk::SubmitInfo::default().command_buffers(&cmds);
+        // SAFETY: `cmd` was recorded and ended by `tp_record_copies`; the queue's external
+        // synchronisation is the caller's.
         let r = unsafe {
             self.shared
                 .device
@@ -315,6 +338,8 @@ impl VulkanBackend {
         let device = &self.shared.device;
         let qf = self.shared.queue_family_index;
         let pool = *self.shared.cmd_pool.lock().unwrap();
+        // SAFETY: `pool` is this device's command pool; its external synchronisation is the
+        // caller's (`VulkanShared::cmd_pool`).
         let cmd = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
@@ -326,6 +351,9 @@ impl VulkanBackend {
         .map_err(|e| be(format!("tp_record_copies allocate: {e}")))?[0];
         // Any record error past this point must free `cmd` before returning (else it leaks the pool).
         let record = || -> Result<()> {
+            // SAFETY: `cmd` was just allocated; the barriers and regions are locals naming
+            // `VkBuffer`s, each region checked against both sizes above. That the buffers are of
+            // this device (its own or imported on it) is the caller's.
             unsafe {
                 device
                     .begin_command_buffer(
@@ -431,6 +459,8 @@ impl VulkanBackend {
             .cmd_pool
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: not poisoned. That the work of `cmds` has completed is the caller's contract
+        // (above); nothing checks it.
         unsafe { self.shared.device.free_command_buffers(pool, cmds) };
     }
 }

@@ -130,6 +130,7 @@ impl Drop for P2pExport {
         // memory + destroys the buffer. Close our copy of the exported fd — imports used DUPs, so
         // this never double-closes an fd Vulkan already owns.
         if self.fd >= 0 {
+            // SAFETY: `fd` is this export's own descriptor, closed once, here.
             unsafe { libc::close(self.fd) };
         }
     }
@@ -194,12 +195,16 @@ impl VulkanBackend {
             .usage(BUFFER_USAGE)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .push_next(&mut ext_ci);
+        // SAFETY: `buf_ci` and `ext_ci` are locals, and the extension for `ht` is enabled
+        // (`p2p_supported`). Whether the device can export this usage as `ht` is not queried.
         let buffer = unsafe { device.create_buffer(&buf_ci, None) }
             .map_err(|e| be(format!("p2p_export create_buffer: {e}")))?;
 
         // From here on, any early return must destroy `buffer`.
+        // SAFETY: `buffer` was made above and nothing uses it.
         let cleanup_buf = |device: &ash::Device| unsafe { device.destroy_buffer(buffer, None) };
 
+        // SAFETY: `buffer` was just created on this device.
         let req = unsafe { device.get_buffer_memory_requirements(buffer) };
         // Prefer real device-local memory (VRAM on a discrete card); fall back to any allowed type.
         let ty = self
@@ -218,6 +223,8 @@ impl VulkanBackend {
             .memory_type_index(ty)
             .push_next(&mut export_info)
             .push_next(&mut dedicated);
+        // SAFETY: `alloc_ci` and what it chains are locals; the size is the buffer's requirement,
+        // the type is one it accepts, and the allocation is dedicated to the unbound buffer.
         let memory = match unsafe { device.allocate_memory(&alloc_ci, None) } {
             Ok(m) => m,
             Err(e) => {
@@ -228,11 +235,13 @@ impl VulkanBackend {
                 )));
             }
         };
+        // SAFETY: both were made above, and nothing uses either.
         let cleanup_mem = |device: &ash::Device| unsafe {
             device.free_memory(memory, None);
             device.destroy_buffer(buffer, None);
         };
 
+        // SAFETY: `memory` was allocated for this unbound buffer at its requirement size.
         if let Err(e) = unsafe { device.bind_buffer_memory(buffer, memory, 0) } {
             cleanup_mem(device);
             return Err(be(format!("p2p_export bind_buffer_memory: {e}")));
@@ -242,6 +251,7 @@ impl VulkanBackend {
         let get_fd = vk::MemoryGetFdInfoKHR::default()
             .memory(memory)
             .handle_type(ht);
+        // SAFETY: `memory` was allocated exportable as `ht`, and the loader is this device's.
         let fd = match unsafe { ext_fd.get_memory_fd(&get_fd) } {
             Ok(fd) => fd,
             Err(e) => {
@@ -299,6 +309,7 @@ impl VulkanBackend {
 
         // DUP the export's fd: a successful import CONSUMES the fd it is given, so hand Vulkan a copy
         // and let `P2pExport` keep (and eventually close) the original. `< 0` ⇒ `dup` failed.
+        // SAFETY: `dup` only reads the descriptor table; a bad descriptor makes it return -1.
         let dup_fd: RawFd = unsafe { libc::dup(export.fd) };
         if dup_fd < 0 {
             return Err(be(format!(
@@ -309,6 +320,8 @@ impl VulkanBackend {
         }
         // Any early return before a SUCCESSFUL allocate_memory must close `dup_fd` (Vulkan has not
         // taken ownership yet).
+        // SAFETY: `dup_fd` is this function's until an import takes it, and this is only called
+        // before that.
         let close_dup = || unsafe {
             libc::close(dup_fd);
         };
@@ -320,6 +333,8 @@ impl VulkanBackend {
             .usage(BUFFER_USAGE)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .push_next(&mut ext_ci);
+        // SAFETY: `buf_ci` and `ext_ci` are locals, and the extension for `ht` is enabled
+        // (`p2p_supported`).
         let buffer = match unsafe { device.create_buffer(&buf_ci, None) } {
             Ok(b) => b,
             Err(e) => {
@@ -327,8 +342,10 @@ impl VulkanBackend {
                 return Err(be(format!("p2p_import create_buffer: {e}")));
             }
         };
+        // SAFETY: `buffer` was just created on this device.
         let req = unsafe { device.get_buffer_memory_requirements(buffer) };
         if let Err(e) = import_fits(req.size, export.mem_size) {
+            // SAFETY: `buffer` was made above and nothing uses it.
             unsafe { device.destroy_buffer(buffer, None) };
             close_dup();
             return Err(e);
@@ -346,8 +363,11 @@ impl VulkanBackend {
             P2pHandleType::DmaBuf => {
                 let mut fd_props = vk::MemoryFdPropertiesKHR::default();
                 if let Err(e) =
+                    // SAFETY: `dup_fd` is a dma-buf descriptor, a handle type this query accepts,
+                    // and `fd_props` is a local out-struct.
                     unsafe { ext_fd.get_memory_fd_properties(ht, dup_fd, &mut fd_props) }
                 {
+                    // SAFETY: `buffer` was made above and nothing uses it.
                     unsafe { device.destroy_buffer(buffer, None) };
                     close_dup();
                     return Err(be(format!(
@@ -360,6 +380,7 @@ impl VulkanBackend {
             P2pHandleType::OpaqueFd => req.memory_type_bits,
         };
         if allowed == 0 {
+            // SAFETY: `buffer` was made above and nothing uses it.
             unsafe { device.destroy_buffer(buffer, None) };
             close_dup();
             return Err(be(format!(
@@ -389,9 +410,13 @@ impl VulkanBackend {
             .memory_type_index(ty)
             .push_next(&mut import_info)
             .push_next(&mut dedicated);
+        // SAFETY: `alloc_ci` and what it chains are locals. The descriptor is a duplicate of an
+        // export on the same driver (`import_same_driver`), the size the exporter's. For an opaque
+        // descriptor the spec also asks for the same physical device, which nothing here checks.
         let memory = match unsafe { device.allocate_memory(&alloc_ci, None) } {
             Ok(m) => m,
             Err(e) => {
+                // SAFETY: `buffer` was made above and nothing uses it.
                 unsafe { device.destroy_buffer(buffer, None) };
                 close_dup();
                 return Err(be(format!(
@@ -403,7 +428,10 @@ impl VulkanBackend {
         };
         // From here Vulkan OWNS `dup_fd` (consumed by the successful import); do NOT close it.
 
+        // SAFETY: `memory` was imported for this unbound buffer, and covers its requirement
+        // (`import_fits`).
         if let Err(e) = unsafe { device.bind_buffer_memory(buffer, memory, 0) } {
+            // SAFETY: both were made above, and nothing uses either.
             unsafe {
                 device.free_memory(memory, None);
                 device.destroy_buffer(buffer, None);

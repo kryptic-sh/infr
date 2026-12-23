@@ -350,6 +350,9 @@ impl VulkanShared {
             .unzip();
         let released = self.pool.release(allocs, counted);
         for buffer in buffers {
+            // SAFETY: the buffers left the cache and their allocations were freed just above, so
+            // this is their only owner; the backend is not poisoned, and that the GPU is done with
+            // them rests on the same rule as `VkBuffer::drop`.
             unsafe { self.device.destroy_buffer(buffer, None) };
         }
         (freed + released.trimmed, released.destroyed)
@@ -384,6 +387,9 @@ impl VulkanShared {
             return;
         }
         self.free_pooled(held.alloc, Location::GpuOnly);
+        // SAFETY: `held` left the cache, so this is the only owner of the buffer; the backend is
+        // not poisoned, and that the GPU is done with it rests on the same rule as
+        // `VkBuffer::drop`.
         unsafe { self.device.destroy_buffer(held.buffer, None) };
     }
 }

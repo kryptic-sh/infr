@@ -41,6 +41,9 @@ pub(super) fn query_properties(
     if chain.float_controls {
         props2 = props2.push_next(&mut float_controls);
     }
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed. Every struct chained is one this device exposes (the guards above), and each is a
+    // local that outlives the call.
     unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
     let props = props2.properties;
     let rte_f16_supported = float_controls.shader_rounding_mode_rte_float16 == vk::TRUE;

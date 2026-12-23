@@ -62,8 +62,14 @@ fn requirements_of(be: &VulkanBackend, size: usize) -> vk::MemoryRequirements {
         .usage(crate::BUFFER_USAGE)
         .sharing_mode(vk::SharingMode::EXCLUSIVE);
     let device = &be.shared.device;
+    // SAFETY: a test's own buffer on its live device, made from a local create info, never bound or
+    // submitted.
     let buffer = unsafe { device.create_buffer(&ci, None) }.expect("create_buffer");
+    // SAFETY: a test's own buffer on its live device, made from a local create info, never bound or
+    // submitted.
     let req = unsafe { device.get_buffer_memory_requirements(buffer) };
+    // SAFETY: a test's own buffer on its live device, made from a local create info, never bound or
+    // submitted.
     unsafe { device.destroy_buffer(buffer, None) };
     req
 }
@@ -893,6 +899,7 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
     // The spill's memory type: the unified-memory overflow type, else any host-mappable type
     // a device-addressed buffer takes, so the path runs on a discrete card too.
     let spill_type = s.uma_overflow_type.or_else(|| {
+        // SAFETY: a query on the test backend's own physical device.
         let mp = unsafe {
             s.instance
                 .get_physical_device_memory_properties(s.physical_device)
@@ -901,8 +908,14 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
             .size(size as u64)
             .usage(crate::BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         let bits = unsafe { s.device.get_buffer_memory_requirements(buffer) }.memory_type_bits;
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         unsafe { s.device.destroy_buffer(buffer, None) };
         (0..mp.memory_type_count).find(|&t| {
             bits & (1 << t) != 0 && host_mappable(mp.memory_types[t as usize].property_flags)
@@ -913,8 +926,13 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
             .size(size as u64)
             .usage(crate::BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         let req = unsafe { s.device.get_buffer_memory_requirements(buffer) };
+        // SAFETY: `alloc_vram_mapped` failed, so the test's buffer is bound to nothing that lives.
         be.alloc_vram_mapped(buffer, size, &req, ty, crate::MappedUse::Spill, true, false)
             .inspect_err(|_| unsafe { s.device.destroy_buffer(buffer, None) })
     };
@@ -1021,13 +1039,19 @@ fn a_refused_allocation_leaves_no_half_made_block() {
             .size(size)
             .usage(crate::BUFFER_USAGE)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         let reqs = unsafe { s.device.get_buffer_memory_requirements(buffer) };
         (buffer, reqs)
     };
     // What the guard would be asked for a shared request of `size`, from the heap's own plan.
     let planned = |size: u64| {
         let (buffer, reqs) = buffer_of(size);
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         unsafe { s.device.destroy_buffer(buffer, None) };
         s.pool.inspect(|heap| {
             let ty = memory_type_for(
@@ -1116,6 +1140,7 @@ fn a_refused_allocation_leaves_no_half_made_block() {
                 asked.borrow_mut().push(commit);
                 Err(infr_core::error::backend("refused by the test"))
             });
+        // SAFETY: the test's own buffer, bound to nothing: the request above was refused.
         unsafe { s.device.destroy_buffer(buffer, None) };
         let failed = refused.expect_err("a refusing guard stops the request");
         assert!(failed.error.to_string().contains("refused by the test"));
@@ -1150,6 +1175,7 @@ fn a_refused_allocation_leaves_no_half_made_block() {
 
     // The adapter's side of it: a request past its heap is refused by the adapter before the
     // driver is asked, and the pool it was made in holds no block.
+    // SAFETY: a query on the test backend's own physical device.
     let mut props = unsafe {
         s.instance
             .get_physical_device_memory_properties(s.physical_device)
@@ -1176,6 +1202,7 @@ fn a_refused_allocation_leaves_no_half_made_block() {
     // SAFETY: as above.
     let dedicated = Some(unsafe { DedicatedBuffer::new(buffer, reqs.size) });
     let refused = small.allocate(reqs, Location::GpuOnly, dedicated, true, |_| Ok(()));
+    // SAFETY: the test's own buffer, bound to nothing: the request above was refused.
     unsafe { s.device.destroy_buffer(buffer, None) };
     let failed = refused.expect_err("96 MiB is past a 64 MiB heap");
     assert!(!failed.retry, "freeing memory cannot grow a heap");
@@ -1250,7 +1277,11 @@ fn the_pool_counts_the_blocks_it_opens() {
         .size(MIB)
         .usage(crate::BUFFER_USAGE)
         .sharing_mode(vk::SharingMode::EXCLUSIVE);
+    // SAFETY: a test's own buffer on its live device, made from a local create info, never bound or
+    // submitted.
     let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+    // SAFETY: a test's own buffer on its live device, made from a local create info, never bound or
+    // submitted.
     let reqs = unsafe { s.device.get_buffer_memory_requirements(buffer) };
     let ty = pool
         .inspect(|heap| {
@@ -1282,6 +1313,7 @@ fn the_pool_counts_the_blocks_it_opens() {
         .expect("a dedicated block in an explicit type");
     assert_eq!(pool.opens(), before + 1, "a block in an explicit type");
     pool.free(explicit);
+    // SAFETY: the test's own buffer, never bound; the allocation that named it is freed.
     unsafe { s.device.destroy_buffer(buffer, None) };
 
     for a in held {
@@ -1299,6 +1331,7 @@ fn the_pool_counts_the_blocks_it_opens() {
 fn a_ring_slot_larger_than_the_bar_lands_in_host_ram() {
     let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
     let s = &be.shared;
+    // SAFETY: a query on the test backend's own physical device.
     let mut props = unsafe {
         s.instance
             .get_physical_device_memory_properties(s.physical_device)
@@ -1347,7 +1380,11 @@ fn a_ring_slot_larger_than_the_bar_lands_in_host_ram() {
             .size(size)
             .usage(crate::BUFFER_USAGE)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         let buffer = unsafe { device.create_buffer(&ci, None) }.expect("create_buffer");
+        // SAFETY: a test's own buffer on its live device, made from a local create info, never
+        // bound or submitted.
         let reqs = unsafe { device.get_buffer_memory_requirements(buffer) };
         // SAFETY: `buffer` is this request's, unbound, and destroyed below after the free;
         // `reqs.size` is what the device reported for it.
@@ -1396,6 +1433,8 @@ fn a_ring_slot_larger_than_the_bar_lands_in_host_ram() {
             "the mirror prices a {size} B slot as the pool places it"
         );
         pool.free(alloc);
+        // SAFETY: the test's own buffer, whose memory was freed above; nothing was submitted with
+        // it.
         unsafe { s.device.destroy_buffer(buffer, None) };
     }
 }

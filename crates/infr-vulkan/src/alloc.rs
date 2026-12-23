@@ -78,6 +78,8 @@ impl VulkanBackend {
         type_bits: u32,
         props: vk::MemoryPropertyFlags,
     ) -> Option<u32> {
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
         let mp = unsafe {
             self.shared
                 .instance
@@ -254,9 +256,11 @@ impl VulkanBackend {
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
 
+        // SAFETY: `buf_ci` is a local with a non-zero size (`create_size`).
         let buffer = unsafe { self.shared.device.create_buffer(&buf_ci, None) }
             .map_err(|e| be(format!("create_buffer: {e}")))?;
 
+        // SAFETY: `buffer` was just created on this device.
         let requirements = unsafe { self.shared.device.get_buffer_memory_requirements(buffer) };
 
         // Large buffers (KV cache, big weights) get a DEDICATED exact-size VkDeviceMemory;
@@ -315,6 +319,7 @@ impl VulkanBackend {
         // block already open, the whole block when it opens one.
         if let Some((ty, dl_avail)) = spill {
             if let Err(e) = self.check_vram_commit(pool::Commit::Own(requirements.size)) {
+                // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
                 unsafe { self.shared.device.destroy_buffer(buffer, None) };
                 return Err(e.into());
             }
@@ -338,6 +343,8 @@ impl VulkanBackend {
                 Ok(b) => Ok(b),
                 Err(e) => {
                     // `alloc_vram_mapped` leaves the buffer to us on failure.
+                    // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing
+                    // else.
                     unsafe { self.shared.device.destroy_buffer(buffer, None) };
                     Err(be(format!(
                         "unified memory exhausted: {} for {label} did not fit the \
@@ -367,6 +374,7 @@ impl VulkanBackend {
             )
             .inspect_err(|_| {
                 // Clean up the buffer we created if the guard or the allocation refuses it.
+                // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
                 unsafe { self.shared.device.destroy_buffer(buffer, None) };
             })?;
 
@@ -374,12 +382,15 @@ impl VulkanBackend {
         // The pool asks for a coherent type there; this holds the rule whatever it picks.
         if location != Location::GpuOnly {
             if let Err(e) = check_host_mappable(label, self.shared.pool.memory_flags(&allocation)) {
+                // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
                 unsafe { self.shared.device.destroy_buffer(buffer, None) };
                 self.shared.pool.free(allocation);
                 return Err(e.into());
             }
         }
 
+        // SAFETY: `allocation` was made for this unbound buffer's requirements, at an aligned
+        // offset of its block.
         let bound = unsafe {
             self.shared.device.bind_buffer_memory(
                 buffer,
@@ -390,6 +401,7 @@ impl VulkanBackend {
         if let Err(e) = bound {
             // Nothing owns the buffer or its memory yet, so release both here, as the allocation
             // failure above does for the buffer.
+            // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
             unsafe { self.shared.device.destroy_buffer(buffer, None) };
             self.shared.pool.free(allocation);
             return Err(be(format!("bind_buffer_memory: {e}")).into());
@@ -406,6 +418,8 @@ impl VulkanBackend {
         // pool carries the device-address flag on every block (see `Pool::new`), so every block it
         // hands back — pooled sub-allocation, personal or dedicated alike — carries the matching
         // memory-allocate flag and the query below is valid without any extra plumbing.
+        // SAFETY: `buffer` was made with the device-address usage and is bound to memory carrying
+        // the matching flag (`Pool::new`); the feature is enabled.
         let own_addr = device_address.then(|| unsafe {
             self.shared
                 .device
@@ -441,6 +455,8 @@ impl VulkanBackend {
         // Like `upload`: the fill replaces what a dispatch last rounded into the buffer.
         self.shared.precision.forget(buf.precision_key());
         if let Some(ptr) = buf.mapped_ptr() {
+            // SAFETY: `ptr` maps the buffer's `size` bytes for as long as `buf` lives. That no
+            // other thread writes them meanwhile is the caller's.
             unsafe { std::ptr::write_bytes(ptr, byte, buf.size) };
         } else {
             let word = u32::from_ne_bytes([byte; 4]);
@@ -449,6 +465,9 @@ impl VulkanBackend {
                 let vkbuf = buf.buffer;
                 let off = buf.sub_offset as u64;
                 let shared = Arc::clone(&self.shared);
+                // SAFETY: `cmd` is recording (`one_shot`, which waits while `buf` is borrowed), and
+                // `[off, off + size)` lies in the buffer object, which is created, or
+                // sub-allocated, in whole words.
                 self.one_shot(move |cmd| unsafe {
                     shared.device.cmd_fill_buffer(cmd, vkbuf, off, size, word);
                 })?;
@@ -477,6 +496,8 @@ impl VulkanBackend {
         let mut dev: Vec<(vk::Buffer, u64, u64)> = Vec::new();
         for buf in &bufs {
             if let Some(ptr) = buf.mapped_ptr() {
+                // SAFETY: `ptr` maps the buffer's `size` bytes, and `buf` was allocated here and is
+                // shared with nobody yet.
                 unsafe { std::ptr::write_bytes(ptr, 0u8, buf.size) };
             } else {
                 let size = fill_span(buf.size); // round UP to a 4-byte multiple: cover the whole extent
@@ -487,6 +508,8 @@ impl VulkanBackend {
         }
         if !dev.is_empty() {
             let shared = Arc::clone(&self.shared);
+            // SAFETY: `cmd` is recording (`one_shot`, which waits), and each range lies in a buffer
+            // of `bufs`, created or sub-allocated in whole words, which outlive the call.
             self.one_shot(move |cmd| unsafe {
                 for (b, off, size) in dev {
                     shared.device.cmd_fill_buffer(cmd, b, off, size, 0);

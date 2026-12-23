@@ -30,6 +30,9 @@ pub(super) fn enumerate_coopmat_configs(
     // the loader `cm`, so we can't let them outlive this block.
     let coopmat_configs: Vec<CoopmatConfig> = if has_coop_ext_feat {
         let cm = ash::khr::cooperative_matrix::Instance::new(entry, instance);
+        // SAFETY: `has_coop_ext_feat` says the device lists VK_KHR_cooperative_matrix, whose
+        // instance-level query this is, and `physical_device` was enumerated from `instance`, the
+        // process's, which is never destroyed.
         unsafe { cm.get_physical_device_cooperative_matrix_properties(physical_device) }
             .map_or_default(|v| {
                 v.iter()

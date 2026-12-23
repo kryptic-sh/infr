@@ -70,6 +70,9 @@ pub(super) fn probe_extensions(
     // …and their FEATURE bits, which ash 0.38 also has no struct for (see `vkext`). Skipped
     // individually (leaving their fields false) unless the matching extension is advertised:
     // chaining a struct a driver does not know is UB.
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed. Each `want_*` flag is the listing of its extension. The call is core 1.1, and the
+    // device's version is only checked after it (`probe_features`).
     let post_ash = unsafe {
         crate::vkext::query_post_ash_features(
             instance,

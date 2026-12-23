@@ -227,6 +227,9 @@ impl MoePagerSession {
         let base = as_vk_buf(self.tape.as_ref())?
             .mapped_ptr()
             .ok_or_else(|| be("pager LUT tape is not persistently mapped"))?;
+        // SAFETY: `base` maps the tape's `tape_words` words, the check above keeps the `n_expert`
+        // written inside them, `window` holds exactly that many, and both pointers are
+        // word-aligned.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 window.as_ptr(),

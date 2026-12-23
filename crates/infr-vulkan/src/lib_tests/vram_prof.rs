@@ -291,6 +291,7 @@ fn vram_breakdown_tally_follows_each_kind_of_allocation() {
             .map(|(_, _, bytes)| bytes)
             .sum::<u64>()
     };
+    // SAFETY: a query on the test's live device's physical device.
     let mp = unsafe {
         be.shared
             .instance
@@ -347,7 +348,11 @@ fn vram_breakdown_tally_follows_each_kind_of_allocation() {
                 .usage(BUFFER_USAGE)
                 .sharing_mode(vk::SharingMode::EXCLUSIVE);
             let device = &be.shared.device;
+            // SAFETY: a test's own buffer on its live device, made from a local create info, never
+            // bound or submitted.
             let buffer = unsafe { device.create_buffer(&ci, None) }.expect("create_buffer");
+            // SAFETY: a test's own buffer on its live device, made from a local create info, never
+            // bound or submitted.
             let req = unsafe { device.get_buffer_memory_requirements(buffer) };
             let ty = (0..mp.memory_type_count)
                 .find(|&t| {

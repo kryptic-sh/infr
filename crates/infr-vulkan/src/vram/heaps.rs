@@ -47,6 +47,9 @@ pub fn memory_reading(s: &VulkanShared) -> (vk::PhysicalDeviceMemoryProperties, 
     if s.has_mem_budget {
         props2 = props2.push_next(&mut budget);
     }
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed. `budget` is chained only where VK_EXT_memory_budget is there, and outlives the
+    // call.
     unsafe {
         s.instance
             .get_physical_device_memory_properties2(s.physical_device, &mut props2)

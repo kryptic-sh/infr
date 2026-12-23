@@ -282,6 +282,8 @@ impl VkBuffer {
             // dedicated allocations (never host-mapped), so `buf.mapped_ptr()` is `None` today. If a
             // future block ever WERE host-visible, offsetting by `sub_offset` here is what keeps
             // every "can I just memcpy?" call site (`upload`/`fill_buf`) correct without change.
+            // SAFETY: `sub_offset` lies inside the block's buffer, which the block's mapping covers
+            // whole.
             Backing::BdaSub(block) => block
                 .buf
                 .mapped_ptr()
@@ -324,6 +326,11 @@ impl Drop for VkBuffer {
                 }
             }
         }
+        // SAFETY: the backend is not poisoned, and each handle here is this buffer's own (a
+        // `BdaSub`'s is skipped), taken once. That the GPU is done with them rests on every submit
+        // being waited before the buffers it names are dropped: forwards and one-shots wait in the
+        // call, while the staging ring's and the semaphore submits rely on their callers. No type
+        // enforces it.
         unsafe {
             match &mut self.backing {
                 Backing::Pooled(alloc, _) => {
@@ -373,8 +380,13 @@ impl Drop for VkBuffer {
     }
 }
 
+// SAFETY: the raw pointers in `Backing` point into the mapping of memory this buffer owns or keeps
+// alive, and are valid on any thread, as are its Vulkan handles. Writes through them are not
+// synchronised between threads: that two do not write one buffer at once is the caller's, as for
+// the GPU's use of it.
 unsafe impl Send for VkBuffer {}
 
+// SAFETY: as for `Send`, above.
 unsafe impl Sync for VkBuffer {}
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

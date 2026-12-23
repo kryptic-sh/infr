@@ -28,7 +28,9 @@ pub(super) fn select_physical_device(
     let snapshot = device_snapshot_cell();
     for (i, pos) in snapshot_positions(device_snapshot(snapshot, &ids), &ids) {
         let (pd, name) = (pdevices[pos], &ids[pos].name);
+        // SAFETY: `pd` is one of `instance`'s, from `physical_devices` above.
         let p = unsafe { instance.get_physical_device_properties(pd) };
+        // SAFETY: `pd` is one of `instance`'s, from `physical_devices` above.
         let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
         let dev_local: u64 = (0..mp.memory_heap_count as usize)
             .filter(|&h| {
@@ -53,6 +55,8 @@ pub(super) fn select_physical_device(
 
     // Fetched once: the selection log, the queue-family choice and the timestamp period all
     // read the same properties.
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed.
     let dev_props = unsafe { instance.get_physical_device_properties(physical_device) };
 
     // Selection log: which of the enumerated devices this backend actually bound.
@@ -76,6 +80,8 @@ pub(super) fn choose_queue_family(
     // `queue.family` (see `tuning::families`) decides between a COMPUTE-only family and the
     // universal one; `pick_queue_family` holds the rule, including the refusal of a family
     // that writes no timestamps.
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed.
     let qf_props = unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
     let (queue_family_index, queue_outcome) =
         VulkanBackend::pick_queue_family(&qf_props, tuned.queue_family)

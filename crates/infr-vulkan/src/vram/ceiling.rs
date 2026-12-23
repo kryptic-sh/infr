@@ -111,6 +111,8 @@ pub fn probe_budget_ceiling(s: &VulkanShared) -> Option<Vec<u64>> {
     if !s.has_mem_budget {
         return None;
     }
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed.
     let mp = unsafe {
         s.instance
             .get_physical_device_memory_properties(s.physical_device)
@@ -125,8 +127,10 @@ pub fn probe_budget_ceiling(s: &VulkanShared) -> Option<Vec<u64>> {
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(BUDGET_PROBE_BYTES)
             .memory_type_index(ty);
+        // SAFETY: `info` is a local of a non-zero size in a memory type of this device.
         unsafe { s.device.allocate_memory(&info, None) }.ok()
     };
+    // SAFETY: `budget_ceiling` hands back only memory `allocate` made, to which nothing is bound.
     let free = |memory| unsafe { s.device.free_memory(memory, None) };
     let ceiling = budget_ceiling(heap, || heap_reading(s), allocate, free);
     tracing::debug!(
@@ -190,6 +194,8 @@ pub fn wddm_discrete_budget_ceiling(s: &VulkanShared, pct: u32) -> Option<Vec<u6
     if !s.has_mem_budget {
         return None;
     }
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed.
     let mp = unsafe {
         s.instance
             .get_physical_device_memory_properties(s.physical_device)

@@ -149,24 +149,38 @@ pub(super) fn create_logical_device(
     let mut coopvec_ci = crate::vkext::CooperativeVectorFeaturesNv::enable(&post_ash_enable);
     let mut sgrot_ci = crate::vkext::ShaderSubgroupRotateFeatures::enable(&post_ash_enable);
     if enable_bf16_ext {
+        // SAFETY: `bf16_ci` is a local that outlives `create_device` below, and `enable_bf16_ext`
+        // also put its extension in `ext_ptrs` (`device_extensions`).
         unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut bf16_ci) };
     }
     if enable_f8_ext {
+        // SAFETY: `f8_ci` is a local that outlives `create_device` below, and `enable_f8_ext` also
+        // put its extension in `ext_ptrs` (`device_extensions`).
         unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut f8_ci) };
     }
     if has_f4_coopmat {
+        // SAFETY: `ocp_ci` is a local that outlives `create_device` below, and `has_f4_coopmat`
+        // also put its extension in `ext_ptrs` (`device_extensions`).
         unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut ocp_ci) };
     }
     if has_coopmat2 {
+        // SAFETY: `coopmat2_ci` is a local that outlives `create_device` below, and `has_coopmat2`
+        // also put its extension in `ext_ptrs` (`device_extensions`).
         unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut coopmat2_ci) };
     }
     if has_coopvec {
+        // SAFETY: `coopvec_ci` is a local that outlives `create_device` below, and `has_coopvec`
+        // also put its extension in `ext_ptrs` (`device_extensions`).
         unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut coopvec_ci) };
     }
     if has_subgroup_rotate {
+        // SAFETY: `sgrot_ci` is a local that outlives `create_device` below, and
+        // `has_subgroup_rotate` also put its extension in `ext_ptrs` (`device_extensions`).
         unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut sgrot_ci) };
     }
 
+    // SAFETY: `device_ci` and all it points at are locals alive here; the extensions named are ones
+    // the device lists and the features asked for are ones it reported.
     unsafe { instance.create_device(physical_device, &device_ci, None) }
         .map_err(|e| be(format!("create_device: {e}")))
 }

@@ -105,6 +105,9 @@ pub(super) fn probe_features(
     if chain.integer_dot {
         feat2 = feat2.push_next(&mut intdot_feat);
     }
+    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+    // destroyed. Every struct chained is one this device exposes (the guards above), and each is a
+    // local that outlives the call. The device's version is checked below, not before this call.
     unsafe { instance.get_physical_device_features2(physical_device, &mut feat2) };
     // Core Vulkan 1.0 feature (no extension struct — `get_physical_device_features2` always
     // populates the chain's base `.features`). Several KV-cache dequant/attention shaders
@@ -146,6 +149,8 @@ pub(super) fn probe_features(
     // real target this never fires — it is the clean guard for a driver/portability layer that
     // somehow omits it, failing at init with a clear message instead of miscompiling a shader.
     if !has_bda {
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
         let p = unsafe { instance.get_physical_device_properties(physical_device) };
         let name = device_name(&p);
         return Err(be(device_address_refusal(&name, p.api_version)));
@@ -167,6 +172,9 @@ pub(super) fn probe_features(
         if chain.subgroup_size_control {
             p2 = p2.push_next(&mut sgsize_props);
         }
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed. Every struct chained is one this device exposes (the guards above), and each
+        // is a local that outlives the call.
         unsafe { instance.get_physical_device_properties2(physical_device, &mut p2) };
         let probe = crate::caps::SubgroupProbe {
             size_control: has_sgsize,

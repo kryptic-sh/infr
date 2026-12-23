@@ -425,8 +425,9 @@ mod tests {
         }
     }
 
-    /// Native mode keeps every projection of a dense transformer, and the dense head, as the weights
-    /// it rotates around, and refuses any other EXL3 weight by name; the other modes ask nothing.
+    /// Native mode keeps every projection of a dense transformer, and the dense head, as the
+    /// weights it rotates around, and refuses any other EXL3 weight by name; the other modes ask
+    /// nothing.
     #[test]
     fn native_mode_takes_only_the_projections_it_rotates_around() {
         let ok = [
@@ -565,8 +566,8 @@ mod tests {
     }
 
     /// The graph shape is the weight's product: `Hadamard(forward, suh)`, `Linear` on `W_hat`,
-    /// `Hadamard(inverse, svh / HADAMARD_BLOCK)` on the CPU backend, with `W_hat` the dense rotated weight,
-    /// gives `x · W` of `dequant_exl3` (the order, the transpose and the normalization).
+    /// `Hadamard(inverse, svh / HADAMARD_BLOCK)` on the CPU backend, with `W_hat` the dense rotated
+    /// weight, gives `x · W` of `dequant_exl3` (the order, the transpose and the normalization).
     #[test]
     fn the_rotated_linear_is_the_products_of_the_dense_weight() {
         let (m, lin) = (3, synthetic_linear(256, 384, 3));

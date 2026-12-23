@@ -67,7 +67,8 @@ fn expert_parallel_binder<'a>(
         } else {
             // Replicated: the full padded tensor on every rank. Mirror the resident binder's
             // per-expert-slice / chunk-covered / whole-tensor element-cap policy for non-bank
-            // weights (a replicated router is a whole tensor; lm_head/token_embd are chunk-covered).
+            // weights (a replicated router is a whole tensor; lm_head/token_embd are
+            // chunk-covered).
             if chunk_covered_dense_tensor(name) {
                 // no whole-tensor cap (dispatch-chunked reads)
             } else {

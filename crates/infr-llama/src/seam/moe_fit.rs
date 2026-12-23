@@ -94,8 +94,9 @@ pub fn moe_resident_rung(
 }
 
 /// The pager budget an explicit `paging.cache` (`INFR_CACHE`) sets: an absolute size as given, and
-/// a percentage of the allocator's ceiling ([`VramInfo::alloc_room`](infr_vulkan::VramInfo::alloc_room)),
-/// the room every other budget here is held to, so `100%` is a budget the guard can admit.
+/// a percentage of the allocator's ceiling
+/// ([`VramInfo::alloc_room`](infr_vulkan::VramInfo::alloc_room)), the room every other budget here
+/// is held to, so `100%` is a budget the guard can admit.
 pub fn paging_cache_budget(spec: infr_core::SizeSpec, vram: &infr_vulkan::VramInfo) -> u64 {
     spec.resolve(vram.alloc_room())
 }
@@ -207,8 +208,8 @@ pub fn moe_max_slot(g: &Gguf, cfg: &Config) -> u64 {
 /// upload ring: every pool's floor (one whole bank, [`moe_page_floor`]'s per-pool term) is reserved
 /// first, and only the bytes left above the floors are split proportionally to each pool's
 /// remaining capacity. Reserving the floors first is what keeps the arenas inside the budget — a
-/// below-floor pool lifted to its floor cannot overdraw the pools the proportional split left alone,
-/// as it could when every pool took its share first and the floors were clamped on after (a
+/// below-floor pool lifted to its floor cannot overdraw the pools the proportional split left
+/// alone, as it could when every pool took its share first and the floors were clamped on after (a
 /// mixed-dtype role gives pools of different slot sizes and block counts, so most of them fall
 /// below their floors at a grant near the floor total). A budget below the floors leaves every pool
 /// at its floor, the pager's minimum (batched prefill needs a whole bank resident), and the

@@ -45,16 +45,17 @@ impl DenseVulkanSession {
 
     /// The name of the physical device this session's backend bound (e.g. the discrete GPU or the
     /// iGPU). Multi-device introspection: two sessions pinned to different indices report different
-    /// names — the proof that a model-level device pool actually placed each session on its own GPU.
+    /// names — the proof that a model-level device pool actually placed each session on its own
+    /// GPU.
     pub fn device_name(&self) -> String {
         self.be.capabilities().name
     }
 
-    /// Live VRAM snapshot for THIS session's device (see [`infr_vulkan::VramInfo`]). Used to confirm
-    /// where a session's weights + KV actually landed: snapshot `available` before/after the first
-    /// generation and the drop is this device's allocation (on the iGPU that is system RAM — its
-    /// heaps are unified). The discrete/iGPU split is visible because each session owns its OWN
-    /// backend/device, so the snapshot is per-device, never a global sum.
+    /// Live VRAM snapshot for THIS session's device (see [`infr_vulkan::VramInfo`]). Used to
+    /// confirm where a session's weights + KV actually landed: snapshot `available` before/after
+    /// the first generation and the drop is this device's allocation (on the iGPU that is system
+    /// RAM — its heaps are unified). The discrete/iGPU split is visible because each session owns
+    /// its OWN backend/device, so the snapshot is per-device, never a global sum.
     pub fn vram(&self) -> infr_vulkan::VramInfo {
         self.be.vram()
     }
@@ -203,8 +204,9 @@ impl SeamModel {
     /// [`vulkan_session`](Self::vulkan_session) sized as a FRACTION of the device's free-VRAM KV
     /// capacity (`INFR_CTX=50%` → half the tokens that would fit after weights + headroom —
     /// device-appropriate %-base: this KV cache lives in VRAM). Uses the same fit math as
-    /// [`vulkan_session_default`](Self::vulkan_session_default)'s clamp, scaled by `frac`; unlike an explicit token count the
-    /// result is inherently within budget, and the alloc-time guard stays the backstop.
+    /// [`vulkan_session_default`](Self::vulkan_session_default)'s clamp, scaled by `frac`; unlike
+    /// an explicit token count the result is inherently within budget, and the alloc-time guard
+    /// stays the backstop.
     pub fn vulkan_session_frac(&self, frac: f64) -> Result<DenseVulkanSession> {
         self.vulkan_session_frac_on(None, frac)
     }
@@ -257,9 +259,9 @@ impl SeamModel {
 
     /// Token-id twin of [`generate_vulkan_session`](Self::generate_vulkan_session): the same
     /// persistent-session call (warm prefix reuse, per-session placement scope, the post-cold-init
-    /// context refresh), returning the raw ids a caller must compare token for token — the safe-point
-    /// promotion check compares a session before and after a layer is promoted, and both with the
-    /// all-resident run.
+    /// context refresh), returning the raw ids a caller must compare token for token — the
+    /// safe-point promotion check compares a session before and after a layer is promoted, and both
+    /// with the all-resident run.
     pub fn generate_vulkan_session_ids(
         &self,
         session: &mut DenseVulkanSession,
@@ -347,10 +349,10 @@ impl SeamModel {
     }
 
     /// Run the dense decode through the agnostic compute seam on the **Vulkan** backend — the GPU
-    /// twin of [`generate_cpu`](Self::generate_cpu). Each native-dtype GGUF weight is padded + uploaded
-    /// to VRAM (the CPU path maps it zero-copy instead); the per-token [`infr_core::graph::Graph`] is
-    /// compiled + executed by `VulkanBackend`; greedy tokens are detokenized. Same graph, two
-    /// backends — this is the end-to-end dense CPU↔GPU parity path.
+    /// twin of [`generate_cpu`](Self::generate_cpu). Each native-dtype GGUF weight is padded +
+    /// uploaded to VRAM (the CPU path maps it zero-copy instead); the per-token
+    /// [`infr_core::graph::Graph`] is compiled + executed by `VulkanBackend`; greedy tokens are
+    /// detokenized. Same graph, two backends — this is the end-to-end dense CPU↔GPU parity path.
     pub fn generate_dense_vulkan(&self, prompt: &str, max_new: usize) -> Result<String> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
@@ -462,11 +464,11 @@ impl SeamModel {
         // rows and the depth warm's huge prefill would otherwise dominate/pollute the per-shape
         // aggregate for the tiny timed shape (recorders read the suppression flag at construction,
         // so suppressing around a run() disables their timestamps entirely). Same pattern as
-        // DenseSeamChat::warmup. Routes through `with_profiling_suppressed` — an AtomicBool flag, NOT
-        // an `INFR_PROF_OPS` env mutation, so it never races the rayon-parallel forward inside `run`
-        // (env is a process-wide table; `set_var` is `unsafe` under edition 2024). `gpu_reset`
-        // additionally drops anything profiled before the timed reps (e.g. session-init submits)
-        // from the exit aggregate.
+        // DenseSeamChat::warmup. Routes through `with_profiling_suppressed` — an AtomicBool flag,
+        // NOT an `INFR_PROF_OPS` env mutation, so it never races the rayon-parallel forward inside
+        // `run` (env is a process-wide table; `set_var` is `unsafe` under edition 2024).
+        // `gpu_reset` additionally drops anything profiled before the timed reps (e.g. session-init
+        // submits) from the exit aggregate.
         let unprofiled = |prompt_len: usize,
                           gen: usize,
                           state: &mut Option<crate::seam::SeamKv>|

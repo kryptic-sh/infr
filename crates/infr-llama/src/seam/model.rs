@@ -467,12 +467,14 @@ impl SeamModel {
 
     /// The host f32 token-embedding table (`token_embd.weight`), dequantized ONCE on first call
     /// and cached — MTP (issue #33) gathers embedding rows from this on the host,
-    /// mirroring every other embed-gather call site on this seam (see `crate::mtp::MtpHeadSession`).
+    /// mirroring every other embed-gather call site on this seam (see
+    /// `crate::mtp::MtpHeadSession`).
     ///
     /// Lazy on purpose: the Vulkan/Metal dense path uploads `token_embd.weight` to the device in
     /// its native dtype and never calls this, so it must not pay the dequant (~4s / ~3.1 GiB on
-    /// Qwen3-14B). `Config::from_gguf` validated the tensor exists at load; a truncated/corrupt file
-    /// can still fail the dequant here, so this is FALLIBLE (see `crate::seam::TokenEmbd::get`).
+    /// Qwen3-14B). `Config::from_gguf` validated the tensor exists at load; a truncated/corrupt
+    /// file can still fail the dequant here, so this is FALLIBLE (see
+    /// `crate::seam::TokenEmbd::get`).
     pub fn token_embd(&self) -> Result<&[f32]> {
         self.embd().get()
     }

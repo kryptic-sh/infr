@@ -189,10 +189,10 @@ pub fn stream_layer_major_bytes(
 
 /// The EXACT largest context a session whose dense weights STREAM fits: the bytes the fit holds
 /// back (`held_weights`: what [`dense_stream_load_held`] prices as weights, plus the upload staging
-/// past the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`), the layer-major
-/// prefill's residual stream ([`stream_layer_major_bytes`] — a streamed session prefills
-/// layer-major unless `paging.layer_major = false`, and those buffers are allocated AFTER the
-/// arenas out of the same VRAM), the KV cache ([`kv_bytes_estimate_fmt`]) and the per-chunk
+/// past the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`), the
+/// layer-major prefill's residual stream ([`stream_layer_major_bytes`] — a streamed session
+/// prefills layer-major unless `paging.layer_major = false`, and those buffers are allocated AFTER
+/// the arenas out of the same VRAM), the KV cache ([`kv_bytes_estimate_fmt`]) and the per-chunk
 /// activation reserve ([`dense_act_reserve_at`]) must all fit [`VramInfo::alloc_room`].
 ///
 /// The twin of [`kv_fit_ctx_for`] for a streamed dense load, on the same terms placement's
@@ -592,7 +592,8 @@ pub(super) fn upload_units_of_tensors(
         }
     }
     units.extend(fused.into_values());
-    // The native path's one `W_hat` scratch is a device allocation of the session beside the weights.
+    // The native path's one `W_hat` scratch is a device allocation of the session beside the
+    // weights.
     let scratch =
         crate::weights::exl3_scratch_bytes(tensors.iter().filter(|t| keep(&t.name)), exl3);
     if scratch > 0 {

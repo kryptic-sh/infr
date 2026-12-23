@@ -12,8 +12,9 @@ pub fn tensor_parallel_devices(ec: &EngineConfig) -> Option<&[usize]> {
     ec.multi.tensor_parallel.as_deref()
 }
 
-/// The tensor-parallel device role of a weight (by GGUF tensor name), plus its INNER dim `in_f` (for
-/// the row-parallel byte stride). `None` = replicated (norms, biases, embeddings, the LM head).
+/// The tensor-parallel device role of a weight (by GGUF tensor name), plus its INNER dim `in_f`
+/// (for the row-parallel byte stride). `None` = replicated (norms, biases, embeddings, the LM
+/// head).
 ///
 /// Column-parallel (sliced by output rows): q/k/v/gate/up. Row-parallel (sliced by input columns):
 /// attn_output / ffn_down.
@@ -55,8 +56,8 @@ pub fn tp_bias_guard(cfg: &Config) -> AResult<()> {
 }
 
 /// Column slice: rank `r` of `world` takes the contiguous output-row band
-/// `[r·out_f/W, (r+1)·out_f/W)` of a row-major `[out_f, in_f]` tensor. Quant-block-safe: blocks tile
-/// along `in_f` (within a row), so a whole-row band never cuts a block.
+/// `[r·out_f/W, (r+1)·out_f/W)` of a row-major `[out_f, in_f]` tensor. Quant-block-safe: blocks
+/// tile along `in_f` (within a row), so a whole-row band never cuts a block.
 fn tp_slice_column(
     bytes: &[u8],
     dt: DType,
@@ -198,7 +199,8 @@ fn tensor_parallel_binder<'a>(
 /// Multi-GPU TENSOR-PARALLEL (dense) generation — each transformer layer's weight matrices are
 /// SHARDED across the `devices` (column-parallel q/k/v/gate/up, row-parallel o/down), each device
 /// computes its shard and the partials are all-reduced (P2P dma-buf) per attention + per FFN. The
-/// output equals the single-device forward to reduction-order tolerance. Dense attention models only.
+/// output equals the single-device forward to reduction-order tolerance. Dense attention models
+/// only.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[expect(
     clippy::too_many_arguments,

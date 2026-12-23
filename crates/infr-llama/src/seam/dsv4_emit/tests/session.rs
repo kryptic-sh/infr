@@ -288,10 +288,10 @@ fn extend_both(a: &Model, b: &Model, prompt: &[u32], mut check: impl FnMut(usize
 
 /// **A compressor's weights are inert until its first block completes, and load-bearing from the
 /// token that completes it**, on either tier. Perturbing `attn_compressor_kv` changes only the
-/// rows the compressor pools; before the block's last position none is visible, so every logit before
-/// that length is bit-identical, and from the length whose last position completes block 0 (it
-/// attends the block in the same step) the logits move. One session per file, extended a token at
-/// a time, so each length is also a reuse of the session before it.
+/// rows the compressor pools; before the block's last position none is visible, so every logit
+/// before that length is bit-identical, and from the length whose last position completes block 0
+/// (it attends the block in the same step) the logits move. One session per file, extended a token
+/// at a time, so each length is also a reuse of the session before it.
 #[test]
 fn compressor_weights_are_inert_until_the_first_block() {
     for (ratio, n) in [(HCA, 140), (CSA, 30)] {

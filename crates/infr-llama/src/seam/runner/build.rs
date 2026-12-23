@@ -94,32 +94,29 @@ pub(super) struct BuildCx<'a> {
 /// `logits_rows == 0` builds a HEADLESS graph (no logits Output, no LM-head tail at all) —
 /// the batched-prefill chunks, whose logits nothing consumes.
 /// `denoise`: build the DiffusionGemma canvas-denoise variant of this layer stack instead of
-/// the ordinary causal forward — see docs/models/diffusion-gemma.md's "Seam extensions". `batch` is the
-/// canvas length C, `start_pos` the prompt length P (unchanged meaning: WriteKv still lands at
-/// row P, Attention's kv_len is still `start_pos+batch` = P+C, positions are still bound
-/// per-row P..P+C-1 by the caller) — ONLY the attention mask and the per-layer output scalar
-/// change. Only the denoise call (`denoise.rs`) passes `true`.
-/// `gpu_sc`: DiffusionGemma in-graph self-conditioning, for speed (see the reference's
-/// `dg_canvas_embed`) — `None` for every ordinary caller (CPU denoise included: it keeps the
-/// host `diffusion_self_cond` path, so `hidden` is already the fully-baked residual).
-/// `Some(sc_on)` from the Vulkan AND Metal denoise call sites: `hidden` there holds the RAW
-/// scaled canvas embedding (no SC add, no norm) and this flag additionally emits the SC
-/// subgraph (`sc_on == true`) and/or the weightless canvas-embed post-norm (always, when
-/// `Some`) INSIDE the graph. Baked into the cached plan (the `(cc,p,sc_on)` key — see
-/// `DenoiseCache`) rather than a runtime gate, so the compiled graph never branches at execute
-/// time.
-/// `h_tap` (MTP, issue #33): also expose the LM-head input as a second graph Output
+/// the ordinary causal forward — see docs/models/diffusion-gemma.md's "Seam extensions". `batch` is
+/// the canvas length C, `start_pos` the prompt length P (unchanged meaning: WriteKv still lands at
+/// row P, Attention's kv_len is still `start_pos+batch` = P+C, positions are still bound per-row
+/// P..P+C-1 by the caller) — ONLY the attention mask and the per-layer output scalar change. Only
+/// the denoise call (`denoise.rs`) passes `true`. `gpu_sc`: DiffusionGemma in-graph
+/// self-conditioning, for speed (see the reference's `dg_canvas_embed`) — `None` for every ordinary
+/// caller (CPU denoise included: it keeps the host `diffusion_self_cond` path, so `hidden` is
+/// already the fully-baked residual). `Some(sc_on)` from the Vulkan AND Metal denoise call sites:
+/// `hidden` there holds the RAW scaled canvas embedding (no SC add, no norm) and this flag
+/// additionally emits the SC subgraph (`sc_on == true`) and/or the weightless canvas-embed
+/// post-norm (always, when `Some`) INSIDE the graph. Baked into the cached plan (the `(cc,p,sc_on)`
+/// key — see `DenoiseCache`) rather than a runtime gate, so the compiled graph never branches at
+/// execute time. `h_tap` (MTP, issue #33): also expose the LM-head input as a second graph Output
 /// (`DecodeHandles::h_out`) — see that field's doc. `true` only from the decode loop and the
-/// speculative-VERIFY call, when their caller passed `h_out: Some(_)` to
-/// `generate_dense_backend`.
-/// `dyn_sc_scale` (Vulkan-only perf, which keeps the self-conditioning logits on the device
-/// between steps): only meaningful when `gpu_sc == Some(true)`. `true` declares an EXTRA 1-element
-/// Input (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's `Op::Softmax::scale_buf`
-/// instead of baking `scale: 1.0` — the denoise call site uploads a 4-byte scalar there each
-/// step instead of premultiplying + reuploading the whole `[batch, vocab]` `sc_logits_in`.
-/// `false` for every other call site (Metal keeps the original host-premultiply path).
-/// What remains here is one-time wiring of handles into the prologue's, the layers' and the
-/// head's contexts, so it is not cut further.
+/// speculative-VERIFY call, when their caller passed `h_out: Some(_)` to `generate_dense_backend`.
+/// `dyn_sc_scale` (Vulkan-only perf, which keeps the self-conditioning logits on the device between
+/// steps): only meaningful when `gpu_sc == Some(true)`. `true` declares an EXTRA 1-element Input
+/// (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's `Op::Softmax::scale_buf` instead
+/// of baking `scale: 1.0` — the denoise call site uploads a 4-byte scalar there each step instead
+/// of premultiplying + reuploading the whole `[batch, vocab]` `sc_logits_in`. `false` for every
+/// other call site (Metal keeps the original host-premultiply path). What remains here is one-time
+/// wiring of handles into the prologue's, the layers' and the head's contexts, so it is not cut
+/// further.
 pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHandles) {
     let BuildCx {
         c,

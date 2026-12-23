@@ -1061,13 +1061,14 @@ fn quantized_banks_chunked_prefill_is_exact_in_both_modes() {
     );
 }
 
-/// The canonical layout stored in the shipped V4-Flash file's dtypes (`docs/models/deepseek-v4-prefill.md`, "The
-/// shipped file's dtypes"): every attention, compressor, indexer, hyper-connection and
-/// shared-expert matmul weight, the APE tables, `token_embd` and `output_hc_fn` Q8_0, the head
-/// `output` Q6_K, the routers BF16 and the routed expert banks Q2_K; norms, sinks, biases and the
-/// hash tables stay as the fixture has them. Widened so every one of those rows is a whole
-/// number of its dtype's blocks (`n_embd` and `n_ff_exp` 256 for the Q6_K head and the Q2_K
-/// banks, `head_dim` and the indexer's head 64 and 32 for the Q8_0 output and APE rows).
+/// The canonical layout stored in the shipped V4-Flash file's dtypes
+/// (`docs/models/deepseek-v4-prefill.md`, "The shipped file's dtypes"): every attention,
+/// compressor, indexer, hyper-connection and shared-expert matmul weight, the APE tables,
+/// `token_embd` and `output_hc_fn` Q8_0, the head `output` Q6_K, the routers BF16 and the routed
+/// expert banks Q2_K; norms, sinks, biases and the hash tables stay as the fixture has them.
+/// Widened so every one of those rows is a whole number of its dtype's blocks (`n_embd` and
+/// `n_ff_exp` 256 for the Q6_K head and the Q2_K banks, `head_dim` and the indexer's head 64 and 32
+/// for the Q8_0 output and APE rows).
 fn shipped_dtypes() -> SyntheticModel {
     let d = Dsv4Dims {
         n_embd: 256,

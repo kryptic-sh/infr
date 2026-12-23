@@ -21,8 +21,8 @@ impl SeamModel {
     }
 
     /// [`prefill_logits_cpu`](Self::prefill_logits_cpu)'s MTP twin (issue #33,
-    /// docs/models/mtp.md): ALSO returns the LM-head INPUT row (post-`output_norm`, pre-lm_head) for the
-    /// same last-prompt-token row the logits came from — the `h_p` primitive the MTP driver
+    /// docs/models/mtp.md): ALSO returns the LM-head INPUT row (post-`output_norm`, pre-lm_head)
+    /// for the same last-prompt-token row the logits came from — the `h_p` primitive the MTP driver
     /// needs, validated here via `lm_head(h) == logits`. Returns `(logits, h)`.
     pub fn prefill_logits_and_h_cpu(&self, tokens: &[u32]) -> Result<(Vec<f32>, Vec<f32>)> {
         crate::seam::verify_dense_cpu_with_h(
@@ -38,8 +38,9 @@ impl SeamModel {
     /// [`prefill_logits_and_h_cpu`](Self::prefill_logits_and_h_cpu)'s ALL-ROWS twin (MTP,
     /// issue #33): returns the LM-head input row for EVERY one of `tokens`, not just the last — the
     /// shape `crate::mtp::catch_up` needs to prime the head's KV over a whole prompt in one call
-    /// (`docs/models/mtp.md`'s `process()` hook runs after every target ubatch, not just the sampled row).
-    /// Dense non-MoE models only. Returns `(logits [tokens.len()*vocab], h [tokens.len()*n_embd])`.
+    /// (`docs/models/mtp.md`'s `process()` hook runs after every target ubatch, not just the
+    /// sampled row). Dense non-MoE models only. Returns
+    /// `(logits [tokens.len()*vocab], h [tokens.len()*n_embd])`.
     pub fn verify_logits_and_h_cpu(&self, tokens: &[u32]) -> Result<(Vec<f32>, Vec<f32>)> {
         crate::seam::verify_rows_cpu_with_h(
             &self.gguf,

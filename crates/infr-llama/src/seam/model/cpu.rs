@@ -366,8 +366,8 @@ impl SeamModel {
 
     /// Token-level CPU greedy generation: prefill the given prompt token ids and stream each
     /// GENERATED token id through `on_id` (BOS/template handling is entirely the caller's — nothing
-    /// is prepended). Returns the generated ids. The id-exact counterpart to [`Self::generate_cpu`],
-    /// used for token-identity checks against a reference implementation.
+    /// is prepended). Returns the generated ids. The id-exact counterpart to
+    /// [`Self::generate_cpu`], used for token-identity checks against a reference implementation.
     pub fn generate_cpu_ids(
         &self,
         prompt_tokens: &[u32],

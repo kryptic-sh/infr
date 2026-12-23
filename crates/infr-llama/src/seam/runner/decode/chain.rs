@@ -63,9 +63,9 @@ pub(super) fn snapshot_at_boundary(
         ..
     } = *cx;
     let SessionBufs { kbufs, vbufs, .. } = bufs;
-    // A recurrent model (qwen35, LFM3): a chain runs every one of its steps on the device, so a turn
-    // that stops partway leaves the recurrent state past what `cached` will record. Snapshot it
-    // here, at the prefill boundary, where it has consumed exactly `decode_start` tokens, so the
+    // A recurrent model (qwen35, LFM3): a chain runs every one of its steps on the device, so a
+    // turn that stops partway leaves the recurrent state past what `cached` will record. Snapshot
+    // it here, at the prefill boundary, where it has consumed exactly `decode_start` tokens, so the
     // next turn can resume from this point instead of re-prefilling from zero (`Start::Resume`,
     // from `session_start`). One copy per generation, and only when a chain can run: the per-token
     // path never runs past its stop. Best effort: the context fit prices this second copy of the

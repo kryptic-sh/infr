@@ -21,7 +21,8 @@ impl SeamModel {
     /// rejected rows just get overwritten by the next round's suffix prefill.
     /// `req` carries the request's abort/cancel latch (polled before prefill, across initial
     /// chunked prefill, between draft/verify rounds, and after each emitted token) and its
-    /// tail-flush preference ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)).
+    /// tail-flush preference
+    /// ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)).
     #[cfg(target_os = "macos")]
     #[expect(
         clippy::too_many_arguments,

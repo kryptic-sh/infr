@@ -387,15 +387,15 @@ pub fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
 /// process with backends of different classes gives each its own chunk.
 ///
 /// The pins live PER SESSION (owned by `DenseVulkanSession`, entered via [`PlacementScope`] around
-/// each placement + generate), not process-wide: a multi-model process (`infr multi` hosts N models,
-/// each its own session, and the server runs their generations CONCURRENTLY) must not let one
-/// model inherit another's chunk height, which may not fit its VRAM.
-/// The chunk height has ONE exception to "set once, then stable": the runner's post-load
-/// re-clamp ([`reclamp_ctx_to_live_room`]) may LOWER it, because the sweep that pinned it decided
-/// against an estimate of the weight bytes and the re-clamp knows the real ones. It still runs
-/// before the first KV allocation, so everything that reads the height — the prefill loop, the
-/// activation reserve, the SWA ring sizing — still sees one value for the session's whole life.
-/// `0` = unpinned (see [`repin_ubatch`]).
+/// each placement + generate), not process-wide: a multi-model process (`infr multi` hosts N
+/// models, each its own session, and the server runs their generations CONCURRENTLY) must not let
+/// one model inherit another's chunk height, which may not fit its VRAM. The chunk height has ONE
+/// exception to "set once, then stable": the runner's post-load re-clamp
+/// ([`reclamp_ctx_to_live_room`]) may LOWER it, because the sweep that pinned it decided against an
+/// estimate of the weight bytes and the re-clamp knows the real ones. It still runs before the
+/// first KV allocation, so everything that reads the height — the prefill loop, the activation
+/// reserve, the SWA ring sizing — still sees one value for the session's whole life. `0` = unpinned
+/// (see [`repin_ubatch`]).
 ///
 /// No `Default` outside tests: every set of pins names the backend it is for, so a Vulkan entry
 /// point cannot silently take the discrete chunk on an integrated GPU.

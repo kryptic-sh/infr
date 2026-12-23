@@ -125,9 +125,9 @@ pub fn verify_dense_cpu_with_h(
 /// [`verify_dense_cpu_with_h`]'s ALL-ROWS twin (MTP, issue #33): rides the speculative-
 /// VERIFY batched forward (the `verify` param, not `logits_out`) so `h`/`logits` cover EVERY one of
 /// `tokens`, not just the last — the shape `crate::mtp::catch_up` needs to prime the head's KV over
-/// a whole prompt in one call (`docs/models/mtp.md`'s `process()` runs after every target ubatch, not just
-/// the sampled row). Dense non-MoE models only (mirrors the VERIFY branch's own guard). Returns
-/// `(logits [tokens.len()*vocab], h [tokens.len()*n_embd])`.
+/// a whole prompt in one call (`docs/models/mtp.md`'s `process()` runs after every target ubatch,
+/// not just the sampled row). Dense non-MoE models only (mirrors the VERIFY branch's own guard).
+/// Returns `(logits [tokens.len()*vocab], h [tokens.len()*n_embd])`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn verify_rows_cpu_with_h(
     g: &Gguf,

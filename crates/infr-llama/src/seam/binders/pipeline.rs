@@ -23,7 +23,8 @@ fn pipeline_binder<'a>(
     Box::new(move |name: &str, tb: WBytes, dt: DType, numel: usize| {
         // lm_head / embedding tables (issue #77) are read only by dispatch-chunked ops, so they may
         // legitimately exceed the u32 element cap — mirror the resident/EP binders and exempt them
-        // (a large/quantized-vocab lm_head must not hard-reject a model that runs single-device/EP).
+        // (a large/quantized-vocab lm_head must not hard-reject a model that runs
+        // single-device/EP).
         if !chunk_covered_dense_tensor(name) {
             check_bda_element_cap(name, "tensor", numel)?;
         }

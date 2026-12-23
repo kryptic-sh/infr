@@ -45,8 +45,8 @@ pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
 /// The indexer cache **must never ring**: `Op::LightningIndexer` masks causally only, so position 0
 /// stays eligible for every query row and every backend refuses a cache holding fewer rows than
 /// `kv_len`. That is why it is sized off [`kv_rows_at`] like any full-context side — V3.2 has no
-/// sliding-window layer, so `kv_rows_at` returns the whole context — and why the allocation asserts it
-/// (see `generate_dense_backend`'s KV loop).
+/// sliding-window layer, so `kv_rows_at` returns the whole context — and why the allocation asserts
+/// it (see `generate_dense_backend`'s KV loop).
 ///
 /// Recurrent-state layers (qwen35 DeltaNet, LFM short convolution) cache nothing per token, so
 /// both counts are 0: their two buffers hold a fixed-size state instead
@@ -55,11 +55,11 @@ pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
 ///
 /// **deepseek4 (V4) caches ONE `head_dim`-wide MQA row per token and has no V cache**: its raw
 /// attention is `build_attn_mha(q, k_all, k_all, …)`, so K and V are the same rows. The emit writes
-/// the row once and points `Op::Attention`'s `k_cache` and `v_cache` at the same tensor, which every
-/// backend accepts (the CPU arm reads an aliased pair through one guard and dequantizes it once).
-/// The V side has no rows: the graph declares no V tensor for a V4 layer (its `v_cache` handle IS
-/// the K cache's) and the session's V buffer is an unbound placeholder. Its format follows K
-/// ([`kv_v_follows_k`]).
+/// the row once and points `Op::Attention`'s `k_cache` and `v_cache` at the same tensor, which
+/// every backend accepts (the CPU arm reads an aliased pair through one guard and dequantizes it
+/// once). The V side has no rows: the graph declares no V tensor for a V4 layer (its `v_cache`
+/// handle IS the K cache's) and the session's V buffer is an unbound placeholder. Its format
+/// follows K ([`kv_v_follows_k`]).
 ///
 /// The compressed caches (CSA/HCA/LID) and the compressor state rings a ratio-4 / ratio-128 layer
 /// owns are NOT modelled here: they are per-layer (a ratio-0 layer has none), one row per BLOCK
@@ -564,8 +564,8 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 /// the load, [`kv_fit_ctx_for`] can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
 /// the arena's commitment at the least ([`weight_arena_floor`]) plus the pre-load allowance for
 /// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging past
-/// the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`). After the load, the
-/// runner asks the device what is left (`DeviceMemory::alloc_room`) and passes that here — a
+/// the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`). After the load,
+/// the runner asks the device what is left (`DeviceMemory::alloc_room`) and passes that here — a
 /// budget with the real tails and the driver's own memory already netted out, because they have
 /// been allocated, and the upload staging already freed. Same arithmetic either way; only the
 /// confidence in the input differs.
@@ -598,7 +598,8 @@ pub fn kv_fit_ctx_in_budget(
 /// The (K, V) cache formats a session on `backend` allocates for `ec`'s KV settings, short of the
 /// MLA rule [`kv_session_fmts`] adds. The runner's choice and every footprint estimate
 /// ([`kv_fit_fmts`], [`cpu_kv_bytes`](super::host_tier::cpu_kv_bytes)) go through this one ladder,
-/// so a format the runner gates out is priced as the format it falls back to rather than as the one that was asked for.
+/// so a format the runner gates out is priced as the format it falls back to rather than as the one
+/// that was asked for.
 ///
 /// Each side takes its requested format when `backend` reads it and the model's rows fit it:
 /// - turbo2/3/4 need whole 128-element WHT groups in every cache row ([`kv_turbo_align_ok`]);
@@ -817,11 +818,12 @@ fn kv_guarded_bytes(
 }
 
 /// Refuse rung for a context no rung can save: `Err` when the KV cache buffers `sizes` ALONE
-/// cannot be allocated in `room`, the device's allocation ceiling. Two callers: the explicit-`--ctx`
-/// path before any weight loads (pricing [`kv_floor_alloc_bytes`] against the whole device), and the
-/// runner between the weight upload and the KV allocation (pricing the exact buffers against what
-/// the device reports is left). `fit` supplies the window to suggest instead, when one is known.
-/// `spill` is whether the cache can spill (`DeviceMemory::kv_spill_armed`), which refuses nothing.
+/// cannot be allocated in `room`, the device's allocation ceiling. Two callers: the
+/// explicit-`--ctx` path before any weight loads (pricing [`kv_floor_alloc_bytes`] against the
+/// whole device), and the runner between the weight upload and the KV allocation (pricing the exact
+/// buffers against what the device reports is left). `fit` supplies the window to suggest instead,
+/// when one is known. `spill` is whether the cache can spill (`DeviceMemory::kv_spill_armed`),
+/// which refuses nothing.
 ///
 /// **Which room a check reads, and where it counts reclaimable bytes** (the one statement of the
 /// rule `DeviceMemory::reclaimable` points to):

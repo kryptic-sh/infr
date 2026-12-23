@@ -105,10 +105,10 @@ pub(super) fn warm_binder<'a>() -> Box<BindWeight<'a>> {
 /// indices are u32, so an addressing unit — one dense tensor, or one per-expert slice of a stacked
 /// bank — must stay under 2^32 ELEMENTS. This is the binding limit for sub-byte / low-bpw quants
 /// (Q2_K etc.), where 4 Gi elements is only ~1.3 GiB of bytes and so trips well before the 4 GiB
-/// BYTE cap `bda_weight_alloc` enforces. Load-time guard: reject LOUDLY here (shape+dtype are known)
-/// instead of letting a u32 index wrap into coherent-but-wrong reads in-shader. Enforced today by
-/// model reality (no single tensor / expert slice is anywhere near 4 Gi elements); a model that
-/// crossed it would need a wider in-kernel addressing scheme, not just a bigger allocation.
+/// BYTE cap `bda_weight_alloc` enforces. Load-time guard: reject LOUDLY here (shape+dtype are
+/// known) instead of letting a u32 index wrap into coherent-but-wrong reads in-shader. Enforced
+/// today by model reality (no single tensor / expert slice is anywhere near 4 Gi elements); a model
+/// that crossed it would need a wider in-kernel addressing scheme, not just a bigger allocation.
 pub(super) const BDA_ELEMENT_UNIT_MAX: usize = 1 << 32;
 
 pub(super) fn check_bda_element_cap(name: &str, unit: &str, elems: usize) -> AResult<()> {

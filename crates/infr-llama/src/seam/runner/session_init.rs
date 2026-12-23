@@ -169,8 +169,8 @@ pub(super) fn init_session(
                 .weights,
         ),
     };
-    // gemma4 E2B per-(token,layer) input vector `[n_layer*npl]`, recomputed + re-uploaded each step.
-    // (Host path only — `gpu_ple` gathers it on-device from the resident table.)
+    // gemma4 E2B per-(token,layer) input vector `[n_layer*npl]`, recomputed + re-uploaded each
+    // step. (Host path only — `gpu_ple` gathers it on-device from the resident table.)
     let ipl_buf = if e2b && !gpu_ple {
         Some(
             be.alloc(c.n_layer * npl * 4, BufferUsage::Staging)
@@ -575,9 +575,10 @@ fn alloc_kv(
     })
 }
 
-/// Compute the [`SessionStable`] derivations — the per-layer tensor scans + real `load_tensor_dequant`s
-/// that are pure in `(backend caps, gguf, config, env)`. Run ONCE at cold session init (the result
-/// is stashed in `SeamKv` and reused via `Arc` on warm calls / forks) instead of every request.
+/// Compute the [`SessionStable`] derivations — the per-layer tensor scans + real
+/// `load_tensor_dequant`s that are pure in `(backend caps, gguf, config, env)`. Run ONCE at cold
+/// session init (the result is stashed in `SeamKv` and reused via `Arc` on warm calls / forks)
+/// instead of every request.
 pub(super) fn session_stable(
     be: &dyn Backend,
     g: &Gguf,
@@ -615,9 +616,9 @@ pub(super) fn session_stable(
         .collect();
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
     // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
-    // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); the causal
-    // prefill is encoder-only, so it reads `enc_layer_output_scale` — the decoder scalar is the
-    // canvas denoise graph's.
+    // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); the
+    // causal prefill is encoder-only, so it reads `enc_layer_output_scale` — the decoder scalar is
+    // the canvas denoise graph's.
     let out_scale_name = if c.diffusion_gemma {
         "enc_layer_output_scale"
     } else {

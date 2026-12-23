@@ -275,8 +275,8 @@ pub(super) fn declare_exl3_signs(d: &mut Declarer<'_>) -> HashMap<TensorId, (Ten
 
 /// The gain a DeepSeek MLA model's query rotary columns take for its YaRN magnitude `m`
 /// ([`Config::mla_rope_magnitude`]): `m²`, which stands for the `m` ggml's rope puts on the query's
-/// and the key's rotary halves both. `None` when `m` is 1, where nothing is emitted and the graph is
-/// the one it always was.
+/// and the key's rotary halves both. `None` when `m` is 1, where nothing is emitted and the graph
+/// is the one it always was.
 fn mla_q_rope_gain(c: &Config) -> Option<f32> {
     let m = c.mla_rope_magnitude();
     (m != 1.0).then_some(m * m)

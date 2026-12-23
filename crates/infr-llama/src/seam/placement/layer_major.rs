@@ -45,13 +45,13 @@ pub fn layer_major_act_bytes(cfg: &Config, want_ctx: usize, ubatch: usize) -> u6
 /// entire weight set once PER CHUNK, which is free when the weights are resident and is the whole
 /// prefill cost when they stream: measured on Qwen3-14B Q8_0 at ctx 4096, the 1024-row default read
 /// 25.26 GB against a single sweep's 6.32 GB, and prefilled 3.08x slower for it. Layer-major reads
-/// one sweep regardless of chunk count, at the cost of holding every chunk's residual stream at once
-/// ([`layer_major_act_bytes`]) — a trade that only pays when there is I/O to save, hence the default
-/// of "on exactly when the weights stream" (and, per prompt, only when it can save a read).
+/// one sweep regardless of chunk count, at the cost of holding every chunk's residual stream at
+/// once ([`layer_major_act_bytes`]) — a trade that only pays when there is I/O to save, hence the
+/// default of "on exactly when the weights stream" (and, per prompt, only when it can save a read).
 ///
 /// `paging.layer_major` overrides in both directions (A/B, and the only way to put a RESIDENT model
-/// on this path). Either way it needs a backend that carries a bound `Input` from one execute to the
-/// next, which is what threads the residual stream between two layers' dispatches, and an
+/// on this path). Either way it needs a backend that carries a bound `Input` from one execute to
+/// the next, which is what threads the residual stream between two layers' dispatches, and an
 /// architecture whose layer stack can be entered past layer 0 at all (`spannable`).
 pub fn layer_major_prefill(
     ec: &EngineConfig,
@@ -127,13 +127,13 @@ pub fn layer_major_this_prompt(
 /// context grows. So a prompt prefilled from position 0 at the default height qualifies at any
 /// length (its later chunks may shrink below the minimum and still run layer-major), while a turn
 /// that extends a session from deep in its context may get a first chunk below the minimum and
-/// prefill chunk-major (`layer_major_gate_follows_the_first_chunk` pins where). Measured on V4-Flash with a 12 GB
-/// arena (`docs/perf/cpu.md` § "DeepSeek V4 prefill on the CPU"): at the default 1024-row chunk a
-/// 1443-token prompt prefilled in 206.8 s layer-major, where chunk-major had spent 209.5 s on its
-/// first chunk alone; in 32-row chunks a 69-token prompt was SLOWER layer-major (98.96 and 114.89
-/// s against 91.59 s). A small chunk routes to a small part of each bank, so chunk-major re-reads
-/// little per chunk, and what it re-reads it had read seconds before, which the OS file cache
-/// largely still holds; layer-major's reads are all first reads.
+/// prefill chunk-major (`layer_major_gate_follows_the_first_chunk` pins where). Measured on
+/// V4-Flash with a 12 GB arena (`docs/perf/cpu.md` § "DeepSeek V4 prefill on the CPU"): at the
+/// default 1024-row chunk a 1443-token prompt prefilled in 206.8 s layer-major, where chunk-major
+/// had spent 209.5 s on its first chunk alone; in 32-row chunks a 69-token prompt was SLOWER
+/// layer-major (98.96 and 114.89 s against 91.59 s). A small chunk routes to a small part of each
+/// bank, so chunk-major re-reads little per chunk, and what it re-reads it had read seconds before,
+/// which the OS file cache largely still holds; layer-major's reads are all first reads.
 pub fn host_layer_major(cfg: &Config, first_chunk_rows: usize, shared: bool) -> bool {
     cfg.deepseek4 && !shared && first_chunk_rows >= HOST_LAYER_MAJOR_MIN_ROWS
 }

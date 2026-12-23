@@ -420,8 +420,8 @@ impl SeamModel {
     /// [`kv_fit_ctx`](Self::kv_fit_ctx) with the device memory held beside the cache given
     /// as `held` rather than always priced resident ([`preload_held`](Self::preload_held)): the fit
     /// at a footprint the caller has already priced. Its callers pass the resident footprint;
-    /// the paged and streamed retakes price their own footprints with [`crate::seam::paged_fit_ctx`]
-    /// and [`crate::seam::dense_stream_fit_ctx`] instead.
+    /// the paged and streamed retakes price their own footprints with
+    /// [`crate::seam::paged_fit_ctx`] and [`crate::seam::dense_stream_fit_ctx`] instead.
     fn kv_fit_ctx_held(&self, vk: &infr_vulkan::VulkanBackend, held: u64) -> Option<usize> {
         // The fit walks the prefill chunk heights placement could settle on, read from the pins.
         crate::seam::debug_assert_scope_for(vk);

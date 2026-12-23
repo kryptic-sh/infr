@@ -758,7 +758,7 @@ fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
 mod bda_cap_tests;
 
 #[cfg(test)]
-#[path = "seam_helper_tests.rs"]
+#[path = "seam_helper_tests/mod.rs"]
 mod seam_helper_tests;
 
 // The integration tests' restatement of the residency arithmetic above, held equal to it here.

@@ -120,20 +120,25 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 mod activations;
+mod bounded;
 mod host_checks;
 mod norms;
 mod orders;
 mod planted;
+mod plumbing;
 mod rope;
 mod softmax;
 
 use activations::activation_cases;
+use bounded::{sin_cos, DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS, SPEC_SINCOS_ABS};
+pub(super) use bounded::{ulp32, Bounded};
 pub(super) use norms::host_exp;
 use norms::norm_cases;
 pub(super) use norms::silu;
 pub(super) use norms::spec_exp_high;
 pub(super) use orders::measure_elementwise_orders;
 pub(super) use planted::edited;
+use plumbing::plumbing_cases;
 use rope::rope_cases;
 use softmax::argmax_cases;
 use softmax::softcap_cases;
@@ -150,172 +155,11 @@ pub(super) const CASE_IDS: [&str; 7] = [
     "plumbing",
 ];
 
-// ─── the spec's allowances ────────────────────────────────────────────────────────────────────
-
-/// A correctly rounded `+`, `-` or `*`: half an ulp of the result.
-pub(super) const ROUNDED_ULPS: f64 = 0.5;
-
-/// The Vulkan spec's precision of `x / y` (for `|y|` in `[2^-126, 2^126]`).
-pub(super) const DIV_ULPS: f64 = 2.5;
-
-/// The Vulkan spec's precision of `inversesqrt`.
-pub(super) const RSQRT_ULPS: f64 = 2.0;
-
-/// The Vulkan spec's precision of `sin` and `cos` on `[-π, π]`, absolute. Outside that range the
-/// spec gives none.
-const SPEC_SINCOS_ABS: f64 = 1.0 / 2048.0;
-
 /// `safe_tanh.glsl`'s clamp, which [`the_softcap_clamp_is_the_shaders`] reads back.
 const SAFE_TANH_MAX_ARG: f32 = 10.0;
 
 /// The lanes of the subgroups every reducing kernel here pins (`kernel_sg(.., 32)`).
 const SUBGROUP: usize = 32;
-
-/// The spacing of f32 at `x`: the ulp the spec's allowances are counted in. Below f32's least
-/// normal it is the subnormal spacing; no case's values reach there.
-pub(super) fn ulp32(x: f64) -> f64 {
-    let x = x.abs();
-    if x < f64::from(f32::MIN_POSITIVE) {
-        return f64::from(f32::MIN_POSITIVE) * f64::from(f32::EPSILON);
-    }
-    let exp = ((x.to_bits() >> 52) & 0x7ff) as i32 - 1023;
-    2f64.powi(exp - 23)
-}
-
-/// A step of a kernel's formula: its value over the exact operands, in f64, and how far the
-/// kernel's f32 result of it may lie from that value under the spec's allowances.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Bounded {
-    pub(super) v: f64,
-    pub(super) e: f64,
-}
-
-impl Bounded {
-    /// An f32 operand or constant, exact.
-    pub(super) fn exact(x: f32) -> Self {
-        Self {
-            v: f64::from(x),
-            e: 0.0,
-        }
-    }
-
-    /// The largest magnitude the kernel's result may have.
-    pub(super) fn hi(self) -> f64 {
-        self.v.abs() + self.e
-    }
-
-    /// The step of value `v` whose inputs move it by up to `e`, rounded within `ulps` of its
-    /// result.
-    pub(super) fn step(v: f64, e: f64, ulps: f64) -> Self {
-        Self {
-            v,
-            e: e + ulps * ulp32(v.abs() + e),
-        }
-    }
-
-    pub(super) fn neg(self) -> Self {
-        Self { v: -self.v, ..self }
-    }
-
-    pub(super) fn add(self, o: Self) -> Self {
-        Self::step(self.v + o.v, self.e + o.e, ROUNDED_ULPS)
-    }
-
-    pub(super) fn sub(self, o: Self) -> Self {
-        self.add(o.neg())
-    }
-
-    pub(super) fn mul(self, o: Self) -> Self {
-        let e = self.v.abs() * o.e + o.v.abs() * self.e + self.e * o.e;
-        Self::step(self.v * o.v, e, ROUNDED_ULPS)
-    }
-
-    pub(super) fn div(self, o: Self) -> Self {
-        let lo = o.v.abs() - o.e;
-        assert!(lo > 0.0, "a divisor that may be zero: {o:?}");
-        let v = self.v / o.v;
-        Self::step(v, (self.e + v.abs() * o.e) / lo, DIV_ULPS)
-    }
-
-    /// `exp`, within `3 + 2·|x|` ulp of the exponential of the argument it is given.
-    pub(super) fn exp(self) -> Self {
-        let v = self.v.exp();
-        let top = (self.v + self.e).exp();
-        let ulps = EXP_ULPS_BASE + EXP_ULPS_PER_ARG * self.hi();
-        Self {
-            v,
-            e: v * (self.e.exp() - 1.0) + ulps * ulp32(top),
-        }
-    }
-
-    /// `inversesqrt`, within [`RSQRT_ULPS`] of the reciprocal square root of its argument.
-    pub(super) fn rsqrt(self) -> Self {
-        let lo = self.v - self.e;
-        assert!(
-            lo > 0.0,
-            "inversesqrt of an argument that may not be positive: {self:?}"
-        );
-        let v = 1.0 / self.v.sqrt();
-        let top = 1.0 / lo.sqrt();
-        Self {
-            v,
-            e: top - v + RSQRT_ULPS * ulp32(top),
-        }
-    }
-
-    /// `tanh`, whose precision the spec inherits from `sinh(x) / cosh(x)`, each of those from
-    /// `(exp(x) ∓ exp(-x)) · 0.5`: the bound is that formula's over `Bounded` steps, the value the
-    /// exact `tanh` (the formula's own f64 value cancels near zero).
-    fn tanh(self) -> Self {
-        let half = Self::exact(0.5);
-        let (p, n) = (self.exp(), self.neg().exp());
-        let q = p.sub(n).mul(half).div(p.add(n).mul(half));
-        Self {
-            v: self.v.tanh(),
-            e: q.e,
-        }
-    }
-
-    /// `clamp(x, lo, hi)`: exact, and it moves an error by no more than it was.
-    fn clamp(self, lo: f32, hi: f32) -> Self {
-        Self {
-            v: self.v.clamp(f64::from(lo), f64::from(hi)),
-            ..self
-        }
-    }
-
-    /// `min(x, c)`: exact, as [`Self::clamp`].
-    fn min(self, c: f32) -> Self {
-        Self {
-            v: self.v.min(f64::from(c)),
-            ..self
-        }
-    }
-
-    /// The sum of `terms` in any order: their own errors, and `2·γ(n)·Σ(|t| + e)` for the adds.
-    pub(super) fn sum(terms: impl IntoIterator<Item = Self>) -> Self {
-        let (mut v, mut e, mut abs, mut n) = (0.0, 0.0, 0.0, 0usize);
-        for t in terms {
-            v += t.v;
-            e += t.e;
-            abs += t.hi();
-            n += 1;
-        }
-        Self {
-            v,
-            e: e + bound::BOUND_FACTOR * bound::gamma(n) * abs,
-        }
-    }
-}
-
-/// The sine and cosine of the f32 angle `theta`, each within `abs` of the exact value.
-fn sin_cos(theta: f32, abs: f64) -> (Bounded, Bounded) {
-    let t = f64::from(theta);
-    (
-        Bounded { v: t.sin(), e: abs },
-        Bounded { v: t.cos(), e: abs },
-    )
-}
 
 /// The sum of one row's per-element f32 `terms` as a workgroup of `threads` threads in
 /// [`SUBGROUP`]-wide subgroups adds them: thread `t` its elements `t, t + threads, ..` in order,
@@ -764,218 +608,4 @@ fn spread(rng: &mut Lcg, n: usize, decades: f32) -> Vec<f32> {
 /// The magnitudes of a reference, for the RMS of a multiplicative op.
 fn own_mag(want: &[Bounded]) -> Vec<f64> {
     want.iter().map(|b| b.v.abs()).collect()
-}
-
-// ─── plumbing ─────────────────────────────────────────────────────────────────────────────────
-
-/// Which data-movement or single-rounding op a case runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Plumb {
-    Add,
-    AddBias,
-    MulVec,
-    Scale,
-    EmbedF16,
-    EmbedBf16,
-    CopyStrided,
-}
-
-impl Plumb {
-    fn stems(self) -> &'static [&'static str] {
-        match self {
-            Plumb::Add => &["add"],
-            Plumb::AddBias => &["add_bias"],
-            Plumb::MulVec => &["mul_vec"],
-            Plumb::Scale => &["scale"],
-            Plumb::EmbedF16 => &["embed_gather_f16"],
-            Plumb::EmbedBf16 => &["embed_gather_bf16"],
-            Plumb::CopyStrided => &["copy_strided"],
-        }
-    }
-}
-
-const PLUMB_ROWS: usize = 8;
-const PLUMB_N: usize = 1000;
-/// A scale that rounds most products: not a power of two.
-const PLUMB_SCALE: f32 = 1.7;
-/// The embedding table's rows and width.
-const EMBED_VOCAB: usize = 64;
-const EMBED_NE: usize = 256;
-/// The strided copy's source row stride, wider than the row it copies.
-const COPY_STRIDE: usize = 1024;
-
-/// Run a plumbing case and its reference.
-fn plumb_outcome(be: &VulkanBackend, kind: Plumb) -> Outcome {
-    let mut rng = Lcg::new(0x91b ^ kind as u64);
-    let n = PLUMB_ROWS * PLUMB_N;
-    let mut g = Graph::new();
-    let (got, want): (Vec<f32>, Vec<Bounded>) = match kind {
-        Plumb::Add | Plumb::AddBias | Plumb::MulVec => {
-            let a = spread(&mut rng, n, 4.0);
-            let blen = if kind == Plumb::Add { n } else { PLUMB_N };
-            let b = spread(&mut rng, blen, 4.0);
-            let (ai, dst) = (f32_input(&mut g, n), f32_output(&mut g, n));
-            let bi = if kind == Plumb::Add {
-                f32_input(&mut g, n)
-            } else {
-                f32_weight(&mut g, blen)
-            };
-            let (rows, cols) = (PLUMB_ROWS as u32, PLUMB_N as u32);
-            g.push(match kind {
-                Plumb::Add => Op::Add {
-                    a: ai,
-                    b: bi,
-                    dst,
-                    n: n as u32,
-                },
-                Plumb::AddBias => Op::AddBias {
-                    x: ai,
-                    bias: bi,
-                    dst,
-                    rows,
-                    n: cols,
-                },
-                _ => Op::MulVec {
-                    x: ai,
-                    vec: bi,
-                    dst,
-                    rows,
-                    n: cols,
-                },
-            });
-            let got = run(be, &g, &[(ai, bytes(&a)), (bi, bytes(&b))], dst, n);
-            let want = a
-                .iter()
-                .enumerate()
-                .map(|(i, &x)| {
-                    let (x, y) = (Bounded::exact(x), Bounded::exact(b[i % blen]));
-                    if kind == Plumb::MulVec {
-                        x.mul(y)
-                    } else {
-                        x.add(y)
-                    }
-                })
-                .collect();
-            (got, want)
-        }
-        Plumb::Scale => {
-            let x = spread(&mut rng, n, 4.0);
-            let (xi, dst) = (f32_input(&mut g, n), f32_output(&mut g, n));
-            g.push(Op::Scale {
-                x: xi,
-                dst,
-                s: PLUMB_SCALE,
-                n: n as u32,
-            });
-            let got = run(be, &g, &[(xi, bytes(&x))], dst, n);
-            let s = Bounded::exact(PLUMB_SCALE);
-            (got, x.iter().map(|&v| Bounded::exact(v).mul(s)).collect())
-        }
-        Plumb::EmbedF16 | Plumb::EmbedBf16 => {
-            let (dtype, table): (DType, Vec<f32>) = {
-                let t = spread(&mut rng, EMBED_VOCAB * EMBED_NE, 4.0);
-                if kind == Plumb::EmbedF16 {
-                    (
-                        DType::F16,
-                        t.iter().map(|&v| f16::from_f32(v).to_f32()).collect(),
-                    )
-                } else {
-                    (
-                        DType::Bf16,
-                        t.iter().map(|&v| bf16::from_f32(v).to_f32()).collect(),
-                    )
-                }
-            };
-            let tbytes: Vec<u8> = if dtype == DType::F16 {
-                infr_testkit::f16_bytes(&table)
-            } else {
-                table
-                    .iter()
-                    .flat_map(|&v| bf16::from_f32(v).to_bits().to_le_bytes())
-                    .collect()
-            };
-            let ids: Vec<i32> = (0..PLUMB_ROWS)
-                .map(|r| ((r * 37 + 5) % EMBED_VOCAB) as i32)
-                .collect();
-            let ti = g.weight(TensorDesc::new(vec![EMBED_VOCAB, EMBED_NE], dtype));
-            let ii = g.input(TensorDesc::new(vec![PLUMB_ROWS], DType::I32));
-            let dst = f32_output(&mut g, PLUMB_ROWS * EMBED_NE);
-            g.push(Op::EmbedGather {
-                ids: ii,
-                table: ti,
-                dst,
-                rows: PLUMB_ROWS as u32,
-                ne: EMBED_NE as u32,
-                scale: PLUMB_SCALE,
-            });
-            let ibytes = ids.iter().flat_map(|i| i.to_le_bytes()).collect();
-            let got = run(
-                be,
-                &g,
-                &[(ti, tbytes), (ii, ibytes)],
-                dst,
-                PLUMB_ROWS * EMBED_NE,
-            );
-            let s = Bounded::exact(PLUMB_SCALE);
-            let want = ids
-                .iter()
-                .flat_map(|&id| {
-                    let at = id as usize * EMBED_NE;
-                    table[at..at + EMBED_NE].to_vec()
-                })
-                .map(|v| Bounded::exact(v).mul(s))
-                .collect();
-            (got, want)
-        }
-        Plumb::CopyStrided => {
-            let src = spread(&mut rng, PLUMB_ROWS * COPY_STRIDE, 4.0);
-            let si = f32_input(&mut g, src.len());
-            let dst = f32_output(&mut g, n);
-            g.push(Op::CopyStrided {
-                src: si,
-                src_off: 3,
-                src_stride: COPY_STRIDE as u32,
-                dst,
-                dst_off: 0,
-                dst_stride: PLUMB_N as u32,
-                rows: PLUMB_ROWS as u32,
-                n: PLUMB_N as u32,
-            });
-            let got = run(be, &g, &[(si, bytes(&src))], dst, n);
-            let want = (0..n)
-                .map(|i| Bounded::exact(src[3 + (i / PLUMB_N) * COPY_STRIDE + i % PLUMB_N]))
-                .collect();
-            (got, want)
-        }
-    };
-    Outcome {
-        got,
-        mag: own_mag(&want),
-        want,
-        floor: None,
-        conforming: None,
-        row_sums: None,
-    }
-}
-
-fn plumbing_cases() -> Vec<Case> {
-    use Plumb::*;
-    [
-        Add,
-        AddBias,
-        MulVec,
-        Scale,
-        EmbedF16,
-        EmbedBf16,
-        CopyStrided,
-    ]
-    .into_iter()
-    .map(|kind| Case {
-        family: "plumbing",
-        label: format!("{kind:?}"),
-        stems: kind.stems(),
-        tune: &[],
-        run: Box::new(move |be| plumb_outcome(be, kind)),
-    })
-    .collect()
 }

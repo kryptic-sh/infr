@@ -286,7 +286,7 @@ fn record_decode_replay(
     let mut tap = ForwardTap::open(graph);
     // Device-side position stream: seed params to [pos0-1, pos0] and record a one-thread
     // increment FIRST — every replay self-advances and the host never writes pos/params again
-    // (no dyn kernel reads the `positions` buffer; they all read params). INFR_NO_GPU_POS=1
+    // (no dyn kernel reads the `positions` buffer; they all read params). INFR_GPU_POS=0
     // keeps the per-replay host read_pos0 + params upload instead (A/B).
     let self_advancing = be_.cfg().kernels.vulkan.gpu_pos;
     // `Recorder` has no `Drop`, and a closed segment is only freed once it is inside a

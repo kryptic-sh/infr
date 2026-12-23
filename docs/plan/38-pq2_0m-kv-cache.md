@@ -272,12 +272,11 @@ it one.
     shares scratch (`q`, `q16`, `k`, `k16`) with the unrotated `QkNormRope`
     layers in one graph.
 - **Start from, in order:** a one-op red test of that sequence against the CPU;
-  the run with `INFR_NO_COOPMAT=1`; K-only and Q-only rotation;
-  `quant_kv_pq2_0m` from f32 against the f16-source build. Then what
-  `B-PQ2_0M-VULKAN-TWO-WIDTHS` says is not tried: a per-layer dump of the hidden
-  state, CPU against Vulkan, to find the first layer that moves; the K and V
-  sides; the window ring's wrapped write; and the Q-f32 choice above. Rerun both
-  GPUs after the fix.
+  the run with `INFR_COOPMAT=0`; K-only and Q-only rotation; `quant_kv_pq2_0m`
+  from f32 against the f16-source build. Then what `B-PQ2_0M-VULKAN-TWO-WIDTHS`
+  says is not tried: a per-layer dump of the hidden state, CPU against Vulkan,
+  to find the first layer that moves; the K and V sides; the window ring's
+  wrapped write; and the Q-f32 choice above. Rerun both GPUs after the fix.
 - **Verified by:** a one-op red test of the failing sequence against the CPU
   first (it must fail before the fix), then
   `pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_vulkan` and the new

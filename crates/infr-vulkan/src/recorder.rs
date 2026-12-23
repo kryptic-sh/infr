@@ -232,10 +232,10 @@ pub struct Recorder<'a> {
     /// Set while recording an indirect dispatch so `sync` widens the barrier to cover the
     /// indirect-command read of GPU-written dispatch args.
     indirect_pending: std::cell::Cell<bool>,
-    /// Debug knobs, resolved ONCE at construction from the backend's `Config` — `debug.no_barrier`,
+    /// Debug knobs, resolved ONCE at construction from the backend's `Config` — `debug.barrier`,
     /// `debug.full_barrier`, `prof.stages`. Per-dispatch paths read these fields, never a
     /// config tree walk and never the environment.
-    no_barrier: bool,
+    barrier: bool,
     full_barrier: bool,
     stages: bool,
     /// Per-op GPU timestamp profiling (INFR_PROF_OPS): a timestamp before EVERY dispatch — labeled

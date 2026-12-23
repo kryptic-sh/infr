@@ -425,7 +425,7 @@ pub(crate) fn kv_slot_allocs(
 ///   - non-f16/q8 KV formats (the low-bit block quants / bf16 / f32 / turbo read the cache
 ///     through a dequant-the-prefix prepass sized in positions, and their static-only writes
 ///     never learned the ring split — they keep full-context caches, documented scope gate);
-///   - `kv.ring = false` (`INFR_NO_KV_RING=1`, A/B and escape hatch).
+///   - `kv.ring = false` (`INFR_KV_RING=0`, A/B and escape hatch).
 pub(crate) fn kv_ring_wanted(cfg: &Config, ec: &EngineConfig) -> bool {
     // Not-supplied = the f16 default = ring-capable; otherwise the requested format must PARSE to
     // f16 or q8 (a name the runner would not recognize either is not ring-capable — the
@@ -802,7 +802,7 @@ pub(crate) fn dsv4_comp_allocs(
 /// The KV allocations of `sizes` the Vulkan VRAM guard will check, summed — `None` when nothing can
 /// be proven: no budget to compare against, or a configuration where the guard is not the last word
 /// (`spill`, `DeviceMemory::kv_spill_armed`: `INFR_KV_OVERFLOW` places what does not fit in system
-/// RAM; `INFR_NO_VRAM_GUARD` turns the guard off).
+/// RAM; `INFR_VRAM_GUARD=0` turns the guard off).
 ///
 /// A LOWER bound on what the guard will see, never an over-estimate: a sub-MiB request is skipped
 /// even though its aligned size may reach the guard, and the guard checks `requirements.size`,
@@ -813,7 +813,7 @@ fn kv_guarded_bytes(
     ec: &EngineConfig,
     spill: bool,
 ) -> Option<u64> {
-    if room.is_none() || spill || ec.kernels.vulkan.no_vram_guard {
+    if room.is_none() || spill || !ec.kernels.vulkan.vram_guard {
         return None;
     }
     let total = sizes

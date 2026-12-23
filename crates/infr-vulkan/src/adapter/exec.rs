@@ -204,7 +204,7 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
     let _placements = current_replay(be_, &plan.graph, bindings, &mut guard, aliases)?;
     let replay = guard.as_ref().unwrap();
     if !replay.self_advancing {
-        // Host fallback (INFR_NO_GPU_POS): pos from positions[0] (decode rows=1); kv_len = pos+1.
+        // Host fallback (INFR_GPU_POS=0): pos from positions[0] (decode rows=1); kv_len = pos+1.
         let pos = read_pos0(
             be_,
             resolve(&replay.scratch, bindings, None, replay.positions)?,
@@ -344,7 +344,7 @@ pub(crate) fn execute_chain(
 
 /// Per-execute static recording: allocate `Internal` scratch fresh, record every op via `lower_op`,
 /// submit + wait. Used for prefill batches, every decode the replay cannot serve, and a decode it
-/// could serve but is kept off (the `no_replay` knob, a paged MoE model). The first two lower in
+/// could serve but is kept off (`replay = false`, a paged MoE model). The first two lower in
 /// Static mode (pos as a push constant read from `positions[0]`); the last in the replay's own
 /// Dynamic mode, its `params` written from that position.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -533,7 +533,7 @@ thread_local! {
 
 /// The position and `params` buffer of a decode that takes the replay's own lowering here, `None`
 /// for any other graph. A decode the replay could serve, run by `execute_static` because the
-/// `no_replay` knob is set or a pager forbids replay, is executed once with `params` set from the
+/// `replay` knob is off or a pager forbids replay, is executed once with `params` set from the
 /// host as the replay's host fallback sets them. The static `rope`/`store`/`attention` builds are
 /// only reassociation-equivalent to the `_dyn` ones, so without this the decode's bits would depend
 /// on which path ran it (a paged MoE model's on its VRAM headroom).

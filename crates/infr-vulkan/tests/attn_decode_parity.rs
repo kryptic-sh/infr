@@ -18,7 +18,7 @@
 //! smaller than / larger than / unaligned to the chunk, ragged last chunks and single-key chunks.
 //!
 //! Both production call paths are covered, because they select the kernel independently:
-//!  * `attn_kv_split_at` — the STATIC push-constant path (`INFR_SEAM_NO_REPLAY=1`, and
+//!  * `attn_kv_split_at` — the STATIC push-constant path (`INFR_SEAM_REPLAY=0`, and
 //!    small-m callers at rows==1).
 //!  * `attn_live_prologue` + `attn_kv_split_dynac_at` — the record-once REPLAY path, which is
 //!    what real decode runs. A variant wired only into the static path is a measured no-op.

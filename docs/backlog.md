@@ -1005,7 +1005,7 @@ measurement is still owed.
 when every expert bank is Q4_K or Q6_K (`moe_expert_kerns`), `n_used <= 16`,
 `ne` and `n_ff_exp` are multiples of 256, the router reads the same activation
 as the experts (`router_x == x`), gate and up are separate banks, there is no
-per-expert down scale, and the `moe` switch (`INFR_METAL_NOMOE`) is not set.
+per-expert down scale, and the `moe` switch (`INFR_METAL_MOE=0`) is not set.
 Everything else runs the experts on the host, and such a graph is also kept off
 the replay tape. Also refused outright: `Op::MoeSharedExpertAdd` (qwen35moe's
 shared expert, so Qwen3.6-MoE cannot run on Metal at all). DeepSeek's routing is
@@ -1313,10 +1313,10 @@ calls, and the `#[infr_prof::instrument]` call sites beyond a grep.
 **Kind:** open performance finding; nothing broken.
 
 On the Raphael iGPU (`Vulkan1`, RADV with Mesa 26.3.1), gemma-3-1b-it Q4_K_M
-with int8 and coopmat masked (`INFR_NO_I8DOT=1 INFR_NO_COOPMAT=1`, the fp32
-K-quant tile on through `INFR_TUNE=gemm.kq_fma=true`) runs pp512 at about 24
-t/s, against about 457 t/s with the int8 dot on. The `native_gemm_kq_fma` tiles
-are only about 2-4% of that run's time (the plan 23 S10 A/B in
+with int8 and coopmat masked (`INFR_I8_DOT=0 INFR_COOPMAT=0`, the fp32 K-quant
+tile on through `INFR_TUNE=gemm.kq_fma=true`) runs pp512 at about 24 t/s,
+against about 457 t/s with the int8 dot on. The `native_gemm_kq_fma` tiles are
+only about 2-4% of that run's time (the plan 23 S10 A/B in
 `docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float
 runs"), so they do not explain the gap, and what does is not identified yet.
 Owed: a read of an `INFR_PROF_OPS=1` profile of that run, including its rows
@@ -1608,14 +1608,14 @@ bound, but every case has head size 128 or less. Not covered by any kernel-level
 GPU test, found by reading:
 
 - `attn_partial_nohd_rx` and `attn_partial_nohd_bda_rx`, which the recorder
-  dispatches when `kernels.vulkan.no_attn_hd_spec` (`INFR_NO_ATTN_HD`, off by
-  default) is set and `attn_split.rows_x` is on;
+  dispatches when `kernels.vulkan.attn_hd_spec` is off (`INFR_ATTN_HD_SPEC=0`;
+  on by default) and `attn_split.rows_x` is on;
 - head sizes 256 and 512 on the `_rx` builds. gemma-3 1B has 256, and the
   MX550's row turns the setting on. Whether that model's tolerance gate reaches
   them there was not checked.
 
-To do: add 256 and 512 cases to the bitwise test, and run it with
-`no_attn_hd_spec` set as well. Nothing is known to be wrong.
+To do: add 256 and 512 cases to the bitwise test, and run it with `attn_hd_spec`
+off as well. Nothing is known to be wrong.
 
 ### B-ROPE-SCALING — what is left of applying every rope scaling our architectures' models declare (owner, 2026-12-06)
 
@@ -4731,15 +4731,15 @@ verified only where the multi-GPU tests have run on them.
 (through `note_flush_replay`), written blind. Check on a Mac that a decode run
 with `INFR_PROF_OPS=1` and `--set prof.metal_device_time=flush` logs the notice
 once and counts the replayed forwards in the exit report. The notice's wording
-is Vulkan's ("carries no timestamps ... not timed; set INFR_SEAM_NO_REPLAY=1 to
+is Vulkan's ("carries no timestamps ... not timed; set INFR_SEAM_REPLAY=0 to
 time them"); on Metal the replayed tokens' ops are not timed either, but the
 recorded token IS attributed, so "attributed to one token" would be more exact.
 `note_untimed_replay` takes only a replay count, no reason, so a Metal wording
 needs a variant in `infr-core`'s `prof` module and `infr-prof-rt`.
 
-Not traced: the reused notice says `INFR_SEAM_NO_REPLAY=1` times the dispatches.
-On Metal that variable steers only the runner, and whether Metal's own tape is
-then avoided depends on `replay_fp` changing per token.
+Not traced: the reused notice says `INFR_SEAM_REPLAY=0` times the dispatches. On
+Metal that variable steers only the runner, and whether Metal's own tape is then
+avoided depends on `replay_fp` changing per token.
 
 ### B-PROF-SWEEP-OUT — a mixed `compare --sweep` overwrites the last child's `prof.out` (2026-11-30)
 
@@ -5676,7 +5676,8 @@ A guess, not shown: the decode path's record-once `qk_norm_rope` variants
 (`USE_PARAMS`, BDA) were slow on ANV in a way the static ones are not. Examples
 are register spills, or a heavy per-workgroup lane-0 prologue that serialised a
 latency-bound dispatch. To find out, get per-op device times for the decode
-submits on both builds (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`).
+submits on both builds (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`;
+`INFR_SEAM_NO_REPLAY` is those builds' name).
 
 ### B-ROPE-REFUSAL-TIMING — the RoPE context refusal fires at the first generate (2026-11-27)
 
@@ -6112,7 +6113,7 @@ when a pull request forced them:
 - **What forcing cannot show:** a driver's own code generation. A tier forced on
   RADV says what the kernels compute, not what a GCN card's driver does with
   them. Those rows need the hardware (the contributor has an RX 580).
-- Which forcing knobs exist: `INFR_NO_COOPMAT=1` (honoured by the test helpers
+- Which forcing knobs exist: `INFR_COOPMAT=0` (honoured by the test helpers
   since the PR #112 follow-up), `INFR_TUNE=<param>=<value>`, and the
   `kernels.vulkan.*` switches. A tier with no forcing knob is a gap to list.
 
@@ -6236,8 +6237,8 @@ Open:
   f16 cooperative matrices and the MX550 each need one, plus the speed A/B
   against the tier's other prefill kernels (the plain tile's A/B against the
   Kahan tile is in `docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill
-  GEMM in the float runs"). The XTX under `INFR_NO_COOPMAT=1` is a stand-in, not
-  a class.
+  GEMM in the float runs"). The XTX under `INFR_COOPMAT=0` is a stand-in, not a
+  class.
 - **Plan 16 owns the default** (`docs/plan/16-float-lineup.md`, class (b), GCN).
   Also owed from plan 12's S4: a forced `pp512` against the int8 kernel on the
   RX 7900 XTX, and on the RX 580 (the reporter's card) a `pp512` against
@@ -6365,7 +6366,7 @@ they keep the speed. What is left:
   `int8_kernels_keep_f16_subnormal_scales` and `two_code_linear.rs`'s
   `mmq_lo_runs_two_codes_through_the_adapter` need `caps.i8_dot`. The streamed
   tests in `streamed_nc_gemm.rs` skip on a coopmat device unless
-  `INFR_NO_COOPMAT=1`.
+  `INFR_COOPMAT=0`.
 - **f16 subnormal scales are not the Intel cause.**
   `int8_kernels_keep_f16_subnormal_scales` passes on Intel (RPL-U, Mesa 26.3.1
   ANV, the Intel session's run of an earlier build of the test, worst error
@@ -6422,7 +6423,7 @@ they keep the speed. What is left:
 `docs/perf/vulkan-decode.md`, "A contributor's GQA-batched decode pass, parked".
 
 `attn_nc_fa.pv_unroll8` (shipped in 30effffb, default on) has not been measured
-on the iGPU or the XTX with `INFR_NO_COOPMAT=1`; no table row sets it.
+on the iGPU or the XTX with `INFR_COOPMAT=0`; no table row sets it.
 
 ### B-DECISIONS-2026-11-25 — owner's decisions still open (2026-11-25)
 
@@ -6605,7 +6606,7 @@ format, f16 and q8_0, the ring wherever possible, the shortest prefill chunk)
 exceeds `alloc_room()`. The runner repeats the check with the exact buffers
 against the measured room between the weight upload and the KV allocation. Both
 count only buffers of at least `infr_vulkan::VRAM_GUARD_MIN_ALLOC`, and both
-skip under `INFR_KV_OVERFLOW` and `INFR_NO_VRAM_GUARD`. Observed on the iGPU:
+skip under `INFR_KV_OVERFLOW` and `INFR_VRAM_GUARD=0`. Observed on the iGPU:
 Qwen3-0.6B at `INFR_CTX=1000000` is refused in under a second with the sizes.
 
 **Gaps:**
@@ -8247,7 +8248,7 @@ Re-check the items below against the measured ones before acting on them.
 - That an `AMD_PROPRIETARY` refusal is survivable: it drops the device to the
   non-coopmat ladder, which is a large prefill regression, not a failure. There
   is no force-on knob to override the deny-list; adding one
-  (`INFR_COOPMAT_FORCE` next to `INFR_NO_COOPMAT`, in plan 13, not started) is
+  (`INFR_COOPMAT_FORCE` next to `INFR_COOPMAT=0`, in plan 13, not started) is
   the obvious escape hatch if a real device is misjudged.
 
 ### B-HWDET-LIMITS — compute limits: what the workgroup-size guard does not cover (2026-08-11)
@@ -12187,7 +12188,7 @@ is `docs/internals/disk-streaming.md` §9.
   (`execute_paged_moe` in `adapter/paged_moe.rs`); applying the copies-only rule
   there is a possible later step, not measured.
 - **The arena-barrier and replay ordering are checked by output only.** A
-  working syncval recipe, checked against `INFR_NOBARRIER`, is still to find.
+  working syncval recipe, checked against `INFR_BARRIER=0`, is still to find.
   Evidence: `docs/internals/disk-streaming.md` §9.
 - **Streamed replay under `serve --parallel` rests on the step baton.** A new
   execute site added without the baton would break it silently; nothing checks
@@ -13208,7 +13209,7 @@ requires `out_f <= MAX_GROUP_COUNT_X`, which `linear_bf16_at` no longer needs
   starts at 512 keys.
 - **Static and replay decode cut differently past `floor * 1024` rows of cache
   capacity.** The replay path bakes a floor that rises with the capacity
-  (`attn_chunk::baked_min_chunk`), the static path (`INFR_SEAM_NO_REPLAY`, and
+  (`attn_chunk::baked_min_chunk`), the static path (`INFR_SEAM_REPLAY=0`, and
   every verify batch) does not. Before the PRs that began at 65537 rows; at
   floor 16 it begins at 16385, so a slow-class device with a context past 16384
   is in it. `replay_cuts_a_span_like_the_static_path` pins where the two agree.
@@ -14473,7 +14474,7 @@ rediscover them
   does not exist yet.
 - Decode replay with KV overflow to host on a discrete GPU. Settled by: a replay
   run on a discrete GPU with `INFR_KV_OVERFLOW=1`. Replay records no timestamps,
-  so time it with `INFR_PROF_OPS=1` plus `INFR_SEAM_NO_REPLAY=1` (that run takes
+  so time it with `INFR_PROF_OPS=1` plus `INFR_SEAM_REPLAY=0` (that run takes
   the static walk with the live cap, so its per-op times are a stand-in, summed
   over the segments the replay would use, not replay's frozen-cap submits
   measured directly), or by host timing.

@@ -356,7 +356,7 @@ pub struct OaiRenderer {
     /// across requests.
     tools: crate::grammar::ToolConstrainer,
     /// The engine configuration this renderer was opened with — `infr-chat`'s renderer reads
-    /// `sampling.no_think` / `debug.chat` off it. Held as the `Arc` the caller resolved in
+    /// `sampling.think` / `debug.chat` off it. Held as the `Arc` the caller resolved in
     /// `main()`, borrowed at the render site (R6).
     ecfg: std::sync::Arc<crate::EngineConfig>,
 }
@@ -450,7 +450,7 @@ impl OaiRenderer {
     }
 
     /// [`Self::render`] with the model's reasoning switched off for this one prompt, whatever
-    /// `sampling.no_think` says — for a reply that must be nothing but grammar-constrained JSON.
+    /// `sampling.think` says — for a reply that must be nothing but grammar-constrained JSON.
     ///
     /// The template's `enable_thinking` is the switch, and a template that ignores it still
     /// prefills an open `<think>`: that block is closed here, empty, the way thinking templates

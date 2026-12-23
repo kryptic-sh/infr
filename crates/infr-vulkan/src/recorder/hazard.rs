@@ -20,7 +20,7 @@ impl<'a> Recorder<'a> {
     /// `dst_transfer` = this op consumes via a transfer (copy) rather than a compute shader.
     /// Returns once any required barrier is recorded; updates the hazard-tracking sets.
     pub(super) fn sync(&self, reads: &[vk::Buffer], writes: &[vk::Buffer], dst_transfer: bool) {
-        if self.no_barrier {
+        if !self.barrier {
             return;
         }
         // Suppressed (disjoint-batch) dispatch: accumulate the hazard state but emit NO barrier —

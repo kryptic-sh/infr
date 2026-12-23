@@ -298,7 +298,7 @@ fn device_report_note(armed: bool, has_rows: bool, untimed: u64) -> Option<Strin
         (true, 0) => None,
         (true, n) => Some(format!(
             "  ({n} replayed forwards are not in this table: the replay tape carries no \
-             timestamps. INFR_SEAM_NO_REPLAY=1 times them.)"
+             timestamps. INFR_SEAM_REPLAY=0 times them.)"
         )),
         (false, 0) => Some(
             "== per-op device report: empty. No dispatch was device-timed (on Metal, device \
@@ -307,7 +307,7 @@ fn device_report_note(armed: bool, has_rows: bool, untimed: u64) -> Option<Strin
         ),
         (false, n) => Some(format!(
             "== per-op device report: empty. {n} replayed forwards ran from the replay tape, \
-             which carries no timestamps. INFR_SEAM_NO_REPLAY=1 times them =="
+             which carries no timestamps. INFR_SEAM_REPLAY=0 times them =="
         )),
     }
 }
@@ -953,13 +953,13 @@ mod tests {
         let empty_replay = device_report_note(true, false, 7).unwrap();
         assert!(empty_replay.starts_with("== per-op device report: empty."));
         assert!(empty_replay.contains("7 replayed forwards ran from the replay tape"));
-        assert!(empty_replay.contains("INFR_SEAM_NO_REPLAY=1"));
+        assert!(empty_replay.contains("INFR_SEAM_REPLAY=0"));
         let empty_other = device_report_note(true, false, 0).unwrap();
         assert!(empty_other.starts_with("== per-op device report: empty."));
         assert!(!empty_other.contains("replay"));
         let short = device_report_note(true, true, 3).unwrap();
         assert!(short.contains("3 replayed forwards are not in this table"));
-        assert!(short.contains("INFR_SEAM_NO_REPLAY=1"));
+        assert!(short.contains("INFR_SEAM_REPLAY=0"));
         for line in [empty_replay, empty_other, short] {
             assert!(!line.contains('\n'), "one line: {line:?}");
         }

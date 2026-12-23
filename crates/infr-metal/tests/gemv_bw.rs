@@ -32,7 +32,7 @@ fn be_with(metal: &MetalCfg) -> MetalBackend {
     MetalBackend::new_with(Arc::new(cfg)).expect("metal backend")
 }
 
-/// `MetalCfg::default()` with one kill-switch cleared — the `INFR_METAL_NO_*=1` arm of a probe.
+/// `MetalCfg::default()` with one kill-switch cleared — the `INFR_METAL_*=0` arm of a probe.
 fn metal_off(f: impl FnOnce(&mut MetalCfg)) -> MetalCfg {
     let mut m = MetalCfg::default();
     f(&mut m);
@@ -299,7 +299,7 @@ fn bf16_cmm_probe() {
 }
 
 /// `force_cache` selects the dequant-to-f32 CACHE path (`kernels.metal.f32_native = false`, i.e.
-/// `INFR_METAL_NO_F32_NATIVE` set) instead of reading the bound f32 weight directly.
+/// `INFR_METAL_F32_NATIVE=0` set) instead of reading the bound f32 weight directly.
 fn bench_f32_cold(wbytes: &[u8], in_f: usize, out_f: usize, force_cache: bool, label: &str) {
     let be = be_with(&metal_off(|m| m.f32_native = !force_cache));
     let xs = vec![0.01f32; in_f];

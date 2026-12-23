@@ -120,9 +120,9 @@ Limits when it ran:
   (`mtp_snapshot_delta`) and restores it after a partial or zero-accept cycle
   (`mtp_restore_delta`), so the next verify re-prefills only the committed
   suffix since that boundary. The boundary advances only on a full accept; the
-  re-prime pass (`spec.mtp_reprime`, off with `INFR_NO_MTP_REPRIME`) bounds the
+  re-prime pass (`spec.mtp_reprime`, off with `INFR_MTP_REPRIME=0`) bounds the
   window by re-prefilling the suffix on its own once the next verify would pass
-  `MTP_REPRIME_MAX_M` rows. Only with the checkpoint off (`INFR_NO_MTP_CKPT`,
+  `MTP_REPRIME_MAX_M` rows. Only with the checkpoint off (`INFR_MTP_CKPT=0`,
   `spec.mtp_ckpt`) does a cycle whose committed stream does not exactly extend
   the trunk's cached tokens re-prefill the whole conversation from position 0.
   The restriction predates MTP and would bite any qwen35 speculative scheme; on

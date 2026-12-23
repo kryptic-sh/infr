@@ -5,7 +5,7 @@
 //! the test, so a point past the device's limit is a red run, not a line in a passing one.
 //!
 //! The heavy op is a Q4_K `Op::Linear` of `INFR_PROBE_ROWS` rows over a 2048 x 22016 weight
-//! (SmolLM3-3B's fused gate/up shape). With the int8 kernels off (`INFR_NO_I8DOT=1`) on a device
+//! (SmolLM3-3B's fused gate/up shape). With the int8 kernels off (`INFR_I8_DOT=0`) on a device
 //! without matrix units it lowers to the per-row GEMV, whose time grows linearly with the rows: the
 //! duration knob. `INFR_PROBE_PIECES=K` records the same rows as K ops of `INFR_PROBE_ROWS / K`
 //! rows each (K dispatches, one submit), to tell a limit on one dispatch from a limit on one
@@ -19,7 +19,7 @@
 //! from cutting the probed dispatch while the dispatch-count splitter stays on, and with neither
 //! the probe shows what the work bound does with it.
 //!
-//! Run: `INFR_DEV=Vulkan1 INFR_NO_I8DOT=1 INFR_SUBMIT_DISPATCHES=0 INFR_TUNE=submit.budget_ms=0
+//! Run: `INFR_DEV=Vulkan1 INFR_I8_DOT=0 INFR_SUBMIT_DISPATCHES=0 INFR_TUNE=submit.budget_ms=0
 //! INFR_PROBE_ROWS=640 cargo test -p infr-vulkan --release --test dispatch_budget_probe --
 //! --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};

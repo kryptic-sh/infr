@@ -92,7 +92,7 @@ pub(super) fn host_feed(
     // decode and prefill stop uploading f32 embedding rows entirely (a 512-token prefill chunk
     // was 4*n_embd*512 = ~8 MB of host-embedded f32; now it's 2 KB of ids). Tied-lm_head models
     // reuse the already-uploaded lm_head buffer (same tensor); untied models upload token_embd
-    // once more (extra VRAM = its on-disk size). INFR_NO_GPU_EMBED forces the host path (A/B).
+    // once more (extra VRAM = its on-disk size). INFR_GPU_EMBED=0 forces the host path (A/B).
     let untied_lm = g.tensors().iter().any(|t| t.name == "output.weight");
     let gpu_embed = caps.embed_gather
         && c.n_embd.is_multiple_of(32)
@@ -217,7 +217,7 @@ pub(super) fn settle_sampling<'a>(
     // GPU-resident greedy sampling (`Op::Argmax` appended to the decode graph): only the 4-byte
     // token id is read back per step — the [vocab] logits stay in VRAM (downloaded only for the
     // one-time `logits_out` hook). Grammar-constrained decodes need host logits every step
-    // (llguidance masking). INFR_NO_GPU_ARGMAX forces the host path (A/B).
+    // (llguidance masking). INFR_GPU_ARGMAX=0 forces the host path (A/B).
     let gpu_argmax = (sampler.temp <= 0.0 || sampler.top_k == 1)
         && !constrained
         && !penalize
@@ -229,7 +229,7 @@ pub(super) fn settle_sampling<'a>(
     // distribution-identical. Gate mirrors the kernel bound (2..=SAMPLE_KMAX); top_k == 0
     // (full-vocab), a `min_p` cut (the kernel has none) and grammar-constrained decodes keep the
     // host path. `gpu_argmax` needs no such guard: min-p always keeps the top token.
-    // INFR_NO_GPU_SAMPLE = A/B.
+    // INFR_GPU_SAMPLE=0 = A/B.
     let gpu_sample = !gpu_argmax
         && sampler.temp > 0.0
         && (2..=infr_vulkan::Recorder::SAMPLE_KMAX).contains(&sampler.top_k)

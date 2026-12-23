@@ -1481,7 +1481,7 @@ fn f16_linear_add_stays_unfused_without_shader_float16() {
 }
 
 /// The int8 decode GEMV's opt-in knobs must never route a shape onto a build that does not
-/// exist: `INFR_NO_MMV_M4` (no residual twin outside `m4`) on a fused decode `Linear→Add`, and
+/// exist: `INFR_MMV_M4=0` (no residual twin outside `m4`) on a fused decode `Linear→Add`, and
 /// `mmv_mw.fuse_quant` (Q4_K/Q6_K builds only) on a default-set dtype outside that pair,
 /// fused and plain. Each must run and match the host.
 #[test]

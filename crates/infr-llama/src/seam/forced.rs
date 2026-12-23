@@ -55,7 +55,7 @@ pub struct ForcedLogits {
     pub i8_dot: bool,
     /// The backend exposed live 16×16×16 f16 cooperative-matrix kernels
     /// (`Capabilities::f16_coopmat`: `false` on non-coopmat GPUs, forced wave64,
-    /// `INFR_NO_COOPMAT`, and the CPU).
+    /// `INFR_COOPMAT=0`, and the CPU).
     pub f16_coopmat: bool,
     /// The backend's resolved `gemm.float_coopmat` tuning value, whichever level set it (a device
     /// row such as `radv-rdna4-float-coopmat-off`, the config, or `INFR_TUNE`): F16 and BF16
@@ -120,8 +120,9 @@ pub struct GraphShape {
 /// builds, records and executes a fresh replay plan once, so the record-once-replay-many mechanism
 /// (parameters advancing across replays of one recording) and the chained decode (several steps
 /// per submit, the production greedy path) are NOT exercised; the static per-token path runs when
-/// the configuration sets `kernels.vulkan.no_replay`. Forcing needs every step's logits, which the
-/// chain does not read back; [`greedy_tail_vulkan`] is how those two are compared with this path.
+/// the configuration turns `kernels.vulkan.replay` off. Forcing needs every step's logits, which
+/// the chain does not read back; [`greedy_tail_vulkan`] is how those two are compared with this
+/// path.
 ///
 /// A model whose prompt takes no batched prefill (MoE without the batched kernels, gemma-4 E2B)
 /// returns no prefill rows; its prompt positions are not scored.

@@ -492,7 +492,7 @@ pub(super) const MMV_MIN_ELEMS: usize = 48 << 20;
 
 /// The multi-row GEMV (`mrow`) bands of the dense `Linear` m-ladder, in selection order. Only the
 /// SHAPE arithmetic lives in the shared [`infr_core::tier`] policy; the capability half (an mrow
-/// build for the dtype, `caps.i8_dot`, the int8 dtype sets, `INFR_NO_MROW`/`INFR_NO_MROW16`) stays
+/// build for the dtype, `caps.i8_dot`, the int8 dtype sets, `INFR_MROW`/`INFR_MROW16`) stays
 /// at the `Op::Linear` arm, which is where the measured rationale for each number is written up.
 ///
 /// - [`MROW_BAND`] (m = 2..=8): the small multi-row batch — spec-decode verify rows, a short
@@ -539,14 +539,14 @@ pub(super) const MROW16_BAND: usize = 1;
 
 /// The m=1 DECODE int8 mmv is DEFAULT-OFF (opt in with `INFR_MMV_DECODE=1`). The word-parallel
 /// K-quant `dqblk` (whole-u32 decode, commit 51a35c8) sped up the SCALAR dequant GEMV enough that
-/// it now beats the int8 mmv at m=1 across the board — measured `INFR_NO_MMV=1` (scalar) vs mmv,
+/// it now beats the int8 mmv at m=1 across the board — measured `INFR_MMV=0` (scalar) vs mmv,
 /// tg128 r=3 on a 7900 XTX: Qwen3-8B 127.3 vs 123.0 (+3.5%), qwen35-4B 142.5 vs 139.4 (+2.2%),
 /// 0.6B 667 vs 662 (+0.8%), 8B tg64@d4096 113.7 vs 110.4 (+3.0%). So decode routes to the scalar
 /// GEMV; the mmv kernels stay reachable for A/B + future re-tuning. (The m≥3 mrow PREFILL mmv is
-/// UNAFFECTED — it still wins: E2B pp4@d4096 loses 5.3% under `INFR_NO_MMV`.)
+/// UNAFFECTED — it still wins: E2B pp4@d4096 loses 5.3% under `INFR_MMV=0`.)
 ///
 /// The two knobs are DIFFERENT grammars and interact here — `INFR_MMV_DECODE` is `presence`
-/// (`mmv_decode`, default `false`), `INFR_NO_MMV` is `presence-inv` (`mmv`, default `true`), and the
+/// (`mmv_decode`, default `false`), `INFR_MMV` is its config key `mmv` (default `true`), and the
 /// site is `mmv_decode && mmv`. The tuning parameter `mmv_decode.enabled` is a third, independent
 /// AND at the call sites (default `true`, so both config keys on is exactly what ran before it).
 pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
@@ -573,7 +573,7 @@ pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// dtypes that had a dp4a *GEMM* (`native_gemm_mmq_*`) but no dp4a *GEMV*, so every non-k-quant
 /// integer file fell to the f32 dequant path at decode AND at small-m. All six MEASURED a large
 /// ordinary-prefill win on Qwen3-14B (AMD RDNA3/RADV, `pp4@d4096`, r=3, int8 vs the shipping f32
-/// dequant mrow — `INFR_NO_MMV=1`, which for these dtypes is exactly the pre-change behavior):
+/// dequant mrow — `INFR_MMV=0`, which for these dtypes is exactly the pre-change behavior):
 /// **Q4_0 +66.9%** (139.1 → 232.1), **Q5_0 +64.0%** (130.7 → 214.4), **Q5_1 +42.2%** (145.3 →
 /// 206.6), **Q4_1 +32.9%** (152.2 → 202.3), **Q8_0 +28.8%** (127.5 → 164.2), **IQ4_NL +20.7%**
 /// (132.2 → 159.5). All six now also default to on at decode (`mmv_mw.decode_int8` defaults to
@@ -939,7 +939,7 @@ pub(super) fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 13) on the
 /// tier on any device, for A/B measurement of the decode and MTP-verify tier only (ordinary prefill
 /// is unaffected); `mmv_mw.decode_int8=false` takes every one off (prefill is controlled by
-/// `mmv_mrow.prefill_int8` and the general `INFR_NO_MMV`/`INFR_NO_MROW` kill switches instead), and
+/// `mmv_mrow.prefill_int8` and the general `INFR_MMV`/`INFR_MROW` kill switches instead), and
 /// `mmv_mw.decode_int8@<format>` one format. Both streams read the one parameter, so the A/B
 /// escapes stay symmetric too.
 pub(super) fn mmv_mw_choice(

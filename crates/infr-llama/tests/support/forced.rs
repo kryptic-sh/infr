@@ -736,7 +736,7 @@ pub fn format_ref_time_lines(key: &str, spent: Seconds) -> [String; 3] {
 /// [`GPU_CONFIGS`] entry against the CPU reference (run with the configuration's KV format) and
 /// against CPU production. Both the main CPU reference (shallow or deep) and each configuration's
 /// `reference_kv` CPU reference are served from and stored in [`ref_cache`] (`INFR_TOL_REFCACHE`),
-/// keyed and canaried as [`gate`] and [`gate_deep`] do. `INFR_TOL_NO_REPLAY` runs the Vulkan
+/// keyed and canaried as [`gate`] and [`gate_deep`] do. `INFR_TOL_REPLAY=0` runs the Vulkan
 /// decode on the per-token static path (what the scratch mutations need). `INFR_TOL_SPLIT` (a
 /// token count) moves the end of the prompt: the reference's greedy sequence is kept, its first
 /// that-many tokens are fed as the prompt and the rest forced, so the same positions are scored
@@ -777,7 +777,8 @@ pub fn measure(key: &str) {
     let only: Option<Vec<String>> = std::env::var("INFR_TOL_ONLY")
         .ok()
         .map(|v| v.split(',').map(str::to_string).collect());
-    let no_replay = std::env::var_os("INFR_TOL_NO_REPLAY").is_some();
+    let static_decode =
+        std::env::var_os("INFR_TOL_REPLAY").is_some_and(|v| v.is_empty() || v == "0");
     // Diagnosis knobs: the submit-splitter cap, the prefill chunk height, which prefill rows get
     // the harness's head, and which prompts run.
     let submit = count("INFR_TOL_SUBMIT", std::env::var("INFR_TOL_SUBMIT").ok());
@@ -877,7 +878,7 @@ pub fn measure(key: &str) {
                 ForcedOn::Vulkan,
                 |c| {
                     edit(c);
-                    c.kernels.vulkan.no_replay |= no_replay;
+                    c.kernels.vulkan.replay &= !static_decode;
                     if submit.is_some() {
                         c.device.submit_dispatches = submit;
                     }

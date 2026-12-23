@@ -453,7 +453,7 @@ impl<'a> Recorder<'a> {
             && canvas_lo.is_none()
             && chunk <= crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
             && ring_safe
-            // INFR_NO_ATTN_HD=1 exists to A/B the hd 256/512 specialization against the general
+            // INFR_ATTN_HD_SPEC=0 exists to A/B the hd 256/512 specialization against the general
             // runtime-hd4 loops; the family's hd256/hd512 builds ARE that specialization, so honor
             // the knob by falling back to `attn_partial_nohd_bda` for those dims. hd == 128 is
             // unaffected by NO_HD_SPEC either way.

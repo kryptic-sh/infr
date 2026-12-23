@@ -176,11 +176,11 @@ fn metal_llama_replay_matches_static() {
         .render_chat("Count from one to five, digits only.")
         .expect("render chat");
 
-    // `kernels.vulkan.no_replay` is the SEAM's half of `INFR_SEAM_NO_REPLAY` (the Vulkan
-    // adapter reads the same knob the other way round, and its half moved separately) — the
+    // `kernels.vulkan.replay` is the SEAM's half of `INFR_SEAM_REPLAY` (the Vulkan
+    // adapter reads the same knob) — the
     // runner's replay gate takes it off the model's config, so the mode is a per-model value.
-    let run_metal = |no_replay: bool| {
-        let model = model_cfg(&path, |c| c.kernels.vulkan.no_replay = no_replay);
+    let run_metal = |static_decode: bool| {
+        let model = model_cfg(&path, |c| c.kernels.vulkan.replay = !static_decode);
         let mut out = String::new();
         model
             .generate_metal(&prompt, 16, None, |p| out.push_str(p))

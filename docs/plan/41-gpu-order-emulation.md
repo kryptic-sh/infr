@@ -273,11 +273,11 @@ profiler:
 
 - **Why not the profiler.** `INFR_PROF_OPS` reads nothing in decode by replay
   (`Recorder` sets `prof_ops = enabled && !persistent`, so a replay recorder
-  stamps no timestamps); `INFR_SEAM_NO_REPLAY=1` switches decode to the static
+  stamps no timestamps); `INFR_SEAM_REPLAY=0` switches decode to the static
   `attn_decode` build where the binding cells decode by replay with
   `attn_decode_dynac`; `label_next` can replace a timestamp's label; and
   dispatches past the timestamp pool are dropped. So the binding cells are never
-  run under `INFR_SEAM_NO_REPLAY=1` for the inventory.
+  run under `INFR_SEAM_REPLAY=0` for the inventory.
 - **What the log sees.** Every dispatch of a forward, the replay recorder's
   included, goes through `Recorder::stamp`, which, with precision recording on,
   passes the kernel's own label (before any `label_next` override is applied) to

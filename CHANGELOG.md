@@ -14,6 +14,76 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
   Vulkan like any other model. A caller that needs the architecture reads
   `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
+- **A boolean setting states the positive, and so does its variable.** No old
+  name is kept, and an old variable that is still set is ignored without a word;
+  an old key in a config file is warned about as unknown, and `--set` refuses
+  it. Config keys (each now on by default; invert the value you had):
+  `sampling.no_think` is `sampling.think`, `debug.no_barrier` is
+  `debug.barrier`, and `kernels.vulkan.no_replay`, `no_vram_guard`,
+  `no_attn_hd_spec` and `no_moe_sm_pool` are `replay`, `vram_guard`,
+  `attn_hd_spec` and `moe_sm_pool`. `--think` and `--no-think` keep their names.
+- **Every `INFR_NO_*` variable is replaced by a positive one that reads its
+  value**: `0` or an empty value turns the feature off, any other value turns it
+  on, unset leaves it to the config file. Before, the old variable turned it off
+  whatever its value, so `INFR_NO_X=1` is now `INFR_X=0`. Two did not:
+  `INFR_NO_THINK=0` and `INFR_CPU_NO_SPINPOOL=0` left the feature on, so drop
+  those settings rather than carrying the `0` over.
+  - `INFR_NO_COOPMAT` is `INFR_COOPMAT`
+  - `INFR_NO_F16` is `INFR_F16`
+  - `INFR_NO_GEMM_WARP` is `INFR_GEMM_WARP`
+  - `INFR_NO_MMQ_FALLBACK` is `INFR_MMQ_FALLBACK`
+  - `INFR_NO_MMV` is `INFR_MMV`
+  - `INFR_NO_MMV_M4` is `INFR_MMV_M4`
+  - `INFR_NO_MMV_O4` is `INFR_MMV_O4`
+  - `INFR_NO_MROW` is `INFR_MROW`
+  - `INFR_NO_MROW16` is `INFR_MROW16`
+  - `INFR_NO_F32_MROW` is `INFR_F32_MROW`
+  - `INFR_NO_F32_V4` is `INFR_F32_V4`
+  - `INFR_NO_NC_FA` is `INFR_NC_FA`
+  - `INFR_NO_PUSH_DESC` is `INFR_PUSH_DESC`
+  - `INFR_NO_PIPELINE_CACHE` is `INFR_PIPELINE_CACHE`
+  - `INFR_NO_GPU_POS` is `INFR_GPU_POS`
+  - `INFR_NO_FUSE_ADD` is `INFR_FUSE_ADD`
+  - `INFR_NO_KV_RING` is `INFR_KV_RING`
+  - `INFR_NO_QKV_FUSE` is `INFR_QKV_FUSE`
+  - `INFR_NO_GATED_RMSNORM` is `INFR_GATED_RMSNORM`
+  - `INFR_NO_MTP_CKPT` is `INFR_MTP_CKPT`
+  - `INFR_NO_MTP_REPRIME` is `INFR_MTP_REPRIME`
+  - `INFR_NO_MTP_DRAFT_CHAIN` is `INFR_MTP_DRAFT_CHAIN`
+  - `INFR_NO_GPU_DRAFT_PROB` is `INFR_GPU_DRAFT_PROB`
+  - `INFR_NO_GPU_MTP_ACCEPT` is `INFR_GPU_MTP_ACCEPT`
+  - `INFR_NO_GPU_ARGMAX` is `INFR_GPU_ARGMAX`
+  - `INFR_NO_GPU_SAMPLE` is `INFR_GPU_SAMPLE`
+  - `INFR_NO_GPU_EMBED` is `INFR_GPU_EMBED`
+  - `INFR_NO_THINK` is `INFR_THINK`
+  - `INFR_NO_VRAM_GUARD` is `INFR_VRAM_GUARD`
+  - `INFR_NO_MOE_SM_POOL` is `INFR_MOE_SM_POOL`
+  - `INFR_METAL_NO_F16_NATIVE` is `INFR_METAL_F16_NATIVE`
+  - `INFR_METAL_NO_F32_NATIVE` is `INFR_METAL_F32_NATIVE`
+  - `INFR_METAL_NO_BF16_NATIVE` is `INFR_METAL_BF16_NATIVE`
+  - `INFR_METAL_NO_F16_CMM` is `INFR_METAL_F16_CMM`
+  - `INFR_METAL_NO_BF16_CMM` is `INFR_METAL_BF16_CMM`
+  - `INFR_METAL_NO_F32_CMM` is `INFR_METAL_F32_CMM`
+  - `INFR_METAL_NO_F16_RT` is `INFR_METAL_F16_RT`
+  - `INFR_METAL_NO_BF16_RT` is `INFR_METAL_BF16_RT`
+  - `INFR_METAL_NO_F32_RT` is `INFR_METAL_F32_RT`
+  - `INFR_METAL_NO_KQUANT_NATIVE` is `INFR_METAL_KQUANT_NATIVE`
+  - `INFR_METAL_NO_Q5K_RT` is `INFR_METAL_Q5K_RT`
+  - `INFR_METAL_NO_RMSNORM_VEC4` is `INFR_METAL_RMSNORM_VEC4`
+  - `INFR_METAL_NO_CONV1D_PAR` is `INFR_METAL_CONV1D_PAR`
+  - `INFR_METAL_NO_DN_GATE_PREP` is `INFR_METAL_DN_GATE_PREP`
+  - `INFR_METAL_NO_DN_NORM_PREP` is `INFR_METAL_DN_NORM_PREP`
+  - `INFR_NO_I8DOT` is `INFR_I8_DOT`
+  - `INFR_NO_ATTN_HD` is `INFR_ATTN_HD_SPEC`
+  - `INFR_METAL_NODELTA` is `INFR_METAL_DELTANET`
+  - `INFR_METAL_NOMOE` is `INFR_METAL_MOE`
+  - `INFR_CPU_NO_SPINPOOL` is `INFR_CPU_SPINPOOL`
+  - `INFR_TUNE_NO_ROWS` is `INFR_TUNE_ROWS`
+  - `INFR_SEAM_NO_REPLAY` is `INFR_SEAM_REPLAY`
+  - `INFR_NOBARRIER` is `INFR_BARRIER`
+  - the test variables `INFR_TOL_NO_REPLAY` and `INFR_L4_NOBOS` are
+    `INFR_TOL_REPLAY` and `INFR_L4_BOS`
+- **`INFR_FULLBARRIER` is `INFR_FULL_BARRIER`** (same meaning).
 - `VulkanBackend::bench_tiled_gemm` and `bench_warp_gemm` return `Result<f64>`
   instead of panicking.
 - **The Vulkan backend refuses a device whose compute stage cannot require a

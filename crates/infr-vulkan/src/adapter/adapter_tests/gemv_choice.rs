@@ -907,7 +907,7 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
 }
 
 /// Who gets the packed-metadata build: on by default across every device class (even with
-/// `INFR_TUNE_NO_ROWS`), and toggled either way round when `mmv_mrow.q4k_packed_meta` is set.
+/// `INFR_TUNE_ROWS=0`), and toggled either way round when `mmv_mrow.q4k_packed_meta` is set.
 #[test]
 fn mmv_q4k_packed_meta_default_and_overrides() {
     use crate::tuning::tests::fixture_tuning_env;
@@ -935,7 +935,7 @@ fn mmv_q4k_packed_meta_default_and_overrides() {
         (DGPU, &[], true),
         (INTEL_IGPU, &[], true),
         (MX550, &[], true),
-        (IGPU, &[("INFR_TUNE_NO_ROWS", "1")], true),
+        (IGPU, &[("INFR_TUNE_ROWS", "0")], true),
         (
             IGPU,
             &[("INFR_TUNE", "mmv_mrow.q4k_packed_meta=false")],

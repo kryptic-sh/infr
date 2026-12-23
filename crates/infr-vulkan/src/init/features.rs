@@ -140,7 +140,7 @@ pub(super) fn probe_features(
     // GPU busy time is small, so the fixed per-dispatch descriptor churn is a bigger fraction
     // of wall time). Near-universally supported (desktop RADV/NVIDIA/Intel); the pooled path
     // stays as a fallback for drivers that lack it (e.g. some portability/MoltenVK builds).
-    // `kernels.vulkan.push_desc = false` (`INFR_NO_PUSH_DESC=1`) forces the pooled-classic
+    // `kernels.vulkan.push_desc = false` (`INFR_PUSH_DESC=0`) forces the pooled-classic
     // fallback even when the extension exists — lets a RADV dev box exercise the code path a
     // driver WITHOUT push descriptors takes (field report: teardown validation findings on
     // Intel Arc/ANV that RADV runs never reproduce because the classic pools are never created

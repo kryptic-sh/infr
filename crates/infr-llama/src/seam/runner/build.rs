@@ -205,7 +205,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     // static recording only to float-reassociation noise; the entropy-bound denoise loop
     // chaotically amplifies that noise on the ONE committed-prefix KV row the decode loop
     // writes per prefill call (the frontier token) into different accepted tokens — default
-    // and `INFR_SEAM_NO_REPLAY=1` runs produced different text. Only the rows==1 decode
+    // and `INFR_SEAM_REPLAY=0` runs produced different text. Only the rows==1 decode
     // graph is ever replay-eligible anyway (batched prefill/denoise are rows>1), and DG has
     // no autoregressive decode loop — its per-prefill decode is exactly one token — so this
     // costs nothing while making both modes bit-identical.

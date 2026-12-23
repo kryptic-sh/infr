@@ -103,7 +103,7 @@ pub(in crate::adapter) fn gemm_route_caps(
 }
 
 /// Which non-coopmat tiled GEMM serves a `dt` Linear of `m` rows whose shape passed `gemm_ok`, or
-/// `None` when the device has f16 coopmat (the coopmat tier owns it), `INFR_NO_MMQ_FALLBACK`
+/// `None` when the device has f16 coopmat (the coopmat tier owns it), `INFR_MMQ_FALLBACK=0`
 /// disabled the tier, or no build covers `dt`. Shared by `quant_linear` and `float_linear`. With
 /// `gemm.mmq` off the tier keeps `NcGemm::KqFma` and `NcGemm::Fma` but never offers
 /// `NcGemm::Mmq`, so a quantised weight falls to the fp32 K-quant tile where it covers the shape

@@ -1556,10 +1556,10 @@ outputs/WG), or `k16_nr2` (2×16 K-lanes/output, 4 outputs/WG). Built-in rows se
 `Linear+Add`), the route `mmv_mw.decode_int8` leaves when it declines a one-row
 `Linear`. It is a third, independent AND with the two older config keys that
 gate the same route, `kernels.vulkan.mmv_decode` (`INFR_MMV_DECODE`, default
-off) and `kernels.vulkan.mmv` (`INFR_NO_MMV`, default on): off, a one-row
-`Linear` the legacy GEMV would have taken keeps the int8 multi-row GEMV's
-`rows=1` dispatch or the scalar dequant GEMV. Both keys on with the parameter at
-its default is exactly what ran before it existed.
+off) and `kernels.vulkan.mmv` (`INFR_MMV`, default on): off, a one-row `Linear`
+the legacy GEMV would have taken keeps the int8 multi-row GEMV's `rows=1`
+dispatch or the scalar dequant GEMV. Both keys on with the parameter at its
+default is exactly what ran before it existed.
 
 `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.narrow_max_m`,
 `mmv_mrow.max_m`, `mmv_mrow.max_out_f`, `mmv_mrow.wide_out_f_max` and
@@ -2533,7 +2533,7 @@ flash tile and the GEMM split-K picks can follow the same way; a parameter that
 adopts it names its axis and unit in its `rule` and `doc`.
 
 The packed int8 dot is a **config capability mask**, not a tuning parameter:
-`kernels.vulkan.i8_dot` (`INFR_NO_I8DOT`), like `kernels.vulkan.coopmat` and
+`kernels.vulkan.i8_dot` (`INFR_I8_DOT`), like `kernels.vulkan.coopmat` and
 `kernels.vulkan.f16`. `caps.i8_dot` requires hardware-accelerated 4x8 signed
 packed int8 dot (`integerDotProduct4x8BitPackedSignedAccelerated`), so
 software-emulated integer dot paths are treated as unavailable (`i8dot:n` in the
@@ -2591,8 +2591,8 @@ with load: a sweep the free memory cut short, or one that found no drop, holds
 for that process only, and the next process to read the figure measures again.
 Once a figure is kept, a later read takes it from there until a new driver
 version, or until the file is deleted, which measures again.
-`kernels.vulkan.pipeline_cache_disk = false` (`INFR_NO_PIPELINE_CACHE`) turns
-the file off too: every process that reads the figure then sweeps.
+`kernels.vulkan.pipeline_cache_disk = false` (`INFR_PIPELINE_CACHE=0`) turns the
+file off too: every process that reads the figure then sweeps.
 
 **Considered and declined (2026-12-02, `3bef0ce8`):** Reading the kept figure
 while writing nothing was considered and not done, to keep the switch's meaning
@@ -2656,7 +2656,7 @@ Raphael iGPU (`perf/devices/raphael-radv-ddr5-6000-64gb.md`). Measured
 `matmul_mmq_q4k` arm. Off, a `Linear` the non-coopmat tier would give that tile
 takes `gemm.kq_fma` where its plan covers the shape, else the fma warptile or
 the scalar GEMV; the coopmat tier's Q4_K `Linear` keeps `native_warp_gemm`.
-`kernels.vulkan.mmq_fallback` (`INFR_NO_MMQ_FALLBACK`) turns the whole
+`kernels.vulkan.mmq_fallback` (`INFR_MMQ_FALLBACK=0`) turns the whole
 non-coopmat tier off.
 
 `gemm.mmq_lo@<format>` decides, per weight format, whether the non-coopmat
@@ -3360,7 +3360,7 @@ the last one that sets a parameter wins, per parameter:
 "mmv_mw.decode_int8@q4_k" = false
 
 [kernels.vulkan.tuning]
-rows = false              # INFR_TUNE_NO_ROWS: generic defaults only, no table rows
+rows = false              # INFR_TUNE_ROWS=0: generic defaults only, no table rows
 disable = ["amd-proprietary-split-k"]   # INFR_TUNE_DISABLE: drop rows by id
 ```
 

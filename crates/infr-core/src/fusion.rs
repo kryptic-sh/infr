@@ -35,7 +35,7 @@ pub struct LinearAddCfg<'a> {
     /// legacy+Q4K/Q6K list).
     pub weight_ok: &'a dyn Fn(DType) -> bool,
     /// `false` disables this pass entirely — the backend's escape hatch, taken off ITS config
-    /// (Vulkan `kernels.vulkan.fuse_add` / `INFR_NO_FUSE_ADD`). A backend with no hatch passes `true`.
+    /// (Vulkan `kernels.vulkan.fuse_add` / `INFR_FUSE_ADD`). A backend with no hatch passes `true`.
     pub enabled: bool,
 }
 
@@ -234,7 +234,7 @@ mod tests {
 
     /// The escape hatch, driven through a `Config` rather than the process environment: the
     /// backend hands `plan_fusions` the POSITIVE `fuse_add` field, and a cleared field leaves the
-    /// pair split (both ops dispatched) exactly as `INFR_NO_FUSE_ADD` used to.
+    /// pair split (both ops dispatched) exactly as `INFR_FUSE_ADD=0` does.
     #[test]
     fn linear_add_hatch_comes_from_the_config() {
         let g = linear_add_graph();
@@ -259,16 +259,15 @@ mod tests {
         assert_eq!(on.linear_add.len(), 1);
         assert!(on.skip.contains(&1));
 
-        // The `NO_FUSE` keys clear their POSITIVE field on PRESENCE — value irrelevant,
-        // including `=0` (the presence-inv truth table).
-        for raw in ["", "0", "1"] {
+        // `INFR_FUSE_ADD` clears its field with `0` or an empty value.
+        for raw in ["", "0"] {
             let layer =
-                crate::config::env::parse(&|k| (k == "INFR_NO_FUSE_ADD").then(|| raw.to_string()))
-                    .expect("INFR_NO_FUSE_ADD");
+                crate::config::env::parse(&|k| (k == "INFR_FUSE_ADD").then(|| raw.to_string()))
+                    .expect("INFR_FUSE_ADD");
             let cfg = Config::load_from_layers(&[layer]);
             assert!(
                 !cfg.kernels.vulkan.fuse_add,
-                "INFR_NO_FUSE_ADD={raw:?} must clear its fusion field"
+                "INFR_FUSE_ADD={raw:?} must clear its fusion field"
             );
         }
 

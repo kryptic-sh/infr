@@ -64,8 +64,9 @@ fn cpu_llama4_config() {
 /// vs llama.cpp `15462` (" Australia") — a Q2_K (2-bit) near-tie broken by CPU f32 reassociation
 /// (the "precision, not a bug" class every CPU golden here notes). The 19-token match exercises all
 /// 48 layers, every NoPE/rope-pattern boundary, the weightless post-rope L2-norm, and the
-/// sigmoid-top-1-weight-before-FFN MoE + plain shared expert on every step. `INFR_L4_PROMPT`/
-/// `INFR_L4_N`/`INFR_L4_NOBOS` override the defaults. Slow (109B on CPU) — few tokens.
+/// sigmoid-top-1-weight-before-FFN MoE + plain shared expert on every step. `INFR_L4_PROMPT`
+/// overrides the prompt, `INFR_L4_N` the token count, and `INFR_L4_BOS=0` drops the BOS token.
+/// Slow (109B on CPU) — few tokens.
 #[test]
 #[ignore = "needs Llama-4-Scout in the HF cache"]
 fn cpu_llama4_scout_greedy() {
@@ -79,7 +80,8 @@ fn cpu_llama4_scout_greedy() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(24);
     let mut ids = model.encode(&prompt).expect("encode");
-    if std::env::var("INFR_L4_NOBOS").is_err() {
+    let bos = std::env::var_os("INFR_L4_BOS").is_none_or(|v| !v.is_empty() && v != "0");
+    if bos {
         // llama.cpp adds BOS by default; Scout's BOS is `<|begin_of_text|>` (200000).
         ids.insert(0, 200000);
     }
@@ -93,7 +95,7 @@ fn cpu_llama4_scout_greedy() {
     println!("text: {:?}", model.decode(&out).expect("decode"));
     // Token-identity lock against the llama-completion oracle: the deterministic 19-token prefix
     // (before the open-ended country-list near-tie) must match exactly, on the default prompt.
-    if prompt == "The capital of France is" && std::env::var("INFR_L4_NOBOS").is_err() {
+    if prompt == "The capital of France is" && bos {
         const ORACLE_PREFIX: &[u32] = &[
             13796, 26, 589, 7963, 323, 19584, 373, 20589, 26, 589, 7963, 323, 26049, 373, 30827,
             26, 589, 7963, 323,

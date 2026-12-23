@@ -314,7 +314,7 @@ impl MetalBackend {
         // across rows. Gemma 6912x1152 measured 39%/25%/8% faster; CMM wins at m=5.
         // Q5_K is another exception at exactly m=4: RT cuts the affected Qwen3.5
         // profile bucket by 22% and improves pp4 by 6.1%. Other row counts remain on
-        // their existing routes; INFR_METAL_NO_Q5K_RT restores CMM for A/B.
+        // their existing routes; INFR_METAL_Q5K_RT=0 restores CMM for A/B.
         // Fetch each candidate PSO ONCE (the cap read and the later dispatch share it),
         // preserving the original `?` propagation: `get` only runs — and can only
         // error — when the shape pre-conditions hold, exactly as before.

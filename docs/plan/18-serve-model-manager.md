@@ -144,9 +144,9 @@ with, for its whole life:
   `fuse_gu_decision` and `fuse_qkv_decision` read `caps.combined_gu`).
 - **Tuning parameters**, the queue family and the subgroup width are resolved
   once at creation (`tuning::resolve`, `VulkanBackend::tuning`).
-- **Kernel-tier switches** (`mmq`, `mrow`, `mrow16`, `mmq_fallback`,
-  `no_replay`, `i8_coopmat`, among others) are read at dispatch, but through
-  `be_.cfg()`, the backend's own copy.
+- **Kernel-tier switches** (`mmq`, `mrow`, `mrow16`, `mmq_fallback`, `replay`,
+  `i8_coopmat`, among others) are read at dispatch, but through `be_.cfg()`, the
+  backend's own copy.
 - **The prefill chunk and the KV formats** are read by the seam (placement pins,
   `kv_rows_at`, the runner); nothing in `infr-vulkan` reads `device.ubatch`.
 
@@ -158,7 +158,7 @@ need to stay resident:
 | None (same configuration, another prompt)                                             | every prompt of every configuration                           | yes, with no code change to the backend                                 |
 | `device.ubatch`                                                                       | `*-ub32`                                                      | yes once the chunk is a per-run input (it is seam state already)        |
 | `kv.type_k` / `kv.type_v`                                                             | `gpu-kv-*`                                                    | yes: KV is allocated per run                                            |
-| `no_replay`, `mmq`, `mrow`, `mmv_mw`                                                  | `*-static`, the float configurations                          | yes once the backend's dispatch knobs are per run; audit each read site |
+| `replay`, `mmq`, `mrow`, `mmv_mw`                                                     | `*-static`, the float configurations                          | yes once the backend's dispatch knobs are per run; audit each read site |
 | `i8_dot`, `coopmat`, `f16` (capability masks)                                         | float (masks `i8_dot`), `*-nocoopmat`                         | **no**: another device instance with other capabilities                 |
 | Tuning parameters (`gemm_i8cm_kq.enabled` among them), queue family, `device.sg_pref` | `infr tune check`, tuning-mode runs, the float configurations | **no**: resolved at creation                                            |
 | `kernels.qkv_fuse`                                                                    | none                                                          | **no**: changes the uploaded layout                                     |

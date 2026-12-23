@@ -1580,7 +1580,7 @@ async fn a_json_answer_with_a_name_field_is_content_on_a_real_model() {
         &[
             ("INFR_DEV", "cpu"),
             ("INFR_CTX", "512"),
-            ("INFR_NO_THINK", "1"),
+            ("INFR_THINK", "0"),
         ],
         PartialConfig::default(),
         &[],

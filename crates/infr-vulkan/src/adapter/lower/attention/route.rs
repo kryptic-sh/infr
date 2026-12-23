@@ -241,7 +241,7 @@ pub(super) fn static_route(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>)
     // to the f16 ring-layout scratch by the prepass at rows>1 (`k/v_q8_eff` false by
     // construction), and the gate keeps the exclusion explicit. No Internal-buffer
     // requirement: the kernel guards pad-row reads/writes itself. Exercisable on
-    // coopmat hardware via INFR_NO_COOPMAT=1; INFR_NO_NC_FA=1 disables the arm (A/B
+    // coopmat hardware via INFR_COOPMAT=0; INFR_NC_FA=0 disables the arm (A/B
     // against the scalar/split floor).
     let nc_fa_ok = !flash_ok
         && !nonfa_ok

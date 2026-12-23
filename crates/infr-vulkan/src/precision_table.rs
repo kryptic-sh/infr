@@ -824,7 +824,7 @@ pub(crate) static TABLE: &[Row] = &[
         router: true,
         orders: &[],
         case: None,
-        reason: pending!("S5d", "the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_NO_F32_V4), no S5d case reaches them"),
+        reason: pending!("S5d", "the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_F32_V4=0), no S5d case reaches them"),
     },
     Row {
         stems: &[

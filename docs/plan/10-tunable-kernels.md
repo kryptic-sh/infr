@@ -525,13 +525,13 @@ turns it off where unusable). Specifically:
     / non-flash attention have no tuning off switch today, so routing around
     them still needs the mask; per-tier coopmat switches (true runs the coopmat
     tier) belong with S13f/S13g.
-  - `i8_dot`: stays a config mask (`kernels.vulkan.i8_dot` / `INFR_NO_I8DOT`,
+  - `i8_dot`: stays a config mask (`kernels.vulkan.i8_dot` / `INFR_I8_DOT=0`,
     applied in the probe with the integer-dot feature and extension left off the
     device) — the single simulation mask, matching `coopmat` and `f16`, while
     per-route tuning parameters cover perf turn-offs.
   - `push_desc`: capability/binding mask controlling how dispatches bind their
     buffers.
-- **Other non-tuning config:** graph switches read across backends (`no_replay`,
+- **Other non-tuning config:** graph switches read across backends (`replay`,
   `gpu_pos`, `fuse_add`, `qkv_fuse`, `gated_rmsnorm`, `spec.*`), the Metal and
   CPU switches (no tuning layer there), and paths, budgets, profiling, debug and
   serving.

@@ -167,7 +167,7 @@ impl VulkanBackend {
     /// buffer priced at what `Backend::kv_alloc_cost` says the device commits for it, and the
     /// session's spill reserve held free (with one buffer of room past it, the placement's
     /// granularity). It prices the buffer at that commitment where the guard
-    /// checks the driver's `requirements.size` for it, and it ignores `INFR_NO_VRAM_GUARD` and the
+    /// checks the driver's `requirements.size` for it, and it ignores `INFR_VRAM_GUARD` and the
     /// sub-MiB skip — a placement decision, not a safety gate — so a `true` with a zero reserve is
     /// the guard's admission only as far as the two sizes agree (B13: the driver can take a few KB
     /// more), and a VRAM allocation the guard then refuses goes to system RAM instead.

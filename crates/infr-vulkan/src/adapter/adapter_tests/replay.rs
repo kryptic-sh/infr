@@ -424,7 +424,7 @@ fn a_failed_live_params_setup_leaves_no_vulkan_object_behind() {
 /// dropped with everything on it.
 fn decode_around_a_failed_live_params_setup() {
     let mut cfg = infr_testkit::env_config();
-    cfg.kernels.vulkan.no_replay = true;
+    cfg.kernels.vulkan.replay = false;
     // Give the recorder a descriptor pool to leak: with push descriptors and no timestamp queue
     // it owns only a command buffer, which goes with the backend's command pool.
     cfg.kernels.vulkan.push_desc = false;

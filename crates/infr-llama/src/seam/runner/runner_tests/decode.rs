@@ -36,22 +36,22 @@ fn top_two_gap(logits: &[f32]) -> f32 {
 /// token is the device's greedy answer to the prompt and the feed before it, so the device
 /// consumed the fed ids (the slot's record alone is the host's). A chain feeds each step the
 /// id the device sampled, so a fed decode must not chain. Run on the replayed decode and on the
-/// static one (`kernels.vulkan.no_replay`), which uploads its own fed id each step.
+/// static one (`kernels.vulkan.replay` off), which uploads its own fed id each step.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_decode_feed_reaches_the_device_vulkan() {
-    for no_replay in [false, true] {
+    for static_decode in [false, true] {
         let mut ec = infr_core::config::Config::load_from_layers(&[
             infr_core::config::ConfigLayer::env().expect("env layer"),
         ]);
-        ec.kernels.vulkan.no_replay = no_replay;
+        ec.kernels.vulkan.replay = !static_decode;
         ec.sampling.ignore_eos = true;
         let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(
             std::sync::Arc::new(ec.clone()),
         )) else {
             return;
         };
-        eprintln!("no_replay = {no_replay}");
+        eprintln!("static_decode = {static_decode}");
         with_vulkan_run(
             &vk,
             "qwen35-feed",
@@ -65,7 +65,7 @@ fn a_decode_feed_reaches_the_device_vulkan() {
                 let (plain, stats) = run(vk, &first, n, &mut None, None, None);
                 assert_eq!(plain.len(), n);
                 let chains = infr_core::backend::Backend::max_decode_chain(vk) >= 2;
-                if chains && !no_replay {
+                if chains && !static_decode {
                     assert!(stats.n_chained > 0, "the plain decode did not chain");
                 }
                 // Differs from what the model samples at every step.
@@ -517,7 +517,7 @@ fn vulkan_logits_past_the_mirror(
     prompt: &[u32],
 ) -> Option<(Vec<f32>, u64, usize)> {
     let mut ec = infr_testkit::env_config();
-    ec.kernels.vulkan.no_replay = false;
+    ec.kernels.vulkan.replay = true;
     ec.sampling.ignore_eos = true;
     let vk = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(
         std::sync::Arc::new(ec.clone()),

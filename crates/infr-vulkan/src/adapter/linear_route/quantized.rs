@@ -115,7 +115,7 @@ pub(in crate::adapter) fn quant_linear(
     // 384 tiles fill the GPU and the mrow's per-thread m*32-FMA inner loop turns
     // ALU-bound on some shapes), so m=5..8 gates on `out_f <= mmv_mrow.wide_out_f_max`
     // (default 65536). Writes exactly m rows (no padded-dst dance). Formats without an mrow
-    // build fall through to the GEMM; INFR_NO_MROW forces the old route (A/B).
+    // build fall through to the GEMM; INFR_MROW=0 forces the old route (A/B).
     // The multi-row GEMV tier's decision (the row bands, and the int8 kernel's own gates — see
     // `mrow_arm`) is shared with `prefill_is_f32_only`, so the f32-only prefill gate reads the
     // same bands this routing takes.
@@ -204,8 +204,8 @@ pub(in crate::adapter) fn quant_linear(
     //    shared-memory fma warptile (`matmul_fma_at`, native_gemm_fma.comp — no subgroup
     //    ops, no f16 exts; bf16 reads stay native, no f32 upconvert).
     // All read the weight by 64-bit address, so a streamed weight takes the same tier.
-    // Exercisable on coopmat hardware via INFR_NO_COOPMAT=1 (init/capabilities.rs's force-disable
-    // test knob — drops the device feature itself, a faithful simulation). INFR_NO_MMQ_FALLBACK=1
+    // Exercisable on coopmat hardware via INFR_COOPMAT=0 (init/capabilities.rs's force-disable
+    // test knob — drops the device feature itself, a faithful simulation). INFR_MMQ_FALLBACK=0
     // disables the WHOLE tier (every arm) for A/B against the scalar floor.
     let nc = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
     // A `>= 2^32`-element weight (a big-vocab lm_head/embed) can only take the CHUNKED GEMV
@@ -483,7 +483,7 @@ fn mrow_route(
         //  • out_f <= mmv_mrow.wide_out_f_max (default 65536) for m = 5..=8, and
         //    out_f <= mmv_mrow.m16_wide_out_f_max (default 65536) for m = 9..=16: controls whether
         //    wide projections (such as fused gate+up) stay on multi-row GEMV or move to tiled GEMM.
-        // Same INFR_NO_MMV escape as the m=1 mmv (A/B).
+        // Same INFR_MMV=0 escape as the m=1 mmv (A/B).
         if arm == MrowArm::Int8 {
             let nblk = in_f / 32;
             let qa = pooled(pool, be_, "mmvr_qa", m * in_f)?;

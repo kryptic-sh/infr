@@ -21,7 +21,7 @@ pub fn vulkan_float(c: &mut EngineConfig) {
 }
 
 /// [`vulkan_float`] with the whole cooperative-matrix tier off as well (`kernels.vulkan.coopmat`,
-/// what `INFR_NO_COOPMAT` sets): the prefill GEMMs then take f32 operands, on every device.
+/// what `INFR_COOPMAT=0` sets): the prefill GEMMs then take f32 operands, on every device.
 pub fn vulkan_float_nocoopmat(c: &mut EngineConfig) {
     vulkan_float(c);
     c.kernels.vulkan.coopmat = false;
@@ -79,7 +79,7 @@ pub const GPU_CONFIGS: &[GpuConfig] = &[
     }),
     config("gpu-float-static", |c| {
         vulkan_float(c);
-        c.kernels.vulkan.no_replay = true;
+        c.kernels.vulkan.replay = false;
     }),
     config("gpu-float-nocoopmat", vulkan_float_nocoopmat),
     config("gpu-float-nocoopmat-ub32", |c| {
@@ -88,7 +88,7 @@ pub const GPU_CONFIGS: &[GpuConfig] = &[
     }),
     config("gpu-float-nocoopmat-static", |c| {
         vulkan_float_nocoopmat(c);
-        c.kernels.vulkan.no_replay = true;
+        c.kernels.vulkan.replay = false;
     }),
     kv_config(
         "gpu-kv-q8",

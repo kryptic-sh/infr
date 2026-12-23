@@ -59,10 +59,10 @@ fn two_models_two_devices_concurrent() {
         let path = path.clone();
         std::thread::spawn(move || -> DevOut {
             // Deterministic + no <think> span, so the answer settles on "Paris" within a few
-            // tokens. `sampling.no_think` is a VALUE on this model's own config — the
-            // renderer takes it from the `Config` its `SeamModel` carries, so this no longer
-            // writes `INFR_NO_THINK` into the process the sibling thread is also rendering in.
-            let model = model_cfg(&path, |c| c.sampling.no_think = true);
+            // tokens. `sampling.think` is a VALUE on this model's own config — the
+            // renderer takes it from the `Config` its `SeamModel` carries, so this writes
+            // nothing into the process the sibling thread is also rendering in.
+            let model = model_cfg(&path, |c| c.sampling.think = false);
             let mut sess = model
                 .vulkan_session_default_on(Some(dev))
                 .expect("open pinned session");
@@ -183,8 +183,8 @@ fn pipeline_matches_single_device() {
     let _tlk = test_serial_lock();
 
     // No <think> span, so the answer settles within `n` tokens. A VALUE on this model's own
-    // config (`sampling.no_think`), not a process-global `INFR_NO_THINK` write.
-    let model = model_cfg(&path, |c| c.sampling.no_think = true);
+    // config (`sampling.think`), not a process-wide variable.
+    let model = model_cfg(&path, |c| c.sampling.think = false);
     let prompt = model
         .render_chat("What is the capital of France? Reply with just the city name.")
         .expect("render");
@@ -266,8 +266,8 @@ fn tensor_parallel_matches_single_device() {
     let _tlk = test_serial_lock();
 
     // No <think> span, so the answer settles within `n` tokens. A VALUE on this model's own
-    // config (`sampling.no_think`), not a process-global `INFR_NO_THINK` write.
-    let model = model_cfg(&path, |c| c.sampling.no_think = true);
+    // config (`sampling.think`), not a process-wide variable.
+    let model = model_cfg(&path, |c| c.sampling.think = false);
     let prompt = model
         .render_chat("What is the capital of France? Reply with just the city name.")
         .expect("render");
@@ -354,11 +354,11 @@ fn expert_parallel_matches_single_device() {
     // and drop the <think> span so the answer settles within `n` tokens.
     // A VALUE on this model's own `Config`: the EP backends are opened by `SeamModel` through
     // `VulkanBackend::new_on_with`, so the `moe.small_m` tuning entry reaches the EP backends
-    // without an env write (closing the recorded R7 exception); `sampling.no_think` joined it
-    // later, when `infr-chat`'s renderer stopped reading `INFR_NO_THINK` from the environment.
+    // without an env write (closing the recorded R7 exception); `sampling.think` joined it
+    // later, when `infr-chat`'s renderer stopped reading the environment.
     let model = model_cfg(&path, |c| {
         c.kernels.vulkan.tune.pin("moe.small_m", "64");
-        c.sampling.no_think = true;
+        c.sampling.think = false;
     });
     let prompt = model
         .render_chat("What is the capital of France? Reply with just the city name.")

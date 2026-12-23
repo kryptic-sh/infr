@@ -101,14 +101,14 @@ fn sampling_flags_land_on_the_config_layer_and_beat_the_env() {
     assert_eq!(cfg.sampling.seed, Some(7));
     assert_eq!(cfg.sampling.max_new, 64);
 
-    // `--no-think` / `--think` are the two INFR_NO_THINK polarities.
+    // `--no-think` / `--think` set `sampling.think` either way.
     let mut flags = PartialConfig::default();
     SamplingOpts {
         no_think: true,
         ..no_sampling_opts()
     }
     .overrides(&mut flags);
-    assert!(resolve_cfg(&[], flags, &[]).sampling.no_think);
+    assert!(!resolve_cfg(&[], flags, &[]).sampling.think);
     let mut flags = PartialConfig::default();
     SamplingOpts {
         think: true,
@@ -116,9 +116,9 @@ fn sampling_flags_land_on_the_config_layer_and_beat_the_env() {
     }
     .overrides(&mut flags);
     assert!(
-        !resolve_cfg(&[("INFR_NO_THINK", "1")], flags, &[])
+        resolve_cfg(&[("INFR_THINK", "0")], flags, &[])
             .sampling
-            .no_think
+            .think
     );
 }
 

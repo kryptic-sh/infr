@@ -40,8 +40,8 @@
 //!  • `streamed_quant_takes_the_fp32_k_quant_gemvs`: any device; its int8-activation
 //!    configuration needs int8 dot.
 //!
-//! All assume the default kernel config otherwise (no `INFR_NO_MMQ_FALLBACK`, `gemm.mmq=false`
-//! or `INFR_NO_GEMM_WARP`).
+//! All assume the default kernel config otherwise (no `INFR_MMQ_FALLBACK=0`, `gemm.mmq=false`
+//! or `INFR_GEMM_WARP=0`).
 //!
 //! Run: `cargo test -p infr-vulkan --release --test streamed_nc_gemm -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};

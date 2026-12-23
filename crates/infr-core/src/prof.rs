@@ -77,7 +77,7 @@ fn note_untimed_replay_into(cfg: &ProfCfg, replays: u64, count: impl FnOnce(u64)
     if enabled(cfg) && count(replays) {
         tracing::warn!(
             "INFR_PROF_OPS: decode runs from the replay tape, which carries no timestamps, so its \
-             dispatches are not timed; set INFR_SEAM_NO_REPLAY=1 to time them"
+             dispatches are not timed; set INFR_SEAM_REPLAY=0 to time them"
         );
     }
 }

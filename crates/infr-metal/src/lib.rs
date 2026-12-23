@@ -182,9 +182,9 @@ pub struct MetalBackend {
         std::sync::Mutex<std::collections::HashMap<u8, (usize, std::sync::Arc<metal::Buffer>)>>,
     /// The engine configuration this backend reads its knobs from — HANDED IN by the caller
     /// ([`MetalBackend::new_with`]), held for the backend's whole life, and borrowed (never
-    /// cloned) at every read site, including the per-forward exec walk. The 15
-    /// `INFR_METAL_NO_*` kill-switches, `INFR_METAL_LMHEAD_MRV`, `INFR_METAL_NODELTA`,
-    /// `INFR_METAL_NOMOE` and the two profiler keys all come off it.
+    /// cloned) at every read site, including the per-forward exec walk. The
+    /// `INFR_METAL_*` kill-switches, `INFR_METAL_LMHEAD_MRV`, `INFR_METAL_DELTANET`,
+    /// `INFR_METAL_MOE` and the two profiler keys all come off it.
     cfg: Arc<Config>,
 }
 

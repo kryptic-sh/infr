@@ -217,11 +217,11 @@ Prefill:
 INFR_PROF_OPS=1 infr bench "$M" -p 2048 -n 0 -r 1 2>&1 | tail -30   # exit aggregate
 ```
 
-Decode needs `INFR_SEAM_NO_REPLAY=1`. By default decode replays a recording that
+Decode needs `INFR_SEAM_REPLAY=0`. By default decode replays a recording that
 carries no timestamps, so its dispatches are not timed:
 
 ```bash
-INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 infr bench "$M" -p 0 -n 64 -r 1 2>&1 | tail -30
+INFR_PROF_OPS=1 INFR_SEAM_REPLAY=0 infr bench "$M" -p 0 -n 64 -r 1 2>&1 | tail -30
 ```
 
 An empty report is not a bug: it means no dispatch was timed. A run that

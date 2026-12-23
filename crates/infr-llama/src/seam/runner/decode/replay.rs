@@ -47,7 +47,7 @@ pub(super) fn replays(
         // A dense streaming cache replays only while it holds every block: one that evicts
         // re-stages blocks into recycled slots every token, which a recording cannot follow.
         && (!be.dense_paged() || be.dense_holds_every_block())
-        && !ec.kernels.vulkan.no_replay
+        && ec.kernels.vulkan.replay
         // DiffusionGemma graphs opt out of the replay tape entirely (`Graph::no_decode_replay`,
         // set in `build_graph`).
         && !c.diffusion_gemma

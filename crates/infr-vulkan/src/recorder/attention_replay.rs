@@ -378,7 +378,7 @@ impl<'a> Recorder<'a> {
             || !bda
             || q8
             || chunk > crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
-            // INFR_NO_ATTN_HD=1 A/Bs the hd 256/512 specialization; the family's hd256/hd512
+            // INFR_ATTN_HD_SPEC=0 A/Bs the hd 256/512 specialization; the family's hd256/hd512
             // builds ARE it, so leave those dims on `attn_partial_dynac_nohd_bda` when it is set.
             || (hd != 128 && crate::kernels::attn_hd_spec_disabled(self.vk()))
         {

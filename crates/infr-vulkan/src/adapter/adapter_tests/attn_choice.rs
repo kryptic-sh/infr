@@ -887,7 +887,7 @@ fn tier_knob_defaults_and_clamps() {
     };
     assert_eq!(range("moe.small_m"), "0..=64");
     assert_eq!(range("attn_canvas.chunks"), "1..=max");
-    // The fusion hatch is a POSITIVE field: fused by default, `INFR_NO_FUSE_ADD` clears it.
+    // The fusion hatch is a POSITIVE field: fused by default, `INFR_FUSE_ADD=0` clears it.
     assert!(d.kernels.vulkan.fuse_add);
     // The split-K policy the attention lowering is configured with.
     assert_eq!(ATTN_SPLIT.target_chunks, 32);

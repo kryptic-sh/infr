@@ -185,7 +185,7 @@ impl VulkanBackend {
     /// and everything we already hold); otherwise falls back to this backend's tracked bytes
     /// against the total heap. The snapshot's `guard_headroom` (`memory.guard_headroom_mib`)
     /// absorbs allocation slop (alignment, pool block rounding) and driver-internal
-    /// allocations. `INFR_NO_VRAM_GUARD=1` disables the check
+    /// allocations. `INFR_VRAM_GUARD=0` disables the check
     /// (restoring the old fail-late behavior).
     ///
     /// Sub-MiB allocations skip the check (no per-tiny-alloc driver query; they cannot
@@ -221,7 +221,7 @@ impl VulkanBackend {
     /// the spill's own check, of its size, and the ring's on unified memory run before it takes
     /// the lock.)
     pub(crate) fn check_vram_commit(&self, commit: pool::Commit) -> Result<()> {
-        if self.cfg.kernels.vulkan.no_vram_guard {
+        if !self.cfg.kernels.vulkan.vram_guard {
             return Ok(());
         }
         // The decision is `pool::admits`, over the same snapshot arithmetic as `kv_stays_in_vram`
@@ -257,7 +257,7 @@ impl VulkanBackend {
                  cleanly — the driver evicts (weights get read back over the bus) or the device is \
                  lost (TDR) mid-inference. Use a smaller context (INFR_CTX), a smaller/more- \
                  quantized model, close other GPU processes, or run on the CPU backend \
-                 (INFR_DEV=cpu). INFR_NO_VRAM_GUARD=1 overrides at your own risk.",
+                 (INFR_DEV=cpu). INFR_VRAM_GUARD=0 overrides at your own risk.",
             if v.uma { "Unified-memory" } else { "VRAM" },
             fmt_bytes(used),
             if v.live {

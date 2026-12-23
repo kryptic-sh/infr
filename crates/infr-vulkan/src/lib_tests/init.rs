@@ -18,7 +18,7 @@ fn required_features_are_named_when_missing() {
     }
 }
 
-/// `kernels.vulkan.pipeline_cache_disk = false` (`INFR_NO_PIPELINE_CACHE`) must suppress DISK
+/// `kernels.vulkan.pipeline_cache_disk = false` (`INFR_PIPELINE_CACHE=0`) must suppress DISK
 /// persistence — the whole knob — while the default keeps it. Driven through the field, not the
 /// environment (R7); no GPU needed since the constructor only reads properties + `$HOME`.
 #[test]
@@ -43,7 +43,7 @@ fn pipeline_cache_disk_flag_gates_persistence() {
 
 /// On real hardware: the capability MASKERS are configuration, `Capabilities` stays a
 /// probe result. Clearing `kernels.vulkan.f16` must drop `caps.f16` AND `caps.f16_coopmat()`
-/// (f16 is a coopmat prerequisite — the AND `INFR_NO_F16` has always implied); clearing
+/// (f16 is a coopmat prerequisite — the AND `INFR_F16=0` has always implied); clearing
 /// `coopmat` alone must drop the coopmat tiers while LEAVING `caps.f16` up; clearing `i8_dot`
 /// must drop `caps.i8_dot` alone. Each backend is built from a VALUE — no env, no `EnvGuard`,
 /// no ordering hazard (R7).
@@ -139,7 +139,7 @@ fn tuned_sg_pref_drives_caps_sg_pref() {
     );
 }
 
-/// `kernels.vulkan.push_desc = false` (`INFR_NO_PUSH_DESC`) forces the pooled-classic
+/// `kernels.vulkan.push_desc = false` (`INFR_PUSH_DESC=0`) forces the pooled-classic
 /// descriptor path even where `VK_KHR_push_descriptor` exists — the loader must be absent, so
 /// the extension is genuinely not enabled on the logical device (a faithful simulation, not a
 /// flag flip). Skips itself on a device that has no push descriptors to drop.

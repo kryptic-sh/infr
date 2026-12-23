@@ -13,10 +13,9 @@
 //! exact string literal), which IS the string→value step, and the keys that reject a bad value
 //! LOUDLY (every numeric, size and MiB knob among them).
 //!
-//! Polarity: a config field is named for the thing being ENABLED. An `INFR_NO_*` key therefore
-//! emits `Some(false)` when it is PRESENT and `None` when it is absent — never `Some(true)`. Note
-//! `INFR_NO_FOO=0` still turns the feature OFF: only presence matters. The
-//! `budget::flag_from` keys are the exception, where `"0"` and `""` mean off.
+//! Polarity: a config field is named for the thing being ENABLED, and so is its variable. A
+//! switch that is on by default takes the `budget::flag_from` grammar: `"0"` and `""` turn it
+//! off, any other value turns it on, and unset leaves it to the layers below.
 
 use std::path::PathBuf;
 
@@ -42,16 +41,6 @@ fn presence_inv(get: Get, key: &str) -> Option<bool> {
 /// `budget::flag_from`: set and neither `""` nor `"0"` ⇒ on. NOT the same as `presence`.
 fn flag(get: Get, key: &str) -> Option<bool> {
     get(key).map(|v| crate::budget::flag_from(Some(&v)))
-}
-
-/// Set AND `!= "0"` ⇒ the (positive) field is true.
-fn set_not_zero(get: Get, key: &str) -> Option<bool> {
-    get(key).map(|v| v != "0")
-}
-
-/// Set AND `!= "0"` ⇒ the (positive) field is FALSE — the `INFR_CPU_NO_SPINPOOL` spelling.
-fn set_not_zero_inv(get: Get, key: &str) -> Option<bool> {
-    get(key).map(|v| v == "0")
 }
 
 /// The error for a numeric knob that is set but does not parse. Naming the variable and the
@@ -213,7 +202,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.sampling.seed = opt_num(get, "INFR_SEED")?;
     p.sampling.max_new = num(get, "INFR_MAX_NEW")?;
     p.sampling.ignore_eos = presence(get, "INFR_IGNORE_EOS");
-    p.sampling.no_think = set_not_zero(get, "INFR_NO_THINK");
+    p.sampling.think = flag(get, "INFR_THINK");
 
     // ── kv ───────────────────────────────────────────────────────────────────
     // An unparseable name still counts as SPECIFIED (the SWA ring gate reads it) while yielding no
@@ -223,7 +212,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.kv.type_v = opt_kv_dtype(get, "INFR_KV_TYPE_V");
     p.kv.type_v_specified = presence(get, "INFR_KV_TYPE_V");
     p.kv.slots = num_pos(get, "INFR_KV_SLOTS")?;
-    p.kv.ring = presence_inv(get, "INFR_NO_KV_RING");
+    p.kv.ring = flag(get, "INFR_KV_RING");
     p.kv.inline_decode = presence(get, "INFR_KV_INLINE");
     p.kv.overflow = flag(get, "INFR_KV_OVERFLOW");
     p.kv.overflow_vram_mb = opt_mib(get, "INFR_KV_OVERFLOW_VRAM_MB")?;
@@ -242,31 +231,31 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
 
     // ── kernels.vulkan ───────────────────────────────────────────────────────
     let v = &mut p.kernels.vulkan;
-    v.coopmat = presence_inv(get, "INFR_NO_COOPMAT");
+    v.coopmat = flag(get, "INFR_COOPMAT");
     v.f8_prepack = presence(get, "INFR_F8_PREPACK");
     v.i8_row_scale = presence(get, "INFR_I8_ROW_SCALE");
-    v.f16 = presence_inv(get, "INFR_NO_F16");
-    v.i8_dot = presence_inv(get, "INFR_NO_I8DOT");
+    v.f16 = flag(get, "INFR_F16");
+    v.i8_dot = flag(get, "INFR_I8_DOT");
     v.force_wave64 = presence(get, "INFR_FORCE_WAVE64");
 
-    v.gemm_warp = presence_inv(get, "INFR_NO_GEMM_WARP");
-    v.mmq_fallback = presence_inv(get, "INFR_NO_MMQ_FALLBACK");
-    v.mmv = presence_inv(get, "INFR_NO_MMV");
+    v.gemm_warp = flag(get, "INFR_GEMM_WARP");
+    v.mmq_fallback = flag(get, "INFR_MMQ_FALLBACK");
+    v.mmv = flag(get, "INFR_MMV");
     v.mmv_decode = presence(get, "INFR_MMV_DECODE");
-    v.mmv_m4 = presence_inv(get, "INFR_NO_MMV_M4");
-    v.mmv_o4 = presence_inv(get, "INFR_NO_MMV_O4");
-    v.mrow = presence_inv(get, "INFR_NO_MROW");
-    v.mrow16 = presence_inv(get, "INFR_NO_MROW16");
-    v.f32_mrow = presence_inv(get, "INFR_NO_F32_MROW");
-    v.f32_v4 = presence_inv(get, "INFR_NO_F32_V4");
+    v.mmv_m4 = flag(get, "INFR_MMV_M4");
+    v.mmv_o4 = flag(get, "INFR_MMV_O4");
+    v.mrow = flag(get, "INFR_MROW");
+    v.mrow16 = flag(get, "INFR_MROW16");
+    v.f32_mrow = flag(get, "INFR_F32_MROW");
+    v.f32_v4 = flag(get, "INFR_F32_V4");
 
-    v.nc_fa = presence_inv(get, "INFR_NO_NC_FA");
-    v.no_attn_hd_spec = presence(get, "INFR_NO_ATTN_HD");
+    v.nc_fa = flag(get, "INFR_NC_FA");
+    v.attn_hd_spec = flag(get, "INFR_ATTN_HD_SPEC");
 
     v.delta_strided = presence(get, "INFR_DELTA_STRIDED");
-    v.push_desc = presence_inv(get, "INFR_NO_PUSH_DESC");
-    v.pipeline_cache_disk = presence_inv(get, "INFR_NO_PIPELINE_CACHE");
-    v.no_vram_guard = presence(get, "INFR_NO_VRAM_GUARD");
+    v.push_desc = flag(get, "INFR_PUSH_DESC");
+    v.pipeline_cache_disk = flag(get, "INFR_PIPELINE_CACHE");
+    v.vram_guard = flag(get, "INFR_VRAM_GUARD");
     // A limit that silently fell back to none would run a pressure test against the whole device.
     // Zero is refused too: elsewhere "0" often means "off", and a limit of nothing is never meant.
     if let Some(s) = get("INFR_VRAM_LIMIT") {
@@ -282,10 +271,10 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
         v.vram_limit = Some(Some(limit));
     }
     v.act_recycle_mb = opt_mib(get, "INFR_ACT_RECYCLE_MB")?.flatten();
-    v.no_moe_sm_pool = presence(get, "INFR_NO_MOE_SM_POOL");
-    v.no_replay = presence(get, "INFR_SEAM_NO_REPLAY");
-    v.gpu_pos = presence_inv(get, "INFR_NO_GPU_POS");
-    v.fuse_add = presence_inv(get, "INFR_NO_FUSE_ADD");
+    v.moe_sm_pool = flag(get, "INFR_MOE_SM_POOL");
+    v.replay = flag(get, "INFR_SEAM_REPLAY");
+    v.gpu_pos = flag(get, "INFR_GPU_POS");
+    v.fuse_add = flag(get, "INFR_FUSE_ADD");
 
     // A cap below `MIN_BDA_CHUNK_CAP` is refused like garbage.
     v.bda_chunk_elems = chunk_cap(get, "INFR_BDA_CHUNK_ELEMS")?;
@@ -293,7 +282,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
 
     // ── kernels.vulkan.tuning / tune ─────────────────────────────────────────
     v.tuning.file = opt_path(get, "INFR_TUNE_FILE");
-    v.tuning.rows = presence_inv(get, "INFR_TUNE_NO_ROWS");
+    v.tuning.rows = flag(get, "INFR_TUNE_ROWS");
     v.tuning.disable = get("INFR_TUNE_DISABLE")
         .map(|s| <Vec<String> as super::ConfigValue>::parse_set(&s).unwrap_or_default());
     // A tuning setting is a typed user value: a malformed one is refused loudly, like every
@@ -308,28 +297,28 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
 
     // ── kernels.metal ────────────────────────────────────────────────────────
     let m = &mut p.kernels.metal;
-    m.f16_native = presence_inv(get, "INFR_METAL_NO_F16_NATIVE");
-    m.f32_native = presence_inv(get, "INFR_METAL_NO_F32_NATIVE");
-    m.bf16_native = presence_inv(get, "INFR_METAL_NO_BF16_NATIVE");
-    m.f16_cmm = presence_inv(get, "INFR_METAL_NO_F16_CMM");
-    m.bf16_cmm = presence_inv(get, "INFR_METAL_NO_BF16_CMM");
-    m.f32_cmm = presence_inv(get, "INFR_METAL_NO_F32_CMM");
-    m.f16_rt = presence_inv(get, "INFR_METAL_NO_F16_RT");
-    m.bf16_rt = presence_inv(get, "INFR_METAL_NO_BF16_RT");
-    m.f32_rt = presence_inv(get, "INFR_METAL_NO_F32_RT");
-    m.kquant_native = presence_inv(get, "INFR_METAL_NO_KQUANT_NATIVE");
-    m.q5k_rt = presence_inv(get, "INFR_METAL_NO_Q5K_RT");
-    m.rmsnorm_vec4 = presence_inv(get, "INFR_METAL_NO_RMSNORM_VEC4");
-    m.conv1d_par = presence_inv(get, "INFR_METAL_NO_CONV1D_PAR");
-    m.dn_gate_prep = presence_inv(get, "INFR_METAL_NO_DN_GATE_PREP");
-    m.dn_norm_prep = presence_inv(get, "INFR_METAL_NO_DN_NORM_PREP");
+    m.f16_native = flag(get, "INFR_METAL_F16_NATIVE");
+    m.f32_native = flag(get, "INFR_METAL_F32_NATIVE");
+    m.bf16_native = flag(get, "INFR_METAL_BF16_NATIVE");
+    m.f16_cmm = flag(get, "INFR_METAL_F16_CMM");
+    m.bf16_cmm = flag(get, "INFR_METAL_BF16_CMM");
+    m.f32_cmm = flag(get, "INFR_METAL_F32_CMM");
+    m.f16_rt = flag(get, "INFR_METAL_F16_RT");
+    m.bf16_rt = flag(get, "INFR_METAL_BF16_RT");
+    m.f32_rt = flag(get, "INFR_METAL_F32_RT");
+    m.kquant_native = flag(get, "INFR_METAL_KQUANT_NATIVE");
+    m.q5k_rt = flag(get, "INFR_METAL_Q5K_RT");
+    m.rmsnorm_vec4 = flag(get, "INFR_METAL_RMSNORM_VEC4");
+    m.conv1d_par = flag(get, "INFR_METAL_CONV1D_PAR");
+    m.dn_gate_prep = flag(get, "INFR_METAL_DN_GATE_PREP");
+    m.dn_norm_prep = flag(get, "INFR_METAL_DN_NORM_PREP");
     m.lmhead_mrv_uncapped = presence(get, "INFR_METAL_LMHEAD_MRV");
-    m.deltanet = presence_inv(get, "INFR_METAL_NODELTA");
-    m.moe = presence_inv(get, "INFR_METAL_NOMOE");
+    m.deltanet = flag(get, "INFR_METAL_DELTANET");
+    m.moe = flag(get, "INFR_METAL_MOE");
 
     // ── kernels.cpu ──────────────────────────────────────────────────────────
     p.kernels.cpu.spin = num(get, "INFR_CPU_SPIN")?;
-    p.kernels.cpu.spinpool = set_not_zero_inv(get, "INFR_CPU_NO_SPINPOOL");
+    p.kernels.cpu.spinpool = flag(get, "INFR_CPU_SPINPOOL");
     p.kernels.cpu.repack_mb = num(get, "INFR_CPU_REPACK_MB")?;
     p.kernels.cpu.prefill_rows = opt_num(get, "INFR_CPU_PREFILL_ROWS")?;
     p.kernels.cpu.prefill_tokens = opt_num(get, "INFR_CPU_PREFILL_TOKENS")?;
@@ -346,24 +335,24 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     }
 
     // ── kernels (graph shape, `infr-llama`) ──────────────────────────────────
-    p.kernels.qkv_fuse = presence_inv(get, "INFR_NO_QKV_FUSE");
-    p.kernels.gated_rmsnorm = presence_inv(get, "INFR_NO_GATED_RMSNORM");
+    p.kernels.qkv_fuse = flag(get, "INFR_QKV_FUSE");
+    p.kernels.gated_rmsnorm = flag(get, "INFR_GATED_RMSNORM");
 
     // ── spec ─────────────────────────────────────────────────────────────────
     // The EXACT string "1"; `INFR_MTP=true` does nothing today.
     p.spec.mtp = get("INFR_MTP").map(|s| s == "1");
-    p.spec.mtp_ckpt = presence_inv(get, "INFR_NO_MTP_CKPT");
-    p.spec.mtp_reprime = presence_inv(get, "INFR_NO_MTP_REPRIME");
-    p.spec.mtp_draft_chain = presence_inv(get, "INFR_NO_MTP_DRAFT_CHAIN");
+    p.spec.mtp_ckpt = flag(get, "INFR_MTP_CKPT");
+    p.spec.mtp_reprime = flag(get, "INFR_MTP_REPRIME");
+    p.spec.mtp_draft_chain = flag(get, "INFR_MTP_DRAFT_CHAIN");
     p.spec.draft = opt_path(get, "INFR_SPEC_DRAFT");
     p.spec.k = num(get, "INFR_SPEC_K")?;
     p.spec.debug = presence(get, "INFR_SPEC_DEBUG");
     p.spec.decode_chain = num(get, "INFR_DECODE_CHAIN")?;
-    p.spec.gpu_draft_prob = presence_inv(get, "INFR_NO_GPU_DRAFT_PROB");
-    p.spec.gpu_mtp_accept = presence_inv(get, "INFR_NO_GPU_MTP_ACCEPT");
-    p.spec.gpu_argmax = presence_inv(get, "INFR_NO_GPU_ARGMAX");
-    p.spec.gpu_sample = presence_inv(get, "INFR_NO_GPU_SAMPLE");
-    p.spec.gpu_embed = presence_inv(get, "INFR_NO_GPU_EMBED");
+    p.spec.gpu_draft_prob = flag(get, "INFR_GPU_DRAFT_PROB");
+    p.spec.gpu_mtp_accept = flag(get, "INFR_GPU_MTP_ACCEPT");
+    p.spec.gpu_argmax = flag(get, "INFR_GPU_ARGMAX");
+    p.spec.gpu_sample = flag(get, "INFR_GPU_SAMPLE");
+    p.spec.gpu_embed = flag(get, "INFR_GPU_EMBED");
 
     // ── multi ────────────────────────────────────────────────────────────────
     p.multi.pipeline = device_list(get, "INFR_PIPELINE", 2)?;
@@ -400,8 +389,8 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.debug.moe_counts_dump = presence(get, "INFR_MOE_COUNTS_DUMP");
     p.debug.cpu_op_hash = opt_path(get, "INFR_CPU_OP_HASH");
     p.debug.poison_uninit = presence(get, "INFR_POISON_UNINIT");
-    p.debug.no_barrier = presence(get, "INFR_NOBARRIER");
-    p.debug.full_barrier = presence(get, "INFR_FULLBARRIER");
+    p.debug.barrier = flag(get, "INFR_BARRIER");
+    p.debug.full_barrier = presence(get, "INFR_FULL_BARRIER");
 
     // ── serve ────────────────────────────────────────────────────────────────
     // The `--set` list grammar, as for the host list below: a value with no names in it (``, ` `,

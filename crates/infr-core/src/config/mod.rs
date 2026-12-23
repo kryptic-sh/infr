@@ -2,7 +2,7 @@
 //! `INFR_*` environment gates that used to be scattered across the backends.
 //!
 //! Four layers, later wins: `Default` (today's shipped behaviour, reproduced EXACTLY) < config
-//! file (TOML) < environment (`INFR_*`, names frozen) < CLI flags. Each layer parses into a
+//! file (TOML) < environment (`INFR_*`) < CLI flags. Each layer parses into a
 //! `PartialConfig` — every leaf `Option`-wrapped — and the layers are folded, so a layer only
 //! overrides a field it actually specifies.
 //!
@@ -29,8 +29,7 @@
 //! Invariants: no globals (R4) — `Config::load` returns a VALUE; no policy in the layer parsers
 //! (R5) — clamping and defaulting live in `Default` and the typed accessors; the resolved
 //! `Config` is BORROWED at every read site, never cloned, and resolved once at construction
-//! rather than re-read per call (R6); field names are POSITIVE and the env layer inverts the
-//! `INFR_NO_*` spellings.
+//! rather than re-read per call (R6); field names are POSITIVE, and so are their variables.
 
 use std::path::{Path, PathBuf};
 
@@ -116,8 +115,8 @@ cfg_struct! {
         max_new: usize = 2048,
         /// `INFR_IGNORE_EOS`.
         ignore_eos: bool = false,
-        /// `INFR_NO_THINK`: suppress the model's thinking block. Set AND `!= "0"`.
-        no_think: bool = false,
+        /// `INFR_THINK`: let the model think, where its template supports it.
+        think: bool = true,
     }
 }
 
@@ -137,7 +136,7 @@ cfg_struct! {
         type_v_specified: bool = false,
         /// `INFR_KV_SLOTS`: prefix-cache slots.
         slots: usize = 4,
-        /// `INFR_NO_KV_RING` (inverted): the SWA ring cache.
+        /// `INFR_KV_RING`: the SWA ring cache.
         ring: bool = true,
         /// `INFR_KV_INLINE`.
         inline_decode: bool = false,
@@ -265,7 +264,7 @@ cfg_struct! {
         /// to the config file's folder when set in a config file, to the working directory from
         /// the environment or `--set`.
         file: Option<PathBuf> = None,
-        /// `INFR_TUNE_NO_ROWS` (inverted): apply the built-in table's device-class and device
+        /// `INFR_TUNE_ROWS`: apply the built-in table's device-class and device
         /// rows. `false` resolves every parameter from its generic default (and the user's
         /// settings) alone — on AMD's proprietary driver that includes turning off the int8
         /// coopmat K-quant prefill GEMM and the CU-scaled split-K window, which are rows.
@@ -277,10 +276,8 @@ cfg_struct! {
 }
 
 cfg_struct! {
-    /// Vulkan kernel-tier selection. Every field is named for the thing being ENABLED and is
-    /// `true` when the feature is on; the env layer inverts the `INFR_NO_*` spellings. The four
-    /// `no_*` fields are the sanctioned exceptions — their EFFECT is negative, so a positive
-    /// name would be a lie.
+    /// Vulkan kernel-tier selection. Every switch is named for the thing being ENABLED and is
+    /// `true` when the feature is on.
     VulkanCfg / PartialVulkanCfg {
         subs {
             /// How the per-device tuning parameters are resolved.
@@ -292,16 +289,16 @@ cfg_struct! {
         /// names every parameter). An open map: its keys are checked for shape here and resolved
         /// by the Vulkan backend, where an unknown key or an out-of-range value is a hard error.
         tune: TuneMap = TuneMap::default(),
-        /// `INFR_NO_COOPMAT` (inverted). ANDed with [`VulkanCfg::f16`] at the probe: with
-        /// `INFR_NO_F16` set, coopmat is off regardless — preserve that AND.
+        /// `INFR_COOPMAT`. ANDed with [`VulkanCfg::f16`] at the probe: with
+        /// `f16` off, coopmat is off regardless — preserve that AND.
         coopmat: bool = true,
         /// `INFR_F8_PREPACK`.
         f8_prepack: bool = false,
         /// `INFR_I8_ROW_SCALE`.
         i8_row_scale: bool = false,
-        /// `INFR_NO_F16` (inverted).
+        /// `INFR_F16`.
         f16: bool = true,
-        /// `INFR_NO_I8DOT` (inverted).
+        /// `INFR_I8_DOT`.
         i8_dot: bool = true,
         /// `INFR_FORCE_WAVE64`: a TESTING knob. Run the wave64 emulation (every pipeline pinned to
         /// subgroup 64, `shaders/wave64.glsl`'s 32-lane virtual subgroups, cooperative matrix off) on a device
@@ -309,43 +306,41 @@ cfg_struct! {
         /// Refuses the device if it cannot pin 64. Never faster: leave it off.
         force_wave64: bool = false,
 
-        /// `INFR_NO_GEMM_WARP` (inverted).
+        /// `INFR_GEMM_WARP`.
         gemm_warp: bool = true,
-        /// `INFR_NO_MMQ_FALLBACK` (inverted).
+        /// `INFR_MMQ_FALLBACK`.
         mmq_fallback: bool = true,
-        /// `INFR_NO_MMV` (inverted). NOT a presence knob — both sites are `is_err()`. Getting
-        /// this backwards disables the mmv tier for everyone.
+        /// `INFR_MMV`.
         mmv: bool = true,
         /// `INFR_MMV_DECODE`. The site is `mmv_decode && mmv`.
         mmv_decode: bool = false,
-        /// `INFR_NO_MMV_M4` (inverted).
+        /// `INFR_MMV_M4`.
         mmv_m4: bool = true,
-        /// `INFR_NO_MMV_O4` (inverted).
+        /// `INFR_MMV_O4`.
         mmv_o4: bool = true,
-        /// `INFR_NO_MROW` (inverted).
+        /// `INFR_MROW`.
         mrow: bool = true,
-        /// `INFR_NO_MROW16` (inverted).
+        /// `INFR_MROW16`.
         mrow16: bool = true,
-        /// `INFR_NO_F32_MROW` (inverted).
+        /// `INFR_F32_MROW`.
         f32_mrow: bool = true,
-        /// `INFR_NO_F32_V4` (inverted).
+        /// `INFR_F32_V4`.
         f32_v4: bool = true,
 
-        /// `INFR_NO_NC_FA` (inverted).
+        /// `INFR_NC_FA`.
         nc_fa: bool = true,
-        /// `INFR_NO_ATTN_HD`: a `presence` knob despite the `NO_` spelling — sanctioned negative
-        /// field.
-        no_attn_hd_spec: bool = false,
+        /// `INFR_ATTN_HD_SPEC`: build the attention partial kernels with head-dim specialization.
+        attn_hd_spec: bool = true,
 
         /// `INFR_DELTA_STRIDED`. Read by `infr-llama`'s runner, which emits the strided
         /// `Op::DeltaNet` only on a backend reporting `Backend::deltanet_strided`.
         delta_strided: bool = false,
-        /// `INFR_NO_PUSH_DESC` (inverted).
+        /// `INFR_PUSH_DESC`.
         push_desc: bool = true,
-        /// `INFR_NO_PIPELINE_CACHE` (inverted).
+        /// `INFR_PIPELINE_CACHE`.
         pipeline_cache_disk: bool = true,
-        /// `INFR_NO_VRAM_GUARD` — sanctioned negative field.
-        no_vram_guard: bool = false,
+        /// `INFR_VRAM_GUARD`: refuse an allocation past the device's budget.
+        vram_guard: bool = true,
         /// `INFR_VRAM_LIMIT`: the most device memory each Vulkan device reports, in the shared
         /// size grammar (a percentage is of the device's own figure). Caps the total and free
         /// bytes `VulkanBackend::vram` returns, so the context fit, the placement budgets and the
@@ -366,15 +361,14 @@ cfg_struct! {
         /// nothing. `0` turns the cache off. The default covers the per-forward transient set of
         /// most of the models it was measured on, not every one.
         act_recycle_mb: u64 = 64,
-        /// `INFR_NO_MOE_SM_POOL` — sanctioned negative field.
-        no_moe_sm_pool: bool = false,
-        /// `INFR_SEAM_NO_REPLAY` — sanctioned negative field. Read `is_ok()` in the Vulkan
-        /// adapter and `is_err()` in the llama runner; ONE field, the llama site becomes
-        /// `!cfg.no_replay`.
-        no_replay: bool = false,
-        /// `INFR_NO_GPU_POS` (inverted). Also read in `infr-llama`'s runner.
+        /// `INFR_MOE_SM_POOL`: take the small-batch MoE path's scratch buffers from a pool.
+        moe_sm_pool: bool = true,
+        /// `INFR_SEAM_REPLAY`: record a decode once and replay it. Read by the Vulkan adapter and
+        /// the llama runner.
+        replay: bool = true,
+        /// `INFR_GPU_POS`. Also read in `infr-llama`'s runner.
         gpu_pos: bool = true,
-        /// `INFR_NO_FUSE_ADD` (inverted) — reaches the shared fusion pass as
+        /// `INFR_FUSE_ADD` — reaches the shared fusion pass as
         /// `FusionCfg.linear_add.enabled`, not as a direct read.
         fuse_add: bool = true,
 
@@ -393,50 +387,48 @@ cfg_struct! {
 }
 
 cfg_struct! {
-    /// Metal kernel-tier selection. Fifteen of these are `INFR_METAL_NO_*` disable-switches read
-    /// with `.is_err()`; the fields are POSITIVE and default `true`.
+    /// Metal kernel-tier selection. The kernel switches are on by default.
     ///
     /// Metal cannot be run on the dev box — its slice is compile-checked
     /// (`cargo check -p infr-metal --target x86_64-apple-darwin`) and validated by macOS CI.
     MetalCfg / PartialMetalCfg {
-        /// `INFR_METAL_NO_F16_NATIVE` (inverted).
+        /// `INFR_METAL_F16_NATIVE`.
         f16_native: bool = true,
-        /// `INFR_METAL_NO_F32_NATIVE` (inverted).
+        /// `INFR_METAL_F32_NATIVE`.
         f32_native: bool = true,
-        /// `INFR_METAL_NO_BF16_NATIVE` (inverted).
+        /// `INFR_METAL_BF16_NATIVE`.
         bf16_native: bool = true,
-        /// `INFR_METAL_NO_F16_CMM` (inverted).
+        /// `INFR_METAL_F16_CMM`.
         f16_cmm: bool = true,
-        /// `INFR_METAL_NO_BF16_CMM` (inverted).
+        /// `INFR_METAL_BF16_CMM`.
         bf16_cmm: bool = true,
-        /// `INFR_METAL_NO_F32_CMM` (inverted).
+        /// `INFR_METAL_F32_CMM`.
         f32_cmm: bool = true,
-        /// `INFR_METAL_NO_F16_RT` (inverted).
+        /// `INFR_METAL_F16_RT`.
         f16_rt: bool = true,
-        /// `INFR_METAL_NO_BF16_RT` (inverted).
+        /// `INFR_METAL_BF16_RT`.
         bf16_rt: bool = true,
-        /// `INFR_METAL_NO_F32_RT` (inverted).
+        /// `INFR_METAL_F32_RT`.
         f32_rt: bool = true,
-        /// `INFR_METAL_NO_KQUANT_NATIVE` (inverted).
+        /// `INFR_METAL_KQUANT_NATIVE`.
         kquant_native: bool = true,
-        /// `INFR_METAL_NO_Q5K_RT` (inverted).
+        /// `INFR_METAL_Q5K_RT`.
         q5k_rt: bool = true,
-        /// `INFR_METAL_NO_RMSNORM_VEC4` (inverted).
+        /// `INFR_METAL_RMSNORM_VEC4`.
         rmsnorm_vec4: bool = true,
-        /// `INFR_METAL_NO_CONV1D_PAR` (inverted).
+        /// `INFR_METAL_CONV1D_PAR`.
         conv1d_par: bool = true,
-        /// `INFR_METAL_NO_DN_GATE_PREP` (inverted).
+        /// `INFR_METAL_DN_GATE_PREP`.
         dn_gate_prep: bool = true,
-        /// `INFR_METAL_NO_DN_NORM_PREP` (inverted).
+        /// `INFR_METAL_DN_NORM_PREP`.
         dn_norm_prep: bool = true,
-        /// `INFR_METAL_LMHEAD_MRV`: PRESENCE lifts the mrv `out_f` ceiling (the site reads
-        /// `.is_err()` to keep the cap).
+        /// `INFR_METAL_LMHEAD_MRV`: lift the mrv `out_f` ceiling, so the LM head takes that GEMV
+        /// too.
         lmhead_mrv_uncapped: bool = false,
-        /// `INFR_METAL_NODELTA`: read BOTH ways in `exec/replay.rs` and `exec/recurrent.rs`
-        /// (`is_ok()` at three sites, `is_err()` at two) with the SAME meaning — set ⇒ DeltaNet
-        /// off. One positive field.
+        /// `INFR_METAL_DELTANET`: read by `exec/replay.rs` and `exec/recurrent.rs` with one
+        /// meaning.
         deltanet: bool = true,
-        /// `INFR_METAL_NOMOE`: as [`MetalCfg::deltanet`].
+        /// `INFR_METAL_MOE`: as [`MetalCfg::deltanet`].
         moe: bool = true,
         /// Persist the compiled `MTLComputePipelineState`s to disk as an `MTLBinaryArchive`
         /// (`infr_core::kernel_cache`, `~/.cache/infr/metal-pipelines-<device>.bin`) and seed
@@ -462,7 +454,7 @@ cfg_struct! {
         /// now hoisted to a `SpinPool` field at construction, so it costs nothing per call AND a
         /// second pool can hold a different value.
         spin: u32 = 32768,
-        /// `INFR_CPU_NO_SPINPOOL` (inverted): set AND `!= "0"` routes jobs through rayon.
+        /// `INFR_CPU_SPINPOOL`: run jobs on the spin pool; off, they go through rayon.
         spinpool: bool = true,
         /// `INFR_CPU_REPACK_MB`: repack-cache byte budget, in MiB.
         repack_mb: usize = 4096,
@@ -541,9 +533,9 @@ cfg_struct! {
             cpu: CpuCfg => PartialCpuCfg,
         }
         leaves {
-            /// `INFR_NO_QKV_FUSE` (inverted). A GRAPH-shape knob in `infr-llama`, not a Vulkan one.
+            /// `INFR_QKV_FUSE`. A GRAPH-shape knob in `infr-llama`, not a Vulkan one.
             qkv_fuse: bool = true,
-            /// `INFR_NO_GATED_RMSNORM` (inverted), ANDed with `caps.gated_rmsnorm` at the site.
+            /// `INFR_GATED_RMSNORM`, ANDed with `caps.gated_rmsnorm` at the site.
             gated_rmsnorm: bool = true,
         }
     }
@@ -555,11 +547,11 @@ cfg_struct! {
         /// `INFR_MTP`: the EXACT string `"1"`. `INFR_MTP=true` does nothing today; the `== "1"`
         /// mapping is the behaviour-preserving one.
         mtp: bool = false,
-        /// `INFR_NO_MTP_CKPT` (inverted).
+        /// `INFR_MTP_CKPT`.
         mtp_ckpt: bool = true,
-        /// `INFR_NO_MTP_REPRIME` (inverted). ANDed with [`SpecCfg::mtp_ckpt`] at the site (R5).
+        /// `INFR_MTP_REPRIME`. ANDed with [`SpecCfg::mtp_ckpt`] at the site (R5).
         mtp_reprime: bool = true,
-        /// `INFR_NO_MTP_DRAFT_CHAIN` (inverted).
+        /// `INFR_MTP_DRAFT_CHAIN`.
         mtp_draft_chain: bool = true,
         /// `INFR_SPEC_DRAFT`: draft-model path.
         draft: Option<PathBuf> = None,
@@ -569,15 +561,15 @@ cfg_struct! {
         debug: bool = false,
         /// `INFR_DECODE_CHAIN`: decode iterations per submission.
         decode_chain: usize = 8,
-        /// `INFR_NO_GPU_DRAFT_PROB` (inverted).
+        /// `INFR_GPU_DRAFT_PROB`.
         gpu_draft_prob: bool = true,
-        /// `INFR_NO_GPU_MTP_ACCEPT` (inverted).
+        /// `INFR_GPU_MTP_ACCEPT`.
         gpu_mtp_accept: bool = true,
-        /// `INFR_NO_GPU_ARGMAX` (inverted).
+        /// `INFR_GPU_ARGMAX`.
         gpu_argmax: bool = true,
-        /// `INFR_NO_GPU_SAMPLE` (inverted).
+        /// `INFR_GPU_SAMPLE`.
         gpu_sample: bool = true,
-        /// `INFR_NO_GPU_EMBED` (inverted).
+        /// `INFR_GPU_EMBED`.
         gpu_embed: bool = true,
     }
 }
@@ -826,9 +818,10 @@ cfg_struct! {
         moe_counts_dump: bool = false,
         /// `INFR_POISON_UNINIT`.
         poison_uninit: bool = false,
-        /// `INFR_NOBARRIER`.
-        no_barrier: bool = false,
-        /// `INFR_FULLBARRIER`.
+        /// `INFR_BARRIER`: record the compute barriers between dependent dispatches. Off only to
+        /// see whether a result depends on them.
+        barrier: bool = true,
+        /// `INFR_FULL_BARRIER`.
         full_barrier: bool = false,
         /// `INFR_CPU_OP_HASH`: the CPU interpreter appends one line per tensor each op reads and
         /// writes to this file (backend, graph and op ordinals, the op's profiler label, the
@@ -1227,7 +1220,7 @@ impl VulkanCfg {
     }
 }
 
-/// The one line printed when a config FILE turned on a `prof.*` / `debug.*` knob.
+/// The one line printed when a config FILE moved a `prof.*` / `debug.*` knob off its default.
 /// Returns `None` when the file set no diagnostics. Split out from
 /// [`Config::load`] so it is testable without capturing stderr.
 pub fn announce_file_diagnostics(file_layer: &PartialConfig, path: &Path) -> Option<String> {
@@ -1238,12 +1231,13 @@ pub fn announce_file_diagnostics(file_layer: &PartialConfig, path: &Path) -> Opt
         .into_iter()
         .filter(|p| p.starts_with("prof.") || p.starts_with("debug."))
         .filter(|p| file_layer.is_path_set(p) && applied.get_path(p) != defaults.get_path(p))
+        .map(|p| format!("{p} = {}", applied.get_path(&p).unwrap_or_default()))
         .collect();
     if changed.is_empty() {
         return None;
     }
     Some(format!(
-        "[infr] config: {} enabled diagnostics: {}",
+        "[infr] config: {} changed diagnostics: {}",
         path.display(),
         changed.join(", ")
     ))

@@ -249,15 +249,14 @@ A forced `tool_choice` (`"required"` or a named function) that runs out of
 and no `tool_calls`, so read `finish_reason` before trusting that a call came
 back.
 
-A forced `tool_choice` is rendered with thinking off, whatever
-`sampling.no_think` or `--think` says, so no reasoning comes back with the call.
-A `response_format` reply is rendered the same way, because its grammar
-constrains the whole reply and does not model the reasoning markers. A forced
-prompt ends in the `<tool_call>` opener, which on a template that prefills
-`<think>` would sit inside an unclosed reasoning block. Declined: letting the
-model reason first and constraining only what follows, as llama.cpp's server
-does, because that needs a per-template reasoning parser this crate does not
-have.
+A forced `tool_choice` is rendered with thinking off, whatever `sampling.think`
+or `--think` says, so no reasoning comes back with the call. A `response_format`
+reply is rendered the same way, because its grammar constrains the whole reply
+and does not model the reasoning markers. A forced prompt ends in the
+`<tool_call>` opener, which on a template that prefills `<think>` would sit
+inside an unclosed reasoning block. Declined: letting the model reason first and
+constraining only what follows, as llama.cpp's server does, because that needs a
+per-template reasoning parser this crate does not have.
 
 A constrained reply whose grammar gets stuck, allowing no token while not
 accepting, is not a normal stop: a forced tool call and a `response_format`

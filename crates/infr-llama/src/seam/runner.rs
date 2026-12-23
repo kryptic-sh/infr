@@ -30,6 +30,7 @@ mod decode;
 mod deltanet;
 mod dsv4;
 mod mla;
+mod prefill;
 mod session_start;
 mod shortconv;
 mod weight_order;

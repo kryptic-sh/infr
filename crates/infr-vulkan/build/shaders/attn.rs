@@ -63,7 +63,7 @@ pub(super) const ATTN: &[Entry] = &[
     // The bound builds above stay compiled — attn_partial stays DUAL-ARM (its .comp also serves
     // the quantized-KV-prefill split read off the dequant f16 scratch, which is Activations with no
     // device address → bound). Production forks to these when the KV buffers report a device address
-    // (see Recorder::attn_kv_split_at / _dynac_at and adapter/lower/attention.rs's
+    // (see Recorder::attn_kv_split_at / _dynac_at and adapter/lower/attention/record.rs's
     // `device_addr()` fork).
     ("attn_partial", "attn_partial_bda", &["-DKV_BDA"]),
     (
@@ -333,7 +333,7 @@ pub(super) const ATTN: &[Entry] = &[
     // always share the cache dtype, so both sides route through one FMT (-DKMAINLINE -DVMAINLINE).
     // Always -DKV_BDA (the inline decode reads by device address). `_nohd` twin for
     // INFR_NO_ATTN_HD A/B (matches the f16 `attn_partial_nohd_bda`). Selected by
-    // Recorder::attn_kv_split_impl's `kv_ml` arm; adapter/lower/attention.rs's `decode_inline`
+    // Recorder::attn_kv_split_impl's `kv_ml` arm; adapter/lower/attention/route.rs's `decode_inline`
     // gate.
     (
         "attn_partial",
@@ -719,7 +719,7 @@ pub(super) const ATTN_KV: &[Entry] = &[
     // side's `-DSTREAMED`. The bound builds above stay compiled — attn_kv stays DUAL-ARM (its
     // .comp also serves the quantized-KV-prefill scalar read off the dequant f16 scratch, which is
     // Activations with no device address → bound). Production forks to these when the KV buffers
-    // report a device address (see Recorder::attn_kv_at / adapter/lower/attention.rs's
+    // report a device address (see Recorder::attn_kv_at / adapter/lower/attention/record.rs's
     // `device_addr()` fork).
     ("attn_kv", "attn_kv_bda", &["-DKV_BDA"]),
     ("attn_kv", "attn_kv_dyn_bda", &["-DUSE_PARAMS", "-DKV_BDA"]),
@@ -734,7 +734,7 @@ pub(super) const ATTN_KV: &[Entry] = &[
 ];
 
 pub(super) const NC_FA: &[Entry] = &[
-    // Non-coopmat shared-memory fma flash-attention prefill (adapter/lower/attention.rs
+    // Non-coopmat shared-memory fma flash-attention prefill (adapter/lower/attention/route.rs
     // `nc_fa_ok`, see attn_nc_fa.comp): the attention companion of the fma GEMM tier above. No
     // subgroup ops. One build per head-dim ceiling (hd<=128, hd<=256, hd<=512), the recorder
     // picking the smallest that fits the layer. Shared memory depends on `HD_MAX` (because

@@ -6,7 +6,7 @@ use crate::tuning::ladder::{Ladder, Schedule};
 
 /// SPIR-V for the non-coopmat shared-memory fma flash-attention prefill (the "nc_fa" tier, see
 /// `attn_nc_fa.comp`): fused QK^T → online softmax → PV for devices without a usable f16 coopmat
-/// (adapter/lower/attention.rs `nc_fa_ok`). One build per head-dim ceiling, each in two P·V loop
+/// (adapter/lower/attention/route.rs `nc_fa_ok`). One build per head-dim ceiling, each in two P·V loop
 /// shapes: `pv_unroll8` (`attn_nc_fa.pv_unroll8`) takes the loop unrolled `PV_UNROLL` keys at a
 /// time, else the `-DPV_FULL_UNROLL` twin whose plain loop the driver may unroll whole. `gqa_heads`
 /// is the heads of one kv group a workgroup takes (`attn_nc_fa.gqa_heads`, already narrowed by

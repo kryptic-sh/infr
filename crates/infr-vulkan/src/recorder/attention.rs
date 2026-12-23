@@ -286,7 +286,7 @@ impl<'a> Recorder<'a> {
     /// `-DKV_BDA` twin of [`Self::attn_kv`] (#74 slice 1): reads the K/V cache by 64-bit device
     /// address (`k_addr`/`v_addr`, kv_addr.glsl) instead of the bound SSBOs at slots 1/2. Bit-
     /// identical to the bound build (proven by kv_addr_parity.rs); production forks here from
-    /// adapter/lower/attention.rs when both KV buffers report a `device_addr` (attn_kv stays
+    /// adapter/lower/attention/record.rs when both KV buffers report a `device_addr` (attn_kv stays
     /// dual-arm: the quantized-KV-prefill scalar read off the Activations dequant scratch has none
     /// → bound). Push grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits, avoiding 8-byte push alignment).
     ///

@@ -129,16 +129,6 @@ It ends by splitting its tests (`kernels/kernel_tests.rs`) along the same seams.
 
 Not scheduled.
 
-- `adapter/lower/attention.rs` is past the file-size limit. `mla`,
-  `lightning_indexer`, `topk_mask`, `compress_pool` and `gather_rows`, with the
-  two MLA bounds, leave it for a module of their own, and the `attention`
-  function, most of the file, needs a refactor slice of its own. Keep one
-  function per op, so `lower_op` stays exhaustive over `Op`, and no `instrument`
-  attribute on them, so each op records one profiler site. A baseline for that:
-  after the move into `adapter/lower/`, 23 of the 26 `gpu_seam_tolerance` tests
-  passed on the RX 7900 XTX (RADV, Mesa 26.3.2); `bonsai2`, `exl3_qwen3` and
-  `qwen3` failed on the same lines at `e179c15e`, the tree before the move, and
-  every figure `qwen3` printed was the same on both.
 - `evaluate_with_emulation` (`infr-llama/src/tolerance/gate/evaluate.rs`) is
   still to be cut at its steps, in a refactor commit of its own, once the parked
   `intel/tolerance-stack` branch, which edits it, has landed.

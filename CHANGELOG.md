@@ -449,6 +449,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A slot's reset runs in its turn.** Under `--parallel` above 1, zeroing a
   slot's recurrent state holds the step gate, as each prefill chunk and decode
   step does.
+- **A chat template larger than 256 KiB is refused with an error, and templates
+  compile and render on a thread with its own stack, sized for a compile to
+  their length**, where a long or deeply recursive one could end the process by
+  overflowing the stack.
 - **A chat template whose format string asks for more digits of precision than
   the formatter takes is refused with an error**, where it used to panic.
 - **`infr pull` names a bad shard index once.** A refused

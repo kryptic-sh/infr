@@ -34,6 +34,10 @@ follows Python. The oracle is `crates/infr-chat/tests/fixtures/jinja2_text.py`
 kind of value into text is checked row by row by `tests/jinja2_text.rs`, whose
 `KNOWN_GAPS` holds every row infr does not match, each pinned to today's output.
 
+**Size.** A template over 256 KiB is refused with an error. A template is
+compiled once, and compiles and renders on a thread with its own stack, sized
+for a compile to the template's length.
+
 **llama.cpp departs from Python here, and infr follows Python** (from the same
 table, llama.cpp at `5676dfbe0`): bare `{{ none }}` and a list or dict printed
 bare come out empty or as concatenated items; `join` refuses non-strings;

@@ -3,7 +3,7 @@
 //! path funnels through [`render_chat_jinja`].
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use infr_core::config::Config;
 use infr_core::loader::MetaValue;
@@ -99,6 +99,21 @@ pub const FORMAT_NUMBER_MAX: usize = 1 << 20;
 /// minijinja hands a precision to Rust's formatter, which panics past `u16::MAX`, and its `g`
 /// conversion asks that formatter for up to three digits more than the precision.
 pub const FORMAT_PRECISION_MAX: usize = u16::MAX as usize - 3;
+
+/// Largest chat template compiled, in bytes of source; a longer one is refused. Far above the
+/// templates models ship.
+pub const CHAT_TEMPLATE_BYTES_MAX: usize = 256 * 1024;
+
+/// The stack of the thread a template renders on, and of the one it is compiled on apart from what
+/// its length asks for. Recursion through macros, blocks and loops in a render, and through
+/// brackets, calls and blocks in a compile, stops at minijinja's own depth limits.
+const TEMPLATE_STACK_BASE: usize = 16 << 20;
+
+/// Stack per byte of template source. minijinja builds an operator chain, a chain of `elif`s or a
+/// run of unary operators as a tree as deep as the chain is long, and parses, folds, compiles and
+/// drops it recursively. This covers the densest chain in an unoptimized build, where the frames
+/// are largest: see the test `the_compile_stack_per_byte_covers_every_chain`.
+const COMPILE_STACK_PER_BYTE: usize = 2560;
 
 /// Build a minijinja `Environment` with the full infr jinja surface (pycompat, `raise_exception`,
 /// `strftime_now`, `tojson` as llama.cpp writes it, transformers' `generation` tag), a
@@ -302,6 +317,40 @@ fn digit_run_total(fmt: &str) -> usize {
         .fold(0, usize::saturating_add)
 }
 
+/// The stack compiling a template of `len` bytes takes.
+const fn compile_stack(len: usize) -> usize {
+    TEMPLATE_STACK_BASE + len * COMPILE_STACK_PER_BYTE
+}
+
+/// Run `work` on a new thread with `stack` bytes of stack, so that the caller's stack need not hold
+/// what a template recurses through. A thread the system refuses, or `work` panicking, is an error.
+fn on_template_thread<T: Send>(
+    stack: usize,
+    work: impl FnOnce() -> Result<T, minijinja::Error> + Send,
+) -> Result<T, minijinja::Error> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("chat-template".into())
+            .stack_size(stack)
+            .spawn_scoped(scope, work)
+            .map_err(|e| {
+                invalid(format!(
+                    "cannot start a thread with {stack} bytes of stack for the chat template: {e}"
+                ))
+            })?
+            .join()
+            .map_err(|_| invalid("the chat template thread panicked".to_owned()))?
+    })
+}
+
+fn env_cache() -> MutexGuard<'static, HashMap<String, SharedEnv>> {
+    ENV_CACHE.lock().unwrap()
+}
+
+fn invalid(detail: String) -> minijinja::Error {
+    minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, detail)
+}
+
 /// Fetch (or build + cache) the compiled `Environment` for `template`.
 ///
 /// ONE lock acquisition covers both the lookup and the insert. Split across two (get, drop, build,
@@ -316,12 +365,17 @@ fn digit_run_total(fmt: &str) -> usize {
 /// buy. `entry().or_insert_with` cannot express this — the closure has no way to return the
 /// `minijinja::Error` a malformed template produces, and swallowing it would cache a bad
 /// environment or panic — so the check-then-insert stays explicit inside a single `lock()` scope.
+///
+/// A miss compiles on the calling thread, which needs [`compile_stack`] for the template.
 fn cached_env(template: &str) -> Result<SharedEnv, minijinja::Error> {
-    let mut cache = ENV_CACHE.lock().unwrap();
+    let mut cache = env_cache();
     if let Some(env) = cache.get(template) {
         return Ok(env.clone());
     }
-    let env: SharedEnv = Arc::new(build_env(template)?);
+    // Caught so that the lock is not poisoned.
+    let env = std::panic::catch_unwind(|| build_env(template))
+        .map_err(|_| invalid("compiling the chat template panicked".to_owned()))??;
+    let env: SharedEnv = Arc::new(env);
     cache.insert(template.to_owned(), env.clone());
     Ok(env)
 }
@@ -604,7 +658,45 @@ pub fn render_template(
     add_generation_prompt: bool,
     enable_thinking: bool,
 ) -> Result<String, minijinja::Error> {
-    let env = cached_env(template)?;
+    if template.len() > CHAT_TEMPLATE_BYTES_MAX {
+        return Err(invalid(format!(
+            "the chat template is {} bytes; the limit is {CHAT_TEMPLATE_BYTES_MAX}",
+            template.len()
+        )));
+    }
+    // A template not yet compiled is compiled and rendered on the one thread.
+    let cached = env_cache().get(template).cloned();
+    let stack = match cached {
+        Some(_) => TEMPLATE_STACK_BASE,
+        None => compile_stack(template.len()),
+    };
+    on_template_thread(stack, move || {
+        let env = match cached {
+            Some(env) => env,
+            None => cached_env(template)?,
+        };
+        render_compiled(
+            &env,
+            msgs,
+            tools,
+            bos_token,
+            eos_token,
+            add_generation_prompt,
+            enable_thinking,
+        )
+    })
+}
+
+/// The render of [`render_template`], with the template compiled and on the thread for it.
+fn render_compiled(
+    env: &minijinja::Environment<'static>,
+    msgs: Vec<Value>,
+    tools: Value,
+    bos_token: &str,
+    eos_token: &str,
+    add_generation_prompt: bool,
+    enable_thinking: bool,
+) -> Result<String, minijinja::Error> {
     let tmpl = env
         .get_template("chat")
         .expect("template was just added under this name");

@@ -338,6 +338,134 @@ fn an_unread_format_string_past_the_precision_bound_is_an_error() {
     }
 }
 
+/// A template over [`CHAT_TEMPLATE_BYTES_MAX`] is refused; one of exactly that size renders.
+#[test]
+fn a_template_past_the_size_bound_is_refused() {
+    let at = "x".repeat(CHAT_TEMPLATE_BYTES_MAX);
+    assert_eq!(render(&at).unwrap().len(), at.len());
+    let err = render(&format!("{at}x")).expect_err("one byte over");
+    assert_eq!(err.kind(), minijinja::ErrorKind::InvalidOperation);
+    assert!(err.to_string().contains("the limit is"), "{err}");
+}
+
+/// `head`, as many `unit`s as fit in `len` bytes with `tail` after them.
+fn chain(head: &str, unit: &str, tail: &str, len: usize) -> String {
+    let units = (len - head.len() - tail.len()) / unit.len();
+    format!("{head}{}{tail}", unit.repeat(units))
+}
+
+/// Every construct whose compiled depth grows with the template compiles on the stack its length
+/// buys, without the fixed [`TEMPLATE_STACK_BASE`], so [`COMPILE_STACK_PER_BYTE`] covers it.
+/// Stack use is linear in depth, so a few thousand bytes show the rate; a shortfall overflows.
+#[test]
+fn the_compile_stack_per_byte_covers_every_chain() {
+    const LEN: usize = 8 * 1024;
+    let mut cases: Vec<String> = [
+        "+1", "-1", "*1", "**1", "~1", " and 1", " or 1", ".a", "[0]", "[:]", "()", "|a", " is a",
+        " if x",
+    ]
+    .iter()
+    .map(|unit| chain("{{ x", unit, " }}", LEN))
+    .collect();
+    for unit in ["-", "not ", "1 if x else "] {
+        cases.push(chain("{{ ", unit, "x }}", LEN));
+    }
+    cases.push(chain("{% if x %}", "{% elif x %}", "{% endif %}", LEN));
+    cases.push(chain("{% set y | a", "|a", " %}z{% endset %}", LEN));
+    cases.push(chain("{% filter a", "|a", " %}z{% endfilter %}", LEN));
+    cases.push(chain("{% macro m() %}{{ x", "+1", " }}{% endmacro %}", LEN));
+    let half = (LEN - 16) / 2;
+    cases.push(format!(
+        "{{% set {}a{} = x %}}",
+        "(".repeat(half),
+        ")".repeat(half)
+    ));
+    cases.push(format!(
+        "{{% for {}a{} in x %}}{{% endfor %}}",
+        "(".repeat(half - 8),
+        ")".repeat(half - 8)
+    ));
+    for src in cases {
+        on_template_thread(src.len() * COMPILE_STACK_PER_BYTE, || build_env(&src))
+            .unwrap_or_else(|e| panic!("{}: {e:#}", &src[..40]));
+    }
+}
+
+/// Templates at the size bound compile through the renderer, from a test thread's small stack:
+/// chains of constants, attributes, subscripts, calls, filters and `elif`s.
+/// [`the_compile_stack_per_byte_covers_every_chain`] covers every chain.
+#[test]
+fn a_template_at_the_size_bound_compiles() {
+    let len = CHAT_TEMPLATE_BYTES_MAX;
+    for src in [
+        chain("{{ 1", "+1", " }}", len),
+        chain("{{ 1", "~1", " }}", len),
+        chain("{{ x", ".a", " }}", len),
+        chain("{{ x", "[0]", " }}", len),
+        chain("{{ x", "()", " }}", len),
+        chain("{{ x", "|string", " }}", len),
+        chain("{% if x %}", "{% elif x %}", "{% endif %}", len),
+    ] {
+        // Whether the render succeeds is the template's business: it compiled.
+        let _ = render(&src);
+        assert!(env_cache().contains_key(&src), "{}", &src[..40]);
+    }
+}
+
+/// Brackets, calls and blocks nested to minijinja's depth limit compile or are refused by it.
+#[test]
+fn templates_nested_to_the_depth_limit_compile_or_are_refused() {
+    let nest = |open: &str, core: &str, close: &str| {
+        format!("{}{core}{}", open.repeat(149), close.repeat(149))
+    };
+    for (open, close) in [
+        ("(", ")"),
+        ("[", "]"),
+        ("a(", ")"),
+        ("x[", "]"),
+        ("x|a(", ")"),
+    ] {
+        let src = format!("{{{{ {} }}}}", nest(open, "x", close));
+        let err = render(&src).expect_err(&src);
+        assert_eq!(err.kind(), minijinja::ErrorKind::SyntaxError, "{err:#}");
+    }
+    for (open, close) in [
+        ("{% if x %}", "{% endif %}"),
+        ("{% for y in x %}", "{% endfor %}"),
+        ("{% with %}", "{% endwith %}"),
+    ] {
+        render(&nest(open, "z", close)).unwrap();
+    }
+}
+
+/// A thread the system cannot provide, and a panic on the thread, are errors.
+#[test]
+fn a_refused_or_panicking_template_thread_is_an_error() {
+    let err = on_template_thread(usize::MAX / 2, || Ok(())).expect_err("no system has this much");
+    assert!(err.to_string().contains("cannot start a thread"), "{err}");
+    let err = on_template_thread::<()>(TEMPLATE_STACK_BASE, || panic!("expected by the test"))
+        .expect_err("the thread panicked");
+    assert!(err.to_string().contains("panicked"), "{err}");
+}
+
+/// A template that recurses up to minijinja's own limit ends in that error, from a caller with
+/// little stack, both when it is compiled for the render and when it already was.
+#[test]
+fn a_template_recursing_to_the_engine_limit_renders_on_its_own_stack() {
+    const SRC: &str = "{% block a %}{{ self.a() }}{% endblock %}";
+    std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(|| {
+            for _ in 0..2 {
+                let err = render(SRC).expect_err("unbounded recursion");
+                assert!(format!("{err:#}").contains("recursion limit"), "{err:#}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// An assistant's replayed tool call keeps its id in the template context, so a template that
 /// pairs calls with results by id sees both halves. The probe is the id check Mistral's
 /// template runs, which `raise_exception`s on a missing or malformed id.

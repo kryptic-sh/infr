@@ -4,15 +4,15 @@ Single-token dense decode on the integer-dot path is `quant_q8` +
 `native_mmv_mrow` with `rows=1`. Q4_K's 16-byte header holds two half scales and
 twelve packed scale/min bytes, and the scalar path reads it a byte at a time,
 each byte a 32-bit word load and a shift: two bytes each for the half scales `d`
-and `dmin`, then two scale bytes through `k4()` for sub-blocks 0 to 3 and four
-for sub-blocks 4 to 7, so six or eight byte reads per 32-element sub-block.
+and `dmin`, then two scale bytes through `wb_k4()` for sub-blocks 0 to 3 and
+four for sub-blocks 4 to 7, so six or eight byte reads per 32-element sub-block.
 
 ## Change
 
 The 144-byte super-block stride keeps every header 16-byte aligned, so one `NW4`
 (a `global_load_b128` with a scalar base on RADV) replaces all of them. The
 six-bit scale and min fields are then extracted in registers with the same masks
-`k4()` applies, including the shared-byte cases for sub-blocks 4..7.
+`wb_k4()` applies, including the shared-byte cases for sub-blocks 4..7.
 
 Only the metadata load changes. The dp4a dots, the row and K lane assignment,
 the shared-memory reduction and the write-out are untouched, so the output is

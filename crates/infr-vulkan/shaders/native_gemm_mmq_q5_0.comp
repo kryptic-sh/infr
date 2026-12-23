@@ -107,7 +107,7 @@ uvec4 rw4(uint wi) { return arena_word4(wi); }
 uvec2 rw2(uint wi) { return uvec2(nw[wi], nw[wi + 1u]); }
 uvec4 rw4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_f16.glsl"
 // Pack 4 Q5_0 nibbles (in the low 4 bits of each byte of `n4`) and their inverted 5th bits
 // (`inv_h4` = (~qh >> shift) & 0xF) into 4 centered signed-int8 bytes (`(nib | (h << 4)) - 16`):
 // bit4==1 → 0x00|nib, bit4==0 (inv==1) → 0xF0|nib.
@@ -216,7 +216,7 @@ void main() {
                     q2 = wb.x;
                     q3 = wb.y;
                 }
-                Bdl[cc * BK_BLKS + kb] = f16tof32(d);
+                Bdl[cc * BK_BLKS + kb] = wb_f16tof32(d);
                 uint nqh = ~qh;
                 uint bo = cc * SP + kb * WPB;
                 Bs[bo + 0u] = pack_q5_4(q0 & 0x0F0F0F0Fu, nqh & 0xFu);

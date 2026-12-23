@@ -39,7 +39,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -57,7 +57,7 @@ layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked IQ4_N
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, rb() chokepoint).
+// unused, wb_rb() chokepoint).
 layout(binding = 3) readonly buffer LUT { uint lut[]; };
 layout(binding = 4) readonly buffer CNT { uint counts[]; };
 layout(binding = 5) readonly buffer OFF { uint offsets[]; };
@@ -81,15 +81,16 @@ shared float Bdl[BN];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) arena_word(i)
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) nw[i]
 #endif
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 
 // kvalues_iq4nl, byte-packed 4-per-u32 (all 16 signed values fit int8) — same encoding as
 // native_decode.glsl's `kv_iq4nl` (kept local: these mmq shaders are self-contained, no #include).
@@ -156,7 +157,7 @@ void main() {
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / 32u) * 18u;
-            Bdl[cc] = f16tof32(ru16(bd));
+            Bdl[cc] = wb_f16tof32(wb_ru16(bd));
         }
         // stage weights: BN cols × WPB words — nibble → signed codebook lookup → packed int8, NO
         // further centering (the table is already the correct signed dp4a operand).
@@ -168,7 +169,8 @@ void main() {
             uint packed = 0u;
             [[unroll]] for (uint b = 0u; b < 4u; b++) {
                 uint j = p * 4u + b;
-                uint idx4 = (j < 16u) ? (rb(bd + 2u + j) & 0xFu) : (rb(bd + 2u + j - 16u) >> 4u);
+                uint idx4 = (j < 16u) ? (wb_rb(bd + 2u + j) & 0xFu)
+                    : (wb_rb(bd + 2u + j - 16u) >> 4u);
                 packed |= (uint(kv_iq4nl(idx4)) & 0xFFu) << (b * 8u);
             }
             Bs[cc * SP + p] = packed;

@@ -50,7 +50,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -68,7 +68,7 @@ layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q6_K 
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, rb() chokepoint).
+// unused, wb_rb() chokepoint).
 layout(binding = 3) readonly buffer LUT { uint lut[]; };
 layout(binding = 4) readonly buffer CNT { uint counts[]; };
 layout(binding = 5) readonly buffer OFF { uint offsets[]; };
@@ -115,14 +115,15 @@ shared float Bdl[2u * BN]; // d·sc per column for the step's two 16-element sub
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
 uint rword(uint wi) { return arena_word(wi); }
 #else
 uint rword(uint wi) { return nw[wi]; }
 #endif
-uint rb(uint byte) { return (rword(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) rword(i)
+#include "wb_rb.glsl"
 // Four bytes starting at any byte offset, little-endian. A Q6_K block is 210 bytes, so a block
 // base is only 2-byte aligned; within it the ql/qh runs a word covers start 4-aligned relative
 // to that base, so the unaligned case funnels two words. Never reads past the block's own
@@ -134,8 +135,8 @@ uint rw(uint byte) {
     if (sh == 0u) { return w0; }
     return (w0 >> sh) | (rword((byte >> 2) + 1u) << (32u - sh));
 }
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 int sgn8(uint b) { return int(b << 24u) >> 24; }
 
 void main() {
@@ -212,9 +213,9 @@ void main() {
             uint p0 = gstart % 256u; // a multiple of 32: the chunk never straddles a 128-half
             uint hf = p0 / 128u;
             uint og = (p0 % 128u) / 32u;
-            float d = f16tof32(ru16(bd + 208u));
+            float d = wb_f16tof32(wb_ru16(bd + 208u));
             uint sc_idx = hf * 8u + h + 2u * og;
-            Bdl[idx] = d * float(sgn8(rb(bd + 192u + sc_idx)));
+            Bdl[idx] = d * float(sgn8(wb_rb(bd + 192u + sc_idx)));
         }
         // stage weights: BN cols × WPB words, (q6 − 32) → packed signed int8
         for (uint idx = li; idx < BN * WPB; idx += THREADS) {

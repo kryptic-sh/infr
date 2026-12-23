@@ -115,9 +115,9 @@ shared uint iq4_lut[16];
 #define NW4(wbase) uvec4(nw[(wbase)], nw[(wbase) + 1u], nw[(wbase) + 2u], nw[(wbase) + 3u])
 #endif
 
-uint rb(uint byte) { return (NW(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 // Shared by Q6_K and Q3_K's wdec (both re-bias an unsigned scale byte to signed) — unconditional
 // since each SPV build activates exactly one FMT_* define, so there is never a redefinition.
 int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
@@ -159,12 +159,7 @@ uvec4 rw4(uint bo) {
 #if defined(FMT_Q4K) || defined(FMT_Q5K)
 // Q4_K/Q5_K share the same 6-bit scale/min packed layout for sub-block i from the 12-byte scales
 // field at sb.
-uvec2 k4(uint i, uint sb) {
-    if (i < 4u) { return uvec2(rb(sb + i) & 63u, rb(sb + i + 4u) & 63u); }
-    uint sc = (rb(sb + i + 4u) & 0xFu) | ((rb(sb + i - 4u) >> 6u) << 4u);
-    uint mn = (rb(sb + i + 4u) >> 4u) | ((rb(sb + i) >> 6u) << 4u);
-    return uvec2(sc, mn);
-}
+#include "wb_k4.glsl"
 #endif
 
 #ifdef FMT_Q4K
@@ -178,7 +173,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 #ifdef Q4K_PACKED_META
     // The 16-byte header is aligned by the 144-byte block stride, so ONE wide load replaces the
     // repeated byte/half loads of d, dmin and the twelve packed scale/min bytes. Same six-bit
-    // fields as k4(), including sub-blocks 4..7.
+    // fields as wb_k4(), including sub-blocks 4..7.
     uvec4 meta = NW4(bd >> 2u);
     vec2 dm = unpackHalf2x16(meta.x);
     float d = dm.x;
@@ -190,14 +185,14 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uvec2 km = sub < 4u ? uvec2(sc & 63u, mn & 63u)
         : uvec2((hi & 15u) | ((sc >> 6u) << 4u), (hi >> 4u) | ((mn >> 6u) << 4u));
 #else
-    float d = f16tof32(ru16(bd));
-    float dmin = f16tof32(ru16(bd + 2u));
-    uvec2 km = k4(sub, bd + 4u);
+    float d = wb_f16tof32(wb_ru16(bd));
+    float dmin = wb_f16tof32(wb_ru16(bd + 2u));
+    uvec2 km = wb_k4(sub, bd + 4u);
 #endif
     f0 = d * float(km.x);
     f1 = dmin * float(km.y);
     // qbase is always word-aligned (bd = sb·144, 144 % 4 == 0; +16 +32·k) — load each 4-byte
-    // quant word ONCE and nibble-mask it packed (vs 4 rb() byte loads + shifts per word).
+    // quant word ONCE and nibble-mask it packed (vs 4 wb_rb() byte loads + shifts per word).
     uint qword = (bd + 16u + (sub >> 1u) * 32u) >> 2u;
     bool lo = (sub & 1u) == 0u;
     uvec4 wA = NW4(qword); uvec4 wB = NW4(qword + 4u); // b128: qword 16B-aligned (144%16==0)
@@ -211,11 +206,11 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 #ifdef FMT_Q5K
 #define ARM_SINGLE_DP
 // Q5_K: [f16 d][f16 dmin][u8 scales[12]][u8 qh[32]][u8 qs[128]] = 176 bytes, 256 elements. Same
-// 6-bit packed scale/min layout as Q4_K (k4 above) and the same f0/f1 accumulation shape, but each
-// element is 5 bits: a 4-bit nibble from `qs` (identical low/high-nibble-per-half-of-64 addressing
-// to Q4_K) OR'd with a 5th bit from a `qh` bit-plane that is SHARED across all 8 sub-blocks (32
-// bytes covering all 256 elements; sub-block `sub` reads bit `sub` of each byte — this is exactly
-// llama.cpp's dequantize_row_q5_K u1/u2 shift-by-2-per-64-block sequence, reindexed: bit position
+// 6-bit packed scale/min layout as Q4_K (wb_k4 above) and the same f0/f1 accumulation shape, but
+// each element is 5 bits: a 4-bit nibble from `qs` (identical low/high-nibble-per-half-of-64
+// addressing to Q4_K) OR'd with a 5th bit from a `qh` bit-plane that is SHARED across all 8
+// sub-blocks (32 bytes covering all 256 elements; sub-block `sub` reads bit `sub` of each byte —
+// this is exactly llama.cpp's dequantize_row_q5_K u1/u2 shift-by-2-per-64-block sequence, reindexed: bit position
 // == sub because u1/u2 start at bits 0/1 and left-shift by 2 every 64-elem group).
 // Word-parallel unpack (mirrors Q4_K's wdec — NOT a byte-at-a-time loop, see the -5.8% Q4_K bug
 // this repo already fixed once): one aligned u32 load for the qs nibbles (same nibble-mask trick as
@@ -226,9 +221,9 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 256u) * 176u; // super-block byte base
     uint sub = (gelem / 32u) & 7u;   // sub-block 0..7 (== llama.cpp's `is`)
-    float d = f16tof32(ru16(bd));
-    float dmin = f16tof32(ru16(bd + 2u));
-    uvec2 km = k4(sub, bd + 4u);
+    float d = wb_f16tof32(wb_ru16(bd));
+    float dmin = wb_f16tof32(wb_ru16(bd + 2u));
+    uvec2 km = wb_k4(sub, bd + 4u);
     f0 = d * float(km.x);
     f1 = dmin * float(km.y);
     // qs base: bd+48 (d+dmin+scales=16 bytes, then qh=32 bytes -> qs at +48), word-aligned the same
@@ -253,7 +248,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // covers 16 elements, so the 32-block splits into two dp4a groups (words 0..3 / 4..7): f0 = d·sc0,
 // f1 = d·sc1. The 6-bit q re-biases to signed (q−32) at pack time — no min/Σa term.
 //
-// Word-parallel unpack (was byte-at-a-time: 8 rb() loads for ql + 8 more for qh per 32-elem
+// Word-parallel unpack (was byte-at-a-time: 8 wb_rb() loads for ql + 8 more for qh per 32-elem
 // sub-block — the dp4a-decode -25% AMD regression this rewrite targets). `ql`/`qh` are each loaded
 // as one aligned-OR-unaligned u32 per j (via `ru32u`, see its doc: bd is only 2-byte aligned on odd
 // super-blocks, so a plain `nw[]` word load would misread half of them) instead of 4 scalar byte
@@ -275,7 +270,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     // `d` (bytes 208..209) and this group's two scale bytes sit at even offsets, so each pair is
     // one half of one word: one load apiece instead of a load per byte.
     uint dbyte = bd + 208u;
-    float d = f16tof32(NW(dbyte >> 2u) >> ((dbyte & 2u) * 8u));
+    float d = wb_f16tof32(NW(dbyte >> 2u) >> ((dbyte & 2u) * 8u));
     uint hf = p0 / 128u; uint og = (p0 % 128u) / 32u;
     uint qho = hf * 32u; uint scbase = bd + 192u + hf * 8u + 2u * og;
     bool high = og >= 2u; uint qshift = og * 2u;
@@ -330,7 +325,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 256u) * 110u;
     uint p0 = gelem % 256u;
-    float d_all = f16tof32(ru16(bd + 108u));
+    float d_all = wb_f16tof32(wb_ru16(bd + 108u));
     uvec4 sc = rw4(bd + 96u); uint a0 = sc.x; uint a1 = sc.y; uint a2 = sc.z; // b128, same words
     uint k1 = 0x03030303u; uint k2 = 0x0f0f0f0fu;
     uint aux0 = (a0 & k2) | ((a2 & k1) << 4u);
@@ -383,7 +378,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 256u) * 136u;
     uint ib = p / 32u;
     uvec2 hdr = NW2(bd >> 2u);
-    float d = f16tof32(hdr.x);
+    float d = wb_f16tof32(hdr.x);
     uint hi = (hdr.x >> (16u + 2u * ib)) & 3u;
     uint lo = (hdr.y >> (4u * ib)) & 0xFu;
     f0 = d * float(int(lo | (hi << 4u)) - 32);
@@ -436,7 +431,7 @@ uint qh_spread(uint qh, uint base) {
 // 34 % 4 == 2 → every odd block's `bd` is 2 mod 4; the qs words go through `ru32u` (see its doc).
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 34u;
-    f0 = f16tof32(ru16(bd));
+    f0 = wb_f16tof32(wb_ru16(bd));
     f1 = 0.0;
     // b128 the 8 qs words as two rw4 quads (fused NW4 + funnel) — same words as ru32u per word.
     uvec4 q0 = rw4(bd + 2u); uvec4 q1 = rw4(bd + 18u);
@@ -455,7 +450,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // `(q + 0x78787878) ^ 0x80808080` == (q − 8) mod 256 per lane, borrow-free (120 = 128 − 8).
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 18u;
-    f0 = f16tof32(ru16(bd));
+    f0 = wb_f16tof32(wb_ru16(bd));
     f1 = 0.0;
     uvec4 qv = rw4(bd + 2u); // b128 the 4 qs words (same words as ru32u per word)
     for (uint j = 0u; j < 4u; j++) {
@@ -477,7 +472,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // 143 never carries out of a lane) — same identity as Q4_0's 0x78 / Q6_K's 0x60.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 22u;
-    f0 = f16tof32(ru16(bd));
+    f0 = wb_f16tof32(wb_ru16(bd));
     f1 = 0.0;
     uint qh = ru32u(bd + 2u);
     uvec4 qv = rw4(bd + 6u); // b128 the 4 qs words (same words as ru32u per word)
@@ -502,8 +497,8 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // word-aligned too.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 20u;
-    f0 = f16tof32(ru16(bd));
-    f1 = -f16tof32(ru16(bd + 2u));
+    f0 = wb_f16tof32(wb_ru16(bd));
+    f1 = -wb_f16tof32(wb_ru16(bd + 2u));
     uint qw = (bd + 4u) >> 2u; // 20%4==0: word-aligned, b128 the 4 qs words
     uvec4 qv = NW4(qw);
     for (uint j = 0u; j < 4u; j++) {
@@ -523,8 +518,8 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // 24 % 4 == 0 → word-aligned blocks; qh at bd+4 and qs at bd+8 are both word-aligned, plain `nw[]`.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 24u;
-    f0 = f16tof32(ru16(bd));
-    f1 = -f16tof32(ru16(bd + 2u));
+    f0 = wb_f16tof32(wb_ru16(bd));
+    f1 = -wb_f16tof32(wb_ru16(bd + 2u));
     uint qh = NW((bd + 4u) >> 2u);
     uint qw = (bd + 8u) >> 2u; // 24%4==0: word-aligned, b128 the 4 qs words
     uvec4 qv = NW4(qw);
@@ -548,7 +543,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // and uses plain `NW4`).
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 18u;
-    f0 = f16tof32(NW(bd >> 2u) >> ((bd & 2u) * 8u));
+    f0 = wb_f16tof32(NW(bd >> 2u) >> ((bd & 2u) * 8u));
     f1 = 0.0;
     uvec4 qv = rw4(bd + 2u); // b128 the 4 qs words (same words as ru32u per word)
     for (uint j = 0u; j < 4u; j++) {
@@ -589,7 +584,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint dw = NW(bd >> 2u);
     uvec2 qw = NW2(qwb);
     uint qt = NW(odd ? qwb : (qwb + 2u));
-    f0 = f16tof32(odd ? (dw >> 16u) : dw);
+    f0 = wb_f16tof32(odd ? (dw >> 16u) : dw);
     f1 = 0.0;
     uint w0 = odd ? qw.x : ((qw.x >> 16u) | (qw.y << 16u));
     uint w1 = odd ? qw.y : ((qw.y >> 16u) | (qt << 16u));
@@ -620,10 +615,10 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 void wdec2k(uint gelem, out uint qp[8], out float dl0, out float ml0, out float dl1, out float ml1) {
     uint bd = (gelem / 256u) * 84u;
     uint p0 = gelem % 256u;
-    float d = f16tof32(ru16(bd + 80u));
-    float dmin = f16tof32(ru16(bd + 82u));
-    uint sb0 = rb(bd + p0 / 16u);        // scale|min nibbles for elems 0..15
-    uint sb1 = rb(bd + p0 / 16u + 1u);   // … and 16..31
+    float d = wb_f16tof32(wb_ru16(bd + 80u));
+    float dmin = wb_f16tof32(wb_ru16(bd + 82u));
+    uint sb0 = wb_rb(bd + p0 / 16u);        // scale|min nibbles for elems 0..15
+    uint sb1 = wb_rb(bd + p0 / 16u + 1u);   // … and 16..31
     dl0 = d * float(sb0 & 0xFu);  ml0 = dmin * float(sb0 >> 4u);
     dl1 = d * float(sb1 & 0xFu);  ml1 = dmin * float(sb1 >> 4u);
     uint shift = 2u * ((p0 % 128u) / 32u);

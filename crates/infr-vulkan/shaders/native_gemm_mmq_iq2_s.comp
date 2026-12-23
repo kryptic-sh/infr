@@ -41,7 +41,7 @@ const uint BN = 64u;
 //
 // The merge is exact: a 32-block start is 32-aligned and the expert stride / k are 256-multiples,
 // so `si = (gstart>>4)&15` is always EVEN. Hence the two halves share one `ib32 = si/2` AND one
-// scale BYTE (low nibble = sub-block si, high nibble = si+1) — one `rb` now serves both scales.
+// scale BYTE (low nibble = sub-block si, high nibble = si+1) — one `wb_rb` now serves both scales.
 const uint BLK = 32u;
 const uint WPB = BLK / 4u;  // 8 packed-int8 u32 words per 32-block (two 16-elem sub-blocks)
 const uint TM = 4u;
@@ -60,7 +60,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -78,7 +78,7 @@ layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked IQ2_S
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, rb() chokepoint).
+// unused, wb_rb() chokepoint).
 layout(binding = 3) readonly buffer LUT { uint lut[]; };
 layout(binding = 4) readonly buffer CNT { uint counts[]; };
 layout(binding = 5) readonly buffer OFF { uint offsets[]; };
@@ -103,15 +103,16 @@ shared float Bdh[BN]; // scale of the HI 16-elem sub-block (words 4..7)
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) arena_word(i)
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#define NW(i) nw[i]
 #endif
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 
 void main() {
 #ifdef STREAMED
@@ -193,8 +194,8 @@ void main() {
             uint gstart = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gstart / 256u) * 82u;
             uint si = (gstart >> 4u) & 15u;
-            float d = f16tof32(ru16(bd));
-            uint sc = rb(bd + 74u + si / 2u);
+            float d = wb_f16tof32(wb_ru16(bd));
+            uint sc = wb_rb(bd + 74u + si / 2u);
             Bdl[cc] = d * (0.5 + float(sc & 0xFu)) * 0.25;
             Bdh[cc] = d * (0.5 + float(sc >> 4u)) * 0.25;
         }
@@ -213,10 +214,10 @@ void main() {
             uint ib32 = si / 2u;
             uint l = (si & 1u) * 2u + pw / 2u;
             uint hi4 = (pw & 1u) * 4u; // j base of this word within the sign group
-            uint qsb = rb(bd + 2u + ib32 * 4u + l);
-            uint qh = rb(bd + 66u + ib32);
+            uint qsb = wb_rb(bd + 2u + ib32 * 4u + l);
+            uint qh = wb_rb(bd + 66u + ib32);
             uint grididx = qsb | ((qh << (8u - 2u * l)) & 0x300u);
-            uint signs = rb(bd + 2u + 32u + ib32 * 4u + l) >> hi4;
+            uint signs = wb_rb(bd + 2u + 32u + ib32 * 4u + l) >> hi4;
             int gw = int(G_IQ2S[2u * grididx + (pw & 1u)]);
             uint packed = 0u;
             [[unroll]] for (uint b = 0u; b < 4u; b++) {

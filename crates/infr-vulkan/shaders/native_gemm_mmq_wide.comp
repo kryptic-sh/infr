@@ -114,16 +114,10 @@ shared float Bdl[BK_BLKS * 2u * BN];    // two 16-elem scales per 32-block
 shared float Bdl[BK_BLKS * BN];
 #endif
 
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_f16.glsl"
 
 #ifdef FMT_Q4K
-uint sbyte(uvec3 sw, uint i) { return (sw[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu; }
-uvec2 k4r(uint i, uvec3 sw) {
-    if (i < 4u) { return uvec2(sbyte(sw, i) & 63u, sbyte(sw, i + 4u) & 63u); }
-    uint sc = (sbyte(sw, i + 4u) & 0xFu) | ((sbyte(sw, i - 4u) >> 6u) << 4u);
-    uint mn = (sbyte(sw, i + 4u) >> 4u) | ((sbyte(sw, i) >> 6u) << 4u);
-    return uvec2(sc, mn);
-}
+#include "wb_k4r.glsl"
 #endif
 
 #ifdef FMT_Q6K
@@ -236,8 +230,8 @@ void main() {
             if (h == 0u) {
                 uvec4 hdr = arena_word4(bd >> 2u);
                 vec2 dm = unpackHalf2x16(hdr.x);
-                uvec2 km0 = k4r(sub0, hdr.yzw);
-                uvec2 km1 = k4r(sub0 + 1u, hdr.yzw);
+                uvec2 km0 = wb_k4r(sub0, hdr.yzw);
+                uvec2 km1 = wb_k4r(sub0 + 1u, hdr.yzw);
                 Bdl[0u * BN + cc] = dm.x * float(km0.x);
                 Bmm[0u * BN + cc] = dm.y * float(km0.y);
                 Bdl[1u * BN + cc] = dm.x * float(km1.x);
@@ -271,8 +265,8 @@ void main() {
             uint sub0 = (gelem / 32u) & 7u;
             uvec4 hdr = arena_word4(bd >> 2u);
             vec2 dm = unpackHalf2x16(hdr.x);
-            uvec2 km0 = k4r(sub0, hdr.yzw);
-            uvec2 km1 = k4r(sub0 + 1u, hdr.yzw);
+            uvec2 km0 = wb_k4r(sub0, hdr.yzw);
+            uvec2 km1 = wb_k4r(sub0 + 1u, hdr.yzw);
             Bdl[0u * BN + cc] = dm.x * float(km0.x);
             Bmm[0u * BN + cc] = dm.y * float(km0.y);
             Bdl[1u * BN + cc] = dm.x * float(km1.x);
@@ -292,7 +286,7 @@ void main() {
             uint og = (p0 % 128u) / 32u;
 
             uint dbyte = bd + 208u;
-            float d = f16tof32(arena_word(dbyte >> 2u) >> ((dbyte & 2u) * 8u));
+            float d = wb_f16tof32(arena_word(dbyte >> 2u) >> ((dbyte & 2u) * 8u));
             uint scbase = bd + 192u + hf * 8u + 2u * og;
             uint scw = arena_word(scbase >> 2u) >> ((scbase & 2u) * 8u);
             Bdl[(b * 2u + 0u) * BN + cc] = d * float(sgn8(scw & 0xFFu));
@@ -383,7 +377,7 @@ void main() {
                 q2 = wb.x;
                 q3 = wb.y;
             }
-            Bdl[b * BN + cc] = f16tof32(d);
+            Bdl[b * BN + cc] = wb_f16tof32(d);
             uint nqh = ~qh;
             uint w0 = b * WPB;
             Bs[(w0 + 0u) * BN + cc] = pack_q5_4(q0 & 0x0F0F0F0Fu, nqh & 0xFu);
@@ -408,7 +402,7 @@ void main() {
             uint w8 = arena_word(wi + 8u);
             uint w0 = b * WPB;
             if ((bd & 2u) == 0u) {
-                Bdl[b * BN + cc] = f16tof32(wa.x & 0xFFFFu);
+                Bdl[b * BN + cc] = wb_f16tof32(wa.x & 0xFFFFu);
                 Bs[(w0 + 0u) * BN + cc] = (wa.x >> 16u) | (wa.y << 16u);
                 Bs[(w0 + 1u) * BN + cc] = (wa.y >> 16u) | (wa.z << 16u);
                 Bs[(w0 + 2u) * BN + cc] = (wa.z >> 16u) | (wa.w << 16u);
@@ -418,7 +412,7 @@ void main() {
                 Bs[(w0 + 6u) * BN + cc] = (wb.z >> 16u) | (wb.w << 16u);
                 Bs[(w0 + 7u) * BN + cc] = (wb.w >> 16u) | (w8 << 16u);
             } else {
-                Bdl[b * BN + cc] = f16tof32(wa.x >> 16u);
+                Bdl[b * BN + cc] = wb_f16tof32(wa.x >> 16u);
                 Bs[(w0 + 0u) * BN + cc] = wa.y;
                 Bs[(w0 + 1u) * BN + cc] = wa.z;
                 Bs[(w0 + 2u) * BN + cc] = wa.w;
@@ -451,7 +445,7 @@ void main() {
                 uint qb = arena_word(qbase + 2u);
                 if (b == 0u) {
                     uint dw = (Q2_0_QK == 64u || w_half == 0u) ? qa.x : arena_word(wi);
-                    float dl = f16tof32(dw & 0xFFFFu);
+                    float dl = wb_f16tof32(dw & 0xFFFFu);
                     Bdl[0u * BN + cc] = dl;
                     Bdl[1u * BN + cc] = dl;
                 }
@@ -459,7 +453,7 @@ void main() {
                 q1 = (qa.y >> 16u) | (qb << 16u);
             } else {
                 if (b == 0u) {
-                    float dl = f16tof32(arena_word(wi) >> 16u);
+                    float dl = wb_f16tof32(arena_word(wi) >> 16u);
                     Bdl[0u * BN + cc] = dl;
                     Bdl[1u * BN + cc] = dl;
                 }

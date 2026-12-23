@@ -34,33 +34,28 @@ shared float red[2u * 64u];
 
 // Weight-word read chokepoint. This family carries its OWN dp4a decode (it does not include
 // native_decode.glsl), so it declares the same `NW(i)` seam locally: every weight read below —
-// `rb()`'s byte extraction and the direct word loads in the per-format decoders — funnels through
-// it, which is what lets the file reroute weight reads to arena pointer reads by redefining a
-// single macro.
+// `wb_rb()`'s byte extraction and the direct word loads in the per-format decoders — funnels
+// through it, which is what lets the file reroute weight reads to arena pointer reads by
+// redefining a single macro.
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 
-uint rb(uint byte) { return (NW(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
 
 #ifdef FMT_Q4K
 // Q4_K 6-bit scale/min for sub-block i from the 12-byte scales field at sb.
-uvec2 k4(uint i, uint sb) {
-    if (i < 4u) { return uvec2(rb(sb + i) & 63u, rb(sb + i + 4u) & 63u); }
-    uint sc = (rb(sb + i + 4u) & 0xFu) | ((rb(sb + i - 4u) >> 6u) << 4u);
-    uint mn = (rb(sb + i + 4u) >> 4u) | ((rb(sb + i) >> 6u) << 4u);
-    return uvec2(sc, mn);
-}
+#include "wb_k4.glsl"
 
 // Dot the 32-elem sub-block at element `gelem` against the activation block (qaw, scales da/sa):
 // dp4a Σ(q4·qa) then dl·dact·Σ − mm·sact (dl=d·sc, mm=dmin·m) — same math as native_mmv_id_q4k.
 float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 144u; // super-block byte base
     uint sub = (gelem / 32u) & 7u;   // sub-block 0..7
-    float d = f16tof32(ru16(bd));
-    float dmin = f16tof32(ru16(bd + 2u));
-    uvec2 km = k4(sub, bd + 4u);
+    float d = wb_f16tof32(wb_ru16(bd));
+    float dmin = wb_f16tof32(wb_ru16(bd + 2u));
+    uvec2 km = wb_k4(sub, bd + 4u);
     float dl = d * float(km.x);
     float mm = dmin * float(km.y);
     uint qbase = bd + 16u + (sub >> 1u) * 32u;
@@ -69,7 +64,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     for (uint j = 0u; j < 8u; j++) {
         uint qp = 0u;
         for (uint b = 0u; b < 4u; b++) {
-            uint qbyte = rb(qbase + j * 4u + b);
+            uint qbyte = wb_rb(qbase + j * 4u + b);
             uint val = lo ? (qbyte & 0xFu) : (qbyte >> 4u);
             qp |= val << (b * 8u);
         }
@@ -88,7 +83,7 @@ int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
 float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 210u;
     uint p0 = gelem % 256u;
-    float d = f16tof32(ru16(bd + 208u));
+    float d = wb_f16tof32(wb_ru16(bd + 208u));
     uint hf = p0 / 128u; uint og = (p0 % 128u) / 32u;
     uint qho = hf * 32u; uint scbase = bd + 192u + hf * 8u + 2u * og;
     bool high = og >= 2u; uint qshift = og * 2u;
@@ -99,8 +94,8 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
         uint qp = 0u;
         for (uint b = 0u; b < 4u; b++) {
             uint w = j * 4u + b;
-            uint base = rb(qoff + lbase + w);
-            uint qh = rb(bd + 128u + qho + lbase + w);
+            uint base = wb_rb(qoff + lbase + w);
+            uint qh = wb_rb(bd + 128u + qho + lbase + w);
             uint nib = high ? (base >> 4u) : (base & 0xFu);
             uint q = nib | (((qh >> qshift) & 3u) << 4u);
             qp |= ((q - 32u) & 0xFFu) << (b * 8u); // two's-complement signed byte
@@ -108,8 +103,8 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
         if (j < 4u) { dp0 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
         else        { dp1 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
     }
-    float sc0 = float(sgn8(rb(scbase)));
-    float sc1 = float(sgn8(rb(scbase + 1u)));
+    float sc0 = float(sgn8(wb_rb(scbase)));
+    float sc1 = float(sgn8(wb_rb(scbase + 1u)));
     return d * da * (sc0 * float(dp0) + sc1 * float(dp1));
 }
 #endif
@@ -130,10 +125,10 @@ int kv_iq4nl(uint idx) {
 float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint p = gelem % 256u;
     uint bd = (gelem / 256u) * 136u;
-    float d = f16tof32(ru16(bd));
-    uint scales_h = ru16(bd + 2u);
+    float d = wb_f16tof32(wb_ru16(bd));
+    uint scales_h = wb_ru16(bd + 2u);
     uint ib = p / 32u;
-    uint lo = (rb(bd + 4u + (ib >> 1u)) >> (4u * (ib & 1u))) & 0xFu;
+    uint lo = (wb_rb(bd + 4u + (ib >> 1u)) >> (4u * (ib & 1u))) & 0xFu;
     uint hi = (scales_h >> (2u * ib)) & 3u;
     float dl = d * float(int(lo | (hi << 4u)) - 32);
     uint qw = (bd + 8u + 16u * ib) >> 2u;   // word-aligned qs base for this sub-block

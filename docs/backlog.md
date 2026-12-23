@@ -13369,8 +13369,8 @@ exercised: reverting either to a panic leaves every test green.
 On devices not flagged reset-prone the submit ceiling equals the 2 s
 `WATCHDOG_NS`. The doc of `floor_submit_ceiling_ns` makes the zero margin
 deliberate, and the ceiling only feeds `max_prior_gain`. Only the 2.06 s
-integrated-GPU figure is backed in `infr-core/src/backend.rs`; the AMD Windows
-TDR value is unverified here.
+integrated-GPU figure is backed in `infr-core/src/backend/submit.rs`; the AMD
+Windows TDR value is unverified here.
 
 - **Evidence:** documented; the severity is a judgement.
 - **Proposed test (not written):** a unit test that the ceiling for a
@@ -13687,10 +13687,10 @@ iGPUs, take the same rows. The MX550 rows, by contrast, are pinned by
   (`integrated_ubatch_rows(0)`, since `intel_shader_core_count` has no iGPU
   ids). On a smaller part each prefill dispatch does twice the rows on fewer
   EUs. Weighed against its calibration, the risk is small: the 128-row figure
-  (`BASE_ROWS` in `infr-core`'s `backend.rs`) was set on a 2-CU RDNA2 iGPU at
-  about 15 ms per dispatch, "two orders of magnitude inside the watchdog", and a
-  small Xe-LP part is not obviously slower than that, so 256 rows likely keeps a
-  wide margin. Not measured on any part but `0xa721`.
+  (`BASE_ROWS` in `infr-core`'s `backend/submit.rs`) was set on a 2-CU RDNA2
+  iGPU at about 15 ms per dispatch, "two orders of magnitude inside the
+  watchdog", and a small Xe-LP part is not obviously slower than that, so 256
+  rows likely keeps a wide margin. Not measured on any part but `0xa721`.
 - **Every other row** can only misfire on speed: their accuracy is held by
   bit-identity and tolerance checks.
 - **Verified by reading:** the row matches, the `IntelXe1` rule and the ubatch

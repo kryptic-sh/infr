@@ -489,6 +489,35 @@ const VERIFY_SHAPES: [(usize, usize, usize); 7] = [
     (16, 256, 8448), // both
 ];
 
+/// The largest absolute error of `got` against `want`, that error relative to the largest
+/// reference magnitude, and that magnitude. A NaN output makes both errors NaN, and an output of
+/// another length than `want` panics.
+fn verify_error(want: &[f32], got: &[f32]) -> (f32, f32, f32) {
+    assert_eq!(got.len(), want.len(), "output values for reference values");
+    let abs = want
+        .iter()
+        .zip(got)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, infr_testkit::nan_max);
+    let ref_mag = want
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0f32, infr_testkit::nan_max);
+    (abs, abs / ref_mag.max(1e-3), ref_mag)
+}
+
+#[test]
+fn a_nan_output_is_not_within_the_verify_bound() {
+    let (abs, rel, _) = verify_error(&[1.0, 2.0], &[1.0, f32::NAN]);
+    assert!(abs.is_nan() && rel.is_nan(), "abs={abs} rel={rel}");
+}
+
+#[test]
+#[should_panic(expected = "output values for reference values")]
+fn a_short_output_is_not_scored_by_the_verify_bound() {
+    verify_error(&[1.0, 2.0], &[1.0]);
+}
+
 /// End-to-end through the adapter: an MTP-verify-flagged graph (`Graph::mtp_verify`, the
 /// speculative-verify batched forward, m = drafts+1 rows) must take the fp32 kq_fma mrow kernel
 /// where `gemv.kq_fma` is on. Scored TIGHT (rel 1e-5): the int8 mrow this replaces carries
@@ -507,13 +536,7 @@ fn kq_fma_mtp_verify_tight() {
             let w_ref = infr_testkit::dequant_oracle(dt, &w_bytes);
             let want = infr_testkit::ref_linear(&x, &w_ref, m, in_f, out_f);
             let got = run_linear(&be, dt, &w_bytes, &x, (m, in_f, out_f), true);
-            let abs = want
-                .iter()
-                .zip(&got)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, infr_testkit::nan_max);
-            let ref_mag = want.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
-            let rel = abs / ref_mag.max(1e-3);
+            let (abs, rel, ref_mag) = verify_error(&want, &got);
             assert!(
                 ref_mag > 1e-3 && rel < 1e-5,
                 "{dt:?} verify m={m} {in_f}x{out_f}: rel={rel:.3e} abs={abs:.3e} — not fp32-exact"

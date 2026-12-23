@@ -236,6 +236,27 @@ fn measure_ranges() -> [(&'static str, u32); 4] {
     ]
 }
 
+/// How far the pair `got` lies from `(cos t, sin t)`: the larger of the two errors, infinite
+/// where either output is NaN.
+fn angle_error(got: &[f32], t: f64) -> f64 {
+    let err = infr_testkit::nan_max64(
+        (f64::from(got[0]) - t.cos()).abs(),
+        (f64::from(got[1]) - t.sin()).abs(),
+    );
+    if err.is_nan() {
+        f64::INFINITY
+    } else {
+        err
+    }
+}
+
+#[test]
+fn a_nan_in_either_output_is_an_infinite_angle_error() {
+    for got in [[f32::NAN, 0.0], [1.0, f32::NAN]] {
+        assert_eq!(angle_error(&got, 0.0), f64::INFINITY, "{got:?}");
+    }
+}
+
 /// MEASUREMENT for plan 23 S10, not a gate: what a rope with the `sin`, `cos` and `/` built-ins
 /// in place of `rope_angle.glsl`'s workaround (`rope_sincos`, `exact_div`) computes. Edited
 /// copies of `rope.comp` (the plain and the divisor builds) run on inputs whose pairs are
@@ -367,6 +388,11 @@ fn measure_rope_native_sincos() {
             let got = be
                 .run_kernel(k, &inputs, x.len(), &push, (MEASURE_T as u32).div_ceil(64))
                 .expect("run the rope");
+            assert_eq!(
+                got.len(),
+                x.len(),
+                "{label}: output values for input values"
+            );
             let (mut worst, mut worst_spec, mut bounded, mut unbounded) =
                 (0.0f64, 0.0f64, 0usize, 0usize);
             for (t, out) in got.chunks(ROPE_HD).enumerate() {
@@ -374,10 +400,7 @@ fn measure_rope_native_sincos() {
                 for i in 0..ROPE_HD / 2 {
                     let theta = rope_angle(pos, freqs[i], with_ff.then(|| ff[i]));
                     let t = f64::from(theta);
-                    let err = (f64::from(out[2 * i]) - t.cos())
-                        .abs()
-                        .max((f64::from(out[2 * i + 1]) - t.sin()).abs());
-                    let err = if err.is_nan() { f64::INFINITY } else { err };
+                    let err = angle_error(&out[2 * i..2 * i + 2], t);
                     worst = worst.max(err);
                     // The native quotient is within DIV_ULPS of the exact one, the CPU's within
                     // half an ulp of it.

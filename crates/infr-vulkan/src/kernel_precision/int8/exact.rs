@@ -333,6 +333,20 @@ pub(super) fn written_form_differs(
     Ok(Some(differ))
 }
 
+/// Whether the output `got`, of exact sum `exact`, is further from it than `widest`'s output is
+/// from its own (`widest` is `(exact, model, output)`). A NaN output is further than any other,
+/// and stays so.
+fn further_from_exact(got: f32, exact: f64, widest: (f64, f32, f32)) -> bool {
+    let held = (f64::from(widest.2) - widest.0).abs();
+    !held.is_nan() && (got.is_nan() || (f64::from(got) - exact).abs() > held)
+}
+
+#[test]
+fn a_nan_output_is_the_furthest_from_the_exact_sum() {
+    assert!(further_from_exact(f32::NAN, 1.0, (0.0, 0.0, 5.0)));
+    assert!(!further_from_exact(9.0, 1.0, (0.0, 0.0, f32::NAN)));
+}
+
 /// MEASUREMENT, not a gate: `measure_reduction_orders`' int8 classes. For each, whether the GPU's
 /// output equals the host's [`int8_dot_in_order`] in the class's modelled order bit for bit, on
 /// [`exact_int8_inputs`], where every leaf is exact and only the accumulation rounds, and which of
@@ -378,7 +392,7 @@ pub(crate) fn measure_int8_orders() {
                     let got = r.got[row * case.n + o];
                     rounded += usize::from(f64::from(host) != exact);
                     differ += usize::from(host.to_bits() != got.to_bits());
-                    if (f64::from(got) - exact).abs() > (f64::from(widest.2) - widest.0).abs() {
+                    if further_from_exact(got, exact, widest) {
                         widest = (exact, host, got);
                     }
                 }

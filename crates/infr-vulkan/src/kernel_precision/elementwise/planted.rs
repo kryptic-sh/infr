@@ -430,6 +430,7 @@ fn scale_probe_rows(rows: usize, dim: usize) -> Vec<f32> {
 /// exact mean square: the most ulps any row reaches, and the most of its spec bound (the
 /// quotient's [`DIV_ULPS`] and `inversesqrt`'s [`RSQRT_ULPS`], [`Bounded`]) any row uses.
 fn worst_scale(x: &[f32], got: &[f32], dim: usize) -> (f64, f64) {
+    assert_eq!(got.len(), x.len(), "output values for input values");
     x.chunks(dim)
         .zip(got.chunks(dim))
         .map(|(row, out)| {
@@ -439,8 +440,26 @@ fn worst_scale(x: &[f32], got: &[f32], dim: usize) -> (f64, f64) {
             (err / ulp32(want.v), err / want.e)
         })
         .fold((0.0, 0.0), |(u, r), (eu, er)| {
-            (f64::max(u, eu), f64::max(r, er))
+            (
+                infr_testkit::nan_max64(u, eu),
+                infr_testkit::nan_max64(r, er),
+            )
         })
+}
+
+#[test]
+#[should_panic(expected = "output values for input values")]
+fn a_short_output_is_not_scored_by_the_scale_bound() {
+    worst_scale(&[1.0; 4], &[0.0, 1.0], 2);
+}
+
+#[test]
+fn a_nan_scale_is_not_within_the_bound() {
+    // Two rows of two: the first row's scale is NaN, the second's is exact.
+    let x = [1.0f32; 4];
+    let got = [0.0, f32::NAN, 0.0, 1.0];
+    let (ulps, ratio) = worst_scale(&x, &got, 2);
+    assert!(ulps.is_nan() && ratio.is_nan(), "ulps={ulps} ratio={ratio}");
 }
 
 /// The plan's planted fault: `inversesqrt` replaced by `1/sqrt` in a copy of `rmsnorm.comp`,

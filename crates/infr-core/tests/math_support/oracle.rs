@@ -13,8 +13,6 @@
 //! No standard-library transcendental function is used: their bits are what differs between
 //! platforms.
 
-#![allow(dead_code)]
-
 use std::sync::OnceLock;
 
 /// `hi + lo`.

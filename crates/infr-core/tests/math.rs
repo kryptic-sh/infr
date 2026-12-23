@@ -814,7 +814,7 @@ fn tier_slices(f: &'static math::SliceFns) -> Vec<(&'static str, DynSlice)> {
 /// The tiers this CPU supports, found WITHOUT `math::Tier::supported` (the code under test), so
 /// a tier the test skips is one the CPU really lacks.
 fn host_tiers() -> Vec<math::Tier> {
-    #[allow(unused_mut)]
+    #[allow(unused_mut, reason = "only x86-64 pushes a wider tier")]
     let mut v = vec![math::Tier::Baseline];
     #[cfg(target_arch = "x86_64")]
     {

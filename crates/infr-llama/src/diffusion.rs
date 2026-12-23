@@ -15,16 +15,15 @@ use crate::seam::model::{DiffusionGemmaSession, SeamModel};
 use crate::seam::DenoiseOutcome;
 use crate::{Config, GenStats};
 use anyhow::Result;
-use infr_core::sampling::eb_sample_row;
-use rayon::prelude::*;
+use infr_cpu::eb_sample_rows;
 
 /// The DiffusionGemma session's shape (Phase 2, `seam/model/diffusion_gemma.rs`): causal prefill
 /// of the committed prefix, then a canvas denoise forward. One decode loop below drives it; the
 /// trait exists so the loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one
 /// implementation.
 ///
-/// Perf slice 3 (docs/models/diffusion-gemma.md): `sample_temp_inv`/`u` let a Vulkan session try the GPU
-/// entropy-bound sampler reducer for THIS step (see [`DenoiseOutcome`]) — `sample_temp_inv` is the
+/// Perf slice 3 (docs/models/diffusion-gemma.md): `sample_temp_inv`/`u` make a Vulkan session reduce
+/// THIS step on the GPU with `Op::EbSample` (see [`DenoiseOutcome`]) — `sample_temp_inv` is the
 /// CURRENT step's sampler temperature divisor (`denoise_block`'s local `temp_inv`, NOT the 4th
 /// arg, which is the PREVIOUS step's self-conditioning divisor) and `u` is `canvas_tokens.len()`
 /// host-drawn uniform `[0,1)` floats (the seeded CDF-inversion draw — see `Rng::next_f32_01`).
@@ -308,26 +307,7 @@ fn denoise_block(
                 // expf/logf helper, `f32subf64x` — were >25% of ALL sampled thread-time on a 256-row
                 // canvas × 262144-vocab step, dwarfing every GPU kernel's share; see docs/perf/playbook.md's
                 // class-5 "host-in-the-loop" entry — the motivation for slice 3's GPU reducer below).
-                // `escratch` is a persistent PER-THREAD `thread_local` grown once to `vocab`,
-                // NOT a `map_init` init closure — the latter reallocated the ~1 MB buffer fresh on
-                // every `par_iter` (i.e. every denoise step).
-                thread_local! {
-                    static ESCRATCH: std::cell::RefCell<Vec<f32>> =
-                        const { std::cell::RefCell::new(Vec::new()) };
-                }
-                let per_pos: Vec<(u32, f32, u32)> = (0..c)
-                    .into_par_iter()
-                    .map(|pos| {
-                        ESCRATCH.with(|cell| {
-                            let mut escratch = cell.borrow_mut();
-                            if escratch.len() < vocab {
-                                escratch.resize(vocab, 0.0);
-                            }
-                            let row = &logits[pos * vocab..(pos + 1) * vocab];
-                            eb_sample_row(row, temp_inv, u[pos], &mut escratch[..vocab])
-                        })
-                    })
-                    .collect();
+                let per_pos = eb_sample_rows(&logits, vocab, &u, temp_inv);
                 for (pos, &(amax, h, sampled)) in per_pos.iter().enumerate() {
                     argmax_canvas[pos] = amax;
                     entropy[pos] = h;

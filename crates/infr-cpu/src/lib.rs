@@ -43,6 +43,7 @@ use buffer::{check_relock, cpu_buf, next_buffer_uid, refuse_relock, Bank, CpuSto
 pub(crate) use dequant::{bytes_to_f32, dequant_cache_prefix, dequant_prefix_q8_0, f32_row};
 use emulation::LinearEmu;
 pub(crate) use exec::blk32_batch;
+pub use exec::eb_sample_rows;
 pub use exec::q4k_expert_repack_available;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use exec::q8_0_decodes_once;

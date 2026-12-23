@@ -2,6 +2,7 @@
 
 use super::*;
 use infr_core::sampling::eb_sample_row;
+use rayon::prelude::*;
 
 /// Device-side stochastic sampling reference (see `Op::Sample`): the bounded top-k core the host
 /// `sample_logits` calls too ([`infr_core::sampling`]), with the uniform draw `uu` factored out.
@@ -18,6 +19,32 @@ pub(crate) fn sample_token(logits: &[f32], uu: f32, top_k: usize, temp: f32, top
     };
     let (idx, probs) = infr_core::sampling::top_k_support(logits, k, temp, top_p);
     idx[infr_core::sampling::draw(&probs, uu).0] as u32
+}
+
+/// [`eb_sample_row`] over every row of the `[u.len(), n]` `logits`, rows in parallel on rayon's
+/// pool: `(argmax, entropy, sampled)` per row. The CPU's `Op::EbSample` and DiffusionGemma's host
+/// reduction both run it.
+///
+/// The working row is a per-thread buffer grown once to `n` and kept, not one made per call: a
+/// denoise step calls this, and a fresh buffer the size of the vocabulary every step costs.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn eb_sample_rows(logits: &[f32], n: usize, u: &[f32], temp_inv: f32) -> Vec<(u32, f32, u32)> {
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    (0..u.len())
+        .into_par_iter()
+        .map(|r| {
+            SCRATCH.with(|cell| {
+                let mut scratch = cell.borrow_mut();
+                if scratch.len() < n {
+                    scratch.resize(n, 0.0);
+                }
+                let row = &logits[r * n..(r + 1) * n];
+                eb_sample_row(row, temp_inv, u[r], &mut scratch[..n])
+            })
+        })
+        .collect()
 }
 
 impl CpuBackend {
@@ -60,26 +87,10 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::EbSample` here")
         };
-        // The reference: one `eb_sample_row` per row, rows independent over the pool.
         let (rows, n) = (rows as usize, n as usize);
         let logits = &vals[x.0 as usize];
         let draws = &vals[draws.0 as usize];
-        let temp_inv = draws[rows];
-        let mut per_row = vec![(0u32, 0f32, 0u32); rows];
-        self.pool().for_chunks_mut(&mut per_row, 1, 1, &|r, out| {
-            thread_local! {
-                static SCRATCH: std::cell::RefCell<Vec<f32>> =
-                    const { std::cell::RefCell::new(Vec::new()) };
-            }
-            SCRATCH.with(|cell| {
-                let mut scratch = cell.borrow_mut();
-                if scratch.len() < n {
-                    scratch.resize(n, 0.0);
-                }
-                let row = &logits[r * n..(r + 1) * n];
-                out[0] = eb_sample_row(row, temp_inv, draws[r], &mut scratch[..n]);
-            });
-        });
+        let per_row = eb_sample_rows(logits, n, &draws[..rows], draws[rows]);
         let argmax = per_row.iter().map(|r| f32::from_bits(r.0)).collect();
         let entropy = per_row.iter().map(|r| r.1).collect();
         let sampled = per_row.iter().map(|r| f32::from_bits(r.2)).collect();

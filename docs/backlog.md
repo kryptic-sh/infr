@@ -2087,7 +2087,7 @@ pending".
 - Plain `bitnet` and `TQ2_0` have no real-model test.
 - `bitnet-b1.58` was never run as a real model on Metal (no Mac here). Its
   squared ReLU there has only `infr-metal`'s parity tests on synthetic tensors,
-  and no run of those on a Mac is recorded yet.
+  which passed on CI's macOS runner on 2026-12-24.
 
 ### B-BITNET-INPUT-ROUNDING — BitNet's linear inputs are not rounded to 8 bits (2026-12-24)
 
@@ -14686,6 +14686,33 @@ the emulated gate first: the precision log counts the sampler's one-op graph as
 a forward, and the CPU session never runs that graph, so `check_forwards_run`
 would refuse the run ("GPU n, emulated 0"). **To do:** leave the sampler graph
 out of the forward count, as the VRAM log does, then add the case.
+
+### B-INT8-TESTS-OTHER-CARDS — int8 tests that expect a measured AMD card or a variable (2026-12-24)
+
+**Tag:** tests · vulkan · int8
+
+On the Xe1 (ANV) and the MX550 eight ignored `infr-llama` tests fail because of
+what they expect of the device, not because of an output:
+
+- **Six `every_int8_linear_with_a_declared_order_*` (`gpu_op_tap.rs`)** end in
+  "int8 Linears with no declared order". Orders are declared only where
+  `int8_reading` has a measurement: RDNA2, RDNA3 and RDNA4 under RADV. Fix: skip
+  with a printed line on a device without one. `int8_reading` is private to
+  `infr-vulkan`, so this needs a public way to ask; skipping whenever nothing
+  was declared would also hide a lost declaration on RADV.
+- **`list_the_kernels_of_the_binding_cells` and
+  `the_emulated_min_term_follows_the_gpu_kernels`** find no int8 kernel in
+  decode: `gemv.kq_warp` and `gemv.kq_fma` are on there, and the route asks both
+  before `mmv_mw.decode_int8`. Fix: pin both off in the tests, since the int8
+  kernels exist on these cards.
+- **The min-term test then fails on the Xe1 for a second reason:** it wants the
+  stored min sum closer to the GPU than the decoded one, but a two-code kernel
+  (`native_gemm_mmq_q4k_lo`) adds the second code's sum (`slo`), which makes the
+  two agree to f32 rounding (rms 5.137e-4 and 5.123e-4). Fix: for the two-code
+  form, require the two emulations to agree within a derived rounding bound.
+- **On any machine, `cpu_act_quant`:** three measurements panic when
+  `INFR_AQ_MODELS`, or `INFR_LLAMA_DUMP` and `INFR_LLAMA_DUMP_MODEL`, are not
+  set. Fix: skip with a line that names the variable.
 
 ### B-MRV-ROW0-XE1 — on the Xe1 the 8-row Q4_K verify kernel is compiled at another subgroup width than decode (2026-12-24)
 

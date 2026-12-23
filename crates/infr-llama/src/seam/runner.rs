@@ -38,7 +38,7 @@ use slot_start::{settle_start, SlotStartCtx};
 use verify::{verify_forward, VerifyCtx};
 #[cfg(test)]
 use weight_order::permute_neox_rows;
-pub(crate) use weight_order::{is_norm_weight, widen_to_f32_bytes};
+pub use weight_order::{is_norm_weight, widen_to_f32_bytes};
 
 mod attention;
 mod build;
@@ -78,7 +78,7 @@ fn f32d(n: usize) -> TensorDesc {
 /// `c.moe.is_none()`: a pure MoE arch has no `ffn_gate.weight` at all, so the `.all()` is false
 /// for it regardless; see the original comment block at the call site for the DiffusionGemma
 /// rationale.
-pub(crate) fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
+pub fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
     combined_gu
         && (0..c.n_layer).all(|l| {
             let dt = |s: &str| {
@@ -95,12 +95,7 @@ pub(crate) fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool 
 /// (llama.cpp's Q4_K_M bumps attn_v to Q6_K on alternating layers) fail the uniform-dtype gate
 /// and keep the split form. `kernels.qkv_fuse` off (`INFR_QKV_FUSE=0`) forces the split form
 /// for A/B. Shared with the seam's dense-streaming plan — see [`fuse_gu_decision`].
-pub(crate) fn fuse_qkv_decision(
-    combined_gu: bool,
-    g: &Gguf,
-    c: &Config,
-    ec: &EngineConfig,
-) -> bool {
+pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineConfig) -> bool {
     combined_gu
         && ec.kernels.qkv_fuse
         && (0..c.n_layer).all(|l| {
@@ -222,7 +217,7 @@ fn refuse_rope_past_angle_limit(
     reason = "each argument is one input of the run, handed on to the runner"
 )]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn generate_dense_backend(
+pub fn generate_dense_backend(
     be: &dyn Backend,
     bind_weight: &BindWeight,
     g: &Gguf,
@@ -257,7 +252,7 @@ pub(crate) fn generate_dense_backend(
 /// What the teacher-forced harness asks the batched prefill for (see
 /// [`ForwardJob::prefill_logits`]), and what it got back.
 #[derive(Default)]
-pub(crate) struct PrefillTap {
+pub struct PrefillTap {
     /// Which of each chunk's rows the head runs over.
     pub(crate) rows: TapRows,
     /// `[positions.len() * vocab]` logits.
@@ -272,7 +267,7 @@ pub(crate) struct PrefillTap {
 /// Which rows of a batched-prefill chunk [`PrefillTap`]'s head runs over: always a run of the
 /// chunk's trailing rows, which is what the graph's head takes (`logits_rows`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum TapRows {
+pub enum TapRows {
     /// Every row.
     #[default]
     All,
@@ -287,9 +282,9 @@ impl TapRows {
     /// over.
     pub(crate) fn head_rows(self, start: usize, m: usize) -> usize {
         match self {
-            TapRows::All => m,
-            TapRows::LastOfChunk => 1,
-            TapRows::From(p) => (start + m).saturating_sub(p).min(m),
+            Self::All => m,
+            Self::LastOfChunk => 1,
+            Self::From(p) => (start + m).saturating_sub(p).min(m),
         }
     }
 }
@@ -341,7 +336,7 @@ impl<T> Drop for GatedPlan<'_, T> {
     reason = "each argument is one input of the run, handed on to the runner"
 )]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn generate_dense_backend_bound(
+pub fn generate_dense_backend_bound(
     be: &dyn Backend,
     bind_weight: &BindWeight,
     g: &Gguf,

@@ -438,11 +438,14 @@ impl PfChunk {
     /// Bind the chunk's buffers to the inputs `h` declares for them.
     fn bind<'a>(&'a self, pf_b: &mut Bindings<'a>, pf_h: &DecodeHandles) {
         if let Some(ids) = pf_h.tok_ids {
-            pf_b.bind(ids, self.ids.as_deref().unwrap_or(self.input.as_ref()));
+            pf_b.bind(
+                ids,
+                self.ids.as_deref().unwrap_or_else(|| self.input.as_ref()),
+            );
         }
         pf_b.bind(
             pf_h.hidden,
-            self.resid.as_deref().unwrap_or(self.input.as_ref()),
+            self.resid.as_deref().unwrap_or_else(|| self.input.as_ref()),
         );
         pf_b.bind(pf_h.positions, self.pos.as_ref());
         if let (Some(pid), Some(ib)) = (pf_h.pl_tok_in, &self.ipl) {

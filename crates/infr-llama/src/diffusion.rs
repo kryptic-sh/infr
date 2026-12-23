@@ -46,7 +46,7 @@ pub trait DiffusionSession {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B: infr_core::backend::Backend> DiffusionSession for DiffusionGemmaSession<B> {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
-        DiffusionGemmaSession::prefill(self, model, tokens)
+        Self::prefill(self, model, tokens)
     }
     fn denoise(
         &mut self,
@@ -57,7 +57,7 @@ impl<B: infr_core::backend::Backend> DiffusionSession for DiffusionGemmaSession<
         sample_temp_inv: f32,
         u: &[f32],
     ) -> Result<DenoiseOutcome> {
-        DiffusionGemmaSession::denoise(
+        Self::denoise(
             self,
             model,
             canvas_tokens,

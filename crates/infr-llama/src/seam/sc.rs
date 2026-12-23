@@ -358,7 +358,7 @@ pub(super) fn build_sc_embt(
 /// the session's already-prefilled prompt KV (rows `0..P`, `P = state.cached.len()` — the prior
 /// causal prefill call's materialized prompt). Mirrors the `verify` early-return below (same
 /// short-circuit style) but for the bidirectional canvas mask + decoder scalars + self-cond.
-pub(crate) struct DenoiseReq<'a> {
+pub struct DenoiseReq<'a> {
     pub canvas_tokens: &'a [u32],
     /// Previous step's raw (pre-softmax, post-softcap) canvas logits `[C * vocab]`, for self-
     /// conditioning. `None` = SC off (`sc_use = 0`, matching the reference's step-0 gate).

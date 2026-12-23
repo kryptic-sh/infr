@@ -662,9 +662,9 @@ impl WBytes {
     /// Byte length, without materializing anything.
     pub(crate) fn len(&self) -> usize {
         match self {
-            WBytes::Mmap(tb) => tb.len(),
-            WBytes::Owned(v) => v.len(),
-            WBytes::Concat(parts) => parts.iter().map(|p| p.len()).sum(),
+            Self::Mmap(tb) => tb.len(),
+            Self::Owned(v) => v.len(),
+            Self::Concat(parts) => parts.iter().map(|p| p.len()).sum(),
         }
     }
 
@@ -678,9 +678,9 @@ impl WBytes {
     /// reason.
     pub(crate) fn file_ranges(&self) -> Option<Vec<(u64, usize)>> {
         match self {
-            WBytes::Mmap(tb) => Some(vec![tb.file_range()?]),
-            WBytes::Concat(parts) => parts.iter().map(|p| p.file_range()).collect(),
-            WBytes::Owned(_) => None,
+            Self::Mmap(tb) => Some(vec![tb.file_range()?]),
+            Self::Concat(parts) => parts.iter().map(|p| p.file_range()).collect(),
+            Self::Owned(_) => None,
         }
     }
 
@@ -689,9 +689,9 @@ impl WBytes {
     /// else.
     pub(crate) fn materialize(&self) -> std::borrow::Cow<'_, [u8]> {
         match self {
-            WBytes::Mmap(tb) => std::borrow::Cow::Borrowed(tb),
-            WBytes::Owned(v) => std::borrow::Cow::Borrowed(v),
-            WBytes::Concat(parts) => {
+            Self::Mmap(tb) => std::borrow::Cow::Borrowed(tb),
+            Self::Owned(v) => std::borrow::Cow::Borrowed(v),
+            Self::Concat(parts) => {
                 let mut out = Vec::with_capacity(self.len());
                 for p in parts {
                     out.extend_from_slice(p);

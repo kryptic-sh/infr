@@ -995,9 +995,9 @@ template [[host_name("attnvec_dyn_f16kv_hd256")]] kernel attnvec_dyn_t attnvec_d
 // `mla_f16kv_one`'s two scratch arrays are FIXED-size private arrays sized for DeepSeek V2/V3
 // (kv_lora_rank 512, qk_rope_dim 64), and they are the kernel's only hard dimension limits. A
 // kernel cannot reject a dispatch, so the HOST enforces them: `MLA_MAX_KEY_LEN` /
-// `MLA_MAX_KV_LORA_RANK` in `src/exec/attention_mla.rs` mirror these two numbers, are asserted equal to
-// them by the `mla_shader_bounds_match_host` test (which parses THIS file), and the `Op::Mla` arm
-// fails loudly with the offending dims before encoding.
+// `MLA_MAX_KV_LORA_RANK` in `src/exec/attention_mla.rs` mirror these two numbers, are asserted
+// equal to them by the `mla_shader_bounds_match_host` test (which parses THIS file), and the
+// `Op::Mla` arm fails loudly with the offending dims before encoding.
 constant constexpr uint MLA_MAX_KEY_LEN = 576;       // kv_lora_rank + qk_rope_dim
 constant constexpr uint MLA_MAX_KV_LORA_RANK = 512;  // kv_lora_rank
 

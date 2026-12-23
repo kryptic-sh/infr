@@ -1353,23 +1353,6 @@ pub(crate) fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
     out
 }
 
-/// Device-side stochastic sampling reference (see `Op::Sample`): the bounded top-k core the host
-/// `sample_logits` calls too ([`infr_core::sampling`]), with the uniform draw `uu` factored out.
-/// `top_k == 0` is the "disable top-k" sentinel → NO truncation (`k == len`); any `top_k >= 1`
-/// truncates to `min(top_k, len)`. Returns the sampled token index.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn sample_token(logits: &[f32], uu: f32, top_k: usize, temp: f32, top_p: f32) -> u32 {
-    // top_k == 0 disables truncation; otherwise cap at the vocab length, so the core never gets
-    // `k == 0`.
-    let k = if top_k == 0 {
-        logits.len()
-    } else {
-        top_k.min(logits.len())
-    };
-    let (idx, probs) = infr_core::sampling::top_k_support(logits, k, temp, top_p);
-    idx[infr_core::sampling::draw(&probs, uu).0] as u32
-}
-
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Backend for CpuBackend {
     fn name(&self) -> &str {

@@ -820,43 +820,13 @@ fn truncated_softmax(
     let min_logit = |maxl: f32| (min_p > 0.0).then(|| (maxl + math::ln(min_p)).min(maxl));
     let k = if top_k == 0 { n } else { top_k.min(n) };
     if k < n {
-        // Bounded top-k: partition to the top k, then sort only those k (cheap). `total_cmp`, not
-        // `partial_cmp` with an `Equal` fallback: that is not a total order once a NaN is present,
-        // and `select_nth_unstable_by` / `sort_unstable_by` panic on one. On NaN-free logits the
-        // two agree on every pair but `-0.0` / `+0.0`, which `total_cmp` orders. A NaN logit no
-        // longer panics but ranks first, so the probabilities come out NaN as before. Ties go
-        // to the lower index, as in the nucleus path below: the sorts are unstable.
-        let cmp = |a: &usize, b: &usize| logits[*b].total_cmp(&logits[*a]).then_with(|| a.cmp(b));
-        let mut idx: Vec<usize> = (0..n).collect();
-        idx.select_nth_unstable_by(k - 1, cmp); // top-k at the front (unordered)
-        idx.truncate(k);
-        idx.sort_unstable_by(cmp); // descending by logit
-        let maxl = logits[idx[0]];
-        let mut probs: Vec<f32> = idx.iter().map(|&i| (logits[i] - maxl) / temp).collect();
-        math::exp_slice(&mut probs);
-        let sum: f32 = probs.iter().sum();
-        for p in probs.iter_mut() {
-            *p /= sum;
+        // Bounded top-k: the shared core, then the `min_p` cut only this sampler has.
+        let (mut idx, mut probs) = infr_core::sampling::top_k_support(logits, k, temp, top_p);
+        if let Some(m) = min_logit(logits[idx[0]]) {
+            let kept = idx.iter().take_while(|&&i| logits[i] >= m).count();
+            idx.truncate(kept.max(1));
+            probs.truncate(kept.max(1));
         }
-        // nucleus: smallest prefix whose cumulative prob reaches top_p
-        let mut cum = 0.0;
-        let mut cutoff = probs.len();
-        for (j, &p) in probs.iter().enumerate() {
-            cum += p;
-            if cum >= top_p {
-                cutoff = j + 1;
-                break;
-            }
-        }
-        if let Some(m) = min_logit(maxl) {
-            let kept = idx[..cutoff]
-                .iter()
-                .take_while(|&&i| logits[i] >= m)
-                .count();
-            cutoff = kept.max(1);
-        }
-        idx.truncate(cutoff);
-        probs.truncate(cutoff);
         (idx, probs)
     } else {
         // top_k==0 — the DEFAULT for the whole Llama-3.x/4 family, which mirrors Meta's published
@@ -987,11 +957,9 @@ pub(crate) fn sample_logits(logits: &[f32], s: Sampler, rng: &mut u64) -> u32 {
         return argmax(logits) as u32;
     }
     let (idx, probs) = truncated_softmax(logits, s.temp, s.top_k, s.top_p, s.min_p);
-    // Final bit-pinned draw against the (un-renormalized) nucleus `probs`, scaled by their `total`.
-    // Identical arithmetic to the pre-refactor inline draw; the `total` scaling means we never
-    // renormalize `probs` a second time here (that footgun stays out of the hot path).
-    let total: f32 = probs.iter().sum();
-    let r = next_uniform(rng) * total;
+    // Final bit-pinned draw against the (un-renormalized) nucleus `probs`, scaled by their total:
+    // the shared CDF walk, which never renormalizes `probs` a second time.
+    let (j, r) = infr_core::sampling::draw(&probs, next_uniform(rng));
     // A draw of exactly 0 (one uniform in 2^24) lands on the first entry with any mass. The
     // sorted supports start with the most likely token, but the index-order one (`top_k` 0,
     // `top_p` 1) starts at the lowest id with nonzero mass — which can be a token whose mass only
@@ -1000,14 +968,7 @@ pub(crate) fn sample_logits(logits: &[f32], s: Sampler, rng: &mut u64) -> u32 {
     if r == 0.0 {
         return idx[argmax(&probs)] as u32;
     }
-    let mut acc = 0.0;
-    for (j, &p) in probs.iter().enumerate() {
-        acc += p;
-        if r <= acc {
-            return idx[j] as u32;
-        }
-    }
-    idx[idx.len() - 1] as u32
+    idx[j] as u32
 }
 
 /// Temperature + top-k + top-p (nucleus) truncated distribution over `logits`, returned as

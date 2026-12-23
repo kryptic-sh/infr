@@ -621,29 +621,22 @@ fn small_m_ffn(
         x,
         router_x,
         router,
-        gate_exps,
-        up_exps,
         down_exps,
         dst,
         down_scale,
         fused_gate_up,
         weight_before,
-        act,
-        swiglu_clamp,
         scale,
         norm_w,
         n_expert_groups,
         n_expert_groups_used,
         ep_band,
-        gdt,
-        udt,
         ddt,
         ne,
         n_expert,
         n_used,
         nff,
         rows,
-        stride,
         down_stride,
         ep_lo,
         n_expert_local,
@@ -762,106 +755,17 @@ fn small_m_ffn(
             ep_lo + n_expert_local as u32,
         );
     }
-    let n_act = n_slots * nff;
-    if let Some(gubuf) = &gubuf {
-        // Fused per-role expert GEMV: ONE dispatch over all rows' [ne, 2*nff] expert slices.
-        rec.linear_native_id_multi(
-            gdt,
-            r(*gate_exps)?,
-            ids.get(pool),
-            n_used,
-            stride,
-            xb,
-            false,
-            gubuf.get(pool),
-            ne,
-            2 * nff,
-            rows,
-        );
-        // llama4 weight-before-FFN: scale the fused gate|up GEMV output by the per-slot
-        // routing weight (`wts`, one weight per (token,slot) = one row of `gubuf`) BEFORE
-        // the activation — see `moe_weight_scale`'s doc. `moe_accumulate` below is told
-        // `prescaled` so it doesn't apply the weight a second time.
-        if *weight_before {
-            rec.moe_weight_scale(gubuf.get(pool), wts.get(pool), n_slots, 2 * nff);
-        }
-        match act {
-            Activation::Silu => {
-                rec.silu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, *swiglu_clamp)
-            }
-            Activation::Gelu => {
-                rec.gelu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, *swiglu_clamp)
-            }
-            Activation::Sigmoid => {
-                return Err(be(
-                    "vulkan adapter: fused_gate_up MoeFfn Sigmoid unsupported",
-                ))
-            }
-        }
-    } else {
-        // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
-        let (gbuf, ubuf) = (gbuf.as_ref().unwrap(), ubuf.as_ref().unwrap());
-        rec.linear_native_id_multi(
-            gdt,
-            r(*gate_exps)?,
-            ids.get(pool),
-            n_used,
-            stride,
-            xb,
-            false,
-            gbuf.get(pool),
-            ne,
-            nff,
-            rows,
-        );
-        rec.linear_native_id_multi(
-            udt,
-            r(*up_exps)?,
-            ids.get(pool),
-            n_used,
-            stride,
-            xb,
-            false,
-            ubuf.get(pool),
-            ne,
-            nff,
-            rows,
-        );
-        if *weight_before {
-            rec.moe_weight_scale(gbuf.get(pool), wts.get(pool), n_slots, nff);
-            rec.moe_weight_scale(ubuf.get(pool), wts.get(pool), n_slots, nff);
-        }
-        match act {
-            Activation::Silu => rec.silu_mul(
-                gbuf.get(pool),
-                ubuf.get(pool),
-                abuf.get(pool),
-                n_act,
-                *swiglu_clamp,
-            ),
-            Activation::Sigmoid => rec.mul_sigmoid(
-                gbuf.get(pool),
-                ubuf.get(pool),
-                abuf.get(pool),
-                n_act,
-                0,
-                0,
-                0,
-            ),
-            Activation::Gelu => rec.gelu_mul_off(
-                gbuf.get(pool),
-                ubuf.get(pool),
-                0,
-                0,
-                nff,
-                0,
-                nff,
-                0,
-                abuf.get(pool),
-                n_act,
-            ),
-        }
-    }
+    let pass = SmallGateUp {
+        xb,
+        n_slots,
+        ids: &ids,
+        wts: &wts,
+        gubuf: &gubuf,
+        gbuf: &gbuf,
+        ubuf: &ubuf,
+        abuf: &abuf,
+    };
+    small_m_gate_up(ffn, &pass, rec, pool)?;
     rec.op_part(Part::ExpertsDown);
     rec.linear_native_id_multi(
         ddt,
@@ -1277,5 +1181,156 @@ fn run_bucketed_experts(
         n_used,
         *weight_before,
     );
+    Ok(())
+}
+
+/// What the small-m expert gate/up GEMVs and their activation read and write.
+struct SmallGateUp<'s> {
+    xb: &'s dyn Buffer,
+    n_slots: usize,
+    ids: &'s SmB,
+    wts: &'s SmB,
+    gubuf: &'s Option<SmB>,
+    gbuf: &'s Option<SmB>,
+    ubuf: &'s Option<SmB>,
+    abuf: &'s SmB,
+}
+
+/// The id-indexed gate and up GEMVs of every (token, expert) pair, and the activation over them.
+fn small_m_gate_up(
+    ffn: &MoeFfnCx<'_, '_>,
+    pass: &SmallGateUp<'_>,
+    rec: &Recorder<'_>,
+    pool: &ScratchPool,
+) -> Result<()> {
+    let &MoeFfnCx {
+        scratch,
+        bindings,
+        aliases,
+        gate_exps,
+        up_exps,
+        weight_before,
+        act,
+        swiglu_clamp,
+        gdt,
+        udt,
+        ne,
+        n_used,
+        nff,
+        rows,
+        stride,
+        ..
+    } = ffn;
+    let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
+    let &SmallGateUp {
+        xb,
+        n_slots,
+        ids,
+        wts,
+        gubuf,
+        gbuf,
+        ubuf,
+        abuf,
+    } = pass;
+    let n_act = n_slots * nff;
+    if let Some(gubuf) = &gubuf {
+        // Fused per-role expert GEMV: ONE dispatch over all rows' [ne, 2*nff] expert slices.
+        rec.linear_native_id_multi(
+            gdt,
+            r(*gate_exps)?,
+            ids.get(pool),
+            n_used,
+            stride,
+            xb,
+            false,
+            gubuf.get(pool),
+            ne,
+            2 * nff,
+            rows,
+        );
+        // llama4 weight-before-FFN: scale the fused gate|up GEMV output by the per-slot
+        // routing weight (`wts`, one weight per (token,slot) = one row of `gubuf`) BEFORE
+        // the activation — see `moe_weight_scale`'s doc. `moe_accumulate` below is told
+        // `prescaled` so it doesn't apply the weight a second time.
+        if *weight_before {
+            rec.moe_weight_scale(gubuf.get(pool), wts.get(pool), n_slots, 2 * nff);
+        }
+        match act {
+            Activation::Silu => {
+                rec.silu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, *swiglu_clamp)
+            }
+            Activation::Gelu => {
+                rec.gelu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, *swiglu_clamp)
+            }
+            Activation::Sigmoid => {
+                return Err(be(
+                    "vulkan adapter: fused_gate_up MoeFfn Sigmoid unsupported",
+                ))
+            }
+        }
+    } else {
+        // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
+        let (gbuf, ubuf) = (gbuf.as_ref().unwrap(), ubuf.as_ref().unwrap());
+        rec.linear_native_id_multi(
+            gdt,
+            r(*gate_exps)?,
+            ids.get(pool),
+            n_used,
+            stride,
+            xb,
+            false,
+            gbuf.get(pool),
+            ne,
+            nff,
+            rows,
+        );
+        rec.linear_native_id_multi(
+            udt,
+            r(*up_exps)?,
+            ids.get(pool),
+            n_used,
+            stride,
+            xb,
+            false,
+            ubuf.get(pool),
+            ne,
+            nff,
+            rows,
+        );
+        if *weight_before {
+            rec.moe_weight_scale(gbuf.get(pool), wts.get(pool), n_slots, nff);
+            rec.moe_weight_scale(ubuf.get(pool), wts.get(pool), n_slots, nff);
+        }
+        match act {
+            Activation::Silu => rec.silu_mul(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                abuf.get(pool),
+                n_act,
+                *swiglu_clamp,
+            ),
+            Activation::Sigmoid => rec.mul_sigmoid(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                abuf.get(pool),
+                n_act,
+                0,
+                0,
+                0,
+            ),
+            Activation::Gelu => rec.gelu_mul_off(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                0,
+                0,
+                nff,
+                0,
+                nff,
+                0,
+                abuf.get(pool),
+                n_act,
+            ),
+        }
+    }
     Ok(())
 }

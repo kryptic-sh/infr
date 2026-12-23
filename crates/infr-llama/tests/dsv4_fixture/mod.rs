@@ -180,11 +180,36 @@ pub const SQRT_SOFTPLUS: u32 = 4;
 /// A sibling of `mla_model` rather than a parameterisation of it — see synthetic_deepseek2/main.rs's
 /// module doc.
 pub fn dsv4_model(d: &Dsv4Dims) -> SyntheticModel {
-    let arch = infr_llama::arch::DEEPSEEK4;
     assert!(
         (d.n_head * d.head_dim).is_multiple_of(d.o_group_count),
         "attention.output_group_count must divide n_head * key_length"
     );
+    let meta = dsv4_metadata(d);
+
+    let w = Fill::Rand(0.25);
+    let mut tensors = vec![
+        TensorSpec::new("token_embd.weight", vec![d.n_embd, d.vocab], w.clone()),
+        TensorSpec::new("output_norm.weight", vec![d.n_embd], Fill::Gain),
+        TensorSpec::new("output.weight", vec![d.n_embd, d.vocab], w.clone()),
+        // The hyper-connection HEAD: model-level, not per-layer (no `blk.` prefix), collapsing the
+        // `hc_mult` residual streams back to one vector before `output_norm`.
+        TensorSpec::new(
+            "output_hc_fn.weight",
+            vec![d.hc_dim(), d.hc_mult],
+            w.clone(),
+        ),
+        TensorSpec::new("output_hc_base.weight", vec![d.hc_mult], Fill::Rand(0.1)),
+        TensorSpec::new("output_hc_scale.weight", vec![1], Fill::Gain),
+    ];
+    for (l, &ratio) in d.compress_ratios.iter().enumerate() {
+        dsv4_layer_tensors(d, l, ratio, &mut tensors);
+    }
+    SyntheticModel { meta, tensors }
+}
+
+/// The metadata of [`dsv4_model`]: the keys `load_arch_hparams` reads and the tokenizer.
+fn dsv4_metadata(d: &Dsv4Dims) -> Vec<(String, Meta)> {
+    let arch = infr_llama::arch::DEEPSEEK4;
     let u = |k: &str, v: usize| (format!("{arch}.{k}"), Meta::U32(v as u32));
     let f = |k: &str, v: f32| (format!("{arch}.{k}"), Meta::F32(v));
     let mut meta = vec![
@@ -268,209 +293,196 @@ pub fn dsv4_model(d: &Dsv4Dims) -> SyntheticModel {
         ));
     }
     meta.sort_by(|a, b| a.0.cmp(&b.0));
+    meta
+}
 
+/// Layer `l`'s tensors of [`dsv4_model`], whose compression ratio is `ratio`.
+fn dsv4_layer_tensors(d: &Dsv4Dims, l: usize, ratio: usize, tensors: &mut Vec<TensorSpec>) {
     let w = Fill::Rand(0.25);
     let ix = &d.indexer;
-    let mut tensors = vec![
-        TensorSpec::new("token_embd.weight", vec![d.n_embd, d.vocab], w.clone()),
-        TensorSpec::new("output_norm.weight", vec![d.n_embd], Fill::Gain),
-        TensorSpec::new("output.weight", vec![d.n_embd, d.vocab], w.clone()),
-        // The hyper-connection HEAD: model-level, not per-layer (no `blk.` prefix), collapsing the
-        // `hc_mult` residual streams back to one vector before `output_norm`.
-        TensorSpec::new(
-            "output_hc_fn.weight",
-            vec![d.hc_dim(), d.hc_mult],
+    let p = |s: &str| format!("blk.{l}.{s}");
+    tensors.push(TensorSpec::new(
+        p("attn_norm.weight"),
+        vec![d.n_embd],
+        Fill::Gain,
+    ));
+    // Attention sinks: one learned logit per query head, added to every row's softmax.
+    tensors.push(TensorSpec::new(
+        p("attn_sinks.weight"),
+        vec![d.n_head],
+        Fill::Rand(0.1),
+    ));
+    // The Q-LoRA triple — the one piece of deepseek2's attention V4 keeps.
+    tensors.push(TensorSpec::new(
+        p("attn_q_a.weight"),
+        vec![d.n_embd, d.q_lora_rank],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_q_a_norm.weight"),
+        vec![d.q_lora_rank],
+        Fill::Gain,
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_q_b.weight"),
+        vec![d.q_lora_rank, d.n_head * d.head_dim],
+        w.clone(),
+    ));
+    // Single-head MQA KV: ONE key/value head for every query head.
+    tensors.push(TensorSpec::new(
+        p("attn_kv.weight"),
+        vec![d.n_embd, d.head_dim],
+        w.clone(),
+    ));
+    // `LLM_TENSOR_ATTN_KV_NORM`, which shares `blk.%d.attn_kv_a_norm` with deepseek2's
+    // `LLM_TENSOR_ATTN_KV_A_NORM` — two enum values, one on-disk name.
+    tensors.push(TensorSpec::new(
+        p("attn_kv_a_norm.weight"),
+        vec![d.head_dim],
+        Fill::Gain,
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_output_a.weight"),
+        vec![
+            d.n_head * d.head_dim / d.o_group_count,
+            d.o_lora_rank * d.o_group_count,
+        ],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("attn_output_b.weight"),
+        vec![d.o_group_count * d.o_lora_rank, d.n_embd],
+        w.clone(),
+    ));
+    for kind in ["attn", "ffn"] {
+        tensors.push(TensorSpec::new(
+            p(&format!("hc_{kind}_fn.weight")),
+            vec![d.hc_dim(), d.hc_mix_dim()],
             w.clone(),
-        ),
-        TensorSpec::new("output_hc_base.weight", vec![d.hc_mult], Fill::Rand(0.1)),
-        TensorSpec::new("output_hc_scale.weight", vec![1], Fill::Gain),
-    ];
-    for (l, &ratio) in d.compress_ratios.iter().enumerate() {
-        let p = |s: &str| format!("blk.{l}.{s}");
-        tensors.push(TensorSpec::new(
-            p("attn_norm.weight"),
-            vec![d.n_embd],
-            Fill::Gain,
         ));
-        // Attention sinks: one learned logit per query head, added to every row's softmax.
         tensors.push(TensorSpec::new(
-            p("attn_sinks.weight"),
-            vec![d.n_head],
+            p(&format!("hc_{kind}_base.weight")),
+            vec![d.hc_mix_dim()],
             Fill::Rand(0.1),
         ));
-        // The Q-LoRA triple — the one piece of deepseek2's attention V4 keeps.
         tensors.push(TensorSpec::new(
-            p("attn_q_a.weight"),
-            vec![d.n_embd, d.q_lora_rank],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("attn_q_a_norm.weight"),
-            vec![d.q_lora_rank],
+            p(&format!("hc_{kind}_scale.weight")),
+            vec![3],
             Fill::Gain,
         ));
+    }
+    if ratio != 0 {
+        let coff = Dsv4Dims::coff(ratio);
         tensors.push(TensorSpec::new(
-            p("attn_q_b.weight"),
-            vec![d.q_lora_rank, d.n_head * d.head_dim],
+            p("attn_compressor_kv.weight"),
+            vec![d.n_embd, coff * d.head_dim],
             w.clone(),
         ));
-        // Single-head MQA KV: ONE key/value head for every query head.
         tensors.push(TensorSpec::new(
-            p("attn_kv.weight"),
-            vec![d.n_embd, d.head_dim],
+            p("attn_compressor_gate.weight"),
+            vec![d.n_embd, coff * d.head_dim],
             w.clone(),
         ));
-        // `LLM_TENSOR_ATTN_KV_NORM`, which shares `blk.%d.attn_kv_a_norm` with deepseek2's
-        // `LLM_TENSOR_ATTN_KV_A_NORM` — two enum values, one on-disk name.
+        // The absolute position-in-block embedding: one row per position within a block, which
+        // is why `ratio` is a DIMENSION here and not just a switch.
         tensors.push(TensorSpec::new(
-            p("attn_kv_a_norm.weight"),
+            p("attn_compressor_ape.weight"),
+            vec![coff * d.head_dim, ratio],
+            w.clone(),
+        ));
+        tensors.push(TensorSpec::new(
+            p("attn_compressor_norm.weight"),
             vec![d.head_dim],
             Fill::Gain,
         ));
+    }
+    if ratio == 4 {
         tensors.push(TensorSpec::new(
-            p("attn_output_a.weight"),
-            vec![
-                d.n_head * d.head_dim / d.o_group_count,
-                d.o_lora_rank * d.o_group_count,
-            ],
+            p("indexer.proj.weight"),
+            vec![d.n_embd, ix.n_head],
             w.clone(),
         ));
         tensors.push(TensorSpec::new(
-            p("attn_output_b.weight"),
-            vec![d.o_group_count * d.o_lora_rank, d.n_embd],
+            p("indexer.attn_q_b.weight"),
+            vec![d.q_lora_rank, ix.n_head * ix.head_size],
             w.clone(),
         ));
-        for kind in ["attn", "ffn"] {
-            tensors.push(TensorSpec::new(
-                p(&format!("hc_{kind}_fn.weight")),
-                vec![d.hc_dim(), d.hc_mix_dim()],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p(&format!("hc_{kind}_base.weight")),
-                vec![d.hc_mix_dim()],
-                Fill::Rand(0.1),
-            ));
-            tensors.push(TensorSpec::new(
-                p(&format!("hc_{kind}_scale.weight")),
-                vec![3],
-                Fill::Gain,
-            ));
-        }
-        if ratio != 0 {
-            let coff = Dsv4Dims::coff(ratio);
-            tensors.push(TensorSpec::new(
-                p("attn_compressor_kv.weight"),
-                vec![d.n_embd, coff * d.head_dim],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("attn_compressor_gate.weight"),
-                vec![d.n_embd, coff * d.head_dim],
-                w.clone(),
-            ));
-            // The absolute position-in-block embedding: one row per position within a block, which
-            // is why `ratio` is a DIMENSION here and not just a switch.
-            tensors.push(TensorSpec::new(
-                p("attn_compressor_ape.weight"),
-                vec![coff * d.head_dim, ratio],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("attn_compressor_norm.weight"),
-                vec![d.head_dim],
-                Fill::Gain,
-            ));
-        }
-        if ratio == 4 {
-            tensors.push(TensorSpec::new(
-                p("indexer.proj.weight"),
-                vec![d.n_embd, ix.n_head],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer.attn_q_b.weight"),
-                vec![d.q_lora_rank, ix.n_head * ix.head_size],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer_compressor_kv.weight"),
-                vec![d.n_embd, 2 * ix.head_size],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer_compressor_gate.weight"),
-                vec![d.n_embd, 2 * ix.head_size],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer_compressor_ape.weight"),
-                vec![2 * ix.head_size, ratio],
-                w.clone(),
-            ));
-            tensors.push(TensorSpec::new(
-                p("indexer_compressor_norm.weight"),
-                vec![ix.head_size],
-                Fill::Gain,
-            ));
-        }
-        // Every layer has a router; the first `hash_layer_count` replace the router BIAS with a
-        // token-id → expert-id table.
         tensors.push(TensorSpec::new(
-            p("ffn_gate_inp.weight"),
-            vec![d.n_embd, d.n_expert],
+            p("indexer_compressor_kv.weight"),
+            vec![d.n_embd, 2 * ix.head_size],
             w.clone(),
         ));
-        if l < d.hash_layer_count {
-            // `[n_expert_used, n_vocab]` of PLAIN INTEGERS, i32 on disk — the real file's dtype
-            // (see [`Fill::ExpertIds`]), not the f32 every other tensor here uses.
-            tensors.push(TensorSpec::new(
-                p("ffn_gate_tid2eid.weight"),
-                vec![d.n_used, d.vocab],
-                Fill::ExpertIds(d.n_expert),
-            ));
-        } else {
-            tensors.push(TensorSpec::new(
-                p("exp_probs_b.bias"),
-                vec![d.n_expert],
-                Fill::Rand(0.5),
-            ));
-        }
         tensors.push(TensorSpec::new(
-            p("ffn_norm.weight"),
-            vec![d.n_embd],
+            p("indexer_compressor_gate.weight"),
+            vec![d.n_embd, 2 * ix.head_size],
+            w.clone(),
+        ));
+        tensors.push(TensorSpec::new(
+            p("indexer_compressor_ape.weight"),
+            vec![2 * ix.head_size, ratio],
+            w.clone(),
+        ));
+        tensors.push(TensorSpec::new(
+            p("indexer_compressor_norm.weight"),
+            vec![ix.head_size],
             Fill::Gain,
         ));
+    }
+    // Every layer has a router; the first `hash_layer_count` replace the router BIAS with a
+    // token-id → expert-id table.
+    tensors.push(TensorSpec::new(
+        p("ffn_gate_inp.weight"),
+        vec![d.n_embd, d.n_expert],
+        w.clone(),
+    ));
+    if l < d.hash_layer_count {
+        // `[n_expert_used, n_vocab]` of PLAIN INTEGERS, i32 on disk — the real file's dtype
+        // (see [`Fill::ExpertIds`]), not the f32 every other tensor here uses.
         tensors.push(TensorSpec::new(
-            p("ffn_gate_exps.weight"),
-            vec![d.n_embd, d.n_ff_exp, d.n_expert],
-            w.clone(),
+            p("ffn_gate_tid2eid.weight"),
+            vec![d.n_used, d.vocab],
+            Fill::ExpertIds(d.n_expert),
         ));
+    } else {
         tensors.push(TensorSpec::new(
-            p("ffn_up_exps.weight"),
-            vec![d.n_embd, d.n_ff_exp, d.n_expert],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_down_exps.weight"),
-            vec![d.n_ff_exp, d.n_embd, d.n_expert],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_gate_shexp.weight"),
-            vec![d.n_embd, d.shexp_ff()],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_up_shexp.weight"),
-            vec![d.n_embd, d.shexp_ff()],
-            w.clone(),
-        ));
-        tensors.push(TensorSpec::new(
-            p("ffn_down_shexp.weight"),
-            vec![d.shexp_ff(), d.n_embd],
-            w.clone(),
+            p("exp_probs_b.bias"),
+            vec![d.n_expert],
+            Fill::Rand(0.5),
         ));
     }
-    SyntheticModel { meta, tensors }
+    tensors.push(TensorSpec::new(
+        p("ffn_norm.weight"),
+        vec![d.n_embd],
+        Fill::Gain,
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_gate_exps.weight"),
+        vec![d.n_embd, d.n_ff_exp, d.n_expert],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_up_exps.weight"),
+        vec![d.n_embd, d.n_ff_exp, d.n_expert],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_down_exps.weight"),
+        vec![d.n_ff_exp, d.n_embd, d.n_expert],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_gate_shexp.weight"),
+        vec![d.n_embd, d.shexp_ff()],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_up_shexp.weight"),
+        vec![d.n_embd, d.shexp_ff()],
+        w.clone(),
+    ));
+    tensors.push(TensorSpec::new(
+        p("ffn_down_shexp.weight"),
+        vec![d.shexp_ff(), d.n_embd],
+        w.clone(),
+    ));
 }

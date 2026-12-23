@@ -555,7 +555,7 @@ mod tests {
         got.iter()
             .zip(want)
             .map(|(g, w)| (f64::from(*g) - f64::from(*w)).abs())
-            .fold(0.0, f64::max)
+            .fold(0.0, infr_testkit::nan_max64)
             / rms
     }
 

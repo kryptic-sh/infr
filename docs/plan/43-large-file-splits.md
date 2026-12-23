@@ -1,10 +1,10 @@
 # 43 — Large files into modules
 
 **Status:** planned 2026-12-21 on the owner's request (seams that are fine but
-sit in files that should be broken up); what is left is below. The standing rule
-is `AGENTS.md`'s "File size"; this plan is the work for the files already past
-its limits. The owner put this work, with the accuracy and performance work,
-ahead of new model support (2026-12-21).
+sit in files that should be broken up); every split is in, and the plan is to be
+closed. The standing rule is `AGENTS.md`'s "File size"; this plan is the work
+for the files already past its limits. The owner put this work, with the
+accuracy and performance work, ahead of new model support (2026-12-21).
 
 ## Why
 
@@ -100,21 +100,9 @@ Then:
   file frozen. Plans with open work in these files: 23 (S10), 39 (Metal
   `exec.rs`) and 41 (from S0a). The orchestrator checks each before a slice.
 
-## Slices, in build order
+## Slices
 
-### Left by the earlier splits
-
-Not scheduled.
-
-- `generate_dense_backend_bound` (`infr-llama/src/seam/runner.rs`) and `drive`
-  (`seam/runner/decode.rs`) are still long functions. What is left in them is
-  settling what the call runs with, and ordered set-up and teardown; no seam is
-  chosen yet.
-
-## Build order
-
-What is above. This plan is cleanup, behind the accuracy and speed work (owner,
-2026-12-22).
+None is left: every split and cut is in.
 
 ## Left as they are
 
@@ -123,6 +111,9 @@ By decision, with the reason:
 - `infr-core/src/iquant_grids.rs`: lookup tables from llama.cpp.
 - `infr-core/src/graph/op.rs`: above the split threshold on purpose. `Op` is one
   enum with its `kind` and `io`, and stays whole.
+- `generate_dense_backend_bound` (`infr-llama/src/seam/runner.rs`) and `drive`
+  (`seam/runner/decode.rs`): the ordered steps of one call; their doc comments
+  give the reasons.
 - `infr-llama/src/tolerance/known_defects/defects.rs` and
   `infr-vulkan/src/precision_table.rs`: declarative tables.
 - `infr-vulkan/shaders/native_decode.glsl`: one block per format, and a build

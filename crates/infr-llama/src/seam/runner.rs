@@ -329,6 +329,10 @@ impl<T> Drop for GatedPlan<'_, T> {
 
 /// The dense forward. [`ForwardJob`] names what it is asked for beyond the prompt, `prebound` among
 /// it: what an earlier call on this same `be` bound (see [`super::weights::BoundWeights`]).
+///
+/// Left whole: it is the list of the call's steps, each settling values the later ones read, and
+/// the slot it borrows apart is held until the last of them, so a part taken out would need most
+/// of those values as arguments.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_backend_bound(
@@ -338,7 +342,7 @@ pub(crate) fn generate_dense_backend_bound(
     cfg: &Config,
     // The ENGINE configuration this whole forward reads its knobs from — `kv.*`, `spec.*`,
     // `sampling.*`, `device.ubatch*`, `kernels.{qkv_fuse,gated_rmsnorm}` and the `prof.*`
-    // diagnostics. BORROWED for the call (R6): every value it feeds is hoisted into a local
+    // diagnostics. BORROWED for the call: every value it feeds is hoisted into a local
     // ABOVE the decode loop, so a token costs no field walk and certainly no clone.
     ec: &EngineConfig,
     token_embd: TokenEmbd<'_>,
@@ -535,8 +539,8 @@ pub(crate) fn generate_dense_backend_bound(
         // The chunk height this slot's rings were sized with — the one source the cache
         // declarations, the rewind guard and fork/seed all read.
         ubatch: ring_ubatch,
-        // Plan 14 Q's safe-point promotion state: read at the end of the call, beside the
-        // activation-reserve check below.
+        // The safe-point MoE promotion state: read at the end of the call, in `drive`
+        // (`decode.rs`), beside the activation-reserve check.
         moe_promotion,
     } = state.as_mut().expect("seam state just initialized");
     let ring_ubatch = *ring_ubatch;
@@ -568,7 +572,7 @@ pub(crate) fn generate_dense_backend_bound(
         cold_reclamped,
         denoise_req.is_some(),
     )?;
-    // Phase-2 DiffusionGemma denoise: capture the prompt length BEFORE the ordinary prefix-diff
+    // DiffusionGemma denoise: capture the prompt length BEFORE the ordinary prefix-diff
     // logic below runs (a denoise call's `prompt`/`max_new` are empty/0 — see `DenoiseReq`'s
     // caller — so `start`/`cached` are left untouched: the denoise guards in `session_start` and
     // `settle_start` make both a no-op). `P` for the denoise graph is this, NOT `start`.
@@ -642,7 +646,7 @@ pub(crate) fn generate_dense_backend_bound(
         sampler,
     };
 
-    // ── Phase-2 DiffusionGemma canvas denoise (see `DenoiseReq`'s doc) ───────────────────────
+    // ── DiffusionGemma canvas denoise (see `DenoiseReq`'s doc) ───────────────────────────────
     // ONE forward over the C canvas rows, reusing the session's already-prefilled prompt KV
     // (rows 0..P, P = `denoise_p`). Mirrors the VERIFY early-return below (batched multi-row
     // forward, LM head on every row) but with the canvas embedding/mask/decoder-scalar wiring.

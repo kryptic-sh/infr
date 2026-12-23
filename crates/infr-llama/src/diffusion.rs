@@ -324,7 +324,7 @@ fn denoise_block(
                 // Presence-only marker for the NEXT call's `sc_on` gate (`Some` = "not the first
                 // step") — the Vulkan `dyn_sc` path this outcome only ever occurs on never reads
                 // the VALUES (the previous step's raw logits are already GPU-resident in
-                // `sc_ping` — see `seam/runner/denoise.rs`'s `use_ping`/`dyn_sc` docs), so an empty
+                // `sc_ping` — see `ScMode::Ping` in `seam/runner/denoise.rs`), so an empty
                 // placeholder is correct, not just convenient.
                 sc_buffer = Some(Vec::new());
             }

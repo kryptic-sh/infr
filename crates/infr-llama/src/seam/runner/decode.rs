@@ -146,6 +146,10 @@ struct DecodeState<'a> {
 }
 
 /// Prefill what the slot does not hold yet, then decode.
+///
+/// Left whole: it unpacks the call and runs the steps in order, and it owns the step buffers and
+/// the replay plan, whose drop order is part of its job: the plan is dropped first, under the step
+/// gate, and the buffers it binds after it (freeing a plain buffer needs no gate).
 pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, GenStats)> {
     let Drive {
         be,
@@ -213,7 +217,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // `prof.stages` (INFR_PROF_STAGES): split decode per-token wall time into host setup (build
     // graph + compile + bind) vs execute (record + submit + GPU + wait) to guide the
     // record-once-replay decision. Hoisted here, ABOVE the loop — the old read was a `getenv` on
-    // EVERY decode step (R6).
+    // EVERY decode step.
     let prof_dec = ec.prof.stages;
 
     let decode_start = batched_prefill(PrefillCtx {
@@ -373,9 +377,8 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // caught this (UNASSIGNED-Threading-MultipleThreads-Write on VkQueue) even though every
     // *stepping* call site was already gated: the leak was in the destructor, not the hot loop.
     //
-    // So take one last turn and drop it deliberately. (The prefill chunk plans are declared INSIDE
-    // their gated scope, so they already drop before that scope's baton is released — drop order is
-    // reverse-declaration and `_gp` is declared first.)
+    // So take one last turn and drop it deliberately. (The prefill chunk plans are locals of
+    // `dispatch`, so they drop when it returns, while its caller still holds `_gp`.)
     #[cfg(feature = "mutations")]
     plant_negated_row(&cx, ro.is_some(), st.last_written, v_fmt)?;
     // `GatedPlan::drop` acquires the `StepGate` baton before releasing the inner plan, so this
@@ -392,10 +395,10 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // the old `prompt ++ out[..out.len()-1]` was already correct this is byte-identical to it.
     *cached = resident_after_gen(&st.cur, st.last_written);
     check_act_reserve(&cx, &caps, max_ctx, e2b);
-    // Plan 14 Q's safe point: every forward of this call has drained (the replay tape was dropped
-    // under a gate above), so a paged MoE expert layer may be promoted into VRAM before the next
-    // call. The policy itself decides — room freed since load, confirmed by a second reading,
-    // never during a forward — and takes the request's step gate around the promotion.
+    // The promotion's safe point: every forward of this call has drained (the replay tape was
+    // dropped under a gate above), so a paged MoE expert layer may be promoted into VRAM before
+    // the next call. The policy itself decides — room freed since load, confirmed by a second
+    // reading, never during a forward — and takes the request's step gate around the promotion.
     crate::seam::promote_moe_expert_layer(be, moe_promotion, req);
     let stats = GenStats {
         // The tokens actually PREFILLED this call (the un-cached suffix) — the TTFT-honest count.

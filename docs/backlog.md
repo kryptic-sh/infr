@@ -1157,12 +1157,13 @@ LM head stays a dense F16 weight. The measured dispatch cost, the VRAM fit, the
 - **The `W_hat` scratch is allocated at the first compile of a multi-row graph,
   not at load.** `adapter::compile` provisions it
   (`VulkanBackend::provision_exl3_scratch`), and the runner compiles each
-  prefill chunk's graph (`pf_plan = be.compile(&pf_g)` in the chunk loop of
-  `seam/runner/prefill.rs`), so an allocation failure is an error before any
-  recording, but after the model has loaded. The fit already prices the scratch,
-  so it is not expected to fail; allocating it at load needs a backend hook the
-  runner calls after placement, which does not exist. It is freed when the
-  backend drops and never shrinks while the model lives.
+  prefill chunk's graph (`pf_plan = be.compile(&pf_g)` in `dispatch` of
+  `seam/runner/prefill.rs`, called from the chunk loop), so an allocation
+  failure is an error before any recording, but after the model has loaded. The
+  fit already prices the scratch, so it is not expected to fail; allocating it
+  at load needs a backend hook the runner calls after placement, which does not
+  exist. It is freed when the backend drops and never shrinks while the model
+  lives.
 - **Padded widths on the GPU.** Refused (`seam::exl3::refuse_padded`), though
   the dense path could slice them. The native path needs a zero pad of the
   activations before the left rotation and a slice after the right one. No real

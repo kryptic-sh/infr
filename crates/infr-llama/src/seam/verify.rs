@@ -8,7 +8,10 @@ use super::*;
 /// commits the accepted prefix and the next call's prefix diff overwrites whatever was
 /// speculatively written past it.
 #[cfg(target_os = "macos")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn verify_dense_metal2(
     mtl: &infr_metal::MetalBackend,

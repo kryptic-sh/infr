@@ -130,6 +130,10 @@ impl Rotations {
     /// on the trellis (the product `x_rot · W_hat`), `Hadamard(inverse, svh / HADAMARD_BLOCK)`.
     /// The butterflies are unnormalized, so the two `1 / sqrt(HADAMARD_BLOCK)` of the two `H`
     /// are the `1 / HADAMARD_BLOCK` in the second sign vector.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a graph handle or an op constant of one emit step"
+    )]
     pub fn linear(
         &self,
         g: &mut Graph,

@@ -53,6 +53,10 @@ impl MoeBinder<'_> {
     }
 
     /// Register a streamed group with the dense session and bind its placeholder.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate fact of the weight group being bound"
+    )]
     fn bind_streamed(
         &self,
         pool: usize,

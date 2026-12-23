@@ -706,6 +706,10 @@ pub(crate) fn kv_recurrent_alloc_bytes(cfg: &Config, l: usize) -> Option<(usize,
 /// A recurrent layer (qwen35 DeltaNet, LFM short convolution) holds its fixed-size f32 state there
 /// instead ([`Config::recurrent_state_elems`], not `want_ctx`-scaled); an attention layer holds
 /// `kv_rows_at` rows of its own per-side width.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn kv_layer_alloc_bytes(
     cfg: &Config,
     l: usize,
@@ -859,7 +863,10 @@ fn kv_guarded_bytes(
 /// activation reserve. If they sum past `room`, the first buffer that crosses it is refused, and
 /// the room only shrinks as the earlier ones land. Without this an oversized explicit window failed
 /// on a misleading streaming-floor error or on one layer's buffer with the guard's generic message.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent input of the refusal and its message"
+)]
 pub(crate) fn refuse_unallocatable_kv(
     ec: &EngineConfig,
     spill: bool,

@@ -246,6 +246,10 @@ fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
 /// verify_ids / logits_out / h_out / denoise_req / req) all unused. The shared tail of the
 /// multi-GPU `generate_*` wrappers, run inside [`backend_chunk_scope`] so the prefill chunk is
 /// sized for `be`'s devices.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
 pub(super) fn run_dense_oneshot(
     be: &dyn Backend,
     bind: &BindWeight<'_>,

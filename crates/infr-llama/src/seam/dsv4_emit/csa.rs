@@ -69,7 +69,10 @@ impl Dsv4Tier {
     /// ring). Returns `None` while no block is visible to any row: the reference's all-masked
     /// compressed half adds nothing, and the indexer and mask ops refuse zero keys
     /// (`docs/models/deepseek-v4-oracle.md` "Before the first block").
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a graph handle or an op constant of one emit step"
+    )]
     pub(super) fn emit_csa(
         &self,
         g: &mut Graph,

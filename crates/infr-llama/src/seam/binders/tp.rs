@@ -200,6 +200,10 @@ fn tensor_parallel_binder<'a>(
 /// computes its shard and the partials are all-reduced (P2P dma-buf) per attention + per FFN. The
 /// output equals the single-device forward to reduction-order tolerance. Dense attention models only.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
 pub(crate) fn generate_dense_vulkan_tp(
     devices: &[usize],
     g: &Gguf,

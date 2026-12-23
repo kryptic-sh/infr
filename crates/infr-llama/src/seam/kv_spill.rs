@@ -104,7 +104,10 @@ pub(crate) struct KvSplit {
 /// at its cold init, when the run's activations may hold part of that room: a snapshot this prices
 /// in device memory can land in system RAM, never the other way (the reserve it must leave is the
 /// same either way).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn kv_spill_split(
     cfg: &Config,
     ctx: usize,
@@ -199,7 +202,10 @@ pub(crate) fn spill_room_held(
 /// stream ([`kv_spill_reserve`] at `streamed`), exactly as the post-load re-clamp prices it
 /// (`Backend::dense_paged`). The split the pre-load `kv.overflow` check
 /// (`SeamModel::refuse_unhostable_ctx`) hands the host check.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn spill_split_held(
     cfg: &Config,
     ec: &EngineConfig,

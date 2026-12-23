@@ -139,7 +139,10 @@ impl Dsv4Rope {
     /// tails are gathered into `pack` (`[tokens * heads, rope_dim]`), rotated and written back,
     /// one `CopyStrided` each way. `backward` is `ggml_rope_ext_back`, the de-rope of the attention
     /// output.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a graph handle or an op constant of one emit step"
+    )]
     pub(super) fn tail(
         &self,
         g: &mut Graph,
@@ -227,7 +230,10 @@ impl Dsv4Tiers {
     /// The tiers `layers` need for a graph over positions `start_pos..start_pos + tokens` of one
     /// sequence, against the buffers a `max_ctx`-token session allocated with raw cache format
     /// `k_fmt`. The per-step inputs are declared in `g` and their values pushed onto `step_i32`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a graph handle or an op constant of one emit step"
+    )]
     pub(super) fn new(
         g: &mut Graph,
         c: &Config,
@@ -255,7 +261,10 @@ impl Dsv4Tiers {
     /// Emit compressed layer `w`'s half: its compressors, and on a CSA layer the indexer. Returns
     /// the segment the layer's attention reads, or `None` while no block is visible to any row.
     /// `bufs` are the layer's compressed-tier Inputs, in `crate::seam::dsv4_comp_bufs` order.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a graph handle or an op constant of one emit step"
+    )]
     pub(super) fn emit(
         &self,
         g: &mut Graph,
@@ -481,7 +490,10 @@ impl Dsv4Tier {
     /// `None` while no block is visible to any row (an all-masked segment adds nothing;
     /// `docs/models/deepseek-v4-oracle.md` "Before the first block"). `bufs` are the layer's
     /// compressed-tier Inputs (cache, ring kv, ring score).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a graph handle or an op constant of one emit step"
+    )]
     pub(super) fn emit_hca(
         &self,
         g: &mut Graph,
@@ -515,7 +527,10 @@ impl Dsv4Tier {
     /// Every op lands before the caller's `Op::Attention` (and, on CSA, the indexer), so a token
     /// that completes a block sees it (commit before attention), and the ring is written only
     /// after the commit has read it (persist after compress), as in `build_attention_impl`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a graph handle or an op constant of one emit step"
+    )]
     fn compress(
         &self,
         g: &mut Graph,

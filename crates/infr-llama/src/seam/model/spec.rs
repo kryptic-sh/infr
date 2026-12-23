@@ -23,7 +23,10 @@ impl SeamModel {
     /// chunked prefill, between draft/verify rounds, and after each emitted token) and its
     /// tail-flush preference ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)).
     #[cfg(target_os = "macos")]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
     pub fn generate_metal_spec(
         &self,
         session: &mut DenseMetalSession,

@@ -120,7 +120,10 @@ impl SeamModel {
     /// [`crate::seam::ForcedLogits::routing`], the reference's) instead of its own router's, so
     /// two backends cannot part ways at a router near tie. The run's own selections come back in
     /// its `routing` either way. `None` for a dense model, and for the run that sets the routing.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
     pub fn forced_logits(
         &self,
         on: crate::seam::ForcedOn,
@@ -168,7 +171,10 @@ impl SeamModel {
     /// the graphs are built to `shape`, the GPU run's ([`crate::seam::ForcedLogits::shape`]),
     /// so that the ops `emulation` was made from are the ops this run computes. A graph, op or
     /// part of an op `emulation` does not file is an error when it executes.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
     pub fn forced_logits_emulated(
         &self,
         emulation: std::sync::Arc<infr_cpu::emulation::Emulation>,

@@ -26,6 +26,10 @@ pub(crate) fn placement_ring(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fm
 /// pair: weights + the exact KV allocation ([`kv_bytes_estimate_fmt`]) + the activation reserve
 /// ([`dense_act_reserve_at`]). The arithmetic both the fit math and the placement sweep compare
 /// against the ceiling, in one place so the two cannot price a session differently.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn dense_resident_need(
     cfg: &Config,
     weights: u64,
@@ -50,6 +54,10 @@ pub(crate) fn dense_resident_need(
 /// reaches into it, so a residency decision taken against the raw figure can declare a model
 /// resident while planning bytes the allocator will never hand out — and then fail on an
 /// activation alloc mid-prefill.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn dense_placement_fits(
     cfg: &Config,
     ec: &EngineConfig,
@@ -91,6 +99,10 @@ pub(crate) fn dense_resident_fits(
 /// The TALLEST [`ubatch_candidates`] rung at which this dense session fits resident, or `None` when
 /// none of them does (the caller streams). The rung the placement sweep settles on — and the same
 /// walk [`kv_fit_ctx_for`] makes when it decides a context fits.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn dense_resident_rung(
     cfg: &Config,
     ec: &EngineConfig,
@@ -122,6 +134,10 @@ pub(crate) fn dense_resident_rung(
 /// ([`with_preload_weight_overhead`] of [`weight_arena_floor`]), not its raw footprint: the arena
 /// pads each upload unit to its alignment and its block minimum, and first-fit tails plus driver
 /// overhead sit past that floor.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn dense_stream_budget_at(
     cfg: &Config,
     ec: &EngineConfig,
@@ -213,6 +229,10 @@ pub(crate) fn dense_stream_fit_ctx(
 /// the fit ([`dense_stream_fit_ctx`]) and placement's streaming budget ([`dense_stream_budget_at`])
 /// both price: the KV cache, the chunk's activation reserve and the layer-major prefill's residual
 /// stream, against the allocator's ceiling net of `held`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 fn dense_stream_fits_at(
     cfg: &Config,
     ec: &EngineConfig,
@@ -235,6 +255,10 @@ fn dense_stream_fits_at(
 /// pins it for the window the session serves: this one when the fit IS the served window, and the
 /// taller one `want` admits when the fit holds a larger window whole. `None` when `ctx` fits at no
 /// rung (the refused fit of `0`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn dense_stream_fit_rung(
     cfg: &Config,
     ec: &EngineConfig,
@@ -262,7 +286,10 @@ pub(crate) fn dense_stream_fit_rung(
 /// Nothing is pinned when the fit cannot serve at all: the boundary is `post_load_ctx`'s own
 /// `want.min(MIN_SESSION_CTX)`, so a model whose trained window is itself below the minimum still
 /// pins the rung it serves. The spill rung repins to its own chunk at placement.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn pin_streamed_fit_rung(
     cfg: &Config,
     ec: &EngineConfig,

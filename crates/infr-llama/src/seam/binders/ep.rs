@@ -144,7 +144,10 @@ pub(crate) fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> 
 /// combines the partial expert outputs. The output equals the single-device MoE to reduction-order
 /// tolerance (token-identical greedy). qwen3moe (split gate/up, softmax, no shared expert) in v1.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
 pub(crate) fn generate_moe_vulkan_ep(
     devices: &[usize],
     g: &Gguf,

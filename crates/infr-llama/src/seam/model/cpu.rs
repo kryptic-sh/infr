@@ -124,7 +124,11 @@ impl SeamModel {
     /// the number of untimed depth fills executed, with `force_refill` to compare truncate-to-depth
     /// against resetting and refilling `depth` on every rep.
     #[cfg(test)]
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::type_complexity,
+        reason = "the arguments are the bench shape, and the per-rep tuple has no other user"
+    )]
     pub(crate) fn bench_cpu_reps_traced(
         &self,
         workload: &BenchWorkload,
@@ -138,7 +142,11 @@ impl SeamModel {
         self.bench_cpu_reps_inner(workload, n_prompt, n_gen, depth, pg, reps, force_refill)
     }
 
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::type_complexity,
+        reason = "the arguments are the bench shape, and the per-rep tuple has no other user"
+    )]
     fn bench_cpu_reps_inner(
         &self,
         workload: &BenchWorkload,

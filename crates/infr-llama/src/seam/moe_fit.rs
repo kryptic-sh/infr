@@ -73,6 +73,10 @@ pub(crate) fn moe_kv_and_act_at(
 /// whose activation reserve grows with the context (score tiles, at a head dim other than 128 or
 /// with SWA) can keep its experts resident at a shorter chunk where the default chunk would page
 /// them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub(crate) fn moe_resident_rung(
     cfg: &Config,
     ec: &EngineConfig,

@@ -56,6 +56,10 @@ fn pipeline_binder<'a>(
 /// paged + streamed weight tiers are rejected with a clear message (they need per-layer placement
 /// work beyond this slice). Runs one-shot (a single conversation, no slot pool).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
 pub(crate) fn generate_dense_vulkan_pipeline(
     devices: &[usize],
     g: &Gguf,

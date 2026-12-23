@@ -132,7 +132,10 @@ pub struct GraphShape {
 /// and with `route` every such layer runs on that selection instead of its own, at every position
 /// (`Op::MoeFfn::expert_ids`): the run is then forced along a reference's routing as well as its
 /// tokens. The selection it reads back is its own either way.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
 pub(crate) fn forced_run(
     be: &dyn Backend,
     bind_weight: &BindWeight,
@@ -306,7 +309,10 @@ pub(crate) fn forced_run(
 /// reports the GPU run's `combined_gu` and `gated_rmsnorm` and runs at its prefill chunk height
 /// ([`GraphShape`]), so the runner builds that run's graphs. What holds it to them is the emulation
 /// itself: a graph whose id or ops the GPU run's report does not hold is refused when it executes.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
 pub(crate) fn forced_run_cpu(
     reference: bool,
     emulated: Option<(std::sync::Arc<infr_cpu::emulation::Emulation>, GraphShape)>,
@@ -385,7 +391,10 @@ impl std::fmt::Display for EmulationRefused {
 impl std::error::Error for EmulationRefused {}
 
 /// [`forced_run`] on a fresh Vulkan backend for `ec`'s device.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
 pub(crate) fn forced_run_vulkan(
     g: &Gguf,
     cfg: &Config,
@@ -440,7 +449,6 @@ pub fn forced_want_ctx(prompt_len: usize, n_steps: usize) -> usize {
 /// against the room the uploaded weights leave (`reclamp_ctx_to_live_room`) before the prompt is
 /// read, so this is the context the real run would get, learned for the cost of a model load: a
 /// caller sees that a run would not fit before it spends anything on that run's reference.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn forced_ctx_vulkan(
     g: &Gguf,
     cfg: &Config,

@@ -183,7 +183,10 @@ pub(crate) fn router_selected_layers(c: &Config) -> Vec<usize> {
 /// (`Op::MoeRoute`, on the operands the layer's `Op::MoeFfn` routes with) and, when the run is
 /// forced along a reference's routing, declare the input that op takes its selection from
 /// instead. Returns that input.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a graph handle or an op constant of one emit step"
+)]
 pub(super) fn emit_route(
     g: &mut Graph,
     ask: RouteAsk,

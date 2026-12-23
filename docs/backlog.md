@@ -630,7 +630,7 @@ them.
   prefill chunks at `kv_len` of 4096 or more, the last 65 or so tokens of the
   4161-token prompt. The same holds for `gpu-kv-q8-float`: for any multi-row
   chunk the q8 cache is dequantized to f16 (`deq_k` and `k_q8_eff` in
-  `adapter/lower/attention.rs`, where the effective q8 flags are false by
+  `adapter/lower/attention/route.rs`, where the effective q8 flags are false by
   construction), so its prefill reaches the mrows tier exactly like the other
   runs. Decode, at 1 row, never takes the tier on either arm, so the decode
   differences can only come through the prefill history, unless a run differs
@@ -952,7 +952,7 @@ model"), measured there at about 3× slower than f16 at d4096.
 Vulkan uses the same prepass model, so most of this is not a Metal-only gap:
 turbo2/3/4 expand through `dequant_turbo_f16.comp`, and Q4_1/Q5_0/Q5_1 take
 `dequant_kv_f16` for token decode as well
-(`crates/infr-vulkan/src/adapter/lower/attention.rs`, the attention KV
+(`crates/infr-vulkan/src/adapter/lower/attention/record.rs`, the attention KV
 expansion, `rec.dequant_kv_f16`). The one difference is in PREFILL: Vulkan's
 coopmat flash prefill decodes Q4_0/Q4_1/Q5_0/Q5_1 in-kernel when the flash
 geometry holds, K and V share the format and `attn_flash.dequant` is on
@@ -1674,11 +1674,12 @@ changing; not done, because it flips a recorded decision.
 
 A prefill chunk on the split-K tier (a ring past its wrap, or a short cache)
 pools `split_pacc` as `rows * nh * n_chunks * hd * 4` bytes in
-`adapter/lower/attention.rs`, with the fixed 512-key chunk for 64 or more rows.
-For a 1024-row chunk at 16 heads and head dim 256 that passes a 4 GiB binding
-range at 131,072 keys (256 chunks). The failure is an allocation error, read
-from the code and not run: `pooled` calls `alloc_uninit`, whose `make_alloc`
-runs `check_bindable_size` for activation buffers and returns an `Err` naming
+`adapter/lower/attention/record.rs`, with the fixed 512-key chunk
+(`adapter/lower/attention/route.rs`) for 64 or more rows. For a 1024-row chunk
+at 16 heads and head dim 256 that passes a 4 GiB binding range at 131,072 keys
+(256 chunks). The failure is an allocation error, read from the code and not
+run: `pooled` calls `alloc_uninit`, whose `make_alloc` runs
+`check_bindable_size` for activation buffers and returns an `Err` naming
 `maxStorageBufferRange`, host-side before any dispatch is recorded, so not a
 device loss. Options: split the chunk's rows across several split-K dispatches
 so each partials buffer fits, or bound the prefill microbatch by depth where the
@@ -1883,8 +1884,8 @@ The flash prefill kernels (`attn_flash`, `attn_flash_partial`,
 `attn_flash_warp`, `attn_flash_own`, `attn_flash_sg`, `attn_flash_cm2`) take the
 score scale as a push constant (`0.0` = their own `1/√hd`), so a YaRN file's
 `gain/√hd` takes the flash route (`flash_geom` in
-`crates/infr-vulkan/src/adapter/lower/attention.rs` no longer tests the scale).
-Left:
+`crates/infr-vulkan/src/adapter/lower/attention/route.rs` no longer tests the
+scale). Left:
 
 - **`attn_flash_cm2` ran on no device here.** It reads the scale like the other
   builds, but needs `VK_NV_cooperative_matrix2`, which neither RADV GPU has, so
@@ -5014,15 +5015,16 @@ gate run prefills at one split, and the split-K partials and their
 and beyond, are held only by op tests (the CPU check at a forced four splits,
 and `attn_flash_warp_bm32_matches_bm64_bitwise` against the other tile).
 
-Read from `adapter/lower/attention.rs` (`flash_geom`), a prefill chunk takes the
-flash tier at 64 or more rows with hd 128, a causal mask, the standard scale,
-f16 coopmat and a cache that covers the 64-key padded read. ERNIE-4.5-0.3B and
-Qwen3-0.6B have hd 128 (their GGUF `attention.key_length`), so their long prompt
-(182 to 185 tokens) on the `gpu` and `gpu-float*` configurations (one default
-chunk) should take `attn_flash_warp`, or `attn_flash_warp_bm32` where a row
-forces it, as `docs/testing/gpu-tolerance.md` says. `gpu-ub32` (32-row chunks
-under 8192 keys) does not. The kernel lists printed by the 2026-11-30 run on the
-RX 9060 XT under RADV (`gpu_seam_tolerance_float_runs_build_no_int8_kernel`,
+Read from `adapter/lower/attention/route.rs` (`flash_geom`), a prefill chunk
+takes the flash tier at 64 or more rows with hd 128, a causal mask, the standard
+scale, f16 coopmat and a cache that covers the 64-key padded read.
+ERNIE-4.5-0.3B and Qwen3-0.6B have hd 128 (their GGUF `attention.key_length`),
+so their long prompt (182 to 185 tokens) on the `gpu` and `gpu-float*`
+configurations (one default chunk) should take `attn_flash_warp`, or
+`attn_flash_warp_bm32` where a row forces it, as `docs/testing/gpu-tolerance.md`
+says. `gpu-ub32` (32-row chunks under 8192 keys) does not. The kernel lists
+printed by the 2026-11-30 run on the RX 9060 XT under RADV
+(`gpu_seam_tolerance_float_runs_build_no_int8_kernel`,
 `..._moe_decode_float_reaches_moe_models_only`,
 `..._nocoopmat_runs_build_no_coopmat_gemm`) show no `attn_flash*`, but each of
 those tests runs prompt 1 (36 tokens) for 4 steps, below the 64-row floor, so
@@ -5099,23 +5101,23 @@ costs in accuracy: B-DEEP-TOLERANCE-GAPS has the distances that grow with depth
 (the AMD Windows driver's `tanh`, not attention).
 
 1. **A quantized KV cache is dequantized in full on every chunk, in every layer
-   (read, certain).** In `attention` (`adapter/lower/attention.rs`), a Q8_0 side
-   takes the f16 prepass whenever `rows > 1` (`deq_k`/`deq_v`), and the scratch
-   (`kvdeq_k`/`kvdeq_v`, `deq_rows`) covers the whole cached prefix up to
-   `kv_len`. Other quant formats do the same unless the coopmat-only
-   `flash_dequant` path takes them; the non-coopmat `nc_fa` kernel reads f16
-   only, so it always pays. Appending N rows to a cache of depth D therefore
-   costs work in D every chunk, so a long prompt's total grows as D²/ubatch:
-   exactly the re-quantization of the cached prefix the owner ruled out for
-   appends. A q8_0 KV cache, which a user sets to fit a long context, pays it.
-   Fix direction: attention kernels that read the quant cache directly (as
-   `flash_dequant` does for coopmat), or a persistent f16 shadow of the prefix
-   updated only for new rows where memory allows; either is held to the
-   tolerance gate at depth. **Measured 2026-11-30, smaller than this item's rank
-   implied** (`docs/perf/vulkan-long-context.md`, "The Q8_0 KV dequant prepass
-   at depth"). It grows with depth and with the number of chunks, so it matters
-   more for long prompts cut into small chunks (an iGPU's 128-row ubatch,
-   serve's parallel cap) than here; attention (item 3) dominates first.
+   (read, certain).** In `adapter/lower/attention/route.rs`, a Q8_0 side takes
+   the f16 prepass whenever `rows > 1` (`deq_k`/`deq_v`), and the scratch
+   (`kvdeq_k`/`kvdeq_v`, `deq_rows` in `adapter/lower/attention/record.rs`)
+   covers the whole cached prefix up to `kv_len`. Other quant formats do the
+   same unless the coopmat-only `flash_dequant` path takes them; the non-coopmat
+   `nc_fa` kernel reads f16 only, so it always pays. Appending N rows to a cache
+   of depth D therefore costs work in D every chunk, so a long prompt's total
+   grows as D²/ubatch: exactly the re-quantization of the cached prefix the
+   owner ruled out for appends. A q8_0 KV cache, which a user sets to fit a long
+   context, pays it. Fix direction: attention kernels that read the quant cache
+   directly (as `flash_dequant` does for coopmat), or a persistent f16 shadow of
+   the prefix updated only for new rows where memory allows; either is held to
+   the tolerance gate at depth. **Measured 2026-11-30, smaller than this item's
+   rank implied** (`docs/perf/vulkan-long-context.md`, "The Q8_0 KV dequant
+   prepass at depth"). It grows with depth and with the number of chunks, so it
+   matters more for long prompts cut into small chunks (an iGPU's 128-row
+   ubatch, serve's parallel cap) than here; attention (item 3) dominates first.
 2. **`attn_nc_fa` has no split over the KV length:** recorded in
    `docs/perf/vulkan-long-context.md`, "The non-coopmat flash prefill has no KV
    split".
@@ -12909,8 +12911,8 @@ reviewer, none was run.
   products); the `rule` strings of the tuning parameters in `tuning/families.rs`
   still spell their defaults' digits beside the constants (the convention of
   every parameter there, left alone), and comments in
-  `adapter/lower/attention.rs` and `recorder.rs` that spell the split policy's
-  numbers were not touched.
+  `adapter/lower/attention/route.rs` and `recorder.rs` that spell the split
+  policy's numbers were not touched.
 
 ### B209 — gemma-3-1b's mid-sequence CPU distance is int8 noise, not outliers (2026-11-18)
 

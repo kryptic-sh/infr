@@ -216,6 +216,15 @@ For repositories that have them.
   finish, a deferred finding, a parked branch, a check somebody should still
   make, a decision waiting on the owner. Each gets its item before the session
   ends.
+- Never describe an unfixed security gap in a public repository or anything that
+  ends up in one (backlog, plan, topic doc, changelog, comment, test or branch
+  name, commit message, issue, PR), nor hint at it in a name ("fix the login
+  bypass"). Tell the owner at once, in private, and keep what a fix needs in a
+  private note outside the repository; this overrides the bullet above. A
+  possible gap, such as a fuzzer crash, counts as one until shown otherwise, its
+  reproducer and corpus file included. Push a fix only once it is complete and
+  reviewed: its commit and changelog then say what was fixed, without attack
+  steps.
 - `docs/backlog/README.md` is the list, one line per item: its title, linked to
   its file, and the number of its GitHub issue where it has one
   (`- [Title](kebab-name.md) (#123)`). Nothing else goes there, since a status

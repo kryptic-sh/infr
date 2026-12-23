@@ -53,7 +53,7 @@ pub(crate) fn cache_insert_if_absent<P>(
 
 // Only the x86 ilv kernels read these — plain data everywhere else (aarch64 CI builds with
 // -D warnings, so the not-x86 dead-code must be explicitly allowed rather than cfg'd away:
-// the types appear in cross-target signatures like `expert_matvec_batch`).
+// the types appear in cross-target signatures like `expert_gemm_range`).
 /// The interleaved-x8 Q4_K layout (AVX512-VNNI) is the ggml `block_q4_Kx8` idea applied per call:
 /// the 8 weight rows' expanded nibbles are INTERLEAVED per (super-block, sub-block, 8-byte group)
 /// so one contiguous zmm load carries the SAME 8 activation positions of ALL 8 rows (qword lane i

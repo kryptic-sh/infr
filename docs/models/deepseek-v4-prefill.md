@@ -85,43 +85,36 @@ deliberately redundant guards (the session records no prompt while a turn runs;
 abort check, so a cancel always lands between chunks; an execute that failed
 part way would leave the same state.
 
-**Quantized expert banks: chunked prefill is close, not equal.** `Op::MoeFfn` on
-the CPU feeds a Q4_K, Q5_K, Q6_K or Q8_0 expert bank int8-quantized activations
-once the op has two rows or more (`int8_ok = rows >= 2 && !reference`, then
-`expert_acts_kind`), and f32 activations at one row; Q2_K, Q3_K and every other
-bank dtype stay on f32 activations at any row count. So on a file with such
-banks a chunked prefill and one position per graph differ by the int8 rounding
-of the expert activations, which reaches everything downstream: the router of
-the next layer, the indexer's scores (a selection at a near-tie can flip between
-`INFR_UBATCH=1` and the default) and the logits. Every MoE model's CPU batched
-prefill makes the same trade. `Op::Linear` is not part of it: it quantizes the
-activations of a quantized weight at one row too, and its batched kernels equal
-its one-row ones bit for bit on every weight dtype (below).
-`quantized_banks_chunked_prefill_is_close_and_reference_is_exact` gives the
-canonical file Q8_0 expert banks (`infr_testkit`'s new `Fill::Quant`) and pins
-it at 300 tokens: chunked against one position per graph, max |logit diff|
-1.71e-4 at the prompt's last position and 2.37e-4 at the first decoded one (held
-at 1e-3), 87 of 594 indexer selections different (the canonical indexer's four
-heads leave many near-ties), every chunk height bit-identical to every other
-(each row is quantized alone); in reference mode (`kernels.cpu.reference`)
-chunked and one-position prefill are bit-identical again, and its one-position
-run equals the production one.
+**Quantized expert banks: chunked prefill is exact too.** `Op::MoeFfn` on the
+CPU feeds a Q4_K, Q5_K, Q6_K, Q8_0 or Q5_0 expert bank int8-quantized
+activations at every row count, one row included, where the bank's width is
+whole int8 blocks (`let int8_ok = !reference;`, then `expert_acts_kind`); every
+other bank, Q2_K and Q3_K among them, takes f32 activations. A chunked prefill
+equals one position per graph bit for bit because each row is quantized on its
+own, the expert kernels give a row the same bits in a bucket of any size, and
+each row's expert outputs add in its own rank order. `Op::Linear` holds the same
+(below). `quantized_banks_chunked_prefill_is_exact_in_both_modes` gives the
+canonical file Q8_0 expert banks (`infr_testkit`'s `Fill::Quant`) and holds
+chunked prefill against one position per graph: at every chunk height it runs in
+the production kernels, and at one of them in reference mode
+(`kernels.cpu.reference`), with f32 activations at every row count. It also
+asserts that the production and reference runs differ at one position per graph,
+so the int8 path does run at one row.
 
 **The shipped file's dtypes** (`ggml-org/DeepSeek-V4-Flash-0731-GGUF` Q2_K_S,
 read from the tensor-info header of its second shard, which holds every tensor;
 the first holds metadata only): the routed expert banks are all Q2_K (43 each of
 `ffn_gate_exps`, `ffn_up_exps`, `ffn_down_exps`), so they keep f32 activations
-at every row count and the int8 trade above does not reach them; the shared
-experts are Q8_0 (129), the routers BF16 (43; the three hash tables I32, the 40
-`exp_probs_b` F32), attention 215 Q8_0 and 172 F32, the compressors 123 Q8_0
-(the APE tables among them) and 41 F32, the indexers 105 Q8_0 and 21 F32, the
-hyper-connections 86 Q8_0 and 172 F32, the norms F32, `token_embd` Q8_0,
-`output` Q6_K, `output_hc_fn` Q8_0 and the other head tensors F32. Every Q8_0
-tensor is an `Op::Linear` weight except `token_embd` and the APE tables, which
-are gathered a row at a time and so cannot depend on the row count. Whether
-chunked and one-position prefill are bit-identical on that file therefore rests
-on Q8_0 `Op::Linear` (and the BF16 router GEMM inside `Op::MoeFfn`, which stays
-on f32 activations).
+at every row count; the shared experts are Q8_0 (129), the routers BF16 (43; the
+three hash tables I32, the 40 `exp_probs_b` F32), attention 215 Q8_0 and 172
+F32, the compressors 123 Q8_0 (the APE tables among them) and 41 F32, the
+indexers 105 Q8_0 and 21 F32, the hyper-connections 86 Q8_0 and 172 F32, the
+norms F32, `token_embd` Q8_0, `output` Q6_K, `output_hc_fn` Q8_0 and the other
+head tensors F32. Every Q8_0 tensor is an `Op::Linear` weight except
+`token_embd` and the APE tables, which are gathered a row at a time and so
+cannot depend on the row count. Whether chunked and one-position prefill are
+bit-identical on that file therefore rests on Q8_0 `Op::Linear` (and the BF16
+router GEMM inside `Op::MoeFfn`, which stays on f32 activations).
 
 **`Op::Linear` at several rows equals it at one, on every dtype (2026-11-17).**
 `infr-cpu`'s `tests/linear_batch_identity.rs` runs every weight dtype (F32, F16,

@@ -89,8 +89,10 @@ fn bind_ffn<'a>(bindings: &'a Bindings<'a>, op: &Op) -> FfnBufs<'a> {
     let dbuf = bindings
         .get(down_exps)
         .expect("cpu backend: unbound down_exps");
-    // The op holds the router's lock and then the banks' together, and reads `down_scale` and
-    // `exp_probs_b` under the router's: no two of those may share one owned buffer.
+    // The op holds the router's lock and then every bank's together: the router may share an
+    // owned buffer with none of the others, and no two banks one with each other. `down_scale`
+    // and `exp_probs_b` are read under the router's lock alone, so they may share with each
+    // other or with a bank.
     let ubuf_any =
         (!fused_gate_up).then(|| bindings.get(up_exps).expect("cpu backend: unbound up_exps"));
     let opt = |id: Option<TensorId>| id.and_then(|id| bindings.get(id));
@@ -439,8 +441,8 @@ impl CpuBackend {
         // ── The expert FFN is a STAGED pipeline of flat task lists on the spin-pool, the same
         // design as the Vulkan backend's single-dispatch-per-stage batched MoE. Grouping the
         // pairs by expert reorders the work only: each row's outputs still add in its rank order
-        // (the bookkeeping of `pair_experts`, replayed by stage E), so the grouping changes no
-        // bits.
+        // (the bookkeeping of `pair_experts`, replayed by stage E) and a kernel gives a row the
+        // same bits in a bucket of any size, so the grouping changes no bits.
         //
         // pair = one (row → expert) routing, grouped contiguously by expert:
         let pairs = pair_experts(&routes, n_expert);

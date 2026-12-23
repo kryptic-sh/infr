@@ -11,8 +11,8 @@ use infr_core::tensor::DType;
 
 /// The router's logits for every row of `rxs` (`[rows, ne]`), row-major `[rows, n_expert]`: ONE
 /// batched matvec over every row (the router is tiny, `[n_expert, ne]`), on the pool: serial, a
-/// many-row router runs long enough that the spinning pool workers SMT-throttle its thread, a
-/// cost the op's own time does not show.
+/// many-row router runs long enough that the spinning pool workers SMT-throttle its thread. The
+/// `[prof-moe]` stage times start at stage A and leave the router out.
 /// `Op::MoeFfn` and `Op::MoeRoute` both route on these, so the two cannot select differently.
 /// `tile` is the packed GEMM's token tile for the router weight, where it takes that route.
 #[allow(clippy::too_many_arguments)]

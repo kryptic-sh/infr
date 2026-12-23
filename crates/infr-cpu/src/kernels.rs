@@ -269,6 +269,8 @@ pub(crate) fn gated_act_row(
     }
 }
 
+// The one-row kernels and `vec_dot_q6k_batch` carry `#[inline]` because their callers are in
+// other modules: without it they are not inlined across codegen units.
 mod block32;
 mod dots;
 mod fp4;

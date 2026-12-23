@@ -2,6 +2,7 @@
 //! in, and the cached forms of the bound weights.
 
 use super::*;
+use infr_core::tensor::TensorDesc;
 
 /// Every quantization with a native Metal Linear kernel that reads the raw GGUF blocks, as
 /// `(dtype, kernel, needs kernels.metal.kquant_native)`. `weight_qui` picks its kernel from here and
@@ -333,7 +334,7 @@ impl MetalBackend {
                 budget as f64 / (1u64 << 30) as f64,
             )));
         }
-        let bytes = Self::read_bytes(buf);
+        let bytes = Self::read_tensor(buf, g.desc(id));
         let f = bytes_to_f32(&bytes, dt);
         let w = Arc::new(self.f32_buf(&f)?);
         self.weight_cache.lock().unwrap().insert(key, w.clone());
@@ -391,7 +392,7 @@ impl MetalBackend {
             self.qui_cache.lock().unwrap().insert(key, w.clone());
             return Ok(w);
         }
-        let bytes = Self::read_bytes(buf);
+        let bytes = Self::read_tensor(buf, g.desc(id));
         let f = infr_gguf::dequant::dequant_factored(g.desc(id).dtype, &bytes)
             .expect("infr-metal: dequant_factored on an unsupported (non-affine) dtype");
         let maxcode = f.codes.iter().copied().max().unwrap_or(0);
@@ -439,12 +440,27 @@ impl MetalBackend {
         Ok(w)
     }
 
-    pub(super) fn read_bytes(buf: &crate::MetalBuffer) -> Vec<u8> {
-        let mut v = vec![0u8; buf.len];
-        unsafe {
-            std::ptr::copy_nonoverlapping(buf.raw.contents() as *const u8, v.as_mut_ptr(), v.len());
+    /// The bytes of `buf` to decode as `desc`'s tensor. An empty tensor's buffer still has the
+    /// backend's minimum size: a block format holds nothing in it, and the decode would refuse it
+    /// as a partial block. A plain dtype reads it as whole elements, which the write-back of an
+    /// empty input copies out again.
+    pub(super) fn read_tensor(buf: &crate::MetalBuffer, desc: &TensorDesc) -> Vec<u8> {
+        let len = if desc.dtype.dense_bytes(0).is_some() {
+            buf.len
+        } else {
+            Self::tensor_len(buf, desc)
+        };
+        Self::read_bytes_range(buf, 0, len)
+    }
+
+    /// How many bytes of `buf` hold `desc`'s tensor: none for an empty one, whatever the backend's
+    /// minimum size made it. What a per-expert stride is divided from.
+    pub(super) fn tensor_len(buf: &crate::MetalBuffer, desc: &TensorDesc) -> usize {
+        if desc.numel() == 0 {
+            0
+        } else {
+            buf.len
         }
-        v
     }
 
     /// Read `len` bytes at `off` from a buffer's (unified-memory) contents.
@@ -468,6 +484,7 @@ impl MetalBackend {
         bindings: &Bindings,
     ) -> Vec<f32> {
         let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Weight"));
-        bytes_to_f32(&Self::read_bytes(buf), g.desc(id).dtype)
+        let desc = g.desc(id);
+        bytes_to_f32(&Self::read_tensor(buf, desc), desc.dtype)
     }
 }

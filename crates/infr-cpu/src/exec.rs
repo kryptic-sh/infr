@@ -82,7 +82,7 @@ impl CpuBackend {
                 Provision::Load => {
                     let buf = bindings.get(id).expect("cpu backend: unbound Input");
                     let bytes = cpu_buf(buf).read();
-                    vals[i] = bytes_to_f32(&bytes, decl.desc.dtype);
+                    vals[i] = bytes_to_f32(tensor_slice(&bytes, &decl.desc), decl.desc.dtype);
                 }
                 // A Weight (lazily dequantized in `weight()`) or an in-place KV Input.
                 Provision::Skip => {}
@@ -277,7 +277,7 @@ impl CpuBackend {
                 return w.clone();
             }
             let bytes = cpu_buf(buf).read();
-            self.cached_weight(key, &bytes)
+            self.cached_weight(key, tensor_slice(&bytes, g.desc(id)))
         }
     }
 

@@ -1,4 +1,5 @@
 use super::*;
+use infr_core::tensor::TensorDesc;
 
 /// B133: with `general.alignment` below 4 an F32 or I32 tensor can start at an address that is
 /// not 4-aligned; reading it must decode, not panic in a cast.
@@ -19,4 +20,49 @@ fn misaligned_tensor_bytes_decode() {
         buf[start + 4 * i..start + 4 * (i + 1)].copy_from_slice(&v.to_le_bytes());
     }
     assert_eq!(bytes_to_f32(&buf[start..end], DType::I32), [7.0, -1.0, 3.0]);
+}
+
+/// Run `g` with every one of `bound` bound to the backend's smallest buffer, what an empty
+/// tensor gets: it holds no whole block.
+fn run_with_minimum_buffers(g: &infr_core::graph::Graph, bound: &[TensorId]) {
+    let be = CpuBackend::new();
+    let buffers: Vec<_> = bound
+        .iter()
+        .map(|_| be.alloc(0, BufferUsage::Activations).unwrap())
+        .collect();
+    let mut b = Bindings::new();
+    for (&id, buffer) in bound.iter().zip(&buffers) {
+        b.bind(id, buffer.as_ref());
+    }
+    be.execute(be.compile(g).unwrap().as_ref(), &b).unwrap();
+}
+
+#[test]
+fn an_empty_quantized_input_is_read_as_empty() {
+    let mut g = infr_core::graph::Graph::new();
+    let x = g.input(TensorDesc::new(vec![0, 32], DType::Q4_0));
+    let dst = g.internal(TensorDesc::new(vec![0], DType::F32));
+    g.push(Op::Scale {
+        x,
+        dst,
+        s: 2.0,
+        n: 0,
+    });
+    run_with_minimum_buffers(&g, &[x]);
+}
+
+#[test]
+fn an_empty_quantized_weight_is_read_as_empty() {
+    let mut g = infr_core::graph::Graph::new();
+    let x = g.input(TensorDesc::new(vec![0, 32], DType::F32));
+    let vec = g.weight(TensorDesc::new(vec![0], DType::Q4_0));
+    let dst = g.internal(TensorDesc::new(vec![0, 32], DType::F32));
+    g.push(Op::MulVec {
+        x,
+        vec,
+        dst,
+        rows: 0,
+        n: 32,
+    });
+    run_with_minimum_buffers(&g, &[x, vec]);
 }

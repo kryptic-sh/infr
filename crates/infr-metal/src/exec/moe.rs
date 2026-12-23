@@ -628,14 +628,14 @@ impl MetalBackend {
         let dbuf = metal_buf(bindings.get(down_exps).expect("metal: unbound down_exps"));
         let gdt = g.desc(gate_exps).dtype;
         let ddt = g.desc(down_exps).dtype;
-        let gst = gbuf.len / n_expert;
-        let dsz = dbuf.len / n_expert;
+        let gst = Self::tensor_len(gbuf, g.desc(gate_exps)) / n_expert;
+        let dsz = Self::tensor_len(dbuf, g.desc(down_exps)) / n_expert;
         let (ubuf, udt, ust) = if fused_gate_up {
             (None, gdt, 0)
         } else {
             let b = metal_buf(bindings.get(up_exps).expect("metal: unbound up_exps"));
             let dt = g.desc(up_exps).dtype;
-            let s = b.len / n_expert;
+            let s = Self::tensor_len(b, g.desc(up_exps)) / n_expert;
             (Some(b), dt, s)
         };
         let dscale = down_scale.map(|id| self.weight_host(id, g, bindings));

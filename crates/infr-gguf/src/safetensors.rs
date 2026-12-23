@@ -6,6 +6,7 @@
 //! file, every byte range against the data region and against its neighbours, every size against
 //! its shape and dtype. The parse only reads the header; tensor bytes stay in the caller's mapping.
 
+use crate::layout::checked_numel;
 use infr_core::{
     error::{Error, Result},
     tensor::DType,
@@ -206,9 +207,7 @@ fn parse_entry(name: String, entry: Value) -> Result<StTensor> {
     if end < begin {
         return Err(bad(&format!("data_offsets [{begin}, {end}] run backwards")));
     }
-    let nbytes = shape
-        .iter()
-        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+    let nbytes = checked_numel(&shape)
         .and_then(|numel| numel.checked_mul(elem))
         .ok_or_else(|| bad(&format!("shape {shape:?} overflows usize bytes")))?;
     if end - begin != nbytes {
@@ -319,6 +318,34 @@ pub mod tests {
             &[0; 4],
         ));
         assert!(e.contains("overflows"), "{e}");
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_shape_that_overflows_beside_a_zero_dimension_is_refused() {
+        for shape in [
+            "0,1099511627776,1099511627776",
+            "1099511627776,0,1099511627776",
+            "1099511627776,1099511627776,0",
+        ] {
+            let e = err(&file(
+                &format!(r#"{{"t":{{"dtype":"F32","shape":[{shape}],"data_offsets":[0,0]}}}}"#),
+                &[],
+            ));
+            assert!(e.contains("overflows"), "{shape}: {e}");
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_shape_too_large_in_f32_beside_a_zero_dimension_is_refused() {
+        for shape in ["4611686018427387904,0", "0,4611686018427387904"] {
+            let e = err(&file(
+                &format!(r#"{{"t":{{"dtype":"F32","shape":[{shape}],"data_offsets":[0,0]}}}}"#),
+                &[],
+            ));
+            assert!(e.contains("overflows"), "{shape}: {e}");
+        }
     }
 
     #[test]

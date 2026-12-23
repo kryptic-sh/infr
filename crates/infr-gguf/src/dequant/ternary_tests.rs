@@ -224,6 +224,7 @@ fn i2s_short_or_unaligned_slices_error_without_panicking() {
         &[0u8; 5][..],
         &[0u8; 14][..],
         &[0u8; 35][..],
+        &[0u8; 4 + 33][..],
     ] {
         let err = dequant_block(infr_core::DType::I2S, bad)
             .expect_err("malformed I2S slice must error")

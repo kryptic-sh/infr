@@ -139,7 +139,7 @@ impl Gguf {
                 "GGUF: {path} is named as shard {} of {count} but declares {KEY_SPLIT_NO} = {no} \
                  (shard {}) — its name and its metadata disagree about which shard it is",
                 index0 + 1,
-                no + 1
+                u128::from(no) + 1
             )));
         }
         let Some(declared) = parts.metadata.u64(KEY_SPLIT_COUNT) else {

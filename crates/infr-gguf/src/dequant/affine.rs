@@ -52,7 +52,8 @@ pub fn has_factored_form(dtype: infr_core::DType) -> bool {
 /// Decode any affine quant into [`Factored`] form. Each format's decoder under [`factor_block`]
 /// mirrors the llama.cpp reference dequant (see its comment), but instead of expanding to
 /// per-element f32 scale/min it records the format's own structure: the f16 super scale(s) per
-/// block and the small integer multipliers per 16-element sub-block.
+/// block and the small integer multipliers per 16-element sub-block. `bytes` that are not whole
+/// blocks are refused.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_factored(dtype: infr_core::DType, bytes: &[u8]) -> Result<Factored> {
     // Only affine quants have a factored form; a non-affine dtype (F16/Iq*/Tq*/fp4)
@@ -64,6 +65,7 @@ pub fn dequant_factored(dtype: infr_core::DType, bytes: &[u8]) -> Result<Factore
         bail!("dequant_factored: unsupported (non-affine) dtype {dtype:?}");
     }
     let (qpb, bpb) = block_layout(dtype);
+    super::check_whole(dtype, bytes.len(), bpb, "blocks")?;
     let nblk = bytes.len() / bpb;
     let numel = nblk * qpb;
     let dblk = qpb; // every affine format's (d, dmin) covers exactly one quant block

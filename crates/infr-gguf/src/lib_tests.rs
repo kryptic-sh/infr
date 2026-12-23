@@ -1576,6 +1576,26 @@ fn a_shard_no_disagreeing_with_its_filename_errors() {
     );
 }
 
+/// A `split.no` of `u64::MAX` is refused like any other wrong position: the message names the
+/// shard it claims to be, one past the number the file holds.
+#[test]
+fn a_shard_no_of_u64_max_is_refused_rather_than_overflowing() {
+    let mut b: Vec<u8> = Vec::new();
+    push_u32(&mut b, GGUF_MAGIC);
+    push_u32(&mut b, 3); // version
+    push_u64(&mut b, 0); // tensor_count
+    push_u64(&mut b, 2); // kv_count
+    push_gguf_str(&mut b, KEY_SPLIT_NO);
+    push_u32(&mut b, 10); // UINT64
+    push_u64(&mut b, u64::MAX);
+    push_gguf_str(&mut b, KEY_SPLIT_COUNT);
+    push_u32(&mut b, 2); // UINT16
+    b.extend_from_slice(&2u16.to_le_bytes());
+    let (_dir, paths) = write_shard_set(&[b, build_split_shard(1, 2, 3, &[("c", &[3.0])])]);
+    let msg = open_err(&paths[0]);
+    assert!(msg.contains("(shard 18446744073709551616)"), "{msg}");
+}
+
 /// Two shards disagreeing about how many shards the model has are not one model.
 #[test]
 fn a_split_count_mismatch_between_shards_errors() {
@@ -1738,4 +1758,81 @@ fn real_model_if_path_set() {
         !gguf.metadata().kv.is_empty(),
         "real model should have non-empty metadata"
     );
+}
+
+/// Shapes whose nonzero dimensions multiply past `usize`, with a zero dimension before, between
+/// and after them: the tensor holds no bytes, and a consumer's product over a part of the shape
+/// would still overflow.
+#[cfg(target_pointer_width = "64")]
+const OVERFLOWING_BESIDE_ZERO: [[u64; 3]; 3] = [
+    [0, 1 << 40, 1 << 40],
+    [1 << 40, 0, 1 << 40],
+    [1 << 40, 1 << 40, 0],
+];
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_gguf_shape_that_overflows_beside_a_zero_dimension_is_refused() {
+    for dims in OVERFLOWING_BESIDE_ZERO {
+        let msg = open_error(&build_with_tensors(&[("w", &dims, GGML_F32, 0)], 0));
+        assert!(msg.contains("overflows usize"), "{dims:?}: {msg}");
+    }
+}
+
+/// A nonzero part that fits as a count of elements and not as f32 bytes is refused too: a row of
+/// it could not be widened.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_gguf_shape_too_large_in_f32_beside_a_zero_dimension_is_refused() {
+    for dims in [[1u64 << 62, 0], [0, 1 << 62]] {
+        let msg = open_error(&build_with_tensors(&[("w", &dims, GGML_F32, 0)], 0));
+        assert!(msg.contains("overflows usize"), "{dims:?}: {msg}");
+    }
+}
+
+/// A zero dimension beside sizes that do fit is an empty tensor, as before.
+#[test]
+fn a_gguf_tensor_with_a_zero_dimension_opens_empty() {
+    let tmp = write_temp_gguf(&build_with_tensors(&[("w", &[8, 0, 4], GGML_F32, 0)], 0));
+    let gguf = Gguf::open(tmp.path()).expect("an empty tensor opens");
+    assert_eq!(gguf.tensors()[0].shape, [8, 0, 4]);
+    assert_eq!(gguf.tensor_bytes("w").expect("bytes"), &[] as &[u8]);
+}
+
+/// The error `with_built` gives for one tensor of `dtype` and `shape` with no bytes.
+fn built_error(dtype: DType, shape: Vec<usize>) -> String {
+    let tmp = write_temp_gguf(&build_fixture());
+    let gguf = Gguf::open(tmp.path()).expect("open fixture");
+    let info = infr_core::loader::TensorInfo {
+        name: "built".to_string(),
+        shape,
+        dtype,
+        offset: 0,
+        nbytes: 0,
+    };
+    gguf.with_built(vec![(info, std::sync::Arc::from(Vec::new()))])
+        .err()
+        .expect("must be refused")
+        .to_string()
+}
+
+#[test]
+fn a_built_tensor_whose_byte_count_overflows_is_refused() {
+    let msg = built_error(DType::F32, vec![usize::MAX / 2]);
+    assert!(msg.contains("no byte count"), "{msg}");
+}
+
+#[test]
+fn a_built_exl3_tensor_is_refused() {
+    let msg = built_error(DType::Exl3, vec![16, 16]);
+    assert!(msg.contains("no byte count"), "{msg}");
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_built_shape_that_overflows_beside_a_zero_dimension_is_refused() {
+    for dims in OVERFLOWING_BESIDE_ZERO {
+        let msg = built_error(DType::F32, dims.map(|d| d as usize).to_vec());
+        assert!(msg.contains("shape overflows"), "{dims:?}: {msg}");
+    }
 }

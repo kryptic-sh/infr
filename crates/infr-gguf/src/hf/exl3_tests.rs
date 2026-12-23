@@ -297,12 +297,12 @@ fn the_converters_targets_are_informational_so_a_head_of_16_bits_is_accepted() {
 }
 
 #[test]
-fn a_trellis_shape_that_overflows_the_width_is_refused() {
+fn a_trellis_shape_that_overflows_beside_a_zero_dimension_is_refused() {
     // No bytes at all (a zero dimension), but `usize::MAX / 8` tiles in the other.
     let mut t = base();
     t[1] = entry(&format!("{Q}.trellis"), "I16", &[usize::MAX / 8, 0, 16], 0);
     let e = refusal(&t);
-    assert!(e.contains("overflows the width"), "{e}");
+    assert!(e.contains("overflows usize bytes"), "{e}");
 }
 
 #[test]

@@ -27,6 +27,18 @@ pub(crate) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
     }
 }
 
+/// The bytes of `buf` to decode as `desc`'s tensor. An empty tensor's buffer still has the
+/// backend's minimum size: a block format holds nothing in it, and the decode would refuse it as
+/// a partial block. A plain dtype reads it as whole elements, which the write-back of an empty
+/// input copies out again.
+pub(crate) fn tensor_slice<'a>(buf: &'a [u8], desc: &infr_core::tensor::TensorDesc) -> &'a [u8] {
+    if desc.numel() == 0 && desc.dtype.dense_bytes(0).is_none() {
+        &[]
+    } else {
+        buf
+    }
+}
+
 /// An F32 weight row as `f32`s: borrowed in place when it is 4-aligned (the hot path — every
 /// real GGUF's alignment is a multiple of 4), copied through [`bytes_to_f32`] when the file's
 /// `general.alignment` left it misaligned, where a cast would panic.

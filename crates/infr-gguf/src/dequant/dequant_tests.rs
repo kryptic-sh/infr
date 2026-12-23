@@ -1,4 +1,5 @@
 use super::*;
+use infr_core::DType;
 
 /// The loader widens f16 and bf16 norm weights through `dequant_block`, relying on the result
 /// being the same number. For every one of the 65536 bit patterns: an f16 widens to exactly
@@ -44,4 +45,52 @@ fn f32_decodes_a_misaligned_slice() {
         &buf[start..start + size_of_val(&want)],
     );
     assert_eq!(y.unwrap(), want);
+}
+
+/// The refusal of a `len`-byte slice of `dtype`.
+fn refusal(dtype: DType, len: usize) -> String {
+    dequant_block(dtype, &vec![0; len])
+        .expect_err("must be refused")
+        .to_string()
+}
+
+#[test]
+fn a_float_slice_ending_inside_an_element_is_refused() {
+    assert_eq!(
+        refusal(DType::F32, 6),
+        "F32 slice of 6 bytes is not whole 4-byte elements"
+    );
+    assert_eq!(
+        refusal(DType::F16, 5),
+        "F16 slice of 5 bytes is not whole 2-byte elements"
+    );
+    assert_eq!(
+        refusal(DType::Bf16, 3),
+        "Bf16 slice of 3 bytes is not whole 2-byte elements"
+    );
+}
+
+#[test]
+fn an_affine_slice_ending_inside_a_block_is_refused() {
+    assert_eq!(
+        refusal(DType::Q4_0, 19),
+        "Q4_0 slice of 19 bytes is not whole 18-byte blocks"
+    );
+}
+
+#[test]
+fn a_codebook_slice_ending_inside_a_block_is_refused() {
+    assert_eq!(
+        refusal(DType::Iq4Nl, 17),
+        "Iq4Nl slice of 17 bytes is not whole 18-byte blocks"
+    );
+}
+
+#[test]
+fn a_factored_decode_of_a_cut_block_is_refused() {
+    let e = dequant_factored(DType::Q4K, &[0; 145])
+        .err()
+        .expect("must be refused")
+        .to_string();
+    assert_eq!(e, "Q4K slice of 145 bytes is not whole 144-byte blocks");
 }

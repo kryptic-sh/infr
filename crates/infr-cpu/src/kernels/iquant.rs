@@ -532,7 +532,7 @@ pub(crate) fn vec_dot_iq1m_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 }
 
 /// Expand a whole IQ2_XS weight row (74 bytes / 256 elems per super-block) to signed `i8` codebook
-/// weights ONCE, alongside the per-16-element `dl` scales — mirrors `dequant_codebook(DType::Iq2Xs)`
+/// weights ONCE, alongside the per-16-element `dl` scales — mirrors `dequant_block(DType::Iq2Xs)`
 /// exactly. IQ2_XS is a GRID-codebook quant: each super-block is 8 sub-blocks of 32; sub-block
 /// `ib32` carries a scale byte `scales[ib32]` giving `db0 = d*(0.5 + (sc & 0xf))*0.25` and
 /// `db1 = d*(0.5 + (sc >> 4))*0.25`. Each sub-block is 4 groups of 8 (`l in 0..4`); group `l` reads
@@ -653,7 +653,7 @@ pub(crate) fn vec_dot_iq2xs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut
 }
 
 /// Expand a whole IQ3_S weight row (110 bytes / 256 elems per super-block) to signed `i8` codebook
-/// weights ONCE, alongside the per-32-element `db` scales — mirrors `dequant_codebook(DType::Iq3S)`
+/// weights ONCE, alongside the per-32-element `db` scales — mirrors `dequant_block(DType::Iq3S)`
 /// exactly. IQ3_S is a GRID-codebook quant like IQ2_S, but each group of 8 weights is TWO 9-bit
 /// indices into the 512-entry `IQ3S_GRID` (each entry packs 4 signed i8): `g1` fills elements 0..3,
 /// `g2` fills 4..7, then a per-group sign byte flips them via `KMASK_IQ2XS` (sign_off 0 for g1, 4 for
@@ -791,7 +791,7 @@ pub(crate) fn vec_dot_iq3s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 }
 
 /// Expand a whole IQ3_XXS weight row (98 bytes / 256 elems per super-block) to signed `i8` codebook
-/// weights ONCE, alongside the per-32-element `db` scales — mirrors `dequant_codebook(DType::Iq3Xxs)`
+/// weights ONCE, alongside the per-32-element `db` scales — mirrors `dequant_block(DType::Iq3Xxs)`
 /// exactly. IQ3_XXS is a GRID-codebook quant like IQ3_S but SIMPLER (no `qh` high bits): each group
 /// of 8 weights is TWO 8-bit indices into the 256-entry `IQ3XXS_GRID` (each entry packs 4 signed i8):
 /// `g1` fills elements 0..3, `g2` fills 4..7. Signs and the per-32 scale ride together in the

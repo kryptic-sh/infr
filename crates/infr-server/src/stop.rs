@@ -13,7 +13,7 @@
 /// 2. **Hold back** the longest suffix of the emitted text that is a PREFIX of some stop string.
 ///    Streaming clients must never see `"E"` from a token that turns out to begin `"END"`; if the
 ///    next piece completes the stop, that `"E"` was never ours to send. The hold-back is bounded by
-///    `longest_stop - 1` bytes, so at most 3-4 bytes of latency in practice.
+///    `longest_stop - 1` bytes.
 ///
 /// On a hit, the text BEFORE the stop string is emitted and the stop string itself is discarded
 /// (OpenAI does not include it in the completion).

@@ -13,7 +13,7 @@
 //!   POST /v1/chat/completions   -> chat.completion | SSE chat.completion.chunk stream   (auth)
 //!   POST /v1/completions        -> text_completion | SSE text_completion stream (raw prompt, no template) (auth)
 //!
-//! Two process-level limits bound a request: `serve.max_reply_tokens` (tokens per reply — see
+//! Process-level limits bound a request: `serve.max_reply_tokens` (tokens per reply — see
 //! `clamp_max_tokens`) and `serve.request_timeout_secs` (per-request wall-clock deadline, covering
 //! both queue wait and generation — see `request_timeout`). Both are `serve.*` config, never read
 //! from the environment here.
@@ -125,17 +125,17 @@ impl Finish {
 ///
 /// **`&self`, `Send + Sync`.** This is the whole concurrency contract: the server calls `chat` from
 /// N request tasks at once and the generator is responsible for its own slot allocation and GPU
-/// turn-taking. It used to be `&mut self` behind an `Arc<Mutex<_>>` the handlers held for an ENTIRE
-/// generation, which meant request #2 waited for request #1 to finish — head-of-line blocking, no
-/// parallelism. An implementation that genuinely cannot run concurrently (CPU / Metal / diffusion
-/// today) keeps an internal `Mutex` and is served with `--parallel 1`, which is honest rather than
-/// silently serialising a server the user asked to parallelise.
+/// turn-taking. A `&mut self`
+/// behind a lock held for a whole generation would make each request wait for the one before. An
+/// implementation that genuinely cannot run concurrently (CPU / Metal / diffusion today) keeps an
+/// internal `Mutex` and is served with `--parallel 1`, which is honest rather than silently
+/// serialising a server the user asked to parallelise.
 pub trait ChatGenerator: Send + Sync {
     /// Run one chat turn.
     ///
     /// * `tools` is the request's `tools` array as a borrowed [`serde_json::Value`] — passed by
     ///   reference so the generator parses the ONE it was already given instead of a
-    ///   `Value`→string→`Value` round-trip (see audit finding 6).
+    ///   `Value`→string→`Value` round-trip.
     /// * `cancel` is a PER-REQUEST abort latch. The server sets it when the client hangs up
     ///   (streaming or not) or the request deadline fires; the generator must poll it in its
     ///   prefill AND decode loops and stop promptly so the GPU slot is freed rather than held to
@@ -487,7 +487,7 @@ pub struct AppState {
     /// parameter on every entry point that can host a real model, so an embedder cannot silently
     /// end up with auth disabled by forgetting to pass one.
     cfg: Arc<Config>,
-    /// Server-wide request/throughput counters (B10). Shared with the periodic reporter task
+    /// Server-wide request/throughput counters. Shared with the periodic reporter task
     /// [`stats_reporter`] that `serve_state` spawns; a state built for tests simply has no reporter
     /// draining it.
     stats: Arc<ServeStats>,
@@ -527,8 +527,9 @@ impl AppState {
     /// (used for a request with an unknown or empty `model`). This is the multi-device host: pass a
     /// generator pinned to each physical GPU and the server routes by model name — see `infr multi`.
     ///
-    /// Panics if `entries` is empty (the state invariant is a non-empty model set); the CLI never
-    /// calls it with none.
+    /// # Panics
+    ///
+    /// If `entries` is empty: the state invariant is a non-empty model set.
     pub fn multi(entries: Vec<(String, Arc<dyn ChatGenerator>, usize)>, cfg: Arc<Config>) -> Self {
         assert!(
             !entries.is_empty(),
@@ -548,8 +549,7 @@ impl AppState {
     }
 
     /// No-engine state — for /health, /v1/models, and serialisation tests. Takes the config too,
-    /// so an auth/cap test drives `serve.*` through a `Config` value rather than the environment
-    /// (R7).
+    /// so an auth/cap test drives `serve.*` through a `Config` value rather than the environment.
     pub fn headless(model_id: impl Into<String>, cfg: Arc<Config>) -> Self {
         Self {
             models: Arc::new(vec![ModelEntry::new(&model_id.into(), None, 1)]),
@@ -637,6 +637,11 @@ async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -
 
 /// Start the OpenAI-compatible server bound to `addr`, serving `engine` under `model_id` with
 /// `n_parallel` concurrent generation slots (`--parallel N`).
+///
+/// # Errors
+///
+/// A `serve.*` setting that cannot be honoured, an address that cannot be bound, or a failure
+/// of the accept loop.
 pub async fn serve(
     generator: Arc<dyn ChatGenerator>,
     model_id: String,
@@ -654,6 +659,14 @@ pub async fn serve(
 /// model's in-flight requests before any backend drops (the axum layer stops accepting, then each
 /// generation returns at its next abort poll — see `shutdown_latched`); when `serve_multi`
 /// returns, the runtime drops and every backend's device is destroyed in turn.
+///
+/// # Errors
+///
+/// As [`serve`].
+///
+/// # Panics
+///
+/// If `entries` is empty (see [`AppState::multi`]).
 pub async fn serve_multi(
     entries: Vec<(String, Arc<dyn ChatGenerator>, usize)>,
     addr: SocketAddr,
@@ -672,7 +685,7 @@ async fn serve_state(mut state: AppState, addr: SocketAddr) -> anyhow::Result<()
     // The bound address, not the requested one: with port 0 only the listener knows the port a
     // client's `Host` will name.
     state.bind = Some(listener.local_addr()?);
-    // The periodic throughput reporter (B10), unless `serve.stats_interval_secs` is 0. It reads the
+    // The periodic throughput reporter, unless `serve.stats_interval_secs` is 0. It reads the
     // SAME shutdown latch the drain path does, and it is aborted here as well: whichever way the
     // server ends, no task is left ticking.
     let reporter = stats_interval(&state.cfg)
@@ -697,7 +710,7 @@ async fn serve_state(mut state: AppState, addr: SocketAddr) -> anyhow::Result<()
 /// engine drops, and the Vulkan device is destroyed properly. No `process::exit` anywhere on this
 /// path: exiting under a live submit is the bug this whole mechanism exists to prevent.
 ///
-/// A POLL (50 ms) rather than `tokio::signal::ctrl_c`, on purpose: the CLI already owns SIGINT and
+/// A POLL rather than `tokio::signal::ctrl_c`, on purpose: the CLI already owns SIGINT and
 /// SIGTERM via `sigaction`, and `tokio::signal` would install its OWN handler over the top of it —
 /// last writer wins, and the loser's semantics (in this case, "drain the GPU") silently vanish. One
 /// handler, one latch, everything downstream reads the latch.
@@ -736,7 +749,7 @@ async fn health_handler(State(state): State<AppState>) -> StatusCode {
 /// This endpoint enumerates every model id the process is serving. With `serve.api_keys` set the
 /// operator has said the server is not open to whoever can reach the port, and an unauthenticated
 /// caller must not be able to inventory what is hosted (which names to try, how many devices are
-/// behind it, which private fine-tune is loaded) — that is reconnaissance, and it used to be free.
+/// behind it, which private fine-tune is loaded) — that is reconnaissance.
 ///
 /// Returns a [`Response`] rather than `Json<ModelsResponse>` purely so the 401 can share the body
 /// shape the chat handler returns; the 200 body is byte-identical to what it has always been.
@@ -762,14 +775,14 @@ async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -> Re
 }
 
 /// Default ceiling for `max_tokens`/`max_completion_tokens` when `INFR_SERVE_MAX_REPLY_TOKENS` is
-/// unset — generous (128k) but finite, so one request cannot pin a slot for an absurd budget.
+/// unset — generous but finite, so one request cannot pin a slot for an absurd budget.
 const DEFAULT_MAX_REPLY_TOKENS: u32 = 131_072;
 
 /// The configured `max_tokens` ceiling: `serve.max_reply_tokens` (`INFR_SERVE_MAX_REPLY_TOKENS`) if
 /// a positive integer, else [`DEFAULT_MAX_REPLY_TOKENS`]. Read per-request off the borrowed
-/// `Config` the [`AppState`] owns (this used to be a per-request `std::env::var`).
+/// `Config` the [`AppState`] owns.
 ///
-/// The `> 0` guard stays HERE, at the accessor (R5): the env layer already drops a non-positive
+/// The `> 0` guard stays HERE, at the accessor: the env layer already drops a non-positive
 /// `INFR_SERVE_MAX_REPLY_TOKENS`, but a config FILE can name the same field, and "must be a
 /// positive integer, else the default" is this knob's grammar whatever layer supplied it.
 fn max_reply_tokens(cfg: &Config) -> u32 {
@@ -783,7 +796,7 @@ fn max_reply_tokens(cfg: &Config) -> u32 {
 
 /// Clamp an explicit `max_tokens` to `cap`. `None` (unset) passes through untouched — the generator
 /// keeps applying its own `INFR_MAX_NEW` default, so behaviour is unchanged for requests that don't
-/// ask for a budget. Only an absurdly large EXPLICIT value is capped (audit finding 5).
+/// ask for a budget. Only an absurdly large EXPLICIT value is capped.
 fn clamp_max_tokens(requested: Option<u32>, cap: u32) -> Option<u32> {
     requested.map(|v| v.min(cap))
 }
@@ -818,7 +831,7 @@ const MAX_SSE_KEEPALIVE: Duration = Duration::from_secs(24 * 60 * 60);
 /// environment (see the env layer's note on why this knob is NOT `.filter(|v| v > 0)`).
 ///
 /// Why a deadline exists at all: nothing else bounds how long one request may occupy a `--parallel`
-/// slot. `max_reply_tokens` bounds TOKENS, and its 128k default is many hours on a slow model. Why
+/// slot. `max_reply_tokens` bounds TOKENS, and its default is many hours on a slow model. Why
 /// it is OFF by default: firing mid-generation truncates a legitimate long reply, and only the
 /// operator knows their model's token rate.
 fn request_timeout(cfg: &Config) -> Option<Duration> {
@@ -829,7 +842,7 @@ fn request_timeout(cfg: &Config) -> Option<Duration> {
 /// Optional bearer-token gate. `keys` is the configured API keys (`INFR_API_KEYS`), empty when auth
 /// is DISABLED — in which case every request is allowed (default; preserves existing localhost
 /// usage). When keys ARE configured, the request must carry `Authorization: Bearer <key>` with a
-/// token that matches one of them (audit finding 5); the answer is the matching key's position in
+/// token that matches one of them; the answer is the matching key's position in
 /// `keys`, which is what names the key's tenant, or `None` for a refusal.
 ///
 /// The token comparison is CONSTANT TIME ([`subtle::ConstantTimeEq`]), not `==`. `str`/`[u8]`

@@ -163,17 +163,15 @@ pub const CHAT_INPUT: &str = "messages";
 /// server reports is wrapped in, whether it leaves as an HTTP body or as an SSE frame.
 ///
 /// This is a WIRE format: clients (the OpenAI SDKs, `curl | jq .error.message`) match on the outer
-/// key and on `type`, and two tests pin the shape. It was spelled out inline at three call sites,
-/// two of which were character-for-character identical; the third ([`param_error`]) adds `param` and
-/// `code` on top rather than being a different envelope. Building the common two fields here means
-/// a renamed key cannot reach only some of the responses.
+/// key and on `type`. An `invalid_request_error` adds `param` and `code` on top rather than being a
+/// different envelope, so a renamed key cannot reach only some of the responses.
 pub fn error_body(msg: &str, ty: &str) -> serde_json::Value {
     serde_json::json!({"error": {"message": msg, "type": ty}})
 }
 
 /// A terminal SSE error frame: `data: {"error":{...}}`. Distinguishable from a normal
 /// `chat.completion.chunk` and from `[DONE]`, so a client can tell a mid-stream failure apart from a
-/// clean completion (audit finding 1).
+/// clean completion.
 pub fn sse_error_event(body: &serde_json::Value) -> Event {
     Event::default().data(body.to_string())
 }
@@ -186,9 +184,9 @@ pub fn json_error(status: StatusCode, msg: String) -> Response {
 /// `param` names the offending field and `code` is OpenAI's machine-readable reason, where there
 /// is one (`null` otherwise).
 ///
-/// Two fields on top of the shared [`error_body`], and they are deliberately absent from the
-/// server-error responses rather than emitted as nulls there: `param` only means something when a
-/// specific request field is at fault, and OpenAI's own 5xx bodies carry neither. `code` is
+/// The fields on top of the shared [`error_body`] are `param` and `code`, deliberately absent from
+/// the server-error responses rather than emitted as nulls there: `param` only means something when
+/// a specific request field is at fault, and OpenAI's own 5xx bodies carry neither. `code` is
 /// present even when null because SDKs read `error.code` on a 4xx. Appending them keeps the key
 /// order (`message`, `type`, `param`, `code`) the responses have always had; `serde_json`'s
 /// `preserve_order` makes that order observable on the wire.
@@ -253,7 +251,7 @@ pub fn param_error(param: Option<&str>, msg: String) -> Response {
 
 /// Process-monotonic tie-breaker so two requests in the SAME millisecond (routine under
 /// `--parallel N`) never mint the same completion `id` — which also keeps the tool-call ids
-/// [`tool_call_id`] derives from it distinct (audit finding 4).
+/// [`tool_call_id`] derives from it distinct.
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn make_id() -> String {
@@ -309,6 +307,10 @@ pub fn unix_ts() -> i64 {
 /// it. A `refusal` part (an assistant turn replayed from a refused reply) contributes its refusal
 /// text, which is what that turn said; OpenAI defines it for assistant messages only, so any other
 /// `role` is refused it like any other non-text part.
+///
+/// # Errors
+///
+/// Naming `messages`, for content this server cannot put in the prompt.
 pub fn flatten_content(role: &str, v: &Option<serde_json::Value>) -> Result<String, ParamError> {
     let unsupported = |what: String| ParamError {
         param: "messages",

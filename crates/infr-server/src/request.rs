@@ -9,10 +9,11 @@ use super::*;
 
 /// Top-level chat completion request (OpenAI wire format).
 ///
-/// Unknown fields are IGNORED (no `deny_unknown_fields`) — an OpenAI client sending `user`,
-/// `logprobs: false`, … must not 400. Known-but-invalid VALUES do 400, via
-/// [`GenParams::from_request`], and so do the known fields asking for a feature the server does
-/// not have (`n > 1`), rather than being answered as if they had been honoured.
+/// A field this struct does not declare is IGNORED (no `deny_unknown_fields`), so that an OpenAI
+/// client sending `user` or `store` is not refused. That includes fields asking for something the
+/// server does not do, such as `functions`, `modalities` or llama.cpp's `grammar`: the reply is
+/// generated as if they were absent. A declared field with an invalid value is a `400`
+/// ([`GenParams::from_request`]), and so is `n` above 1.
 #[derive(Debug, Deserialize)]
 pub struct ChatRequest {
     pub model: String,
@@ -42,7 +43,7 @@ pub struct ChatRequest {
     pub top_k: Option<i64>,
     #[serde(default, deserialize_with = "minus_one_is_unset")]
     pub seed: Option<u64>,
-    /// `"\n"` or `["\n", "END"]` (OpenAI: up to 4).
+    /// `"\n"` or `["\n", "END"]`, at most `MAX_STOP_SEQUENCES`.
     #[serde(default)]
     pub stop: Option<serde_json::Value>,
     #[serde(default)]
@@ -53,8 +54,9 @@ pub struct ChatRequest {
     #[serde(default)]
     pub repeat_penalty: Option<f32>,
     /// llama.cpp extension: how many recent tokens (prompt-seeded) `repeat_penalty` looks back
-    /// over (`0` disables `repeat_penalty`; default 64). A raw value, as `n` and `top_logprobs`,
-    /// so a non-integer or out-of-range value is a `400` naming `repeat_last_n`.
+    /// over (`0` disables `repeat_penalty`; the default is the generator's). A raw value, as `n`
+    /// and `top_logprobs`, so a non-integer or out-of-range value is a `400` naming
+    /// `repeat_last_n`.
     #[serde(default)]
     pub repeat_last_n: Option<serde_json::Value>,
     /// llama.cpp/vLLM extension (0 = off): drop tokens less likely than `min_p` times the top one.
@@ -71,8 +73,9 @@ pub struct ChatRequest {
     /// OpenAI `logprobs`: include each generated token's log probability.
     #[serde(default)]
     pub logprobs: Option<bool>,
-    /// OpenAI `top_logprobs`: how many most likely alternatives to include per token, 0..=20.
-    /// Absent with `logprobs: true` means 20, as in llama.cpp. A raw value, as `n`.
+    /// OpenAI `top_logprobs`: how many most likely alternatives to include per token, up to
+    /// `MAX_TOP_LOGPROBS`, which is also what an absent one means with `logprobs: true`. A raw
+    /// value, as `n`.
     #[serde(default)]
     pub top_logprobs: Option<serde_json::Value>,
     /// OpenAI `stream_options`; only `include_usage` is read.
@@ -320,8 +323,8 @@ pub struct GenParams {
     /// OpenAI `logprobs`: include each generated token's log probability in the reply.
     pub logprobs: bool,
     /// How many most likely alternatives to include per token. `0` with `logprobs` on reports
-    /// only the chosen token. Defaults to 20, OpenAI's upper bound, when `top_logprobs` is
-    /// absent, matching llama.cpp.
+    /// only the chosen token. `MAX_TOP_LOGPROBS` when `top_logprobs` is absent with `logprobs`
+    /// on, matching llama.cpp.
     pub top_logprobs: usize,
     /// Already normalised: empty strings dropped (an empty stop would fire on the first token).
     pub stop: Vec<String>,
@@ -370,6 +373,9 @@ impl ParamError {
 /// OpenAI's upper bound for `top_logprobs`.
 pub const MAX_TOP_LOGPROBS: usize = 20;
 
+/// OpenAI's bound on the number of stop sequences.
+const MAX_STOP_SEQUENCES: usize = 4;
+
 /// The longest stop sequence accepted. The matcher compares the reply's tail against each one as
 /// it grows, so their length is bounded.
 const STOP_SEQUENCE_MAX_BYTES: usize = 4096;
@@ -379,10 +385,14 @@ const MAX_REPEAT_LAST_N: usize = i32::MAX as usize;
 
 impl GenParams {
     /// Validate + normalise the request's sampling fields. Out-of-range values are a 400, NEVER a
-    /// silent clamp and never a panic (OpenAI's own ranges: temperature 0..2, top_p 0..1,
-    /// presence/frequency -2..2, logit_bias -100..100, at most 4 stop sequences; min_p 0..1).
+    /// silent clamp and never a panic (OpenAI's own ranges, and llama.cpp's for its
+    /// extensions).
     /// `n > 1` is a 400 too: the server returns one choice, and a reply shaped as if it had more
     /// would be wrong.
+    ///
+    /// # Errors
+    ///
+    /// The first field found at fault.
     pub fn from_request(req: &ChatRequest) -> Result<Self, ParamError> {
         let unsupported = |param: &'static str, what: &str| ParamError {
             param,
@@ -464,6 +474,10 @@ impl GenParams {
 
     /// The `logit_bias` ids against the routed model's vocabulary: an id at or past `vocab` names
     /// no token, so the request is a 400 rather than a bias that silently does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Naming `logit_bias` and the first such id.
     pub fn check_vocab(&self, vocab: usize) -> Result<(), ParamError> {
         match self.logit_bias.iter().find(|&&(t, _)| t as usize >= vocab) {
             Some(&(t, _)) => Err(ParamError {
@@ -557,10 +571,13 @@ fn parse_stop(v: Option<&serde_json::Value>) -> Result<Vec<String>, ParamError> 
             })
         }
     };
-    if stop.len() > 4 {
+    if stop.len() > MAX_STOP_SEQUENCES {
         return Err(ParamError {
             param: "stop",
-            message: format!("at most 4 stop sequences are supported, got {}", stop.len()),
+            message: format!(
+                "at most {MAX_STOP_SEQUENCES} stop sequences are supported, got {}",
+                stop.len()
+            ),
         });
     }
     if stop.iter().any(|s| s.len() > STOP_SEQUENCE_MAX_BYTES) {
@@ -684,7 +701,7 @@ fn parse_logit_bias(v: Option<&LogitBiasArg>) -> Result<Vec<(u32, f32)>, ParamEr
 /// The caller has already handled ABSENT/`null` (that is "no choice" → `Ok(None)` at the call site).
 /// This function is only reached for a PRESENT value, so an object that lacks a usable
 /// `function.name` — or any non-string/non-object shape — is a MALFORMED forced-tool request and is
-/// a 400 ([`ParamError`]), NOT a silent downgrade to "auto" (audit finding 6).
+/// a 400 ([`ParamError`]), NOT a silent downgrade to "auto".
 pub fn tool_choice_str(v: &serde_json::Value) -> Result<Option<String>, ParamError> {
     match v {
         serde_json::Value::String(s) => Ok(Some(s.clone())),
@@ -740,8 +757,8 @@ pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamErro
 /// Cross-check a normalised `tool_choice` against the request's `tools`, which
 /// [`tool_choice_str`] cannot do on its own — it never sees `tools`.
 ///
-/// Two holes this closes, both of which used to produce ordinary unconstrained assistant text
-/// (backlog B22). `OaiRenderer::tool_constraint` returns `Ok(None)` the moment `tools` is absent,
+/// Without this, both of these would produce ordinary unconstrained assistant text.
+/// `OaiRenderer::tool_constraint` returns `Ok(None)` the moment `tools` is absent,
 /// without ever looking at `tool_choice`, and `run_chat` reads that `None` as "no constraint
 /// wanted":
 ///
@@ -755,7 +772,7 @@ pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamErro
 ///   `forced_tool_call_grammar` builds `{"anyOf": []}`, a grammar that matches no output at all.
 ///
 /// Same policy as the existing malformed-object 400s: a forced tool call the server cannot deliver
-/// is an error, never a quiet fallback to "auto" (audit finding 6).
+/// is an error, never a quiet fallback to "auto".
 pub fn validate_tool_choice(
     tool_choice: Option<&str>,
     tools: Option<&serde_json::Value>,

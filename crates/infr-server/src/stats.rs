@@ -21,7 +21,7 @@ pub fn next_req_id() -> u64 {
     REQ_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The server-wide counters behind the periodic throughput line, and the two gauges behind
+/// The server-wide counters behind the periodic throughput line, and the gauges behind
 /// `active`/`queued`.
 ///
 /// **Everything here is an atomic and nothing here is a lock.** The only counter touched from
@@ -29,7 +29,7 @@ pub fn next_req_id() -> u64 {
 /// decode loop must not acquire anything, because it is holding the GPU baton for every other
 /// sequence behind it (the same reason the SSE channel is unbounded).
 ///
-/// The four `interval_*` counters are DRAINED (swapped to zero) by each report, which is what makes
+/// The `interval_*` counters are DRAINED (swapped to zero) by each report, which is what makes
 /// the reported numbers cover the interval rather than the process lifetime. The periodic line
 /// never reads a cumulative total: a total nobody drains is the thing that silently turns a rate
 /// into an average-since-boot. The lifetime counters in [`Self::lifetime`] exist for `/metrics`
@@ -58,7 +58,7 @@ pub struct ServeStats {
     /// A completion's correction is only meaningful against the deltas it corrects, and those
     /// deltas may already have been drained and REPORTED. Stamping each request's live count with
     /// the window it landed in is what lets [`Self::fold_completion`] tell "still correctable" from
-    /// "already published" (backlog B24).
+    /// "already published".
     window: AtomicU64,
     /// Never-drained counters behind `/metrics`.
     pub(super) lifetime: metrics::Lifetime,
@@ -81,8 +81,8 @@ impl ServeStats {
     /// only an estimate of tokens (a think-tag boundary can split or merge one), so completion
     /// reconciles against `ChatOutcome`'s authoritative count. But a retraction cannot reach a
     /// window that has already been drained and logged, and subtracting it from the current one
-    /// takes the tokens out of whatever OTHER request is generating now — which is how a −1 from
-    /// request A turned request B's three real tokens into two (B24, proved).
+    /// takes the tokens out of whatever OTHER request is generating now — a correction from
+    /// request A would shrink what request B reports.
     ///
     /// So a negative correction is applied only against `rec.deltas_in_window`, and only while
     /// `rec.window` is still open. Anything older stays as it was reported: an interval line is a
@@ -196,7 +196,7 @@ fn per_second(n: u64, d: Duration) -> f64 {
 /// RAII gauge for [`ServeStats::queued`]: a request waiting for a slot permit. Dropped the moment
 /// the permit is acquired (or the acquire ends on shutdown, deadline expiry, or disconnect).
 ///
-/// A guard rather than a matching `fetch_sub` because there are four ways out of the wait — got
+/// A guard rather than a matching `fetch_sub` because there are several ways out of the wait — got
 /// the permit, the semaphore closed, the request deadline expired, or the task was dropped — and a
 /// gauge that leaks on any of them reads as a permanently-queued request forever after.
 pub struct QueuedGuard(Arc<ServeStats>);
@@ -246,7 +246,7 @@ pub struct ReqTally {
     /// The [`ServeStats`] window `deltas_in_window` is counted against.
     window: u64,
     /// Deltas this request has contributed to `window` — i.e. how much of the still-open interval
-    /// is this request's, and therefore the most a completion correction may retract from it (B24).
+    /// is this request's, and therefore the most a completion correction may retract from it.
     deltas_in_window: u64,
 }
 
@@ -416,7 +416,7 @@ pub fn stats_interval(cfg: &Config) -> Option<Duration> {
 /// The periodic throughput reporter: drain the interval counters every `period` and, IF anything
 /// happened, log one line.
 ///
-/// **Shutdown.** It polls the same process-wide latch [`shutdown_latched`] does, at the same 50 ms
+/// **Shutdown.** It polls the same process-wide latch [`shutdown_latched`] does, at the same
 /// granularity, so a Ctrl-C ends it at the next poll rather than up to a full period later — and it
 /// is a plain tokio task, which cannot hold the process open by itself: when `serve_state` returns
 /// the runtime drops and the task goes with it. It emits one FINAL drain on the way out so the

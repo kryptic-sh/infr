@@ -467,7 +467,7 @@ async fn repeat_last_n_reaches_chat_generator_or_is_a_400() {
     }
 }
 
-// --- tool_choice parsing (audit finding 6) -----------------------------
+// --- tool_choice parsing -----------------------------
 
 #[test]
 fn tool_choice_string_passes_through() {
@@ -481,7 +481,7 @@ fn tool_choice_string_passes_through() {
     );
 }
 
-/// B22: a forced `tool_choice` the server cannot honour is a 400, not free text.
+/// A forced `tool_choice` the server cannot honour is a 400, not free text.
 ///
 /// `OaiRenderer::tool_constraint` returns `None` as soon as `tools` is absent — without reading
 /// `tool_choice` at all — and `run_chat` treats that as "generate normally". So every case
@@ -623,7 +623,7 @@ async fn unsupported_and_invalid_sampling_fields_are_400s() {
     assert_eq!(resp.status(), StatusCode::OK, "{body}");
 }
 
-/// B137: `-1` is the "unset" sentinel llama.cpp-style clients send for `seed` and `max_tokens`;
+/// `-1` is the "unset" sentinel llama.cpp-style clients send for `seed` and `max_tokens`;
 /// it is accepted as unset, and any other negative value is still refused.
 #[tokio::test]
 async fn minus_one_seed_and_max_tokens_mean_unset() {
@@ -716,7 +716,7 @@ fn format_of(raw: &str) -> Result<Option<ResponseFormat>, ParamError> {
     .map(|p| p.response_format)
 }
 
-/// B137: `response_format` is validated into a value the generator acts on — `text` is no
+/// `response_format` is validated into a value the generator acts on — `text` is no
 /// constraint, the two JSON kinds carry their schema — and a type or shape this server does
 /// not do is a `400` naming the field, never a quietly unconstrained reply.
 #[test]

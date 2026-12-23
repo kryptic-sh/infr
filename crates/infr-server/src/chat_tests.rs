@@ -297,7 +297,7 @@ impl ChatGenerator for CachedPrefixGen {
     }
 }
 
-/// B83: `usage.prompt_tokens` is the whole prompt and the cached part is reported under
+/// `usage.prompt_tokens` is the whole prompt and the cached part is reported under
 /// `prompt_tokens_details.cached_tokens` — while the throughput counters still count only the
 /// one token that was actually prefilled.
 #[tokio::test]
@@ -318,7 +318,7 @@ async fn usage_counts_the_whole_prompt_and_reports_the_cached_part() {
     assert_eq!(w.prompt_tokens, 1, "only the prefilled token is throughput");
 }
 
-/// B137: `stream_options.include_usage` ends the stream with one chunk carrying `usage` and an
+/// `stream_options.include_usage` ends the stream with one chunk carrying `usage` and an
 /// empty `choices` array, after the finish chunk and before `[DONE]`. Without the option, no
 /// chunk carries `usage`.
 #[tokio::test]
@@ -433,7 +433,7 @@ impl ChatGenerator for OverflowGen {
     }
 }
 
-/// B86: an over-long prompt is the client's to fix — `400 context_length_exceeded`, which
+/// An over-long prompt is the client's to fix — `400 context_length_exceeded`, which
 /// OpenAI clients act on, not the `500` they retry unchanged.
 #[tokio::test]
 async fn an_over_long_prompt_is_a_400_context_length_exceeded() {
@@ -450,7 +450,7 @@ async fn an_over_long_prompt_is_a_400_context_length_exceeded() {
     assert_eq!(v["error"]["message"], "too long");
 }
 
-/// B86 on a stream: the `200` is already out, so the over-long prompt arrives as the terminal
+/// On a stream the `200` is already out, so the over-long prompt arrives as the terminal
 /// error frame — carrying the same typed error as the non-streaming `400`, not a generic
 /// `server_error` a client cannot tell from a crash — and `[DONE]` still closes the stream.
 #[tokio::test]

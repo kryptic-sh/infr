@@ -65,9 +65,9 @@ pub struct CompletionRequest {
     #[serde(default)]
     best_of: Option<serde_json::Value>,
     /// OpenAI `logprobs` on the legacy route is a COUNT, where the chat route's is a flag. Both
-    /// spellings are accepted: `true` with no `top_logprobs` means 20, and a number `n` means
-    /// `top_logprobs: n` (evaluation harnesses send the number). `0` still asks for the chosen
-    /// tokens' log probabilities, with no alternatives.
+    /// spellings are accepted: `true` with no `top_logprobs` means `MAX_TOP_LOGPROBS`, and a number
+    /// `n` means `top_logprobs: n` (evaluation harnesses send the number). `0` still asks for the
+    /// chosen tokens' log probabilities, with no alternatives.
     #[serde(default)]
     logprobs: Option<LogprobsArg>,
     /// OpenAI `top_logprobs`: how many most likely alternatives to include per token.
@@ -214,7 +214,7 @@ fn text_event(
                 "finish_reason": finish,
             }],
         }))
-        .expect("a completion chunk always serializes")
+        .expect("strings and numbers always serialize, a non-finite float as null")
 }
 
 /// The `stream_options.include_usage` chunk for a text completion: the whole request's `usage`
@@ -229,7 +229,7 @@ fn text_usage_event(cid: &str, model: &str, created: i64, outcome: &ChatOutcome)
             "choices": [],
             "usage": UsageInfo::from_outcome(outcome),
         }))
-        .expect("a usage chunk always serializes")
+        .expect("strings and numbers always serialize, a non-finite float as null")
 }
 
 /// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].

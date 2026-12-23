@@ -2,7 +2,7 @@ use super::*;
 use crate::chat::non_streaming;
 use crate::tests::{deadline_entry, test_ctx, user_msg, EchoGen, FailGen};
 
-// --- request / throughput logging (B10) ---------------------------------
+// --- request / throughput logging ---------------------------------------
 
 /// A finished request, spelled out so a test can fold one in without running a generator.
 ///
@@ -12,7 +12,7 @@ fn rec(prompt: u32, gen: u32, deltas: u64) -> ReqRecord {
     rec_in_window(prompt, gen, deltas, 0, deltas)
 }
 
-/// A finished request whose deltas landed in a specific stats window — the B24 shape.
+/// A finished request whose deltas landed in a specific stats window.
 fn rec_in_window(
     prompt: u32,
     gen: u32,
@@ -107,7 +107,7 @@ fn the_live_delta_count_is_reconciled_against_the_real_token_count() {
     assert_eq!(over.drain(Duration::from_secs(1)).gen_tokens, 4);
 }
 
-/// B24: a correction must never be paid for out of a DIFFERENT request's interval.
+/// A correction must never be paid for out of a DIFFERENT request's interval.
 ///
 /// The reconciliation above only works because nothing drains between the deltas and the
 /// completion. When a reporter tick lands in that gap the deltas have already been published,
@@ -148,8 +148,8 @@ fn a_correction_never_retracts_another_requests_tokens() {
     );
 }
 
-/// The other half of B24: while the window is still open, a correction DOES apply — clamped to
-/// this request's own contribution, so it can never dig into tokens it did not put there.
+/// The other half of that rule: while the window is still open, a correction DOES apply — clamped
+/// to this request's own contribution, so it can never dig into tokens it did not put there.
 #[test]
 fn a_correction_applies_within_the_open_window_and_is_clamped_to_its_own_deltas() {
     let s = ServeStats::default();

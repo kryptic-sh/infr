@@ -162,6 +162,10 @@ turn's `refusal` part too) or `null`; an `image_url`, `input_audio` or `file`
 part, any other part type, and a `content` that is a number, a boolean or an
 object answer `400` naming `messages` and saying the input is not supported yet.
 
+A field the server does not read is ignored, one asking for something it does
+not do (`functions`, `modalities`, llama.cpp's `grammar`) included: the reply is
+generated as if it were absent.
+
 `max_tokens: -1` means the server's default budget on both routes
 (`sampling.max_new`), not llama.cpp's "until the context is full": an unbounded
 reply is what the default budget exists to prevent (see the `max_tokens` field's

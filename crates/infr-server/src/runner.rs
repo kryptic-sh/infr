@@ -196,7 +196,7 @@ pub async fn run_unary<T: Send + 'static>(
     // No watchdog TASK on this path (unlike [`run_streamed`]): the handler is already awaiting the
     // join, so the timer can live inside its own future. Nothing to spawn means nothing to tear
     // down — the `Timeout` future is dropped by the `.await` that resolves it, whichever way it
-    // went, and a request that finishes in 5 ms under an hour-long deadline leaves nothing behind.
+    // went, and a request that finishes long before its deadline leaves nothing behind.
     let mut deadline_hit = false;
     let joined = match ctx.deadline {
         None => handle.await,
@@ -261,7 +261,7 @@ impl StreamJob {
 
     /// Report a failed generation as the stream's terminal frame. A mid-stream failure is NOT a
     /// clean `stop` — the error frame lets the client tell this apart from success (matching the
-    /// non-streaming 500). `[DONE]` still follows, via `DoneGuard` (audit finding 1). A request's
+    /// non-streaming 500). `[DONE]` still follows, via `DoneGuard`. A request's
     /// own fault carries the same typed error the non-streaming path answers with a 400, so a
     /// client can tell it from a crash; `input` is the field an over-long prompt's error names.
     pub(super) fn fail(&mut self, e: &anyhow::Error, input: &'static str) {
@@ -284,8 +284,8 @@ pub async fn run_streamed(
     // non-draining client would block the GPU step it is inside of and stall every OTHER sequence
     // behind it: precisely the head-of-line blocking this whole change exists to remove. Decoupling
     // the socket from the decode loop lets a slow or stalled client buffer up to `max_reply_tokens`
-    // serialized JSON SSE chunks per request (tens of MiB at the 128k default cap), which is the
-    // trade made to keep the shared decode loop unblocked.
+    // serialized JSON SSE chunks per request (tens of MiB at the default `serve.max_reply_tokens`),
+    // which is the trade made to keep the shared decode loop unblocked.
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
 
     // Same per-model admission gate as the non-streaming path. Taken BEFORE the SSE response is
@@ -298,7 +298,7 @@ pub async fn run_streamed(
 
     // Per-request abort latch: set when the client disconnects and polled by the generator's
     // decode loop so it stops promptly and frees the GPU slot instead of running to `max_tokens`
-    // into a dead socket (audit finding 2). A failed send ([`StreamJob::send`]) notices the
+    // into a dead socket. A failed send ([`StreamJob::send`]) notices the
     // hang-up only at the next delta; [`cancel_on_hangup`] notices it as it happens — during a
     // long prefill, or while the stop matcher holds output back, no delta is being sent at all.
     let cancel = Arc::new(AtomicBool::new(false));
@@ -329,7 +329,7 @@ pub async fn run_streamed(
         // The job owns the `DoneGuard`, which closes the stream exactly once however the job ends.
         // It emits `[DONE]` always, and — unless `settled()` says a terminal frame already went
         // out — reports the generation as a failure. Both matter on an unwinding panic, which
-        // skips the job's own error handling (B23).
+        // skips the job's own error handling.
         let done = DoneGuard {
             tx: tx.clone(),
             req_id,
@@ -364,10 +364,10 @@ pub async fn run_streamed(
 /// Closes the SSE stream exactly once when it drops, from the normal end of the generation OR from
 /// an unwinding panic inside the decode closure.
 ///
-/// Two jobs, and the second one exists because the first was not enough:
+/// Its jobs:
 ///
 /// 1. `[DONE]` is ALWAYS the final frame. A strict SSE client blocks until it sees the sentinel, so
-///    a swallowed panic must never leave it unsent (audit finding 1).
+///    a swallowed panic must never leave it unsent.
 /// 2. A generation that never reached its terminal frame is reported AS A FAILURE — error frame,
 ///    `fold_failure`, and a `warn!` carrying the `req` id.
 ///
@@ -376,7 +376,7 @@ pub async fn run_streamed(
 /// guard owned the failure path, the wire showed the role chunk and then `[DONE]` with no error
 /// frame and no terminal `finish_reason` — indistinguishable from a short success — while
 /// `interval_failed` AND `interval_completed` both stayed zero, so the throughput line under-
-/// reported the failure and the completion at once (backlog B23, proved).
+/// reported the failure and the completion at once.
 ///
 /// [`Self::settled`] is what separates the two cases. Every path that produces its own terminal
 /// frame calls it; anything that unwinds or returns early does not, and the guard speaks for it.

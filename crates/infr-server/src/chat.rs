@@ -151,7 +151,7 @@ fn engine_input(req: &ChatRequest) -> Result<EngineInput, ParamError> {
         .map(dto_to_engine)
         .collect::<Result<Vec<_>, _>>()?;
     // Pass the request's `tools` array THROUGH as a Value (moved into the blocking task) — no
-    // Value→string→Value round-trip (audit finding 6).
+    // Value→string→Value round-trip.
     let tools: Option<serde_json::Value> = req.tools.clone();
     // A PRESENT-but-malformed forced tool_choice is a 400, not a silent downgrade to "auto".
     let tool_choice: Option<String> = match req.tool_choice.as_ref() {
@@ -160,7 +160,7 @@ fn engine_input(req: &ChatRequest) -> Result<EngineInput, ParamError> {
     };
     // …and a WELL-FORMED forced choice the server cannot honour is a 400 too: the constraint
     // builder ignores `tool_choice` entirely when `tools` is absent, so without this the request
-    // would quietly generate ordinary text instead (B22).
+    // would quietly generate ordinary text instead.
     validate_tools(tools.as_ref())?;
     validate_tool_choice(tool_choice.as_deref(), tools.as_ref())?;
     Ok((messages, tools, tool_choice))
@@ -319,7 +319,7 @@ pub async fn streaming(
     } = ctx.clone();
 
     run_streamed(&entry, &ctx, move |mut job| {
-        // First chunk: role delta (mirrors the Python shim's opening chunk).
+        // First chunk: the role delta, before any text.
         job.send(sse_chunk(
             &cid,
             &model_id,
@@ -440,7 +440,7 @@ pub async fn streaming(
             Err(e) => job.fail(&e, CHAT_INPUT),
         }
         // `DoneGuard` drops with the job (or on an unwinding panic). It sends `[DONE]`, and if
-        // nothing above settled the stream it first reports the request as failed (B23).
+        // nothing above settled the stream it first reports the request as failed.
     })
     .await
 }
@@ -469,7 +469,7 @@ fn sse_chunk(
     };
     Event::default()
         .json_data(chunk)
-        .expect("ChatCompletionChunk always serializes")
+        .expect("strings and numbers always serialize, a non-finite float as null")
 }
 
 /// The `stream_options.include_usage` chunk: the whole request's `usage`, and an empty `choices`
@@ -485,7 +485,7 @@ fn sse_usage_chunk(cid: &str, model: &str, created: i64, outcome: &ChatOutcome) 
     };
     Event::default()
         .json_data(chunk)
-        .expect("ChatCompletionChunk always serializes")
+        .expect("strings and numbers always serialize, a non-finite float as null")
 }
 
 #[cfg(test)]

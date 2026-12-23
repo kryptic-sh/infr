@@ -430,7 +430,7 @@ fn flatten_content_refuses_a_content_that_is_not_string_array_or_null() {
     );
 }
 
-// --- make_id uniqueness (audit finding 4) ------------------------------
+// --- make_id uniqueness ------------------------------
 
 #[test]
 fn make_id_is_unique_across_rapid_calls() {
@@ -441,7 +441,7 @@ fn make_id_is_unique_across_rapid_calls() {
     assert_eq!(ids.len(), n, "make_id produced a collision");
 }
 
-// --- usage totals (audit finding 3) ------------------------------------
+// --- usage totals ------------------------------------
 
 #[test]
 fn usage_total_is_prompt_plus_completion() {

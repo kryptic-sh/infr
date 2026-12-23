@@ -317,7 +317,7 @@ fn finish_reason_strings() {
     assert_eq!(Finish::ToolCalls.as_str(), "tool_calls");
 }
 
-// --- max_tokens clamp (audit finding 5) --------------------------------
+// --- max_tokens clamp --------------------------------
 
 #[test]
 fn max_tokens_clamps_absurd_values_but_passes_unset_and_normal() {
@@ -332,7 +332,7 @@ fn max_tokens_clamps_absurd_values_but_passes_unset_and_normal() {
     assert_eq!(clamp_max_tokens(Some(1000), 1000), Some(1000));
 }
 
-// --- optional bearer auth (audit finding 5) ----------------------------
+// --- optional bearer auth ----------------------------
 
 /// Whether a request carrying `auth_header` passes the gate of a server configured with `keys`.
 fn authorize(keys: &[&str], auth_header: Option<&str>) -> bool {
@@ -412,7 +412,7 @@ fn auth_compares_full_token_not_a_prefix() {
     assert!(!authorize(key, Some("Bearer   s3cre  ")));
 }
 
-// --- the `serve.*` knobs, driven through a `Config` (R7: never the environment) ------
+// --- the `serve.*` knobs, driven through a `Config` (never the environment) ------
 
 /// `serve.api_keys` decides whether auth is on, and empty entries still mean OFF — the grammar
 /// `INFR_API_KEYS=` has always had. Getting this backwards would turn an empty key into a
@@ -852,7 +852,7 @@ pub async fn sse_frames(resp: Response) -> Vec<String> {
         .collect()
 }
 
-/// B86: a body over the size limit is `413` and a body without a JSON content type `415` — not
+/// A body over the size limit is `413` and a body without a JSON content type `415` — not
 /// the `400` a malformed body gets — still in the OpenAI error envelope.
 #[tokio::test]
 async fn oversized_and_untyped_bodies_keep_their_status() {
@@ -890,7 +890,7 @@ async fn oversized_and_untyped_bodies_keep_their_status() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-/// B137: the bearer check runs on the headers, before the body is read. A client without a
+/// The bearer check runs on the headers, before the body is read. A client without a
 /// token whose body never finishes arriving still gets its 401 at once.
 #[tokio::test]
 async fn the_bearer_check_does_not_wait_for_the_body() {
@@ -948,7 +948,7 @@ impl ChatGenerator for FormatProbe {
     }
 }
 
-/// B82: `serve.max_body_bytes` is the body limit — a body over it is a `413`, one under it is
+/// `serve.max_body_bytes` is the body limit — a body over it is a `413`, one under it is
 /// served — and a zero from a file means the default rather than refusing everything.
 #[tokio::test]
 async fn the_body_limit_is_configurable() {

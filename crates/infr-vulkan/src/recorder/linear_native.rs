@@ -25,7 +25,7 @@ impl<'a> Recorder<'a> {
     /// [`Self::linear_native_rm_v2_at`], [`Self::linear_native_rm_at`],
     /// [`Self::linear_native_at`]), built per-kernel in slice A1. This fork replicates the
     /// SAME precedence by hand, calling each streamed twin at the exact point its resident
-    /// counterpart would fire — the build tables are 1:1 mirrored (see `kernels/mmv.rs`), so
+    /// counterpart would fire — the build tables are 1:1 mirrored (see `kernels/gemv.rs`), so
     /// every branch reachable here has a streamed kernel to route to.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_native(

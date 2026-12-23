@@ -248,8 +248,8 @@ pub(super) fn lower_tp_graph(
 
     let promoted_boundary =
         resize_sharded_decls(&mut lowered, &state, &boundary_set, w, &weight_role, &is_kv)?;
-    let segments = segment_specs(&lowered, cuts, n_ops)?;
-    let reduce_spec = boundary_reduce_spec(&lowered, boundary_order)?;
+    let segments = segment_specs(&lowered, &cuts, n_ops)?;
+    let reduce_spec = boundary_reduce_spec(&lowered, &boundary_order)?;
 
     Ok(LoweredTp {
         lowered,
@@ -324,12 +324,12 @@ fn resize_sharded_decls(
 /// in `cuts`.
 fn segment_specs(
     lowered: &Graph,
-    cuts: Vec<usize>,
+    cuts: &[usize],
     n_ops: usize,
 ) -> Result<Vec<(usize, Option<TensorId>)>> {
     // ── build segments (cut AFTER every row-parallel Linear, including a trailing one) ───────
     let mut segments: Vec<(usize, Option<TensorId>)> = Vec::with_capacity(cuts.len() + 1);
-    for &c in &cuts {
+    for &c in cuts {
         let dst = match &lowered.ops[c] {
             Op::Linear { dst, .. } => *dst,
             other => unreachable!("cut op {c} must be Linear, got {}", other.kind()),
@@ -347,7 +347,7 @@ fn segment_specs(
 /// The one `(bytes, dtype)` every boundary in `boundary_order` shares, or `None` without one.
 fn boundary_reduce_spec(
     lowered: &Graph,
-    boundary_order: Vec<TensorId>,
+    boundary_order: &[TensorId],
 ) -> Result<Option<(usize, DType)>> {
     // ── validate uniform boundary byte size AND dtype across all reduced boundaries ──────────
     let reduce_spec = if boundary_order.is_empty() {
@@ -355,7 +355,7 @@ fn boundary_reduce_spec(
     } else {
         let mut sizes = Vec::with_capacity(boundary_order.len());
         let mut dtypes = Vec::with_capacity(boundary_order.len());
-        for &tid in &boundary_order {
+        for &tid in boundary_order {
             let desc = lowered.desc(tid);
             dtypes.push(desc.dtype);
             sizes.push(desc.numel() * crate::tp_allreduce::dtype_bytes(desc.dtype));

@@ -1,7 +1,9 @@
 //! [`Config`] from a GGUF: the loader's entry points, and [`ArchCtx`], what the parse's readers
 //! share.
 
-use super::dimensions::{kv_head_count, positive_model_dimension};
+use super::dimensions::{
+    held_count, kv_head_count, largest_tensor_dimension, model_number, positive_model_dimension,
+};
 use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
@@ -23,7 +25,8 @@ use infr_gguf::Gguf;
 /// names none. The one reading both [`Config::from_gguf`] (`n_ctx_train`) and
 /// [`trained_context`] use.
 fn declared_context_length(g: &Gguf, arch: &str) -> Result<usize> {
-    Ok(meta_u64(g, &format!("{arch}.context_length"))?.unwrap_or(8192) as usize)
+    let key = format!("{arch}.context_length");
+    model_number(&key, meta_u64(g, &key)?.unwrap_or(8192))
 }
 
 /// The trained context length of the GGUF (or HF model directory) at `path`, as
@@ -207,6 +210,12 @@ impl<'a> ArchCtx<'a> {
         positive_model_dimension(&mk(k), self.req_u64(k)?)
     }
 
+    /// `{arch}.{k}` as a [`model_number`], zero when the file omits it.
+    pub(super) fn opt_number(&self, k: &str) -> Result<usize> {
+        let key = self.mk(k);
+        model_number(&key, meta_u64(self.g, &key)?.unwrap_or(0))
+    }
+
     /// `{arch}.{k}` as a float the file must carry.
     pub(super) fn req_f32(&self, k: &str) -> Result<f32> {
         let g = self.g;
@@ -227,7 +236,14 @@ impl<'a> ArchCtx<'a> {
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        let n_layer_all = meta_u64(g, &mk("block_count"))?.context("block_count")? as usize;
+        // Every block has tensors of its own, and the loader reserves lists by this count.
+        let count_key = mk("block_count");
+        let n_layer_all = held_count(
+            &count_key,
+            model_number(&count_key, meta_u64(g, &count_key)?.context("block_count")?)?,
+            g.tensors().len(),
+            "tensor count",
+        )?;
         // MTP/NextN (Qwen3.5/3.6, issue #33 — see docs/models/mtp.md): `{arch}.nextn_predict_layers`
         // extra decoder block(s) appended AFTER the trunk — `block_count` INCLUDES them. Ported
         // from the reference loader's `hparams.n_layer_nextn`
@@ -312,13 +328,13 @@ impl<'a> ArchCtx<'a> {
                             meta_value_kind(other)
                         ),
                     };
-                    widths.push(w as usize);
+                    widths.push(model_number(&ff_key, w)?);
                 }
                 widths
             }
             Some(_) => {
                 let ff = meta_u64(g, &ff_key)?.expect("key present");
-                vec![ff as usize; blocks.trunk]
+                vec![model_number(&ff_key, ff)?; blocks.trunk]
             }
             None if qwen35_moe => {
                 // qwen35moe (Qwen3.6 MoE, routed-expert FFN on every layer) carries NO top-level
@@ -329,9 +345,7 @@ impl<'a> ArchCtx<'a> {
                 // `n_ff`/`n_ff_layers` only size the shared dense-FFN-SHAPED scratch
                 // (`gbuf`/`ubuf`/`actbuf` in `seam::runner`), which the shared-expert branch reuses
                 // at ITS width; 0 (no scratch needed) if the model has no shared expert either.
-                let shexp =
-                    meta_u64(g, &mk("expert_shared_feed_forward_length"))?.unwrap_or(0) as usize;
-                vec![shexp; blocks.trunk]
+                vec![self.opt_number("expert_shared_feed_forward_length")?; blocks.trunk]
             }
             None if deepseek4 => {
                 // V4 has no dense FFN on any layer — no dense lead, every layer routed — so its GGUF
@@ -341,10 +355,8 @@ impl<'a> ArchCtx<'a> {
                 // `expert_feed_forward_length * expert_shared_count` (see [`Config::shexp_ff`]). Both
                 // keys were required by the V4 reads before this one, so neither fallback here can
                 // fire.
-                let n_ff_exp =
-                    meta_u64(g, &mk("expert_feed_forward_length"))?.unwrap_or(0) as usize;
-                let n_shared = meta_u64(g, &mk("expert_shared_count"))?.unwrap_or(0) as usize;
-                vec![n_ff_exp * n_shared; blocks.trunk]
+                let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
+                vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
             None => {
                 bail!("{ff_key} missing (and not an array)");
@@ -407,7 +419,7 @@ impl<'a> ArchCtx<'a> {
         let swa_window = if deepseek4 || lfm3 {
             self.req_dim("attention.sliding_window")?
         } else if gemma {
-            meta_u64(g, &mk("attention.sliding_window"))?.unwrap_or(0) as usize
+            self.opt_number("attention.sliding_window")?
         } else {
             0
         };
@@ -532,10 +544,17 @@ impl<'a> ArchCtx<'a> {
         Ok(())
     }
 
+    /// DeepSeek's shared expert, `expert_shared_count` experts of width `n_ff_exp` fused into one.
+    fn shared_experts_width(&self, n_ff_exp: usize) -> Result<usize> {
+        let key = self.mk("expert_shared_count");
+        let n_shared = self.opt_number("expert_shared_count")?;
+        let width = n_ff_exp as u64 * n_shared as u64;
+        model_number(&format!("{key} x expert_feed_forward_length"), width)
+    }
+
     /// Shared-expert FFN width, [`Config::shexp_ff`]; `moe` is the routed bank's config.
     fn shared_expert_ff(&self, moe: Option<MoeConfig>) -> Result<usize> {
         let Self {
-            g,
             qwen35_moe,
             ernie4_5_moe,
             llama4,
@@ -544,7 +563,6 @@ impl<'a> ArchCtx<'a> {
             deepseek4,
             ..
         } = *self;
-        let mk = |k: &str| self.mk(k);
         // qwen35moe reads `expert_shared_feed_forward_length`; llama4 has
         // NO such key — its shared expert is the SAME width as a routed expert
         // (`models/llama4.cpp`: `n_ff_shexp = n_ff_exp`). DeepSeek's shared expert is
@@ -553,12 +571,11 @@ impl<'a> ArchCtx<'a> {
         // ernie4_5-moe reads `expert_shared_feed_forward_length` as qwen35moe does (optional, 0 = no
         // shared expert) and sums the branch in with no gate.
         Ok(if qwen35_moe || ernie4_5_moe {
-            meta_u64(g, &mk("expert_shared_feed_forward_length"))?.unwrap_or(0) as usize
+            self.opt_number("expert_shared_feed_forward_length")?
         } else if llama4 {
             moe.map(|m| m.n_ff_exp).unwrap_or(0)
         } else if deepseek || deepseek2 || deepseek4 {
-            let n_shared = meta_u64(g, &mk("expert_shared_count"))?.unwrap_or(0) as usize;
-            moe.map(|m| m.n_ff_exp * n_shared).unwrap_or(0)
+            self.shared_experts_width(moe.map_or(0, |m| m.n_ff_exp))?
         } else {
             0
         })
@@ -568,11 +585,18 @@ impl<'a> ArchCtx<'a> {
 /// [`Config::vocab`]: the rows of `token_embd.weight` (GGUF shape `[n_embd, vocab]`), read from
 /// the tensor header, no load.
 fn token_embd_vocab(g: &Gguf) -> Result<usize> {
-    g.tensors()
+    let shape = g
+        .tensors()
         .iter()
         .find(|t| t.name == "token_embd.weight")
-        .and_then(|t| t.shape.last().copied())
-        .context("token_embd.weight shape")
+        .map(|t| t.shape.as_slice())
+        .context("token_embd.weight shape")?;
+    // A zero dimension makes the tensor empty, so the file's length would not bound the others.
+    if shape.contains(&0) {
+        bail!("token_embd.weight has shape {shape:?}: no dimension may be zero");
+    }
+    let rows = *shape.last().context("token_embd.weight shape")?;
+    model_number("token_embd.weight's row count", rows as u64)
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -704,7 +728,10 @@ impl Config {
             q_lora_rank
         };
         let is_lite = cx.is_lite();
-        let n_embd = meta_u64(g, &mk("embedding_length"))?.context("embedding_length")? as usize;
+        let n_embd = positive_model_dimension(
+            &mk("embedding_length"),
+            meta_u64(g, &mk("embedding_length"))?.context("embedding_length")?,
+        )?;
         let n_head = positive_model_dimension(
             &mk("attention.head_count"),
             meta_u64(g, &mk("attention.head_count"))?.context("head_count")?,
@@ -731,6 +758,13 @@ impl Config {
         let rope_dim = cx.rope_dim(qk_rope_dim, head_dim)?;
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) =
             cx.swa_head_dims(head_dim, rope_dim)?;
+        // The rope divisors are a list of one value per rotary pair.
+        held_count(
+            &mk("rope.dimension_count"),
+            rope_dim.max(rope_dim_swa),
+            largest_tensor_dimension(g),
+            "largest tensor dimension",
+        )?;
         refuse_unapplied_rope(
             g,
             &arch,

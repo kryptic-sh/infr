@@ -520,6 +520,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
 - A very large `--max-new` no longer overflows a one-shot reply.
+- **A model file that states a count or width it cannot back is refused with the
+  key's name.** `block_count`, the expert count and the rope dimension are held
+  to what the file's tensors carry, sizes past 32 bits are refused (embedding,
+  FFN, expert, MLA, state-space and window sizes among them), and so is a token
+  embedding with a zero dimension. Before, such a file could load, abort on an
+  arithmetic overflow or make the loader reserve far more memory than the file
+  holds.
 - **A slot's reset runs in its turn.** Under `--parallel` above 1, zeroing a
   slot's recurrent state holds the step gate, as each prefill chunk and decode
   step does.

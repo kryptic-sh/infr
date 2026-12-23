@@ -1,7 +1,7 @@
 //! The gemma family's reader: sliding windows, per-kind heads and diffusion-gemma's keys.
 
 use super::dimensions::{
-    kv_heads_dimension, positive_model_dimension, read_kv_heads_key, KvHeadsKey,
+    kv_heads_dimension, model_number, positive_model_dimension, read_kv_heads_key, KvHeadsKey,
 };
 use super::rope::rope_dimension_count;
 use super::ArchCtx;
@@ -160,8 +160,8 @@ impl ArchCtx<'_> {
         // `tokenizer.ggml.*`), not namespaced under `{arch}.*` like everything else above —
         // matches the reference loader (`diffusion-gemma.cpp: load_arch_hparams`) verbatim.
         let canvas_length = if diffusion_gemma {
-            let cl = meta_u64(g, "diffusion.canvas_length")?.context("diffusion.canvas_length")?
-                as usize;
+            let cl = meta_u64(g, "diffusion.canvas_length")?.context("diffusion.canvas_length")?;
+            let cl = model_number("diffusion.canvas_length", cl)?;
             if cl == 0 {
                 bail!("DiffusionGemma requires a positive diffusion.canvas_length");
             }
@@ -194,7 +194,10 @@ impl ArchCtx<'_> {
             eb_confidence_threshold,
         ) = if diffusion_gemma {
             (
-                meta_u64(g, "diffusion.eb_max_steps")?.unwrap_or(48) as usize,
+                model_number(
+                    "diffusion.eb_max_steps",
+                    meta_u64(g, "diffusion.eb_max_steps")?.unwrap_or(48),
+                )?,
                 meta_f64(g, "diffusion.eb_t_min")?.unwrap_or(0.4) as f32,
                 meta_f64(g, "diffusion.eb_t_max")?.unwrap_or(0.8) as f32,
                 meta_f64(g, "diffusion.eb_entropy_bound")?.unwrap_or(0.1) as f32,
@@ -261,7 +264,7 @@ impl ArchCtx<'_> {
             0.0
         };
         let n_embd_per_layer = if gemma4 {
-            meta_u64(g, &mk("embedding_length_per_layer_input"))?.unwrap_or(0) as usize
+            self.opt_number("embedding_length_per_layer_input")?
         } else {
             0
         };

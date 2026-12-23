@@ -5,17 +5,45 @@ use anyhow::{bail, Context, Result};
 use infr_core::loader::MetaValue;
 use infr_core::WeightSource;
 
-/// A model dimension (a head count, a head dimension, a width) from `key`: positive, and within
-/// 32 bits, since the graph's ops carry their dimensions as `u32` and a wider value would
-/// truncate there (a 2^32 head count to 0).
-pub(super) fn positive_model_dimension(key: &str, value: u64) -> Result<usize> {
+/// A count or width from `key`, held to 32 bits: the graph's ops carry their dimensions as `u32`
+/// and a wider value would truncate there (a 2^32 head count to 0), and a product of two such
+/// values cannot overflow.
+pub(super) fn model_number(key: &str, value: u64) -> Result<usize> {
     let Ok(value) = u32::try_from(value) else {
         bail!("{key} = {value} does not fit 32 bits");
     };
+    Ok(value as usize)
+}
+
+/// A [`model_number`] that is a dimension (a head count, a head dimension, a width): positive.
+pub(super) fn positive_model_dimension(key: &str, value: u64) -> Result<usize> {
+    let value = model_number(key, value)?;
     if value == 0 {
         bail!("{key} must be positive");
     }
-    Ok(value as usize)
+    Ok(value)
+}
+
+/// The count up to which [`held_count`] takes a file's word: reserving that much costs little.
+const UNHELD_COUNT_MAX: usize = 1024;
+
+/// A count the loader reserves memory by, refused when it is past both [`UNHELD_COUNT_MAX`] and
+/// `held`, what the file carries to back it (`what` names that).
+pub(super) fn held_count(key: &str, value: usize, held: usize, what: &str) -> Result<usize> {
+    if value > held.max(UNHELD_COUNT_MAX) {
+        bail!("{key} = {value} is more than the file's {what} ({held}) can back");
+    }
+    Ok(value)
+}
+
+/// The largest dimension any tensor of `g` has: what backs a count that sizes a tensor's side
+/// (experts, rotary pairs).
+pub(super) fn largest_tensor_dimension(g: &dyn WeightSource) -> usize {
+    g.tensors()
+        .iter()
+        .flat_map(|t| t.shape.iter().copied())
+        .max()
+        .unwrap_or(0)
 }
 
 /// The KV head count `value` read from `entry` (the key, with the layer for a per-layer array),

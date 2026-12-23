@@ -8,6 +8,9 @@ use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
+#[path = "config_tests/bounds.rs"]
+mod bounds;
+
 #[path = "config_tests/deepseek.rs"]
 mod deepseek;
 

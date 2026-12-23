@@ -1,6 +1,6 @@
 //! The DeepSeek family's reader: MLA, the MoE router keys, the lightning indexer and V4.
 
-use super::dimensions::positive_model_dimension;
+use super::dimensions::{model_number, positive_model_dimension};
 use super::rope::even_rope_dimension;
 use super::{ArchCtx, Config};
 use crate::yarn::{yarn_freq_divisors, YARN_EXT_FACTOR};
@@ -102,15 +102,16 @@ impl ArchCtx<'_> {
                 // `deepseek32.cpp` reads `q_lora_rank` unconditionally — V3.2 has no "lite"
                 // variant carrying a direct `wq`, so a file without the key is not a lite model,
                 // it is a broken one.
+                let qlr_key = mk("attention.q_lora_rank");
                 let qlr = if deepseek32 {
-                    meta_u64(g, &mk("attention.q_lora_rank"))?
-                        .context("deepseek32.attention.q_lora_rank")? as usize
+                    meta_u64(g, &qlr_key)?.context("deepseek32.attention.q_lora_rank")?
                 } else {
-                    meta_u64(g, &mk("attention.q_lora_rank"))?.unwrap_or(0) as usize
+                    meta_u64(g, &qlr_key)?.unwrap_or(0)
                 };
-                let kvlr = meta_u64(g, &mk("attention.kv_lora_rank"))?
-                    .context("deepseek2.attention.kv_lora_rank")?
-                    as usize;
+                let qlr = model_number(&qlr_key, qlr)?;
+                let kvlr_key = mk("attention.kv_lora_rank");
+                let kvlr = meta_u64(g, &kvlr_key)?.context("deepseek2.attention.kv_lora_rank")?;
+                let kvlr = model_number(&kvlr_key, kvlr)?;
                 // No default for either MLA length: `head_k_mla`/`v_head_dim` below are derived
                 // from them and nothing downstream can detect a wrong guess — the attention is
                 // simply mis-shaped. llama.cpp routes a GGUF that carries neither key through
@@ -126,7 +127,9 @@ impl ArchCtx<'_> {
                 };
                 let rope_key = mk("rope.dimension_count");
                 let qkr = even_rope_dimension(&rope_key, meta_u64(g, &rope_key)?.unwrap_or(64))?;
-                (qlr, kvlr, klen as usize, vlen as usize, qkr)
+                let klen = model_number(&key_mla, klen)?;
+                let vlen = model_number(&value_mla, vlen)?;
+                (qlr, kvlr, klen, vlen, qkr)
             } else {
                 (0, 0, 0, 0, 0)
             };
@@ -338,8 +341,11 @@ impl ArchCtx<'_> {
                     req_dim("attention.output_group_count")?,
                     req_dim("attention.output_lora_rank")?,
                     req_dim("hyper_connection.count")?,
-                    req_u64("hyper_connection.sinkhorn_iterations")? as usize,
-                    req_u64("hash_layer_count")? as usize,
+                    model_number(
+                        &self.mk("hyper_connection.sinkhorn_iterations"),
+                        req_u64("hyper_connection.sinkhorn_iterations")?,
+                    )?,
+                    model_number(&self.mk("hash_layer_count"), req_u64("hash_layer_count")?)?,
                 )
             } else {
                 (0, 0, 0, 0, 0)

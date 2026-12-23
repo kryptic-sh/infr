@@ -1,6 +1,6 @@
 //! The qwen35 reader: the gated-DeltaNet layer layout and the sectioned RoPE.
 
-use super::dimensions::positive_model_dimension;
+use super::dimensions::{model_number, positive_model_dimension};
 use super::{ArchCtx, Config};
 use crate::{check_per_layer_len, meta_u64};
 use anyhow::{bail, Context, Result};
@@ -170,21 +170,38 @@ impl ArchCtx<'_> {
         // qwen35 (gated-DeltaNet hybrid) extras. These metadata keys sit directly under `qwen35.*`
         // (NOT `qwen35.attention.*`).
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35 {
+            let req = |k: &str| -> Result<usize> {
+                let key = mk(k);
+                let value = meta_u64(g, &key)?.with_context(|| format!("qwen35 {k}"))?;
+                model_number(&key, value)
+            };
             (
                 // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
                 positive_model_dimension(
                     &mk("ssm.conv_kernel"),
                     meta_u64(g, &mk("ssm.conv_kernel"))?.context("qwen35 ssm.conv_kernel")?,
                 )?,
-                meta_u64(g, &mk("ssm.state_size"))?.context("qwen35 ssm.state_size")? as usize,
-                meta_u64(g, &mk("ssm.inner_size"))?.context("qwen35 ssm.inner_size")? as usize,
-                meta_u64(g, &mk("ssm.group_count"))?.context("qwen35 ssm.group_count")? as usize,
-                meta_u64(g, &mk("ssm.time_step_rank"))?.context("qwen35 ssm.time_step_rank")?
-                    as usize,
+                req("ssm.state_size")?,
+                req("ssm.inner_size")?,
+                req("ssm.group_count")?,
+                req("ssm.time_step_rank")?,
             )
         } else {
             (0, 0, 0, 0, 0)
         };
+        // The conv channels and the recurrent state ([`Config::q35_conv_channels`],
+        // [`Config::recurrent_state_elems`]) are products of these.
+        let channels = 2 * ssm_n_group as u128 * ssm_d_state as u128 + ssm_d_inner as u128;
+        let state = ssm_d_state as u128 * ssm_d_inner as u128;
+        if u32::try_from(channels).is_err() || u32::try_from(state).is_err() {
+            bail!(
+                "{} = {ssm_n_group}, {} = {ssm_d_state} and {} = {ssm_d_inner} make a recurrent \
+                 state that does not fit 32 bits",
+                mk("ssm.group_count"),
+                mk("ssm.state_size"),
+                mk("ssm.inner_size"),
+            );
+        }
         Ok((
             ssm_d_conv,
             ssm_d_state,

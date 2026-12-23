@@ -1,6 +1,8 @@
 //! The routed-expert (MoE) shape, which layers use it and the interleave step.
 
-use super::dimensions::positive_model_dimension;
+use super::dimensions::{
+    held_count, largest_tensor_dimension, model_number, positive_model_dimension,
+};
 use super::ernie::ernie4_5_moe_expert_ff;
 use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
 use crate::{md_arr, meta_f64, meta_u64};
@@ -86,6 +88,9 @@ impl ArchCtx<'_> {
                 &exp_key,
                 meta_u64(g, &exp_key)?.with_context(|| format!("{exp_key} missing"))?,
             )?;
+            // The expert banks have a side of this size, and the loader reserves per expert.
+            let held = largest_tensor_dimension(g);
+            held_count(&exp_key, n_expert, held, "largest tensor dimension")?;
             let used_key = mk("expert_used_count");
             let n_used = positive_model_dimension(
                 &used_key,
@@ -125,9 +130,11 @@ impl ArchCtx<'_> {
             let n_ff_exp = if ernie4_5_moe {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
             } else {
-                meta_u64(g, &mk("expert_feed_forward_length"))?
-                    .map(|v| v as usize)
-                    .unwrap_or(n_ff / n_used)
+                let key = mk("expert_feed_forward_length");
+                match meta_u64(g, &key)? {
+                    Some(v) => model_number(&key, v)?,
+                    None => n_ff / n_used,
+                }
             };
             // llama4 hardcodes SIGMOID gating, NO top-k renormalization, and weight-before-FFN
             // (`models/llama4.cpp::build_arch_graph` → `build_moe_ffn(.., norm_w=false, ..,
@@ -242,7 +249,8 @@ impl ArchCtx<'_> {
         // implements neither, so the context is capped where they start to matter — see
         // `Config::faithful_ctx_limit`.
         let (moe_interleave_step, no_rope_step, kq_l2norm) = if llama4 {
-            let step = meta_u64(g, &mk("interleave_moe_layer_step"))?.unwrap_or(1) as usize;
+            let key = mk("interleave_moe_layer_step");
+            let step = model_number(&key, meta_u64(g, &key)?.unwrap_or(1))?;
             let no_rope = match meta_u64(g, &mk("attention.sliding_window"))? {
                 Some(0) => 0, // all-rope (swa_type NONE)
                 _ => 4,       // chunked branch → default no_rope_layer_step
@@ -255,7 +263,8 @@ impl ArchCtx<'_> {
         } else if ernie4_5_moe {
             // Required, and asserted positive by the graph builder (`ernie4-5-moe.cpp`).
             let key = mk("interleave_moe_layer_step");
-            let step = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))? as usize;
+            let step = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))?;
+            let step = model_number(&key, step)?;
             if step == 0 {
                 bail!("{key} must be positive");
             }

@@ -1,5 +1,6 @@
 //! The ernie4_5-moe reader: its expert width and tensor inventory.
 
+use super::dimensions::model_number;
 use super::Config;
 use anyhow::{bail, Context, Result};
 use infr_core::loader::MetaValue;
@@ -28,12 +29,12 @@ pub(super) fn ernie4_5_moe_expert_ff(g: &Gguf, key: &str, n_layer: usize) -> Res
                  reference sizes every layer's experts from the first entry"
             );
         }
-        return Ok(widths[0] as usize);
+        return model_number(key, widths[0]);
     }
-    value
+    let width = value
         .as_u64()
-        .map(|w| w as usize)
-        .with_context(|| format!("{key} is not an integer"))
+        .with_context(|| format!("{key} is not an integer"))?;
+    model_number(key, width)
 }
 
 /// Every tensor an ernie4_5-moe file must carry is there, and it carries nothing else, layer kinds

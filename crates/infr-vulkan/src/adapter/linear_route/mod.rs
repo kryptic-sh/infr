@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod coopmat_gemm;
 mod f32_prefill;
 mod float;
 mod kq_fma;

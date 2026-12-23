@@ -5326,29 +5326,29 @@ holds an excluded module's name as a whole identifier, in a path, a grouped or
 multi-line import, a field or a variable. Only a `#[cfg(test)]` module
 (`mod name { .. }` at column 0, or `mod name;`) is skipped; a `#[cfg(test)]` on
 one item, and code after a test module, is read. The files that judge runs
-(`tolerance/mod.rs`, `shadow.rs` and those of `gate/`) pin each such line
-verbatim, as a multiset. The guard cannot tell a verdict use from a reference
-use of an item already imported, nor see a glob or `pub use` re-export, a name a
-macro builds by token pasting, or another crate's use; it does not recognise
-block comments, raw strings or strings spanning lines. The reference takes no
-decision from the GPU backends: the dtype tables it reads (`NATIVE_DENSE_DTYPES`
-and `EMBED_GATHER_DTYPES`, which pick the on-device embedding gather or the host
-embed) are in `infr-core`, which is hashed, and the `embed_gather_host_parity`
-test of `infr-cpu` holds the gather and the host embed bit-identical for every
-dtype in the second. The reads of `infr-vulkan` that remain are in the backlog.
-A build with no fingerprint (no sibling sources) refuses to open the cache. The
-reference case is the model file loaded again under the shipped defaults
-(`forced::reference_case`), as `infr tune check` loads its own, so the key does
-not split by device or mode. The one setting that reaches it is the rope: a run
-with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and `INFR_ROPE_YARN_ORIG_CTX` loads
-the model under test and the reference with the same `rope.*` settings (it is
-model math, not GPU configuration; `forced::env_rope`), so a run-time YaRN
-(`docs/config.md`, `[rope]`) is scored against a reference with the same YaRN.
-The `rope.*` paths are among the engine configuration paths of the key, so a
-scaled reference is never served to an unscaled run, nor the reverse; with the
-variables unset the load is the shipped defaults, as before (the key's text now
-names the `rope.*` paths at their defaults, so the entries stored before this
-change miss once).
+(`tolerance/mod.rs`, `shadow.rs`, `shadow/verdict.rs` and those of `gate/`) pin
+each such line verbatim, as a multiset. The guard cannot tell a verdict use from
+a reference use of an item already imported, nor see a glob or `pub use`
+re-export, a name a macro builds by token pasting, or another crate's use; it
+does not recognise block comments, raw strings or strings spanning lines. The
+reference takes no decision from the GPU backends: the dtype tables it reads
+(`NATIVE_DENSE_DTYPES` and `EMBED_GATHER_DTYPES`, which pick the on-device
+embedding gather or the host embed) are in `infr-core`, which is hashed, and the
+`embed_gather_host_parity` test of `infr-cpu` holds the gather and the host
+embed bit-identical for every dtype in the second. The reads of `infr-vulkan`
+that remain are in the backlog. A build with no fingerprint (no sibling sources)
+refuses to open the cache. The reference case is the model file loaded again
+under the shipped defaults (`forced::reference_case`), as `infr tune check`
+loads its own, so the key does not split by device or mode. The one setting that
+reaches it is the rope: a run with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and
+`INFR_ROPE_YARN_ORIG_CTX` loads the model under test and the reference with the
+same `rope.*` settings (it is model math, not GPU configuration;
+`forced::env_rope`), so a run-time YaRN (`docs/config.md`, `[rope]`) is scored
+against a reference with the same YaRN. The `rope.*` paths are among the engine
+configuration paths of the key, so a scaled reference is never served to an
+unscaled run, nor the reverse; with the variables unset the load is the shipped
+defaults, as before (the key's text now names the `rope.*` paths at their
+defaults, so the entries stored before this change miss once).
 
 Excluding a source keeps the generation warm. Measured on `Vulkan0` at
 `f71a9130` (2026-12-13): a full-gate run after a comment line was added to

@@ -1,7 +1,8 @@
 //! The verdict of one prompt: its phases, its failures and the log lines that report them.
-use super::{FloorUse, ShadowBound};
+use super::ShadowBound;
 use crate::tolerance::metrics::RouteScore;
 use crate::tolerance::offsets::OffsetPhase;
+use crate::tolerance::order_floor::FloorUse;
 use crate::tolerance::table::Check;
 use infr_core::precision::Math;
 use std::fmt::Write as _;

@@ -42,7 +42,7 @@ use super::gate::Scored;
 use super::known_defects::{self, KnownDefectReport, RunEnv};
 use super::metrics::RouteScore;
 use super::offsets::OffsetPhase;
-use super::order_floor::{judge_kl_max, FloorUse, OrderFloor};
+use super::order_floor::{judge_kl_max, OrderFloor};
 use super::table::{Check, Limit, MIN_TOP1_SCORED};
 use infr_core::precision::PrecisionReport;
 use std::fmt::Write as _;

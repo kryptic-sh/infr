@@ -2,34 +2,6 @@
 
 use super::*;
 
-/// Which of the extensions init may enable are there to use, one flag per extension the device
-/// lists; `has_push_descriptor` also needs `kernels.vulkan.push_desc`, and `has_ext_mem_host` a
-/// test build.
-#[derive(Clone, Copy)]
-pub(super) struct ExtPresence {
-    pub(super) has_16bit_storage_ext: bool,
-    pub(super) has_8bit_storage_ext: bool,
-    pub(super) has_sgsize_ext: bool,
-    pub(super) has_f16_int8_ext: bool,
-    pub(super) has_memmodel_ext: bool,
-    pub(super) has_bda_ext: bool,
-    pub(super) has_timeline_ext: bool,
-    pub(super) has_host_reset_ext: bool,
-    pub(super) has_i8_dot_ext: bool,
-    pub(super) has_subgroup_ext: bool,
-    pub(super) has_mem_budget: bool,
-    pub(super) has_ext_mem_fd: bool,
-    pub(super) has_ext_mem_dma_buf: bool,
-    pub(super) has_ext_mem_host: bool,
-    pub(super) has_push_descriptor: bool,
-    pub(super) has_f8_ext: bool,
-    pub(super) has_ocp_ext: bool,
-    pub(super) has_bf16_ext: bool,
-    pub(super) has_coopvec_ext: bool,
-    pub(super) has_subgroup_rotate_ext: bool,
-    pub(super) has_coop_matrix_ext: bool,
-}
-
 /// The device's features as the queries report them. No config mask is applied yet, save that
 /// `sg_mode` and `wave64` already follow `kernels.vulkan.force_wave64`.
 #[derive(Clone, Copy)]

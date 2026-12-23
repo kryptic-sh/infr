@@ -60,7 +60,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `MOE_SMALL_M_CHUNK_MAX_ROWS`.
 - **Ceilings are named `max_*` and durations name their unit.** Same values and
   meanings; no old name is kept, and an old variable that is still set is
-  ignored without a word; an old key in a config file is warned about as
+  ignored, with a warning; an old key in a config file is warned about as
   unknown, and `--set` refuses it.
   - `kernels.vulkan.vram_limit` (`INFR_VRAM_LIMIT`) is `kernels.vulkan.max_vram`
     (`INFR_MAX_VRAM`), and `infr_vulkan`'s `DeviceInfo::vram_limit` is
@@ -77,9 +77,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - the probe variables `INFR_WDDM_PROBE_HOLD_S` and `_WAIT_S` are
     `INFR_WDDM_PROBE_HOLD_SECS` and `_WAIT_SECS`
 - **A boolean setting states the positive, and so does its variable.** No old
-  name is kept, and an old variable that is still set is ignored without a word;
-  an old key in a config file is warned about as unknown, and `--set` refuses
-  it. Config keys (each now on by default; invert the value you had):
+  name is kept, and an old variable that is still set is ignored, with a
+  warning; an old key in a config file is warned about as unknown, and `--set`
+  refuses it. Config keys (each now on by default; invert the value you had):
   `sampling.no_think` is `sampling.think`, `debug.no_barrier` is
   `debug.barrier`, and `kernels.vulkan.no_replay`, `no_vram_guard`,
   `no_attn_hd_spec` and `no_moe_sm_pool` are `replay`, `vram_guard`,
@@ -362,6 +362,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **A set `INFR_*` variable that infr does not know is named in a warning at
+  startup**, so a misspelt or removed one no longer passes in silence.
 - **The dense subgroup decode GEMV (Q6_K projections) has its own subgroup
   width, `gemv_sg.width` (`8`, `16`, `32`, `64`).** One shader serves every
   width: the width and `gemv_sg.rows` are specialization constants, and the

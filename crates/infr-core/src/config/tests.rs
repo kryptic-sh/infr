@@ -891,6 +891,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TEST_MODEL",
         "INFR_TEST_REQUIRE_MODELS",
         "INFR_TEST_TOKENS_UPDATE",
+        "INFR_TEST_UNKNOWN_ENV_CHILD",
         "INFR_LLAMA_DIFFUSION_CLI",
         "INFR_LLAMA_FIXTURE_OUT",
         "INFR_EXL3_DUMP",
@@ -2020,6 +2021,58 @@ fn removed_mb_spellings_are_not_read() {
             ("kernels.vulkan.act_recycle_mb", "128"),
             ("kernels.cpu.repack_mb", "128"),
         ],
+    );
+}
+
+/// Every run that reads the environment layer says it, the test and gate harnesses among them,
+/// which install no subscriber: once per process, on stderr.
+#[test]
+fn reading_the_environment_layer_warns_once_without_a_subscriber() {
+    const SELF: &str = "reading_the_environment_layer_warns_once_without_a_subscriber";
+    if std::env::var_os("INFR_TEST_UNKNOWN_ENV_CHILD").is_some() {
+        for _ in 0..2 {
+            super::ConfigLayer::env().expect("env layer");
+        }
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([SELF, "--nocapture"])
+        .env("INFR_TEST_UNKNOWN_ENV_CHILD", "1")
+        .env("INFR_NO_COOPMAT", "1")
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().expect("spawn child test");
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let line = "warning: INFR_NO_COOPMAT is not a setting infr knows; it is ignored";
+    assert_eq!(stderr.matches(line).count(), 1, "{stderr}");
+}
+
+/// The startup warning names what nothing reads, a removed spelling among them, and nothing else.
+#[test]
+fn only_a_variable_nothing_reads_is_reported_unknown() {
+    let set = |names: &[&str]| super::unknown_env_names(names.iter().map(std::ffi::OsString::from));
+    for key in KEYS {
+        assert_eq!(set(&[key.env]), Vec::<String>::new());
+    }
+    for (name, _) in NOT_MIGRATED {
+        assert_eq!(set(&[name]), Vec::<String>::new());
+    }
+    assert_eq!(
+        set(&[
+            "PATH",
+            "INFR_NO_MMV",
+            "INFR_MMV",
+            "INFR_TEST_MODEL",
+            "INFR_CM_8X8"
+        ]),
+        ["INFR_CM_8X8", "INFR_NO_MMV"]
     );
 }
 

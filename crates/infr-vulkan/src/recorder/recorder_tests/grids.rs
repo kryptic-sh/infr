@@ -28,34 +28,80 @@ fn vkb_refuses_a_sub_tensor_past_the_storage_range() {
     assert!(msg.contains("maxStorageBufferRange (1024)"), "{msg}");
 }
 
-/// A kernel refused at build panics (the infallible `kernel` surface, B98) WITHOUT poisoning
-/// the kernel cache: the next kernel request still builds. A panic under the cache lock would
-/// have turned every later request in the process into a `PoisonError` panic.
+/// A kernel refused at build comes back as one that did not build, with the refusal kept by
+/// name, and nothing of it is cached: the next request for it builds, as do other kernels.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn a_refused_kernel_does_not_poison_the_kernel_cache() {
+fn a_refused_kernel_is_not_cached() {
     let be = be_with(|_| {});
     let floor = crate::caps::KernelLimits {
         workgroup_invocations: 128,
         workgroup_size: [128, 128, 64],
         ..be.shared.kernel_limits
     };
+    let wide = || be.kernel_sg("rmsnorm_wide", crate::gemm::rmsnorm_wide_spv(), 3, 12, 32);
     crate::TEST_KERNEL_LIMITS.with(|l| l.set(Some(floor)));
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        be.kernel_sg("rmsnorm_wide", crate::gemm::rmsnorm_wide_spv(), 3, 12, 32)
-    }));
+    let refused = wide();
     crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+    let narrow = be.kernel_sg("rmsnorm", crate::gemm::rmsnorm_spv(), 3, 12, 32);
     assert!(
-        refused.is_err(),
+        refused.is_unbuilt(),
         "a 1024-wide kernel on a 128-wide device must be refused"
     );
-    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        be.kernel_sg("rmsnorm", crate::gemm::rmsnorm_spv(), 3, 12, 32)
-    }));
+    let why = be.build_error(&refused).to_string();
+    assert!(why.contains("rmsnorm_wide"), "{why}");
+    assert!(!narrow.is_unbuilt(), "another kernel must still build");
     assert!(
-        built.is_ok(),
-        "the kernel cache was left poisoned by the refused build"
+        !wide().is_unbuilt(),
+        "the refused build must not stay in the cache"
     );
+}
+
+/// A recording for replay that asked for a kernel that did not build is not kept: finishing it
+/// returns the build's error.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_recording_with_an_unbuilt_kernel_is_not_kept_for_replay() {
+    let be = be_with(|_| {});
+    let y = be.alloc(64 * 4, BufferUsage::Activations).unwrap();
+    crate::TEST_KERNEL_FAIL.with(|k| k.set(Some("scale")));
+    let rec = be.recorder_persistent().unwrap();
+    rec.scale(y.as_ref(), 2.0, 64);
+    crate::TEST_KERNEL_FAIL.with(|k| k.set(None));
+    let why = rec
+        .finish_record()
+        .err()
+        .expect("the recording must be refused")
+        .to_string();
+    assert!(
+        why.contains("planted build failure of kernel \"scale\""),
+        "{why}"
+    );
+}
+
+/// An indirect dispatch of a kernel that did not build records nothing and fails the recording.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn an_indirect_dispatch_of_an_unbuilt_kernel_fails_the_recording() {
+    let be = be_with(|_| {});
+    let y = be.alloc(64 * 4, BufferUsage::Activations).unwrap();
+    let args = be.alloc(12, BufferUsage::Activations).unwrap();
+    crate::TEST_KERNEL_FAIL.with(|k| k.set(Some("scale")));
+    let k = be.kernel("scale", crate::gemm::scale_spv(), 1, 8);
+    crate::TEST_KERNEL_FAIL.with(|k| k.set(None));
+    let rec = be.recorder().unwrap();
+    rec.dispatch_indirect(
+        k,
+        &[Recorder::vkb(y.as_ref())],
+        1,
+        &[0; 8],
+        Recorder::vk_handle(args.as_ref()),
+        0,
+    );
+    assert_eq!(rec.dispatches(), 0, "the dispatch was recorded");
+    let why = rec.take_failure().expect_err("the recording must fail");
+    rec.discard().unwrap();
+    assert!(why.to_string().contains("\"scale\""), "{why}");
 }
 
 /// A device whose compute limits sit at Vulkan's floor cannot run `rmsnorm_wide`'s workgroup;

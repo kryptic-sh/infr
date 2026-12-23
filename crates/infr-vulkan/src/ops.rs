@@ -42,6 +42,37 @@ pub(crate) struct ComputeKernel {
     pub reads_num_workgroups: bool,
 }
 
+impl ComputeKernel {
+    /// The stand-in [`VulkanBackend::kernel`] returns for a build that failed: every handle null.
+    /// Nothing may bind it. The recorder records nothing for it and fails the recording with
+    /// [`VulkanBackend::build_error`], and [`VulkanBackend::eager_bind`] returns that error. It
+    /// is never cached, so the next request for the kernel builds again.
+    fn unbuilt(name: &'static str, n_buf: usize, push_size: u32, shape: Shape) -> Self {
+        Self {
+            name,
+            shader: vk::ShaderModule::null(),
+            ds_layout: vk::DescriptorSetLayout::null(),
+            pipeline_layout: vk::PipelineLayout::null(),
+            pipeline: vk::Pipeline::null(),
+            desc_pool: vk::DescriptorPool::null(),
+            n_buf,
+            push_size,
+            spv_hash: 0,
+            pin: None,
+            params: shape.params(),
+            constants: Constants::default(),
+            reads_num_workgroups: false,
+        }
+    }
+
+    /// Whether this is [`Self::unbuilt`]: a build that succeeds never has a null pipeline
+    /// ([`try_make_compute_kernel`] refuses one).
+    #[inline]
+    pub(crate) fn is_unbuilt(&self) -> bool {
+        self.pipeline == vk::Pipeline::null()
+    }
+}
+
 /// Cheap non-cryptographic hash of a kernel's SPIR-V words — only used to catch a `name` reused
 /// with a different shader on a cache hit (see [`ComputeKernel::spv_hash`]). Computed once per
 /// build; the request side is only hashed inside the `debug_assert!`, so release builds skip it.
@@ -97,11 +128,10 @@ pub(crate) fn subgroup_pin(
 
 /// Build one kernel's Vulkan objects, returning an error instead of aborting the process.
 ///
-/// The kernel cache (`VulkanBackend::kernel_inner`) turns an error into a panic, after releasing
-/// its lock. The fallible surface exists for capability PROBES: a probe dispatched to find out
+/// The kernel cache (`VulkanBackend::kernel_inner`) keeps an error for the recording that asked
+/// for the kernel to return. Capability PROBES call this directly: a probe dispatched to find out
 /// whether a device can honour a tier must be able to answer "no" (a driver that returns a null
-/// pipeline for an unsupported coopmat config is exactly the case being probed for), and a panic
-/// there would turn a refused tier into a crashed process.
+/// pipeline for an unsupported coopmat config is exactly the case being probed for).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_make_compute_kernel(
@@ -211,11 +241,7 @@ pub(crate) fn try_make_compute_kernel(
         Ok(p) => p,
         Err(e) => {
             undo(device);
-            return Err(be(format!(
-                "create_compute_pipelines failed for kernel {name:?}: {e} — a device whose \
-                 coopmat/subgroup config doesn't match this kernel should have been filtered out \
-                 by capability detection before reaching here"
-            )));
+            return Err(pipeline_error(name, e));
         }
     };
     // A driver can return VK_SUCCESS with a VK_NULL_HANDLE pipeline (observed as the root cause of
@@ -269,6 +295,23 @@ pub(crate) fn try_make_compute_kernel(
         constants,
         reads_num_workgroups: crate::spirv::reads_num_workgroups(spv),
     })
+}
+
+/// Why `vkCreateComputePipelines` failed for kernel `name`. Running out of memory says nothing
+/// about the kernel; anything else most likely means the device cannot run it.
+fn pipeline_error(name: &str, e: vk::Result) -> infr_core::error::Error {
+    let what = match e {
+        vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
+            "out of memory while compiling it"
+        }
+        _ => {
+            "a device whose coopmat/subgroup config doesn't match this kernel should have been \
+             filtered out by capability detection before reaching here"
+        }
+    };
+    be(format!(
+        "create_compute_pipelines failed for kernel {name:?}: {e} — {what}"
+    ))
 }
 
 /// The outcome of creating kernel `name`'s `DISPATCH_BASE` twin as an error the forward can
@@ -475,10 +518,10 @@ impl VulkanBackend {
     /// two racing threads both build the full shader+pipeline+pool and the second `insert`
     /// overwrite (and leak for process life) the first's Vulkan objects.
     ///
-    /// A build that fails still panics (this surface is infallible until B98 threads a `Result`
-    /// through), but only after the lock is released: a panic while holding it would poison the
-    /// cache, and every later kernel request in the process would panic on the poison instead of
-    /// building.
+    /// A build that fails (out of device memory, a driver error, a refused workgroup) returns
+    /// [`ComputeKernel::unbuilt`] and keeps the error for [`Self::build_error`], so the call
+    /// sites stay infallible and the recording that uses the kernel returns the error. Nothing
+    /// is cached: a later request builds again.
     fn kernel_inner(
         &self,
         name: &'static str,
@@ -492,21 +535,7 @@ impl VulkanBackend {
         let built = cached.is_none();
         let k = match cached {
             Some(k) => k,
-            None => match try_make_compute_kernel(
-                &self.shared.device,
-                self.shared.pipeline_cache,
-                name,
-                spv,
-                n_buf,
-                push_size,
-                shape,
-                self.shared.push_descriptor.is_some(),
-                self.kernel_limits(),
-                self.shared
-                    .rte_f16
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                self.shared.wave64,
-            ) {
+            None => match self.build_kernel(name, spv, n_buf, push_size, shape) {
                 Ok(k) => *map
                     .entry(name)
                     .or_default()
@@ -514,10 +543,16 @@ impl VulkanBackend {
                     .or_insert(k),
                 Err(e) => {
                     drop(map);
-                    panic!(
-                        "{e} — kernel build does not yet thread Result to this call site (see \
-                         docs/backlog.md B98)"
-                    )
+                    let why = match e {
+                        infr_core::error::Error::Backend(why) => why,
+                        other => other.to_string(),
+                    };
+                    self.shared
+                        .build_errors
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert((name, shape.params()), why);
+                    return ComputeKernel::unbuilt(name, n_buf, push_size, shape);
                 }
             },
         };
@@ -556,6 +591,53 @@ impl VulkanBackend {
         k
     }
 
+    /// [`try_make_compute_kernel`] on this backend's device and settings.
+    fn build_kernel(
+        &self,
+        name: &'static str,
+        spv: &[u32],
+        n_buf: usize,
+        push_size: u32,
+        shape: Shape,
+    ) -> Result<ComputeKernel> {
+        #[cfg(test)]
+        if crate::TEST_KERNEL_FAIL.with(std::cell::Cell::get) == Some(name) {
+            crate::TEST_KERNEL_FAILED_BUILDS.with(|n| n.set(n.get() + 1));
+            let params = shape.params();
+            return Err(be(format!(
+                "planted build failure of kernel {name:?} {params:?}"
+            )));
+        }
+        try_make_compute_kernel(
+            &self.shared.device,
+            self.shared.pipeline_cache,
+            name,
+            spv,
+            n_buf,
+            push_size,
+            shape,
+            self.shared.push_descriptor.is_some(),
+            self.kernel_limits(),
+            self.shared
+                .rte_f16
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.shared.wave64,
+        )
+    }
+
+    /// Why the build of the kernel `k` stands in for failed ([`ComputeKernel::unbuilt`]).
+    pub(crate) fn build_error(&self, k: &ComputeKernel) -> infr_core::error::Error {
+        let errors = self
+            .shared
+            .build_errors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let why = errors
+            .get(&(k.name, k.params))
+            .map_or("no error was kept", String::as_str);
+        be(why)
+    }
+
     /// The twin of `k`'s pipeline created with `VK_PIPELINE_CREATE_DISPATCH_BASE_BIT`, which
     /// `vkCmdDispatchBase` with a non-zero base requires: the same shader module, layout,
     /// specialization and subgroup pin, so it runs the same code. Built on first use and cached by
@@ -588,6 +670,9 @@ impl VulkanBackend {
     /// from `k.desc_pool` (reset first — the pool holds one set) and written here.
     pub(crate) fn eager_bind(&self, k: &ComputeKernel, bufs: &[vk::Buffer]) -> Result<EagerBind> {
         assert_eq!(bufs.len(), k.n_buf);
+        if k.is_unbuilt() {
+            return Err(self.build_error(k));
+        }
         let device = &self.shared.device;
         let pooled_set = if self.shared.push_descriptor.is_none() {
             unsafe {

@@ -512,3 +512,243 @@ fn op_limits_are_refused_by_name() {
     refused(copy(DType::F16, DType::F32), "Op::Copy F16→F32");
     refused(copy(DType::I32, DType::F32), "Op::Copy I32→F32");
 }
+
+/// `((a + b) capped at 1) + b + a + b`, as four ops of which only the second uses `softcap`,
+/// run with that kernel's build failing and then again on the same backend with it working.
+/// The first run must return the build's error, the second the right values.
+fn run_with_a_failed_build_then_again(be_: &VulkanBackend) {
+    let n = 256usize;
+    let mut g = Graph::new();
+    let desc = || TensorDesc::new(vec![n], DType::F32);
+    let a = g.input(desc());
+    let b = g.input(desc());
+    let sum = g.internal(desc());
+    let capped = g.internal(desc());
+    let next = g.internal(desc());
+    let dst = g.output(desc());
+    let add = |a, b, dst| Op::Add {
+        a,
+        b,
+        dst,
+        n: n as u32,
+    };
+    g.push(add(a, b, sum));
+    g.push(Op::Softcap {
+        x: sum,
+        dst: capped,
+        cap: 1.0,
+        n: n as u32,
+    });
+    g.push(add(capped, b, next));
+    g.push(add(next, a, dst));
+
+    let host_a: Vec<f32> = (0..n).map(|i| (i % 17) as f32 * 0.25 - 2.0).collect();
+    let host_b: Vec<f32> = (0..n).map(|i| (i % 5) as f32 * 0.5 - 1.0).collect();
+    let buf = |v: &[f32]| {
+        let buffer = be_.alloc(n * 4, BufferUsage::Staging).unwrap();
+        be_.upload(buffer.as_ref(), bytemuck::cast_slice(v))
+            .unwrap();
+        buffer
+    };
+    let (ab, bb, db) = (buf(&host_a), buf(&host_b), buf(&vec![f32::NAN; n]));
+    let plan = be_.compile(&g).unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(a, ab.as_ref());
+    bind.bind(b, bb.as_ref());
+    bind.bind(dst, db.as_ref());
+
+    crate::TEST_KERNEL_FAIL.with(|k| k.set(Some("softcap")));
+    let failed = be_.execute(plan.as_ref(), &bind);
+    crate::TEST_KERNEL_FAIL.with(|k| k.set(None));
+    let why = failed.expect_err("the forward must fail").to_string();
+    assert!(
+        why.contains("planted build failure of kernel \"softcap\""),
+        "{why}"
+    );
+
+    be_.execute(plan.as_ref(), &bind)
+        .expect("the next forward must run");
+    let mut bytes = vec![0u8; n * 4];
+    be_.download(db.as_ref(), &mut bytes).unwrap();
+    for (i, (got, (&a, &b))) in bytemuck::cast_slice::<u8, f32>(&bytes)
+        .iter()
+        .zip(host_a.iter().zip(&host_b))
+        .enumerate()
+    {
+        let want = (a + b).tanh() + b + a;
+        assert!(
+            (got - want).abs() < 1e-4,
+            "element {i}: {got}, expected {want}"
+        );
+    }
+}
+
+/// A kernel that fails to build at run time fails that forward with the kernel named, and the
+/// backend goes on to run the next one right.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_failed_kernel_build_fails_the_forward_and_not_the_next() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    run_with_a_failed_build_then_again(&be_);
+}
+
+/// The same in a forward the submit splitter cuts into one command buffer per dispatch: a part
+/// is already submitted when the build fails, and the check between two ops meets the failure.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_failed_kernel_build_in_a_later_part_of_a_split_forward_fails_it() {
+    let mut cfg = crate::test_config();
+    cfg.device.submit_dispatches = Some(1);
+    let Some(be_) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    else {
+        return; // no GPU — self-skip
+    };
+    run_with_a_failed_build_then_again(&be_);
+    assert!(be_.segment_cuts().watchdog > 0, "the forward was not split");
+}
+
+/// How many times a kernel planted to fail was built while `run` ran.
+fn builds_of_a_failing_kernel(name: &'static str, run: impl FnOnce()) -> usize {
+    crate::TEST_KERNEL_FAILED_BUILDS.with(|n| n.set(0));
+    crate::TEST_KERNEL_FAIL.with(|k| k.set(Some(name)));
+    run();
+    crate::TEST_KERNEL_FAIL.with(|k| k.set(None));
+    crate::TEST_KERNEL_FAILED_BUILDS.with(std::cell::Cell::get)
+}
+
+/// The walk leaves at the op after the failed one: a forward of many ops with the same kernel
+/// does not build it once for each.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_static_forward_stops_at_the_first_kernel_that_does_not_build() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let n = 64usize;
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![n], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![n], DType::F32));
+    for i in 0..100 {
+        g.push(Op::Softcap {
+            x: if i == 0 { x } else { dst },
+            dst,
+            cap: 1.0,
+            n: n as u32,
+        });
+    }
+    let (xb, db) = (
+        be_.alloc(n * 4, BufferUsage::Activations).unwrap(),
+        be_.alloc(n * 4, BufferUsage::Activations).unwrap(),
+    );
+    let plan = be_.compile(&g).unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(x, xb.as_ref());
+    bind.bind(dst, db.as_ref());
+    let builds = builds_of_a_failing_kernel("softcap", || {
+        let why = be_.execute(plan.as_ref(), &bind).unwrap_err().to_string();
+        assert!(why.contains("\"softcap\""), "{why}");
+    });
+    assert_eq!(builds, 1);
+}
+
+/// The same for the walk that makes a decode recording, which is then not kept.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_decode_recording_stops_at_the_first_kernel_that_does_not_build() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (nh, nkv, hd) = (2usize, 1usize, 128usize);
+    let super::replay::RopeAttention {
+        mut g,
+        x,
+        qw,
+        pos,
+        kc,
+        vc,
+        dst,
+    } = super::replay::rope_attention(nh, nkv, hd, 1);
+    for _ in 0..100 {
+        g.push(Op::Softcap {
+            x: dst,
+            dst,
+            cap: 1.0,
+            n: (nh * hd) as u32,
+        });
+    }
+    let plan = be_.compile(&g).unwrap();
+    let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+    assert!(vk_plan.eligible, "the graph must take the replay path");
+    let buf = |bytes: usize| {
+        let buffer = be_.alloc(bytes, BufferUsage::Staging).unwrap();
+        be_.upload(buffer.as_ref(), &vec![0u8; bytes]).unwrap();
+        buffer
+    };
+    let xb = buf(nh * hd * 4);
+    let qwb = buf(hd * 4);
+    let pb = buf(4);
+    let kcb = buf(nkv * hd * 2);
+    let vcb = buf(nkv * hd * 2);
+    let db = buf(nh * hd * 4);
+    let mut bind = Bindings::new();
+    for (id, b) in [
+        (x, &xb),
+        (qw, &qwb),
+        (pos, &pb),
+        (kc, &kcb),
+        (vc, &vcb),
+        (dst, &db),
+    ] {
+        bind.bind(id, b.as_ref());
+    }
+    let builds = builds_of_a_failing_kernel("softcap", || {
+        let why = be_.execute(plan.as_ref(), &bind).unwrap_err().to_string();
+        assert!(why.contains("\"softcap\""), "{why}");
+    });
+    assert_eq!(builds, 1);
+    assert_eq!(be_.decode_recordings(), 0, "the recording was kept");
+}
+
+/// The bench runner leaves at the op that failed too, and not at the end of its segment.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_bench_run_stops_at_the_first_kernel_that_does_not_build() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let y = be_.alloc(64 * 4, BufferUsage::Activations).unwrap();
+    let builds = builds_of_a_failing_kernel("softcap", || {
+        let ran = crate::bench::run(&be_, 100, |rec, k| {
+            // Ops the probe does not reach, so the failure comes in the middle of a segment.
+            if k < 50 {
+                rec.scale(y.as_ref(), 1.0, 64);
+            } else {
+                rec.softcap(y.as_ref(), y.as_ref(), 1.0, 64);
+            }
+            Ok(())
+        });
+        let why = ran.expect_err("the run must fail").to_string();
+        assert!(why.contains("\"softcap\""), "{why}");
+    });
+    assert_eq!(builds, 1);
+}
+
+/// The eager runners (one submit each) return the build's error.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn an_eager_runner_returns_the_error_of_a_failed_build() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let builds = builds_of_a_failing_kernel("rmsnorm", || {
+        let why = be_
+            .rmsnorm(&[1.0; 64], &[1.0; 64], 1, 64, 1e-6)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("\"rmsnorm\""), "{why}");
+    });
+    assert_eq!(builds, 1);
+}

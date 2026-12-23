@@ -9,6 +9,9 @@ use super::*;
 pub(crate) type KernelCache =
     HashMap<&'static str, HashMap<Option<crate::spec::KernelParams>, crate::ops::ComputeKernel>>;
 
+/// Why the last failed build of each kernel failed, keyed as [`KernelCache`] is.
+pub(crate) type BuildErrors = HashMap<(&'static str, Option<crate::spec::KernelParams>), String>;
+
 pub(crate) struct VulkanShared {
     // NOTE: field declaration order matters for drop.
     // Rust drops struct fields in *declaration order*.  We keep `pool`
@@ -118,6 +121,8 @@ pub(crate) struct VulkanShared {
     pub(crate) external_semaphore_fd: Option<ash::khr::external_semaphore_fd::Device>,
     /// Generic cache of compute kernels by name and parameters (see `ops.rs`).
     pub(crate) kernels: Mutex<KernelCache>,
+    /// For [`VulkanBackend::build_error`].
+    pub(crate) build_errors: Mutex<BuildErrors>,
     /// `DISPATCH_BASE` twins of kernels whose dispatches the work bound cut into ranges, by
     /// kernel name and parameters (see `VulkanBackend::dispatch_base_pipeline`).
     pub(crate) base_pipelines:

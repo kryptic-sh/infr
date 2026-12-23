@@ -468,6 +468,10 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             segments.abandon()?;
             return Err(Error::Aborted);
         }
+        // A recording that has failed is given up here, before the next op is staged or lowered.
+        if let Some(Err(e)) = segments.rec.as_ref().map(Recorder::take_failure) {
+            return Err(abort_segment(be_, segments.rec.take(), e));
+        }
         segments.cut_if_due()?;
         // Every error of an op goes through `abort_segment`: the segment being recorded has no
         // `Drop`, so a bare `?` here would leak its descriptor pools.

@@ -87,6 +87,8 @@ impl<'a> Recorder<'a> {
         if self.drain_flushed().is_err() {
             return;
         }
+        #[cfg(test)]
+        crate::TEST_TRANSIENTS_FREED.with(|n| n.set(n.get() + 1));
         unsafe {
             // query_pool is null unless prof_ops created one; the null check is equivalent to `prof_ops`.
             if self.query_pool != vk::QueryPool::null() {
@@ -211,7 +213,11 @@ impl<'a> Recorder<'a> {
     pub fn discard(self) -> Result<()> {
         // Freed even when ending fails: an early return would leak the command buffer and pools.
         let ended = unsafe { self.be.shared.device.end_command_buffer(self.cmd.get()) };
-        self.free_transient();
+        // A poisoned backend leaks them: a buffer this recorder submitted before the loss may
+        // still name its pools (see `gpu_wait`).
+        if !self.be.shared.poisoned() {
+            self.free_transient();
+        }
         ended.map_err(|e| be(format!("end cmd: {e}")))
     }
 

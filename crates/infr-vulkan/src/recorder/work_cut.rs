@@ -259,6 +259,9 @@ impl<'a> Recorder<'a> {
     /// work. The submitted buffers stay unwaited in an `InFlight` window, held to `MAX_INFLIGHT`;
     /// the oldest is waited past that. Counted as a [`crate::SegmentCut::Work`] cut.
     ///
+    /// A recording that has already failed ([`Self::fail`]) submits nothing: the rest goes into
+    /// the open buffer, which is never submitted.
+    ///
     /// The fresh buffer is opened BEFORE the old one is submitted, so on every error the recorder
     /// still holds a command buffer that is recording: the ops that follow keep recording into it
     /// until the forward finishes and returns the error ([`Self::fail`]).
@@ -269,6 +272,9 @@ impl<'a> Recorder<'a> {
         buffers: &[vk::DescriptorBufferInfo],
         push: &[u8],
     ) -> Result<()> {
+        if self.failed.borrow().is_some() {
+            return Ok(());
+        }
         let shared = &self.be.shared;
         let device = &shared.device;
         shared.live()?;
@@ -394,6 +400,14 @@ impl<'a> Recorder<'a> {
         if f.is_none() {
             *f = Some(e);
         }
+    }
+
+    /// Takes the error recording met so far, if any (see `Recorder::failed`). A walk over many
+    /// ops asks between two of them and gives the recording up, instead of recording (and, for
+    /// each kernel that does not build, building again) the rest of a lost forward. The error
+    /// is gone from the recorder, so the caller discards it.
+    pub(crate) fn take_failure(&self) -> Result<()> {
+        self.failed.borrow_mut().take().map_or(Ok(()), Err)
     }
 
     /// The error recording met, if any (see `Recorder::failed`), after waiting for the buffers

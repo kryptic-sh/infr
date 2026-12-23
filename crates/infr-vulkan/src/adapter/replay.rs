@@ -311,6 +311,8 @@ fn record_decode_replay(
             if skip_op.contains(&op_idx) {
                 continue;
             }
+            // A recording that has failed is given up before the next op is lowered.
+            rec.take_failure()?;
             precision_begin(be_, graph, op_idx, op, &fused_kv_write);
             // Split BETWEEN ops, never inside one (a single op can lower to several dispatches sharing
             // transient scratch whose ordering is per-recorder): once the current segment reaches the

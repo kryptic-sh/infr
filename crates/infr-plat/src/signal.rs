@@ -104,13 +104,8 @@ fn signal_for(ctrl_type: u32) -> Option<i32> {
 }
 
 /// The installed console control handler. Runs on its own system-created thread.
-///
-/// # Safety
-///
-/// No conditions: it is `unsafe` only because `SetConsoleCtrlHandler` takes an `unsafe extern`
-/// function pointer.
 #[cfg(windows)]
-unsafe extern "system" fn console_handler(ctrl_type: u32) -> windows::Win32::Foundation::BOOL {
+extern "system" fn console_handler(ctrl_type: u32) -> windows::Win32::Foundation::BOOL {
     use windows::Win32::Foundation::{FALSE, TRUE};
 
     let Some(signo) = signal_for(ctrl_type) else {
@@ -266,13 +261,13 @@ mod tests {
     fn an_installed_handler_latches_ctrl_c() {
         install_handlers(latch).expect("install");
         install_handlers(latch).expect("installing twice is harmless");
-        // SAFETY: called on this thread with a latch that returns `true`, so the routine neither
-        // parks (Ctrl-C is not a close event) nor terminates.
-        let handled = unsafe { console_handler(CTRL_C_EVENT) };
+        // With a latch that returns `true`, the routine neither parks (Ctrl-C is not a close event)
+        // nor terminates.
+        let handled = console_handler(CTRL_C_EVENT);
         assert_eq!(handled, TRUE);
         assert_eq!(SAW.load(Ordering::Relaxed), SIGINT);
-        // SAFETY: as above; an unmapped event returns before touching the latch.
-        assert_eq!(unsafe { console_handler(3) }, FALSE);
+        // An unmapped event returns before touching the latch.
+        assert_eq!(console_handler(3), FALSE);
     }
 }
 

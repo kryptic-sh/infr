@@ -3,6 +3,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+#[path = "build/accessors.rs"]
+mod accessors;
+
 /// Compile GLSL compute shaders (which need features WGSL/naga can't express, e.g.
 /// cooperative matrix) to SPIR-V via `glslc` at build time. Output to OUT_DIR.
 fn main() {
@@ -10,6 +13,7 @@ fn main() {
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     gen_grids(&out);
     gen_rope_limits(&out);
+    accessors::gen_accessors(&out);
     // (source stem, output stem, extra glslc defines)
     let builds: &[(&str, &str, &[&str])] = &[
         // Reports what a specialization of params.glsl's constants really runs (test-only, read by

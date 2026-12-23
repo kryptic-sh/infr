@@ -538,6 +538,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr serve` accepts a whole-number float (`5.0`) for `top_k`, `seed`,
   `max_tokens` and `max_completion_tokens`**, on both generation routes, as it
   did for `n`. It answered `400`.
+- **A `generation_config.json` that could not be read or parsed was ignored
+  without a word.** It is logged now; the other sampling defaults still apply.
 - **`infr bench` and `infr compare` overflowed on huge `-p`, `-n`, `-d`, `--pg`,
   `--ctx` or `--turn` values** (a panic in a debug build, a wrapped size
   otherwise). Such sizes are refused.

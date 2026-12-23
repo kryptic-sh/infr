@@ -335,3 +335,20 @@ fn per_model_sampling_defaults_stay_independent_across_models() {
     assert_eq!(cfg_b.sampling.temp, 0.5);
     assert_eq!(cfg_b.sampling.top_k, 50);
 }
+
+/// A `generation_config.json` that cannot be used is said, with its path, and the defaults stay.
+#[test]
+fn an_unusable_generation_config_is_logged() {
+    let dir = std::env::temp_dir().join(format!("infr-genconfig-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("model directory");
+    let gguf = dir.join("m.gguf");
+    for (bytes, cause) in [(&b"\xff"[..], "UTF-8"), (&b"{"[..], "EOF")] {
+        std::fs::write(dir.join("generation_config.json"), bytes).expect("write the config");
+        let log = crate::test_log::logged(|| {
+            assert_eq!(generation_config_sampling(&gguf), (None, None, None));
+        });
+        assert!(log.contains("generation_config.json"), "{log}");
+        assert!(log.contains(cause), "{log}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

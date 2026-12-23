@@ -42,11 +42,15 @@ fn generation_config_sampling(gguf: &std::path::Path) -> (Option<f32>, Option<us
     let Some(path) = generation_config_path(gguf) else {
         return (None, None, None);
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return (None, None, None);
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return (None, None, None);
+    let read = std::fs::read_to_string(&path)
+        .map_err(anyhow::Error::from)
+        .and_then(|text| Ok(serde_json::from_str::<serde_json::Value>(&text)?));
+    let v = match read {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("ignoring {}: {e:#}", path.display());
+            return (None, None, None);
+        }
     };
     (
         v.get("temperature")

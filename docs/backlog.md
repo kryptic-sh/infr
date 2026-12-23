@@ -9894,8 +9894,8 @@ From `docs/perf/cpu.md`'s worklist, whose quant-coverage slices all landed:
    Bit-identical if each fused op keeps the same values and order; verify per
    fusion.
 3. **A VNNI tier for IQ4_XS.** `vec_dot_iq4xs` and `vec_dot_iq4xs_batch` in
-   `crates/infr-cpu/src/kernels.rs` stop at AVX-512BW / AVX2; the other int8
-   formats have VNNI. (VNNI cannot be exercised on any dev or CI box — B3.)
+   `crates/infr-cpu/src/kernels/iq4xs.rs` stop at AVX-512BW / AVX2; the other
+   int8 formats have VNNI. (VNNI cannot be exercised on any dev or CI box — B3.)
 
 ## Plan and code review 2026-11-11
 
@@ -11171,8 +11171,8 @@ beyond the 2026-11-11 list:
 - **infr-llama:** every graph emitter in `seam/runner/` against its llama.cpp
   builder; `seam/mod.rs`, `seam/model.rs`, `seam/sc.rs`, `seam/dsv4_plan.rs`;
   most of `mtp/`.
-- **infr-cpu:** every kernel family in `kernels.rs` across its SIMD tiers
-  against `ggml-quants.c`; `turbo.rs`; `pool.rs`.
+- **infr-cpu:** every kernel family in `kernels/` across its SIMD tiers against
+  `ggml-quants.c`; `turbo.rs`; `pool.rs`.
 - **infr-core:** `iquant_grids.rs` (compared with `ggml-common.h` by script,
   element by element) and `config/manifest.rs`.
 - **infr-cli, infr-hub, infr-chat, infr-plat:** production code in full.
@@ -14521,12 +14521,12 @@ of copies; it is a pure move, to land apart from any behaviour change.
 
 **Tag:** cleanup · cpu
 
-`infr-cpu`'s `kernels.rs`, `kernels/neon.rs` and `kernels/hi.rs` slice weight
-rows with each format's block size written in place (`b * 144`, `b * 210`,
-`s * 34`), and `kv_fmt_bytes` in `infr-core`'s `budget.rs` writes each KV
-format's block and byte counts, while `kv_bytes_per_elem` beside it reads
-`decode_spec::block_layout`. The work: read every one from `decode_spec`,
-without slowing the kernels.
+`infr-cpu`'s per-format modules under `kernels/`, `kernels/neon.rs` and
+`kernels/hi.rs` slice weight rows with each format's block size written in place
+(`b * 144`, `b * 210`, `s * 34`), and `kv_fmt_bytes` in `infr-core`'s
+`budget.rs` writes each KV format's block and byte counts, while
+`kv_bytes_per_elem` beside it reads `decode_spec::block_layout`. The work: read
+every one from `decode_spec`, without slowing the kernels.
 
 ### B-VULKAN-GEMM-ALIAS — `use kernels as gemm;` keeps the old module name (2026-12-23)
 
@@ -14547,15 +14547,6 @@ starting with `lightning_`, `topk_`, `compress_`, `gather_`, `advance_`,
 `softmax_wide`, so a misspelt one is found only when the op runs. Add them, or
 collect names without a list, and show that a misspelt name of each goes red.
 CI's macOS job runs the test.
-
-### B-LONG-FUNCTIONS-AFTER-SPLIT — three split-out modules hold a very long function (2026-12-23)
-
-**Tag:** cleanup
-
-`op_moe_ffn` (`infr-cpu/src/exec/moe.rs`), `vulkan_moe_binder`
-(`infr-llama/src/seam/binders/moe.rs`) and `attention`
-(`infr-metal/src/exec/attention.rs`) are each a single very long function.
-Cutting one at its steps is a refactor of its own, apart from any move.
 
 ### B-MMV-HOST-REF-METRIC — `mmv_mw_q2k_q3k_match_host_reference` fails on a cancelling sum (2026-12-23)
 

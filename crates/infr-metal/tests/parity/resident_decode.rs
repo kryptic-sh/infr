@@ -309,3 +309,40 @@ fn embed_gather_matches_cpu() {
         "iq4xs",
     );
 }
+
+// `Op::EbSample` on Metal is the reference's row function run on the host over unified memory, so
+// its three results carry the CPU's bits.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn eb_sample_matches_cpu() {
+    let (rows, n) = (3usize, 4099usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, n], DType::F32));
+    let draws = g.input(TensorDesc::new(vec![rows + 1], DType::F32));
+    let [argmax, entropy, sampled] =
+        [(); 3].map(|()| g.output(TensorDesc::new(vec![rows], DType::F32)));
+    g.push(Op::EbSample {
+        x,
+        draws,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        rows: rows as u32,
+        n: n as u32,
+    });
+    let logits: Vec<f32> = rand_f32(rows * n, 11).iter().map(|v| v * 8.0).collect();
+    let bound = [
+        (x, f32_bytes(&logits)),
+        (draws, f32_bytes(&[0.125, 0.5, 0.875, 1.3])),
+    ];
+    let metal = MetalBackend::new().expect("metal backend");
+    for out in [argmax, entropy, sampled] {
+        let bits = |be: &dyn Backend| -> Vec<u32> {
+            run(be, &g, &bound, out, rows)
+                .iter()
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        assert_eq!(bits(&metal), bits(&CpuBackend::new()), "tensor {}", out.0);
+    }
+}

@@ -789,6 +789,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::ShortConv { .. } => lower::recurrent::short_conv(cx, op),
         Op::DeltaNet { .. } => lower::recurrent::deltanet(cx, op),
         Op::Sample { .. } => lower::sample::sample(cx, op),
+        Op::EbSample { .. } => lower::sample::eb_sample(cx, op),
         Op::Argmax { .. } => lower::sample::argmax(cx, op),
         Op::ArgmaxProb { .. } => lower::sample::argmax_prob(cx, op),
         Op::MoeSharedExpertAdd { .. } => lower::moe::moe_shared_expert_add(cx, op),

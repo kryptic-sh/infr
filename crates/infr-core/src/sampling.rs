@@ -1,6 +1,8 @@
-//! The bounded top-k sampling arithmetic every sampler shares: the host sampler and the CPU
-//! backend's `Op::Sample` call it, and the Vulkan sampler's test uses it as its host reference.
-//! Each keeps its own other paths (greedy, full-vocabulary, `min_p`) around it.
+//! The sampling arithmetic the samplers share. The bounded top-k core: the host sampler and the
+//! CPU backend's `Op::Sample` call it, and the Vulkan sampler's test uses it as its host reference.
+//! Each keeps its own other paths (greedy, full-vocabulary, `min_p`) around it. And one row of the
+//! entropy-bound sample ([`eb_sample_row`]), which `Op::EbSample` and DiffusionGemma's host
+//! reduction both run.
 
 use crate::math;
 
@@ -73,6 +75,55 @@ pub fn draw(probs: &[f32], u: f32) -> (usize, f32) {
         }
     }
     (probs.len() - 1, r)
+}
+
+/// One row of [`Op::EbSample`](crate::graph::Op::EbSample), the reference arithmetic: returns
+/// `(argmax, entropy, sampled)` of `softmax(row * temp_inv)` with the uniform draw `u`. `scratch`
+/// is working space as long as the row.
+///
+/// The argmax is the first maximum. Every sum runs in f32 in index order. The exponentials are
+/// computed once, into `scratch`, and read by both the entropy and the CDF walk.
+///
+/// # Panics
+/// If `scratch` and `row` differ in length, or `row` is empty.
+pub fn eb_sample_row(row: &[f32], temp_inv: f32, u: f32, scratch: &mut [f32]) -> (u32, f32, u32) {
+    assert_eq!(row.len(), scratch.len(), "eb_sample_row: scratch length");
+    assert!(!row.is_empty(), "eb_sample_row: empty row");
+    let vocab = row.len();
+    let mut m = f32::NEG_INFINITY;
+    let mut amax = 0u32;
+    for (v, &raw) in row.iter().enumerate() {
+        let z = raw * temp_inv;
+        if z > m {
+            m = z;
+            amax = v as u32;
+        }
+    }
+    for (v, &raw) in row.iter().enumerate() {
+        scratch[v] = raw * temp_inv - m;
+    }
+    math::exp_slice(scratch);
+    let mut z_sum = 0f32;
+    for &e in scratch.iter() {
+        z_sum += e;
+    }
+    let target = u * z_sum;
+    let mut cum = 0f32;
+    let mut h = 0f32;
+    let mut sampled = (vocab - 1) as u32;
+    let mut picked = false;
+    for (v, &e) in scratch.iter().enumerate() {
+        let p = e / z_sum;
+        if p > 0.0 {
+            h -= p * math::ln(p);
+        }
+        cum += e;
+        if !picked && cum >= target {
+            sampled = v as u32;
+            picked = true;
+        }
+    }
+    (amax, h, sampled)
 }
 
 #[cfg(test)]

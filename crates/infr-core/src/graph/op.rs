@@ -992,6 +992,33 @@ pub enum Op {
         temp: f32,
         top_p: f32,
     },
+    /// DiffusionGemma's entropy-bound sample: each of `rows` rows of `x` (`[rows, n]` f32 logits)
+    /// is reduced to three scalars, so the logits need not leave the device. `draws` is `rows + 1`
+    /// f32: one uniform `u[r]` in `[0, 1)` per row, drawn by the host, then the temperature
+    /// divisor `temp_inv` shared by all rows. It must be a graph `Input`: it changes every denoise
+    /// step while the graph does not, and a backend may read `temp_inv` from it on the host when
+    /// it records. For row `r`, over `z[v] = x[r, v] * temp_inv`:
+    ///
+    /// - `m = max_v z[v]`, and `dst_argmax[r]` is the lowest `v` that attains it;
+    /// - `e[v] = exp(z[v] - m)` and `Z = sum_v e[v]`;
+    /// - `dst_entropy[r] = -sum_v p[v] * ln p[v]` over `p[v] = e[v] / Z > 0`;
+    /// - `dst_sampled[r]` is the first `v`, in index order, whose running sum of `e` reaches
+    ///   `u[r] * Z`, or `n - 1` if rounding leaves none.
+    ///
+    /// `dst_argmax` and `dst_sampled` are `[rows]` u32 ids as bit patterns in f32 slots
+    /// ([`Op::Argmax`]'s carrier); `dst_entropy` is `[rows]` f32. The CPU backend computes this in
+    /// f32 in index order ([`crate::sampling::eb_sample_row`]) and is the reference. A GPU sums in
+    /// another order, and may compute the entropy as `ln Z - sum(e * (z - m)) / Z`, so its bits
+    /// differ. [`check_eb_sample`](super::check_eb_sample) checks the geometry on the host.
+    EbSample {
+        x: TensorId,
+        draws: TensorId,
+        dst_argmax: TensorId,
+        dst_entropy: TensorId,
+        dst_sampled: TensorId,
+        rows: u32,
+        n: u32,
+    },
     /// Gather + dequantize embedding rows: `dst[r, :] = table[ids[r], :] * scale` for `rows`
     /// rows of `ne` elements. `ids` is an I32 input holding token ids; `table` is the (quantized)
     /// `token_embd` Weight; `scale` bakes Gemma's sqrt(n_embd) embed scaling. Lets the host feed
@@ -1389,6 +1416,7 @@ impl Op {
             Op::Argmax { .. } => "Argmax",
             Op::ArgmaxProb { .. } => "ArgmaxProb",
             Op::Sample { .. } => "Sample",
+            Op::EbSample { .. } => "EbSample",
             Op::EmbedGather { .. } => "EmbedGather",
             Op::GatherI32 { .. } => "GatherI32",
             Op::GatherRows { .. } => "GatherRows",
@@ -1558,6 +1586,14 @@ impl Op {
                 ..
             } => (vec![x], vec![dst_id, dst_prob]),
             Op::Sample { x, u, dst, .. } => (vec![x, u], vec![dst]),
+            Op::EbSample {
+                x,
+                draws,
+                dst_argmax,
+                dst_entropy,
+                dst_sampled,
+                ..
+            } => (vec![x, draws], vec![dst_argmax, dst_entropy, dst_sampled]),
             Op::EmbedGather {
                 ids, table, dst, ..
             } => (vec![ids, table], vec![dst]),

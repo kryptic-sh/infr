@@ -404,6 +404,7 @@ impl CpuBackend {
             Op::ShortConv { .. } => self.op_short_conv(cx, op)?,
             Op::DeltaNet { .. } => self.op_delta_net(cx, op)?,
             Op::Sample { .. } => self.op_sample(cx, op)?,
+            Op::EbSample { .. } => self.op_eb_sample(cx, op)?,
             Op::Argmax { .. } => self.op_argmax(cx, op)?,
             Op::ArgmaxProb { .. } => self.op_argmax_prob(cx, op)?,
             Op::MoeSharedExpertAdd { .. } => self.op_moe_shared_expert_add(cx, op)?,

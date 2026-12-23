@@ -482,6 +482,10 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         0
     });
     let clock = be_.forward_clock();
+    // A graph of `Op::EbSample` alone reduces what a forward left behind and is not one itself: it
+    // says nothing about the fills a paged model's forwards ask for, and its one dispatch nothing
+    // about how many fit in a submit. So it neither ends a pager forward nor feeds the splitter.
+    let is_forward = !graph.ops.iter().all(|op| matches!(op, Op::EbSample { .. }));
     let mut submitted_dispatches = 0usize;
     // Submitted-but-unwaited segments, oldest first. They hold command buffers/descriptor pools
     // the GPU is still reading, so they must outlive every buffer they reference — `transient`,
@@ -751,7 +755,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     if let Some(t) = &tap {
         t.collect(be_, live_pos)?;
     }
-    if be_.moe_paged() {
+    if is_forward && be_.moe_paged() {
         // The session's lock is released at the end of this statement.
         let stopped = be_.moe_pager().lock().unwrap().as_mut().map(|sess| {
             // Every segment up to `last` has been waited above, so every recording has completed.
@@ -765,7 +769,9 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // Feed this forward back into the splitter: `finish` waited the last segment and every segment
     // has been waited, so each one's GPU interval is in the clock's sum. See `ForwardClock` for
     // why that, and not this forward's wall time, is what the watchdog bound is judged by.
-    clock.observe(be_, submitted_dispatches);
+    if is_forward {
+        clock.observe(be_, submitted_dispatches);
+    }
     Ok(())
 }
 

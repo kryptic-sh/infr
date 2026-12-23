@@ -1,4 +1,4 @@
-use super::{AttnMask, Graph, Op, HADAMARD_MAX_BLOCK};
+use super::{AttnMask, Graph, Op, TensorKind, HADAMARD_MAX_BLOCK};
 use crate::tensor::{DType, TensorId};
 
 /// Refuse a graph whose norm op reads a weight that is not f32, naming the op, the tensor and its
@@ -32,6 +32,53 @@ pub fn check_norm_weights_f32(g: &Graph) -> Result<(), String> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// The host-side geometry check every backend runs before an [`Op::EbSample`]: f32 operands, at
+/// least one row and one logit, `x` holding `rows × n` values, `draws` a graph input of `rows + 1`
+/// and each output `rows`.
+pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
+    let Op::EbSample {
+        x,
+        draws,
+        dst_argmax,
+        dst_entropy,
+        dst_sampled,
+        rows,
+        n,
+    } = *op
+    else {
+        return Err(format!("check_eb_sample: got {}", op.kind()));
+    };
+    if rows == 0 || n == 0 {
+        return Err(format!("Op::EbSample: {rows} rows of {n} logits is empty"));
+    }
+    let total = u64::from(rows) * u64::from(n);
+    for (what, t, want) in [
+        ("x", x, total),
+        ("draws", draws, u64::from(rows) + 1),
+        ("dst_argmax", dst_argmax, u64::from(rows)),
+        ("dst_entropy", dst_entropy, u64::from(rows)),
+        ("dst_sampled", dst_sampled, u64::from(rows)),
+    ] {
+        let d = g.desc(t);
+        if d.dtype != DType::F32 {
+            return Err(format!(
+                "Op::EbSample: {what} must be F32, got {:?}",
+                d.dtype
+            ));
+        }
+        if (d.numel() as u64) < want {
+            return Err(format!(
+                "Op::EbSample: {what} holds {} values, short of {want}",
+                d.numel()
+            ));
+        }
+    }
+    if g.tensors[draws.0 as usize].kind != TensorKind::Input {
+        return Err("Op::EbSample: draws must be a graph input, which the host writes".into());
     }
     Ok(())
 }

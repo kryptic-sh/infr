@@ -74,10 +74,10 @@ pub fn authorization(headers: &HeaderMap) -> Option<&str> {
 /// `/v1/models` was left ungated, an unauthenticated caller could still enumerate every hosted
 /// model id off a server whose operator had set a key. A second handler spelling the check inline
 /// is how that happens again, and a third would drift on the message or the status. The 401 body is
-/// the shared [`error_body`] envelope, so it deserializes the same as every other failure this
+/// the shared [`error_body`](crate::error::error_body) envelope, so it deserializes the same as every other failure this
 /// server reports.
 ///
-/// `/health` deliberately does NOT call this — see [`health_handler`].
+/// `/health` deliberately does NOT call this — see [`health_handler`](crate::health_handler).
 pub fn auth_gate(cfg: &Config, headers: &HeaderMap) -> Option<Response> {
     let keys = configured_api_keys(cfg);
     if keys.is_empty() {

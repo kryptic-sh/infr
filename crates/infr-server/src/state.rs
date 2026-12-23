@@ -69,7 +69,7 @@ pub struct AppState {
     /// end up with auth disabled by forgetting to pass one.
     pub(crate) cfg: Arc<Config>,
     /// Server-wide request/throughput counters. Shared with the periodic reporter task
-    /// [`stats_reporter`] that `serve_state` spawns; a state built for tests simply has no reporter
+    /// [`stats_reporter`](crate::stats::stats_reporter) that `serve_state` spawns; a state built for tests simply has no reporter
     /// draining it.
     pub(crate) stats: Arc<ServeStats>,
     /// When this state was built, for `/status`'s uptime.

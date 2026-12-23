@@ -10,7 +10,7 @@ pub const DEFAULT_MAX_REPLY_TOKENS: u32 = 131_072;
 
 /// The configured `max_tokens` ceiling: `serve.max_reply_tokens` (`INFR_SERVE_MAX_REPLY_TOKENS`) if
 /// a positive integer, else [`DEFAULT_MAX_REPLY_TOKENS`]. Read per-request off the borrowed
-/// `Config` the [`AppState`] owns.
+/// `Config` the [`AppState`](crate::AppState) owns.
 ///
 /// The `> 0` guard stays HERE, at the accessor: the env layer already drops a non-positive
 /// `INFR_SERVE_MAX_REPLY_TOKENS`, but a config FILE can name the same field, and "must be a

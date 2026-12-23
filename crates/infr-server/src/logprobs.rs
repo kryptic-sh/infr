@@ -36,7 +36,7 @@ pub struct ChatTokenLogprobAlt {
 
 impl ChatLogprobs {
     /// The wire shape for a run of generated tokens. Text and bytes come from the backend that
-    /// filled the [`TokenLogprob`](infr_chat::TokenLogprob) entries in.
+    /// filled the [`TokenLogprob`] entries in.
     pub fn from_tokens(tokens: &[infr_chat::TokenLogprob]) -> Self {
         Self {
             content: tokens

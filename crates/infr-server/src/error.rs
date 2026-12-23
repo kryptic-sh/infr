@@ -94,7 +94,8 @@ pub fn body_rejection(e: JsonRejection) -> Response {
 }
 
 /// OpenAI-shaped 400 for a bad request parameter (`invalid_request_error`, with the offending
-/// `param` named). NOT a clamp and NOT a panic — see [`GenParams::from_request`].
+/// `param` named). NOT a clamp and NOT a panic — see
+/// [`GenParams::from_request`](crate::GenParams::from_request).
 pub fn param_error(param: Option<&str>, msg: String) -> Response {
     invalid_request(StatusCode::BAD_REQUEST, param, None, msg)
 }

@@ -81,6 +81,26 @@ pub fn block_layout(dtype: DType) -> (usize, usize) {
     infr_core::decode_spec::block_layout(dtype)
 }
 
+/// Elements of a tensor of `shape`, or `None` when the shape is too large to work with: its
+/// nonzero dimensions multiply past `usize`, or, beside a zero dimension, past what `usize` holds
+/// as f32 bytes. Every dtype is widened to f32 somewhere.
+///
+/// A zero dimension makes the tensor empty, but it does not excuse the others: a reader that
+/// multiplies a part of the shape, or the whole of it in another order, never meets the zero and
+/// would overflow. Without one the elements are in the file, so the byte counts and the file's
+/// length bound them. Size every shape read from a file with this.
+pub fn checked_numel(shape: &[usize]) -> Option<usize> {
+    let nonzero = shape
+        .iter()
+        .filter(|&&d| d != 0)
+        .try_fold(1usize, |n, &d| n.checked_mul(d))?;
+    if shape.contains(&0) {
+        nonzero.checked_mul(size_of::<f32>())?;
+        return Some(0);
+    }
+    Some(nonzero)
+}
+
 /// Bytes for `numel` elements of `dtype`, ROUNDED UP to a whole number of blocks.
 ///
 /// `numel` is required to be a whole number of blocks — every real caller either owns a whole
@@ -98,7 +118,7 @@ pub fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
     // i2_s stores `numel/4` bytes of 2-bit ternary codes followed by ONE per-tensor f32 scale (see
     // `DType::I2S`). The scale is part of the tensor's data region (in the file the tensor
     // occupies more, see `i2s_stored_nbytes`, but the readable tensor bytes end after the scale).
-    // Size the slice to include it so `dequant_codebook` can read the scale from the tail. An empty
+    // Size the slice to include it so `dequant_block` can read the scale from the tail. An empty
     // tensor stores nothing, scale included, so it reads nothing.
     if dtype == DType::I2S {
         if numel == 0 {

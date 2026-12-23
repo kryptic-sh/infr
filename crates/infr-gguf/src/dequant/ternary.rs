@@ -90,7 +90,7 @@ pub(super) fn dequant_tq1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
     out
 }
 
-/// Elements per interleaved i2_s code group. [`dequant_codebook`](super::dequant_codebook)'s I2S
+/// Elements per interleaved i2_s code group. [`dequant_block`](super::dequant_block)'s I2S
 /// decoder addresses whole groups only, so the loader rejects an i2_s tensor whose element count is
 /// not a multiple.
 pub const I2S_GROUP_ELEMS: usize = 128;

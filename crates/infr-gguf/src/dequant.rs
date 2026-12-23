@@ -17,11 +17,23 @@ pub use iquant::{IQ1S_DELTA, KVALUES_IQ4NL};
 pub use ternary::I2S_GROUP_ELEMS;
 
 /// Dequantize a tensor's raw `bytes` of `dtype` into host f32. Handles plain floats
-/// (F32/F16/BF16), affine quants (via [`dequant_factored`]), and codebook quants (via
-/// [`dequant_codebook`]). The single host-side dequant entry point.
+/// (F32/F16/BF16), affine quants (via [`dequant_factored`]) and codebook quants. The single
+/// host-side dequant entry point.
+///
+/// `bytes` must be whole elements or blocks of `dtype` (for I2S: empty, or whole code groups and
+/// the trailing scale); any other length is refused.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> {
     use infr_core::DType::*;
+    // The affine formats are checked by `dequant_factored` and i2_s by its arm below.
+    match dtype {
+        F32 => check_whole(dtype, bytes.len(), 4, "elements")?,
+        F16 | Bf16 => check_whole(dtype, bytes.len(), 2, "elements")?,
+        d if d != I2S && is_codebook_quant(d) => {
+            check_whole(d, bytes.len(), block_layout(d).1, "blocks")?
+        }
+        _ => {}
+    }
     Ok(match dtype {
         // Decoded per element rather than cast: a tensor slice of the mapping is only as aligned
         // as the file's offsets, and a cast panics on anything not 4-aligned.
@@ -87,6 +99,18 @@ pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> 
     })
 }
 
+/// Refuse a slice of `len` bytes that ends inside one of `dtype`'s `unit`-byte elements or blocks:
+/// the decoders read whole ones only, and would drop the rest.
+// per-call leaf, too small to probe (see docs/perf/playbook.md)
+#[cfg_attr(feature = "profile", infr_prof::skip)]
+#[inline]
+fn check_whole(dtype: infr_core::DType, len: usize, unit: usize, units: &str) -> Result<()> {
+    if !len.is_multiple_of(unit) {
+        bail!("{dtype:?} slice of {len} bytes is not whole {unit}-byte {units}");
+    }
+    Ok(())
+}
+
 /// f32 → f16, saturating to ±65504 (f16 max) instead of overflowing to ±inf. Preserves NaN. Used
 /// when down-converting bf16/f32 weights for the f16 fused path so a large-magnitude weight clips
 /// to the largest finite f16 rather than corrupting the matmul with inf/NaN.
@@ -137,9 +161,10 @@ pub fn is_codebook_quant(d: infr_core::DType) -> bool {
 }
 
 /// Dequantize a codebook (non-affine) quant to f32. Ported from llama.cpp `ggml-quants.c`.
-/// Returns a `Vec<f32>` of length `numel` in natural tensor order.
+/// Returns a `Vec<f32>` of length `numel` in natural tensor order. `bytes` are whole blocks or
+/// groups: [`dequant_block`] checks it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
+fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
     use infr_core::DType::*;
     match dtype {
         Iq4Nl => iquant::dequant_iq4_nl(bytes),
@@ -158,7 +183,7 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         Mxfp4 => fp4::dequant_mxfp4(bytes),
         Nvfp4 => fp4::dequant_nvfp4(bytes),
         I2S => ternary::dequant_i2s(bytes),
-        other => unimplemented!("codebook dequant for {other:?} not yet implemented"),
+        other => unreachable!("`dequant_block` sends only codebook quants here, not {other:?}"),
     }
 }
 

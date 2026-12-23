@@ -2,7 +2,9 @@
 
 use crate::{
     dequant,
-    layout::{block_layout, check_tensor_layout, checked_tensor_nbytes, ggml_type_to_dtype},
+    layout::{
+        block_layout, check_tensor_layout, checked_numel, checked_tensor_nbytes, ggml_type_to_dtype,
+    },
     reader::{gguf_type_name, Reader, RESERVE_CAP},
     Gguf, ShardParts,
 };
@@ -312,15 +314,11 @@ fn tensor_info(entry: RawTensor, alignment: usize) -> Result<TensorInfo> {
              {alignment}-byte alignment"
         )));
     }
-    // `checked_mul`: a crafted shape must error, not overflow the product.
-    let numel: usize = shape
-        .iter()
-        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
-        .ok_or_else(|| {
-            Error::Loader(format!(
-                "GGUF: tensor '{name}' shape {shape:?} overflows usize"
-            ))
-        })?;
+    let numel = checked_numel(&shape).ok_or_else(|| {
+        Error::Loader(format!(
+            "GGUF: tensor '{name}' shape {shape:?} overflows usize"
+        ))
+    })?;
     check_whole_blocks(&name, &shape, dtype, numel)?;
     let nbytes = checked_tensor_nbytes(dtype, numel).ok_or_else(|| {
         Error::Loader(format!(

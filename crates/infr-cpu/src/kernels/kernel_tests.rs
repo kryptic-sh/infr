@@ -8,7 +8,7 @@ use crate::repack::{
     q4k_gemm_group_out, q4k_pack, q6k_pack_and_gemm_group, GemmOut, PackedTile, MAX_TILE_TOKENS,
 };
 use infr_core::tensor::DType;
-use infr_gguf::dequant::{dequant_block, dequant_codebook};
+use infr_gguf::dequant::dequant_block;
 
 mod block32;
 mod dots;

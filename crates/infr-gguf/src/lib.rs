@@ -27,6 +27,7 @@ pub mod watch;
 pub use layout::{block_layout, ggml_type_of, nbytes};
 
 use file::map_file;
+use layout::{checked_numel, checked_tensor_nbytes};
 use split::KEY_SPLIT_COUNT;
 // The tests read these beside the items the loader itself uses.
 #[cfg(test)]
@@ -34,7 +35,7 @@ use file::{DEFAULT_ALIGNMENT, GGUF_MAGIC, MAX_ALIGNMENT};
 #[cfg(test)]
 use infr_core::{loader::MetaValue, tensor::DType};
 #[cfg(test)]
-use layout::{checked_tensor_nbytes, ggml_type_to_dtype, GGML_TYPES};
+use layout::{ggml_type_to_dtype, GGML_TYPES};
 #[cfg(test)]
 use reader::{Reader, MAX_META_ARRAY_ELEMENTS};
 #[cfg(test)]
@@ -192,19 +193,21 @@ impl Gguf {
                     info.name
                 )));
             }
-            let numel = info
-                .shape
-                .iter()
-                .try_fold(1usize, |n, &d| n.checked_mul(d))
-                .ok_or_else(|| {
-                    Error::Loader(format!("built tensor '{}' shape overflows", info.name))
-                })?;
-            if bytes.len() != nbytes(info.dtype, numel) || info.nbytes != bytes.len() {
+            let numel = checked_numel(&info.shape).ok_or_else(|| {
+                Error::Loader(format!("built tensor '{}' shape overflows", info.name))
+            })?;
+            let want = checked_tensor_nbytes(info.dtype, numel).ok_or_else(|| {
+                Error::Loader(format!(
+                    "built tensor '{}' of {:?} {:?} has no byte count",
+                    info.name, info.dtype, info.shape
+                ))
+            })?;
+            if bytes.len() != want || info.nbytes != bytes.len() {
                 return Err(Error::Loader(format!(
                     "built tensor '{}' holds {} bytes, not the {} its {:?} {:?} takes",
                     info.name,
                     bytes.len(),
-                    nbytes(info.dtype, numel),
+                    want,
                     info.dtype,
                     info.shape
                 )));

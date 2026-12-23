@@ -79,7 +79,7 @@ fn iq4xs_matches_dequant_reference() {
     for in_f in [256usize, 512, 768] {
         let nb = in_f / 256;
         let w = build_iq4xs_wc(nb, 0.0006, 50);
-        let wref = dequant_codebook(DType::Iq4Xs, &w);
+        let wref = dequant_block(DType::Iq4Xs, &w).unwrap();
         // Sanity: reference actually spans both nibble halves / nonzero scales.
         assert!(wref.iter().any(|&v| v != 0.0));
         let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, 51 + i)).collect();

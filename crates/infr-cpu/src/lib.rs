@@ -40,7 +40,9 @@ mod simd;
 
 pub use buffer::CpuBuffer;
 use buffer::{check_relock, cpu_buf, next_buffer_uid, refuse_relock, Bank, CpuStore};
-pub(crate) use dequant::{bytes_to_f32, dequant_cache_prefix, dequant_prefix_q8_0, f32_row};
+pub(crate) use dequant::{
+    bytes_to_f32, dequant_cache_prefix, dequant_prefix_q8_0, f32_row, tensor_slice,
+};
 use emulation::LinearEmu;
 pub(crate) use exec::blk32_batch;
 pub use exec::eb_sample_rows;

@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
+  and `dequant_block` and `dequant_factored` return an error for a length that
+  is not whole elements or blocks, where the rest used to be dropped.
 - `VulkanBackend::bench_tiled_gemm` and `bench_warp_gemm` return `Result<f64>`
   instead of panicking.
 - **The Vulkan backend refuses a device whose compute stage cannot require a
@@ -284,6 +287,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every kernel it dispatches, not only the gate's.** A device allowing fewer for
   the up or down experts' kernel would have run it in a narrowed threadgroup and
   produced wrong output; it now takes the GEMV route.
+- A GGUF or safetensors tensor with an empty dimension beside dimensions too
+  large to multiply could be accepted when the file was opened; it is refused
+  now. The refusal of a `gguf-split` shard whose `split.no` is the largest
+  possible number names that shard's number instead of "shard 0".
 - **A failed decode setup leaked a Vulkan command recorder.** A decode on the
   non-replayed path that could not set up its live parameters now frees the
   recorder it had opened.

@@ -459,7 +459,7 @@ impl MetalBackend {
                 Provision::Load if record && decl.desc.dtype == DType::F32 => {}
                 Provision::Load => {
                     let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Input"));
-                    let bytes = Self::read_bytes(buf);
+                    let bytes = Self::read_tensor(buf, &decl.desc);
                     r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype);
                 }
                 // A Weight (dequantized at its use site) or an in-place KV Input.

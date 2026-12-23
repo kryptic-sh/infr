@@ -533,13 +533,14 @@ fn linear<'a>(stem: &str, g: &'a Group, parts: &[ShardParts]) -> Result<Linear<'
             BITS.end()
         )));
     }
-    let (Some(in_features), Some(out_features)) = (tk.checked_mul(TILE), tn.checked_mul(TILE))
-    else {
-        return Err(bad(format!(
-            "trellis shape {:?} overflows the width",
-            tt.shape
-        )));
+    // `words` is at least `TILE` here, and the header parser refuses a shape whose nonzero
+    // dimensions multiply past `usize`.
+    let width = |tiles: usize| {
+        tiles
+            .checked_mul(TILE)
+            .expect("tiles * TILE is within the shape's nonzero product")
     };
+    let (in_features, out_features) = (width(tk), width(tn));
     if in_features == 0
         || out_features == 0
         || in_features % HADAMARD_BLOCK != 0

@@ -67,7 +67,7 @@ fn iq2s_matches_dequant_reference() {
     for in_f in [256usize, 512] {
         let nb = in_f / 256;
         let w = build_iq2s_wc(nb, 0.03, 70);
-        let wref = dequant_codebook(DType::Iq2S, &w);
+        let wref = dequant_block(DType::Iq2S, &w).unwrap();
         // Sanity: reference spans nonzero grid values / both scale nibbles.
         assert!(wref.iter().any(|&v| v != 0.0));
         let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, 71 + i)).collect();
@@ -176,7 +176,7 @@ fn iq2xxs_matches_dequant_reference() {
         // than IQ2_S and a few weight seeds flake the 3e-2 vs-full-precision check even though the
         // tight quant-ref (the real proof) always holds. 60 keeps worst full-ref rel_err ~9e-3.
         let w = build_iq2xxs_wc(nb, 0.03, 60);
-        let wref = dequant_codebook(DType::Iq2Xxs, &w);
+        let wref = dequant_block(DType::Iq2Xxs, &w).unwrap();
         // Sanity: reference spans nonzero grid values / both scale nibbles.
         assert!(wref.iter().any(|&v| v != 0.0));
         let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, 71 + i)).collect();
@@ -449,7 +449,7 @@ fn iq2xs_matches_dequant_reference() {
         // the 3e-2 vs-full-precision check even though the tight quant-ref (the real proof) always
         // holds regardless of seed.
         let w = build_iq2xs_wc(nb, 0.03, 60);
-        let wref = dequant_codebook(DType::Iq2Xs, &w);
+        let wref = dequant_block(DType::Iq2Xs, &w).unwrap();
         // Sanity: reference spans nonzero grid values / both scale nibbles.
         assert!(wref.iter().any(|&v| v != 0.0));
         let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, 71 + i)).collect();
@@ -556,7 +556,7 @@ fn iq3s_matches_dequant_reference() {
         // handful of seeds drive `dl` cancellation that legitimately inflates the int8-activation
         // error past 3e-2, same as IQ2_S; the tight quant-ref bound below holds for ALL seeds.
         let w = build_iq3s_wc(nb, 0.02, 70);
-        let wref = dequant_codebook(DType::Iq3S, &w);
+        let wref = dequant_block(DType::Iq3S, &w).unwrap();
         // Sanity: reference spans nonzero grid values / both scale nibbles.
         assert!(wref.iter().any(|&v| v != 0.0));
         let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, 71 + i)).collect();
@@ -667,7 +667,7 @@ fn iq3xxs_matches_dequant_reference() {
         // int8-activation error past 3e-2, same as IQ3_S; the tight quant-ref bound holds for ALL
         // seeds.
         let w = build_iq3xxs_wc(nb, 0.02, 70);
-        let wref = dequant_codebook(DType::Iq3Xxs, &w);
+        let wref = dequant_block(DType::Iq3Xxs, &w).unwrap();
         // Sanity: reference spans nonzero grid values / scale range.
         assert!(wref.iter().any(|&v| v != 0.0));
         let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, 71 + i)).collect();

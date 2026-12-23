@@ -4213,5 +4213,5 @@ fn permute_neox_rows(
 }
 
 #[cfg(test)]
-#[path = "runner_tests.rs"]
+#[path = "runner/runner_tests/mod.rs"]
 mod tests;

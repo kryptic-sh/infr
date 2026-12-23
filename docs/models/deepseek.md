@@ -147,11 +147,11 @@ is verified against. What is still missing:
   applied, silently; that combination now asserts as well. DeepSeek is CPU +
   Vulkan for the MoE layers until a Metal router gains those inputs. MLA
   attention itself IS implemented on Metal.
-- **Metal has no `MoeSharedExpertAdd` kernel** (`infr-metal/src/exec.rs` refuses
-  it by name), but **this does not bite DeepSeek**: that op is only emitted for
-  a per-token-sigmoid-gated shared expert (qwen35moe); an ungated one is summed
-  in plain with `Op::Add`, which is the llama4 path and exists on all three
-  backends — see `FfnW::Moe`'s `shexp` doc in `seam/weights.rs` and
+- **Metal has no `MoeSharedExpertAdd` kernel** (`infr-metal/src/exec/moe.rs`
+  refuses it by name), but **this does not bite DeepSeek**: that op is only
+  emitted for a per-token-sigmoid-gated shared expert (qwen35moe); an ungated
+  one is summed in plain with `Op::Add`, which is the llama4 path and exists on
+  all three backends — see `FfnW::Moe`'s `shexp` doc in `seam/weights.rs` and
   `Config::shexp_gated`.
 
 ### Places a new arch string must be registered
@@ -548,8 +548,8 @@ near-zero-probability experts.
     metric cannot separate them. Score agreement on mutual top-5 containment and
     a cosine over softmax **probabilities** (0.9969 vs 0.0164 for that unrelated
     pair). The greedy-token identity above is real evidence and stands.
-- [x] Metal MLA kernel — `mla_f16kv` in `attention.metal` + `exec.rs` dispatch
-      (2026-08-06; ported from `mla.comp`, f16 KV cache), plus the YaRN
+- [x] Metal MLA kernel — `mla_f16kv` in `attention.metal` + `exec/attention.rs`
+      dispatch (2026-08-06; ported from `mla.comp`, f16 KV cache), plus the YaRN
       `mla_f16kv_ff` twin. Executed for the first time by `mla_parity` /
       `mla_ff_parity` in the Metal parity suite on the macOS CI job (2026-08-07)
       — which also caught and fixed an ff/params buffer-index swap in the kernel

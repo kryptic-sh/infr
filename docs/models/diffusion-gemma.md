@@ -279,14 +279,14 @@ shipped this way and landed CI-green.
   `attention_canvas32_f32`/ `attention_canvas32_f16kv` at NSG=32/MAXHD=128) that
   never serves a non-canvas caller, so its repurposed `p.pos`/`p.kv_len` fields
   (fixed `hi`/`lo` instead of their ordinary meaning) can't collide with
-  anything. `exec.rs`'s `Op::Attention` arm forces every `AttnMask::Canvas` op
-  straight to this kernel family (bypassing the flash/split/vec routing
-  entirely), gated the same way the ordinary split kernels are (threadgroup-cap
-  `fits()` checks, hd<=128 preferring the 32-wide variant). Q8_0 KV cache +
-  canvas is explicitly rejected (`Error::Unsupported`) — Q8_0's attention family
-  has no split-canvas sibling yet; every other KV dtype (native f16, or a
-  block-quant that goes through the existing dequant-to-f16-scratch prepass) is
-  covered.
+  anything. `exec/attention.rs`'s `Op::Attention` arm forces every
+  `AttnMask::Canvas` op straight to this kernel family (bypassing the
+  flash/split/vec routing entirely), gated the same way the ordinary split
+  kernels are (threadgroup-cap `fits()` checks, hd<=128 preferring the 32-wide
+  variant). Q8_0 KV cache + canvas is explicitly rejected (`Error::Unsupported`)
+  — Q8_0's attention family has no split-canvas sibling yet; every other KV
+  dtype (native f16, or a block-quant that goes through the existing
+  dequant-to-f16-scratch prepass) is covered.
 - **Self-conditioning** (`gpu_sc`, Phase B): widened from Vulkan-only to
   `matches!(be.name(), "vulkan" | "metal")` — verified by reading, not running:
   `softmax_wide_f32` is a plain grid-stride loop over `(rows, dim)` with no
@@ -296,9 +296,9 @@ shipped this way and landed CI-green.
   though not a native f16 GEMV: `weight_buf` dequant-caches the whole
   `[n_embd, n_vocab]` weight to f32 once per session (~2x the f16 footprint).
 - **Batched MoE**: NOT built — too large to write blind. Metal's device MoE path
-  requires separate gate/up banks and no down scale (`device_ok` in `exec.rs`'s
-  `MoeFfn` arm), so DG's fused `gate_up_exps` + `ffn_down_exps.scale` falls to
-  the host path (B100).
+  requires separate gate/up banks and no down scale (`moe_ffn_on_device` in
+  `exec.rs`), so DG's fused `gate_up_exps` + `ffn_down_exps.scale` falls to the
+  host path (B100).
 
 The kernel-level checks (MSL compile, the `attention_canvas_split*` parity
 tests, `kernel_names`) run in the macOS CI job

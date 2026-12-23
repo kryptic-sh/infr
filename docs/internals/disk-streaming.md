@@ -589,12 +589,12 @@ the first routed miss that names the missing id.
 **one**: an arena slot is host memory the GPU reads directly, so a disk read
 lands in the final destination with no staging ring and no second copy. Slot
 offsets need no new kernels — `set_buffer` takes a per-binding byte offset and
-`exec.rs` already binds weights at non-zero offsets; weights bind to `device`
-address space, so the only alignment obligation is the 4-byte one the encoder
-path already checks, and `slot_bytes % 4 == 0` (which the Vulkan arena already
-requires). The real Metal work is the arena + `Pager` + `read_block` into
-`contents()` at the slot offset, plus the `qui_cache` gate from §3.4. The same
-single-tier collapse applies to **UMA Vulkan** (APU / iGPU / Strix Halo).
+`exec/linear.rs` already binds weights at non-zero offsets; weights bind to
+`device` address space, so the only alignment obligation is the 4-byte one the
+encoder path already checks, and `slot_bytes % 4 == 0` (which the Vulkan arena
+already requires). The real Metal work is the arena + `Pager` + `read_block`
+into `contents()` at the slot offset, plus the `qui_cache` gate from §3.4. The
+same single-tier collapse applies to **UMA Vulkan** (APU / iGPU / Strix Halo).
 
 **Out of scope, stated so it is not assumed:** the multi-GPU wrappers
 (`tensor_parallel_binder`, `expert_parallel_binder`, `pipeline_binder`) bypass

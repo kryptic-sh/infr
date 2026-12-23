@@ -995,7 +995,7 @@ template [[host_name("attnvec_dyn_f16kv_hd256")]] kernel attnvec_dyn_t attnvec_d
 // `mla_f16kv_one`'s two scratch arrays are FIXED-size private arrays sized for DeepSeek V2/V3
 // (kv_lora_rank 512, qk_rope_dim 64), and they are the kernel's only hard dimension limits. A
 // kernel cannot reject a dispatch, so the HOST enforces them: `MLA_MAX_KEY_LEN` /
-// `MLA_MAX_KV_LORA_RANK` in `src/exec.rs` mirror these two numbers, are asserted equal to them by
+// `MLA_MAX_KV_LORA_RANK` in `src/exec/attention.rs` mirror these two numbers, are asserted equal to them by
 // the `mla_shader_bounds_match_host` test (which parses THIS file), and the `Op::Mla` arm fails
 // loudly with the offending dims before encoding.
 constant constexpr uint MLA_MAX_KEY_LEN = 576;       // kv_lora_rank + qk_rope_dim
@@ -1152,7 +1152,7 @@ static inline void mla_f16kv_one(device const float* q,
     }
 }
 
-// Four entry points for the two independent optional inputs. `exec.rs` pushes ff then kbias AFTER
+// Four entry points for the two independent optional inputs. `exec/attention.rs` pushes ff then kbias AFTER
 // dst and binds the params bytes at `bufs.len()` (the LAST index) — the convention every kernel
 // here follows — so each variant's buffer indices are exactly the ones written below.
 
@@ -1169,7 +1169,7 @@ kernel void mla_f16kv(device const float* q       [[buffer(0)]],
 
 // YaRN freq_factors twin (DeepSeek V2+ `rope.scaling.type == "yarn"`): the internal q_pe rope
 // angle is DIVIDED by the per-pair divisor `ff[pair]` (`qk_rope_dim/2` floats, buffer 5) — the
-// Vulkan `mla_ff` build's analogue; `exec.rs` picks this kernel when `Op::Mla.freq_factors` is set.
+// Vulkan `mla_ff` build's analogue; `exec/attention.rs` picks this kernel when `Op::Mla.freq_factors` is set.
 kernel void mla_f16kv_ff(device const float* q       [[buffer(0)]],
                          device const half*  k_cache [[buffer(1)]],
                          device const float* wk_b    [[buffer(2)]],

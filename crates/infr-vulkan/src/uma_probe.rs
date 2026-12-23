@@ -136,6 +136,17 @@ mod tests {
         })
     }
 
+    /// The first type in `types`, a mask of types a host pointer may be imported into, that is
+    /// not AMD-only.
+    fn first_importable_type(mp: &vk::PhysicalDeviceMemoryProperties, types: u32) -> Option<u32> {
+        (0..mp.memory_type_count).find(|&t| {
+            types & (1 << t) != 0
+                && !mp.memory_types[t as usize]
+                    .property_flags
+                    .intersects(AMD_BITS)
+        })
+    }
+
     /// The memory-type bits a device-addressed storage buffer accepts on this device.
     fn buffer_type_bits(sh: &VulkanShared) -> u32 {
         let ci = vk::BufferCreateInfo::default()
@@ -536,8 +547,6 @@ mod tests {
     ) -> Option<ScratchFile> {
         let MemoryFacts { mp, align, .. } = *facts;
         let bytes = src.len();
-        let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
-        let foreign = vk::ExternalMemoryHandleTypeFlags::HOST_MAPPED_FOREIGN_MEMORY_EXT;
         // import_file: the bytes in a file, mapped, imported without a copy.
         let align = align?;
         let (dir, made_dir) = match std::env::var_os("INFR_UMA_PROBE_DIR") {
@@ -564,94 +573,111 @@ mod tests {
         let f = std::fs::File::open(&file).expect("open the file arm's bytes");
         let ro = unsafe { memmap2::MmapOptions::new().len(len).map(&f) }.expect("map");
         let mut why = Vec::new();
-        let mut done = false;
+        let made = try_read_only_import(be, &mp, &f, &ro, len, &mut why)
+            .or_else(|| try_copy_on_write_import(be, &mp, &f, len, &mut why));
+        match made {
+            Some(arm) => {
+                arms.push(arm);
+                if !why.is_empty() {
+                    println!("import_file: earlier attempts failed: {}", why.join("; "));
+                }
+            }
+            None => skipped.push(format!("import_file: {}", why.join("; "))),
+        }
+        Some(guard)
+    }
+
+    /// The file arm over a read-only mapping of `file`, with the first handle type whose trial
+    /// read passes. `ro` is the mapping the driver is asked about; the arm maps `file` anew.
+    /// `why` collects what each handle type failed on.
+    fn try_read_only_import<'b>(
+        be: &'b VulkanBackend,
+        mp: &vk::PhysicalDeviceMemoryProperties,
+        file: &std::fs::File,
+        ro: &memmap2::Mmap,
+        len: usize,
+        why: &mut Vec<String>,
+    ) -> Option<Arm<'b>> {
+        let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let foreign = vk::ExternalMemoryHandleTypeFlags::HOST_MAPPED_FOREIGN_MEMORY_EXT;
         for (hname, handle) in [("host_allocation", host_alloc), ("foreign", foreign)] {
-            let types = match import_types(be, &ro, handle) {
+            let types = match import_types(be, ro, handle) {
                 Ok(t) => t,
                 Err(e) => {
                     why.push(format!("read-only map, {hname}: {e}"));
                     continue;
                 }
             };
-            let Some(ty) = (0..mp.memory_type_count).find(|&t| {
-                types & (1 << t) != 0
-                    && !mp.memory_types[t as usize]
-                        .property_flags
-                        .intersects(AMD_BITS)
-            }) else {
+            let Some(ty) = first_importable_type(mp, types) else {
                 why.push(format!(
                     "read-only map, {hname}: no importable type in {types:#b}"
                 ));
                 continue;
             };
-            if let Err(e) = read_only_import_reads(&f, len, handle, ty) {
+            if let Err(e) = read_only_import_reads(file, len, handle, ty) {
                 why.push(format!("read-only map, {hname}: {e}"));
                 continue;
             }
             let t = Instant::now();
-            let fresh = unsafe { memmap2::MmapOptions::new().len(len).map(&f) }.expect("map");
+            let fresh = unsafe { memmap2::MmapOptions::new().len(len).map(file) }.expect("map");
             match import(be, fresh, handle, ty) {
                 Ok(i) => {
                     let imp = t.elapsed().as_secs_f64();
                     let mut arm = Arm::new(
                         "system/import_file",
-                        format!("{} (read-only map, {hname})", describe(&mp, ty)),
+                        format!("{} (read-only map, {hname})", describe(mp, ty)),
                         Store::ImportFileRo(i),
                         len,
                     );
                     arm.fill.push(imp);
                     arm.fill_note = format!("map+import {:.1} ms, no copy", imp * 1e3);
-                    arms.push(arm);
-                    done = true;
-                    break;
+                    return Some(arm);
                 }
                 Err((_, e)) => why.push(format!("read-only map, {hname}: {e}")),
             }
         }
-        if !done {
-            // A copy-on-write private mapping: writable pages the driver may pin, still
-            // backed by the file until written.
-            let t = Instant::now();
-            let cow =
-                unsafe { memmap2::MmapOptions::new().len(len).map_copy(&f) }.expect("map_copy");
-            let types = import_types(be, &cow, host_alloc);
-            let ty = types.as_ref().ok().and_then(|&types| {
-                (0..mp.memory_type_count).find(|&t| {
-                    types & (1 << t) != 0
-                        && !mp.memory_types[t as usize]
-                            .property_flags
-                            .intersects(AMD_BITS)
-                })
-            });
-            match (types, ty) {
-                (Ok(_), Some(ty)) => match import(be, cow, host_alloc, ty) {
-                    Ok(i) => {
-                        let imp = t.elapsed().as_secs_f64();
-                        let mut arm = Arm::new(
-                            "system/import_file",
-                            format!("{} (copy-on-write map)", describe(&mp, ty)),
-                            Store::ImportFileCow(i),
-                            len,
-                        );
-                        arm.fill.push(imp);
-                        arm.fill_note = format!("map+import {:.1} ms, no copy", imp * 1e3);
-                        arms.push(arm);
-                        done = true;
-                    }
-                    Err((_, e)) => why.push(format!("copy-on-write map: {e}")),
-                },
-                (Ok(types), None) => why.push(format!(
-                    "copy-on-write map: no importable type in {types:#b}"
-                )),
-                (Err(e), _) => why.push(format!("copy-on-write map: {e}")),
-            }
+        None
+    }
+
+    /// The file arm over a copy-on-write private mapping of `file`: writable pages the driver
+    /// may pin, still backed by the file until written. `why` collects what failed.
+    fn try_copy_on_write_import<'b>(
+        be: &'b VulkanBackend,
+        mp: &vk::PhysicalDeviceMemoryProperties,
+        file: &std::fs::File,
+        len: usize,
+        why: &mut Vec<String>,
+    ) -> Option<Arm<'b>> {
+        let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let t = Instant::now();
+        let cow = unsafe { memmap2::MmapOptions::new().len(len).map_copy(file) }.expect("map_copy");
+        let types = import_types(be, &cow, host_alloc);
+        let ty = types
+            .as_ref()
+            .ok()
+            .and_then(|&types| first_importable_type(mp, types));
+        match (types, ty) {
+            (Ok(_), Some(ty)) => match import(be, cow, host_alloc, ty) {
+                Ok(i) => {
+                    let imp = t.elapsed().as_secs_f64();
+                    let mut arm = Arm::new(
+                        "system/import_file",
+                        format!("{} (copy-on-write map)", describe(mp, ty)),
+                        Store::ImportFileCow(i),
+                        len,
+                    );
+                    arm.fill.push(imp);
+                    arm.fill_note = format!("map+import {:.1} ms, no copy", imp * 1e3);
+                    return Some(arm);
+                }
+                Err((_, e)) => why.push(format!("copy-on-write map: {e}")),
+            },
+            (Ok(types), None) => why.push(format!(
+                "copy-on-write map: no importable type in {types:#b}"
+            )),
+            (Err(e), _) => why.push(format!("copy-on-write map: {e}")),
         }
-        if !done {
-            skipped.push(format!("import_file: {}", why.join("; ")));
-        } else if !why.is_empty() {
-            println!("import_file: earlier attempts failed: {}", why.join("; "));
-        }
-        Some(guard)
+        None
     }
 
     fn print_arms(arms: &[Arm], skipped: &[String]) {

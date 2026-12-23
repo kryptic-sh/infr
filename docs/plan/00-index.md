@@ -88,7 +88,7 @@ fixed CPU reference to judge tuned values against.
 | 37    | [Docs reorganization](37-docs-reorganization.md)                         | in progress: S0 (backlog prune) running; S1 to S4, S10, S11 done; S14 partly done               |
 | 40    | [One benchmark standard for every device page](40-benchmark-standard.md) | approved 2026-12-14; S1 landed (`80b9b612`), S2 next                                            |
 | 42    | Seams the unified runner outgrew                                         | done, plan closed 2026-12-23: what it declined is in `docs/architecture.md`, "The backend seam" |
-| 43    | [Large files into modules](43-large-file-splits.md)                      | M8 (`new_selected`), M14 and M20 left                                                           |
+| 43    | [Large files into modules](43-large-file-splits.md)                      | M14 and M20 left                                                                                |
 | 44    | [Self-describing benchmark runs](44-self-describing-runs.md)             | planned 2026-12-21; lands after plan 40's S2, before its S3 and S4                              |
 | 46    | [One planned arena for a pass's working buffers](46-activation-arena.md) | approved 2026-12-22; S0 (the estimate) next, on windows-9060xt; the rest waits for its decision |
 

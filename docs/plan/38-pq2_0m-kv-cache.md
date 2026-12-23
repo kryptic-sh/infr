@@ -42,11 +42,12 @@ outside this plan.
 
 The remote branch `origin/xtx-win/s6-pq2_0m-kv-parked` holds three commits on
 top of an old `main`: `5f00a01c` (the slice), `15671b8f` (review round 2, WIP)
-and `cbba26b7` (temporary `INFR_DIAG_*` diagnostics, to be dropped). The
-branch's plan 28 S6 text and its backlog entries are the evidence; read them
-there, this plan only points at them. Its figures were taken on Windows with the
-AMD proprietary driver 2.0.353 (the RX 7900 XTX as `Vulkan0`, the integrated
-RDNA2 GPU as `Vulkan1`).
+and `cbba26b7` (temporary `INFR_DIAG_*` diagnostics, to be dropped). Its changes
+to `tolerance/gate.rs` now belong in `tolerance/gate/configs.rs` and
+`gate/runs.rs`. The branch's plan 28 S6 text and its backlog entries are the
+evidence; read them there, this plan only points at them. Its figures were taken
+on Windows with the AMD proprietary driver 2.0.353 (the RX 7900 XTX as
+`Vulkan0`, the integrated RDNA2 GPU as `Vulkan1`).
 
 What the branch built, from its plan 28 S6:
 

@@ -71,7 +71,7 @@ are in `AGENTS.md`.
   `B-RADV-RDNA3-FLASH-FEW-ROWS` (the owner's call, 2026-12-20: diagnose the Int8
   amplification at ub5 and 32k first, re-propose the row only if a fix holds
   over the whole spread); `B-F16-GEMV-STRUCTURE` S1 (what is left is the routing
-  in `adapter/linear_route.rs`, which this machine edits from now on);
+  in `adapter/linear_route/`, which this machine edits from now on);
   `B-DECODE-QUANT-Q8-FUSION`; F16 S2 and S3; a fresh `infr compare --standard`
   baseline on Raphael, whose last sweep is partial, and on the XTX; the RDNA3
   (XTX) `fresh_acc` + fold + few-rows tolerance spread (no entry holds it; what
@@ -89,7 +89,7 @@ are in `AGENTS.md`.
   `exl3-qwen3-gpu-ub32-tail-conflict-rdna3-radv` entry, deleted when it lands);
   the short Bonsai turns on the Xe1 (`B-XE1-MX550-BEAT-LLAMA`, Slice 17);
   `B-QWEN35-KQ-WARP-DECODE-MIXED`, `B-QWEN35-MX550-Q8_0-PREFILL-MIXED` and
-  `B-EXP-KQ-WARP-INT8`; plan 43's M16.
+  `B-EXP-KQ-WARP-INT8`.
 - **infr-windows-9060xt** (windows-9060xt-infr in older text; RX 9060 XT +
   Raphael, AMD Windows). Queue, in order: the Bonsai slices in the order
   `B-BONSAI-GPU-OPT` gives (int8 tiers and warp builds); the parked
@@ -97,7 +97,7 @@ are in `AGENTS.md`.
   S9 and its `TABLE` slice are on `main`, since they edit the same files;
   `B-ACT-RETAIN-WDDM`; plan 46's S0; `B-AMDWIN-UB-SPREAD-PARKED` and
   `B-GQA-FOLD-AMDWIN-AB-PARKED`; the WDDM reservation run and plan below;
-  `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`); plan 43 M8 (`new_selected`).
+  `--man-dir` (`B-MAN-COMPLETIONS-CHANNELS`).
 - **infr-linux-9060xt** (linux-9060xt-infr in older text; RX 9060 XT + Ryzen 5
   7600 iGPU, RADV). Queue, in order: the RDNA4 tolerance reruns;
   `B-FLOAT-TILE-32-PARKED`; the Bonsai benchmark on the RX 9060 XT; plan 16's S1
@@ -710,11 +710,12 @@ slim working set for a two-GPU machine, with margin, recorded in
 
 **Parked (2026-12-14):** branch `windows-9060xt/refcache-floor-entries`
 (`c19810f7`, rebased onto linux-9060xt's Int8 order-floor commit, which landed
-on `main` as `9a619d9f`). It replaces the non-Forward emulated sum-order runs
-with an order-floor entry (each pair's per-row KL as exact f64 bits, payload tag
-`INFRFLR1`, served by `Oracle::order_pair_kls`) for every run that takes the
-floor, and cleanup rule 3 no longer evicts the current generation. It includes
-the Int8 case and an ignored Llama-3.2-1B Int8 identity test
+on `main` as `9a619d9f`). Its changes to `tolerance/gate.rs` now belong in
+`tolerance/gate/reference.rs`. It replaces the non-Forward emulated sum-order
+runs with an order-floor entry (each pair's per-row KL as exact f64 bits,
+payload tag `INFRFLR1`, served by `Oracle::order_pair_kls`) for every run that
+takes the floor, and cleanup rule 3 no longer evicts the current generation. It
+includes the Int8 case and an ignored Llama-3.2-1B Int8 identity test
 (`an_int8_floor_on_a_real_model_is_the_largest_pair_kl`). Its last review round
 found nothing; the full gate on `c19810f7` was green (nextest
 `2920 tests run: 2920 passed`); the Int8 identity test and
@@ -1385,7 +1386,7 @@ and decode throughput was not measured.
    `gemm.quant_coopmat`).** The tuning parameter `gemm.quant_coopmat` (default
    `true`, no row) sends quantized-weight prefill Linears to the non-coopmat
    tier when `false`, with attention and float weights unchanged
-   (`gemm_route_caps` in `adapter/linear_route.rs`;
+   (`gemm_route_caps` in `adapter/linear_route/nc_tier.rs`;
    `INFR_TUNE=gemm.quant_coopmat=false`, ignored GPU test
    `adapter::tests::gemm_dispatch::quant_coopmat_switch_flips_the_quant_gemm`,
    model `qwen3-1.7b-q6k` in `forced::MODELS`). Owner decision (2026-12-13):
@@ -4590,12 +4591,12 @@ file): the figures are in `perf/devices/mx550.md`. Every prefill matmul was
 `native_q4k` / `native_q6k`, the one-row GEMV, where the default path's
 `native_gemm_dp4a_q4k` ran the tiled GEMM. So the slow forwards are prefills.
 
-The cause is `nc_gemm_choice` in `adapter/linear_route.rs`, the non-coopmat
-tiled tier: with no f16 coopmat and `i8_dot` off, `Mmq` is out; `gemm.kq_fma` is
-off by default there; `Fma` covers only float weights. So it returns `None` for
-Q4_K and Q6_K and the Linear falls to the per-row GEMV. Decode has the same
-shape: with `mrow` and the int8 kernels off there is no fast float decode GEMV
-unless `gemv.kq_fma` is on.
+The cause is `nc_gemm_choice` in `adapter/linear_route/nc_tier.rs`, the
+non-coopmat tiled tier: with no f16 coopmat and `i8_dot` off, `Mmq` is out;
+`gemm.kq_fma` is off by default there; `Fma` covers only float weights. So it
+returns `None` for Q4_K and Q6_K and the Linear falls to the per-row GEMV.
+Decode has the same shape: with `mrow` and the int8 kernels off there is no fast
+float decode GEMV unless `gemv.kq_fma` is on.
 
 **Not only the MX550's float config.** That combination (no coopmat, no int8
 dot, `gemm.kq_fma` off) is plan 20's reference tier: `device.i8_dot` off, and
@@ -11033,10 +11034,10 @@ These manifest warnings are left, since they do not fail `-D warnings`:
 
 A read-only pass over the Vulkan code the coverage list had as unread
 (`streamed_prefill_gemm`, since folded into `quant_linear`
-(`adapter/linear_route.rs`), `native_sg_choice`, `native_rm_choice`, the
-`native_gemm_fma.comp` body, the mmq shader headers). Nothing was built or run
-by it. The `native_gemv_rm_v2` finding was re-read at its site afterwards; the
-rest is the reviewer's account.
+(`adapter/linear_route/quantized.rs`), `native_sg_choice`, `native_rm_choice`,
+the `native_gemm_fma.comp` body, the mmq shader headers). Nothing was built or
+run by it. The `native_gemv_rm_v2` finding was re-read at its site afterwards;
+the rest is the reviewer's account.
 
 - **Streamed quantised Linear routing: what is still unverified.** Since
   2026-11-15 resident and streamed quantised Linears share `quant_linear` (plan
@@ -11824,9 +11825,9 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
     `amd-proprietary-i8cm-kq` row). `native_gemm_i8cm_q8_0.comp` is reached only
     through the `gemm.i8_coopmat_q8` opt-in (off by default, set by no row),
     which wins over the kq tier for Q8_0 in `quant_linear`
-    (`adapter/linear_route.rs`). It also carries the `INFR_I8_ROW_SCALE`
-    experiment and a `-DSTREAMED` twin, so retiring it means moving that
-    experiment first.
+    (`adapter/linear_route/coopmat_gemm.rs`). It also carries the
+    `INFR_I8_ROW_SCALE` experiment and a `-DSTREAMED` twin, so retiring it means
+    moving that experiment first.
   - The MoE expert GEMMs (`native_gemm_mmq_q4k_xp` and siblings, dp4a) do not
     use it; the streamed dense path does since 2026-11-15
     (`internals/disk-streaming.md` §9, step 4). llama.cpp's
@@ -14505,8 +14506,8 @@ rediscover them
 
 ### B-QUANT-Q8-POOLED-REUSE — hand-rolled pooled `quant_q8` blocks (2026-12-21)
 
-`quant_q8_pooled` in `crates/infr-vulkan/src/adapter/linear_route.rs` allocates
-the pooled `qa`/`dact`/`sact` buffers and records `quant_q8`; only the
+`quant_q8_pooled` in `crates/infr-vulkan/src/adapter/linear_route/q8.rs`
+allocates the pooled `qa`/`dact`/`sact` buffers and records `quant_q8`; only the
 `exp_int8` `kq_warp` arms use it. The same hand-written block is in the q2_warp
 decode arm and the `mmv_mrow` and plain `mmv` tiers of the fused-residual arm of
 `linear` (`adapter/lower/linear.rs`), and in `quant_linear`: the q2_warp decode

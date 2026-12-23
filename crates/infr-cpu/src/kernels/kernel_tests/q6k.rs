@@ -28,7 +28,8 @@ fn q6k_pack_gemm_bit_identical_to_batch() {
     {
         if !(is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512vnni")) {
             // The pack/GEMM pair runs only on the VNNI path; other CPUs take the per-row
-            // kernels, which the route tests in exec/linear_tests.rs and moe/gemm_tests.rs check on any host.
+            // kernels, which the route tests in exec/linear_tests.rs and moe/gemm_tests.rs check
+            // on any host.
             eprintln!("SKIP: this CPU lacks AVX-512BW + AVX-512 VNNI");
             return;
         }

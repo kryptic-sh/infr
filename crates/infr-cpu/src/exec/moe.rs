@@ -60,7 +60,8 @@ struct RouteRow {
     w: Vec<f32>,
 }
 
-/// The rest of what [`route::route_rows`] selects and weighs by: the `Op::MoeFfn` fields of one name.
+/// The rest of what [`route::select_experts`] selects and weighs by: the `Op::MoeFfn` fields of
+/// one name.
 struct Selection {
     n_expert: usize,
     n_used: usize,

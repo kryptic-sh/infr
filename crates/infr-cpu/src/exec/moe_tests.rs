@@ -196,9 +196,10 @@ fn moe_prefill_is_bit_identical_under_every_blocking() {
             .collect::<Vec<f32>>()
     };
     // The route a bucket of many tokens runs blocked on, on a `dt` bank (with a resident
-    // pack or not) at the active tier, from the routes' rules rather than `moe::gemm::expert_route`:
-    // the packed GEMM at VNNI (Q4_K, Q5_K, Q6_K; Q4_K on its pack where there is one), Q6_K's
-    // decode-once kernel from AVX2, Q4_K's and Q8_0's below AVX-512, Q5_0's below VNNI.
+    // pack or not) at the active tier, from the routes' rules rather than
+    // `moe::gemm::expert_route`: the packed GEMM at VNNI (Q4_K, Q5_K, Q6_K; Q4_K on its pack
+    // where there is one), Q6_K's decode-once kernel from AVX2, Q4_K's and Q8_0's below AVX-512,
+    // Q5_0's below VNNI.
     use moe::ExpertRoute;
     let route_of = |dt: DType, pack: bool| -> Option<ExpertRoute> {
         #[cfg(target_arch = "x86_64")]

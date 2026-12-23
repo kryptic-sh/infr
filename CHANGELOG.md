@@ -11,6 +11,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
   and `dequant_block` and `dequant_factored` return an error for a length that
   is not whole elements or blocks, where the rest used to be dropped.
+- **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
+  Vulkan like any other model. A caller that needs the architecture reads
+  `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
 - `VulkanBackend::bench_tiled_gemm` and `bench_warp_gemm` return `Result<f64>`
   instead of panicking.
 - **The Vulkan backend refuses a device whose compute stage cannot require a

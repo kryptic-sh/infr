@@ -101,8 +101,9 @@ impl MetalBackend {
             unreachable!("`run_op` sends only `Op::MoeFfn` here");
         };
         // The Metal MoE path implements only softmax gating + top-k renorm + output-
-        // weighting; llama4's sigmoid/no-renorm/weight-before-FFN routing is CPU-only (see
-        // the `llama4` arch note) and never reaches a GPU backend in-tree.
+        // weighting. Other routing (llama4's sigmoid/no-renorm/weight-before-FFN, see the `llama4`
+        // arch note; a sigmoid-gated DeepSeek's) is not implemented here, so such a graph fails
+        // the assert below.
         //
         // The `exp_probs_b` selection bias is added to the softmax probabilities on both
         // paths below (ERNIE 4.5 MoE's router). Group-limited routing is not implemented:
@@ -111,7 +112,8 @@ impl MetalBackend {
         // and then route without the group mask — the wrong experts, silently. Refuse it.
         assert!(
             matches!(gating, infr_core::graph::MoeGating::Softmax) && norm_w && !weight_before,
-            "Metal MoeFfn: only softmax + renorm + output-weighting supported (llama4 is CPU-only)"
+            "Metal MoeFfn: only softmax + renorm + output-weighting supported (this model's MoE \
+             routing runs on the Vulkan or CPU backend)"
         );
         assert!(
             n_expert_groups <= 1,

@@ -66,10 +66,11 @@ pub(crate) struct MoePromotion {
 impl MoePromotion {
     /// The state a cold init arms, or `None` when the policy must stay off.
     pub(crate) fn load(be: &dyn Backend, ec: &EngineConfig) -> Option<Self> {
+        let memory = be.memory()?;
         Self::new(
-            be.moe_paged_layers().len(),
+            memory.moe_paged_layers().len(),
             be.capabilities().unified_memory,
-            be.live_budget(),
+            memory.live_budget(),
             ec.paging.cache.is_some(),
             room_with_reclaimable(be),
         )
@@ -141,19 +142,22 @@ pub(crate) fn promote_moe_expert_layer(
     let Some(promo) = promotion.as_mut() else {
         return;
     };
+    let Some(memory) = be.memory() else {
+        return;
+    };
     let now = std::time::Instant::now();
     let Some(layer) = plan_promotion(
         promo,
         now,
         || room_with_reclaimable(be),
-        be.activation_peak(),
-        be.moe_paged_layers(),
+        Some(memory.activation_peak()),
+        memory.moe_paged_layers(),
         || std::thread::sleep(MOE_PROMOTE_CONFIRM),
     ) else {
         return;
     };
     let _gp = req.and_then(|r| r.gate_pass());
-    match be.promote_paged_moe_layer(layer.layer, &layer.buf_ids) {
+    match memory.promote_paged_moe_layer(layer.layer, &layer.buf_ids) {
         Ok(()) => {
             promo.retry_at = None;
             tracing::info!(
@@ -161,7 +165,7 @@ pub(crate) fn promote_moe_expert_layer(
                  still paged",
                 layer.layer,
                 layer.bytes as f64 / 1e9,
-                be.moe_paged_layers().len(),
+                memory.moe_paged_layers().len(),
             );
         }
         Err(e) => {

@@ -38,6 +38,7 @@
 
 pub mod bench;
 pub mod bound;
+pub mod console;
 pub mod gguf;
 pub mod gpu_env;
 pub mod llama_cpp;
@@ -45,7 +46,7 @@ pub mod settle;
 
 pub use gpu_env::{
     env_config, env_device_config, gpu_devices_or_skip_noted, gpu_or_skip, gpu_or_skip_noted,
-    honour_env,
+    honour_env, note_skip,
 };
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};

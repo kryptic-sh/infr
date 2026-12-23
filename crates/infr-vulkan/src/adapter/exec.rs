@@ -382,7 +382,11 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
 
     let first = be_.recorder()?;
     let mut tap = ForwardTap::open(graph);
-    let live = live_decode_params(be_, graph, &rope_pos)?;
+    // `Recorder` has no `Drop`, and `ForwardSegments` does not own this one yet.
+    let live = match live_decode_params(be_, graph, &rope_pos) {
+        Ok(live) => live,
+        Err(e) => return Err(abort_segment(be_, Some(first), e)),
+    };
     let live_pos = live.as_ref().map(|&(pos, _)| pos);
     let mode = match &live {
         Some((_, params)) => RopeMode::Dynamic(params.as_ref()),
@@ -515,6 +519,14 @@ fn rope_positions(
     Ok(rope_pos)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The error [`live_decode_params`] returns on this test thread in place of allocating its
+    /// `params`, so a test can fail that one allocation and none before it.
+    pub(super) static TEST_LIVE_PARAMS_FAILURE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The position and `params` buffer of a decode that takes the replay's own lowering here, `None`
 /// for any other graph. A decode the replay could serve, run by `execute_static` because the
 /// `no_replay` knob is set or a pager forbids replay, is executed once with `params` set from the
@@ -541,6 +553,10 @@ fn live_decode_params(
         })
         .ok_or_else(|| be("vulkan adapter: a replayable decode has no positions tensor"))?
         as u32;
+    #[cfg(test)]
+    if let Some(why) = TEST_LIVE_PARAMS_FAILURE.with(std::cell::Cell::get) {
+        return Err(be(why));
+    }
     let params = be_.alloc(8, BufferUsage::Staging)?;
     let mut pbytes = [0u8; 8];
     pbytes[0..4].copy_from_slice(&pos.to_le_bytes());

@@ -263,6 +263,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A failed decode setup leaked a Vulkan command recorder.** A decode on the
+  non-replayed path that could not set up its live parameters now frees the
+  recorder it had opened.
 - **`attn_mrows.gqa_heads` 2 and 4 could differ from 1 in the last bit where the
   cache held a non-finite V row.** The masked re-sum of the rows-batched pass 1
   (`attn_partial_mrows.comp`) is now `precise`, so the shared builds add it in

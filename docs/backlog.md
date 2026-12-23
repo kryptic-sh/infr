@@ -11650,8 +11650,9 @@ gap. The cause was not found. The duplication is held by
 `decode_span_matches_bytes_to_f32_bitwise` and the two dot tests, which compare
 every format bit for bit against `bytes_to_f32`. Closing it means finding what
 the shared form costs in the multi-threaded expert GEMM (a profile of
-`expert_gemm_range` on both builds) and making `factor_block`'s hot arms as
-cheap as the hand-written ones, then deleting the four copies.
+`expert_gemm_range` on both builds) and making `factor_q4_k`, `factor_q5_k`,
+`factor_q6_k` and `factor_q8_0` as cheap as the hand-written ones, then deleting
+the four copies.
 
 ### B178 — codebook and fp4 expert banks still dequantize per row through `bytes_to_f32` on CPU decode (2026-11-14)
 
@@ -13962,9 +13963,9 @@ mapping. The fork also defines PQ2_0M (145), which infr does not map; the fork
 marks it KV-only, so a weight file should not carry it, and an unknown type is
 refused.
 
-**Not checked:** `dequant.rs`'s affine `factor_block` arms and its tests;
-`hf/config.rs`, `hf/tests.rs`, most of `hf/tokenizer.rs`, `hf/lfm3.rs` and
-`watch.rs`; `build.rs`, the example and the fixtures.
+**Not checked:** `dequant.rs`'s affine decoders (those `factor_block` dispatches
+to) and its tests; `hf/config.rs`, `hf/tests.rs`, most of `hf/tokenizer.rs`,
+`hf/lfm3.rs` and `watch.rs`; `build.rs`, the example and the fixtures.
 
 ### B-CHAT-TOKENIZER-REVIEW-2026-12-21 — what a read of the chat template and tokenizer paths left open (2026-12-21)
 
@@ -14108,12 +14109,12 @@ and its block table matches ggml and the Prism fork. Left open:
   (`Reader::read_gguf_str`), where gguf.cpp accepts it. Keep refusing, or decode
   lossily outside the architecture and tensor names; either way the doc comment
   should say which.
-- **Nits:** `dequant::dequant_codebook` is public with an `unimplemented!` arm
-  and an I2S arm that returns an empty `Vec` on a short slice (safe today only
+- **Nits:** `dequant::dequant_codebook` is public with an `unimplemented!` arm,
+  and its `dequant_i2s` returns an empty `Vec` on a short slice (safe today only
   behind `dequant_block`); `tensor_byte_count_overflow_errors` does not assert
   which check fired; `real_model_if_path_set` skips silently when
   `INFR_TEST_GGUF` is unset.
-- **Not reviewed:** the middle of `dequant.rs` (`factor_block`'s K-quant arms),
+- **Not reviewed:** the middle of `dequant.rs` (`factor_q2_k` to `factor_q6_k`),
   `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond `vocab`, and the
   `exl3/tests.rs`, `hf/tests.rs` and `hf/exl3_tests.rs` modules.
 

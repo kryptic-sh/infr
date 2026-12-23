@@ -160,7 +160,7 @@ object answer `400` naming `messages` and saying the input is not supported yet.
 `max_tokens: -1` means the server's default budget on both routes
 (`sampling.max_new`), not llama.cpp's "until the context is full": an unbounded
 reply is what the default budget exists to prevent (see the `max_tokens` field's
-doc comment in `crates/infr-server/src/lib.rs`).
+doc comment in `crates/infr-server/src/request.rs`).
 
 ## Control-token text in messages
 

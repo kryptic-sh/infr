@@ -432,8 +432,9 @@ cfg_struct! {
         /// `INFR_METAL_LMHEAD_MRV`: PRESENCE lifts the mrv `out_f` ceiling (the site reads
         /// `.is_err()` to keep the cap).
         lmhead_mrv_uncapped: bool = false,
-        /// `INFR_METAL_NODELTA`: read BOTH ways in `exec.rs` (`is_ok()` at three sites,
-        /// `is_err()` at two) with the SAME meaning — set ⇒ DeltaNet off. One positive field.
+        /// `INFR_METAL_NODELTA`: read BOTH ways in `exec.rs` and `exec/recurrent.rs` (`is_ok()` at
+        /// three sites, `is_err()` at two) with the SAME meaning — set ⇒ DeltaNet off. One positive
+        /// field.
         deltanet: bool = true,
         /// `INFR_METAL_NOMOE`: as [`MetalCfg::deltanet`].
         moe: bool = true,

@@ -9,7 +9,13 @@ use crate::pager::{ExpertBytes, ExpertSource, MoePagerLayout, MoePoolSpec, Role}
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn the_device_memory_hooks_answer_with_the_backends_own_figures() {
-    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+    // A reserve no device defaults to, so a constant answer is told from the snapshot's.
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("memory.post_kv_reserve_mib", "32");
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg))) else {
         return;
     };
     // A freed activation buffer is held for reuse, so the peak and what a release gives back are
@@ -29,7 +35,7 @@ fn the_device_memory_hooks_answer_with_the_backends_own_figures() {
     assert!(mem.activation_peak() > 0);
     assert_eq!(mem.live_budget(), be.shared.has_mem_budget);
     assert_eq!(mem.kv_spill_armed(), be.spill_armed());
-    assert_eq!(mem.post_kv_reserve(), be.vram().post_kv_reserve);
+    assert_eq!(mem.post_kv_reserve(), 32 << 20);
     // A live budget moves under other processes, so take a reading that stood still.
     let room_matches = (0..100).any(|_| {
         let before = be.alloc_room();

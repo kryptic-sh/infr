@@ -18,6 +18,13 @@ const ROOM: u64 = 1 << 40;
 /// A post-KV reserve no default holds, so a reading of it is told from the seam's own.
 const POST_KV: u64 = 123 << 20;
 
+/// What the seam asks of [`DeviceCpu`] around its KV cache, in order.
+#[derive(Debug, PartialEq)]
+enum KvEvent {
+    Reserve(u64),
+    Alloc,
+}
+
 /// The CPU backend reporting a room, with what each device-memory hook answers set by the test and
 /// what the seam tells it recorded.
 struct DeviceCpu {
@@ -27,7 +34,7 @@ struct DeviceCpu {
     armed: bool,
     live: bool,
     paged: Mutex<Vec<PagedMoeLayer>>,
-    reserves: Mutex<Vec<u64>>,
+    kv_log: Mutex<Vec<KvEvent>>,
     promoted: Mutex<Vec<(usize, Vec<usize>)>>,
 }
 
@@ -40,7 +47,7 @@ impl DeviceCpu {
             armed: false,
             live: false,
             paged: Mutex::new(Vec::new()),
-            reserves: Mutex::new(Vec::new()),
+            kv_log: Mutex::new(Vec::new()),
             promoted: Mutex::new(Vec::new()),
         }
     }
@@ -61,6 +68,9 @@ impl Backend for DeviceCpu {
         Some(self)
     }
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
+        if usage == BufferUsage::KvCache {
+            self.kv_log.lock().unwrap().push(KvEvent::Alloc);
+        }
         self.cpu.alloc(bytes, usage)
     }
     fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
@@ -101,7 +111,7 @@ impl DeviceMemory for DeviceCpu {
         self.armed
     }
     fn set_kv_spill_reserve(&self, bytes: u64) {
-        self.reserves.lock().unwrap().push(bytes);
+        self.kv_log.lock().unwrap().push(KvEvent::Reserve(bytes));
     }
     fn moe_paged_layers(&self) -> Vec<PagedMoeLayer> {
         self.paged.lock().unwrap().clone()
@@ -164,7 +174,16 @@ fn a_cold_init_holds_the_spill_reserve_back_only_after_a_cache_served_whole() {
             POST_KV,
         )
     });
-    assert_eq!(*be.reserves.lock().unwrap(), [0, reserve]);
+    assert_eq!(
+        *be.kv_log.lock().unwrap(),
+        [
+            KvEvent::Reserve(0),
+            KvEvent::Alloc,
+            KvEvent::Alloc,
+            KvEvent::Reserve(reserve),
+        ],
+        "the one layer's K and V are allocated between the two"
+    );
 }
 
 /// A peak above the activation reserve is reported: the generation claims the scope's one report,

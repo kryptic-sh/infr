@@ -601,6 +601,25 @@ fn synthetic_facts(m: &Match) -> Vec<DeviceFacts> {
         .collect()
 }
 
+/// Every parameter and its value for a device of `facts`, resolved against `rows`.
+///
+/// # Panics
+///
+/// If `rows` do not resolve: the audit runs over a table that loads.
+fn resolved_params(
+    facts: &DeviceFacts,
+    cfg: &infr_core::config::Config,
+    rows: &[Row],
+) -> Vec<(String, String)> {
+    super::resolve::resolve_with(facts, cfg, rows, None)
+        .expect("a table that loads resolves")
+        .report
+        .params
+        .into_iter()
+        .map(|p| (p.key, p.value))
+        .collect()
+}
+
 /// Audit a tuning table against a set of device fixtures for:
 /// 1. Redundant defaults — `(row, param)` entries whose removal leaves every matching device with
 ///    the exact same resolved value.
@@ -613,7 +632,7 @@ pub fn audit_table(rows: &[Row], fixtures: &[(String, DeviceFacts)]) -> TableAud
     use infr_core::config::Config;
 
     use super::families;
-    use super::resolve::{resolve_with, validate};
+    use super::resolve::validate;
 
     let cfg = Config::default();
     let mut redundant_defaults = Vec::new();
@@ -621,15 +640,7 @@ pub fn audit_table(rows: &[Row], fixtures: &[(String, DeviceFacts)]) -> TableAud
     // Pre-resolve every fixture against the full table once.
     let fixture_baselines: Vec<Vec<(String, String)>> = fixtures
         .iter()
-        .map(|(_, f)| {
-            resolve_with(f, &cfg, rows, None)
-                .expect("table resolves against fixture")
-                .report
-                .params
-                .into_iter()
-                .map(|p| (p.key, p.value))
-                .collect()
-        })
+        .map(|(_, f)| resolved_params(f, &cfg, rows))
         .collect();
 
     struct CandidateAcc {
@@ -654,15 +665,7 @@ pub fn audit_table(rows: &[Row], fixtures: &[(String, DeviceFacts)]) -> TableAud
         };
         let synthetic_baselines: Vec<Vec<(String, String)>> = synthetic
             .iter()
-            .map(|f| {
-                resolve_with(f, &cfg, rows, None)
-                    .expect("table resolves against synthetic device")
-                    .report
-                    .params
-                    .into_iter()
-                    .map(|p| (p.key, p.value))
-                    .collect()
-            })
+            .map(|f| resolved_params(f, &cfg, rows))
             .collect();
 
         for (param_idx, (key, raw)) in row.params.iter().enumerate() {
@@ -681,26 +684,11 @@ pub fn audit_table(rows: &[Row], fixtures: &[(String, DeviceFacts)]) -> TableAud
 
             let is_redundant = if matched_indices.is_empty() {
                 synthetic.iter().enumerate().all(|(si, synth)| {
-                    let after: Vec<(String, String)> = resolve_with(synth, &cfg, &without, None)
-                        .expect("table without entry resolves")
-                        .report
-                        .params
-                        .into_iter()
-                        .map(|p| (p.key, p.value))
-                        .collect();
-                    after == synthetic_baselines[si]
+                    resolved_params(synth, &cfg, &without) == synthetic_baselines[si]
                 })
             } else {
                 matched_indices.iter().all(|&fi| {
-                    let after: Vec<(String, String)> =
-                        resolve_with(&fixtures[fi].1, &cfg, &without, None)
-                            .expect("table without entry resolves")
-                            .report
-                            .params
-                            .into_iter()
-                            .map(|p| (p.key, p.value))
-                            .collect();
-                    after == fixture_baselines[fi]
+                    resolved_params(&fixtures[fi].1, &cfg, &without) == fixture_baselines[fi]
                 })
             };
 

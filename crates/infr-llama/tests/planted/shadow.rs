@@ -331,10 +331,18 @@ impl Prompt {
                     margin(r)
                 );
             }
-            worst = infr_testkit::nan_max64(worst, of_phase.first().map_or(0.0, |r| margin(r)));
+            worst = infr_testkit::nan_max64(worst, worst_margin(&of_phase));
         }
         worst
     }
+}
+
+/// The largest `kl_max` margin of `rows` with the floor on, NaN if any row's is: a sort by
+/// `total_cmp` puts a NaN with the sign bit set after every number.
+fn worst_margin(rows: &[&Row]) -> f64 {
+    rows.iter().fold(0.0, |worst, r| {
+        infr_testkit::nan_max64(worst, r.kl / r.limit(true))
+    })
 }
 
 /// The rows of `ps`, a copy's prompts, in phases of class `class` (`None`: any class). The Int8
@@ -511,6 +519,16 @@ mod tests {
             floor,
             takes_floor: true,
             pair: None,
+        }
+    }
+
+    /// 0.0 / 0.0 has its sign bit set on x86, which `total_cmp` orders below every number.
+    #[test]
+    fn a_nan_row_of_either_sign_makes_the_worst_margin_nan() {
+        for nan in [f64::NAN, -f64::NAN] {
+            let rows = [row(3, 0.1, 1.0, 0.2), row(5, nan, 1.0, 0.2)];
+            let worst = worst_margin(&[&rows[0], &rows[1]]);
+            assert!(worst.is_nan(), "{nan} read as {worst}");
         }
     }
 

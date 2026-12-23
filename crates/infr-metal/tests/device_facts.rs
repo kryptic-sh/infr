@@ -15,7 +15,11 @@
 //!
 //! The kernel list and its drift check are plain code and run on every platform.
 
-/// How many times `exec.rs` reads a pipeline's `max_total_threads_per_threadgroup()`. A new read
+mod exec_source;
+use exec_source::exec_src;
+
+/// How many times the executor (`exec.rs` and `exec/`) reads a pipeline's
+/// `max_total_threads_per_threadgroup()`. A new read
 /// site is a new cap check, which [`cap_checked_kernels`] must list: the count moving fails the
 /// test, so the list cannot silently fall behind the executor.
 const CAP_READ_SITES: usize = 23;
@@ -27,7 +31,7 @@ const CAP_READ_SITES: usize = 23;
 /// `lightning_indexer_f16kv` is the one entry that is not a refusal: it takes
 /// `min(256, cap)` threads instead of falling back.
 fn cap_checked_kernels() -> Vec<(String, u64)> {
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     let mut kernels: Vec<(String, u64)> = Vec::new();
     let mut add = |name: String, need: u64| kernels.push((name, need));
 
@@ -130,7 +134,7 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
 
 #[test]
 fn the_kernel_list_covers_every_cap_read_site() {
-    let cap_sites = include_str!("../src/exec.rs")
+    let cap_sites = exec_src()
         .matches("max_total_threads_per_threadgroup()")
         .count();
     assert_eq!(
@@ -143,14 +147,14 @@ fn the_kernel_list_covers_every_cap_read_site() {
     assert!(!cap_checked_kernels().is_empty());
 }
 
-/// Every place `exec.rs` binds a pipeline to an encoder. Each must record the kernel's name
+/// Every place the executor binds a pipeline to an encoder. Each must record the kernel's name
 /// (`note_dispatch`) just before, or `dispatched_kernel_names` misses it and a route assertion
 /// passes or fails for the wrong reason. A new site fails this count: record it, then raise it.
 const DISPATCH_SITES: usize = 4;
 
 #[test]
 fn every_pipeline_binding_site_records_its_kernel_name() {
-    let exec = include_str!("../src/exec.rs");
+    let exec = exec_src();
     let lines: Vec<&str> = exec.lines().collect();
     let sites: Vec<usize> = (0..lines.len())
         .filter(|&i| lines[i].contains(".set_compute_pipeline_state("))

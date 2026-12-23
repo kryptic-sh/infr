@@ -11747,9 +11747,10 @@ covers:
 - the `linux`, `windows` and `macos` jobs (`cargo nextest run --workspace`):
   `linear_prefill_matches_the_single_token_kernels_bitwise`
   (exec/linear_tests.rs) and
-  `expert_gemm_range_matches_the_single_token_kernels_bitwise` (moe.rs) run on
-  every host and compare whatever route it takes against the single-token
-  kernels, on both sides of `repack::packed_min_tokens`. The packed-only tests
+  `expert_gemm_range_matches_the_single_token_kernels_bitwise`
+  (moe/gemm_tests.rs) run on every host and compare whatever route it takes
+  against the single-token kernels, on both sides of
+  `repack::packed_min_tokens`. The packed-only tests
   (`linear_packed_matches_the_single_token_kernels_bitwise`,
   `q4k_pack_gemm_bit_identical_to_scalar`,
   `q6k_pack_gemm_bit_identical_to_batch`) print a `SKIP` line and pass without

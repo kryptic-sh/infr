@@ -196,7 +196,7 @@ impl CpuBackend {
         };
         let pool = self.pool();
         let out_gu = if fused_gate_up { 2 * nffx } else { nffx };
-        // 8-aligned o-chunks (`moe::GEMM_TASK_ROWS`) per bucket — the flat GEMM task
+        // 8-aligned o-chunks (`moe::gemm::GEMM_TASK_ROWS`) per bucket — the flat GEMM task
         // list. Dynamic claiming spreads a straggler expert's chunks over every idle
         // thread, which replaces both the old per-expert fan-out AND its nested
         // straggler split.

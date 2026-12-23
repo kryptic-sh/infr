@@ -454,7 +454,11 @@ re-run the device's gate. The Numeric known defects a modelled device no longer
 needs are reported `STALE` by that run and deleted then. Order: RDNA4 under RADV
 (linux-9060xt) and the AMD Windows driver (windows-9060xt-infr: the RX 9060 XT
 and the Ryzen 5 7600 iGPU), then whatever S5 left on the Intel Xe1 under ANV and
-the NVIDIA MX550 (office-infr). Each machine runs its own slice.
+the NVIDIA MX550 (office-infr). Each machine runs its own slice. Under the AMD
+Windows driver every int8 GEMV build on the iGPU computes the source's
+expression, while on the RX 9060 XT the form depends on the build and, in some
+builds, on the output column
+([the measurement](../testing/gpu-tolerance.md#the-precision-report)).
 
 ## What it unblocks
 

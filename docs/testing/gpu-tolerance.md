@@ -445,6 +445,104 @@ A test-only probe, since removed, run on main at `59082488` on the RX 9060 XT
 and a Raphael iGPU (Mesa 26.3.1), also put the worst 2-bit output 0.046 of the
 per-op bound from the exact value, which the test does not measure.
 
+**Measured, not declared: AMD's Windows driver on RDNA2 and RDNA4.** Driver
+26.11.2 (`AMD_PROPRIETARY`), 2026-12-23: the RX 9060 XT (`Vulkan0`, `AmdRdna4`;
+`vulkaninfo` gives its `driverInfo` as "26.11.2 (LLPC)") and the Ryzen 5 7600's
+Raphael iGPU (`Vulkan1`, `AmdRdna2`; "26.11.2 (AMD proprietary shader
+compiler)"). `vulkaninfo` gives `driverVersion` 2.0.416 on the RX 9060 XT and
+2.0.353 on the iGPU. One card per generation, one driver version each, a 64-wide
+subgroup: that other parts, driver versions and the other width compute the same
+is assumed, not measured.
+
+The tree was main at `a9c56510` with that driver added to
+`measures_subgroup_tree` alone, so the test ran instead of skipping, and
+`int8_reading` still `None` for it: no order was declared, the GEMV test scored
+its default form, printed the candidates that match and counted no build as run
+(`RAN 0 of 52`).
+`cargo test -p infr-vulkan --lib -- --ignored --nocapture --test-threads 1 kernel_precision::int8_order`
+passed 3 tests on each GPU, with 94 `UNMEASURED` lines over the 52 builds on
+each.
+
+The forms, by the test's names:
+
+- "as written" is the shader's own expression: `acc + s·dA·I` for Q2_0, PQ2_0,
+  Q4_0, Q5_0 and Q8_0, `acc + (s·dA·I − m·sA)` for Q4_K and
+  `acc + dA·(s₀·I₀ + s₁·I₁)` for Q6_K. The test's default is that, except for
+  Q4_K, where it takes the minimum term off after the add,
+  `(acc + s·dA·I) − m·sA`.
+- "fma-contracted" is `fma(s·dA, I, acc)`, and "outer and second half fused" is
+  `fma(dA, fma(s₁, I₁, s₀·I₀), acc)`: RADV's forms for their formats.
+- "as written, dot fused" is `acc + fma(s·dA, I, −m·sA)`, which is not RADV's
+  Q4_K form.
+
+For Q2_0 and PQ2_0 the reassociated `s·(dA·I)` is the same computation as
+`(s·dA)·I` (above), so the two are not told apart.
+
+On the Raphael iGPU all 52 builds are "as written", each on every output and
+input set, and match no other candidate. The first run prints its default form
+as "the source's form", so that is what the 42 builds other than Q4_K's show
+there.
+
+On the RX 9060 XT, 29 builds match one candidate on every output and input set,
+and 23 match none. `_o4*` builds write four outputs per workgroup, over 16
+lanes; the rest write two, over 64.
+
+| Formats                       | Builds                                     | Matches               |
+| ----------------------------- | ------------------------------------------ | --------------------- |
+| Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0 | `_m16`, `_o4`, `_o4_m4`, `_o4_m4_res` (20) | fma-contracted        |
+| Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0 | plain, `_m4`, `_m4_res` (15)               | none                  |
+| Q4_K                          | every build but `_m16` (9)                 | as written, dot fused |
+| Q4_K                          | `_m16` (1)                                 | none                  |
+| Q6_K                          | all (7)                                    | none                  |
+
+The test's candidates are each enumerated form of the term (`int8::candidates`)
+at the lanes the kernel files, in the adjacent tree; its default form alone at
+16, 32 and 64 lanes, in the adjacent, halving and in-turn trees; and the default
+form in one accumulator. A second run of the same tree, with a temporary
+printing for the unmatched builds, crossed every enumerated form with those lane
+counts, trees and the one accumulator. Its `UNMEASURED` lines were the first
+run's. What it showed:
+
+- **The 15 builds over Q2_0, PQ2_0, Q4_0, Q5_0 and Q8_0: a form per output.**
+  Every even output column is "as written", every odd one "fma-contracted", both
+  at 64 lanes in the adjacent tree, on every input set, with no output left
+  over. The even column is the workgroup's first accumulator (`acc0` in
+  `native_mmv_mrow.comp`), the odd one its second (`acc1`).
+- **`q4k_m16`:** every odd column is "as written, dot fused". The even columns
+  are nearest that form too, and miss it on 783 of 3250, by at most 64 ulps; 15
+  outputs are matched by no crossed candidate.
+- **Q6_K, two-output builds:** every odd column is "outer and second half
+  fused". The even columns match no candidate, and which one is nearest changes
+  with the build and input set.
+- **Q6_K, four-output builds:** no output position of the four matches a
+  candidate.
+
+The Q6_K figures, `rounding` then `outlier` input set, over all of a build's
+outputs. "Misses" counts the outputs the nearest single candidate does not give
+and "ulps" is its largest distance. That candidate is "outer and second half
+fused" on every two-output row, and differs between the `_o4*` rows and input
+sets. "Matched by none" counts the outputs that none of the 60 crossed
+candidates gives; it is a lower bound on the unexplained ones, since a candidate
+may equal an output by chance.
+
+| `native_mmv_mrow_q6k` | Outputs | Misses     | Ulps      | Matched by none |
+| --------------------- | ------- | ---------- | --------- | --------------- |
+| plain                 | 3354    | 1042, 509  | 5120, 256 | 96, 93          |
+| `_m16`                | 6450    | 1922, 969  | 1024, 512 | 193, 144        |
+| `_m4`                 | 1290    | 389, 183   | 512, 64   | 38, 30          |
+| `_m4_res`             | 258     | 72, 42     | 224, 34   | 7, 7            |
+| `_o4`                 | 3354    | 1963, 1030 | 2048, 512 | 157, 134        |
+| `_o4_m4`              | 1290    | 713, 317   | 256, 96   | 72, 47          |
+| `_o4_m4_res`          | 258     | 143, 66    | 96, 96    | 14, 11          |
+
+The Q6_K candidates fuse within `dA·(s₀·I₀ + s₁·I₁)` only: forms that distribute
+`dA` over the two halves were not tried.
+
+The quantizers, both pinned to 32 lanes, read the same on the two GPUs:
+`quant_q8`'s `sact` differs from element order on 35 of 64 blocks, from the
+adjacent tree on 0 and from the halving tree on 32, and `quant_q8_lo` equals the
+emulation on all 64.
+
 **Why the int8 family's own cases do not see the contraction.**
 `int8_mmv_matches_its_emulation` holds an output to an f64 reference within a
 bound, and its RMS to a multiple of a floor's: it compares no bits, and a fused

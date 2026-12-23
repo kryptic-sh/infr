@@ -1,8 +1,8 @@
 //! A model's weights, as two walks that must stay in one order: [`load_weights`] uploads them and
-//! [`declare_weights`] declares a graph's handles over the buffers it made. Each group of weights
-//! has its upload function and its declare function next to each other; a weight added, removed or
-//! moved in one is added, removed or moved in the other. The declare walk takes the uploads
-//! sequentially, so a mismatch binds every later weight one buffer off, silently.
+//! [`declare_weights`] declares a graph's handles over the buffers it made. What uploads a group
+//! of weights and what declares it sit next to each other; a weight added, removed or moved in one
+//! is added, removed or moved in the other. The declare walk takes the uploads sequentially, so a
+//! mismatch binds every later weight one buffer off, silently.
 use crate::seam::weights::{
     AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, FfnW, HcTriple, IndexerW,
     LayerHcW, LayerW, MixerW, MlaW, MoeSharedW, ShortConvW,
@@ -66,21 +66,43 @@ pub(super) struct Declared {
     pub(super) hc_head: Option<HcTriple>,
     pub(super) w_embd: Option<TensorId>,
     pub(super) w_ple: Option<TensorId>,
-    pub(super) sc_pre_norm_id: Option<TensorId>,
-    pub(super) sc_gate_id: Option<TensorId>,
-    pub(super) sc_up_id: Option<TensorId>,
-    pub(super) sc_down_id: Option<TensorId>,
-    pub(super) sc_embt_id: Option<TensorId>,
+    pub(super) self_cond: SelfCond,
     pub(super) mp_w: Option<TensorId>,
     pub(super) pn_w: Option<TensorId>,
-    pub(super) v_ones: Option<TensorId>,
-    pub(super) router_ones: Option<TensorId>,
-    pub(super) qk_ones: Option<TensorId>,
-    pub(super) hc_ones: Option<TensorId>,
+    pub(super) ones: Ones,
     pub(super) mla_q_gain: Option<TensorId>,
     pub(super) ix_q_gain: Option<TensorId>,
     pub(super) hadamard: Option<crate::hadamard::HadamardOps>,
     pub(super) exl3_signs: HashMap<TensorId, (TensorId, TensorId)>,
+}
+
+/// The handles of diffusion-gemma's self-conditioning MLP, and the soft-embedding weight its
+/// in-graph form reads.
+pub(super) struct SelfCond {
+    pub(super) pre_norm: Option<TensorId>,
+    pub(super) gate: Option<TensorId>,
+    pub(super) up: Option<TensorId>,
+    pub(super) down: Option<TensorId>,
+    pub(super) embt: Option<TensorId>,
+}
+
+/// The handles of the weightless norms' unit weights.
+pub(super) struct Ones {
+    /// gemma4's per-head V norm.
+    pub(super) v: Option<TensorId>,
+    /// The dual-FFN MoE router's input norm.
+    pub(super) router: Option<TensorId>,
+    /// llama4's per-head Q and K norm.
+    pub(super) qk: Option<TensorId>,
+    /// DeepSeek V4's norm before each hyper-connection mix.
+    pub(super) hc: Option<TensorId>,
+}
+
+/// The handles of a layer's norms between its mixer and its FFN.
+struct PreFfnNorms {
+    attn_sub_norm: Option<TensorId>,
+    post_attn: Option<TensorId>,
+    ffn_norm: TensorId,
 }
 
 /// What [`load_weights`] uploaded.
@@ -123,10 +145,11 @@ impl<'a> Uploader<'a> {
         })
     }
 
-    /// Load one weight (zero-copy mmap slice — no alloc, no memcpy) or CONCATENATE several into
-    /// one owned buffer (the combined gate+up upload; same dtype, row-major concat of [nff, ne]
-    /// tensors = a valid [k*nff, ne] tensor). Records the native dtype + element count so
-    /// `declare_weights` declares the handle to match.
+    /// Load one weight (zero-copy mmap slice — no alloc, no memcpy) or several as one fused group
+    /// (the combined gate+up upload; same dtype, row-major concat of [nff, ne] tensors = a valid
+    /// [k*nff, ne] tensor). An unpermuted group of a row format goes up as its components' views;
+    /// one the load has to rewrite is one owned buffer. Records the native dtype + element count
+    /// so `declare_weights` declares the handle to match.
     fn wload(&mut self, names: &[&str]) -> AResult<()> {
         let (bytes, dt, numel) = self.read(names)?;
         // bind_weight returns the EFFECTIVE dtype the buffer holds (the GPU binder may convert
@@ -186,13 +209,6 @@ fn blk(l: usize, name: &str) -> String {
     format!("blk.{l}.{name}")
 }
 
-/// Whether layer `l` is a qwen35 gated-DeltaNet linear-attention layer (see
-/// docs/models/qwen35.md): a wholly different mixer, no q/k/v/qk_norm/attn_output/bias at all.
-/// `false` for every non-qwen35 model.
-fn is_delta_layer(c: &Config, l: usize) -> bool {
-    c.qwen35 && !c.is_qwen35_attn_layer(l)
-}
-
 /// Upload every weight the forward reads, in the order [`declare_weights`] declares them.
 pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     let mut up = Uploader::new(cx)?;
@@ -227,10 +243,9 @@ pub(super) fn declare_weights(g: &mut Graph, cx: &DeclareCtx<'_>) -> Declared {
         .collect();
     let (w_out_norm, w_lm, hc_head) = declare_head(&mut d);
     let (w_embd, w_ple) = declare_gather_tables(&mut d, w_lm);
-    let ([sc_pre_norm_id, sc_gate_id, sc_up_id, sc_down_id], sc_embt_id) =
-        declare_self_cond(&mut d);
+    let self_cond = declare_self_cond(&mut d);
     let (mp_w, pn_w) = declare_per_layer_projection(&mut d);
-    let [v_ones, router_ones, qk_ones, hc_ones] = declare_ones(&mut d);
+    let ones = declare_ones(&mut d);
     let (mla_q_gain, ix_q_gain) = declare_rope_gain(&mut d);
     let hadamard = declare_hadamard(&mut d);
     let exl3_signs = declare_exl3_signs(&mut d);
@@ -242,17 +257,10 @@ pub(super) fn declare_weights(g: &mut Graph, cx: &DeclareCtx<'_>) -> Declared {
         hc_head,
         w_embd,
         w_ple,
-        sc_pre_norm_id,
-        sc_gate_id,
-        sc_up_id,
-        sc_down_id,
-        sc_embt_id,
+        self_cond,
         mp_w,
         pn_w,
-        v_ones,
-        router_ones,
-        qk_ones,
-        hc_ones,
+        ones,
         mla_q_gain,
         ix_q_gain,
         hadamard,
@@ -269,17 +277,18 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_mla(up, l)?;
     } else if c.deepseek4 {
         upload_dsv4(up, l)?;
-    } else if is_delta_layer(c, l) {
+    } else if c.is_qwen35_delta_layer(l) {
         upload_delta_net(up, l)?;
     } else if c.is_shortconv_layer(l) {
         upload_short_conv(up, l)?;
     } else {
         upload_attn_projections(up, l)?;
     }
-    upload_attn_rest(up, l)?;
+    upload_attn_norms_and_output(up, l)?;
     upload_pre_ffn_norms(up, l)?;
     upload_ffn(up, l)?;
-    upload_post_ffn(up, l)
+    upload_post_ffn(up, l)?;
+    upload_per_layer_input(up, l)
 }
 
 fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
@@ -290,16 +299,21 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         (MixerW::Dsv4(mixer), Some(hc))
     } else if c.deepseek2 {
         (MixerW::Mla(declare_mla(d)), None)
-    } else if is_delta_layer(c, l) {
+    } else if c.is_qwen35_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
     } else if c.is_shortconv_layer(l) {
         (MixerW::ShortConv(declare_short_conv(d)), None)
     } else {
         (MixerW::Attn(declare_attn(d, l)), None)
     };
-    let (attn_sub_norm, post_attn, ffn_norm) = declare_pre_ffn_norms(d, l);
+    let PreFfnNorms {
+        attn_sub_norm,
+        post_attn,
+        ffn_norm,
+    } = declare_pre_ffn_norms(d, l);
     let ffn = declare_ffn(d, l);
-    let (ffn_sub_norm, post_ffw, [pl_inp_gate, pl_proj, pl_post_norm]) = declare_post_ffn(d);
+    let (ffn_sub_norm, post_ffw) = declare_post_ffn(d);
+    let [pl_inp_gate, pl_proj, pl_post_norm] = declare_per_layer_input(d);
     LayerW {
         attn_norm,
         mixer,
@@ -339,11 +353,13 @@ fn upload_attn_projections(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     Ok(())
 }
 
-/// What follows a layer's mixer weights and belongs to the attention mixer: biases, q/k norms,
-/// output projection and head gate. Called for every mixer; each guard says which has them.
-fn upload_attn_rest(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+/// What the upload order puts after a layer's mixer weights: the attention mixer's q/k/v biases,
+/// q/k norms, output projection and head gate. It runs for every mixer, while [`declare_attn`]
+/// takes these only for the attention one, so its guards must be false for the others. The
+/// `qkv_bias` guard excludes no mixer and the `qk_norm` guard does not exclude V4.
+fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    let is_delta = is_delta_layer(c, l);
+    let is_delta = c.is_qwen35_delta_layer(l);
     let is_sc = c.is_shortconv_layer(l);
     let is_mla = c.deepseek2;
     let is_dsv4 = c.deepseek4;
@@ -372,6 +388,8 @@ fn upload_attn_rest(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     Ok(())
 }
 
+/// The handles of what [`upload_attn_projections`] and [`upload_attn_norms_and_output`] upload
+/// for an attention layer.
 fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     let cx = d.cx;
     let c = cx.c;
@@ -663,7 +681,7 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     // the graph, but load order is arbitrary as long as `declare_pre_ffn_norms` mirrors it —
     // kept right after `attn_output` (its logical neighbor). `[n_embd]`, resident (small f32
     // norm).
-    if c.sub_norm && !is_delta_layer(c, l) {
+    if c.sub_norm && !c.is_qwen35_delta_layer(l) {
         up.wload_layer(l, "attn_sub_norm.weight")?;
     }
     if c.sandwich_norm {
@@ -679,15 +697,16 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     up.wload_layer(l, ffn_norm_name)
 }
 
-/// `(attn_sub_norm, post_attn, ffn_norm)`.
-fn declare_pre_ffn_norms(
-    d: &mut Declarer<'_>,
-    l: usize,
-) -> (Option<TensorId>, Option<TensorId>, TensorId) {
+fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
     let c = d.cx.c;
-    let attn_sub_norm = (c.sub_norm && !is_delta_layer(c, l)).then(|| d.wpush());
+    let attn_sub_norm = (c.sub_norm && !c.is_qwen35_delta_layer(l)).then(|| d.wpush());
     let post_attn = c.sandwich_norm.then(|| d.wpush());
-    (attn_sub_norm, post_attn, d.wpush())
+    let ffn_norm = d.wpush();
+    PreFfnNorms {
+        attn_sub_norm,
+        post_attn,
+        ffn_norm,
+    }
 }
 
 /// The dense gate/up (one concatenated `[2*nff, ne]` tensor under `fuse_gu`, see the comment at
@@ -855,7 +874,7 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
     }
 }
 
-/// The norms after the FFN weights, and gemma4 E2B's per-layer embedding weights.
+/// The norms after the FFN weights.
 fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
     // bitnet SubLN: the FFN-intermediate RMSNorm (`[n_ff]`) applied BEFORE `ffn_down` in the
@@ -867,8 +886,20 @@ fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.sandwich_norm {
         up.wload_layer(l, "post_ffw_norm.weight")?;
     }
-    if c.n_embd_per_layer > 0 {
-        // gemma4 E2B per-layer input-embedding application weights.
+    Ok(())
+}
+
+/// `(ffn_sub_norm, post_ffw)`.
+fn declare_post_ffn(d: &mut Declarer<'_>) -> (Option<TensorId>, Option<TensorId>) {
+    let c = d.cx.c;
+    let ffn_sub_norm = c.sub_norm.then(|| d.wpush());
+    let post_ffw = c.sandwich_norm.then(|| d.wpush());
+    (ffn_sub_norm, post_ffw)
+}
+
+/// gemma4 E2B's per-layer input-embedding application weights.
+fn upload_per_layer_input(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    if up.cx.c.n_embd_per_layer > 0 {
         up.wload_layer(l, "inp_gate.weight")?;
         up.wload_layer(l, "proj.weight")?;
         up.wload_layer(l, "post_norm.weight")?;
@@ -876,19 +907,13 @@ fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     Ok(())
 }
 
-/// `(ffn_sub_norm, post_ffw, [inp_gate, proj, post_norm])`.
-fn declare_post_ffn(
-    d: &mut Declarer<'_>,
-) -> (Option<TensorId>, Option<TensorId>, [Option<TensorId>; 3]) {
-    let c = d.cx.c;
-    let ffn_sub_norm = c.sub_norm.then(|| d.wpush());
-    let post_ffw = c.sandwich_norm.then(|| d.wpush());
-    let per_layer = if c.n_embd_per_layer > 0 {
+/// `[inp_gate, proj, post_norm]`.
+fn declare_per_layer_input(d: &mut Declarer<'_>) -> [Option<TensorId>; 3] {
+    if d.cx.c.n_embd_per_layer > 0 {
         [Some(d.wpush()), Some(d.wpush()), Some(d.wpush())]
     } else {
         [None; 3]
-    };
-    (ffn_sub_norm, post_ffw, per_layer)
+    }
 }
 
 // ── after the layers ─────────────────────────────────────────────────────────────────────────
@@ -988,31 +1013,31 @@ fn upload_self_cond(up: &mut Uploader<'_>) -> AResult<()> {
     Ok(())
 }
 
-/// The `[pre_norm, gate, up, down]` handles and the SC soft-embedding weight. The handles are
-/// read by the in-graph SC subgraph when `gpu_sc == Some(true)`; harmlessly unread otherwise
-/// (every other build, including the CPU denoise path, which computes SC on the host — see
-/// `diffusion_self_cond`).
-fn declare_self_cond(d: &mut Declarer<'_>) -> ([Option<TensorId>; 4], Option<TensorId>) {
+/// The MLP's handles and the SC soft-embedding weight. They are read by the in-graph SC subgraph
+/// when `gpu_sc == Some(true)`; harmlessly unread otherwise (every other build, including the CPU
+/// denoise path, which computes SC on the host — see `diffusion_self_cond`).
+fn declare_self_cond(d: &mut Declarer<'_>) -> SelfCond {
     let c = d.cx.c;
-    let ids = if c.diffusion_gemma {
-        [
-            Some(d.wpush()),
-            Some(d.wpush()),
-            Some(d.wpush()),
-            Some(d.wpush()),
-        ]
-    } else {
-        [None; 4]
-    };
+    let mut mlp = || c.diffusion_gemma.then(|| d.wpush());
+    let pre_norm = mlp();
+    let gate = mlp();
+    let up = mlp();
+    let down = mlp();
     // The SC soft-embedding weight — `token_embd` dequantized + TRANSPOSED to f16
     // `[n_embd, n_vocab]` (row e holds embedding dim e across every vocab token; the
     // reference's `sc_embT` / `dg_ensure_sc_embT`). NOT a GGUF tensor (`wpush` doesn't cover
     // it) — built once on the host from the already-dequantized `token_embd` and bound
     // separately by the denoise call site (see `SeamKv::sc_embt`).
-    let sc_embt = (d.cx.gpu_sc == Some(true)).then(|| {
+    let embt = (d.cx.gpu_sc == Some(true)).then(|| {
         d.g.weight(TensorDesc::new(vec![c.vocab * c.n_embd], DType::F16))
     });
-    (ids, sc_embt)
+    SelfCond {
+        pre_norm,
+        gate,
+        up,
+        down,
+        embt,
+    }
 }
 
 /// gemma4 E2B: the per-layer input-embedding projection weights, native-uploaded like any other
@@ -1073,14 +1098,13 @@ fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     Ok(())
 }
 
-/// `[v_ones, router_ones, qk_ones, hc_ones]`.
-fn declare_ones(d: &mut Declarer<'_>) -> [Option<TensorId>; 4] {
+fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let c = d.cx.c;
-    let v_ones = c.gemma4.then(|| d.wpush());
-    let router_ones = c.dual_moe().then(|| d.wpush());
-    let qk_ones = c.kq_l2norm.then(|| d.wpush());
-    let hc_ones = c.deepseek4.then(|| d.wpush());
-    [v_ones, router_ones, qk_ones, hc_ones]
+    let v = c.gemma4.then(|| d.wpush());
+    let router = c.dual_moe().then(|| d.wpush());
+    let qk = c.kq_l2norm.then(|| d.wpush());
+    let hc = c.deepseek4.then(|| d.wpush());
+    Ones { v, router, qk, hc }
 }
 
 /// DeepSeek MLA whose YaRN magnitude is not 1: the query rotary gain rows (see

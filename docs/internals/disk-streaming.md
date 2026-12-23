@@ -294,12 +294,12 @@ afterthoughts: the eligibility predicate moves out of the Vulkan-only
 `fuse_qkv_decision`, where the other shared enumeration rules live, so CPU and
 Metal planning read the same predicate.
 
-**The fused-group concat.** `wload` today materializes every multi-name group
-into `WBytes::Owned(Vec<u8>)`, and the Vulkan streamed binder then ignores those
-bytes and re-fetches per-component mmap views — the concat is built and dropped.
-Paged blocks must not build it at all, so `wload` needs a "this group is paged"
-arm that computes the group's byte total (for the existing drift guard, which
-compares the plan's segment total against `tb.len()`) without concatenating.
+**The fused-group concat.** `wload` hands a multi-name group of a row format to
+the binder as `WBytes::Concat`, its components' mapped views, so a binder that
+registers their file ranges copies nothing and `WBytes::len` still gives the
+group's byte total; `WBytes::materialize` joins them for a binder that reads the
+bytes. A group the load has to rewrite (a permuted q/k component, a dequantized
+I2S or EXL3 weight) is an owned buffer instead.
 
 ### 3.3 Pins — the change the core `Pager` needs
 

@@ -205,6 +205,13 @@ impl Config {
             && (il + 1).is_multiple_of(self.full_attn_interval)
     }
 
+    /// qwen35: whether layer `il` is a gated-DeltaNet linear-attention layer (see
+    /// `docs/models/qwen35.md`): a wholly different mixer, no q/k/v/qk_norm/attn_output/bias at
+    /// all. `false` for every non-qwen35 model.
+    pub(crate) fn is_qwen35_delta_layer(&self, il: usize) -> bool {
+        self.qwen35 && !self.is_qwen35_attn_layer(il)
+    }
+
     /// qwen35 gated-DeltaNet derived dims (see `docs/models/qwen35.md`) — ports of the old seam's `Cfg`
     /// helpers of the same name, now living on the shared `Config`.
     pub fn q35_num_k_heads(&self) -> usize {

@@ -554,7 +554,7 @@ impl Config {
     /// layer's two cache slots ([`Config::recurrent_state_elems`]), cannot be rewound to a shorter
     /// prefix, and is what every session path that reuses or rewinds a cache must reset instead.
     pub fn is_recurrent_layer(&self, il: usize) -> bool {
-        (self.qwen35 && !self.is_qwen35_attn_layer(il)) || self.is_shortconv_layer(il)
+        self.is_qwen35_delta_layer(il) || self.is_shortconv_layer(il)
     }
 
     /// Whether any layer keeps a recurrent state ([`Config::is_recurrent_layer`]).

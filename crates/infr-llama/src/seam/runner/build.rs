@@ -3,7 +3,7 @@ use super::layer::{emit_layer, LayerCtx};
 use super::prologue::{emit_prologue, PrologueCtx};
 use super::scratch::{declare_scratch, Scratch};
 use super::tail::{emit_hc_head, emit_lm_head, TailCtx};
-use super::weight_order::{declare_weights, DeclareCtx, Declared};
+use super::weight_order::{declare_weights, DeclareCtx, Declared, Ones, SelfCond};
 use super::DecodeHandles;
 use crate::seam::routing::{RouteAsk, RouteHandles};
 use crate::Config;
@@ -317,17 +317,23 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         hc_head,
         w_embd,
         w_ple,
-        sc_pre_norm_id,
-        sc_gate_id,
-        sc_up_id,
-        sc_down_id,
-        sc_embt_id,
+        self_cond:
+            SelfCond {
+                pre_norm: sc_pre_norm_id,
+                gate: sc_gate_id,
+                up: sc_up_id,
+                down: sc_down_id,
+                embt: sc_embt_id,
+            },
         mp_w,
         pn_w,
-        v_ones,
-        router_ones,
-        qk_ones,
-        hc_ones,
+        ones:
+            Ones {
+                v: v_ones,
+                router: router_ones,
+                qk: qk_ones,
+                hc: hc_ones,
+            },
         mla_q_gain,
         ix_q_gain,
         hadamard,

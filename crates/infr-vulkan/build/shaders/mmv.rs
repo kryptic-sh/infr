@@ -1,0 +1,1400 @@
+//! Matrix-vector builds: the float-weight linears, the dequant and int8 GEMVs and their
+//! multi-row forms.
+
+use super::Entry;
+
+pub(super) const LINEAR: &[Entry] = &[
+    ("linear_f16", "linear_f16", &[]),
+    // Opt-in VK_NV_cooperative_vector F16 decode GEMV (`gemv.coopvec = true`, gated on
+    // `caps.f16 && caps.coopvec_f16_f32 && rows == 1 && in_f % 32 == 0 &&
+    // out_f % 16 == 0` and 64-byte BDA alignment). Default-off; compile-checked and spirv-val
+    // validated, ready for NVIDIA Ada/Blackwell.
+    ("native_gemv_f16_coopvec", "native_f16_coopvec", &[]),
+    (
+        "native_gemv_f16_coopvec",
+        "native_f16_coopvec_res",
+        &["-DUSE_RES"],
+    ),
+    // Its small-batch MoE expert twin over an F16 expert bank (`moe.coopvec = true`, gated on
+    // `caps.f16 && caps.coopvec_f16_f32`, the same shape gate and 64-byte alignment of the
+    // arena and the per-expert stride). Default-off; compile-checked and spirv-val validated only.
+    ("native_gemv_id_f16_coopvec", "native_idm_f16_coopvec", &[]),
+    // !caps.f16 fallback (no shaderFloat16 ext): reads the f16 weight buffer as packed u32 +
+    // unpackHalf2x16 (core GLSL) instead of a float16_t SSBO read.
+    ("linear_f16_noext", "linear_f16_noext", &[]),
+    ("linear_bf16", "linear_bf16", &[]),
+    // `linear_f32.comp` (the eager thread-per-output f32 GEMV) is GONE from this list: its sole
+    // consumer was the now-deleted eager `VulkanBackend::linear` (linear.rs) — production's f32
+    // Linear was ALREADY routing through the separate `linear_f32r` family below (rows>1 mrow/
+    // vec4 tiles + a plain rows<=1 arm), never through `linear_f32.comp`. So unlike
+    // linear_f16/linear_bf16 (whose `-DSTREAMED` twin IS the live production kernel), both of
+    // `linear_f32`'s builds were dead — same as `e2b_proj` below, just not called out in the
+    // audit by name.
+    ("linear_f32r", "linear_f32r", &[]),
+    ("linear_f32_mo", "linear_f32_mo", &[]),
+    // Decode K-quant GEMV on f32 activations for GPUs without fast int8 dot (GCN).
+    (
+        "native_gemv_kq_fma",
+        "native_gemv_kq_fma_q4k",
+        &["-DFMT_Q4K"],
+    ),
+    (
+        "native_gemv_kq_fma",
+        "native_gemv_kq_fma_q4k_res",
+        &["-DFMT_Q4K", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_kq_fma",
+        "native_gemv_kq_fma_q6k",
+        &["-DFMT_Q6K"],
+    ),
+    (
+        "native_gemv_kq_fma",
+        "native_gemv_kq_fma_q6k_res",
+        &["-DFMT_Q6K", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_kq_fma",
+        "native_gemv_kq_fma_q4k_nr4",
+        &["-DFMT_Q4K", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_fma",
+        "native_gemv_kq_fma_q4k_res_nr4",
+        &["-DFMT_Q4K", "-DUSE_RES", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_fma",
+        "native_gemv_kq_fma_q6k_nr4",
+        &["-DFMT_Q6K", "-DNR=4"],
+    ),
+    // Multi-row (verify) twin of the kq_fma decode GEMV above (MR=4 rows per workgroup
+    // sharing each superblock's weight-word load — see native_gemv_kq_fma_mrow.comp). No
+    // USE_RES builds: the fused residual is a decode-only (m=1) shape.
+    (
+        "native_gemv_kq_fma_mrow",
+        "native_gemv_kq_fma_mrow_q4k",
+        &["-DFMT_Q4K"],
+    ),
+    (
+        "native_gemv_kq_fma_mrow",
+        "native_gemv_kq_fma_mrow_q6k",
+        &["-DFMT_Q6K"],
+    ),
+    (
+        "native_gemv_kq_fma_mrow",
+        "native_gemv_kq_fma_mrow_q4k_nr4",
+        &["-DFMT_Q4K", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_fma_mrow",
+        "native_gemv_kq_fma_mrow_q6k_nr4",
+        &["-DFMT_Q6K", "-DNR=4"],
+    ),
+];
+
+pub(super) const KQ_WARP: &[Entry] = &[
+    (
+        "native_gemv_kq_fma",
+        "native_gemv_kq_fma_q6k_res_nr4",
+        &["-DFMT_Q6K", "-DUSE_RES", "-DNR=4"],
+    ),
+    // 1-warp (local_size_x = 32), zero-barrier fp32 K-quant decode GEMV + bit-identical
+    // multi-row verify twin (`native_gemv_kq_warp.comp` / `native_gemv_kq_warp_mrow.comp`).
+    (
+        "native_gemv_kq_warp",
+        "native_gemv_kq_warp_q4k",
+        &["-DFMT_Q4K"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "native_gemv_kq_warp_q4k_res",
+        &["-DFMT_Q4K", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "native_gemv_kq_warp_q6k",
+        &["-DFMT_Q6K"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "native_gemv_kq_warp_q6k_res",
+        &["-DFMT_Q6K", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "native_gemv_kq_warp_q4k_nr4",
+        &["-DFMT_Q4K", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "native_gemv_kq_warp_q4k_res_nr4",
+        &["-DFMT_Q4K", "-DUSE_RES", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "native_gemv_kq_warp_q6k_nr4",
+        &["-DFMT_Q6K", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "native_gemv_kq_warp_q6k_res_nr4",
+        &["-DFMT_Q6K", "-DUSE_RES", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp_mrow",
+        "native_gemv_kq_warp_mrow_q4k",
+        &["-DFMT_Q4K"],
+    ),
+    (
+        "native_gemv_kq_warp_mrow",
+        "native_gemv_kq_warp_mrow_q6k",
+        &["-DFMT_Q6K"],
+    ),
+    (
+        "native_gemv_kq_warp_mrow",
+        "native_gemv_kq_warp_mrow_q4k_nr4",
+        &["-DFMT_Q4K", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp_mrow",
+        "native_gemv_kq_warp_mrow_q6k_nr4",
+        &["-DFMT_Q6K", "-DNR=4"],
+    ),
+    // The same kernels on quant_q8's int8 activations (`gemv.kq_warp_act = exp_int8`).
+    (
+        "native_gemv_kq_warp",
+        "exp_native_gemv_kq_warp_i8_q4k",
+        &["-DFMT_Q4K", "-DINT8"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "exp_native_gemv_kq_warp_i8_q4k_nr4",
+        &["-DFMT_Q4K", "-DINT8", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "exp_native_gemv_kq_warp_i8_q4k_res",
+        &["-DFMT_Q4K", "-DINT8", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "exp_native_gemv_kq_warp_i8_q4k_res_nr4",
+        &["-DFMT_Q4K", "-DINT8", "-DUSE_RES", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "exp_native_gemv_kq_warp_i8_q6k",
+        &["-DFMT_Q6K", "-DINT8"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "exp_native_gemv_kq_warp_i8_q6k_nr4",
+        &["-DFMT_Q6K", "-DINT8", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "exp_native_gemv_kq_warp_i8_q6k_res",
+        &["-DFMT_Q6K", "-DINT8", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_kq_warp",
+        "exp_native_gemv_kq_warp_i8_q6k_res_nr4",
+        &["-DFMT_Q6K", "-DINT8", "-DUSE_RES", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp_mrow",
+        "exp_native_gemv_kq_warp_mrow_i8_q4k",
+        &["-DFMT_Q4K", "-DINT8"],
+    ),
+    (
+        "native_gemv_kq_warp_mrow",
+        "exp_native_gemv_kq_warp_mrow_i8_q4k_nr4",
+        &["-DFMT_Q4K", "-DINT8", "-DNR=4"],
+    ),
+    (
+        "native_gemv_kq_warp_mrow",
+        "exp_native_gemv_kq_warp_mrow_i8_q6k",
+        &["-DFMT_Q6K", "-DINT8"],
+    ),
+    (
+        "native_gemv_kq_warp_mrow",
+        "exp_native_gemv_kq_warp_mrow_i8_q6k_nr4",
+        &["-DFMT_Q6K", "-DINT8", "-DNR=4"],
+    ),
+    ("linear_f32r", "linear_f32r_mrow8", &["-DMROW=8"]),
+    // One row, vec4 K stream: the decode-hot router GEMV (ERNIE-4.5 2560→64, qwen3moe
+    // 2048→128) — see `Recorder::linear_f32_at`.
+    ("linear_f32r", "linear_f32r_v4", &["-DMROW=1", "-DVEC4"]),
+    (
+        "linear_f32r",
+        "linear_f32r_mrow4_v4",
+        &["-DMROW=4", "-DVEC4"],
+    ),
+    (
+        "linear_f32r",
+        "linear_f32r_mrow8_v4",
+        &["-DMROW=8", "-DVEC4"],
+    ),
+    ("e2b_gate", "e2b_gate", &[]),
+    // e2b_proj (fused E2B per-layer proj GEMV+RMSNorm+Add) landed but was NEVER wired into
+    // production — the E2B proj side runs unfused; only tests/weight_addr_parity.rs's
+    // `e2b_proj_streamed_matches_resident` dispatched it (both the resident and streamed
+    // builds), and that test is deleted along with it — there's no surviving entry point left
+    // to exercise. Both builds and the shader itself (shaders/e2b_proj.comp) are gone too.
+    ("matmul_f32", "matmul_f32", &[]),
+    ("linear_res", "linear_res", &[]),
+];
+
+pub(super) const GEMV: &[Entry] = &[
+    // Native-block dequant GEMVs: one .spv per (quant format, residual) from one source.
+    // BF16 uses the dedicated coalesced uvec4 shader (native_gemv_bf16.comp).
+    ("native_gemv", "native_q8_0", &["-DFMT_Q8_0"]),
+    ("native_gemv_bf16", "native_bf16", &[]),
+    ("native_gemv_bf16", "native_bf16_res", &["-DUSE_RES"]),
+    ("native_gemv_bf16", "native_bf16_dot", &["-DUSE_BF16_DOT"]),
+    (
+        "native_gemv_bf16",
+        "native_bf16_dot_res",
+        &["-DUSE_BF16_DOT", "-DUSE_RES"],
+    ),
+    ("native_gemv_bf16", "native_bf16_sgrot", &["-DUSE_SGROT"]),
+    (
+        "native_gemv_bf16",
+        "native_bf16_sgrot_res",
+        &["-DUSE_SGROT", "-DUSE_RES"],
+    ),
+    // F16 builds of the same body; `_rm<n>` owns n output rows per workgroup
+    // (`gemv.f16_rows`).
+    ("native_gemv_bf16", "native_f16", &["-DFMT_F16"]),
+    (
+        "native_gemv_bf16",
+        "native_f16_res",
+        &["-DFMT_F16", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_bf16",
+        "native_f16_rm2",
+        &["-DFMT_F16", "-DNR=2"],
+    ),
+    (
+        "native_gemv_bf16",
+        "native_f16_rm2_res",
+        &["-DFMT_F16", "-DNR=2", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_bf16",
+        "native_f16_rm4",
+        &["-DFMT_F16", "-DNR=4"],
+    ),
+    (
+        "native_gemv_bf16",
+        "native_f16_rm4_res",
+        &["-DFMT_F16", "-DNR=4", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv",
+        "native_iq2xxs",
+        &["-DFMT_IQ2XXS", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv",
+        "native_iq2xxs_res",
+        &["-DFMT_IQ2XXS", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv",
+        "native_iq2xs",
+        &["-DFMT_IQ2XS", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv",
+        "native_iq2xs_res",
+        &["-DFMT_IQ2XS", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_iq2s", &["-DFMT_IQ2S", "-DUSE_GRID"]),
+    (
+        "native_gemv",
+        "native_iq2s_res",
+        &["-DFMT_IQ2S", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv",
+        "native_iq3xxs",
+        &["-DFMT_IQ3XXS", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv",
+        "native_iq3xxs_res",
+        &["-DFMT_IQ3XXS", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_iq3s", &["-DFMT_IQ3S", "-DUSE_GRID"]),
+    (
+        "native_gemv",
+        "native_iq3s_res",
+        &["-DFMT_IQ3S", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_iq1s", &["-DFMT_IQ1S", "-DUSE_GRID"]),
+    (
+        "native_gemv",
+        "native_iq1s_res",
+        &["-DFMT_IQ1S", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_iq1m", &["-DFMT_IQ1M", "-DUSE_GRID"]),
+    (
+        "native_gemv",
+        "native_iq1m_res",
+        &["-DFMT_IQ1M", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_iq4nl", &["-DFMT_IQ4NL"]),
+    (
+        "native_gemv",
+        "native_iq4nl_res",
+        &["-DFMT_IQ4NL", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_iq4xs", &["-DFMT_IQ4XS"]),
+    (
+        "native_gemv",
+        "native_iq4xs_res",
+        &["-DFMT_IQ4XS", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_mxfp4", &["-DFMT_MXFP4"]),
+    (
+        "native_gemv",
+        "native_mxfp4_res",
+        &["-DFMT_MXFP4", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_nvfp4", &["-DFMT_NVFP4"]),
+    (
+        "native_gemv",
+        "native_nvfp4_res",
+        &["-DFMT_NVFP4", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_tq1_0", &["-DFMT_TQ1_0"]),
+    (
+        "native_gemv",
+        "native_tq1_0_res",
+        &["-DFMT_TQ1_0", "-DUSE_RES"],
+    ),
+    // Q1_0 (1-bit signs, 128-element blocks) and Prism ML's PQ1_0 (its codec on 64-element
+    // blocks), one decode.
+    ("native_gemv", "native_q1_0", &["-DFMT_Q1_0"]),
+    (
+        "native_gemv",
+        "native_q1_0_res",
+        &["-DFMT_Q1_0", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv",
+        "native_pq1_0",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+    ),
+    (
+        "native_gemv",
+        "native_pq1_0_res",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DUSE_RES"],
+    ),
+    // PTQ1_0 (Prism ML): TQ1_0's codec on 128-element blocks, the same decode.
+    (
+        "native_gemv",
+        "native_ptq1_0",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
+    ),
+    (
+        "native_gemv",
+        "native_ptq1_0_res",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_tq2_0", &["-DFMT_TQ2_0"]),
+    (
+        "native_gemv",
+        "native_tq2_0_res",
+        &["-DFMT_TQ2_0", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_q2_0", &["-DFMT_Q2_0"]),
+    (
+        "native_gemv",
+        "native_q2_0_res",
+        &["-DFMT_Q2_0", "-DUSE_RES"],
+    ),
+    // PQ2_0 (Prism ML): the Q2_0 codec on 128-element blocks, the same decode at Q2_0_QK=128.
+    (
+        "native_gemv",
+        "native_pq2_0",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+    ),
+    (
+        "native_gemv",
+        "native_pq2_0_res",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_q4_0", &["-DFMT_Q4_0"]),
+    (
+        "native_gemv",
+        "native_q4_0_res",
+        &["-DFMT_Q4_0", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_q4_1", &["-DFMT_Q4_1"]),
+    (
+        "native_gemv",
+        "native_q4_1_res",
+        &["-DFMT_Q4_1", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_q5_0", &["-DFMT_Q5_0"]),
+    (
+        "native_gemv",
+        "native_q5_0_res",
+        &["-DFMT_Q5_0", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_q5_1", &["-DFMT_Q5_1"]),
+    (
+        "native_gemv",
+        "native_q5_1_res",
+        &["-DFMT_Q5_1", "-DUSE_RES"],
+    ),
+    ("native_gemv", "native_q2k", &["-DFMT_Q2K"]),
+    ("native_gemv", "native_q2k_res", &["-DFMT_Q2K", "-DUSE_RES"]),
+    ("native_gemv", "native_q3k", &["-DFMT_Q3K"]),
+    ("native_gemv", "native_q3k_res", &["-DFMT_Q3K", "-DUSE_RES"]),
+    ("native_gemv", "native_q4k", &["-DFMT_Q4K"]),
+    ("native_gemv", "native_q4k_res", &["-DFMT_Q4K", "-DUSE_RES"]),
+    ("native_gemv", "native_q5k", &["-DFMT_Q5K"]),
+    ("native_gemv", "native_q5k_res", &["-DFMT_Q5K", "-DUSE_RES"]),
+    ("native_gemv", "native_q6k", &["-DFMT_Q6K"]),
+    ("native_gemv", "native_q6k_res", &["-DFMT_Q6K", "-DUSE_RES"]),
+    // Multi-output-row decode GEMV (RM rows/workgroup) — bit-identical to the RM=1 GEMV per
+    // row, but RM× the in-flight weight streams per wave to saturate DRAM on the low-out_f
+    // (out_f≈4096) projection GEMVs. K-quant dense/MoE-hot formats only.
+    ("native_gemv_rm", "native_q4k_rm2", &["-DFMT_Q4K", "-DRM=2"]),
+    (
+        "native_gemv_rm",
+        "native_q4k_rm2_res",
+        &["-DFMT_Q4K", "-DRM=2", "-DUSE_RES"],
+    ),
+    ("native_gemv_rm", "native_q4k_rm4", &["-DFMT_Q4K", "-DRM=4"]),
+    (
+        "native_gemv_rm",
+        "native_q4k_rm4_res",
+        &["-DFMT_Q4K", "-DRM=4", "-DUSE_RES"],
+    ),
+    ("native_gemv_rm", "native_q6k_rm2", &["-DFMT_Q6K", "-DRM=2"]),
+    (
+        "native_gemv_rm",
+        "native_q6k_rm2_res",
+        &["-DFMT_Q6K", "-DRM=2", "-DUSE_RES"],
+    ),
+    ("native_gemv_rm", "native_q6k_rm4", &["-DFMT_Q6K", "-DRM=4"]),
+    (
+        "native_gemv_rm",
+        "native_q6k_rm4_res",
+        &["-DFMT_Q6K", "-DRM=4", "-DUSE_RES"],
+    ),
+    // ── Experimental RM kernel variants (env-gated, default OFF) ──────────────────────────
+    // Subgroup shuffle tree-reduce (replaces shared-mem + 2 barriers per row)
+    (
+        "native_gemv_rm_v2",
+        "native_q4k_rm2_sg",
+        &["-DFMT_Q4K", "-DRM=2", "-DVARIANT_SG"],
+    ),
+    (
+        "native_gemv_rm_v2",
+        "native_q4k_rm2_sg_res",
+        &["-DFMT_Q4K", "-DRM=2", "-DUSE_RES", "-DVARIANT_SG"],
+    ),
+    // Double-buffered dequant (pre-load next dqblk during current dot product)
+    (
+        "native_gemv_rm_v2",
+        "native_q4k_rm2_dbuf",
+        &["-DFMT_Q4K", "-DRM=2", "-DVARIANT_DBUF"],
+    ),
+    (
+        "native_gemv_rm_v2",
+        "native_q4k_rm2_dbuf_res",
+        &["-DFMT_Q4K", "-DRM=2", "-DUSE_RES", "-DVARIANT_DBUF"],
+    ),
+    // 128-thread workgroup (2x memory requests in flight)
+    (
+        "native_gemv_rm_v2",
+        "native_q4k_rm2_wg128",
+        &["-DFMT_Q4K", "-DRM=2", "-DVARIANT_WG128"],
+    ),
+    (
+        "native_gemv_rm_v2",
+        "native_q4k_rm2_wg128_res",
+        &["-DFMT_Q4K", "-DRM=2", "-DUSE_RES", "-DVARIANT_WG128"],
+    ),
+    // Register-only reduce via subgroup ops (no shared memory at all)
+    (
+        "native_gemv_rm_v2",
+        "native_q4k_rm2_reg",
+        &["-DFMT_Q4K", "-DRM=2", "-DVARIANT_REG"],
+    ),
+    (
+        "native_gemv_rm_v2",
+        "native_q4k_rm2_reg_res",
+        &["-DFMT_Q4K", "-DRM=2", "-DUSE_RES", "-DVARIANT_REG"],
+    ),
+    // Q6K subgroup variant
+    (
+        "native_gemv_rm_v2",
+        "native_q6k_rm2_sg",
+        &["-DFMT_Q6K", "-DRM=2", "-DVARIANT_SG"],
+    ),
+    (
+        "native_gemv_rm_v2",
+        "native_q6k_rm2_sg_res",
+        &["-DFMT_Q6K", "-DRM=2", "-DUSE_RES", "-DVARIANT_SG"],
+    ),
+    // Reassociation-tolerant subgroup + NUM_ROWS decode GEMV (subgroupAdd, no shared reduce) for
+    // the latency-STARVED out_f≈2048-8192 Q6_K projections (ffn_down / o / attn_qkv). NOT
+    // bit-identical to the tree GEMV (reordered accumulation); gated to that band only. Q6_K
+    // ONLY: no Q4_K SG build exists (see `native_sg_choice`). The subgroup width and the rows of
+    // a workgroup are specialization constants (params.glsl), so one module serves them all.
+    ("native_gemv_sg", "native_q6k_sg", &["-DFMT_Q6K"]),
+    (
+        "native_gemv_sg",
+        "native_q6k_sg_res",
+        &["-DFMT_Q6K", "-DUSE_RES"],
+    ),
+    // Multi-row GEMV (m = 2..8: spec verify / short suffix prefill) — mainstream dense
+    // projection formats only; the rest fall back to the tiled GEMM.
+    ("native_gemv_mrow", "native_mrow_q8_0", &["-DFMT_Q8_0"]),
+    ("native_gemv_bf16", "native_mrow_bf16", &["-DMROW"]),
+    (
+        "native_gemv_bf16",
+        "native_mrow_bf16_dot",
+        &["-DMROW", "-DUSE_BF16_DOT"],
+    ),
+    (
+        "native_gemv_bf16",
+        "native_mrow_bf16_sgrot",
+        &["-DMROW", "-DUSE_SGROT"],
+    ),
+    (
+        "native_gemv_bf16",
+        "native_mrow_f16",
+        &["-DMROW", "-DFMT_F16"],
+    ),
+    (
+        "native_gemv_bf16",
+        "native_mrow_f16_rm2",
+        &["-DMROW", "-DFMT_F16", "-DNR=2"],
+    ),
+    (
+        "native_gemv_bf16",
+        "native_mrow_f16_rm4",
+        &["-DMROW", "-DFMT_F16", "-DNR=4"],
+    ),
+    ("native_gemv_mrow", "native_mrow_q4_0", &["-DFMT_Q4_0"]),
+    ("native_gemv_mrow", "native_mrow_q4_1", &["-DFMT_Q4_1"]),
+    ("native_gemv_mrow", "native_mrow_q5_0", &["-DFMT_Q5_0"]),
+    ("native_gemv_mrow", "native_mrow_q5_1", &["-DFMT_Q5_1"]),
+    ("native_gemv_mrow", "native_mrow_q2k", &["-DFMT_Q2K"]),
+    ("native_gemv_mrow", "native_mrow_q3k", &["-DFMT_Q3K"]),
+    ("native_gemv_mrow", "native_mrow_q4k", &["-DFMT_Q4K"]),
+    ("native_gemv_mrow", "native_mrow_q5k", &["-DFMT_Q5K"]),
+    ("native_gemv_mrow", "native_mrow_q6k", &["-DFMT_Q6K"]),
+    ("native_gemv_mrow", "native_mrow_iq4nl", &["-DFMT_IQ4NL"]),
+    ("native_gemv_mrow", "native_mrow_iq4xs", &["-DFMT_IQ4XS"]),
+    ("native_gemv_mrow", "native_mrow_q2_0", &["-DFMT_Q2_0"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_pq2_0",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+    ),
+    (
+        "native_gemv",
+        "native_q8_0_res",
+        &["-DFMT_Q8_0", "-DUSE_RES"],
+    ),
+];
+
+pub(super) const MMV: &[Entry] = &[
+    // Int8 dp4a decode GEMV (m=1, NUM_ROWS=2): one .spv per (format, residual).
+    ("native_mmv", "native_mmv_q4k", &["-DFMT_Q4K"]),
+    (
+        "native_mmv",
+        "native_mmv_q4k_res",
+        &["-DFMT_Q4K", "-DUSE_RES"],
+    ),
+    ("native_mmv", "native_mmv_q6k", &["-DFMT_Q6K"]),
+    (
+        "native_mmv",
+        "native_mmv_q6k_res",
+        &["-DFMT_Q6K", "-DUSE_RES"],
+    ),
+    // Multi-warp int8 dp4a decode GEMV (llama mul_mat_vec_q block, warp-per-row subgroupAdd).
+    // WARPS ∈ {4,8} rows/block × {plain,res}. No decode tier dispatches it (the decode takes
+    // native_mmv_mrow at rows=1); its parity tests do.
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w4",
+        &["-DFMT_Q4K", "-DWARPS=4"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w4_res",
+        &["-DFMT_Q4K", "-DWARPS=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w8",
+        &["-DFMT_Q4K", "-DWARPS=8"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w8_res",
+        &["-DFMT_Q4K", "-DWARPS=8", "-DUSE_RES"],
+    ),
+    // Dispatch-shape sweep (Q4_K only, root cause #2 in README footnote 3): WARPS ∈ {1,2,16}
+    // extends the {4,8} set above. WARPS=1 is llama.cpp's rm_kq_int=1 shape (one output row
+    // per workgroup, single-subgroup reduce, no cross-warp anything) — the AMD non-GCN mmvq
+    // config footnote 3 names as the untried lever. Reached by the parity tests only, like
+    // {4,8}.
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w1",
+        &["-DFMT_Q4K", "-DWARPS=1"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w1_res",
+        &["-DFMT_Q4K", "-DWARPS=1", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w2",
+        &["-DFMT_Q4K", "-DWARPS=2"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w2_res",
+        &["-DFMT_Q4K", "-DWARPS=2", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w16",
+        &["-DFMT_Q4K", "-DWARPS=16"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q4k_w16_res",
+        &["-DFMT_Q4K", "-DWARPS=16", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q6k_w4",
+        &["-DFMT_Q6K", "-DWARPS=4"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q6k_w4_res",
+        &["-DFMT_Q6K", "-DWARPS=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q6k_w8",
+        &["-DFMT_Q6K", "-DWARPS=8"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q6k_w8_res",
+        &["-DFMT_Q6K", "-DWARPS=8", "-DUSE_RES"],
+    ),
+    // Q2_K / Q3_K mmv_mw (Intel R3, llama.cpp's measured Intel MMVQ table: Xe2 always-MMVQ for
+    // Q2/Q3/Q6_K). Q2_K adds a per-16 min term (dp4a vs packed ones); Q3_K is symmetric after
+    // the −4 rebias. Same {plain,res} × WARPS∈{4,8} set as Q4K/Q6K above.
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q2k_w4",
+        &["-DFMT_Q2K", "-DWARPS=4"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q2k_w4_res",
+        &["-DFMT_Q2K", "-DWARPS=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q2k_w8",
+        &["-DFMT_Q2K", "-DWARPS=8"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q2k_w8_res",
+        &["-DFMT_Q2K", "-DWARPS=8", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q3k_w4",
+        &["-DFMT_Q3K", "-DWARPS=4"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q3k_w4_res",
+        &["-DFMT_Q3K", "-DWARPS=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q3k_w8",
+        &["-DFMT_Q3K", "-DWARPS=8"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q3k_w8_res",
+        &["-DFMT_Q3K", "-DWARPS=8", "-DUSE_RES"],
+    ),
+    // Q5_K mmv_mw: the one-row int8 kernel. No decode tier dispatches it, only its parity tests
+    // do (see the adapter's `mmv_mw_choice` doc). Same {plain,res} × WARPS∈{4,8} set as
+    // Q2_K/Q3_K; `native_mmv_mw` is in SG16_SOURCES below, so `_sg16` twins get compiled too
+    // and wired in `gemm::native_mmv_mw_spv`.
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q5k_w4",
+        &["-DFMT_Q5K", "-DWARPS=4"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q5k_w4_res",
+        &["-DFMT_Q5K", "-DWARPS=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q5k_w8",
+        &["-DFMT_Q5K", "-DWARPS=8"],
+    ),
+    (
+        "native_mmv_mw",
+        "native_mmv_mw_q5k_w8_res",
+        &["-DFMT_Q5K", "-DWARPS=8", "-DUSE_RES"],
+    ),
+    // IQ4_XS: codebook-gather-then-dp4a (the 4-bit code indexes KV_IQ4NL -> int8 before the dot).
+    ("native_mmv", "native_mmv_iq4xs", &["-DFMT_IQ4XS"]),
+    (
+        "native_mmv",
+        "native_mmv_iq4xs_res",
+        &["-DFMT_IQ4XS", "-DUSE_RES"],
+    ),
+    // Multi-row int8 dp4a GEMV (m=2..8): weight sub-block unpacked once, dp4a per row.
+    ("native_mmv_mrow", "native_mmv_mrow_q4k", &["-DFMT_Q4K"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_m4",
+        &["-DFMT_Q4K", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_m4",
+        &["-DFMT_Q6K", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_o4_m4",
+        &["-DFMT_Q4K", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_o4_m4",
+        &["-DFMT_Q6K", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_o4",
+        &["-DFMT_Q4K", "-DOUTS4"],
+    ),
+    ("native_mmv_mrow", "native_mmv_mrow_q6k", &["-DFMT_Q6K"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_o4",
+        &["-DFMT_Q6K", "-DOUTS4"],
+    ),
+    // rows=1 DECODE builds (-DUSE_RES, always -DMRV=4 since decode's rows is always 1): the fix
+    // for the mmv_mw/mrow reassociation gap (README footnote 3) — decode (m=1) now
+    // dispatches THIS shader, not native_mmv_mw.comp, on every vendor, for the dtypes that
+    // need decode/verify bit-identity (see the adapter's `mmv_mw_choice`).
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_m4_res",
+        &["-DFMT_Q4K", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_o4_m4_res",
+        &["-DFMT_Q4K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_m4_res",
+        &["-DFMT_Q6K", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_o4_m4_res",
+        &["-DFMT_Q6K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    // IQ4_XS multi-row (m=1..8): codebook-gather-then-dp4a, Q4_K-style single-dp accumulation.
+    ("native_mmv_mrow", "native_mmv_mrow_iq4xs", &["-DFMT_IQ4XS"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4xs_m4",
+        &["-DFMT_IQ4XS", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4xs_o4",
+        &["-DFMT_IQ4XS", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4xs_o4_m4",
+        &["-DFMT_IQ4XS", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4xs_m4_res",
+        &["-DFMT_IQ4XS", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4xs_o4_m4_res",
+        &["-DFMT_IQ4XS", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    // Q2_K / Q3_K multi-row (m=2..8): symmetric-decode partners for `mmv_mw_choice`'s Q2_K/Q3_K
+    // decode tier (the adapter) — without these the MTP verify batch would keep the f32-exact
+    // dequant mrow for a dtype whose m=1 decode already went int8, exactly the asymmetry that
+    // broke Q5_K token-identity. Math ported from native_mmv_mw.comp's FMT_Q2K/FMT_Q3K.
+    ("native_mmv_mrow", "native_mmv_mrow_q2k", &["-DFMT_Q2K"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2k_m4",
+        &["-DFMT_Q2K", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2k_o4",
+        &["-DFMT_Q2K", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2k_o4_m4",
+        &["-DFMT_Q2K", "-DOUTS4", "-DMRV=4"],
+    ),
+    ("native_mmv_mrow", "native_mmv_mrow_q3k", &["-DFMT_Q3K"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q3k_m4",
+        &["-DFMT_Q3K", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q3k_o4",
+        &["-DFMT_Q3K", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q3k_o4_m4",
+        &["-DFMT_Q3K", "-DOUTS4", "-DMRV=4"],
+    ),
+    // rows=1 DECODE builds (-DUSE_RES) — see the Q4_K/Q6_K -DUSE_RES block above; same
+    // reasoning, needed here too since Q2_K/Q3_K's decode tier is policy-gated symmetric with
+    // their mrow tier (`mmv_mw.decode_int8`/`mrow_int8_dtype_ok`).
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2k_m4_res",
+        &["-DFMT_Q2K", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2k_o4_m4_res",
+        &["-DFMT_Q2K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q3k_m4_res",
+        &["-DFMT_Q3K", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q3k_o4_m4_res",
+        &["-DFMT_Q3K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    // Q5_K multi-row: NEW int8 arm — previously no int8 tier in either stream. Gated by
+    // the adapter's `mrow_int8_dtype_ok` the same way as Q2_K/Q3_K (tied to the decode policy
+    // set, never unconditional) so this dtype can never ship verify-int8/decode-f32-exact by
+    // default — that exact split is the historical Q5_K MTP token-divergence bug.
+    // Post-unification this same shader serves BOTH the m>=2 verify/prefill tier and (on AMD)
+    // the rows=1 decode tier, so the -DUSE_RES twins below are required for the decode
+    // Linear+Add fusion.
+    ("native_mmv_mrow", "native_mmv_mrow_q5k", &["-DFMT_Q5K"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5k_m4",
+        &["-DFMT_Q5K", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5k_o4",
+        &["-DFMT_Q5K", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5k_o4_m4",
+        &["-DFMT_Q5K", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5k_m4_res",
+        &["-DFMT_Q5K", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5k_o4_m4_res",
+        &["-DFMT_Q5K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    // rows 9..=16 tier (-DMRV=16, 2-output layout only): the MTP spec-verify batch when the
+    // rollback window has a few committed rows on top of the n_max drafts — these previously
+    // fell off the mrow tier onto the split-K coopmat tile at 2-4x the per-row cost (measured
+    // 9B mtp128: sk_ag m=11 down-proj 148us vs mmvr m=7 67.5us for the same weight stream).
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_m16",
+        &["-DFMT_Q4K", "-DMRV=16"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_m16",
+        &["-DFMT_Q6K", "-DMRV=16"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4xs_m16",
+        &["-DFMT_IQ4XS", "-DMRV=16"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2k_m16",
+        &["-DFMT_Q2K", "-DMRV=16"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q3k_m16",
+        &["-DFMT_Q3K", "-DMRV=16"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5k_m16",
+        &["-DFMT_Q5K", "-DMRV=16"],
+    ),
+    // FUSE_QUANT variants — inline the activation quantization into the GEMV kernel,
+    // saving the separate quant_q8 dispatch. Opt-in behind `mmv_mw.fuse_quant`.
+    // Decode only (m4=true, rows<=4); Q4_K/Q6_K only (the two dtypes on the decode
+    // int8 default set that use this kernel). m4+o4+res combos; no non-m4 or non-res
+    // variants needed (decode always sets m4=true, and res is for the fused-add peephole).
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_m4_fuseq",
+        &["-DFMT_Q4K", "-DMRV=4", "-DFUSE_QUANT"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_o4_m4_fuseq",
+        &["-DFMT_Q4K", "-DOUTS4", "-DMRV=4", "-DFUSE_QUANT"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_m4_res_fuseq",
+        &["-DFMT_Q4K", "-DMRV=4", "-DFUSE_QUANT", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_o4_m4_res_fuseq",
+        &[
+            "-DFMT_Q4K",
+            "-DOUTS4",
+            "-DMRV=4",
+            "-DFUSE_QUANT",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_m4_fuseq",
+        &["-DFMT_Q6K", "-DMRV=4", "-DFUSE_QUANT"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_o4_m4_fuseq",
+        &["-DFMT_Q6K", "-DOUTS4", "-DMRV=4", "-DFUSE_QUANT"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_m4_res_fuseq",
+        &["-DFMT_Q6K", "-DMRV=4", "-DFUSE_QUANT", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_o4_m4_res_fuseq",
+        &[
+            "-DFMT_Q6K",
+            "-DOUTS4",
+            "-DMRV=4",
+            "-DFUSE_QUANT",
+            "-DUSE_RES",
+        ],
+    ),
+    // LEGACY 32-BLOCK int8 mrow tier — Q8_0/Q4_0/Q5_0/Q4_1/Q5_1/IQ4_NL. The dp4a *GEMM*
+    // (native_gemm_mmq_*) has covered these for a while; the dp4a *GEMV* did not, so decode and
+    // small-m prefill fell to the f32 dequant path for every non-k-quant integer file. Their
+    // int8 packing is a port of the already-shipped mmq unpack (same nibble/qh/codebook/min
+    // conventions), word-parallelized — see native_mmv_mrow.comp's legacy-format section. Full
+    // {plain,o4} x {MR=8,MR=4} + the rows=1 -DUSE_RES decode twins + the rows 9..=16 MR=16 tier,
+    // i.e. the same 7-build matrix Q4_K/Q5_K carry (IQ4_XS's missing _res builds are a historical
+    // gap, not a pattern to copy: these dtypes need the res twin to be decode-A/B-able at all).
+    ("native_mmv_mrow", "native_mmv_mrow_q8_0", &["-DFMT_Q8_0"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q8_0_m4",
+        &["-DFMT_Q8_0", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q8_0_o4",
+        &["-DFMT_Q8_0", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q8_0_o4_m4",
+        &["-DFMT_Q8_0", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q8_0_m4_res",
+        &["-DFMT_Q8_0", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q8_0_o4_m4_res",
+        &["-DFMT_Q8_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q8_0_m16",
+        &["-DFMT_Q8_0", "-DMRV=16"],
+    ),
+    ("native_mmv_mrow", "native_mmv_mrow_q4_0", &["-DFMT_Q4_0"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_0_m4",
+        &["-DFMT_Q4_0", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_0_o4",
+        &["-DFMT_Q4_0", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_0_o4_m4",
+        &["-DFMT_Q4_0", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_0_m4_res",
+        &["-DFMT_Q4_0", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_0_o4_m4_res",
+        &["-DFMT_Q4_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_0_m16",
+        &["-DFMT_Q4_0", "-DMRV=16"],
+    ),
+    ("native_mmv_mrow", "native_mmv_mrow_q5_0", &["-DFMT_Q5_0"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_0_m4",
+        &["-DFMT_Q5_0", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_0_o4",
+        &["-DFMT_Q5_0", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_0_o4_m4",
+        &["-DFMT_Q5_0", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_0_m4_res",
+        &["-DFMT_Q5_0", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_0_o4_m4_res",
+        &["-DFMT_Q5_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_0_m16",
+        &["-DFMT_Q5_0", "-DMRV=16"],
+    ),
+    ("native_mmv_mrow", "native_mmv_mrow_q4_1", &["-DFMT_Q4_1"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_1_m4",
+        &["-DFMT_Q4_1", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_1_o4",
+        &["-DFMT_Q4_1", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_1_o4_m4",
+        &["-DFMT_Q4_1", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_1_m4_res",
+        &["-DFMT_Q4_1", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_1_o4_m4_res",
+        &["-DFMT_Q4_1", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4_1_m16",
+        &["-DFMT_Q4_1", "-DMRV=16"],
+    ),
+    ("native_mmv_mrow", "native_mmv_mrow_q5_1", &["-DFMT_Q5_1"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_1_m4",
+        &["-DFMT_Q5_1", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_1_o4",
+        &["-DFMT_Q5_1", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_1_o4_m4",
+        &["-DFMT_Q5_1", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_1_m4_res",
+        &["-DFMT_Q5_1", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_1_o4_m4_res",
+        &["-DFMT_Q5_1", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q5_1_m16",
+        &["-DFMT_Q5_1", "-DMRV=16"],
+    ),
+    ("native_mmv_mrow", "native_mmv_mrow_iq4nl", &["-DFMT_IQ4NL"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4nl_m4",
+        &["-DFMT_IQ4NL", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4nl_o4",
+        &["-DFMT_IQ4NL", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4nl_o4_m4",
+        &["-DFMT_IQ4NL", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4nl_m4_res",
+        &["-DFMT_IQ4NL", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4nl_o4_m4_res",
+        &["-DFMT_IQ4NL", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_iq4nl_m16",
+        &["-DFMT_IQ4NL", "-DMRV=16"],
+    ),
+    ("native_mmv_mrow", "native_mmv_mrow_q2_0", &["-DFMT_Q2_0"]),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2_0_m4",
+        &["-DFMT_Q2_0", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2_0_o4",
+        &["-DFMT_Q2_0", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2_0_o4_m4",
+        &["-DFMT_Q2_0", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2_0_m4_res",
+        &["-DFMT_Q2_0", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2_0_o4_m4_res",
+        &["-DFMT_Q2_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q2_0_m16",
+        &["-DFMT_Q2_0", "-DMRV=16"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_pq2_0",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_pq2_0_m4",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_pq2_0_o4",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DOUTS4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_pq2_0_o4_m4",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DOUTS4", "-DMRV=4"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_pq2_0_m4_res",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=4", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_pq2_0_o4_m4_res",
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DOUTS4",
+            "-DMRV=4",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_pq2_0_m16",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=16"],
+    ),
+    // 1-warp (32-lane) int8 dp4a Q2_0 / PQ2_0 decode GEMV + bit-identical multi-row
+    // MTP-verify twin (`mmv_mw.q2_warp`: 32-K-lane `nr2`, or 2×16-K-lane `-DK16`
+    // `k16_nr1`/`k16_nr2`).
+    ("native_mmv_q2_warp", "native_mmv_q2_warp_nr2", &["-DNR=2"]),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_q2_warp_nr2_res",
+        &["-DNR=2", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_q2_warp_k16_nr1",
+        &["-DK16", "-DNR=1"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_q2_warp_k16_nr1_res",
+        &["-DK16", "-DNR=1", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_q2_warp_k16_nr2",
+        &["-DK16", "-DNR=2"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_q2_warp_k16_nr2_res",
+        &["-DK16", "-DNR=2", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_q2_warp_mrow",
+        "native_mmv_q2_warp_mrow_nr2",
+        &["-DNR=2"],
+    ),
+    (
+        "native_mmv_q2_warp_mrow",
+        "native_mmv_q2_warp_mrow_k16_nr1",
+        &["-DK16", "-DNR=1"],
+    ),
+    (
+        "native_mmv_q2_warp_mrow",
+        "native_mmv_q2_warp_mrow_k16_nr2",
+        &["-DK16", "-DNR=2"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_pq2_warp_nr2",
+        &["-DQ2_0_QK=128u", "-DNR=2"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_pq2_warp_nr2_res",
+        &["-DQ2_0_QK=128u", "-DNR=2", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_pq2_warp_k16_nr1",
+        &["-DQ2_0_QK=128u", "-DK16", "-DNR=1"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_pq2_warp_k16_nr1_res",
+        &["-DQ2_0_QK=128u", "-DK16", "-DNR=1", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_pq2_warp_k16_nr2",
+        &["-DQ2_0_QK=128u", "-DK16", "-DNR=2"],
+    ),
+    (
+        "native_mmv_q2_warp",
+        "native_mmv_pq2_warp_k16_nr2_res",
+        &["-DQ2_0_QK=128u", "-DK16", "-DNR=2", "-DUSE_RES"],
+    ),
+    (
+        "native_mmv_q2_warp_mrow",
+        "native_mmv_pq2_warp_mrow_nr2",
+        &["-DQ2_0_QK=128u", "-DNR=2"],
+    ),
+    (
+        "native_mmv_q2_warp_mrow",
+        "native_mmv_pq2_warp_mrow_k16_nr1",
+        &["-DQ2_0_QK=128u", "-DK16", "-DNR=1"],
+    ),
+    (
+        "native_mmv_q2_warp_mrow",
+        "native_mmv_pq2_warp_mrow_k16_nr2",
+        &["-DQ2_0_QK=128u", "-DK16", "-DNR=2"],
+    ),
+];

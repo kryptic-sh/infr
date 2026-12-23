@@ -33,7 +33,7 @@ const CFGS: &[(u32, &str)] = &[
     (3, "w64_dw32 (64-key tile, half-depth stage, 9.0 KB K-LDS)"),
 ];
 
-// Mirrors build.rs defines and every shared array in attn_ktile.comp.
+// Mirrors build/shaders/attn.rs defines and every shared array in attn_ktile.comp.
 fn shared_bytes(cfg: u32) -> u32 {
     let (kwg, kdw, kpad) = match cfg {
         0 => (64, 64, 4),

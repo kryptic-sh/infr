@@ -2473,7 +2473,7 @@ fn every_attention_case_expects_a_built_stem_whose_row_names_its_family() {
     }
 }
 
-/// `stem`'s source preprocessed with the arguments `build.rs` builds it with, its whitespace
+/// `stem`'s source preprocessed with the arguments the build script builds it with, its whitespace
 /// collapsed, so the defines that pick its constants are the build's.
 fn built_code(stem: &str) -> String {
     let args = crate::precision_table::BUILT_ARGS

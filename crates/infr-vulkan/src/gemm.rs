@@ -1,5 +1,6 @@
 //! Cooperative-matrix GEMM (the production matmul primitive). Uses the GLSL coopmat shader
-//! compiled by build.rs. f16 inputs, f32 accumulate/output. v1 requires m,n,k multiples of 16.
+//! compiled by the build script. f16 inputs, f32 accumulate/output. v1 requires m,n,k multiples of
+//! 16.
 
 use std::sync::OnceLock;
 
@@ -23,8 +24,8 @@ pub(crate) fn spv_words(bytes: &[u8]) -> Vec<u32> {
 }
 
 // Generated `native_gemm_spv(name) -> &'static [u32]`: resident dense-GEMM kernel name to
-// its `-DSTREAMED` arena-addressed twin (see build.rs and the Recorder's `matmul_native_*` streamed
-// remap). Uses `spv_words`/`OnceLock` from this module scope.
+// its `-DSTREAMED` arena-addressed twin (see build/codegen.rs and the Recorder's `matmul_native_*`
+// streamed remap). Uses `spv_words`/`OnceLock` from this module scope.
 include!(concat!(env!("OUT_DIR"), "/native_gemm_map.rs"));
 
 // Generated `<stem>_spv()` accessors, one per entry of build/accessors.rs.
@@ -1128,8 +1129,9 @@ pub(crate) fn native_mmv_mw_spv(
 /// a `bufferDeviceAddress` arena; the sole weight build for the dense mmq set. Production
 /// dispatches it via [`crate::recorder::Recorder::matmul_mmq_at`] (the adapter's
 /// `nc_prefill_gemm`, with a resident weight's BDA or a streamed slot's arena base);
-/// [`crate::recorder::Recorder::matmul_mmq`] is the bound-buffer wrapper the parity tests use. The `_xp*` EXPERT_GRID twins are also emitted (same gate in build.rs) but get their lookup
-/// when the expert router grows an `arena: Option<u64>` arm at integration time.
+/// [`crate::recorder::Recorder::matmul_mmq`] is the bound-buffer wrapper the parity tests use. The
+/// `_xp*` EXPERT_GRID twins are also emitted (same gate in build/main.rs) but get their lookup when
+/// the expert router grows an `arena: Option<u64>` arm at integration time.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_dense_spv(
     dtype: infr_core::DType,
@@ -1624,8 +1626,8 @@ pub(crate) fn attn_gqa_heads(want: usize, nh: usize, nkv: usize) -> usize {
         .unwrap_or(1)
 }
 /// `(kernel cache name, spv)` of one of the int8 coopmat GEMM builds named `$name`: the default
-/// build for [`I8cmLayout::Rdna3Interleaved`], its `_gfx12` twin (`-DI8CM_GFX12`, build.rs) for
-/// [`I8cmLayout::Gfx12Blocked`]. The two names differ, so the kernel cache never hands one
+/// build for [`I8cmLayout::Rdna3Interleaved`], its `_gfx12` twin (`-DI8CM_GFX12`, build/main.rs)
+/// for [`I8cmLayout::Gfx12Blocked`]. The two names differ, so the kernel cache never hands one
 /// layout's pipeline to the other.
 macro_rules! i8cm_spv {
     ($layout:expr, $name:literal) => {{
@@ -1703,7 +1705,7 @@ pub(crate) fn quant_q8_row_build_spv(sg16: bool) -> (&'static str, &'static [u32
 }
 /// Workgroup tile of the int8 cooperative-matrix K-quant prefill GEMM
 /// (`native_gemm_i8cm_kq.comp`). The extents MIRROR the `-DTILE_*` defines of the matching
-/// builds in `build.rs`; `i8cm_kq_tiles_match_build` fails if they drift.
+/// builds in `build/shaders/gemm.rs`; `i8cm_kq_tiles_match_build` fails if they drift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum I8cmTile {
     /// 128 tokens x 128 weight rows, two k blocks per stage, 512 threads.
@@ -1783,7 +1785,7 @@ pub(crate) fn native_gemm_i8cm_kq_spv(
 
 /// Workgroup and thread tile of the packed-int8-dot K-quant prefill GEMM
 /// (`native_gemm_dp4a_kq.comp`). The extents MIRROR the `-DTILE_*` defines of its builds in
-/// `build.rs`; `dp4a_kq_tile_matches_build` fails if they drift.
+/// `build/shaders/gemm.rs`; `dp4a_kq_tile_matches_build` fails if they drift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Dp4aKqTile {
     /// Tokens (output rows) per workgroup.
@@ -3517,14 +3519,14 @@ mod tests {
             .filter(|l| l.trim_start().starts_with("shared "))
             .count();
         assert_eq!(shared, 8, "attn_nc_fa.comp declares other shared memory");
-        let build = include_str!("../build.rs");
+        let build = include_str!("../build/shaders/attn.rs");
         for hd in [128, 256] {
             for pv in [true, false] {
                 for g in [2, 4] {
                     let (name, _, _) = attn_nc_fa_spv(hd, pv, g, 64).expect("64-row build");
                     let at = build
                         .find(&format!("\"{name}\""))
-                        .unwrap_or_else(|| panic!("{name} not in build.rs"));
+                        .unwrap_or_else(|| panic!("{name} not in build/shaders/attn.rs"));
                     let entry = &build[at..at + build[at..].find(')').expect("entry end")];
                     for want in ["\"-DROWS64\"".to_string(), format!("\"-DGQA_G={g}u\"")] {
                         assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
@@ -3563,7 +3565,7 @@ mod tests {
             shared, 4,
             "attn_partial_mrows.comp declares other shared memory"
         );
-        let build = include_str!("../build.rs");
+        let build = include_str!("../build/shaders/attn.rs");
         // (subgroup, gqa_heads, bytes): 4 rows of (256 scores + 64 lanes) floats and the V
         // partials of every subgroup but the first, one vec4 per dimension vec4 (32).
         for (sg, g, want) in [
@@ -3587,7 +3589,7 @@ mod tests {
                 assert_eq!(name.ends_with("_sg16"), sg == 16, "{name}");
                 let at = build
                     .find(&format!("\"{name}\""))
-                    .unwrap_or_else(|| panic!("{name} not in build.rs"));
+                    .unwrap_or_else(|| panic!("{name} not in build/shaders/attn.rs"));
                 let entry = &build[at..at + build[at..].find(')').expect("entry end")];
                 let mut flags = vec!["\"-DSC_MAX=256u\"".to_string()];
                 if g > 1 {
@@ -3796,11 +3798,12 @@ mod tests {
     }
 
     /// [`I8cmTile`]'s extents are what the recorder sizes the grid and the adapter gates shapes
-    /// by; the shader only knows the `-DTILE_*` defines `build.rs` hands each build. A drift
-    /// would dispatch the wrong grid (rows never written) or admit shapes the tile cannot stage.
+    /// by; the shader only knows the `-DTILE_*` defines `build/shaders/gemm.rs` hands each build. A
+    /// drift would dispatch the wrong grid (rows never written) or admit shapes the tile cannot
+    /// stage.
     #[test]
     fn i8cm_kq_tiles_match_build() {
-        let build = include_str!("../build.rs");
+        let build = include_str!("../build/shaders/gemm.rs");
         for (dtype, fmt) in [
             (infr_core::DType::Q4K, "Q4K"),
             (infr_core::DType::Q5K, "Q5K"),
@@ -3818,14 +3821,14 @@ mod tests {
             for tile in [I8cmTile::L, I8cmTile::M] {
                 let (name, _) = native_gemm_i8cm_kq_spv(dtype, tile, I8cmLayout::Rdna3Interleaved)
                     .expect("i8cm build");
-                // The gfx12 build is the same entry with `-DI8CM_GFX12` added (build.rs's twin
+                // The gfx12 build is the same entry with `-DI8CM_GFX12` added (build/main.rs's twin
                 // expansion), so it shares these defines.
                 let (gfx12, _) = native_gemm_i8cm_kq_spv(dtype, tile, I8cmLayout::Gfx12Blocked)
                     .expect("i8cm gfx12 build");
                 assert_eq!(gfx12, format!("{name}_gfx12"));
                 let at = build
                     .find(&format!("\"{name}\""))
-                    .unwrap_or_else(|| panic!("{name} not in build.rs"));
+                    .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));
                 let entry = &build[at..at + build[at..].find(')').expect("entry end")];
                 for want in [
                     format!("\"-DFMT_{fmt}\""),
@@ -4033,12 +4036,12 @@ mod tests {
     }
 
     /// [`DP4A_KQ_TILE`] is what the recorder sizes the grid and the adapter gates shapes by; the
-    /// shader only knows the `-DTILE_*` defines `build.rs` hands each build. Also holds the
-    /// staging's exact-division requirement (kq_stage.glsl: every thread moves the same number of
-    /// activation halves and weight quarters per step).
+    /// shader only knows the `-DTILE_*` defines `build/shaders/gemm.rs` hands each build. Also
+    /// holds the staging's exact-division requirement (kq_stage.glsl: every thread moves the same
+    /// number of activation halves and weight quarters per step).
     #[test]
     fn dp4a_kq_tile_matches_build() {
-        let build = include_str!("../build.rs");
+        let build = include_str!("../build/shaders/gemm.rs");
         let t = DP4A_KQ_TILE;
         let threads = (t.tokens / t.thread_tokens) * (t.rows / t.thread_rows);
         assert_eq!(threads * t.thread_tokens * t.thread_rows, t.tokens * t.rows);
@@ -4054,7 +4057,7 @@ mod tests {
             for name in [plain, lo] {
                 let at = build
                     .find(&format!("\"{name}\""))
-                    .unwrap_or_else(|| panic!("{name} not in build.rs"));
+                    .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));
                 let entry = &build[at..at + build[at..].find(')').expect("entry end")];
                 if name == lo {
                     assert!(
@@ -4102,7 +4105,7 @@ mod tests {
             shared, 2,
             "native_gemm_kq_fma.comp declares other shared memory"
         );
-        let build = include_str!("../build.rs");
+        let build = include_str!("../build/shaders/gemm.rs");
         for dtype in [
             infr_core::DType::Q4_0,
             infr_core::DType::Q4K,
@@ -4112,7 +4115,7 @@ mod tests {
                 let (name, _) = native_gemm_kq_fma_spv(dtype, bn).expect("kq_fma build");
                 let at = build
                     .find(&format!("\"{name}\""))
-                    .unwrap_or_else(|| panic!("{name} not in build.rs"));
+                    .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));
                 let entry = &build[at..at + build[at..].find(')').expect("entry end")];
                 let want = format!("\"-DBN={bn}\"");
                 assert!(entry.contains(&want), "{name}: {entry} lacks {want}");

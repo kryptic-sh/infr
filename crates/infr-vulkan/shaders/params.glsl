@@ -14,9 +14,9 @@
 // The local size is declared in both forms: the literal gives the default, without which
 // `local_size_x_id` alone would default to 1.
 //
-// `build.rs` compiles every source that includes this file for SPIR-V 1.5, where the specialized
-// size is a `WorkgroupSize`-decorated constant. SPIR-V 1.6 would declare it with `LocalSizeId`,
-// which needs the `maintenance4` device feature.
+// The build script compiles every source that includes this file for SPIR-V 1.5, where the
+// specialized size is a `WorkgroupSize`-decorated constant. SPIR-V 1.6 would declare it with
+// `LocalSizeId`, which needs the `maintenance4` device feature.
 #ifndef PARAMS_GLSL
 #define PARAMS_GLSL
 layout(local_size_x = P_SG_DEFAULT, local_size_y = 1, local_size_z = 1) in;

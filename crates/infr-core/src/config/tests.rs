@@ -753,8 +753,8 @@ fn manifest_paths_are_real_config_paths() {
 
 // ── The manifest matches the tree ───────────────────────────────────────────
 
-/// Every `INFR_*` literal in `crates/*/src`, `crates/*/tests` and `crates/*/build.rs` is accounted
-/// for.
+/// Every `INFR_*` literal in `crates/*/src`, `crates/*/tests`, `crates/*/build.rs` and
+/// `crates/*/build` is accounted for.
 ///
 /// Re-runs `manifest.rs`'s module-doc derivation command in Rust (no shell, so it works under
 /// `cargo test` anywhere the repo is checked out) and cross-checks it against `KEYS` ∪
@@ -772,6 +772,7 @@ fn manifest_matches_the_tree() {
         scan_for_keys(&dir.join("src"), &mut found);
         scan_for_keys(&dir.join("tests"), &mut found);
         scan_file_for_keys(&dir.join("build.rs"), &mut found);
+        scan_for_keys(&dir.join("build"), &mut found);
     }
     found.sort_unstable();
     found.dedup();
@@ -863,8 +864,9 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 /// regression: a knob that has crept back onto ambient state, invisible to the config file, to
 /// `--set`, and to any test that wants to drive it as a value.
 ///
-/// This is the shell grep `env::var(_os)?("INFR_` over `crates/*/src`, `crates/*/tests` and
-/// `crates/*/build.rs`, in Rust, minus comments. The allowed hits are exactly the permanent exclusions below:
+/// This is the shell grep `env::var(_os)?("INFR_` over `crates/*/src`, `crates/*/tests`,
+/// `crates/*/build.rs` and `crates/*/build`, in Rust, minus comments. The allowed hits are exactly
+/// the permanent exclusions below:
 ///
 /// * `INFR_TEST_GGUF` / `INFR_TEST_MODEL` / `INFR_LLAMA_DIFFUSION_CLI` — test/dev fixtures that
 ///   point at files on disk, deliberately left on the environment; `INFR_TEST_REQUIRE_MODELS`,
@@ -973,6 +975,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         scan_for_env_reads(&dir.join("src"), &mut offenders);
         scan_for_env_reads(&dir.join("tests"), &mut offenders);
         scan_file_for_env_reads(&dir.join("build.rs"), &mut offenders);
+        scan_for_env_reads(&dir.join("build"), &mut offenders);
     }
     offenders.retain(|hit| {
         let (_, key) = hit.rsplit_once(' ').expect("hit is `path KEY`");
@@ -1189,6 +1192,7 @@ fn scan_trees_for_unprefixed_env_names(out: &mut Vec<String>) {
         walk(&dir.join("src"), out);
         walk(&dir.join("tests"), out);
         walk_file(&dir.join("build.rs"), out);
+        walk(&dir.join("build"), out);
     }
 }
 
@@ -1280,7 +1284,7 @@ fn every_allowed_foreign_env_name_is_still_read() {
     let mut read = Vec::new();
     for entry in std::fs::read_dir(&crates).expect("read crates/") {
         let dir = entry.expect("crates/ entry").path();
-        for sub in ["src", "tests", "build.rs"] {
+        for sub in ["src", "tests", "build.rs", "build"] {
             collect(&dir.join(sub), &mut read);
         }
     }

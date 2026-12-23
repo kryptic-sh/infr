@@ -554,9 +554,9 @@ Perf work is only real if the output stays within its accuracy bounds.
   and cross-clippy the pure-Rust crates (including `infr-metal`) from Linux via
   `--target aarch64-apple-darwin` (matching `.github/workflows/ci.yml`'s
   `metal-check` job) before pushing rather than relying solely on macOS CI.
-- Deleting a shader: delete its build.rs entry, its `_spv` accessor, and its
-  recorder method together, then make sure a _clean_ build passes (stale `.spv`
-  files in the target dir can mask a missing entry locally).
+- Deleting a shader: delete its build/shaders/ entry, its build/accessors.rs
+  line, and its recorder method together, then make sure a _clean_ build passes
+  (stale `.spv` files in the target dir can mask a missing entry locally).
 - New kernel variants via compile-time defines on one `.comp` source beat
   copy-pasted shaders. Recorder binding arrays are hazard-ordered: **inputs
   first, outputs last** — a variant that adds a readonly input must renumber

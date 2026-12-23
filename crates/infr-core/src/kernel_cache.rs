@@ -150,10 +150,11 @@ const MARKER_EXT: &str = "seeded";
 /// never sees a marker that exists but is not yet locked.
 const ARMING_EXT: &str = "arming";
 
-/// FNV-1a over the blob — the same hash `infr-vulkan/build.rs` uses for `SHADER_SET_FINGERPRINT`
-/// (which it must recompute standalone: a build script cannot depend on the crate graph it builds).
-/// Not a cryptographic checksum and not meant to be one: it guards against truncation/bit-rot on a
-/// file only this process family writes, not against an adversary who can already write to `$HOME`.
+/// FNV-1a over the blob — the same hash `infr-vulkan/build/codegen.rs` uses for
+/// `SHADER_SET_FINGERPRINT` (which it must recompute standalone: a build script cannot depend on
+/// the crate graph it builds). Not a cryptographic checksum and not meant to be one: it guards
+/// against truncation/bit-rot on a file only this process family writes, not against an adversary
+/// who can already write to `$HOME`.
 pub fn fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {

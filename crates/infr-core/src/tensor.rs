@@ -228,7 +228,8 @@ impl DType {
 ///     MoE GGUF quantizes expert banks ternary, so neither earns a kernel until one does.
 ///   * `Iq1S`/`Iq1M`/`Iq2Xxs`/`Iq2Xs`/`Iq3Xxs` (remaining grid i-quants): NOT ALU-impossible —
 ///     the original "grid gather + sign staging is ALU-bound" rationale was DISPROVEN by the
-///     shared-memory grid-LUT staging fix (grid_init(); see build.rs::gen_grids) and the shipped
+///     shared-memory grid-LUT staging fix (grid_init(); see build/codegen.rs::gen_grids) and the
+///     shipped
 ///     `Iq2S`/`Iq3S` mmq kernels (one shared gather serves four staged int8 bytes, reused BM
 ///     times by the dp4a loop — same ~20% staging overhead Q3_K carries, near-Q3_K throughput
 ///     measured). These five stay out only because no audited MoE GGUF quantizes expert banks

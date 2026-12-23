@@ -88,7 +88,7 @@ jobs:
           echo "::error::the whole-model leg is not built yet: plan 39 S2"
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # `infr-llama` depends on `infr-vulkan`, whose `build.rs` runs `glslc`; an
+      # `infr-llama` depends on `infr-vulkan`, whose build script runs `glslc`; an
       # `infr-metal`-only run does not need it.
       - if: ${{ inputs.whole_model || inputs.clippy }}
         uses: ./.github/actions/install-glslc

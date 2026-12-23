@@ -5,8 +5,9 @@
 //! the module overview.
 //!
 //! This file settles what one call runs with and hands it on. Its modules: `session_init` (the
-//! cold init), `session_start` and `slot_start` (where a turn starts in its slot, and bringing
-//! the slot there), `refusals` (DeepSeek V4 shapes refused by name), `weight_order` (the weight
+//! cold init), `setup` (what the call runs with: dimensions, decode inputs, reply budget,
+//! sampling), `session_start` and `slot_start` (where a turn starts in its slot, and bringing the
+//! slot there), `refusals` (DeepSeek V4 shapes refused by name), `weight_order` (the weight
 //! upload and the handles declared over it), `build` (the graph builder), `scratch` (its scratch
 //! tensors), `layer` (one layer of the stack), `attention`, `deltanet`, `shortconv`, `mla` and
 //! `dsv4` (each mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a
@@ -26,12 +27,13 @@ use denoise::{denoise_forward, DenoiseCtx};
 pub(super) use handles::DecodeHandles;
 use handles::{bind_layer_io, upload_step_i32, SessionBufs};
 use infr_core::backend::Backend;
-use infr_core::graph::{Activation, AttnMask};
+use infr_core::graph::AttnMask;
 use infr_core::tensor::{DType, TensorId};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 use session_init::{init_session, session_stable, InitCtx};
+use setup::{host_feed, model_dims, reply_room, settle_sampling, HostFeed, ModelDims, Sampling};
 use slot_start::{settle_start, SlotStartCtx};
 use verify::{verify_forward, VerifyCtx};
 #[cfg(test)]
@@ -54,6 +56,7 @@ mod refusals;
 mod scratch;
 mod session_init;
 mod session_start;
+mod setup;
 mod shortconv;
 mod slot_start;
 mod tail;
@@ -376,35 +379,20 @@ pub(crate) fn generate_dense_backend_bound(
     if be.name() == "vulkan" {
         crate::seam::pin_model_chunk_cap(c, be);
     }
-    let (ne, nh) = (c.n_embd, c.n_head);
-    // gemma4: per-layer SWA/full dims differ; size shared scratch + KV by the max over layers.
-    let max_hd = c.max_head_dim();
-    let max_kvrow = c.max_n_kv() * max_hd;
-    let max_qrow = nh * max_hd;
-    // DeepSeek2 MLA: per-layer dims are uniform (no SWA/full variation), but the max calc is for
-    // uniform models anyway.
-    let mla_key_len = if c.deepseek2 {
-        c.kv_lora_rank + c.qk_rope_dim
-    } else {
-        0
-    };
-    let mla_qhead = if c.deepseek2 {
-        c.head_k_mla + c.qk_rope_dim
-    } else {
-        0
-    };
-    let mla_qrow = nh * mla_qhead;
-    let nff = c.n_ff; // max FFN width
-    let gemma = c.gemma;
-    let gemma4 = c.gemma4;
-    let act = if gemma {
-        Activation::Gelu
-    } else {
-        Activation::Silu
-    };
-    // gemma4 E2B (gemma3n): per-layer input embeddings + KV-layer sharing.
-    let e2b = c.n_embd_per_layer > 0;
-    let npl = c.n_embd_per_layer;
+    let ModelDims {
+        ne,
+        nh,
+        max_kvrow,
+        max_qrow,
+        mla_key_len,
+        mla_qrow,
+        nff,
+        gemma,
+        gemma4,
+        act,
+        e2b,
+        npl,
+    } = model_dims(c);
 
     // Session-stable derivations (per-layer tensor scans + real dequants, all pure in
     // `(caps, g, c, env)`): computed ONCE at cold init, stashed in `SeamKv`, and reused via `Arc`
@@ -438,36 +426,12 @@ pub(crate) fn generate_dense_backend_bound(
     // strided q/k/v it asks for.
     let delta_strided_ok = ec.kernels.vulkan.delta_strided && be.deltanet_strided();
 
-    // GPU embed gather (Op::EmbedGather, task #28): the host feeds token IDS (4 bytes each) and
-    // the device gathers+dequantizes the embedding rows from the resident quantized table —
-    // decode and prefill stop uploading f32 embedding rows entirely (a 512-token prefill chunk
-    // was 4*n_embd*512 = ~8 MB of host-embedded f32; now it's 2 KB of ids). Tied-lm_head models
-    // reuse the already-uploaded lm_head buffer (same tensor); untied models upload token_embd
-    // once more (extra VRAM = its on-disk size). INFR_NO_GPU_EMBED forces the host path (A/B).
-    let untied_lm = g.tensors().iter().any(|t| t.name == "output.weight");
-    let gpu_embed = caps.embed_gather
-        && c.n_embd.is_multiple_of(32)
-        && g.tensors()
-            .iter()
-            .find(|t| t.name == "token_embd.weight")
-            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
-        && ec.spec.gpu_embed;
-    // DeepSeek V4 hash-routed MoE: `build_graph` declares the token-id Input for its
-    // `Op::GatherI32` selection gathers even when `gpu_embed` is false, so the decode loop uploads
-    // the id and the binder binds it under this flag too. Mirrors `build_graph`'s own `hash_gather`
-    // (which is per-SPAN; V4 is only ever built as the whole model, see the assert there).
-    let hash_ids = c.deepseek4 && (0..c.n_layer).any(|l| c.is_hash_moe_layer(l));
-    // gemma4-E2B: gather the per-layer TOKEN embedding rows on-device too (the same
-    // Op::EmbedGather, table = per_layer_token_embd, scale = sqrt(npl)) — the last host-side
-    // per-token gather. Costs the quantized table's on-disk size in VRAM (uploaded once);
-    // unlocks the chained decode for E2B (its host ipl gather was the stale-rows blocker).
-    let gpu_ple = gpu_embed
-        && e2b
-        && (c.n_layer * npl).is_multiple_of(32)
-        && g.tensors()
-            .iter()
-            .find(|t| t.name == "per_layer_token_embd.weight")
-            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype));
+    let HostFeed {
+        untied_lm,
+        gpu_embed,
+        hash_ids,
+        gpu_ple,
+    } = host_feed(c, ec, g, &caps, e2b, npl);
 
     // KV cache dtype, chosen PER-SIDE (K and V independent, like llama's --cache-type-k /
     // --cache-type-v). The graph decl carries the dtype and the config is stable for the process,
@@ -591,35 +555,14 @@ pub(crate) fn generate_dense_backend_bound(
         ipl_buf,
         host_logits,
     };
-    // When cold init shrank the window below what the caller asked for — either against the live
-    // free memory reported once the weights were resident (`reclamp_ctx_to_live_room`) or to the
-    // model's faithful-context cap — trim the reply budget to the room actually allocated, just as
-    // a session's `reply_budget` trims it on warm turns. A prompt that does not fit even with
-    // `max_new == 0` still overflows below.
-    let max_new = if cold_reclamped || c.faithful_ctx_limit() == Some(max_ctx) {
-        crate::seam::model::reply_budget(max_new, max_ctx, prompt.len())
-    } else {
-        max_new
-    };
-    if prompt.len() + max_new + 1 > max_ctx {
-        return Err(crate::ContextOverflow {
-            prompt: prompt.len(),
-            gen: max_new,
-            max_ctx,
-        }
-        .into());
-    }
-    // Ordinary (non-denoise) generation needs a non-empty prompt (the `.min(prompt.len()-1)`
-    // prefix-diff below would underflow on empty, and there'd be nothing to sample the first
-    // token from), and every prompt id indexes the embedding table directly — range-check both
-    // once here so an out-of-vocab id is a clean error, not an OOB slice panic. Denoise carries
-    // no prompt (it validates its canvas separately below).
-    if denoise_req.is_none() {
-        if prompt.is_empty() {
-            return Err(anyhow!("empty prompt: nothing to generate from"));
-        }
-        validate_token_ids(prompt, c.vocab)?;
-    }
+    let max_new = reply_room(
+        c,
+        prompt,
+        max_new,
+        max_ctx,
+        cold_reclamped,
+        denoise_req.is_some(),
+    )?;
     // Phase-2 DiffusionGemma denoise: capture the prompt length BEFORE the ordinary prefix-diff
     // logic below runs (a denoise call's `prompt`/`max_new` are empty/0 — see `DenoiseReq`'s
     // caller — so `start`/`cached` are left untouched: the denoise guards in `session_start` and
@@ -643,58 +586,15 @@ pub(crate) fn generate_dense_backend_bound(
         mtp_delta_ckpt: &mut *mtp_delta_ckpt,
     })?;
 
-    // Sampling: greedy unless INFR_TEMP is set (the CLI sets chat defaults for run/serve; the
-    // golden/parity tests pin INFR_TEMP=0 or leave it unset). Defined BEFORE `build_graph` — the
-    // GPU-sampling ops bake the sampler config into the graph.
-    let sampler = crate::sampling::Sampler::resolve(req, &ec.sampling);
-    let rng = crate::sampling::resolve_seed(req, &ec.sampling);
-    // OpenAI `logprobs`: the row must stay on the host after sampling, so both GPU sampling
-    // shortcuts below are off for this request.
-    let logprobs = req.and_then(|r| r.sampling().logprobs);
-    // Repetition penalties and `logit_bias` (`infr serve`'s presence/frequency/repeat and
-    // logit_bias request fields). `None` for every non-serve caller AND for any request that leaves
-    // them at their neutral defaults — see `Penalties::resolve`. When active they must MUTATE the
-    // logits row, so they force the host sampling path below (exactly like a grammar constraint
-    // does).
-    let mut penalties = crate::sampling::Penalties::resolve(req);
-    if let Some(p) = penalties.as_mut() {
-        // Seed `repeat_penalty` from the FULL prompt slice (including any cached prefix `start`
-        // skipped), matching llama.cpp; OpenAI presence/frequency counts stay empty until decode.
-        p.seed_prompt(prompt);
-    }
-    let penalize = penalties.is_some();
-    // `infr bench`'s llama-bench workload: the ids each decode step feeds, in place of the
-    // sampled ones (`RequestCtx::with_decode_feed`). A grammar forces the tokens it emits, which a
-    // feed would override, so the two are never combined.
-    let decode_feed = req.and_then(crate::sampling::RequestCtx::decode_feed);
-    if let Some(feed) = decode_feed {
-        check_decode_feed(feed, constraint.is_some(), max_new, c.vocab)?;
-    }
-    // GPU-resident greedy sampling (`Op::Argmax` appended to the decode graph): only the 4-byte
-    // token id is read back per step — the [vocab] logits stay in VRAM (downloaded only for the
-    // one-time `logits_out` hook). Grammar-constrained decodes need host logits every step
-    // (llguidance masking). INFR_NO_GPU_ARGMAX forces the host path (A/B).
-    let gpu_argmax = (sampler.temp <= 0.0 || sampler.top_k == 1)
-        && constraint.is_none()
-        && !penalize
-        && logprobs.is_none()
-        && ec.spec.gpu_argmax;
-    // GPU-resident stochastic sampling (`Op::Sample`): temperature + top-k + top-p ON the device,
-    // inverse-CDF'd with a host-drawn uniform uploaded as 4 bytes/token — the host consumes the
-    // SAME xorshift stream as the host sampler (`next_uniform`), so the two paths are
-    // distribution-identical. Gate mirrors the kernel bound (2..=SAMPLE_KMAX); top_k == 0
-    // (full-vocab), a `min_p` cut (the kernel has none) and grammar-constrained decodes keep the
-    // host path. `gpu_argmax` needs no such guard: min-p always keeps the top token.
-    // INFR_NO_GPU_SAMPLE = A/B.
-    let gpu_sample = !gpu_argmax
-        && sampler.temp > 0.0
-        && (2..=infr_vulkan::Recorder::SAMPLE_KMAX).contains(&sampler.top_k)
-        && sampler.min_p <= 0.0
-        && constraint.is_none()
-        && !penalize
-        && logprobs.is_none()
-        && caps.gpu_sample
-        && ec.spec.gpu_sample;
+    let Sampling {
+        sampler,
+        rng,
+        logprobs,
+        penalties,
+        decode_feed,
+        gpu_argmax,
+        gpu_sample,
+    } = settle_sampling(c, ec, &caps, req, prompt, max_new, constraint.is_some())?;
 
     refuse_dsv4_shapes(c, nh)?;
     let build = BuildCx {

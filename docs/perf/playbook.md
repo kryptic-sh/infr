@@ -328,7 +328,7 @@ At process exit the run prints a merged, self-time-sorted table:
 ```
 == profile report: 200 sites, 1 threads, wall 1.96s (...), accounted self 1.92s ==
         self   self%        total        calls  avg(self)  function
-     624.2ms  31.91%      624.2ms           49     12.7ms  infr_vulkan::recorder::RecordedCmd::replay_n
+     624.2ms  31.91%      624.2ms           49     12.7ms  infr_vulkan::recorder::recorded::RecordedCmd::replay_n
      581.0ms  29.70%      670.0ms            1    581.0ms  infr_gguf::dequant::dequant_unified
        7.7ms   0.39%      728.3ms            4      1.9ms  infr_llama::seam::runner::generate_dense_backend
 ```

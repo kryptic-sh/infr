@@ -151,7 +151,7 @@ pub(crate) fn try_make_compute_kernel(
                 .stage_flags(vk::ShaderStageFlags::COMPUTE)
         })
         .collect();
-    // PUSH_DESCRIPTOR_KHR: this set is bound via `cmd_push_descriptor_set` (recorder.rs /
+    // PUSH_DESCRIPTOR_KHR: this set is bound via `cmd_push_descriptor_set` (recorder/binding.rs /
     // ops.rs `run_kernel`), never `vkAllocateDescriptorSets` — the two are mutually exclusive
     // per the Vulkan spec, so the flag must match how every call site below binds it.
     let mut ds_ci = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);

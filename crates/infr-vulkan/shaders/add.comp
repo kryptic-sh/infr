@@ -1,5 +1,5 @@
 #version 460
-// Elementwise add: y[i] = a[i] + b[i]. One thread per element.
+// Elementwise add: y[i] = a[i] + b[i]. Four elements per thread (256 elements per workgroup).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint n; } pc;
@@ -10,8 +10,21 @@ layout(binding = 2) buffer YB { float y[]; };
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
     // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
-    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
         + gl_LocalInvocationID.x;
-    if (i >= pc.n) { return; }
-    y[i] = a[i] + b[i];
+    uint base = idx * 4u;
+    if (base + 3u < pc.n) {
+        vec4 va = vec4(a[base], a[base + 1u], a[base + 2u], a[base + 3u]);
+        vec4 vb = vec4(b[base], b[base + 1u], b[base + 2u], b[base + 3u]);
+        vec4 vy = va + vb;
+        y[base]      = vy.x;
+        y[base + 1u] = vy.y;
+        y[base + 2u] = vy.z;
+        y[base + 3u] = vy.w;
+    } else {
+        for (uint k = 0u; k < 4u && base + k < pc.n; k++) {
+            uint i = base + k;
+            y[i] = a[i] + b[i];
+        }
+    }
 }

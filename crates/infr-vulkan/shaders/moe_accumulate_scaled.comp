@@ -4,7 +4,7 @@
 // sum): hidden[i] += sum_slot wts[slot] * dscale[ids[slot]] * down[slot*ne + i]. `down` is
 // [n_used, ne]; `ids[slot]` is the expert id occupying that slot (same buffer `moe_topk` filled).
 // Twin of `moe_accumulate` (unscaled, qwen3moe) — kept separate so the common (no-scale) dispatch
-// stays branch-free.
+// stays branch-free. Four elements per thread (256 elements per workgroup along `ne`).
 //
 // grid.y = `row` (MoE small-m fast path: `rows` independent tokens in one dispatch — `down`/`wts`/
 // `ids`/`hidden` become `[rows, n_used, ne]`/`[rows, n_used]`/`[rows, n_used]`/`[rows, ne]`;
@@ -17,13 +17,30 @@ layout(binding = 2) readonly buffer IB { uint ids[]; };
 layout(binding = 3) readonly buffer SB { float dscale[]; };
 layout(binding = 4) buffer HB { float hidden[]; };
 void main() {
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= pc.ne) return;
+    uint base = gl_GlobalInvocationID.x * 4u;
+    if (base >= pc.ne) return;
     uint row = gl_WorkGroupID.y;
     uint obase = row * pc.n_used;
-    float acc = 0.0;
-    for (uint slot = 0u; slot < pc.n_used; slot++) {
-        acc += wts[obase + slot] * dscale[ids[obase + slot]] * down[(obase + slot) * pc.ne + i];
+    uint hbase = row * pc.ne + base;
+    if (base + 3u < pc.ne) {
+        vec4 acc = vec4(0.0);
+        for (uint slot = 0u; slot < pc.n_used; slot++) {
+            float w = wts[obase + slot] * dscale[ids[obase + slot]];
+            uint d = (obase + slot) * pc.ne + base;
+            acc += w * vec4(down[d], down[d + 1u], down[d + 2u], down[d + 3u]);
+        }
+        hidden[hbase]      += acc.x;
+        hidden[hbase + 1u] += acc.y;
+        hidden[hbase + 2u] += acc.z;
+        hidden[hbase + 3u] += acc.w;
+    } else {
+        for (uint k = 0u; k < 4u && base + k < pc.ne; k++) {
+            float acc = 0.0;
+            for (uint slot = 0u; slot < pc.n_used; slot++) {
+                float w = wts[obase + slot] * dscale[ids[obase + slot]];
+                acc += w * down[(obase + slot) * pc.ne + base + k];
+            }
+            hidden[hbase + k] += acc;
+        }
     }
-    hidden[row * pc.ne + i] += acc;
 }

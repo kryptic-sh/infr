@@ -44,16 +44,39 @@ void main() {
     uint r = gl_WorkGroupID.x;
     uint t = gl_LocalInvocationIndex;
     uint base = r * pc.dim;
+    uint dim4 = pc.dim & ~3u;
 
     float s = 0.0;
-    for (uint i = t; i < pc.dim; i += NTHREAD) { s += x[base + i]; }
+    for (uint i = t * 4u; i < dim4; i += NTHREAD * 4u) {
+        uint p = base + i;
+        vec4 vx = vec4(x[p], x[p + 1u], x[p + 2u], x[p + 3u]);
+        s += (vx.x + vx.y) + (vx.z + vx.w);
+    }
+    for (uint i = dim4 + t; i < pc.dim; i += NTHREAD) { s += x[base + i]; }
     float mean = wg_sum(s) / float(pc.dim);
 
     float vs = 0.0;
-    for (uint i = t; i < pc.dim; i += NTHREAD) { float d = x[base + i] - mean; vs += d * d; }
+    for (uint i = t * 4u; i < dim4; i += NTHREAD * 4u) {
+        uint p = base + i;
+        vec4 vx = vec4(x[p], x[p + 1u], x[p + 2u], x[p + 3u]);
+        vec4 d = vx - mean;
+        vs += dot(d, d);
+    }
+    for (uint i = dim4 + t; i < pc.dim; i += NTHREAD) { float d = x[base + i] - mean; vs += d * d; }
     float scale = inversesqrt(wg_sum(vs) / float(pc.dim) + pc.eps);
 
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t * 4u; i < dim4; i += NTHREAD * 4u) {
+        uint p = base + i;
+        vec4 vx = vec4(x[p], x[p + 1u], x[p + 2u], x[p + 3u]);
+        vec4 vw = vec4(w[i], w[i + 1u], w[i + 2u], w[i + 3u]);
+        vec4 vb = vec4(b[i], b[i + 1u], b[i + 2u], b[i + 3u]);
+        vec4 vy = (vx - mean) * scale * vw + vb;
+        y[p]      = vy.x;
+        y[p + 1u] = vy.y;
+        y[p + 2u] = vy.z;
+        y[p + 3u] = vy.w;
+    }
+    for (uint i = dim4 + t; i < pc.dim; i += NTHREAD) {
         y[base + i] = (x[base + i] - mean) * scale * w[i] + b[i];
     }
 }

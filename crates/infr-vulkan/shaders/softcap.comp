@@ -1,6 +1,7 @@
 #version 460
 // Elementwise softcap: y[i] = cap * tanh(x[i] / cap). Gemma final-logit / attn-logit softcap.
-// In-place safe (bind x == y): each thread reads x[i] and writes y[i], no cross-thread dependency.
+// In-place safe (bind x == y): each thread reads its four elements of x before writing y.
+// Four elements per thread (256 elements per workgroup).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC { uint n; float cap; } pc;
 layout(binding = 0) readonly buffer XB { float x[]; };
@@ -9,7 +10,20 @@ layout(binding = 1) buffer YB { float y[]; };
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
     // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
-    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
         + gl_LocalInvocationID.x;
-    if (i < pc.n) { y[i] = pc.cap * safe_tanh(x[i] / pc.cap); }
+    uint base = idx * 4u;
+    if (base + 3u < pc.n) {
+        vec4 vx = vec4(x[base], x[base + 1u], x[base + 2u], x[base + 3u]);
+        vec4 s = vx / pc.cap;
+        y[base]      = pc.cap * safe_tanh(s.x);
+        y[base + 1u] = pc.cap * safe_tanh(s.y);
+        y[base + 2u] = pc.cap * safe_tanh(s.z);
+        y[base + 3u] = pc.cap * safe_tanh(s.w);
+    } else {
+        for (uint k = 0u; k < 4u && base + k < pc.n; k++) {
+            uint i = base + k;
+            y[i] = pc.cap * safe_tanh(x[i] / pc.cap);
+        }
+    }
 }

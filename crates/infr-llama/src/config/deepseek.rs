@@ -1,6 +1,6 @@
 //! The DeepSeek family's reader: MLA, the MoE router keys, the lightning indexer and V4.
 
-use super::dimensions::{model_number, positive_model_dimension};
+use super::dimensions::{loop_count, model_number, positive_model_dimension};
 use super::rope::even_rope_dimension;
 use super::{ArchCtx, Config};
 use crate::yarn::{yarn_freq_divisors, YARN_EXT_FACTOR};
@@ -373,7 +373,7 @@ impl ArchCtx<'_> {
                     req_dim("attention.output_group_count")?,
                     req_dim("attention.output_lora_rank")?,
                     req_dim("hyper_connection.count")?,
-                    model_number(
+                    loop_count(
                         &self.mk("hyper_connection.sinkhorn_iterations"),
                         req_u64("hyper_connection.sinkhorn_iterations")?,
                     )?,

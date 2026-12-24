@@ -3,7 +3,7 @@
 
 use super::dimensions::{
     check_size_products, held_count, kv_head_count, largest_tensor_dimension, model_number,
-    positive_model_dimension,
+    positive_model_dimension, size_fits,
 };
 use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
@@ -517,6 +517,29 @@ impl<'a> ArchCtx<'a> {
         })
     }
 
+    /// The key the rope width of the full (`""`) or the sliding-window (`"_swa"`) layers came
+    /// from: the rope's own, else the head dimension's (the full layers' where the window layers
+    /// state none), else the two keys the head dimension is derived from.
+    fn rope_width_key(&self, swa: &str) -> String {
+        let mut keys = vec![
+            format!("rope.dimension_count{swa}"),
+            format!("attention.key_length{swa}"),
+        ];
+        if !swa.is_empty() {
+            keys.push("attention.key_length".to_string());
+        }
+        keys.iter()
+            .map(|key| self.mk(key))
+            .find(|key| self.g.metadata().get(key).is_some())
+            .unwrap_or_else(|| {
+                format!(
+                    "{} / {}",
+                    self.mk("embedding_length"),
+                    self.mk("attention.head_count")
+                )
+            })
+    }
+
     /// Refuse a head dimension whose query row, `n_head` wide of it, does not fit 32 bits.
     fn check_head_rows(&self, n_head: usize, head_dim: usize, head_dim_swa: usize) -> Result<()> {
         let mk = |k: &str| self.mk(k);
@@ -532,8 +555,7 @@ impl<'a> ArchCtx<'a> {
             (mk(key_length), head_dim),
             (mk("attention.key_length_swa"), head_dim_swa),
         ] {
-            let row = n_head.checked_mul(dim).map(u32::try_from);
-            if !matches!(row, Some(Ok(_))) {
+            if !size_fits(n_head.checked_mul(dim)) {
                 bail!(
                     "{head_key} = {n_head} heads of head dimension {dim} ({key}) make a row \
                      that does not fit 32 bits"
@@ -595,6 +617,11 @@ fn token_embd_vocab(g: &Gguf) -> Result<usize> {
         bail!("token_embd.weight has shape {shape:?}: no dimension may be zero");
     }
     let rows = *shape.last().context("token_embd.weight shape")?;
+    token_rows(rows)
+}
+
+/// The vocabulary a token embedding of `rows` rows gives.
+pub(super) fn token_rows(rows: usize) -> Result<usize> {
     model_number("token_embd.weight's row count", rows as u64)
 }
 
@@ -756,9 +783,14 @@ impl Config {
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) =
             cx.swa_head_dims(head_dim, rope_dim)?;
         // The rope divisors are a list of one value per rotary pair.
+        let (widest, swa) = if rope_dim_swa > rope_dim {
+            (rope_dim_swa, "_swa")
+        } else {
+            (rope_dim, "")
+        };
         held_count(
-            &mk("rope.dimension_count"),
-            rope_dim.max(rope_dim_swa),
+            &cx.rope_width_key(swa),
+            widest,
             largest_tensor_dimension(g),
             "largest tensor dimension",
         )?;

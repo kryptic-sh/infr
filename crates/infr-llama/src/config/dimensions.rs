@@ -47,38 +47,83 @@ pub(super) fn largest_tensor_dimension(g: &dyn WeightSource) -> usize {
         .unwrap_or(0)
 }
 
-/// Refuse a model whose graph would size a tensor by more than 32 bits: the ops carry their sizes
-/// as `u32`. Each entry is a product the graph takes of the model's own widths; the query rows
-/// (`heads x head dimension`) are held where the head dimensions are read.
-pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
-    let gate_heads = if c.attn_out_gate { 2 * c.n_head } else { 0 };
-    let heads = "attention.head_count";
-    let embd = "embedding_length";
-    let vocab = "vocabulary";
-    let hc = "hyper_connection.count";
-    #[rustfmt::skip]
-    let products = [
-        ("gated attention.head_count", gate_heads, "attention.key_length", c.head_dim),
-        (heads, c.n_head, "attention.value_length_mla", c.v_head_dim),
-        ("attention.indexer.head_count", c.indexer_n_head,
-         "attention.indexer.key_length", c.indexer_head_size),
-        ("attention.output_group_count", c.o_group_count,
-         "attention.output_lora_rank", c.o_lora_rank),
-        (hc, c.hc_mult, embd, c.n_embd),
-        (hc, c.hc_mult, "hyper_connection.count + 2", c.hc_mult + 2),
-        (vocab, c.vocab, embd, c.n_embd),
-        (vocab, c.vocab, "diffusion.canvas_length", c.canvas_length),
-        ("embedding_length_per_layer_input", c.n_embd_per_layer, "block_count", c.n_layer),
-        ("short convolution history", c.shortconv_l_cache.saturating_sub(1), embd, c.n_embd),
-        ("attention.kv_lora_rank + rope.dimension_count", c.kv_lora_rank + c.qk_rope_dim,
-         "one row", 1),
-    ];
-    for (a_name, a, b_name, b) in products {
-        if !matches!(a.checked_mul(b).map(u32::try_from), Some(Ok(_))) {
-            bail!("{arch}: {a_name} = {a} times {b_name} = {b} does not fit 32 bits");
-        }
+/// Whether a size fits the 32 bits the graph's ops carry sizes in; `None` is one that did not fit
+/// a `usize` either.
+pub(super) fn size_fits(size: Option<usize>) -> bool {
+    size.is_some_and(|size| u32::try_from(size).is_ok())
+}
+
+/// The ceiling on a count the engine loops over at every step, far above what a real file holds.
+pub(super) const LOOP_COUNT_MAX: usize = 4096;
+
+/// A [`model_number`] the engine loops over, held to [`LOOP_COUNT_MAX`].
+pub(super) fn loop_count(key: &str, value: u64) -> Result<usize> {
+    let value = model_number(key, value)?;
+    if value > LOOP_COUNT_MAX {
+        bail!("{key} = {value} is more than {LOOP_COUNT_MAX}");
     }
-    Ok(())
+    Ok(value)
+}
+
+/// Refuse a model whose graph would size a tensor by more than 32 bits. Each entry names the
+/// file's values and the product the graph takes of them; the query rows (`heads x head
+/// dimension`) are held where the head dimensions are read.
+pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
+    let gate = if c.attn_out_gate { 2 } else { 0 };
+    let kv_row = c.kv_lora_rank.checked_add(c.qk_rope_dim);
+    let shortconv = c.shortconv_l_cache.saturating_sub(1);
+    let pair = |a: (&str, usize), b: (&str, usize), size: Option<usize>| {
+        if size_fits(size) {
+            return Ok(());
+        }
+        bail!(
+            "{arch}: {} = {} and {} = {} make a size that does not fit 32 bits",
+            a.0,
+            a.1,
+            b.0,
+            b.1
+        )
+    };
+    let product = |a: (&str, usize), b: (&str, usize)| pair(a, b, a.1.checked_mul(b.1));
+    let heads = ("attention.head_count", c.n_head);
+    let embd = ("embedding_length", c.n_embd);
+    let vocab = ("token_embd.weight rows", c.vocab);
+    let hc = ("hyper_connection.count", c.hc_mult);
+    // The gated q row is `2 x heads x head dimension`.
+    pair(
+        heads,
+        ("attention.key_length", c.head_dim),
+        (gate * c.n_head).checked_mul(c.head_dim),
+    )?;
+    product(heads, ("attention.value_length_mla", c.v_head_dim))?;
+    product(
+        ("attention.indexer.head_count", c.indexer_n_head),
+        ("attention.indexer.key_length", c.indexer_head_size),
+    )?;
+    product(
+        ("attention.output_group_count", c.o_group_count),
+        ("attention.output_lora_rank", c.o_lora_rank),
+    )?;
+    product(hc, embd)?;
+    // The stream-mixing matrices are `(count + 2) x count`.
+    pair(hc, hc, c.hc_mult.saturating_add(2).checked_mul(c.hc_mult))?;
+    product(vocab, embd)?;
+    product(vocab, ("diffusion.canvas_length", c.canvas_length))?;
+    product(
+        ("embedding_length_per_layer_input", c.n_embd_per_layer),
+        ("block_count", c.n_layer),
+    )?;
+    // The history holds one token less than the cache length.
+    pair(
+        ("shortconv.l_cache", c.shortconv_l_cache),
+        embd,
+        shortconv.checked_mul(c.n_embd),
+    )?;
+    pair(
+        ("attention.kv_lora_rank", c.kv_lora_rank),
+        ("rope.dimension_count", c.qk_rope_dim),
+        kv_row,
+    )
 }
 
 /// The KV head count `value` read from `entry` (the key, with the layer for a per-layer array),

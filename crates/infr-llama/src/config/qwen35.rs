@@ -1,6 +1,6 @@
 //! The qwen35 reader: the gated-DeltaNet layer layout and the sectioned RoPE.
 
-use super::dimensions::{model_number, positive_model_dimension};
+use super::dimensions::{model_number, positive_model_dimension, size_fits};
 use super::{ArchCtx, Config};
 use crate::{check_per_layer_len, meta_u64};
 use anyhow::{bail, Context, Result};
@@ -189,17 +189,33 @@ impl ArchCtx<'_> {
         } else {
             (0, 0, 0, 0, 0)
         };
-        // The conv channels and the recurrent state ([`Config::q35_conv_channels`],
-        // [`Config::recurrent_state_elems`]) are products of these.
-        let channels = 2 * ssm_n_group as u128 * ssm_d_state as u128 + ssm_d_inner as u128;
-        let state = ssm_d_state as u128 * ssm_d_inner as u128;
-        if u32::try_from(channels).is_err() || u32::try_from(state).is_err() {
+        // The conv channels, the recurrent state and the conv history
+        // ([`Config::q35_conv_channels`], [`Config::recurrent_state_elems`]) are products of these.
+        let channels = (2 * ssm_n_group)
+            .checked_mul(ssm_d_state)
+            .and_then(|size| size.checked_add(ssm_d_inner));
+        if !size_fits(channels) {
             bail!(
-                "{} = {ssm_n_group}, {} = {ssm_d_state} and {} = {ssm_d_inner} make a recurrent \
-                 state that does not fit 32 bits",
+                "{} = {ssm_n_group}, {} = {ssm_d_state} and {} = {ssm_d_inner} make conv channels \
+                 that do not fit 32 bits",
                 mk("ssm.group_count"),
                 mk("ssm.state_size"),
                 mk("ssm.inner_size"),
+            );
+        }
+        if !size_fits(ssm_d_state.checked_mul(ssm_d_inner)) {
+            bail!(
+                "{} = {ssm_d_state} and {} = {ssm_d_inner} make a recurrent state that does not \
+                 fit 32 bits",
+                mk("ssm.state_size"),
+                mk("ssm.inner_size"),
+            );
+        }
+        let history = ssm_d_conv.saturating_sub(1);
+        if !size_fits(channels.and_then(|channels| history.checked_mul(channels))) {
+            bail!(
+                "{} = {ssm_d_conv} makes a conv history that does not fit 32 bits",
+                mk("ssm.conv_kernel"),
             );
         }
         Ok((

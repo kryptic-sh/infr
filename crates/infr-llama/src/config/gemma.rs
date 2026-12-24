@@ -1,7 +1,8 @@
 //! The gemma family's reader: sliding windows, per-kind heads and diffusion-gemma's keys.
 
 use super::dimensions::{
-    kv_heads_dimension, model_number, positive_model_dimension, read_kv_heads_key, KvHeadsKey,
+    kv_heads_dimension, loop_count, model_number, positive_model_dimension, read_kv_heads_key,
+    KvHeadsKey,
 };
 use super::rope::rope_dimension_count;
 use super::ArchCtx;
@@ -194,7 +195,7 @@ impl ArchCtx<'_> {
             eb_confidence_threshold,
         ) = if diffusion_gemma {
             (
-                model_number(
+                loop_count(
                     "diffusion.eb_max_steps",
                     meta_u64(g, "diffusion.eb_max_steps")?.unwrap_or(48),
                 )?,

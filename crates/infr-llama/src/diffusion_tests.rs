@@ -18,8 +18,7 @@ fn adjacent_seeds_give_distinct_streams() {
 
 #[test]
 fn entropy_order_is_ascending_and_nan_safe() {
-    // A NaN row must NOT panic (the old `partial_cmp(..).unwrap()` did) — total_cmp gives a
-    // total order and sorts NaN to the end.
+    // A NaN row must NOT panic: total_cmp gives a total order and sorts NaN to the end.
     let entropy = [0.5f32, f32::NAN, 0.1, 0.3];
     let order = entropy_order(&entropy);
     // The three finite values come out ascending; the NaN is last.
@@ -74,9 +73,9 @@ fn accept_bound_with_nan_does_not_panic() {
     assert!(!accepted[1]);
 }
 
-/// `n_predict` bounds the tokens RETURNED, so a one-token request cannot come back with a
-/// whole canvas. The loop that uses this cannot be tested without a real DiffusionGemma GGUF
-/// (`denoise_block` takes a `&SeamModel`), which is why the arithmetic is its own function.
+/// `n_predict` bounds the tokens RETURNED, so a one-token request cannot come back with a whole
+/// canvas. The loop's use of it is tested with a mock session, in
+/// `diffusion_generate_classifies_natural_stop_and_ctx_full_accurately`.
 #[test]
 fn budget_take_caps_a_block_at_the_remaining_budget() {
     // The reported case: a 128-token canvas against `max_tokens: 1`.
@@ -519,6 +518,8 @@ fn diffusion_generate_classifies_natural_stop_and_ctx_full_accurately() {
     assert!(res.stats.natural_stop);
 
     // 3. Budget cuts mid-block BEFORE EOS (take < cut) -> natural_stop == false.
+    let mut streamed = Vec::new();
+    let mut on_block = |toks: &[u32]| streamed.extend_from_slice(toks);
     let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 0, 4]]);
     let res = super::diffusion_generate(
         &mut sess,
@@ -532,11 +533,16 @@ fn diffusion_generate_classifies_natural_stop_and_ctx_full_accurately() {
         42,
         64,
         None,
-        None,
+        Some(&mut on_block),
         None,
     )
     .unwrap();
     assert_eq!(res.tokens, vec![1]);
+    assert_eq!(
+        streamed,
+        vec![1],
+        "the streamed block is cut at the budget too"
+    );
     assert!(!res.stats.natural_stop);
 
     // 4. Full canvas hits n_predict without EOS -> natural_stop == false.

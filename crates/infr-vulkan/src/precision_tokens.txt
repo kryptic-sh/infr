@@ -2944,10 +2944,13 @@ quant_kv_q5_1_f16
   1 type uint16_t
   1 type uint8_t
 
+gelu_mul_fused_q8
 quant_q8
 quant_q8_gather
 rmsnorm_q8
 rmsnorm_wide_q8
+silu_mul_fused_q8
+silu_mul_q8
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u

@@ -147,14 +147,16 @@ pub(in crate::adapter) fn linear(
             rec,
             dt,
             w,
+            x: *x,
             xb,
             rr,
             yf,
             m,
             in_f,
             out_f,
+            memo_prev,
         };
-        return fused_add_gemv(cx, pool);
+        return fused_add_gemv(cx, pool, mmv_memo);
     }
     // Float weights take their own dispatch, shared with the streamed arm above. None of
     // the native-only tiers below has a float build (`float_weights_skip_native_tiers`).
@@ -187,29 +189,37 @@ struct FusedAddGemv<'a, 'r> {
     rec: &'a Recorder<'r>,
     dt: infr_core::DType,
     w: &'a dyn Buffer,
+    x: TensorId,
     xb: &'a dyn Buffer,
     rr: &'a dyn Buffer,
     yf: &'a dyn Buffer,
     m: usize,
     in_f: usize,
     out_f: usize,
+    memo_prev: Option<(TensorId, usize, usize, &'static str)>,
 }
 
 /// The GEMV of a fused Linear+Add: the kernel that adds the residual in place, by weight format
 /// and tuning.
-fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()> {
+fn fused_add_gemv(
+    cx: FusedAddGemv<'_, '_>,
+    pool: &mut ScratchPool,
+    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+) -> Result<()> {
     let FusedAddGemv {
         be_,
         graph,
         rec,
         dt,
         w,
+        x,
         xb,
         rr,
         yf,
         m,
         in_f,
         out_f,
+        memo_prev,
     } = cx;
     if native_dense_supported(dt) {
         match kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
@@ -218,7 +228,9 @@ fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()
                 return Ok(());
             }
             Some((KqFma::Decode, crate::kernels::KqWarpAct::ExpInt8)) => {
-                let q8 = quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
+                let reuse = memo_prev == Some((x, 1, in_f, "mmv"));
+                let q8 = quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, reuse)?;
+                *mmv_memo = Some((x, 1, in_f, "mmv"));
                 rec.linear_exp_kq_warp_i8(
                     dt,
                     w,
@@ -239,8 +251,10 @@ fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()
             return Ok(());
         }
         if let Some(Q2Warp::Decode(mode)) = q2_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
+            let reuse = memo_prev == Some((x, 1, in_f, "mmv"));
             let Q8Act { qa, dact, .. } =
-                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
+                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, reuse)?;
+            *mmv_memo = Some((x, 1, in_f, "mmv"));
             let arena_addr = w.device_addr().expect(
                 "resident-BDA weight: linear_mmv_q2_warp_mode_at requires a u64 BDA \
                      device address",
@@ -288,8 +302,10 @@ fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()
                 rec.linear_mmv_mrow_fuseq(dt, w, 0, xb, Some(rr), yf, 1, in_f, out_f);
                 return Ok(());
             }
+            let reuse = memo_prev == Some((x, 1, in_f, "mmv"));
             let Q8Act { qa, dact, sact } =
-                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
+                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, reuse)?;
+            *mmv_memo = Some((x, 1, in_f, "mmv"));
             // Decode (m=1) dispatches the SAME kernel/reduction as the m>=3 verify
             // tier (`linear_mmv_mrow`, rows=1) — see `mmv_mw_choice`'s doc. This is
             // the fix for the mmv_mw/mrow reassociation gap (README footnote 3):
@@ -310,12 +326,14 @@ fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()
         } else if mmv_decode_enabled(&be_.cfg().kernels.vulkan)
             && be_.tuning().mmv_decode_enabled
             && be_.caps().i8_dot
-            && in_f % 32 == 0
+            && in_f.is_multiple_of(32)
             && in_f * out_f >= MMV_MIN_ELEMS
             && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
         {
+            let reuse = memo_prev == Some((x, 1, in_f, "mmv"));
             let Q8Act { qa, dact, sact } =
-                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
+                quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, reuse)?;
+            *mmv_memo = Some((x, 1, in_f, "mmv"));
             rec.linear_add_mmv(
                 dt,
                 w,

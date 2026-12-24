@@ -499,10 +499,11 @@ fn mrow_route(
     Ok(false)
 }
 
-/// Whether a non-fused `Op::Linear` at decode (`m == 1`) with weight dtype `dt` consumes the
-/// `Q8_TAGS_DECODE` (`"mmv"`) int8 activation memo (`mmv_memo`). Shared with `lower::norm_rope`
-/// so `rmsnorm_q8` fuses only when the immediately-following `Linear` will reuse the quantized
-/// activations instead of running a float/F16/EXL3/fused-quant path.
+/// Whether an `Op::Linear` at decode (`m == 1`) with weight dtype `dt` (resident or fused-add
+/// when `is_fused_add` is true) consumes the `Q8_TAGS_DECODE` (`"mmv"`) int8 activation memo
+/// (`mmv_memo`). Shared with `lower::norm_rope` and `lower::gated_act` so fused Q8 producers run
+/// only when the immediately-following `Linear` will reuse the quantized activations instead of
+/// running a float/F16/EXL3/fused-quant path.
 pub(in crate::adapter) fn decode_linear_uses_q8_memo(
     be_: &VulkanBackend,
     graph: &Graph,
@@ -510,7 +511,11 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo(
     in_f: usize,
     out_f: usize,
     w_off: usize,
+    is_fused_add: bool,
 ) -> bool {
+    if is_fused_add && w_off != 0 {
+        return false;
+    }
     if dt == infr_core::DType::Exl3
         || matches!(dt, infr_core::DType::F16 | infr_core::DType::F32)
         || !native_dense_supported(dt)
@@ -529,7 +534,8 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo(
     ) {
         return true;
     }
-    let mw = !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
+    let mw = (is_fused_add
+        || !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan))
         && !moe_decode_float(be_, graph)
         && mmv_mw_choice(
             be_.caps(),
@@ -538,20 +544,26 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo(
             dt,
             in_f,
             out_f,
-            false,
+            is_fused_add,
         );
-    if !mw {
-        return false;
+    if mw {
+        return !(be_.tuning().mmv_mw_fuse_quant
+            && crate::recorder::mmv_mrow_fuseq_variant(
+                &be_.cfg().kernels.vulkan,
+                dt,
+                in_f,
+                is_fused_add,
+                crate::recorder::MmvO4::of(be_.tuning()),
+            )
+            .is_some());
     }
-    !(be_.tuning().mmv_mw_fuse_quant
-        && crate::recorder::mmv_mrow_fuseq_variant(
-            &be_.cfg().kernels.vulkan,
-            dt,
-            in_f,
-            false,
-            crate::recorder::MmvO4::of(be_.tuning()),
-        )
-        .is_some())
+    is_fused_add
+        && mmv_decode_enabled(&be_.cfg().kernels.vulkan)
+        && be_.tuning().mmv_decode_enabled
+        && be_.caps().i8_dot
+        && in_f.is_multiple_of(32)
+        && in_f * out_f >= MMV_MIN_ELEMS
+        && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
 }
 
 /// The GEMV of a `Linear` no other route took: the int8 decode tiers of one row, else the

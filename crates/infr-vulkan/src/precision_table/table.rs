@@ -1296,6 +1296,22 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Exact("gelu_mul_fused_q8"),
+            Stem::Exact("silu_mul_fused_q8"),
+            Stem::Exact("silu_mul_q8"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused decode SwiGLU/GeGLU + Q8 quantizers are held bit-for-bit to silu_mul*/gelu_mul_fused + quant_q8 by their own GPU parity test (silu_mul_q8_parity)",
+        ),
+    },
+    Row {
+        stems: &[
             Stem::Exact("gelu_mul"),
             Stem::Exact("gelu_mul_fused"),
             Stem::Exact("mul_sigmoid"),

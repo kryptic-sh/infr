@@ -1133,6 +1133,8 @@ const NARROW: &[(&str, Narrow)] = &[
         "rope",
         Narrow::Methods(&["rope_f16", "rope_f16_at", "rope_f16_dyn", "rope_f16_dyn_at"]),
     ),
+    ("silu_mul", Narrow::Methods(&["silu_mul_q8"])),
+    ("silu_mul_fused", Narrow::Methods(&["gated_mul_fused_q8"])),
     (
         "store_f16",
         Narrow::Methods(&[

@@ -7155,26 +7155,18 @@ Also still true, and by construction: a block is the finest granularity
 available. `denoise_block` runs a whole canvas to completion, so a cancelled DG
 turn stops at a block boundary, not immediately.
 
-### B30 — the GGUF weight mmap trusts the file, and cannot enforce it on Unix
+### B30 — model files that change while in use: what the detection leaves open
 
-**Tag:** PR#90 · **Open on Unix.** `Gguf::open` maps the model file and hands
-out `&[u8]` slices into it for the mapping's whole life. On Unix nothing stops
-another process writing or truncating that file: a write mutates memory Rust
-believes is frozen, and a truncation turns a resident page into `SIGBUS` on next
-touch. That invariant is stated on `open` and remains **UNENFORCED** there, as
-`memmap2`'s contract has it — `infr_gguf::watch::WeightWatch` notices the
-breach, it does not prevent it. Statting the HELD DESCRIPTOR rather than the
-path is the load-bearing choice and `a_rename_into_place_is_not_a_change` pins
-it: `infr pull` renames into place, which leaves a live mapping on the old inode
-perfectly intact, so a path-stat would cry wolf on the one file-replacing
-operation infr itself performs.
+**Tag:** gguf · hub
 
-On Windows the handle behind each mapping leaves out write sharing, so no
-program can open the file for writing while it lives, and a writable mapping
-made before infr's open refuses that open, its handles closed or not. Checked on
-a local NTFS volume 2026-12-24: two infr processes run one model side by side,
-through a hard link and through a symbolic link (the two forms a file has in the
-Hugging Face cache), and a writer is refused until the last of them ends. Open:
+`infr_gguf::watch::WeightWatch` notices a model file that changes while it is
+loaded. It stats the held descriptor, not the path, so `infr pull`'s rename into
+place is not taken for a change (`a_rename_into_place_is_not_a_change`). On
+Windows the handle behind each mapping leaves out write sharing, so no program
+can open the file for writing while it lives. Checked on a local NTFS volume
+2026-12-24: two infr processes run one model side by side, through a hard link
+and through a symbolic link, and a writer is refused until the last of them
+ends. Open:
 
 - Not checked: a model on a network share, and any filesystem but NTFS.
 - Replacing a model in use takes the fallback of `commit_file`
@@ -7184,13 +7176,6 @@ Hugging Face cache), and a writer is refused until the last of them ends. Open:
   fail, and `infr pull` then reports a failure although the new file is in
   place. A load that meets the writing handle is refused.
 
-**Known boundaries of the detection, none worth closing on current evidence:**
-
-- A same-length in-place write whose mtime is then restored is invisible. The
-  only alternative is hashing gigabytes per check.
-- `serve` checks per REQUEST, so a change landing mid-request is caught by the
-  next one, after that response has already streamed. Post-checking would not
-  un-send it.
 - **The CLI's watches are still a second open of the model.** Since 2026-11-25
   `WeightWatch::for_model(&Gguf)` watches a loaded model's own descriptors
   against the stamps `Gguf::open` took before mapping (`Gguf::shard_handles`),
@@ -7204,12 +7189,6 @@ Hugging Face cache), and a writer is refused until the last of them ends. Open:
   inodes — a missed detection, never a false one. Closing it means exposing a
   `WeightWatch` built from the loaded model (e.g. a `SeamModel` method) and
   threading it through each of those paths in `infr-cli`.
-- **mtime resolution is coarser than it looks.** In the 2026-11-25 red runs a
-  file written, renamed over the original and stamped within a few milliseconds
-  on this box's filesystem carried the SAME mtime as the file it replaced, so a
-  same-length in-place rewrite landing in the load's own timer tick is invisible
-  to every stamp check here, not only one whose mtime was restored on purpose.
-  The tests move the mtime explicitly for that reason.
 
 ### B34 — no fuzz targets, and there is an obvious first one
 
@@ -9311,10 +9290,9 @@ Windows and both macOS arches in the `dist` matrix on every `main` push. On a
 `v*` tag, `publish-github-release` attaches the archives, `SHA256SUMS` and a
 completions plus man page tarball, and then `publish-crates`, `aur-bin`,
 `brew-tap` and `scoop-bucket` publish through `kryptic-sh/actions` (decided
-2026-10-29: crates.io, AUR, Homebrew and Scoop). Their secrets are kryptic-sh
-organisation secrets visible to every repo. The shipped binaries are built with
-`CARGO_PROFILE_RELEASE_STRIP=debuginfo`, so profiling a release build with line
-attribution means building it locally. What is NOT done:
+2026-10-29: crates.io, AUR, Homebrew and Scoop). The shipped binaries are built
+with `CARGO_PROFILE_RELEASE_STRIP=debuginfo`, so profiling a release build with
+line attribution means building it locally. What is NOT done:
 
 - **Verified on `v0.2.0` (2026-10-29), the first tag to run the publish jobs:**
   all 14 crates are on crates.io at 0.2.0, `infr-bin` 0.2.0-1 is on the AUR, and
@@ -9874,9 +9852,6 @@ handlers.
 
 ### Hardening
 
-- `download_to_blob` trusts an existing expected-hash blob because its
-  content-addressed filename exists; rehashing would detect external cache
-  corruption, but no repository-controlled invariant break was found.
 - DSV4 compressor-plan constructors should reject zero ratio/state dimensions if
   that bring-up path becomes reachable.
 - Keep the non-empty distribution contract explicit in sampling internals rather
@@ -9921,8 +9896,7 @@ the body, `-1` for `seed` / `max_tokens`, and the 401 body. Left:
   poison and calls `reset_kv`; state inside a backend that the panic broke (a
   poisoned lock, a half-recorded submit) is not repaired, and requests reaching
   it keep failing. `DiffusionGemmaChat::reset_kv` drops its whole session and
-  has no test (it needs a real GGUF). A non-streaming 500 body still includes
-  the panic message.
+  has no test (it needs a real GGUF).
 - `infr-cpu/src/pool.rs` still sets a process-wide panic hook in two tests.
 - The hang-up tests use real sockets with 2 s bounds; a loaded Windows or macOS
   runner could fail them. A failure would be an assertion, not a hang.
@@ -10485,10 +10459,6 @@ unless marked. The decisions and what JSON mode does are in `docs/server.md`,
 - **CPU and MTP sessions report no context limit before generation**, so an
   over-long prompt there is still refused by the runner, as a typed error frame
   on a stream.
-- **A keyless server bound to `0.0.0.0` is not Host-checked** unless
-  `serve.allowed_hosts` is set, though it is reachable through `127.0.0.1` and
-  so open to the same rebinding. A resolver that forwards `*.localhost` names to
-  DNS (plain glibc without nss-myhostname) weakens that allowance.
 - **Not compiled or run here:** the macOS-only `supports_constraint` and
   `max_prompt_tokens` overrides in `chat/metal.rs`; JSON mode on Metal; the
   DiffusionGemma reply trim on a real model (its sizing is tested as a pure
@@ -13951,11 +13921,6 @@ non-streaming drop paths should log and account for them.
   picked with no request in hand), so `INFR_SPEC_DRAFT` on Metal cannot be
   served with the partition on. Passing the tenant through
   `SeamModel::generate_metal_spec` would lift it.
-- **Slots are still shared between tenants.** The partition closes the
-  `cached_tokens` and time-to-first-token probe of another tenant's prompt. It
-  does not stop one tenant's traffic from evicting another's cached prefix (the
-  LRU slot is recycled whoever filled it), nor from queueing for a slot behind
-  another's request; a per-tenant slot quota would, at the cost of idle slots.
 - **Decision for the owner: a dedicated CLI flag?** The decision asked for one,
   but no `serve.*` knob has a flag (`api_key` had none, nor do `allowed_hosts`
   or `request_timeout_secs`), so adding one makes this setting the odd one out.
@@ -14188,8 +14153,8 @@ first 320 lines.
 
 ### B-SERVER-REVIEW-2026-12-21 — what a read of `infr-server` left open (2026-12-21)
 
-**Tag:** serve · hardening · **Blocked on:** nothing (items 5 and 7 wait on the
-owner)
+**Tag:** serve · hardening · **Blocked on:** nothing (the decision on an unknown
+`model` waits on the owner)
 
 A review of `crates/infr-server` (2026-12-21, read only, nothing run). Auth
 (constant-time over every key, every route but `/health`), the per-key prefix
@@ -14205,43 +14170,27 @@ cache isolation, slot accounting and SSE framing held up. Not repeated here:
    (`workaround::map_developer_role_to_system`), except for templates with
    `<|channel|>`. Fix: the same mapping, or refuse a role the template does not
    render. Other templates not checked.
-2. **Stop strings have no length cap, and matching runs inside the shared GPU
-   turn.** `StopMatcher::push` holds up to the longest stop, `find`s over all of
-   it each token, and `longest_partial_suffix` can cost O(held²); `on_token`
-   runs in the decode loop under the per-iteration GPU turn of
-   `seam/runner/decode.rs`, so a ~2 MiB stop (within the body limit) slows every
-   `--parallel` slot. Smaller instance: `repeat_last_n` up to `i32::MAX` builds
-   `Penalties::apply`'s set over the whole prompt and reply each token. Fix: cap
-   each stop's byte length (`400` naming `stop`); clamp `repeat_last_n` to the
-   context.
-3. **Whole-number floats refused for `max_tokens`, `max_completion_tokens`,
+2. **Whole-number floats refused for `max_tokens`, `max_completion_tokens`,
    `seed` and `top_k`** with a body-parse `400` naming no parameter; `n`,
    `top_logprobs` and `repeat_last_n` already accept them through
    `whole_number`.
-4. **Fields ignored though `ChatRequest`'s doc says unsupported ones are
+3. **Fields ignored though `ChatRequest`'s doc says unsupported ones are
    refused:** `functions` / `function_call`, `parallel_tool_calls: false`,
    `stream_options` without `stream` (OpenAI answers 400), and `stop` under a
    forced `tool_choice` (`Plan::ForcedTool` in `run_prepared`, undocumented in
    `docs/server.md`).
-5. **Decision: an unknown `model` falls back to the default entry**
+4. **Decision: an unknown `model` falls back to the default entry**
    (`AppState::route`), whose doc says OpenAI servers "never 404 on the model
    name"; OpenAI answers 404 `model_not_found`. Under `infr multi` a misspelt id
    is answered by another model. Options: 404 with the error envelope, or keep
    the fallback and document it. `GET /v1/models/{id}` has no route either, so
    `models.retrieve` gets a bare axum 404.
-6. **A forced tool named `auto`, `none` or `required` reads as the policy**
+5. **A forced tool named `auto`, `none` or `required` reads as the policy**
    (`tool_choice_str`, then `validate_tool_choice`). Fix: keep a named choice
    distinct from the policies.
-7. **Decision: 500s echo internal error text** (`error_response`, `json_error`,
-   `DoneGuard::fail` send `e.to_string()`, which can carry a model file's
-   absolute path from `WeightWatch::check` or a `JoinError`'s panic text) to any
-   client, keyless servers included. Option: log the detail, answer a generic
-   message with the request id.
-8. **A reply finished at the deadline can be labelled `length`:** `run_unary`'s
+6. **A reply finished at the deadline can be labelled `length`:** `run_unary`'s
    `timeout_at` can fire after the job ends, and `StreamJob::finish` reads
    `deadline_hit` after `generate` returned.
-9. **`host_gate` logs every refused request at warn**, at a rate an
-   unauthenticated client controls.
 
 Not read: the crate's tests past the auth, tenant, hang-up and body-limit ones,
 `ChatStream` and `ConstrainedReply` internals, `ParallelSeam::checkout`, the

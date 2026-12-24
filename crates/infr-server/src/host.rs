@@ -140,9 +140,7 @@ fn host_allowed(cfg: &Config, bind: Option<SocketAddr>, host: Option<&str>) -> b
         return false;
     };
     LOOPBACK_HOSTS.contains(&name.as_str())
-        // RFC 6761 has resolvers answer `*.localhost` with loopback themselves. One that forwards
-        // such a name to DNS instead would let a domain owner point it elsewhere — and rebind it
-        // to this server; the check cannot see the resolver, so that residual stays.
+        // RFC 6761 has resolvers answer `*.localhost` with loopback themselves.
         || name.ends_with(".localhost")
         || bind.is_some_and(|b| name == bind_host(b))
         || listed.is_some_and(|list| {

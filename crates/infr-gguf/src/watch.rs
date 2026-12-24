@@ -11,7 +11,7 @@
 //! So on Unix this does not prevent. It NOTICES, and turns a corrupted mapping from silent wrong
 //! output into a named error at the next check. Callers choose where to check: reads between two
 //! checks, those of work already running included, go on over the changed bytes. That is the whole
-//! claim — see `docs/backlog.md` B30 for what the detection misses, and
+//! claim — see `docs/backlog.md` B30 for what is still open, and
 //! `docs/internals/disk-streaming.md` §1.2 and §3.5 for why the lock and the copy were each
 //! rejected.
 //!

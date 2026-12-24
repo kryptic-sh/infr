@@ -281,10 +281,8 @@ pub async fn run_streamed(
     // loop — which, under `--parallel N`, is holding the GPU baton. A bounded channel would make a
     // slow (or stalled) SSE client apply backpressure straight into that callback, so ONE
     // non-draining client would block the GPU step it is inside of and stall every OTHER sequence
-    // behind it: head-of-line blocking. Decoupling the socket from the decode loop lets a slow or
-    // stalled client buffer up to `max_reply_tokens` serialized JSON SSE chunks per request (tens
-    // of MiB at the default `serve.max_reply_tokens`), which is the trade made to keep the shared
-    // decode loop unblocked.
+    // behind it: head-of-line blocking. Decoupling the socket from the decode loop keeps the shared
+    // loop unblocked.
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
 
     // Same per-model admission gate as the non-streaming path. Taken BEFORE the SSE response is

@@ -80,8 +80,8 @@ impl Object for PyContainer {
         self.inner.is_true()
     }
 
-    /// Python's `repr`; past [`crate::tojson::NESTING_MAX`] (where [`py_str`] refuses), the native
-    /// rendering, since a `Display` that fails would abort the render with a panic.
+    /// Python's `repr`; for a value [`py_str`] refuses, the native rendering, since a `Display` that
+    /// fails would abort the render with a panic.
     fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let me = Value::from_dyn_object(self.inner.clone());
         match py_str(&me) {

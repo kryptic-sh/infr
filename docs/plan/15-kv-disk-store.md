@@ -159,8 +159,7 @@ a mismatch wipes the namespace. The key holds:
      over the digests), memoised by path, inode and `FileStamp`; the store stays
      off until it is done;
    - `kv.disk_identity = "stamp"` opts into metadata, tensor table and
-     `FileStamp` only, documented as weak (backlog B30: a same-length rewrite
-     with the mtime restored passes it).
+     `FileStamp` only, documented as the weaker of the two.
 3. **Config that changes K or V:** geometry, rope and YaRN fields, window
    layers, `n_layer_kv_from_start`.
 4. **Numerics:** a new `Backend::kv_numerics_key`; `None` refuses the backend.

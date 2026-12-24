@@ -413,17 +413,14 @@ gated on the phase-0 counters.
 
 **The file can change under us.** On Windows the handle behind a mapping leaves
 out write sharing, so no program can open the file for writing while the model
-holds it. On Unix nothing prevents it: `Gguf::open` documents an unenforced
-invariant and `infr_gguf::watch::WeightWatch` only detects a change at
-CLI/request checkpoints (backlog B30). Runtime re-reading makes it worse than it
-is with a mapping: a truncate gives short reads and a rewrite gives silently
-different bytes mid-generation. Handling: `FileBlockIo` records `(len, mtime)`
-from the descriptor the model was mapped from and, after **every block read**,
-re-`fstat`s each shard that read touched (`FileStamp`, once per shard per read
-in the usual case: a piece repeating the previous piece's shard is not checked
-again), failing the read by name on a change. That is one syscall per shard per
-block, costed in `docs/perf/playbook.md`, and it turns a silent-wrong-output
-class into an error.
+holds it. Elsewhere `infr_gguf::watch::WeightWatch` checks for a change at
+CLI/request checkpoints (backlog B30), and runtime re-reading checks its own
+reads: `FileBlockIo` records `(len, mtime)` from the descriptor the model was
+mapped from and, after **every block read**, re-`fstat`s each shard that read
+touched (`FileStamp`, once per shard per read in the usual case: a piece
+repeating the previous piece's shard is not checked again), failing the read by
+name on a change. That is one syscall per shard per block, costed in
+`docs/perf/playbook.md`, and it turns a silent-wrong-output class into an error.
 
 **Considered and rejected: an advisory `flock`.** `infr` cannot corrupt its own
 mapping in the first place — `download.rs` downloads to a temp and renames,

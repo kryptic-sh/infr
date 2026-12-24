@@ -27,12 +27,12 @@ pub fn gen_fingerprint(out: &Path, builds: &[Build]) {
 }
 
 /// Write `built_stems.rs`.
-pub fn gen_built_stems(out: &Path, builds: &[Build]) {
+pub fn gen_built_stems(out: &Path, builds: &[(&'static str, Build)]) {
     // Every output stem this build was asked to write, for the kernel-to-precision table's
     // coverage test (`precision_table/precision_table_tests.rs`, test-only). Read from `builds`,
     // not from a scan of OUT_DIR, which this script never clears: a removed kernel's stale `.spv`
     // would stay in it.
-    let mut stems: Vec<&str> = builds.iter().map(|(_, dst, _)| dst.as_str()).collect();
+    let mut stems: Vec<&str> = builds.iter().map(|(_, (_, dst, _))| dst.as_str()).collect();
     stems.sort_unstable();
     stems.dedup();
     let mut list = String::from("pub const BUILT_STEMS: &[&str] = &[\n");
@@ -42,15 +42,22 @@ pub fn gen_built_stems(out: &Path, builds: &[Build]) {
     list += "];\n";
     // Each stem with the arguments it is compiled with, for the shader scan of the same test
     // module.
-    let mut sources: Vec<&(String, String, Vec<String>)> = builds.iter().collect();
-    sources.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut sources: Vec<&(&'static str, Build)> = builds.iter().collect();
+    sources.sort_by(|a, b| (a.1).1.cmp(&(b.1).1));
     list += "pub const BUILT_ARGS: &[(&str, &[&str])] = &[\n";
-    for (src, dst, defines) in sources {
+    for (_, (src, dst, defines)) in &sources {
         let args: Vec<String> = glslc_args(out, src, defines)
             .into_iter()
             .map(|a| a.into_string().expect("a glslc argument is not UTF-8"))
             .collect();
         let _ = writeln!(list, "    ({dst:?}, &{args:?}),");
+    }
+    list += "];\n";
+    // Each stem with its shader build family (the module under `build/shaders/` that defines it),
+    // for the per-family precision-token snapshots (`src/precision_tokens/<family>.snap`).
+    list += "pub const BUILT_FAMILIES: &[(&str, &str)] = &[\n";
+    for (family, (_, dst, _)) in &sources {
+        let _ = writeln!(list, "    ({dst:?}, {family:?}),");
     }
     list += "];\n";
     std::fs::write(out.join("built_stems.rs"), list).expect("write built_stems.rs");
@@ -182,7 +189,7 @@ const QK_NORM_ROPE_MAX_HD: usize = 512;
 pub fn gen_shared_limits(out: &Path) {
     // The last column: whether the shader spells the limit as a `uint` literal. A macro expands to
     // exactly what its shader spelled, which the stored precision tokens
-    // (src/precision_tokens.txt) include.
+    // (src/precision_tokens/*.snap) include.
     let limits = [
         ("GEMV_MROW_ROWS", GEMV_MROW_ROWS, "u"),
         ("MMV_MROW_M4_ROWS", MMV_MROW_M4_ROWS, ""),

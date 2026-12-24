@@ -1,0 +1,813 @@
+attention
+attn_combine
+attn_combine_live
+attn_flash_combine
+attn_live
+attn_pv_reduce
+
+attn_combine_live_q8
+attn_combine_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor int8_t
+  5 qual precise
+  2 type float16_t
+  1 type int8_t
+
+attn_decode
+attn_decode_dynac
+attn_decode_g2
+attn_decode_g2_dynac
+attn_decode_g4
+attn_decode_g4_dynac
+attn_decode_hd256
+attn_decode_hd256_dynac
+attn_decode_hd256_swa
+attn_decode_hd256_swa_dynac
+attn_decode_hd512
+attn_decode_hd512_dynac
+attn_decode_hd512_swa
+attn_decode_hd512_swa_dynac
+attn_decode_swa
+attn_decode_swa_dynac
+attn_dsplit_w1
+attn_dsplit_w16
+attn_dsplit_w16_wg128
+attn_dsplit_w1_wg128
+attn_dsplit_w2
+attn_dsplit_w2_wg128
+attn_dsplit_w32
+attn_dsplit_w32_wg128
+attn_dsplit_w4
+attn_dsplit_w4_wg128
+attn_dsplit_w8
+attn_dsplit_w8_wg128
+attn_partial_bda
+attn_partial_bda_rx
+attn_partial_dyn_bda
+attn_partial_dyn_nohd_bda
+attn_partial_dynac_bda
+attn_partial_dynac_nohd_bda
+attn_partial_nohd_bda
+attn_partial_nohd_bda_rx
+  4 call unpackHalf2x16
+  1 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
+attn_flash
+attn_flash_partial
+  1 const BM=64
+  1 const BN=64u
+  3 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  5 type float16_t
+
+attn_flash_bm32
+attn_flash_partial_bm32
+  1 const BM=32
+  1 const BN=64u
+  3 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  5 type float16_t
+
+attn_flash_cm2
+  1 const BC=64u
+  1 const BR=64u
+  1 const HD=128u
+  14 coopmat float
+  5 coopmat float16_t
+  3 type float16_t
+
+attn_flash_own
+attn_flash_own_fold
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  4 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_bm16
+attn_flash_own_fold_bm16
+  1 const BM=16
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=16
+  1 const WARPS_N=2u
+  4 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_bm16_fa
+attn_flash_own_fold_bm16_fa
+  1 const BM=16
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=16
+  1 const WARPS_N=2u
+  8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_bm32
+attn_flash_own_fold_bm32
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  4 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_bm32_fa
+attn_flash_own_fold_bm32_fa
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_fa
+attn_flash_own_fold_fa
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_partial_bda
+  1 const BM=64
+  1 const BN=64u
+  3 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  6 type float16_t
+
+attn_flash_partial_bm32_bda
+  1 const BM=32
+  1 const BN=64u
+  3 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  6 type float16_t
+
+attn_flash_partial_deq_q4_0
+attn_flash_partial_deq_q4_1
+attn_flash_partial_deq_q5_0
+attn_flash_partial_deq_q5_1
+  1 call unpackHalf2x16
+  1 const BM=64
+  1 const BN=64u
+  3 coopmat float
+  4 coopmat float16_t
+  5 ctor float16_t
+  3 type float16_t
+
+attn_flash_partial_deq_q4_0_bm32
+attn_flash_partial_deq_q4_1_bm32
+attn_flash_partial_deq_q5_0_bm32
+attn_flash_partial_deq_q5_1_bm32
+  1 call unpackHalf2x16
+  1 const BM=32
+  1 const BN=64u
+  3 coopmat float
+  4 coopmat float16_t
+  5 ctor float16_t
+  3 type float16_t
+
+attn_flash_partial_stage
+  1 const BM=64
+  1 const BN=64u
+  3 coopmat float
+  4 coopmat float16_t
+  3 ctor float16_t
+  5 type float16_t
+
+attn_flash_partial_stage_bm32
+  1 const BM=32
+  1 const BN=64u
+  3 coopmat float
+  4 coopmat float16_t
+  3 ctor float16_t
+  5 type float16_t
+
+attn_flash_reg
+  1 const BC=64u
+  1 const BR=128
+  1 const DPT=16u
+  1 const HD=128u
+  1 const WARPS_M=128
+  6 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_reg_bda
+  1 const BC=64u
+  1 const BR=128
+  1 const DPT=16u
+  1 const HD=128u
+  1 const WARPS_M=128
+  6 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  6 type float16_t
+
+attn_flash_reg_br64
+  1 const BC=64u
+  1 const BR=64
+  1 const DPT=16u
+  1 const HD=128u
+  1 const WARPS_M=64
+  6 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_reg_br64_bda
+  1 const BC=64u
+  1 const BR=64
+  1 const DPT=16u
+  1 const HD=128u
+  1 const WARPS_M=64
+  6 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  6 type float16_t
+
+attn_flash_sg
+  1 const BM=4
+  1 const BN=64u
+  1 const HD=128u
+  1 const SLAB=1024u
+  1 const VT_OFF=512u
+  5 coopmat float
+  6 coopmat float16_t
+  2 ctor f16vec2
+  1 ctor float16_t
+  1 qual precise
+  4 type float16_t
+
+attn_flash_sg_fa
+  1 const BM=4
+  1 const BN=64u
+  1 const HD=128u
+  1 const SLAB=1024u
+  1 const VT_OFF=512u
+  9 coopmat float
+  6 coopmat float16_t
+  2 ctor f16vec2
+  1 ctor float16_t
+  1 qual precise
+  4 type float16_t
+
+attn_flash_warp
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  3 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_warp_bda
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  3 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  6 type float16_t
+
+attn_flash_warp_bda_fa
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  7 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  6 type float16_t
+
+attn_flash_warp_bm32
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  3 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_warp_bm32_bda
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  3 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  6 type float16_t
+
+attn_flash_warp_bm32_bda_fa
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  7 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  6 type float16_t
+
+attn_flash_warp_bm32_fa
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  7 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_warp_deq_q4_0
+attn_flash_warp_deq_q4_1
+attn_flash_warp_deq_q5_0
+attn_flash_warp_deq_q5_1
+  1 call unpackHalf2x16
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  3 coopmat float
+  4 coopmat float16_t
+  5 ctor float16_t
+  1 qual precise
+  3 type float16_t
+
+attn_flash_warp_deq_q4_0_bm32
+attn_flash_warp_deq_q4_1_bm32
+attn_flash_warp_deq_q5_0_bm32
+attn_flash_warp_deq_q5_1_bm32
+  1 call unpackHalf2x16
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  3 coopmat float
+  4 coopmat float16_t
+  5 ctor float16_t
+  1 qual precise
+  3 type float16_t
+
+attn_flash_warp_fa
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  7 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_ktile_w128
+attn_ktile_w64
+attn_ktile_w64_dw32
+attn_ktile_w64_nopad
+  8 call unpackHalf2x16
+  1 const HDW=64u
+  1 ctor float16_t
+  2 type float16_t
+
+attn_kv
+attn_kv_bias
+attn_kv_dyn
+attn_kv_sinks
+attn_kv_sinks_bias
+  1 const TILE=1024u
+  3 type float16_t
+
+attn_kv_bda
+attn_kv_dyn_bda
+  1 const TILE=1024u
+  1 ctor float16_t
+  3 type float16_t
+
+attn_kv_comp
+attn_kv_comp_bias
+attn_kv_comp_sinks
+attn_kv_comp_sinks_bias
+  1 const TILE=1024u
+  4 type float16_t
+
+attn_kv_dyn_q8
+attn_kv_q8
+  2 call unpackHalf2x16
+  1 const TILE=1024u
+  1 type float16_t
+
+attn_kv_dyn_q8_bda
+attn_kv_q8_bda
+  2 call unpackHalf2x16
+  1 const TILE=1024u
+  1 ctor float16_t
+  3 type float16_t
+
+attn_kv_kq8
+attn_kv_vq8
+  1 call unpackHalf2x16
+  1 const TILE=1024u
+  2 type float16_t
+
+attn_kv_kq8_bda
+attn_kv_vq8_bda
+  1 call unpackHalf2x16
+  1 const TILE=1024u
+  1 ctor float16_t
+  3 type float16_t
+
+attn_nc_fa_hd128
+attn_nc_fa_hd128_g2
+attn_nc_fa_hd128_g4
+attn_nc_fa_hd128_pvfull
+attn_nc_fa_hd128_pvfull_g2
+attn_nc_fa_hd128_pvfull_g4
+  2 call unpackHalf2x16
+  1 const BN=64u
+  1 const KC=32u
+  1 const NVC=128
+  1 const PV_UNROLL=8u
+  1 const QS_PITCH=128
+  1 const RO=32u
+  1 const RS=32u
+  1 const SM_PASSES=32u
+  1 const THREADS=256u
+  1 const VC=64u
+
+attn_nc_fa_hd128_g2_r64
+attn_nc_fa_hd128_g4_r64
+attn_nc_fa_hd128_pvfull_g2_r64
+attn_nc_fa_hd128_pvfull_g4_r64
+  2 call unpackHalf2x16
+  1 const BN=64u
+  1 const KC=32u
+  1 const NVC=128
+  1 const PV_UNROLL=8u
+  1 const QS_PITCH=128
+  1 const RO=64u
+  1 const RS=64u
+  1 const SM_PASSES=64u
+  1 const THREADS=256u
+  1 const VC=64u
+
+attn_nc_fa_hd256
+attn_nc_fa_hd256_g2
+attn_nc_fa_hd256_g4
+attn_nc_fa_hd256_pvfull
+attn_nc_fa_hd256_pvfull_g2
+attn_nc_fa_hd256_pvfull_g4
+  2 call unpackHalf2x16
+  1 const BN=64u
+  1 const KC=32u
+  1 const NVC=256
+  1 const PV_UNROLL=8u
+  1 const RO=32u
+  1 const RS=32u
+  1 const SM_PASSES=32u
+  1 const THREADS=256u
+  1 const VC=64u
+
+attn_nc_fa_hd256_g2_r64
+attn_nc_fa_hd256_g4_r64
+attn_nc_fa_hd256_pvfull_g2_r64
+attn_nc_fa_hd256_pvfull_g4_r64
+  2 call unpackHalf2x16
+  1 const BN=64u
+  1 const KC=32u
+  1 const NVC=256
+  1 const PV_UNROLL=8u
+  1 const RO=64u
+  1 const RS=64u
+  1 const SM_PASSES=64u
+  1 const THREADS=256u
+  1 const VC=64u
+
+attn_nc_fa_hd512
+attn_nc_fa_hd512_g2
+attn_nc_fa_hd512_g4
+attn_nc_fa_hd512_pvfull
+attn_nc_fa_hd512_pvfull_g2
+attn_nc_fa_hd512_pvfull_g4
+  2 call unpackHalf2x16
+  1 const BN=64u
+  1 const KC=32u
+  1 const NVC=512
+  1 const PV_UNROLL=8u
+  1 const QS_PITCH=512
+  1 const RO=16u
+  1 const RS=16u
+  1 const SM_PASSES=16u
+  1 const THREADS=256u
+  1 const VC=64u
+
+attn_partial
+attn_partial_dyn
+attn_partial_dyn_nohd
+attn_partial_dynac
+attn_partial_dynac_nohd
+attn_partial_nohd
+attn_partial_nohd_rx
+attn_partial_rx
+  3 type f16vec4
+
+attn_partial_dynac_q8
+attn_partial_q8
+  2 call unpackHalf2x16
+  1 type f16vec4
+
+attn_partial_dynac_q8_bda
+attn_partial_q8_bda
+  2 call unpackHalf2x16
+  1 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_kq8
+attn_partial_vq8
+  1 call unpackHalf2x16
+  2 type f16vec4
+
+attn_partial_kq8_bda
+attn_partial_vq8_bda
+  3 call unpackHalf2x16
+  1 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_ml_q4_0_bda
+attn_partial_ml_q4_0_nohd_bda
+attn_partial_ml_q4_1_bda
+attn_partial_ml_q4_1_nohd_bda
+attn_partial_ml_q5_0_bda
+attn_partial_ml_q5_0_nohd_bda
+attn_partial_ml_q5_1_bda
+attn_partial_ml_q5_1_nohd_bda
+  1 call unpackHalf2x16
+  1 ctor f16vec4
+  5 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows
+  1 const NS=1
+  1 const RB=4u
+  1 const SC=512u
+  1 qual precise
+  3 type f16vec4
+
+attn_partial_mrows_c256
+  1 const NS=1
+  1 const RB=4u
+  1 const SC=256u
+  1 qual precise
+  3 type f16vec4
+
+attn_partial_mrows_c256_bda
+  4 call unpackHalf2x16
+  1 const NS=1
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  1 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_bda_sg16
+  4 call unpackHalf2x16
+  1 const HV=2u
+  1 const NS=1
+  1 const NSG=4u
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  1 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g2
+  1 const NS=2
+  1 const RB=4u
+  1 const SC=256u
+  1 qual precise
+  3 type f16vec4
+
+attn_partial_mrows_c256_g2_bda
+  4 call unpackHalf2x16
+  1 const NS=2
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  1 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g2_bda_sg16
+  4 call unpackHalf2x16
+  1 const HV=2u
+  1 const NS=2
+  1 const NSG=4u
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  1 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g2_sg16
+  1 const HV=2u
+  1 const NS=2
+  1 const NSG=4u
+  1 const RB=4u
+  1 const SC=256u
+  1 qual precise
+  3 type f16vec4
+
+attn_partial_mrows_c256_g4
+  1 const NS=4
+  1 const RB=4u
+  1 const SC=256u
+  1 qual precise
+  3 type f16vec4
+
+attn_partial_mrows_c256_g4_bda
+  4 call unpackHalf2x16
+  1 const NS=4
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  1 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g4_bda_sg16
+  4 call unpackHalf2x16
+  1 const HV=2u
+  1 const NS=4
+  1 const NSG=4u
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  1 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g4_sg16
+  1 const HV=2u
+  1 const NS=4
+  1 const NSG=4u
+  1 const RB=4u
+  1 const SC=256u
+  1 qual precise
+  3 type f16vec4
+
+attn_partial_mrows_c256_sg16
+  1 const HV=2u
+  1 const NS=1
+  1 const NSG=4u
+  1 const RB=4u
+  1 const SC=256u
+  1 qual precise
+  3 type f16vec4
+
+attn_pv
+attn_qk
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=64u
+  5 coopmat float
+  4 coopmat float16_t
+  1 ctor float16_t
+  4 type float16_t
+
+attn_pv_warp
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=128u
+  1 const WM=32u
+  1 const WN=32u
+  2 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  4 type float16_t
+
+attn_qk_s16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=64u
+  5 coopmat float
+  12 coopmat float16_t
+  1 ctor float16_t
+  5 type float16_t
+
+attn_qk_warp
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=256u
+  1 const WM=32u
+  1 const WN=64u
+  2 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  4 type float16_t
+
+attn_qk_warp_s16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=256u
+  1 const WM=32u
+  1 const WN=64u
+  2 coopmat float
+  4 coopmat float16_t
+  1 ctor float16_t
+  5 type float16_t
+
+attn_softmax
+attn_softmax_s16
+  1 ctor float16_t
+  1 type float16_t
+
+mla
+mla_bias
+mla_sg
+mla_sg_bias
+  1 call exact_div
+  1 call unpackHalf2x16
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  19 qual precise
+
+mla_ff
+mla_ff_bias
+mla_sg_ff
+mla_sg_ff_bias
+  2 call exact_div
+  1 call unpackHalf2x16
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  19 qual precise
+

@@ -1,0 +1,110 @@
+layernorm
+rmsnorm
+rmsnorm_add
+rmsnorm_gate
+rmsnorm_nw
+rmsnorm_wide
+
+qk_norm_rope
+qk_norm_rope_dyn
+qk_norm_rope_interleaved
+qk_norm_rope_interleaved_dyn
+rope_f16
+rope_f16_dyn
+  1 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  3 ctor float16_t
+  19 qual precise
+  1 type float16_t
+
+qk_norm_rope_bda
+qk_norm_rope_dyn_bda
+qk_norm_rope_interleaved_bda
+qk_norm_rope_interleaved_dyn_bda
+rope_f16_bda
+rope_f16_dyn_bda
+  1 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 ctor float16_t
+  19 qual precise
+  2 type float16_t
+
+qk_norm_rope_dyn_ff
+qk_norm_rope_ff
+rope_f16_dyn_ff
+rope_f16_ff
+  2 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  3 ctor float16_t
+  19 qual precise
+  1 type float16_t
+
+qk_norm_rope_dyn_ff_bda
+qk_norm_rope_ff_bda
+rope_f16_dyn_ff_bda
+rope_f16_ff_bda
+  2 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 ctor float16_t
+  19 qual precise
+  2 type float16_t
+
+rmsnorm_f16
+store_f16_bda
+store_f16_dyn_bda
+  1 ctor float16_t
+  2 type float16_t
+
+rmsnorm_q8
+rmsnorm_wide_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor int8_t
+  5 qual precise
+  2 type float16_t
+  1 type int8_t
+
+rope
+rope_back
+rope_neox
+  1 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  19 qual precise
+
+rope_angle_test
+  2 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  18 qual precise
+
+rope_ff
+rope_ff_back
+rope_ff_neox
+  2 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  19 qual precise
+

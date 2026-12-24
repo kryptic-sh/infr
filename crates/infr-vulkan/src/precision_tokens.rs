@@ -9,11 +9,12 @@
 //! a narrow declaration, cast, `precise`, `exact_div` call or top-level constant changes a count
 //! and fails [`every_stems_precision_tokens_are_the_stored_ones`] with the per-stem difference.
 //!
-//! The stored form is `precision_tokens.txt`, beside this file: a group per distinct token set,
-//! the stems that have it (one per line, sorted) followed by its tokens (indented, one per line,
-//! `count kind name`). A change to one stem's tokens moves that stem into another group, so a
-//! diff of the file shows the stem leaving one group and the group it joins. Regenerate it, after
-//! reading the failure, with `INFR_TEST_TOKENS_UPDATE=1`.
+//! The stored form is `precision_tokens/<family>.snap`, one file per shader build family under
+//! `build/shaders/` (`attn`, `gemm`, `misc`, `mmv`, `moe`, `norm`, `sample`): a group per distinct
+//! token set, the stems that have it (one per line, sorted) followed by its tokens (indented, one
+//! per line, `count kind name`). A change to one stem's tokens moves that stem into another group,
+//! so a diff of its family file shows the stem leaving one group and the group it joins. Regenerate
+//! the snapshots, after reading the failure, with `INFR_TEST_TOKENS_UPDATE=1`.
 //!
 //! Known gaps:
 //! - A `#define` used directly, not through a `const`, is not seen, and nor is a constant declared
@@ -25,15 +26,18 @@
 //! - The order of `fma`, `mix` and `subgroupAdd` operations, which sets how rounding accumulates,
 //!   is not tracked.
 
-use crate::precision_table::BUILT_ARGS;
+use crate::precision_table::{BUILT_ARGS, BUILT_FAMILIES};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// What a stem's source holds, as `(kind, name) -> occurrences`, rendered `kind name`.
 pub type Tokens = BTreeMap<String, usize>;
 
-/// The stored file, relative to the crate.
-const STORED: &str = "src/precision_tokens.txt";
+/// The directory of per-family stored snapshot files, relative to the crate.
+const STORED_DIR: &str = "src/precision_tokens";
+
+/// The shader build families, one `<family>.snap` file each under [`STORED_DIR`].
+const FAMILIES: &[&str] = &["attn", "gemm", "misc", "mmv", "moe", "norm", "sample"];
 
 /// The variable that rewrites the stored file instead of asserting it, when it is `1`.
 const UPDATE: &str = "INFR_TEST_TOKENS_UPDATE";
@@ -255,18 +259,49 @@ fn disagreements(stored: &BTreeMap<String, Tokens>, now: &[(&str, Tokens)]) -> V
     out
 }
 
-fn stored_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(STORED)
+fn stored_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(STORED_DIR)
+}
+
+fn family_path(family: &str) -> std::path::PathBuf {
+    stored_dir().join(format!("{family}.snap"))
+}
+
+/// Map every built stem to its shader build family, asserting completeness and uniqueness.
+fn family_map() -> BTreeMap<&'static str, &'static str> {
+    assert_eq!(
+        BUILT_FAMILIES.len(),
+        BUILT_ARGS.len(),
+        "BUILT_FAMILIES and BUILT_ARGS have different lengths"
+    );
+    let mut map = BTreeMap::new();
+    for &(stem, family) in BUILT_FAMILIES {
+        assert!(
+            FAMILIES.contains(&family),
+            "{stem} has unknown shader family {family:?}"
+        );
+        assert!(
+            map.insert(stem, family).is_none(),
+            "{stem} appears twice in BUILT_FAMILIES"
+        );
+    }
+    for &(stem, _) in BUILT_ARGS {
+        assert!(
+            map.contains_key(stem),
+            "{stem} is in BUILT_ARGS but missing from BUILT_FAMILIES"
+        );
+    }
+    map
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Each stem's precision-bearing tokens are the ones stored in `precision_tokens.txt`.
-    /// A change fails with the tokens each stem gained, lost or changed the count of; after
-    /// reading it, `INFR_TEST_TOKENS_UPDATE=1` rewrites the file and the diff of the file is the
-    /// review.
+    /// Each stem's precision-bearing tokens are the ones stored in
+    /// `precision_tokens/<family>.snap`. A change fails with the tokens each stem gained, lost or
+    /// changed the count of; after reading it, `INFR_TEST_TOKENS_UPDATE=1` rewrites the snapshot
+    /// files and their diff is the review.
     #[test]
     fn every_stems_precision_tokens_are_the_stored_ones() {
         let started = std::time::Instant::now();
@@ -281,19 +316,55 @@ mod tests {
             with_tokens >= 100,
             "only {with_tokens} stems have a token: the extractor reads nothing"
         );
-        let path = stored_path();
+        let family_of = family_map();
         if infr_testkit::switch(UPDATE, std::env::var_os(UPDATE)) == Some(true) {
-            std::fs::write(&path, render(&now)).expect("write the stored tokens");
+            std::fs::create_dir_all(stored_dir()).expect("create the stored tokens directory");
+            for &family in FAMILIES {
+                let stems: Vec<(&str, Tokens)> = now
+                    .iter()
+                    .filter(|(stem, _)| family_of[*stem] == family)
+                    .map(|(stem, tokens)| (*stem, tokens.clone()))
+                    .collect();
+                std::fs::write(family_path(family), render(&stems))
+                    .expect("write the stored tokens");
+            }
             return;
         }
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("{}: {e} (regenerate with {UPDATE}=1)", path.display()));
-        let problems = disagreements(&parse(&text), &now);
+        let mut stored = BTreeMap::new();
+        let mut stored_family: BTreeMap<String, &str> = BTreeMap::new();
+        for &family in FAMILIES {
+            let path = family_path(family);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: {e} (regenerate with {UPDATE}=1)", path.display()));
+            for (stem, set) in parse(&text) {
+                if let Some(prev) = stored_family.insert(stem.clone(), family) {
+                    panic!("{stem} is stored in both {prev}.snap and {family}.snap");
+                }
+                stored.insert(stem, set);
+            }
+        }
+        let mut problems = disagreements(&stored, &now);
+        for (stem, _) in &now {
+            if let Some(&was_fam) = stored_family.get(*stem)
+                && was_fam != family_of[*stem]
+            {
+                problems.push(format!(
+                    "{stem}: stored in {was_fam}.snap but built in {}",
+                    family_of[*stem]
+                ));
+            }
+        }
         assert!(
             problems.is_empty(),
             "precision tokens changed (review, then regenerate with {UPDATE}=1):\n{}",
             problems.join("\n")
         );
+    }
+
+    #[test]
+    fn every_built_stem_has_one_family() {
+        let map = family_map();
+        assert_eq!(map.len(), BUILT_ARGS.len());
     }
 
     #[test]

@@ -51,7 +51,8 @@ use table::{BF16_OPERAND, int8_lanes};
 // kernel cannot stand in for one.
 #[cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/built_stems.rs"));
-// `BUILT_ARGS`, from the same file, lists each stem with the `glslc` arguments it is built with.
+// `BUILT_ARGS`, from the same file, lists each stem with the `glslc` arguments it is built with,
+// and `BUILT_FAMILIES` maps each stem to its `build/shaders/` family.
 
 /// The row of `table` that covers `kernel`, or why there is not exactly one.
 pub fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, String> {

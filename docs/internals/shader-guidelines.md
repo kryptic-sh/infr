@@ -120,5 +120,5 @@ Vulkan shader under `crates/infr-vulkan/shaders/`.
 - Keep push-constant layouts identical across interchangeable builds of a
   kernel family so dispatch code does not silently mismatch byte offsets.
 - Update `crates/infr-vulkan/src/precision_table.rs` and
-  `crates/infr-vulkan/src/precision_tokens.txt` whenever adding or changing a
+  `crates/infr-vulkan/src/precision_tokens/*.snap` whenever adding or changing a
   kernel build so precision-tag verification stays in sync.

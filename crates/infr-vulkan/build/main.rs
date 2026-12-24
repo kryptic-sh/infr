@@ -14,7 +14,8 @@ fn main() {
     codegen::gen_grids(&out);
     codegen::gen_rope_limits(&out);
     codegen::gen_shared_limits(&out);
-    let builds = with_streamed_twins(with_twins(&shaders::builds()));
+    let tagged = with_streamed_twins(with_twins(&shaders::builds()));
+    let builds: Vec<Build> = tagged.iter().map(|(_, b)| b.clone()).collect();
     // `include_bytes!` takes `OUT_DIR` as text, so a build whose path is not text cannot work.
     let out_text = out.to_str().expect("OUT_DIR is not UTF-8");
     accessors::gen_accessors(out_text, &builds);
@@ -31,12 +32,12 @@ fn main() {
         return;
     }
     codegen::gen_fingerprint(&out, &builds);
-    codegen::gen_built_stems(&out, &builds);
+    codegen::gen_built_stems(&out, &tagged);
     codegen::gen_gemm_map(&out, &builds);
 }
 
 /// The base builds, each followed by the twins its source and defines call for.
-fn with_twins(builds: &[shaders::Entry]) -> Vec<Build> {
+fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, Build)> {
     // Subgroup-16 twins for the bandwidth-critical decode GEMV/reduction family (Intel, see
     // caps.sg_pref): every build of these SOURCES also gets a `<stem>_sg16` variant compiled with
     // -DSG=16 (subgroup width parameterized in the shader — shared-array sizing and lane strides
@@ -46,13 +47,13 @@ fn with_twins(builds: &[shaders::Entry]) -> Vec<Build> {
     const SG16_SOURCES: &[&str] = &["native_gemv_id_multi_sg", "native_mmv_mw", "quant_q8_row"];
     builds
         .iter()
-        .flat_map(|(src_stem, dst_stem, defines)| {
+        .flat_map(|&(family, (src_stem, dst_stem, defines))| {
             let base = (
                 src_stem.to_string(),
                 dst_stem.to_string(),
                 defines.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
             );
-            let mut out = vec![base.clone()];
+            let mut out = vec![(family, base.clone())];
             // Packed-metadata Q4_K twin of the OUTS4 int8 decode/verify layout (`-DQ4K_PACKED_META`):
             // one aligned 16-byte header load per sub-block instead of the byte/half loads of d,
             // dmin and the twelve packed scale bytes. Same dots, same lane layout — the scalar build
@@ -66,17 +67,20 @@ fn with_twins(builds: &[shaders::Entry]) -> Vec<Build> {
             {
                 let mut meta = base.2.clone();
                 meta.push("-DQ4K_PACKED_META".to_string());
-                out.push((base.0.clone(), format!("{}_packed_meta", base.1), meta));
+                out.push((
+                    family,
+                    (base.0.clone(), format!("{}_packed_meta", base.1), meta),
+                ));
             }
             // gfx12 twin of every int8 coopmat GEMM build (`-DI8CM_GFX12`): the same kernel
             // reading its accumulator elements through the gfx12 (RDNA4) fragment layout instead
             // of the RDNA3 one. The layout is the hardware's, so the backend picks the build the
             // init-time probe recognised (`caps::I8cmLayout`); the define only swaps the
             // `FRAG_ROW` macro, so the default build stays byte-identical.
-            if matches!(*src_stem, "native_gemm_i8cm_q8_0" | "native_gemm_i8cm_kq") {
+            if matches!(src_stem, "native_gemm_i8cm_q8_0" | "native_gemm_i8cm_kq") {
                 let mut gfx12 = base.2.clone();
                 gfx12.push("-DI8CM_GFX12".to_string());
-                out.push((base.0.clone(), format!("{}_gfx12", base.1), gfx12));
+                out.push((family, (base.0.clone(), format!("{}_gfx12", base.1), gfx12)));
             }
             // Fresh-accumulator twin of the coopmat f16 GEMMs float and K-quant weights take
             // (`-DFRESH_ACC`, suffix `_fa`, picked by `gemm.coopmat_fresh_acc` through
@@ -93,7 +97,7 @@ fn with_twins(builds: &[shaders::Entry]) -> Vec<Build> {
                 "-DFMT_Q5K",
                 "-DFMT_Q6K",
             ];
-            let fresh_acc = match *src_stem {
+            let fresh_acc = match src_stem {
                 "native_gemm_f16" | "native_gemm_warp_f16" => true,
                 "native_gemm_warp" => {
                     f.iter().any(|d| FRESH_ACC_FORMATS.contains(&d.as_str()))
@@ -104,12 +108,15 @@ fn with_twins(builds: &[shaders::Entry]) -> Vec<Build> {
             if fresh_acc {
                 let mut fa = base.2.clone();
                 fa.push("-DFRESH_ACC".to_string());
-                out.push((base.0.clone(), format!("{}_fa", base.1), fa));
+                out.push((family, (base.0.clone(), format!("{}_fa", base.1), fa)));
             }
-            if SG16_SOURCES.contains(src_stem) {
+            if SG16_SOURCES.contains(&src_stem) {
                 let mut sg_defines = base.2.clone();
                 sg_defines.push("-DSG=16".to_string());
-                out.push((src_stem.to_string(), format!("{dst_stem}_sg16"), sg_defines));
+                out.push((
+                    family,
+                    (src_stem.to_string(), format!("{dst_stem}_sg16"), sg_defines),
+                ));
             }
             out
         })
@@ -272,29 +279,29 @@ fn dead_streamed_twin(src: &str, defines: &[String]) -> bool {
 
 /// Each build of a family [`wants_streamed_twin`] names, as the `-DSTREAMED` build, the resident
 /// one or both; every other build as it is.
-fn with_streamed_twins(builds: Vec<Build>) -> Vec<Build> {
+fn with_streamed_twins(builds: Vec<(&'static str, Build)>) -> Vec<(&'static str, Build)> {
     builds
         .into_iter()
-        .flat_map(|(src_stem, dst_stem, defines)| {
+        .flat_map(|(family, (src_stem, dst_stem, defines))| {
             if !wants_streamed_twin(&src_stem, &defines) {
-                return vec![(src_stem, dst_stem, defines)];
+                return vec![(family, (src_stem, dst_stem, defines))];
             }
             let mut sd = defines.clone();
             sd.push("-DSTREAMED".to_string());
             if mechanism_b_resident(&src_stem, &defines) {
                 if dead_streamed_twin(&src_stem, &defines) {
                     // Resident is dispatched directly; the STREAMED twin has no caller — drop it.
-                    vec![(src_stem, dst_stem, defines)]
+                    vec![(family, (src_stem, dst_stem, defines))]
                 } else {
                     // Dual build: the resident SPV is live and the SUFFIXED streamed twin is too
                     // (parity recorders / production mmq / int8-coopmat parity). Keep both names.
                     let streamed = (src_stem.clone(), format!("{dst_stem}_streamed"), sd);
-                    vec![(src_stem, dst_stem, defines), streamed]
+                    vec![(family, (src_stem, dst_stem, defines)), (family, streamed)]
                 }
             } else {
                 // STREAMED is the SOLE weight build — emit it under the base name (no `_streamed`
                 // suffix): there is no resident sibling to disambiguate against.
-                vec![(src_stem, dst_stem, sd)]
+                vec![(family, (src_stem, dst_stem, sd))]
             }
         })
         .collect()

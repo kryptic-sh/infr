@@ -1517,14 +1517,14 @@ cooperative-matrix attention tile ran), and the KV format was f16 except in
 dispatch carrying neither a data type nor a neutral mark): the table is from the
 runs re-taken under it, which reproduced the first runs' report line for line.
 
-**The stored shader tokens.** `crates/infr-vulkan/src/precision_tokens.txt`
+**The stored shader tokens.** `crates/infr-vulkan/src/precision_tokens/*.snap`
 holds each built kernel's precision-bearing tokens (narrow types, casts to them,
-`precise`, `exact_div`, top-level integer constants), and the test
-`every_stems_precision_tokens_are_the_stored_ones` fails with the per-stem diff
-when a shader's source no longer matches. After reading the diff, regenerate the
-file with
+`precise`, `exact_div`, top-level integer constants), split by shader build
+family, and the test `every_stems_precision_tokens_are_the_stored_ones` fails
+with the per-stem diff when a shader's source no longer matches. After reading
+the diff, regenerate the snapshots with
 `INFR_TEST_TOKENS_UPDATE=1 cargo nextest run -p infr-vulkan -E 'test(every_stems_precision_tokens)'`
-and review the file's diff.
+and review the diff.
 
 ## The op tap
 

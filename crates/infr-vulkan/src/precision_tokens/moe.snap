@@ -1,0 +1,348 @@
+add_scaled_id
+moe_accumulate
+moe_accumulate_scaled
+moe_bucket_count
+moe_bucket_scan
+moe_bucket_scatter
+moe_bucket_scatter_scaled
+moe_ep_band_remap
+moe_scatter_reduce
+moe_topk
+moe_weight_scale
+
+native_gemm_mmq_iq2_s_xp
+native_gemm_mmq_iq2_s_xpg
+native_gemm_mmq_iq3_s_xp
+native_gemm_mmq_iq3_s_xpg
+native_gemm_mmq_iq4_nl_xp
+native_gemm_mmq_iq4_nl_xpg
+native_gemm_mmq_iq4_xs_xp
+native_gemm_mmq_iq4_xs_xpg
+native_gemm_mmq_pq2_0_xp
+native_gemm_mmq_pq2_0_xpg
+native_gemm_mmq_q2_0_xp
+native_gemm_mmq_q2_0_xpg
+native_gemm_mmq_q4_0_xp
+native_gemm_mmq_q4_0_xpg
+native_gemm_mmq_q6k_xp
+native_gemm_mmq_q6k_xpg
+  1 call unpackHalf2x16
+  1 const BLK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_iq2_s_xp32
+native_gemm_mmq_iq2_s_xpg32
+native_gemm_mmq_iq3_s_xp32
+native_gemm_mmq_iq3_s_xpg32
+native_gemm_mmq_iq4_nl_xp32
+native_gemm_mmq_iq4_nl_xpg32
+native_gemm_mmq_iq4_xs_xp32
+native_gemm_mmq_iq4_xs_xpg32
+native_gemm_mmq_pq2_0_xp32
+native_gemm_mmq_pq2_0_xpg32
+native_gemm_mmq_q2_0_xp32
+native_gemm_mmq_q2_0_xpg32
+native_gemm_mmq_q4_0_xp32
+native_gemm_mmq_q4_0_xpg32
+native_gemm_mmq_q6k_xp32
+native_gemm_mmq_q6k_xpg32
+  1 call unpackHalf2x16
+  1 const BLK=32u
+  1 const BM=32u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_mxfp4_xp
+native_gemm_mmq_mxfp4_xpg
+native_gemm_mmq_nvfp4_xp
+native_gemm_mmq_nvfp4_xpg
+  1 const BLK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_mxfp4_xp32
+native_gemm_mmq_mxfp4_xpg32
+native_gemm_mmq_nvfp4_xp32
+native_gemm_mmq_nvfp4_xpg32
+  1 const BLK=32u
+  1 const BM=32u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_q2_k_xp
+native_gemm_mmq_q2_k_xpg
+native_gemm_mmq_q3_k_xp
+native_gemm_mmq_q3_k_xpg
+  1 call unpackHalf2x16
+  1 const BLK=16u
+  1 const BM=64u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_q2_k_xp32
+native_gemm_mmq_q2_k_xpg32
+native_gemm_mmq_q3_k_xp32
+native_gemm_mmq_q3_k_xpg32
+  1 call unpackHalf2x16
+  1 const BLK=16u
+  1 const BM=32u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_q4_1_xp
+native_gemm_mmq_q4_1_xpg
+native_gemm_mmq_q4k_xp
+native_gemm_mmq_q4k_xpg
+native_gemm_mmq_q5_1_xp
+native_gemm_mmq_q5_1_xpg
+native_gemm_mmq_q5k_xp
+native_gemm_mmq_q5k_xpg
+  1 call unpackHalf2x16
+  1 const BLK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  2 type float16_t
+
+native_gemm_mmq_q4_1_xp32
+native_gemm_mmq_q4_1_xpg32
+native_gemm_mmq_q4k_xp32
+native_gemm_mmq_q4k_xpg32
+native_gemm_mmq_q5_1_xp32
+native_gemm_mmq_q5_1_xpg32
+native_gemm_mmq_q5k_xp32
+native_gemm_mmq_q5k_xpg32
+  1 call unpackHalf2x16
+  1 const BLK=32u
+  1 const BM=32u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  2 type float16_t
+
+native_gemm_mmq_q4k_xp128
+  1 call unpackHalf2x16
+  1 const BLK=32u
+  1 const BM=64u
+  1 const BN=128u
+  1 const TM=4u
+  1 const TN=4u
+  2 type float16_t
+
+native_gemm_mmq_q4k_xp32w
+  1 call unpackHalf2x16
+  1 const BLK=32u
+  1 const BM=32u
+  1 const BN=128u
+  1 const TM=4u
+  1 const TN=4u
+  2 type float16_t
+
+native_gemm_mmq_q5_0_xp
+native_gemm_mmq_q5_0_xpg
+native_gemm_mmq_q8_0_xp
+native_gemm_mmq_q8_0_xpg
+  1 call unpackHalf2x16
+  1 const BK_BLKS=4u
+  1 const BLK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_q5_0_xp32
+native_gemm_mmq_q5_0_xpg32
+native_gemm_mmq_q8_0_xp32
+native_gemm_mmq_q8_0_xpg32
+  1 call unpackHalf2x16
+  1 const BK_BLKS=4u
+  1 const BLK=32u
+  1 const BM=32u
+  1 const BN=64u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_q6k_xp128
+  1 call unpackHalf2x16
+  1 const BLK=32u
+  1 const BM=64u
+  1 const BN=128u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_q6k_xp32w
+  1 call unpackHalf2x16
+  1 const BLK=32u
+  1 const BM=32u
+  1 const BN=128u
+  1 const TM=4u
+  1 const TN=4u
+  1 type float16_t
+
+native_id_bf16
+native_id_bf16_paged
+native_id_f16
+native_id_f16_paged
+native_id_f32
+native_id_f32_paged
+native_id_iq1m
+native_id_iq1m_paged
+native_id_iq1s
+native_id_iq1s_paged
+native_id_iq2s
+native_id_iq2s_paged
+native_id_iq2xs
+native_id_iq2xs_paged
+native_id_iq2xxs
+native_id_iq2xxs_paged
+native_id_iq3s
+native_id_iq3s_paged
+native_id_iq3xxs
+native_id_iq3xxs_paged
+native_id_iq4nl
+native_id_iq4nl_paged
+native_id_iq4xs
+native_id_iq4xs_paged
+native_id_mxfp4
+native_id_mxfp4_paged
+native_id_nvfp4
+native_id_nvfp4_paged
+native_id_pq1_0
+native_id_pq1_0_paged
+native_id_pq2_0
+native_id_pq2_0_paged
+native_id_ptq1_0
+native_id_ptq1_0_paged
+native_id_q1_0
+native_id_q1_0_paged
+native_id_q2_0
+native_id_q2_0_paged
+native_id_q2k
+native_id_q2k_paged
+native_id_q3k
+native_id_q3k_paged
+native_id_q4_0
+native_id_q4_0_paged
+native_id_q4_1
+native_id_q4_1_paged
+native_id_q4k
+native_id_q4k_paged
+native_id_q5_0
+native_id_q5_0_paged
+native_id_q5_1
+native_id_q5_1_paged
+native_id_q5k
+native_id_q5k_paged
+native_id_q6k
+native_id_q6k_paged
+native_id_q8_0
+native_id_q8_0_paged
+native_id_tq1_0
+native_id_tq1_0_paged
+native_id_tq2_0
+native_id_tq2_0_paged
+native_idm_bf16
+native_idm_bf16_paged
+native_idm_f16
+native_idm_f16_paged
+native_idm_f32
+native_idm_f32_paged
+native_idm_iq1m
+native_idm_iq1m_paged
+native_idm_iq1s
+native_idm_iq1s_paged
+native_idm_iq2s
+native_idm_iq2s_paged
+native_idm_iq2xs
+native_idm_iq2xs_paged
+native_idm_iq2xxs
+native_idm_iq2xxs_paged
+native_idm_iq3s
+native_idm_iq3s_paged
+native_idm_iq3s_sg2
+native_idm_iq3s_sg2_sg16
+native_idm_iq3s_sg4
+native_idm_iq3s_sg4_sg16
+native_idm_iq3s_sg8
+native_idm_iq3s_sg8_sg16
+native_idm_iq3xxs
+native_idm_iq3xxs_paged
+native_idm_iq4nl
+native_idm_iq4nl_paged
+native_idm_iq4xs
+native_idm_iq4xs_paged
+native_idm_mxfp4
+native_idm_mxfp4_paged
+native_idm_nvfp4
+native_idm_nvfp4_paged
+native_idm_pq1_0
+native_idm_pq1_0_paged
+native_idm_pq2_0
+native_idm_pq2_0_paged
+native_idm_ptq1_0
+native_idm_ptq1_0_paged
+native_idm_q1_0
+native_idm_q1_0_paged
+native_idm_q2_0
+native_idm_q2_0_paged
+native_idm_q2k
+native_idm_q2k_paged
+native_idm_q3k
+native_idm_q3k_paged
+native_idm_q4_0
+native_idm_q4_0_paged
+native_idm_q4_1
+native_idm_q4_1_paged
+native_idm_q4k
+native_idm_q4k_paged
+native_idm_q5_0
+native_idm_q5_0_paged
+native_idm_q5_1
+native_idm_q5_1_paged
+native_idm_q5k
+native_idm_q5k_paged
+native_idm_q5k_sg2
+native_idm_q5k_sg2_sg16
+native_idm_q5k_sg4
+native_idm_q5k_sg4_sg16
+native_idm_q5k_sg8
+native_idm_q5k_sg8_sg16
+native_idm_q6k
+native_idm_q6k_paged
+native_idm_q6k_sg2
+native_idm_q6k_sg2_sg16
+native_idm_q6k_sg4
+native_idm_q6k_sg4_sg16
+native_idm_q6k_sg8
+native_idm_q6k_sg8_sg16
+native_idm_q8_0
+native_idm_q8_0_paged
+native_idm_tq1_0
+native_idm_tq1_0_paged
+native_idm_tq2_0
+native_idm_tq2_0_paged
+  1 call unpackHalf2x16
+
+native_mmv_id_q4k
+  1 call unpackHalf2x16
+  2 type float16_t
+

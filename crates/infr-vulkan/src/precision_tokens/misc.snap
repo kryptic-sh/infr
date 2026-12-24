@@ -1,0 +1,335 @@
+add
+add_bias
+add_scaled
+attn_temp
+bw_check
+bw_scan
+bw_sweep
+conv1d_shift
+conv1d_silu
+conv1d_silu_par
+copy_strided
+deltanet
+deltanet_chunked
+deltanet_gates
+deltanet_gates_seq
+deltanet_norm
+deltanet_scan
+deltanet_seq
+deltanet_strided
+exl3_reduce_had
+gelu_mul
+gelu_mul_fused
+hadamard
+hadamard_s128
+head_gate
+moe_shared_expert_add
+mul_sigmoid
+mul_vec
+relu2_mul
+relu2_mul_fused
+scale
+shortconv
+shortconv_par
+shortconv_shift
+silu_mul
+silu_mul_fused
+softcap
+splitk_reduce
+wave64_probe
+
+coopmat_i8_layout
+  2 coopmat int
+  2 coopmat int8_t
+  2 type int8_t
+
+deltanet_prep
+  10 coopmat float
+  4 coopmat float16_t
+  4 ctor float16_t
+  2 type float16_t
+
+dequant_kv_bf16
+dequant_kv_iq4_nl
+dequant_kv_q4_0
+dequant_kv_q4_1
+dequant_kv_q5_0
+dequant_kv_q5_1
+dequant_q8_f16
+  1 call unpackHalf2x16
+  2 ctor float16_t
+  3 type float16_t
+
+dequant_turbo_t2
+  1 const NBITS=2
+  1 const NCENT=4
+  1 ctor float16_t
+  1 ctor uint16_t
+  1 type float16_t
+  1 type uint8_t
+
+dequant_turbo_t3
+  1 const NBITS=3
+  1 const NCENT=8
+  1 ctor float16_t
+  1 ctor uint16_t
+  1 type float16_t
+  1 type uint8_t
+
+dequant_turbo_t4
+  1 const NBITS=4
+  1 const NCENT=16
+  1 ctor float16_t
+  1 ctor uint16_t
+  1 type float16_t
+  1 type uint8_t
+
+exl3_dequant_t2
+exl3_dequant_t4
+exl3_dequant_t8
+  1 const EXL3_ADD=64248484u
+  1 const EXL3_MASK=0x8FFF8FFFu
+  1 const EXL3_MUL=89226354u
+  1 const EXL3_XOR=0x3B603B60u
+  1 qual precise
+
+exl3_mmv_had_w1
+exl3_mmv_had_w2
+exl3_mmv_had_w4
+exl3_mmv_w1
+exl3_mmv_w2
+exl3_mmv_w4
+  1 call unpackHalf2x16
+  1 const EXL3_ADD=64248484u
+  1 const EXL3_MASK=0x8FFF8FFFu
+  1 const EXL3_MUL=89226354u
+  1 const EXL3_XOR=0x3B603B60u
+  1 qual precise
+
+gelu_mul_fused_q8
+silu_mul_fused_q8
+silu_mul_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor int8_t
+  5 qual precise
+  2 type float16_t
+  1 type int8_t
+
+quant_kv_iq4_nl
+  4 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor uint16_t
+  1 ctor uint8_t
+  7 qual precise
+  2 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+
+quant_kv_iq4_nl_f16
+  4 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor uint16_t
+  1 ctor uint8_t
+  7 qual precise
+  3 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+
+quant_kv_q4_0
+quant_kv_q4_1
+quant_kv_q5_0
+quant_kv_q5_1
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor uint16_t
+  1 ctor uint8_t
+  7 qual precise
+  2 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+
+quant_kv_q4_0_f16
+quant_kv_q4_1_f16
+quant_kv_q5_0_f16
+quant_kv_q5_1_f16
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor uint16_t
+  1 ctor uint8_t
+  7 qual precise
+  3 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+
+quant_turbo_t2
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const NBITS=2
+  1 const NCENT=4
+  1 ctor float16_t
+  1 ctor uint16_t
+  4 ctor uint8_t
+  5 qual precise
+  1 type uint16_t
+  1 type uint8_t
+
+quant_turbo_t2_f16
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const NBITS=2
+  1 const NCENT=4
+  1 ctor float16_t
+  1 ctor uint16_t
+  4 ctor uint8_t
+  5 qual precise
+  1 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+
+quant_turbo_t3
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const NBITS=3
+  1 const NCENT=8
+  1 ctor float16_t
+  1 ctor uint16_t
+  5 ctor uint8_t
+  5 qual precise
+  1 type uint16_t
+  1 type uint8_t
+
+quant_turbo_t3_f16
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const NBITS=3
+  1 const NCENT=8
+  1 ctor float16_t
+  1 ctor uint16_t
+  5 ctor uint8_t
+  5 qual precise
+  1 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+
+quant_turbo_t4
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const NBITS=4
+  1 const NCENT=16
+  1 ctor float16_t
+  1 ctor uint16_t
+  4 ctor uint8_t
+  5 qual precise
+  1 type uint16_t
+  1 type uint8_t
+
+quant_turbo_t4_f16
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const NBITS=4
+  1 const NCENT=16
+  1 ctor float16_t
+  1 ctor uint16_t
+  4 ctor uint8_t
+  5 qual precise
+  1 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+
+spec_probe
+  1 const P_ROWS=1
+
+store_f16
+store_f16_dyn
+  1 ctor float16_t
+  1 type float16_t
+
+store_kv_bf16
+  1 ctor float16_t
+  1 ctor uint16_t
+  2 type float16_t
+  1 type uint16_t
+
+store_kv_bf16_from_f16
+  1 ctor float16_t
+  1 ctor uint16_t
+  3 type float16_t
+  1 type uint16_t
+
+store_kv_f32
+  1 ctor float16_t
+  2 type float16_t
+
+store_kv_f32_from_f16
+  1 ctor float16_t
+  3 type float16_t
+
+store_q8
+store_q8_dyn
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor uint16_t
+  1 ctor uint8_t
+  5 qual precise
+  2 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+
+store_q8_f16
+store_q8_f16_dyn
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor uint16_t
+  1 ctor uint8_t
+  5 qual precise
+  3 type float16_t
+  1 type uint16_t
+  1 type uint8_t
+

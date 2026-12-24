@@ -13,35 +13,38 @@ mod sample;
 /// (source stem, output stem, extra glslc defines)
 pub type Entry = (&'static str, &'static str, &'static [&'static str]);
 
-/// Every base build; `main` derives the twin variants from these.
-pub fn builds() -> Vec<Entry> {
-    [
-        misc::SPEC_PROBE,
-        gemm::PROJ,
-        attn::ATTN,
-        norm::NORM,
-        sample::SAMPLE,
-        misc::MISC,
-        norm::ROPE,
-        mmv::LINEAR,
-        gemm::KQ_FMA,
-        mmv::KQ_WARP,
-        attn::ATTN_KV,
-        norm::QK_NORM,
-        mmv::GEMV,
-        moe::MOE,
-        mmv::MMV,
-        gemm::MMQ,
-        attn::NC_FA,
-        gemm::INT8,
-        moe::EXPERT_MMQ,
-        gemm::MMQ_CODES,
-        moe::ROUTER,
-        sample::GATHER,
-        moe::BUCKET,
-        gemm::WARP,
-        misc::PROBES,
-        gemm::NATIVE,
-    ]
-    .concat()
+/// Every base build with its family name (the module under `build/shaders/` that defines it);
+/// `main` derives the twin variants from these.
+pub fn builds() -> Vec<(&'static str, Entry)> {
+    const RUNS: &[(&str, &[Entry])] = &[
+        ("misc", misc::SPEC_PROBE),
+        ("gemm", gemm::PROJ),
+        ("attn", attn::ATTN),
+        ("norm", norm::NORM),
+        ("sample", sample::SAMPLE),
+        ("misc", misc::MISC),
+        ("norm", norm::ROPE),
+        ("mmv", mmv::LINEAR),
+        ("gemm", gemm::KQ_FMA),
+        ("mmv", mmv::KQ_WARP),
+        ("attn", attn::ATTN_KV),
+        ("norm", norm::QK_NORM),
+        ("mmv", mmv::GEMV),
+        ("moe", moe::MOE),
+        ("mmv", mmv::MMV),
+        ("gemm", gemm::MMQ),
+        ("attn", attn::NC_FA),
+        ("gemm", gemm::INT8),
+        ("moe", moe::EXPERT_MMQ),
+        ("gemm", gemm::MMQ_CODES),
+        ("moe", moe::ROUTER),
+        ("sample", sample::GATHER),
+        ("moe", moe::BUCKET),
+        ("gemm", gemm::WARP),
+        ("misc", misc::PROBES),
+        ("gemm", gemm::NATIVE),
+    ];
+    RUNS.iter()
+        .flat_map(|&(family, entries)| entries.iter().map(move |&entry| (family, entry)))
+        .collect()
 }

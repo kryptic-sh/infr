@@ -2520,7 +2520,7 @@ constant, which the first of those slices adds to `params.glsl`, `spec.rs` and
    case if the op is tagged for the work bound; then a row in
    `precision_table/table.rs`.
 8. Regenerate the snapshots (`INFR_TUNING_SNAPSHOT_UPDATE=1`) and
-   `precision_tokens.txt` (`INFR_TEST_TOKENS_UPDATE=1`), and read the diffs.
+   `precision_tokens/*.snap` (`INFR_TEST_TOKENS_UPDATE=1`), and read the diffs.
 9. Update `docs/config.md`, `infr.example.toml` and `CHANGELOG.md`.
 10. Show the defaults are the old kernel. Freeze the constants with
     `spirv-opt --set-spec-const-default-value "1010:<width> 1014:<rows>" --freeze-spec-const --fold-spec-const-op-composite --unify-const -O --unify-const --canonicalize-ids`,

@@ -964,7 +964,7 @@ shader. The eight binding rules in short:
 8. **Single-body `#ifdef` & build parity:** keep variants in one `.comp` with
    `#error` guards, `shared_limits.glsl` parity, identical push-constant
    layouts across interchangeable builds, and `precision_table.rs` +
-   `precision_tokens.txt` parity.
+   `precision_tokens/*.snap` parity.
 
 ## Before opening a pull request
 

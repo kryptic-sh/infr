@@ -57,7 +57,7 @@ pub enum Shape {
 
 impl From<Option<u32>> for Shape {
     fn from(required_sg: Option<u32>) -> Self {
-        required_sg.map_or(Self::Driver, Shape::Pinned)
+        required_sg.map_or(Self::Driver, Self::Pinned)
     }
 }
 

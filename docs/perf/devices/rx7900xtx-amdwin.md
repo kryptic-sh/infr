@@ -223,8 +223,8 @@ flash prefill") and [`../vulkan-decode.md`](../vulkan-decode.md).
 
 ## Earlier point measurements
 
-Pre-sweep measurements referenced from `docs/backlog.md` and kept here until
-their topics absorb them.
+Pre-sweep measurements referenced from the backlog and kept here until their
+topics absorb them.
 
 ### ERNIE-4.5-21B-A3B MoE against llama.cpp
 

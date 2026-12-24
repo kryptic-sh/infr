@@ -10,8 +10,8 @@ Nothing else may depend on `libc` or on the `windows` crate.
 
 That is enforced, not asked for: `crates/infr-plat/tests/platform_seam.rs` reads
 every crate's manifest and fails on a new edge, naming the crate. There is one
-allow-listed exception, `infr-vulkan`, with its reason in the list — see B69 in
-[backlog.md](../backlog.md).
+allow-listed exception, `infr-vulkan`, with its reason in the list — see
+[`vulkan-sharing-on-windows`](../backlog/vulkan-sharing-on-windows.md).
 
 New platform work goes in a module here, with an arm per platform and a test
 that runs on the dev box. The crate is a **leaf**: it depends on no other
@@ -71,24 +71,26 @@ case is documented at its definition rather than smoothed over:
   `infr_gguf::TensorBytes::release_resident` is the safe way to name.
 - **`localtime::strftime_local`** writes `%Z` as the C library names the zone:
   an abbreviation on Unix, the system's localized long name on Windows, where a
-  name that is not UTF-8 in the ANSI code page makes the call an error (B233).
+  name that is not UTF-8 in the ANSI code page makes the call an error
+  ([`strftime-zone-name-windows`](../backlog/strftime-zone-name-windows.md)).
   Every other conversion it accepts writes the same text everywhere, and it
   accepts only those every supported C library implements, because the UCRT
   terminates the process on one it does not know. The C library reads `TZ`
   unsynchronised with `std::env::set_var`, and when it reads it differs by
   library; the doc comment says what was checked for each and why the race
-  cannot happen today, and B232 what would close it. This is the class of
-  RUSTSEC-2020-0159, which `chrono` avoided by reading the zone files itself.
-  The glibc 2.44 run was a C program and a Rust one: `setenv` one zone,
-  `localtime_r` and `strftime`, `setenv` another, convert again; the musl run
-  was the same Rust program built for `x86_64-unknown-linux-musl`, statically
-  linked. It is safe today only because the one `set_var` outside tests,
-  `publish_thread_count` in `infr-cli`'s `main.rs`, runs in `main` before any
-  other thread exists (found by a grep of the workspace's `.rs` files for
-  `set_var` and `remove_var` on 2026-11-23; the others are in
-  `infr-vulkan/tests/gpuav_support` and `infr-metal/tests/pcache.rs`, test
-  binaries that do not render templates). Targets other than Unix and Windows
-  with the UCRT fail to compile.
+  cannot happen today, and
+  [`strftime-tz-environment-race`](../backlog/strftime-tz-environment-race.md)
+  what would close it. This is the class of RUSTSEC-2020-0159, which `chrono`
+  avoided by reading the zone files itself. The glibc 2.44 run was a C program
+  and a Rust one: `setenv` one zone, `localtime_r` and `strftime`, `setenv`
+  another, convert again; the musl run was the same Rust program built for
+  `x86_64-unknown-linux-musl`, statically linked. It is safe today only because
+  the one `set_var` outside tests, `publish_thread_count` in `infr-cli`'s
+  `main.rs`, runs in `main` before any other thread exists (found by a grep of
+  the workspace's `.rs` files for `set_var` and `remove_var` on 2026-11-23; the
+  others are in `infr-vulkan/tests/gpuav_support` and
+  `infr-metal/tests/pcache.rs`, test binaries that do not render templates).
+  Targets other than Unix and Windows with the UCRT fail to compile.
 - **`proc::pid_alive`** answers `true` where there is no probe — losing a
   tripwire rather than reporting a live process as dead. A new platform should
   get a real probe, not inherit that arm.
@@ -131,7 +133,8 @@ review:
   It would only make the "Metal is unavailable" arm buildable on a Mac. A Cargo
   feature does not help either: a build script cannot set one, and a crate
   cannot turn on its own feature per target, so the callers' gates would stay.
-- **`infr-vulkan`'s `p2p.rs` / `tp_sem.rs`.** B69.
+- **`infr-vulkan`'s `p2p.rs` / `tp_sem.rs`.**
+  [`vulkan-sharing-on-windows`](../backlog/vulkan-sharing-on-windows.md).
 - **`memmap2::Advice`** in `infr-gguf`, and the unix-only tests in
   `infr-core/src/kernel_cache.rs`. Neither names an OS library, so neither is
   what this rule is about.

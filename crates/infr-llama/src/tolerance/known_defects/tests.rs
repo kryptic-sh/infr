@@ -84,8 +84,12 @@ fn make_scored(
     }
 }
 
-fn repo_backlog_md() -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/backlog.md");
+fn repo_backlog_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/backlog")
+}
+
+fn repo_backlog_readme() -> String {
+    let path = repo_backlog_dir().join("README.md");
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
 }
@@ -96,8 +100,7 @@ fn known_defects_table_is_valid_and_references_open_backlog_entries() {
         !KNOWN_DEFECTS.is_empty(),
         "KNOWN_DEFECTS should contain the tracked findings"
     );
-    let backlog_md = repo_backlog_md();
-    let errs = validate_table(KNOWN_DEFECTS, &backlog_md);
+    let errs = validate_table(KNOWN_DEFECTS, &repo_backlog_readme());
     assert!(
         errs.is_empty(),
         "KNOWN_DEFECTS validation failed:\n  {}",
@@ -106,10 +109,46 @@ fn known_defects_table_is_valid_and_references_open_backlog_entries() {
 }
 
 #[test]
+fn the_backlog_list_and_the_item_files_match() {
+    let listed = open_backlog_ids(&repo_backlog_readme());
+    let files: std::collections::BTreeSet<String> = std::fs::read_dir(repo_backlog_dir())
+        .expect("docs/backlog is readable")
+        .map(|e| e.expect("directory entry").file_name())
+        .filter_map(|f| f.to_str()?.strip_suffix(".md").map(str::to_string))
+        .filter(|name| name != "README")
+        .collect();
+    assert!(!files.is_empty(), "no item files found");
+    assert_eq!(
+        listed, files,
+        "docs/backlog/README.md lists one line per item file"
+    );
+
+    let readme = repo_backlog_readme();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in readme.lines() {
+        let Some(entry) = line.strip_prefix("- [") else {
+            continue;
+        };
+        let (title, link) = entry.rsplit_once("](").expect("a list line links its item");
+        let (name, _) = link
+            .split_once(".md)")
+            .expect("a list line links a .md file");
+        assert!(seen.insert(name), "{name} is listed twice");
+        let item = std::fs::read_to_string(repo_backlog_dir().join(format!("{name}.md")))
+            .expect("the listed item is readable");
+        assert_eq!(
+            item.lines().next(),
+            Some(format!("# {title}").as_str()),
+            "{name}: the list and the item file give different titles"
+        );
+    }
+}
+
+#[test]
 fn planted_closed_backlog_id_fails_table_validation() {
     let valid_entry = KnownDefect {
         id: "planted-backlog-check",
-        backlog: "B-PLANTED-TEST",
+        backlog: "planted-test",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Any,
@@ -119,41 +158,23 @@ fn planted_closed_backlog_id_fails_table_validation() {
         },
         note: "test entry",
     };
-    let open_doc = "## Open\n\n### B-PLANTED-TEST — open item (2026-12-11)\n";
+    let open_list = "## Tolerance\n\n- [An open item](planted-test.md)\n";
     assert_eq!(
-        validate_table(&[valid_entry], open_doc),
+        validate_table(&[valid_entry], open_list),
         Vec::<String>::new()
     );
 
-    // Deleted heading fails.
-    let missing_doc = "## Open\n\n### B-OTHER — open item\n";
-    let errs = validate_table(&[valid_entry], missing_doc);
-    assert!(
-        errs.iter().any(|e| e.contains("B-PLANTED-TEST")),
-        "expected missing backlog error, got {errs:?}"
-    );
-
-    // Closed heading (both mid-line and trailing "closed") fails.
-    let closed_doc = "## Open\n\n### B-PLANTED-TEST — fixed (2026-12-11, closed 2026-12-12)\n";
-    let errs = validate_table(&[valid_entry], closed_doc);
-    assert!(
-        errs.iter().any(|e| e.contains("B-PLANTED-TEST")),
-        "expected closed backlog error, got {errs:?}"
-    );
-    let trailing_closed_doc = "## Open\n\n### B-PLANTED-TEST — fixed, closed\n";
-    let errs = validate_table(&[valid_entry], trailing_closed_doc);
-    assert!(
-        errs.iter().any(|e| e.contains("B-PLANTED-TEST")),
-        "expected trailing-closed backlog error, got {errs:?}"
-    );
-
-    // Struck-through heading fails.
-    let struck_doc = "## Open\n\n### ~~B-PLANTED-TEST~~ — done\n";
-    let errs = validate_table(&[valid_entry], struck_doc);
-    assert!(
-        errs.iter().any(|e| e.contains("B-PLANTED-TEST")),
-        "expected struck-through backlog error, got {errs:?}"
-    );
+    // A closed item's line is gone; a mention in prose does not keep it open.
+    for closed_list in [
+        "## Tolerance\n\n- [Another item](other.md)\n",
+        "Once [an item](planted-test.md) was here.\n\n- [Another item](other.md)\n",
+    ] {
+        let errs = validate_table(&[valid_entry], closed_list);
+        assert!(
+            errs.iter().any(|e| e.contains("planted-test")),
+            "expected a missing backlog item error, got {errs:?}"
+        );
+    }
 
     // Bad model, bad config, unsorted/same-class math, non-positive numeric, and broken
     // NotEmulated excuses are all rejected.
@@ -209,7 +230,7 @@ fn planted_closed_backlog_id_fails_table_validation() {
         },
     ];
     for bad in bad_entries {
-        let errs = validate_table(&[bad], open_doc);
+        let errs = validate_table(&[bad], open_list);
         assert!(
             !errs.is_empty(),
             "expected validation failure for {}",
@@ -222,7 +243,7 @@ fn planted_closed_backlog_id_fails_table_validation() {
 fn known_defect_matches_exact_mixing_signature_and_rejects_different_mix() {
     let table = [KnownDefect {
         id: "test-decode-mix",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Any,
@@ -261,7 +282,7 @@ fn known_defect_matches_exact_mixing_signature_and_rejects_different_mix() {
     assert_eq!(rep.matched_known.len(), 1);
     assert!(rep.matched_known[0]
         .summary()
-        .contains("known, B-PRECISION-MIXED"));
+        .contains("known, mixed-precision-phases"));
     assert!(
         rep.unexpected_failures.is_empty(),
         "{:?}",
@@ -304,7 +325,7 @@ fn known_numeric_defect_is_held_to_the_largest_failing_row_under_per_row_floors(
     use infr_cpu::emulation::SumOrder;
     let table = [KnownDefect {
         id: "test-decode-kl",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-kv-q8-float",
         scope: DeviceScope::CoopmatOnly,
@@ -391,7 +412,7 @@ fn known_numeric_defect_matches_within_ceiling_and_fails_worse_regression() {
     let table = [
         KnownDefect {
             id: "test-decode-kl",
-            backlog: "B-PLAN23-S7-FINDINGS",
+            backlog: "shadow-gate-findings",
             model: "Qwen3-0.6B-Q4_K_M.gguf",
             config: "gpu-kv-q8-float",
             scope: DeviceScope::CoopmatOnly,
@@ -404,7 +425,7 @@ fn known_numeric_defect_matches_within_ceiling_and_fails_worse_regression() {
         },
         KnownDefect {
             id: "test-prefill-top1",
-            backlog: "B-PLAN23-S7-FINDINGS",
+            backlog: "shadow-gate-findings",
             model: "gemma-3-1b-it-Q4_K_M.gguf",
             config: "gpu",
             scope: DeviceScope::NoCoopmatOnly,
@@ -605,7 +626,7 @@ fn known_numeric_defect_matches_within_ceiling_and_fails_worse_regression() {
 fn known_not_emulated_defect_matches_reason_and_rejects_other_refusals() {
     let table = [KnownDefect {
         id: "test-conflict",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "synthetic-f16",
         config: "gpu-ub32",
         scope: DeviceScope::CoopmatOnly,
@@ -629,7 +650,7 @@ fn known_not_emulated_defect_matches_reason_and_rejects_other_refusals() {
     assert_eq!(ok.matched_known.len(), 1);
     assert!(ok.matched_known[0]
         .summary()
-        .contains("known, B-EMULATION-S3B-GAPS"));
+        .contains("known, emulation-attention-gaps"));
     assert!(ok.unexpected_failures.is_empty());
     assert!(ok.stale_defects.is_empty());
 
@@ -655,7 +676,7 @@ fn known_not_emulated_defect_matches_reason_and_rejects_other_refusals() {
 fn fixed_run_triggers_stale_known_defect_failure() {
     let table = [KnownDefect {
         id: "test-fixed-mix",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu",
         scope: DeviceScope::CoopmatOnly,
@@ -690,7 +711,9 @@ fn fixed_run_triggers_stale_known_defect_failure() {
     assert!(rep.unexpected_failures.is_empty());
     assert_eq!(rep.stale_defects.len(), 1);
     assert_eq!(rep.stale_defects[0].id, "test-fixed-mix");
-    assert!(rep.stale_defects[0].summary().contains("B-PRECISION-MIXED"));
+    assert!(rep.stale_defects[0]
+        .summary()
+        .contains("mixed-precision-phases"));
 }
 
 #[test]
@@ -698,7 +721,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     let table = [
         KnownDefect {
             id: "coopmat-only-defect",
-            backlog: "B-PLAN23-S7-FINDINGS",
+            backlog: "shadow-gate-findings",
             model: "Bonsai-1.7B-Q1_0.gguf",
             config: "gpu",
             scope: DeviceScope::CoopmatOnly,
@@ -710,7 +733,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         },
         KnownDefect {
             id: "nocoopmat-only-defect",
-            backlog: "B-PLAN23-S7-FINDINGS",
+            backlog: "shadow-gate-findings",
             model: "Bonsai-1.7B-Q1_0.gguf",
             config: "gpu",
             scope: DeviceScope::NoCoopmatOnly,
@@ -1523,7 +1546,7 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
 }
 
 /// The `lfm3-q4` `gpu-float*` prompt 0 first `kl_mean` cell (2.8232e-5 over the 2.0e-5 shadow
-/// bound, `B-LFM3-F16-COOPMAT-PREFILL-FIRST`) exists only where the plain WMMA accumulate runs:
+/// bound, `lfm3-f16-coopmat-prefill`) exists only where the plain WMMA accumulate runs:
 /// the `radv-rdna4-coopmat-fresh-acc` row takes it inside the bound. A run that overrides the row
 /// off (`INFR_TUNE=gemm.coopmat_fresh_acc=false`) reports it, so the `-nofa` entries must match
 /// it there, and under the row they must not apply at all, or they would be reported stale.
@@ -1791,7 +1814,7 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
 /// families cover RDNA4 RADV only; each `gpu-float-ub32` family has one entry per listed coopmat
 /// class. Qwen3-0.6B has no RDNA4 RADV entry in either configuration (stale there since the
 /// per-forward emulation), Qwen3-1.7B still has one in each. Classes with no entry are pinned
-/// at zero, the known coverage gap among them (`B-PRECISION-S2-GAPS`): a coopmat run with no
+/// at zero, the known coverage gap among them (`precision-s2-gaps`): a coopmat run with no
 /// driver id, a driver outside the listed ones, RADV on an arch other than RDNA4, and so an
 /// RDNA4 card on a Mesa too old to advertise `VK_EXT_shader_float8`, which is bucketed
 /// `AmdRdna3`.

@@ -41,9 +41,9 @@
 //! real kernel run on inputs altered as the fault would alter what it computes, scored against
 //! the unaltered reference.
 //!
-//! **Not covered** (`B-S5H-LEFT`): the chunked and sequence-split DeltaNet kernels
-//! (`deltanet_chunked`, `_prep` on cooperative matrices, `_gates`, `_gates_seq`, `_scan`,
-//! `_norm`, `_seq`) and `deltanet_strided`.
+//! **Not covered** (docs/backlog/per-kernel-moe-recurrent-cases.md): the chunked and
+//! sequence-split DeltaNet kernels (`deltanet_chunked`, `_prep` on cooperative matrices, `_gates`,
+//! `_gates_seq`, `_scan`, `_norm`, `_seq`) and `deltanet_strided`.
 
 use super::direct::{
     down_f32, measure_direct_orders, record, run_direct_family, up_f32, DirectCase, Judged,

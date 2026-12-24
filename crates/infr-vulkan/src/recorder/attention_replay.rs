@@ -290,10 +290,10 @@ impl<'a> Recorder<'a> {
                 crate::kernels::attn_partial_dynac_bda_spv(),
             ),
         };
-        // B7 slice 3a — DECODE-ONLY pass 1 on the REPLAY path (`attn_decode.comp -DUSE_PARAMS
-        // -DSELF_CHUNK`). This is the one that matters end-to-end: real decode replays a recorded
-        // tape, so a specialization wired only into the static path (`attention_split.rs`) measures
-        // as zero gain.
+        // docs/backlog/decode-at-depth-workgroup-width.md slice 3a — DECODE-ONLY pass 1 on the
+        // REPLAY path (`attn_decode.comp -DUSE_PARAMS -DSELF_CHUNK`). This is the one that matters
+        // end-to-end: real decode replays a recorded tape, so a specialization wired only into the
+        // static path (`attention_split.rs`) measures as zero gain.
         // Its SELF_CHUNK arm re-derives the identical adaptive chunk (`max(pc.chunk,
         // min(max(span/32,64),512))`) from the live kv_len, so the `attn_live` prologue's indirect
         // grid — one workgroup per (query head, chunk), or per (GQA_G heads, chunk) for the

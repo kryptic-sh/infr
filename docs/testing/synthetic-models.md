@@ -3,8 +3,8 @@
 The rules for giving an architecture a fake, in-repo, structurally complete
 stand-in GGUF — so the multi-GB real models can be deleted from the HF cache
 without losing coverage, and so CI covers more than two architectures. The
-architectures that still lack one, and the build order, are in `backlog.md`, §
-B-SYNTHETIC-FIXTURES-LEFT.
+architectures that still lack one, and the build order, are in
+[`synthetic-fixtures-left`](../backlog/synthetic-fixtures-left.md).
 
 ## The proposal, and the one amendment it needs
 
@@ -219,9 +219,10 @@ These are the concrete build items, not vague gaps:
    above 256, a KV ring that wraps within a few tokens, sequence lengths that
    straddle a chunked-prefill boundary, dispatch sizes near the 65535 group
    limit, non-unit V/K head ratios, mixed dtypes per tensor. **A synthetic
-   512-expert model would have caught B67** — the `moe_topk.comp` out-of-bounds
-   shared-memory access, since fixed — and it is still the only way to run
-   routing above 256 experts at all (`backlog.md` B70).
+   512-expert model would have caught that bug** — the `moe_topk.comp`
+   out-of-bounds shared-memory access, since fixed — and it is still the only
+   way to run routing above 256 experts at all
+   ([`moe-above-256-experts`](../backlog/moe-above-256-experts.md)).
 6. **One fixture per architecture, sized to run in the fast job.** The budget is
    the current `cargo test` job's 3m38s, not the goldens job's half hour.
 

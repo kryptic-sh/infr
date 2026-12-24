@@ -52,7 +52,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention (f32 scores, f16 P, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention (f32 scores, f16 P, scaled Q), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -65,7 +65,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention with f16 scores (the fallback for a tile too big to bind), which the reference does not follow yet (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention with f16 scores (the fallback for a tile too big to bind), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -78,7 +78,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention (f32 or f16 scores, f16 P, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention (f32 or f16 scores, f16 P, scaled Q), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -91,7 +91,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention's softmax over f32 or f16 scores and its f16 P store (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention's softmax over f32 or f16 scores and its f16 P store (docs/backlog/per-kernel-attention-cases.md)"),
     },
     // Named under `attn_decode` (each row carries one case id); `attn_mrows` also dispatches
     // `attn_combine`.
@@ -131,7 +131,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the replay combine (_live), the three-pass attention's P·V reduce and the attention temperature scale (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the replay combine (_live), the three-pass attention's P·V reduce and the attention temperature scale (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -143,7 +143,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the replay prologue, which only computes the live chunk grid (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the replay prologue, which only computes the live chunk grid (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -156,12 +156,12 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: dequant-in-flash over Q4/Q5 block caches (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: dequant-in-flash over Q4/Q5 block caches (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
             // The case runs a `_bm32` build only where the 64-row tile does not fit the
-            // device's shared memory (B-S5F-LEFT).
+            // device's shared memory (docs/backlog/per-kernel-attention-cases.md).
             Stem::Exact("attn_flash_own"),
             Stem::Exact("attn_flash_own_bm32"),
             Stem::Exact("attn_flash_warp"),
@@ -204,7 +204,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the other flash builds (the bm16 tile, the bm32 tiles other than `attn_flash_warp_bm32` and `attn_flash_own_bm32`, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the other flash builds (the bm16 tile, the bm32 tiles other than `attn_flash_warp_bm32` and `attn_flash_own_bm32`, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -216,7 +216,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the inline-decode builds over Q4/Q5 block caches (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the inline-decode builds over Q4/Q5 block caches (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -292,7 +292,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, the other rows-batched (_bda, _g2, _g4, un-chunked), head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, the other rows-batched (_bda, _g2, _g4, un-chunked), head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -331,7 +331,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the YaRN frequency-factor (_ff) and key-bias (_bias) latent attention builds (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the YaRN frequency-factor (_ff) and key-bias (_bias) latent attention builds (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -343,7 +343,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet (B-S5F-LEFT); lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open"),
+        reason: Some("no per-kernel case yet (docs/backlog/per-kernel-attention-cases.md); lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open"),
     },
     Row {
         stems: &[
@@ -355,7 +355,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the compressed-segment pooling (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the compressed-segment pooling (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -367,7 +367,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the KV dequantize prepasses into f16 (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the KV dequantize prepasses into f16 (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -381,7 +381,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the KV quantizers (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the KV quantizers (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -393,7 +393,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the f16 KV and activation stores (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the f16 KV and activation stores (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -405,7 +405,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the bf16 KV store (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the bf16 KV store (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -417,7 +417,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the f32 KV store, a copy (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the f32 KV store, a copy (docs/backlog/per-kernel-attention-cases.md)"),
     },
     Row {
         stems: &[
@@ -443,7 +443,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: none reaches it (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet: none reaches it (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -456,7 +456,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: no recorder dispatch declares these two; the descriptor is read from the shader (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet: no recorder dispatch declares these two; the descriptor is read from the shader (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -494,7 +494,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -506,7 +506,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[Stem::Prefix("native_gemm_warp_f16_sk")],
@@ -552,7 +552,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -601,7 +601,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet: dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     // Named under `kq_fma_gemm` (each row carries one case id); `float_gemm_coopmat`
     // (`native_gemm_warp_f16_sk`) and `exl3_mmv` also dispatch `splitk_reduce`.
@@ -628,7 +628,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -641,7 +641,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the unit is read from the shader source (a bf16vec dot), not from a scan (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet: the unit is read from the shader source (a bf16vec dot), not from a scan (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -669,7 +669,7 @@ pub static TABLE: &[Row] = &[
         router: true,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: none reaches the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_F32_V4=0) (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet: none reaches the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_F32_V4=0) (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -797,7 +797,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the dequantizing GEMVs over quantized weights, and the float GEMV variants that only a tuning knob or a device capability selects (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet: the dequantizing GEMVs over quantized weights, and the float GEMV variants that only a tuning knob or a device capability selects (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -822,7 +822,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet (B-S5D-LEFT)"),
+        reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
         stems: &[
@@ -849,13 +849,13 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: Q5_K and the two-code (_lo) builds (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: Q5_K and the two-code (_lo) builds (docs/backlog/per-kernel-int8-cases.md)"),
     },
     // Every format with a dense `mmq` build and no two-code (`_lo`) one (Q4_0, Q2_K, Q3_K, the IQ
     // formats, MXFP4, NVFP4, and Q2_0 off the wide tile) runs its plain GEMM once per code under
     // `gemm.mmq_lo` (the adapter's two-pass arm), declaring the two-code quantizer it reads. Q4_0's
-    // row has a case, which holds the plain quantizer (B-S5E-LEFT); the other row below allows
-    // both.
+    // row has a case, which holds the plain quantizer (docs/backlog/per-kernel-int8-cases.md); the
+    // other row below allows both.
     Row {
         stems: &[
             Stem::Exact("native_gemm_mmq_q4_0"),
@@ -909,7 +909,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (B-S5E-LEFT, B-S5H-LEFT); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet"),
+        reason: Some("no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (docs/backlog/per-kernel-int8-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet"),
     },
     Row {
         stems: &[
@@ -963,7 +963,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the whole-row activation scale build of the Q8_0 int8 coopmat GEMM; covering it takes a case through the row-scale quantizer (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: the whole-row activation scale build of the Q8_0 int8 coopmat GEMM; covering it takes a case through the row-scale quantizer (docs/backlog/per-kernel-int8-cases.md)"),
     },
     Row {
         stems: &[
@@ -1011,7 +1011,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the RDNA4 (_gfx12) builds and the Q8_0 measurement kernel (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: the other formats, the RDNA4 (_gfx12) builds and the Q8_0 measurement kernel (docs/backlog/per-kernel-int8-cases.md)"),
     },
     Row {
         stems: &[
@@ -1030,7 +1030,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the residual-add (_res) and fused-quantizer (_fuseq) GEMV builds; covering them takes the residual add and the fused quantizer's rounding in the reference (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: the residual-add (_res) and fused-quantizer (_fuseq) GEMV builds; covering them takes the residual add and the fused quantizer's rounding in the reference (docs/backlog/per-kernel-int8-cases.md)"),
     },
     Row {
         stems: &[
@@ -1109,7 +1109,7 @@ pub static TABLE: &[Row] = &[
         case: None,
         reason: Some(
             "no per-kernel harness case yet: the 1-warp K-quant GEMVs on int8 activations are \
-             held by the kq_warp_i8_gemv_and_mrow_parity host-reference test (B-S5E-LEFT)",
+             held by the kq_warp_i8_gemv_and_mrow_parity host-reference test (docs/backlog/per-kernel-int8-cases.md)",
         ),
     },
     Row {
@@ -1209,7 +1209,7 @@ pub static TABLE: &[Row] = &[
             ),
         ],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (B-S5E-LEFT). The Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K native_mmv_mrow builds here state their orders (a residual build adds the residual by one f32 add after the reduced sum) and int8_mmv_reproduces_its_order_bit_for_bit holds them; the expert, mmv_mw, native_mmv and other-format kernels state none"),
+        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (docs/backlog/per-kernel-int8-cases.md). The Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K native_mmv_mrow builds here state their orders (a residual build adds the residual by one f32 add after the reduced sum) and int8_mmv_reproduces_its_order_bit_for_bit holds them; the expert, mmv_mw, native_mmv and other-format kernels state none"),
     },
     Row {
         stems: &[
@@ -1221,7 +1221,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the fp8 (E4M3) coopmat GEMM, opt-in on RDNA4; covering it takes an fp8 emulation and an RDNA4 device (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: the fp8 (E4M3) coopmat GEMM, opt-in on RDNA4; covering it takes an fp8 emulation and an RDNA4 device (docs/backlog/per-kernel-int8-cases.md)"),
     },
     Row {
         stems: &[
@@ -1249,7 +1249,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the two-code and row-scale int8 activation quantizers; their own tests (quant_q8_*) hold them to the host (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: the two-code and row-scale int8 activation quantizers; their own tests (quant_q8_*) hold them to the host (docs/backlog/per-kernel-int8-cases.md)"),
     },
     Row {
         stems: &[
@@ -1262,7 +1262,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the fp8 row quantizer and the Q8_0-to-E4M3 weight repack of the fp8 coopmat GEMM; covering them takes an fp8 emulation and an RDNA4 device (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: the fp8 row quantizer and the Q8_0-to-E4M3 weight repack of the fp8 coopmat GEMM; covering them takes an fp8 emulation and an RDNA4 device (docs/backlog/per-kernel-int8-cases.md)"),
     },
     Row {
         stems: &[
@@ -1363,7 +1363,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the scaled adds and the head gate (B-S5G-LEFT, B-S5H-LEFT)"),
+        reason: Some("no per-kernel case yet: the scaled adds and the head gate (docs/backlog/per-kernel-elementwise-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md)"),
     },
     Row {
         stems: &[
@@ -1400,7 +1400,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the fused per-head norm and rope, whose parts the norm and rope cases hold (B-S5G-LEFT)"),
+        reason: Some("no per-kernel case yet: the fused per-head norm and rope, whose parts the norm and rope cases hold (docs/backlog/per-kernel-elementwise-cases.md)"),
     },
     Row {
         stems: &[
@@ -1427,7 +1427,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the record-once and device-address builds of the f16 rope, the same rotation as rope_f16 (B-S5G-LEFT)"),
+        reason: Some("no per-kernel case yet: the record-once and device-address builds of the f16 rope, the same rotation as rope_f16 (docs/backlog/per-kernel-elementwise-cases.md)"),
     },
     Row {
         stems: &[
@@ -1512,7 +1512,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: argmax with its softmax probability, the samplers and top-k mask, DiffusionGemma's sampler, and the quantized embedding gathers (B-S5G-LEFT)"),
+        reason: Some("no per-kernel case yet: argmax with its softmax probability, the samplers and top-k mask, DiffusionGemma's sampler, and the quantized embedding gathers (docs/backlog/per-kernel-elementwise-cases.md)"),
     },
     Row {
         stems: &[
@@ -1538,7 +1538,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: integer and row gathers and the decode replay's id log and parameter advance, which move data without rounding it (B-S5G-LEFT)"),
+        reason: Some("no per-kernel case yet: integer and row gathers and the decode replay's id log and parameter advance, which move data without rounding it (docs/backlog/per-kernel-elementwise-cases.md)"),
     },
     Row {
         stems: &[
@@ -1550,7 +1550,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the hyper-connection mixes, which multiply streams but declare no Precision at their dispatch (B-S5G-LEFT)"),
+        reason: Some("no per-kernel case yet: the hyper-connection mixes, which multiply streams but declare no Precision at their dispatch (docs/backlog/per-kernel-elementwise-cases.md)"),
     },
     Row {
         stems: &[
@@ -1591,7 +1591,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap and the shared expert's gated add (B-S5H-LEFT)"),
+        reason: Some("no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap and the shared expert's gated add (docs/backlog/per-kernel-moe-recurrent-cases.md)"),
     },
     Row {
         stems: &[
@@ -1627,7 +1627,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (B-S5H-LEFT, B-PRECISION-UNDECLARED)"),
+        reason: Some("no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (docs/backlog/per-kernel-moe-recurrent-cases.md, docs/backlog/precision-tags-undeclared.md)"),
     },
     Row {
         stems: &[
@@ -1669,7 +1669,7 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the strided build (B-S5H-LEFT)"),
+        reason: Some("no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the strided build (docs/backlog/per-kernel-moe-recurrent-cases.md)"),
     },
     Row {
         stems: &[

@@ -267,7 +267,6 @@ fn moe_sqrt_softplus_parity() {
     // ne/n_ff_exp ≥ 32: the Vulkan expert id-GEMV decodes 32-element sub-blocks
     // (`nsub = in_f/32`). Below that the dispatch is refused outright by the recorder's
     // `Recorder::native_k_fits` guard; before that guard it was a silent all-zero no-op
-    // (backlog B39).
     let (ne, n_expert, n_used, n_ff_exp) = (32usize, 6usize, 2usize, 32usize);
     let mut g = Graph::new();
     let x = g.input(f32d(ne));
@@ -369,7 +368,6 @@ fn moe_groups_bias_parity() {
     // ne/n_ff_exp ≥ 32: the Vulkan expert id-GEMV decodes 32-element sub-blocks
     // (`nsub = in_f/32`). Below that the dispatch is refused outright by the recorder's
     // `Recorder::native_k_fits` guard; before that guard it was a silent all-zero no-op
-    // (backlog B39).
     let (ne, n_expert, n_used, n_ff_exp) = (32usize, 8usize, 2usize, 32usize);
     let mut g = Graph::new();
     let x = g.input(f32d(ne));

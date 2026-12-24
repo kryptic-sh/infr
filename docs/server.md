@@ -97,9 +97,10 @@ none by infr only. Every non-match:
   plainly. Surprising, not fixed: no other checked template relies on it.
 - **Python refuses, infr renders (34):** Cohere command-r-plus and Hermes 2 Pro
   / Hermes 3 tool-use iterate `tools` when it is none (Python raises; minijinja
-  loops zero times, B170); llama.cpp's own `llama-cpp-deepseek-r1` passes a
-  `map` generator to `tojson` (Python cannot serialize a generator; infr's
-  `tojson` walks it).
+  loops zero times,
+  [`chat-template-python-gaps`](backlog/chat-template-python-gaps.md));
+  llama.cpp's own `llama-cpp-deepseek-r1` passes a `map` generator to `tojson`
+  (Python cannot serialize a generator; infr's `tojson` walks it).
 
 **Lexer edge cases, none copied.** Each was read in both lexers
 (`common/jinja/lexer.cpp`; minijinja 2.21.0 `src/compiler/lexer.rs`) and

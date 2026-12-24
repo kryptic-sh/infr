@@ -6,7 +6,7 @@
 # `raphael-igpu-amdwin`, `intel-rplu-igpu-anv`) were cross-checked against `vulkaninfoSDK
 # --summary`; later fixtures say in their own `source` what they were checked against and which
 # facts came from the dump alone. The others are BUILT from what the code's vendor rules and
-# docs/backlog.md record about that hardware — nobody here has run them — and say where each
+# backlog records about that hardware — nobody here has run them — and say where each
 # number came from.
 #
 # `matrix_units` and `dot_accelerated` were added on 2026-11-18 from what each source records:
@@ -143,7 +143,7 @@ dot_accelerated = true
 id = "rx580-gcn-radv"
 measured = false
 tested = "no"
-source = "a GCN (Polaris 20) RX 580 under RADV: wave64-only, so the subgroup range reads [64, 64] and the backend runs the wave64 emulation (caps::subgroup_mode; docs/backlog.md B-WAVE64-GCN-UNVERIFIED); 36 CUs; 64 KB shared memory"
+source = "a GCN (Polaris 20) RX 580 under RADV: wave64-only, so the subgroup range reads [64, 64] and the backend runs the wave64 emulation (caps::subgroup_mode; docs/backlog/wave64-gcn-unverified.md); 36 CUs; 64 KB shared memory"
 name = "AMD Radeon RX 580 Series (RADV POLARIS10)"
 vendor_id = 0x1002
 device_id = 0x67df

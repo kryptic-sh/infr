@@ -154,7 +154,7 @@ const FMA_HALVES_FORMS: [(&str, Form); 4] = [
 /// The enumerated forms of `term` over a format with a minimum (`min`) or not ([`Form`] says
 /// which reassociations are among them), by name, the adopted one ([`Term::form`]) first. The
 /// lanes are not varied: a subgroup add's order is the driver's too, and the floor keeps RADV's
-/// ([`Lanes`], `B-S5E-LEFT`).
+/// ([`Lanes`], docs/backlog/per-kernel-int8-cases.md).
 pub fn candidates(term: Term, min: bool) -> &'static [(&'static str, Form)] {
     let forms: &[(&str, Form)] = match (term, min) {
         (Term::ScaledThenMinusMin, true) => &MIN_FORMS,

@@ -313,7 +313,7 @@ fn scratch_growth_stops_at_the_device_maximum() {
     assert_eq!(scratch_capacity(None, 1200, max), Some(1200));
 }
 
-/// The B126 shape: one tag asked for a size that grows by one row per decode token. The pool
+/// The growth shape: one tag asked for a size that grows by one row per decode token. The pool
 /// must reallocate a logarithmic number of times, and end within double the largest request.
 #[test]
 fn a_per_token_growing_request_reallocates_logarithmically() {

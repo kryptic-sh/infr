@@ -123,8 +123,9 @@ default 117.4 / 115.8 / 117.7, `text` 118.3 / 118.3 / 118.2, unchained 117.0 /
 115.8 / 116.5, llama-bench 111.96 / 112.08 / 112.07. The default workload reads
 as the unchained `text` run does (within 0.5%), and the chain is worth +2.6% on
 Qwen3-1.7B and +1.6% on Qwen3-8B: the default workload's GPU decode figure
-understates `infr run`'s decode by that much (`docs/backlog.md`,
-B-BENCH-FED-DECODE-CHAIN). Not measured: the iGPU, Metal, and depth.
+understates `infr run`'s decode by that much (
+[`bench-fed-decode-chain`](../backlog/bench-fed-decode-chain.md)). Not measured:
+the iGPU, Metal, and depth.
 
 ## Short runs can measure clock ramping, not kernels
 
@@ -147,7 +148,7 @@ Recorded 2026-08-02, when the prefill columns' run-to-run spread was diagnosed
 and fixed:
 
 The prefill columns' 6.8–34.5% run-to-run spread was **not** tier
-nondeterminism, which is what the old backlog entry B6 originally claimed:
+nondeterminism, which is what an old backlog entry originally claimed:
 `INFR_PROF_OPS=1` over six back-to-back runs produced a byte-identical (op name,
 dispatch count) signature while throughput moved 1029.5 → 1120.4 t/s, and
 nothing feeds a tier decision live VRAM at bench scale. The cause was that
@@ -358,7 +359,8 @@ separate. The options, with what each guarantees:
   offered and labelled (the host window the default, so device-page history
   holds). A bench through the runner cannot put more than the budget into one
   submit, and a raw-recorder bench is a test failure. Metal gets a sibling
-  driver over the shared policy (open: `docs/backlog.md`, B-METAL-BENCH-DRIVER).
+  driver over the shared policy (open:
+  [`metal-bench-runner`](../backlog/metal-bench-runner.md)).
 
 The intent behind (d) is one shared `Segmenter` core: the budget, the cut
 decision (`segment_cut`, `submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the

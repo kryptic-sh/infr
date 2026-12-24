@@ -350,8 +350,8 @@ nothing wraps). The batch kernels decode the weight row once and dot four
 activation rows per weight load. Every other family (Q2_K, Q3_K, Q5_K, IQ4_XS,
 the grid and ternary formats, the native-32-block family, MXFP4, NVFP4) and the
 f32 dots still run their scalar kernels on aarch64, and there is no packed GEMM
-there (the packed layout is the VNNI kernels'); `docs/backlog.md` B206 lists
-them.
+there (the packed layout is the VNNI kernels');
+[`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md) lists them.
 
 **Speed**, scalar against `dotprod` on one machine. CI prints both figures on
 every run, each line with a fixed prefix to `grep` for: the kernels as `kbench:`
@@ -390,8 +390,9 @@ because its scalar one-row kernel decodes the 6-bit codes slowly, element by
 element; Q8_0 gains little either way, its scalar kernel being a plain byte
 product the compiler already vectorizes well. With baselines moving this much
 from run to run, two runs cannot attribute those moves to the hoist: its own
-effect is unresolved by this data (`docs/backlog.md` B206 records the controlled
-comparison that would settle it).
+effect is unresolved by this data
+([`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md) records the
+controlled comparison that would settle it).
 
 **Whole model**, the bench job of the second run: `unsloth/Qwen3-0.6B-GGUF`
 Q4_K_M, `infr bench --dev cpu`, release, three interleaved rounds of `-r 2`,
@@ -404,9 +405,10 @@ are largest. Prefill gains less, presumably (an inference, not measured: no
 per-op profile was taken) because aarch64 has no packed or tiled GEMM yet, so
 its batch kernels are the weaker ones, and the families still scalar and the
 work outside the int8 kernels take a larger share; pp512 on Qwen3-0.6B is low
-next to x86, which also points at the GEMM as where prefill time still is. B206
-lists what is left. The job took about 11 minutes, most of it the cold release
-build. A real Mac's numbers are requested on issue 100, with the commands above.
+next to x86, which also points at the GEMM as where prefill time still is.
+[`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md) lists what is left.
+The job took about 11 minutes, most of it the cold release build. A real Mac's
+numbers are requested on issue 100, with the commands above.
 
 ## The f32 dots on baseline builds: the FMA tier (S6)
 
@@ -549,7 +551,8 @@ reference-mode decode (the deltas are in `perf/cpu.md`); production decode is
 level (+1.25%). Against the native build of the same commit it is at 90% on
 Qwen3-1.7B prefill (median paired -9.6%, 12 of 12), 99% on gemma-3-1b prefill
 (-1.0%), 92% on Qwen3-1.7B decode (-8.4%) and 90% on gemma-3-1b decode (-9.7%);
-what is left is outside the f32 dots (backlog B208).
+what is left is outside the f32 dots
+([`cpu-fma-tier-left`](../backlog/cpu-fma-tier-left.md)).
 
 **Reference mode runs faster on the baseline build**, 8.1% (median paired, 12 of
 12), and the native build was as slow before the tier (median 26.0 on both), so
@@ -715,7 +718,8 @@ is not the CPU bit for bit; the tolerance gate
 ([plan 23](../plan/23-tolerance-by-data-type.md)) decides whether the result is
 close enough. The loose bounds are used by drivers: the AMD Windows driver's
 `tanh` on the Raphael iGPU returns NaN for a large argument, which a gemma-3-1b
-GELU gate reached on real text (B-DEEP-IGPU-FLOAT).
+GELU gate reached on real text
+([`deep-igpu-float-rerun`](../backlog/deep-igpu-float-rerun.md)).
 
 **A custom math library was built and removed.** It was a `math.glsl` of
 correctly rounded functions (`math_two_prod`, `math_two_sum`, `math_div`,
@@ -726,8 +730,9 @@ with the native math version, then we keep it", and the library was removed
 passed on every device listed in `f9e1a0d3`'s message except the RX 7900 XTX,
 where `gpu_seam_tolerance_qwen3` fails (22 of 23) on a row whose failure
 predates native math and is bit-identical with or without it
-(`B-TOL-QWEN3-UB32-XTX`), so the native version stays. NVFP4's `ldexp` decode
-parity tests passed on every device and driver we have.
+([`qwen3-ub32-prefill-rdna3`](../backlog/qwen3-ub32-prefill-rdna3.md)), so the
+native version stays. NVFP4's `ldexp` decode parity tests passed on every device
+and driver we have.
 
 The removal (`f9e1a0d3`) deleted `math.glsl`, its probe kernel, its GPU tests,
 its cost benchmark with the `INFR_MATH_BENCH_*` knobs, and the lint that banned
@@ -1328,7 +1333,9 @@ present at `90540239`) was closed: the measurement that found the cause, the
 guarantee as it was staged, and the evidence of each slice, as the plan wrote
 them. "S0" to "S6" and "L1" to "L3" name that plan's slices and milestones; the
 sections above say what was built. What the GPU half (G1 to G4) built is in
-`docs/testing/gpu-tolerance.md`; what it left is in `backlog.md` B207 and B234.
+`docs/testing/gpu-tolerance.md`; what it left is in
+[`tolerance-gate-blind-spots`](../backlog/tolerance-gate-blind-spots.md) and
+[`tolerance-rows-by-content`](../backlog/tolerance-rows-by-content.md).
 
 ### 0. The cause, measured
 
@@ -1408,8 +1415,8 @@ rounded `sin`/`cos` for RoPE at long context.
 | S0  | **Done.** An env-gated per-op output hash in the CPU executor (`INFR_CPU_OP_HASH`), kept as a debug aid; the cross-OS bisect on the cached Qwen3-0.6B case whose `per_os` hashes differ                                                                                                                                                       | **[ran]** First difference: graph 0, op 5, layer 0's `QkNormRope`, its inputs identical on both systems; 470 of graph 0's 477 ops differ after it. Ops that are a SOURCE of difference (inputs equal, output not): `QkNormRope` (96), `GatedAct`/SiLU (37), `Attention`'s softmax (7); never Linear, RmsNorm, Add, WriteKv, EmbedGather or Argmax. First differing token in graph 41 (the second prompt)                                                                                                                                                                         |
 | S1  | **Done.** `infr_core::math`, the known-answer table and its generator, the exhaustive test, the grid hash on every system, the lint with today's sites allowlisted; slice forms of `exp`, `tanh`, `sigmoid`, `silu`, `gelu_tanh`                                                                                                              | **[ran]** Every unary function correctly rounded on all 2^32 inputs; `powf` correctly rounded on every input tested (not proven); grid hashes identical on Windows (native, baseline) and WSL; slices identical to the scalars on all 2^32 inputs. Details and speed: [`docs/internals/math.md`](../internals/math.md)                                                                                                                                                                                                                                                           |
 | S2  | **Done.** Every call site migrated (slice forms on the hot paths, one shared RoPE helper), the allowlist emptied and the lint made exceptionless, the CPU goldens re-blessed once, `per_os` deleted; with it S5: the slices dispatched at run time to baseline/AVX2/AVX-512 (`kernels.cpu.math_tier` forces one), and the two-lane path tuned | **[ran]** One hash per case, identical natively on Windows and under WSL, for every cached CPU golden (five of the 17 cached cases changed text on each system, against the checked-in hashes); the goldens identical with the math forced to each tier on a baseline build; every slice identical to its scalar function at every tier on all 2^32 inputs; llama.cpp distances unchanged (synthetic oracles, Qwen3-0.6B dump). Speed and the table of changes: [`docs/internals/math.md`](../internals/math.md)                                                                 |
-| S3  | **Done.** The op-level hash suite (`crates/infr-cpu/tests/op_hashes.rs`) in the normal test job on all three systems; two goldens (Qwen3-0.6B, Qwen3.5-0.8B) after the `test` matrix suite on Windows and macOS, with `INFR_TEST_REQUIRE_MODELS` so a missing model fails; Qwen3.5-0.8B back in the Linux goldens job                         | **[ran]** 158 cases covering all 39 `Op` variants, every KV cache format and each pool size threshold, one hash each at every tier (scalar, AVX2, AVX-512, AVX-512 VNNI) and at 1, 2, 3, 7, 33 and 32 threads, the same on Windows and under WSL. **[U]** CI steps not run before the push: Windows and macOS goldens, macOS op hashes (the first aarch64 run; the macOS golden step is informational until it passes, B205)                                                                                                                                                     |
-| S4  | **Done.** `kernels.cpu.max_tier` (one ceiling for the kernels and the math slices, replacing `math_tier`); every kernel family against its scalar kernel at every tier; thread-count and row-count identity; the float `min`/`max` audit                                                                                                      | **[ran]** One family failed: AVX-512 Q8_0 (super-block activations) associated its block sums differently; fixed, which re-blessed Qwen3.5-0.8B (the new knight hash is the one a CI runner printed in July; the new France hash is not: unsettled until its first CI run). Every other family bit-identical at every tier. Six dense models bit-identical at chunk heights 512, 7, 3 and 1, Windows and WSL; MoE excluded by design (B203)                                                                                                                                      |
+| S3  | **Done.** The op-level hash suite (`crates/infr-cpu/tests/op_hashes.rs`) in the normal test job on all three systems; two goldens (Qwen3-0.6B, Qwen3.5-0.8B) after the `test` matrix suite on Windows and macOS, with `INFR_TEST_REQUIRE_MODELS` so a missing model fails; Qwen3.5-0.8B back in the Linux goldens job                         | **[ran]** 158 cases covering all 39 `Op` variants, every KV cache format and each pool size threshold, one hash each at every tier (scalar, AVX2, AVX-512, AVX-512 VNNI) and at 1, 2, 3, 7, 33 and 32 threads, the same on Windows and under WSL. **[U]** CI steps not run before the push: Windows and macOS goldens, macOS op hashes (the first aarch64 run; the macOS golden step is informational until it passes)                                                                                                                                                           |
+| S4  | **Done.** `kernels.cpu.max_tier` (one ceiling for the kernels and the math slices, replacing `math_tier`); every kernel family against its scalar kernel at every tier; thread-count and row-count identity; the float `min`/`max` audit                                                                                                      | **[ran]** One family failed: AVX-512 Q8_0 (super-block activations) associated its block sums differently; fixed, which re-blessed Qwen3.5-0.8B (the new knight hash is the one a CI runner printed in July; the new France hash is not: unsettled until its first CI run). Every other family bit-identical at every tier. Six dense models bit-identical at chunk heights 512, 7, 3 and 1, Windows and WSL; MoE excluded by design                                                                                                                                             |
 | S5  | **Done, in S2.** A vectorized `exp` (and `tanh`) identical to the scalar one                                                                                                                                                                                                                                                                  | see S2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | S6  | **Done.** The f32 dots (`kernels::Dots`: `dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`, `axpy`, `mul_add_into`, `dequant_dot_rows`) run, on a build without FMA, an AVX2+FMA+F16C compilation of the same source, chosen once per graph under the `avx2` ceiling; the f16 dot and the f16 KV write convert eight values at a time           | **[ran]** Bits unchanged: `tier_tests` (each dot against scalar at every tier, and fused, with planted failures; the f16 narrowing against `half`'s software conversion on all 2^32 inputs), op hashes and goldens intact on Windows native and baseline and WSL. Baseline build: Qwen3-1.7B pp512 314-325 to 986-1027 tok/s (native 1036-1155), reference-mode decode 14.0-14.3 to 26.6-27.3 (one low run per build left out); native build level over eight paired rounds (one core busy with another agent's test). Details: [`docs/internals/math.md`](../internals/math.md) |
 

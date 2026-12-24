@@ -6,11 +6,13 @@ infr did not run when the work started. This page records what was built for
 them and how it was checked. It was written on 2026-12-15 from phase 28 of the
 plans (`docs/plan/28-bonsai-support.md`, last present at `90540239`), whose text
 follows as the plan wrote it; "S1" to "S7" name that plan's slices. What is
-still open is in `backlog.md`: `B-BONSAI-FULL-SUPPORT` (the rest of
-`prism.hadamard`, the plan's S2c, among it), `B-BONSAI-CPU-OPT` and
-`B-BONSAI-GPU-OPT` (speed), and the owner decisions on the fork's optional
-extras (its S7). The `PQ2_0M` KV cache (its S6) is
-[`plan/38-pq2_0m-kv-cache.md`](../plan/38-pq2_0m-kv-cache.md). The tolerance
+still open is in the backlog:
+[`bonsai-fork-parity`](../backlog/bonsai-fork-parity.md) (the rest of
+`prism.hadamard`, the plan's S2c, among it),
+[`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md) and
+[`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md) (speed), and the owner
+decisions on the fork's optional extras (its S7). The `PQ2_0M` KV cache (its S6)
+is [`plan/38-pq2_0m-kv-cache.md`](../plan/38-pq2_0m-kv-cache.md). The tolerance
 rows are in [`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md), "The
 table", and format coverage per backend in
 [`perf/kernels.md`](../perf/kernels.md).
@@ -135,7 +137,8 @@ blocks.
    GEMM, the id / multi-slot / paged expert GEMVs and the embedding gather), and
    Metal's `DEC16_Q2_0_CODEC` (GEMV, row-tiled and cooperative GEMMs, embedding
    gather; compile- and run-checked by Metal CI only). The int8 Vulkan tiers
-   `Q2_0` has do not take it yet (`B-BONSAI-GPU-OPT`).
+   `Q2_0` has do not take it yet
+   ([`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md)).
    `pq2_0_real_blocks_match_the_prism_fork` holds ten blocks of
    Ternary-Bonsai-2-2B-PQ2_0 to the fork's own `to_float`, bit for bit. Against
    the fork's logits on a 13-token prompt (`llama-debug --save-logits`, "The
@@ -185,14 +188,15 @@ blocks.
    `pq1_0_synthetic_blocks_match_the_prism_fork` holds synthetic blocks to the
    fork's dequant, and it has no model or tolerance row. The model is `qwen3`
    with YaRN rope scaling (factor 4, original context 8192), which infr did not
-   apply then (`B-ROPE-SCALING`; it now applies it): against the fork's logits
-   on the S3 prompt, probability cosine 0.99827 and max |Δlogit| 0.689 on the
-   CPU (fork CPU), 0.99779 and 0.645 on Vulkan (RX 7900 XTX, fork Vulkan);
-   against the fork run with `--rope-scaling none`, 0.99989 and 0.180 on the
-   CPU, 0.99987 and 0.112 on Vulkan. Same top-5 ids everywhere. Its Float
-   tolerance row holds the GPU to infr's own CPU (worst KL 3.543e-6, RX 7900
-   XTX), so it does not cover the YaRN gap; the re-measure with YaRN applied was
-   done 2026-12-07 and the row stands (`docs/testing/gpu-tolerance.md`).
+   apply then ([`rope-scaling-left`](../backlog/rope-scaling-left.md); it now
+   applies it): against the fork's logits on the S3 prompt, probability cosine
+   0.99827 and max |Δlogit| 0.689 on the CPU (fork CPU), 0.99779 and 0.645 on
+   Vulkan (RX 7900 XTX, fork Vulkan); against the fork run with
+   `--rope-scaling none`, 0.99989 and 0.180 on the CPU, 0.99987 and 0.112 on
+   Vulkan. Same top-5 ids everywhere. Its Float tolerance row holds the GPU to
+   infr's own CPU (worst KL 3.543e-6, RX 7900 XTX), so it does not cover the
+   YaRN gap; the re-measure with YaRN applied was done 2026-12-07 and the row
+   stands (`docs/testing/gpu-tolerance.md`).
 
 ### The run decode of `Q1_0` and the ternary formats (2026-12-22)
 
@@ -220,7 +224,8 @@ the RX 9060 XT (Mesa 26.3.1), and
 9060 XT every phase of the `Q1_0` and `PTQ1_0` tolerance gates is within its
 emulated bound, at the strictest type where a phase is mixed: worst `kl_max` 10%
 of the bound for `Q1_0` and 23% for `PTQ1_0`. The `PTQ1_0` run exits red on one
-stale known-defect entry, which predates the change (`B-EMULATION-S3B-GAPS`).
+stale known-defect entry, which predates the change
+([`emulation-attention-gaps`](../backlog/emulation-attention-gaps.md)).
 
 Device time per dispatch before and after, `e179c15e` against that tree plus the
 decode, `infr bench` under `INFR_PROF_OPS=1` (profiled, not a timing),
@@ -247,5 +252,6 @@ infr uses no cooperative matrix on the iGPU, so its prefill is the GEMV.
 - **GPU paths:** a `gpu_tolerance` row on the XTX and the Raphael iGPU here.
   Metal is verified by CI.
 - **Each format's first kernel is correct before it is fast.** Speed work
-  follows in `B-BONSAI-CPU-OPT` / `B-BONSAI-GPU-OPT`, measured against the
+  follows in [`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md) /
+  [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md), measured against the
   fork's CPU and Vulkan builds.

@@ -383,7 +383,7 @@ fn moe_ffn_batched_rows_relu_squared_parity() {
 /// `Op::MoeFfn` with V4's hash routing (pre-gathered `[rows, n_used]` expert ids) and the routed-
 /// expert SwiGLU clamp. f32 expert banks, so this exercises Metal's HOST MoE fallback; the device
 /// path's own `moe_topk` hash branch and clamped `gatedact_f32` push are covered by the quantized
-/// tests' shapes only once a quantized V4 bank exists — see docs/backlog.md.
+/// tests' shapes only once a quantized V4 bank exists.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn moe_ffn_hash_routing_parity() {

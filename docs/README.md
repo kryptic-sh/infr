@@ -9,9 +9,9 @@ the deeper reference.
 - **A topic has one owner.** Facts, measurements, decisions and declined ideas
   live in the doc that owns the topic; other docs link to it. They do not live
   in the backlog or in a plan.
-- **`backlog.md` holds only open work:** what was raised and not done, and the
-  decisions waiting on the owner. A shipped or closed item is deleted, not
-  annotated; `git log` is the history.
+- **`backlog/` holds only open work**, one file per item: what was raised and
+  not done, and the decisions waiting on the owner. A shipped or closed item is
+  deleted, not annotated; `git log` is the history.
 - **A plan is deleted when it ships.** What it left undone goes to the backlog,
   what it established goes to the owning reference doc, and its line in
   `plan/00-index.md` is marked done without a link. A reference doc does not
@@ -122,8 +122,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 
 - [plan/00-index.md](plan/00-index.md): the phase plans, one file per phase,
   grouped by track, in build order within each.
-- [backlog.md](backlog.md): open work only: what was raised and not done, with
-  the reason, plus decisions waiting on the owner.
+- [backlog/](backlog/README.md): open work only, one file per item: what was
+  raised and not done, with the reason, plus decisions waiting on the owner.
 
 ## Sponsoring
 

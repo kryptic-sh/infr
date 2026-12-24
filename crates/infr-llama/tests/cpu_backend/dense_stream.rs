@@ -94,8 +94,9 @@ fn gpu_seam_dense_stream_matches_resident_and_cpu() {
     // `paging.early_submit_dispatches`: the default cadence, then one that cuts the forward after
     // its first dispatch and at every doubling after it — the most early cuts a streamed forward
     // takes. This shows the output survives them; it does not show that `seed_barrier` is what
-    // orders the segments (the AMD Windows driver stays bit-identical without it, B185), and the
-    // cut counts themselves are asserted in infr-vulkan's `paged_early_submit`.
+    // orders the segments (the AMD Windows driver stays bit-identical without it,
+    // docs/backlog/paged-early-submit-left.md), and the cut counts themselves are asserted in
+    // infr-vulkan's `paged_early_submit`.
     for early_submit_dispatches in [
         infr_llama::EngineConfig::default()
             .paging

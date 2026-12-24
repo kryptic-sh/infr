@@ -1,8 +1,8 @@
 # CPU backend performance
 
 Findings and results for the `infr-cpu` reference backend, from the CPU perf
-review. The worklist it carried has landed; its open items are in `backlog.md` §
-B101.
+review. The worklist it carried has landed; its open items are in
+[`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
 
 ## Results snapshot
 
@@ -61,7 +61,7 @@ single-scale int dot. Full parity with Vulkan's native set. TriLM-3.9B TQ2_0 on
 the CPU (`6336df3`): decode tg64 7.3→12.2 t/s (+67%), prefill pp512 16.5→131.9
 t/s (≈ 8×).
 
-What is still open is in `backlog.md` § B101.
+What is still open is in [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
 
 ## Cross-backend fast-kernel coverage
 
@@ -82,7 +82,9 @@ different in each:
   the HW prefetcher already predicts the stream. At depth the KV cache is the
   cost instead: on a Ryzen 5 7600 with Qwen3-0.6B, attention over the cache was
   74% of decode self time at d4096 and 93% at d16384, and the weight GEMV 11%
-  and 1% (see "Decode attention at depth (B108)" below).
+  and 1% (see "Decode attention at depth
+  ([`cpu-decode-attention-depth`](../backlog/cpu-decode-attention-depth.md))"
+  below).
 - **Prefill (`m > 1`) is compute + cache-reuse-bound.** Weights still stream,
   but each weight row is reused across `m` activation columns, so keeping the
   activation tile resident in L1/L2 is the lever. This is where blocking / tile
@@ -157,7 +159,8 @@ matched A (pp2048 643.1 and 644.4); 16 rows and 32 tokens gave 657.6 and 647.8;
 820.9). The automatic sizes (11 groups of 8 rows and 92 tokens on the
 2048-input, 12288-row gate/up projection) land with the best of them. The X3D
 part's large L3 already serves the activations quickly, so a part with a smaller
-L3 may gain more; that is not measured (`backlog.md` § B235).
+L3 may gain more; that is not measured
+([`cpu-prefill-blocking-left`](../backlog/cpu-prefill-blocking-left.md)).
 
 **The span level.** Here the automatic span is 5888 tokens (half the smaller
 CCD's 32 MiB L3 over 2848 bytes a token), so neither pp512 nor pp2048 ever
@@ -262,8 +265,8 @@ prefill, where it gains, is where speed matters more. At AVX-512 it lost at both
 sizes on the 7600, so there Llama runs `main`'s kernels and schedule, with the
 same bits, through the refactored `Q8_0Rows::batch` (which adds the activation
 length checks); the 9950X3D's default-tier Llama row above describes the
-decode-once build, not the shipped one. The AVX-512 question is `backlog.md` §
-B236.
+decode-once build, not the shipped one. The AVX-512 question is
+[`cpu-prefill-blocking-left`](../backlog/cpu-prefill-blocking-left.md).
 
 ## The span at long prompts, and cache counters (2026-11-30)
 
@@ -415,7 +418,7 @@ there, but not on real text (+0.1% and +0.6% at the default tier, +0.4% and
 −0.9% at AVX2, inside the spread): real text's buckets are a few hundred tokens
 at most, which the per-call kernels already stream from a large L3. A CPU with a
 smaller L3, or a longer chunk, may differ; both settings are kept so it can be
-tried (`backlog.md` § B235).
+tried ([`cpu-prefill-blocking-left`](../backlog/cpu-prefill-blocking-left.md)).
 
 **On the Ryzen 5 7600** (Zen 4, 32 MiB L3, Arch Linux, 6 compute threads,
 2026-12-01), the smaller L3 the paragraph above asks about. One release build at
@@ -711,7 +714,7 @@ default cannot serve. The default stays eight; a per-CPU choice (six on Zen 4
 for Q6_K) is the open option, and `--set kernels.cpu.packed_tile=6` remains the
 setting to use on a 7600.
 
-## Decode attention at depth (B108), measured 2026-12-08
+## Decode attention at depth, measured 2026-12-08
 
 `Op::Attention` widened the whole f16 KV prefix to f32 on every call. A side
 whose cache is f16 or f32, with no emulation rounding on it, is now read in
@@ -727,9 +730,9 @@ Ryzen 5 7600, 6 threads, kernel 7.3.7, `Qwen3-0.6B` `Q4_K_M`, llama.cpp
 `--config <empty> bench --ngl 0 -t 6 -p 0 -n 64 -d D -r 3`.
 
 **Method.** The whole A/B was one
-`gatr perf --what "B108 fix ABBA: ..." --expires 420` call; before each bench
-run its script waited for load below 1.0 and `Tctl` (the `k10temp` sensor,
-`hwmon5`) below 60 C. Both binaries were built with
+`gatr perf --what "[`cpu-decode-attention-depth`](../backlog/cpu-decode-attention-depth.md) fix ABBA: ..." --expires 420`
+call; before each bench run its script waited for load below 1.0 and `Tctl` (the
+`k10temp` sensor, `hwmon5`) below 60 C. Both binaries were built with
 `cargo build --release --locked -p infr-cli`, A from a `git archive` export of
 `dd186a6b` and B in the worktree at `cc021d6f`, both with the tracked
 `.cargo/config.toml` (`target-cpu=native`). Load never fell below 0.84 in this
@@ -842,9 +845,10 @@ is not measured.
 
 The worklist's quant-coverage, madvise and DeltaNet head-parallel slices all
 landed (results snapshot above). What it left open — native AVX-512 f16/bf16
-dots, broader op fusion and a VNNI tier for IQ4_XS — is in `backlog.md` § B101;
-the declined DeltaNet input-clone elimination is in "DeltaNet input-clone
-elimination — declined", below.
+dots, broader op fusion and a VNNI tier for IQ4_XS — is in
+[`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md); the declined DeltaNet
+input-clone elimination is in "DeltaNet input-clone elimination — declined",
+below.
 
 **Re-bless discipline** for any CPU slice that changes precision: a golden only
 gets re-blessed after the new output is _verified correct/coherent_ — never
@@ -928,9 +932,10 @@ are in the model doc). Measured with `crates/infr-llama/tests/dsv4_cpu_bench.rs`
 window 128, indexer 64 heads × 128, `top_k` 512 — over random f16 caches; median
 ms; 32 threads on a Ryzen 9 9950X3D, total CPU load 0-3% before and after, no
 other build or bench running). Synthetic and op-level; the real file's per-token
-cost is disk-bound (`backlog.md` B-DSV4-REAL) and was not broken down by op. Two
-interleaved rounds, the commit before (`0be008dd`) then `f2508d21` ("pay only
-for kept V4 compressed blocks"):
+cost is disk-bound
+([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)) and was not
+broken down by op. Two interleaved rounds, the commit before (`0be008dd`) then
+`f2508d21` ("pay only for kept V4 compressed blocks"):
 
 | context | CSA blocks | indexer before | indexer after | CSA attention before | CSA attention after | CSA layer before | CSA layer after |
 | ------- | ---------- | -------------- | ------------- | -------------------- | ------------------- | ---------------- | --------------- |
@@ -945,7 +950,7 @@ rows, no bias, all kept) did not change: 0.23-0.82 ms before; the figures after
 are in "DeepSeek V4 compressed layers" above. At 64k context the compressed
 layers went from about 21 × 57 + 20 × 0.7 ≈ 1.2 s per token to the ≈ 37 ms
 there. What dominates is the attention's 64 heads each reading the same kept
-rows (`backlog.md` B-DSV4-CPU-PERF).
+rows ([`dsv4-cpu-attention-rereads`](../backlog/dsv4-cpu-attention-rereads.md)).
 
 The synthetic file end to end (ratios `[0, 4, 128, 4, 0]`, `top_k` 5, prefill
 token by token) is unchanged within noise: 512 tokens in 1724 / 1699 ms before
@@ -980,7 +985,8 @@ distinct tokens do not: the ratio is conservative. On the real file the banks do
 not fit in RAM and stream from disk one routed expert at a time, where a chunk
 reads each routed expert once for all the rows that route to it instead of once
 per token; that saving was not measured on a long prompt (a 5-token one prefills
-in 16.2 s with a 12 GB arena, § B-DSV4-REAL).
+in 16.2 s with a 12 GB arena, §
+[`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
 
 #### Layer-major prefill
 
@@ -1130,7 +1136,7 @@ disk-bound estimate — the per-token expert bytes at the drive's measured four
 concurrent-read rate (a standalone positioned-read bench) — is 0.77 s, plus
 compute 1.08 s against 1.15 s measured.
 
-### Qwen3-1.7B pp512 and decode (`backlog.md` B173)
+### Qwen3-1.7B pp512 and decode
 
 Entry dated 2026-11-14, re-measured 2026-11-15; Windows CPU, 16 threads,
 `INFR_PROF_OPS=1` on one warm pp512 forward of the final build:
@@ -1191,7 +1197,7 @@ Recorded 2026-11-15, with the measurements above:
   proposed, a group-affinity mask of first siblings, was not built, since CPU
   sets held the rate.
 
-### Expert dots through the shared decoders (`backlog.md` B177)
+### Expert dots through the shared decoders
 
 Entry dated 2026-11-14; warm `tg64` reps on the Windows box. Routing the four
 hand-written Q4_K/Q5_K/Q6_K/Q8_0 expert decoders through `factor_block` +
@@ -1223,12 +1229,12 @@ averaged 353% user CPU at the default budget and 493% at 0, of the 1600% its 16
 threads could use: it was mostly waiting, not computing. Kept as a surprise, not
 a bug.
 
-### Qwen3 decode through `bytes_to_f32` (`backlog.md` B178)
+### Qwen3 decode through `bytes_to_f32`
 
 Entry dated 2026-11-14. ERNIE and Qwen3 decode ran 3.4–3.5× slower while every
 non-factored expert dtype dequantized per row through `bytes_to_f32`.
 
-### Dense CPU prefill and decode against llama.cpp (`backlog.md` B188)
+### Dense CPU prefill and decode against llama.cpp
 
 Pre-fix baseline, 2026-11-14, for the post-fix table below.
 `LFM3-1.7B-Q4_K_M.gguf`, `infr bench` against `llama-bench` (llama.cpp
@@ -1240,7 +1246,9 @@ session was asked to pause:
 | CPU (16 threads) |      565.5 |         1082.25 |       51.3 |           60.43 |
 
 Every infr CPU pp512 mean includes a cold first rep near 160 t/s (the mmap
-page-in of B173). Profiled on 2026-11-15 with `INFR_PROF_OPS=1`.
+page-in of
+[`cpu-prefill-decode-remaining`](../backlog/cpu-prefill-decode-remaining.md)).
+Profiled on 2026-11-15 with `INFR_PROF_OPS=1`.
 
 **What the profile pinned on LFM3, now fixed:** the CPU `Op::ShortConv` took
 4130.8-4279.0 us per layer per pp512 chunk, 53.70-55.63 ms of a 661.6-665.1 ms
@@ -1281,7 +1289,8 @@ Whole model, Qwen3-0.6B Q4_K_M, medians in t/s (`scalar` =
 | tg64  | 5.88, 8.45, 10.58   | 63.76, 78.30, 72.10   | 8.45 → 72.10   | 8.53× |
 
 So Qwen3-0.6B Q4_K_M decodes about 8.5× faster than scalar and prefills only
-about 1.9×; pp512 is about 100 t/s on those runners (`backlog.md` B206).
+about 1.9×; pp512 is about 100 t/s on those runners
+([`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md)).
 
 ### Paired A/B deltas (`docs/internals/math.md`)
 

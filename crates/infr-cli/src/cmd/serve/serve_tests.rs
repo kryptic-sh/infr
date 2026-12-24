@@ -831,11 +831,11 @@ fn a_forced_tool_call_is_not_written_inside_an_open_think() {
     }
 }
 
-/// How `tools`, `tool_choice` and `response_format` combine (B137): a forced call wins and
-/// primes the call opener; with tools callable (`auto` or unset) the JSON grammar also admits
-/// calls, as OpenAI allows; `none` or no tools leaves JSON only. Every `response_format` plan
-/// and every forced call renders with thinking off; free text keeps it. No model: a
-/// template-only GGUF.
+/// How `tools`, `tool_choice` and `response_format` combine
+/// (docs/backlog/serve-json-mode-leftovers.md): a forced call wins and primes the call opener;
+/// with tools callable (`auto` or unset) the JSON grammar also admits calls, as OpenAI allows;
+/// `none` or no tools leaves JSON only. Every `response_format` plan and every forced call renders
+/// with thinking off; free text keeps it. No model: a template-only GGUF.
 #[test]
 fn response_format_and_tools_combine_as_openai_does() {
     let be = ScriptBackend::new(true, &[]);

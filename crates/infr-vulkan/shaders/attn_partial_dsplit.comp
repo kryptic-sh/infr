@@ -1,15 +1,17 @@
 #version 460
-// PROBE (B7 slice 2) — `attn_partial.comp`'s hd==128 QK loop with a PARAMETERIZED reduction width.
-// Nothing in production dispatches this; the only caller is tests/attn_dsplit_probe.rs.
+// PROBE (docs/backlog/decode-at-depth-workgroup-width.md slice 2) — `attn_partial.comp`'s hd==128
+// QK loop with a PARAMETERIZED reduction width. Nothing in production dispatches this; the only
+// caller is tests/attn_dsplit_probe.rs.
 //
 // WHY: the shipped kernel gives all 32 lanes of a wave ONE key and reduces that key's 128-dim dot
 // with a full `subgroupAdd` — 5 reduction steps, exactly ONE key in flight per wave. Call that
-// reduction width `d_split = 32`. The declined LDS-K-tile probe (B7 slice 1) was the opposite
-// extreme, `d_split = 1` (one whole dot per thread, no cross-lane op at all), and lost 2.7x.
-// llama.cpp runs this exact shape (hsk=hsv=128, n_rows=1, f16 KV) on RDNA3 at `d_split = 8` —
-// `get_fa_tuning_params_scalar` computes `min(min(subgroup_size, 8), D_lsb/4)` — i.e. 8 lanes
-// cooperate on one key and FOUR keys are in flight per wave. This shader makes that width a
-// build-time constant so {1,2,4,8,16,32} can be swept against the shipped kernel.
+// reduction width `d_split = 32`. The declined LDS-K-tile probe
+// (docs/backlog/decode-at-depth-workgroup-width.md slice 1) was the opposite extreme, `d_split =
+// 1` (one whole dot per thread, no cross-lane op at all), and lost 2.7x. llama.cpp runs this exact
+// shape (hsk=hsv=128, n_rows=1, f16 KV) on RDNA3 at `d_split = 8` — `get_fa_tuning_params_scalar`
+// computes `min(min(subgroup_size, 8), D_lsb/4)` — i.e. 8 lanes cooperate on one key and FOUR keys
+// are in flight per wave. This shader makes that width a build-time constant so {1,2,4,8,16,32}
+// can be swept against the shipped kernel.
 //
 // EVERYTHING ELSE IS THE SHIPPED KERNEL: same workgroup→(head, chunk) grid, same chunk policy, same
 // pm/pl/pacc layout (so pass 2 is the same `attn_combine` dispatch byte for byte), same P·V pass

@@ -214,7 +214,9 @@ the same iGPU. These are baseline measurements, not an optimization result.
 A separate `INFR_PROF_OPS=1` prefill run attributed 61.16% of device time to
 `native_gemm_mmq_q4k_streamed`, 14.48% to `native_gemm_mmq_q6k_streamed`, and
 17.67% to `attn_nc_fa_hd128`. The packed-Q4_K follow-up below targets the
-largest measured cost; backlog B77 records remaining coverage gaps.
+largest measured cost;
+[`windows-unverified`](../../backlog/windows-unverified.md) records remaining
+coverage gaps.
 
 After matching CI's Rust 1.99 toolchain, workspace formatting, Clippy, tests
 with `INFR_DEV=Vulkan1 --test-threads 1`, the release CLI build, and the
@@ -255,7 +257,7 @@ dense result. The selected `nc_gemm_parity`, `pager_mmq_parity`,
 `weight_addr_parity` and `mmq_wide_bn_determinism` suites passed serially on the
 iGPU, as did the workspace gate, workspace tests/doctests and warning-denied
 intra-doc-link build. The full ignored GPU suite and other vendors were not run;
-see backlog B77.
+see [`windows-unverified`](../../backlog/windows-unverified.md).
 
 The Windows Job Object headroom tests also passed under native AddressSanitizer
 using the installed nightly toolchain and MSVC ASan runtime. Application

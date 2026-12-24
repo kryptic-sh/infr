@@ -2,7 +2,7 @@
 
 | Row                  | Value                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` (the closed plan 19; see B-INTEL-IGPU-PERF in `docs/backlog.md`); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                                                           |
+| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` (the closed plan 19; see [`intel-igpu-performance`](../../backlog/intel-igpu-performance.md)); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                              |
 | Device memory        | carve-out not recorded; device-local heap 11.48 GiB, shared with the host (`vulkaninfo`; `infr devices` reports 11.5 GiB device-local)                                                                                                                                                                                                                                             |
 | Host                 | 13th Gen Intel Core i7-1355U; 15 GiB total memory (`free -g`); memory type, configured speed and channel count not recorded                                                                                                                                                                                                                                                        |
 | Driver               | Mesa ANV 26.3.1 (`vulkaninfo` `driverInfo` `Mesa 26.3.1-arch1.3` on 2026-12-07; `INFR_DEV=Vulkan0`); an entry below that names no version did not record it                                                                                                                                                                                                                        |
@@ -161,9 +161,10 @@ under "Dated sweeps and A/Bs", not the summary table.
     shallow `pp512` trails -33% to -18% on `Q4_K_M` (`Qwen3-0.6B` 930 vs 1,135,
     `Qwen3-1.7B` 365 vs 544, `gemma-3-1b-it` 681 vs 835 t/s) because
     `gemm.mmq_lo = true` runs two int8 activation codes per prefill matmul to
-    maintain `gemma-3` Intel ANV accuracy (`B-DP4A-GEMMA3-INT8`). `Q2_0` and
-    `PQ2_0` now disable it via `intel-xe-lp-anv-integrated-mmq-lo-q2-off` (see
-    the 2026-12-18 A/B below: `Bonsai-1.7B`/`4B`/`8B` `Q2_0_g64` and
+    maintain `gemma-3` Intel ANV accuracy
+    ([`gemma3-dp4a-int8-left`](../../backlog/gemma3-dp4a-int8-left.md)). `Q2_0`
+    and `PQ2_0` now disable it via `intel-xe-lp-anv-integrated-mmq-lo-q2-off`
+    (see the 2026-12-18 A/B below: `Bonsai-1.7B`/`4B`/`8B` `Q2_0_g64` and
     `Bonsai-2-2B` `PQ2_0` `pp512` `+41.6%` to `+50.5%`, `598.51` / `241.86` /
     `137.81` / `561.94` t/s).
   - **Short-turn `pp2`/`pp4@8k` (`attn_partial_mrows`) and residual
@@ -818,8 +819,8 @@ the exact command line.
 
 ## Earlier point measurements
 
-Pre-sweep measurements referenced from `docs/backlog.md` and kept here until
-their topics absorb them.
+Pre-sweep measurements referenced from the backlog and kept here until their
+topics absorb them.
 
 ### Baseline against llama.cpp
 

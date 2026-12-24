@@ -145,7 +145,7 @@ fn deltanet_multirow_parity_prepared_norm() {
     deltanet_multirow_case(8, 128); // at the gate: the hoisted q/k norm pass feeds the scan
 }
 
-// B127: a key head 96 wide is a multiple of 32 with no kernel instantiation of its own. The
+// A key head 96 wide is a multiple of 32 with no kernel instantiation of its own. The
 // device kernels used to run it on the 8-per-lane instantiation, whose lanes index 256 keys and so
 // read and write the next head's state (and past the last head's); it must take the host path and
 // match the reference. Both sides of the norm-prep gate, since each picks its kernel separately.

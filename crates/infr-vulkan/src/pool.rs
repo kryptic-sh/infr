@@ -384,7 +384,7 @@ impl Commit {
     /// costs a driver query, while one that opens a block is checked whatever its own size, except
     /// the block of exactly the request's size that follows a refused schedule block
     /// ([`allocate_fitted`]), which is let through when it is below the minimum
-    /// (B-POOL-FIT-REQUEST-UNTRACKED).
+    /// (docs/backlog/pool-fit-request-untracked.md).
     pub(crate) fn checked(self) -> Option<u64> {
         let bytes = self.bytes();
         (bytes >= VRAM_GUARD_MIN_ALLOC).then_some(bytes)

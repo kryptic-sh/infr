@@ -491,7 +491,7 @@ fn a_directory_declaring_yarn_is_applied_and_one_declaring_linear_is_refused() {
         Ok(_) => panic!("a qwen3 directory declaring linear scaling loaded"),
         Err(e) => e.to_string(),
     };
-    for part in ["qwen3", "\"linear\" with factor 4", "B-ROPE-SCALING"] {
+    for part in ["qwen3", "\"linear\" with factor 4", "docs/config.md"] {
         assert!(why.contains(part), "{part:?} missing from {why:?}");
     }
 }

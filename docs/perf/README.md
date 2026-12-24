@@ -52,7 +52,7 @@ headline.
   that runs link to.
 - **[cpu.md](cpu.md)** — the CPU backend's perf notes: the two-regime model
   (decode DRAM-bound, prefill cache-bound) and the native int8-quant landing
-  history. Open items are in `backlog.md` § B101.
+  history. Open items are in [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
 - **[vulkan-review.md](vulkan-review.md)** — multi-vendor review of the Vulkan
   backend: what is RDNA3-tuned versus genuinely portable, and the per-vendor
   gaps (Intel Arc, NVIDIA) that follow from it.
@@ -65,9 +65,9 @@ the same fact in the same place on any of them.
 **Ownership.** A page describes one machine's hardware, and only a session
 running on that machine edits it: it is the only one that can measure, and the
 only one that knows the facts in the header. A session that finds a stale figure
-on another machine's page records it in `docs/backlog.md` instead. Each session
-updates the pages it owns in the same commit as the change that moved a number
-(AGENTS.md, "Keep the docs up to date"). The owners:
+on another machine's page records it in the backlog (`docs/backlog/`) instead.
+Each session updates the pages it owns in the same commit as the change that
+moved a number (AGENTS.md, "Keep the docs up to date"). The owners:
 
 | page                                  | machine                              |
 | ------------------------------------- | ------------------------------------ |
@@ -166,8 +166,8 @@ entry in one line, never written on the page.
   `<sha>`, where `<sha>` is a commit that still has the entry (the `HEAD` you
   start from), in the same commit as the deletion. A `table.toml` edit is a
   change under `crates/`, so the code gate applies. A citer on another machine's
-  page is recorded in `docs/backlog.md` for its owner, and the entry stays until
-  that owner repoints it.
+  page is recorded in the backlog for its owner, and the entry stays until that
+  owner repoints it.
 - `git log -p -- <page>` is the history. There is no "Earlier point
   measurements" section: what is still current folds into the summary table, and
   the rest goes to history.

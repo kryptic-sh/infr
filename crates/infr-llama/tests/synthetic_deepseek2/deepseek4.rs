@@ -980,9 +980,9 @@ fn synthetic_deepseek4_refuses_a_mis_shaped_routing_table() {
 /// What it deliberately does NOT simplify, because each would leave a path untested:
 /// `o_group_count` stays 2 (a 1 would make the grouped output projection's `w_off` a check that
 /// cannot fail), `hc_mult` stays 2 (a 1 makes almost every Sinkhorn detail inert — see
-/// `docs/backlog.md` § B-DSV4-HC), the per-layer SwiGLU clamps stay all-different, `head_dim`
-/// stays 48 where `n_embd / n_head` is 32, and `rope_dim` (16) stays well below `head_dim` so the
-/// `[nope | rope]` split is a real split.
+/// `docs/backlog/dsv4-hyperconnect-ops.md`), the per-layer SwiGLU clamps stay all-different,
+/// `head_dim` stays 48 where `n_embd / n_head` is 32, and `rope_dim` (16) stays well below
+/// `head_dim` so the `[nope | rope]` split is a real split.
 fn dsv4_ratio0_dims() -> Dsv4Dims {
     let base = dsv4_dims();
     Dsv4Dims {

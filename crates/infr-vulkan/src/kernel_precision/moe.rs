@@ -27,7 +27,7 @@
 //! probability paths (either may). Group-limited routing chooses groups by their top-two sums,
 //! also discrete; its inputs are redrawn until no kept group's interval overlaps a dropped one's
 //! and no group's second and third scores overlap, so group near-ties are not exercised
-//! (`B-S5H-LEFT`).
+//! (docs/backlog/per-kernel-moe-recurrent-cases.md).
 //!
 //! **The accumulate** kernels add `n_used` products in slot order, then the residual. The bound
 //! is the same per-step evaluation; the floor is a host f32 evaluation in that order with each

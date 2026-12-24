@@ -527,7 +527,7 @@ pub fn subgroup_tree_generation(arch: &str) -> bool {
 
 /// Whether the tree `device`'s subgroup add combines lanes in is measured
 /// ([`infr_core::emulate::order::adjacent_tree`]): on RDNA2, RDNA3 and RDNA4 under RADV only
-/// (`docs/backlog.md`, `B-S5E-LEFT`), and for the int8 lane model only at 32- or 64-wide
+/// (docs/backlog/per-kernel-int8-cases.md), and for the int8 lane model only at 32- or 64-wide
 /// subgroups. The `int8_mmv` kernels pin no width, so the whole pinnable range must lie in that.
 /// The wave64 path, which runs virtual 32-lane subgroups, is not measured.
 pub fn measures_subgroup_tree(device: &DeviceFacts) -> bool {

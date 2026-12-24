@@ -1,0 +1,66 @@
+# The wave64 path has never run on GCN hardware here
+
+2026-11-16.
+
+**Tag:** vulkan · amd · **Blocked on:** a GCN card (Polaris, Vega), issue #94
+
+Wave64-only devices run the wave32 kernels through `shaders/wave64.glsl` (ported
+from the KessokuNet fork, commit `b108ff42f` by korewaChino, then reworked
+here): every pipeline pins subgroup 64 and sets the `W64` specialization
+constant. A workgroup of at most 32 invocations runs as one subgroup (id 0, lane
+= `gl_LocalInvocationIndex`, plain subgroup operations over exactly its own
+lanes); every larger one is 64-aligned in x, asks for full subgroups, and runs
+each 64-lane subgroup as two 32-lane halves with cluster-32 operations.
+Cooperative matrix is off on that path (`caps::subgroup_mode`, the `!wave64`
+filter on `coopmat_f16`).
+
+- **Verified here (2026-11-16/17):** the same path on RDNA, forced with
+  `kernels.vulkan.force_wave64` (`INFR_FORCE_WAVE64=1`), under AMD's Windows
+  driver on the RX 7900 XTX and the RDNA2 iGPU: the GPU gate (op parity, the
+  `infr-vulkan` lib, the whole-model GPU-vs-CPU and golden tests) and
+  `mmv_mw_parity`; results are in the PR that landed it. Both drivers report a
+  subgroup range of [32, 64].
+  `subgroup::tests::subgroup_kernels_are_wave64_safe` checks every built module
+  statically.
+- **Not verified by us:** GCN itself. The fork author reports two GPU-vs-CPU
+  model tests passing on an RX 580 (RADV, Mesa 26.2.5) with the fork's ORIGINAL
+  commit, before our changes (include placement, the one-subgroup mode for small
+  workgroups, the scan rewrite, full subgroups, coopmat off). GCN under AMD's
+  Windows driver has not been run by anyone we know of.
+- **Still assumed, and checked at startup:** a workgroup of at most 32
+  invocations on a 64-pinned pipeline is ONE subgroup (wherever its lanes sit in
+  the wave), and its inclusive scan runs in `gl_LocalInvocationIndex` order —
+  the second only `deltanet_gates.comp` needs. `wave64_probe.comp` measures both
+  on every device that takes the wave64 path (`caps::check_wave64_layout`), and
+  a driver that breaks either is refused. The probe is one 32-wide workgroup; a
+  driver that treated some other pipeline differently would not be caught.
+- **No ordering assumption otherwise:** the 64-aligned workgroups use virtual
+  subgroup ids and lanes only relative to each other, and full subgroups make
+  the halves dense. The earlier note that the wave32 kernels all rely on
+  in-order lane packing was wrong; only `deltanet_gates` mixes the subgroup lane
+  with the invocation index.
+- **Unreachable builds:** the `_sg16` decode builds include `wave64.glsl` but
+  are never dispatched on the wave64 path: `sg_pref` stays 32 there, since 16 is
+  outside the [64, 64] range the path reports.
+- **The Qwen3-30B-A3B "KV capacity 0" failures were not this path (settled
+  2026-11-17):** on a quiet box, `gpu_seam_paged_moe_matches_resident_and_cpu`
+  passed 62 of 62 runs alternating `origin/main` and the branch (15+15 native,
+  15+15 forced, 8+8 back to back after the test that precedes it in the gate),
+  and the test's resident leg measured the same live room after its weights on
+  `origin/main`, the branch and the branch forced, to the byte in the same round
+  (3.19 GiB at its 1-row chunk). A capacity of 0 needs that room under the 0.30
+  GiB a one-token context and the driver reserve take, so about 2.9 GiB more
+  device memory held by another process between the expert-budget snapshot and
+  the post-load measurement. The earlier failures all came within a few hours of
+  each other, when other GPU work on the box is the likeliest cause; nothing
+  recorded what held the memory then. Such a session now refuses at load with
+  the measured numbers (`reclamp_ctx_to_live_room`), so the next one explains
+  itself.
+- **Integer inclusive scan:** `vw_half_inclusive_add` is float-only, so an
+  integer `subgroupInclusiveAdd` under the header fails to compile (glslc: the
+  macro's float arm cannot be assigned to a `uint`). No kernel has one; a kernel
+  that needs one needs an integer twin added first.
+- **Possible later optimization:** a 32-wide workgroup on this path leaves half
+  of each wave idle. The dense subgroup GEMV (`native_gemv_sg`) runs 64 lanes
+  natively there; the fork's other wave64-native kernels (`a1f58563b` and
+  follow-ups) are plan 10's S6 onwards. Speed on GCN is not measured.

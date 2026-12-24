@@ -577,7 +577,7 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
     });
 }
 
-/// B128: replay admission must refuse every graph holding an op whose arm computes on the
+/// Replay admission must refuse every graph holding an op whose arm computes on the
 /// host, since the tape records only device dispatches and would replay without the op. The
 /// old checks admitted `RmsNormAdd` (host-only), a `MoeFfn` the arm sends to the host for a
 /// fused gate/up bank or a down scale, and a graph that opted out of replay.
@@ -628,7 +628,7 @@ fn replay_refuses_graphs_with_host_computed_ops() {
     assert!(!replay_shape(&g, &b, m), "the graph opted out of replay");
 }
 
-/// B126: the scratch pool holds one buffer per tag, reused for any request it fits and grown
+/// The scratch pool holds one buffer per tag, reused for any request it fits and grown
 /// geometrically. The KV dequant prepass asks for a size that grows by a row per decode token;
 /// the old pool, keyed on (size, tag), kept one buffer per size for the backend's life.
 #[test]

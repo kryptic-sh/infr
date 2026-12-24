@@ -34,8 +34,8 @@ fn only_the_streamed_retake_prices_the_residual_stream() {
 /// A default context the whole footprint leaves no usable cache for is still servable when the
 /// model's expert banks can page, and the default-context fit prices that before it refuses
 /// (`SeamModel::paged_preload_fit`). Qwen3-30B-A3B at the 10 GiB room: pricing every expert
-/// resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw), while pricing what stays
-/// resident beside the pager's arenas and upload ring leaves a usable window.
+/// resident leaves 0 tokens (the refusal the tier replaced), while pricing what stays resident
+/// beside the pager's arenas and upload ring leaves a usable window.
 ///
 /// The paged fit is priced exactly as `paged_load_held` prices it: the resident tensors the
 /// binder does not page (`moe_bank_pages`, the arena floor's units), the pager's arena floor
@@ -171,8 +171,8 @@ fn a_paged_expert_tier_leaves_a_usable_default_context() {
 /// A dense default context the whole footprint leaves no usable cache for is still servable when
 /// the model's per-layer weights can stream, and the default-context fit prices that before it
 /// refuses (`SeamModel::streamed_preload_fit`). Qwen3-8B Q6_K at the 3 GiB room: pricing its 6.28
-/// GiB resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw for the dense half),
-/// while pricing what stays resident beside the streaming arenas leaves a usable window.
+/// GiB resident leaves 0 tokens (the refusal the tier replaced), while pricing what stays resident
+/// beside the streaming arenas leaves a usable window.
 ///
 /// The streamed fit is priced exactly as `dense_stream_load_held` prices it: the tensors no
 /// streamable group covers (`dense_stream_groups`, at their arena floor), the arenas' slot
@@ -326,9 +326,9 @@ fn a_streamed_dense_tier_leaves_a_usable_default_context() {
     );
 }
 
-/// The regression B-VRAM-LIMIT-REFUSES-STREAM reports: a model larger than the device at
-/// `INFR_MAX_VRAM` is refused at its DEFAULT context instead of streamed, while an explicit
-/// `--ctx` of the same model pages and runs. Qwen3-30B-A3B at [`PAGED_ROOM`] opens and
+/// The regression this guards: a model larger than the
+/// device at `INFR_MAX_VRAM` is refused at its DEFAULT context instead of streamed, while an
+/// explicit `--ctx` of the same model pages and runs. Qwen3-30B-A3B at [`PAGED_ROOM`] opens and
 /// generates with its expert banks paged, the same way the explicit window does, and its
 /// default window is at least [`MIN_SESSION_CTX`].
 ///
@@ -386,7 +386,7 @@ fn default_ctx_pages_a_model_past_the_limit_instead_of_refusing() {
     retry_if_moved("the paged default context", run).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// The dense half of B-VRAM-LIMIT-REFUSES-STREAM: a model larger than the device at
+/// The dense half of the same regression: a model larger than the device at
 /// `INFR_MAX_VRAM` was refused at its DEFAULT context instead of streamed, while an explicit
 /// `--ctx` of the same model streamed and ran. Qwen3-8B Q6_K at [`STREAMED_ROOM`] opens and
 /// generates with its per-layer weights streamed, the same way the explicit window does, and

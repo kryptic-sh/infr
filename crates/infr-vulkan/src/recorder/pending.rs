@@ -98,7 +98,7 @@ impl PendingSegment {
 /// lost device met by the read poisons it too. Nothing else has this check: an untimed segment (a
 /// queue without timestamps), a decode replay (`RecordedCmd`: persistent recorders carry no
 /// stamps), a one-shot or staging copy. Dropped work there is reported only by the next submit
-/// (`docs/backlog.md` B222).
+/// (docs/backlog/bounded-gpu-waits-unverified.md).
 pub(super) fn account_segment(
     shared: &crate::VulkanShared,
     qp: vk::QueryPool,

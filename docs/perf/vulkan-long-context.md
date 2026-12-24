@@ -1,11 +1,12 @@
 # Vulkan at depth against llama.cpp (2026-12-01)
 
-B-LONG-CONTEXT-PRIORITY step 1 (`backlog.md`, B63): prefill and decode at depth
-against llama.cpp on the same GGUF and device, and a per-op profile at depth.
-Measurement only, except the sections that record kernel changes: "Flash prefill
-at depth: what limits the kernel", and the three fixes of 2026-12-03 at the end.
-The decode half — grouped decode attention and the cache-aware ladder — is
-[`vulkan-decode.md`](vulkan-decode.md).
+[`long-context-priority`](../backlog/long-context-priority.md) step 1
+([`deep-context-model-matrix`](../backlog/deep-context-model-matrix.md)):
+prefill and decode at depth against llama.cpp on the same GGUF and device, and a
+per-op profile at depth. Measurement only, except the sections that record
+kernel changes: "Flash prefill at depth: what limits the kernel", and the three
+fixes of 2026-12-03 at the end. The decode half — grouped decode attention and
+the cache-aware ladder — is [`vulkan-decode.md`](vulkan-decode.md).
 
 ## Setup
 
@@ -133,15 +134,16 @@ for the reason below.
 - **The decode win at d32768 comes from staying resident.** Before the fix, at
   `a105c29b`, it paged there and read 36.4 t/s; the paging mechanism is in
   `docs/internals/disk-streaming.md` §3.8, and the bisect (`c95d6166` to
-  `440c828e`) is in `docs/backlog.md` at `62d39ce7`, B-PP-SLOW-RUNS, "Readings".
+  `440c828e`) is in `docs/backlog.md` at `62d39ce7`, under "Readings" in what is
+  now [`paged-experts-slow-start`](../backlog/paged-experts-slow-start.md).
 - **Why the first d32768 attempt failed.** Its tg runs refused at startup in all
   three rounds: the dense weights and KV "exceed the allocatable VRAM" (1.53 to
   2.56 GB). They had started right after the same depth's pp run exited, and the
   card still showed that process's VRAM as used
   (`docs/internals/disk-streaming.md` §3.8 has the mechanism; the readings are
-  in `docs/backlog.md` at `62d39ce7`, B-PP-SLOW-RUNS, "Readings"). With every
-  run waiting until the card shows under 1 GiB in use, which took at most a
-  second, all rounds ran.
+  in `docs/backlog.md` at `62d39ce7`, under the same "Readings"). With every run
+  waiting until the card shows under 1 GiB in use, which took at most a second,
+  all rounds ran.
 - **The random-id decode moved d0 and d8192 little** against the own-token
   figures: −9.8% against −9.2%, and −15.5% against −14.1%.
 
@@ -176,8 +178,9 @@ variants).
 | gemma-3-4b-it     | decode  | 746.2 ms; Q4_K GEMV 49.4%                                    | 828.4 ms; Q4_K GEMV 44.2%, `attn_decode_hd256` 16.9% (global layers)                                            |
 | ERNIE-4.5-21B-A3B | decode  | 724.0 ms; `native_idm_q4k` 30.3%                             | 1.78 s; `attn_decode` 42.5% (421 µs a layer per token)                                                          |
 
-What the profiles say, step 2's inputs (`backlog.md`, B-LONG-CONTEXT-PRIORITY
-and B-LONG-CONTEXT-AUDIT):
+What the profiles say, step 2's inputs
+([`long-context-priority`](../backlog/long-context-priority.md) and
+[`long-context-prefill-audit`](../backlog/long-context-prefill-audit.md)):
 
 1. **The prefill gap at depth is the coopmat flash kernel.**
    - On Qwen3-1.7B at d32768, `attn_flash_warp_bm32` alone takes 315 ms of the
@@ -190,14 +193,16 @@ and B-LONG-CONTEXT-AUDIT):
      d0 forward (82 ms), an estimate.
    - The 32-row tile is a measured choice, not a fallback: the
      `radv-rdna4-flash-bm32` tuning row took it as 6.5 to 10% faster than the
-     64-row tile at depth (B-RADV-RDNA4-FLASH), on Mesa 25.3.5. Re-measured on
-     Mesa 26.3.1 (2026-12-07) it held: pp512 4373.74 → 4609.31 t/s at d8192
-     (+5.4%) and 1730.69 → 1860.76 at d32768 (+7.5%)
+     64-row tile at depth
+     ([`radv-rdna4-flash-gap`](../backlog/radv-rdna4-flash-gap.md)), on Mesa
+     25.3.5. Re-measured on Mesa 26.3.1 (2026-12-07) it held: pp512 4373.74 →
+     4609.31 t/s at d8192 (+5.4%) and 1730.69 → 1860.76 at d32768 (+7.5%)
      ([`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)).
    - So the lever is not the tile choice. It is inside the kernel or in how RADV
      compiles it: the same source takes about 40% longer per dispatch under RADV
-     than under the AMD Windows driver (B-RADV-RDNA4-FLASH, whose first step is
-     to compare the compilers' statistics).
+     than under the AMD Windows driver
+     ([`radv-rdna4-flash-gap`](../backlog/radv-rdna4-flash-gap.md), whose first
+     step is to compare the compilers' statistics).
 2. **gemma-3-4b's global layers take the non-flash path.**
    - Its 5 global layers run `attn_qk_warp` and `attn_pv_warp`, materializing
      the score matrix (audit item 4). They take 12.1 and 7.3 ms a layer at
@@ -388,14 +393,16 @@ every depth, d0 included; `llama-bench` used its 512-row default.
 
 - **Prefill:** 44.3 s of device time. `attn_nc_fa_hd128` takes 95.2% of it, at
   377 ms a dispatch over 112 dispatches (4 chunks × 28 layers). That matches the
-  figure in B-LONG-CONTEXT-AUDIT item 2 (now the section "The non-coopmat flash
-  prefill has no KV split", below): the non-coopmat flash kernel accounts for
-  the gap here, since infr's other prefill work is 2.1 s against llama.cpp's
-  15.4 s total. Part of its time may come from the 128-row chunk rather than the
-  kernel alone: each chunk re-reads the whole 32K K/V prefix, four times for 512
-  rows, where llama.cpp reads it once. At d8192 a `-ub 512` row separated the
-  two: the chunk height does not matter, the kernel does (see "The chunk height
-  on Raphael", below); d32768 was not run.
+  figure in
+  [`long-context-prefill-audit`](../backlog/long-context-prefill-audit.md) item
+  2 (now the section "The non-coopmat flash prefill has no KV split", below):
+  the non-coopmat flash kernel accounts for the gap here, since infr's other
+  prefill work is 2.1 s against llama.cpp's 15.4 s total. Part of its time may
+  come from the 128-row chunk rather than the kernel alone: each chunk re-reads
+  the whole 32K K/V prefix, four times for 512 rows, where llama.cpp reads it
+  once. At d8192 a `-ub 512` row separated the two: the chunk height does not
+  matter, the kernel does (see "The chunk height on Raphael", below); d32768 was
+  not run.
 - **Decode:** 14.0 s for 64 tokens, which is 219 ms a token. That run, profiled
   and with replay off, timed 4.1 t/s (244 ms); the unprofiled run above timed
   222 ms. `attn_decode` takes 77.3%, at 6.0 ms a layer per token. That is about
@@ -551,12 +558,12 @@ The tiles land at `gqa_heads = 1` under the keep-kernels rule.
 
 ## Flash prefill at depth: what limits the kernel (2026-12-01)
 
-B-LONG-CONTEXT-PRIORITY step 2 on the RX 9060 XT: what in the coopmat flash
-prefill (`attn_flash_warp_bm32`, 85% of Qwen3-1.7B's pp512 at d32768 above)
-moves with the knobs, what the compiler makes of it, and how llama.cpp's kernel
-differs. Release build at `440c828e`, Vulkan0 under RADV (Mesa 25.3.5),
-Qwen3-1.7B Q4_K_M pp512, one rep per run and, on Vulkan0, two passes over every
-setting:
+[`long-context-priority`](../backlog/long-context-priority.md) step 2 on the RX
+9060 XT: what in the coopmat flash prefill (`attn_flash_warp_bm32`, 85% of
+Qwen3-1.7B's pp512 at d32768 above) moves with the knobs, what the compiler
+makes of it, and how llama.cpp's kernel differs. Release build at `440c828e`,
+Vulkan0 under RADV (Mesa 25.3.5), Qwen3-1.7B Q4_K_M pp512, one rep per run and,
+on Vulkan0, two passes over every setting:
 
 ```sh
 INFR_PROF_OPS=1 [INFR_TUNE=...] infr --config <empty file> bench --dev Vulkan0 \
@@ -602,8 +609,8 @@ Reading, an inference and not measured: shared memory sets the occupancy. A
 workgroup is four 32-lane subgroups, so four workgroups of 31 KiB in a WGP's 128
 KiB give 16 subgroups over its four SIMDs, 4 per SIMD. With no room for more
 waves, ACO is free to take all 256 VGPRs, though the code needs 69. The AMD
-Windows side of B-RADV-RDNA4-FLASH's comparison (Radeon GPU Analyzer) is not
-done.
+Windows side of [`radv-rdna4-flash-gap`](../backlog/radv-rdna4-flash-gap.md)'s
+comparison (Radeon GPU Analyzer) is not done.
 
 ### Flash prefill per-op profile, Mesa 25.3.5 (2026-11-30)
 
@@ -817,7 +824,7 @@ them, with the reasoning that went into each change.
 
 Each entry names its metric, model, driver and date as the source gave them.
 
-### Decode at depth, pre-slice-3a (`backlog.md` B7)
+### Decode at depth, pre-slice-3a
 
 Measured 2026-08-02; driver not stated in the source. Qwen3-30B-A3B Q4_K_M on
 the RX 7900 XTX against `llama-bench c629da5`, `tg128` infr / llama.cpp:
@@ -832,7 +839,7 @@ That is 0.60× at depth while `pp512` holds parity. These are the PRE-slice-3a
 baselines; `INFR_NO_ATTN_DECODE=1` reproduced them then
 (`attn_decode.enabled=false` now).
 
-### Why the `attn_decode` gains are model-shaped (`backlog.md` B7)
+### Why the `attn_decode` gains are model-shaped
 
 Measured 2026-08-02 with `infr bench -p 0 -n 128 -r 3` on the RX 7900 XTX;
 driver not stated in the source.
@@ -884,9 +891,9 @@ with depth**. Taking the SWA cost as equal in both legs (18.4 / 18.4 / 18.5 /
 at d16384, 0.985× at d32768.
 
 The `d_split` sweep behind the same change is in [`playbook.md`](playbook.md),
-"Attention at decode depth (`backlog.md` B7)".
+"Attention at decode depth".
 
-### The Q8_0 KV dequant prepass at depth (`backlog.md` B-LONG-CONTEXT-AUDIT item 1)
+### The Q8_0 KV dequant prepass at depth
 
 Measured 2026-11-30 in the runs of "Coopmat flash prefill at depth" in
 [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md) (RX 7900 XTX, AMD
@@ -897,7 +904,7 @@ With a Q8_0 cache, `dequant_q8_f16` is 1.2 to 1.5% of the device time of one
 512-row chunk at d8192 and d32768 on the RX 7900 XTX (about 115 µs a dispatch at
 d32768, two per layer), and pp512 was no slower than with f16 KV.
 
-### The 64-row coopmat flash tile under the AMD Windows driver (`backlog.md` B-LONG-CONTEXT-AUDIT item 3)
+### The 64-row coopmat flash tile under the AMD Windows driver
 
 Read by a read-only audit and declined on 2026-11-30.
 
@@ -920,7 +927,7 @@ time 9.9% and 10.4% shorter; `CHANGELOG.md`, Mesa RADV 25.3.5, release at `main`
 14549709). The "7 to 8% slower" of "The split count and the tile" is a separate,
 later run of the same comparison, and the Mesa 26.3.1 re-measure is a third.
 
-### Split-K window and tile defaults (`backlog.md` B-LLC-S3-S5-LEFT)
+### Split-K window and tile defaults
 
 2026-12-02; driver not stated in the source. Qwen3-0.6B Q4_K_M pp512 with
 `INFR_TUNE_NO_ROWS=1`, under `agent-lock perf`; the card's `llc` is 102,112,680
@@ -947,7 +954,7 @@ B (97.4 MiB).
   then decide. Any move needs the tolerance gate, because split-K reorders the
   reduction and the output bits move.
 
-### DeepSeek-V2-Lite MLA scalar tier (`backlog.md` B-DSHW-MLA-SCALAR-TIER)
+### DeepSeek-V2-Lite MLA scalar tier
 
 Re-measured 2026-08-12 on the RX 7900 XTX under RADV;
 `JenniSD/DeepSeek-V2-Lite-Chat-Q4_K_M-GGUF`; oracle `llama-bench` Vulkan,
@@ -1255,11 +1262,12 @@ and decode rows are from the first run).
 
 **What still loses at depth:** Qwen3-8B Q6_K's context load (0.88–0.93×) and its
 2- and 4-row suffixes (0.78× / 0.62× at 32k, where the split-K partial is still
-the only tier); and the MoE at every depth and shape (0.49–0.85×, `B184`'s gap
-under RADV where the experts' int8 prefill tier stays off — and its first run's
-placement was not captured, so whether it paged at 32k is unrecorded). Its 2-row
-suffix at 32k (90 t/s against 130) and its 8-row one (114 against 232) are the
-widest, and both are below the flash tier's row floor.
+the only tier); and the MoE at every depth and shape (0.49–0.85×,
+[`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md)'s gap under RADV where
+the experts' int8 prefill tier stays off — and its first run's placement was not
+captured, so whether it paged at 32k is unrecorded). Its 2-row suffix at 32k (90
+t/s against 130) and its 8-row one (114 against 232) are the widest, and both
+are below the flash tier's row floor.
 
 ## The MoE's gap under RADV (2026-12-04)
 
@@ -1288,7 +1296,8 @@ what the model's name suggests, and the reason the 8-row fix was a tier choice
 (`batched_attn_ok`) rather than a kernel.
 
 **Why the experts are not the first suspect, yet.** Under the AMD Windows driver
-the experts' int8 coopmat prefill tier runs, and B184's Windows profile put the
+the experts' int8 coopmat prefill tier runs, and
+[`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md)'s Windows profile put the
 distance elsewhere; under RADV that tier is **off**, because it lost 11.5% on
 Qwen3-1.7B Q4_K_M and 7.5% on Qwen3-8B Q6_K (`docs/kernel-tuning.md`, the
 `gemm_i8cm_kq` RADV paragraph; it passes its parity, so this is a RADV
@@ -1351,9 +1360,9 @@ other models and depths were not profiled.
 
 ### The split-K partial's cost per dispatch at 32k (`a1381780`, 2026-12-03)
 
-Moved here from `docs/backlog.md`'s `B-SHORT-TURN-DEPTH`; the figures are as
-`a1381780` recorded them, measured before 8 rows moved to flash and not
-re-measured. RX 7900 XTX under RADV,
+Open work: [`short-turns-at-depth`](../backlog/short-turns-at-depth.md). The
+figures are as `a1381780` recorded them, measured before 8 rows moved to flash
+and not re-measured. RX 7900 XTX under RADV,
 `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench <model> -p 8 -n 0 -d 32000`
 (depth 32,000). Qwen3-1.7B at 8 rows: `attn_partial_bda` takes 125.7 ms of 137.1
 ms, which is 1.5 ms per dispatch for a 32k-key span, against llama.cpp finishing
@@ -1361,13 +1370,13 @@ the same 8-row prefill in 11.7 ms (0.42 ms a layer).
 
 ### Short-turn cells at 16k and 32k, RX 9060 XT (2026-12-08 sweep)
 
-Moved here from `docs/backlog.md`'s `B-SHORT-TURN-DEPTH`. RX 9060 XT, AMD
-Windows driver 2.0.416, Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s (ratio),
-from the 2026-12-08 sweep. The 8B Q6_K cells are run 3 of
+Open work: [`short-turns-at-depth`](../backlog/short-turns-at-depth.md). RX 9060
+XT, AMD Windows driver 2.0.416, Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s
+(ratio), from the 2026-12-08 sweep. The 8B Q6_K cells are run 3 of
 `perf/devices/rx9060xt-amdwin.md`; the 0.6B and 1.7B cells are superseded by the
 2026-12-14 sweep there and exist only here and in `docs/backlog.md` at
-`90540239`, `B-SWEEP-9060XT-IGPU-AMDWIN-OWED`, the entry that held the whole
-2026-12-08 table.
+`90540239`, [`amdwin-sweep-owed`](../backlog/amdwin-sweep-owed.md), the entry
+that held the whole 2026-12-08 table.
 
 - pp2@32768: 66/110 (0.60x), 62/95 (0.65x), 32/48 (0.67x)
 - pp4@32768: 75/229 (0.33x), 72/179 (0.40x), 39/90 (0.43x)
@@ -1430,4 +1439,4 @@ Per-op profile of the timed pp512:
 - The untimed 32K depth fill took about 41 minutes of wall time, against about
   21 minutes from the per-dispatch costs above over the fill's 256 chunks of 128
   rows. Explained since: the bench refills the depth on every rep, the discarded
-  warm rep included, so `-r 1` ran two fills (backlog B-BENCH-DEPTH-REFILL).
+  warm rep included, so `-r 1` ran two fills .

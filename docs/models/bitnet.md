@@ -38,8 +38,9 @@ prompts of 6, 64 and 512 tokens. `scripts/bitnet_reference.py` makes the fixture
 says how to run it.
 
 The published model rounds the input of every ternary linear layer to 8 bits per
-token. **infr does not do that yet** (backlog B-BITNET-INPUT-ROUNDING), so the
-test compares with transformers run without the rounding, which is what infr
+token. **infr does not do that yet**
+([`bitnet-input-rounding`](../backlog/bitnet-input-rounding.md)), so the test
+compares with transformers run without the rounding, which is what infr
 computes.
 
 ## Agreement
@@ -102,9 +103,10 @@ real-model run on Metal was made.
 
 - **Chat answers beside the question.** The file's chat template ends the prompt
   with `<|end_of_text|>`, so `infr run` and `/v1/chat/completions` reply without
-  regard to it, as transformers does with the same token ids (backlog
-  B-CHAT-TEMPLATE-FILE). The way around it is `/v1/completions` with a prompt of
-  the form `User: ...<|eot_id|>Assistant: `.
+  regard to it, as transformers does with the same token ids (
+  [`chat-template-file`](../backlog/chat-template-file.md)). The way around it
+  is `/v1/completions` with a prompt of the form
+  `User: ...<|eot_id|>Assistant: `.
 - **The file names no `tokenizer.ggml.pre`,** so infr warns, and splits blank
   lines and long numbers differently from the published tokenizer. The remedy is
   to put the model's `tokenizer.json` beside the GGUF: for the chat prompt infr

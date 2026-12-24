@@ -10,7 +10,8 @@
 > ("`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced") and
 > `docs/perf/devices/rx7900xtx-amdwin.md` and
 > `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`; the open decision on the
-> XTX's floor is `docs/backlog.md` (B227).
+> XTX's floor is
+> [`rx580-pr-parameters-open`](../backlog/rx580-pr-parameters-open.md).
 
 ## The lever
 

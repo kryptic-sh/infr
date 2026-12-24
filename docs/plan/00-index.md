@@ -2,7 +2,7 @@
 
 One line per phase, in build order within each track. A phase file says what the
 phase builds and how it is verified; what was raised and not done lives in
-[`../backlog.md`](../backlog.md). The whole-system description is
+[`../backlog.md`](../backlog/README.md). The whole-system description is
 [`../architecture.md`](../architecture.md); the recipe for adding an
 architecture is
 [`../models/adding-an-architecture.md`](../models/adding-an-architecture.md).

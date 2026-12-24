@@ -274,8 +274,8 @@ Where each run's reading is written down:
 ### 2026-12-14: `attn_mrows.min_rows`, default against 3
 
 - Tree: release binary with sha256 prefix `9299a815d2c4`, not recorded against a
-  commit. Held row, not landed: `docs/backlog.md`,
-  `B-RDNA4-RADV-MROWS-MIN-ROWS`.
+  commit. Held row, not landed:
+  [`rdna4-mrows-min-rows-row`](../../backlog/rdna4-mrows-min-rows-row.md).
 - Device and driver: RX 9060 XT, Mesa RADV 26.3.1, kernel 7.3.7, `Vulkan0`.
 - Command: `infr --config <empty file> bench <model> -p P -n 0 -d D -r 3`, with
   `INFR_TUNE` unset (default, `attn_mrows.min_rows` 12) or
@@ -370,7 +370,8 @@ written and held on `rdna4-linux/mrows-min-rows-3-wip` (`23faec42`), not in
 
 Verdict: `min_rows = 2` wins on the 0.6B and 1.7B and loses on the 8B at pp2
 (8192: 72.6 / 72.1 to 67.5 / 67.8 t/s), which is why the held row
-`radv-rdna4-mrows-min-rows` sets 3 (`B-RDNA4-RADV-MROWS-MIN-ROWS`).
+`radv-rdna4-mrows-min-rows` sets 3
+([`rdna4-mrows-min-rows-row`](../../backlog/rdna4-mrows-min-rows-row.md)).
 
 ### 2026-12-13: `gemm.coopmat_fresh_acc`, default against `true`
 

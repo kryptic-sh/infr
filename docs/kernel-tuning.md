@@ -97,7 +97,8 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   decode on these devices (evidence in each row in
   `crates/infr-vulkan/src/tuning/table.toml`), at the cost of F32 Linears beside
   the int8 ones in Qwen3.5's and gemma-3-1b's decode and the Qwen prefill tail,
-  which the known-defect entries of `B-QWEN35-KQ-WARP-DECODE-MIXED` hold.
+  which the known-defect entries of
+  [`qwen35-mixed-decode`](backlog/qwen35-mixed-decode.md) hold.
   `gemv.kq_warp_act = exp_int8` (below) is the experimental int8 alternative,
   off on every device.
 - `gemv.kq_warp_rows` selects the number of output rows per workgroup for
@@ -151,12 +152,14 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
     kl_mean 9.6546e-3 against bound 3.7666e-3 (offset 1.5066e-3), and kl_max
     3.6062e-2 at pos 53 over its row limit 3.2494e-2 (shadow bound 1.7367e-2,
     emulated offset 6.9467e-3), the known gemma3 prompt-1 sensitivity
-    (`B-PLAN23-S7-FINDINGS`). Each arm's kl_mean is 1.38 times its own bound for
-    `exp_int8` (2.3440e-2 / 1.6934e-2) and 2.56 times for `f32` (9.6546e-3 /
-    3.7666e-3), scored against different references. The emulation does not
-    model the `exp_` kernels' own lane order (`B-S5E-LEFT`), so the `exp_int8`
-    figure points at the kernel or the ops around it without proving it. The
-    planned work is `B-EXP-KQ-WARP-INT8`.
+    ([`shadow-gate-findings`](backlog/shadow-gate-findings.md)). Each arm's
+    kl_mean is 1.38 times its own bound for `exp_int8` (2.3440e-2 / 1.6934e-2)
+    and 2.56 times for `f32` (9.6546e-3 / 3.7666e-3), scored against different
+    references. The emulation does not model the `exp_` kernels' own lane order
+    ([`per-kernel-int8-cases`](backlog/per-kernel-int8-cases.md)), so the
+    `exp_int8` figure points at the kernel or the ops around it without proving
+    it. The planned work is
+    [`experimental-int8-kq-warp`](backlog/experimental-int8-kq-warp.md).
 - `gemv.bf16_dot` turns on the opt-in native bfloat16 dot-product BF16
   decode/multi-row GEMV (`native_bf16_dot`, `native_bf16_dot_res`,
   `native_mrow_bf16_dot`, built from `native_gemv_bf16.comp -DUSE_BF16_DOT`),
@@ -239,22 +242,23 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   slices. Off, every shape runs one slice, which changes the last bits. Default:
   on for every device. On the NVIDIA MX550 one slice measured faster, but no row
   sets it there, since `gemm.kq_fma` has no row on that card either
-  (B-MX550-FLOAT-FORWARD). The MX550 run used Qwen3-0.6B Q4_K_M with
-  `gemm.kq_fma` on, three alternated rounds of `infr bench -r 3` under
-  `agent-lock perf`:
+  ([`mx550-float-forward`](backlog/mx550-float-forward.md)). The MX550 run used
+  Qwen3-0.6B Q4_K_M with `gemm.kq_fma` on, three alternated rounds of
+  `infr bench -r 3` under `agent-lock perf`:
   - **pp512:** 1415.7, 1385.2 and 1373.5 t/s with one slice, against 1308.0,
     1275.4 and 1267.6 split.
   - **pp2048:** 1081.7 to 1093.8 t/s with one slice. Split, every round hit the
-    card's slow mode (B-MX550-SLOW-MODE) in one rep, with clean reps of 1018.7
-    to 1047.6. One slice reaches that mode too, only later: it stalled in 3 of 3
-    longer runs (`-r 6`).
+    card's slow mode ([`mx550-slow-mode`](backlog/mx550-slow-mode.md)) in one
+    rep, with clean reps of 1018.7 to 1047.6. One slice reaches that mode too,
+    only later: it stalled in 3 of 3 longer runs (`-r 6`).
   - **Accuracy:** on Qwen3-0.6B, `infr tune check` passes every row both ways.
     That is the only model measured with this parameter alone. gemma-3-1b fails
-    its int8 rows under `gemm.kq_fma` with one slice (B-MX550-FLOAT-FORWARD),
-    the fp32/int8 mix, not the slice count. One slice moved each configuration's
-    checks both ways, the largest moves away being decode `kl_max` 8.3e-6 to
-    1.4e-5 on `gpu-float` (bound 8.5e-5) and 5.3e-3 to 6.1e-3 on
-    `gpu-kv-q8-float` (bound 0.039).
+    its int8 rows under `gemm.kq_fma` with one slice
+    ([`mx550-float-forward`](backlog/mx550-float-forward.md)), the fp32/int8
+    mix, not the slice count. One slice moved each configuration's checks both
+    ways, the largest moves away being decode `kl_max` 8.3e-6 to 1.4e-5 on
+    `gpu-float` (bound 8.5e-5) and 5.3e-3 to 6.1e-3 on `gpu-kv-q8-float` (bound
+    0.039).
 - `gemm_kq_fma.wide_fill_per_cu` (`0..=64`, default `1`) is the workgroups per
   compute unit the wide (`BN=128`) tile's grid must reach before that GEMM takes
   it over the narrow one; it is taken only where its shared memory fits and
@@ -542,7 +546,8 @@ changes no output bit:
 
 The measurements on the two GPUs here are in the device pages and in the
 sections above and below. The decision they leave open and what was not verified
-(the RX 580 above all) are in the backlog (B227).
+(the RX 580 above all) are in the backlog
+([`rx580-pr-parameters-open`](backlog/rx580-pr-parameters-open.md)).
 
 **S6 done (PR 121, branch `fix/pr121-q4k-meta`, 2026-11-28).** The fork's packed
 Q4_K header load landed as PR 121 and is the tuning parameter
@@ -552,7 +557,8 @@ here, and RADV, the contributor's measurement). The output is bit-identical
 (`packed_metadata_matches_scalar_exact` on both GPUs here, and identical
 tolerance rows on and off); tg128 on both GPUs is in
 [`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md). What it left
-is in the backlog (B-Q4K-PACKED-META).
+is in the backlog
+([`q4k-packed-metadata-left`](backlog/q4k-packed-metadata-left.md)).
 
 Declined: the fork's opt-in SSBO weight binding, which its own config doc marks
 as producing wrong output in a model on the RX 580, and its GQA decode pass,
@@ -817,8 +823,9 @@ Decision (orchestrator, 2026-12-13):
 - Keep the generic 256 MiB default. It is measured adequate on the MX550 with
   28–42 MiB of margin, and the deep-fill test guards it.
 - No component formula now. Its biggest term is the pool's block growth
-  (B-POOL-GROWING-BLOCKS), which was gpu-allocator's when this was decided and
-  is heapr's since plan 36's S2, on the same block schedule.
+  ([`pool-growing-blocks`](backlog/pool-growing-blocks.md)), which was
+  gpu-allocator's when this was decided and is heapr's since plan 36's S2, on
+  the same block schedule.
 - No interim dedicated-allocation retry: heapr would build it twice.
 - Plan 36 carries the requirement: near the budget, an allocation must not
   commit a block much larger than itself (size the block to need, or fall back
@@ -901,7 +908,8 @@ search and no reserve to undercut. The test now skips there, printing why.
 Recorded 2026-12-13 and 2026-12-14, on the Xe1 (`Vulkan0`, Mesa ANV 26.3.1),
 where the `vram_limit_tests` read a system-wide `VK_EXT_memory_budget` figure
 that moved under them. `auto_ctx_before_the_load_is_the_ctx_after_it`, whose
-2026-12-13 flake is open in backlog B-UMA-BUDGET-DRIFT-TESTS:
+2026-12-13 flake is open in
+[`unified-budget-drift-tests`](backlog/unified-budget-drift-tests.md):
 
 Six more back-to-back runs of the vram_limit suite on a quiet machine, with
 `--no-capture`, all passed (26/26 each), so the failure text is still not
@@ -1029,17 +1037,19 @@ and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
 K-quant and int8 coopmat GEMMs stay on coopmat. It exists because the RDNA3
 (RADV) and RDNA4 (RADV, AMD Windows) float coopmat GEMMs produce large
 first-position KL excess on LFM3-F16 that the fma GEMMs do not
-(`B-LFM3-F16-COOPMAT-PREFILL-FIRST`), so the switch gives a clean accuracy and
-speed A/B of the two routes. Three rows set it:
+([`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)), so the
+switch gives a clean accuracy and speed A/B of the two routes. Three rows set
+it:
 
 **Row (2026-12-12): `radv-rdna4-float-coopmat-off` sets it to `false` on RDNA4
 under RADV** (`vendor = amd`, `arch = AmdRdna4`, `driver = MESA_RADV`), the
 owner's choice of accuracy: RDNA4's coopmat accumulate floors every term toward
 minus infinity, a one-signed bias that LFM3-F16 failed the tolerance gate on
-(`B-RDNA4-COOPMAT-ACCUM`, `B-LFM3-F16-COOPMAT-PREFILL-FIRST`); set the key to
-`true` to get the coopmat GEMMs back on RADV. The AMD Windows driver on the same
-card has its own row, below. Every figure below is from F16 models; BF16 takes
-the same route and is unmeasured.
+([`rdna4-coopmat-accumulate`](backlog/rdna4-coopmat-accumulate.md),
+[`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)); set the key
+to `true` to get the coopmat GEMMs back on RADV. The AMD Windows driver on the
+same card has its own row, below. Every figure below is from F16 models; BF16
+takes the same route and is unmeasured.
 
 Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`,
 release build of `c5ea4e31`, `--config` an empty file,
@@ -1079,7 +1089,8 @@ The Q4_K_M models' KL is equal to the digits shown: `gemm.float_coopmat` does
 not reroute K-quant dtypes, so the switch does not reach their GEMMs (that is
 `gemm.quant_coopmat`, below). ERNIE-F16 prompt 2 prefill is the one cell that
 worsens (2.1x). The row goes when a coopmat variant lands within the fma GEMM's
-accuracy class (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
+accuracy class
+([`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)).
 
 Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (its 2026-12-12
 A/B of `gemm.float_coopmat`, whose speed table stays there; the accuracy table
@@ -1093,8 +1104,8 @@ paragraph after it:
 Five of six ERNIE-F16 cells and all six LFM3-F16 cells improve, by 14x to 432x
 on LFM3-F16; ERNIE-F16 prompt 2 prefill worsens 2.1x. The Q4_K_M LFM3 and ERNIE
 models' KL is equal to the digits shown (`gemm.float_coopmat` does not reroute
-K-quant dtypes). Mitigation and flip-back criteria: `docs/backlog.md`
-`B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+K-quant dtypes). Mitigation and flip-back criteria:
+[`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md).
 
 **Row (2026-12-13): `amd-proprietary-rdna4-float-coopmat-off` sets it to `false`
 on RDNA4 under the AMD Windows driver** (`vendor = amd`, `arch = AmdRdna4`,
@@ -1109,7 +1120,8 @@ LFM3-1.7B-F16 pp512 2003.82 to 1498.58 t/s (-25.2%), pp2048 2293.57 to 1492.45
 pp2048 15479.57 to 8363.34 (-46.0%), pp512@d16384 5219.39 to 3989.36 (-23.6%),
 pp512@d32768 3175.06 to 2682.81 (-15.5%). Every run and the full KL table are in
 [`perf/devices/rx9060xt-amdwin.md`](perf/devices/rx9060xt-amdwin.md). Getting
-the speed back without the bias is `B-RDNA4-COOPMAT-ACCUM`'s target.
+the speed back without the bias is
+[`rdna4-coopmat-accumulate`](backlog/rdna4-coopmat-accumulate.md)'s target.
 
 **Row (2026-12-17): `radv-rdna3-float-coopmat-off` sets it to `false` on RDNA3
 under RADV** (`vendor = amd`, `arch = AmdRdna3`, `driver = MESA_RADV`), the same
@@ -1147,9 +1159,10 @@ float-weight Linears, EXL3 weights (they dequantize to F16 and run through
 `float_linear`, which `exl3.prefill_coopmat` governs, so they do not follow this
 switch), decode and `gemm.cm8` (the Intel Arc tile, which is not the 16x16x16
 tile) are unaffected. It exists to measure the RDNA4 coopmat accumulate bias on
-K-quant GEMMs (`B-RDNA4-COOPMAT-ACCUM`; masking coopmat for the whole model took
-LFM3-Q4 prompt 1's first-position KL from 3.27e-4 to 2.39e-6, but that also
-changes attention) with attention untouched.
+K-quant GEMMs
+([`rdna4-coopmat-accumulate`](backlog/rdna4-coopmat-accumulate.md); masking
+coopmat for the whole model took LFM3-Q4 prompt 1's first-position KL from
+3.27e-4 to 2.39e-6, but that also changes attention) with attention untouched.
 
 It was measured on 2026-12-13 on the RX 9060 XT (RADV, Mesa 26.3.1), on
 LFM3-1.7B Q4_K_M and Qwen3-1.7B Q6_K, as three arms: ON (the default, the
@@ -1274,28 +1287,29 @@ above, but it runs at 0.33 to 0.63x of ON, and OFF alone is both slower and far
 worse than ON at p1 and p2 (its int8 activations). **Decision (owner,
 2026-12-13): keep coopmat as the RDNA4 K-quant default and fix the bias in the
 kernel**, which is `gemm.coopmat_fresh_acc` (item 2 of "What remains" in
-`B-LFM3-F16-COOPMAT-PREFILL-FIRST`); no K-quant default moves to OFF or KQ. The
-`kq_fma` plan does cover m = 12; the earlier note that it did not was wrong. The
-p0 cells of KQ ran int8 because the 12-token rows take the int8 multi-row GEMV
-(`MrowArm::Int8`, rows 3 to 16 on a weight past `mmv_mrow.min_elems`) and the
-fp32 tile is never chosen beside an int8 Linear (the mixed-phase rule,
-`prefill_is_f32_only`). Fix: with `gemm.kq_fma` on, `kq_f32_prefill` demotes the
-int8 multi-row arm for the whole graph when every Linear would then be f32, and
-keeps today's routes for a graph with any Linear still on an int8 arm after
-that, and for MTP verify graphs. Measured on 23739571 plus this change
-(`measure_gpu_tolerance`, `INFR_TUNE=gemm.quant_coopmat=false,gemm.kq_fma=true`
-with no `mmv_mrow` override, `INFR_TOL_REFCACHE=on`, Vulkan0 RX 9060 XT RADV;
-the run predates the verify-graph guard, which touches only verify and decode),
-config `gpu`, `kl_max` before (the old KQ arm) to after: lfm3-q4 p0 first
-2.6836e-2 to 6.9259e-8 and prefill 3.6567e-3 to 4.5670e-7; qwen3-1.7b-q6k p0
-first 1.2685e-3 to 2.3594e-7 and prefill 2.1710e-3 to 2.7096e-7; p1 and p2
-unchanged from the old KQ arm, and every gpu-ref line is identical to the
-`mmv_mrow.enabled=false` run. The 12-token kernel list shows only
-`native_gemm_kq_fma_q4k` and `q6k` tiles and `splitk_reduce`, with no
-`mmvr_streamed` and no `mmq`. Cost, from the profiler at 12 tokens (one rep,
-`INFR_PROF_OPS`, not a measurement): device time 60.3 ms for LFM3 and 67.8 ms
-for Qwen3 with the change. The same figure without it is not on record
-(`B-KQ-FMA-12TOK-COST`).
+[`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)); no K-quant
+default moves to OFF or KQ. The `kq_fma` plan does cover m = 12; the earlier
+note that it did not was wrong. The p0 cells of KQ ran int8 because the 12-token
+rows take the int8 multi-row GEMV (`MrowArm::Int8`, rows 3 to 16 on a weight
+past `mmv_mrow.min_elems`) and the fp32 tile is never chosen beside an int8
+Linear (the mixed-phase rule, `prefill_is_f32_only`). Fix: with `gemm.kq_fma`
+on, `kq_f32_prefill` demotes the int8 multi-row arm for the whole graph when
+every Linear would then be f32, and keeps today's routes for a graph with any
+Linear still on an int8 arm after that, and for MTP verify graphs. Measured on
+23739571 plus this change (`measure_gpu_tolerance`,
+`INFR_TUNE=gemm.quant_coopmat=false,gemm.kq_fma=true` with no `mmv_mrow`
+override, `INFR_TOL_REFCACHE=on`, Vulkan0 RX 9060 XT RADV; the run predates the
+verify-graph guard, which touches only verify and decode), config `gpu`,
+`kl_max` before (the old KQ arm) to after: lfm3-q4 p0 first 2.6836e-2 to
+6.9259e-8 and prefill 3.6567e-3 to 4.5670e-7; qwen3-1.7b-q6k p0 first 1.2685e-3
+to 2.3594e-7 and prefill 2.1710e-3 to 2.7096e-7; p1 and p2 unchanged from the
+old KQ arm, and every gpu-ref line is identical to the `mmv_mrow.enabled=false`
+run. The 12-token kernel list shows only `native_gemm_kq_fma_q4k` and `q6k`
+tiles and `splitk_reduce`, with no `mmvr_streamed` and no `mmq`. Cost, from the
+profiler at 12 tokens (one rep, `INFR_PROF_OPS`, not a measurement): device time
+60.3 ms for LFM3 and 67.8 ms for Qwen3 with the change. The same figure without
+it is not on record
+([`kq-fma-short-prefill-cost`](backlog/kq-fma-short-prefill-cost.md)).
 
 `gemm.coopmat_fresh_acc` (default `false`; the row
 `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV) selects the
@@ -1314,17 +1328,18 @@ kernel is the same, and a default build is byte-identical to what it was before
 the variant existed.
 
 Why: RDNA4's WMMA accumulate floors every term toward minus infinity relative to
-the accumulator's exponent (`B-RDNA4-COOPMAT-ACCUM`), and the bias grows with
-the length of the accumulation run, which in the plain tile is the whole K. A
-twin cuts the run to the tile's BK. The run-length model (a model, not a
-measurement) and the harness error measured on the RX 9060 XT are below, in "The
-coopmat accumulate bias and the fresh accumulators, measured". The tiles' BK is
-32 (`native_gemm_f16`), 16 (`native_gemm_warp_f16`), 64 for the narrow
-`native_gemm_warp` tiles (split-K included; 32 under `BK32`) and 32 for the wide
-ones (64 under `BK64W`). The cost is a second accumulator set live per tile (the
-tile's accumulator fragments twice) and one f32 add per fragment per tile. No
-build uses the bm128 row tile; its accumulator set would be expected not to fit
-alongside the second one. On the RX 9060 XT (RADV, release build,
+the accumulator's exponent
+([`rdna4-coopmat-accumulate`](backlog/rdna4-coopmat-accumulate.md)), and the
+bias grows with the length of the accumulation run, which in the plain tile is
+the whole K. A twin cuts the run to the tile's BK. The run-length model (a
+model, not a measurement) and the harness error measured on the RX 9060 XT are
+below, in "The coopmat accumulate bias and the fresh accumulators, measured".
+The tiles' BK is 32 (`native_gemm_f16`), 16 (`native_gemm_warp_f16`), 64 for the
+narrow `native_gemm_warp` tiles (split-K included; 32 under `BK32`) and 32 for
+the wide ones (64 under `BK64W`). The cost is a second accumulator set live per
+tile (the tile's accumulator fragments twice) and one f32 add per fragment per
+tile. No build uses the bm128 row tile; its accumulator set would be expected
+not to fit alongside the second one. On the RX 9060 XT (RADV, release build,
 `RADV_DEBUG=shaderstats,nocache`, pipeline and shader caches off) every built
 twin compiles without spills: the ignored test `every_fresh_acc_twin_builds`
 created all 51 `_fa` pipelines and its 52 stat blocks (every twin plus one
@@ -1369,12 +1384,13 @@ their floor.
 7900 XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
 `docs/testing/gpu-tolerance.md`, "The RDNA3 cooperative-matrix accumulate").
 RDNA4's accumulate is now fitted and modelled as `CoopmatUnit::Rdna4` in the
-per-kernel harness (`B-RDNA4-COOPMAT-ACCUM`, the one-signed bias is its plain
-floor on every addend); the whole-model emulation (infr-cpu) still models no
-coopmat unit. The earlier inference, that a bias adds up across layers where
-zero-mean noise averages out, no longer explains the XTX result: the XTX fails
-`lfm3-f16`'s first position too (`docs/testing/gpu-tolerance.md`, "linux-xtx"),
-and its unit is zero-mean.
+per-kernel harness
+([`rdna4-coopmat-accumulate`](backlog/rdna4-coopmat-accumulate.md), the
+one-signed bias is its plain floor on every addend); the whole-model emulation
+(infr-cpu) still models no coopmat unit. The earlier inference, that a bias adds
+up across layers where zero-mean noise averages out, no longer explains the XTX
+result: the XTX fails `lfm3-f16`'s first position too
+(`docs/testing/gpu-tolerance.md`, "linux-xtx"), and its unit is zero-mean.
 
 The run length below is a **model, not a measurement**: the fitted rule
 (`CoopmatUnit::Rdna4`) over f16-rounded `N(0,1)` activations times `0.02 N(0,1)`
@@ -1473,8 +1489,8 @@ the multi-row GEMV bands first (`mrow_arm`, ahead of `gemm_ok` in the adapter)
 and only shapes that reach the coopmat GEMM take the `_fa` twins; decode
 throughput was not measured. The fresh accumulators do not explain the F16
 first-position excess of LFM3-F16 under float coopmat
-(`B-LFM3-F16-COOPMAT-PREFILL-FIRST`). Measurements:
-`docs/perf/devices/rx9060xt-radv.md` (the speed A/B) and
+([`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)).
+Measurements: `docs/perf/devices/rx9060xt-radv.md` (the speed A/B) and
 `docs/testing/gpu-tolerance.md`, "The RDNA4 cooperative-matrix accumulate" (the
 accuracy runs).
 
@@ -1667,7 +1683,7 @@ a phase that stays f16-operand mixed, so there it buys no consistency and is
 unmeasured. Off keeps the per-row f32 GEMV. Default: off; on for integrated
 Intel Xe1 under Mesa ANV (its `table.toml` row), the device class it was
 measured on. The NVIDIA MX550 row is held for the accuracy margin below
-(`B-MX550-UNTILED-INT8-MARGIN`).
+([`mx550-untiled-int8-margin`](backlog/mx550-untiled-int8-margin.md)).
 
 The A/Bs are the "`mmv_mrow.untiled_int8`" sections of
 [`perf/devices/xe1-anv.md`](perf/devices/xe1-anv.md) and
@@ -1728,12 +1744,14 @@ f32); and `kl_max` itself rises 2.4 times. (The `false` arm's one lifted row,
 position 155 of 177, floor 1.3922e-2 set by the `Reversed/LaneTree64` order,
 raises only that row's own bound.) The likely cause (untested) is GPU-order
 effects the emulation does not track: the int8 GEMV's lane layouts and, per
-`B-INT8-FLOOR-GPU-SPREAD`, mainly the ops outside the int8 Linears (attention,
-norms); that evidence comes from the XTX and Raphael under RADV, not the MX550
-(plan 41 is the full GPU-order emulation). This is why the MX550 row is held
-(`B-MX550-UNTILED-INT8-MARGIN`). `gpu` and `gpu-ub32` prompt 1 match in
-`kl_max`, bound and f32 worst KL in both arms and differ only in the means: the
-worst rows are at positions 6 (emulated) and 7 (f32), inside the first 32 rows.
+[`int8-floor-lane-layouts`](backlog/int8-floor-lane-layouts.md), mainly the ops
+outside the int8 Linears (attention, norms); that evidence comes from the XTX
+and Raphael under RADV, not the MX550 (plan 41 is the full GPU-order emulation).
+This is why the MX550 row is held
+([`mx550-untiled-int8-margin`](backlog/mx550-untiled-int8-margin.md)). `gpu` and
+`gpu-ub32` prompt 1 match in `kl_max`, bound and f32 worst KL in both arms and
+differ only in the means: the worst rows are at positions 6 (emulated) and 7
+(f32), inside the first 32 rows.
 
 The `first` and `decode` shadow lines of prompts 1 and 2 move too, since decode
 starts from the KV cache the prefill wrote. Emulated `kl_max`, `false` -> `true`
@@ -2212,38 +2230,39 @@ head dim within one block, a run whose length does not grow with the keys a
 split covers.
 
 Why: RDNA4's WMMA accumulate floors every term toward minus infinity
-(`B-RDNA4-COOPMAT-ACCUM`), and the plain flash kernels carry O in the
-accumulators across every block of a split, so the one-signed error grows with
-the keys a split covers: on the RX 9060 XT the plain `attn_flash_sg` reads a
-mean error against f64 of about -3.1e-6 at 16449 keys over 8 splits, and doubles
-each time the split count halves (`attn_flash_few_rows_bias_by_split_count`). A
-twin restarts the accumulator each block, so that error no longer compounds
-inside it. It does not vanish: each block's rounding is still one-signed and the
-blocks add. On the RX 9060 XT it removes 86 to 99% of the bias at the policy
-split counts and leaves a small negative residual (-4.3e-7 at 16449 keys over 8
-splits, resolved at 3.5 standard errors; +6.9e-8 at 8269 over 4 and -1.5e-7 at
-32833 over 8, both unresolved) with no trend in the keys per split or the split
-count and no monotone trend with depth in the pinned-split study; the per-row
-pass sits at about -1e-8. That shape fits a per-block one-signed chain (the
-within-block P.V chain, the score accumulate, the f16 rounding of P and exp are
-the candidates; the data do not separate them). The twin is not unbiased. The
-cost is one f32 add per O fragment per block; in the full-block arm P is loaded
-once and the column tiles run outermost, so one tile is live at a time, and the
-masked arm reloads P per column. The VGPR count, occupancy and (zero) spills of
-each twin equal its plain build's on the RX 9060 XT under RADV. The
-`attn_flash_few_rows_tests` gate runs both. For the twins it asserts, per cache
-depth, a derived worst-case guard on the signed mean of `flash - per-row`, which
-is wide and neither resolves the residual nor excludes the plain bias, and the
-gate that carries the weight: where the plain build's mean error against f64 is
-resolved (past 4 standard errors of zero, as on RDNA4) the twin must read below
-it by more than 4 standard errors of both. On a device that rounds to nearest
-the plain build shows no such bias, and the gate is printed, not asserted. A
-partly broken twin whose residual falls between about 1e-6 and the plain level
-passes both. The staged and dequant-in-flash builds (`attn_flash.stage`,
-`attn_flash.dequant`), `attn_flash_cm2`, the non-warp `attn_flash_partial`
-(`attn_flash.warp = false`), `attn_flash` and the other head dims have no twin
-and keep their accumulate with the switch on. The throughput of the twins
-against the plain builds is not measured yet, which is why no row turns it on.
+([`rdna4-coopmat-accumulate`](backlog/rdna4-coopmat-accumulate.md)), and the
+plain flash kernels carry O in the accumulators across every block of a split,
+so the one-signed error grows with the keys a split covers: on the RX 9060 XT
+the plain `attn_flash_sg` reads a mean error against f64 of about -3.1e-6 at
+16449 keys over 8 splits, and doubles each time the split count halves
+(`attn_flash_few_rows_bias_by_split_count`). A twin restarts the accumulator
+each block, so that error no longer compounds inside it. It does not vanish:
+each block's rounding is still one-signed and the blocks add. On the RX 9060 XT
+it removes 86 to 99% of the bias at the policy split counts and leaves a small
+negative residual (-4.3e-7 at 16449 keys over 8 splits, resolved at 3.5 standard
+errors; +6.9e-8 at 8269 over 4 and -1.5e-7 at 32833 over 8, both unresolved)
+with no trend in the keys per split or the split count and no monotone trend
+with depth in the pinned-split study; the per-row pass sits at about -1e-8. That
+shape fits a per-block one-signed chain (the within-block P.V chain, the score
+accumulate, the f16 rounding of P and exp are the candidates; the data do not
+separate them). The twin is not unbiased. The cost is one f32 add per O fragment
+per block; in the full-block arm P is loaded once and the column tiles run
+outermost, so one tile is live at a time, and the masked arm reloads P per
+column. The VGPR count, occupancy and (zero) spills of each twin equal its plain
+build's on the RX 9060 XT under RADV. The `attn_flash_few_rows_tests` gate runs
+both. For the twins it asserts, per cache depth, a derived worst-case guard on
+the signed mean of `flash - per-row`, which is wide and neither resolves the
+residual nor excludes the plain bias, and the gate that carries the weight:
+where the plain build's mean error against f64 is resolved (past 4 standard
+errors of zero, as on RDNA4) the twin must read below it by more than 4 standard
+errors of both. On a device that rounds to nearest the plain build shows no such
+bias, and the gate is printed, not asserted. A partly broken twin whose residual
+falls between about 1e-6 and the plain level passes both. The staged and
+dequant-in-flash builds (`attn_flash.stage`, `attn_flash.dequant`),
+`attn_flash_cm2`, the non-warp `attn_flash_partial` (`attn_flash.warp = false`),
+`attn_flash` and the other head dims have no twin and keep their accumulate with
+the switch on. The throughput of the twins against the plain builds is not
+measured yet, which is why no row turns it on.
 
 `attn_flash.coopmat2` sends the coopmat flash prefill at head dim 128 over a
 bound f16 KV cache to `attn_flash_cm2`, a `VK_NV_cooperative_matrix2` build that
@@ -2413,9 +2432,10 @@ builds alternated, old then new in t/s:
 
 The Windows loss on the forced path holds nothing back: the card runs 32, and
 the switch is for tests. Whether a wave64-only card loses the same way under
-that driver is open (`B-SG-GEMV-WIDTHS`). Off RADV, neither reading of the sums
-matches bit for bit (AMD's Windows driver matches the fused one at width 64 on
-one of two shapes); the fused one is the closer on the Xe1 and the MX550.
+that driver is open ([`subgroup-gemv-widths`](backlog/subgroup-gemv-widths.md)).
+Off RADV, neither reading of the sums matches bit for bit (AMD's Windows driver
+matches the fused one at width 64 on one of two shapes); the fused one is the
+closer on the Xe1 and the MX550.
 
 **No conversion costs speed.** At the values a device runs today, the converted
 kernel must be no slower than the build it replaces. If it is slower, the kernel
@@ -2812,11 +2832,11 @@ row where it wins:
   the fix costs 0.72x of the coopmat route at pp512, narrowing to 0.88x at
   d16384. Native stays the default on every Vulkan device and no tuning row
   turns `exl3.native` off, even where a card measures it slower; these are the
-  figures the open work in `B-EXL3-NATIVE-SPEED` (`docs/backlog.md`) has to win
-  back. Not measured: d32768 (skipped on the Xe1 for its time budget, as a
-  d16384 cell already takes minutes per run on the iGPU; not run on the RX 7900
-  XTX), the RX 9060 XT, and the MX550's dense arm (the dense model does not fit
-  its 2 GiB).
+  figures the open work in [`exl3-native-speed`](backlog/exl3-native-speed.md)
+  has to win back. Not measured: d32768 (skipped on the Xe1 for its time budget,
+  as a d16384 cell already takes minutes per run on the iGPU; not run on the RX
+  7900 XTX), the RX 9060 XT, and the MX550's dense arm (the dense model does not
+  fit its 2 GiB).
 
 - `exl3.prefill_coopmat` (default `false` everywhere) lets the native path's
   multi-row linear take the f16 cooperative-matrix GEMM on a device that has it
@@ -2829,10 +2849,10 @@ row where it wins:
   rows take the per-row GEMV instead, slower. It reaches only this linear: no
   other model's GEMM choice changes. On the RX 7900 XTX (Vulkan0, RADV) with it
   on, `gpu_seam_tolerance_exl3_qwen3` fails at prefill position 0 and with it
-  off passes (`B-EXL3-VULKAN-NATIVE`, `docs/backlog.md`). Its cost in prefill
-  speed on the RX 7900 XTX is the native coopmat column above (the fma route
-  costs 0.72x of it at pp512, 0.88x at d16384); the RX 9060 XT is not measured
-  here.
+  off passes ([`exl3-vulkan-left`](backlog/exl3-vulkan-left.md)). Its cost in
+  prefill speed on the RX 7900 XTX is the native coopmat column above (the fma
+  route costs 0.72x of it at pp512, 0.88x at d16384); the RX 9060 XT is not
+  measured here.
 - `exl3_dequant.tiles` (`2`, `4` or `8`, default `4`) is the 16x16 trellis tiles
   per workgroup of `exl3_dequant`, one 32-lane fragment each, so 64, 128 or 256
   invocations (the `exl3_dequant_t{2,4,8}` builds).
@@ -2923,7 +2943,7 @@ does for a device without the int8 dot (a full chunk through the path can hang
 the GPU). `moe_mmq.*` only picks a tile inside the arms.
 
 Recorded 2026-11-25, when the fix for the synthetic deepseek2 Q8_0 NaN landed
-(for backlog B-MOE-EXPERT-TILE):
+(for [`moe-expert-gemm-tail-tiles`](backlog/moe-expert-gemm-tail-tiles.md)):
 
 The batched `MoeFfn` arms' expert GEMMs (`Recorder::matmul_mmq_experts` and
 `matmul_mmq_experts_paged`, every `native_gemm_mmq_*` EXPERT_GRID build) cover
@@ -3020,26 +3040,26 @@ the first forward. Its default is 250 on an integrated GPU or a slow-class
 device (the ones above that start with a dispatch cap) and 500 elsewhere. The
 heavy prefill kernels estimate their GPU time before they are recorded: the
 prefill GEMMs and the per-row GEMV over more than one row, and the non-coopmat
-flash prefill attention (backlog B226 names the GEMMs that carry no estimate
-yet). A dispatch estimated past the budget is cut into ranges of its workgroup
-grid, each in a submit of its own, with output bit-identical to the whole
-dispatch; and a submit is closed at the next op boundary once the work recorded
-into it reaches the budget. So the budget is where cutting starts, not a
-ceiling: a submit that was just under it takes one more op and can hold about
-twice the budget, and a dispatch has at most one range per workgroup along the
-dimension that is cut, so a range of a very coarse grid can still pass it. The
-watchdog counts a submit's time, not a dispatch's (on the integrated GPU
-measured, eight dispatches of 0.39 s in one submit were reset like one dispatch
-of 3.1 s, and the same eight in eight submits completed), so the ranges need
-their own submits. 250 is an eighth of the 2 s limit: the estimate before a
-kernel has been measured is a guess, a second program using the GPU stretches a
-submit (by about a second in one measurement), and 250 ms is what the
-dispatch-count splitter already aims at. 500 is a quarter of it: Windows'
-`TdrDelay` is not per adapter, so a fast discrete card is under the same limit,
-and once its estimates have been corrected to what its submits measure, a submit
-of twice the budget is twice the budget of real work, 1 s, the forward time from
-which the dispatch-count splitter treats any device as in danger. `0` turns the
-work bound off; the dispatch-count splitter still applies.
+flash prefill attention ([`work-bound-gaps`](backlog/work-bound-gaps.md) names
+the GEMMs that carry no estimate yet). A dispatch estimated past the budget is
+cut into ranges of its workgroup grid, each in a submit of its own, with output
+bit-identical to the whole dispatch; and a submit is closed at the next op
+boundary once the work recorded into it reaches the budget. So the budget is
+where cutting starts, not a ceiling: a submit that was just under it takes one
+more op and can hold about twice the budget, and a dispatch has at most one
+range per workgroup along the dimension that is cut, so a range of a very coarse
+grid can still pass it. The watchdog counts a submit's time, not a dispatch's
+(on the integrated GPU measured, eight dispatches of 0.39 s in one submit were
+reset like one dispatch of 3.1 s, and the same eight in eight submits
+completed), so the ranges need their own submits. 250 is an eighth of the 2 s
+limit: the estimate before a kernel has been measured is a guess, a second
+program using the GPU stretches a submit (by about a second in one measurement),
+and 250 ms is what the dispatch-count splitter already aims at. 500 is a quarter
+of it: Windows' `TdrDelay` is not per adapter, so a fast discrete card is under
+the same limit, and once its estimates have been corrected to what its submits
+measure, a submit of twice the budget is twice the budget of real work, 1 s, the
+forward time from which the dispatch-count splitter treats any device as in
+danger. `0` turns the work bound off; the dispatch-count splitter still applies.
 
 The estimate is the op's FLOPs over a throughput: the one learned for that
 kernel earlier in the process when there is one, else `submit.prior_gflops`, 8

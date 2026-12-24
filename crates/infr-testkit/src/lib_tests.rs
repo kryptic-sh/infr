@@ -119,8 +119,8 @@ fn vacuous_case_is_not_a_pass() {
     assert!(!r.ok(), "an all-zero oracle must not count as agreement");
 }
 
-/// B139: a backend whose output is NaN — everywhere or in one element — must FAIL. The error
-/// used to be folded with `f32::max`, which drops NaN operands and scored all-NaN as exact.
+/// A backend whose output is NaN — everywhere or in one element — must FAIL. The error used to be
+/// folded with `f32::max`, which drops NaN operands and scored all-NaN as exact.
 #[test]
 fn a_nan_output_is_not_a_pass() {
     let case = LinearCase::new(DType::Q4K, 1, 256, 4);

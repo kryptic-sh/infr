@@ -66,9 +66,9 @@ fn shader_sources() -> Vec<(String, String)> {
 
 /// No shader calls the `tanh` built-in outside `safe_tanh.glsl`: Vulkan only requires `tanh` to be
 /// as accurate as `(e^x - e^-x) / (e^x + e^-x)`, which is NaN for a large argument (inf / inf),
-/// and the AMD Windows driver returns it (B-DEEP-IGPU-FLOAT). `safe_tanh` clamps the argument
-/// first. A call is `tanh` not preceded by an identifier character (so `safe_tanh(`, `atanh(`
-/// are not hits) and followed by `(`.
+/// and the AMD Windows driver returns it (docs/backlog/deep-igpu-float-rerun.md). `safe_tanh`
+/// clamps the argument first. A call is `tanh` not preceded by an identifier character (so
+/// `safe_tanh(`, `atanh(` are not hits) and followed by `(`.
 #[test]
 fn no_shader_calls_tanh_outside_safe_tanh() {
     let mut hits = Vec::new();

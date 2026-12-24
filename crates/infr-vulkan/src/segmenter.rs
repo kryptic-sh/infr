@@ -93,7 +93,7 @@ impl SegmentLimits {
     }
 
     /// A decode recording's: the decode cap alone. A recording has no work-bound cut
-    /// (`docs/internals/dispatch.md`, "Coverage per path"; `docs/backlog.md`, B226).
+    /// (`docs/internals/dispatch.md`, "Coverage per path"; docs/backlog/work-bound-gaps.md).
     pub(crate) fn decode_recording(be_: &VulkanBackend) -> Self {
         Self {
             dispatch_cap: be_.decode_submit_cap(),

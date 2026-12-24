@@ -11,11 +11,11 @@ pub enum CoopmatUnit {
     /// [`coopmat_rdna3_dot`]. Fitted on the RX 7900 XTX under RADV only. Keyed on the
     /// architecture, not the driver, on the assumption that the rounding is the WMMA
     /// instruction's and any driver issues it; that is untested off RADV
-    /// (`B-XTX-COOPMAT-ACCUM-NOISE`).
+    /// (docs/backlog/rdna3-coopmat-accumulate-untested.md).
     Rdna3,
     /// RDNA4's WMMA (the architecture bucket is `AmdRdna4`): its accumulate is
     /// [`coopmat_rdna4_dot`]. Fitted on the RX 9060 XT under RADV only, and keyed on the
-    /// architecture as [`CoopmatUnit::Rdna3`] is (`B-RDNA4-COOPMAT-ACCUM`).
+    /// architecture as [`CoopmatUnit::Rdna3`] is (docs/backlog/rdna4-coopmat-accumulate.md).
     Rdna4,
     /// Any other unit, or no unit: unmodelled, so a coopmat tile's floor is the sequential
     /// placeholder.

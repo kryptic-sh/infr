@@ -70,7 +70,8 @@
    | Qwen3-1.7B tg64@d4k   | 24.34 / 24.33     | 23.33 / 23.33          | 1.043 |
    | Qwen3-1.7B pp4@d4k    | 45.82 / 45.91     | 48.69 / 48.84          | 0.941 |
 
-The cells still owed: `docs/backlog.md`, `B-TUNABLE-KERNEL-SHAPES`.
+The cells still owed:
+[`tunable-shape-cells-behind`](../../backlog/tunable-shape-cells-behind.md).
 
 ## Dated A/Bs
 

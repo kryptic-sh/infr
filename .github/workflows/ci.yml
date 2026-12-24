@@ -47,9 +47,9 @@ env:
 # (`docs/internals/math.md`), so the exact-token goldens run on all
 # three: `cpu-goldens` runs the whole golden file on Linux, and the `windows`
 # and `macos` jobs run two of its goldens after their own suite (macOS's is
-# aarch64, and informational until it has passed once: B205). What stays
-# single-platform, and why: `build` is a release-profile smoke test the
-# per-OS jobs already cover in debug; `macos` runs the Metal
+# aarch64). What stays single-platform, and why: `build` is a
+# release-profile smoke test the per-OS jobs already cover in debug;
+# `macos` runs the Metal
 # parity suite, which needs a real Metal device and `--include-ignored`;
 # `windows-smoke` is a Windows-only gap-filler, since Linux and macOS already
 # download and run models in other jobs.
@@ -143,10 +143,9 @@ jobs:
       # 508 MB: the smallest pair that holds a Q4_K/Q6_K dense model and the
       # gated DeltaNet one, whose golden the Q8_0 tier fix changed) live in
       # their own hub cache, which only this step reads, and the cache is saved
-      # from `main` only (pull requests restore it). macOS is the first
-      # whole-model run on aarch64; until it has passed once the step cannot
-      # fail the job (B205 says when to flip it). Cache cost: one models entry
-      # per OS, 379 + 508 MB, about 0.9 GB each, and no rust-cache entry of its
+      # from `main` only (pull requests restore it). macOS is the only
+      # whole-model run on aarch64. Cache cost: one models entry per OS,
+      # 379 + 508 MB, about 0.9 GB each, and no rust-cache entry of its
       # own. With the Linux models entry's change to `-v3` (1.66 GB, replacing
       # the 1.1 GB `-v2`, which is no longer written and ages out), these steps
       # add about 2.3 GB to the repository's cache. They run even when a check

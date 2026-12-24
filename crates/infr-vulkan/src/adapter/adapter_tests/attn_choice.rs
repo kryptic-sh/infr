@@ -443,9 +443,9 @@ fn old_static_chunk(span: usize) -> usize {
 fn split_k_chunk_count_cap_is_identity_for_realistic_spans() {
     // The chunk follows span/32 from the 64 floor up to the kernel's stage bound (1024), so a
     // 32k span takes 1000-key chunks instead of saturating at 512 and doubling the partial
-    // count (B-SHORT-TURN-DEPTH). The count cap stays identity for every realistic span — it
-    // may only kick in past `ATTN_PARTIAL_MAX_CHUNK * 1024` keys — and `n_chunks` must never
-    // exceed the 1024 `wexp[]` attn_combine indexes.
+    // count (docs/backlog/short-turns-at-depth.md). The count cap stays identity for every
+    // realistic span — it may only kick in past `ATTN_PARTIAL_MAX_CHUNK * 1024` keys — and
+    // `n_chunks` must never exceed the 1024 `wexp[]` attn_combine indexes.
     let boundary = ATTN_PARTIAL_MAX_CHUNK * 1024;
     let mut spans: Vec<usize> = (1..=boundary).step_by(997).collect();
     spans.extend([
@@ -893,7 +893,7 @@ fn tier_knob_defaults_and_clamps() {
     assert_eq!(ATTN_SPLIT.target_chunks, 32);
     // The chunk ceiling is the partial kernel's stage bound, not a smaller policy cap: past a
     // 16k span a 512 ceiling saturated and doubled the partial count
-    // (B-SHORT-TURN-DEPTH).
+    // (docs/backlog/short-turns-at-depth.md).
     assert_eq!(
         (ATTN_SPLIT.min_chunk, ATTN_SPLIT.max_chunk),
         (64, ATTN_PARTIAL_MAX_CHUNK)

@@ -177,7 +177,7 @@ pub const NONFA_TILE_BIND_MAX_BYTES: u64 = u32::MAX as u64;
 /// 1.5 is the first rung above the worst of them (the MTP 4B at 1.42x). The hybrid archs are what
 /// set it: their DeltaNet mixer and double-width q projection are named terms, and the residue
 /// is still the largest — which is the argument for deriving these bytes from the graph the runner
-/// already builds rather than re-deriving them here (backlog B8).
+/// already builds rather than re-deriving them here (docs/backlog/memory-fit-estimates-left.md).
 pub(super) const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
 
 /// Batched-prefill micro-batch: rows per prefill chunk (`device.ubatch` / `INFR_UBATCH`, else what

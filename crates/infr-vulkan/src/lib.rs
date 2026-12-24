@@ -129,7 +129,7 @@ use vram::*;
 /// The opt-in `-DSTAGE` builds hold 908 per row plus a 4096-byte slab instead, 1036 per row at
 /// `BM=32` (33152 B), which this does not cover. The tile height is chosen so
 /// `rows * FLASH_SHARED_PER_ROW <= maxComputeSharedMemorySize`, else the smallest tile
-/// (`BM=32`) is taken; nothing checks that one fits (docs/backlog.md B-FLASH-STAGE-32K). Keep in
+/// (`BM=32`) is taken; nothing checks that one fits (docs/backlog/flash-stage-tile-32k.md). Keep in
 /// sync with `attn_flash{,_warp,_partial}.comp`.
 pub const FLASH_SHARED_PER_ROW: u32 = 972;
 /// Shared-memory bytes consumed per query row of the `attn_flash_own` prefill tile: `Ss`, `Ps`,

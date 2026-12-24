@@ -224,7 +224,8 @@ work that would complete; one too high only delays the error of a rare hang).
 The gate figures are from 2026-11-18. Before this bound a submit whose work the
 GPU dropped hung the process forever with one core spinning
 (`docs/internals/dispatch.md`, section 0c). What the backend can and cannot
-detect about dropped work is in `docs/backlog.md` B222.
+detect about dropped work is in
+[`bounded-gpu-waits-unverified`](backlog/bounded-gpu-waits-unverified.md).
 
 **`[sampling]`** — `temp` (0 = greedy), `top_k`, `top_p`, `seed`, `max_new`,
 `ignore_eos`, `think`. **Provenance matters here**: `infr run` / `infr serve`
@@ -930,6 +931,11 @@ naming the arch and the key, type or factor:
   `kq_scale = mscale² / √d`, where infr's non-YaRN `mla_scale` is
   `rope_attn_factor² / √d`. deepseek4 keeps its own check (none, linear and yarn
   on its compressed tiers);
+- `linear` scaling with a `rope.scaling.yarn_ext_factor` above 0 (llama.cpp then
+  ramps the angles and scales their magnitude as YaRN does), or with a
+  `rope.scaling.yarn_attn_factor` other than 1 (llama.cpp scales every rope's
+  cos and sin by it even without a ramp): infr applies both only to a `yarn`
+  file;
 - `longrope`, a type llama.cpp does not know, and the `rope_factors_long` /
   `rope_factors_short` tensors, on any arch;
 - `rope.scaling.attn_factor` other than 1 outside deepseek2 / 32 / 4 and the

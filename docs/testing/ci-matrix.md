@@ -53,7 +53,7 @@ under a key that carries the runner image version: a warm run installs with no
 package feed at all, and a cold run with the feed down falls back to the newest
 older entry. A package-feed outage otherwise fails every job of a run, and
 through the build jobs skips a release. macOS is retried but not cached
-(`backlog.md` B143).
+([`macos-glslc-not-cached`](../backlog/macos-glslc-not-cached.md)).
 
 ## Single-platform jobs, and why
 
@@ -102,7 +102,8 @@ through the build jobs skips a release. macOS is retried but not cached
   with `hf download` and then opens them from the cache, so on Linux only the
   cache layout and the GGUF open are exercised, not infr's own downloader; and
   the `macos` job downloads only the two CPU-golden models, never the model a
-  Metal test loads (backlog B140).
+  Metal test loads
+  ([`sidecar-tokenizer-test`](../backlog/sidecar-tokenizer-test.md)).
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
   runner. It covers the nine crates that cross-build; `ring` (via rustls →
   reqwest → infr-hub) and `onig_sys` (via tokenizers → infr-chat/infr-llama) are
@@ -182,7 +183,7 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   `Check x86_64 baseline CPU` (`.github/scripts/check-x86-baseline.sh`), which
   streams `llvm-tools`'s `llvm-objdump` over the binary and fails if legacy-SSE
   move count is zero or VEX/EVEX moves exceed 25% of legacy-SSE moves
-  (`backlog.md` B103).
+  ([`x86-baseline-release`](../backlog/x86-baseline-release.md)).
 - **The `windows` job builds `x86_64-pc-windows-msvc`.** The nine pure-Rust
   crates (`infr-plat`, `infr-prof`, `infr-prof-rt`, `infr-core`, `infr-gguf`,
   `infr-cpu`, `infr-vulkan`, `infr-metal`, `infr-testkit`) cross-lint directly

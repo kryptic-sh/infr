@@ -31,7 +31,7 @@ fn backend_reports_metal_name() {
     assert!(!be.capabilities().name.is_empty(), "device name populated");
 }
 
-/// B109: a buffer Metal cannot make is an error naming its size. A request past the device's
+/// A buffer Metal cannot make is an error naming its size. A request past the device's
 /// maximum buffer length used to come back as a nil `MTLBuffer` that `alloc` zero-filled
 /// through, crashing the process instead of failing the call.
 #[test]

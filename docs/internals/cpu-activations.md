@@ -137,7 +137,8 @@ from the weight elements at the codes alone, so every value keeps its bits:
   sub-block whose scale is not finite (or whose product with the part's scale
   could overflow) is added as the kernel adds it, so its `NaN` reaches the
   result. The grid formats still expand their one block (`*_expand_row`) per
-  part and weight row, and so stay slower than the rest (backlog B223).
+  part and weight row, and so stay slower than the rest
+  ([`activation-split-grid-formats`](../backlog/activation-split-grid-formats.md)).
 
 In a prefill (`kernels::HiBatch`) the element factors every part needs are
 decoded once per weight row into a small table: outlier channels repeat across
@@ -331,7 +332,9 @@ the gap may be that difference rather than the row's sensitivity alone.
 Controlled here: the same prompt, tokens and teacher forcing, and the same
 production code with only the split switched off. Not controlled: which of the
 other positions' changes reach row 18 (no per-position ablation was run). Input
-for the ratio question (`quant::HI_RATIO`, backlog B210), not a defect to fix.
+for the ratio question (`quant::HI_RATIO`,
+[`int8-activation-split-ratio`](../backlog/int8-activation-split-ratio.md)), not
+a defect to fix.
 
 ### MoE models, one row
 
@@ -503,7 +506,7 @@ not its place in the round, so a difference of up to about 1.2% between two
 binaries is unresolved even when it holds in N of N rounds: "within the noise of
 `1b16e66b`" stands, while "+1.90% against `main`" means somewhere between about
 0.7% and 3.1%. Rotating the physical copies between rounds would remove the
-offset (backlog B224).
+offset ([`chat-template-clock`](../backlog/chat-template-clock.md)).
 
 So the split's prefill cost is gone to within the noise on every workload,
 native and baseline: `this` is within ±1.43% of `before` on every prefill
@@ -533,9 +536,11 @@ blocks), the new dot against the one-block kernel calls it replaced: Q4_K 5.8 /
 115.4 and 22.7 / 581.9, Q6_K 6.0 / 116.5 and 23.5 / 580.6, Q5_K 6.2 / 122.0,
 Q2_K 5.6 / 119.4, Q3_K 7.9 / 121.8, IQ4_XS 5.9 / 119.6, Q8_0 8.4 / 121.2, TQ2_0
 4.9 / 217.5, TQ1_0 5.2 / 233.1; the grid formats 97.1 to 181.3 against 251.8 to
-292.1 (they still expand the block, backlog B223). A prefill's table
-(`batch_microbench`, Q6_K 6144 wide, two parts' elements): 8.3 ns per weight row
-to fill, 0.5 ns per weight row to evaluate one row's parts from it.
+292.1 (they still expand the block,
+[`activation-split-grid-formats`](../backlog/activation-split-grid-formats.md)).
+A prefill's table (`batch_microbench`, Q6_K 6144 wide, two parts' elements): 8.3
+ns per weight row to fill, 0.5 ns per weight row to evaluate one row's parts
+from it.
 
 **The quantizer** (`quant::tests::microbench`, three runs each): an ordinary
 2048-wide row took 1343 to 1369 ns with the split's count pass against 1296 to
@@ -576,8 +581,8 @@ own per-op errors are ordinary, and the distance builds up through the layers.
 In simulation, int16 activations on the 256-block weights alone take the worst
 one from 0.52 to 0.09, on the 32-block weights (gemma's Q5_0 and Q8_0
 projections at width 1152) alone to 0.32, and on both to 1e-5: it is the int8
-activations' ordinary noise on a model that amplifies it, on both paths (backlog
-B209).
+activations' ordinary noise on a model that amplifies it, on both paths (
+[`gemma3-cpu-int8-noise`](../backlog/gemma3-cpu-int8-noise.md)).
 
 ## What the quantizers do at the edges
 
@@ -650,7 +655,8 @@ every other dtype. The options as weighed:
   one row included (`let int8_ok = !reference;` in
   `crates/infr-cpu/src/exec/moe/ffn.rs`; `expert_acts_kind` gives a Q5_0 bank
   `ActsKind::Blk32` where `in_f` is whole blocks).
-- What int8 activations cost in accuracy in general is B192.
+- What int8 activations cost in accuracy in general is
+  [`int8-prefill-accuracy-default`](../backlog/int8-prefill-accuracy-default.md).
 
 ## The emulated reference of production (plan 23 S4)
 

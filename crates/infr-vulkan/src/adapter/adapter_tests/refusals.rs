@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// B45 guard: `mla.comp` keeps its whole working state in FIXED-size shared arrays, so an
+/// Guard: `mla.comp` keeps its whole working state in FIXED-size shared arrays, so an
 /// `Op::Mla` whose latent does not fit must be refused BEFORE dispatch — a shared-memory
 /// overrun has no diagnostic (corrupted neighbours or a lost device, not a fault). Both halves
 /// of the condition get a case, and the boundary dims — `key_len` exactly `MLA_MAX_KEY_LEN` —

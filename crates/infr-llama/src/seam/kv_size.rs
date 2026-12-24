@@ -347,8 +347,8 @@ impl KvAlign {
 /// On Vulkan every KV buffer has its own allocation, and `align.commit` is the driver's rounding
 /// and per-allocation cost as the backend measured them off its own heap usage. Measured on the
 /// integrated GPU only, where they match each buffer exactly; the device's free memory still drops
-/// by a few KB a buffer more than that, unexplained and unpriced (docs/backlog.md B13), and a
-/// driver the probe cannot measure is priced by a guess.
+/// by a few KB a buffer more than that, unexplained and unpriced
+/// (docs/backlog/kv-estimate-left.md), and a driver the probe cannot measure is priced by a guess.
 pub fn kv_bytes_estimate_fmt(
     cfg: &Config,
     want_ctx: usize,

@@ -499,7 +499,8 @@ fn gpu_planted_shadow_int8_llama32() {
 }
 
 /// ERNIE-4.5-0.3B Q4_K_M, the model whose Int8 decode overran its limit on the RX 7900 XTX
-/// (`B-PLAN23-S7-FINDINGS`) and the cell where the floor lifts a row far above the bound there.
+/// (docs/backlog/shadow-gate-findings.md) and the cell where the floor lifts a row far above the
+/// bound there.
 #[test]
 #[ignore = "needs ERNIE-4.5-0.3B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_shadow_int8_ernie_q4() {

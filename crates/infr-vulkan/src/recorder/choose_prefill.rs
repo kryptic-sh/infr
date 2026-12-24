@@ -27,7 +27,7 @@ pub fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
 /// The query-row tile `attention_prefill_flash` takes for `n` rows on a device with `shared`
 /// bytes of shared memory: 16 for small `attn_flash_own` (`row_own`) prefills (`n <= 16`), 64
 /// where the 64-row tile fits, the rows fill it and `attn_flash.force_bm32` is off, else 32 (with
-/// no check that 32 fits: docs/backlog.md B-FLASH-STAGE-32K). `row_own` is the `attn_flash_own`
+/// no check that 32 fits: docs/backlog/flash-stage-tile-32k.md). `row_own` is the `attn_flash_own`
 /// build's smaller tile (no `Os` slab, and the only unfolded family with a 16-row build).
 pub fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -> u32 {
     if row_own && n <= 16 {

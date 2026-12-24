@@ -10,7 +10,7 @@
 //! - [`DefectMatch::NotEmulated`] matches ONLY when `ShadowVerdict::NotEmulated(reason)` contains
 //!   the exact `reason_contains` substring (never broken `inconsistent` / `untagged` reports).
 //!
-//! Every entry names an open `### B-...` heading in `docs/backlog.md`, held by CI validation
+//! Every entry names an open item of `docs/backlog/README.md`, held by CI validation
 //! ([`validate_table`]).
 
 use super::shadow::{ShadowFailure, ShadowVerdict};
@@ -176,7 +176,7 @@ pub enum DefectMatch {
 pub struct KnownDefect {
     /// Unique short kebab-case identifier for logs and reports.
     pub id: &'static str,
-    /// Exact open `### B-...` heading ID in `docs/backlog.md`.
+    /// Name of an open item in `docs/backlog/` (its file, without `.md`).
     pub backlog: &'static str,
     /// Exact model name in [`TABLE`](super::table::TABLE).
     pub model: &'static str,
@@ -205,7 +205,7 @@ pub struct MatchedDefect {
 }
 
 impl MatchedDefect {
-    /// Format in the canonical `"known, B-..."` form.
+    /// Format in the canonical `"known, <item>"` form.
     pub fn summary(&self) -> String {
         format!(
             "known, {} ({}) [prompt {}]: {}",

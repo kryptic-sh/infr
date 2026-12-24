@@ -45,7 +45,7 @@ fn attention_prefill_nonfa_matches_cpu() {
 /// (past some rows' causal end, below some rows' window base) and non-finite K and V rows
 /// past it. Every row whose reference is finite and whose whole 64-row tile has the planted
 /// keys masked must match the host reference; a key masked for some rows of a tile and live
-/// for others still multiplies its V by P = 0 (docs/backlog.md B-MASKED-V-NAN). Runs
+/// for others still multiplies its V by P = 0 (docs/backlog/masked-v-nan-left.md). Runs
 /// `attn_pv` and `attn_pv_warp`, unsplit and split-K, and checks which kernel ran.
 #[test]
 #[ignore = "requires a Vulkan GPU"]

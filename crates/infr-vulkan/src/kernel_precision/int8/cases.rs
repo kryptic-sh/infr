@@ -230,7 +230,7 @@ pub(super) fn unreachable_reason(id: &str, probe: &Run) -> Option<&'static str> 
              layout the probe did not recognise)",
         ),
         "int8_i8cm" if probe.tags.iter().any(|t| t.kernel.ends_with("_gfx12")) => Some(
-            "the device takes the RDNA4 (`_gfx12`) builds, which have no case yet (B-S5E-LEFT)",
+            "the device takes the RDNA4 (`_gfx12`) builds, which have no case yet (docs/backlog/per-kernel-int8-cases.md)",
         ),
         "int8_i8cm" => None,
         _ if !probe.i8_dot => Some("no accelerated packed int8 dot"),

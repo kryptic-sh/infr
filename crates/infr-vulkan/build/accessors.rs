@@ -759,18 +759,18 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_decode_hd512_dynac"),
     unprofiled("attn_decode_hd512_swa"),
     unprofiled("attn_decode_hd512_swa_dynac"),
-    // PROBE (docs/backlog.md, B7): LDS-staged K-tile decode pass 1 — one whole 128-dim dot per
-    // THREAD out of shared memory instead of attn_partial's per-key cross-lane `subgroupAdd`.
-    // Reachable ONLY from `Recorder::attn_kv_split_ktile_at`, whose only caller is
-    // tests/attn_ktile_probe.rs.
+    // PROBE (docs/backlog/decode-at-depth-workgroup-width.md): LDS-staged K-tile decode pass 1 —
+    // one whole 128-dim dot per THREAD out of shared memory instead of attn_partial's per-key
+    // cross-lane `subgroupAdd`. Reachable ONLY from `Recorder::attn_kv_split_ktile_at`, whose only
+    // caller is tests/attn_ktile_probe.rs.
     unprofiled("attn_ktile_w64"),
     unprofiled("attn_ktile_w64_nopad"),
     unprofiled("attn_ktile_w128"),
     unprofiled("attn_ktile_w64_dw32"),
-    // PROBE (docs/backlog.md, B7): attn_partial's hd==128 QK loop with a build-time reduction WIDTH
-    // — w lanes per key via `subgroupClusteredAdd(., w)`, 32/w keys in flight per wave. Reachable
-    // ONLY from `Recorder::attn_kv_split_dsplit_at`, whose only caller is
-    // tests/attn_dsplit_probe.rs.
+    // PROBE (docs/backlog/decode-at-depth-workgroup-width.md): attn_partial's hd==128 QK loop with
+    // a build-time reduction WIDTH — w lanes per key via `subgroupClusteredAdd(., w)`, 32/w keys
+    // in flight per wave. Reachable ONLY from `Recorder::attn_kv_split_dsplit_at`, whose only
+    // caller is tests/attn_dsplit_probe.rs.
     unprofiled("attn_dsplit_w1"),
     unprofiled("attn_dsplit_w2"),
     unprofiled("attn_dsplit_w4"),

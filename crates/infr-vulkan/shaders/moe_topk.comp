@@ -69,7 +69,7 @@ shared uint sidx[128];
 // Per-expert score adjustment: bias (if has_bias) + group mask. Thread 0 pre-fills.
 // Sized to the SAME n_expert headroom the chunked scan above assumes (`gl_WorkGroupSize.x` is a
 // compile-time constant tied to `local_size_x` above), so the two can never drift apart again —
-// B67 was exactly that drift, at 256 vs. the scan's headroom.
+// The drift once happened, at 256 vs. the scan's headroom.
 shared float ssel_adj[gl_WorkGroupSize.x * MAX_CHUNKS];
 // The row's logits, staged by every lane before either routing path, and the selected ids in
 // slot order (written by lane 0 alongside `ids`): the thread-0 pre-phase and weight phase walk
@@ -91,11 +91,12 @@ shared float ssm_sum;
 // PARAMETER rather than a shared global because the right shift depends on which set the caller
 // divides over, and the two callers divide over different sets — the renormalizing branch over the
 // SELECTION (this function's callers, so `mx` is the selection max), the un-renormalized softmax
-// branch over ALL experts (it computes its own `mx_all` inline; see B49 there). Renormalization
-// cancels the shift algebraically, so a wrong shift surfaces only as overflow: `exp` past ~88.7 is
-// +inf and inf/inf is NaN. Regression test `moe_topk_softmax_bias_shifts_by_selection_max`
-// (in the recorder's tests) covers this function's shift; the un-renormalized branch's own shift is untested
-// for the reason stated there.
+// branch over ALL experts (it computes its own `mx_all` inline; see the
+// comment there and docs/backlog/moe-softmax-subnormal-test.md). Renormalization cancels the shift
+// algebraically, so a wrong shift surfaces only as overflow: `exp` past ~88.7 is +inf and inf/inf
+// is NaN. Regression test `moe_topk_softmax_bias_shifts_by_selection_max` (in the recorder's
+// tests) covers this function's shift; the un-renormalized branch's own shift is untested for the
+// reason stated there.
 float score_of(float logit, float mx) {
     if (pc.gating == 0u) {
         return exp(logit - mx);
@@ -313,7 +314,8 @@ void weights_of(uint t, uint lbase, uint obase) {
         // weight is a ratio of two `exp`s carrying it), so any value >= every SELECTED logit is
         // correct, and this is the cheapest such value. The full-softmax branch below does NOT
         // cancel — its denominator runs over every expert, including unselected ones whose logit
-        // can exceed this max — so it computes its own shift; see B49.
+        // can exceed this max — so it computes its own shift; see
+        // docs/backlog/moe-softmax-subnormal-test.md.
         float mx = -1e30;
         for (uint k = 0u; k < pc.n_used; k++) {
             float vl = slog[ssel[k]];
@@ -346,7 +348,8 @@ void weights_of(uint t, uint lbase, uint obase) {
             // overflow, so the correct weight is always below 2.9e-39 — inside the subnormal
             // range. Measured on an RX 7900 XTX (RADV, no denorm-preserve execution mode): a
             // weight of 1.8e-35 comes back exactly, a weight of 5.5e-42 comes back as 0.0, so the
-            // fixed and the broken kernel are indistinguishable there. See docs/backlog.md B49.
+            // fixed and the broken kernel are indistinguishable there. See
+            // docs/backlog/moe-softmax-subnormal-test.md.
             float mx_all = -1e30;
             for (uint e = 0u; e < pc.n_expert; e++) {
                 float vl = slog[e];

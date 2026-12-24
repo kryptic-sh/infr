@@ -41,13 +41,14 @@ tree has moved (AGENTS.md, "Performance claims").
 | NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05                                                                              |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
-exposed `B-SHORT-TURN-DEPTH` — a 2–16-row turn at 32k depth at 0.27–0.58× of
-llama.cpp on the dense models while a 32k context load is 1.07–1.11× ahead —
-and, for the MoE, a gap at every depth and shape (0.49–0.85×, `B184`'s gap under
-RADV). The split-K half of the short-turn defect was fixed the same day (chunk
-ceiling raised to the kernel's stage bound): pp2/pp4/pp8 at 32k went 179/184/186
-→ 270/328/317 t/s on Qwen3-0.6B and 164/178/179 → 253/301/290 on 1.7B, with the
-iGPU unchanged.
+exposed [`short-turns-at-depth`](../backlog/short-turns-at-depth.md) — a
+2–16-row turn at 32k depth at 0.27–0.58× of llama.cpp on the dense models while
+a 32k context load is 1.07–1.11× ahead — and, for the MoE, a gap at every depth
+and shape (0.49–0.85×, [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md)'s
+gap under RADV). The split-K half of the short-turn defect was fixed the same
+day (chunk ceiling raised to the kernel's stage bound): pp2/pp4/pp8 at 32k went
+179/184/186 → 270/328/317 t/s on Qwen3-0.6B and 164/178/179 → 253/301/290 on
+1.7B, with the iGPU unchanged.
 
 RX 7900 XTX / RADV, headline from its latest sweep (2026-12-21, infr release
 `f8907437`, llama.cpp `89a6a470`, Mesa 26.3.2, `infr compare --standard`, ABBA,
@@ -187,8 +188,8 @@ headline from its 2026-12-05 sweeps (`e723a3e3` base for `Qwen3-0.6B` to 4k and
 `Ternary-Bonsai-1.7B` `Q2_0_g64` sweep to 2k updated at `706a435c`, four
 `gemma-3` `pp8`/`pp16` cells re-measured on 2026-12-07, llama.cpp `d8c5a344f`;
 `Qwen3-1.7B` and `Bonsai-4B` do not fit resident in 2.24 GiB VRAM): **24 wins, 1
-tie, 12 losses across all 37 Qwen3/Gemma3 rows**, with `B-MX550-GEMMA3-16K-LOST`
-fixed (zero device lost). Both `pp512` (+4% / +8%) and all cold short turns
+tie, 12 losses across all 37 Qwen3/Gemma3 rows**, with the gemma-3 16k device
+loss fixed (zero device lost). Both `pp512` (+4% / +8%) and all cold short turns
 (`pp2`–`pp16@d0` +3% to +73.1%, with `gemma-3` `pp8@d0` at 507.3 vs 293 t/s,
 +73.1%) beat `llama.cpp`, and `gemma-3-1b-it` wins every decode cell (+5% to +8%
 from shallow to 16k), ties/matches whole turns (`0%` / `-1%`), and leads

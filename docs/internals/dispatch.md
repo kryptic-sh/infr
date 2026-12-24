@@ -70,11 +70,16 @@ closes a submit between ops. `SegmentLimits::cut` is called from the adapter's
 `execute_static` and `record_decode_replay`, and from the GPU bench runner
 (`infr_vulkan::bench::run`).
 
-The known gaps in this coverage are in `docs/backlog.md`:
-`B-DECODE-REPLAY-FROZEN-CAP`, `B-CHAINED-DECODE-UNBOUNDED`, B226 (untagged
-dispatches and the never-raised prior on a cap-0 device),
-`B-SUBMIT-CAP-RATCHET-ONE-WAY`, `B-WATCHDOG-CEILING-NO-MARGIN`,
-`B-DISPATCH-BASE-TWIN-WIRING-UNTESTED`, `B-INDIRECT-STALE-WORK-TAG` and B222.
+The known gaps in this coverage are in the backlog:
+[`decode-replay-frozen-cap`](../backlog/decode-replay-frozen-cap.md),
+[`chained-decode-unbounded`](../backlog/chained-decode-unbounded.md),
+[`work-bound-gaps`](../backlog/work-bound-gaps.md) (untagged dispatches and the
+never-raised prior on a cap-0 device),
+[`submit-cap-ratchet`](../backlog/submit-cap-ratchet.md),
+[`watchdog-ceiling-no-margin`](../backlog/watchdog-ceiling-no-margin.md),
+[`dispatch-base-twin-test`](../backlog/dispatch-base-twin-test.md),
+[`indirect-stale-work-tag`](../backlog/indirect-stale-work-tag.md) and
+[`bounded-gpu-waits-unverified`](../backlog/bounded-gpu-waits-unverified.md).
 
 ## The watchdog and the work bound, measured (2026-11-18 to 2026-11-22)
 
@@ -86,7 +91,8 @@ watchdog resets and built the work bound this page describes. Its diagnoses
 cap) and S2 (the work bound), with their fix rounds and A/B tables, follow as
 the plan wrote them; "section 0x" and "S1" to "S7" name that plan's sections and
 slices. The tuning parameters its other slices became are in
-`docs/kernel-tuning.md`; what the work bound leaves out is `backlog.md` B226.
+`docs/kernel-tuning.md`; what the work bound leaves out is
+[`work-bound-gaps`](../backlog/work-bound-gaps.md).
 
 ### 0b. Reproduced locally (2026-11-18)
 
@@ -173,10 +179,11 @@ For this phase: S1's initial cap alone would not have prevented this case, which
 already had one, and whether S2 would is open until the limit is known. The
 tolerance tests work around it on an integrated GPU, for configurations with
 every int8 knob off, with both the head on each chunk's last row and a cap of 4
-(B207); with that the whole `gpu_seam_tolerance_*` set passed on `Vulkan1` in
-637 s. Production never runs that head. _(Superseded by section 0c: the reset
-and the hang are now explained, and a production path without the harness hits
-the same reset with a large `-u`.)_
+([`tolerance-gate-blind-spots`](../backlog/tolerance-gate-blind-spots.md)); with
+that the whole `gpu_seam_tolerance_*` set passed on `Vulkan1` in 637 s.
+Production never runs that head. _(Superseded by section 0c: the reset and the
+hang are now explained, and a production path without the harness hits the same
+reset with a large `-u`.)_
 
 ### 0c. What cuts the work off on the integrated GPU (2026-11-18, later)
 
@@ -384,8 +391,10 @@ the kernel's `lockup_timeout` parameter], so the 2 s above may no longer be the
 limit that applies to that card by default. **The work bound's 2 s assumption is
 unverified on the compute ring**: no reset was ever provoked there, on any
 driver. The bound keeps assuming 2 s, the tighter figure, which also covers the
-universal family and Windows (B227, and `docs/kernel-tuning.md`, "Which queue
-inference runs on", for what to measure on Linux).
+universal family and Windows
+([`rx580-pr-parameters-open`](../backlog/rx580-pr-parameters-open.md), and
+`docs/kernel-tuning.md`, "Which queue inference runs on", for what to measure on
+Linux).
 
 ### S1 and S2, as built and measured (2026-11-19 to 2026-11-22)
 
@@ -397,8 +406,9 @@ on a queue that writes timestamps, by its missing closing timestamp (section
 0c); decode replays, chained decode, one-shot copies, staging copies and any
 queue without timestamps are not checked, so a reset during a decode replay can
 still hand back wrong logits until the next submit reports the lost device
-(B222). **S1 done:** the fork's `a35dac2f` is cherry-picked with its message as
-written; on top of it the tuning `DeviceFacts` carry `matrix_units` and
+([`bounded-gpu-waits-unverified`](../backlog/bounded-gpu-waits-unverified.md)).
+**S1 done:** the fork's `a35dac2f` is cherry-picked with its message as written;
+on top of it the tuning `DeviceFacts` carry `matrix_units` and
 `dot_accelerated`, `DeviceFacts::slow_class` is the fork's rule, and the initial
 cap is the tuning parameter `submit.initial_dispatches` (`infr tune show`: 64 on
 the `rx580-gcn-radv` and `unknown` fixtures, 128 integrated, 0 elsewhere). The
@@ -423,7 +433,8 @@ it (re-run: both pass). The RX 580's reporter has since confirmed S1 on the card
 (section 0e).
 
 **S2 done (branch `fix/vulkan-work-budget`, 2026-11-22).** `crate::work`: the
-tagged prefill GEMMs and multi-row GEMVs (B226 names the GEMMs that are not
+tagged prefill GEMMs and multi-row GEMVs
+([`work-bound-gaps`](../backlog/work-bound-gaps.md) names the GEMMs that are not
 tagged), and the non-coopmat flash prefill attention, estimate their GPU time
 before they are recorded (FLOPs over the throughput measured for that kernel in
 the process, else the prior `submit.prior_gflops`, 8 GFLOP/s per compute unit,
@@ -535,7 +546,8 @@ What ran, all on 2026-11-22 with the final binary unless said:
   closed at the next op boundary, so it can hold about twice the budget, and a
   dispatch has at most one range per workgroup along the cut dimension. The
   tuning parameter's description, the changelog and `docs/kernel-tuning.md` say
-  so. Not every prefill GEMM is tagged either (B226 names the ones that are
+  so. Not every prefill GEMM is tagged either
+  ([`work-bound-gaps`](../backlog/work-bound-gaps.md) names the ones that are
   not), and a batched MoE layer is one op whose expert GEMMs carry no estimate:
   Qwen3-30B-A3B at `-u 1024` on the XTX is estimated at 151 ms a forward and
   runs 270 to 288 ms. No op records several tagged dispatches (`quant_linear`,
@@ -685,7 +697,9 @@ cut, and the MoE forward is estimated at 151 ms under either budget).
   four fixture snapshots of devices outside the reset-prone class change by that
   line and the hash (the RX 7900 XTX's two, the Arc A770's and the RTX 2080
   Ti's).
-- **The dispatch-cap entry of B226** is rewritten against the corrected counts.
+- **The dispatch-cap entry of
+  [`work-bound-gaps`](../backlog/work-bound-gaps.md)** is rewritten against the
+  corrected counts.
 
 What ran with the final binary of this round, 2026-11-22. Same protocol as the
 table above (`main` at `7488e8fc`, two copies of each binary, `-r 3`):
@@ -756,12 +770,13 @@ first forward may differ by the few dispatches it takes to fill a window. Host
 tests only (`a_first_fast_sample_does_not_lower_an_estimate_on_its_own` fails
 without it); the GPU tests and the A/B were not repeated.
 
-What it leaves out is in the backlog (B226), among them: the kernels without an
-estimate (some prefill GEMMs and the batched MoE expert GEMM), recordings that
-cannot open submits, the overlap of timed dispatches, the dispatch-cap loop
-judging a forward the work bound already cut, the two states of the integrated
-GPU's SmolLM3 run, the RX 580's limit on the compute ring, and the checks that
-have no test.
+What it leaves out is in the backlog
+([`work-bound-gaps`](../backlog/work-bound-gaps.md)), among them: the kernels
+without an estimate (some prefill GEMMs and the batched MoE expert GEMM),
+recordings that cannot open submits, the overlap of timed dispatches, the
+dispatch-cap loop judging a forward the work bound already cut, the two states
+of the integrated GPU's SmolLM3 run, the RX 580's limit on the compute ring, and
+the checks that have no test.
 
 ### What the bounded waits cost decode (2026-11-19)
 

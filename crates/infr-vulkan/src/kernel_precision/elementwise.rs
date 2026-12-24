@@ -50,17 +50,18 @@
 //! adds `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (RADV's is not the in-order
 //! one). So each RMS-judged norm also checks that the other forms the harness enumerates
 //! ([`norm_forms`](norms::norm_forms): those contractions and `dot` orders, not every
-//! reassociation GLSL allows nor the lanes' tree, `B-S5G-LEFT`) keep their host RMS within
-//! `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]), as the MoE cases
-//! do. `mag` is the output's own magnitude for the multiplicative ops, and the magnitude of its
-//! terms where it cancels (layernorm's `x − mean`, an add). The host's `1/sqrt` is not the GPU's,
-//! so the floor holds the class, not the bits. Where the output passes through `exp` (the gated
-//! norm's SiLU, every softmax output) a conforming driver's `exp` alone can move the RMS past that
-//! multiple, so those cases are held by the bound alone, as is every narrow store and every op
-//! that does not reduce (`the_rms_is_judged_only_where_a_conforming_exp_stays_under_it` measures
-//! which); the softmax's reduction is still checked, by its row sums (below). Before a floor is
-//! used the host evaluation must itself sit inside the bound, so a derivation that is too tight
-//! fails there, on the host, rather than on a device.
+//! reassociation GLSL allows nor the lanes' tree, docs/backlog/per-kernel-elementwise-cases.md)
+//! keep their host RMS within `RMS_MULTIPLE` times the adopted floor's
+//! ([`super::moe::conforming_floors`]), as the MoE cases do. `mag` is the output's own magnitude
+//! for the multiplicative ops, and the magnitude of its terms where it cancels (layernorm's `x −
+//! mean`, an add). The host's `1/sqrt` is not the GPU's, so the floor holds the class, not the
+//! bits. Where the output passes through `exp` (the gated norm's SiLU, every softmax output) a
+//! conforming driver's `exp` alone can move the RMS past that multiple, so those cases are held by
+//! the bound alone, as is every narrow store and every op that does not reduce
+//! (`the_rms_is_judged_only_where_a_conforming_exp_stays_under_it` measures which); the softmax's
+//! reduction is still checked, by its row sums (below). Before a floor is used the host evaluation
+//! must itself sit inside the bound, so a derivation that is too tight fails there, on the host,
+//! rather than on a device.
 //!
 //! **The softmax's row sums.** Each softmax output is `e'_i · inv` rounded, `inv` the driver's
 //! `1.0 / tot'` and `tot'` its sum of the same `e'_i`, so a row's outputs added in f64 are

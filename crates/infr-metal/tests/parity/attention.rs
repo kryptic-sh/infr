@@ -405,15 +405,15 @@ fn attention_flash2_sliding_window_parity() {
     assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
 }
 
-// ── B-MASKED-V-NAN, the flash prefill kernels ─────────────────────────────────────────────────
-// A flash kernel's P*V step multiplies every key of its KV block by P, and a key the causal, window
-// or kv_len mask removes carries P = 0. Where such a key is dead for the WHOLE query tile — past
-// its newest key, or below its window floor — the reference never reads its V, so `0 * inf` /
-// `0 * NaN` turning every row of the tile non-finite is a defect the kernels now avoid by staging
-// a zero V for those keys (`flash_v_frag` in attention.metal; the V staging loop of
-// `attnflash2_q8kv_t`). A key dead for only PART of a tile (the causal diagonal: masked for the
-// earlier rows, live for the later ones) still multiplies its V, as on Vulkan — closing that needs
-// a per-row select in the P*V step — so only keys dead for every row are planted here.
+// ── docs/backlog/masked-v-nan-left.md, the flash prefill kernels ──────────────────────────────
+// A flash kernel's P*V step multiplies every key of its KV block by P, and a key the causal,
+// window or kv_len mask removes carries P = 0. Where such a key is dead for the WHOLE query tile
+// — past its newest key, or below its window floor — the reference never reads its V, so
+// `0 * inf` / `0 * NaN` turning every row of the tile non-finite is a defect the kernels now
+// avoid by staging a zero V for those keys (`flash_v_frag` in attention.metal; the V staging
+// loop of `attnflash2_q8kv_t`). A key dead for only PART of a tile (the causal diagonal: masked
+// for the earlier rows, live for the later ones) still multiplies its V, as on Vulkan — closing
+// that needs a per-row select in the P*V step — so only keys dead for every row are planted here.
 
 /// One masked-V case: a single `Op::Attention` over a `dt` KV cache holding `cache_rows` rows, plus
 /// the key positions dead for every query row.

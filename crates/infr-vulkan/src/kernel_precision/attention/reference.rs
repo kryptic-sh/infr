@@ -29,7 +29,7 @@ pub(super) struct Roundings {
 }
 
 /// The roundings `prec` declares, or why the reference cannot follow it: the three-pass
-/// attention's scaled Q has no case here (`B-S5F-LEFT`).
+/// attention's scaled Q has no case here (docs/backlog/per-kernel-attention-cases.md).
 pub(super) fn roundings(prec: &Precision) -> Result<Roundings, String> {
     let Precision::Attention {
         q,
@@ -46,7 +46,7 @@ pub(super) fn roundings(prec: &Precision) -> Result<Roundings, String> {
     };
     if s != Round::None || q_scaled {
         return Err(format!(
-            "{prec:?} stores its scores or scales Q: the three-pass attention, which this harness has no case for (B-S5F-LEFT)"
+            "{prec:?} stores its scores or scales Q: the three-pass attention, which this harness has no case for (docs/backlog/per-kernel-attention-cases.md)"
         ));
     }
     // A case's cache is f16 (or f32 for `attn.comp`), so a value read as stored is exact and one

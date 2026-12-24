@@ -92,11 +92,11 @@ pub fn kv_overflow_vram_cap(cfg: &infr_core::config::Config) -> Option<u64> {
 ///
 /// The second buffer is the placement's granularity: a cache places whole buffers, so the last one
 /// that fits takes the room right up to the line, and whatever the device commits past a buffer's
-/// price (a host-mapped buffer's GPU page tables, a driver that rounds or re-budgets — docs/backlog.md
-/// B13) comes out of the reserve instead. Holding one buffer of room past the reserve absorbs it;
-/// the MX550's measured overshoot is recorded with its run in `docs/backlog.md`
-/// (`B-MX550-VRAM-RESERVES`). A cache whose whole extent fits with one buffer to spare still
-/// places every buffer.
+/// price (a host-mapped buffer's GPU page tables, a driver that rounds or re-budgets —
+/// docs/backlog/kv-estimate-left.md) comes out of the reserve instead. Holding one buffer of room
+/// past the reserve absorbs it; the MX550's measured overshoot is recorded with its run in
+/// `docs/backlog/mx550-vram-reserves.md`. A cache whose whole extent fits with one buffer to spare
+/// still places every buffer.
 ///
 /// The allocation decides each buffer with it against the live budget and this backend's tally;
 /// [`kv_vram_bytes`] applies it to a whole cache before anything is allocated.
@@ -165,8 +165,9 @@ impl VulkanBackend {
     /// granularity). It prices the buffer at that commitment where the guard
     /// checks the driver's `requirements.size` for it, and it ignores `INFR_VRAM_GUARD` and the
     /// sub-MiB skip — a placement decision, not a safety gate — so a `true` with a zero reserve is
-    /// the guard's admission only as far as the two sizes agree (B13: the driver can take a few KB
-    /// more), and a VRAM allocation the guard then refuses goes to system RAM instead.
+    /// the guard's admission only as far as the two sizes agree (docs/backlog/kv-estimate-left.md:
+    /// the driver can take a few KB more), and a VRAM allocation the guard then refuses goes to
+    /// system RAM instead.
     ///
     /// Memory the backend holds that nothing uses ([`VulkanShared::reclaimable`]: held activation
     /// buffers, empty pool blocks) is counted as used by that reading, so a buffer it would push

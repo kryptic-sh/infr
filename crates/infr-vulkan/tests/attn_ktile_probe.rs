@@ -1,4 +1,5 @@
-//! PROBE (docs/backlog.md, B7) — LDS-staged **K-tile** decode attention pass 1.
+//! PROBE (docs/backlog/decode-at-depth-workgroup-width.md) — LDS-staged **K-tile** decode
+//! attention pass 1.
 //!
 //! `attn_partial.comp` gives each 32-lane wave ONE key and reduces that key's 128-dim dot with a
 //! cross-lane `subgroupAdd`; that reduction ALU scales with keys x heads and is 59% of decode GPU

@@ -1505,13 +1505,13 @@ fn every_kind_of_block_gives_a_device_address() {
 }
 
 /// The cost of one pooled allocate-and-free cycle, for the A/B of a change to the pool's
-/// bookkeeping (B-GUARD-POOLED): `CYCLES` cycles of `make_alloc` and drop of a `SIZE` buffer
-/// with `LIVE` pooled buffers held, `ROUNDS` times, printing each round's ns per cycle and
-/// their median. A cycle is the whole of it: the activation cache's lookup (off, with a budget
-/// of zero), the buffer's create, memory bind and destroy, and the pool's allocate and free.
-/// A timing, not a check: it asserts that the buffers came from the pool and that no round
-/// opened or destroyed a block, and that the heap plans each cycle into an open block, since a
-/// cycle that opens a block and frees it leaves the count where it was while it pays a
+/// bookkeeping (docs/backlog/pooled-block-charge-left.md): `CYCLES` cycles of `make_alloc` and
+/// drop of a `SIZE` buffer with `LIVE` pooled buffers held, `ROUNDS` times, printing each round's
+/// ns per cycle and their median. A cycle is the whole of it: the activation cache's lookup (off,
+/// with a budget of zero), the buffer's create, memory bind and destroy, and the pool's allocate
+/// and free. A timing, not a check: it asserts that the buffers came from the pool and that no
+/// round opened or destroyed a block, and that the heap plans each cycle into an open block, since
+/// a cycle that opens a block and frees it leaves the count where it was while it pays a
 /// `vkAllocateMemory` and `vkFreeMemory`. Run it in a release build under `gatr perf`, and
 /// alternate the two builds.
 #[test]

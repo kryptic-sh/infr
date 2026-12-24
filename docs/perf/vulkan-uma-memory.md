@@ -131,14 +131,16 @@ What this says for the iGPU under this driver:
   to rely on.
 - **Integrity:** every checksum (5 of 5 per arm) and every GEMV comparison
   matched, including the staging ring in type 2. The one-shot `Backend::upload`
-  round trip of B-IGPU-STAGED-UPLOAD-CORRUPT (40 MiB, 20 times) came back right
-  20 of 20 in this run, in line with that entry's note that some allocation
-  orders pass; the probe did not reproduce it.
+  round trip of
+  [`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md) (40
+  MiB, 20 times) came back right 20 of 20 in this run, in line with that entry's
+  note that some allocation orders pass; the probe did not reproduce it.
 
 **Recorded 2026-12-01 (`ea994aad`; the plan 25 S1 clause 2026-12-02,
 `138ae757`), under gpu-allocator, before the heapr pool, for
-B-IGPU-STAGED-UPLOAD-CORRUPT:** the causes ruled out for the wrong 40 MiB
-`Backend::upload` round trips on this iGPU.
+[`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md):** the
+causes ruled out for the wrong 40 MiB `Backend::upload` round trips on this
+iGPU.
 
 - **Ruled out:** non-coherent memory (every host-visible type here is coherent),
   a missing host barrier (adding one at the end of `one_shot` changed nothing;
@@ -149,9 +151,11 @@ B-IGPU-STAGED-UPLOAD-CORRUPT:** the causes ruled out for the wrong 40 MiB
 
 **Recorded 2026-12-22 on infr-windows-9060xt** (Ryzen 5 7600 Raphael, a 512 MiB
 carve-out, and the RX 9060 XT; AMD Windows driver 26.11.2), for plan 36's S2
-re-check of B-IGPU-STAGED-UPLOAD-CORRUPT: a 40 MiB `Backend::upload` then
-download, every byte compared, one backend, no compute, the destination
-allocated once and per iteration, 40 iterations each, 2 runs.
+re-check of
+[`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md): a 40
+MiB `Backend::upload` then download, every byte compared, one backend, no
+compute, the destination allocated once and per iteration, 40 iterations each, 2
+runs.
 
 | Build                     | Raphael bad | RX 9060 XT bad |
 | ------------------------- | ----------: | -------------: |
@@ -206,7 +210,7 @@ trip came back right 20 of 20.
   bit-identical output, in every round. Allocating an extra 1 GiB of weights
   first (to move which arena block each arm gets) changed nothing, so it is not
   allocation order. Not explained; it does not touch the int8 path decode takes
-  here (B-UMA-PROBE-LEFT).
+  here ([`uma-probe-left`](../backlog/uma-probe-left.md)).
 - **System memory over PCIe** reads at 28.5 GB/s, as expected for a discrete
   card; `system` is not a placement for a discrete GPU's weights (plan 25 keeps
   it to integrated GPUs; the KV overflow and host tier use it knowingly).
@@ -256,7 +260,7 @@ Integrity:
 - Every arm's checksum read matched, 5 of 5.
 - Every GEMV was bit-identical to `device_local/staged_today`.
 - The one-shot 40 MiB upload round trip came back right 20 of 20
-  (B-IGPU-STAGED-UPLOAD-CORRUPT).
+  ([`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md)).
 
 `system/import_file` was skipped. Importing the read-only file map and the
 copy-on-write map failed with "allocate_memory(import, type 5): An unknown error
@@ -375,7 +379,9 @@ submit, or nowhere) was not measured.
 
 Integrity: every checksum read matched, 5 of 5; every GEMV was bit-identical to
 `device_local/staged_today`; the one-shot 40 MiB upload round trip came back
-right 20 of 20 (B-IGPU-STAGED-UPLOAD-CORRUPT does not reproduce here).
+right 20 of 20
+([`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md) does
+not reproduce here).
 
 **A read-only file mapping kills the device.** ANV accepts the import of a
 read-only mapping (`Mmap::map`, what `infr-gguf` uses) with `HOST_ALLOCATION`,
@@ -1021,7 +1027,8 @@ a faster reader and a smarter admission rule, and why the remaining items are
 about volume: auto-sizing the budget (above), and a chunked prefill that
 re-reads the whole model once per chunk — `ceil(prompt / ubatch)` full sweeps,
 which at the 1024-row default makes a 32k prompt 32 of them. Layer-major prefill
-would read it once. What is left of both is in backlog **B36**.
+would read it once. What is left of both is in backlog
+**[`paging-optimizations`](../backlog/paging-optimizations.md)**.
 
 _Corrected, because this document asserted otherwise._ The tier was said to be
 held back by double-caching — a buffered `pread` leaving a page-cache copy of

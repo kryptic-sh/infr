@@ -10,11 +10,13 @@ cap with the arena it sizes itself — `docs/perf/vulkan-uma-memory.md`), **and
 turns itself on when a model does not fit** (§4.1) rather than waiting for a
 budget nobody could guess. Phase 4 is not built; phase 5 is three levers in —
 the concurrent reader, the admission doorkeeper, and auto-sizing. §5 lists what
-shipped; what did not is in `backlog.md` § B35/B36, and §7 holds the questions
-still open, including whether phase 4 should be attempted at all on a machine
-that cannot run it. Claims about the tree name the file and symbol they came
-from. Numbers come from a command that was run, not an estimate; the one worked
-example in §2 is labelled as illustrative arithmetic, not a prediction.
+shipped; what did not is in
+[`tiered-paging-phase4-5`](../backlog/tiered-paging-phase4-5.md), and §7 holds
+the questions still open, including whether phase 4 should be attempted at all
+on a machine that cannot run it. Claims about the tree name the file and symbol
+they came from. Numbers come from a command that was run, not an estimate; the
+one worked example in §2 is labelled as illustrative arithmetic, not a
+prediction.
 
 ## 1. What exists today
 
@@ -415,12 +417,13 @@ gated on the phase-0 counters.
 **The file can change under us.** On Windows the handle behind a mapping leaves
 out write sharing, so no program can open the file for writing while the model
 holds it. Elsewhere `infr_gguf::watch::WeightWatch` checks for a change at
-CLI/request checkpoints (backlog B30), and runtime re-reading checks its own
-reads: `FileBlockIo` records `(len, mtime)` from the descriptor the model was
-mapped from and, after **every block read**, re-`fstat`s each shard that read
-touched (`FileStamp`, once per shard per read in the usual case: a piece
-repeating the previous piece's shard is not checked again), failing the read by
-name on a change. That is one syscall per shard per block, costed in
+CLI/request checkpoints
+([`weight-watch-gaps`](../backlog/weight-watch-gaps.md)), and runtime re-reading
+checks its own reads: `FileBlockIo` records `(len, mtime)` from the descriptor
+the model was mapped from and, after **every block read**, re-`fstat`s each
+shard that read touched (`FileStamp`, once per shard per read in the usual case:
+a piece repeating the previous piece's shard is not checked again), failing the
+read by name on a change. That is one syscall per shard per block, costed in
 `docs/perf/playbook.md`, and it turns a silent-wrong-output class into an error.
 
 **Considered and rejected: an advisory `flock`.** `infr` cannot corrupt its own
@@ -491,7 +494,7 @@ hints from the producer: a layer's chunks insert what they pin at the hot end
 next layer evicts them first (`WeightReuse::Done`, `Pager::demote`). Measured
 and what is left: `docs/models/deepseek-v4-prefill.md` § "Layer-major prefill on
 the CPU" (mechanism), `docs/perf/cpu.md` § "DeepSeek V4 prefill on the CPU"
-(numbers), `backlog.md` § B-CPU-EXPERT-PAGING.
+(numbers), [`cpu-expert-paging-left`](../backlog/cpu-expert-paging-left.md).
 
 Recorded when layer-major prefill landed on the dense Vulkan path, re-measured
 on the shape of the 2026-08-04 paging review:
@@ -636,8 +639,9 @@ layer-major prefill exactly when the dense pager runs (`spill_split_held`);
 `refuse_explicit_ctx` keeps the resident pricing, and the `Resident` retake is
 byte-identical to before.
 
-Recorded 2026-08-04 for backlog B8, when the context fit was sized from the
-measured VRAM instead of an estimate:
+Recorded 2026-08-04 for
+[`memory-fit-estimates-left`](../backlog/memory-fit-estimates-left.md), when the
+context fit was sized from the measured VRAM instead of an estimate:
 
 The original entry claimed the reserve's runaway term was the non-flash score
 tile, priced as "2 live pools at the final ctx" while the real pools "ACCUMULATE
@@ -679,9 +683,9 @@ resident. The test derives its room from the spill rung's own pricing
 (`spill_resident_room`) and skips, saying so, where no window exists.
 
 **Qwen3-30B-A3B offload on the 16 GB card, measured.** Moved here on 2026-12-15
-from `docs/backlog.md` (`B-9060XT-OFFLOAD-MATCHED-SHARE`, 2026-12-14), whose
-table is in `perf/devices/rx9060xt-radv.md`, Run 3, and from the same page's
-"2026-12-13: Qwen3-30B-A3B offload on the 16 GB card" section:
+from the backlog (2026-12-14); its table is in `perf/devices/rx9060xt-radv.md`,
+Run 3, and from the same page's "2026-12-13: Qwen3-30B-A3B offload on the 16 GB
+card" section:
 
 The model (18.55 GB, `Q4_K_M`) does not fit the 16 GB card, so it is offloaded.
 This table is separate from the summary because **the two sides are not the same
@@ -706,8 +710,9 @@ resident or all paged, a layer with an `I2S` expert bank aside), so the share is
 matched on llama.cpp's side.
 
 Recorded 2026-12-02, when the start-up VRAM re-read and the promotion of paged
-MoE layers landed (for backlog B-PP-SLOW-RUNS), from bench runs on the RX 7900
-XTX:
+MoE layers landed (for
+[`paged-experts-slow-start`](../backlog/paged-experts-slow-start.md)), from
+bench runs on the RX 7900 XTX:
 
 `vram_info` reports `heapBudget - heapUsage`, which keeps counting a process
 that has just exited until the driver releases its buffers, so a first-load read
@@ -877,8 +882,8 @@ testable without a machine that happens to have the right amount of RAM free.
   `INFR_DRAM_CACHE`: 45.48 GB available gave a 21.56 GB arena beside 1.19 GB
   committed, and the process stayed within it over a 48-token run (private bytes
   20872 MiB); available memory bottomed at 19154 MiB, under the 21687 MiB half
-  because buffered reads grew the system file cache by about 3.4 GiB (backlog
-  B-DSV4-REAL).
+  because buffered reads grew the system file cache by about 3.4 GiB (
+  [`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
 - **The CPU backend's split of that budget** (`infr_cpu::paged::plan_pools`) —
   one pool per block size and read pattern; whole weights (read in full every
   pass) are seated before expert pools (an expert bank paged one block per
@@ -924,8 +929,10 @@ finds the last copy). In one line each:
 What is NOT built — phase 4 (Metal / UMA collapse), prefetch, and the
 measurement-gated phase-5 levers (io_uring, frequency-warmed DRAM for MoE,
 exclusive VRAM/DRAM placement for MoE, multi-GPU and MTP coverage) — lives in
-`backlog.md` § B35 and § B36, with the reasons each is deferred. The phase-4
-question needing the user's call stays in §7 below.
+[`tiered-paging-phase4-5`](../backlog/tiered-paging-phase4-5.md) and §
+[`paging-optimizations`](../backlog/paging-optimizations.md), with the reasons
+each is deferred. The phase-4 question needing the user's call stays in §7
+below.
 
 ## 6. Verification rules specific to this feature
 
@@ -992,7 +999,7 @@ landed its steps 0 to 4 and 6 on Vulkan. Its goal and the measurements follow as
 the plan wrote them; "step N" names that plan's steps. Step 5 (Linear+Add fused
 for streamed weights) and step 7 (early submit off for the static forwards of a
 session that holds every block, only if a gap remains) were not built: they are
-in `backlog.md` B193.
+in [`float-dense-streaming-left`](../backlog/float-dense-streaming-left.md).
 
 **Goal:** on Vulkan, a dense model that streams (disk → host tier → VRAM arena)
 but whose blocks all have a slot runs, after its first pass, at nearly the speed
@@ -1280,7 +1287,8 @@ What was built:
   `DensePagerSession::holds_every_block`, and the runner's `mirror_admits` asks
   `Backend::dense_holds_every_block`. A cache that cannot hold every block keeps
   the static path, unchanged; so does a model the replay cannot express
-  (SmolLM3's NoPE layers, B157).
+  (SmolLM3's NoPE layers,
+  [`smollm3-record-once-replay`](../backlog/smollm3-record-once-replay.md)).
 - **Placement epoch.** `GpuPager::placements` counts every placement change (a
   miss placing its block and its eviction, a rolled-back miss, a placement
   `forget_unsubmitted` takes back); `DensePagerSession::placement_epoch` sums it
@@ -1386,20 +1394,22 @@ unchanged, as are prefill and the evicting budget, within run noise.
 **SmolLM3-3B decodes faster streamed than resident** (RX 7900 XTX, tg128: 251.3
 t/s at `INFR_CACHE=2G` against 228.3 resident, 2026-11-15). Linear routing is
 identical at m = 1, and neither run replays (SmolLM3's NoPE layers keep it off
-the record-once replay, B157; resident with `INFR_SEAM_NO_REPLAY=1` is 228.4).
-The difference is early submit (`paging.early_submit`), which only a paged
-forward gets: the streamed run with `--set paging.early_submit=0` drops to
-223.0, and resident with `INFR_NO_FUSE_ADD=1` (the Linear+Add fusion the
-streamed run lacks) is 224.8, so streamed without early submit sits just below
-resident for the missing fusion. Resident static decode records the whole
-forward before submitting, and the streamed one overlaps recording with the GPU.
-One `INFR_PROF_OPS=1` tg64 of each shows the same kernels except the fused
-`_res` GEMVs against plain GEMVs plus `add` (resident 40128 dispatches, streamed
-44736), but profiling itself serializes the forward (resident with and without
-replay give the same 40128-dispatch report, 255.8 and 256.9 ms device total, so
-it cannot show the overlap) and the streamed profile's per-dispatch times came
-out about twice the resident ones (attention 43.8 against 24.1 us), which reads
-as a GPU clock difference under the profiler, not a kernel one.
+the record-once replay,
+[`smollm3-record-once-replay`](../backlog/smollm3-record-once-replay.md);
+resident with `INFR_SEAM_NO_REPLAY=1` is 228.4). The difference is early submit
+(`paging.early_submit`), which only a paged forward gets: the streamed run with
+`--set paging.early_submit=0` drops to 223.0, and resident with
+`INFR_NO_FUSE_ADD=1` (the Linear+Add fusion the streamed run lacks) is 224.8, so
+streamed without early submit sits just below resident for the missing fusion.
+Resident static decode records the whole forward before submitting, and the
+streamed one overlaps recording with the GPU. One `INFR_PROF_OPS=1` tg64 of each
+shows the same kernels except the fused `_res` GEMVs against plain GEMVs plus
+`add` (resident 40128 dispatches, streamed 44736), but profiling itself
+serializes the forward (resident with and without replay give the same
+40128-dispatch report, 255.8 and 256.9 ms device total, so it cannot show the
+overlap) and the streamed profile's per-dispatch times came out about twice the
+resident ones (attention 43.8 against 24.1 us), which reads as a GPU clock
+difference under the profiler, not a kernel one.
 
 **The arena-barrier change is checked by output, not by a validator.** The
 streamed parity suites passed 5 times on `Vulkan0` and 3 on `Vulkan1` after

@@ -16,9 +16,9 @@
 //!
 //! What this does NOT prove: that `Recorder::seed_barrier` orders a segment after the ones before
 //! it. Each layer reads what an earlier segment wrote, but the bit-identity checks stayed green
-//! with the barrier removed on the RX 7900 XTX under the AMD Windows driver (`docs/backlog.md`,
-//! B185). On that driver they show that the cadence ran (the cut counts) and left the output
-//! unchanged, not that the barrier is what keeps it so.
+//! with the barrier removed on the RX 7900 XTX under the AMD Windows driver (
+//! docs/backlog/paged-early-submit-left.md). On that driver they show that the cadence ran (the
+//! cut counts) and left the output unchanged, not that the barrier is what keeps it so.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test paged_early_submit -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};

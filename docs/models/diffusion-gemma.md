@@ -18,7 +18,7 @@ current device page no longer carries one.
 Metal (Phase D) is built and its kernels are exercised by the macOS CI job's
 `infr-metal` parity suite, but no real DG model has run on an Apple GPU, and
 DG's fused MoE shape still takes Metal's host path. Both are open in
-`backlog.md` § B100.
+[`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
 
 Block text-diffusion MoE on a **Gemma-4 backbone**. Reference implementation:
 llama.cpp PR #24423 (the author's checkout of the fork,
@@ -302,12 +302,14 @@ shipped this way and landed CI-green.
 - **Batched MoE**: NOT built — too large to write blind. Metal's device MoE path
   requires separate gate/up banks and no down scale (`moe_ffn_on_device` in
   `exec.rs`), so DG's fused `gate_up_exps` + `ffn_down_exps.scale` falls to the
-  host path (B100).
+  host path
+  ([`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md)).
 
 The kernel-level checks (MSL compile, the `attention_canvas_split*` parity
 tests, `kernel_names`) run in the macOS CI job
 (`cargo test -p infr-metal -- --include-ignored`). The checks that need a real
-DG model on an Apple GPU are in `backlog.md` § B100.
+DG model on an Apple GPU are in
+[`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
 
 ## Oracle reference outputs (CPU, greedy `-s 42 --temp 0`, captured 2026-07-05)
 

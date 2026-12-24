@@ -458,7 +458,8 @@ fn wants_device_report(cfg: &Config, cmd: &Cmd) -> bool {
 /// false empty report after and overwrite. Its one in-process run, a diffusion-gemma model's, arms
 /// the report itself (`compare::ModelBench::dg_infr`). That keeps the parent out of `prof.out` for
 /// every `compare` but a `--sweep` mixing a diffusion-gemma model with others: there the parent is
-/// armed and its exit report still overwrites the last child's file (backlog B-PROF-SWEEP-OUT).
+/// armed and its exit report still overwrites the last child's file
+/// (docs/backlog/compare-sweep-prof-out.md).
 fn runs_a_model(cmd: &Cmd) -> bool {
     match cmd {
         Cmd::Run { .. } | Cmd::Serve { .. } | Cmd::Multi { .. } | Cmd::Bench { .. } => true,

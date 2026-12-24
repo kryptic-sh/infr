@@ -376,7 +376,7 @@ fn moe_f16_coopvec_gemv_matches_host() {
     );
 }
 
-/// B44: `moe_topk`'s softmax weight branch must shift by the max unbiased logit over the WHOLE
+/// `moe_topk`'s softmax weight branch must shift by the max unbiased logit over the WHOLE
 /// selection, not over the first pick.
 ///
 /// A router bias breaks the "first pick carries the largest logit" assumption — selection is by
@@ -558,7 +558,7 @@ fn glsl_u32_after(src: &str, marker: &str) -> usize {
 
 /// `MOE_TOPK_MAX_EXPERTS` is the host's copy of `moe_topk.comp`'s `ssel_adj` capacity, and
 /// nothing in the toolchain ties the two together. Drift in the dangerous direction is exactly
-/// B67: the shared array was sized 256 while the selection scan indexed every expert up to the
+/// The shared array was sized 256 while the selection scan indexed every expert up to the
 /// chunked headroom, so a 512-expert model wrote and read past it — undefined behaviour, not a
 /// refusal. Read both numbers back out of the shader text, and check the array is still
 /// declared THROUGH them rather than with a bare literal this test could not see.

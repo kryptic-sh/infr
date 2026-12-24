@@ -312,7 +312,7 @@ pub enum ShadowRunStatus {
     /// no applicable known defect went stale.
     Pass,
     /// Every shadow failure and/or `NotEmulated` refusal in this run matched an applicable entry
-    /// in [`super::known_defects::KNOWN_DEFECTS`] (`known, B-...`), with zero unexpected failures
+    /// in [`super::known_defects::KNOWN_DEFECTS`] (`known, <item>`), with zero unexpected failures
     /// and zero stale defects.
     KnownDefect,
     /// At least one unexpected shadow failure, run-level anti-vacuity failure, or stale known

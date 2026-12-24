@@ -424,8 +424,8 @@ fn the_context_fit_reads_the_room_with_the_upload_staging_freed() {
 /// usage between the open and where the cold init reads the room, its staging ring freed
 /// (`heap_deltas`), not the difference of the two room readings: `alloc_room` also moves with
 /// the driver's `heapBudget`, which rises during a load on the MX550 and made a load look
-/// smaller than the arena's floor (the figures are in the backlog's
-/// `B-MX550-VRAM-RESERVES`).
+/// smaller than the arena's floor (the figures are in
+/// docs/backlog/mx550-vram-reserves.md).
 /// Two bounds, on every resident run ([`LoadCheck::failures`]): the load commits no more than
 /// the fit priced (a fit never under-prices), and the fit priced no more than the load
 /// committed beyond the staging ring's price as the backend reports it (`weight_load_cost`'s

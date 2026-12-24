@@ -16,7 +16,8 @@
 ///
 /// **Everywhere else**: `None`, deliberately — not a guess from `available_parallelism`. Callers
 /// keep their logical-count default there, and a platform gains a probe here once someone has
-/// measured that a physical-core default helps on it (Linux has not been measured; backlog B76).
+/// measured that a physical-core default helps on it (Linux has not been measured;
+/// docs/backlog/physical-core-threads-off-windows.md).
 pub fn physical_cores() -> Option<usize> {
     imp::physical_cores()
 }

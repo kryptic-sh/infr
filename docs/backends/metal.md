@@ -16,7 +16,7 @@ written blind on Linux. No machine on the project has a Mac now (see "Shader
 compilation and the on-disk pipeline cache" below, which says so), so nothing
 here has been re-measured, and many changes have landed since: read the ratios
 as a July snapshot, not as current. Fresh numbers are owed by
-`B-METAL-PERF-SWEEP` in `docs/backlog.md`.
+[`metal-perf-sweep`](../backlog/metal-perf-sweep.md).
 
 | model                 | pp512 | tg128 | tg64@d4096 |
 | --------------------- | ----- | ----- | ---------- |
@@ -381,7 +381,7 @@ cold and 5.2 ms warm; pipeline creation took 63 ms cold and 10 ms warm. "Cold"
 and "warm" here are the pipeline archive's, not the cargo build's. A paravirtual
 device and three kernels are not representative of a real launch, so this does
 not settle whether the front end dominates a warm start; that needs a Mac
-(`B-METAL-SHADER-FRONTEND-CACHE`).
+([`metal-shader-front-end-cost`](../backlog/metal-shader-front-end-cost.md)).
 
 ## Profiling
 

@@ -125,8 +125,8 @@ const KNOWN_GAPS: &[(&str, Option<&str>)] = &[
     // Also deliberate, and minijinja's: a string repeated past 100,000,000 bytes
     // (`MAX_REPEATED_STRING_LEN` in its `value/ops.rs`) is refused.
     ("{{ ('x' * 100000001) | length }}", None),
-    // Not a conversion to text; found by this table and listed in `docs/backlog.md`.
-    // minijinja parses `-v.e16` as `(-v).e16`.
+    // Not a conversion to text; found by this table and listed in
+    // `docs/backlog/chat-template-python-gaps.md`. minijinja parses `-v.e16` as `(-v).e16`.
     ("{{ -v.e16 }}", None),
     ("{{ 2 ** -1 }}", None),
     ("{{ 1 / 0 }}", Some("inf")),

@@ -27,7 +27,7 @@
 //! shapes, rotated through the whole buffer so the reads come from memory, not a cache. Every
 //! read is checked: each checksum against the host's, and each arm's GEMV output against the
 //! `device_local/staged_today` arm's on the same bytes, bit for bit. A last check repeats the
-//! one-shot `Backend::upload` round trip of B-IGPU-STAGED-UPLOAD-CORRUPT.
+//! one-shot `Backend::upload` round trip of docs/backlog/igpu-staged-upload-corrupt.md.
 //!
 //! The rounds interleave the arms, so drift lands on all of them. An arm's fill figure is the
 //! median of all its fills: its creation and each timed round's refill; an import arm is filled
@@ -110,8 +110,8 @@ mod tests {
     /// ([`ROUND_TRIPS`] windows of [`ROUND_TRIP`] bytes, a MiB apart), so every window of the
     /// source exists. The test asserts both before any GPU work.
     const MIN_ARM: usize = 64 * MIB;
-    /// The one-shot `Backend::upload` round trip's buffer size (B-IGPU-STAGED-UPLOAD-CORRUPT's
-    /// reproduction).
+    /// The one-shot `Backend::upload` round trip's buffer size
+    /// (docs/backlog/igpu-staged-upload-corrupt.md's reproduction).
     const ROUND_TRIP: usize = 40 * MIB;
     /// How many round trips run, each on a window of the source a MiB further in.
     const ROUND_TRIPS: usize = 20;
@@ -1148,8 +1148,8 @@ mod tests {
 
     // ── the report ────────────────────────────────────────────────────────────────────────────
 
-    /// B-IGPU-STAGED-UPLOAD-CORRUPT's reproduction: one buffer, uploaded through the one-shot
-    /// `Backend::upload` path (its own dedicated `CpuToGpu` staging, outside a weight-load
+    /// docs/backlog/igpu-staged-upload-corrupt.md's reproduction: one buffer, uploaded through the
+    /// one-shot `Backend::upload` path (its own dedicated `CpuToGpu` staging, outside a weight-load
     /// scope) and downloaded again, with different bytes each time. Reported, not asserted: it
     /// is a known defect of today's path, which none of the arms replaces yet. Returns the
     /// buffer, so it is freed after the arms, as the other probe buffers are.

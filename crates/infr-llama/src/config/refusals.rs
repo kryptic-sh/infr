@@ -228,8 +228,8 @@ pub(super) struct RopeReads {
 }
 
 /// Refuse a file whose rope differs from plain RoPE in a way llama.cpp applies and infr does not
-/// for this arch (backlog `B-ROPE-SCALING`): running it would drift from the reference at every
-/// position, silently. What llama.cpp reads, and so what is checked here:
+/// for this arch (docs/config.md): running it would drift from the reference at
+/// every position, silently. What llama.cpp reads, and so what is checked here:
 ///
 /// - **A scaling type and factor** (`load_hparams`): an absent `rope.scaling.type` is `linear`;
 ///   an absent or zero factor (`rope.scaling.factor`, else the older `rope.scale_linear`) is no
@@ -291,7 +291,7 @@ pub(super) fn refuse_unapplied_rope(
         bail!(
             "{}: this {arch} model carries LongRoPE factors (`rope_factors_long` / \
              `rope_factors_short`), which llama.cpp applies to every rope and infr does not yet \
-             (backlog B-ROPE-SCALING)",
+             (docs/config.md)",
             t.name
         );
     }
@@ -307,7 +307,7 @@ pub(super) fn refuse_unapplied_rope(
         if ty == "longrope" {
             bail!(
                 "{arch}: the file declares rope scaling \"longrope\", which infr does not apply \
-                 (backlog B-ROPE-SCALING)"
+                 (docs/config.md)"
             );
         }
         let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
@@ -319,7 +319,7 @@ pub(super) fn refuse_unapplied_rope(
         if let Some(factor) = factor.filter(|_| !applied) {
             bail!(
                 "{arch}: the file declares rope scaling {ty:?} with factor {factor}, which infr \
-                 does not apply to this arch yet (backlog B-ROPE-SCALING); on plain RoPE its \
+                 does not apply to this arch yet (docs/config.md); on plain RoPE its \
                  output would drift from llama.cpp's, so it is refused"
             );
         }
@@ -329,7 +329,7 @@ pub(super) fn refuse_unapplied_rope(
         bail!(
             "{ext_key} = {v} on a {arch} model with `linear` scaling: llama.cpp then ramps the \
              angles and scales their magnitude as YaRN does, which infr applies only to a \
-             `yarn` file (backlog B-ROPE-SCALING)"
+             `yarn` file (docs/config.md)"
         );
     }
     let yarn_attn_key = mk("rope.scaling.yarn_attn_factor");
@@ -337,14 +337,14 @@ pub(super) fn refuse_unapplied_rope(
         bail!(
             "{yarn_attn_key} = {v} on a {arch} model with `linear` scaling: llama.cpp scales \
              every rope's cos and sin by it even without a ramp, which infr applies only to a \
-             `yarn` file (backlog B-ROPE-SCALING)"
+             `yarn` file (docs/config.md)"
         );
     }
     if yarn && rope_dim != head_dim {
         bail!(
             "{arch}: the file declares YaRN with a rope of {rope_dim} dims over heads of \
              {head_dim}; infr applies YaRN's magnitude through the attention score, which is \
-             exact only when the rope covers the whole head (backlog B-ROPE-SCALING)"
+             exact only when the rope covers the whole head (docs/config.md)"
         );
     }
     let attn_key = mk("rope.scaling.attn_factor");
@@ -353,15 +353,14 @@ pub(super) fn refuse_unapplied_rope(
     {
         bail!(
             "{attn_key} = {v}: llama.cpp scales every rope's cos and sin by it, which infr does \
-             not apply to {arch} yet (backlog B-ROPE-SCALING)"
+             not apply to {arch} yet (docs/config.md)"
         );
     }
     let swa_key = mk("rope.dimension_count_swa");
     if let Some(v) = meta_u64(g, &swa_key)?.filter(|&v| !gemma4 && v != rope_dim as u64) {
         bail!(
             "{swa_key} = {v} differs from the rope dimension {rope_dim}: llama.cpp ropes the \
-             sliding-window layers over it, and infr reads it only for gemma4 (backlog \
-             B-ROPE-SCALING)"
+             sliding-window layers over it, and infr reads it only for gemma4 (docs/config.md)"
         );
     }
     let reference_reads_swa_base = matches!(
@@ -375,7 +374,7 @@ pub(super) fn refuse_unapplied_rope(
         bail!(
             "{base_key} = {v} differs from {} = {rope_theta}: llama.cpp ropes this {arch} \
              model's sliding-window or chunked layers at that base, and infr does not read it \
-             (backlog B-ROPE-SCALING)",
+             (docs/config.md)",
             mk("rope.freq_base")
         );
     }
@@ -384,7 +383,7 @@ pub(super) fn refuse_unapplied_rope(
         if let Some(pair) = imrope_unrotated_pair(sections, rope_dim / 2) {
             bail!(
                 "{} = {sections:?} leaves rotary pair {pair} of {} to the fourth M-RoPE stream, \
-                 which llama.cpp never rotates for text and infr does (backlog B-ROPE-SCALING)",
+                 which llama.cpp never rotates for text and infr does (docs/config.md)",
                 mk("rope.dimension_sections"),
                 rope_dim / 2
             );

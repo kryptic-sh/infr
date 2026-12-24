@@ -28,8 +28,8 @@ fn half_widening_to_f32_is_exact_for_every_bit_pattern() {
     }
 }
 
-/// B133: a tensor slice of the mapping is only as aligned as its offset, so the F32 arm must
-/// decode a misaligned slice instead of panicking in a cast.
+/// A tensor slice of the mapping is only as aligned as its offset, so the F32 arm must decode a
+/// misaligned slice instead of panicking in a cast.
 #[test]
 fn f32_decodes_a_misaligned_slice() {
     let want = [1.5f32, -2.0, 3.25];

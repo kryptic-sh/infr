@@ -31,7 +31,7 @@ const LIBC_ALLOWED: &[(&str, &str)] = &[
         // `type RawFd = c_int`, with no `HANDLE` and no `VK_KHR_external_memory_win32` anywhere in
         // the tree — so hoisting it into the seam would launder a stub into an abstraction. It
         // stays put until someone implements the Win32 external-memory extension, which is feature
-        // work rather than a move. See docs/backlog.md.
+        // work rather than a move.
         "infr-vulkan",
         "cross-process Vulkan fd export; the Windows side is an unimplemented stub",
     ),

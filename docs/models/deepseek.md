@@ -42,7 +42,8 @@ says so — those lines are the ones to check first, not to trust.
 (`57291f2644af8c9df0dd8d44395881c5bdcf0ecd`), 331 commits past that pin, and
 those commits were **not** re-diffed against this document. Re-read at `57291f2`
 were only `deepseek4.cpp`'s `load_arch_tensors` shapes and the hyper-connection
-stream seed in its graph prologue; see `backlog.md` § B-DSHW-PULL.
+stream seed in its graph prologue; see
+[`deepseek-reference-recheck`](../backlog/deepseek-reference-recheck.md).
 
 The document was originally written against `b10218-1-gc629da5`
 (`c629da565c80b0b17fac6262acdca4d772e745d8`). The 2026-08-11 pull advanced the
@@ -65,8 +66,8 @@ graph, verify — is [Adding a model architecture](adding-an-architecture.md).
 This document is only what is DeepSeek-specific on top of it.
 
 Disk paging is what stages 3–4 run on at all; it landed (`69b6de0`, `588653b`).
-[backlog.md](../backlog.md) B36 holds the paging optimizations that were
-measured but **not** built.
+[`paging-optimizations`](../backlog/paging-optimizations.md) holds the paging
+optimizations that were measured but **not** built.
 
 ## Why this order
 
@@ -146,7 +147,8 @@ is verified against. What is still missing:
 
 - **The V4 compressed-KV tiers** (`compress_ratio` 4 and 128) on the GPU
   backends: they run on the CPU backend only. See
-  [deepseek-v4.md](deepseek-v4.md) and `backlog.md` § B-DSV4-WIRING.
+  [deepseek-v4.md](deepseek-v4.md) and
+  [`dsv4-graph-left`](../backlog/dsv4-graph-left.md).
 - **Metal cannot run a DeepSeek MoE layer at all.** Its `Op::MoeFfn` arm
   implements softmax gating + top-k renorm + output-weighting and asserts on
   anything else, so V2-Lite (`norm_topk_prob = false`) fails that assert, and V3
@@ -602,13 +604,12 @@ near-zero-probability experts.
 Recorded 2026-08-11 and closed 2026-08-12, when DeepSeek-V2-Lite's decay into
 repetition on Vulkan was traced:
 
-This section was a backlog entry, first B-DSV2-DEGENERATE — "DeepSeek-V2-Lite
-output decays into repetition on Vulkan". **That symptom is fixed** and its
-cause was not activation precision: `MixerW::Mla` in `seam/runner.rs` pushed its
-own `Op::Add{a: hidden, b: sub, dst: hidden}` AND fell through to the shared
-post-mixer residual add, so the attention output entered the residual stream
-TWICE on every DeepSeek2 layer, on both backends. Removed 2026-08-12; the
-generation that named that entry now reads
+DeepSeek-V2-Lite output once decayed into repetition on Vulkan. **That symptom
+is fixed** and its cause was not activation precision: `MixerW::Mla` in
+`seam/runner.rs` pushed its own `Op::Add{a: hidden, b: sub, dst: hidden}` AND
+fell through to the shared post-mixer residual add, so the attention output
+entered the residual stream TWICE on every DeepSeek2 layer, on both backends.
+Removed 2026-08-12; the generation that named that entry now reads
 
 ```
 The sky appears blue because of a phenomenon called Rayleigh scattering. When
@@ -720,7 +721,8 @@ shown to go red before being trusted.
   arm, so they were, but the 671B V3.2 has no llama.cpp oracle on this box (it
   cannot load there). `cpu_deepseek_v32_golden` was re-blessed afterwards (its
   comment records the 2026-08-12 re-bless and the text it now generates), but it
-  locks what infr does, not what is correct — see B102.
+  locks what infr does, not what is correct — see
+  [`deepseek-v32-real-file-gaps`](../backlog/deepseek-v32-real-file-gaps.md).
 
 #### Considered and declined
 
@@ -1015,8 +1017,8 @@ assumption would have done. Item 7 is still open (backlog).
    runner multiplies the query's rotary columns by `m²` with an `Op::MulVec`
    before `Op::Mla` (and before `Op::LightningIndexer` on deepseek32), which
    gives the same scores, and emits nothing when it is 1.
-7. **DeepSeek's EOS** — open; tracked in `backlog.md` §
-   B-DEEPSEEK-OPEN-QUESTIONS.
+7. **DeepSeek's EOS** — open; tracked in
+   [`deepseek-tokenizer-checks`](../backlog/deepseek-tokenizer-checks.md).
 8. **`LLM_TENSOR_ATTN_KV_NORM` and `LLM_TENSOR_ATTN_KV_A_NORM` share the on-disk
    name** `blk.%d.attn_kv_a_norm`. Two enum values, one string — not
    distinguishable on disk.
@@ -1078,8 +1080,9 @@ its capability probing; no other subsystem was diffed.
 ## The attention temperature and the MLA magnitude: oracle findings
 
 Recorded 2026-11-25, when `Op::AttnTemp` and the MLA rope magnitude landed (for
-backlog B-ATTN-TEMP), from runs of the synthetic Mistral-Large-3 and deepseek2
-files against llama.cpp and the CPU reference:
+[`attention-temperature-mla-left`](../backlog/attention-temperature-mla-left.md)),
+from runs of the synthetic Mistral-Large-3 and deepseek2 files against llama.cpp
+and the CPU reference:
 
 - **llama.cpp's CPU flash-attention path rounds the query to f16**, which put it
   4e-3 (max logit difference) from infr on the synthetic Mistral-Large-3 file at

@@ -637,10 +637,10 @@ fn gpu_planted_ernie_f16() {
     demonstrate(&ERNIE_F16, ForcedOn::Vulkan, &[("gpu", Float)], DENSE_BUGS);
 }
 
-/// The routed-expert bugs on the synthetic ERNIE-4.5 MoE, against its own row: the router bias
-/// B174 found ignored, which the routing comparison must catch (the run is forced along the
-/// reference's selections, so the bug moves no logit), and two bugs in the routed expert banks,
-/// which only the rows can.
+/// The routed-expert bugs on the synthetic ERNIE-4.5 MoE, against its own row: an ignored router
+/// bias, which the loose comparison with the CPU missed and the routing comparison must catch (the
+/// run is forced along the reference's selections, so the bug moves no logit), and two bugs in the
+/// routed expert banks, which only the rows can.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_planted_router_bias() {

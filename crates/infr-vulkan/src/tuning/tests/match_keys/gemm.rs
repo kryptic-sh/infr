@@ -181,7 +181,7 @@ fn mmq_dtypes_matches_moe_mmq_dtypes_set() {
 /// gemma-3's tolerance rows — except `@q2_0` and `@pq2_0`, which
 /// `intel-xe-lp-anv-integrated-mmq-lo-q2-off` turns back off. Every other fixture keeps one code
 /// for all 18 formats, the RX 7900 XTX included: it fails gemma-3 on one code only with its
-/// cooperative matrices turned off (docs/backlog.md, B-DP4A-GEMMA3-INT8). `rows = false` and
+/// cooperative matrices turned off (docs/backlog/gemma3-dp4a-int8-left.md). `rows = false` and
 /// `INFR_TUNE` (qualified or unqualified) override it cleanly.
 #[test]
 fn mmq_lo_is_on_only_on_the_class_its_row_names() {

@@ -83,7 +83,8 @@ fn gpu_seam_matches_cpu_smollm3() {
 }
 
 /// SmolLM3's NoPE layers write their K through a cast the Vulkan replay has no kernel for, so its
-/// decode records nothing (see B157 for what replaying it would take).
+/// decode records nothing (see docs/backlog/smollm3-record-once-replay.md for what replaying it
+/// would take).
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_smollm3_decode_records_no_replay() {

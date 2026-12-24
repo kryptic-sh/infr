@@ -26,15 +26,16 @@ position per graph.
 The shipped file has run on the CPU since 2026-11-16 and answered two prompts
 coherently; nearly all of its decode time is expert reads from disk, and its
 timings are in [perf/cpu.md](../perf/cpu.md), "DeepSeek-V4-Flash Q2_K_S"
-(`docs/backlog.md` § B-DSV4-REAL has the run). No number it computes has been
-checked by any oracle: llama.cpp cannot load it on this machine.
+([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md) has the run). No
+number it computes has been checked by any oracle: llama.cpp cannot load it on
+this machine.
 
 The compressed caches default to f16 (what the oracle checks); a quantized KV
 format is an explicit opt-in, unverified against the reference, which
 Hadamard-rotates those rows before quantizing them (see "What the Hadamard
-rotation actually gates"). `docs/backlog.md` § B-DSV4-WIRING says what is left.
-No layer of the SHIPPED V4-Flash file is both ratio-0 and bias-routed
-(`docs/backlog.md` § B-DSV4-REAL).
+rotation actually gates"). [`dsv4-graph-left`](../backlog/dsv4-graph-left.md)
+says what is left. No layer of the SHIPPED V4-Flash file is both ratio-0 and
+bias-routed ([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
 
 ## What V4 changes
 
@@ -139,8 +140,9 @@ Two things outside the emit move with it:
   stayed exact and hid it.
 
 The GPU coverage is deliberately narrow, because each new capability lives in
-ONE kernel rather than across the whole tier ladder; `docs/backlog.md` § B-DSV4
-says exactly which shapes are refused and what a perf pass would need.
+ONE kernel rather than across the whole tier ladder;
+[`dsv4-attention-primitives`](../backlog/dsv4-attention-primitives.md) says
+exactly which shapes are refused and what a perf pass would need.
 
 ## Attention primitives
 
@@ -225,8 +227,8 @@ on an integer table: `dst[r, :] = table[ids[r], :]`, values copied, no dequant
 and no scale. CPU interpreter arm plus `gather_i32.comp` on Vulkan; **Metal
 refuses it by name** (its device MoE path already refuses V4's mandatory
 sqrt-softplus gating, so a V4 MoE layer could not run there either way —
-`docs/backlog.md` § B-DSV4-HASH, which also lists what it does not cover: the
-paged MoE path, perf).
+[`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md), which also lists
+what it does not cover: the paged MoE path, perf).
 
 - **Not a mode of `Op::EmbedGather`.** That kernel walks the table in whole
   32-element sub-blocks (`nsub = ne / 32`), so a row of `n_expert_used` integers
@@ -559,7 +561,7 @@ The costs are measured in [perf/cpu.md](../perf/cpu.md), "DeepSeek V4 CSA layer
 on the CPU" (`crates/infr-llama/tests/dsv4_cpu_bench.rs`, synthetic and
 op-level; the real file's per-token cost is disk-bound and was not broken down
 by op). What dominates is the attention's 64 heads each reading the same kept
-rows (`docs/backlog.md` § B-DSV4-CPU-PERF).
+rows ([`dsv4-cpu-attention-rereads`](../backlog/dsv4-cpu-attention-rereads.md)).
 
 ## Contracts the emit keeps
 
@@ -594,8 +596,8 @@ What binds the emit and every later change:
   ring rows are at most two contiguous runs.
 - **Still owed:** a one-layer `hc_mult = 1` fixture for from-definition checks
   (llama.cpp asserts `hc_mult == 4`), checkable only against a hand computation;
-  `docs/backlog.md` § B-DSV4-HC1-FIXTURE. The compressor's ops are checked alone
-  instead.
+  [`dsv4-hc1-fixture`](../backlog/dsv4-hc1-fixture.md). The compressor's ops are
+  checked alone instead.
 - **No self-blessed lock on the ratio-0 logits.** A temporary test once wrote
   the bit patterns of four ratio-0 fixtures (`PROMPT`; windows 1 and 3 at a
   40-token prompt; hash-routed) on CPU, Vulkan0 and Vulkan1, and a changed tree
@@ -932,8 +934,8 @@ whose head width is a multiple of 64 (q8_0 or q4_0 on V4-Flash's 512; never the
 fixture's 48) the reference rotates the query, the raw row, the compressed row
 and the attention output, and infr does not: the same function in exact
 arithmetic, but the quantization error lands on rotated values there and on raw
-ones here. That precision difference is unmeasured (`docs/backlog.md` §
-B-DSV4-WIRING).
+ones here. That precision difference is unmeasured (
+[`dsv4-graph-left`](../backlog/dsv4-graph-left.md)).
 
 **The rotation is not ported.** llama.cpp rotates the LID row before storing it
 as f16, and the indexer query, by one orthonormal Walsh-Hadamard matrix. In
@@ -944,8 +946,9 @@ different block than llama.cpp (both in the last layer, at positions 111 and
 122, with infr's kept-versus-dropped margins 1.2e-4 and 1.8e-4); a temporary
 rotation in infr made all 432 agree. Neither flip reaches the stored logits (a
 last-layer selection at an earlier position feeds nothing the last position
-reads). Porting the rotation is in `docs/backlog.md` § B-DSV4-ORACLE. Every
-row's selection is compared with llama.cpp's in CI
+reads). Porting the rotation is in
+[`dsv4-oracle-gaps`](../backlog/dsv4-oracle-gaps.md). Every row's selection is
+compared with llama.cpp's in CI
 (`synthetic_dsv4_indexer_keeps_what_llama_cpp_keeps`, reading infr's through
 `infr_cpu::indexer_tap`), those two rows listed as near-ties with their margins;
 the regenerator refuses data with any other row whose kept and dropped scores
@@ -964,8 +967,9 @@ three hyper-connection ops (`lightning_indexer.comp`, `dsv4_hc_comb.comp`,
 `ggml/src/ggml-vulkan/vulkan-shaders/`) but no `GGML_OP_TOP_K_MASK` case; SYCL
 likewise has the four but not the mask. Listed by grepping each backend's op
 switch and the Vulkan shader directory, not by reading the kernels. These are
-the reference kernels to read before writing or tuning infr's own (B-DSV4-HC and
-the indexer's Vulkan cost in plan 09 § 2).
+the reference kernels to read before writing or tuning infr's own
+([`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md) and the
+indexer's Vulkan cost in plan 09 § 2).
 
 The reference's CSA attention is sparse where flash attention is on.
 `deepseek4.cpp`'s `build_top_k_mask` still expands the selected indices into a
@@ -1013,10 +1017,10 @@ with a 64-dim rope, indexer 64 heads × 128 with `top_k` 512, window 128,
 ## Caveats
 
 - **ggml type ids in V4 GGUFs.** The shipped V4-Flash file opens and every
-  tensor loads (`docs/backlog.md` § B-DSV4-REAL). A new V4 quant outside
-  `ggml_type_to_dtype` would still fail at open and need a new `DType`,
-  `block_spec` and `dequant_block` arm; the i2_s commit `dbc8431` is the
-  template.
+  tensor loads ([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
+  A new V4 quant outside `ggml_type_to_dtype` would still fail at open and need
+  a new `DType`, `block_spec` and `dequant_block` arm; the i2_s commit `dbc8431`
+  is the template.
 - **llama.cpp's V4 support is young.** Its model-type detection for V4 is a stub
   where both branches return `UNKNOWN`. Treat the reference as possibly buggy
   rather than authoritative. Seen at `5676dfbe0`: a V4 file with no ratio-4

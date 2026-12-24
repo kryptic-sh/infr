@@ -13,8 +13,8 @@ pub(super) const MIB: u64 = 1 << 20;
 
 /// What the device's free memory may drop per KV buffer beyond the buffer's price
 /// (`Backend::kv_alloc_cost`): the residual measured on the integrated GPU, about 6 KB a buffer,
-/// which nothing prices (`docs/backlog.md` B13 tracks it), with room to spare. The spill-reserve
-/// tests, which read the device's free memory, hold each buffer to it.
+/// which nothing prices (docs/backlog/kv-estimate-left.md tracks it), with room to spare. The
+/// spill-reserve tests, which read the device's free memory, hold each buffer to it.
 /// [`clamped_kv_commits_no_more_than_its_buffers_price`] reads heap usage, which does not include
 /// that residual, and uses it only as a margin on its bound; a buffer placed in a shared block
 /// would open a whole block instead.
@@ -226,9 +226,9 @@ pub(super) fn qwen3_30b() -> Option<std::path::PathBuf> {
     crate::test_hub_gguf_optional("unsloth/Qwen3-30B-A3B-GGUF", "Qwen3-30B-A3B-Q4_K_M.gguf")
 }
 
-/// Qwen3-8B Q6_K, the dense model B-VRAM-LIMIT-REFUSES-STREAM refused at a 3 GiB limit: 6.28
-/// GiB as loaded, larger than the limit. Deliberately outside the CI golden set, so it is an
-/// optional model like [`qwen3_30b`].
+/// Qwen3-8B Q6_K, a dense model that was once refused at a 3 GiB limit: 6.28 GiB as loaded, larger
+/// than the limit. Deliberately outside the CI golden set, so it is an optional model like
+/// [`qwen3_30b`].
 pub(super) fn qwen3_8b() -> Option<std::path::PathBuf> {
     crate::test_hub_gguf_optional("unsloth/Qwen3-8B-GGUF", "Qwen3-8B-Q6_K.gguf")
 }

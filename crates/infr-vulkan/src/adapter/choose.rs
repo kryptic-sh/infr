@@ -298,7 +298,7 @@ pub(super) fn nc_fa_admits(
 /// `attn_partial_bda` at half the throughput it could reach. Letting the chunk keep growing to the
 /// bound, measured on the RX 7900 XTX under RADV on Qwen3-1.7B Q4_K_M at d=32000: pp8 180.6 ->
 /// 286.1 t/s, pp4 159 -> 300.2, pp16 202 -> 352.8, with decode (its own floor) and shallow prefill
-/// unchanged (`B-SHORT-TURN-DEPTH`).
+/// unchanged (docs/backlog/short-turns-at-depth.md).
 pub const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::AttnSplitCfg {
     target_chunks: 32,
     min_chunk: 64,
@@ -423,7 +423,7 @@ pub(super) fn split_k_plan_for(
 /// default and on only where the table's `amd-proprietary-split-k` row matches: the AMD
 /// proprietary driver, the only driver the scaled window was measured on. RADV (where the fixed
 /// window was tuned), NVIDIA and Intel stay on the fixed window until someone measures them
-/// (docs/backlog.md B-NVSHAPE-CORECOUNT says what to run).
+/// (docs/backlog/occupancy-constants-core-count.md says what to run).
 pub(super) fn split_k_window(t: &crate::tuning::Tuning, compute_units: u32) -> usize {
     let cu = if t.split_k_scale_by_cu {
         compute_units as usize

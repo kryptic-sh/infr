@@ -46,7 +46,7 @@ pub(super) fn quantize_rows(
         != (Int8Block::B32, Int8Variant::Plain, ScaleType::F16)
     {
         return Err(format!(
-            "the {quant:?} quantizer has no case here (B-S5E-LEFT)"
+            "the {quant:?} quantizer has no case here (docs/backlog/per-kernel-int8-cases.md)"
         ));
     }
     let rows = x

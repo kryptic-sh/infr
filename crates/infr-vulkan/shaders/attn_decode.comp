@@ -1,5 +1,6 @@
 #version 460
-// DECODE-ONLY specialization of `attn_partial.comp`'s split-K pass 1 (docs/backlog.md B7, slices 3a/3b).
+// DECODE-ONLY specialization of `attn_partial.comp`'s split-K pass 1
+// (docs/backlog/decode-at-depth-workgroup-width.md, slices 3a/3b).
 //
 // WHY THIS FILE EXISTS: `attn_partial.comp` is one shader serving eight jobs — decode and prefill,
 // hd 128/256/512, full-causal and sliding-window, ring and full-context caches, canvas denoise, f16
@@ -8,9 +9,10 @@
 // pays for them in REGISTERS: `RADV_DEBUG=shaderstats` reports 120 VGPRs (zero spills) where this
 // file's identical inner loop needs 96, and in LDS: `sc[1024]` against the 512 keys a decode chunk
 // can actually hold. On RDNA3 a wave32 SIMD has 1536 VGPRs, so 120 caps occupancy at 12 waves/SIMD
-// while 96 reaches the 16-wave hardware maximum. B7's width sweep measured that difference alone
-// (`attn_partial_dsplit.comp` at width 32 — the SAME key→lane mapping, the SAME 4-key software
-// pipeline, the SAME reduction) at 1.09x @ d8192/chunk256 and 1.06x @ d32768/chunk512.
+// while 96 reaches the 16-wave hardware maximum. docs/backlog/decode-at-depth-workgroup-width.md's
+// width sweep measured that difference alone (`attn_partial_dsplit.comp` at width 32 — the SAME
+// key→lane mapping, the SAME 4-key software pipeline, the SAME reduction) at 1.09x @
+// d8192/chunk256 and 1.06x @ d32768/chunk512.
 //
 // SO: no algorithmic change. Every statement of the QK loop, the softmax reduction and the P·V pass
 // below is COPIED from `attn_partial.comp`'s matching `hd4` arm with the runtime `hd4` folded to a

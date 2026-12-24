@@ -1855,7 +1855,7 @@ fn attn_flash_coopmat_bda_parity() {
 /// reference is finite and whose 16-row group (the whole tile for the `-DSTAGE` builds,
 /// whose staged block every subgroup shares) ends before the first planted position must
 /// match the host reference. A key inside that group's own causal span still multiplies
-/// its V by P = 0 (docs/backlog.md B-MASKED-V-NAN). Every build is forced through the
+/// its V by P = 0 (docs/backlog/masked-v-nan-left.md). Every build is forced through the
 /// knobs: each tile of the direct-read kernels and their `-DKV_COOPMAT_BDA` twins, the
 /// staged f16 and dequant builds, the register-O kernel, and `attn_flash_sg`, with
 /// `attn_flash.sg_rows` also on for builds it has no twin of (hd 64, BDA, staged, dequant,
@@ -2111,7 +2111,7 @@ fn attention_prefill_flash_masked_nonfinite_v() {
             );
         }
         // A build whose shared memory the device lacks cannot be created on it (the
-        // `-DSTAGE` 32-row tile on a 32 KB device: docs/backlog.md B-FLASH-STAGE-32K).
+        // `-DSTAGE` 32-row tile on a 32 KB device: docs/backlog/flash-stage-tile-32k.md).
         if flash_build_shared_bytes(&kernel) > shared {
             not_buildable.push(kernel);
             continue;

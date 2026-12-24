@@ -340,7 +340,7 @@ The full index is [`docs/README.md`](docs/README.md). By area:
 - **Internals:** [`docs/internals/`](docs/internals/) (disk streaming, CPU
   activations, math, the platform seam).
 - **Plans and backlog:** [`docs/plan/`](docs/plan/00-index.md) and
-  [`docs/backlog.md`](docs/backlog.md).
+  [`docs/backlog/`](docs/backlog/README.md).
 - **Sponsoring:** [`docs/sponsoring.md`](docs/sponsoring.md) (the hardware the
   project lacks).
 

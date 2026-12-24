@@ -5,7 +5,8 @@ use super::*;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
-    /// PROBE (B7 slice 1) — LDS-staged **K-tile** flash-decoding pass 1 + the stock `attn_combine`.
+    /// PROBE (docs/backlog/decode-at-depth-workgroup-width.md slice 1) — LDS-staged **K-tile**
+    /// flash-decoding pass 1 + the stock `attn_combine`.
     ///
     /// Measurement-only alternative to [`Self::attn_kv_split_at`]'s pass 1: `attn_ktile.comp`
     /// stages a tile of K in shared memory with coalesced global reads and gives each THREAD a
@@ -121,8 +122,8 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// PROBE (B7 slice 2) — `attn_partial`'s hd==128 QK loop at a PARAMETERIZED reduction width,
-    /// plus the stock `attn_combine`.
+    /// PROBE (docs/backlog/decode-at-depth-workgroup-width.md slice 2) — `attn_partial`'s hd==128
+    /// QK loop at a PARAMETERIZED reduction width, plus the stock `attn_combine`.
     ///
     /// The shipped pass 1 gives all 32 lanes of a wave one key and reduces its 128-dim dot with a
     /// full `subgroupAdd` (reduction width 32, one key in flight per wave); the declined k-tile

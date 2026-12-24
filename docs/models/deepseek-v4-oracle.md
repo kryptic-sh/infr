@@ -81,8 +81,9 @@ skipping the rotation does change selections on this fixture, at f16-scale
 near-ties. Neither reaches the stored logits (a last-layer selection at an
 earlier position feeds nothing the last position reads), which is why the noise
 check at 131 tokens moved nothing. The emit keeps the plan's unrotated keys;
-porting the rotation is a decision recorded in the backlog (B-DSV4-ORACLE).
-infr's next smallest margin is 1.2e-3.
+porting the rotation is a decision recorded in the backlog
+([`dsv4-oracle-gaps`](../backlog/dsv4-oracle-gaps.md)). infr's next smallest
+margin is 1.2e-3.
 
 **From-definition checks** (`seam/dsv4_emit/tests/`, none of them llama.cpp):
 
@@ -138,8 +139,9 @@ builds for V4 today; the stand-alone tests are what holds them.
 
 **Not done here:** the real file's oracle comparison (plan 09 S8; the file has
 since run on the CPU, but no oracle has checked a number it computes:
-B-DSV4-REAL); the one-layer `hc_mult = 1` file (B-DSV4-HC1-FIXTURE). Batched V4
-prefill came later (`deepseek-v4-prefill.md`, "Batched prefill").
+[`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)); the one-layer
+`hc_mult = 1` file ([`dsv4-hc1-fixture`](../backlog/dsv4-hc1-fixture.md)).
+Batched V4 prefill came later (`deepseek-v4-prefill.md`, "Batched prefill").
 
 **Follow-up in the same slice (review).** Selection agreement is now a CI test,
 `synthetic_dsv4_indexer_keeps_what_llama_cpp_keeps`: the regenerator stores

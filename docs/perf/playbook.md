@@ -624,8 +624,7 @@ RDNA4, whose +0.65% (below) is within a clock difference.
   differently from RDNA3 and runs the `_gfx12` builds. Timed on the RX 9060 XT
   under Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, pp2048 `-r 10`, A B B A A B B A),
   the tier forced on read +0.65% over the default, which is within the 2–3%
-  higher sclk its runs ended at, so it stays off (B-RDNA4-I8CM-LAYOUT in
-  `docs/backlog.md`).
+  higher sclk its runs ended at, so it stays off (`docs/kernel-tuning.md`).
 - **coopmat2 (`VK_NV_cooperative_matrix2`) per-element — tested, doesn't rescue
   int8.** Coopmat2's `coopMatPerElementNV` gives (row,col)-indexed in-fragment
   element access → apply the per-block rank-1 descale with NO store-to-shared
@@ -681,7 +680,7 @@ RDNA4, whose +0.65% (below) is within a clock difference.
 Each entry names the design, the shape it was measured on, the raw number, and
 the date and device the source gave.
 
-### Attention at decode depth (`backlog.md` B7)
+### Attention at decode depth
 
 Measured 2026-08-02 on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX; driver not stated in
 the source.
@@ -721,7 +720,8 @@ they were correct, just slower:
   reach memory: Qwen3-8B (134 MB a layer at d32768) gained 24% from grouping on
   the same card, with each head's arithmetic kept so the output is
   bit-identical; it is the tuning parameter `attn_split.decode_gqa_heads`
-  (`backlog.md` B-DECODE-GQA-LEFT, `perf/vulkan-long-context.md`).
+  ([`decode-gqa-left`](../backlog/decode-gqa-left.md),
+  `perf/vulkan-long-context.md`).
 - **The LDS-staged K-tile** — the design the recorder's `attn_kv_split_impl`
   comment names ("per-thread full dots, no cross-lane reductions, which is how
   llama.cpp wins that cell"). Best of four configs is slower than the shipped
@@ -736,11 +736,12 @@ they were correct, just slower:
 **What the oracle actually does**, read rather than guessed (`ggml-vulkan.cpp`,
 `get_fa_tuning_params_scalar`, our shape on RDNA3): `path = FA_SCALAR` — coopmat
 is **deliberately avoided at decode** ("scalar is faster than coopmat when
-N==1"), which kills the matrix-core / `gqa_ratio` idea the backlog's B7 once
-proposed; `shmem_staging = 0` on AMD, independently corroborating the k-tile
-negative; `block_rows = 1`, `block_cols = 64`, `workgroup_size = 128`; and
-**`d_split = 8`** — the width of the group that cooperates on one key's dot, the
-one parameter none of the experiments varied.
+N==1"), which kills the matrix-core / `gqa_ratio` idea the backlog's
+[`decode-at-depth-workgroup-width`](../backlog/decode-at-depth-workgroup-width.md)
+once proposed; `shmem_staging = 0` on AMD, independently corroborating the
+k-tile negative; `block_rows = 1`, `block_cols = 64`, `workgroup_size = 128`;
+and **`d_split = 8`** — the width of the group that cooperates on one key's dot,
+the one parameter none of the experiments varied.
 
 Measured 2026-08-02 on the RX 7900 XTX under RADV (the source cites
 `RADV_DEBUG=shaderstats`):
@@ -759,13 +760,15 @@ control is what separates them:
    (Infinity-Cache rate) and splitting a wave's contiguous 512-byte K read into
    `32/w` segments costs more than the shallower reduction saves. So llama.cpp's
    `d_split = 8` is right for ITS configuration, not universally, and **the
-   original B7 target (d32768) remains a negative**.
+   original
+   [`decode-at-depth-workgroup-width`](../backlog/decode-at-depth-workgroup-width.md)
+   target (d32768) remains a negative**.
 
 Why the `attn_decode` gains differ by model is in
 [`vulkan-long-context.md`](vulkan-long-context.md), "Why the `attn_decode` gains
-are model-shaped (`backlog.md` B7)".
+are model-shaped".
 
-### The held-K MLA variant (`backlog.md` B-DSHW-MLA-SCALAR-TIER)
+### The held-K MLA variant
 
 Entry dated 2026-08-11, re-measured 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on
 the RX 7900 XTX under RADV; holding the fetched K across the barrier at
@@ -796,7 +799,7 @@ CPU-vs-Vulkan logits cosine on llama.cpp's 56-token sky-scattering ids:
 f16 costs 1.0% of pp512 and f32 costs 27.5%; all three still degenerated end to
 end.
 
-### The dp4a K-quant GEMM tile sweep (`backlog.md` B188)
+### The dp4a K-quant GEMM tile sweep
 
 Entry dated 2026-11-15. RDNA2 iGPU, AMD Windows driver; Qwen3-1.7B pp512, one
 rep each, before the attention change; per-call gate/up and Q6_K `ffn_down`:
@@ -816,7 +819,7 @@ rep each, before the attention change; per-call gate/up and Q6_K `ffn_down`:
 A required subgroup size of 32 measured identical to the shipped tile: the
 driver already picks wave32.
 
-### LFM3 on Vulkan: levers considered (`backlog.md` B188)
+### LFM3 on Vulkan: levers considered
 
 Entry dated 2026-11-14 (profiled 2026-11-15). LFM3-1.7B Q4_K_M; Vulkan0 is the
 RX 7900 XTX, the integrated GPU the RDNA2 iGPU.
@@ -850,7 +853,7 @@ RX 7900 XTX, the integrated GPU the RDNA2 iGPU.
   plus a `CONCAT` and two `MUL`s; 278.9 us against `SSM_CONV` 1023.68 us on the
   integrated GPU. No change.
 
-### The per-read file check (`backlog.md`, 2026-11-25)
+### The per-read file check (2026-11-25)
 
 Linux, warm page cache (each read is a memcpy, so the check's share is at its
 largest), Qwen3-0.6B-Q4_K_M cut into equal blocks, 40 passes with the check on
@@ -861,7 +864,7 @@ and off interleaved in one process, three runs at load average 1.2–1.6:
 - 256 KiB blocks: +0.65% to +1.24% (about 60–110 ns on 8.6–8.7 µs).
 - 1 MiB blocks: +0.02% to +0.50%.
 
-### Reverted `Q2_0`/`PQ2_0` decode and small-m prefill experiments (`backlog.md` B-BONSAI-GPU-OPT, 2026-12-18)
+### Reverted `Q2_0`/`PQ2_0` decode and small-m prefill experiments (2026-12-18)
 
 Measured on `5d113811` under `gatr perf` (ABBA, `-r 3`, `Ternary-Bonsai-1.7B`
 `Q2_0_g64`) on NVIDIA MX550 (`Vulkan1`) and Intel Xe1 (`Vulkan0`, Mesa ANV

@@ -19,11 +19,12 @@ them, with each head's arithmetic unchanged: the output is bit-identical
 does the same at decode: it makes the query rows of a workgroup the `gqa_ratio`
 heads of one KV head (`ggml_vk_flash_attn`, `flash_attn_decode_phase_1.comp`).
 
-The earlier attempt at grouping (`backlog.md`, B7) measured 1.87 times slower on
-the RX 7900 XTX with Qwen3-30B-A3B. That model's K/V is 67 MB a layer at d32768
-and fits the card's 96 MB Infinity Cache, so the repeated loads were nearly
-free. Qwen3-8B's is 134 MB a layer, past the cache, and there the repeated loads
-reach memory.
+The earlier attempt at grouping
+([`decode-at-depth-workgroup-width`](../backlog/decode-at-depth-workgroup-width.md))
+measured 1.87 times slower on the RX 7900 XTX with Qwen3-30B-A3B. That model's
+K/V is 67 MB a layer at d32768 and fits the card's 96 MB Infinity Cache, so the
+repeated loads were nearly free. Qwen3-8B's is 134 MB a layer, past the cache,
+and there the repeated loads reach memory.
 
 ### RX 7900 XTX
 
@@ -148,8 +149,8 @@ d8192 runs the other way, though. Both models have a 33.5 MB (32 MiB) layer
 there, about the cache's size, and Qwen3-1.7B (ratio 2) gains 0.9% while
 Qwen3-8B (ratio 4) loses. So neither input settles it alone. Plan 26 S2
 (`plan/26-cache-aware-gpu-sizing.md`) is the slice for that rule; see
-B-DECODE-GQA-LEFT. RADV on the Raphael and the RX 9060 XT under the AMD Windows
-driver are not timed.
+[`decode-gqa-left`](../backlog/decode-gqa-left.md). RADV on the Raphael and the
+RX 9060 XT under the AMD Windows driver are not timed.
 
 **Update 2026-12-07: the RX 9060 XT under RADV takes the ladder `2@0;4@4`.** On
 Mesa 26.3.1 (release `7fca4085`) the card was measured again with `1`, `2`, `4`,
@@ -170,7 +171,7 @@ pass in parallel on both GPUs under RADV: once on the RX 9060 XT (`INFR_DEV=0`),
 and in six logged runs on the Raphael iGPU (`INFR_DEV=1`). The tests do not
 print the device; `infr devices` maps 0 and 1 to those cards. Under the AMD
 Windows driver the same tests fail in parallel on the Raphael
-(B-IGPU-STAGED-UPLOAD-CORRUPT).
+([`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md)).
 
 **Recorded 2026-12-01 (`ea994aad`), AMD Windows driver:** The parity tests
 (`attn_decode_parity`, `attn_split_host`) pass on the RX 7900 XTX in parallel
@@ -220,8 +221,8 @@ What the two runs say:
 - **`1` beat `2` at Qwen3-8B d16384 in run 1** (40.63 against 39.05, +4.1%,
   ranges 40.59 to 40.68 and 39.02 to 39.10) and by 1.2% at d4096 (53.91 against
   53.28), and lost 20.5% at d32768. The ladder keeps `2` there. A ladder with a
-  `1` step below `2` was not measured (`docs/backlog.md`,
-  B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
+  `1` step below `2` was not measured (
+  [`gqa-decode-ladder-rdna4`](../backlog/gqa-decode-ladder-rdna4.md)).
 
 Accuracy of `2@0;4@4`, at `b183f3de` on Vulkan0, under `agent-lock job`, with
 the reference cache on (`INFR_TOL_REFCACHE=on`):
@@ -256,8 +257,8 @@ the reference cache on (`INFR_TOL_REFCACHE=on`):
 
 One card. The ladder is in units of `device.llc_bytes`, so it may carry to other
 RDNA4 cards under RADV (the 9070 class); that is unmeasured and the row matches
-`device_id = "0x7590"` only (`docs/backlog.md`,
-B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
+`device_id = "0x7590"` only (
+[`gqa-decode-ladder-rdna4`](../backlog/gqa-decode-ladder-rdna4.md)).
 
 **The Q4_K decode notes of the 2026-12-07 re-measure.** Moved here on 2026-12-15
 from `perf/devices/rx9060xt-radv.md`; the A/B (`mmv_mw.decode_int8@q4_k`) stays
@@ -279,7 +280,7 @@ here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the RX 9060 XT under
 RADV; a code change with no tuning row on this card, so no A/B stays there). The
 XTX's A/B of the same change, and the row `radv-rx7900xtx-logits-direct`, are on
 `perf/devices/rx7900xtx-radv.md`; the open cause is
-`B-LM-HEAD-VRAM-WRITE-REPLAY`.
+[`lm-head-vram-write`](../backlog/lm-head-vram-write.md).
 
 A = `abdda370`, B = `8915c110` ("perf(llama): write the decode logits on
 device"). Model `unsloth/Qwen3-0.6B-GGUF` `Qwen3-0.6B-Q4_K_M.gguf`, Vulkan0,
@@ -355,7 +356,7 @@ On the Xe1, part of the d32768 gain makes up for a slow one-head replay build.
 At that depth the one-head pass 1 runs 7.7 ms a call as the static build
 (`attn_decode`) and 9.8 ms as the replay's (`attn_decode_dynac`). At G=2 both
 grouped builds run 6.4 ms. Where the one-head build is slow is
-B-DECODE-ATTN-REPLAY-DEPTH.
+[`decode-attention-replay-anv`](../backlog/decode-attention-replay-anv.md).
 
 ## Cache-aware decode grouping (`auto`, 2026-12-02)
 
@@ -464,7 +465,8 @@ What it shows:
   of the device time while doing little work each, so at this size decode is
   bound by per-dispatch fixed cost as much as by the GEMVs. That is the shallow
   `tg128@d0` gap against llama.cpp (666 against 746 t/s in the 2026-12-21
-  standard sweep). Removing dispatches is the lever: `B-DECODE-QUANT-Q8-FUSION`.
+  standard sweep). Removing dispatches is the lever:
+  [`int8-quantize-fusion`](../backlog/int8-quantize-fusion.md).
 
 ## F16 weights on the RX 7900 XTX (2026-12-21)
 
@@ -496,9 +498,10 @@ Why, from the code at `e20bcead`:
   reduction and 16-byte loads.
 - Every m from 2 up runs `native_gemm_fma_f16`, a 64x64 FMA tile, because the
   `radv-rdna3-float-coopmat-off` row turns `gemm.float_coopmat` off on RDNA3
-  RADV for accuracy (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`). At m=2 to 16 it
-  launches n/64 workgroups with most tile rows empty; the quantized formats use
-  the multi-row GEMV there.
+  RADV for accuracy
+  ([`lfm3-f16-coopmat-prefill`](../backlog/lfm3-f16-coopmat-prefill.md)). At m=2
+  to 16 it launches n/64 workgroups with most tile rows empty; the quantized
+  formats use the multi-row GEMV there.
 - `native_gemv_bf16.comp` already has the multi-row (`MROW`) and residual builds
   for BF16. llama.cpp's F16 mat-vec (`mul_mat_vec_f16_f32_f32`, f32 math like
   ours) takes m up to 8, two rows per workgroup, vector loads and a subgroup
@@ -509,7 +512,8 @@ Why, from the code at `e20bcead`:
 Recorded 2026-11-28, considered and declined for now:
 
 Grouped decode attention has since landed in-tree as
-`attn_split.decode_gqa_heads` (B-DECODE-GQA-LEFT); what follows is about the
+`attn_split.decode_gqa_heads`
+([`decode-gqa-left`](../backlog/decode-gqa-left.md)); what follows is about the
 contributor's separate kernel. PR #120's contributor wrote a decode attention
 pass that batches the query heads of one KV group, and measured it 1.8% slower
 on their RX 580; our notes record grouped decode attention as 1.87x slower on
@@ -539,10 +543,11 @@ device with an int8 dot may not run that kernel at all: `mmv_mw.decode_int8` and
 "Microbenchmarks at the AMD Windows bring-up" (RX 9060 XT, below) put it at 270
 GB/s on the 9060 XT under that driver, over a rotation small enough to be partly
 cached). Since `f895c2ed` every column pins its route and asserts the kernel it
-built, and the int8 path is its own column (item 1 of B-AMDWIN-Q4K-GEMV's to-do
-list in `docs/backlog.md`). On RDNA4 under RADV the row
-`radv-rdna4-q4k-decode-float` turns Q4_K's int8 decode off, so model decode
-there does run `native_q4k_rm2_reg`; the AMD Windows driver keeps int8.
+built, and the int8 path is its own column (item 1 of
+[`amdwin-q4k-gemv`](../backlog/amdwin-q4k-gemv.md)'s to-do list). On RDNA4 under
+RADV the row `radv-rdna4-q4k-decode-float` turns Q4_K's int8 decode off, so
+model decode there does run `native_q4k_rm2_reg`; the AMD Windows driver keeps
+int8.
 
 For that kernel: The same `decode_gemv_bw` kernels reach a far smaller share of
 each card's measured bandwidth (`bw_scan`, 2048 MiB) under the AMD Windows
@@ -653,7 +658,8 @@ Recorded 2026-11-30 and 2026-12-08, before IQ4_XS joined the int8 decode set:
 `ef20a542` added its int8 decode builds and `mmv_mw.decode_int8@iq4_xs` is on by
 default, so model decode no longer runs the tree kernel these tables measure.
 
-In the RADV `decode_gemv_bw` run in B-AMDWIN-Q4K-GEMV (RX 9060 XT, Mesa 25.3.5,
+In the RADV `decode_gemv_bw` run in
+[`amdwin-q4k-gemv`](../backlog/amdwin-q4k-gemv.md) (RX 9060 XT, Mesa 25.3.5,
 `main` at `5ac0d13f`, 3 runs), IQ4_XS had only its tree build (`native_iq4xs`)
 and ran a float kernel in model decode. Its tree means against Q4_K's tree on
 the same shapes, GB/s of weight bytes, are the baseline:
@@ -763,13 +769,14 @@ not run.
 
 The mid-size Q4_K decode GEMVs reach 30–45% of the measured DRAM peak, while the
 large Q6_K head reaches it. This is the biggest gap the list shows on this card
-(backlog B-AMDWIN-Q4K-GEMV).
+([`amdwin-q4k-gemv`](../backlog/amdwin-q4k-gemv.md)).
 
 #### Open items from the bring-up
 
-In `docs/backlog.md`: B-AMDWIN-Q4K-GEMV (the Q4_K decode GEMVs far below the
-card's bandwidth) and B-RDNA4-I8CM-LAYOUT (the int8 coopmat GEMMs on gfx12's
-layout, which still owe their check on this driver).
+In the backlog: [`amdwin-q4k-gemv`](../backlog/amdwin-q4k-gemv.md) (the Q4_K
+decode GEMVs far below the card's bandwidth) and
+[`rdna4-unmeasured`](../backlog/rdna4-unmeasured.md) (the int8 coopmat GEMMs on
+gfx12's layout, which still owe their check on this driver).
 
 ### Ryzen 5 7600 iGPU
 

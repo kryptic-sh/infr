@@ -18,13 +18,14 @@
 //!
 //! # The fresh-accumulator builds
 //!
-//! The coopmat accumulate rounds toward minus infinity on RDNA4 (`B-RDNA4-COOPMAT-ACCUM`), so a
-//! P.V sum carried in the accumulators across every block of a split is biased low, one-signed,
-//! and the signed mean of `flash - per-row` is far from zero. `attn_flash.fresh_acc` takes the
-//! `_fa` builds, in which each block's P.V sums in a zeroed tile added into O in f32. The plain
-//! builds' bias then grows with the keys a split covers; a twin's tile run is one block long, but
-//! each block's one-signed rounding still adds across the blocks, so a residual remains. It is
-//! small against the plain bias and not zero, and the data are in that item.
+//! The coopmat accumulate rounds toward minus infinity on RDNA4
+//! (docs/backlog/rdna4-coopmat-accumulate.md), so a P.V sum carried in the accumulators across
+//! every block of a split is biased low, one-signed, and the signed mean of `flash - per-row` is
+//! far from zero. `attn_flash.fresh_acc` takes the `_fa` builds, in which each block's P.V sums in
+//! a zeroed tile added into O in f32. The plain builds' bias then grows with the keys a split
+//! covers; a twin's tile run is one block long, but each block's one-signed rounding still adds
+//! across the blocks, so a residual remains. It is small against the plain bias and not zero, and
+//! the data are in that item.
 //!
 //! Both accumulates run in every test here. The elementwise bounds, the pair bound and the f64
 //! mean check are asserted for all of them. The noisy-inputs test
@@ -458,7 +459,7 @@ mod tests {
     /// The f16 rounding of `P` rounds to nearest and is left to the standard-error term. The result
     /// is a worst case over the signs of the products, not a prediction: it holds for every split
     /// count (`ksplit` enters through `blocks` alone), and it is wide against both the measured
-    /// residual and the plain builds' bias (`B-RDNA4-COOPMAT-ACCUM`).
+    /// residual and the plain builds' bias (docs/backlog/rdna4-coopmat-accumulate.md).
     fn fresh_accumulate_term(run: &FlashRun, r: &Reference, e: usize) -> f64 {
         let n_splits = run.grid[1] as usize;
         let blocks = run.ksplit / KV_BLOCK;
@@ -628,8 +629,8 @@ mod tests {
 
     /// Whether `be`'s device is one whose coopmat accumulate rounds toward minus infinity, so the
     /// plain builds carry a resolved bias there: the architecture the per-kernel harness models as
-    /// [`CoopmatUnit::Rdna4`] (`B-RDNA4-COOPMAT-ACCUM`), by the same selection, so the two cannot
-    /// drift.
+    /// [`CoopmatUnit::Rdna4`] (docs/backlog/rdna4-coopmat-accumulate.md), by the same selection,
+    /// so the two cannot drift.
     fn rounds_one_way(be: &VulkanBackend) -> bool {
         CoopmatUnit::of(be.tuning_report().device.arch) == CoopmatUnit::Rdna4
     }
@@ -777,8 +778,8 @@ mod tests {
     /// (`|mean(flash - per-row)|` within [`signed_mean_term`] plus standard errors, per case and
     /// pooled per depth) and, where the plain build's bias is resolved, to [`bias_gate`]; on RDNA4
     /// every `_fa` cell must have been asserted by it. The zero-null z of every build is printed
-    /// as information (`B-RDNA4-COOPMAT-ACCUM`). A warp build is held to the bits of the sg build
-    /// of its accumulate, and so to its checks, and has no stats of its own.
+    /// as information (docs/backlog/rdna4-coopmat-accumulate.md). A warp build is held to the bits
+    /// of the sg build of its accumulate, and so to its checks, and has no stats of its own.
     #[test]
     #[ignore = "requires a Vulkan GPU with f16 cooperative matrices"]
     fn attn_flash_few_rows_matches_per_row_route_on_noisy_inputs() {
@@ -985,7 +986,7 @@ mod tests {
                 if build.fresh {
                     ""
                 } else {
-                    " [informational: B-RDNA4-COOPMAT-ACCUM]"
+                    " [informational: docs/backlog/rdna4-coopmat-accumulate.md]"
                 }
             );
             if !build.fresh {

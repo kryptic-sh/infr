@@ -274,7 +274,9 @@ On a small iGPU, do **not** enable the whole ignored suite. `bandwidth_probe`
 retains large allocations, `decode_gemv_bw` runs on an integrated device too
 (through the segmented bench runner) but takes minutes there on its
 cache-busting weight sets, and `interconnect_probe` uses POSIX-only
-cross-process sharing (backlog B69). Name the binaries to run instead.
+cross-process sharing
+([`vulkan-sharing-on-windows`](backlog/vulkan-sharing-on-windows.md)). Name the
+binaries to run instead.
 
 ### Windows memory accounting
 
@@ -284,7 +286,8 @@ on the standby list and count as available; before that they stayed in the
 working set, counted as in use, for as long as the model was loaded. A test with
 a CPU leg still holds the whole file there, because the CPU backend reads its
 weights through the mapping. The process's `Private Bytes` (commit) stays near
-the model's size either way without being resident; see backlog B194.
+the model's size either way without being resident; see
+[`mapped-weight-release`](backlog/mapped-weight-release.md).
 
 **The discrete-GPU cause was measured and fixed (2026-11-16).** A resident load
 on `Vulkan0` kept every mapped page the upload read in the process working set
@@ -365,8 +368,9 @@ file.
   (`crates/infr-plat/src/cpu.rs`, the `not(windows)` `imp`), and
   `default_thread_count` in `crates/infr-cli/src/main.rs` then leaves rayon's
   default, every logical processor. Whether one per physical core would also win
-  on Linux is unmeasured (backlog B76). `-t N` or `RAYON_NUM_THREADS` overrides
-  it.
+  on Linux is unmeasured
+  ([`physical-core-threads-off-windows`](backlog/physical-core-threads-off-windows.md)).
+  `-t N` or `RAYON_NUM_THREADS` overrides it.
 
 ### Linux and macOS
 
@@ -391,7 +395,8 @@ file.
   back to a hard link, which works the same for reading. `infr_plat::link` has
   the details.
 - **Multi-GPU sharing across processes** (`p2p.rs`, `tp_sem.rs`) exports POSIX
-  file descriptors and is unavailable on Windows — see backlog B69.
+  file descriptors and is unavailable on Windows — see
+  [`vulkan-sharing-on-windows`](backlog/vulkan-sharing-on-windows.md).
 - **`target-cpu=native` figures.** The Ryzen 9 9950X3D figures for Qwen3-0.6B on
   `--dev cpu` are in `perf/cpu.md`.
 - **Physical-core thread default.** The CPU backend's spin pool loses badly when

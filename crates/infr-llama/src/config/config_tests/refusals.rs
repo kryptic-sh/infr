@@ -24,7 +24,7 @@ fn a_declared_rope_scaling_infr_does_not_apply_is_refused() {
             ("llama.rope.scaling.factor".to_string(), Meta::F32(4.0)),
         ],
     ));
-    for part in ["llama", "\"yarn\" with factor 4", "B-ROPE-SCALING"] {
+    for part in ["llama", "\"yarn\" with factor 4", "docs/config.md"] {
         assert!(why.contains(part), "{part:?} missing from {why:?}");
     }
     // A qwen3 `linear` factor is still refused, and so is `yarn` whose `ext_factor` is 0 (that

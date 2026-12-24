@@ -268,10 +268,11 @@ fn every_qwen3_quant_golden_has_one_test() {
 }
 
 /// The record-once decode replay is the fast decode path, and nothing about the output shows
-/// whether it was taken: since the runner asks the backend after compiling (B157) rather than
-/// trusting its own gate, a backend answer that turned "no" for a model that replays would cost a
-/// several-fold decode slowdown with every parity test still green. Qwen3 replays: one recording
-/// serves its whole decode, where a plan compiled per token would record once per token.
+/// whether it was taken: since the runner asks the backend after compiling
+/// (docs/backlog/smollm3-record-once-replay.md) rather than trusting its own gate, a backend
+/// answer that turned "no" for a model that replays would cost a several-fold decode slowdown with
+/// every parity test still green. Qwen3 replays: one recording serves its whole decode, where a
+/// plan compiled per token would record once per token.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_qwen3_decode_replays_from_one_recording() {

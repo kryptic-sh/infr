@@ -183,7 +183,8 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 /// and measure arithmetic alone. Its `route_near_tie` holds the routers themselves: 1.5 times the
 /// widest reference margin (`metrics::RouteFlip::margin`) at which a legitimate run's own router
 /// selected other experts. A model whose legitimate runs never select differently has no such
-/// margin to scale; how its near tie is set is not decided (B207).
+/// margin to scale; how its near tie is set is not decided
+/// (docs/backlog/tolerance-gate-blind-spots.md).
 ///
 /// **No ratchet.** A row may be loosened only by its owner, with the measurement that needs it
 /// (device, driver, configuration, the run's printed values) and with the planted bugs of
@@ -210,14 +211,15 @@ pub const TABLE: &[Entry] = &[
     ),
     // A SMOKE CHECK of the cooperative-matrix f16 prefill path, not a fine one: where a device
     // runs those GEMMs (`native_gemm_warp_*`) gemma-3's distance is the accuracy cost of their f16
-    // operands and moves with the summation order and with where the prompt ends (B207), so this
-    // row admits a fine planted bug its FloatNoCoopmat row catches ((d) of
-    // `docs/testing/gpu-tolerance.md`). Set from the RX 7900 XTX under RADV, native lanes, configurations
-    // `gpu-float*`: worst KL 1.03e-2 (prompt 1 ended after 6 tokens, position 13), mean 8.1e-4
-    // and logit deviation 2.8e-2 (ended after 16), cosine 0.98952, against 1.02e-2, 4.9e-4,
-    // 2.7e-2 and 0.98979 at the prompt's own end. The Windows figure for the same path, a worst
-    // KL of 3.2e-3 at position 40, which set the row's earlier bound, is below them. The first
-    // rows there measure less than the rest and take the steady bound.
+    // operands and moves with the summation order and with where the prompt ends
+    // (docs/backlog/tolerance-gate-blind-spots.md), so this row admits a fine planted bug its
+    // FloatNoCoopmat row catches ((d) of `docs/testing/gpu-tolerance.md`). Set from the RX 7900
+    // XTX under RADV, native lanes, configurations `gpu-float*`: worst KL 1.03e-2 (prompt 1 ended
+    // after 6 tokens, position 13), mean 8.1e-4 and logit deviation 2.8e-2 (ended after 16),
+    // cosine 0.98952, against 1.02e-2, 4.9e-4, 2.7e-2 and 0.98979 at the prompt's own end. The
+    // Windows figure for the same path, a worst KL of 3.2e-3 at position 40, which set the row's
+    // earlier bound, is below them. The first rows there measure less than the rest and take the
+    // steady bound.
     row(
         "gemma-3-1b-it-Q4_K_M.gguf",
         Float,
@@ -232,11 +234,11 @@ pub const TABLE: &[Entry] = &[
     // natively: ten times apart, explained 2026-11-27 (`docs/testing/gpu-tolerance.md`, "gemma-3 on
     // the non-coopmat dp4a tier"). Under RADV the integrated GPU, and the RX
     // 7900 XTX with wave64 forced, measure 0.310 from position 2 on (prompt 1, position 13) and
-    // 0.81 in the first two: inside the bounds, with less than the rule's margin left (B207).
-    // The steady near tie is from RADV, 2026-11-23: the widest top-1 miss at the prompts' own
-    // ends is at 1.185 nats (the same two paths, prompt 2, position 179). With a prompt ended
-    // early this row's KL, mean and deviation limits do not hold (B207), so those runs set
-    // nothing here.
+    // 0.81 in the first two: inside the bounds, with less than the rule's margin left
+    // (docs/backlog/tolerance-gate-blind-spots.md). The steady near tie is from RADV, 2026-11-23:
+    // the widest top-1 miss at the prompts' own ends is at 1.185 nats (the same two paths, prompt
+    // 2, position 179). With a prompt ended early this row's KL, mean and deviation limits do not
+    // hold (docs/backlog/tolerance-gate-blind-spots.md), so those runs set nothing here.
     row(
         "gemma-3-1b-it-Q4_K_M.gguf",
         Int8,
@@ -249,10 +251,10 @@ pub const TABLE: &[Entry] = &[
     // 0.998998, logit deviation 7.4e-3, no top-1 miss; 7.14e-4, 3.5e-5, 0.999184 and 6.6e-3 at
     // the prompt's own end. The row is from RADV alone: no Windows run of these configurations
     // exists. The one older Windows figure that may be of this path, the integrated GPU's Float
-    // worst of 1.6e-3 as B207 quotes it (no printed run behind it, earlier code, its path
-    // inferred), would sit inside the KL bound. A Windows run outside this row is a finding to
-    // investigate, not a reason to widen it. The first rows measure far less (KL 2.1e-6) and
-    // take the steady bound.
+    // worst of 1.6e-3 as docs/backlog/tolerance-gate-blind-spots.md quotes it (no printed run
+    // behind it, earlier code, its path inferred), would sit inside the KL bound. A Windows run
+    // outside this row is a finding to investigate, not a reason to widen it. The first rows
+    // measure far less (KL 2.1e-6) and take the steady bound.
     row(
         "gemma-3-1b-it-Q4_K_M.gguf",
         FloatNoCoopmat,
@@ -519,7 +521,7 @@ pub const TABLE: &[Entry] = &[
     // The dense route sets every worst value but the cosine's (the native Xe1's, 0.999987), so the
     // row is the dense route's, at the rule's factors, to 5.3e-5, 5.4e-6, 0.99997, 1.6e-3, near
     // tie 0.25 and rank 3: about twice the KL the native path needs, which is the dense weight's
-    // f16 rounding of `W` after the rotations (`docs/backlog.md`). The first rows' worst (dense
+    // f16 rounding of `W` after the rotations. The first rows' worst (dense
     // Xe1: KL 9.6648e-6, mean 5.1762e-6, deviation 1.1359e-3; native at most KL 9.3e-7 and
     // deviation 2.7e-4) take the steady KL and cosine bounds: no row holds the first rows tighter
     // than the rest, and their cosine prints as 1.000000, a distance under the log's resolution.
@@ -539,7 +541,7 @@ pub const TABLE: &[Entry] = &[
     // on 2026-12-09, Vulkan0, `INFR_TOL_REFCACHE=on`. The row is not widened for the coopmat route.
     // The RX 9060 XT under the AMD Windows driver failed one cell on that kernel (`gpu-ub32` prompt
     // 2 prefill, top-k cosine 0.999958 at position 40, under this row's 0.99997); the default route
-    // is the fix there too, pending a confirming run (`docs/backlog.md`, `B-EXL3-VULKAN-NATIVE`).
+    // is the fix there too, pending a confirming run (docs/backlog/exl3-vulkan-left.md).
     row(
         "exl3-qwen3-0.6b-3.0bpw",
         Float,
@@ -585,11 +587,11 @@ pub const TABLE: &[Entry] = &[
 /// rounded outward. Not measured: forced wave64 and the tuning rows off. Left out, as a defect
 /// rather than a legitimate value: the int8-free runs of Qwen3-0.6B and gemma-3-1b on the
 /// integrated GPU, whose logits were NaN or off by about 1e6 when these rows were set
-/// (`docs/backlog.md`, B-DEEP-IGPU-FLOAT). gemma-3's cause was that driver's `tanh`, since clamped
+/// (docs/backlog/deep-igpu-float-rerun.md). gemma-3's cause was that driver's `tanh`, since clamped
 /// (`safe_tanh.glsl`), and its runs there pass these rows; Qwen3's has not been re-run.
 ///
 /// **No ratchet**, as for [`TABLE`]. A row here looser than the same model's [`TABLE`] row is an
-/// accuracy gap at depth, recorded in `docs/backlog.md` (B-DEEP-TOLERANCE-GAPS) to be closed, not
+/// accuracy gap at depth, recorded in `docs/backlog/deep-tolerance-gaps.md` to be closed, not
 /// a cost accepted.
 pub const DEEP_TABLE: &[Entry] = &[
     // KL 9.66e-5, mean 6.56e-6, cosine 0.999917 and logit deviation 1.61e-3 (RX 7900 XTX at its
@@ -639,7 +641,7 @@ pub const DEEP_TABLE: &[Entry] = &[
     // gemma-3's fine check: KL 2.03e-5 (decode), mean 8.31e-7, cosine 0.999989 and logit
     // deviation 8.65e-4 (prefill), the RX 7900 XTX with and without `INFR_NO_COOPMAT=1` alike, no
     // top-1 miss. No run of it on the integrated GPU set a value: those were NaN until the `tanh`
-    // clamp (B-DEEP-IGPU-FLOAT), and pass since.
+    // clamp (docs/backlog/deep-igpu-float-rerun.md), and pass since.
     row(
         "gemma-3-1b-it-Q4_K_M.gguf",
         FloatNoCoopmat,

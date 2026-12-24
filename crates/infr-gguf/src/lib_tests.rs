@@ -1181,9 +1181,9 @@ fn misaligned_i2s_numel_errors() {
     }
 }
 
-/// B133: the I2S dequant addresses whole interleaved code groups, so `Gguf::open` rejects a
-/// numel that packs into whole bytes but leaves a partial group — the decoder would index past
-/// the packed codes and panic.
+/// The I2S dequant addresses whole interleaved code groups, so `Gguf::open` rejects a numel that
+/// packs into whole bytes but leaves a partial group — the decoder would index past the packed
+/// codes and panic.
 #[test]
 fn partial_group_i2s_numel_errors() {
     let numel = dequant::I2S_GROUP_ELEMS / 2;
@@ -1210,8 +1210,8 @@ fn partial_group_i2s_numel_errors() {
     );
 }
 
-/// B133: a tensor offset off the file's alignment would hand readers a misaligned slice,
-/// and a typed cast of one panics.
+/// A tensor offset off the file's alignment would hand readers a misaligned slice, and a typed
+/// cast of one panics.
 #[test]
 fn misaligned_tensor_offset_errors() {
     // ggml type 0 = F32; offset 2 is not 4-aligned, let alone 32-aligned.

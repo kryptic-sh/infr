@@ -127,7 +127,7 @@ impl MetalBackend {
         // Vulkan only. No Metal kernel, and no host arm either: a V4 MoE layer cannot run
         // on this backend regardless, because `Op::MoeFfn` refuses any gating but
         // `MoeGating::Softmax` with an error and V4's gating is mandatory `SqrtSoftplus` (see
-        // `docs/backlog.md` § B-DSV4-HASH). Implementing the gather alone would move the
+        // `docs/backlog/dsv4-hash-moe-clamp.md`. Implementing the gather alone would move the
         // failure one op later without making anything work, so it refuses HERE, by name.
         Err(Error::Unsupported(
             "Metal Op::GatherI32 (DeepSeek V4 ffn_gate_tid2eid hash routing) not \

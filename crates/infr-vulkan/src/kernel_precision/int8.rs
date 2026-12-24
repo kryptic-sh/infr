@@ -46,11 +46,12 @@
 //! driver keeps it as written. So each case also evaluates the other forms of its term that the
 //! harness enumerates ([`Form`], listed by [`candidates`]: each multiply-add contracted or not,
 //! Q4_K's minimum term taken after or as written, the scaled dot's product reassociated; not
-//! every reassociation GLSL allows, nor the lanes' tree, `B-S5E-LEFT`) and checks that each keeps
-//! its RMS within `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]),
-//! as the MoE cases do. `measure_reduction_orders` shows how a device associates a term's adds, on
-//! inputs whose leaves are exact, so it shows neither which multiply-adds it contracts nor which
-//! form it takes; `int8_mmv_reproduces_its_order_bit_for_bit` does that for the GEMVs.
+//! every reassociation GLSL allows, nor the lanes' tree, docs/backlog/per-kernel-int8-cases.md)
+//! and checks that each keeps its RMS within `RMS_MULTIPLE` times the adopted floor's
+//! ([`super::moe::conforming_floors`]), as the MoE cases do. `measure_reduction_orders` shows how
+//! a device associates a term's adds, on inputs whose leaves are exact, so it shows neither which
+//! multiply-adds it contracts nor which form it takes; `int8_mmv_reproduces_its_order_bit_for_bit`
+//! does that for the GEMVs.
 //!
 //! **What runs where.** Every case is device-independent by its pinned tuning parameters and says
 //! which kernel it must dispatch. A family whose tier the device lacks (the GEMVs and the dp4a

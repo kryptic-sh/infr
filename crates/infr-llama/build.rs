@@ -6,7 +6,8 @@
 // turn every shader edit into a cold cache. What the CPU reference decides from them lives in
 // `infr-core` instead (the dtype tables `infr_core::tensor::NATIVE_DENSE_DTYPES` and
 // `EMBED_GATHER_DTYPES`), and `infr-cpu`'s `embed_gather_host_parity` test holds the two embed
-// paths bit-identical. The reads that remain are in `docs/backlog.md`.
+// paths bit-identical. The reads that remain are in
+// `docs/backlog/cpu-backend-per-model-leftovers.md`.
 //
 // The fingerprint covers what computes the reference. The sources that only judge a finished run
 // (the known-defects table, the order floor) are listed with their reasons in

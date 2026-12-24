@@ -1,5 +1,5 @@
-//! PROBE (docs/backlog.md, B7) — decode attention pass 1 at a PARAMETERIZED subgroup
-//! reduction width.
+//! PROBE (docs/backlog/decode-at-depth-workgroup-width.md) — decode attention pass 1 at a
+//! PARAMETERIZED subgroup reduction width.
 //!
 //! `attn_partial.comp`'s hd==128 QK loop has all 32 lanes of a wave cooperate on ONE key's 128-dim
 //! dot, reduced by a full `subgroupAdd`: reduction width 32, exactly one key in flight per wave.

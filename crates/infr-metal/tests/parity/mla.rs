@@ -179,7 +179,7 @@ struct MlaCase {
 
 /// `mla_f16kv` over the axes `mla_parity` never moves: a WRAPPED ring cache (`cap < kv_len`),
 /// `AttnMask::SlidingWindow`, `AttnMask::Canvas` and a non-zero `pos` — the gap recorded as
-/// `docs/backlog.md` B46's second bullet. Same case table, same dims and same synthetic data as
+/// Same case table, same dims and same synthetic data as
 /// `infr-llama`'s `mla_mask_ring_parity` and `infr-vulkan`'s
 /// `mla_ring_and_mask_matches_cpu_reference`, so a Metal-only divergence is identifiable by case.
 ///
@@ -296,7 +296,7 @@ fn mla_mask_ring_parity() {
         },
         // A bounded canvas span over a WRAPPED ring: 9..14 is five positions in a cap=5 ring, rows
         // 4,0,1,2,3 — `lo` and `hi-1` on opposite sides of the wrap boundary. This is the only
-        // span shape well defined over a wrap (B46: a causal query would attend rows the ring has
+        // span shape well defined over a wrap (a causal query would attend rows the ring has
         // already overwritten).
         MlaCase {
             name: "canvas lo=9, wrapped ring (straddles)",

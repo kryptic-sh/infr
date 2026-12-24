@@ -1,6 +1,7 @@
 #version 460
-// PROBE (B7 slice 1) — LDS-staged K-TILE flash-decoding pass 1. Nothing in production dispatches
-// this; the only caller is tests/attn_ktile_probe.rs. See docs/backlog.md B7.
+// PROBE (docs/backlog/decode-at-depth-workgroup-width.md slice 1) — LDS-staged K-TILE
+// flash-decoding pass 1. Nothing in production dispatches this; the only caller is
+// tests/attn_ktile_probe.rs. See docs/backlog/decode-at-depth-workgroup-width.md.
 //
 // WHY: `attn_partial.comp` gives each 32-lane wave ONE key and reduces that key's 128-dim dot with
 // a cross-lane `subgroupAdd`, so per key a wave issues ~4 VALU of real dot + ~6 VALU of reduction

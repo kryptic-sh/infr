@@ -101,9 +101,9 @@ fn an_explicit_ctx_f16_cannot_hold_is_spilled_in_f16_never_served_in_q8() {
 /// to 64 MiB so placement completes the load instead of refusing on the streaming floor before the
 /// weights upload — is refused cleanly between the weight upload and the KV allocation by
 /// `refuse_unallocatable_kv(..., "after the weights", ...)` with the sizes, not by the allocation
-/// guard on one layer's buffer (docs/backlog.md B-PRELOAD-CLAMP). Both windows are sized against a
-/// probe with [`SETTLE_SLACK`] less room than the sessions get, so the desktop sharing the device
-/// moving a few MiB between the readings cannot push either one past its edge.
+/// guard on one layer's buffer (docs/backlog/preload-fit-unpriced.md). Both windows are sized
+/// against a probe with [`SETTLE_SLACK`] less room than the sessions get, so the desktop sharing
+/// the device moving a few MiB between the readings cannot push either one past its edge.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {

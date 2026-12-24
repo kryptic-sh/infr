@@ -317,7 +317,7 @@ void main() {
         // score loop above already fetched. Holding them instead was measured and is NOT a win:
         // same 96 VGPRs and no scratch either way (RADV `shaderstats`), +12% pp2048 and +17%
         // tg64@d2048, but −18% pp512, i.e. a regression against the kernel it replaces on the
-        // short-prompt row. `docs/backlog.md` B-DSHW-MLA-SCALAR-TIER carries the table and the
+        // short-prompt row. docs/backlog/deepseek-mla-occupancy-arm.md carries the table and the
         // unexplained part.
         for (uint s = 0u; s < MLA_SG_VSLOTS; s++) {
             uint d = tid + s * 128u;

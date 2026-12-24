@@ -20,7 +20,7 @@ const MOE_BIAS_AMP: f32 = 0.2;
 
 /// [`synthetic_llama`] as an `ernie4_5-moe`: every layer's FFN replaced by a softmax router over
 /// [`MOE_EXPERTS`] f32 experts with a selection bias (`exp_probs_b.bias`) and an ungated shared
-/// expert, the layout of ERNIE-4.5-21B-A3B (B174's model) at toy size.
+/// expert, the layout of ERNIE-4.5-21B-A3B at toy size.
 pub fn synthetic_moe() -> SyntheticModel {
     const ARCH: &str = "ernie4_5-moe";
     let llama = synthetic_llama(Fill::Rand(0.0));

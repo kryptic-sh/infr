@@ -71,10 +71,11 @@ fn ernie4_5_tokenizes_as_llama_cpp() {
 // the turn there) and an ocean paragraph ("The ocean is a vast, dynamic body of water …"). How
 // infr's greedy output compares with llama.cpp's is in the git history of docs/plan/02-ernie4-5.md. The rendered
 // prompt opens with the template's `<|begin_of_sentence|>` and no `<s>`, as the reference's
-// input does; llama.cpp adds an `<s>` for this file and answers differently (B166).
-// Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): the ocean case's
-// second line changed ("a vast, dynamic body of water" became "a vast, vast body of saltwater"); identical
-// natively on Windows and under WSL.
+// input does; llama.cpp adds an `<s>` for this file and answers differently
+// (docs/backlog/chat-bos-policy.md). Re-blessed 2026-11-18 for the int8 activation split
+// (`docs/internals/cpu-activations.md`): the ocean case's second line changed ("a vast, dynamic
+// body of water" became "a vast, vast body of saltwater"); identical natively on Windows and under
+// WSL.
 const ERNIE4_5_GOLDEN: &[(&str, usize, u64)] = &[
     ("The capital of France is", 32, 0xfd644a0cebde4e73),
     (

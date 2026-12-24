@@ -27,41 +27,25 @@ fn parse_canonical_math(name: &str) -> Option<(usize, Math)> {
         .map(|(i, &m)| (i, m))
 }
 
-/// Extract every open `### B-...` heading ID from `docs/backlog.md`.
-///
-/// A heading is considered open when its line starts with `### B-...` (terminated by whitespace or
-/// end of line) and does not carry a strike-through (`~~`) or a closed/retired marker
-/// (`(closed`, `, closed`, `closed `, `retired`, `(done)`).
-pub fn open_backlog_ids(backlog_md: &str) -> BTreeSet<String> {
-    let mut ids = BTreeSet::new();
-    for line in backlog_md.lines() {
-        let Some(rest) = line.strip_prefix("### ") else {
-            continue;
-        };
-        let id = rest.split_whitespace().next().unwrap_or("");
-        if !id.starts_with("B-") {
-            continue;
-        }
-        let lower = rest.trim_end().to_ascii_lowercase();
-        let closed = lower.contains("~~")
-            || lower.contains("(closed")
-            || lower.contains(", closed")
-            || lower.contains("closed ")
-            || lower.ends_with("closed")
-            || lower.contains("retired")
-            || lower.contains("(done)");
-        if !closed {
-            ids.insert(id.to_string());
-        }
-    }
-    ids
+/// The names of the open items in `docs/backlog/README.md`: the file of each list line's link,
+/// without `.md`. An item is open while its line is there, so a mention in prose does not count.
+pub fn open_backlog_ids(backlog_readme: &str) -> BTreeSet<String> {
+    backlog_readme
+        .lines()
+        .filter(|line| line.starts_with("- ["))
+        .filter_map(|line| {
+            let (_, link) = line.rsplit_once("](")?;
+            let (name, _) = link.split_once(".md)")?;
+            Some(name.to_string())
+        })
+        .collect()
 }
 
 /// Validate a known-defects table against `TABLE`, `GPU_CONFIGS`, `runs_for`, canonical math
-/// names, and open `### B-...` headings in `backlog_md`. Returns a list of violations (empty when
+/// names, and the open items listed in `backlog_readme`. Returns a list of violations (empty when
 /// valid).
-pub fn validate_table(table: &[KnownDefect], backlog_md: &str) -> Vec<String> {
-    let open_ids = open_backlog_ids(backlog_md);
+pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String> {
+    let open_ids = open_backlog_ids(backlog_readme);
     let mut seen_ids = BTreeSet::new();
     let mut errors = Vec::new();
 
@@ -83,9 +67,9 @@ pub fn validate_table(table: &[KnownDefect], backlog_md: &str) -> Vec<String> {
             errors.push(format!("{}: note must not be empty", d.id));
         }
 
-        if !d.backlog.starts_with("B-") || !open_ids.contains(d.backlog) {
+        if !open_ids.contains(d.backlog) {
             errors.push(format!(
-                "{}: backlog ID {:?} does not match an open `### B-...` heading in docs/backlog.md",
+                "{}: backlog item {:?} is not listed in docs/backlog/README.md",
                 d.id, d.backlog
             ));
         }

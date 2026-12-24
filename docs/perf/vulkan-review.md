@@ -6,15 +6,16 @@ vendor detection with capability detection, was carried out: `vendor_intel` no
 longer exists, `Capabilities` has no vendor field, and the decode tier takes the
 same rows=1 kernel on every vendor. The other findings were either fixed or
 judged negligible, and are gone from this page; `git log` for this file has
-them. The open items below are tracked in `backlog.md`, § B-VULKAN-REVIEW-OPEN.
+them. The open items below are tracked in
+[`vulkan-vendor-routing-questions`](../backlog/vulkan-vendor-routing-questions.md).
 Re-locate code by symbol, not by line.
 
 The 2026-08-11 hardware-capability audit found one thing the review did not
 consider: the capability-first design trusts what the device enumerates, and
 llama.cpp documents drivers that misreport cooperative-matrix support. That is
 `caps::coopmat_trust`, recorded in `docs/kernel-tuning.md` (after `gemm.cm8`);
-what stays unchecked on non-RADV hardware is in `backlog.md` §
-B-HWDET-VENDOR-RULES.
+what stays unchecked on non-RADV hardware is in
+[`coopmat-vendor-rules-unrun`](../backlog/coopmat-vendor-rules-unrun.md).
 
 ## Open: Intel Arc `gemm.cm8` has never been measured
 

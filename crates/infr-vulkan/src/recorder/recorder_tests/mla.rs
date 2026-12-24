@@ -198,7 +198,7 @@ struct MlaCase {
 
 /// `mla.comp` over the axes `mla_matches_cpu_reference` never moves: a WRAPPED ring cache
 /// (`cache_cap_rows < kv_len`), `mask_type` 1 (sliding window) and 2 (canvas), and a `pos`
-/// past the first — the gap recorded as `docs/backlog.md` B46's second bullet.
+/// past the first.
 ///
 /// The cache is filled by an explicit ring WRITER (absolute position `j` → row `j % cap`,
 /// ascending), and the reference below reads keys by ABSOLUTE POSITION, never computing a row
@@ -346,7 +346,7 @@ fn mla_ring_and_mask_matches_cpu_reference_at(sg: bool) {
         },
         // A bounded canvas span over a WRAPPED ring: 9..14 is five positions in a cap=5 ring,
         // rows 4,0,1,2,3 — `lo` and `hi-1` on opposite sides of the wrap boundary. This is the
-        // only span shape well defined over a wrap (B46: a causal query would attend rows the
+        // only span shape well defined over a wrap (a causal query would attend rows the
         // ring has already overwritten).
         MlaCase {
             name: "canvas lo=9, wrapped ring (straddles)",

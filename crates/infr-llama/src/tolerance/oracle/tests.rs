@@ -862,7 +862,8 @@ fn the_fingerprint_covers_every_crate_the_reference_can_run() {
     /// Workspace crates infr-llama depends on that are not hashed: the GPU backends, whose
     /// sessions run only through `ForcedOn::Vulkan` and the Metal session. The CPU reference
     /// must not take a decision from them: the dtype tables it reads are in `infr-core`
-    /// (`infr_core::tensor`), and the two reads that remain are in `docs/backlog.md`.
+    /// (`infr_core::tensor`), and the two reads that remain are in
+    /// `docs/backlog/cpu-backend-per-model-leftovers.md`.
     const NOT_RUN: &[&str] = &["infr-vulkan", "infr-metal"];
     let hashed: Vec<&str> = env!("INFR_REFCACHE_CODE_CRATES").split(',').collect();
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

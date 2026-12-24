@@ -157,7 +157,7 @@ fn dot_ref(a: &[f32], b: &[f32]) -> f32 {
 /// Note `hi` is clamped to `kv_len` on the causal/window arms: a query may not attend past the end
 /// of what has been cached. The CPU `Op::Mla` arm omits that clamp (it takes `hi = abs + 1`
 /// outright); the two agree for every `abs < kv_len`, which is all the graph builder ever emits
-/// (`kv_len = start_pos + batch`, `pos = start_pos`) — see `docs/backlog.md` B46.
+/// (`kv_len = start_pos + batch`, `pos = start_pos`).
 fn mla_attends(mask: AttnMask, abs: usize, kv_len: usize) -> std::ops::Range<usize> {
     match mask {
         // Every earlier position plus its own.
@@ -177,7 +177,7 @@ fn mla_attends(mask: AttnMask, abs: usize, kv_len: usize) -> std::ops::Range<usi
 /// agree only if the kernel's modulus lands on the row the ring writer actually used.
 ///
 /// The absorb/rope/softmax/output arithmetic still follows the same index formulas the CPU arm
-/// uses for `wk_b`/`wv_b` (B46's first bullet: this reference is not an independent oracle for
+/// uses for `wk_b`/`wv_b` (this reference is not an independent oracle for
 /// weight ORIENTATION). Masking and ring addressing are the parts it derives independently.
 #[expect(
     clippy::too_many_arguments,
@@ -264,8 +264,7 @@ struct MlaCase {
 }
 
 /// `Op::Mla` over the axes `mla_parity` never moves: a WRAPPED ring cache (`cap_rows < kv_len`),
-/// `AttnMask::SlidingWindow`, `AttnMask::Canvas`, and a non-zero `pos` — the gap recorded as
-/// `docs/backlog.md` B46's second bullet.
+/// `AttnMask::SlidingWindow`, `AttnMask::Canvas`, and a non-zero `pos`.
 ///
 /// The cache is filled by an explicit ring WRITER (position `j` → row `j % cap`, ascending, so a
 /// row reached twice keeps the later position), and [`mla_ref`] then reads keys by absolute

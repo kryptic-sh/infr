@@ -95,7 +95,7 @@ pub fn budget_ceiling<H>(
 /// Whether [`probe_budget_ceiling`] runs on a device: only on Mesa ANV with unified memory, the
 /// one driver whose free figure is known not to drop with an allocation. Elsewhere the probe could
 /// only confirm the reading is honest, and its allocations are not free of effect on every driver
-/// (B-WIN-IGPU-NAN-BUDGET).
+/// (docs/backlog/amdwin-igpu-nan-budget.md).
 pub fn budget_probe_applies(probe: &crate::caps::DeviceProbe, unified_memory: bool) -> bool {
     unified_memory
         && probe.driver_id_reported

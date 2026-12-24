@@ -34,10 +34,10 @@
 // running accumulators `acc` with an elementwise f32 add after the tile's kf loop, so the matrix
 // unit's accumulate runs over BK elements of K at a time, not over the whole K range. That bounds
 // the one-signed bias RDNA4's WMMA accumulate adds per run (it floors every term, a bias that grows
-// with the run length; `B-RDNA4-COOPMAT-ACCUM`) at the price of a second accumulator set (the
-// tile's CMS_M x CMS_N fragments are live twice) and one f32 add per fragment per tile. Everything
-// else (staging, tiling, split-K, the epilogue) is untouched, and a build without it is
-// byte-identical to the kernel before the define existed.
+// with the run length; docs/backlog/rdna4-coopmat-accumulate.md) at the price of a second
+// accumulator set (the tile's CMS_M x CMS_N fragments are live twice) and one f32 add per fragment
+// per tile. Everything else (staging, tiling, split-K, the epilogue) is untouched, and a build
+// without it is byte-identical to the kernel before the define existed.
 
 // Cooperative-matrix FRAGMENT shape (the coopmat<> template dims), default 16x16x16 — the shape
 // every desktop RADV/NVIDIA device enumerates. -DCM_M=8 -DCM_N=8 (the `_cm8` builds, selected at

@@ -1,0 +1,22 @@
+# Int8 phases mix F32 and Int8 where `gemv.kq_warp` is on
+
+2026-12-20.
+
+On Intel Xe1 (Mesa ANV) and the NVIDIA MX550 the `gemv.kq_warp` rows put the
+one-row Q4_K and Q6_K Linears on the F32 `native_gemv_kq_warp_*`, so the gate
+reports mixed phases: Qwen3.5-0.8B decode, gemma-3-1b decode, and the `gpu-ub32`
+prompt 1 prefill tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. The
+`qwen35-0.8b-*-int8-decode-mixed-*` and the Qwen
+`*-gpu-ub32-int8-prefill-mixed-*` entries in
+`crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the observed
+sets as bookkeeping, not a fix; the `gemma3-1b-*int8-decode-mixed-*` entries are
+filed under [`shadow-gate-findings`](shadow-gate-findings.md). The qwen entries'
+scopes are wider than the rows
+([`known-defect-device-id-scope`](known-defect-device-id-scope.md)). The int8
+build of the GEMV (`gemv.kq_warp_act = exp_int8`) clears the mix but is
+experimental: it fails gemma3's accuracy and buys no speed there
+(`docs/kernel-tuning.md`,
+[`experimental-int8-kq-warp`](experimental-int8-kq-warp.md)).
+
+**Open:** accept the mix as known, or find another route that keeps `kq_warp`'s
+speed with int8 Linears.

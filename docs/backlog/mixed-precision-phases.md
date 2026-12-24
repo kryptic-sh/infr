@@ -1,0 +1,68 @@
+# Gate configurations whose phases mix data types
+
+2026-12-01.
+
+Plan 23 S1's precision report (`docs/testing/gpu-tolerance.md`, "The precision
+report") over every configuration the gate runs (`gate::runs_for`), from
+`measure_precision` on all three gate prompts with four decode steps, short
+prompts only (no deep case was inventoried). Per plan 23 a phase whose Linears
+mix data types is a known defect: S5 lists these, S6 fails them. Report only:
+nothing here changed a bound or a verdict.
+
+Measured on the Windows box, 2026-12-01: Vulkan0 RX 7900 XTX and Vulkan1 Raphael
+iGPU, both on the AMD Windows driver. The per-configuration table is in
+`docs/testing/gpu-tolerance.md`, "The precision report".
+
+The mixed phases, with the Linear kernels of each data type the report named:
+
+- **Shipped int8 decode, both models, both devices**: f32 dequant GEMVs
+  (`native_q4k_rm2_reg`, `native_q6k`; on gemma-3 also `native_q5_0`,
+  `native_q8_0`) beside the int8 GEMVs (`native_mmv_mrow_*`). On 2026-12-01 the
+  f32 ones were, per `8bef1c62`'s result, the `mmv_mw.min_elems` floor, 2 Mi
+  elements then (such as Qwen3-0.6B's 1024 by 1024 K and V projections), and for
+  gemma-3's Q8_0 also `mmv_mw.decode_int8` off (on since `dcf4d07a`,
+  2026-12-05). `8bef1c62` (2026-12-17) set the floor to 0 and records the mix
+  cleared on RDNA2 and RDNA3 RADV, with seam tolerance verified on Vulkan0 and
+  Vulkan1; its four RADV decode entries (`gemma3-1b-gpu-decode-mixed`,
+  `gemma3-1b-gpu-ub32-decode-mixed`, `qwen3-0.6b-gpu-decode-mixed-radv`,
+  `qwen3-0.6b-gpu-ub32-decode-mixed-radv`) now match only `AmdRdna4` with
+  coopmat, where the mix is the deliberate `radv-rdna4-q4k-decode-float` row.
+  Open: the AMD Windows `*-decode-mixed-*-win` entries were recorded on
+  2026-12-13 (`066da464`), before `8bef1c62`, and are not re-run.
+- **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
+  the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
+  their `_res`/`_rm2` builds in the float run) beside the int8 or
+  cooperative-matrix GEMMs, from the 1-row tail of a 32-row chunk. On RADV that
+  tail is now the Int8 `mmv_mrow` in `gpu-ub32` (`8bef1c62`: `mmv_mrow.min_m` 2,
+  `min_elems` 0) and an F32 GEMV in `gpu-float-ub32` (the note on the
+  `*-gpu-float-ub32-tail-conflict*` entries), and `1f858fd2` (2026-12-20) re-ran
+  both on the RX 7900 XTX and Raphael and retired their refusals there. The RX
+  9060 XT rerun at `72848e70` retired Qwen3-0.6B's on RDNA4 RADV; Qwen3-1.7B's
+  `-rdna4` entries stay until its rerun. Open: the AMD Windows driver was not
+  re-run for either; the other driver classes are tracked under
+  [`precision-s2-gaps`](precision-s2-gaps.md) (the per-forward emulation
+  bullet).
+- **gemma-3-1b `gpu` and `gpu-ub32` prefill on the RX 7900 XTX**: the
+  cooperative-matrix GEMMs for the Q5_0 and Q8_0 Linears
+  (`native_gemm_warp_q5_0*`, `native_gemm_warp_q8_0*`, F16 operands) beside the
+  int8 cooperative-matrix GEMMs for Q4_K and Q6_K (`native_gemm_i8cm_q4k_m`,
+  `native_gemm_i8cm_q6k_m`). The Int8 row is held to a prefill whose q/k/v,
+  gate/up and head Linears do not run int8 there.
+- **Forced `gemv.kq_fma` on gemma-3-1b** (the test
+  `gpu_seam_tolerance_precision_reports_a_mixed_decode`): decode
+  `native_gemv_kq_fma_q4k*`/`_q6k*` and `native_q5_0`/`native_q8_0` (F32) beside
+  `native_mmv_mrow_q5_0_o4_m4` (Int8) on both devices; on the RX 7900 XTX its
+  prefill is the mixed one above.
+
+By code reading only, to confirm on that device (plan 23's expected list):
+`gemv.kq_fma` decode on devices whose int8 dot is not accelerated (it is on by
+default there: K-quant decode Linears on f32, the rest int8; the RX 580 class
+and any device the tuning table marks so), and possibly the RDNA4 Windows int8
+cooperative-matrix row. The RX 9060 XT RADV Q4_K float-decode row is measured:
+`docs/testing/gpu-tolerance.md`, "linux-9060xt: RX 9060 XT RADV (2026-12-12)",
+"Mixed phases, by model". Not inventoried: the deep (16K) cases, whose attention
+may take other kernels; routed-expert models (whose f32 router was exempted by
+declaration in plan 23 S5i on 2026-12-10; on RX 7900 XTX, Qwen3-30B-A3B Q4_K_M
+shipped prefill still mixes `F16-operand` dense projections with
+`Int8/b32-outlier` experts, while with `coopmat=false` prefill reports `Int8`
+unmixed with `router F32`).

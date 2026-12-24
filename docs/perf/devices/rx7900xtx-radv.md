@@ -375,7 +375,7 @@ The ratio is the one `infr compare` printed (two decimals).
    at a 1-minute load of 9.95, which fell to 1.10 by the end. `@d32k` is not
    re-measured: plan 40 drops `pg8192,512@d32k`, as 32768 + 8704 exceeds Qwen3's
    40,960-token trained context. Rerun `@d16k` at a load below 1
-   (`docs/backlog.md`, `B-TUNABLE-KERNEL-SHAPES`).
+   ([`tunable-shape-cells-behind`](../../backlog/tunable-shape-cells-behind.md)).
 
    The 1-minute load (`/proc/loadavg`, read by the harness script before and
    after each run), for the runs whose rows still cite them:
@@ -897,8 +897,8 @@ Verdict: mixed (`+1.8%` to `+6.6%` on 8B, `-5.7%` on 30B-A3B `pp4`, `-3.3%` on
 Verdict: `false` costs 20.3–21.0% F16 prefill (K-quant unaffected) and clears
 all 9 `lfm3-f16` shadow cells on `gpu_seam_tolerance_lfm3` (321x lower first-pos
 KL); backs `radv-rdna3-float-coopmat-off`
-([`../kernel-tuning.md`](../kernel-tuning.md), `docs/backlog.md`
-`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
+([`../../kernel-tuning.md`](../../kernel-tuning.md),
+[`lfm3-f16-coopmat-prefill`](../../backlog/lfm3-f16-coopmat-prefill.md)).
 
 ### 2026-12-17: `mmv_mrow.min_elems` and `mmv_mrow.min_m` A/B
 
@@ -1061,5 +1061,5 @@ Verdict: `true` wins decode on this card; backs the row
 | tg64 d32768 | 171.62 171.56 171.53        | 174.00 174.11 174.45        | 171.57   | 174.19   | +1.5% |
 
 Verdict: `direct` wins decode and is within 0.1% of C; backs the row
-`radv-rx7900xtx-logits-direct` (the cause is open: `docs/backlog.md`,
-`B-LM-HEAD-VRAM-WRITE-REPLAY`).
+`radv-rx7900xtx-logits-direct` (the cause is open:
+[`lm-head-vram-write`](../../backlog/lm-head-vram-write.md)).

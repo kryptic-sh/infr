@@ -12,13 +12,13 @@
 //! times the floor's ([`super::moe::conforming_floors`]). Each case also holds the GEMM's declared
 //! precision to `int8(Q8_PLAIN)` or, for the outlier builds, `int8(Q8_OUTLIER)`. The tile builds
 //! (`_xp`, `_xp32`, the wide `_xp128` and `_xp32w`) are pinned by their tuning parameters; the
-//! paged (`_xpg*`) builds are not run (`B-S5H-LEFT`).
+//! paged (`_xpg*`) builds are not run (docs/backlog/per-kernel-moe-recurrent-cases.md).
 //!
 //! **Planted faults**: an expert GEMM that drops the outliers' remainders, and an outlier build's
 //! tag held to the plain quantizer's precision.
 //!
 //! **The measurements** ([`measure_experts_hi`], [`measure_moe_float`]) are of the two MoE
-//! workarounds `B-ACCURACY-HACKS-AFTER-PLAN-23` lists. Both change a declared data type (the
+//! workarounds docs/backlog/accuracy-workarounds.md lists. Both change a declared data type (the
 //! outlier quantizer for the plain one, f32 activations for int8), and a kernel's own bound is
 //! taken over the operands its descriptor rounds, so it excludes exactly the error they remove:
 //! the measurements report each kernel's own bound and, beside it, the offsets from the product
@@ -802,8 +802,9 @@ fn measure_experts_hi() {
 /// outlier blocks at each magnitude of [`OUTLIER_SWEEP`]: the worst fraction of its own bound, its
 /// RMS over the floor, and [`outlier_offsets`]. A worst case, not a typical decode row: the
 /// outliers are those of a first token, which a decode GEMV meets only in prefill-like positions.
-/// The f32 GEMV the workaround routes to has no case of its own (`B-S5D-LEFT`). Gates only that the
-/// int8 GEMV passes its own bound.
+/// The f32 GEMV the workaround routes to has no case of its own
+/// (docs/backlog/per-kernel-gemv-gemm-cases.md). Gates only that the int8 GEMV passes its own
+/// bound.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn measure_moe_float() {

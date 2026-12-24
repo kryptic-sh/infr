@@ -563,8 +563,9 @@ fn check_refused_prompts(
 /// The known-defect list end to end, on `synthetic-f16` (`gpu-ub32`):
 /// - On a device whose float GEMMs run on coopmat (`f16_coopmat` and `float_coopmat` both true), a
 ///   `conflicted op` refusal on prompt 1 matches
-///   `synthetic-f16-gpu-ub32-tail-conflict` (`known, B-EMULATION-S3B-GAPS`) with zero unexpected
-///   failures and zero stale defects, passing both `GateMode::Emulated` and `forced::settle`.
+///   `synthetic-f16-gpu-ub32-tail-conflict` (`known, emulation-attention-gaps`)
+///   with zero unexpected failures and zero stale defects, passing both `GateMode::Emulated` and
+///   `forced::settle`.
 /// - When that same coopmat run stops conflicting (the defect is fixed), staleness fails BOTH
 ///   `GateMode::Emulated` AND `forced::settle` in `GateMode::TableWithShadow`, naming the stale
 ///   entry.
@@ -641,7 +642,8 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
     assert!(s.known_defects.unexpected_failures.is_empty());
     assert!(s.known_defects.stale_defects.is_empty());
     assert!(
-        matched_log.contains("known, B-EMULATION-S3B-GAPS (synthetic-f16-gpu-ub32-tail-conflict)"),
+        matched_log
+            .contains("known, emulation-attention-gaps (synthetic-f16-gpu-ub32-tail-conflict)"),
         "{matched_log}"
     );
     let verdict_ok = Verdict {
@@ -1355,7 +1357,7 @@ fn gpu_seam_tolerance_prefill_head_leaves_decode_unchanged() {
 /// coopmat GEMMs (`i8cm`), the dp4a K-quant GEMMs, the activation quantizer, and the int8
 /// GEMVs (`native_mmv_*`; the float GEMVs are `native_gemv_*` and `native_<dtype>*`). Typed by
 /// hand from the kernel names: the Vulkan crate has no central list of int8-activation kernels,
-/// so a new one named otherwise would pass unseen (B207).
+/// so a new one named otherwise would pass unseen (docs/backlog/tolerance-gate-blind-spots.md).
 const INT8_KERNEL_MARKERS: &[&str] = &["mmq", "i8", "dp4a", "quant_q8", "native_mmv"];
 
 /// The Float class is int8-free: a Float run of a quantized model builds no int8-activation
@@ -1525,7 +1527,8 @@ fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
 const INT8_DENSE_DECODE_GEMV: &str = "native_mmv";
 
 /// What makes a kernel a cooperative-matrix prefill GEMM, by its name. Typed by hand, like
-/// [`INT8_KERNEL_MARKERS`] and with the same gap: one named otherwise would pass unseen (B207).
+/// [`INT8_KERNEL_MARKERS`] and with the same gap: one named otherwise would pass unseen
+/// (docs/backlog/tolerance-gate-blind-spots.md).
 const COOPMAT_GEMM_MARKER: &str = "gemm_warp";
 
 /// The FloatNoCoopmat class runs no cooperative-matrix prefill GEMM: such a run of gemma-3 builds
@@ -1761,7 +1764,7 @@ fn gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand() {
 }
 
 /// A configuration known to mix data types in a phase reports it: gemma-3-1b with the fp32
-/// K-quant decode GEMV forced on (`gemv.kq_fma`, `docs/backlog.md` B-PRECISION-MIXED) runs its
+/// K-quant decode GEMV forced on (`gemv.kq_fma`, docs/backlog/mixed-precision-phases.md) runs its
 /// K-quant decode Linears on the fp32 GEMVs while its Q5_0 Linears, whose rows are not whole
 /// K-quant superblocks, keep the int8 GEMV, so its decode is mixed, with both classes among the
 /// decode Linears' data types. Skipped with a printed line on a device whose decode runs no
@@ -2250,7 +2253,7 @@ fn gpu_seam_tolerance_ernie() {
 /// The EXL3 model, a model directory (`INFR_EXL3_DUMP_MODEL`, `forced::DIR_MODELS`),
 /// on its packed trellis, against the CPU reference's f32 weights. The dense
 /// fallback (`exl3.native` off) holds the same row but is not a gate run: it does not fit every
-/// device (the MX550's 2 GiB), and the gate has no per-model configuration (`docs/backlog.md`).
+/// device (the MX550's 2 GiB), and the gate has no per-model configuration.
 #[test]
 #[ignore = "needs the Qwen3-0.6B EXL3 3.0bpw directory and a Vulkan GPU"]
 fn gpu_seam_tolerance_exl3_qwen3() {

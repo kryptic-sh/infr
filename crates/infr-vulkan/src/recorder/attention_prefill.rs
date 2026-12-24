@@ -519,7 +519,7 @@ impl<'a> Recorder<'a> {
         // NVIDIA 48 KB / MoltenVK 32 KB). A full tile takes bm=64 when the device's
         // maxComputeSharedMemorySize allows it, unless `attn_flash.force_bm32` holds it to bm=32;
         // anything else takes bm=32, with no check that it fits (the `-DSTAGE` bm=32 builds need
-        // 33152 B: docs/backlog.md B-FLASH-STAGE-32K).
+        // 33152 B: docs/backlog/flash-stage-tile-32k.md).
         // `attn_flash.force_bm32` forces the small (31104 B) tile even on a 64 KB device: a tuning
         // row sets it where the small tile is the faster one (bit-identical output), and a test
         // pins it so the bm=32 shaders run on any GPU.

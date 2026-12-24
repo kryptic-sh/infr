@@ -137,7 +137,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     // ── P1: gemma-3-1b plain 32-block Int8 prefill top-1 disagreement on Raphael iGPU ───────────
     KnownDefect {
         id: "gemma3-1b-gpu-int8-prefill-top1-rdna2",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -159,7 +159,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-prefill-top1-rdna2",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -182,7 +182,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     // ── P2: Qwen3-0.6B KV8 decode kl_max slight miss on RDNA3 WMMA coopmat ────────────────────
     KnownDefect {
         id: "qwen3-0.6b-kv-q8-float-decode-kl-rdna3",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-kv-q8-float",
         scope: DeviceScope::Targeted {
@@ -205,7 +205,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     // ── P2: EXL3 native Hadamard graph mismatch vs CPU DenseF32 emulation ─────────────────────
     KnownDefect {
         id: "exl3-qwen3-gpu-graph-mismatch",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu",
         scope: DeviceScope::Any,
@@ -217,7 +217,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-graph-mismatch",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
         scope: DeviceScope::Any,
@@ -228,10 +228,11 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
     },
     // ── The tail conflict, one entry per coopmat device class but RDNA4 RADV, where it is ────
-    // stale. Each machine prunes its own class on its next exl3 gate run; see B-HANDOFF.
+    // stale. Each machine prunes its own class on its next exl3 gate run; see
+    // docs/backlog/emulation-attention-gaps.md.
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna3-radv",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -254,7 +255,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna3-amd-windows",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -277,7 +278,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna4-amd-windows",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -292,7 +293,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-tail-conflict-nvidia",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -315,7 +316,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-tail-conflict-amdvlk",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -338,7 +339,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-tail-conflict-nvk",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -361,7 +362,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "exl3-qwen3-gpu-float-static-graph-mismatch",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-float-static",
         scope: DeviceScope::Any,
@@ -374,7 +375,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     // ── P3: Bonsai-1.7B Q1_0 mixed F32 + F16-operand prefill on coopmat devices ───────────────
     KnownDefect {
         id: "bonsai-1.7b-q1_0-gpu-prefill-mixed",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu",
         scope: DeviceScope::CoopmatOnly,
@@ -387,7 +388,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "bonsai-1.7b-q1_0-gpu-ub32-prefill-mixed",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::CoopmatOnly,
@@ -400,7 +401,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "bonsai-1.7b-q1_0-gpu-float-static-prefill-mixed",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu-float-static",
         scope: DeviceScope::CoopmatOnly,
@@ -411,10 +412,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "Q1_0 static prefill mixes native_gemm_q1_0 (F16-operand) with native_q1_0 (F32) \
                on coopmat devices",
     },
-    // ── P3: shipped Int8 mixed phases on RADV (B-PRECISION-MIXED) ─────────────────────────────
+    // ── P3: shipped Int8 mixed phases on RADV (mixed-precision-phases) ──────────────────────
     KnownDefect {
         id: "gemma3-1b-gpu-decode-mixed",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -435,7 +436,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-decode-mixed",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -456,7 +457,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-prefill-mixed-coopmat",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -477,7 +478,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-prefill-mixed-coopmat",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -498,7 +499,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-decode-mixed-radv",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -519,7 +520,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-decode-mixed-radv",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -540,7 +541,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-prefill-mixed-coopmat",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -561,7 +562,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-prefill-mixed-coopmat",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -580,13 +581,13 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "Qwen3-1.7B prompt 0 ub32 prefill on RADV coopmat devices mixes F16-operand \
                native_gemm_warp_* with Int8/b32 native_mmv_mrow_*_m16",
     },
-    // ── P4: ub32 prompt-1 tail-chunk conflicted ops (B-EMULATION-S3B-GAPS) ────────────────────
+    // ── P4: ub32 prompt-1 tail-chunk conflicted ops (emulation-attention-gaps) ──────────────
     // One entry per device class; each machine prunes its own class when its gate run reports
     // the entry stale. The steps are in the doc comment of
     // `the_qwen3_tail_conflict_entries_cover_their_classes`.
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-amd-windows",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("AMD_PROPRIETARY"),
@@ -597,7 +598,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-amdvlk",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("AMD_OPEN_SOURCE"),
@@ -608,7 +609,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-nvidia",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("NVIDIA_PROPRIETARY"),
@@ -619,7 +620,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-nvk",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("MESA_NVK"),
@@ -630,7 +631,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-anv",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("INTEL_OPEN_SOURCE_MESA"),
@@ -641,7 +642,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-intel-windows",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("INTEL_PROPRIETARY_WINDOWS"),
@@ -652,7 +653,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -663,7 +664,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT,
@@ -674,7 +675,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-amd-windows",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("AMD_PROPRIETARY"),
@@ -685,7 +686,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-amdvlk",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("AMD_OPEN_SOURCE"),
@@ -696,7 +697,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-nvidia",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("NVIDIA_PROPRIETARY"),
@@ -707,7 +708,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-nvk",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("MESA_NVK"),
@@ -718,7 +719,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-anv",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("INTEL_OPEN_SOURCE_MESA"),
@@ -729,7 +730,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-intel-windows",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("INTEL_PROPRIETARY_WINDOWS"),
@@ -740,7 +741,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "synthetic-f16-gpu-ub32-tail-conflict",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "synthetic-f16",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -765,7 +766,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                gpu_seam_tolerance_synthetic_f16 passed 9 of 9 cells with the row, and with \
                gemm.float_coopmat=true forced it still matches this entry (prompt 1)",
     },
-    // ── B-PLAN23-S7-FINDINGS P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
+    // ── shadow-gate-findings P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
     //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12; the run is in
     //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The Targeted
     //    scope is the driver's Xe1 bucket, so every Xe1 ANV part is held to these ceilings; the
@@ -773,7 +774,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     //    every NVIDIA part without the cooperative-matrix extension, not just this card.
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-mixed-xe1",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -794,7 +795,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-kl-max-xe1",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -816,7 +817,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -839,7 +840,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-decode-mixed-xe1",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -860,7 +861,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -883,7 +884,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-decode-kl-mean-xe1",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -903,12 +904,12 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "gemma-3-1b gpu-ub32 prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow \
                bound on Intel Xe1 ANV",
     },
-    // ── B-PLAN23-S7-FINDINGS P3: the same mixing on the NVIDIA MX550, whose first/prefill cells
+    // ── shadow-gate-findings P3: the same mixing on the NVIDIA MX550, whose first/prefill cells
     //    also miss (office-infr, 2026-12-12; docs/testing/gpu-tolerance.md, "Shadow sweeps by
     //    device") ─────────────────────────────────────────────────────────────────────────────
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-mixed-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -929,7 +930,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-kl-max-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -951,7 +952,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-int8-first-kl-mean-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -973,7 +974,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-int8-first-top1-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -995,7 +996,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-int8-prefill-top1-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -1017,7 +1018,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-decode-mixed-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1038,7 +1039,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1060,7 +1061,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-first-kl-mean-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1082,7 +1083,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-first-top1-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1104,7 +1105,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-prefill-top1-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1124,10 +1125,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "gemma-3-1b gpu-ub32 prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over \
                the 1.50-nat near-tie margin, on NVIDIA MX550",
     },
-    // ── B-QWEN35-KQ-WARP-DECODE-MIXED: Qwen3.5-0.8B decode on Intel Xe1 ANV and NVIDIA MX550.
+    // ── qwen35-mixed-decode: Qwen3.5-0.8B decode on Intel Xe1 ANV and NVIDIA MX550.
     KnownDefect {
         id: "qwen35-0.8b-gpu-int8-decode-mixed-xe1",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -1150,7 +1151,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-int8-decode-mixed-mx550",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
@@ -1173,7 +1174,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-int8-decode-mixed-xe1",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1196,7 +1197,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-int8-decode-mixed-mx550",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1217,10 +1218,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_mmv_mrow_q5k_o4_m4/q5k_m4_res/q8_0_o4_m4 on \
                all 3 prompts",
     },
-    // ── B-QWEN35-KQ-WARP-DECODE-MIXED: gpu-ub32 prompt 1 prefill tail on Intel Xe1 ANV.
+    // ── qwen35-mixed-decode: gpu-ub32 prompt 1 prefill tail on Intel Xe1 ANV.
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-int8-prefill-mixed-xe1",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1243,7 +1244,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-int8-prefill-mixed-xe1",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1266,7 +1267,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-int8-prefill-mixed-xe1",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1288,10 +1289,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_gemm_mmq_q4k_lo/q5k_lo/q6k_lo \
                across the 32-row chunk and its tail chunk",
     },
-    // ── B-MROW-MAX-OUT-F-TAIL-MIXED: ERNIE-0.3B gpu-ub32 prompt 1 prefill tail (3 rows), Xe1 ANV.
+    // ── mrow-tail-mixed-phase: ERNIE-0.3B gpu-ub32 prompt 1 prefill tail (3 rows), Xe1 ANV.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1",
-        backlog: "B-MROW-MAX-OUT-F-TAIL-MIXED",
+        backlog: "mrow-tail-mixed-phase",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1313,11 +1314,11 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                across the 32-row chunk and its tail chunk; the F32 Linear is the tied Q6_K LM \
                head (out_f 103424), which fails mmv_gate on mmv_mrow.max_out_f",
     },
-    // ── B-QWEN35-KQ-WARP-DECODE-MIXED: Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B gpu-ub32 prompt 1
+    // ── qwen35-mixed-decode: Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B gpu-ub32 prompt 1
     //    prefill tail on the NVIDIA MX550 (the Xe1 counterparts are above).
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-int8-prefill-mixed-mx550",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1340,7 +1341,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-int8-prefill-mixed-mx550",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1363,7 +1364,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-int8-prefill-mixed-mx550",
-        backlog: "B-QWEN35-KQ-WARP-DECODE-MIXED",
+        backlog: "qwen35-mixed-decode",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1385,10 +1386,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_mmv_mrow_q5k_m4_res/q5k_o4_m4/q8_0_m16/q8_0_o4_m4 \
                across the 32-row chunk and its tail chunk",
     },
-    // ── B-MROW-MAX-OUT-F-TAIL-MIXED: the same tail on the NVIDIA MX550.
+    // ── mrow-tail-mixed-phase: the same tail on the NVIDIA MX550.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-mx550",
-        backlog: "B-MROW-MAX-OUT-F-TAIL-MIXED",
+        backlog: "mrow-tail-mixed-phase",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
@@ -1410,13 +1411,13 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                across the 32-row chunk and its tail chunk; the same Linear as on the Xe1 (not \
                run on the MX550 with mmv_mrow.max_out_f lifted)",
     },
-    // ── B-PLAN23-S7-FINDINGS: the RX 9060 XT (RDNA4 RADV, Mesa 26.3.1) cells, linux-9060xt run of
+    // ── shadow-gate-findings: the RX 9060 XT (RDNA4 RADV, Mesa 26.3.1) cells, linux-9060xt run of
     //    2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). ERNIE, LFM3 and
     //    Qwen3.5 entries are scoped here. Those models also ran on the RX 7900 XTX and the
     //    Raphael iGPU on 2026-12-13 (same doc, "linux-xtx"); the scope has not been widened.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-decode-mixed-rdna4",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
@@ -1432,7 +1433,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna4",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1448,7 +1449,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1462,7 +1463,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-3way-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
@@ -1478,7 +1479,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
@@ -1493,7 +1494,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-decode-mixed-rdna4",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
@@ -1509,7 +1510,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-3way-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1525,7 +1526,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1540,7 +1541,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-decode-mixed-rdna4",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1556,7 +1557,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1569,7 +1570,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        backlog: "lfm3-f16-coopmat-prefill",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
@@ -1589,7 +1590,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-prefill-mixed-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_RADV_FLOAT,
@@ -1604,7 +1605,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-first-kl-mean-rdna4-nofa",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        backlog: "lfm3-f16-coopmat-prefill",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
@@ -1624,7 +1625,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-prefill-mixed-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT,
@@ -1639,7 +1640,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-first-kl-mean-rdna4-nofa",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        backlog: "lfm3-f16-coopmat-prefill",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
@@ -1659,7 +1660,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-prefill-mixed-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_RADV_FLOAT,
@@ -1674,7 +1675,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1688,7 +1689,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT,
@@ -1701,10 +1702,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     // ── Bonsai-2 2B: the ub32 tail conflict, per model and configuration on RDNA4 RADV ──────
-    // (B-PLAN23-S7-FINDINGS).
+    // (shadow-gate-findings).
     KnownDefect {
         id: "bonsai2-2b-q2_0-gpu-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1712,13 +1713,13 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "Ternary-Bonsai-2 2B Q2_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV, \
-               in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not investigated \
+               in the tail-conflict class (emulation-attention-gaps); the cause was not investigated \
                for this model. Other devices unverified: the office-infr sweep's ub32 conflicted \
                tails are not broken down by model.",
     },
     KnownDefect {
         id: "bonsai2-2b-q2_0-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT,
@@ -1726,13 +1727,13 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "Ternary-Bonsai-2 2B Q2_0 gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
-               RADV, in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not \
+               RADV, in the tail-conflict class (emulation-attention-gaps); the cause was not \
                investigated for this model. Other devices unverified: the office-infr sweep's ub32 \
                conflicted tails are not broken down by model.",
     },
     KnownDefect {
         id: "bonsai2-2b-pq2_0-gpu-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1740,13 +1741,13 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "Ternary-Bonsai-2 2B PQ2_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV, \
-               in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not investigated \
+               in the tail-conflict class (emulation-attention-gaps); the cause was not investigated \
                for this model. Other devices unverified: the office-infr sweep's ub32 conflicted \
                tails are not broken down by model.",
     },
     KnownDefect {
         id: "bonsai2-2b-pq2_0-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT,
@@ -1754,13 +1755,13 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
-               RADV, in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not \
+               RADV, in the tail-conflict class (emulation-attention-gaps); the cause was not \
                investigated for this model. Other devices unverified: the office-infr sweep's ub32 \
                conflicted tails are not broken down by model.",
     },
     KnownDefect {
         id: "bonsai2-2b-ptq1_0-gpu-ub32-tail-conflict-rdna4",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1768,13 +1769,13 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "Ternary-Bonsai-2 2B PTQ1_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
-               RADV, in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not \
+               RADV, in the tail-conflict class (emulation-attention-gaps); the cause was not \
                investigated for this model. Other devices unverified: the office-infr sweep's \
                ub32 conflicted tails are not broken down by model.",
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-decode-mixed-rdna4",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
@@ -1788,7 +1789,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-decode-mixed-rdna4",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
@@ -1800,7 +1801,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4(_res)).",
     },
-    // ── B-PLAN23-S7-FINDINGS: the AMD Windows proprietary driver (`AMD_PROPRIETARY`) on the
+    // ── shadow-gate-findings: the AMD Windows proprietary driver (`AMD_PROPRIETARY`) on the
     //    RX 9060 XT (RDNA4), from the shadow sweep of windows-9060xt-infr, 2026-12-12
     //    (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope follows the run's
     //    capabilities per configuration: the float configs turn `kernels.vulkan.i8_dot` off, and
@@ -1810,7 +1811,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     //    just the 9060 XT; the numbers are the 9060 XT's.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
@@ -1824,7 +1825,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -1838,7 +1839,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -1850,7 +1851,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-prefill-mixed-f16-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
@@ -1863,7 +1864,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-decode-mixed-f32-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
@@ -1877,7 +1878,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-prefill-mixed-f16-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -1890,7 +1891,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-decode-mixed-f32-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -1904,7 +1905,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-float-ub32-decode-kl-max-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_FLOAT,
@@ -1918,7 +1919,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-float-nocoopmat-ub32-prefill-kl-max-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-float-nocoopmat-ub32",
         scope: RDNA4_NOCOOPMAT,
@@ -1932,7 +1933,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-f32-f16-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
@@ -1946,7 +1947,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-decode-mixed-f32-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
@@ -1960,7 +1961,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-f32-f16-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
@@ -1973,7 +1974,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-f16-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -1987,7 +1988,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-decode-mixed-f32-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -2001,7 +2002,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -2013,7 +2014,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-f16-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -2026,7 +2027,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-first-kl-mean-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_FLOAT,
@@ -2040,7 +2041,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-prefill-mixed-f32-f16-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_FLOAT,
@@ -2053,7 +2054,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-first-kl-mean-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_FLOAT,
@@ -2067,7 +2068,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-prefill-mixed-f32-f16-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_FLOAT,
@@ -2080,7 +2081,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-first-kl-mean-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_FLOAT,
@@ -2094,7 +2095,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-prefill-mixed-f32-f16-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_FLOAT,
@@ -2107,7 +2108,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-f16-gpu-first-kl-mean-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu",
         scope: float_coopmat_on(RDNA4_QUANT),
@@ -2122,7 +2123,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-f16-gpu-prefill-mixed-f32-f16-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu",
         scope: float_coopmat_on(RDNA4_QUANT),
@@ -2137,7 +2138,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-f16-gpu-ub32-first-kl-mean-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-ub32",
         scope: float_coopmat_on(RDNA4_QUANT),
@@ -2152,7 +2153,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-f16-gpu-ub32-prefill-mixed-f32-f16-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-ub32",
         scope: float_coopmat_on(RDNA4_QUANT),
@@ -2167,7 +2168,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-f16-gpu-float-static-first-kl-mean-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-float-static",
         scope: float_coopmat_on(RDNA4_FLOAT),
@@ -2182,7 +2183,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-f16-gpu-float-static-prefill-mixed-f32-f16-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-float-static",
         scope: float_coopmat_on(RDNA4_FLOAT),
@@ -2197,7 +2198,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-decode-mixed-f32-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
@@ -2211,7 +2212,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -2225,7 +2226,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -2237,7 +2238,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-prefill-mixed-f16-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
@@ -2250,7 +2251,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-prefill-mixed-f16-i8-rdna4-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -2263,7 +2264,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -2275,7 +2276,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
@@ -2287,7 +2288,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-float-ub32-tail-conflict-rdna4-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_FLOAT,
@@ -2297,7 +2298,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "Qwen3.5-0.8B gpu-float-ub32 prompt 1 (32+1 chunks) hits 127 conflicted ops on \
                AMD Windows RDNA4 (RX 9060 XT)",
     },
-    // ── B-PLAN23-S7-FINDINGS: the same driver on the Ryzen 5 7600 iGPU (RDNA2), which the
+    // ── shadow-gate-findings: the same driver on the Ryzen 5 7600 iGPU (RDNA2), which the
     //    driver gives no cooperative matrices (`coopmat_trust`; the run is in
     //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope is the `AmdRdna2`
     //    bucket, so every RDNA2 part under this driver (other Raphael iGPUs, discrete RX 6000
@@ -2307,7 +2308,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     //    `gemma3-1b-gpu-first-kl-max-rdna2-win` with its `gpu-ub32` twin (1.02x) ──────────────
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA2_QUANT,
@@ -2321,7 +2322,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2335,7 +2336,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna2-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2347,7 +2348,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-first-kl-max-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA2_QUANT,
@@ -2361,7 +2362,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-decode-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA2_QUANT,
@@ -2375,7 +2376,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-prefill-top1-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA2_QUANT,
@@ -2389,7 +2390,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-first-kl-max-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2403,7 +2404,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-decode-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2417,7 +2418,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-prefill-top1-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2431,7 +2432,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-decode-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA2_QUANT,
@@ -2445,7 +2446,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA2_QUANT,
@@ -2459,7 +2460,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-decode-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2473,7 +2474,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-tail-conflict-rdna2-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2485,7 +2486,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2499,7 +2500,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-decode-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA2_QUANT,
@@ -2513,7 +2514,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8-rdna2-win",
-        backlog: "B-PRECISION-MIXED",
+        backlog: "mixed-precision-phases",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2527,7 +2528,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-tail-conflict-rdna2-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2539,7 +2540,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
+        backlog: "shadow-gate-findings",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
@@ -2553,7 +2554,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna2-win",
-        backlog: "B-EMULATION-S3B-GAPS",
+        backlog: "emulation-attention-gaps",
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,

@@ -251,9 +251,9 @@ impl VulkanBackend {
         } else {
             BUFFER_USAGE
         };
-        // Created at the 4-byte-rounded size (`create_size`) so the device-local zero-init can cover
-        // the whole logical extent — see `fill_span`. Identity for any 4-aligned `size` (all current
-        // tensors), so `requirements.size`/the address are unchanged on every live path.
+        // Created at the 4-byte-rounded size (`create_size`) so the device-local zero-init can
+        // cover the whole logical extent — see `fill_span`. Identity for any 4-aligned `size` (all
+        // current tensors), so `requirements.size`/the address are unchanged on every live path.
         let buf_ci = vk::BufferCreateInfo::default()
             .size(create_size(size))
             .usage(usage)
@@ -428,7 +428,7 @@ impl VulkanBackend {
     /// is refused.
     ///
     /// The budget guard charges a spilled buffer its size here, and fails fast, with a clear
-    /// error, BEFORE committing device-local memory the budget can't cover.
+    /// error, BEFORE committing memory on the overflow heap that the budget can't cover.
     fn spill_buffer(
         &self,
         buffer: vk::Buffer,
@@ -615,7 +615,7 @@ impl VulkanBackend {
             // allocates after its cache: activations, the driver's pipelines); else place it in
             // host RAM, read by attention over PCIe via its device address (the read seam is 100%
             // BDA — see `alloc_kv_host`). This bounds PCIe cost to the overflow tail instead of
-            // paying it on the whole cache; whole-host (slice-1 behavior) is now just the case
+            // paying it on the whole cache; whole-host is just the case
             // where nothing fits. On by default (`kv.overflow = true`); when disabled, KV stays in
             // device-local VRAM without spilling.
             if self.spill_armed() {

@@ -243,8 +243,7 @@ pub struct VulkanBackend {
     /// The engine configuration this backend reads its knobs from — one value, held for the
     /// backend's whole life, borrowed (never cloned) at every read site.
     ///
-    /// Handed in by [`VulkanBackend::new_with`]; the `Config::load_from_env()` bridge that
-    /// used to build it inside `new_selected` is GONE. `infr-cli` resolves the four layers once in
+    /// Handed in by [`VulkanBackend::new_with`]: `infr-cli` resolves the config layers once in
     /// `main()` and the `Arc` reaches here through the seam, so nothing on the production path
     /// crosses this boundary through the environment. The env-only [`VulkanBackend::new`] entry
     /// point remains for this crate's own GPU tests and for external library callers.
@@ -444,13 +443,9 @@ impl Backend for VulkanBackend {
         // hunting layout-sensitive read-before-write bugs whose output shifts with unrelated code
         // changes.
         //
-        // KEEP (reviewed 2026-08-01; that report was folded into docs/backlog.md and deleted, so
-        // the reasoning lives here rather than behind a citation). One read site —
-        // the line below — and a YAGNI sweep flagged it as scaffolding. It stays: it costs one
-        // branch on an allocation path that runs at load, nothing at all when unset, and it is the
-        // only way to reproduce a read-before-write bug in a RELEASE build, where the debug poison
-        // is compiled out and the symptom moves with unrelated code. YAGNI is about unused
-        // abstraction; this is used, just rarely. Do not delete it for being one line.
+        // The release-build switch stays although one line reads it: it costs a branch at load,
+        // and it is the only way to reproduce a read-before-write bug in a RELEASE build, where
+        // the debug poison is compiled out and the symptom moves with unrelated code.
         let buf = self.make_alloc(bytes, usage)?;
         #[cfg(debug_assertions)]
         self.fill_buf(&buf, 0xFF)?;
@@ -461,9 +456,6 @@ impl Backend for VulkanBackend {
         Ok(Box::new(buf))
     }
 
-    /// Copy `src` (host slice) into `dst` (device buffer).
-    ///
-    /// If `dst` is host-visible (`CpuToGpu`), writes directly through the
     /// Device-side prefix copy (`vkCmdCopyBuffer` region `[0, bytes)`) — no host bounce.
     fn copy_buffer(&self, src: &dyn Buffer, dst: &dyn Buffer, bytes: usize) -> Result<()> {
         // A poisoned backend touches no device memory (see `gpu_wait`).
@@ -492,8 +484,10 @@ impl Backend for VulkanBackend {
         self.copy_ranges(src, dst, &[(0, 0, elems), (cap, cap, scales)])
     }
 
-    /// persistent mapped pointer.  Otherwise, creates a temporary staging buffer,
-    /// writes there, then submits a `cmd_copy_buffer` to the compute queue.
+    /// Copy `src` (host slice) into `dst` (device buffer).
+    ///
+    /// If `dst` is persistently mapped, writes directly through the mapping. Otherwise copies
+    /// through staging, then submits a `cmd_copy_buffer` to the compute queue.
     fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> Result<()> {
         // Poisoned: the GPU may still be using that memory (see `gpu_wait`).
         self.shared.live()?;
@@ -652,7 +646,7 @@ impl Backend for VulkanBackend {
 
     /// VRAM-first KV-overflow placement banner (see `make_alloc`'s `KvCache` arm). One shot after the
     /// runner's KV loop: how many KV buffers stayed resident in VRAM vs spilled to system RAM, so the
-    /// partial split is visible. All-resident (nothing spilled) and all-spilled (slice-1 whole-host)
+    /// partial split is visible. All-resident (nothing spilled) and all-spilled (whole-host)
     /// are both reported. Nothing printed with the flag off or when no KV was allocated.
     fn kv_overflow_report(&self) {
         if !self.spill_armed() {

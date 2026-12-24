@@ -1,4 +1,4 @@
-//! The staging ring and the copies that go through it, with its price in the budget.
+//! The weight-upload staging ring, and the copy into a mapping.
 
 use super::*;
 
@@ -235,11 +235,7 @@ pub unsafe fn copy_to_mapped(src: &[u8], dst: *mut u8, par_min: usize, chunk: us
 
 /// A ring of REUSED, fixed-size staging buffers — the weight-upload path on every device.
 ///
-/// The old path allocated a fresh DEDICATED staging buffer as large as each tensor, memcpy'd into
-/// it, submitted a copy, then `vkQueueWaitIdle`'d and freed it — per tensor. That serialized the
-/// host memcpy against the DMA and paid an allocate/submit/stall/free cycle 443 times.
-///
-/// Here the ring is allocated ONCE per load. Big tensors are chunked across slots, and each slot
+/// The ring is allocated ONCE per load. Big tensors are chunked across slots, and each slot
 /// carries its own command buffer + fence, so while slot N's DMA is in flight the host is already
 /// memcpy'ing into slot N+1 — the copy engine and the CPU overlap instead of taking turns. A slot
 /// is only waited on when it is reused (its fence), never after every tensor. That overlap is the

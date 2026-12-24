@@ -929,8 +929,7 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
         // SAFETY: a test's own buffer on its live device, made from a local create info, never
         // bound or submitted.
         let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
-        // SAFETY: a test's own buffer on its live device, made from a local create info, never
-        // bound or submitted.
+        // SAFETY: a query on the buffer just made, on its live device.
         let req = unsafe { s.device.get_buffer_memory_requirements(buffer) };
         // SAFETY: `alloc_vram_mapped` failed, so the test's buffer is bound to nothing that lives.
         be.alloc_vram_mapped(buffer, size, &req, ty, crate::MappedUse::Spill, true, false)

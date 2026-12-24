@@ -174,8 +174,6 @@ impl VulkanBackend {
                     .to_string(),
             ));
         }
-        // SAFETY: `alloc_vram_mapped` failed, so `buffer` is bound to nothing that lives and held
-        // by nothing else.
         // MappedUse::Spill (NOT charged to device_used), device_address=true,
         // budget_check=false (this is system RAM). On Err, `alloc_vram_mapped` leaves the buffer
         // to us.
@@ -188,6 +186,8 @@ impl VulkanBackend {
             true,
             false,
         )
+        // SAFETY: `alloc_vram_mapped` failed, so `buffer` is bound to nothing that lives and held
+        // by nothing else.
         .inspect_err(|_| unsafe { self.shared.device.destroy_buffer(buffer, None) })
     }
 

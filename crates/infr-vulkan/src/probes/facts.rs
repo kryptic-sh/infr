@@ -146,8 +146,8 @@ pub fn probe_coopmat2(
         count as usize
     ];
     if count > 0
-        // SAFETY: `list` holds `count` entries, each with its `sType` set, and the command writes at
-        // most `count` of them.
+        // SAFETY: `list` holds `count` entries, each with its `sType` set, and the command writes
+        // at most `count` of them.
         && unsafe { get_dims(physical_device, &mut count, list.as_mut_ptr()) }
             != vk::Result::SUCCESS
     {
@@ -174,9 +174,9 @@ pub fn probe_coopmat2(
 }
 
 // ── VK_NV_cooperative_vector property list (ash 0.38 has no bindings for this extension) ────────
-// Field order, types and `sType` transcribed from `vulkan_core.h` (`VkCooperativeVectorPropertiesNV`,
-// `PFN_vkGetPhysicalDeviceCooperativeVectorPropertiesNV`). `#[repr(C)]` and field ORDER are the
-// driver ABI — do not reorder.
+// Field order, types and `sType` transcribed from `vulkan_core.h`
+// (`VkCooperativeVectorPropertiesNV`, `PFN_vkGetPhysicalDeviceCooperativeVectorPropertiesNV`).
+// `#[repr(C)]` and field ORDER are the driver ABI — do not reorder.
 
 const ST_COOPERATIVE_VECTOR_PROPERTIES_NV: i32 = 1_000_491_002;
 
@@ -246,8 +246,8 @@ pub fn probe_coopvec_combos(
     };
     let mut list = vec![blank; count as usize];
     if count > 0
-        // SAFETY: `list` holds `count` entries, each with its `sType` set, and the command writes at
-        // most `count` of them.
+        // SAFETY: `list` holds `count` entries, each with its `sType` set, and the command writes
+        // at most `count` of them.
         && unsafe { get_props(physical_device, &mut count, list.as_mut_ptr()) }
             != vk::Result::SUCCESS
     {

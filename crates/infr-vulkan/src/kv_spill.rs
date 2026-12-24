@@ -8,7 +8,7 @@ use super::*;
 /// by attention over PCIe via its device address (the KV read seam is 100% `bufferDeviceAddress`,
 /// so off-device bytes need no shader change). So a context whose KV overflows VRAM by a modest
 /// amount keeps most layers resident and pays PCIe only on the spilled tail; a context that
-/// overflows entirely spills entirely (slice-1 whole-host as the limiting case).
+/// overflows entirely spills entirely (whole-host as the limiting case).
 /// `INFR_KV_OVERFLOW=1` (config `kv.overflow`). Default ON (off = VRAM-only: `INFR_KV_OVERFLOW=0`
 /// or any other off word of [`infr_core::budget::parse_switch`]); a cache that fits VRAM is placed
 /// exactly as without it, and the flag spills only where [`kv_spill_armed`] allows. See
@@ -70,19 +70,16 @@ pub const KV_SPILL: SpillNouns<'static> = SpillNouns {
 
 /// Diagnostic cap (in MiB) on CUMULATIVE KV bytes the VRAM-first spill will place in device-local
 /// VRAM before spilling the rest to host: `INFR_KV_OVERFLOW_VRAM_MIB`. Unset ⇒ no cap (spill only
-/// when VRAM is genuinely full). `0` ⇒ nothing resident (whole-host, the slice-1 case). Its ONLY
+/// when VRAM is genuinely full). `0` ⇒ nothing resident (whole-host). Its ONLY
 /// purpose is to make the partial-spill mix and the whole-host case reproducible on models that
 /// would otherwise fit entirely — for tests and apples-to-apples benchmarking. Gates KV placement
 /// alone, never the real VRAM guard. Ignored when `INFR_KV_OVERFLOW` is off.
 ///
 /// Carried on the `Config` in MiB (`kv.overflow_vram_mib`); the byte conversion is this accessor's.
 ///
-/// KEEP (reviewed 2026-08-01; that report was folded into docs/backlog.md and deleted, so the
-/// reasoning lives here rather than behind a citation). One read site, and a YAGNI sweep flagged it
-/// as measurement scaffolding. It stays for the same reason as `debug.poison_uninit`: it costs
-/// nothing when unset, and it is what makes a partial-spill placement reproducible on hardware
-/// where the model would otherwise fit — i.e. what lets a placement bug be re-created on a machine
-/// that is not the one that hit it. The feature it serves is opt-in either way.
+/// It costs nothing when unset, and it is what makes a partial-spill placement reproducible on
+/// hardware where the model would otherwise fit, so a placement bug can be re-created on a machine
+/// that is not the one that hit it.
 pub fn kv_overflow_vram_cap(cfg: &infr_core::config::Config) -> Option<u64> {
     infr_core::budget::mib_bytes(cfg.kv.overflow_vram_mib)
 }

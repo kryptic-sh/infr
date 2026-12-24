@@ -1,5 +1,5 @@
-//! What a device is asked or measured: the extension property lists, the KV allocation cost and
-//! the kernel self-tests run at init.
+//! What is measured of a device as a backend is built: the kernel self-tests, the unified-memory
+//! overflow type and the memory counts it reports.
 
 use super::*;
 

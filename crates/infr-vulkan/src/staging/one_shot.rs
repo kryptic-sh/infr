@@ -126,8 +126,8 @@ impl VulkanBackend {
         self.shared.precision.forget(d.precision_key());
         // BOTH sides, unlike `upload`/`download` which each have only one device buffer to police.
         // An oversize range here is a `vkCmdCopyBuffer` region that runs off the end of the source
-        // and/or the destination — a VUID violation the driver is free to turn into a GPU fault or a
-        // silent clobber of whatever sub-tensor happens to sit next in the arena block.
+        // and/or the destination — a VUID violation the driver is free to turn into a GPU fault or
+        // a silent clobber of whatever sub-tensor happens to sit next in the arena block.
         for &(src_off, dst_off, bytes) in ranges {
             check_extent(
                 "copy_buffer",

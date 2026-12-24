@@ -44,7 +44,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same BDA pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -62,7 +62,7 @@ layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q2_0/
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, wb_rb() chokepoint).
+// unused, rw()/rw2() chokepoint).
 layout(binding = 3) readonly buffer LUT { uint lut[]; };
 layout(binding = 4) readonly buffer CNT { uint counts[]; };
 layout(binding = 5) readonly buffer OFF { uint offsets[]; };
@@ -86,16 +86,17 @@ shared float Bdl[BN];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; rw()/rw2() read words through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-#define NW(i) arena_word(i)
+uint rw(uint wi) { return arena_word(wi); }
+uvec2 rw2(uint wi) { return arena_word2(wi); }
 #else
-#define NW(i) nw[i]
+uint rw(uint wi) { return nw[wi]; }
+uvec2 rw2(uint wi) { return uvec2(nw[wi], nw[wi + 1u]); }
 #endif
-#include "wb_rb.glsl"
-#include "wb_ru16.glsl"
 #include "wb_f16.glsl"
+#include "wb_unpack_q2.glsl"
 
 void main() {
 #ifdef STREAMED
@@ -151,27 +152,35 @@ void main() {
             uint p = idx % WPB;
             As[r * SP + p] = qa[(wgRow + r) * kw + blk * WPB + p];
         }
-        // per-col scale for this 32-block (one f16 d per Q2_0_QK-element block)
+        // stage per-col scale (one f16 d per Q2_0_QK-element block) and weights (8 code bytes =
+        // WPB packed int8 words, 2-bit extract centered by -1 into {-1,0,+1,+2}). Q2_0_BPB is
+        // 18 or 34 (2-byte aligned): when (bd & 2u) == 0u the 8 code bytes start 2 bytes off a
+        // word boundary so we funnel rw2(qbase) + rw(qbase + 2u) (never rw4, which could read
+        // past the last block); otherwise qbase is word-aligned and rw2(qbase) suffices.
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / Q2_0_QK) * Q2_0_BPB;
-            Bdl[cc] = wb_f16tof32(wb_ru16(bd));
-        }
-        // stage weights: BN cols × WPB words — 2-bit extract, center by -1 into signed int8
-        // ({-1,0,+1,+2}; same centering the host dequant applies). One code byte serves 4
-        // elements: element p*4+b sits at qs byte (gelem%Q2_0_QK)/4 + p, shift b*2.
-        for (uint idx = li; idx < BN * WPB; idx += THREADS) {
-            uint cc = idx / WPB;
-            uint p = idx % WPB;
-            uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / Q2_0_QK) * Q2_0_BPB;
-            uint src = wb_rb(bd + 2u + ((gelem % Q2_0_QK) >> 2u) + p);
-            uint packed = 0u;
-            [[unroll]] for (uint b = 0u; b < 4u; b++) {
-                uint val = (src >> (b * 2u)) & 3u;
-                packed |= (uint(int(val) - 1) & 0xFFu) << (b * 8u);
+            Bdl[cc] = wb_f16tof32(rw(bd >> 2u) >> ((bd & 2u) * 8u));
+            uint qbase = (bd + 2u + ((gelem % Q2_0_QK) >> 2u)) >> 2u;
+            uvec2 q01 = rw2(qbase);
+            uint w0, w1;
+            if ((bd & 2u) == 0u) {
+                uint q2 = rw(qbase + 2u);
+                w0 = (q01.x >> 16u) | (q01.y << 16u);
+                w1 = (q01.y >> 16u) | (q2 << 16u);
+            } else {
+                w0 = q01.x;
+                w1 = q01.y;
             }
-            Bs[cc * SP + p] = packed;
+            uint o = cc * SP;
+            Bs[o]      = wb_unpack_q2(w0 & 0xFFu);
+            Bs[o + 1u] = wb_unpack_q2((w0 >> 8u) & 0xFFu);
+            Bs[o + 2u] = wb_unpack_q2((w0 >> 16u) & 0xFFu);
+            Bs[o + 3u] = wb_unpack_q2(w0 >> 24u);
+            Bs[o + 4u] = wb_unpack_q2(w1 & 0xFFu);
+            Bs[o + 5u] = wb_unpack_q2((w1 >> 8u) & 0xFFu);
+            Bs[o + 6u] = wb_unpack_q2((w1 >> 16u) & 0xFFu);
+            Bs[o + 7u] = wb_unpack_q2(w1 >> 24u);
         }
         barrier();
 

@@ -47,7 +47,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same BDA pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -68,7 +68,7 @@ layout(binding = 3) readonly buffer WB { uint nw[]; };          // stacked Q4_K 
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, wb_rb() chokepoint).
+// unused, w4() chokepoint).
 layout(binding = 4) readonly buffer LUT { uint lut[]; };
 layout(binding = 5) readonly buffer CNT { uint counts[]; };
 layout(binding = 6) readonly buffer OFF { uint offsets[]; };
@@ -109,25 +109,18 @@ shared float Bmm[BN];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; w4() reads four words through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-#define NW(i) arena_word(i)
-#else
-#define NW(i) nw[i]
-#endif
-#include "wb_rb.glsl"
-#include "wb_ru16.glsl"
-#include "wb_f16.glsl"
 // Four consecutive weight words starting at word `wi` (one 128-bit load where the path allows it).
-#if defined(PAGED) || defined(STREAMED)
 uvec4 w4(uint wi) { return arena_word4(wi); }
 #else
+// Four consecutive weight words starting at word `wi` (one 128-bit load where the path allows it).
 uvec4 w4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
+#include "wb_f16.glsl"
 // wb_k4() over a Q4_K block's 12 scale bytes already in registers (header words 1..3).
 #include "wb_k4r.glsl"
-#include "wb_k4.glsl"
 
 void main() {
 #ifdef STREAMED

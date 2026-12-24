@@ -259,7 +259,11 @@ pub struct Param {
     pub rule: &'static str,
     /// The generic default on a device.
     pub default: fn(&DeviceFacts, Qual) -> Value,
-    /// Read it back out of the typed set (the report and the round-trip test use this).
+    /// Read it back out of the typed set.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the tuning tests read a parameter back")
+    )]
     pub get: fn(&Tuning, Qual) -> Value,
     /// Write it into the typed set. Never called for a [`Kind::Fixed`] parameter.
     pub set: fn(&mut Tuning, Qual, &Value),

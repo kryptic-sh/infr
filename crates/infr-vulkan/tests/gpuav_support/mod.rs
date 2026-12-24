@@ -16,6 +16,10 @@ pub fn log_path(name: &str) -> PathBuf {
 }
 
 /// Enable the layer with GPU-AV for every instance this process creates; returns the log path.
+#[allow(
+    dead_code,
+    reason = "the integration tests call it; the crate's own tests only check a log"
+)]
 pub fn enable(name: &str) -> PathBuf {
     let log = log_path(name);
     std::env::set_var("VK_LOADER_LAYERS_ENABLE", "VK_LAYER_KHRONOS_validation");

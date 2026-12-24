@@ -131,7 +131,7 @@ impl Queue {
 /// queue before it drops any of it.
 pub struct QueueHold<'a> {
     queue: &'a Queue,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "held only to keep the queue locked")]
     guard: MutexGuard<'a, vk::Queue>,
 }
 

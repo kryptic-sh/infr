@@ -54,16 +54,13 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 defines.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
             );
             let mut out = vec![(family, base.clone())];
-            // Packed-metadata Q4_K twin of the OUTS4 int8 decode/verify layout (`-DQ4K_PACKED_META`):
+            // Packed-metadata Q4_K / Q5_K twin of every `native_mmv_mrow` layout (`-DQ4K_PACKED_META`):
             // one aligned 16-byte header load per sub-block instead of the byte/half loads of d,
             // dmin and the twelve packed scale bytes. Same dots, same lane layout — the scalar build
-            // stays beside it for an exact A/B. The fused-quant builds get no twin, so
-            // `mmv_mrow.q4k_packed_meta` does not reach them.
+            // stays beside it for an exact A/B across two-output, four-output, `_m16`, and
+            // `FUSE_QUANT` builds alike.
             let f = &base.2;
-            if base.0 == "native_mmv_mrow"
-                && f.iter().any(|d| d == "-DFMT_Q4K")
-                && f.iter().any(|d| d == "-DOUTS4")
-                && !f.iter().any(|d| d == "-DFUSE_QUANT")
+            if base.0 == "native_mmv_mrow" && f.iter().any(|d| d == "-DFMT_Q4K" || d == "-DFMT_Q5K")
             {
                 let mut meta = base.2.clone();
                 meta.push("-DQ4K_PACKED_META".to_string());

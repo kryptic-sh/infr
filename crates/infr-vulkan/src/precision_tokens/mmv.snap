@@ -373,6 +373,30 @@ native_mmv_mrow_q8_0_o4_m4_res
   5 qual precise
   2 type float16_t
 
+native_mmv_mrow_q4k_m16_packed_meta
+native_mmv_mrow_q4k_m4_packed_meta
+native_mmv_mrow_q4k_m4_res_packed_meta
+native_mmv_mrow_q4k_o4_m4_packed_meta
+native_mmv_mrow_q4k_o4_m4_res_packed_meta
+native_mmv_mrow_q4k_o4_packed_meta
+native_mmv_mrow_q4k_packed_meta
+native_mmv_mrow_q5k_m16_packed_meta
+native_mmv_mrow_q5k_m4_packed_meta
+native_mmv_mrow_q5k_m4_res_packed_meta
+native_mmv_mrow_q5k_o4_m4_packed_meta
+native_mmv_mrow_q5k_o4_m4_res_packed_meta
+native_mmv_mrow_q5k_o4_packed_meta
+native_mmv_mrow_q5k_packed_meta
+  1 call exact_div
+  2 call unpackHalf2x16
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const MAX_SG=8u
+  5 qual precise
+  2 type float16_t
+
 native_mmv_mrow_q4k_m4_fuseq
 native_mmv_mrow_q4k_m4_res_fuseq
 native_mmv_mrow_q4k_o4_m4_fuseq
@@ -390,18 +414,18 @@ native_mmv_mrow_q6k_o4_m4_res_fuseq
   1 const MAX_SG=8u
   6 qual precise
 
-native_mmv_mrow_q4k_o4_m4_packed_meta
-native_mmv_mrow_q4k_o4_m4_res_packed_meta
-native_mmv_mrow_q4k_o4_packed_meta
-  1 call exact_div
+native_mmv_mrow_q4k_m4_fuseq_packed_meta
+native_mmv_mrow_q4k_m4_res_fuseq_packed_meta
+native_mmv_mrow_q4k_o4_m4_fuseq_packed_meta
+native_mmv_mrow_q4k_o4_m4_res_fuseq_packed_meta
+  3 call exact_div
   2 call unpackHalf2x16
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
   1 const MAX_SG=8u
-  5 qual precise
-  2 type float16_t
+  6 qual precise
 
 native_mmv_pq2_warp_k16_nr1
 native_mmv_pq2_warp_k16_nr1_res

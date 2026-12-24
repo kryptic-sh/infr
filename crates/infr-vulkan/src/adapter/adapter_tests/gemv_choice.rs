@@ -832,15 +832,16 @@ fn integrated_mmv_selection_finds_every_build() {
     );
 }
 
-/// `mmv_mrow.q4k_packed_meta` swaps in the packed-metadata twin exactly where one is built: a
-/// Q4_K four-output build without the fused residual at the plain row cap, or at `m4` with or
-/// without it. Everywhere else — the parameter off, another dtype, the two-output layout, rows
-/// past 8, an OUTS4 residual without `m4` — the selection is the one the parameter-off lookup
-/// makes.
+/// `mmv_mrow.q4k_packed_meta` swaps in the packed-metadata twin for every Q4_K and Q5_K
+/// `native_mmv_mrow` build: both output layouts, both row caps, fused residual, `_m16`, and
+/// `FUSE_QUANT`. Everywhere else — the parameter off, another dtype, or a residual build that
+/// does not exist — the selection is the one the parameter-off lookup makes.
 #[test]
 fn mmv_q4k_meta_selects_the_packed_twin() {
-    use crate::recorder::{MmvO4, mmv_mrow_variant};
+    use crate::recorder::{MmvO4, mmv_mrow_fuseq_variant, mmv_mrow_variant};
     let mut packed = std::collections::BTreeSet::new();
+    let mut packed_m16 = std::collections::BTreeSet::new();
+    let mut packed_fuseq = std::collections::BTreeSet::new();
     let mut fell_back = 0;
     for integrated in [false, true] {
         for &dt in &POLICY_DTYPES {
@@ -862,29 +863,31 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
                             };
                             let (scalar, on) = (pick(false), pick(true));
                             let row_m4 = m4 && rows <= 4;
-                            let has_twin = dt == DType::Q4K
-                                && rows <= 8
-                                && matches!(scalar, Some((_, 4)))
-                                && (row_m4 || !res);
+                            let is_k45 = matches!(dt, DType::Q4K | DType::Q5K);
+                            let has_twin = is_k45 && scalar.is_some();
                             let at = format!(
                                 "{dt:?} integrated={integrated} m4={m4} res={res} \
                                  in_f={in_f} rows={rows}"
                             );
                             if has_twin {
-                                let (s, _) = scalar.unwrap();
+                                let (s, outs) = scalar.unwrap();
                                 let want = format!("{s}_packed_meta");
                                 assert_eq!(
-                                    on.map(|(n, outs)| (n.to_string(), outs)),
-                                    Some((want, 4)),
+                                    on.map(|(n, o)| (n.to_string(), o)),
+                                    Some((want, outs)),
                                     "{at}: the parameter did not select the packed twin"
                                 );
-                                packed.insert((row_m4, res));
+                                if rows > 8 {
+                                    packed_m16.insert(format!("{dt:?}"));
+                                } else {
+                                    packed.insert((format!("{dt:?}"), outs, row_m4, res));
+                                }
                             } else {
                                 assert_eq!(
                                     on, scalar,
                                     "{at}: the parameter changed a build with no twin"
                                 );
-                                if dt == DType::Q4K {
+                                if is_k45 {
                                     fell_back += 1;
                                 }
                             }
@@ -895,17 +898,53 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
                                 );
                             }
                         }
+                        // FUSE_QUANT builds (Q4_K has packed twins, Q6_K does not).
+                        let vk = infr_core::config::VulkanCfg::default();
+                        let pick_fq = |meta| {
+                            let o4 = MmvO4 {
+                                q4k_packed_meta: meta,
+                                ..o4_of(integrated)
+                            };
+                            mmv_mrow_fuseq_variant(&vk, dt, in_f, res, o4)
+                                .map(|(n, _, outs)| (n, outs))
+                        };
+                        let (fq_scalar, fq_on) = (pick_fq(false), pick_fq(true));
+                        if dt == DType::Q4K {
+                            let (s, outs) = fq_scalar.unwrap();
+                            let want = format!("{s}_packed_meta");
+                            assert_eq!(
+                                fq_on.map(|(n, o)| (n.to_string(), o)),
+                                Some((want, outs)),
+                                "{dt:?} fuseq integrated={integrated} res={res} in_f={in_f}"
+                            );
+                            packed_fuseq.insert((outs, res));
+                        } else {
+                            assert_eq!(fq_on, fq_scalar);
+                        }
                     }
                 }
             }
         }
     }
     assert_eq!(
-        packed.into_iter().collect::<Vec<_>>(),
-        [(false, false), (true, false), (true, true)],
-        "the packed twin was not selected for every (m4, res) build it has"
+        packed.len(),
+        12,
+        "expected all 12 (dtype, outs, m4, res) Q4_K/Q5_K packed twins, got {packed:?}"
     );
-    assert!(fell_back > 0, "no Q4_K lookup without a twin was checked");
+    assert_eq!(
+        packed_m16.into_iter().collect::<Vec<_>>(),
+        ["Q4K", "Q5K"],
+        "expected Q4_K and Q5_K _m16 packed twins"
+    );
+    assert_eq!(
+        packed_fuseq.into_iter().collect::<Vec<_>>(),
+        [(2, false), (2, true), (4, false), (4, true)],
+        "expected all 4 Q4_K FUSE_QUANT packed twins"
+    );
+    assert!(
+        fell_back > 0,
+        "no Q4_K/Q5_K lookup without a build was checked"
+    );
 }
 
 /// Who gets the packed-metadata build: on by default across every device class (even with

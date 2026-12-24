@@ -1164,7 +1164,7 @@ fn name_segment_finds_res_before_a_variant_suffix() {
     let names = |res: bool| {
         [
             crate::kernels::native_mmv_mrow_variant_spv(DType::Q4K, true, true, res),
-            crate::kernels::native_mmv_mrow_q4k_meta_spv(true, res),
+            crate::kernels::native_mmv_mrow_packed_meta_spv(DType::Q4K, true, true, res),
             crate::kernels::native_mmv_mrow_variant_fuseq_spv(DType::Q4K, true, true, res),
             crate::kernels::native_mmv_mw_spv(DType::Q4K, res, 4, true),
         ]

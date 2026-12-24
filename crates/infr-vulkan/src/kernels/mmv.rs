@@ -198,13 +198,20 @@ pub fn native_mmv_mrow_variant_spv(
     }
 }
 
-/// Packed-metadata twin of the Q4_K four-outputs builds: one aligned 16-byte header load per
-/// sub-block instead of the byte/half loads of `d`, `dmin` and the twelve packed scale/min bytes.
-/// `(m4, res)` selects the same row caps as [`native_mmv_mrow_variant_spv`]; `None` where that
-/// matrix has no such build (an OUTS4 residual without the narrow specialization). Dots, lane
-/// layout and reduction tree are unchanged, so the output is bit-identical.
+/// Packed-metadata twin of the Q4_K / Q5_K `native_mmv_mrow` builds: one aligned 16-byte header
+/// load per sub-block instead of the byte/half loads of `d`, `dmin` and the twelve packed
+/// scale/min bytes. `(dtype, o4, m4, res)` selects the same layout matrix as
+/// [`native_mmv_mrow_variant_spv`]; `None` for other formats or where that matrix has no such
+/// build (a residual without the narrow `m4` specialization). Dots, lane layout and reduction
+/// tree are unchanged, so the output is bit-identical.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn native_mmv_mrow_q4k_meta_spv(m4: bool, res: bool) -> Option<(&'static str, &'static [u32])> {
+pub fn native_mmv_mrow_packed_meta_spv(
+    dtype: infr_core::DType,
+    o4: bool,
+    m4: bool,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{
             static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -216,11 +223,20 @@ pub fn native_mmv_mrow_q4k_meta_spv(m4: bool, res: bool) -> Option<(&'static str
             Some(($name, s))
         }};
     }
-    match (m4, res) {
-        (false, false) => v!("native_mmv_mrow_q4k_o4_packed_meta"),
-        (true, false) => v!("native_mmv_mrow_q4k_o4_m4_packed_meta"),
-        (true, true) => v!("native_mmv_mrow_q4k_o4_m4_res_packed_meta"),
-        (false, true) => None,
+    match (dtype, o4, m4, res) {
+        (Q4K, false, false, false) => v!("native_mmv_mrow_q4k_packed_meta"),
+        (Q4K, false, true, false) => v!("native_mmv_mrow_q4k_m4_packed_meta"),
+        (Q4K, true, false, false) => v!("native_mmv_mrow_q4k_o4_packed_meta"),
+        (Q4K, true, true, false) => v!("native_mmv_mrow_q4k_o4_m4_packed_meta"),
+        (Q4K, false, true, true) => v!("native_mmv_mrow_q4k_m4_res_packed_meta"),
+        (Q4K, true, true, true) => v!("native_mmv_mrow_q4k_o4_m4_res_packed_meta"),
+        (Q5K, false, false, false) => v!("native_mmv_mrow_q5k_packed_meta"),
+        (Q5K, false, true, false) => v!("native_mmv_mrow_q5k_m4_packed_meta"),
+        (Q5K, true, false, false) => v!("native_mmv_mrow_q5k_o4_packed_meta"),
+        (Q5K, true, true, false) => v!("native_mmv_mrow_q5k_o4_m4_packed_meta"),
+        (Q5K, false, true, true) => v!("native_mmv_mrow_q5k_m4_res_packed_meta"),
+        (Q5K, true, true, true) => v!("native_mmv_mrow_q5k_o4_m4_res_packed_meta"),
+        _ => None,
     }
 }
 
@@ -254,6 +270,59 @@ pub fn native_mmv_mrow_variant_fuseq_spv(
         (Q6K, true, false) => v!("native_mmv_mrow_q6k_o4_m4_fuseq"),
         (Q6K, false, true) => v!("native_mmv_mrow_q6k_m4_res_fuseq"),
         (Q6K, true, true) => v!("native_mmv_mrow_q6k_o4_m4_res_fuseq"),
+        _ => None,
+    }
+}
+
+/// Packed-metadata twin of [`native_mmv_mrow_variant_fuseq_spv`] for Q4_K.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mmv_mrow_variant_fuseq_packed_meta_spv(
+    dtype: infr_core::DType,
+    o4: bool,
+    _m4: bool,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, o4, res) {
+        (Q4K, false, false) => v!("native_mmv_mrow_q4k_m4_fuseq_packed_meta"),
+        (Q4K, true, false) => v!("native_mmv_mrow_q4k_o4_m4_fuseq_packed_meta"),
+        (Q4K, false, true) => v!("native_mmv_mrow_q4k_m4_res_fuseq_packed_meta"),
+        (Q4K, true, true) => v!("native_mmv_mrow_q4k_o4_m4_res_fuseq_packed_meta"),
+        _ => None,
+    }
+}
+
+/// Packed-metadata twin of [`native_mmv_mrow_m16_spv`] for Q4_K and Q5_K.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mmv_mrow_m16_packed_meta_spv(
+    dtype: infr_core::DType,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match dtype {
+        Q4K => v!("native_mmv_mrow_q4k_m16_packed_meta"),
+        Q5K => v!("native_mmv_mrow_q5k_m16_packed_meta"),
         _ => None,
     }
 }

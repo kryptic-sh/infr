@@ -212,20 +212,23 @@ pub fn mmv_mrow_variant(
         if res {
             return None;
         }
+        if o4.q4k_packed_meta
+            && let Some((n, s)) = crate::kernels::native_mmv_mrow_m16_packed_meta_spv(dtype)
+        {
+            return Some((n, s, 2));
+        }
         return crate::kernels::native_mmv_mrow_m16_spv(dtype).map(|(n, s)| (n, s, 2));
     }
     let packed_meta = o4.q4k_packed_meta;
     let o4 = mmv_o4(vk, in_f, o4);
     let m4 = rows <= MMV_MROW_M4_ROWS && vk.mmv_m4;
-    // Q4_K's OUTS4 builds have a packed-metadata twin: same dots, same lanes, one 16-byte header
+    // Q4_K and Q5_K builds have a packed-metadata twin: same dots, same lanes, one 16-byte header
     // load instead of the six or eight byte reads of `d`, `dmin` and the sub-block's scale bytes.
     // `mmv_mrow.q4k_packed_meta` A/Bs the pair.
-    if o4
-        && dtype == infr_core::DType::Q4K
-        && packed_meta
-        && let Some((n, s)) = crate::kernels::native_mmv_mrow_q4k_meta_spv(m4, res)
+    if packed_meta
+        && let Some((n, s)) = crate::kernels::native_mmv_mrow_packed_meta_spv(dtype, o4, m4, res)
     {
-        return Some((n, s, 4));
+        return Some((n, s, if o4 { 4 } else { 2 }));
     }
     crate::kernels::native_mmv_mrow_variant_spv(dtype, o4, m4, res)
         .map(|(n, s)| (n, s, if o4 { 4 } else { 2 }))
@@ -269,7 +272,14 @@ pub fn mmv_mrow_fuseq_variant(
     res: bool,
     o4: MmvO4,
 ) -> Option<(&'static str, &'static [u32], u32)> {
+    let packed_meta = o4.q4k_packed_meta;
     let o4 = mmv_o4(vk, in_f, o4);
+    if packed_meta
+        && let Some((n, s)) =
+            crate::kernels::native_mmv_mrow_variant_fuseq_packed_meta_spv(dtype, o4, true, res)
+    {
+        return Some((n, s, if o4 { 4 } else { 2 }));
+    }
     crate::kernels::native_mmv_mrow_variant_fuseq_spv(dtype, o4, true, res)
         .map(|(n, s)| (n, s, if o4 { 4 } else { 2 }))
 }

@@ -248,7 +248,7 @@ pub(super) fn int8_order_classes() -> [(&'static str, Int8Case, &'static [usize]
                 MMV_N,
                 false,
                 MMV_TUNE,
-                "native_mmv_mrow_q4k_m4",
+                "native_mmv_mrow_q4k_m4_packed_meta",
             ),
             &[LONG_K, 6144],
         ),

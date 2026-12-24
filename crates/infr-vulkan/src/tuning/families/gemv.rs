@@ -600,7 +600,7 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "the Q4_K four-outputs builds read each super-block header with one 16-byte load \
+        doc: "the Q4_K and Q5_K multi-row builds read each super-block header with one 16-byte load \
               (the output is bit-identical)",
         rule: "true (bit-identical cross-tier win across AMD RDNA2 iGPU under AMD_PROPRIETARY and \
                MESA_RADV, integrated Intel Xe1 under Mesa ANV, and NVIDIA MX550; flat on discrete \

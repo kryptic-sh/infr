@@ -285,12 +285,15 @@ impl Blocks {
     }
 
     /// The spans of `m` tokens, in order.
-    pub(crate) fn spans(&self, m: usize) -> impl Iterator<Item = Range<usize>> {
+    pub(crate) fn spans(&self, m: usize) -> impl Iterator<Item = Range<usize>> + use<> {
         ranges(0..m, self.span)
     }
 
     /// The token blocks of `span`, in order.
-    pub(crate) fn token_blocks(&self, span: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    pub(crate) fn token_blocks(
+        &self,
+        span: Range<usize>,
+    ) -> impl Iterator<Item = Range<usize>> + use<> {
         ranges(span, self.tokens)
     }
 }

@@ -227,7 +227,7 @@ fn moe_prefill_is_bit_identical_under_every_blocking() {
     let ran_routes = |be: &CpuBackend| -> std::collections::BTreeSet<String> {
         let map = be.moe_blocked_routes.lock().unwrap();
         map.iter()
-            .filter(|(_, &n)| n > 0)
+            .filter(|&(_, &n)| n > 0)
             .map(|(r, _)| format!("{r:?}"))
             .collect()
     };

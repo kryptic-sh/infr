@@ -42,7 +42,7 @@ impl Emulation {
             let whole: Vec<(EntryKey, &OpEntry)> = p
                 .ops
                 .iter()
-                .filter(|(&(g, i), _)| !e.by_forward.contains_key(&(phase, g, i)))
+                .filter(|&(&(g, i), _)| !e.by_forward.contains_key(&(phase, g, i)))
                 .map(|(&(g, i), op)| ((phase, g, i, None), op))
                 .collect();
             let forwards = p

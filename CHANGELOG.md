@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   error.
 - **`infr_chat::render_chat_jinja` and `infr_chat::render_chat_user` return
   `Result<String, TemplateError>`** where they returned `Option<String>`.
+- **`infr_vulkan::VulkanBackend::tp_free_cmds` is an `unsafe fn`.** Nothing can
+  check that its command buffers are this backend's and no longer pending.
 - **`infr_plat::signal::install_handlers` is an `unsafe fn`.** The latch it
   takes runs in signal context and must be async-signal-safe, which the type
   cannot say.

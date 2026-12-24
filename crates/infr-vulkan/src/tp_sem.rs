@@ -211,7 +211,9 @@ impl VulkanBackend {
             // Poison BEFORE freeing so `tp_free_cmds` leaks `cmd` on `ERROR_DEVICE_LOST` and
             // frees it on an ordinary submit error.
             let err = self.shared.submit_failed(e, "tp_submit_copy_signal");
-            self.tp_free_cmds(&[cmd]);
+            // SAFETY: `cmd` is this backend's and the failed submit queued nothing; a lost
+            // device has poisoned the backend.
+            unsafe { self.tp_free_cmds(&[cmd]) };
             return Err(err);
         }
         Ok(cmd)
@@ -252,7 +254,9 @@ impl VulkanBackend {
                 .queue_submit(self.shared.queue, &[submit], vk::Fence::null())
         } {
             let err = self.shared.submit_failed(e, "tp_submit_copies_wait");
-            self.tp_free_cmds(&[cmd]);
+            // SAFETY: `cmd` is this backend's and the failed submit queued nothing; a lost
+            // device has poisoned the backend.
+            unsafe { self.tp_free_cmds(&[cmd]) };
             return Err(err);
         }
         Ok(cmd)
@@ -298,12 +302,15 @@ impl VulkanBackend {
         };
         if let Err(e) = r {
             let err = self.shared.submit_failed(e, what);
-            self.tp_free_cmds(&[cmd]);
+            // SAFETY: `cmd` is this backend's and the failed submit queued nothing; a lost
+            // device has poisoned the backend.
+            unsafe { self.tp_free_cmds(&[cmd]) };
             return Err(err);
         }
         // A failed wait leaves `cmd` to the GPU that may still be running it: leaked, not freed.
         self.tp_queue_wait_idle()?;
-        self.tp_free_cmds(&[cmd]);
+        // SAFETY: `cmd` is this backend's, freed only here, and the queue was just waited idle.
+        unsafe { self.tp_free_cmds(&[cmd]) };
         Ok(())
     }
 
@@ -426,7 +433,8 @@ impl VulkanBackend {
             Ok(())
         };
         if let Err(e) = record() {
-            self.tp_free_cmds(&[cmd]);
+            // SAFETY: `cmd` was allocated above and never submitted.
+            unsafe { self.tp_free_cmds(&[cmd]) };
             return Err(e);
         }
         Ok(cmd)
@@ -442,8 +450,13 @@ impl VulkanBackend {
 
     /// Free command buffers returned by the semaphore-submit primitives (call only after their work
     /// has completed — i.e. after [`tp_queue_wait_idle`](Self::tp_queue_wait_idle)). A backend
-    /// whose wait failed leaks them instead: the GPU may still be running them.
-    pub fn tp_free_cmds(&self, cmds: &[vk::CommandBuffer]) {
+    /// whose failed wait poisoned it leaks them instead: the GPU may still be running them.
+    ///
+    /// # Safety
+    ///
+    /// Each of `cmds` was allocated by this backend and not freed yet, and unless the backend is
+    /// poisoned none of them is still pending execution.
+    pub unsafe fn tp_free_cmds(&self, cmds: &[vk::CommandBuffer]) {
         if cmds.is_empty() || self.shared.poisoned() {
             return;
         }
@@ -452,8 +465,7 @@ impl VulkanBackend {
             .cmd_pool
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: not poisoned. That the work of `cmds` has completed is the caller's contract
-        // (above); nothing checks it.
+        // SAFETY: not poisoned, and the rest is this function's contract.
         unsafe { self.shared.device.free_command_buffers(pool, cmds) };
     }
 }

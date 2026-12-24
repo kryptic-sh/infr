@@ -453,7 +453,9 @@ impl AllReduce {
         // A rank whose wait failed leaks its buffers: its queue may still be running them.
         for (r, cmd) in pub_cmds.into_iter().chain(gat_cmds) {
             if idle[r] {
-                ranks[r].tp_free_cmds(&[cmd]);
+                // SAFETY: rank `r` recorded and submitted `cmd`, frees it only here, and has
+                // waited its queue idle.
+                unsafe { ranks[r].tp_free_cmds(&[cmd]) };
             }
         }
         outcome?;

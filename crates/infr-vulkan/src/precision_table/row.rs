@@ -84,7 +84,8 @@ pub struct Row {
     pub orders: &'static [(Int8Order, &'static [&'static str])],
     /// The harness case that holds these kernels near their emulation.
     pub case: Option<&'static str>,
-    /// Why there is no case: what is missing, and the backlog entry that tracks it.
+    /// Why there is no case: what is missing, and the backlog entry that tracks it where a case is
+    /// owed.
     pub reason: Option<&'static str>,
 }
 

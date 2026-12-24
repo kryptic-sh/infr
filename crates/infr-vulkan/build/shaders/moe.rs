@@ -772,9 +772,9 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
         "native_gemm_mmq_pq2_0_xp32",
         &["-DQ2_0_QK=128u", "-DEXPERT_GRID", "-DBM_TILE=32u"],
     ),
-    // PAGED expert-grid variants (Scout's batched prefill through the GpuPager arena+LUT —
-    // see the shaders' PAGED doc): every dtype the batched-MoE gate (`mmq_ok`) covers, now
-    // that `paged_mmq_ok` mirrors it in full (`moe_mmq_drift_test` checks the mirror).
+    // PAGED expert-grid variants (Scout's batched prefill through the GpuPager arena+LUT — see the
+    // shaders' PAGED doc): every dtype the batched-MoE gate (`mmq_ok`) covers; `paged_mmq_ok`
+    // mirrors that gate in full (`moe_mmq_drift_test` checks the mirror).
     (
         "native_gemm_mmq_q2_k",
         "native_gemm_mmq_q2_k_xpg",

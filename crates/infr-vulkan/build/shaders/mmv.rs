@@ -804,9 +804,9 @@ pub(super) const MMV: &[Entry] = &[
         &["-DFMT_Q6K", "-DOUTS4"],
     ),
     // rows=1 DECODE builds (-DUSE_RES, always the narrow -DMRV tier since decode's rows is always
-    // 1): the fix for the mmv_mw/mrow reassociation gap — decode (m=1) now
-    // dispatches THIS shader, not native_mmv_mw.comp, on every vendor, for the dtypes that
-    // need decode/verify bit-identity (see the adapter's `mmv_mw_choice`).
+    // 1): decode (m=1) dispatches THIS shader, not native_mmv_mw.comp, on every vendor, for the
+    // dtypes that need decode/verify bit-identity, since the two associate their sums differently
+    // (see the adapter's `mmv_mw_choice`).
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_m4_res",

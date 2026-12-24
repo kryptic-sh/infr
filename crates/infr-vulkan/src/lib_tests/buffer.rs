@@ -479,3 +479,28 @@ fn an_overlong_memory_count_is_held_to_its_array() {
     assert_eq!(reported_types(&mp).len(), vk::MAX_MEMORY_TYPES);
     assert_eq!(reported_heaps(&mp).len(), vk::MAX_MEMORY_HEAPS);
 }
+
+/// A transfer takes only its own backend's buffers: another backend's is an error, on either side
+/// of a copy, and nothing is recorded with its handle.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_transfer_refuses_another_backends_buffer() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let Some(other) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let mine = be.alloc(16, BufferUsage::Activations).unwrap();
+    let theirs = other.alloc(16, BufferUsage::Activations).unwrap();
+    let mut bytes = [0u8; 16];
+    for err in [
+        be.upload(theirs.as_ref(), &bytes),
+        be.download(theirs.as_ref(), &mut bytes),
+        be.copy_buffer(theirs.as_ref(), mine.as_ref(), 16),
+        be.copy_buffer(mine.as_ref(), theirs.as_ref(), 16),
+    ] {
+        let err = err.unwrap_err().to_string();
+        assert!(err.contains("another backend"), "{err}");
+    }
+}

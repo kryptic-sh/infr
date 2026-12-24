@@ -497,7 +497,7 @@ impl Backend for VulkanBackend {
     fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> Result<()> {
         // Poisoned: the GPU may still be using that memory (see `gpu_wait`).
         self.shared.live()?;
-        let vk_dst = as_vk_buf(dst)?;
+        let vk_dst = as_own_vk_buf(&self.shared, dst)?;
         // Same guard as `download`/`copy_buffer`, same wording — this one is the original, the
         // helper just stops the three from drifting apart again.
         check_extent("upload", "into", src.len(), vk_dst.size)?;
@@ -561,8 +561,7 @@ impl Backend for VulkanBackend {
             };
             // SAFETY: `cmd` is recording (`one_shot`), which returns only once the copy has run, so
             // both buffers are alive for it. The region is inside both: `check_extent` above, and
-            // `staging` is `src.len()` bytes. That `dst` is a buffer of this device is the
-            // caller's; nothing checks it.
+            // `staging` is `src.len()` bytes. Both are this device's (`as_own_vk_buf`).
             unsafe {
                 shared
                     .device
@@ -592,7 +591,7 @@ impl Backend for VulkanBackend {
     fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> Result<()> {
         // Poisoned: the memory may be what dropped work never wrote (see `gpu_wait`).
         self.shared.live()?;
-        let vk_src = as_vk_buf(src)?;
+        let vk_src = as_own_vk_buf(&self.shared, src)?;
         // The mirror of `upload`'s guard, and it is the one with TEETH: the mapped fast path below
         // is a raw `copy_nonoverlapping` of `dst.len()` bytes out of the mapping, so an oversize
         // `dst` is an out-of-bounds READ — undefined behaviour that hands the caller whatever
@@ -629,8 +628,7 @@ impl Backend for VulkanBackend {
                 };
                 // SAFETY: `cmd` is recording (`one_shot`), which returns only once the copy has
                 // run. The region is inside both: `check_extent` above, and `staging` is
-                // `dst.len()` bytes. That `src` is a buffer of this device is the caller's; nothing
-                // checks it.
+                // `dst.len()` bytes. Both are this device's (`as_own_vk_buf`).
                 unsafe {
                     shared
                         .device

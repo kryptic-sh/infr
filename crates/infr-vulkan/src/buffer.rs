@@ -4,17 +4,10 @@ use super::*;
 
 /// Downcast `&dyn Buffer` → `&VkBuffer`, CHECKED.
 ///
-/// This used to be an `unsafe fn` that reinterpreted the trait object's data pointer
-/// (`b as *const dyn Buffer as *const () as *const VkBuffer`) with no type check at all, its
-/// "must only be called with buffers returned by `VulkanBackend::alloc`" contract enforced purely
-/// by convention at ~30 call sites. The `Buffer` trait carries `as_any`, so the check is one
-/// `TypeId` comparison — and there are now several other `Buffer` impls a `&dyn Buffer` can
-/// legitimately be (`TpBuffer`, `EpBuffer`, `PipelineBuffer`, `infr-cpu`'s `CpuBuffer`,
-/// `infr-metal`'s `MetalBuffer`). `infr multi` hosts several backends in ONE process and the MTP
-/// draft path can mix them, so a mis-routed buffer is no longer a hypothetical: unchecked, it reads
-/// a foreign struct's first fields as a `vk::Buffer` handle plus offsets and hands them to the
-/// driver — undiagnosable memory corruption or a device loss, arbitrarily far from the routing bug.
-/// Checked, it is an ordinary backend error naming the operation.
+/// A `&dyn Buffer` can be any of several impls (`TpBuffer`, `EpBuffer`, `PipelineBuffer`, another
+/// backend's buffer), and `infr multi` and the MTP draft path host several backends in one process,
+/// so a mis-routed buffer is an ordinary backend error naming the operation. It does not check
+/// which `VulkanBackend` made the buffer: a transfer uses [`as_own_vk_buf`].
 ///
 /// Hot path: this runs per dispatch, so the success path must stay a `TypeId` compare and nothing
 /// else — the message is built in the failure branch only (`ok_or_else`), never formatted eagerly.
@@ -36,6 +29,19 @@ pub fn as_vk_buf(b: &dyn Buffer) -> Result<&VkBuffer> {
             },
         ))
     })
+}
+
+/// [`as_vk_buf`] for a transfer recorded on `shared`'s device: another backend's `VkBuffer` is
+/// refused, since its handles mean nothing on this one.
+pub fn as_own_vk_buf<'a>(shared: &Arc<VulkanShared>, b: &'a dyn Buffer) -> Result<&'a VkBuffer> {
+    let buf = as_vk_buf(b)?;
+    if !Arc::ptr_eq(&buf.shared, shared) {
+        return Err(be(
+            "vulkan: the buffer belongs to another backend's device; a transfer takes only its \
+             own backend's buffers",
+        ));
+    }
+    Ok(buf)
 }
 
 /// Bounds-check ONE side of a device transfer: `bytes` must fit inside a buffer's LOGICAL extent

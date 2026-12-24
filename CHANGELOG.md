@@ -510,6 +510,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A Vulkan transfer refuses another backend's buffer.** `upload`, `download`,
+  `copy_buffer` and the P2P copies took a `VkBuffer` of any backend and handed
+  its handle to their own device.
 - **A Vulkan 1.0 device is refused, or listed, without a 1.1 query.** The
   feature and property queries that need 1.1 ran before the version was checked.
 - **A rope frequency table of the wrong length is refused.** gemma4's

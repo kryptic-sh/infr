@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::{as_vk_buf, be, check_extent, VulkanBackend, VulkanShared};
+use crate::{as_own_vk_buf, be, check_extent, VulkanBackend, VulkanShared};
 use infr_core::backend::Buffer;
 use infr_core::error::Result;
 
@@ -332,8 +332,18 @@ impl VulkanBackend {
         // Same guard as `Backend::copy_buffer`, before anything is allocated or recorded: a region
         // past either end is a VUID violation, not an error the driver reports.
         for &(src, dst, bytes) in copies {
-            check_extent("tp_record_copies", "out of", bytes, as_vk_buf(src)?.size)?;
-            check_extent("tp_record_copies", "into", bytes, as_vk_buf(dst)?.size)?;
+            check_extent(
+                "tp_record_copies",
+                "out of",
+                bytes,
+                as_own_vk_buf(&self.shared, src)?.size,
+            )?;
+            check_extent(
+                "tp_record_copies",
+                "into",
+                bytes,
+                as_own_vk_buf(&self.shared, dst)?.size,
+            )?;
         }
         let device = &self.shared.device;
         let qf = self.shared.queue_family_index;
@@ -372,7 +382,7 @@ impl VulkanBackend {
                                 .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
                                 .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
                                 .dst_queue_family_index(qf)
-                                .buffer(as_vk_buf(*b)?.buffer)
+                                .buffer(as_own_vk_buf(&self.shared, *b)?.buffer)
                                 .offset(0)
                                 .size(vk::WHOLE_SIZE))
                         })
@@ -393,7 +403,10 @@ impl VulkanBackend {
                     if bytes == 0 {
                         continue;
                     }
-                    let (s, d) = (as_vk_buf(src)?, as_vk_buf(dst)?);
+                    let (s, d) = (
+                        as_own_vk_buf(&self.shared, src)?,
+                        as_own_vk_buf(&self.shared, dst)?,
+                    );
                     let region = vk::BufferCopy {
                         src_offset: s.sub_offset as u64,
                         dst_offset: d.sub_offset as u64,
@@ -411,7 +424,7 @@ impl VulkanBackend {
                                 .dst_access_mask(vk::AccessFlags::empty())
                                 .src_queue_family_index(qf)
                                 .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                                .buffer(as_vk_buf(*b)?.buffer)
+                                .buffer(as_own_vk_buf(&self.shared, *b)?.buffer)
                                 .offset(0)
                                 .size(vk::WHOLE_SIZE))
                         })

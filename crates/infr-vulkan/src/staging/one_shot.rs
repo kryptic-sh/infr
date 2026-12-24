@@ -120,7 +120,8 @@ impl VulkanBackend {
         dst: &dyn Buffer,
         ranges: &[(usize, usize, usize)],
     ) -> Result<()> {
-        let (s, d) = (as_vk_buf(src)?, as_vk_buf(dst)?);
+        let s = as_own_vk_buf(&self.shared, src)?;
+        let d = as_own_vk_buf(&self.shared, dst)?;
         // Like `upload`: the copied bytes replace what a dispatch last rounded into `dst`.
         self.shared.precision.forget(d.precision_key());
         // BOTH sides, unlike `upload`/`download` which each have only one device buffer to police.
@@ -155,8 +156,7 @@ impl VulkanBackend {
         let (sb, db) = (s.buffer, d.buffer);
         // one_shot's leading barrier and its wait order this copy against prior and later work.
         // SAFETY: `cmd` is recording; every region was checked to lie inside both buffers above,
-        // and `one_shot` waits while both are borrowed. That they are buffers of this device is the
-        // caller's; nothing checks it.
+        // both are this device's (`as_own_vk_buf`), and `one_shot` waits while both are borrowed.
         self.one_shot(move |cmd| unsafe {
             self.shared.device.cmd_copy_buffer(cmd, sb, db, &regions);
         })

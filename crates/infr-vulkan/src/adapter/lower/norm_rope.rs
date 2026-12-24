@@ -81,6 +81,7 @@ fn next_linear_uses_decode_q8(
         *in_f as usize,
         *out_f as usize,
         *w_off as usize,
+        false,
     )
 }
 

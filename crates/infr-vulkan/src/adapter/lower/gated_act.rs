@@ -2,12 +2,64 @@
 
 use super::*;
 
+/// Whether the op immediately following a gated FFN activation at `op_idx` is a decode
+/// `Op::Linear` (resident or fused-add) that reads `dst` via the `Q8_TAGS_DECODE` (`"mmv"`) memo
+/// path.
+fn next_linear_uses_decode_q8(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    op_idx: usize,
+    dst: TensorId,
+    nff: usize,
+) -> bool {
+    let next_idx = op_idx + 1;
+    let Some(Op::Linear {
+        x,
+        weight,
+        m,
+        in_f,
+        out_f,
+        w_off,
+        ..
+    }) = graph.ops.get(next_idx)
+    else {
+        return false;
+    };
+    if *x != dst || *m != 1 || *in_f as usize != nff {
+        return false;
+    }
+    let is_fused_add = fused_add.contains_key(&next_idx);
+    if is_fused_add && *w_off != 0 {
+        return false;
+    }
+    let dt = graph.desc(*weight).dtype;
+    decode_linear_uses_q8_memo(
+        be_,
+        graph,
+        dt,
+        *in_f as usize,
+        *out_f as usize,
+        *w_off as usize,
+        is_fused_add,
+    )
+}
+
 /// Gated FFN activation: `act(gate) * up[+up_off]`. up_off (E2B per-layer slice) only
 /// arises with Gelu (gemma); silu/sigmoid are always up_off==0. up_stride enables per-row
 /// strided reads from a wider buffer (eliminates the CopyStrided dispatch per layer).
 pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { graph, rec, .. } = cx;
+    let LowerCtx {
+        be_,
+        graph,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
     let Op::GatedAct {
         gate,
         up,
@@ -43,7 +95,31 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                     "vulkan adapter: GatedAct Silu gate_stride/gate_block_width!=0 unsupported",
                 ));
             }
-            rec.silu_mul(g_, u_, y, n, *swiglu_clamp);
+            let (rows_n, nff_n) = (*rows as usize, *nff as usize);
+            let fuse_q8 = rows_n == 1
+                && nff_n > 0
+                && nff_n.is_multiple_of(32)
+                && graph.desc(*gate).dtype == infr_core::DType::F32
+                && graph.desc(*up).dtype == infr_core::DType::F32
+                && graph.desc(*dst).dtype == infr_core::DType::F32
+                && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, nff_n);
+            if fuse_q8 {
+                let Q8Act { qa, dact, sact } =
+                    alloc_q8_pooled(pool, be_, 1, nff_n, Q8_TAGS_DECODE)?;
+                rec.silu_mul_q8(
+                    g_,
+                    u_,
+                    y,
+                    pool[&qa].as_ref(),
+                    pool[&dact].as_ref(),
+                    pool[&sact].as_ref(),
+                    n,
+                    *swiglu_clamp,
+                );
+                *mmv_memo = Some((*dst, 1, nff_n, "mmv"));
+            } else {
+                rec.silu_mul(g_, u_, y, n, *swiglu_clamp);
+            }
         }
         Activation::Sigmoid => {
             if *up_off != 0 || *up_stride != 0 {
@@ -114,7 +190,16 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
 /// and this reads both halves per row.
 pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { rec, .. } = cx;
+    let LowerCtx {
+        be_,
+        graph,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
     let Op::GatedActFused {
         gu,
         dst,
@@ -128,7 +213,42 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
     };
     let (rows, nff) = (*rows as usize, *nff as usize);
     let (gu_, y) = (r(*gu)?, r(*dst)?);
+    let fuse_q8 = matches!(act, Activation::Silu | Activation::Gelu)
+        && rows == 1
+        && nff > 0
+        && nff.is_multiple_of(32)
+        && graph.desc(*gu).dtype == infr_core::DType::F32
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+        && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, nff);
     match act {
+        Activation::Silu if fuse_q8 => {
+            let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, nff, Q8_TAGS_DECODE)?;
+            rec.silu_mul_fused_q8(
+                gu_,
+                y,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                rows,
+                nff,
+                *swiglu_clamp,
+            );
+            *mmv_memo = Some((*dst, 1, nff, "mmv"));
+        }
+        Activation::Gelu if fuse_q8 => {
+            let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, nff, Q8_TAGS_DECODE)?;
+            rec.gelu_mul_fused_q8(
+                gu_,
+                y,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                rows,
+                nff,
+                *swiglu_clamp,
+            );
+            *mmv_memo = Some((*dst, 1, nff, "mmv"));
+        }
         Activation::Silu => rec.silu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
         Activation::Gelu => rec.gelu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
         Activation::Sigmoid => return Err(be("vulkan adapter: GatedActFused Sigmoid unsupported")),

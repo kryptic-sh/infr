@@ -507,8 +507,10 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_scatter_reduce"),
     // SPIR-V for the row gather (`dst[j]=src[idx[j]]`).
     // SPIR-V for the weighted row scatter-add (`dst[idx[j]] += w[j]*y[j]`).
-    // SPIR-V for the SwiGLU activation (`y=silu(gate)*up`).
+    // SPIR-V for the SwiGLU activation (`y=silu(gate)*up`) and its fused Q8 activation quantize
+    // twin (`silu_mul.comp`'s -DQ8 build).
     profiled("silu_mul"),
+    profiled("silu_mul_q8"),
     // SPIR-V for the gated-DeltaNet recurrence step (qwen35/Qwen3.5 SSM).
     profiled("deltanet"),
     // SPIR-V for DeltaNet reading q/k/v from a single strided source buffer (env-gated).
@@ -556,10 +558,14 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the GeGLU activation with separate gate/up buffers (`y=gelu(gate)*up`). gemma4's
     // per-layer-embd gate.
     profiled("gelu_mul"),
-    // SPIR-V for the fused SwiGLU over a combined gate||up buffer.
+    // SPIR-V for the fused SwiGLU over a combined gate||up buffer, and its fused Q8 twin
+    // (`silu_mul_fused.comp`'s -DQ8 build).
     profiled("silu_mul_fused"),
-    // SPIR-V for the fused GeGLU (GELU tanh-approx gate) over a combined gate||up buffer (gemma).
+    profiled("silu_mul_fused_q8"),
+    // SPIR-V for the fused GeGLU (GELU tanh-approx gate) over a combined gate||up buffer (gemma),
+    // and its fused Q8 twin (`silu_mul_fused.comp`'s -DGELU -DQ8 build).
     profiled("gelu_mul_fused"),
+    profiled("gelu_mul_fused_q8"),
     // SPIR-V for the gated squared ReLU (`y=max(gate,0)^2*up`, BitNet b1.58), separate and fused.
     profiled("relu2_mul"),
     profiled("relu2_mul_fused"),

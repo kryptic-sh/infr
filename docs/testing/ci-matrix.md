@@ -124,7 +124,11 @@ through the build jobs skips a release. macOS is retried but not cached
   C/C++ for the target even under `check`. It is not in the release `needs`,
   since it is skipped on tags. Only `main` saves its Rust cache (`save-if`), and
   its Zig cache is off: `check` links nothing, and setup-zig saves a new entry
-  per run.
+  per run. It runs `check`, not `clippy`. Nothing is lost while no `cfg` in
+  `crates/` combines aarch64 with Linux or with not-macOS: the same code is
+  linted on x86_64 Linux and aarch64 macOS. A change that adds such a `cfg`
+  switches this job to `cargo-zigbuild clippy`, or the new arm is linted
+  nowhere.
 
 ## Release targets on pull requests
 
@@ -276,6 +280,12 @@ after `AlreadyExists` or `AddrInUse`, never after `PermissionDenied`. Every
 goes through `infr_plat::test_support::retry_denied` (the `test-support`
 feature), which retries a denial with a doubling wait (`DENIED_ATTEMPTS`,
 `DENIED_BACKOFF`).
+
+Most code that builds a path under `std::env::temp_dir()` by hand is not wrapped
+(`git grep 'env::temp_dir()' crates`). None has been seen to fail; wrap one if
+it does. The failure was never reproduced, so a green run says little. If it
+returns, it comes after the last attempt, so the denial outlasts the backoff,
+and the next step is a directory per test binary.
 
 ## The released binaries' CPU baseline
 

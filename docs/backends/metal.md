@@ -577,3 +577,7 @@ a new evidence class or new hardware:
   assumed shape, so DG's MoE FFN still runs a per-token host loop on Metal — the
   biggest remaining DG perf gap, and too large to build blind (needs hardware to
   iterate against).
+
+**Declined: multi-GPU on Metal** (tensor, expert or pipeline parallel; recorded
+2026-12-12). Apple Silicon has one GPU per machine, so Vulkan's `tp*.rs`,
+`ep.rs` and `p2p.rs` have nothing to serve there.

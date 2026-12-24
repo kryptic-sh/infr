@@ -894,7 +894,8 @@ testable without a machine that happens to have the right amount of RAM free.
   in one rung: the Vulkan tiers are already past the fit decision, while the CPU
   backend has to make it. Both answer with a reason when they decline, because
   "we cannot tell" and "it fits" lead to opposite advice and must never be
-  collapsed into one silent `None`.
+  collapsed into one silent `None`. The `RANDOM_ACCESS` and `SEQUENTIAL_SCAN`
+  open flags did not prevent that in a standalone bench.
 
 Recorded 2026-11-16, when the rule changed from an eighth to half:
 

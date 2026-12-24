@@ -580,8 +580,6 @@ Run:
 nextest on this box loses cross-test GPU contention (15/19 parallel, 19/19
 serial).
 
-Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
-
 - **S2a ported onto `main` (2026-12-09): the post-load fit no longer counts the
   upload staging ring.** The runner's cold init ends the weight-load scope
   (which drains and frees the ring, then waits in `drain_staging_ring` for
@@ -825,8 +823,6 @@ Decision (orchestrator, 2026-12-13):
   chunk when the requested context needs it, and `infr bench`'s `+16` stays,
   because its untimed warmup turn runs through the same session.
 
-Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
-
 - **The default context's spill rung is now refused before the load when the
   weights leave it no room.** `auto_ctx_before_the_load_is_the_ctx_after_it`
   went red once the spill defaulted on (its Qwen3.5-0.8B case at 1100 MiB, run
@@ -848,8 +844,6 @@ Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
   fits half that depth (Qwen3-0.6B 8192 and Bonsai-1.7B 7168 against 15360 and
   13312 at 256 MiB), so the test now sets `kv.type_k` / `kv.type_v` to q8_0
   itself and the plan 36 S2 acceptance depth is unchanged.
-
-Moved here on 2026-12-21 from the backlog's `B-MX550-VRAM-RESERVES` entry.
 
 **The post-KV reserve after plan 36's S4c (office-infr, 2026-12-16, on
 `land/heapr-s4` at `3caa274e`).** S4c sizes a refused shared block to its
@@ -998,6 +992,27 @@ fragment layout, and `i8cm_kq_matches_its_decomposition` passes for Q4K/Q5K/Q6K
 each; tg128 is unchanged (120.2–121.0 against 120.4–121.4). So RADV gets no
 performance row for it and the gate stays as it is: the int8 tolerance
 configurations keep preflighting on the f16 cooperative-matrix GEMMs there.
+
+Recorded 2026-11-30 on RDNA4: the int8 coopmat GEMMs have a `_gfx12` build each,
+which the layout probe selects (`caps::I8cmLayout`): RDNA4 blocks its
+accumulator fragments (component `i` of lane `l` holds row `8*(l>>4) + i`),
+RDNA3 interleaves them (`2*i + (l>>4)`). RX 9060 XT, Mesa RADV 25.3.5,
+`5ac0d13f`, Qwen3-1.7B Q4_K_M, `infr bench <model> -p 2048 -n 0 -r 10`, order A
+B B A A B B A, each run started below 50 °C, 1-minute load 0.09 to 0.62. B
+turned on the Q8_0 and the K-quant tier (today
+`INFR_TUNE=gemm.i8_coopmat_q8=true,gemm_i8cm_kq.enabled=true`):
+
+| Variant     | pp2048 t/s, the four runs      | Mean   |
+| ----------- | ------------------------------ | ------ |
+| A, i8cm off | 7896.1, 7885.1, 7880.3, 7881.4 | 7885.7 |
+| B, i8cm on  | 7942.2, 7936.7, 7932.8, 7936.5 | 7937.1 |
+
+B is +0.65%, higher in every pair, but its shader clock read 2 to 3% higher
+after the runs, so the gain cannot be told from the clocks. No row turns the
+tier on under RADV. The op parity tests pass there with it forced on, and
+`gpu_seam_tolerance` passed 13 of 14, the one failure a VRAM-budget refusal that
+`main` showed without the tier. A decision would need pinned clocks or many more
+pairs. The AMD Windows driver has not run these builds on RDNA4.
 
 `gemm.float_coopmat` (default `true`) lets float-weight prefill Linears (F16,
 and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
@@ -1759,7 +1774,8 @@ unroll causes on RADV GCN; off, it takes the `_pvfull` twins
 (`-DPV_FULL_UNROLL`), whose plain loop over a block's groups of four keys the
 driver may unroll whole. Both sum the same products in the same order. Default:
 on, on every device; no table row turns it off yet (`CHANGELOG.md` has the
-measurements).
+measurements). On the MX550 on and off are equal (`docs/perf/devices/mx550.md`).
+Not measured on the Raphael iGPU, nor on the RX 7900 XTX with coopmat off.
 
 `attn_nc_fa.gqa_heads` (1, 2 or 4) is how many query heads of one KV group a
 workgroup of the non-coopmat flash prefill attention takes. At 1 each workgroup
@@ -1811,8 +1827,7 @@ measured: Qwen3-0.6B (g2) at depth on the MX550, gemma-3-1b (g4) on the Xe1, and
 pp512 at depth 0. It is off because it loses at depth on both devices; the one
 win is Xe1 at d32768, and Xe1 loses at d16384.
 
-Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry: the
-diagnosis of `attn_nc_fa.comp` as it stood before the f16 K/V/Q staging of
+The diagnosis of `attn_nc_fa.comp` as it stood before the f16 K/V/Q staging of
 `e3157fa9` ("Slice 14B", whose cells were `MX550 Q06 load@4k` -59%, `G3 load@8k`
 -53% and `Xe1 G3 load@16k` -7%):
 
@@ -1842,8 +1857,6 @@ for integrated Intel Xe1 under Mesa ANV
 (`intel-xe-lp-anv-integrated-nc-fa-head-rows`) and raised to `28` for the NVIDIA
 GeForce MX550 (`nvidia-mx550-nc-fa-head-rows`). The coopmat tiers' floor is
 `attn_flash.min_head_rows`, below.
-
-Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
 
 - **Where `attn_nc_fa.min_head_rows` stands (2026-12-07).** Default `24`, Xe1
   row `16`, MX550 row `28`. `gemma-3-1b-it` `Q4_K_M`,
@@ -1999,8 +2012,6 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   register spills on that device); `attn_mrows.subgroup` below is the lever for
   testing it.
 
-  Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
-
   Root cause: `attn_partial_mrows.comp` has `g = 1` head/workgroup (re-streaming
   K/V 2×–4× across GQA heads) and pins `requiredSubgroupSize = 32` (forcing
   SIMD32 register spilling on Intel Xe1).
@@ -2034,8 +2045,6 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   fills for the 32-lane one-head BDA build (and 492 spills / 814 fills for the
   two-head build), dropping to 13 spills and 89 fills for the 16-lane one-head
   build.
-
-  Moved here on 2026-12-21 from the backlog's `B-XE1-MX550-BEAT-LLAMA` entry.
 
   In the diagnosis probe the two-head 16-lane build still spilled
   (`INTEL_DEBUG=cs`, ANV), so `gqa_heads` is not expected to win there.

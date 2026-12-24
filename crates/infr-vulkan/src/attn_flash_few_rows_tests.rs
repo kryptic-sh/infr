@@ -24,7 +24,7 @@
 //! `_fa` builds, in which each block's P.V sums in a zeroed tile added into O in f32. The plain
 //! builds' bias then grows with the keys a split covers; a twin's tile run is one block long, but
 //! each block's one-signed rounding still adds across the blocks, so a residual remains. It is
-//! small against the plain bias and not zero, and the data are in that backlog entry.
+//! small against the plain bias and not zero, and the data are in that item.
 //!
 //! Both accumulates run in every test here. The elementwise bounds, the pair bound and the f64
 //! mean check are asserted for all of them. The noisy-inputs test

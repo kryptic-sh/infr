@@ -529,10 +529,14 @@ the two readings was not looked into. A random sequence is not text either, and
 this model sends most of it to one expert per layer. The new prompt is random
 ids, as `llama-bench` feeds (it draws `rand() % n_vocab`; an MSVC build's
 `RAND_MAX` of 32767 keeps a Windows `llama-bench` to ids below 32768).
-`llama-bench`'s own routing was not measured. The prompt is not a stand-in for
-real text, so MoE work is still measured on real text as well: since 2026-12-01
-that is `infr bench --workload text` (`docs/perf/benchmarking.md`, "Workloads"),
-and the default workload decodes random ids too.
+`llama-bench`'s own routing was not measured.
+
+Neither was the routing of any other MoE model, nor on a GPU backend, where the
+same skew is expected since the routing is the model's. The prompt is not a
+stand-in for real text, so MoE work is still measured on real text as well:
+since 2026-12-01 that is `infr bench --workload text`
+(`docs/perf/benchmarking.md`, "Workloads"), and the default workload decodes
+random ids too.
 
 **Throughput.**
 `infr --config <empty file> bench --dev cpu MODEL -p 2048 -n 0 -r 3`, counts
@@ -884,7 +888,7 @@ Each entry keeps the model or shape, the raw number, and the date and hardware
 the source recorded. A CPU-only run has no device driver, so those entries name
 the CPU and leave the driver out.
 
-### DeepSeek V4 compressed layers (`backlog.md` B-DSV4-CPU-PERF)
+### DeepSeek V4 compressed layers
 
 Entry dated 2026-11-16; a quiet Ryzen 9 9950X3D, 32 threads, CPU backend.
 `dsv4_cpu_bench.rs` times one decode row at V4-Flash's geometry over random f16
@@ -898,6 +902,22 @@ caches:
   at 2k (16 compressed rows) takes 0.23–0.24 ms.
 - Batched prefill and the routed-expert MoE prefill bench: "DeepSeek V4 prefill
   on the CPU", below.
+
+**What the bench does not show.** It runs each op as its own graph, so the pool
+has parked between ops: the small fixed costs are an upper bound. It repeats one
+layer's caches (16 MiB compressed, 4 MiB indexer), which stay in L3, where a
+real decode walks every compressed layer's: the absolute figures are best cases.
+
+**The indexer at V3.2's shape** (one key per token, 64 heads x 128, `top_k`
+2048, f16 keys, 32 threads, 2026-11-16; a bench that is not in the tree, equal
+output digests; no V3.2 model was run), before and after `f2508d21`:
+
+| rows x keys | before (ms) | after (ms) |
+| ----------- | ----------- | ---------- |
+| 512 x 4096  | 462–464     | 39.9       |
+| 512 x 16384 | 2030–2037   | 149–151    |
+| 32 x 16384  | 134–143     | 9.5        |
+| 1 x 16384   | 61          | 0.37       |
 
 ### DeepSeek V4 CSA layer on the CPU (`models/deepseek-v4.md`, "Compressed layers on the CPU")
 
@@ -1065,7 +1085,7 @@ experts does not fit the file cache, so its re-reads cost disk reads, which the
 32-row chunks' sweeps (about 20 GB each) did not need to be. Inferred from those
 timings, not measured per read.
 
-### DeepSeek-V4-Flash Q2_K_S (`backlog.md` B-DSV4-REAL)
+### DeepSeek-V4-Flash Q2_K_S
 
 Entry dated 2026-08-13, run 2026-11-16; Ryzen 9 9950X3D, 32 threads, 64 GB
 Windows box, CPU backend. `ggml-org/DeepSeek-V4-Flash-0731-GGUF:Q2_K_S` (98.6
@@ -1076,6 +1096,9 @@ GB), a 5-token prompt, `--ctx 1024`:
 | `879a8677` | 12g             | 147.09 s        | 123338 ms/tok |
 | this fix   | 12g             | 16.21 s         | 1284 ms/tok   |
 | this fix   | default 21.6 GB | 16.03 s         | 1199 ms/tok   |
+
+At 12g the cold prefill first reads every whole weight once: 7.6 GB, 4.8 s of
+summed read time.
 
 The decode figure is the run's average over 9 to 10 tokens, the first included.
 The 48-token default run measured 815 ms/token as the 21.6 GB arena warmed
@@ -1324,3 +1347,17 @@ once per rep).
 
 Ryzen 9 9950X3D; date not stated in the source. Qwen3-0.6B on `--dev cpu`: ~380
 → ~580 tok/s prefill and ~48 → ~61 tok/s decode.
+
+## A spin pool kept across requests
+
+Entry dated 2026-11-15; Windows CPU, ERNIE-4.5-21B-A3B Q4_K_M, three interleaved
+rounds of six warm requests, prompt time in ms:
+
+| Arm                      | Round 1     | Round 2     | Round 3     |
+| ------------------------ | ----------- | ----------- | ----------- |
+| pool kept                | 208.9–222.8 | 197.4–212.7 | 205.0–219.0 |
+| pool rebuilt per request | 178.0–207.3 | 183.5–200.9 | 184.1–207.5 |
+| whole backend rebuilt    | 184.4–199.7 | 182.7–200.1 | 185.2–201.9 |
+
+The kept pool is about 10% slower, spread over every op. The cause was not
+found, so each generation ends with `CpuBackend::release_pool`.

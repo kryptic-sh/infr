@@ -124,6 +124,15 @@ mean copying llama.cpp bugs.
   llama.cpp's lexer has no such case, and `test-chat-template` exited with no
   output on `{% if true +%}\nA{% endif %}` (minijinja: `\nA`).
 
+**Known limits against Python.** `KNOWN_GAPS` in
+`crates/infr-chat/tests/jinja2_text.rs` lists each one with today's output, and
+fails when one closes. They come from minijinja: `~` has no hook, there is no
+tuple or range type, and its formatter has its own rules. Not in that table:
+`replace` takes no `count`, and `striptags` does not exist. `{% generation %}`
+is compiled as `{% with %}`; where that is looser than Jinja2 is in
+`crates/infr-chat/src/generation.rs`. A tag with a non-ASCII space before `%}`
+is refused, where Jinja2 accepts it.
+
 ## Metrics and status
 
 `GET /metrics` serves Prometheus counters and gauges (`infr_requests_total`,
@@ -251,6 +260,12 @@ Also seen, not a bug: `<|end_of_sentence|>`, which the template writes after
 each assistant turn, is in neither engine's end-of-generation list. The 0.3B
 model ends its turns with `</s>`, the declared EOS.
 
+- **Decoding a whole sequence from its start keeps one leading space** that
+  llama.cpp's `detokenize` drops, when the sequence has no BOS. No path in infr
+  does that. The SPM fixture round-trips match apart from that space.
+- **`prepend_scheme = "always"` on `gemma4`** splits words at every ▁ in
+  llama.cpp. That is not ported, and infr warns.
+
 ## Tool calls and constrained replies
 
 A forced `tool_choice` (`"required"` or a named function) that runs out of
@@ -281,7 +296,11 @@ Recorded 2026-11-21, when `response_format` JSON mode shipped:
   fraction limit is coarser than llama.cpp's because llguidance's `multipleOf`
   matcher does its arithmetic in 32 bits. Strings, array lengths and nesting are
   not bounded, as in llama.cpp, so a reply can still run to `max_tokens` inside
-  a string.
+  a string. Numbers in intersected subschemas (`allOf`, applicators beside
+  sibling keywords, a property that also matches a pattern property, and
+  definitions referenced from those) keep only the schema's own bounds, because
+  adding bounds there makes llguidance refuse valid schemas. A digit run there
+  can still reach `max_tokens`.
 - **The schema guard over-refuses by design** (`grammar/shape.rs`,
   `grammar/caps.rs`). It exists because llguidance compiles recursively and a
   stack overflow aborts the process. Refused although some could compile: any

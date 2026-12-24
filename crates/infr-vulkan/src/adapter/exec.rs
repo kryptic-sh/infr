@@ -3,9 +3,8 @@
 
 use super::*;
 
-/// Settle `device.llc_bytes` before this forward records a decode attention that reads it, at plan
-/// 26's quiet point: no segment of the forward is in flight, so the sweep's GPU time is charged to
-/// no forward. A fixed `attn_split.decode_gqa_heads` needs no figure, and a graph with no one-row
+/// Settle `device.llc_bytes` before this forward records a decode attention that reads it, while
+/// no segment of the forward is in flight, so the sweep's GPU time is charged to no forward. A fixed `attn_split.decode_gqa_heads` needs no figure, and a graph with no one-row
 /// attention never reads one.
 fn settle_llc_for_decode(be_: &VulkanBackend, graph: &Graph) {
     if be_.tuning().attn_decode_gqa_heads.is_fixed() {

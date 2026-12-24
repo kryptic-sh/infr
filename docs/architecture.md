@@ -222,6 +222,31 @@ there were demand for a tray app.
 
 ---
 
+### Native CUDA, ROCm and MLX backends: not now
+
+Decided by the owner on 2026-12-15: not now; look at it again when the hardware
+is on the project.
+
+- **ROCm.** infr had a native ROCm backend and removed it (`a9228208`): a second
+  AMD backend cost more to maintain than it returned, and Vulkan reaches the AMD
+  features infr uses (cooperative matrix, int8 dot, subgroups). A reason to
+  reopen it is a measured AMD gap traced to a feature Vulkan cannot reach.
+- **CUDA.** It exposes more of an NVIDIA card than Vulkan does, and llama.cpp's
+  CUDA backend is reported to be faster than its Vulkan one there (not measured
+  here). The project's only NVIDIA card is the 2 GB MX550, so CUDA kernels would
+  ship untuned, and a second backend doubles every kernel and its accuracy
+  gates. Its quantized GEMM picks threads, occupancy, tile I x J and stream-K
+  from a table per microarchitecture, keyed on quant type and J
+  (`ggml/src/ggml-cuda/mmq-config-*.cuh`). Stream-K is on in the Ampere table
+  and off in the RDNA3 one. infr has split-K but no stream-K; whether it would
+  win is unknown. The Vulkan kernels for NVIDIA come first. A reason to reopen
+  it is infr matching llama.cpp's Vulkan backend on NVIDIA, with a card that can
+  be measured.
+- **MLX.** It runs its own Metal kernels, so as a backend it would add a C++
+  dependency and no access to the hardware that `infr-metal` lacks. Its kernels
+  (MIT) are a reference for tuning `infr-metal`. Loading MLX-format models is a
+  separate matter (the model formats plan).
+
 ## Risks / open questions
 
 - **Quant matmul correctness** — the classic footgun. Every quant type gets

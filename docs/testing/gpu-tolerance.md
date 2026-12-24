@@ -828,6 +828,10 @@ with no order declared and never spans the distance from the kernel's arithmetic
 to the f32 dot. A run with no floor-taking phase makes the seventh run and, for
 the log's second offset, `Forward`.
 
+On the RX 9060 XT under RADV the floor is a no-op for ERNIE-Q4's Int8 decode:
+`kl_max` `8.3e-4` to `1.5e-3`, floor `9e-4` to `1.1e-3`, bound `1.0e-2` to
+`2.6e-2`, `lifted=0` (2026-12-13). The RX 7900 XTX is where it lifts a row.
+
 **Where the floor falls short: the int8 GEMV's own lane layouts.** On RADV the
 Int8 decode and first-token rows of `ernie-0.3b-q4` and `gemma3-1b` land outside
 both the bound and the floor, and three lane layouts the per-kernel harness
@@ -2935,6 +2939,33 @@ cannot separate: the within-block P.V chain (the step the twin bounds, so the
 leading one), the score accumulate (also a per-block chain, over the head dim,
 unchanged), the f16 rounding of P, and exp.
 
+**What the twin tests can see** (`attn_flash_few_rows_tests.rs`). The guard on
+the mean of `flash - per-row` (`signed_mean_term`) is a worst case over the
+signs of the products: 4.4e-4 to 1.24e-3 in the pinned `_fa` cells and 4.5e-4 to
+6.5e-4 in the policy cells, against measured `_fa` values of 5e-8 to 5.6e-7. It
+does not resolve the residual, and the plain bias (1.5e-6 to 4.4e-5) passes it
+too. A tighter bound would need the signs of the sums, which are data.
+
+- On RDNA4 a broken twin is caught by `bias_gate`: it must read below the plain
+  build by more than 4 standard errors of both, in every cell.
+- On a device that rounds to nearest `bias_gate` is only printed. A broken twin
+  is caught there by the guard, the f64 mean check (about 1.7e-4; a scale break
+  of 3e-4 failed it) and the elementwise bounds.
+- Not caught: a twin whose residual lies between about 1e-6 and the plain level,
+  such as a tile reset only every few blocks.
+- `bias_gate`'s margin shrinks with the plain bias, which falls as the split
+  count rises. A card with more compute units takes more splits, so a correct
+  twin could fail there. The smallest margin among the policy cells on the RX
+  9060 XT is 5.3e-7 (the fold at 8269 keys); pinned to 8 splits, `attn_flash_sg`
+  has about 1.8e-7. No other RDNA4 card has run it.
+
+**Why a fresh accumulator per step is not an obvious next step.** One K = 16
+step is four groups, each flooring every product and the incoming accumulator,
+so a fresh tile per block takes 16 accumulator floors plus the floors of every
+product. The product floors do not depend on the accumulator. A fresh tile per
+step would leave 3 accumulator floors a step and every product floor, and costs
+three more f32 adds per fragment per block.
+
 ### `attn_flash.fresh_acc` at 16k on Qwen3-1.7B: a loss is not resolved from the split-count spread (2026-12-22)
 
 With the policy split count, `attn_flash.fresh_acc=true` reads further from the
@@ -3098,6 +3129,12 @@ A/B of `gemm.coopmat_fresh_acc`, whose speed table stays there).
 
 The open finding that stays is LFM3-F16 under float coopmat, not this row's:
 `docs/backlog.md` `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+
+**Declined (2026-12-22): landing the capture harness** that took these layers.
+It adds a feature and an attention capture to `infr-cpu`'s op tap and five
+settings, its GPU test asserts only that it ran, and `attn_flash_few_rows_tests`
+already gates the twins' bias on synthetic inputs. The branch
+`rdna4-linux/fa-capture` keeps it.
 
 ## The int8 minimum term's form on each driver
 
@@ -4086,6 +4123,12 @@ already held to the reference by the tolerance gate's `SMALL_UBATCH` runs.
 Neither placement is further from the reference than the other. If greedy output
 that does not depend on the chunk height is ever wanted, that is a feature
 (chunk-invariant GPU prefill), not a fix to the streaming or spill paths.
+
+**Not verified:** other models and devices, and prompts of more than a few
+hundred tokens (more chunks). Streamed weights with a resident cache at chunk
+128 was not run on its own: every memory limit small enough to stream refused a
+resident cache on that desktop, so streaming was forced with `INFR_CACHE=1g` at
+the default chunk.
 
 ## Mutations
 
@@ -5986,6 +6029,31 @@ row):
 | gpu-kv-q8-float (KvQ8) | prefill | 1.4311e-2      | 1.4122e-2  | none over                                    | ok / ok               |
 | gpu-kv-q8-float (KvQ8) | decode  | 9.5228e-3      | 4.5367e-3  | none over                                    | ok / ok               |
 
+**The AMD Windows mrows row, the spread (2026-12-15, scored 2026-12-24).**
+`measure_gpu_tolerance` on `caa5c9be`, RX 9060 XT, AMD Windows 26.11.2,
+Qwen3-0.6B, `INFR_TOL_ONLY=gpu,gpu-float,gpu-float-ub32,gpu-kv-q8-float`,
+`INFR_TOL_REFCACHE=on`; default against
+`attn_mrows.min_rows=3,attn_mrows.min_kv=4096`. d4096: heights 2 to 7 and the
+default, both arms. d16384: heights 2, 3, 4 and the default, both arms, and 5 on
+the default arm only; 5 with the row and 6 and 7 were not run. Every check of
+every gated cell is inside its `DEEP_TABLE` bound in both arms, except these
+(`gpu-float-ub32` prints the same as `gpu-float`):
+
+| Depth | Cell               | Check (bound)            | Default, by height             | Row, by height                              |
+| ----- | ------------------ | ------------------------ | ------------------------------ | ------------------------------------------- |
+| 4096  | `gpu` decode       | logit deviation (2.9e-2) | none over; worst 2.5582e-2 (3) | 3.1543e-2 (4), 3.2461e-2 (5), 3.1166e-2 (6) |
+| 16384 | `gpu-float` decode | KL (2.0e-4)              | 2.0716e-4 (2), 2.6575e-4 (4)   | 2.0716e-4 (2)                               |
+| 16384 | `gpu-float` decode | top-k cosine (0.9998)    | 0.999795 (2), 0.999735 (4)     | 0.999795 (2)                                |
+
+So the row fails the spread rule at d4096. At d16384 it passes on what was run:
+height 2 is the same route in both arms and reads the same. The tier takes a
+chunk only when it has `min_rows` rows and `min_kv` keys (`batched_attn_ok`): at
+d16384 only `min_rows=3` matters for the chunks past the default `min_kv` of
+8192, and at d4096 both halves are needed and reach only the last 65 or so
+prompt tokens. One-row decode never takes the tier, so a decode difference comes
+through the K/V the prefill wrote. A q8 KV cache is expanded to f16 for a chunk
+of several rows and takes the tier too.
+
 **The RDNA4 RADV mrows row, ub3 to ub7 (2026-12-14).** Moved here on 2026-12-20
 from `B-RDNA4-RADV-MROWS-MIN-ROWS` in `docs/backlog.md`, which keeps the row's
 status. The row, `radv-rdna4-mrows-min-rows` (`attn_mrows.min_rows = 3`), is
@@ -6043,6 +6111,32 @@ runs' `TOL` lines on 2026-12-14, and the reference times off their
   The off arm alone moves decode worst KL from 5.50e-5 (ub 4) to 1.00e-4 (ub 3)
   with the chunk height, so the 2.0e-4 bound sits inside the spread of one
   route's results.
+
+**The RDNA4 RADV flash few-rows row (2026-12-14 and 2026-12-15).**
+`attn_flash.min_rows=2`, `attn_flash.min_head_rows=16`,
+`attn_flash.gqa_fold=true`, held on `rdna4-linux/flash-few-rows`. RX 9060 XT
+(Mesa 26.3.1), `measure_gpu_tolerance`, Qwen3-0.6B, `gpu-float`,
+`INFR_TOL_ROWS=1`.
+
+- **16k, plain accumulate, height 5** (the height that dispatches
+  `attn_flash_own_fold_bm16`): prefill KL 2.2407e-4 in both reps of one build,
+  4.8550e-5 with the row off, against a bound of 2.0e-4. The default route's
+  worst over heights 3 to 7 is 1.19e-4 (the table above), so the row fails the
+  spread rule. The first run's tree was not recorded.
+- **16k, `attn_flash.fresh_acc` on in both arms, heights 8, 16 and the
+  default:** inside every bound. The row runs `attn_flash_own_fold_bm16_fa` at 8
+  and `_bm32_fa` at 16, the default `attn_flash_sg_fa`; at the default height
+  the two are bit-identical. Heights 2 to 7 were not run this way.
+- **32k, `attn_flash.fresh_acc` on, height 8, row arm only:** prefill is over
+  the 16k Float row: KL 5.6264e-4 (2.0e-4), mean KL 1.6393e-5 (1.4e-5), cosine
+  0.999556 (0.9998), logit deviation 5.4611e-3 (2.5e-3), rank 1, top-1 127
+  of 128. Decode is inside (KL 5.83e-5, deviation 1.71e-3). It cannot be judged
+  without the default arm. The default route was already over the deviation
+  bound at d8192 (up to 4.356e-3).
+
+Per layer, Qwen3-1.7B at d16384 (one `INFR_PROF_OPS` profile, not a throughput
+figure): 224 us for `attn_flash_own_fold_bm16` at 4 rows against 880 for
+`attn_partial_bda`, and 244 for `attn_flash_sg` at 2 rows against 493.
 
 **The kernel tests, in `crates/infr-vulkan/src/attn_mrows_tests.rs` (ignored,
 `INFR_DEV=Vulkan0`).** Figures below are from the final run of both tests, one

@@ -581,6 +581,57 @@ there is the int8 kernel's shape: `i8` wins `lm_head` 861/671 (+28%), o-q6
 o-q6, 630 on down-q6). `mmv_mw.decode_int8@q4_k` is on under RADV RDNA3, which
 is what the table's default rule reports.
 
+**Every column, RX 7900 XTX under AMD Windows** (2026-11-30, `172803d2` plus the
+change that made the bench pin its routes, means of 3 runs, Q4_K in GB/s,
+`bw_scan` 874.5):
+
+| Shape   | tree | RM4 | `reg` (default) | `dbuf` | int8 |
+| ------- | ---- | --- | --------------- | ------ | ---- |
+| q       | 407  | 481 | 399             | 452    | 543  |
+| k/v     | 334  | 303 | 315             | 348    | 369  |
+| qkv-fus | 443  | 517 | 442             | 540    | 586  |
+| o       | 412  | 477 | 404             | 455    | 538  |
+| gate+up | 492  | 682 | 497             | 661    | 779  |
+| down-q4 | 198  | 601 | 292             | 539    | 703  |
+
+The float default (`reg`) is at or near the bottom at every shape; RM4
+(bit-identical to `tree`) or `dbuf` beats it by up to 2x, and int8 beats them
+all. A decode profile of Qwen3-1.7B Q4_K_M there ran every GEMV on the int8
+`native_mmv_mrow_*` kernels, so model decode does not pay the float gap.
+
+**Every column, RX 9060 XT under RADV** (2026-11-30, `5ac0d13f`, Mesa 25.3.5,
+means of 3 runs in GB/s, the range where the runs spread by more than 3; `-` is
+a column with no build; `bw_scan` 304.4 to 313.3, mean 308.6; 1-minute load 0.72
+to 0.89):
+
+| Shape   | tree          | RM2 | RM4 | SG2           | SG4 | SG8 | `reg` | `sg` | `dbuf`        | `wg128` | int8          |
+| ------- | ------------- | --- | --- | ------------- | --- | --- | ----- | ---- | ------------- | ------- | ------------- |
+| q       | 252           | 259 | 224 | -             | -   | -   | 249   | 250  | 233 (229–236) | 254     | 232           |
+| k/v     | 180           | 189 | 163 | -             | -   | -   | 188   | 189  | 170 (168–173) | 169     | 141 (138–147) |
+| qkv-fus | 268           | 271 | 254 | -             | -   | -   | 266   | 266  | 254           | 269     | 249 (246–253) |
+| o       | 253           | 259 | 223 | -             | -   | -   | 249   | 250  | 232 (229–236) | 255     | 233           |
+| gate+up | 300           | 302 | 295 | -             | -   | -   | 300   | 300  | 294           | 300     | 297           |
+| down-q4 | 251           | 281 | 250 | -             | -   | -   | 271   | 271  | 266           | 279     | 279           |
+| down-q6 | 189           | 186 | 181 | 177           | 169 | 157 | -     | 186  | -             | -       | 285           |
+| v-q6    | 154           | 151 | 139 | 141           | 124 | 98  | -     | 155  | -             | -       | 168 (163–170) |
+| v2k-q6  | 146           | 133 | 132 | 140 (138–143) | 133 | 117 | -     | 134  | -             | -       | 171 (168–173) |
+| o2k-q6  | 173           | 161 | 160 | 159           | 149 | 131 | -     | 162  | -             | -       | 195           |
+| o-q6    | 182           | 177 | 173 | 171           | 165 | 152 | -     | 177  | -             | -       | 245 (242–250) |
+| lm_head | 278           | 284 | 294 | 279           | 294 | 286 | -     | 283  | -             | -       | 303           |
+| q-iq4   | 205           | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+| k/v-iq4 | 163           | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+| qkv-iq4 | 213 (198–220) | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+| o-iq4   | 174 (144–192) | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+| g+u-iq4 | 147 (141–153) | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+| dn-iq4  | 137           | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+
+Under RADV the ranking is the reverse. RM2 (bit-identical to `tree`) is the
+fastest float column on every Q4_K shape but k/v, where it ties `sg`, and int8
+is below it on every one, by 1% (down-q4) to 25% (k/v). That is why
+`radv-rdna4-q4k-decode-float` exists. For Q6_K int8 wins every shape, by 9 to
+51% over `tree`, and the subgroup builds lose to `tree` everywhere but on the LM
+head. So the best decode kernel is per driver.
+
 llama.cpp (checkout `5676dfbe0`, its Vulkan backend and issues, read 2026-11-30)
 has no mat-vec choice specific to this driver: its Windows-driver checks are
 miscompile workarounds and driver-version gates elsewhere. Its AMD decode is

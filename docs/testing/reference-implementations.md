@@ -162,3 +162,18 @@ about 0.12 off both infr and transformers, which agree with each other to f32
 noise. So LFM3 runs correctly in infr; transformers' in-tree class is a valid
 reference for this checkpoint only with the type forced to `proportional`. The
 scripts were not kept; repeat the check from this description.
+
+## ERNIE 4.5 0.3B against llama.cpp's logits
+
+Recorded 2026-11-13, infr's CPU against `llama-debug` dumps, llama.cpp
+`5676dfbe0`; largest absolute logit difference and shared top-5:
+
+| Prompt                            | F16         | Q4_K_M       |
+| --------------------------------- | ----------- | ------------ |
+| `The capital of France is`        | 0.0037, 5/5 | 1.17, 3/5    |
+| `北京是中国的首都，它的历史`      | 0.0045, 5/5 | 0.91, 4/5    |
+| `Once upon a time, … there lived` | 0.0057, 5/5 | not recorded |
+
+The Q4_K_M differences are the size of llama.cpp's own CPU against Vulkan spread
+on that file (1.2). With Q and K wrongly permuted, the F16 story prompt gives
+4.27 and 4/5, while its probability cosine stays at 0.9992.

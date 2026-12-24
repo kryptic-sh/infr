@@ -789,8 +789,6 @@ The experiment code is not in the tree.
 
 ### The MX550's slow mode under sustained prefill (2026-12-01 to 2026-12-14)
 
-Moved here on 2026-12-21 from the backlog's `B-MX550-SLOW-MODE` entry.
-
 Device or driver behaviour, cause outside infr not pinned down; worked around by
 the submit splitter, which bounds it. On the NVIDIA MX550 (TU117, proprietary
 driver 620.73.04 with its GSP firmware on, 30 W power limit, runtime D3 off,

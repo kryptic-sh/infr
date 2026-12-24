@@ -726,8 +726,8 @@ with the native math version, then we keep it", and the library was removed
 passed on every device listed in `f9e1a0d3`'s message except the RX 7900 XTX,
 where `gpu_seam_tolerance_qwen3` fails (22 of 23) on a row whose failure
 predates native math and is bit-identical with or without it
-(`B-TOL-QWEN3-UB32-XTX`), so the native version stays. NVFP4's decode parity is
-in B-GPU-MATH-LEFT.
+(`B-TOL-QWEN3-UB32-XTX`), so the native version stays. NVFP4's `ldexp` decode
+parity tests passed on every device and driver we have.
 
 The removal (`f9e1a0d3`) deleted `math.glsl`, its probe kernel, its GPU tests,
 its cost benchmark with the `INFR_MATH_BENCH_*` knobs, and the lint that banned
@@ -912,10 +912,19 @@ spec's, they are 89 times it at the start and 4.2e6 times it at `2^24`.
 
 ### Not covered
 
-`dot`, `mix`, the f16 conversions, float controls and contraction
-(`docs/backlog.md`, B-GPU-MATH-LEFT), and Metal (B-METAL-ROPE-BUILTINS). The
-transcendentals, norms and softmaxes were never made exact: an idea that was not
-built.
+- **`dot` and `mix`:** a driver may order and contract their multiplies and
+  adds.
+- **The f16 conversions** (`packHalf2x16`, `unpackHalf2x16`, `float16_t` casts):
+  the driver picks the rounding direction unless the module declares it.
+  `spirv::with_rte_f16` declares round to nearest even, only on devices seen to
+  truncate.
+- **Float controls:** no shader declares `DenormPreserve`,
+  `SignedZeroInfNanPreserve`, or `RoundingModeRTE` for f32.
+- **Contraction:** arithmetic outside `precise` may be fused into an fma.
+- **Metal** keeps its built-ins; its RoPE on the built-ins is open (plan 39).
+
+The transcendentals, norms and softmaxes were never made exact: an idea that was
+not built.
 
 ## Regenerating the tables
 
@@ -996,6 +1005,17 @@ How the changed texts fork, for example: Qwen3-0.6B's ocean paragraph went from
 elements … Maybe compare it to"; gemma's knight story keeps its opening line;
 LFM3's answer opens "We need to answer the question:" where it opened "The user
 asks:".
+
+**A last-bit change moves the int8 path's logits a long way.** On Qwen3-0.6B,
+RoPE values that changed only in the last bit moved decode logits by up to about
+1.2 absolute (KL up to 6e-2). The Q8_0 summation fix did the same on
+Qwen3.5-0.8B (2026-11-17): before either golden forks, the top logit already
+differs by 0.07 to 0.79; France forks at step 13 with top-two margins 0.62 and
+0.22, the knight story at step 31 with 0.034 and 0.099. The presumed cause, not
+confirmed, is the int8 re-quantization of activations before each `Op::Linear`:
+a last-bit change crosses a rounding boundary and becomes a whole int8 step. So
+a GPU is scored against the CPU reference teacher-forced and by distribution
+metrics, not by logit differences.
 
 ## Measured (2026-11-17, Ryzen 9 9950X3D, AVX-512)
 
@@ -1164,7 +1184,13 @@ passes), and a decode call takes about a third of the time. Qwen3.5-0.8B tg64
 went from 56.2-56.9 t/s (`origin/main`) and 57.2-58.2 (S2 before) to 64.7-65.3.
 gemma-3-1b tg64 in the same rounds: 35.5-36.6, 39.2-39.7 and 37.4-38.0; the last
 build's `Linear m=1 1152x6912 Q5_0` took 280-282 µs per call against 249-259 in
-the other two, a kernel no change here touches (see `docs/backlog.md`).
+the other two, a kernel no change here touches. The cause was not found; a
+review saw nothing on the one-row Linear path in the changes between the builds.
+Two guesses: code placement, or the RoPE cache removing one allocation per op,
+which moves the address and alignment of the recycled activation buffer
+(comparing that address mod 64 and mod 4096 in the two builds would settle it).
+It moved gemma's whole decode by about 5%, so a decode A/B on this machine can
+show a few percent that belongs to neither side.
 
 ## Measured (2026-12-08, Ryzen 9 9950X3D, Linux)
 

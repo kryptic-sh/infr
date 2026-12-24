@@ -125,9 +125,12 @@ review:
 ## What is deliberately outside it
 
 - **`infr-metal`.** It is a backend, and the hardware seam in this tree is
-  `infr_core::backend::Backend`. Off macOS it already compiles to an empty lib
-  with no dependencies. Whether Metal should be gated on a feature rather than
-  on the host OS is B68.
+  `infr_core::backend::Backend`. Off macOS it compiles to an empty library with
+  no dependencies. **Declined (2026-11-13, a decision the owner had delegated):
+  a `cfg(metal)` set by build scripts in place of `cfg(target_os = "macos")`.**
+  It would only make the "Metal is unavailable" arm buildable on a Mac. A Cargo
+  feature does not help either: a build script cannot set one, and a crate
+  cannot turn on its own feature per target, so the callers' gates would stay.
 - **`infr-vulkan`'s `p2p.rs` / `tp_sem.rs`.** B69.
 - **`memmap2::Advice`** in `infr-gguf`, and the unix-only tests in
   `infr-core/src/kernel_cache.rs`. Neither names an OS library, so neither is

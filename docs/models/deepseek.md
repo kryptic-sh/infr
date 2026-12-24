@@ -9,8 +9,14 @@ Hugging Face API reports that architecture for
 read) — but none fits this box. The conversion the tree does test,
 `unsloth/DeepSeek-V3.2-GGUF`, declares `deepseek2` and drops the indexer
 tensors, so it runs the stage-2 dense-MLA path instead
-(`cpu_deepseek_v32_config` and the `#[ignore]`d `cpu_deepseek_v32_golden`). See
-`backlog.md` B102 for what that leaves unverified.
+(`cpu_deepseek_v32_config` and the `#[ignore]`d `cpu_deepseek_v32_golden`).
+
+**That file attends densely where the original model attends sparsely.** V3.2's
+indexer keeps `attention.indexer.top_k` keys per query. Up to that many tokens
+of context the two are the same computation
+(`synthetic_deepseek32_full_top_k_matches_no_indexer_at_all`); past it, the
+converted file computes something the original does not. infr follows the file.
+What it costs in quality at long context has not been measured.
 
 Stage 2: CPU path works end-to-end on V2-Lite; Vulkan and Metal MLA kernels are
 implemented, wired, and executed on their real devices (Vulkan on the GPU box,

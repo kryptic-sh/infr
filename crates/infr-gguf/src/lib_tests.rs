@@ -27,6 +27,14 @@ fn nbytes_of_exl3_is_refused_loudly() {
 
 use std::io::Write;
 
+/// An error's text and that of every source under it, as a caller that prints the chain reads it.
+pub fn chain(e: &(dyn std::error::Error + 'static)) -> String {
+    std::iter::successors(Some(e), |&e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
 // ── fixture builder ───────────────────────────────────────────────────────
 
 fn u32_le(v: u32) -> [u8; 4] {

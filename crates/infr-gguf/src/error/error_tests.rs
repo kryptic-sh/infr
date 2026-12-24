@@ -1,5 +1,5 @@
 use super::Error;
-use crate::{watch::WeightWatch, Gguf};
+use crate::{tests::chain, watch::WeightWatch, Gguf};
 use std::{error::Error as _, path::Path};
 
 /// A GGUF header of `version` with no tensors and the KV pairs `kv`, `count` of them.
@@ -41,14 +41,6 @@ fn a_failed_read_names_the_file_once_and_keeps_its_source() {
         naming_once(&e, &path),
         format!("{} could not be read", path.display())
     );
-}
-
-/// An error's text and that of every source under it, as a caller that prints the chain reads it.
-fn chain(e: &(dyn std::error::Error + 'static)) -> String {
-    std::iter::successors(Some(e), |&e| e.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
 }
 
 #[test]

@@ -6,7 +6,7 @@ use infr_core::WeightSource;
 #[cfg(windows)]
 use crate::{
     mapping::ERROR_SHARING_VIOLATION,
-    tests::{assert_writer_refused, two_shard_fixture, write_temp_gguf},
+    tests::{assert_writer_refused, chain, two_shard_fixture, write_temp_gguf},
     Error,
 };
 
@@ -86,16 +86,15 @@ fn a_writer_already_there_is_named_in_the_error() {
     assert_eq!(path, tmp.path());
     let os = std::io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION);
     assert_eq!(source.kind(), os.kind());
-    let message = e.to_string();
-    assert!(
-        message.contains("another program has the file open or mapped for writing"),
-        "{message}"
-    );
-    assert_eq!(
-        message.matches(&path.display().to_string()).count(),
-        1,
-        "{message}"
-    );
+    let said = chain(&e);
+    for part in [
+        &path.display().to_string(),
+        "another program has the file open or mapped for writing",
+        // Windows localises the system's text; std writes this suffix after it itself.
+        &format!("(os error {ERROR_SHARING_VIOLATION})"),
+    ] {
+        assert_eq!(said.matches(part).count(), 1, "{part}: {said}");
+    }
     // The system's error is still under it.
     let under = std::error::Error::source(&e)
         .and_then(std::error::Error::source)

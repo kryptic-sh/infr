@@ -896,34 +896,83 @@ fn the_largest_reply_budget_is_an_overflow() {
     assert!(err.is::<crate::ContextOverflow>(), "{err}");
 }
 
-/// A one-shot has no session to trim its reply, so it holds the reply to the model's context
-/// itself: a `max_new` however large generates up to that context and says it was cut there.
+/// A one-shot's reply, by a session's rule: the budget left in the context, `ctx_full` when the
+/// context and not the caller ended it, and a prompt that fills the context refused.
 #[test]
-fn a_one_shot_holds_any_reply_budget_to_the_context() {
-    let (g, mut cfg) = open_synthetic("llama-one-shot-cap", &llama_gguf("llama", None));
-    cfg.n_ctx_train = 24;
-    let ec = EngineConfig::default();
-    let mut res =
-        crate::seam::CpuResident::open(infr_cpu::CpuBackend::new(), &ec, &g, &cfg).expect("open");
-    let embd = std::sync::OnceLock::new();
-    let prompt: Vec<u32> = (0..10u32).map(|i| i % 4).collect();
-    let (out, stats) = crate::seam::generate_dense_cpu(
-        &mut res,
-        &g,
-        &cfg,
-        &ec,
-        TokenEmbd::new(&embd, &g, &cfg),
-        None,
-        &prompt,
-        usize::MAX,
-        None,
-        |_| {},
-    )
-    .expect("a reply past the context is trimmed, not refused");
-    assert!(!out.is_empty(), "the trimmed reply still generates");
-    assert!(prompt.len() + out.len() < cfg.n_ctx_train, "{}", out.len());
-    assert_eq!(
-        stats.ctx_full, !stats.natural_stop,
-        "a reply that did not stop by itself was cut by the context"
-    );
+fn a_one_shot_budgets_a_reply_as_a_session_does() {
+    const TRAINED: usize = 24;
+    let (g, mut cfg) = open_synthetic("llama-one-shot-rule", &llama_gguf("llama", None));
+    cfg.n_ctx_train = TRAINED;
+    let prompt_of = |n: usize| (0..n as u32).map(|i| i % 4).collect::<Vec<u32>>();
+    // `ctx` is `--ctx`, `limit` the model's faithful one; `Ok` holds the reply's length and
+    // `ctx_full`, `Err` the context the overflow names.
+    type Want = Result<(usize, bool), usize>;
+    // A name, `ctx`, `limit`, the prompt's length, `max_new` and what comes of them.
+    type Case = (&'static str, Option<u64>, Option<usize>, usize, usize, Want);
+    let cases: [Case; 14] = [
+        ("fits", None, None, 10, 5, Ok((5, false))),
+        ("fills exactly", None, None, 10, 13, Ok((13, false))),
+        ("one over", None, None, 10, 14, Ok((13, true))),
+        ("no reply asked", None, None, 10, 0, Ok((0, false))),
+        (
+            "the largest ask",
+            None,
+            None,
+            10,
+            usize::MAX,
+            Ok((13, true)),
+        ),
+        ("--ctx below", Some(16), None, 10, 100, Ok((5, true))),
+        ("--ctx above, fits", Some(40), None, 10, 20, Ok((20, false))),
+        ("--ctx above, cut", Some(40), None, 10, 100, Ok((29, true))),
+        (
+            "prompt one short",
+            None,
+            None,
+            TRAINED - 1,
+            5,
+            Ok((0, true)),
+        ),
+        ("prompt at", None, None, TRAINED, 5, Err(TRAINED)),
+        ("prompt past", None, None, TRAINED + 6, 5, Err(TRAINED)),
+        ("prompt past --ctx", Some(8), None, 10, 5, Err(8)),
+        ("faithful limit", Some(40), Some(20), 10, 100, Ok((9, true))),
+        ("prompt at the limit", None, Some(20), 20, 100, Err(20)),
+    ];
+    for (name, ctx, limit, prompt_len, max_new, want) in cases {
+        let mut cfg = cfg.clone();
+        cfg.ctx_limit = limit;
+        let mut ec = EngineConfig::default();
+        ec.device.ctx = ctx.map(infr_core::SizeSpec::Bytes);
+        let mut res = crate::seam::CpuResident::open(infr_cpu::CpuBackend::new(), &ec, &g, &cfg)
+            .expect("open");
+        let embd = std::sync::OnceLock::new();
+        let got = crate::seam::generate_dense_cpu(
+            &mut res,
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &prompt_of(prompt_len),
+            max_new,
+            None,
+            |_| {},
+        );
+        match (got, want) {
+            (Ok((out, stats)), Ok(want)) => {
+                assert_eq!((out.len(), stats.ctx_full), want, "{name}");
+            }
+            (Err(err), Err(max_ctx)) => assert_eq!(
+                err.downcast_ref::<crate::ContextOverflow>(),
+                Some(&crate::ContextOverflow {
+                    prompt: prompt_len,
+                    gen: 0,
+                    max_ctx,
+                }),
+                "{name}: {err}"
+            ),
+            (got, want) => panic!("{name}: got {got:?}, want {want:?}"),
+        }
+    }
 }

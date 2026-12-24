@@ -157,7 +157,8 @@ pub fn cmd_run(
     // every rank, each computes only its band's experts, and one P2P all-reduce per MoE layer
     // combines the partial expert outputs. MoE models only; output equals single-device to
     // reduction-order tolerance.
-    type Generate = fn(&infr_llama::SeamModel, &[usize], &str, usize) -> anyhow::Result<String>;
+    type OneShot = anyhow::Result<(String, infr_llama::GenStats)>;
+    type Generate = fn(&infr_llama::SeamModel, &[usize], &str, usize) -> OneShot;
     let multi_gpu: Option<(&str, &str, &[usize], Generate)> =
         if let Some(devices) = infr_llama::seam::pipeline_devices(cfg) {
             Some((
@@ -196,9 +197,13 @@ pub fn cmd_run(
         let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
         let rendered = loaded.render_chat(msg)?;
-        let out = checked_one_shot(&watch, || generate(&loaded, devices, &rendered, max_new))?;
+        let (out, stats) =
+            checked_one_shot(&watch, || generate(&loaded, devices, &rendered, max_new))?;
         // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
         println!("{out}");
+        if stats.ctx_full {
+            tracing::warn!("the context cut the reply after {} tokens", stats.n_gen);
+        }
         return Ok(());
     }
 

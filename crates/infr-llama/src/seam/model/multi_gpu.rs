@@ -14,9 +14,9 @@ impl SeamModel {
         devices: &[usize],
         prompt: &str,
         max_new: usize,
-    ) -> Result<String> {
+    ) -> Result<(String, crate::GenStats)> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
-        let (generated, _stats) = crate::seam::generate_dense_vulkan_pipeline(
+        let (generated, stats) = crate::seam::generate_dense_vulkan_pipeline(
             devices,
             &self.gguf,
             &self.cfg,
@@ -27,9 +27,11 @@ impl SeamModel {
             max_new,
             |_| {},
         )?;
-        self.tokenizer
+        let text = self
+            .tokenizer
             .decode(&generated, true)
-            .map_err(|e| anyhow!("decode: {e}"))
+            .map_err(|e| anyhow!("decode: {e}"))?;
+        Ok((text, stats))
     }
 
     /// Token-id twin of [`generate_dense_vulkan_pipeline`](Self::generate_dense_vulkan_pipeline)
@@ -65,9 +67,9 @@ impl SeamModel {
         devices: &[usize],
         prompt: &str,
         max_new: usize,
-    ) -> Result<String> {
+    ) -> Result<(String, crate::GenStats)> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
-        let (generated, _stats) = crate::seam::generate_dense_vulkan_tp(
+        let (generated, stats) = crate::seam::generate_dense_vulkan_tp(
             devices,
             &self.gguf,
             &self.cfg,
@@ -78,9 +80,11 @@ impl SeamModel {
             max_new,
             |_| {},
         )?;
-        self.tokenizer
+        let text = self
+            .tokenizer
             .decode(&generated, true)
-            .map_err(|e| anyhow!("decode: {e}"))
+            .map_err(|e| anyhow!("decode: {e}"))?;
+        Ok((text, stats))
     }
 
     /// Token-id twin of [`generate_dense_vulkan_tp`](Self::generate_dense_vulkan_tp) — raw ids for
@@ -116,9 +120,9 @@ impl SeamModel {
         devices: &[usize],
         prompt: &str,
         max_new: usize,
-    ) -> Result<String> {
+    ) -> Result<(String, crate::GenStats)> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
-        let (generated, _stats) = crate::seam::generate_moe_vulkan_ep(
+        let (generated, stats) = crate::seam::generate_moe_vulkan_ep(
             devices,
             &self.gguf,
             &self.cfg,
@@ -129,9 +133,11 @@ impl SeamModel {
             max_new,
             |_| {},
         )?;
-        self.tokenizer
+        let text = self
+            .tokenizer
             .decode(&generated, true)
-            .map_err(|e| anyhow!("decode: {e}"))
+            .map_err(|e| anyhow!("decode: {e}"))?;
+        Ok((text, stats))
     }
 
     /// Token-id twin of [`generate_moe_vulkan_ep`](Self::generate_moe_vulkan_ep) — raw ids for the

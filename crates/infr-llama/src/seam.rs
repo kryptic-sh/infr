@@ -286,23 +286,34 @@ impl CpuResident {
     }
 }
 
-/// Run a one-shot generation, which has no session to trim its reply: `run` gets the reply budget,
-/// `max_new` held to the context a session would have (`--ctx`, else the trained one), and the KV
-/// capacity to allocate for it. A prompt that is itself past that context is not refused here; its
-/// reply is held to one context.
+/// The context a one-shot of this model runs in: what a session of the same configuration asks
+/// for (`--ctx`, else the trained context), capped as a session's is.
+pub(crate) fn one_shot_ctx(cfg: &Config, ec: &EngineConfig) -> usize {
+    let asked = crate::chat::cfg_ctx(ec, cfg.n_ctx_train).unwrap_or(cfg.n_ctx_train);
+    model::session_ctx(cfg, asked)
+}
+
+/// Run a one-shot generation by a session's rule: the reply budget is [`model::reply_budget`] in
+/// [`one_shot_ctx`], a prompt that fills that context is the runner's [`crate::ContextOverflow`],
+/// and whether the context cut the reply is judged against the KV cache the run allocated. `run`
+/// gets the budget, the KV capacity to ask for and the state to allocate it in.
 fn run_one_shot(
     cfg: &Config,
     ec: &EngineConfig,
     prompt_len: usize,
     max_new: usize,
-    run: impl FnOnce(usize, usize) -> AResult<(Vec<u32>, GenStats)>,
+    run: impl FnOnce(usize, usize, &mut Option<SeamKv>) -> AResult<(Vec<u32>, GenStats)>,
 ) -> AResult<(Vec<u32>, GenStats)> {
-    let ctx = crate::chat::cfg_ctx(ec, cfg.n_ctx_train).unwrap_or(cfg.n_ctx_train);
-    let room = ctx.checked_sub(prompt_len.saturating_add(1)).unwrap_or(ctx);
-    let reply = max_new.min(room);
-    let want_ctx = prompt_len.saturating_add(reply).saturating_add(1);
-    let (out, mut stats) = run(reply, want_ctx)?;
-    stats.ctx_full |= crate::ran_out_of_context(max_new, reply, &stats);
+    let ctx = one_shot_ctx(cfg, ec);
+    let budget = model::reply_budget(max_new, ctx, prompt_len);
+    // No larger than this reply needs, and never past the context.
+    let want_ctx = prompt_len.saturating_add(budget).saturating_add(1).min(ctx);
+    let mut state = None;
+    let (out, mut stats) = run(budget, want_ctx, &mut state)?;
+    // A cold init may have allocated less than asked for.
+    let max_ctx = state.as_ref().map_or(want_ctx, SeamKv::max_ctx);
+    let effective = model::reply_budget(max_new, max_ctx, prompt_len);
+    stats.ctx_full = crate::ran_out_of_context(max_new, effective, &stats);
     Ok((out, stats))
 }
 
@@ -361,12 +372,18 @@ pub(crate) fn generate_dense_cpu_mode(
     req: Option<&crate::sampling::RequestCtx>,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
-    run_one_shot(cfg, ec, prompt.len(), max_new, |max_new, want_ctx| {
-        generate_dense_cpu_session(
-            res, g, cfg, ec, token_embd, ple, prompt, max_new, constraint, req, on_token,
-            &mut None, want_ctx,
-        )
-    })
+    run_one_shot(
+        cfg,
+        ec,
+        prompt.len(),
+        max_new,
+        |max_new, want_ctx, state| {
+            generate_dense_cpu_session(
+                res, g, cfg, ec, token_embd, ple, prompt, max_new, constraint, req, on_token,
+                state, want_ctx,
+            )
+        },
+    )
 }
 
 /// [`generate_dense_cpu_mode`] with a caller-held [`SeamKv`], the CPU twin of
@@ -474,13 +491,19 @@ pub(crate) fn generate_dense_vulkan(
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
     let _scope = enter_model_scope(vk, cfg);
-    run_one_shot(cfg, ec, prompt.len(), max_new, |max_new, want_ctx| {
-        generate_dense_vulkan_session(
-            vk, g, cfg, ec, token_embd, ple, prompt, max_new, on_token, &mut None, want_ctx,
-            None, // constraint
-            None, // req: the one-shot runner is a sole sequence — config sampling, no gate
-        )
-    })
+    run_one_shot(
+        cfg,
+        ec,
+        prompt.len(),
+        max_new,
+        |max_new, want_ctx, state| {
+            generate_dense_vulkan_session(
+                vk, g, cfg, ec, token_embd, ple, prompt, max_new, on_token, state, want_ctx,
+                None, // constraint
+                None, // req: the one-shot runner is a sole sequence — config sampling, no gate
+            )
+        },
+    )
 }
 
 /// [`generate_dense_vulkan`] with a caller-held [`SeamKv`]: hold `state` (+ a `want_ctx` capacity)
@@ -577,12 +600,18 @@ pub(crate) fn generate_dense_metal(
     req: Option<&crate::sampling::RequestCtx>,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
-    run_one_shot(cfg, ec, prompt.len(), max_new, |max_new, want_ctx| {
-        generate_dense_metal_session(
-            mtl, g, cfg, ec, token_embd, ple, prompt, max_new, on_token, &mut None, want_ctx, None,
-            req,
-        )
-    })
+    run_one_shot(
+        cfg,
+        ec,
+        prompt.len(),
+        max_new,
+        |max_new, want_ctx, state| {
+            generate_dense_metal_session(
+                mtl, g, cfg, ec, token_embd, ple, prompt, max_new, on_token, state, want_ctx, None,
+                req,
+            )
+        },
+    )
 }
 
 /// Persistent-session Metal seam runner — the Metal twin of [`generate_dense_vulkan_session`]:

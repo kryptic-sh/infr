@@ -385,3 +385,26 @@ fn concurrent_cpu_generations_match_serial_ones() {
     }
     assert!(model.with_cpu_resident(|r, _| r.is_some_and(|r| r.is_bound())));
 }
+
+/// The CPU chat names the longest prompt a generation takes, so serve can refuse a longer one
+/// before it is queued: that length is accepted and one more overflows.
+#[test]
+fn the_cpu_chats_prompt_limit_is_the_one_a_generation_enforces() {
+    use crate::chat::ChatModel as _;
+    let tmp = llama_cpu_gguf("cpu-chat-limit", Q35_VOCAB);
+    let ctx = 24;
+    let model = load_cpu(&tmp, |ec| {
+        ec.device.ctx = Some(infr_core::SizeSpec::Bytes(ctx as u64));
+    });
+    let chat = crate::chat::CpuDenseChat::new(model);
+    assert_eq!(chat.max_prompt_tokens(), Some(ctx - 1));
+    let prompt: Vec<u32> = (0..ctx as u32).map(|i| i % 4).collect();
+    let model = chat.render_model();
+    model
+        .generate_cpu_ids(&prompt[..ctx - 1], 4, |_| {})
+        .expect("the longest prompt");
+    let err = model
+        .generate_cpu_ids(&prompt, 4, |_| {})
+        .expect_err("one token more");
+    assert!(err.is::<crate::ContextOverflow>(), "{err}");
+}

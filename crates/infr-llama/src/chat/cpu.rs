@@ -28,6 +28,12 @@ impl ChatModel for CpuDenseChat {
         true
     }
 
+    /// As a session's: one row of the context is kept for the first reply token.
+    fn max_prompt_tokens(&self) -> Option<usize> {
+        let ctx = crate::seam::one_shot_ctx(self.model.config(), self.model.engine_cfg());
+        Some(ctx.saturating_sub(1))
+    }
+
     fn generate(
         &mut self,
         prompt: &str,

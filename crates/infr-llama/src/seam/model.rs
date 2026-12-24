@@ -444,9 +444,7 @@ impl SeamModel {
     /// refusal rungs and every reply budget see the capped window. Silent: the load already said
     /// so once (`warn_ctx_cap`).
     pub(crate) fn session_ctx(&self, want: usize) -> usize {
-        self.cfg
-            .faithful_ctx_limit()
-            .map_or(want, |limit| want.min(limit))
+        session_ctx(&self.cfg, want)
     }
 
     /// The engine configuration this model was loaded with, which every backend and session it
@@ -598,6 +596,12 @@ fn warn_ctx_cap(cfg: &Config, ecfg: &crate::EngineConfig) {
              neither of which infr applies to llama4 yet"
         );
     }
+}
+
+/// [`SeamModel::session_ctx`] for the one-shot runners, which hold the configuration alone.
+pub(crate) fn session_ctx(cfg: &Config, want: usize) -> usize {
+    cfg.faithful_ctx_limit()
+        .map_or(want, |limit| want.min(limit))
 }
 
 /// Cap a reply of up to `max_new` tokens to the context a `prompt_len`-token prompt leaves in a

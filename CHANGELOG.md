@@ -22,6 +22,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   too large to allocate. A damaged trace used to panic it.
 - **`infr_core::fusion::dst_only_read_by_next` is private.** Nothing outside the
   module called it.
+- **`SeamModel::generate_dense_vulkan_pipeline`, `generate_dense_vulkan_tp` and
+  `generate_moe_vulkan_ep` return `(String, GenStats)`** in place of `String`,
+  so a caller can see that the context cut the reply.
 - **`infr_llama::diffusion::is_diffusion_gemma` returns
   `infr_gguf::Result<bool>`** in place of `bool`: a model file that cannot be
   read or breaks its format is an error, not "not a diffusion model".
@@ -291,6 +294,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A one-shot reply follows a session's context rule.** This covers
+  `INFR_DEV=cpu` (`run`, `serve`), `generate_cpu` and its siblings, and the
+  multi-GPU paths. The reply is held to the context (`--ctx`, else the model's
+  trained one) and reported as cut there, where it could run past it. A prompt
+  that fills the context is refused with `ContextOverflow`, which `serve`
+  answers `400 context_length_exceeded`.
 - **`/v1/completions` names `logprobs` in the `400` for a request whose
   `logprobs` and `logit_bias` are both at fault**, as the chat route does; it
   named `logit_bias`.
@@ -510,9 +519,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   panicked; it now reads the pieces on the threads it has.
 - **A host paging arena that cannot be allocated is an error.** It aborted the
   process.
-- A very large `--max-new` no longer overflows: a one-shot reply (CPU, GPU and
-  multi-GPU) is held to the context (`--ctx`, else the model's trained one), as
-  a session's reply is, and reports that the context cut it.
+- A very large `--max-new` no longer overflows a one-shot reply.
 - **A slot's reset runs in its turn.** Under `--parallel` above 1, zeroing a
   slot's recurrent state holds the step gate, as each prefill chunk and decode
   step does.
@@ -538,9 +545,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and for a softmax scale buffer**, which no Metal kernel reads; they panicked.
 - **A chained Metal decode no longer replays another graph's recorded tape**
   when two threads share one backend.
-- `infr run`, `serve`, `multi` and `bench` report a model file they cannot read
-  when checking for a diffusion model, instead of going on as though it were
-  another kind of model.
 - **`infr pull` names a bad shard index once.** A refused
   `model.safetensors.index.json` was reported as its path followed by its file
   name again.

@@ -263,23 +263,29 @@ pub(super) fn run_dense_oneshot(
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
     let _chunk = backend_chunk_scope(be, cfg);
-    super::run_one_shot(cfg, ec, prompt.len(), max_new, |max_new, want_ctx| {
-        generate_dense_backend(
-            be,
-            bind,
-            g,
-            cfg,
-            ec,
-            token_embd,
-            ple,
-            prompt,
-            max_new,
-            on_token,
-            &mut None,
-            want_ctx,
-            ForwardJob::default(),
-        )
-    })
+    super::run_one_shot(
+        cfg,
+        ec,
+        prompt.len(),
+        max_new,
+        |max_new, want_ctx, state| {
+            generate_dense_backend(
+                be,
+                bind,
+                g,
+                cfg,
+                ec,
+                token_embd,
+                ple,
+                prompt,
+                max_new,
+                on_token,
+                state,
+                want_ctx,
+                ForwardJob::default(),
+            )
+        },
+    )
 }
 
 /// The Vulkan binder the one-shot verify forwards and MTP Vulkan paths share: check the BDA chunk

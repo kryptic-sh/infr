@@ -189,6 +189,51 @@ struct AttnCall<'o> {
     cap: usize,
     /// Rows the bound cache holds.
     att_cap_rows: usize,
+    /// Whether the decode split-K combine should fuse `quant_q8` into the `Q8_TAGS_DECODE`
+    /// (`"mmv"`) memo for the immediately following decode `Op::Linear`.
+    fuse_q8: bool,
+}
+
+/// Whether the op immediately following an attention op at `op_idx` is a decode `Op::Linear`
+/// (resident or fused-add) that reads `dst` via the `Q8_TAGS_DECODE` (`"mmv"`) memo path.
+fn next_linear_uses_decode_q8(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    op_idx: usize,
+    dst: TensorId,
+    in_f: usize,
+) -> bool {
+    let next_idx = op_idx + 1;
+    let Some(Op::Linear {
+        x,
+        weight,
+        m,
+        in_f: lin_in_f,
+        out_f,
+        w_off,
+        ..
+    }) = graph.ops.get(next_idx)
+    else {
+        return false;
+    };
+    if *x != dst || *m != 1 || *lin_in_f as usize != in_f {
+        return false;
+    }
+    let is_fused_add = fused_add.contains_key(&next_idx);
+    if is_fused_add && *w_off != 0 {
+        return false;
+    }
+    let dt = graph.desc(*weight).dtype;
+    decode_linear_uses_q8_memo(
+        be_,
+        graph,
+        dt,
+        *lin_in_f as usize,
+        *out_f as usize,
+        *w_off as usize,
+        is_fused_add,
+    )
 }
 
 /// GQA scaled-dot-product attention over the KV cache. A compressed segment and a sinks/bias op
@@ -199,11 +244,14 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     let LowerCtx {
         be_,
         graph,
+        op_idx,
         rec,
+        fused_add,
         mode,
         live_kv_len,
         dyn_args,
         pool,
+        mmv_memo,
         ..
     } = cx;
     let Op::Attention {
@@ -252,6 +300,11 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     // full-context cache kv_len <= att_cap_rows always, so none of these gates move.
     let att_cap_rows = cap / (nkv * hd).max(1);
     infr_core::graph::check_attention(graph, op).map_err(be)?;
+    let fuse_q8 = rows == 1
+        && hd > 0
+        && hd.is_multiple_of(32)
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+        && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, nh * hd);
     let a = AttnCall {
         q,
         k_cache,
@@ -269,6 +322,7 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         v_q8,
         cap,
         att_cap_rows,
+        fuse_q8,
     };
     let out = Recording {
         be_,
@@ -306,11 +360,11 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     }
     if let RopeMode::Dynamic(params) = mode {
         let route = route::replay(be_, graph, &a);
-        return out.replay(&route, *params, live_kv_len, dyn_args);
+        return out.replay(&route, *params, live_kv_len, dyn_args, pool, mmv_memo);
     }
     let route = route::static_route(be_, graph, &a);
     let keys = out.kv_prepass(pool, &route)?;
-    out.static_tier(pool, &route, &keys)
+    out.static_tier(pool, &route, &keys, mmv_memo)
 }
 
 /// LFM3 attention output gate: one sigmoid per (row, head).

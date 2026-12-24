@@ -41,6 +41,27 @@ pub(super) fn assert_split_limits(kernel: &str, hd: usize, chunk: usize, n_chunk
     assert_shared_limit(kernel, "n_chunks", n_chunks, ATTN_MAX_CHUNKS);
 }
 
+/// Number of head-dim tiles `attn_combine.comp` splits each head across.
+///
+/// Plain combine only requires `hd % ntile == 0` (`4` when `hd % 4 == 0`, else `1`).
+/// Fused `-DQ8` combine quantizes one 32-element Q8 block per wave32 iteration of `d`, so each
+/// tile's width `hd / ntile` must be a multiple of 32 (for `hd % 32 == 0`).
+pub(super) fn attn_combine_ntile(hd: usize, q8: bool) -> u32 {
+    if q8 {
+        if hd.is_multiple_of(128) {
+            4
+        } else if hd.is_multiple_of(64) {
+            2
+        } else {
+            1
+        }
+    } else if hd.is_multiple_of(4) {
+        4
+    } else {
+        1
+    }
+}
+
 /// The widest head `attn_partial.comp` takes: its query and V partials are unrolled for this many
 /// dims and no more.
 pub const ATTN_SPLIT_MAX_HD: usize = 512;

@@ -1091,6 +1091,10 @@ enum Narrow {
 }
 
 const NARROW: &[(&str, Narrow)] = &[
+    (
+        "attn_combine",
+        Narrow::Methods(&["attn_combine_q8", "attn_combine_live_q8"]),
+    ),
     ("attn_qk", Narrow::Math),
     ("attn_qk_warp", Narrow::Math),
     ("attn_softmax", Narrow::Kernel("attn_softmax")),

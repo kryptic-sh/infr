@@ -193,9 +193,11 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         params: &dyn Buffer,
         live_kv_len: usize,
         dyn_args: &mut Vec<DynAttnCtx>,
+        pool: &mut ScratchPool,
+        mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
     ) -> Result<()> {
         if route.split {
-            self.replay_split(route, params, live_kv_len, dyn_args)
+            self.replay_split(route, params, live_kv_len, dyn_args, pool, mmv_memo)
         } else {
             self.replay_scalar(route, params)
         }
@@ -208,6 +210,8 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         params: &dyn Buffer,
         live_kv_len: usize,
         dyn_args: &mut Vec<DynAttnCtx>,
+        pool: &mut ScratchPool,
+        mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
     ) -> Result<()> {
         let Recording { be_, rec, r, .. } = *self;
         let AttnCall {
@@ -221,6 +225,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             k_q8,
             v_q8,
             cap,
+            fuse_q8,
             ..
         } = self.a;
         let ReplayRoute {
@@ -290,59 +295,127 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         // the window, or `kv_len` within the cache's rows, which is checked before each run.
         // `ctx`'s buffers outlive the submissions: the replay keeps them with its recording, a
         // static forward until its segments are waited for.
-        match kv_addrs {
-            Some((ka, va)) =>
-            // SAFETY: as above the `match`.
-            unsafe {
-                rec.attn_kv_split_dynac_at(
-                    r(*q)?,
-                    kb,
-                    vb,
-                    ka,
-                    va,
-                    r(*dst)?,
-                    ctx.pm.as_ref(),
-                    ctx.pl.as_ref(),
-                    ctx.pacc.as_ref(),
-                    params,
-                    ctx.args.as_ref(),
-                    live_kv_len,
-                    nh,
-                    nkv,
-                    hd,
-                    chunk,
-                    n_chunks,
-                    pscale,
-                    window,
-                    kv_q8,
-                    cap,
-                )
-            },
-            _ =>
-            // SAFETY: as above the `match`.
-            unsafe {
-                rec.attn_kv_split_dynac(
-                    r(*q)?,
-                    kb,
-                    vb,
-                    r(*dst)?,
-                    ctx.pm.as_ref(),
-                    ctx.pl.as_ref(),
-                    ctx.pacc.as_ref(),
-                    params,
-                    ctx.args.as_ref(),
-                    live_kv_len,
-                    nh,
-                    nkv,
-                    hd,
-                    chunk,
-                    n_chunks,
-                    pscale,
-                    window,
-                    kv_q8,
-                    cap,
-                )
-            },
+        if fuse_q8 {
+            let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, nh * hd, Q8_TAGS_DECODE)?;
+            let qa_b = pool[&qa].as_ref();
+            let dact_b = pool[&dact].as_ref();
+            let sact_b = pool[&sact].as_ref();
+            match kv_addrs {
+                Some((ka, va)) =>
+                // SAFETY: as above the `if`.
+                unsafe {
+                    rec.attn_kv_split_dynac_at_q8(
+                        r(*q)?,
+                        kb,
+                        vb,
+                        ka,
+                        va,
+                        r(*dst)?,
+                        qa_b,
+                        dact_b,
+                        sact_b,
+                        ctx.pm.as_ref(),
+                        ctx.pl.as_ref(),
+                        ctx.pacc.as_ref(),
+                        params,
+                        ctx.args.as_ref(),
+                        live_kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        chunk,
+                        n_chunks,
+                        pscale,
+                        window,
+                        kv_q8,
+                        cap,
+                    )
+                },
+                _ =>
+                // SAFETY: as above the `if`.
+                unsafe {
+                    rec.attn_kv_split_dynac_q8(
+                        r(*q)?,
+                        kb,
+                        vb,
+                        r(*dst)?,
+                        qa_b,
+                        dact_b,
+                        sact_b,
+                        ctx.pm.as_ref(),
+                        ctx.pl.as_ref(),
+                        ctx.pacc.as_ref(),
+                        params,
+                        ctx.args.as_ref(),
+                        live_kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        chunk,
+                        n_chunks,
+                        pscale,
+                        window,
+                        kv_q8,
+                        cap,
+                    )
+                },
+            }
+            *mmv_memo = Some((*dst, 1, nh * hd, "mmv"));
+        } else {
+            match kv_addrs {
+                Some((ka, va)) =>
+                // SAFETY: as above the `if`.
+                unsafe {
+                    rec.attn_kv_split_dynac_at(
+                        r(*q)?,
+                        kb,
+                        vb,
+                        ka,
+                        va,
+                        r(*dst)?,
+                        ctx.pm.as_ref(),
+                        ctx.pl.as_ref(),
+                        ctx.pacc.as_ref(),
+                        params,
+                        ctx.args.as_ref(),
+                        live_kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        chunk,
+                        n_chunks,
+                        pscale,
+                        window,
+                        kv_q8,
+                        cap,
+                    )
+                },
+                _ =>
+                // SAFETY: as above the `if`.
+                unsafe {
+                    rec.attn_kv_split_dynac(
+                        r(*q)?,
+                        kb,
+                        vb,
+                        r(*dst)?,
+                        ctx.pm.as_ref(),
+                        ctx.pl.as_ref(),
+                        ctx.pacc.as_ref(),
+                        params,
+                        ctx.args.as_ref(),
+                        live_kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        chunk,
+                        n_chunks,
+                        pscale,
+                        window,
+                        kv_q8,
+                        cap,
+                    )
+                },
+            }
         }
         Ok(())
     }
@@ -485,6 +558,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         pool: &mut ScratchPool,
         route: &StaticRoute,
         keys: &PrepassKeys,
+        mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
     ) -> Result<()> {
         let AttnCall {
             rows,
@@ -502,7 +576,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             Tier::Flash(flash) => self.flash(pool, flash, keys),
             Tier::Nonfa { nonfa_f16 } => self.nonfa(pool, *nonfa_f16, keys),
             Tier::NcFa => self.nc_fa(pool, keys),
-            Tier::SplitK(split) => self.split_k(pool, route, split, keys),
+            Tier::SplitK(split) => self.split_k(pool, route, split, keys, mmv_memo),
             Tier::Scalar => self.scalar(pool, route, keys),
         }
     }
@@ -713,6 +787,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         route: &StaticRoute,
         split: &SplitTier,
         keys: &PrepassKeys,
+        mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
     ) -> Result<()> {
         let Recording { be_, rec, r, .. } = *self;
         let AttnCall {
@@ -729,6 +804,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             scale,
             mask,
             cap,
+            fuse_q8,
             ..
         } = self.a;
         let StaticRoute {
@@ -759,6 +835,11 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let pm = pooled(pool, be_, "split_pm", rows * nh * n_chunks * 4)?;
         let pl = pooled(pool, be_, "split_pl", rows * nh * n_chunks * 4)?;
         let pacc = pooled(pool, be_, "split_pacc", rows * nh * n_chunks * hd * 4)?;
+        let q8_keys = if fuse_q8 {
+            Some(alloc_q8_pooled(pool, be_, 1, nh * hd, Q8_TAGS_DECODE)?)
+        } else {
+            None
+        };
         let kcb = match &kc_key {
             Some(k) => pool[k].as_ref(),
             None => r(*k_cache)?,
@@ -777,58 +858,124 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         // address → the `(Some, Some)` arm). `decode_inline` ⟹ `split_ok` here, so this
         // is the arm that fires. None for f16/Q8/prefill.
         let kv_ml = if decode_inline { Some(kdt) } else { None };
-        match (kcb.device_addr(), vcb.device_addr()) {
-            (Some(ka), Some(va)) => rec.attn_kv_split_at(
-                r(*q)?,
-                kcb,
-                vcb,
-                ka,
-                va,
-                r(*dst)?,
-                pool[&pm].as_ref(),
-                pool[&pl].as_ref(),
-                pool[&pacc].as_ref(),
-                rows,
-                pos,
-                kv_len,
-                nh,
-                nkv,
-                hd,
-                chunk,
-                n_chunks,
-                *scale,
-                window,
-                canvas_lo,
-                k_q8_eff,
-                v_q8_eff,
-                cap,
-                batched_attn,
-                kv_ml,
-            ),
-            _ => rec.attn_kv_split(
-                r(*q)?,
-                kcb,
-                vcb,
-                r(*dst)?,
-                pool[&pm].as_ref(),
-                pool[&pl].as_ref(),
-                pool[&pacc].as_ref(),
-                rows,
-                pos,
-                kv_len,
-                nh,
-                nkv,
-                hd,
-                chunk,
-                n_chunks,
-                *scale,
-                window,
-                canvas_lo,
-                k_q8_eff,
-                v_q8_eff,
-                cap,
-                batched_attn,
-            ),
+        if let Some(Q8Act { qa, dact, sact }) = q8_keys {
+            let qa_b = pool[&qa].as_ref();
+            let dact_b = pool[&dact].as_ref();
+            let sact_b = pool[&sact].as_ref();
+            match (kcb.device_addr(), vcb.device_addr()) {
+                (Some(ka), Some(va)) => rec.attn_kv_split_at_q8(
+                    r(*q)?,
+                    kcb,
+                    vcb,
+                    ka,
+                    va,
+                    r(*dst)?,
+                    qa_b,
+                    dact_b,
+                    sact_b,
+                    pool[&pm].as_ref(),
+                    pool[&pl].as_ref(),
+                    pool[&pacc].as_ref(),
+                    rows,
+                    pos,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    *scale,
+                    window,
+                    canvas_lo,
+                    k_q8_eff,
+                    v_q8_eff,
+                    cap,
+                    batched_attn,
+                    kv_ml,
+                ),
+                _ => rec.attn_kv_split_q8(
+                    r(*q)?,
+                    kcb,
+                    vcb,
+                    r(*dst)?,
+                    qa_b,
+                    dact_b,
+                    sact_b,
+                    pool[&pm].as_ref(),
+                    pool[&pl].as_ref(),
+                    pool[&pacc].as_ref(),
+                    rows,
+                    pos,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    *scale,
+                    window,
+                    canvas_lo,
+                    k_q8_eff,
+                    v_q8_eff,
+                    cap,
+                    batched_attn,
+                ),
+            }
+            *mmv_memo = Some((*dst, 1, nh * hd, "mmv"));
+        } else {
+            match (kcb.device_addr(), vcb.device_addr()) {
+                (Some(ka), Some(va)) => rec.attn_kv_split_at(
+                    r(*q)?,
+                    kcb,
+                    vcb,
+                    ka,
+                    va,
+                    r(*dst)?,
+                    pool[&pm].as_ref(),
+                    pool[&pl].as_ref(),
+                    pool[&pacc].as_ref(),
+                    rows,
+                    pos,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    *scale,
+                    window,
+                    canvas_lo,
+                    k_q8_eff,
+                    v_q8_eff,
+                    cap,
+                    batched_attn,
+                    kv_ml,
+                ),
+                _ => rec.attn_kv_split(
+                    r(*q)?,
+                    kcb,
+                    vcb,
+                    r(*dst)?,
+                    pool[&pm].as_ref(),
+                    pool[&pl].as_ref(),
+                    pool[&pacc].as_ref(),
+                    rows,
+                    pos,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    *scale,
+                    window,
+                    canvas_lo,
+                    k_q8_eff,
+                    v_q8_eff,
+                    cap,
+                    batched_attn,
+                ),
+            }
         }
         Ok(())
     }

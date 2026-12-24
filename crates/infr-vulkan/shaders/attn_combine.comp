@@ -2,6 +2,16 @@
 // Flash-decode combine: one workgroup per (head, hd-tile). Merges n_chunks partial softmax results
 // (per-chunk max pm, sum pl, weighted-V pacc) via the online-softmax rule. o = [nh, hd].
 #extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+#ifdef Q8
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "wave64.glsl"
+#include "exact_div.glsl"
+#endif
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint nh; uint hd; uint n_chunks; uint ntile; } pc;
@@ -14,11 +24,20 @@ layout(binding = 2) readonly buffer PA { float pacc[]; };   // [nh, n_chunks, hd
 // recorder's reads|writes split stays output-last (same convention as the `_dyn` params SSBO).
 layout(binding = 3) readonly buffer LB { uint l_gx; uint l_gy; uint l_gz; uint l_live; };
 layout(binding = 4) buffer OB { float o[]; };               // [nh, hd]
+#ifdef Q8
+layout(binding = 5) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 6) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 7) writeonly buffer SBuf { float16_t sact[]; };
+#endif
 #else
 layout(binding = 3) buffer OB { float o[]; };               // [nh, hd]
+#ifdef Q8
+layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 6) writeonly buffer SBuf { float16_t sact[]; };
+#endif
 #endif
 
-#extension GL_GOOGLE_include_directive : require
 #include "shared_limits.glsl"
 shared float spm[ATTN_MAX_CHUNKS];
 shared float spl[ATTN_MAX_CHUNKS];
@@ -72,6 +91,23 @@ void main() {
         for (; c < nch; c++) {
             if (wexp[c] != 0.0) { acc += pacc[(base + c) * hd + d] * wexp[c]; }
         }
+#ifdef Q8
+        uint idx = h * hd + d;
+        float v = acc * inv;
+        o[idx] = v;
+        float amax = subgroupMax(abs(v));
+        float qd = exact_div(amax, 127.0);
+        float qinv = (amax > 0.0) ? exact_div(1.0, qd) : 0.0;
+        int q = clamp(int(roundEven(v * qinv)), -127, 127);
+        qa[idx] = int8_t(q);
+        float s = subgroupAdd(qd * float(q));
+        if (gl_SubgroupInvocationID == 0u) {
+            uint flat_blk = idx >> 5u;
+            dact[flat_blk] = float16_t(qd);
+            sact[flat_blk] = float16_t(s);
+        }
+#else
         o[h * hd + d] = acc * inv;
+#endif
     }
 }

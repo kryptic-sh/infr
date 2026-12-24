@@ -494,7 +494,7 @@ fn elementwise_ops_split_wide_grids() {
         (
             "attn_combine",
             vec![f(10 * 2), f(10 * 2), f(10 * 2 * HD), f(10 * HD)],
-            Box::new(|r, b| r.attn_split_combine([b[0], b[1], b[2]], b[3], 5, 2, HD, 2)),
+            Box::new(|r, b| r.attn_split_combine([b[0], b[1], b[2]], b[3], 5, 2, HD, 2, None)),
         ),
         (
             "attn_flash_combine",

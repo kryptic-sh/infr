@@ -155,7 +155,69 @@ impl<'a> Recorder<'a> {
         unsafe {
             self.attn_kv_split_dynac_impl(
                 q, kc, vc, o, pm, pl, pacc, params, args, kv_len, nh, nkv, hd, chunk, n_chunks,
-                scale, window, q8, cap, None,
+                scale, window, q8, cap, None, None,
+            )
+        };
+    }
+
+    /// Fused `-DQ8` twin of [`Self::attn_kv_split_dynac`]: pass 2 runs `attn_combine_live_q8`,
+    /// writing `o` AND the Q8 activation blocks `(qa, dact, sact)` in one dispatch.
+    ///
+    /// # Safety
+    /// As [`Self::attn_kv_split_dynac`]'s.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub unsafe fn attn_kv_split_dynac_q8(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        o: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        pacc: &dyn Buffer,
+        params: &dyn Buffer,
+        args: &dyn Buffer,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        n_chunks: usize,
+        scale: f32,
+        window: usize,
+        q8: bool,
+        cap: usize,
+    ) {
+        // SAFETY: the caller's.
+        unsafe {
+            self.attn_kv_split_dynac_impl(
+                q,
+                kc,
+                vc,
+                o,
+                pm,
+                pl,
+                pacc,
+                params,
+                args,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                n_chunks,
+                scale,
+                window,
+                q8,
+                cap,
+                None,
+                Some([qa, dact, sact]),
             )
         };
     }
@@ -220,6 +282,71 @@ impl<'a> Recorder<'a> {
                 q8,
                 cap,
                 Some((k_addr, v_addr)),
+                None,
+            )
+        };
+    }
+
+    /// Fused `-DQ8` twin of [`Self::attn_kv_split_dynac_at`]: pass 2 runs `attn_combine_live_q8`,
+    /// writing `o` AND the Q8 activation blocks `(qa, dact, sact)` in one dispatch.
+    ///
+    /// # Safety
+    /// As [`Self::attn_kv_split_dynac_at`]'s.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub unsafe fn attn_kv_split_dynac_at_q8(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        k_addr: u64,
+        v_addr: u64,
+        o: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        pacc: &dyn Buffer,
+        params: &dyn Buffer,
+        args: &dyn Buffer,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        n_chunks: usize,
+        scale: f32,
+        window: usize,
+        q8: bool,
+        cap: usize,
+    ) {
+        // SAFETY: the caller's.
+        unsafe {
+            self.attn_kv_split_dynac_impl(
+                q,
+                kc,
+                vc,
+                o,
+                pm,
+                pl,
+                pacc,
+                params,
+                args,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                n_chunks,
+                scale,
+                window,
+                q8,
+                cap,
+                Some((k_addr, v_addr)),
+                Some([qa, dact, sact]),
             )
         };
     }
@@ -257,6 +384,8 @@ impl<'a> Recorder<'a> {
         cap: usize,
         // #74 slice 2: Some((k_addr, v_addr)) selects the `-DKV_BDA` twins; None keeps bound SSBOs.
         kv_addr: Option<(u64, u64)>,
+        // Fused `-DQ8` pass-2 output `(qa, dact, sact)`; None keeps plain `attn_combine_live`.
+        q8_out: Option<[&dyn Buffer; 3]>,
     ) {
         assert_split_limits("attn_kv_split_dynac", hd, chunk, n_chunks);
         let bda = kv_addr.is_some();
@@ -369,16 +498,11 @@ impl<'a> Recorder<'a> {
         unsafe { self.dispatch_indirect(k1, &bound, 3, &p1[..plen], indirect, at) };
 
         // pass 2: combine over the live chunks
-        let k2 = self.be.kernel(
-            "attn_combine_live",
-            crate::kernels::attn_combine_live_spv(),
-            5,
-            16,
-        );
-        let ntile = if hd.is_multiple_of(4) { 4u32 } else { 1u32 };
+        let ntile = attn_combine_ntile(hd, q8_out.is_some());
         // attn_combine.comp splits hd as `hdt = hd/ntile`; a non-divisor ntile drops the top
-        // hd-ntile*hdt dims (left uninitialized). ntile is 4 only when hd%4==0, else 1, so hd%ntile==0
-        // always holds — this pins that invariant at the call site (never fires for shipped hd).
+        // hd-ntile*hdt dims (left uninitialized). ntile is 4 only when hd%4==0 (or 4/2/1 with
+        // hdt%32==0 for `-DQ8`), else 1, so hd%ntile==0 always holds — this pins that invariant
+        // at the call site (never fires for shipped hd).
         debug_assert!(
             hd.is_multiple_of(ntile as usize),
             "attn_combine: hd ({hd}) must be a multiple of ntile ({ntile}); hdt=hd/ntile would drop dims"
@@ -388,7 +512,62 @@ impl<'a> Recorder<'a> {
         p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
         p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
-        self.neutral();
+        if let Some([qa, dact, sact]) = q8_out {
+            self.attn_combine_live_q8(
+                [pm, pl, pacc, args],
+                [o, qa, dact, sact],
+                nh,
+                hd,
+                ntile,
+                &p2,
+            );
+        } else {
+            let k2 = self.be.kernel(
+                "attn_combine_live",
+                crate::kernels::attn_combine_live_spv(),
+                5,
+                16,
+            );
+            self.neutral();
+            self.dispatch(
+                k2,
+                &[
+                    Self::vkb(pm),
+                    Self::vkb(pl),
+                    Self::vkb(pacc),
+                    Self::vkb(args),
+                    Self::vkb(o),
+                ],
+                1,
+                &p2,
+                nh as u32 * ntile,
+            );
+        }
+    }
+
+    /// Fused `-DQ8` pass 2 of [`Self::attn_kv_split_dynac_impl`]: merges live chunks into `o` and
+    /// quantizes `o` into `(qa, dact, sact)` in one wave32 dispatch.
+    fn attn_combine_live_q8(
+        &self,
+        [pm, pl, pacc, args]: [&dyn Buffer; 4],
+        [o, qa, dact, sact]: [&dyn Buffer; 4],
+        nh: usize,
+        hd: usize,
+        ntile: u32,
+        p2: &[u8; 16],
+    ) {
+        assert!(
+            hd > 0 && (hd / ntile as usize).is_multiple_of(32),
+            "attn_combine_live_q8: tile width hd/ntile ({hd}/{ntile}) must be a positive multiple of 32"
+        );
+        let k2 = self.be.kernel_sg(
+            "attn_combine_live_q8",
+            crate::kernels::attn_combine_live_q8_spv(),
+            8,
+            16,
+            32,
+        );
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
         self.dispatch(
             k2,
             &[
@@ -397,9 +576,12 @@ impl<'a> Recorder<'a> {
                 Self::vkb(pacc),
                 Self::vkb(args),
                 Self::vkb(o),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
             ],
-            1,
-            &p2,
+            4,
+            p2,
             nh as u32 * ntile,
         );
     }

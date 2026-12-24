@@ -2944,6 +2944,8 @@ quant_kv_q5_1_f16
   1 type uint16_t
   1 type uint8_t
 
+attn_combine_live_q8
+attn_combine_q8
 gelu_mul_fused_q8
 quant_q8
 quant_q8_gather

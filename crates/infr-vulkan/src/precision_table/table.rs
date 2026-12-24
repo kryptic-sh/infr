@@ -128,6 +128,21 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[
+            Stem::Exact("attn_combine_live_q8"),
+            Stem::Exact("attn_combine_q8"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused decode attention combine + Q8 quantizers are held bit-for-bit to attn_combine / attn_combine_live + quant_q8 by their own GPU parity test (attn_combine_q8_parity)",
+        ),
+    },
+    Row {
         stems: &[Stem::Exact("attn_live")],
         unit: None,
         allowed: &[],

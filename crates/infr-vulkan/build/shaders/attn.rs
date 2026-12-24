@@ -683,7 +683,13 @@ pub(super) const ATTN: &[Entry] = &[
 pub(super) const ATTN_KV: &[Entry] = &[
     ("attn", "attention", &[]),
     ("attn_combine", "attn_combine", &[]),
+    ("attn_combine", "attn_combine_q8", &["-DQ8"]),
     ("attn_combine", "attn_combine_live", &["-DUSE_LIVE"]),
+    (
+        "attn_combine",
+        "attn_combine_live_q8",
+        &["-DUSE_LIVE", "-DQ8"],
+    ),
     ("attn_live", "attn_live", &[]),
     ("attn_kv", "attn_kv", &[]),
     ("attn_kv", "attn_kv_dyn", &["-DUSE_PARAMS"]),

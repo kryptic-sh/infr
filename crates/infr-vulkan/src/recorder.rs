@@ -90,8 +90,8 @@ pub use checks::{
 };
 use checks::{
     ExpertSlots, assert_mrow_rows, assert_residual_rows, assert_shared_limit, assert_split_limits,
-    check_native_k, expert_gemv_needs, expert_grid_x, expert_lut_need, expert_mmv_needs,
-    nc_gemm_groups,
+    attn_combine_ntile, check_native_k, expert_gemv_needs, expert_grid_x, expert_lut_need,
+    expert_mmv_needs, nc_gemm_groups,
 };
 #[cfg(test)]
 pub use dispatch::{TestGrids, capture_test_grids, note_test_grid};

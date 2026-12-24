@@ -602,6 +602,9 @@ const ACCESSORS: &[Accessor] = &[
     profiled("attention"),
     // SPIR-V for flash-decode combine (merge split-K partials).
     profiled("attn_combine"),
+    // SPIR-V for fused flash-decode combine + Q8 activation quantize (`attn_combine.comp`'s -DQ8
+    // build).
+    profiled("attn_combine_q8"),
     // SPIR-V for tiled online-softmax attention over an f16 KV cache.
     profiled("attn_kv"),
     // SPIR-V for fused per-head QK-norm + NEOX RoPE (f16 out).
@@ -823,6 +826,9 @@ const ACCESSORS: &[Accessor] = &[
     profiled("attn_partial_dynac"),
     // SPIR-V for the live-count combine (record-once replay; loops the prologue's live chunks).
     profiled("attn_combine_live"),
+    // SPIR-V for fused live-count combine + Q8 activation quantize (`attn_combine.comp`'s
+    // -DUSE_LIVE -DQ8 build).
+    profiled("attn_combine_live_q8"),
     // SPIR-V for the split-K replay prologue (indirect args + live count from kv_len).
     profiled("attn_live"),
 ];

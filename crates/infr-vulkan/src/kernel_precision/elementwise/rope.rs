@@ -379,7 +379,7 @@ fn measure_rope_native_sincos() {
                 vec![&x, &freqs]
             };
             let got = be
-                .run_kernel(k, &inputs, x.len(), &push, (MEASURE_T as u32).div_ceil(64))
+                .run_kernel(k, &inputs, x.len(), &push, MEASURE_T as u32)
                 .expect("run the rope");
             assert_eq!(
                 got.len(),

@@ -65,7 +65,7 @@ impl<'a> Recorder<'a> {
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
             None => {
@@ -84,7 +84,7 @@ impl<'a> Recorder<'a> {
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
         }
@@ -134,7 +134,7 @@ impl<'a> Recorder<'a> {
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
             None => {
@@ -147,7 +147,7 @@ impl<'a> Recorder<'a> {
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
         }
@@ -204,7 +204,7 @@ impl<'a> Recorder<'a> {
                     ],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
             None => {
@@ -222,7 +222,7 @@ impl<'a> Recorder<'a> {
                     ],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
         }
@@ -273,7 +273,7 @@ impl<'a> Recorder<'a> {
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
             None => {
@@ -286,7 +286,7 @@ impl<'a> Recorder<'a> {
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
         }
@@ -343,7 +343,7 @@ impl<'a> Recorder<'a> {
                     ],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
             None => {
@@ -364,7 +364,7 @@ impl<'a> Recorder<'a> {
                     ],
                     1,
                     &push,
-                    (t * n_heads).div_ceil(ROPE_WG) as u32,
+                    (t * n_heads) as u32,
                 );
             }
         }

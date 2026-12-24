@@ -184,3 +184,25 @@ pub(super) fn create_logical_device(
     unsafe { instance.create_device(physical_device, &device_ci, None) }
         .map_err(|e| be(format!("create_device: {e}")))
 }
+
+/// The device's resettable command pool on `queue_family_index`, registered with `cleanup`.
+pub(super) fn create_command_pool(
+    device: &ash::Device,
+    queue_family_index: u32,
+    cleanup: &mut DeviceCleanup,
+) -> Result<vk::CommandPool> {
+    // SAFETY: `device` was created with queue family `queue_family_index`, and the create info is a
+    // local.
+    let cmd_pool = unsafe {
+        device.create_command_pool(
+            &vk::CommandPoolCreateInfo::default()
+                .queue_family_index(queue_family_index)
+                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+            None,
+        )
+    }
+    .map_err(|e| be(format!("create_command_pool: {e}")))?;
+    // Register the pool too, so a later Err frees it alongside the device.
+    cleanup.pool = cmd_pool;
+    Ok(cmd_pool)
+}

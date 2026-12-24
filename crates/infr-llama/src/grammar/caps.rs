@@ -452,7 +452,7 @@ fn cap_node(node: &mut Value, ctx: &CapCtx, intersected: bool) {
     let (any_ref, step_ok) = (&ctx.any_ref, ctx.step_ok);
     if matches!(node, Value::Bool(true)) {
         if !intersected {
-            *node = any_ref.clone();
+            node.clone_from(any_ref);
         }
         return;
     }
@@ -462,7 +462,7 @@ fn cap_node(node: &mut Value, ctx: &CapCtx, intersected: bool) {
     if is_open(obj) {
         if !intersected {
             // Replaced whole: a nested `$id` would move where the reference resolves.
-            *node = any_ref.clone();
+            node.clone_from(any_ref);
         }
         return;
     }

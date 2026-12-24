@@ -124,7 +124,7 @@ fn definition(row: &[f32], temp_inv: f32, u: f32) -> (u32, f64, u32) {
             cum += e;
             cum >= target
         })
-        .unwrap_or(row.len() - 1) as u32;
+        .unwrap_or_else(|| row.len() - 1) as u32;
     (argmax, entropy, sampled)
 }
 

@@ -339,7 +339,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         &runs,
         |_, _, _, _| {},
         |pi, _, g| {
-            g.logits = bf16_runs[pi].logits.clone();
+            g.logits.clone_from(&bf16_runs[pi].logits);
             g.precision = Some(bf16_report.clone());
         },
         |_| bf16_emu(),
@@ -974,7 +974,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         g.coopmat_fresh_acc = device_env.coopmat_fresh_acc;
         g.i8_dot = device_env.has_i8_dot;
         g.device_arch = device_env.arch;
-        g.device_driver = device_env.driver.clone();
+        g.device_driver.clone_from(&device_env.driver);
     };
     assert!(
         infr_llama::tolerance::known_defects::KNOWN_DEFECTS

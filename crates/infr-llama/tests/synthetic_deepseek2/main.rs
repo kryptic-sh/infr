@@ -731,7 +731,7 @@ fn with_fill(mut m: SyntheticModel, suffix: &str, fill: Fill) -> SyntheticModel 
     let mut n = 0;
     for t in m.tensors.iter_mut() {
         if t.name.ends_with(suffix) {
-            t.fill = fill.clone();
+            t.fill.clone_from(&fill);
             n += 1;
         }
     }
@@ -744,7 +744,7 @@ fn with_meta(mut m: SyntheticModel, key: &str, v: Meta) -> SyntheticModel {
     let mut found = false;
     for (k, mv) in m.meta.iter_mut() {
         if k == key {
-            *mv = v.clone();
+            mv.clone_from(&v);
             found = true;
         }
     }

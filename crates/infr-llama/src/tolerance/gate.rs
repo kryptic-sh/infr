@@ -51,8 +51,8 @@ pub enum Event<'a> {
 impl std::fmt::Display for Event<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Event::Values(lines) => f.write_str(lines),
-            Event::Time { key, what, seconds } => write!(f, "time {key}: {what} {seconds:.1}s"),
+            Self::Values(lines) => f.write_str(lines),
+            Self::Time { key, what, seconds } => write!(f, "time {key}: {what} {seconds:.1}s"),
         }
     }
 }

@@ -305,7 +305,7 @@ fn a_tensor_read_other_than_it_was_left_is_refused() {
     let mut tapped = state_forwards(&[(0, 1)]);
     let mut reader = tapped.units[0].clone();
     reader.ops = Vec::new();
-    reader.inputs = reader.outputs.clone();
+    reader.inputs.clone_from(&reader.outputs);
     reader.inputs[0].1 = Arc::new(vec![2]);
     tapped.units.push(reader);
     op_tap::assert_captures_chain(&tapped);

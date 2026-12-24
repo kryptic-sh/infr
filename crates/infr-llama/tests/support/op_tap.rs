@@ -58,7 +58,7 @@ pub struct Run<'a> {
 impl<'a> Run<'a> {
     pub fn new(report: &'a PrecisionReport) -> Self {
         let emulation = Emulation::from_report(report).unwrap_or_else(|e| panic!("the run: {e}"));
-        Run { report, emulation }
+        Self { report, emulation }
     }
 
     /// The entry the emulation takes for the op at `index` of `graph` in its forward numbered
@@ -112,7 +112,7 @@ pub fn assert_every_op_captured(tapped: &Tapped, report: &PrecisionReport) {
         let key = (u.phase, graph_id(&u.graph), u.forward);
         let (ops, len) = captured
             .entry(key)
-            .or_insert((Vec::new(), u.graph.ops.len()));
+            .or_insert_with(|| (Vec::new(), u.graph.ops.len()));
         assert_eq!(*len, u.graph.ops.len(), "the graph of forward {key:?}");
         ops.extend(&u.ops);
     }

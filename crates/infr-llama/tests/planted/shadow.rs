@@ -288,10 +288,10 @@ impl Prompt {
         let mut worst = 0.0f64;
         for phase in OffsetPhase::ALL {
             let mut of_phase: Vec<&Row> = rows.iter().filter(|r| r.at.1 == phase).collect();
-            let (class, bound) = match of_phase.first() {
-                Some(r) => (r.class, r.bound),
-                None => continue,
+            let Some(first) = of_phase.first() else {
+                continue;
             };
+            let (class, bound) = (first.class, first.bound);
             let margin = |r: &Row| r.kl / r.limit(true);
             of_phase.sort_by(|a, b| margin(b).total_cmp(&margin(a)));
             let used = match self.verdict(true) {

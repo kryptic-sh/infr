@@ -32,7 +32,7 @@ impl WeightFootprint {
 
 /// Whether the load rewrites a weight of `dtype` on the host: BitNet `I2S` and `Exl3` are
 /// dequantized (`Uploader::read`), a native EXL3 trellis aside.
-pub(crate) fn rewritten_at_load(dtype: infr_core::DType) -> bool {
+pub fn rewritten_at_load(dtype: infr_core::DType) -> bool {
     matches!(dtype, infr_core::DType::I2S | infr_core::DType::Exl3)
 }
 

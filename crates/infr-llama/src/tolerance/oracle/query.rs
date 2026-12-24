@@ -55,7 +55,7 @@ pub struct Query<'a> {
 impl<'a> Query<'a> {
     /// The greedy run of `steps` tokens after `prompt`, every prefill row scored.
     pub fn greedy(prompt: &'a [u32], steps: usize) -> Self {
-        Query {
+        Self {
             prompt,
             steps,
             head: PrefillHead::All,
@@ -75,7 +75,7 @@ impl<'a> Query<'a> {
     ) -> Self {
         let steps = run.positions.len() - run.prefill_rows;
         let p = run.seq.len() - steps;
-        Query {
+        Self {
             prompt: &run.seq[..p],
             steps,
             head,

@@ -96,7 +96,7 @@ fn offset_report_input_mismatch_is_refused() {
 
     // 3. Stale profile spec line.
     let mut stale_spec = base.clone();
-    stale_spec.inputs.profiles[2].spec[0] = "tampered spec line".to_string();
+    "tampered spec line".clone_into(&mut stale_spec.inputs.profiles[2].spec[0]);
     let errs = stale_spec.verify_inputs();
     assert!(
         errs.iter().any(|e| e.contains("spec mismatch")),
@@ -138,7 +138,7 @@ fn offset_report_input_mismatch_is_refused() {
     // 7. Unexpected entry for a model not declared in `inputs.model`.
     let mut extra_row = base.clone();
     let mut extra = extra_row.entries[0].clone();
-    extra.model = "undeclared-model.gguf".to_string();
+    "undeclared-model.gguf".clone_into(&mut extra.model);
     extra_row.entries.push(extra);
     assert!(extra_row
         .verify_inputs()

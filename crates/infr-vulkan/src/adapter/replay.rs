@@ -213,6 +213,32 @@ fn recorded_streamed_weights(
     }
 }
 
+/// Chained decode: when the graph ends in a device-side sampler (Argmax/Sample), log each
+/// iteration's id into a host-visible ring so `execute_chain` reads the whole chunk in one go.
+/// Records the logging dispatch into `rec` and returns the ring, or `None` for a graph with no
+/// sampler. Only a self-advancing recording has one.
+fn log_sampled_ids<'a>(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    rec: &Recorder<'_>,
+    params: &dyn Buffer,
+    buffer: impl Fn(TensorId) -> Result<&'a dyn Buffer>,
+) -> Result<Option<Box<dyn Buffer>>> {
+    graph
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Argmax { dst, .. } | Op::Sample { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .map(|dst| -> Result<Box<dyn Buffer>> {
+            let rb = be_.alloc(64 * 4, BufferUsage::Readback)?;
+            rec.id_log(params, buffer(dst)?, rb.as_ref());
+            Ok(rb)
+        })
+        .transpose()
+}
+
 #[cfg(test)]
 thread_local! {
     /// Stops [`record_decode_replay`] on this test thread once the first position has passed its
@@ -425,26 +451,10 @@ fn record_decode_replay(
             transient.extend([c.args, c.pm, c.pl, c.pacc]);
         }
         transient.extend(pool.into_values());
-        // Chained decode: when the graph ends in a device-side sampler (Argmax/Sample), log each
-        // iteration's id into a host-visible ring so `execute_chain` reads the whole chunk in one go.
         Ok(if self_advancing {
-            graph
-                .ops
-                .iter()
-                .find_map(|op| match op {
-                    Op::Argmax { dst, .. } | Op::Sample { dst, .. } => Some(*dst),
-                    _ => None,
-                })
-                .map(|dst| -> Result<Box<dyn Buffer>> {
-                    let rb = be_.alloc(64 * 4, BufferUsage::Readback)?;
-                    rec.id_log(
-                        params.as_ref(),
-                        resolve(&scratch, bindings, aliases, dst)?,
-                        rb.as_ref(),
-                    );
-                    Ok(rb)
-                })
-                .transpose()?
+            log_sampled_ids(be_, graph, &rec, params.as_ref(), |id| {
+                resolve(&scratch, bindings, aliases, id)
+            })?
         } else {
             None
         })

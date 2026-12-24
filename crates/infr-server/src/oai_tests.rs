@@ -23,6 +23,26 @@ fn replayed_tool_call_keeps_its_id() {
     assert_eq!(calls[1].id, None);
 }
 
+/// A replayed assistant `reasoning_content` survives `dto_to_engine`, while an omitted or `null`
+/// field stays `None`.
+#[test]
+fn replayed_reasoning_content_survives_dto_to_engine() {
+    let with_reasoning = r#"{"role":"assistant","content":null,"reasoning_content":"check weather",
+        "tool_calls":[{"id":"a1B2c3D4e","type":"function",
+        "function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]}"#;
+    let msg =
+        dto_to_engine(&serde_json::from_str::<ChatMessageDto>(with_reasoning).unwrap()).unwrap();
+    assert_eq!(msg.reasoning_content.as_deref(), Some("check weather"));
+
+    for raw in [
+        r#"{"role":"assistant","content":"hi"}"#,
+        r#"{"role":"assistant","content":"hi","reasoning_content":null}"#,
+    ] {
+        let msg = dto_to_engine(&serde_json::from_str::<ChatMessageDto>(raw).unwrap()).unwrap();
+        assert_eq!(msg.reasoning_content, None, "{raw}");
+    }
+}
+
 /// A float in a replayed tool call's arguments reaches the engine as the exact value the client
 /// sent, so the chat template prints the same digits back: whether the arguments come as a
 /// JSON string (the OpenAI shape) or as an object. Each of these lost its last digit when

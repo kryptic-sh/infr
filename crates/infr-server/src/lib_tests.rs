@@ -7,6 +7,7 @@ pub fn user_msg() -> Vec<ChatMessage> {
     vec![ChatMessage {
         role: "user".into(),
         content: "hi".into(),
+        reasoning_content: None,
         tool_calls: None,
         tool_call_id: None,
         name: None,

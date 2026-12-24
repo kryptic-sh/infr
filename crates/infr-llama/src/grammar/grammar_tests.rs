@@ -307,7 +307,7 @@ fn constrained_run(
     sampler: crate::sampling::Sampler,
     seed: u64,
 ) -> Vec<u32> {
-    let env = build_tok_env(tok, cfg.vocab, &[cfg.eos]).expect("tok env");
+    let env = build_tok_env(tok, cfg.vocab, &cfg.eos_ids).expect("tok env");
     let grammar = forced_tool_call_grammar(tools).expect("grammar");
     let mut c = Constraint::new(env, grammar).expect("constraint");
     let mut rng = seed;
@@ -320,7 +320,7 @@ fn constrained_run(
         let step = constrained_step(
             &mut c,
             &mut logits,
-            &[cfg.eos],
+            &cfg.eos_ids,
             sampler,
             &mut rng,
             usize::MAX,
@@ -383,11 +383,11 @@ fn constrained_step_samples_at_temp_and_stays_in_grammar() {
     let a = constrained_run(&tok, &cfg, &tools, sampled, 12345);
     let b = constrained_run(&tok, &cfg, &tools, sampled, 12345);
     assert_eq!(a, b, "a seeded temp>0 constrained run must be reproducible");
-    let env = build_tok_env(&tok, cfg.vocab, &[cfg.eos]).expect("tok env");
+    let env = build_tok_env(&tok, cfg.vocab, &cfg.eos_ids).expect("tok env");
     let grammar = forced_tool_call_grammar(&tools).expect("grammar");
     let mut check = Constraint::new(env, grammar).expect("constraint");
     for &t in &a {
-        if t == cfg.eos {
+        if cfg.is_eos(t) {
             continue;
         }
         assert!(
@@ -417,7 +417,7 @@ fn a_forced_run_is_cut_to_the_budget() {
     let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
     let json = tok.to_string(false).expect("serialize tokenizer");
     let mut bt = ByteTokenizer::from_json_bytes(json.as_bytes()).expect("byte tokenizer");
-    bt.set_eos_tokens(&[cfg.eos]);
+    bt.set_eos_tokens(&cfg.eos_ids);
     let env: TokEnv =
         Arc::new(ByteTokenizerEnv::new(bt, Some(cfg.vocab)).expect("canonical tok env"));
     let new_constraint = || {
@@ -435,7 +435,7 @@ fn a_forced_run_is_cut_to_the_budget() {
     };
     let step = |c: &mut Constraint, budget: usize| {
         let mut logits = vec![0.0f32; cfg.vocab];
-        let s = constrained_step(c, &mut logits, &[cfg.eos], greedy, &mut 1, budget, None)
+        let s = constrained_step(c, &mut logits, &cfg.eos_ids, greedy, &mut 1, budget, None)
             .expect("constrained step");
         (s.tokens, s.end)
     };
@@ -561,7 +561,7 @@ fn forced_grammar_constrains_first_token() {
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");
     let cfg = crate::Config::from_gguf(&g).expect("config");
     let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
-    let env = build_tok_env(&tok, cfg.vocab, &[cfg.eos]).expect("tok env");
+    let env = build_tok_env(&tok, cfg.vocab, &cfg.eos_ids).expect("tok env");
 
     let tools = serde_json::json!([{
         "type": "function",
@@ -1318,7 +1318,11 @@ fn qwen3_tokenizer() -> Option<(Tokenizer, usize, u32)> {
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");
     let cfg = crate::Config::from_gguf(&g).expect("config");
     let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
-    Some((tok, cfg.vocab, cfg.eos))
+    Some((
+        tok,
+        cfg.vocab,
+        cfg.eos.expect("Qwen3 GGUF declares eos_token_id"),
+    ))
 }
 
 /// On Qwen3's tokenizer `<tool_call>` is one special token, which no byte literal matches: the
@@ -1430,7 +1434,13 @@ fn qwen3_json_reply(
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");
     let cfg = crate::Config::from_gguf(&g).expect("config");
     let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
-    Some((out, stats, tok, cfg.vocab, cfg.eos))
+    Some((
+        out,
+        stats,
+        tok,
+        cfg.vocab,
+        cfg.eos.expect("Qwen3 GGUF declares eos_token_id"),
+    ))
 }
 
 /// One `response_format` request [`real_reply_is_grammar_valid_and_complete_when_it_stops`]

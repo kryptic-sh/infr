@@ -60,9 +60,12 @@ pub struct Config {
     pub rope_theta: f32,
     pub rms_eps: f32,
     pub vocab: usize,
-    pub eos: u32,
-    /// All tokens that end generation (the GGUF eos plus `<|im_end|>` / `<|endoftext|>` when present
-    /// in the vocab). A chat model can emit any of these; stopping only on `eos` lets it ramble.
+    /// Primary EOS token id (`tokenizer.ggml.eos_token_id`, or the per-tokenizer-model default).
+    /// `None` when the GGUF omits it and its tokenizer model defines no default.
+    pub eos: Option<u32>,
+    /// All tokens that end generation (the GGUF eos, when in-vocab, plus `<|im_end|>` /
+    /// `<|endoftext|>` when present in the vocab). A chat model can emit any of these; stopping
+    /// only on `eos` lets it ramble.
     pub eos_ids: Vec<u32>,
     /// Qwen3-style per-head RMSNorm on Q and K before RoPE.
     pub qk_norm: bool,
@@ -458,6 +461,12 @@ pub struct Config {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
+    /// Whether `id` is an end-of-generation token for this model: in [`Config::eos_ids`] or equal
+    /// to [`Config::eos`].
+    pub fn is_eos(&self, id: u32) -> bool {
+        self.eos_ids.contains(&id) || self.eos == Some(id)
+    }
+
     /// Whether layer `il` uses sliding-window (vs full) attention. gemma interleaves SWA with full
     /// attention on a fixed period, LFM3 names each layer in [`Config::swa_layers`]; every other
     /// model is always full.

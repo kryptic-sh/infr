@@ -13,7 +13,7 @@ pub struct OaiRenderer {
     /// Whether the tokenizer's decoder is byte-level (see [`decodes_byte_level`]), which decides
     /// how a token's text maps back to bytes in [`token_bytes`].
     byte_level: bool,
-    eos: u32,
+    eos: Option<u32>,
     /// All end-of-generation ids (`eos` plus chat/EOT/EOM stop tokens from `eog::eog_ids`),
     /// passed to llguidance so constrained replies can terminate on any chat EOG token rather than
     /// masking them to `-inf`.
@@ -51,11 +51,16 @@ impl OaiRenderer {
         let gguf = infr_gguf::Gguf::open(path).context("open gguf")?;
         let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;
         // Raw metadata (NOT Config::from_gguf — that parser is dense-only and rejects qwen35).
-        let eos = crate::meta_u32(&gguf, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
+        let eos = {
+            use infr_core::WeightSource;
+            crate::eos_token_id(gguf.metadata())?
+        };
         let vocab = tokenizer.get_vocab_size(true);
         let mut eos_ids = Vec::new();
-        if (eos as usize) < vocab {
-            eos_ids.push(eos);
+        if let Some(id) = eos
+            && (id as usize) < vocab
+        {
+            eos_ids.push(id);
         }
         {
             use infr_core::WeightSource;
@@ -648,5 +653,97 @@ mod tests {
                 tool.eos_tokens()
             );
         }
+    }
+
+    /// When a GGUF omits `tokenizer.ggml.eos_token_id`, `OaiRenderer::open_with_tokenizer` uses
+    /// llama.cpp's per-tokenizer-model default instead of hardcoding id 2 (which is an ordinary
+    /// token like `#` in byte-level BPE vocabularies).
+    #[test]
+    fn oai_renderer_missing_eos_follows_tokenizer_model() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+
+        // `gpt2` without `eos_token_id`: defaults to id 11, not id 2 (`#`).
+        let gpt2_tokens: Vec<String> = (0..13)
+            .map(|i| match i {
+                2 => "#".into(),
+                11 => "<|custom_eos|>".into(),
+                _ => format!("t{i}"),
+            })
+            .collect();
+        let gpt2_model = SyntheticModel {
+            meta: vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                ("tokenizer.ggml.tokens".into(), Meta::StrArr(gpt2_tokens)),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                (
+                    "tokenizer.chat_template".into(),
+                    Meta::Str("eos={{ eos_token }}".into()),
+                ),
+            ],
+            tensors: Vec::new(),
+        };
+        let gpt2_tmp = TempGguf::write("oai-eos-gpt2", &gpt2_model);
+        let gpt2_r = OaiRenderer::open_with_tokenizer(gpt2_tmp.path(), None, ecfg.clone())
+            .expect("gpt2 without eos_token_id opens");
+        assert_eq!(gpt2_r.eos, Some(11));
+        assert_eq!(gpt2_r.eos_ids, vec![11]);
+        assert!(!gpt2_r.eos_ids.contains(&2));
+        assert_eq!(gpt2_r.render(&[], None).unwrap(), "eos=<|custom_eos|>");
+
+        // `gpt2` whose vocab is smaller than 11: default 11 is out of vocab, so `eos_ids` stays
+        // empty and `eos_token` renders as empty rather than picking token 2.
+        let short_gpt2 = SyntheticModel {
+            meta: vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    Meta::StrArr(vec!["a".into(), "b".into(), "#".into()]),
+                ),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                (
+                    "tokenizer.chat_template".into(),
+                    Meta::Str("eos={{ eos_token }}".into()),
+                ),
+            ],
+            tensors: Vec::new(),
+        };
+        let short_tmp = TempGguf::write("oai-eos-gpt2-short", &short_gpt2);
+        let short_r = OaiRenderer::open_with_tokenizer(short_tmp.path(), None, ecfg.clone())
+            .expect("short gpt2 opens");
+        assert_eq!(short_r.eos, Some(11));
+        assert!(short_r.eos_ids.is_empty());
+        assert_eq!(short_r.render(&[], None).unwrap(), "eos=");
+
+        // `llama` (SentencePiece) without `eos_token_id`: defaults to id 2.
+        let llama_model = SyntheticModel {
+            meta: vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("llama".into())),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    Meta::StrArr(vec![
+                        "<unk>".into(),
+                        "<s>".into(),
+                        "</s>".into(),
+                        "hello".into(),
+                    ]),
+                ),
+                (
+                    "tokenizer.ggml.scores".into(),
+                    Meta::F32Arr(vec![0.0, 0.0, 0.0, -1.0]),
+                ),
+                (
+                    "tokenizer.chat_template".into(),
+                    Meta::Str("eos={{ eos_token }}".into()),
+                ),
+            ],
+            tensors: Vec::new(),
+        };
+        let llama_tmp = TempGguf::write("oai-eos-llama", &llama_model);
+        let llama_r = OaiRenderer::open_with_tokenizer(llama_tmp.path(), None, ecfg)
+            .expect("llama without eos_token_id opens");
+        assert_eq!(llama_r.eos, Some(2));
+        assert_eq!(llama_r.eos_ids, vec![2]);
+        assert_eq!(llama_r.render(&[], None).unwrap(), "eos=</s>");
     }
 }

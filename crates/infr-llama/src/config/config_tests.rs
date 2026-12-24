@@ -1048,3 +1048,91 @@ fn can_truncate_to_depth_admits_only_append_only_kv_configs() {
     };
     assert!(!diffusion_gemma.can_truncate_to_depth());
 }
+
+/// A GGUF that omits `tokenizer.ggml.eos_token_id` follows llama.cpp's per-tokenizer-model
+/// default instead of hardcoding id 2 (which is an ordinary token in byte-level BPE
+/// vocabularies), and leaves `eos_ids` empty when the id is `None` or outside `vocab`.
+#[test]
+fn missing_eos_follows_tokenizer_model_instead_of_hardcoded_2() {
+    let parse = |tag: &str, vocab: usize, extra: &[(&str, Meta)]| -> Config {
+        let mut model = arch_fixture(
+            "llama",
+            &[
+                ("block_count", 1),
+                ("embedding_length", 8),
+                ("attention.head_count", 2),
+                ("feed_forward_length", 16),
+            ],
+        );
+        model.tensors = vec![TensorSpec::new(
+            "token_embd.weight",
+            vec![8, vocab],
+            Fill::Exact(vec![0.0; 8 * vocab]),
+        )];
+        model
+            .meta
+            .extend(extra.iter().map(|(k, v)| ((*k).to_string(), v.clone())));
+        config_from_fixture(tag, &model).expect("fixture parses")
+    };
+
+    let gpt2 = parse(
+        "eos-gpt2",
+        16,
+        &[("tokenizer.ggml.model", Meta::Str("gpt2".into()))],
+    );
+    assert_eq!(gpt2.eos, Some(11));
+    assert_eq!(gpt2.eos_ids, vec![11]);
+    assert!(gpt2.is_eos(11));
+    assert!(!gpt2.is_eos(2));
+
+    let llama = parse(
+        "eos-llama",
+        16,
+        &[("tokenizer.ggml.model", Meta::Str("llama".into()))],
+    );
+    assert_eq!(llama.eos, Some(2));
+    assert_eq!(llama.eos_ids, vec![2]);
+    assert!(llama.is_eos(2));
+
+    let t5 = parse(
+        "eos-t5",
+        16,
+        &[("tokenizer.ggml.model", Meta::Str("t5".into()))],
+    );
+    assert_eq!(t5.eos, Some(1));
+    assert_eq!(t5.eos_ids, vec![1]);
+
+    let gemma4 = parse(
+        "eos-gemma4",
+        16,
+        &[("tokenizer.ggml.model", Meta::Str("gemma4".into()))],
+    );
+    assert_eq!(gemma4.eos, None);
+    assert!(gemma4.eos_ids.is_empty());
+    assert!(!gemma4.is_eos(2));
+
+    let absent = parse("eos-absent", 16, &[]);
+    assert_eq!(absent.eos, None);
+    assert!(absent.eos_ids.is_empty());
+
+    // Explicit `eos_token_id` overrides the model default.
+    let explicit = parse(
+        "eos-explicit",
+        16,
+        &[
+            ("tokenizer.ggml.model", Meta::Str("gpt2".into())),
+            ("tokenizer.ggml.eos_token_id", Meta::U32(7)),
+        ],
+    );
+    assert_eq!(explicit.eos, Some(7));
+    assert_eq!(explicit.eos_ids, vec![7]);
+
+    // An EOS id past `vocab` is not added to `eos_ids`.
+    let oob = parse(
+        "eos-oob",
+        4,
+        &[("tokenizer.ggml.model", Meta::Str("gpt2".into()))],
+    );
+    assert_eq!(oob.eos, Some(11));
+    assert!(oob.eos_ids.is_empty());
+}

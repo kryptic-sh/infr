@@ -1,7 +1,28 @@
 //! The token ids that end a generation.
-use crate::{Config, md_u32, md_u64_arr};
+use crate::{Config, md_str, md_u32, md_u64_arr};
 use anyhow::Result;
 use tokenizers::Tokenizer;
+
+/// The model's primary EOS token id from `tokenizer.ggml.eos_token_id`, or llama.cpp's
+/// per-tokenizer-model fallback when the file omits it (`llama_vocab::impl::load`): `2` for
+/// SentencePiece (`llama`, `plamo2`, `plamo3`), `11` for GPT-2-family BPE (`gpt2`, `hybriddna`,
+/// `whitespace`), `1` for `t5`, and `None` for any other or absent `tokenizer.ggml.model`.
+///
+/// # Errors
+///
+/// Returns an error if `tokenizer.ggml.eos_token_id` or `tokenizer.ggml.model` has an unexpected
+/// metadata type, or if `tokenizer.ggml.eos_token_id` is negative or overflows `u32`.
+pub fn eos_token_id(md: &infr_core::Metadata) -> Result<Option<u32>> {
+    if let Some(id) = md_u32(md, "tokenizer.ggml.eos_token_id")? {
+        return Ok(Some(id));
+    }
+    Ok(match md_str(md, "tokenizer.ggml.model")? {
+        Some("llama" | "plamo2" | "plamo3") => Some(2),
+        Some("gpt2" | "hybriddna" | "whitespace") => Some(11),
+        Some("t5") => Some(1),
+        _ => None,
+    })
+}
 
 /// The token texts llama.cpp treats as end-of-generation wherever a vocabulary has them
 /// (`llama_vocab::impl::load`, the `special_eog_ids` loop), verbatim. A declared EOS that is not
@@ -262,5 +283,64 @@ mod eog_tests {
                 "{msg}"
             );
         }
+    }
+
+    /// When `tokenizer.ggml.eos_token_id` is absent, `eos_token_id` falls back by
+    /// `tokenizer.ggml.model` instead of hardcoding id 2 (which is an ordinary token in
+    /// byte-level BPE vocabularies). An explicit key always wins, and mistyped metadata is
+    /// refused.
+    #[test]
+    fn eos_token_id_defaults_by_tokenizer_model() {
+        // Explicit `eos_token_id` wins over the model default.
+        let mut md = Metadata::default();
+        md.kv
+            .insert("tokenizer.ggml.model".into(), MetaValue::Str("gpt2".into()));
+        md.kv.insert(
+            "tokenizer.ggml.eos_token_id".into(),
+            MetaValue::U64(151_645),
+        );
+        assert_eq!(eos_token_id(&md).unwrap(), Some(151_645));
+
+        // Missing `eos_token_id`: defaults follow `tokenizer.ggml.model`.
+        let cases: &[(&str, Option<u32>)] = &[
+            ("llama", Some(2)),
+            ("plamo2", Some(2)),
+            ("plamo3", Some(2)),
+            ("gpt2", Some(11)),
+            ("hybriddna", Some(11)),
+            ("whitespace", Some(11)),
+            ("t5", Some(1)),
+            ("gemma4", None),
+            ("bert", None),
+            ("rwkv", None),
+            ("no_vocab", None),
+            ("none", None),
+            ("test", None),
+        ];
+        for &(model, want) in cases {
+            let mut md = Metadata::default();
+            md.kv
+                .insert("tokenizer.ggml.model".into(), MetaValue::Str(model.into()));
+            assert_eq!(eos_token_id(&md).unwrap(), want, "model={model}");
+        }
+
+        // Absent `tokenizer.ggml.model` as well: no guessed EOS.
+        assert_eq!(eos_token_id(&Metadata::default()).unwrap(), None);
+
+        // Mistyped `eos_token_id` or `model` is refused naming the key.
+        let mut bad_eos = Metadata::default();
+        bad_eos.kv.insert(
+            "tokenizer.ggml.eos_token_id".into(),
+            MetaValue::Str("2".into()),
+        );
+        let msg = eos_token_id(&bad_eos).unwrap_err().to_string();
+        assert!(msg.contains("tokenizer.ggml.eos_token_id"), "{msg}");
+
+        let mut bad_model = Metadata::default();
+        bad_model
+            .kv
+            .insert("tokenizer.ggml.model".into(), MetaValue::U64(1));
+        let msg = eos_token_id(&bad_model).unwrap_err().to_string();
+        assert!(msg.contains("tokenizer.ggml.model"), "{msg}");
     }
 }

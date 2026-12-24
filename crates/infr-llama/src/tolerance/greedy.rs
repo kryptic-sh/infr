@@ -425,7 +425,7 @@ impl Checker<'_> {
     /// Where the per-token path says a generation from a prompt of `plen` tokens stops.
     fn token_path<'s>(&self, stepped: &'s ForcedLogits, plen: usize) -> TokenPath<'s> {
         let cfg = self.test.model.config();
-        let is_end = |id: u32| cfg.eos_ids.contains(&id) || id == cfg.eos;
+        let is_end = |id: u32| cfg.is_eos(id);
         let v = stepped.vocab;
         let decode_rows = &stepped.logits[stepped.prefill_rows * v..];
         let own_full = &stepped.seq[plen..plen + GREEDY_STEPS];

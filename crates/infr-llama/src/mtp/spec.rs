@@ -419,7 +419,7 @@ fn commit_cycle(
         ..
     } = *cx;
     let Streamed { acc, printed } = streamed;
-    let hit_eos = |t: u32| !ignore_eos && (cfg.eos_ids.contains(&t) || t == cfg.eos);
+    let hit_eos = |t: u32| !ignore_eos && cfg.is_eos(t);
     let mut stop = false;
     for &c in accepted {
         let eos_hit = hit_eos(c);

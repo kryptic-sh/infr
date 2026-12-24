@@ -10292,7 +10292,10 @@ Confirmed by reading and left:
   being removed by the compiler. Left as is.
 - **`cmd_pool`'s Mutex serialises nothing**; only its comments were corrected.
   The pool's external synchronisation relies on one thread driving a backend at
-  a time (`StepGate` under `serve --parallel`).
+  a time (`StepGate` under `serve --parallel`). The same holds for the queue in
+  `tp_sem.rs` and `upload_staged_ring`: they submit on the raw handle, without
+  the lock `submit_queue` takes. Recordings have their own pools and take that
+  lock (`lease.rs`); moving these submits onto leases closes both.
 
 Not verified, because no device here can show it:
 

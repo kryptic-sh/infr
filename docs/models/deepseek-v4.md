@@ -440,8 +440,9 @@ The CSA tier runs the compressor twice per layer, with the overlapping window:
   `rope_dim` dims at the block's first position (the reference's `n_rot()` is
   the model's rope width for every head, the LID row's included: 64 of 128 on
   V4-Flash, 16 of 128 on the oracle files), one `WriteKv` per cache;
-- an indexer key narrower than `rope_dim` is refused by name
-  (`Config::from_gguf` already refuses zero indexer dimensions).
+- an odd indexer key width, or on a ratio-4 layer one narrower than `rope_dim`,
+  is refused by name at load (`Config::from_gguf`, which also refuses zero
+  indexer dimensions).
 
 Then, once some row of the graph sees a block (`n_visible_max > 0`):
 

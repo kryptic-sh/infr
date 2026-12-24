@@ -37,9 +37,9 @@ persist. A CSA layer runs it for its own cache and for the LID cache off one
 plan, then the indexer (`deepseek-v4.md`, "What a compressed layer computes")
 and `TopkMask` into the segment's bias. `Dsv4Tiers` declares both tiers per
 graph; the runner calls `Dsv4Tiers::emit` at the HCA call site and lost its CSA
-refusal. The one new check there: an indexer key narrower than `rope_dim` is
-refused by name (`Config::from_gguf` already refuses zero indexer dimensions).
-`kv_turbo_align_ok` holds TurboQuant to every compressed row.
+refusal. An indexer key narrower than `rope_dim` is refused by name at load
+(`Config::from_gguf`), not by the emit. `kv_turbo_align_ok` holds TurboQuant to
+every compressed row.
 
 **Oracle, first run: `mixed` matched, `csa` missed by 3.4e-3 at 131 tokens**
 (2.97e-5 / 1.39e-5 / 4.42e-4 / 3.39e-3 at 7 / 30 / 70 / 131). **Bisect:** the

@@ -1,4 +1,5 @@
-//! [`crate::parallel::ParallelSeam`] — the N-slot concurrent generation engine behind `infr serve --parallel N`.
+//! [`crate::parallel::ParallelSeam`] — the N-slot concurrent generation engine behind
+//! `infr serve --parallel N`.
 //!
 //! # What this is (and what it is not)
 //!
@@ -13,9 +14,9 @@
 //! `Attention` binds exactly one `k_cache`/`v_cache`, one `kv_len` and one `pos` for all its query
 //! rows, so N rows cannot attend to N different KV caches in one dispatch. Getting there needs a
 //! per-row `(cache, kv_len, pos)` indirection (a block table) plumbed through the recorder's
-//! attention entry points and the Vulkan shaders, plus the CPU/Metal backends, plus inverting this crate's
-//! monolithic `generate_dense_backend` into a per-step API. That is a real project, and it is the
-//! ONLY thing standing between this engine and the mrow-kernel throughput win.
+//! attention entry points and the Vulkan shaders, plus the CPU/Metal backends, plus inverting this
+//! crate's monolithic `generate_dense_backend` into a per-step API. That is a real project, and it
+//! is the ONLY thing standing between this engine and the mrow-kernel throughput win.
 //!
 //! So: aggregate throughput here is roughly FLAT in N (each sequence still re-streams the whole
 //! weight matrix for its own decode step). What N buys is *fairness and latency* — 4 agent tool
@@ -42,9 +43,10 @@ use crate::{Config, GenStats, SeamModel};
 use anyhow::{anyhow, Result};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-/// Why locking the slot pool cannot fail: the lock is held for slot bookkeeping only, never across
-/// generation or a GPU submit, so no panic unwinds while it is held.
-const POOL_UNPOISONED: &str = "nothing that can panic runs under the slot pool lock";
+/// Why a poisoned slot pool stops the request: only a bug in the pool's own bookkeeping (a slot
+/// index, an invariant its `expect`s state, a KV reset) can panic under the lock, and the slots
+/// are not to be trusted after one.
+const POOL_UNPOISONED: &str = "an earlier request panicked while it held the slot pool";
 
 /// Pure continuation-slot selection (the "this conversation continuing" case of [`checkout`], and
 /// the twin of `seam::model::SlotPool::pick`'s first arm). Given `(slot_idx, prefix_score,

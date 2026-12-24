@@ -138,10 +138,10 @@ fn forced_tool_grammar(
 
 /// Build a JSON-schema grammar constraining the tool-call BODY — a single JSON object
 /// `{"name": <one-of-the-tool-names>, "arguments": <that tool's parameter schema>}` (the union over
-/// the request's tools). The caller prefills the `<tool_call>` opener and constrains only this body,
-/// so the grammar stays pure JSON over normal byte tokens (no special-token / byte-grammar mismatch).
-/// Used for `tool_choice: "required"` / a named tool — the model MUST emit one valid, schema-conforming
-/// call. `tools` is the OpenAI `tools` array.
+/// the request's tools). The caller prefills the `<tool_call>` opener and constrains only this
+/// body, so the grammar stays pure JSON over normal byte tokens (no special-token / byte-grammar
+/// mismatch). Used for `tool_choice: "required"` / a named tool — the model MUST emit one valid,
+/// schema-conforming call. `tools` is the OpenAI `tools` array.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn forced_tool_call_grammar(tools: &Value) -> Result<TopLevelGrammar> {
     Ok(TopLevelGrammar::from_json_schema(call_schema(tools)?))

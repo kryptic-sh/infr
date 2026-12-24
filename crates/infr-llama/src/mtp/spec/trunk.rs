@@ -14,7 +14,10 @@ use super::*;
 /// empty) and THIS function does the exact host argmax per row — either way the caller sees the
 /// same `[m]` id vector, bit-identical (both paths argmax the same f32 logits with strict-`>`
 /// lowest-index tie-break).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the backend, its binder and the trunk forward's own inputs"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn run_verify(
     be: &dyn Backend,
@@ -76,7 +79,10 @@ pub(super) fn run_verify(
 /// truncated distribution, not just the argmax id), so temp>0 pays the full `m*vocab*4`-byte
 /// download every verify cycle instead of `m*4` bytes — the perf tradeoff noted on
 /// [`generate_mtp_spec_core`]'s doc. Returns `(logits [m*vocab], h [m*n_embd])`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the backend, its binder and the trunk forward's own inputs"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn run_verify_full(
     be: &dyn Backend,
@@ -134,7 +140,10 @@ pub(super) fn run_verify_full(
 /// and rejected for exactly that reason: it made MTP's own verify batch numerically diverge from
 /// this fn's single-row path, occasionally flipping a greedy token). Returns `(id, logits or
 /// empty, h[ne])` — `logits` is only populated when `want_logits` (the stochastic flavor).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the backend, its binder and the trunk forward's own inputs"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn run_prime_last(
     be: &dyn Backend,

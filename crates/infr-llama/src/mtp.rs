@@ -1,4 +1,5 @@
-//! MTP (multi-token prediction) head weights + forward for qwen35 (issue #33 — see `docs/models/mtp.md`).
+//! MTP (multi-token prediction) head weights + forward for qwen35 (issue #33 — see
+//! `docs/models/mtp.md`).
 //!
 //! `weights` locates + shape-checks the tensors the head's 1-layer graph needs
 //! (`load_mtp_head`). `graph` holds the head's 1-layer forward as its own backend-generic
@@ -58,10 +59,11 @@ pub use weights::{load_mtp_head, resolve_own_embed_table, MtpHeadWeights, MtpTen
 /// same noise that plain decode absorbs harmlessly is enough to flip a close-margin greedy argmax
 /// across the two streams, so `mtp_spec_matches_target_only_greedy` fails. This is NOT a
 /// bit-identity bug (`mmv_row1_bit_identical` passes — decode and verify share one kernel) and NOT
-/// an accuracy cliff (the `gpu_seam_matches_cpu_*` tests pass, output stays coherent). It is inherent
-/// quantization noise, and it was BLOCKING the int8 decode tier for Q6_K (+10% decode, +34%
-/// prefill) and others. Rather than hold every other dtype's win hostage to a speculative-decode
-/// path that was already our slowest row (0.59-0.78x vs llama.cpp), MTP is parked.
+/// an accuracy cliff (the `gpu_seam_matches_cpu_*` tests pass, output stays coherent). It is
+/// inherent quantization noise, and it was BLOCKING the int8 decode tier for Q6_K (+10% decode,
+/// +34% prefill) and others. Rather than hold every other dtype's win hostage to a
+/// speculative-decode path that was already our slowest row (0.59-0.78x vs llama.cpp), MTP is
+/// parked.
 ///
 /// TO RE-ENABLE: return `true` here, then make `mtp_spec_matches_target_only_greedy` pass again.
 /// The real fix is an accuracy mitigation (e.g. re-verify in f32 when the top-2 logit margin is

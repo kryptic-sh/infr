@@ -294,7 +294,8 @@ fn mla_q_rope_gain_rows(c: &Config, gain: f32) -> Vec<Vec<f32>> {
     };
     let mut rows = vec![row(c.head_k_mla, 1.0, c.qk_rope_dim, gain)];
     if c.deepseek32 {
-        // A head no wider than the rope is refused by the indexer emit, by name.
+        // `Config::from_gguf` refuses a head no wider than the rope; the subtraction stays total
+        // for a `Config` built in code.
         rows.push(row(
             c.qk_rope_dim,
             gain,

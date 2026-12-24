@@ -42,7 +42,7 @@ pub(super) fn ernie4_5_moe_expert_ff(g: &Gguf, key: &str, n_layer: usize) -> Res
 /// AND the interleave step). llama.cpp's loader
 /// (`llama_model_ernie4_5::load_arch_tensors`) differs for a step above 1: it creates MoE tensors
 /// on every layer past the lead whatever the step, so such a file cannot satisfy both its loader
-/// and its graph; infr follows the graph (B175). Like llama.cpp, infr refuses a file carrying
+/// and its graph; infr follows the graph. Like llama.cpp, infr refuses a file carrying
 /// tensors it does not use. Dense layers (`!cfg.is_moe_layer(l)`) take
 /// `ffn_gate`/`ffn_up`/`ffn_down`; MoE layers take the router, the three expert banks, the shared
 /// expert's three when `cfg.shexp_ff > 0`, and an optional `exp_probs_b.bias`. The optional

@@ -127,8 +127,7 @@ fn rope_sections_outside_the_int32_range_are_refused() {
     );
 }
 
-/// B133: the conv state keeps `ssm_d_conv - 1` past steps, so a zero kernel underflowed in
-/// the seam instead of failing here.
+/// The conv state keeps `ssm_d_conv - 1` past steps, so a zero kernel is refused.
 #[test]
 fn qwen35_zero_conv_kernel_is_refused() {
     let mut keys = QWEN35_BASE_KEYS.to_vec();

@@ -53,7 +53,7 @@ fn deepseek2_keys_with(extra: &[(&str, u32)]) -> Vec<(&'static str, u32)> {
     keys
 }
 
-/// B40: the MLA head dims come from the reference's derivation — `key_length_mla` minus the
+/// The MLA head dims come from the reference's derivation — `key_length_mla` minus the
 /// rope width for the NOPE dim, `value_length_mla` verbatim for V.
 #[test]
 fn deepseek2_mla_head_dims_match_reference() {
@@ -122,7 +122,7 @@ fn deepseek2_zero_v_head_dim_is_refused() {
     );
 }
 
-/// B44: gating 3 is softmax-over-selected-weights, which infr has no `MoeGating` for — it
+/// Gating 3 is softmax-over-selected-weights, which infr has no `MoeGating` for — it
 /// must refuse rather than quietly route as plain softmax. 0 (key absent) stays softmax.
 #[test]
 fn deepseek2_unsupported_expert_gating_func_is_refused() {
@@ -422,7 +422,7 @@ fn deepseek2_attention_temperature_is_read() {
     );
 }
 
-/// B133: llama.cpp defaults `expert_weights_scale` to 0 and skips the multiply for 0, so an
+/// llama.cpp defaults `expert_weights_scale` to 0 and skips the multiply for 0, so an
 /// absent or zero key routes UNSCALED. Taking the raw 0 zeroed every routed expert.
 #[test]
 fn deepseek_absent_or_zero_expert_weights_scale_is_unscaled() {

@@ -14,11 +14,11 @@
 //! (`src/llama-graph.cpp`) apply them. Every refusal there is a refusal here, plus the ones infr
 //! adds for what its graph does not wire.
 //!
-//! The graph applies the signs and `H` in one [`Op::Hadamard`](infr_core::graph::Op::Hadamard), the unnormalized ±1 transform's
-//! butterfly, with the `1/√block` scale folded into the sign vector:
+//! The graph applies the signs and `H` in one [`Op::Hadamard`](infr_core::graph::Op::Hadamard), the
+//! unnormalized ±1 transform's butterfly, with the `1/√block` scale folded into the sign vector:
 //! `H·(D·x) = H±·((D/√block)·x)`. The reference multiplies by the dense `block × block` matrix
-//! instead (`llama_mul_mat_hadamard`); the two differ in rounding only, and the op's tests hold
-//! it to that dense product.
+//! instead (`llama_mul_mat_hadamard`); the two differ in rounding only, and the op's tests hold it
+//! to that dense product.
 
 mod ops;
 

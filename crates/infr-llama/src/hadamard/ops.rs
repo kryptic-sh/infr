@@ -9,11 +9,14 @@ use infr_core::tensor::TensorId;
 #[derive(Clone, Debug)]
 pub struct HadamardOps {
     pub block: usize,
-    /// The scaled sign vector per input width, in [`PrismHadamard::widths`](super::PrismHadamard::widths) order.
+    /// The scaled sign vector per input width, in
+    /// [`PrismHadamard::widths`](super::PrismHadamard::widths) order.
     pub signs: Vec<(usize, TensorId)>,
-    /// [`PrismHadamard::latent_embd`](super::PrismHadamard::latent_embd): the prologue inverts the looked-up rows.
+    /// [`PrismHadamard::latent_embd`](super::PrismHadamard::latent_embd): the prologue inverts the
+    /// looked-up rows.
     pub latent_embd: bool,
-    /// [`PrismHadamard::head`](super::PrismHadamard::head): the output head reads a transformed input.
+    /// [`PrismHadamard::head`](super::PrismHadamard::head): the output head reads a transformed
+    /// input.
     pub head: bool,
     /// Holds a forward transform's result.
     pub out: TensorId,

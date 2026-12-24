@@ -220,6 +220,7 @@ fn emit_indexer(
             // layout ("rope occupies the head's first `n_rot` dims") and so does not
             // depend on that coincidence — `synthetic_deepseek32_indexer_head_is_rope_
             // then_nope` runs it at nope != rope, where the two readings differ.
+            // `Config::from_gguf` refuses such a width: this guards a `Config` built in code.
             assert!(
                 c.indexer_head_size > c.qk_rope_dim,
                 "deepseek32 indexer head_size {} must exceed the rope width {} — the \

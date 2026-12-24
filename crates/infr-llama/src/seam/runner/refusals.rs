@@ -41,7 +41,8 @@ pub(super) fn refuse_dsv4_shapes(c: &Config, nh: usize) -> AResult<()> {
     if c.deepseek4 {
         // The lightning indexer of a ratio-4 layer ropes the same `rope_dim` tail of its heads as
         // every other head of the layer (`build_lid_top_k`'s `n_rot()`), so its key must be at
-        // least that wide. (`Config::from_gguf` refuses a zero head count, key width or top_k.)
+        // least that wide. `Config::from_gguf` refuses a narrower one, so this only guards a
+        // `Config` built in code.
         if let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) == 4) {
             if c.indexer_head_size < c.rope_dim {
                 return Err(anyhow!(

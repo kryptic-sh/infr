@@ -231,7 +231,7 @@ fn gemma4_sliding_window_pattern_must_be_periodic() {
     );
 }
 
-/// B133: a shared gemma4 layer reads its K/V from an earlier own-KV layer
+/// A shared gemma4 layer reads its K/V from an earlier own-KV layer
 /// (`kv_src_layer`), so `shared_kv_layers` must leave enough own-KV layers to point at.
 #[test]
 fn gemma4_shared_kv_layers_must_leave_own_kv_layers() {

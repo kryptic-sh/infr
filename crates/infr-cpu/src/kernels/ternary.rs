@@ -438,25 +438,29 @@ pub(super) unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
     );
     let ones = _mm256_set1_epi16(1i16);
     let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        #[expect(
-            clippy::needless_range_loop,
-            reason = "`b` also numbers the block's sub-blocks in the activation"
-        )]
-        for b in 0..nb {
-            let d = d_arr[b];
-            for sub in 0..subs {
-                let s = subs * b + sub;
-                let code = load256(&flat, s * 32);
-                let q8v = load256(&q8.qs, s * 32);
-                let prod = _mm256_maddubs_epi16(code, q8v);
-                let sum32 = _mm256_madd_epi16(prod, ones);
-                let iprod = hadd_i32_ymm(sum32);
-                sumf += d * q8.d[s] * (iprod as f32 - q8.bsum[s] as f32);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            #[expect(
+                clippy::needless_range_loop,
+                reason = "`b` also numbers the block's sub-blocks in the activation"
+            )]
+            for b in 0..nb {
+                let d = d_arr[b];
+                for sub in 0..subs {
+                    let s = subs * b + sub;
+                    let code = load256(&flat, s * 32);
+                    let q8v = load256(&q8.qs, s * 32);
+                    let prod = _mm256_maddubs_epi16(code, q8v);
+                    let sum32 = _mm256_madd_epi16(prod, ones);
+                    let iprod = hadd_i32_ymm(sum32);
+                    sumf += d * q8.d[s] * (iprod as f32 - q8.bsum[s] as f32);
+                }
             }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 
@@ -494,29 +498,33 @@ pub(super) unsafe fn vec_dot_q2_0_batch_vnni<const QK: usize>(
         out,
     );
     let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        #[expect(
-            clippy::needless_range_loop,
-            reason = "`b` also numbers the block's sub-blocks in the activation"
-        )]
-        for b in 0..nb {
-            let d = d_arr[b];
-            for pair in 0..subs / 2 {
-                let s0 = subs * b + 2 * pair;
-                let s1 = s0 + 1;
-                let code_z = load512(&flat, s0 * 32);
-                let qx_z = load512(&q8.qs, s0 * 32);
-                let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
-                let lo_ymm = _mm512_castsi512_si256(sum32_z);
-                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-                let iprod0 = hadd_i32_ymm(lo_ymm);
-                let iprod1 = hadd_i32_ymm(hi_ymm);
-                sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
-                sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            #[expect(
+                clippy::needless_range_loop,
+                reason = "`b` also numbers the block's sub-blocks in the activation"
+            )]
+            for b in 0..nb {
+                let d = d_arr[b];
+                for pair in 0..subs / 2 {
+                    let s0 = subs * b + 2 * pair;
+                    let s1 = s0 + 1;
+                    let code_z = load512(&flat, s0 * 32);
+                    let qx_z = load512(&q8.qs, s0 * 32);
+                    let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
+                    let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                    let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                    let iprod0 = hadd_i32_ymm(lo_ymm);
+                    let iprod1 = hadd_i32_ymm(hi_ymm);
+                    sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
+                    sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
+                }
             }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 

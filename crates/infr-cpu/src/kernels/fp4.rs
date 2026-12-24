@@ -68,21 +68,25 @@ unsafe fn iq4nl_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
     let mut flat = vec![0i8; nb * IQ4NL_QK];
     let mut d_arr = vec![0f32; nb];
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
-    let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
-    for b in 0..nb {
-        let blk = &row[b * bpr..b * bpr + bpr];
-        d_arr[b] = rdf16(&blk[IQ4NL_D..IQ4NL_D + 2]);
-        let qs = &blk[2..IQ4NL_BYTES];
-        // 16 code bytes → xmm; nibbles → 32 codes ([lo16 | hi16]); pshufb → 32 signed weights.
-        let codes16 = load128(qs, 0);
-        let lo = _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
-        let hi = _mm256_castsi128_si256(_mm_and_si128(
-            _mm_srli_epi16(codes16, 4),
-            _mm256_castsi256_si128(mask_0f),
-        ));
-        let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
-        let w = _mm256_shuffle_epi8(table, codes);
-        _mm256_storeu_si256(flat[b * IQ4NL_QK..].as_mut_ptr() as *mut __m256i, w);
+    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives.
+    unsafe {
+        let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
+        for b in 0..nb {
+            let blk = &row[b * bpr..b * bpr + bpr];
+            d_arr[b] = rdf16(&blk[IQ4NL_D..IQ4NL_D + 2]);
+            let qs = &blk[2..IQ4NL_BYTES];
+            // 16 code bytes → xmm; nibbles → 32 codes ([lo16 | hi16]); pshufb → 32 signed weights.
+            let codes16 = load128(qs, 0);
+            let lo =
+                _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
+            let hi = _mm256_castsi128_si256(_mm_and_si128(
+                _mm_srli_epi16(codes16, 4),
+                _mm256_castsi256_si128(mask_0f),
+            ));
+            let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
+            let w = _mm256_shuffle_epi8(table, codes);
+            _mm256_storeu_si256(flat[b * IQ4NL_QK..].as_mut_ptr() as *mut __m256i, w);
+        }
     }
     (flat, d_arr)
 }
@@ -119,20 +123,24 @@ pub(super) unsafe fn vec_dot_iq4nl_32_batch_avx2(
         out,
     );
     let ones = _mm256_set1_epi16(1i16);
-    let (w_flat, d_arr) = iq4nl_expand_codes(row, nb, bpr);
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            let w = load256(&w_flat, b * IQ4NL_QK);
-            let a = load256(&q8.qs, b * IQ4NL_QK);
-            let w_abs = _mm256_abs_epi8(w);
-            let a_signed = _mm256_sign_epi8(a, w);
-            let prod = _mm256_maddubs_epi16(w_abs, a_signed);
-            let sum32 = _mm256_madd_epi16(prod, ones);
-            let iprod = hadd_i32_ymm(sum32);
-            sumf += d_arr[b] * q8.d[b] * iprod as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and the CPU
+    // features it lists include those the decode needs.
+    unsafe {
+        let (w_flat, d_arr) = iq4nl_expand_codes(row, nb, bpr);
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let w = load256(&w_flat, b * IQ4NL_QK);
+                let a = load256(&q8.qs, b * IQ4NL_QK);
+                let w_abs = _mm256_abs_epi8(w);
+                let a_signed = _mm256_sign_epi8(a, w);
+                let prod = _mm256_maddubs_epi16(w_abs, a_signed);
+                let sum32 = _mm256_madd_epi16(prod, ones);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * iprod as f32;
+            }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 
@@ -169,45 +177,49 @@ pub(super) unsafe fn vec_dot_iq4nl_32_batch_vnni(
         out,
     );
     let pairs = nb / 2;
-    let (w_flat, d_arr) = iq4nl_expand_codes(row, nb, bpr);
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for k in 0..pairs {
-            let (b0, b1) = (2 * k, 2 * k + 1);
-            let w_z = load512(&w_flat, b0 * IQ4NL_QK);
-            let a_z = load512(&q8.qs, b0 * IQ4NL_QK);
-            // Sign trick at ymm level (no _mm512_sign_epi8), then repack into zmm.
-            let w0 = _mm512_castsi512_si256(w_z);
-            let w1 = _mm512_extracti64x4_epi64::<1>(w_z);
-            let a0 = _mm512_castsi512_si256(a_z);
-            let a1 = _mm512_extracti64x4_epi64::<1>(a_z);
-            let wabs_z = _mm512_inserti64x4::<1>(
-                _mm512_castsi256_si512(_mm256_abs_epi8(w0)),
-                _mm256_abs_epi8(w1),
-            );
-            let as_z = _mm512_inserti64x4::<1>(
-                _mm512_castsi256_si512(_mm256_sign_epi8(a0, w0)),
-                _mm256_sign_epi8(a1, w1),
-            );
-            let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), wabs_z, as_z);
-            let lo_ymm = _mm512_castsi512_si256(sum32_z);
-            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-            let iprod0 = hadd_i32_ymm(lo_ymm);
-            let iprod1 = hadd_i32_ymm(hi_ymm);
-            sumf += d_arr[b0] * q8.d[b0] * iprod0 as f32;
-            sumf += d_arr[b1] * q8.d[b1] * iprod1 as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and the CPU
+    // features it lists include those the decode needs.
+    unsafe {
+        let (w_flat, d_arr) = iq4nl_expand_codes(row, nb, bpr);
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for k in 0..pairs {
+                let (b0, b1) = (2 * k, 2 * k + 1);
+                let w_z = load512(&w_flat, b0 * IQ4NL_QK);
+                let a_z = load512(&q8.qs, b0 * IQ4NL_QK);
+                // Sign trick at ymm level (no _mm512_sign_epi8), then repack into zmm.
+                let w0 = _mm512_castsi512_si256(w_z);
+                let w1 = _mm512_extracti64x4_epi64::<1>(w_z);
+                let a0 = _mm512_castsi512_si256(a_z);
+                let a1 = _mm512_extracti64x4_epi64::<1>(a_z);
+                let wabs_z = _mm512_inserti64x4::<1>(
+                    _mm512_castsi256_si512(_mm256_abs_epi8(w0)),
+                    _mm256_abs_epi8(w1),
+                );
+                let as_z = _mm512_inserti64x4::<1>(
+                    _mm512_castsi256_si512(_mm256_sign_epi8(a0, w0)),
+                    _mm256_sign_epi8(a1, w1),
+                );
+                let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), wabs_z, as_z);
+                let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                let iprod0 = hadd_i32_ymm(lo_ymm);
+                let iprod1 = hadd_i32_ymm(hi_ymm);
+                sumf += d_arr[b0] * q8.d[b0] * iprod0 as f32;
+                sumf += d_arr[b1] * q8.d[b1] * iprod1 as f32;
+            }
+            if nb % 2 == 1 {
+                let b = nb - 1;
+                let w = load256(&w_flat, b * IQ4NL_QK);
+                let a = load256(&q8.qs, b * IQ4NL_QK);
+                let w_abs = _mm256_abs_epi8(w);
+                let a_signed = _mm256_sign_epi8(a, w);
+                let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), w_abs, a_signed);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * iprod as f32;
+            }
+            out[r] = sumf;
         }
-        if nb % 2 == 1 {
-            let b = nb - 1;
-            let w = load256(&w_flat, b * IQ4NL_QK);
-            let a = load256(&q8.qs, b * IQ4NL_QK);
-            let w_abs = _mm256_abs_epi8(w);
-            let a_signed = _mm256_sign_epi8(a, w);
-            let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), w_abs, a_signed);
-            let iprod = hadd_i32_ymm(sum32);
-            sumf += d_arr[b] * q8.d[b] * iprod as f32;
-        }
-        out[r] = sumf;
     }
 }
 
@@ -302,21 +314,25 @@ unsafe fn mxfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
     let mut flat = vec![0i8; nb * MXFP4_QK];
     let mut d_arr = vec![0f32; nb];
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
-    let table = _mm256_broadcastsi128_si256(load128(&KVALUES_MXFP4, 0));
-    for b in 0..nb {
-        let blk = &row[b * bpr..b * bpr + bpr];
-        d_arr[b] = e8m0_to_fp32_half(blk[MXFP4_D]);
-        let qs = &blk[1..MXFP4_BYTES];
-        // 16 code bytes → xmm; nibbles → 32 codes ([lo16 | hi16]); pshufb → 32 signed weights.
-        let codes16 = load128(qs, 0);
-        let lo = _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
-        let hi = _mm256_castsi128_si256(_mm_and_si128(
-            _mm_srli_epi16(codes16, 4),
-            _mm256_castsi256_si128(mask_0f),
-        ));
-        let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
-        let w = _mm256_shuffle_epi8(table, codes);
-        _mm256_storeu_si256(flat[b * MXFP4_QK..].as_mut_ptr() as *mut __m256i, w);
+    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives.
+    unsafe {
+        let table = _mm256_broadcastsi128_si256(load128(&KVALUES_MXFP4, 0));
+        for b in 0..nb {
+            let blk = &row[b * bpr..b * bpr + bpr];
+            d_arr[b] = e8m0_to_fp32_half(blk[MXFP4_D]);
+            let qs = &blk[1..MXFP4_BYTES];
+            // 16 code bytes → xmm; nibbles → 32 codes ([lo16 | hi16]); pshufb → 32 signed weights.
+            let codes16 = load128(qs, 0);
+            let lo =
+                _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
+            let hi = _mm256_castsi128_si256(_mm_and_si128(
+                _mm_srli_epi16(codes16, 4),
+                _mm256_castsi256_si128(mask_0f),
+            ));
+            let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
+            let w = _mm256_shuffle_epi8(table, codes);
+            _mm256_storeu_si256(flat[b * MXFP4_QK..].as_mut_ptr() as *mut __m256i, w);
+        }
     }
     (flat, d_arr)
 }
@@ -352,20 +368,24 @@ pub(super) unsafe fn vec_dot_mxfp4_32_batch_avx2(
         out,
     );
     let ones = _mm256_set1_epi16(1i16);
-    let (w_flat, d_arr) = mxfp4_expand_codes(row, nb, bpr);
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            let w = load256(&w_flat, b * MXFP4_QK);
-            let a = load256(&q8.qs, b * MXFP4_QK);
-            let w_abs = _mm256_abs_epi8(w);
-            let a_signed = _mm256_sign_epi8(a, w);
-            let prod = _mm256_maddubs_epi16(w_abs, a_signed);
-            let sum32 = _mm256_madd_epi16(prod, ones);
-            let iprod = hadd_i32_ymm(sum32);
-            sumf += d_arr[b] * q8.d[b] * iprod as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and the CPU
+    // features it lists include those the decode needs.
+    unsafe {
+        let (w_flat, d_arr) = mxfp4_expand_codes(row, nb, bpr);
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let w = load256(&w_flat, b * MXFP4_QK);
+                let a = load256(&q8.qs, b * MXFP4_QK);
+                let w_abs = _mm256_abs_epi8(w);
+                let a_signed = _mm256_sign_epi8(a, w);
+                let prod = _mm256_maddubs_epi16(w_abs, a_signed);
+                let sum32 = _mm256_madd_epi16(prod, ones);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * iprod as f32;
+            }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 
@@ -400,45 +420,49 @@ pub(super) unsafe fn vec_dot_mxfp4_32_batch_vnni(
         out,
     );
     let pairs = nb / 2;
-    let (w_flat, d_arr) = mxfp4_expand_codes(row, nb, bpr);
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for k in 0..pairs {
-            let (b0, b1) = (2 * k, 2 * k + 1);
-            let w_z = load512(&w_flat, b0 * MXFP4_QK);
-            let a_z = load512(&q8.qs, b0 * MXFP4_QK);
-            // Sign trick at ymm level (no _mm512_sign_epi8), then repack into zmm.
-            let w0 = _mm512_castsi512_si256(w_z);
-            let w1 = _mm512_extracti64x4_epi64::<1>(w_z);
-            let a0 = _mm512_castsi512_si256(a_z);
-            let a1 = _mm512_extracti64x4_epi64::<1>(a_z);
-            let wabs_z = _mm512_inserti64x4::<1>(
-                _mm512_castsi256_si512(_mm256_abs_epi8(w0)),
-                _mm256_abs_epi8(w1),
-            );
-            let as_z = _mm512_inserti64x4::<1>(
-                _mm512_castsi256_si512(_mm256_sign_epi8(a0, w0)),
-                _mm256_sign_epi8(a1, w1),
-            );
-            let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), wabs_z, as_z);
-            let lo_ymm = _mm512_castsi512_si256(sum32_z);
-            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-            let iprod0 = hadd_i32_ymm(lo_ymm);
-            let iprod1 = hadd_i32_ymm(hi_ymm);
-            sumf += d_arr[b0] * q8.d[b0] * iprod0 as f32;
-            sumf += d_arr[b1] * q8.d[b1] * iprod1 as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and the CPU
+    // features it lists include those the decode needs.
+    unsafe {
+        let (w_flat, d_arr) = mxfp4_expand_codes(row, nb, bpr);
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for k in 0..pairs {
+                let (b0, b1) = (2 * k, 2 * k + 1);
+                let w_z = load512(&w_flat, b0 * MXFP4_QK);
+                let a_z = load512(&q8.qs, b0 * MXFP4_QK);
+                // Sign trick at ymm level (no _mm512_sign_epi8), then repack into zmm.
+                let w0 = _mm512_castsi512_si256(w_z);
+                let w1 = _mm512_extracti64x4_epi64::<1>(w_z);
+                let a0 = _mm512_castsi512_si256(a_z);
+                let a1 = _mm512_extracti64x4_epi64::<1>(a_z);
+                let wabs_z = _mm512_inserti64x4::<1>(
+                    _mm512_castsi256_si512(_mm256_abs_epi8(w0)),
+                    _mm256_abs_epi8(w1),
+                );
+                let as_z = _mm512_inserti64x4::<1>(
+                    _mm512_castsi256_si512(_mm256_sign_epi8(a0, w0)),
+                    _mm256_sign_epi8(a1, w1),
+                );
+                let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), wabs_z, as_z);
+                let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                let iprod0 = hadd_i32_ymm(lo_ymm);
+                let iprod1 = hadd_i32_ymm(hi_ymm);
+                sumf += d_arr[b0] * q8.d[b0] * iprod0 as f32;
+                sumf += d_arr[b1] * q8.d[b1] * iprod1 as f32;
+            }
+            if nb % 2 == 1 {
+                let b = nb - 1;
+                let w = load256(&w_flat, b * MXFP4_QK);
+                let a = load256(&q8.qs, b * MXFP4_QK);
+                let w_abs = _mm256_abs_epi8(w);
+                let a_signed = _mm256_sign_epi8(a, w);
+                let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), w_abs, a_signed);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * iprod as f32;
+            }
+            out[r] = sumf;
         }
-        if nb % 2 == 1 {
-            let b = nb - 1;
-            let w = load256(&w_flat, b * MXFP4_QK);
-            let a = load256(&q8.qs, b * MXFP4_QK);
-            let w_abs = _mm256_abs_epi8(w);
-            let a_signed = _mm256_sign_epi8(a, w);
-            let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), w_abs, a_signed);
-            let iprod = hadd_i32_ymm(sum32);
-            sumf += d_arr[b] * q8.d[b] * iprod as f32;
-        }
-        out[r] = sumf;
     }
 }
 
@@ -542,24 +566,27 @@ unsafe fn nvfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
     let mut flat = vec![0i8; nb * NVFP4_QK];
     let mut d_arr = vec![0f32; nb * 4];
     let mask_0f = _mm_set1_epi8(0x0F_u8 as i8);
-    let table = load128(&KVALUES_MXFP4, 0);
-    for b in 0..nb {
-        let blk = &row[b * bpr..b * bpr + bpr];
-        for s in 0..4usize {
-            d_arr[b * 4 + s] = ue4m3_to_fp32(blk[NVFP4_D + s]);
-        }
-        let qs = &blk[4..NVFP4_BYTES];
-        for s in 0..4usize {
-            // 8 code bytes → xmm low 8 bytes; nibbles → 16 codes ([lo8 | hi8]); pshufb → 16 weights.
-            let c8 = _mm_loadl_epi64(qs[s * 8..].as_ptr() as *const __m128i);
-            let lo = _mm_and_si128(c8, mask_0f);
-            let hi = _mm_and_si128(_mm_srli_epi16(c8, 4), mask_0f);
-            let codes = _mm_or_si128(lo, _mm_slli_si128(hi, 8));
-            let w = _mm_shuffle_epi8(table, codes);
-            _mm_storeu_si128(
-                flat[b * NVFP4_QK + s * 16..].as_mut_ptr() as *mut __m128i,
-                w,
-            );
+    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives.
+    unsafe {
+        let table = load128(&KVALUES_MXFP4, 0);
+        for b in 0..nb {
+            let blk = &row[b * bpr..b * bpr + bpr];
+            for s in 0..4usize {
+                d_arr[b * 4 + s] = ue4m3_to_fp32(blk[NVFP4_D + s]);
+            }
+            let qs = &blk[4..NVFP4_BYTES];
+            for s in 0..4usize {
+                // 8 code bytes → xmm low 8 bytes; nibbles → 16 codes ([lo8 | hi8]); pshufb → 16 weights.
+                let c8 = _mm_loadl_epi64(qs[s * 8..].as_ptr() as *const __m128i);
+                let lo = _mm_and_si128(c8, mask_0f);
+                let hi = _mm_and_si128(_mm_srli_epi16(c8, 4), mask_0f);
+                let codes = _mm_or_si128(lo, _mm_slli_si128(hi, 8));
+                let w = _mm_shuffle_epi8(table, codes);
+                _mm_storeu_si128(
+                    flat[b * NVFP4_QK + s * 16..].as_mut_ptr() as *mut __m128i,
+                    w,
+                );
+            }
         }
     }
     (flat, d_arr)
@@ -599,26 +626,30 @@ pub(super) unsafe fn vec_dot_nvfp4_batch_avx2(
         out,
     );
     let ones = _mm256_set1_epi16(1i16);
-    let (w_flat, d_arr) = nvfp4_expand_codes(row, nb, bpr);
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            for u in 0..2usize {
-                let t = 2 * b + u; // Q8x32 activation sub-block
-                let s0 = 2 * u; // NVFP4 sub-blocks s0 (elems 0..15) and s0+1 (16..31) of this 32-block
-                let w = load256(&w_flat, b * NVFP4_QK + s0 * 16);
-                let a = load256(&q8.qs, t * 32);
-                let w_abs = _mm256_abs_epi8(w);
-                let a_signed = _mm256_sign_epi8(a, w);
-                let prod = _mm256_maddubs_epi16(w_abs, a_signed);
-                let sum32 = _mm256_madd_epi16(prod, ones);
-                let iprod0 = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
-                let iprod1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
-                sumf += d_arr[b * 4 + s0] * q8.d[t] * iprod0 as f32;
-                sumf += d_arr[b * 4 + s0 + 1] * q8.d[t] * iprod1 as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and the CPU
+    // features it lists include those the decode needs.
+    unsafe {
+        let (w_flat, d_arr) = nvfp4_expand_codes(row, nb, bpr);
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                for u in 0..2usize {
+                    let t = 2 * b + u; // Q8x32 activation sub-block
+                    let s0 = 2 * u; // NVFP4 sub-blocks s0 (elems 0..15) and s0+1 (16..31) of this 32-block
+                    let w = load256(&w_flat, b * NVFP4_QK + s0 * 16);
+                    let a = load256(&q8.qs, t * 32);
+                    let w_abs = _mm256_abs_epi8(w);
+                    let a_signed = _mm256_sign_epi8(a, w);
+                    let prod = _mm256_maddubs_epi16(w_abs, a_signed);
+                    let sum32 = _mm256_madd_epi16(prod, ones);
+                    let iprod0 = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
+                    let iprod1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
+                    sumf += d_arr[b * 4 + s0] * q8.d[t] * iprod0 as f32;
+                    sumf += d_arr[b * 4 + s0 + 1] * q8.d[t] * iprod1 as f32;
+                }
             }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 
@@ -653,22 +684,26 @@ pub(super) unsafe fn vec_dot_nvfp4_batch_vnni(
         false,
         out,
     );
-    let (w_flat, d_arr) = nvfp4_expand_codes(row, nb, bpr);
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            for s in 0..4usize {
-                let t = 2 * b + s / 2;
-                let w = load128(&w_flat, b * NVFP4_QK + s * 16);
-                let a = load128(&q8.qs, t * 32 + (s % 2) * 16);
-                let w_abs = _mm_abs_epi8(w);
-                let a_signed = _mm_sign_epi8(a, w);
-                let sum32 = _mm_dpbusd_epi32(_mm_setzero_si128(), w_abs, a_signed);
-                let iprod = hadd_i32_xmm(sum32);
-                sumf += d_arr[b * 4 + s] * q8.d[t] * iprod as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and the CPU
+    // features it lists include those the decode needs.
+    unsafe {
+        let (w_flat, d_arr) = nvfp4_expand_codes(row, nb, bpr);
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                for s in 0..4usize {
+                    let t = 2 * b + s / 2;
+                    let w = load128(&w_flat, b * NVFP4_QK + s * 16);
+                    let a = load128(&q8.qs, t * 32 + (s % 2) * 16);
+                    let w_abs = _mm_abs_epi8(w);
+                    let a_signed = _mm_sign_epi8(a, w);
+                    let sum32 = _mm_dpbusd_epi32(_mm_setzero_si128(), w_abs, a_signed);
+                    let iprod = hadd_i32_xmm(sum32);
+                    sumf += d_arr[b * 4 + s] * q8.d[t] * iprod as f32;
+                }
             }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 

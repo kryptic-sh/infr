@@ -102,37 +102,43 @@ pub(super) unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones_i16 = _mm256_set1_epi16(1i16);
     // Codebook table broadcast into both 128-bit lanes for lane-local pshufb.
-    let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
-    for b in 0..nb {
-        let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
-        let d = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
-        let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
-        let scales_l = &blk[4..8];
-        let qs = &blk[8..IQ4XS_BYTES];
-        let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
-        let mut isum = 0i32;
-        for ib in 0..8usize {
-            // 16 code bytes → xmm; nibbles → 32 codes ([lo16 | hi16]).
-            let codes16 = load128(qs, ib * 16);
-            let lo =
-                _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
-            let hi = _mm256_castsi128_si256(_mm_and_si128(
-                _mm_srli_epi16(codes16, 4),
-                _mm256_castsi256_si128(mask_0f),
-            ));
-            // codes ymm: low lane = lo nibbles (elems 0–15), high lane = hi nibbles (elems 16–31).
-            let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
-            let w = _mm256_shuffle_epi8(table, codes); // 32 signed i8 codebook weights
-            let a = load256(q8b, ib * 32);
-            // Q8_0 sign trick: |w| unsigned × sign(w)·a signed → maddubs. Pair sum ≤ 2·127·127 < 2^15.
-            let w_abs = _mm256_abs_epi8(w);
-            let a_signed = _mm256_sign_epi8(a, w);
-            let prod = _mm256_maddubs_epi16(w_abs, a_signed);
-            let sum32 = _mm256_madd_epi16(prod, ones_i16);
-            let dot = hadd_i32_ymm(sum32);
-            isum += iq4xs_ls_minus_32(scales_h, scales_l, ib) * dot;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
+        for b in 0..nb {
+            let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+            let d = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
+            let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
+            let scales_l = &blk[4..8];
+            let qs = &blk[8..IQ4XS_BYTES];
+            let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
+            let mut isum = 0i32;
+            for ib in 0..8usize {
+                // 16 code bytes → xmm; nibbles → 32 codes ([lo16 | hi16]).
+                let codes16 = load128(qs, ib * 16);
+                let lo =
+                    _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
+                let hi = _mm256_castsi128_si256(_mm_and_si128(
+                    _mm_srli_epi16(codes16, 4),
+                    _mm256_castsi256_si128(mask_0f),
+                ));
+                // codes ymm: low lane = lo nibbles (elems 0–15), high lane = hi nibbles (elems
+                // 16–31).
+                let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
+                let w = _mm256_shuffle_epi8(table, codes); // 32 signed i8 codebook weights
+                let a = load256(q8b, ib * 32);
+                // Q8_0 sign trick: |w| unsigned × sign(w)·a signed → maddubs. Pair sum ≤ 2·127·127
+                // < 2^15.
+                let w_abs = _mm256_abs_epi8(w);
+                let a_signed = _mm256_sign_epi8(a, w);
+                let prod = _mm256_maddubs_epi16(w_abs, a_signed);
+                let sum32 = _mm256_madd_epi16(prod, ones_i16);
+                let dot = hadd_i32_ymm(sum32);
+                isum += iq4xs_ls_minus_32(scales_h, scales_l, ib) * dot;
+            }
+            sumf += d * q8.d[b] * isum as f32;
         }
-        sumf += d * q8.d[b] * isum as f32;
     }
     sumf
 }
@@ -158,50 +164,54 @@ pub(super) unsafe fn vec_dot_iq4xs_avx512bw(row: &[u8], q8: &Q8, in_f: usize) ->
     let mut sumf = 0f32;
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones_i16_z = _mm512_set1_epi16(1i16);
-    let table_z = _mm512_broadcast_i32x4(load128(&KVALUES_IQ4NL, 0));
-    for b in 0..nb {
-        let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
-        let d = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
-        let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
-        let scales_l = &blk[4..8];
-        let qs = &blk[8..IQ4XS_BYTES];
-        let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
-        let mut isum = 0i32;
-        for k in 0..4usize {
-            let ib = 2 * k;
-            // 32 code bytes covering sub-blocks ib (low lane) and ib+1 (high lane).
-            let codes32 = load256(qs, ib * 16);
-            let lo = _mm256_and_si256(codes32, mask_0f); // lanes: [lo(ib), lo(ib+1)]
-            let hi = _mm256_and_si256(_mm256_srli_epi16(codes32, 4), mask_0f); // [hi(ib), hi(ib+1)]
-                                                                               // Reorder 128-bit lanes into [lo(ib), hi(ib)] and [lo(ib+1), hi(ib+1)].
-            let low256 = _mm256_permute2x128_si256::<0x20>(lo, hi);
-            let up256 = _mm256_permute2x128_si256::<0x31>(lo, hi);
-            let codes_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(low256), up256);
-            let w_z = _mm512_shuffle_epi8(table_z, codes_z); // 64 signed weights
-                                                             // 64 contiguous activation bytes = [a(ib) | a(ib+1)], lanes align with w_z.
-            let a_z = load512(q8b, ib * 32);
-            // Sign trick at ymm level (no _mm512_sign_epi8), then repack into zmm.
-            let w0 = _mm512_castsi512_si256(w_z);
-            let w1 = _mm512_extracti64x4_epi64::<1>(w_z);
-            let a0 = _mm512_castsi512_si256(a_z);
-            let a1 = _mm512_extracti64x4_epi64::<1>(a_z);
-            let wabs_z = _mm512_inserti64x4::<1>(
-                _mm512_castsi256_si512(_mm256_abs_epi8(w0)),
-                _mm256_abs_epi8(w1),
-            );
-            let as_z = _mm512_inserti64x4::<1>(
-                _mm512_castsi256_si512(_mm256_sign_epi8(a0, w0)),
-                _mm256_sign_epi8(a1, w1),
-            );
-            let prod = _mm512_maddubs_epi16(wabs_z, as_z);
-            let sum32 = _mm512_madd_epi16(prod, ones_i16_z);
-            // Lower ymm = sub-block ib's 8 i32; upper ymm = sub-block ib+1's.
-            let dot_ib = hadd_i32_ymm(_mm512_castsi512_si256(sum32));
-            let dot_ib1 = hadd_i32_ymm(_mm512_extracti64x4_epi64::<1>(sum32));
-            isum += iq4xs_ls_minus_32(scales_h, scales_l, ib) * dot_ib;
-            isum += iq4xs_ls_minus_32(scales_h, scales_l, ib + 1) * dot_ib1;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        let table_z = _mm512_broadcast_i32x4(load128(&KVALUES_IQ4NL, 0));
+        for b in 0..nb {
+            let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+            let d = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
+            let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
+            let scales_l = &blk[4..8];
+            let qs = &blk[8..IQ4XS_BYTES];
+            let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
+            let mut isum = 0i32;
+            for k in 0..4usize {
+                let ib = 2 * k;
+                // 32 code bytes covering sub-blocks ib (low lane) and ib+1 (high lane).
+                let codes32 = load256(qs, ib * 16);
+                let lo = _mm256_and_si256(codes32, mask_0f); // lanes: [lo(ib), lo(ib+1)]
+                let hi = _mm256_and_si256(_mm256_srli_epi16(codes32, 4), mask_0f); // [hi(ib), hi(ib+1)]
+                                                                                   // Reorder 128-bit lanes into [lo(ib), hi(ib)] and [lo(ib+1), hi(ib+1)].
+                let low256 = _mm256_permute2x128_si256::<0x20>(lo, hi);
+                let up256 = _mm256_permute2x128_si256::<0x31>(lo, hi);
+                let codes_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(low256), up256);
+                let w_z = _mm512_shuffle_epi8(table_z, codes_z); // 64 signed weights
+                                                                 // 64 contiguous activation bytes = [a(ib) | a(ib+1)], lanes align with w_z.
+                let a_z = load512(q8b, ib * 32);
+                // Sign trick at ymm level (no _mm512_sign_epi8), then repack into zmm.
+                let w0 = _mm512_castsi512_si256(w_z);
+                let w1 = _mm512_extracti64x4_epi64::<1>(w_z);
+                let a0 = _mm512_castsi512_si256(a_z);
+                let a1 = _mm512_extracti64x4_epi64::<1>(a_z);
+                let wabs_z = _mm512_inserti64x4::<1>(
+                    _mm512_castsi256_si512(_mm256_abs_epi8(w0)),
+                    _mm256_abs_epi8(w1),
+                );
+                let as_z = _mm512_inserti64x4::<1>(
+                    _mm512_castsi256_si512(_mm256_sign_epi8(a0, w0)),
+                    _mm256_sign_epi8(a1, w1),
+                );
+                let prod = _mm512_maddubs_epi16(wabs_z, as_z);
+                let sum32 = _mm512_madd_epi16(prod, ones_i16_z);
+                // Lower ymm = sub-block ib's 8 i32; upper ymm = sub-block ib+1's.
+                let dot_ib = hadd_i32_ymm(_mm512_castsi512_si256(sum32));
+                let dot_ib1 = hadd_i32_ymm(_mm512_extracti64x4_epi64::<1>(sum32));
+                isum += iq4xs_ls_minus_32(scales_h, scales_l, ib) * dot_ib;
+                isum += iq4xs_ls_minus_32(scales_h, scales_l, ib + 1) * dot_ib1;
+            }
+            sumf += d * q8.d[b] * isum as f32;
         }
-        sumf += d * q8.d[b] * isum as f32;
     }
     sumf
 }
@@ -303,53 +313,57 @@ pub(super) unsafe fn vec_dot_iq4xs_batch_avx2(
     let nb = in_f / IQ4XS_QK;
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones_i16 = _mm256_set1_epi16(1i16);
-    let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
+    // writes 32 bytes of block `b` of `w_flat`, at `ib * 32` with `ib < 8`.
+    unsafe {
+        let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
 
-    let mut d_arr = vec![0f32; nb];
-    let mut ls_arr = vec![0i32; nb * 8];
-    let mut w_flat = vec![0i8; nb * IQ4XS_QK];
-    for b in 0..nb {
-        let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
-        d_arr[b] = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
-        let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
-        let scales_l = &blk[4..8];
-        let qs = &blk[8..IQ4XS_BYTES];
-        for ib in 0..8usize {
-            ls_arr[b * 8 + ib] = iq4xs_ls_minus_32(scales_h, scales_l, ib);
-            let codes16 = load128(qs, ib * 16);
-            let lo =
-                _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
-            let hi = _mm256_castsi128_si256(_mm_and_si128(
-                _mm_srli_epi16(codes16, 4),
-                _mm256_castsi256_si128(mask_0f),
-            ));
-            let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
-            let w = _mm256_shuffle_epi8(table, codes);
-            _mm256_storeu_si256(
-                w_flat[b * IQ4XS_QK + ib * 32..].as_mut_ptr() as *mut __m256i,
-                w,
-            );
-        }
-    }
-
-    for r in 0..m {
-        let q8 = &q8s[r];
-        let mut sumf = 0f32;
+        let mut d_arr = vec![0f32; nb];
+        let mut ls_arr = vec![0i32; nb * 8];
+        let mut w_flat = vec![0i8; nb * IQ4XS_QK];
         for b in 0..nb {
-            let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
-            let mut isum = 0i32;
+            let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+            d_arr[b] = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
+            let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
+            let scales_l = &blk[4..8];
+            let qs = &blk[8..IQ4XS_BYTES];
             for ib in 0..8usize {
-                let w = load256(&w_flat, b * IQ4XS_QK + ib * 32);
-                let a = load256(q8b, ib * 32);
-                let w_abs = _mm256_abs_epi8(w);
-                let a_signed = _mm256_sign_epi8(a, w);
-                let prod = _mm256_maddubs_epi16(w_abs, a_signed);
-                let sum32 = _mm256_madd_epi16(prod, ones_i16);
-                let dot = hadd_i32_ymm(sum32);
-                isum += ls_arr[b * 8 + ib] * dot;
+                ls_arr[b * 8 + ib] = iq4xs_ls_minus_32(scales_h, scales_l, ib);
+                let codes16 = load128(qs, ib * 16);
+                let lo =
+                    _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
+                let hi = _mm256_castsi128_si256(_mm_and_si128(
+                    _mm_srli_epi16(codes16, 4),
+                    _mm256_castsi256_si128(mask_0f),
+                ));
+                let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
+                let w = _mm256_shuffle_epi8(table, codes);
+                _mm256_storeu_si256(
+                    w_flat[b * IQ4XS_QK + ib * 32..].as_mut_ptr() as *mut __m256i,
+                    w,
+                );
             }
-            sumf += d_arr[b] * q8.d[b] * isum as f32;
         }
-        out[r] = sumf;
+
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
+                let mut isum = 0i32;
+                for ib in 0..8usize {
+                    let w = load256(&w_flat, b * IQ4XS_QK + ib * 32);
+                    let a = load256(q8b, ib * 32);
+                    let w_abs = _mm256_abs_epi8(w);
+                    let a_signed = _mm256_sign_epi8(a, w);
+                    let prod = _mm256_maddubs_epi16(w_abs, a_signed);
+                    let sum32 = _mm256_madd_epi16(prod, ones_i16);
+                    let dot = hadd_i32_ymm(sum32);
+                    isum += ls_arr[b * 8 + ib] * dot;
+                }
+                sumf += d_arr[b] * q8.d[b] * isum as f32;
+            }
+            out[r] = sumf;
+        }
     }
 }

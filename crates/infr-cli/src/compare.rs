@@ -115,7 +115,10 @@ impl ModelBench {
         // `cmd_compare`/`cmd_compare_sweep` to the DG-shaped measurement pair instead of bailing.
         // Not an error here: the model stays an entry of the result.
         let is_dg = infr_llama::diffusion::is_diffusion_gemma(&resolved).unwrap_or_else(|e| {
-            tracing::warn!("no diffusion-gemma measurement: {e}");
+            tracing::warn!(
+                "no diffusion-gemma measurement: {:#}",
+                anyhow::Error::from(e)
+            );
             false
         });
         let llama_model_args: Vec<std::ffi::OsString> = match infr_hub::ModelRef::parse(model)? {

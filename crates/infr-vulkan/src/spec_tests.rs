@@ -178,7 +178,7 @@ pub mod tests {
             shared
                 .device
                 .cmd_bind_pipeline(cmd, ash::vk::PipelineBindPoint::COMPUTE, k.pipeline);
-            binding.bind(shared, cmd, k.pipeline_layout);
+            binding.bind(cmd, k.pipeline_layout);
             shared.device.cmd_dispatch(cmd, 1, 1, 1);
         })
         .unwrap();

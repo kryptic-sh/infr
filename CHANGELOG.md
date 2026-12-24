@@ -195,8 +195,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - the test variables `INFR_TOL_NO_REPLAY` and `INFR_L4_NOBOS` are
     `INFR_TOL_REPLAY` and `INFR_L4_BOS`
 - **`INFR_FULLBARRIER` is `INFR_FULL_BARRIER`** (same meaning).
-- `VulkanBackend::bench_tiled_gemm` and `bench_warp_gemm` return `Result<f64>`
-  instead of panicking.
+- **The Vulkan backend's one-shot op runners are no longer public:**
+  `VulkanBackend::rmsnorm`, `rope`, `silu_mul`, `add`, `attention`,
+  `matmul_f16`, `matmul_warp`, `bench_tiled_gemm` and `bench_warp_gemm`. They
+  served the crate's own tests.
 - **The Vulkan backend refuses a device whose compute stage cannot require a
   subgroup size** (`requiredSubgroupSizeStages` without `COMPUTE`), as one
   without subgroup size control. It used to pin a width there anyway.
@@ -328,7 +330,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The errors that refuse an EXL3 model no longer name internal plan items.**
   They say what is not supported and what to run it on instead.
 - **Vulkan dispatches are held to the device's `maxComputeWorkGroupCount`.** A
-  recorded dispatch past it fails the recording and an eager one returns an
+  recorded dispatch past it fails the recording, and `matmul_f32` returns an
   error, each naming the kernel and dimension. Both split-K combines split their
   grids in two dimensions, as other wide dispatches do.
 - **The Vulkan recorder's copies and fills are held to their buffers.** One that
@@ -585,6 +587,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and for a softmax scale buffer**, which no Metal kernel reads; they panicked.
 - **A chained Metal decode no longer replays another graph's recorded tape**
   when two threads share one backend.
+- **`VulkanBackend::matmul_f32` takes a shape with a zero dimension:** its
+  product is `m` by `n` zeros.
 - **`infr pull` names a bad shard index once.** A refused
   `model.safetensors.index.json` was reported as its path followed by its file
   name again.

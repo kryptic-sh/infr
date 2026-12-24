@@ -2,17 +2,27 @@
 //! plus a generic cached-kernel runner. Each op is validated against the host reference in
 //! `infr-llama` (the working oracle).
 //!
-//! These eager runners (one submit each) are for validation; the single-command-buffer
-//! resident forward (real speedup) reuses the same kernels via record APIs (added next).
+//! The eager op runners (one submit each) are built for the crate's tests only; the forward passes
+//! record the same kernels through the recorder.
 
 use ash::vk;
 
-use infr_core::{backend::BufferUsage, error::Result, Backend};
+use infr_core::error::Result;
+#[cfg(test)]
+use infr_core::{backend::BufferUsage, Backend};
 
-use super::{as_vk_buf, be, VulkanBackend};
+#[cfg(test)]
+use super::as_vk_buf;
+use super::{be, VulkanBackend};
 
 pub use crate::compute_kernel::{destroy_compute_kernel, try_make_compute_kernel, ComputeKernel};
 pub use crate::subgroup::{subgroup_pin, SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH};
+
+#[cfg(test)]
+thread_local! {
+    /// How many [`EagerBind`]s on this test thread have destroyed their descriptor pool.
+    static TEST_EAGER_POOLS_FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What `rope_angle.glsl`'s `rope_sincos` may be off by, absolute, from the sine and cosine of
 /// its f32 angle over the rope domain: [`tests::rope_angle_matches_f64`] derives it and holds the
@@ -20,23 +30,25 @@ pub use crate::subgroup::{subgroup_pin, SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDT
 #[cfg(test)]
 pub const ROPE_SINCOS_ABS: f64 = 1.0 / 4_194_304.0;
 
-/// Set-0 descriptor binding for the one-shot eager runners (`run_kernel` and
+/// Set-0 descriptor binding for one one-shot dispatch (the eager runners, the probes and
 /// kernels/gemm_eager.rs's eager/bench GEMMs). A [`ComputeKernel`]'s set layout carries
 /// PUSH_DESCRIPTOR_KHR whenever the device has `VK_KHR_push_descriptor`, and such a layout must
 /// never be passed to `vkAllocateDescriptorSets`
 /// (VUID-VkDescriptorSetAllocateInfo-pSetLayouts-00308) — so this pushes the set inside the command
-/// buffer in that case and only falls back to a pooled classic set (allocated up front from the
-/// kernel's pool) when the extension, and thus the flag, is absent. Build with
-/// [`VulkanBackend::eager_bind`]; record with [`EagerBind::bind`].
-pub struct EagerBind {
-    /// `Some` iff the device lacks push descriptors (the classic-bind fallback).
-    pooled_set: Option<vk::DescriptorSet>,
+/// buffer in that case, and otherwise holds a descriptor pool of its own with one classic set in
+/// it, destroyed with the binding. Build with [`VulkanBackend::eager_bind`]; record with
+/// [`EagerBind::bind`].
+pub(crate) struct EagerBind<'a> {
+    shared: &'a super::VulkanShared,
+    /// `Some` iff the binding is a classic one; `set` is allocated from it.
+    pool: Option<vk::DescriptorPool>,
+    set: Option<vk::DescriptorSet>,
     /// One STORAGE_BUFFER info per binding 0..n_buf; owned here so the write structs built in
     /// [`Self::writes`] stay valid for the synchronous `one_shot` submit.
     infos: Vec<vk::DescriptorBufferInfo>,
 }
 
-impl EagerBind {
+impl EagerBind<'_> {
     fn writes(&self) -> Vec<vk::WriteDescriptorSet<'_>> {
         self.infos
             .iter()
@@ -46,7 +58,7 @@ impl EagerBind {
                     .dst_binding(i as u32)
                     .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                     .buffer_info(std::slice::from_ref(info));
-                match self.pooled_set {
+                match self.set {
                     Some(set) => w.dst_set(set),
                     None => w, // push descriptors: dst_set is ignored by the spec
                 }
@@ -58,36 +70,18 @@ impl EagerBind {
     /// construction).
     ///
     /// # Safety
-    /// - `shared` is the device this binding was built on, and `cmd` a command buffer of its pool
-    ///   in the recording state, which no other thread records into or allocates beside
-    ///   ([`super::VulkanShared::cmd_pool`]).
+    /// - `cmd` is a command buffer of this binding's device and of its pool
+    ///   ([`super::VulkanShared::cmd_pool`]) in the recording state, which no other thread records
+    ///   into or allocates beside.
     /// - `layout` is `k.pipeline_layout` of the kernel this binding was built for.
-    /// - The buffers the binding names, and the kernel, live until the submission of `cmd` has
-    ///   completed.
-    /// - No other [`super::VulkanBackend::eager_bind`] of the same kernel is made before that:
-    ///   it resets the kernel's descriptor pool, which this binding's set may come from.
-    pub(crate) unsafe fn bind(
-        &self,
-        shared: &super::VulkanShared,
-        cmd: vk::CommandBuffer,
-        layout: vk::PipelineLayout,
-    ) {
-        match (&shared.push_descriptor, self.pooled_set) {
-            // SAFETY: the caller's (`cmd`, `layout`, what the writes name); the writes are this
-            // binding's own, built for that layout.
-            (Some(pd), _) => unsafe {
-                pd.cmd_push_descriptor_set(
-                    cmd,
-                    vk::PipelineBindPoint::COMPUTE,
-                    layout,
-                    0,
-                    &self.writes(),
-                )
-            },
-            // SAFETY: the caller's; the set was allocated for this layout and written, and lives
-            // until the kernel's pool is next reset.
-            (None, Some(set)) => unsafe {
-                shared.device.cmd_bind_descriptor_sets(
+    /// - This binding, the buffers it names and the kernel live until the submission of `cmd` has
+    ///   completed, or the backend is poisoned.
+    pub(crate) unsafe fn bind(&self, cmd: vk::CommandBuffer, layout: vk::PipelineLayout) {
+        match (self.set, &self.shared.push_descriptor) {
+            // SAFETY: the caller's (`cmd`, `layout`); the set was allocated for this layout and
+            // written, and lives as long as `self`.
+            (Some(set), _) => unsafe {
+                self.shared.device.cmd_bind_descriptor_sets(
                     cmd,
                     vk::PipelineBindPoint::COMPUTE,
                     layout,
@@ -96,7 +90,31 @@ impl EagerBind {
                     &[],
                 )
             },
-            (None, None) => unreachable!("pooled_set is Some whenever push_descriptor is None"),
+            // SAFETY: the caller's (`cmd`, `layout`, what the writes name); the writes are this
+            // binding's own, built for that layout.
+            (None, Some(pd)) => unsafe {
+                pd.cmd_push_descriptor_set(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    layout,
+                    0,
+                    &self.writes(),
+                )
+            },
+            (None, None) => unreachable!("a set is allocated whenever push_descriptor is None"),
+        }
+    }
+}
+
+impl Drop for EagerBind<'_> {
+    fn drop(&mut self) {
+        // A failed wait leaves the pool to the GPU that may still be using its set (`gpu_wait`).
+        if let Some(pool) = self.pool.filter(|_| !self.shared.poisoned()) {
+            // SAFETY: created on this device and destroyed only here; by [`Self::bind`]'s contract
+            // no submission still uses its set.
+            unsafe { self.shared.device.destroy_descriptor_pool(pool, None) };
+            #[cfg(test)]
+            TEST_EAGER_POOLS_FREED.with(|n| n.set(n.get() + 1));
         }
     }
 }
@@ -104,34 +122,22 @@ impl EagerBind {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// Build the [`EagerBind`] for one one-shot dispatch of `k`: with push descriptors the
-    /// writes are recorded later by [`EagerBind::bind`]; without, a classic set is allocated
-    /// from `k.desc_pool` (reset first — the pool holds one set) and written here.
-    pub(crate) fn eager_bind(&self, k: &ComputeKernel, bufs: &[vk::Buffer]) -> Result<EagerBind> {
+    /// writes are recorded later by [`EagerBind::bind`]; without, a pool and a classic set are
+    /// made for this binding and written here.
+    pub(crate) fn eager_bind(
+        &self,
+        k: &ComputeKernel,
+        bufs: &[vk::Buffer],
+    ) -> Result<EagerBind<'_>> {
         assert_eq!(bufs.len(), k.n_buf);
         if k.is_unbuilt() {
             return Err(self.build_error(k));
         }
         let device = &self.shared.device;
-        let pooled_set = if self.shared.push_descriptor.is_none() {
-            unsafe {
-                device
-                    .reset_descriptor_pool(k.desc_pool, vk::DescriptorPoolResetFlags::empty())
-                    .map_err(|e| be(format!("reset pool: {e}")))?;
-            }
-            Some(unsafe {
-                device
-                    .allocate_descriptor_sets(
-                        &vk::DescriptorSetAllocateInfo::default()
-                            .descriptor_pool(k.desc_pool)
-                            .set_layouts(std::slice::from_ref(&k.ds_layout)),
-                    )
-                    .map_err(|e| be(format!("alloc set: {e}")))?[0]
-            })
-        } else {
-            None
-        };
-        let bind = EagerBind {
-            pooled_set,
+        let mut bind = EagerBind {
+            shared: &self.shared,
+            pool: None,
+            set: None,
             infos: bufs
                 .iter()
                 .map(|&buffer| vk::DescriptorBufferInfo {
@@ -141,7 +147,40 @@ impl VulkanBackend {
                 })
                 .collect(),
         };
-        if bind.pooled_set.is_some() {
+        if self.shared.push_descriptor.is_none() {
+            let pool_sizes = [vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::STORAGE_BUFFER,
+                descriptor_count: k.n_buf as u32,
+            }];
+            // SAFETY: the device is the backend's, and the create info is made of locals that
+            // outlive the call.
+            let pool = unsafe {
+                device.create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(1)
+                        .pool_sizes(&pool_sizes),
+                    None,
+                )
+            }
+            .map_err(|e| be(format!("create_descriptor_pool: {e}")))?;
+            bind.pool = Some(pool);
+            #[cfg(test)]
+            if crate::TEST_DESC_SETS_LEFT.with(std::cell::Cell::get) == Some(0) {
+                return Err(be("planted descriptor set allocation failure"));
+            }
+            // SAFETY: the pool was made above, sized for this one set, and no one else holds it;
+            // the layout is the kernel's, built on this device.
+            let sets = unsafe {
+                device.allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(pool)
+                        .set_layouts(std::slice::from_ref(&k.ds_layout)),
+                )
+            }
+            .map_err(|e| be(format!("alloc set: {e}")))?;
+            bind.set = Some(sets[0]);
+            // SAFETY: the set is new and in no command buffer; the writes name `bufs`, which the
+            // caller holds.
             unsafe { device.update_descriptor_sets(&bind.writes(), &[]) };
         }
         Ok(bind)
@@ -149,6 +188,7 @@ impl VulkanBackend {
 
     /// Eagerly run a kernel: bind `inputs` (read) then one output buffer (read_write), push
     /// `push` bytes, dispatch `groups` workgroups in x. Host-visible buffers → memcpy I/O.
+    #[cfg(test)]
     pub(crate) fn run_kernel(
         &self,
         k: ComputeKernel,
@@ -180,14 +220,13 @@ impl VulkanBackend {
             .collect::<Result<Vec<_>>>()?;
         let binding = self.eager_bind(&k, &vk_bufs)?;
 
-        #[cfg(test)]
         crate::recorder::note_test_grid(k.name, [groups, 1, 1]);
         let shared = &self.shared;
         self.one_shot(|cmd| unsafe {
             shared
                 .device
                 .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-            binding.bind(shared, cmd, k.pipeline_layout);
+            binding.bind(cmd, k.pipeline_layout);
             if k.push_size > 0 {
                 shared.device.cmd_push_constants(
                     cmd,
@@ -206,7 +245,8 @@ impl VulkanBackend {
     }
 
     /// RMSNorm over rows: `y[r,i] = x[r,i] / sqrt(mean(x[r]^2)+eps) * w[i]`.
-    pub fn rmsnorm(
+    #[cfg(test)]
+    pub(crate) fn rmsnorm(
         &self,
         x: &[f32],
         w: &[f32],
@@ -223,7 +263,8 @@ impl VulkanBackend {
     }
 
     /// RoPE (ggml NORM, interleaved pairs) over `x` laid out `[t, n_heads, hd]`.
-    pub fn rope(
+    #[cfg(test)]
+    pub(crate) fn rope(
         &self,
         x: &[f32],
         t: usize,
@@ -251,7 +292,8 @@ impl VulkanBackend {
     }
 
     /// SwiGLU activation: `y[i] = silu(gate[i]) * up[i]`.
-    pub fn silu_mul(&self, gate: &[f32], up: &[f32], n: usize) -> Result<Vec<f32>> {
+    #[cfg(test)]
+    pub(crate) fn silu_mul(&self, gate: &[f32], up: &[f32], n: usize) -> Result<Vec<f32>> {
         let k = self.kernel("silu_mul", crate::kernels::silu_mul_spv(), 3, 36);
         // Full params: the trailing `do_clamp`/`limit` pair stays zero (this eager helper has no
         // SwiGLU-clamp caller), but must be PUSHED or the shader reads stale words.
@@ -261,7 +303,8 @@ impl VulkanBackend {
     }
 
     /// Elementwise add: `y[i] = a[i] + b[i]`.
-    pub fn add(&self, a: &[f32], b: &[f32], n: usize) -> Result<Vec<f32>> {
+    #[cfg(test)]
+    pub(crate) fn add(&self, a: &[f32], b: &[f32], n: usize) -> Result<Vec<f32>> {
         let k = self.kernel("add", crate::kernels::add_spv(), 3, 4);
         self.run_kernel(
             k,
@@ -274,11 +317,12 @@ impl VulkanBackend {
 
     /// Causal GQA attention (online softmax). q `[t, nh, hd]`, k/v `[t, nkv, hd]` → `[t, nh, hd]`.
     /// Requires `hd <= 128`.
+    #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
         reason = "the host operands and the four dimensions that shape them"
     )]
-    pub fn attention(
+    pub(crate) fn attention(
         &self,
         q: &[f32],
         k: &[f32],
@@ -687,5 +731,95 @@ pub mod tests {
         // One thread per (token, head) pair: the grid is the pairs in `ATTENTION_WG`-wide groups.
         let groups = (t * nh).div_ceil(crate::recorder::ATTENTION_WG) as u32;
         assert_eq!(grids, [("attention", [groups, 1, 1])]);
+    }
+
+    /// Without push descriptors each binding holds a set from a pool of its own. Two bindings of
+    /// one kernel, both made before either is recorded, each dispatch over the buffers they name;
+    /// each destroys its pool when dropped, and so does one whose set cannot be allocated.
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn two_classic_bindings_of_one_kernel_each_keep_their_own_buffers() {
+        const N: usize = 64;
+        let mut cfg = crate::test_config();
+        cfg.kernels.vulkan.push_desc = false;
+        let be = VulkanBackend::new_with(Arc::new(cfg)).expect("vulkan backend");
+        let k = be.kernel("add", crate::kernels::add_spv(), 3, 4);
+        let buffer = |v: f32, usage| {
+            let b = be.alloc(N * 4, usage).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(&[v; N]))
+                .unwrap();
+            b
+        };
+        let sets: Vec<[Box<dyn Buffer>; 3]> = [(1.0, 2.0), (30.0, 40.0)]
+            .iter()
+            .map(|&(a, b)| {
+                [
+                    buffer(a, BufferUsage::Staging),
+                    buffer(b, BufferUsage::Staging),
+                    buffer(0.0, BufferUsage::Readback),
+                ]
+            })
+            .collect();
+        let binds: Vec<EagerBind<'_>> = sets
+            .iter()
+            .map(|bufs| {
+                let vk_bufs = bufs
+                    .each_ref()
+                    .map(|b| as_vk_buf(b.as_ref()).unwrap().buffer);
+                be.eager_bind(&k, &vk_bufs).unwrap()
+            })
+            .collect();
+        for bind in &binds {
+            assert!(bind.set.is_some(), "the binding is a classic one");
+            be.one_shot(|cmd| {
+                // SAFETY: `cmd` is `one_shot`'s, recorded on this thread alone; the kernel is this
+                // test's, and it, the binding and its buffers outlive the call, which waits for
+                // the submission.
+                unsafe {
+                    be.shared.device.cmd_bind_pipeline(
+                        cmd,
+                        vk::PipelineBindPoint::COMPUTE,
+                        k.pipeline,
+                    );
+                    bind.bind(cmd, k.pipeline_layout);
+                    be.shared.device.cmd_push_constants(
+                        cmd,
+                        k.pipeline_layout,
+                        vk::ShaderStageFlags::COMPUTE,
+                        0,
+                        &(N as u32).to_ne_bytes(),
+                    );
+                    be.shared.device.cmd_dispatch(cmd, 1, 1, 1);
+                }
+            })
+            .unwrap();
+        }
+        for (bufs, want) in sets.iter().zip([3.0f32, 70.0]) {
+            let mut got = [0.0f32; N];
+            be.download(bufs[2].as_ref(), bytemuck::cast_slice_mut(&mut got))
+                .unwrap();
+            assert_eq!(got, [want; N]);
+        }
+        let freed = TEST_EAGER_POOLS_FREED.with(std::cell::Cell::get);
+        drop(binds);
+        assert_eq!(
+            TEST_EAGER_POOLS_FREED.with(std::cell::Cell::get),
+            freed + 2,
+            "each binding destroys its pool"
+        );
+
+        // A set that cannot be allocated: the call fails and the pool made for it is destroyed.
+        let vk_bufs = sets[0]
+            .each_ref()
+            .map(|b| as_vk_buf(b.as_ref()).unwrap().buffer);
+        crate::TEST_DESC_SETS_LEFT.with(|n| n.set(Some(0)));
+        let failed = be.eager_bind(&k, &vk_bufs).map(drop);
+        crate::TEST_DESC_SETS_LEFT.with(|n| n.set(None));
+        assert!(failed.is_err(), "bound without a set");
+        assert_eq!(
+            TEST_EAGER_POOLS_FREED.with(std::cell::Cell::get),
+            freed + 3,
+            "the pool of a failed binding is destroyed"
+        );
     }
 }

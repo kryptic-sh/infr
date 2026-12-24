@@ -15,7 +15,7 @@ impl VulkanBackend {
     /// # Panics
     ///
     /// On a shape outside those multiples, or `a` or `b` of another length than it gives.
-    pub fn matmul_warp(
+    pub(crate) fn matmul_warp(
         &self,
         a: &[f32],
         b: &[f32],
@@ -40,7 +40,7 @@ impl VulkanBackend {
     /// # Panics
     ///
     /// On a shape outside those multiples, or `a` or `b` of another length than it gives.
-    pub fn matmul_f16(
+    pub(crate) fn matmul_f16(
         &self,
         a: &[f32],
         b: &[f32],
@@ -58,8 +58,13 @@ impl VulkanBackend {
 
     /// Benchmark ONLY the tiled GEMM dispatch (weights pre-uploaded as f16; no host
     /// conversion / transfer in the loop). Returns avg seconds per dispatch.
-    #[doc(hidden)]
-    pub fn bench_tiled_gemm(&self, m: usize, k: usize, n: usize, iters: usize) -> Result<f64> {
+    pub(crate) fn bench_tiled_gemm(
+        &self,
+        m: usize,
+        k: usize,
+        n: usize,
+        iters: usize,
+    ) -> Result<f64> {
         let kern = self.kernel_sg("native_gemm_ab_f16", native_gemm_ab_f16_spv(), 3, 12, 32);
         let a16 = vec![0u16; m * k];
         let b16 = vec![0u16; k * n];
@@ -93,7 +98,7 @@ impl VulkanBackend {
                 shared
                     .device
                     .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, kern.pipeline);
-                binding.bind(shared, cmd, kern.pipeline_layout);
+                binding.bind(cmd, kern.pipeline_layout);
                 shared.device.cmd_push_constants(
                     cmd,
                     kern.pipeline_layout,
@@ -113,8 +118,13 @@ impl VulkanBackend {
     }
 
     /// Benchmark the mul_mm-style warp-tiled GEMM (m,n %128, k %16). Returns avg sec/dispatch.
-    #[doc(hidden)]
-    pub fn bench_warp_gemm(&self, m: usize, k: usize, n: usize, iters: usize) -> Result<f64> {
+    pub(crate) fn bench_warp_gemm(
+        &self,
+        m: usize,
+        k: usize,
+        n: usize,
+        iters: usize,
+    ) -> Result<f64> {
         let kern = self.kernel_sg(
             "native_gemm_warp_ab_f16",
             native_gemm_warp_ab_f16_spv(),
@@ -151,7 +161,7 @@ impl VulkanBackend {
                 shared
                     .device
                     .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, kern.pipeline);
-                binding.bind(shared, cmd, kern.pipeline_layout);
+                binding.bind(cmd, kern.pipeline_layout);
                 shared.device.cmd_push_constants(
                     cmd,
                     kern.pipeline_layout,
@@ -218,7 +228,7 @@ impl VulkanBackend {
             shared
                 .device
                 .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, kern.pipeline);
-            binding.bind(shared, cmd, kern.pipeline_layout);
+            binding.bind(cmd, kern.pipeline_layout);
             shared.device.cmd_push_constants(
                 cmd,
                 kern.pipeline_layout,

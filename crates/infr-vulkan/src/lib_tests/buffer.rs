@@ -333,6 +333,30 @@ fn backend_drop_frees_device_after_moe_pager() {
     );
 }
 
+/// `matmul_f32` over a shape with a zero dimension gives `m × n` zeros and builds nothing: the
+/// played limits, which refuse every workgroup, would fail any call that went on to the kernel.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn matmul_f32_answers_an_empty_shape_without_a_dispatch() {
+    let be = VulkanBackend::new().expect("VulkanBackend::new failed");
+    crate::TEST_KERNEL_LIMITS.with(|l| {
+        l.set(Some(crate::caps::KernelLimits {
+            workgroup_size: [0; 3],
+            workgroup_invocations: 0,
+            ..be.shared.kernel_limits
+        }))
+    });
+    let no_rows = be.matmul_f32(&[], &[1.0; 4], 0, 2, 2);
+    let no_columns = be.matmul_f32(&[1.0; 4], &[], 2, 2, 0);
+    let no_terms = be.matmul_f32(&[], &[], 2, 0, 2);
+    let built = be.matmul_f32(&[1.0; 4], &[1.0; 4], 2, 2, 2);
+    crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+    assert!(no_rows.expect("m = 0").is_empty());
+    assert!(no_columns.expect("n = 0").is_empty());
+    assert_eq!(no_terms.expect("k = 0"), [0.0f32; 4]);
+    assert!(built.is_err(), "the played limits refused nothing");
+}
+
 /// GPU f32 matmul correctness: compares `VulkanBackend::matmul_f32` against a CPU
 /// reference; asserts max relative error < 1e-3.
 ///

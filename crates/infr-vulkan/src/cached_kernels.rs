@@ -71,7 +71,7 @@ impl VulkanBackend {
     /// Shared fetch-or-build for [`Self::kernel`], [`Self::kernel_sg`] and
     /// [`Self::kernel_params`]. The build runs UNDER the cache lock so exactly one thread compiles
     /// a given `name` on concurrent first use — the old lock→get→unlock→compile→lock→insert had
-    /// two racing threads both build the full shader+pipeline+pool and the second `insert`
+    /// two racing threads both build the full shader and pipeline and the second `insert`
     /// overwrite (and leak for process life) the first's Vulkan objects.
     ///
     /// A build that fails (out of device memory, a driver error, a refused workgroup) returns

@@ -21,7 +21,6 @@ pub struct ComputeKernel {
     pub ds_layout: vk::DescriptorSetLayout,
     pub pipeline_layout: vk::PipelineLayout,
     pub pipeline: vk::Pipeline,
-    pub desc_pool: vk::DescriptorPool,
     pub n_buf: usize,
     pub push_size: u32,
     /// Hash of the SPIR-V this kernel was built from. The cache is keyed on `name` alone, so this
@@ -53,7 +52,6 @@ impl ComputeKernel {
             ds_layout: vk::DescriptorSetLayout::null(),
             pipeline_layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
-            desc_pool: vk::DescriptorPool::null(),
             n_buf,
             push_size,
             spv_hash: 0,
@@ -173,9 +171,10 @@ pub fn try_make_compute_kernel(
                 .stage_flags(vk::ShaderStageFlags::COMPUTE)
         })
         .collect();
-    // PUSH_DESCRIPTOR_KHR: this set is bound via `cmd_push_descriptor_set` (recorder/binding.rs /
-    // ops.rs `run_kernel`), never `vkAllocateDescriptorSets` — the two are mutually exclusive
-    // per the Vulkan spec, so the flag must match how every call site below binds it.
+    // PUSH_DESCRIPTOR_KHR: a set of this layout is bound via `cmd_push_descriptor_set`
+    // (recorder/binding.rs, ops.rs `EagerBind::bind`), never `vkAllocateDescriptorSets` — the two
+    // are mutually exclusive per the Vulkan spec, so `push_descriptor` must match how the caller
+    // binds the kernel; one built without it is bound through an allocated set.
     let mut ds_ci = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
     if push_descriptor {
         ds_ci = ds_ci.flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR);
@@ -257,39 +256,12 @@ pub fn try_make_compute_kernel(
         )));
     }
 
-    let pool_sizes = [vk::DescriptorPoolSize {
-        ty: vk::DescriptorType::STORAGE_BUFFER,
-        descriptor_count: n_buf as u32,
-    }];
-    // SAFETY: `device` is the backend's, alive as long as the `&ash::Device` borrow, and the create
-    // info is made of locals that outlive the call.
-    let desc_pool = match unsafe {
-        device.create_descriptor_pool(
-            &vk::DescriptorPoolCreateInfo::default()
-                .max_sets(1)
-                .pool_sizes(&pool_sizes),
-            None,
-        )
-    } {
-        Ok(p) => p,
-        Err(e) => {
-            // SAFETY: `pipeline` was created on `device` above and nothing has recorded it.
-            unsafe { device.destroy_pipeline(pipeline, None) };
-            undo(device);
-            return Err(be(format!(
-                "create_descriptor_pool failed for kernel {name:?}: {e} — recoverable driver/alloc \
-                 failure (e.g. OUT_OF_DEVICE_MEMORY) during kernel compile"
-            )));
-        }
-    };
-
     Ok(ComputeKernel {
         name,
         shader,
         ds_layout,
         pipeline_layout,
         pipeline,
-        desc_pool,
         n_buf,
         push_size,
         spv_hash: hash_spv(spv),
@@ -385,7 +357,6 @@ pub fn create_pipeline(
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
     unsafe {
-        device.destroy_descriptor_pool(k.desc_pool, None);
         device.destroy_pipeline(k.pipeline, None);
         device.destroy_pipeline_layout(k.pipeline_layout, None);
         device.destroy_descriptor_set_layout(k.ds_layout, None);

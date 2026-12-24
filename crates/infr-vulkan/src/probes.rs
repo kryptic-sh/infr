@@ -718,7 +718,7 @@ impl VulkanBackend {
                 shared
                     .device
                     .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-                binding.bind(shared, cmd, k.pipeline_layout);
+                binding.bind(cmd, k.pipeline_layout);
                 shared.device.cmd_dispatch(cmd, 1, 1, 1);
             })?;
             let mut got = vec![0u8; words * 4];
@@ -801,7 +801,7 @@ impl VulkanBackend {
                 shared
                     .device
                     .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-                binding.bind(shared, cmd, k.pipeline_layout);
+                binding.bind(cmd, k.pipeline_layout);
                 shared.device.cmd_push_constants(
                     cmd,
                     k.pipeline_layout,
@@ -962,7 +962,7 @@ impl VulkanBackend {
                 shared
                     .device
                     .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-                binding.bind(shared, cmd, k.pipeline_layout);
+                binding.bind(cmd, k.pipeline_layout);
                 shared.device.cmd_dispatch(cmd, 1, 1, 1);
             })?;
             let mut bytes = vec![0u8; crate::caps::FRAG_PROBE_WORDS * 4];

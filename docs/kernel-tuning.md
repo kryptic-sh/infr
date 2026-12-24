@@ -2172,7 +2172,7 @@ driver (`amd-proprietary-rdna3-flash-gqa-fold`)
 - `attn_flash.kv_bda` (default `false`) reads the f16 KV cache by 64-bit device
   address (the `_bda` builds) instead of bound buffers; the staged and
   dequant-in-flash builds have no such arm and keep the bound read. Measured
-  slower on RDNA3 under RADV.
+  slower on RDNA3 under RADV: about 0.8x the prefill, with 33 to 40% more code.
 - `attn_flash.stage` (default `false`) stages the f16 KV through shared memory
   (`attn_flash_partial`'s staged builds, always split-K partial and combine).
 - `attn_flash.dequant` (default `false`) decodes a `Q4_0`, `Q4_1`, `Q5_0` or

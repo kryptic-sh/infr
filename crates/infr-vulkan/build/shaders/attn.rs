@@ -421,14 +421,14 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_partial_bm32",
         &["-DBM_TILE=32"],
     ),
-    // KV-cache u64/BDA twin: `-DKV_COOPMAT_BDA` reads the K/V cache by
-    // 64-bit device address (kv_addr.glsl `KvMat(k_addr)/(v_addr)` coopMatLoad base) instead of the
-    // bound SSBOs at bindings 1/2 — which stay bound as INERT descriptors for Recorder::sync's
-    // store→read hazard edge. OPT-IN (`attn_flash.kv_bda`), default OFF: on RADV/RDNA3 the coopmat
-    // load gets no saddr from a buffer_reference base (~+33-40% code, ~0.8x prefill) so the bound
-    // build stays the default; kept for silicon that addresses coopmat loads better. All new code is
-    // under `#ifdef KV_COOPMAT_BDA`, so the base .spv above is byte-identical. Not combined with the
-    // STAGE/DEQUANT builds (a separate, mutually-exclusive experimental flag family).
+    // KV-cache u64/BDA twin: `-DKV_COOPMAT_BDA` reads the K/V cache by 64-bit device address
+    // (kv_addr.glsl `KvMat(k_addr)/(v_addr)` coopMatLoad base) instead of the bound SSBOs at
+    // bindings 1/2 — which stay bound as INERT descriptors for Recorder::sync's store→read hazard
+    // edge. OPT-IN (`attn_flash.kv_bda`), default OFF: on RADV/RDNA3 the coopmat load gets no saddr
+    // from a buffer_reference base, which makes the kernel longer and slower, so the bound build
+    // stays the default; kept for silicon that addresses coopmat loads better. All new code is
+    // under `#ifdef KV_COOPMAT_BDA`, so the base .spv above is byte-identical. Not combined with
+    // the STAGE/DEQUANT builds (a separate, mutually-exclusive experimental flag family).
     (
         "attn_flash_partial",
         "attn_flash_partial_bda",

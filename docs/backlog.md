@@ -3582,6 +3582,10 @@ The RMS table behind the heading's "4 to 12 times" and the fit are in
   `native_gemv_f16_anyk_noext`, `native_gemv_f32`, `native_gemv_f32_mrow8`; and
   `native_gemm_ab_f32`, `native_gemm_ab_f16` and `native_gemm_warp_ab_f16`,
   which no recorder dispatch declares (`B-PRECISION-UNDECLARED`).
+- GEMM builds no case reaches: the F16-operand coopmat pair
+  (`native_gemm_warp_f16`, `native_gemm_warp_f16_fa`), the dense quantized and
+  bf16 builds of `native_gemm_*`, `native_gemm_warp_bf16cm`, the warp quantized
+  and bf16 builds, and `e2b_*`. `precision_table/table.rs` lists the stems.
 - A case checks that exactly one dispatch carrying math has the expected stem,
   but not that the output buffer it reads came from that dispatch; a
   `prec: None` dispatch (a split-K reduce) is not tied to the output.

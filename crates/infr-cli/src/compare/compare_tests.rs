@@ -261,3 +261,18 @@ fn llama_cli_gets_a_model_path_that_is_not_utf8() {
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(rate, Some(5.0));
 }
+
+/// The MTP measurement a file that cannot be read goes without is warned about with the reason.
+#[test]
+fn an_unreadable_model_says_why_it_has_no_mtp_measurement() {
+    let path = std::env::temp_dir().join(format!("infr-no-mtp-peek-{}.gguf", std::process::id()));
+    let reason = std::fs::File::open(&path)
+        .expect_err("no such file")
+        .to_string();
+    let mut bench = bench_harness("infr".into(), Vec::new());
+    bench.gguf_path = path.clone();
+    let log = logged(|| assert!(!bench.has_mtp_head()));
+    assert!(log.contains("no MTP measurement"), "{log}");
+    assert_eq!(log.matches(&reason).count(), 1, "{log}");
+    assert!(log.contains(&path.display().to_string()), "{log}");
+}

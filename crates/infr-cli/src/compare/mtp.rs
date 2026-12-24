@@ -28,7 +28,7 @@ impl ModelBench {
     /// measurements in `cmd_compare`/`cmd_compare_sweep` so non-MTP models pay nothing extra.
     pub(super) fn has_mtp_head(&self) -> bool {
         infr_llama::mtp::has_mtp_head(&self.gguf_path).unwrap_or_else(|e| {
-            tracing::warn!("no MTP measurement: {e}");
+            tracing::warn!("no MTP measurement: {:#}", anyhow::Error::new(e));
             false
         })
     }

@@ -8,9 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
-- **`infr_llama::arch::arch_of`, `declared_sampling`, `unapplied_sampling_keys`
-  and `infr_llama::mtp::has_mtp_head` return `infr_gguf::Result`.** A file infr
-  does not read still answers "no"; one that cannot be read or is damaged is an
+- **`infr_llama::arch::arch_of`, `declared_sampling` and
+  `unapplied_sampling_keys` are one read, `sampling_header`, and it and
+  `infr_llama::mtp::has_mtp_head` return `infr_gguf::Result`.** A file infr does
+  not read still answers "no"; one that cannot be read or is damaged is an
   error.
 - **`infr_chat::render_chat_jinja` and `infr_chat::render_chat_user` return
   `Result<String, TemplateError>`** where they returned `Option<String>`.

@@ -79,6 +79,11 @@ fn sampling_fixture(dir: &std::path::Path, extra: Vec<(&str, infr_testkit::gguf:
     std::fs::write(dir.join("model.gguf"), model.to_gguf_bytes()).expect("write gguf");
 }
 
+fn sampling_of(gguf: &std::path::Path) -> (f32, usize, f32, String) {
+    let header = sampling_header(gguf).unwrap_or_default();
+    model_sampling_defaults(gguf, &header)
+}
+
 fn sampling_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("infr-cli-sampling-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -98,7 +103,7 @@ fn gguf_sampling_overrides_the_arch_table_and_the_sidecar() {
     let (table_t, table_k, table_p) = arch_sampling(DEEPSEEK4);
 
     sampling_fixture(&dir, Vec::new());
-    let bare = model_sampling_defaults(&gguf);
+    let bare = sampling_of(&gguf);
 
     sampling_fixture(
         &dir,
@@ -107,15 +112,15 @@ fn gguf_sampling_overrides_the_arch_table_and_the_sidecar() {
             ("general.sampling.top_p", Meta::F32(1.0)),
         ],
     );
-    let v4 = model_sampling_defaults(&gguf);
+    let v4 = sampling_of(&gguf);
 
     // gguf-py writes top_k as an INT32, and llama.cpp reads a negative one as "keep all".
     sampling_fixture(&dir, vec![("general.sampling.top_k", Meta::I32(-1))]);
-    let gguf_keep_all = model_sampling_defaults(&gguf).1;
+    let gguf_keep_all = sampling_of(&gguf).1;
 
     sampling_fixture(&dir, vec![("general.sampling.temp", Meta::F32(0.8))]);
     std::fs::write(&sidecar, r#"{"temperature": 0.3, "top_k": -1}"#).expect("write sidecar");
-    let both = model_sampling_defaults(&gguf);
+    let both = sampling_of(&gguf);
 
     std::fs::remove_file(&sidecar).expect("remove sidecar");
     std::fs::remove_file(&gguf).expect("remove gguf");
@@ -237,14 +242,16 @@ fn a_model_directory_samples_as_its_converted_gguf_declares() {
             continue;
         };
         let from_dir = generation_config_sampling(&dir);
-        let declared = infr_llama::arch::declared_sampling(&twin).expect("the header reads");
+        let declared = infr_llama::arch::sampling_header(&twin)
+            .expect("the header reads")
+            .declared;
         assert!(
             declared.0.is_some() && declared.1.is_some() && declared.2.is_some() == top_p,
             "{repo}: the twin declares a sampler: {declared:?}"
         );
         assert_eq!(from_dir, declared, "{repo}");
-        let (dt, dk, dp, _) = model_sampling_defaults(&dir);
-        let (gt, gk, gp, _) = model_sampling_defaults(&twin);
+        let (dt, dk, dp, _) = sampling_of(&dir);
+        let (gt, gk, gp, _) = sampling_of(&twin);
         assert_eq!((dt, dk, dp), (gt, gk, gp), "{repo}");
     }
 }
@@ -265,7 +272,9 @@ fn unapplied_sampling_keys_are_the_ones_infr_ignores() {
             ("general.sampling.top_p", Meta::F32(0.9)),
         ],
     );
-    let applied_only = infr_llama::arch::unapplied_sampling_keys(&gguf).expect("the header reads");
+    let applied_only = infr_llama::arch::sampling_header(&gguf)
+        .expect("the header reads")
+        .unapplied;
 
     sampling_fixture(
         &dir,
@@ -276,7 +285,9 @@ fn unapplied_sampling_keys_are_the_ones_infr_ignores() {
             ("general.name", Meta::Str("not a sampling key".into())),
         ],
     );
-    let mixed = infr_llama::arch::unapplied_sampling_keys(&gguf).expect("the header reads");
+    let mixed = infr_llama::arch::sampling_header(&gguf)
+        .expect("the header reads")
+        .unapplied;
 
     std::fs::remove_file(&gguf).expect("remove gguf");
     std::fs::remove_dir(&dir).expect("remove temp dir");
@@ -351,4 +362,23 @@ fn an_unusable_generation_config_is_logged() {
         assert!(log.contains(cause), "{log}");
     }
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// One warning for one file that cannot be read, naming it and the reason once each.
+#[test]
+fn an_unreadable_model_is_warned_about_once_with_its_cause() {
+    let path = std::env::temp_dir().join(format!("infr-unread-{}.gguf", std::process::id()));
+    let reason = std::fs::File::open(&path)
+        .expect_err("no such file")
+        .to_string();
+    let log = crate::test_log::logged(|| {
+        apply_model_sampling_defaults(
+            &Arc::new(Config::default()),
+            &PartialConfig::default(),
+            &path,
+        );
+    });
+    assert_eq!(log.matches("was not read").count(), 1, "{log}");
+    assert_eq!(log.matches(&reason).count(), 1, "{log}");
+    assert!(log.contains(&path.display().to_string()), "{log}");
 }

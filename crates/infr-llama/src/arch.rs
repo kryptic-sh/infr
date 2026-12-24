@@ -178,47 +178,52 @@ pub(crate) fn peek_header(path: &std::path::Path) -> infr_gguf::Result<Option<in
     use infr_gguf::Error;
     match infr_gguf::Gguf::open(path) {
         Ok(g) => Ok(Some(g)),
-        Err(Error::Unsupported { .. } | Error::NoTensor { .. }) => Ok(None),
+        Err(Error::Unsupported { .. }) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-/// Read `general.architecture` from a GGUF WITHOUT a full model load (mirrors
-/// [`crate::diffusion::is_diffusion_gemma`]'s cheap peek) — lets `infr run`/`serve` pick
-/// architecture-aware sampling defaults before paying a `SeamModel::load`. `None` for a file
-/// infr does not read or that carries no architecture key.
-///
-/// # Errors
-/// When the file cannot be read or is damaged.
-pub fn arch_of(path: &std::path::Path) -> infr_gguf::Result<Option<String>> {
-    use infr_core::WeightSource;
-    Ok(peek_header(path)?
-        .and_then(|g| g.metadata().str("general.architecture").map(str::to_string)))
-}
-
-/// The `general.sampling.*` keys [`declared_sampling`] applies. llama.cpp also applies the rest of
-/// the family (`min_p`, the penalties, `xtc_*`, `mirostat*`, `sequence`); see
-/// [`unapplied_sampling_keys`].
+/// The `general.sampling.*` keys [`SamplingHeader::declared`] holds. llama.cpp also applies the
+/// rest of the family (`min_p`, the penalties, `xtc_*`, `mirostat*`, `sequence`); see
+/// [`SamplingHeader::unapplied`].
 pub const APPLIED_SAMPLING_KEYS: [&str; 3] = [
     "general.sampling.temp",
     "general.sampling.top_k",
     "general.sampling.top_p",
 ];
 
-/// Every `general.sampling.*` key the GGUF at `path` carries that infr does not apply, sorted;
-/// empty when there are none or infr does not read the file. A file that pairs a hot temperature
-/// with `min_p` or a repeat penalty gets the temperature without its counterweight, so the caller
-/// warns with this list.
+/// `(temp, top_k, top_p)` as a file declares them.
+pub type DeclaredSampling = (Option<f32>, Option<usize>, Option<f32>);
+
+/// What a GGUF's header says about sampling. Empty for a file infr does not read.
+#[derive(Debug, Default)]
+pub struct SamplingHeader {
+    /// `general.architecture`, which picks the architecture-aware sampling defaults.
+    pub arch: Option<String>,
+    /// The sampler the file itself declares: `general.sampling.temp` / `.top_k` / `.top_p`,
+    /// which llama.cpp's converter seeds from the source checkout's `generation_config.json`
+    /// (and which llama.cpp applies under any value the user set). Each field is independent; an
+    /// absent or mistyped one is `None`. A negative `top_k` is llama.cpp's "keep all" and maps to
+    /// infr's `0`.
+    pub declared: DeclaredSampling,
+    /// Every `general.sampling.*` key the file carries that infr does not apply, sorted. A file
+    /// that pairs a hot temperature with `min_p` or a repeat penalty gets the temperature
+    /// without its counterweight, so the caller warns with this list.
+    pub unapplied: Vec<String>,
+}
+
+/// Read [`SamplingHeader`] from the model at `path`: header only, no model load, so `infr
+/// run`/`serve` pick their sampling defaults before paying a `SeamModel::load`.
 ///
 /// # Errors
 /// When the file cannot be read or is damaged.
-pub fn unapplied_sampling_keys(path: &std::path::Path) -> infr_gguf::Result<Vec<String>> {
+pub fn sampling_header(path: &std::path::Path) -> infr_gguf::Result<SamplingHeader> {
     use infr_core::WeightSource;
     let Some(g) = peek_header(path)? else {
-        return Ok(Vec::new());
+        return Ok(SamplingHeader::default());
     };
-    let mut keys: Vec<String> = g
-        .metadata()
+    let meta = g.metadata();
+    let mut unapplied: Vec<String> = meta
         .kv
         .keys()
         .filter(|k| {
@@ -226,28 +231,16 @@ pub fn unapplied_sampling_keys(path: &std::path::Path) -> infr_gguf::Result<Vec<
         })
         .cloned()
         .collect();
-    keys.sort();
-    Ok(keys)
+    unapplied.sort();
+    Ok(SamplingHeader {
+        arch: meta.str("general.architecture").map(str::to_string),
+        declared: declared_sampling(meta),
+        unapplied,
+    })
 }
 
-/// `(temp, top_k, top_p)` as a file declares them.
-pub type DeclaredSampling = (Option<f32>, Option<usize>, Option<f32>);
-
-/// The sampler the GGUF itself declares: `general.sampling.temp` / `.top_k` / `.top_p`, which
-/// llama.cpp's converter seeds from the source checkout's `generation_config.json` (and which
-/// llama.cpp applies under any value the user set). Each field is independent; an absent or
-/// mistyped one is `None`. A negative `top_k` is llama.cpp's "keep all" and maps to infr's `0`.
-/// Cheap like [`arch_of`]: header only, no model load. All `None` for a file infr does not read.
-///
-/// # Errors
-/// When the file cannot be read or is damaged.
-pub fn declared_sampling(path: &std::path::Path) -> infr_gguf::Result<DeclaredSampling> {
+fn declared_sampling(meta: &infr_core::loader::Metadata) -> DeclaredSampling {
     use infr_core::loader::MetaValue;
-    use infr_core::WeightSource;
-    let Some(g) = peek_header(path)? else {
-        return Ok((None, None, None));
-    };
-    let meta = g.metadata();
     let [temp, top_k, top_p] = APPLIED_SAMPLING_KEYS;
     let float = |key| meta.get(key).and_then(MetaValue::as_f64).map(|x| x as f32);
     let top_k = match meta.get(top_k) {
@@ -256,7 +249,7 @@ pub fn declared_sampling(path: &std::path::Path) -> infr_gguf::Result<DeclaredSa
             .and_then(MetaValue::as_u64)
             .and_then(|k| usize::try_from(k).ok()),
     };
-    Ok((float(temp), top_k, float(top_p)))
+    (float(temp), top_k, float(top_p))
 }
 
 /// Every architecture infr runs, across both paths.

@@ -6171,7 +6171,7 @@ guessed):
   directory otherwise: not a widened bias, LFM3's widened conv weight or bf16
   attention gate, nor the upload of a built `rope_freqs`.
 - **A directory warns about less than its GGUF twin.** The CLI warns about
-  `general.sampling.*` keys it does not apply (`unapplied_sampling_keys`); a
+  `general.sampling.*` keys it does not apply (`SamplingHeader::unapplied`); a
   directory carries none, and its `generation_config.json`'s
   `repetition_penalty` (the twin's `general.sampling.penalty_repeat`) is ignored
   without that warning. The applied sampler is the same
@@ -8351,13 +8351,13 @@ families have: the directory against a GGUF converted from it.
 **Tag:** gguf
 
 - **`general.sampling.*` beyond temp / top_k / top_p.** Those three are now
-  applied (`arch::declared_sampling`), ordered arch table → sidecar
+  applied (`arch::SamplingHeader::declared`), ordered arch table → sidecar
   `generation_config.json` → GGUF keys → anything the user set; llama.cpp reads
   only the GGUF. llama.cpp's `common_init_sampler_from_model` also applies
   `min_p`, `penalty_repeat`, `penalty_last_n`, `xtc_*`, `mirostat*` and
   `sequence`, and infr has no engine-wide setting for any of them, so a file
   that pairs a hot temperature with `min_p` or a repeat penalty gets the
-  temperature without its counterweight. `unapplied_sampling_keys` names those
+  temperature without its counterweight. `SamplingHeader::unapplied` names those
   keys in one load-time warning. llama.cpp also keeps a built-in `min_p` under a
   GGUF temperature; infr has no equivalent. Of the files to hand, only the
   DeepSeek-V4 one declares these keys (temp 1.0, top_p 1.0).
@@ -12413,7 +12413,7 @@ shader bodies.
   parked MTP paths read only the process sampler; `infr run` has no `--min-p`,
   which needs a `sampling.min_p` config key, its env and manifest entries and
   the flag, and the GGUF's `general.sampling.min_p` is still ignored (see
-  `unapplied_sampling_keys`). Returning several choices is feature work nobody
+  `SamplingHeader::unapplied`). Returning several choices is feature work nobody
   has asked for. `sample_from_dist` (MTP's draw over `truncated_dist`, id order
   when `top_p` is 1) keeps the zero-draw shape `sample_logits` was fixed for: a
   uniform of exactly 0 takes the lowest id with any mass. `top_k` is still typed

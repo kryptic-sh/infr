@@ -2,6 +2,7 @@
 //! keys and `generation_config.json`, folded under what the user specified.
 
 use crate::*;
+use infr_llama::arch::SamplingHeader;
 
 /// Architecture-family recommended sampling `(temp, top_k, top_p)` — the published per-family
 /// defaults (`top_k = 0` = keep-all, i.e. top_k disabled). infr enables `<think>` by default, so
@@ -87,32 +88,23 @@ fn generation_config_path(gguf: &std::path::Path) -> Option<std::path::PathBuf> 
         .find(|p| p.is_file())
 }
 
-/// A header peek's answer, or the empty one with a warning when the file could not be read: the
-/// sampler then goes without it, which the user would not otherwise see. The error names the file.
-fn warn_unread<T: Default, E: std::fmt::Display>(peek: Result<T, E>) -> T {
-    peek.unwrap_or_else(|e| {
-        tracing::warn!("the model's sampling recommendation was not read: {e}");
-        T::default()
-    })
-}
-
 /// The model-aware sampling defaults for `gguf`: the [`arch_sampling`] family table, then any
 /// [`generation_config_sampling`] sibling, then the file's own `general.sampling.*` keys
-/// ([`infr_llama::arch::declared_sampling`]), each applied per field. The GGUF goes last because
-/// it is the artifact actually being run: the converter seeds the keys from the checkout's
+/// ([`infr_llama::arch::SamplingHeader::declared`]), each applied per field. The GGUF goes last
+/// because it is the artifact actually being run: the converter seeds the keys from the checkout's
 /// `generation_config.json`, but a `--metadata` override or a later edit can change them, and
 /// llama.cpp reads only the GGUF. Returns `(temp, top_k, top_p, source_label)` — the label is for
 /// the CLI banner so the effective sampler is never a mystery.
-fn model_sampling_defaults(gguf: &std::path::Path) -> (f32, usize, f32, String) {
-    let arch = warn_unread(infr_llama::arch::arch_of(gguf));
+fn model_sampling_defaults(
+    gguf: &std::path::Path,
+    header: &SamplingHeader,
+) -> (f32, usize, f32, String) {
+    let arch = &header.arch;
     let (mut t, mut k, mut p) = arch.as_deref().map_or((0.6, 20, 0.95), arch_sampling);
     let mut src = arch.clone().unwrap_or_else(|| "default".to_string());
     for (layer, found) in [
         ("generation_config", generation_config_sampling(gguf)),
-        (
-            "gguf",
-            warn_unread(infr_llama::arch::declared_sampling(gguf)),
-        ),
+        ("gguf", header.declared),
     ] {
         let (next, contributed) = fold_sampling_layer(layer, (t, k, p), found);
         (t, k, p) = next;
@@ -186,8 +178,17 @@ pub fn apply_model_sampling_defaults(
     specified: &PartialConfig,
     gguf: &std::path::Path,
 ) -> Arc<Config> {
-    let (t, k, p, src) = model_sampling_defaults(gguf);
-    let unapplied = warn_unread(infr_llama::arch::unapplied_sampling_keys(gguf));
+    // A file that cannot be peeked at leaves the sampler without its recommendation, which the
+    // user would not otherwise see.
+    let header = infr_llama::arch::sampling_header(gguf).unwrap_or_else(|e| {
+        tracing::warn!(
+            "the model's sampling recommendation was not read: {:#}",
+            anyhow::Error::new(e)
+        );
+        SamplingHeader::default()
+    });
+    let (t, k, p, src) = model_sampling_defaults(gguf, &header);
+    let unapplied = &header.unapplied;
     if !unapplied.is_empty() {
         tracing::warn!(
             "the model declares sampling settings infr does not apply: {}; only {} are honoured",

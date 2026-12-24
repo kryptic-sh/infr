@@ -7,9 +7,15 @@ impl Recorder<'_> {
     /// Copy `bytes` from the start of `src` to the start of `dst`, between two full barriers, so
     /// that the copy reads what was recorded before it and nothing recorded after it overwrites
     /// what it reads. Unlike [`Recorder::copy`] it leaves the hazard state, the dispatch count,
-    /// the profiler and the precision log as they were.
+    /// the profiler and the precision log as they were. A copy that does not fit its buffers
+    /// records nothing and fails the recording.
     pub(crate) fn tap_copy(&self, src: &dyn Buffer, dst: &dyn Buffer, bytes: usize) {
         if bytes == 0 {
+            return;
+        }
+        let (from, to) = (Self::vk_of(src).extent(), Self::vk_of(dst).extent());
+        if let Err(e) = crate::buffer::check_copy_ranges(from, 0, to, 0, bytes) {
+            self.fail(e);
             return;
         }
         let device = &self.be.shared.device;

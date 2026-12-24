@@ -331,6 +331,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   recorded dispatch past it fails the recording and an eager one returns an
   error, each naming the kernel and dimension. Both split-K combines split their
   grids in two dimensions, as other wide dispatches do.
+- **The Vulkan recorder's copies and fills are held to their buffers.** One that
+  runs past the end of a buffer, or copies onto an overlapping range of the same
+  buffer, fails the recording instead of being recorded.
 - **The Vulkan recorder leases its command buffers.** Each recording has a
   command pool and fence of its own, reused once its work has been waited for,
   in place of a buffer allocated from a shared pool and a fence made for each

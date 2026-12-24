@@ -11284,10 +11284,10 @@ what is inference is said.
   starts at zero for every `execute_static` call and resets at every
   `sync_stream`, so a window outlives neither. Not measured on its own.
 - **`GpuPager::ensure_resident` (test-only) does not roll back a failed
-  upload.** `Pager::touch` admits the block before `vk.upload` and
-  `copy_into_slot` run, and an error from either leaves it resident (and now
-  counted in its group) with no bytes and no LUT entry. The production paths go
-  through `fill_or_roll_back`; only the paged-kernel parity fixtures call this.
+  upload.** `Pager::touch` admits the block before `vk.upload` and `copy_ranges`
+  run, and an error from either leaves it resident (and now counted in its
+  group) with no bytes and no LUT entry. The production paths go through
+  `fill_or_roll_back`; only the paged-kernel parity fixtures call this.
 - **`HostPager::fill` clones the block descriptor on every call.** The first
   thing its loop does under the lock is `inner.descs.get(&id).cloned()`, a heap
   copy of the extent list, before the resident check — so hits pay it too.

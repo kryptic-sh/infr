@@ -313,7 +313,8 @@ pub struct Recorder<'a> {
     /// ([`Self::expert_stride`], [`Self::native_k_fits`]), a binding was shorter than its dispatch
     /// reads or writes ([`Self::bindings_fit`]), a grid was past the device's
     /// `maxComputeWorkGroupCount` ([`crate::caps::KernelLimits::check_grid`]), a call was not the
-    /// kernel's ([`ComputeKernel::check_call`]), or the `DISPATCH_BASE` twin of a dispatch being
+    /// kernel's ([`ComputeKernel::check_call`]), a copy or fill did not fit its buffers
+    /// (`check_copy_ranges`, `check_extent`), or the `DISPATCH_BASE` twin of a dispatch being
     /// cut could not be built ([`VulkanBackend::dispatch_base_pipeline`]). The open command buffer
     /// is then never submitted, and finishing the recorder returns this.
     failed: RefCell<Option<infr_core::error::Error>>,

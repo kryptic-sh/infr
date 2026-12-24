@@ -46,8 +46,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ash::vk;
-
 use infr_core::backend::{Buffer, BufferUsage};
 use infr_core::error::Result;
 use infr_core::hostpager::HostPager;
@@ -623,7 +621,13 @@ impl GpuPager {
             Resolution::Hit { slot } => Ok(slot),
             Resolution::Miss { slot, evicted } => {
                 vk.upload(staging, bytes)?;
-                copy_into_slot(vk, staging, self.arena.as_ref(), slot, self.slot_bytes)?;
+                // The slot's place in the arena.
+                let len = self.slot_bytes;
+                vk.copy_ranges(
+                    staging,
+                    self.arena.as_ref(),
+                    &[(0, slot as usize * len, len)],
+                )?;
                 self.record_placement(id, slot, evicted);
                 Ok(slot)
             }
@@ -676,31 +680,6 @@ fn copy_block(src: &[u8], dst: &mut [u8]) -> Result<()> {
     })?;
     par_copy_to_mapped(src, dst.as_mut_ptr());
     Ok(())
-}
-
-/// Device-to-device copy of `len` bytes from `src[0..len]` into `dst[slot*len .. (slot+1)*len]` —
-/// the pager's slot placement, which the shared `Backend::copy_buffer` can't express (it always
-/// copies `[0, bytes)` on both sides). Internal to this crate: raw `ash` calls mirroring
-/// `VulkanBackend::upload`'s device-copy branch exactly, just with a nonzero destination offset.
-fn copy_into_slot(
-    vk: &VulkanBackend,
-    src: &dyn Buffer,
-    dst: &dyn Buffer,
-    slot: u32,
-    len: usize,
-) -> Result<()> {
-    let (s, d) = (as_vk_buf(src)?, as_vk_buf(dst)?);
-    let (sb, db) = (s.buffer, d.buffer);
-    let dst_offset = slot as u64 * len as u64;
-    let shared = Arc::clone(&vk.shared);
-    vk.one_shot(move |cmd| unsafe {
-        let region = vk::BufferCopy {
-            src_offset: 0,
-            dst_offset,
-            size: len as u64,
-        };
-        shared.device.cmd_copy_buffer(cmd, sb, db, &[region]);
-    })
 }
 
 use std::sync::Mutex;

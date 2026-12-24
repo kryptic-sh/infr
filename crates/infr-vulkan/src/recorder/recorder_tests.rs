@@ -33,6 +33,8 @@ mod moe;
 mod norm_rope;
 #[path = "recorder_tests/shader_consts.rs"]
 mod shader_consts;
+#[path = "recorder_tests/transfer.rs"]
+mod transfer;
 
 thread_local! {
     /// Overrides `Recorder::split_point_x` on this test thread.

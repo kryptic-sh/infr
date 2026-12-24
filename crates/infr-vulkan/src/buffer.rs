@@ -59,6 +59,34 @@ pub(crate) fn check_extent(op: &str, role: &str, bytes: usize, size: usize) -> R
     Ok(())
 }
 
+/// One side of a device copy: the handle and where in it the buffer's `size` bytes start.
+#[derive(Clone, Copy)]
+pub(crate) struct Extent {
+    pub(crate) handle: vk::Buffer,
+    pub(crate) sub_offset: usize,
+    pub(crate) size: usize,
+}
+
+/// Whether `bytes` may be copied from `src_offset` in `src` to `dst_offset` in `dst`: each range
+/// inside its buffer (see [`check_extent`]), and the two apart, which `vkCmdCopyBuffer` requires.
+pub(crate) fn check_copy_ranges(
+    src: Extent,
+    src_offset: usize,
+    dst: Extent,
+    dst_offset: usize,
+    bytes: usize,
+) -> Result<()> {
+    check_extent("copy", "out of", src_offset.saturating_add(bytes), src.size)?;
+    check_extent("copy", "into", dst_offset.saturating_add(bytes), dst.size)?;
+    let (from, to) = (src.sub_offset + src_offset, dst.sub_offset + dst_offset);
+    if src.handle == dst.handle && from.abs_diff(to) < bytes {
+        return Err(be(format!(
+            "copy: {bytes} bytes onto an overlapping range of the same buffer"
+        )));
+    }
+    Ok(())
+}
+
 // ── descriptor range ceiling (process-global) ─────────────────────────────────
 
 /// The SMALLEST `maxStorageBufferRange` any device opened in this process reported — the real
@@ -218,6 +246,15 @@ pub(crate) struct VkBuffer {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VkBuffer {
+    /// This buffer as one side of a device copy.
+    pub(crate) fn extent(&self) -> Extent {
+        Extent {
+            handle: self.buffer,
+            sub_offset: self.sub_offset,
+            size: self.size,
+        }
+    }
+
     /// This buffer as the precision log keys it: its handle and the offset a dispatch binds it at
     /// (`Recorder::vkb`'s: the sub-tensor's offset for a resident-BDA weight, else 0).
     pub(crate) fn precision_key(&self) -> precision::BufKey {
@@ -414,4 +451,32 @@ pub fn decode_logits_direct(vk: &VulkanBackend) -> bool {
 pub fn decode_logits_direct_for(buf: &dyn Buffer) -> Option<bool> {
     let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
     Some(vk_buf.shared.tuning.logits_decode_row == tuning::LogitsDecodeRow::Direct)
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    use ash::vk::Handle;
+
+    fn extent(handle: u64, sub_offset: usize, size: usize) -> Extent {
+        Extent {
+            handle: vk::Buffer::from_raw(handle),
+            sub_offset,
+            size,
+        }
+    }
+
+    #[test]
+    fn a_copy_past_either_buffer_or_onto_itself_is_refused() {
+        let (a, b) = (extent(1, 0, 64), extent(2, 0, 32));
+        let ok = |s, so, d, dof, n| check_copy_ranges(s, so, d, dof, n).is_ok();
+        assert!(ok(a, 32, b, 0, 32));
+        assert!(!ok(a, 36, b, 0, 32), "past the source");
+        assert!(!ok(a, 0, b, 4, 32), "past the destination");
+        assert!(!ok(a, usize::MAX, b, 0, 4), "an offset that wraps");
+        assert!(ok(a, 0, a, 32, 32), "apart in one buffer");
+        assert!(!ok(a, 0, a, 28, 32), "overlapping");
+        // Two tensors of one shared block do not overlap.
+        assert!(ok(extent(3, 0, 16), 0, extent(3, 256, 16), 0, 16));
+    }
 }

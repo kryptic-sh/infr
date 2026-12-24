@@ -311,6 +311,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// Record a buffer→buffer copy of `bytes` from `src[src_offset..]` into `dst[dst_offset..]`.
+    /// A range past its buffer, or onto itself, records nothing and fails the recording.
     pub fn copy(
         &self,
         src: &dyn Buffer,
@@ -321,6 +322,16 @@ impl<'a> Recorder<'a> {
     ) {
         // Vulkan rejects a 0-byte `vkCmdCopyBuffer` region (`VUID-VkBufferCopy-size-01988`).
         if bytes == 0 {
+            return;
+        }
+        if let Err(e) = crate::buffer::check_copy_ranges(
+            Self::vk_of(src).extent(),
+            src_offset,
+            Self::vk_of(dst).extent(),
+            dst_offset,
+            bytes,
+        ) {
+            self.fail(e);
             return;
         }
         // Transfer chokepoint: previously un-stamped, so copy time silently landed in the
@@ -592,7 +603,17 @@ impl<'a> Recorder<'a> {
     }
 
     /// Zero a buffer's first `n` 4-byte elements (cmd_fill_buffer) — clears the bucket counters.
+    /// More than the buffer holds records nothing and fails the recording.
     pub fn zero(&self, buf: &dyn Buffer, n: usize) {
+        // `vkCmdFillBuffer` takes no empty range (`VUID-vkCmdFillBuffer-size-00026`).
+        if n == 0 {
+            return;
+        }
+        let size = Self::vk_of(buf).size;
+        if let Err(e) = crate::check_extent("zero", "into", n.saturating_mul(4), size) {
+            self.fail(e);
+            return;
+        }
         // Transfer chokepoint (see `copy`): previously an un-stamped blind spot.
         self.neutral();
         self.stamp("zero_fill", &[Self::bound_at(buf)], 1);

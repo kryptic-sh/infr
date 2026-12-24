@@ -91,6 +91,34 @@ fn run_attn_kv_split_dynac(
     scale: f32,
     win: usize,
 ) {
+    run_attn_kv_split_dynac_args(
+        kv_len,
+        cap,
+        nh,
+        nkv,
+        hd,
+        scale,
+        win,
+        BufferUsage::Activations,
+    );
+}
+
+/// The replay pass over arguments allocated as `args_usage`: a `Weights` allocation is a sub-range
+/// of an arena block, placed here behind another so it does not start the block.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one test case's shape, each read on its own"
+)]
+fn run_attn_kv_split_dynac_args(
+    kv_len: usize,
+    cap: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    scale: f32,
+    win: usize,
+    args_usage: BufferUsage,
+) {
     let be = VulkanBackend::new().unwrap();
     // Settle the cache figure before recording (the ladder reads it; the sweep must not run
     // with the recording open).
@@ -125,31 +153,42 @@ fn run_attn_kv_split_dynac(
         bytemuck::cast_slice(&[pos_offset as u32, kv_len as u32]),
     )
     .unwrap();
-    let args = be.alloc(16, BufferUsage::Activations).unwrap();
+    // A word of zeros where the block starts: a pass that read there would dispatch nothing.
+    let ahead = be.alloc(16, args_usage).unwrap();
+    be.upload(ahead.as_ref(), &[0; 16]).unwrap();
+    let args = be.alloc(16, args_usage).unwrap();
+    if args_usage == BufferUsage::Weights {
+        let at = crate::as_vk_buf(args.as_ref()).unwrap().sub_offset;
+        assert_ne!(at, 0, "the arguments start their block");
+    }
     let rec = be.recorder().unwrap();
     let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, win, false, false);
     rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, win);
-    rec.attn_kv_split_dynac(
-        bq.as_ref(),
-        bk.as_ref(),
-        bv.as_ref(),
-        bo.as_ref(),
-        pm.as_ref(),
-        pl.as_ref(),
-        pacc.as_ref(),
-        params.as_ref(),
-        args.as_ref(),
-        kv_len,
-        nh,
-        nkv,
-        hd,
-        chunk,
-        n_chunks,
-        scale,
-        win,
-        false, // f16 KV cache
-        0,     // cap (unused for f16)
-    );
+    // SAFETY: the prologue above wrote `args` for this call, `kv_len` is within `n_chunks * chunk`,
+    // and `finish` waits while the buffers are held.
+    unsafe {
+        rec.attn_kv_split_dynac(
+            bq.as_ref(),
+            bk.as_ref(),
+            bv.as_ref(),
+            bo.as_ref(),
+            pm.as_ref(),
+            pl.as_ref(),
+            pacc.as_ref(),
+            params.as_ref(),
+            args.as_ref(),
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            chunk,
+            n_chunks,
+            scale,
+            win,
+            false, // f16 KV cache
+            0,     // cap (unused for f16)
+        )
+    };
     rec.finish().unwrap();
     let mut bytes = vec![0u8; nh * hd * 4];
     be.download(bo.as_ref(), &mut bytes).unwrap();
@@ -164,6 +203,13 @@ fn run_attn_kv_split_dynac(
         "attn_kv_split_dynac kv={kv_len} cap={cap} n_chunks={n_chunks} win={win} max_err={err:e}"
     );
     assert!(err < 5e-3, "dynac split mismatch: {err}");
+}
+
+/// Arguments that are a sub-range of an arena block are read where the prologue wrote them.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_kv_split_dynac_reads_its_arguments_at_their_offset() {
+    run_attn_kv_split_dynac_args(600, 8065, 9, 3, 64, 0.0, 0, BufferUsage::Weights);
 }
 
 #[test]
@@ -582,27 +628,31 @@ fn a_replay_grid_past_the_group_count_fails_the_recording() {
         let rec = be.recorder().unwrap();
         let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, 0, false, false);
         rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, 0);
-        rec.attn_kv_split_dynac(
-            q.as_ref(),
-            k.as_ref(),
-            v.as_ref(),
-            o.as_ref(),
-            pm.as_ref(),
-            pl.as_ref(),
-            pacc.as_ref(),
-            params.as_ref(),
-            args.as_ref(),
-            kv_len,
-            nh,
-            nkv,
-            hd,
-            chunk,
-            n_chunks,
-            1.0,
-            0,
-            false,
-            0,
-        );
+        // SAFETY: the prologue above wrote `args` for this call, `kv_len` is within
+        // `n_chunks * chunk`, and `finish` waits while the buffers are held.
+        unsafe {
+            rec.attn_kv_split_dynac(
+                q.as_ref(),
+                k.as_ref(),
+                v.as_ref(),
+                o.as_ref(),
+                pm.as_ref(),
+                pl.as_ref(),
+                pacc.as_ref(),
+                params.as_ref(),
+                args.as_ref(),
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                n_chunks,
+                1.0,
+                0,
+                false,
+                0,
+            )
+        };
         let res = rec.finish();
         crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
         (res, (nh / gqa) as u32)

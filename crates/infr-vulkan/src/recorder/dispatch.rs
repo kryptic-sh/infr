@@ -116,10 +116,16 @@ impl<'a> Recorder<'a> {
     }
 
     /// Like [`Self::dispatch`], but the workgroup count comes from `args` (a GPU-written
-    /// `[gx,gy,gz]` u32 triple at offset 0 — vkCmdDispatchIndirect). `args` joins the hazard reads
-    /// so the barrier after its producer covers the indirect-command read (the barrier's dst stage
-    /// widens to DRAW_INDIRECT whenever an indirect consumer follows).
-    pub(super) fn dispatch_indirect(
+    /// `[gx,gy,gz]` u32 triple at `args_off` — vkCmdDispatchIndirect). `args` joins the hazard
+    /// reads so the barrier after its producer covers the indirect-command read (the barrier's dst
+    /// stage widens to DRAW_INDIRECT whenever an indirect consumer follows).
+    ///
+    /// # Safety
+    /// - `args` is a buffer of this backend (each is created with the indirect-buffer usage) that
+    ///   lives until the recording's submissions have completed.
+    /// - It holds three u32 at `args_off`, a multiple of 4, and when the dispatch runs they are
+    ///   group counts within the device's `maxComputeWorkGroupCount`.
+    pub(super) unsafe fn dispatch_indirect(
         &self,
         k: ComputeKernel,
         buffers: &[vk::DescriptorBufferInfo],
@@ -169,6 +175,8 @@ impl<'a> Recorder<'a> {
             return;
         }
         let device = &self.be.shared.device;
+        // SAFETY: the recorder's open command buffer (a recorder is one thread's), with `k`'s
+        // layout and a push of its length (`check_call`); `args` is the caller's.
         unsafe {
             if k.push_size > 0 {
                 device.cmd_push_constants(

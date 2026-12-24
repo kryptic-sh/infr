@@ -377,6 +377,8 @@ impl Drop for VulkanShared {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for k in map.values().flat_map(HashMap::values) {
+                    // SAFETY: built on this device; the queue drained above, so none is in use,
+                    // and the cache goes with `self`.
                     crate::ops::destroy_compute_kernel(&self.device, k);
                 }
             }

@@ -184,7 +184,9 @@ pub mod tests {
         .unwrap();
         let mut got = vec![0u8; words * 4];
         be.download(dst.as_ref(), &mut got).unwrap();
-        crate::ops::destroy_compute_kernel(&be.shared.device, &k);
+        // SAFETY: built above on this device; `one_shot` waited for its one submission, and `k` is
+        // not used again.
+        unsafe { crate::ops::destroy_compute_kernel(&be.shared.device, &k) };
         bytemuck::cast_slice::<u8, [u32; 5]>(&got).to_vec()
     }
 

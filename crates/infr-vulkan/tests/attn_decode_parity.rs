@@ -569,29 +569,33 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
     // records it.
     let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, s.window, false, true);
     rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, s.window);
-    rec.attn_kv_split_dynac_at(
-        qb.as_ref(),
-        kb.as_ref(),
-        vb.as_ref(),
-        ka,
-        va,
-        o_rep.as_ref(),
-        pm.as_ref(),
-        pl.as_ref(),
-        pacc.as_ref(),
-        params.as_ref(),
-        args.as_ref(),
-        kv_len,
-        nh,
-        nkv,
-        hd,
-        chunk,
-        n_chunks,
-        s.scale,
-        s.window,
-        false, // q8
-        cap,
-    );
+    // SAFETY: the prologue above wrote `args` for this call, the attended span is within
+    // `n_chunks * chunk`, and `finish` waits while the buffers are held.
+    unsafe {
+        rec.attn_kv_split_dynac_at(
+            qb.as_ref(),
+            kb.as_ref(),
+            vb.as_ref(),
+            ka,
+            va,
+            o_rep.as_ref(),
+            pm.as_ref(),
+            pl.as_ref(),
+            pacc.as_ref(),
+            params.as_ref(),
+            args.as_ref(),
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            chunk,
+            n_chunks,
+            s.scale,
+            s.window,
+            false, // q8
+            cap,
+        )
+    };
     rec.finish().unwrap();
     let replay = bits(o_rep.as_ref());
     Legs { stat, replay }

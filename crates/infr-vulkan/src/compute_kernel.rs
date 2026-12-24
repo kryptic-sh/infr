@@ -354,8 +354,14 @@ pub fn create_pipeline(
     .map_err(|(_, e)| e)
 }
 
+/// Destroy `k`'s Vulkan objects.
+///
+/// # Safety
+/// - `k` was built on `device`, and no submission still pending uses it.
+/// - `k` and its copies are not used, or destroyed again, after this.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
+pub unsafe fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
+    // SAFETY: the caller's.
     unsafe {
         device.destroy_pipeline(k.pipeline, None);
         device.destroy_pipeline_layout(k.pipeline_layout, None);

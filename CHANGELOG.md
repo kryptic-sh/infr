@@ -199,6 +199,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `VulkanBackend::rmsnorm`, `rope`, `silu_mul`, `add`, `attention`,
   `matmul_f16`, `matmul_warp`, `bench_tiled_gemm` and `bench_warp_gemm`. They
   served the crate's own tests.
+- **`infr_vulkan::Recorder::attn_kv_split_dynac` and `attn_kv_split_dynac_at`
+  are `unsafe fn`.** Their first pass takes its group counts from the `args`
+  buffer; their docs say what it has to hold.
 - **The Vulkan backend refuses a device whose compute stage cannot require a
   subgroup size** (`requiredSubgroupSizeStages` without `COMPUTE`), as one
   without subgroup size control. It used to pin a width there anyway.

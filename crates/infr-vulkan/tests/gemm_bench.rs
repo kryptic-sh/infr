@@ -832,8 +832,8 @@ fn qwen35_dn_attn_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn decode_attn_variants_bench() {
-    // The benchmark compares kernel variants, not the depth ladder: pin one head a workgroup so
-    // the prologue grid below stays `nh`.
+    // The benchmark compares kernel variants, not the depth ladder: pin one head a workgroup, so
+    // every variant runs the same heads a group.
     let be = bench_support::backend_with(|v| v.tune.pin("attn_split.decode_gqa_heads", "1"));
     let (nh, nkv, hd) = profile(&be, (2usize, 1usize, 64usize), (16, 8, 128));
     let kv_len = profile(&be, 257usize, 8000);
@@ -938,54 +938,64 @@ fn decode_attn_variants_bench() {
         .unwrap();
     let args = be.alloc(16, BufferUsage::Activations).unwrap();
     run("dynac capacity", &|rec| {
-        rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh, 64, 0);
-        rec.attn_kv_split_dynac(
-            q.as_ref(),
-            kc.as_ref(),
-            vc.as_ref(),
-            o.as_ref(),
-            pm2.as_ref(),
-            pl2.as_ref(),
-            pacc2.as_ref(),
-            params.as_ref(),
-            args.as_ref(),
-            kv_len,
-            nh,
-            nkv,
-            hd,
-            64,
-            cap_chunks,
-            0.0,
-            0,
-            false, // f16 KV cache
-            0,     // cap (unused for f16)
-        );
+        let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, 64, 0, false, false);
+        rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, 64, 0);
+        // SAFETY: the prologue above wrote `args` for this call, `kv_len` is within the chunks
+        // named, and `run` waits while the buffers are held.
+        unsafe {
+            rec.attn_kv_split_dynac(
+                q.as_ref(),
+                kc.as_ref(),
+                vc.as_ref(),
+                o.as_ref(),
+                pm2.as_ref(),
+                pl2.as_ref(),
+                pacc2.as_ref(),
+                params.as_ref(),
+                args.as_ref(),
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                64,
+                cap_chunks,
+                0.0,
+                0,
+                false, // f16 KV cache
+                0,     // cap (unused for f16)
+            )
+        };
     });
     // dynac with a TIGHT bake (capacity == live): isolates the dead-workgroup/scan cost from the
     // SELF_CHUNK in-kernel logic cost.
     run("dynac tight adaptive", &|rec| {
-        rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh, chunk, 0);
-        rec.attn_kv_split_dynac(
-            q.as_ref(),
-            kc.as_ref(),
-            vc.as_ref(),
-            o.as_ref(),
-            pm.as_ref(),
-            pl.as_ref(),
-            pacc.as_ref(),
-            params.as_ref(),
-            args.as_ref(),
-            kv_len,
-            nh,
-            nkv,
-            hd,
-            chunk,
-            n_chunks,
-            0.0,
-            0,
-            false, // f16 KV cache
-            0,     // cap (unused for f16)
-        );
+        let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, 0, false, false);
+        rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, 0);
+        // SAFETY: the prologue above wrote `args` for this call, `kv_len` is within the chunks
+        // named, and `run` waits while the buffers are held.
+        unsafe {
+            rec.attn_kv_split_dynac(
+                q.as_ref(),
+                kc.as_ref(),
+                vc.as_ref(),
+                o.as_ref(),
+                pm.as_ref(),
+                pl.as_ref(),
+                pacc.as_ref(),
+                params.as_ref(),
+                args.as_ref(),
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                n_chunks,
+                0.0,
+                0,
+                false, // f16 KV cache
+                0,     // cap (unused for f16)
+            )
+        };
     });
     // dyn split with chunk=64 all live (the earlier env-sweep shape)
     let n64 = kv_len.div_ceil(64);

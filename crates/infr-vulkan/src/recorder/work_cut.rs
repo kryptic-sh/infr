@@ -291,9 +291,9 @@ impl<'a> Recorder<'a> {
         self.stamp_segment_end();
         let mut old = self.lease.replace(lease);
         self.cmd.set(fresh);
-        let old_stamps = self
-            .seg_query_pool
-            .replace(Self::open_segment_stamps(self.be, fresh));
+        // SAFETY: `fresh` was just begun, and only this recorder, which is one thread's, holds it.
+        let stamps = unsafe { Self::open_segment_stamps(self.be, fresh) };
+        let old_stamps = self.seg_query_pool.replace(stamps);
         let mut old_watch = std::mem::take(&mut *self.watch.borrow_mut());
         let old_work = std::mem::take(&mut *self.seg_work.borrow_mut());
         self.dispatches.set(0);
@@ -435,7 +435,9 @@ impl<'a> Recorder<'a> {
                 };
                 // Untimed is a supported state: the estimate keeps its prior.
                 let Ok(qp) = created else { return false };
-                Self::reset_queries(self.be, self.cmd.get(), qp, 2 * WatchStamps::PAIRS);
+                // SAFETY: the recorder's open command buffer (a recorder is one thread's); the
+                // pool is new, of this many queries.
+                unsafe { Self::reset_queries(self.be, self.cmd.get(), qp, 2 * WatchStamps::PAIRS) };
                 w.pool = qp;
             }
         }

@@ -99,7 +99,9 @@ impl<'a> Recorder<'a> {
             }
             .map_err(|e| be(format!("create query pool: {e}")))?;
             init_guard.query_pool = qp;
-            Self::reset_queries(backend, cmd, qp, MAX_TS);
+            // SAFETY: `cmd` was begun above and is this constructor's alone; the pool is new, of
+            // `MAX_TS` queries.
+            unsafe { Self::reset_queries(backend, cmd, qp, MAX_TS) };
             qp
         } else {
             vk::QueryPool::null()
@@ -111,7 +113,8 @@ impl<'a> Recorder<'a> {
         let seg_query_pool = if persistent {
             vk::QueryPool::null()
         } else {
-            Self::open_segment_stamps(backend, cmd)
+            // SAFETY: `cmd` was begun above and is this constructor's alone.
+            unsafe { Self::open_segment_stamps(backend, cmd) }
         };
         let pools = std::mem::take(&mut init_guard.pools);
         init_guard.armed = false;
@@ -161,7 +164,11 @@ impl<'a> Recorder<'a> {
     /// A segment's two-stamp pool with its opening stamp written into `cmd`, or null when the queue
     /// writes no timestamps or the pool cannot be created (untimed is a supported state: the
     /// forward falls back to wall time, so a failed create degrades instead of failing).
-    pub(super) fn open_segment_stamps(
+    ///
+    /// # Safety
+    /// `cmd` is a command buffer of `backend`'s device in the recording state, which no other
+    /// thread records into meanwhile.
+    pub(super) unsafe fn open_segment_stamps(
         backend: &VulkanBackend,
         cmd: vk::CommandBuffer,
     ) -> vk::QueryPool {
@@ -180,8 +187,9 @@ impl<'a> Recorder<'a> {
             )
         } {
             Ok(qp) => {
-                Self::reset_queries(backend, cmd, qp, 2);
+                // SAFETY: the caller's `cmd`; the pool was just made, of two queries.
                 unsafe {
+                    Self::reset_queries(backend, cmd, qp, 2);
                     device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, qp, 0);
                 }
                 qp
@@ -194,13 +202,19 @@ impl<'a> Recorder<'a> {
     /// so a timestamp the GPU never writes (its command buffer discarded by a watchdog reset)
     /// reads as reliably unavailable — a query never reset is in an undefined state, and the
     /// in-command-buffer reset would be discarded with the rest. In the command buffer otherwise.
-    pub(super) fn reset_queries(
+    ///
+    /// # Safety
+    /// - `cmd` is as [`Self::open_segment_stamps`] takes it.
+    /// - `qp` is a pool of the same device with at least `n` queries, which no pending submission
+    ///   names.
+    pub(super) unsafe fn reset_queries(
         backend: &VulkanBackend,
         cmd: vk::CommandBuffer,
         qp: vk::QueryPool,
         n: u32,
     ) {
         let device = &backend.shared.device;
+        // SAFETY: the caller's.
         unsafe {
             if backend.shared.host_query_reset {
                 device.reset_query_pool(qp, 0, n);

@@ -95,14 +95,10 @@ fn an_indirect_dispatch_of_an_unbuilt_kernel_fails_the_recording() {
     let k = be.kernel("scale", crate::kernels::scale_spv(), 1, 8);
     crate::TEST_KERNEL_FAIL.with(|k| k.set(None));
     let rec = be.recorder().unwrap();
-    rec.dispatch_indirect(
-        k,
-        &[Recorder::vkb(y.as_ref())],
-        1,
-        &[0; 8],
-        Recorder::vk_handle(args.as_ref()),
-        0,
-    );
+    let bound = [Recorder::vkb(y.as_ref())];
+    let args = Recorder::vk_handle(args.as_ref());
+    // SAFETY: nothing is recorded for a kernel that did not build.
+    unsafe { rec.dispatch_indirect(k, &bound, 1, &[0; 8], args, 0) };
     assert_eq!(rec.dispatches(), 0, "the dispatch was recorded");
     let why = rec.take_failure().expect_err("the recording must fail");
     rec.discard().unwrap();
@@ -124,7 +120,8 @@ fn a_failed_descriptor_set_allocation_fails_the_recording() {
         if indirect {
             let bound = [Recorder::vkb(y.as_ref())];
             let args = Recorder::vk_handle(args.as_ref());
-            rec.dispatch_indirect(k, &bound, 1, &[0; 8], args, 0);
+            // SAFETY: the set allocation fails, so no dispatch is recorded.
+            unsafe { rec.dispatch_indirect(k, &bound, 1, &[0; 8], args, 0) };
         } else {
             rec.scale(y.as_ref(), 2.0, 64);
         }
@@ -1204,8 +1201,8 @@ fn a_dispatch_that_is_not_the_kernels_fails_the_recording() {
     let run = |buffers: &[ash::vk::DescriptorBufferInfo], len: usize, indirect: bool| {
         let rec = be.recorder().unwrap();
         if indirect {
-            // The call is refused before the arguments are read.
-            rec.dispatch_indirect(kernel(), buffers, 1, &push[..len], gu.buffer, 0);
+            // SAFETY: each indirect call here is refused before the arguments are read.
+            unsafe { rec.dispatch_indirect(kernel(), buffers, 1, &push[..len], gu.buffer, 0) };
         } else {
             rec.dispatch(kernel(), buffers, 1, &push[..len], 1);
         }

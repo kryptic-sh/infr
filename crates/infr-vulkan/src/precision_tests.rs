@@ -999,14 +999,15 @@ fn recorder_source_files() -> Vec<(String, String)> {
 
 /// The name of the method a recorder source line declares, for the head forms the recorder
 /// uses: four spaces of indent, then `pub(crate)`, `pub(super)`, `pub` or no visibility, then
-/// `fn`. `code` is the line without its comment.
+/// `fn` or `unsafe fn`. `code` is the line without its comment.
 fn method_head(code: &str) -> Option<&str> {
-    let head = code
-        .strip_prefix("    pub(crate) fn ")
-        .or_else(|| code.strip_prefix("    pub(super) fn "))
-        .or_else(|| code.strip_prefix("    pub fn "))
-        .or_else(|| code.strip_prefix("    fn "))?;
-    head.split(['(', '<']).next()
+    let rest = code.strip_prefix("    ")?;
+    let rest = ["pub(crate) ", "pub(super) ", "pub "]
+        .iter()
+        .find_map(|vis| rest.strip_prefix(vis))
+        .unwrap_or(rest);
+    let rest = rest.strip_prefix("unsafe ").unwrap_or(rest);
+    rest.strip_prefix("fn ")?.split(['(', '<']).next()
 }
 
 /// Whether `code` matches `^    (pub(\(\w+\))? )?(const )?(unsafe )?fn `: the method head forms
@@ -1048,13 +1049,16 @@ fn method_heads_are_read_at_one_indent_in_the_forms_the_recorder_uses() {
         ("    pub fn b(&self)", "b"),
         ("    pub(crate) fn c<'a>(", "c"),
         ("    pub(super) fn d(", "d"),
+        ("    pub unsafe fn e(", "e"),
+        ("    unsafe fn f<'a>(", "f"),
+        ("    pub(super) unsafe fn g(", "g"),
     ] {
         assert!(looks_like_method_head(line), "`{line}` is a method head");
         assert_eq!(method_head(line), Some(name), "`{line}`");
     }
     // The wider forms are recognised as heads, and `method_head` does not parse them: that gap
     // is what makes `recorder_source_files` fail on one.
-    for line in ["    const fn a(", "    pub(super) unsafe fn a("] {
+    for line in ["    const fn a(", "    pub(super) const unsafe fn a("] {
         assert!(looks_like_method_head(line), "`{line}` is a method head");
         assert_eq!(method_head(line), None, "`{line}`");
     }

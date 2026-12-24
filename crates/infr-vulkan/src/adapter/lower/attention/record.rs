@@ -284,51 +284,65 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         // resident decode path, KV is never the dequant scratch here). The caches persist
         // across replay, so their addresses are stable in the baked push. Bit-identical to
         // the bound dispatch (kept dual-arm: attn_partial's .comp also serves prefill).
+        // SAFETY, both arms: the prologue of this key wrote `ctx.args` for this `params`, chunk,
+        // window and head group, recorded just above into `rec` by the first op of the key, or into
+        // a recording submitted before it. The span attended is within `n_chunks * chunk`: at most
+        // the window, or `kv_len` within the cache's rows, which the session's context bound keeps.
+        // `ctx`'s buffers outlive the submissions: the replay keeps them with its recording, a
+        // static forward until its segments are waited for.
         match kv_addrs {
-            Some((ka, va)) => rec.attn_kv_split_dynac_at(
-                r(*q)?,
-                kb,
-                vb,
-                ka,
-                va,
-                r(*dst)?,
-                ctx.pm.as_ref(),
-                ctx.pl.as_ref(),
-                ctx.pacc.as_ref(),
-                params,
-                ctx.args.as_ref(),
-                live_kv_len,
-                nh,
-                nkv,
-                hd,
-                chunk,
-                n_chunks,
-                pscale,
-                window,
-                kv_q8,
-                cap,
-            ),
-            _ => rec.attn_kv_split_dynac(
-                r(*q)?,
-                kb,
-                vb,
-                r(*dst)?,
-                ctx.pm.as_ref(),
-                ctx.pl.as_ref(),
-                ctx.pacc.as_ref(),
-                params,
-                ctx.args.as_ref(),
-                live_kv_len,
-                nh,
-                nkv,
-                hd,
-                chunk,
-                n_chunks,
-                pscale,
-                window,
-                kv_q8,
-                cap,
-            ),
+            Some((ka, va)) =>
+            // SAFETY: as above the `match`.
+            unsafe {
+                rec.attn_kv_split_dynac_at(
+                    r(*q)?,
+                    kb,
+                    vb,
+                    ka,
+                    va,
+                    r(*dst)?,
+                    ctx.pm.as_ref(),
+                    ctx.pl.as_ref(),
+                    ctx.pacc.as_ref(),
+                    params,
+                    ctx.args.as_ref(),
+                    live_kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    pscale,
+                    window,
+                    kv_q8,
+                    cap,
+                )
+            },
+            _ =>
+            // SAFETY: as above the `match`.
+            unsafe {
+                rec.attn_kv_split_dynac(
+                    r(*q)?,
+                    kb,
+                    vb,
+                    r(*dst)?,
+                    ctx.pm.as_ref(),
+                    ctx.pl.as_ref(),
+                    ctx.pacc.as_ref(),
+                    params,
+                    ctx.args.as_ref(),
+                    live_kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    pscale,
+                    window,
+                    kv_q8,
+                    cap,
+                )
+            },
         }
         Ok(())
     }

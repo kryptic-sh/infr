@@ -772,9 +772,9 @@ pub mod tests {
         for bind in &binds {
             assert!(bind.set.is_some(), "the binding is a classic one");
             be.one_shot(|cmd| {
-                // SAFETY: `cmd` is `one_shot`'s, recorded on this thread alone; the kernel is this
-                // test's, and it, the binding and its buffers outlive the call, which waits for
-                // the submission.
+                // SAFETY: `cmd` is `one_shot`'s, recorded on this thread alone; the kernel is in
+                // `be`'s cache, which lives as long as `be`, and it, the binding and its buffers
+                // outlive the call, which waits for the submission.
                 unsafe {
                     be.shared.device.cmd_bind_pipeline(
                         cmd,

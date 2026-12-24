@@ -155,29 +155,33 @@ fn check(be: &VulkanBackend, kv_len: usize, chunk: usize) {
     let rec = be.recorder().unwrap();
     let gqa = rec.attn_split_replay_gqa_heads(kv_len, NH, NKV, HD, chunk, 0, false, true);
     rec.attn_live_prologue(params.as_ref(), args.as_ref(), NH / gqa, chunk, 0);
-    rec.attn_kv_split_dynac_at(
-        qb.as_ref(),
-        kb.as_ref(),
-        vb.as_ref(),
-        ka,
-        va,
-        o_rep.as_ref(),
-        pm.as_ref(),
-        pl.as_ref(),
-        pacc.as_ref(),
-        params.as_ref(),
-        args.as_ref(),
-        kv_len,
-        NH,
-        NKV,
-        HD,
-        chunk,
-        stride,
-        0.0,
-        0,
-        false, // q8
-        0,     // cap
-    );
+    // SAFETY: the prologue above wrote `args` for this call, `kv_len` is within `stride * chunk`,
+    // and `finish` waits while the buffers are held.
+    unsafe {
+        rec.attn_kv_split_dynac_at(
+            qb.as_ref(),
+            kb.as_ref(),
+            vb.as_ref(),
+            ka,
+            va,
+            o_rep.as_ref(),
+            pm.as_ref(),
+            pl.as_ref(),
+            pacc.as_ref(),
+            params.as_ref(),
+            args.as_ref(),
+            kv_len,
+            NH,
+            NKV,
+            HD,
+            chunk,
+            stride,
+            0.0,
+            0,
+            false, // q8
+            0,     // cap
+        )
+    };
     rec.finish().unwrap();
     // The replay kernels re-derive the chunk from the live span, never below the baked floor.
     let live = chunk.max((kv_len / 32).clamp(1, 512));

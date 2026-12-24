@@ -114,11 +114,21 @@ impl<'a> Recorder<'a> {
     /// shallow, no re-record deep). The combine
     /// loops the prologue's live count. `n_chunks` is only the pm/pl/pacc scratch STRIDE/capacity
     /// (cap.div_ceil(chunk), ≤1024).
+    ///
+    /// # Safety
+    /// The pass-1 dispatch takes its group counts from `args`, so:
+    /// - `args` is what an [`Self::attn_live_prologue`] writes, made with this `params`, `chunk`
+    ///   and `window`, and with `nh` divided by [`Self::attn_split_replay_gqa_heads`]'s answer for
+    ///   this call as its `wg_per_chunk`. The first pass that reads it follows the prologue in the
+    ///   same recording; a later one may be in that recording or in one submitted after it.
+    /// - Every span the recording runs with (`kv_len`, or `min(kv_len, window)` with a window) is
+    ///   at most `n_chunks * chunk` keys.
+    /// - `args` lives until those submissions have completed.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
     )]
-    pub fn attn_kv_split_dynac(
+    pub unsafe fn attn_kv_split_dynac(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -140,10 +150,13 @@ impl<'a> Recorder<'a> {
         q8: bool,
         cap: usize,
     ) {
-        self.attn_kv_split_dynac_impl(
-            q, kc, vc, o, pm, pl, pacc, params, args, kv_len, nh, nkv, hd, chunk, n_chunks, scale,
-            window, q8, cap, None,
-        );
+        // SAFETY: the caller's.
+        unsafe {
+            self.attn_kv_split_dynac_impl(
+                q, kc, vc, o, pm, pl, pacc, params, args, kv_len, nh, nkv, hd, chunk, n_chunks,
+                scale, window, q8, cap, None,
+            )
+        };
     }
 
     /// `-DKV_BDA` twin of [`Self::attn_kv_split_dynac`] (#74 slice 2) — the HOTTEST decode read
@@ -151,11 +164,15 @@ impl<'a> Recorder<'a> {
     /// `kc`/`vc` stay bound at slots 1/2 as inert descriptors purely for the store→read hazard edge.
     /// Bit-identical to the bound build. The caches persist across replay, so their addresses are
     /// stable in the baked push.
+    ///
+    /// # Safety
+    /// As [`Self::attn_kv_split_dynac`]'s, and `k_addr` and `v_addr` are the addresses of `kc` and
+    /// `vc`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
     )]
-    pub fn attn_kv_split_dynac_at(
+    pub unsafe fn attn_kv_split_dynac_at(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -179,35 +196,40 @@ impl<'a> Recorder<'a> {
         q8: bool,
         cap: usize,
     ) {
-        self.attn_kv_split_dynac_impl(
-            q,
-            kc,
-            vc,
-            o,
-            pm,
-            pl,
-            pacc,
-            params,
-            args,
-            kv_len,
-            nh,
-            nkv,
-            hd,
-            chunk,
-            n_chunks,
-            scale,
-            window,
-            q8,
-            cap,
-            Some((k_addr, v_addr)),
-        );
+        // SAFETY: the caller's.
+        unsafe {
+            self.attn_kv_split_dynac_impl(
+                q,
+                kc,
+                vc,
+                o,
+                pm,
+                pl,
+                pacc,
+                params,
+                args,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                n_chunks,
+                scale,
+                window,
+                q8,
+                cap,
+                Some((k_addr, v_addr)),
+            )
+        };
     }
 
+    /// # Safety
+    /// [`Self::attn_kv_split_dynac`]'s.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
     )]
-    fn attn_kv_split_dynac_impl(
+    unsafe fn attn_kv_split_dynac_impl(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -327,22 +349,23 @@ impl<'a> Recorder<'a> {
             return;
         }
         self.math(om::ATTN_F32);
-        self.dispatch_indirect(
-            k1,
-            &[
-                Self::vkb(q),
-                Self::vkb(kc),
-                Self::vkb(vc),
-                Self::vkb(params),
-                Self::vkb(pm),
-                Self::vkb(pl),
-                Self::vkb(pacc),
-            ],
-            3,
-            &p1[..plen],
-            Self::vk_handle(args),
-            0,
-        );
+        let bound = [
+            Self::vkb(q),
+            Self::vkb(kc),
+            Self::vkb(vc),
+            Self::vkb(params),
+            Self::vkb(pm),
+            Self::vkb(pl),
+            Self::vkb(pacc),
+        ];
+        // Where `args` starts in its `vk::Buffer`, which the prologue's binding wrote at.
+        let args = Self::vk_of(args);
+        let (indirect, at) = (args.buffer, args.sub_offset as u64);
+        // SAFETY: by the caller's contract `args` is what an `attn_live_prologue` ahead of this
+        // pass writes, `[wg, 1, 1, live]`, and lives as long as the submissions that read it; with
+        // every attended span within `n_chunks * chunk`, `wg` is at most `most`, within the limit
+        // (above).
+        unsafe { self.dispatch_indirect(k1, &bound, 3, &p1[..plen], indirect, at) };
 
         // pass 2: combine over the live chunks
         let k2 = self.be.kernel(

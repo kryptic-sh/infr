@@ -728,7 +728,9 @@ impl VulkanBackend {
         let res = run();
         // A probe whose wait failed may still be running this pipeline (see `gpu_wait`).
         if !self.shared.poisoned() {
-            crate::ops::destroy_compute_kernel(&self.shared.device, &k);
+            // SAFETY: built above on this device and never cached; its only submissions were
+            // waited for (a wait that failed poisons the backend), and `k` ends here.
+            unsafe { crate::ops::destroy_compute_kernel(&self.shared.device, &k) };
         }
         res
     }
@@ -822,7 +824,9 @@ impl VulkanBackend {
         let res = run();
         // A probe whose wait failed may still be running this pipeline (see `gpu_wait`).
         if !self.shared.poisoned() {
-            crate::ops::destroy_compute_kernel(&self.shared.device, &k);
+            // SAFETY: built above on this device and never cached; its only submissions were
+            // waited for (a wait that failed poisons the backend), and `k` ends here.
+            unsafe { crate::ops::destroy_compute_kernel(&self.shared.device, &k) };
         }
         res
     }
@@ -972,7 +976,9 @@ impl VulkanBackend {
         let res = run();
         // A probe whose wait failed may still be running this pipeline (see `gpu_wait`).
         if !self.shared.poisoned() {
-            crate::ops::destroy_compute_kernel(&self.shared.device, &k);
+            // SAFETY: built above on this device and never cached; its only submissions were
+            // waited for (a wait that failed poisons the backend), and `k` ends here.
+            unsafe { crate::ops::destroy_compute_kernel(&self.shared.device, &k) };
         }
         res
     }

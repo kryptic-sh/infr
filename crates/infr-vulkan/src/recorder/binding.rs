@@ -266,12 +266,11 @@ impl<'a> Recorder<'a> {
     }
 
     /// `&dyn Buffer` → raw `vk::Buffer` handle, for the few call sites that consume the handle with
-    /// EXPLICIT byte offsets rather than a descriptor binding: `dispatch_indirect`'s `args` buffer
-    /// (`vkCmdDispatchIndirect`), [`Self::copy`] (`vkCmdCopyBuffer`), and [`Self::zero`]
-    /// (`vkCmdFillBuffer`). Unlike `vkb`, no sub-range is encoded in the return value — each of
-    /// those call sites is responsible for adding the buffer's `sub_offset` into its own offset
-    /// arithmetic (a resident-BDA sub-tensor's logical byte 0 lives at `sub_offset` within the
-    /// shared arena block; `args` is always ordinary scratch, so `dispatch_indirect` skips it).
+    /// EXPLICIT byte offsets rather than a descriptor binding: [`Self::copy`] (`vkCmdCopyBuffer`)
+    /// and [`Self::zero`] (`vkCmdFillBuffer`). Unlike `vkb`, no sub-range is encoded in the return
+    /// value — each of those call sites is responsible for adding the buffer's `sub_offset` into
+    /// its own offset arithmetic (a resident-BDA sub-tensor's logical byte 0 lives at `sub_offset`
+    /// within the shared arena block).
     pub(super) fn vk_handle(b: &dyn Buffer) -> vk::Buffer {
         Self::vk_of(b).buffer
     }

@@ -196,9 +196,12 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
             "attn_kv_split_dynac",
             past("attn_kv_split_dynac", "n_chunks", n_chunks),
             Box::new(|| {
-                rec.attn_kv_split_dynac(
-                    a, a, a, b, b, b, b, a, a, 1, 1, 1, 64, 64, n_chunks, 0.0, 0, false, 0,
-                )
+                // SAFETY: the call is refused before anything is recorded.
+                unsafe {
+                    rec.attn_kv_split_dynac(
+                        a, a, a, b, b, b, b, a, a, 1, 1, 1, 64, 64, n_chunks, 0.0, 0, false, 0,
+                    )
+                }
             }),
         ),
         (

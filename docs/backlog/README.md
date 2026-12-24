@@ -343,7 +343,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Memory spill: one path unrun, one test that failed once](heapr-spill-checks.md)
 - [Model downloads: what is unmeasured and untested](hub-download-left.md)
 - [`infr tune check` downloads a model before it can refuse it](hub-file-name-without-fetch.md)
-- [A ranged partial of the wrong length fails every rerun](hub-stuck-partial.md)
 - [Never run: the cache tripwire on NFS, cgroup headroom in a container](kernel-cache-and-cgroup-unverified.md)
 - [What the KV estimate still misses](kv-estimate-left.md)
 - [One KV buffer of placement granularity, unmeasured on large-buffer devices](kv-granularity-cost.md)

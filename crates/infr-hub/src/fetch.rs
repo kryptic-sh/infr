@@ -4,7 +4,7 @@
 use crate::blobs::{has_stream_partial, sized_blob};
 use crate::download::download_to_blob;
 use crate::head::{head_lfs_sha_retrying, resolve_url};
-use crate::http::{Claim, ConnBudget};
+use crate::http::{Claim, ConnBudget, Permit};
 use crate::snapshot::{check_relative, link_into_snapshot, links_a_blob, write_text_atomic};
 use indicatif::MultiProgress;
 use infr_core::error::{Error, Result};
@@ -197,48 +197,73 @@ pub fn fetch_all(
     }
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
+    let run_worker = |permit: Permit<'_>, first: Claim<'_>| -> Option<Error> {
+        // Dropped when this worker runs out of files, handing its connection to the
+        // downloads still going, which take it at their next chunk boundary.
+        let _permit = permit;
+        let mut first = Some(first);
+        // `shutdown_requested()` stops claiming new FILES; it does not set `stop`,
+        // which means "a worker failed" and would misreport a Ctrl-C as a failure.
+        while !stop.load(Ordering::Relaxed) && !shutdown_requested() {
+            // Registered before the file is picked, like the first one: a claim that
+            // finds the queue empty is dropped and counts for nothing.
+            let claim = first.take().unwrap_or_else(|| budget.claim());
+            let Some(f) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                break;
+            };
+            if let Err(e) =
+                // Model blobs are legitimately multi-GB: never capped.
+                fetch_and_link(target, f, claim, None, progress)
+            {
+                stop.store(true, Ordering::Relaxed);
+                return Some(e);
+            }
+        }
+        None
+    };
     let failures: Vec<Error> = std::thread::scope(|scope| {
-        let handles: Vec<_> = primaries
-            .into_iter()
-            .map(|(permit, first)| {
-                let (budget, next, stop) = (&budget, &next, &stop);
-                scope.spawn(move || {
-                    // Dropped when this worker runs out of files, handing its connection to the
-                    // downloads still going, which take it at their next chunk boundary.
-                    let _permit = permit;
-                    let mut first = Some(first);
-                    // `shutdown_requested()` stops claiming new FILES; it does not set `stop`,
-                    // which means "a worker failed" and would misreport a Ctrl-C as a failure.
-                    while !stop.load(Ordering::Relaxed) && !shutdown_requested() {
-                        // Registered before the file is picked, like the first one: a claim that
-                        // finds the queue empty is dropped and counts for nothing.
-                        let claim = first.take().unwrap_or_else(|| budget.claim());
-                        let Some(f) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
-                            break;
-                        };
-                        if let Err(e) =
-                            // Model blobs are legitimately multi-GB: never capped.
-                            fetch_and_link(target, f, claim, None, progress)
-                        {
-                            stop.store(true, Ordering::Relaxed);
-                            return Some(e);
-                        }
-                    }
-                    None
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| match h.join() {
-                Ok(e) => e,
+        let mut primaries = primaries.into_iter();
+        let Some((local_permit, local_first)) = primaries.next() else {
+            return Vec::new();
+        };
+        let run_worker = &run_worker;
+        let mut handles = Vec::with_capacity(primaries.len());
+        for (permit, first) in &mut primaries {
+            match std::thread::Builder::new()
+                .spawn_scoped(scope, move || run_worker(permit, first))
+            {
+                Ok(h) => handles.push(h),
+                Err(e) => {
+                    progress.suspend(|| {
+                        warn!(
+                            "hf:{repo}: could not spawn download worker ({e}); continuing with \
+                             fewer"
+                        )
+                    });
+                    break;
+                }
+            }
+        }
+        // Drop any unspawned `(Permit, Claim)` pairs before the calling thread starts its own
+        // worker loop, so `budget.available()` and `budget.starting` stay accurate.
+        drop(primaries);
+
+        let mut failures = Vec::new();
+        if let Some(e) = run_worker(local_permit, local_first) {
+            failures.push(e);
+        }
+        for h in handles {
+            match h.join() {
+                Ok(Some(e)) => failures.push(e),
+                Ok(None) => {}
                 // A worker panicked: report it rather than let `join`'s `Err` vanish into a
                 // successful-looking pull.
-                Err(_) => Some(Error::Other(
+                Err(_) => failures.push(Error::Other(
                     "download worker panicked; see the panic message above".into(),
                 )),
-            })
-            .collect()
+            }
+        }
+        failures
     });
     // Each worker returns at most one error, and more than one can fail in the window before `stop`
     // latches. Report one — in worker order, which says nothing about which failed first — and keep

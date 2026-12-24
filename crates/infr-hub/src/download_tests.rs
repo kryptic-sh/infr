@@ -322,3 +322,96 @@ fn a_truncated_blob_is_not_reused_when_size_is_unknown() {
         Some((blob_path, body.len() as u64))
     );
 }
+
+/// Plant a ranged partial + plan for a multi-chunk object (both hashed and digestless with a
+/// strong ETag), run `download_to_blob`, and assert that it discarded the partial, re-downloaded
+/// the full object, and committed `body` with no `.dlr-*` or `.plan` left behind.
+fn assert_ranged_partial_restarts(partial: &[u8], mark_done: &[usize]) {
+    let chunk = parts::chunk_bytes();
+    let size = (chunk * 3 + 500) as usize;
+    let hub = TestHub::start();
+    let hashed_name = hub.add_shards("m-ranged", 1, size).remove(0);
+    let hashed_body = hub.body(&hashed_name);
+    let plain_name = "plain-ranged.bin";
+    hub.add_plain_file(plain_name, hashed_body);
+
+    for (name, expected_sha) in [
+        (hashed_name.as_str(), Some(hub.sha(&hashed_name))),
+        (plain_name, None),
+    ] {
+        let body = hub.body(name);
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let ranged_tmp = dir.path().join(ranged_partial_name(name));
+        fs::write(&ranged_tmp, partial).unwrap();
+        let mut plan = parts::Plan::fresh(
+            body.len() as u64,
+            chunk,
+            expected_sha.clone(),
+            Some("\"v1\"".to_string()),
+        );
+        for &cell in mark_done {
+            plan.mark_done(cell);
+        }
+        parts::save(&ranged_tmp, &plan).unwrap();
+
+        let expected = expected_sha.map(|sha| LfsOid {
+            sha,
+            size: Some(body.len() as u64),
+        });
+        let url = format!("{}/org/repo/resolve/main/{name}", hub.origin());
+        let (blob, hex, got_size) = download_to_blob(
+            &url,
+            dir.path(),
+            name,
+            expected.as_ref(),
+            None,
+            crate::http::ConnBudget::new(2).claim(),
+            &progress::group(),
+        )
+        .expect("wrong-length ranged partial must restart and succeed");
+
+        assert_eq!((hex, got_size), (hub.sha(name), body.len() as u64));
+        assert_eq!(fs::read(&blob).unwrap(), body);
+        assert!(!ranged_tmp.exists(), "ranged partial left behind");
+        assert!(!parts::plan_path(&ranged_tmp).exists(), "ranged plan left behind");
+        let served = hub.served_bodies(name);
+        assert!(!served.is_empty(), "expected a full re-download");
+        assert!(served.iter().all(|s| s.honoured), "{served:?}");
+        assert!(
+            served.iter().any(|s| matches!(s.range, Some((0, _)))),
+            "re-download did not fetch from byte 0: {served:?}"
+        );
+        let total_requested: u64 = served
+            .iter()
+            .map(|s| match s.range {
+                Some((a, Some(b))) => b - a + 1,
+                other => panic!("expected bounded range, got {other:?}"),
+            })
+            .sum();
+        assert!(
+            total_requested >= body.len() as u64,
+            "requested only {total_requested} of {} bytes: {served:?}",
+            body.len()
+        );
+    }
+}
+
+/// A ranged partial longer than its plan is discarded and re-downloaded rather than failing
+/// every rerun, both when hashed and when digestless with a strong ETag.
+#[test]
+fn a_ranged_partial_longer_than_its_plan_restarts() {
+    let size = (parts::chunk_bytes() * 3 + 500) as usize;
+    let partial = vec![0xEE; size + 100];
+    assert_ranged_partial_restarts(&partial, &[0]);
+    assert_ranged_partial_restarts(&partial, &[0, 1, 2, 3]);
+}
+
+/// A ranged partial shorter than its plan with every cell marked done is discarded and
+/// re-downloaded rather than failing every rerun, both when hashed and when digestless with a
+/// strong ETag.
+#[test]
+fn a_short_ranged_partial_with_all_cells_done_restarts() {
+    let size = (parts::chunk_bytes() * 3 + 500) as usize;
+    let partial = vec![0xEE; size - 100];
+    assert_ranged_partial_restarts(&partial, &[0, 1, 2, 3]);
+}

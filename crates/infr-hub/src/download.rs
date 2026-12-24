@@ -327,6 +327,26 @@ fn fetch_ranged(
                 pb.abandon_with_message(format!("⚠ {label} keeps changing upstream"));
                 return Err(Error::Other(format!("{label}: {why} (again) — giving up")));
             }
+            // The on-disk partial disagrees with its plan's size: keeping it would fail the same
+            // way on every rerun, and truncating it is unsafe for a digestless file. Discard it
+            // and try once from nothing.
+            Err(RangedError::WrongLength(why)) if !restarted => {
+                restarted = true;
+                parts::discard(ranged_tmp);
+                ranged::warn_restart(
+                    progress,
+                    &format!("{label}: {why}; the partial was discarded, downloading it again"),
+                );
+                if probe.total <= parts::chunk_bytes() {
+                    progress.remove(&pb);
+                    return Ok(None);
+                }
+            }
+            Err(RangedError::WrongLength(why)) => {
+                parts::discard(ranged_tmp);
+                pb.abandon_with_message(format!("⚠ {label} assembled at the wrong length"));
+                return Err(Error::Other(format!("{label}: {why}")));
+            }
             Err(RangedError::NoRanges(why)) => {
                 ranged::warn_restart(
                     progress,

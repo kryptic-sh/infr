@@ -149,7 +149,9 @@ macro_rules! named_spv {
 /// fused residual, with `per_wg` output rows per workgroup (`gemv.f16_rows`).
 ///
 /// Kept out of [`native_streamed_build_spv`], which answers "is there a native GEMV for this
-/// dtype": the adapter sends float weights to `float_linear`, and nothing there selects these yet.
+/// dtype": the adapter sends float weights to `float_linear` (and fused F16 `Linear+Add` to
+/// `fused_add_gemv`), which route `m == 1` with `in_f % 32 == 0` here via `linear_native_at` and
+/// `linear_add_native_at`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_f16_build_spv(per_wg: u32, res: bool) -> (&'static str, &'static [u32]) {
     match (per_wg, res) {
@@ -163,8 +165,9 @@ pub fn native_f16_build_spv(per_wg: u32, res: bool) -> (&'static str, &'static [
     }
 }
 
-/// The multi-row (`-DMROW`, `2 <= m <= 8`) twin of [`native_f16_build_spv`], and kept out of
-/// [`native_mrow_spv`] for the same reason.
+/// The multi-row (`-DMROW`, `2 <= m <= 8`) twin of [`native_f16_build_spv`], routed from
+/// `float_linear` via `linear_native_mrow_at` and kept out of [`native_mrow_spv`] for the same
+/// reason.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_mrow_f16_spv(per_wg: u32) -> (&'static str, &'static [u32]) {
     match per_wg {

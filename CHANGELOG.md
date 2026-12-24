@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Vulkan F16 decode and small multi-row GEMV (`m=1..=8`)** now route to the
+  coalesced `native_gemv_bf16.comp` F16 builds (`native_f16*`,
+  `native_mrow_f16*`, widths from `gemv.f16_rows`, default `1`) when
+  `in_f % 32 == 0` and the device can pin a subgroup width of 32 or 64, and
+  every `native_gemv_bf16.comp` pipeline (F16 and BF16 builds alike) now pins
+  ≥8-lane subgroups (`32` on native, `64` on wave64).
+
 ## [0.10.0] - 2026-12-24
 
 ### Breaking

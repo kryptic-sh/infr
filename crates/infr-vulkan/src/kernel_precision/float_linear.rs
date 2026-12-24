@@ -25,6 +25,7 @@ pub(super) const NO_KQ_FMA: &[(&str, &str)] = &[
     ("gemv.bf16_dot", "false"),
     ("gemv.subgroup_rotate", "false"),
     ("gemv.coopvec", "false"),
+    ("gemv.f16_rows", "1"),
 ];
 
 /// `gemm.coopmat_fresh_acc` on, with the pins every float case holds ([`NO_KQ_FMA`]) and
@@ -37,6 +38,7 @@ pub(super) const FRESH_ACC: &[(&str, &str)] = &[
     ("gemv.bf16_dot", "false"),
     ("gemv.subgroup_rotate", "false"),
     ("gemv.coopvec", "false"),
+    ("gemv.f16_rows", "1"),
     ("gemm.float_coopmat", "true"),
     (FRESH_ACC_KEY, "true"),
 ];
@@ -151,6 +153,7 @@ pub(super) fn cases(coopmat: bool) -> Vec<Case> {
             }
         }
     }
+    out.push(Case::new(DType::F16, 1, 500));
     out.push(Case::new(DType::F32, 1, 512).tuned(KQ_FMA));
     out.push(Case::new(DType::Bf16, 1, 512).tuned(KQ_FMA));
     // The fresh-accumulator twins of the coopmat GEMMs, on the shapes that reach one: a whole
@@ -189,12 +192,14 @@ fn plain_expected_stem(case: &Case, coopmat: bool) -> &'static str {
     match (case.dtype, case.m, case.k) {
         (DType::F32, 1, _) if kq => "native_gemv_f32_mo",
         (DType::F32, 1, _) => "native_gemv_f32_v4",
+        (DType::F16, 1, k) if k.is_multiple_of(32) => "native_f16",
         (DType::F16, 1, _) => "native_gemv_f16_anyk",
         (DType::Bf16, 1, _) if kq => "native_gemv_bf16_anyk",
         (DType::Bf16, 1, _) => "native_bf16",
         (DType::F32, 4, _) if coopmat => "native_gemv_f32_mrow4_v4",
         (DType::F32, ..) if coopmat => "native_gemv_f32_mrow8_v4",
         (DType::F32, ..) => "native_gemm_fma_f32",
+        (DType::F16, 4, k) if k.is_multiple_of(32) => "native_mrow_f16",
         (DType::F16, _, LONG_K) if coopmat => "native_gemm_warp_f16_sk",
         (DType::F16, ..) if coopmat => "native_gemm_f16",
         (DType::F16, ..) => "native_gemm_fma_f16",

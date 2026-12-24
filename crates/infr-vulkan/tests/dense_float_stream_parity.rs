@@ -72,6 +72,26 @@ impl Case {
     /// must build too.
     fn kernel(&self, be: &VulkanBackend) -> &'static str {
         let caps = be.capabilities();
+        let can_pin_sg =
+            (caps.subgroup_min > 0 && caps.subgroup_min <= 32 && 32 <= caps.subgroup_max)
+                || (caps.subgroup_min > 0 && caps.subgroup_min <= 64 && 64 <= caps.subgroup_max);
+        if self.dt == DType::F16 && self.in_f.is_multiple_of(32) && can_pin_sg {
+            let per_wg = param_str(be, "gemv.f16_rows");
+            if self.m == 1 {
+                return match per_wg.as_str() {
+                    "2" => "native_f16_rm2",
+                    "4" => "native_f16_rm4",
+                    _ => "native_f16",
+                };
+            }
+            if (2..=8).contains(&self.m) {
+                return match per_wg.as_str() {
+                    "2" => "native_mrow_f16_rm2",
+                    "4" => "native_mrow_f16_rm4",
+                    _ => "native_mrow_f16",
+                };
+            }
+        }
         // `float_linear`'s GEMM gate.
         let gemm = self.m > 1 && self.out_f.is_multiple_of(64) && self.in_f.is_multiple_of(32);
         // Off, an f16 Linear sees a device without coopmat. F32 has no coopmat GEMM to switch.
@@ -107,15 +127,21 @@ impl Case {
     }
 }
 
-/// The boolean tuning parameter `key` as `be` resolved it.
-fn flag(be: &VulkanBackend, key: &str) -> bool {
+/// The string value of tuning parameter `key` as `be` resolved it.
+fn param_str(be: &VulkanBackend, key: &str) -> String {
     let report = be.tuning_report();
-    let param = report
+    report
         .params
         .iter()
         .find(|p| p.key == key)
-        .unwrap_or_else(|| panic!("no {key} in the tuning report"));
-    param.value.parse().expect("a boolean parameter")
+        .unwrap_or_else(|| panic!("no {key} in the tuning report"))
+        .value
+        .clone()
+}
+
+/// The boolean tuning parameter `key` as `be` resolved it.
+fn flag(be: &VulkanBackend, key: &str) -> bool {
+    param_str(be, key).parse().expect("a boolean parameter")
 }
 
 /// Whether `kernel` is a coopmat GEMM, which rounds the activations to f16 for the matrix cores.

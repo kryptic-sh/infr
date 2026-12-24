@@ -330,6 +330,15 @@ fn fused_add_gemv(cx: FusedAddGemv<'_, '_>, pool: &mut ScratchPool) -> Result<()
         } else {
             rec.linear_add_native(dt, w, xb, rr, yf, m, in_f, out_f);
         }
+    } else if dt == infr_core::DType::F16 {
+        let w_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: fused F16 Linear+Add requires a u64 BDA device address");
+        if f16_fused_add_native_ok(be_.caps(), be_.tuning(), m, in_f, out_f, w_addr) {
+            rec.linear_add_native_at(dt, w_addr, xb, rr, yf, m, in_f, out_f);
+        } else {
+            rec.linear_add_at(w_addr, xb, rr, yf, m, in_f, out_f);
+        }
     } else {
         rec.linear_add(w, xb, rr, yf, m, in_f, out_f);
     }

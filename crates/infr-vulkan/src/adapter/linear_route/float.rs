@@ -13,6 +13,12 @@ use super::*;
 /// an element offset (`w_off`) on top of it; the GEMVs and `native_gemm_f16` take none.
 ///
 /// Routing, in order:
+///  • f16 decode (`m == 1`) and small multi-row (`2 <= m <= GEMV_MROW_ROWS`) when `in_f % 32 == 0`
+///    and the device can pin a subgroup width of 32 or 64 ([`f16_native_gemv_choice`]): the
+///    coalesced `native_gemv_bf16.comp` F16 builds (`linear_native_at` / `linear_native_mrow_at`,
+///    widths from `gemv.f16_rows`). Opt-in `gemv.coopvec` at `m == 1` still falls through to
+///    `linear_at`, and `m` in `2..=8` skips `linear_native_mrow_at` when `INFR_MROW=0` or the
+///    weight breaches the u32 BDA chunk cap.
 ///  • f16 prefill on a coopmat device with `gemm.float_coopmat` on (`m > 1`, `out_f % 64`,
 ///    `in_f % 32`): the narrow-grid split-K warptile where `split_k_plan` asks for it (the
 ///    DiffusionGemma SC soft-embedding, m=256, k=262144, n=2816: 58 ms/step on the BN=64
@@ -20,9 +26,9 @@ use super::*;
 ///    see native_decode.glsl FMT_F16), else the coopmat `matmul_proj`.
 ///  • any float prefill without coopmat, or with `gemm.float_coopmat` off: the non-coopmat fma
 ///    warptile (`nc_gemm_choice`).
-///  • everything else: the f32 GEMV (`native_gemv_f32` family) or the f16 GEMV
-///    (`native_gemv_f16_anyk`, or `native_gemv_f16_anyk_noext` on a device without
-///    `shaderFloat16`).
+///  • everything else: the f32 GEMV (`native_gemv_f32` family) or the f16 fallback GEMV
+///    (`native_gemv_f16_anyk` — and opt-in `native_f16_coopvec` — or `native_gemv_f16_anyk_noext`
+///    on a device without `shaderFloat16`).
 ///
 /// `w_off` (`Op::Linear::w_off`, a row-aligned slice): F32 shifts the base address (DeepSeek V4's
 /// grouped output projection, `w_off = g * o_lora_rank * in_f`, is the caller; the synthetic V4
@@ -68,6 +74,27 @@ pub(in crate::adapter) fn float_linear(
             "vulkan adapter: Linear w_off on a {dt:?} weight — the f16 Linear routes take no \
              weight offset (see `float_linear`)"
         )));
+    }
+    if is_f16
+        && let Some(route) = f16_native_gemv_choice(
+            be_.caps(),
+            &be_.cfg().kernels.vulkan,
+            be_.tuning(),
+            m,
+            in_f,
+            out_f,
+            w_addr,
+        )
+    {
+        match route {
+            F16NativeGemv::OneRow => {
+                rec.linear_native_at(dt, w_addr, 0, xb, y, m, in_f, out_f);
+            }
+            F16NativeGemv::MultiRow => {
+                rec.linear_native_mrow_at(dt, w_addr, 0, xb, y, m, in_f, out_f);
+            }
+        }
+        return Ok(());
     }
     let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
     // Only f16 has a coopmat GEMM (`native_gemm_f16` stages the weight as f16 for the matrix
@@ -169,4 +196,75 @@ pub(in crate::adapter) fn float_linear(
         rec.linear_f16_noext_at(w_addr, xb, y, m, in_f, out_f);
         Ok(())
     }
+}
+
+/// Whether `caps` can pin a subgroup width of 32 (native) or 64 (wave64), which
+/// `native_gemv_bf16.comp` requires so its `MAX_SG = 8` shared-memory reduction (64 threads /
+/// min 8-wide subgroup) cannot overrun on a device that would otherwise pick 4 lanes.
+pub(in crate::adapter) fn f16_native_gemv_sg_ok(caps: &infr_core::backend::Capabilities) -> bool {
+    let can_pin =
+        |w: u32| caps.subgroup_min > 0 && caps.subgroup_min <= w && w <= caps.subgroup_max;
+    can_pin(32) || can_pin(64)
+}
+
+/// Which `native_gemv_bf16.comp` F16 route (`linear_native_at` or `linear_native_mrow_at`) takes a
+/// plain F16 `Op::Linear`, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::adapter) enum F16NativeGemv {
+    /// `m == 1`: `Recorder::linear_native_at` (`native_f16*`, chunked when breaching).
+    OneRow,
+    /// `2 <= m <= GEMV_MROW_ROWS`: `Recorder::linear_native_mrow_at` (`native_mrow_f16*`).
+    MultiRow,
+}
+
+/// Decide whether a plain F16 `Op::Linear` (with `w_off == 0`) takes the `native_gemv_bf16.comp`
+/// F16 route, or falls through to the tiled GEMM / fallback `native_gemv_f16_anyk*` kernels.
+///
+/// Keeps the fallback whenever `in_f` is not a multiple of 32 (which `Recorder::native_k_fits`
+/// refuses), the device cannot pin a subgroup width of 32 or 64 ([`f16_native_gemv_sg_ok`]),
+/// `m == 1` and opt-in `gemv.coopvec` applies (`f16_coopvec_gemv_ok`), `m` is in
+/// `2..=GEMV_MROW_ROWS` with `vk.mrow` off or a breaching weight (`linear_native_mrow_at` does not
+/// chunk), or `m > GEMV_MROW_ROWS` (prefill).
+pub(in crate::adapter) fn f16_native_gemv_choice(
+    caps: &infr_core::backend::Capabilities,
+    vk: &infr_core::config::VulkanCfg,
+    tuning: &crate::tuning::Tuning,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_addr: u64,
+) -> Option<F16NativeGemv> {
+    if !in_f.is_multiple_of(32) || !f16_native_gemv_sg_ok(caps) {
+        return None;
+    }
+    if m == 1 {
+        if crate::kernels::f16_coopvec_gemv_ok(caps, tuning, m, in_f, out_f, w_addr) {
+            return None;
+        }
+        return Some(F16NativeGemv::OneRow);
+    }
+    if (2..=crate::recorder::GEMV_MROW_ROWS).contains(&m)
+        && vk.mrow
+        && !crate::recorder::bda_weight_breaches(infr_core::DType::F16, in_f, out_f, vk)
+    {
+        return Some(F16NativeGemv::MultiRow);
+    }
+    None
+}
+
+/// Whether a fused `Linear+Add` with an F16 weight takes `Recorder::linear_add_native_at`
+/// (`native_f16*_res`) instead of `Recorder::linear_add_at` (`native_gemv_f16_anyk_res` or opt-in
+/// `native_f16_coopvec_res`).
+pub(in crate::adapter) fn f16_fused_add_native_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_addr: u64,
+) -> bool {
+    m == 1
+        && in_f.is_multiple_of(32)
+        && f16_native_gemv_sg_ok(caps)
+        && !crate::kernels::f16_coopvec_gemv_ok(caps, tuning, m, in_f, out_f, w_addr)
 }

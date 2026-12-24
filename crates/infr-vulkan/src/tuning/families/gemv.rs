@@ -188,8 +188,8 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Choice(&["1", "2", "4"]),
         axis: Axis::None,
         doc: "output rows per workgroup of the F16 builds of the BF16 decode/mrow GEMV \
-              (native_f16{,_rm2,_rm4}{,_res}, native_mrow_f16*). Model runs do not select \
-              these builds yet, so this changes nothing there",
+              (native_f16{,_rm2,_rm4}{,_res}, native_mrow_f16*) for F16 Linears at m=1..=8 \
+              with in_f % 32 == 0",
         rule: "1",
         default: |_, _| Value::Text("1".to_string()),
         get: |t, _| Value::Text(t.gemv_f16_rows.to_string()),

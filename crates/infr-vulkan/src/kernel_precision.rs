@@ -494,8 +494,8 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
         (
             "lane tree 64x1",
             "native_gemv_f16_anyk",
-            Case::new(DType::F16, 1, 512),
-            ORDER_KS,
+            Case::new(DType::F16, 1, 500),
+            &[500],
         ),
         (
             "lane tree 64x4",
@@ -674,7 +674,7 @@ const MIN_ORDER_DISAGREEMENT_PERCENT: usize = 80;
 #[ignore = "requires a Vulkan GPU"]
 fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
     let Some(measured) = order_disagreements(
-        Case::new(DType::F16, 1, 512),
+        Case::new(DType::F16, 1, 500),
         "native_gemv_f16_anyk",
         &|_| Order::Sequential,
     ) else {
@@ -763,7 +763,7 @@ fn a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit() {
 /// as many. Independent of any driver.
 #[test]
 fn the_sequential_and_lane_tree_sums_of_the_exact_inputs_disagree_on_most_outputs() {
-    let (m, k) = (1, 512);
+    let (m, k) = (1, 500);
     let inp = exact_inputs(DType::F16, m, k);
     let tree = Order::LaneTree {
         lanes: 64,
@@ -854,7 +854,7 @@ fn the_table_and_the_harness_name_the_same_cases() {
             let stem = expected_stem(&case, coopmat);
             let family = family_of(stem).unwrap_or_else(|why| panic!("{}: {why}", case.label()));
             assert!(
-                CASE_IDS.contains(&family),
+                CASE_IDS.contains(&family) || f16_gemv::CASE_IDS.contains(&family),
                 "{}: `{stem}` names the case `{family}`, which this harness does not run",
                 case.label()
             );

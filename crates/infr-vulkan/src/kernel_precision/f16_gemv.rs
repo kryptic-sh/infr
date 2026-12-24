@@ -1,6 +1,6 @@
-//! The F16 builds of `native_gemv_bf16.comp` (`native_f16*`, `native_mrow_f16*`). No model run
-//! selects them yet, so no graph op reaches them: each case drives the recorder directly
-//! ([`super::direct`]), at every width of `gemv.f16_rows`.
+//! The F16 builds of `native_gemv_bf16.comp` (`native_f16*`, `native_mrow_f16*`). Each case drives
+//! the recorder directly ([`super::direct`]), at every width of `gemv.f16_rows`, covering shapes
+//! and weight offsets beyond what a single graph `Op::Linear` tests.
 //!
 //! **The reference and the bound** are the float GEMV's: the exact sum of the f32 activations
 //! times the f16 weights (plus the residual on the `_res` builds), [`bound::score`]'s `2·γ(k)`,

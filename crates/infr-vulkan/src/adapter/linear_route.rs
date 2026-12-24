@@ -74,7 +74,7 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
     }
 }
 
-pub(super) use float::float_linear;
+pub(super) use float::{f16_fused_add_native_ok, float_linear};
 pub(super) use q8::{Q8_TAGS_DECODE, Q8Act, quant_q8_pooled};
 pub(super) use quantized::{QuantWeight, quant_linear};
 pub(super) use recurrent::{DeltaNetRoute, deltanet_route};
@@ -83,6 +83,8 @@ pub(super) use recurrent::{DeltaNetRoute, deltanet_route};
 pub(super) use f32_prefill::{
     kq_f32_prefill, moe_prefill_runs_int8, mrow_tier_of, prefill_is_f32_only,
 };
+#[cfg(test)]
+pub(super) use float::{F16NativeGemv, f16_native_gemv_choice, f16_native_gemv_sg_ok};
 #[cfg(test)]
 pub(super) use kq_fma::{KqFmaFill, kq_fma_plan, kq_fma_split_plan};
 #[cfg(test)]

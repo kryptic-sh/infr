@@ -11,6 +11,17 @@ enum NativeGemv {
     MultiRow,
 }
 
+/// One build chosen by [`Recorder::native_gemv_build`]: its cache name, SPIR-V, declared
+/// precision, output rows per workgroup, and subgroup pin (`0` for unpinned shared-tree builds,
+/// `32` for `native_gemv_bf16.comp` builds).
+struct NativeGemvBuild {
+    name: &'static str,
+    spv: &'static [u32],
+    math: Precision,
+    per_wg: u32,
+    sg: u32,
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// Native-block dequant GEMV `y = x·Wᵀ`. Raw GGUF block bytes in `w` (padded to u32); format
@@ -146,8 +157,8 @@ impl<'a> Recorder<'a> {
             return;
         }
         self.label_gemv("gemv_streamed", rows, in_f, out_f);
-        let (name, spv, math, per_wg) = self.native_gemv_build(dtype, NativeGemv::Plain);
-        let k = self.be.kernel(name, spv, 3, 24);
+        let b = self.native_gemv_build(dtype, NativeGemv::Plain);
+        let k = self.be.kernel_sg(b.name, b.spv, 3, 24, b.sg);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -161,7 +172,7 @@ impl<'a> Recorder<'a> {
         // lm_head/embed); the always-on check is `false` for every current model, taking the
         // literal single dispatch below unchanged.
         if bda_gemv_needs_chunk(dtype, in_f, out_f, w_base, self.chunk_caps()) {
-            self.math(math);
+            self.math(b.math);
             self.dispatch_gemv_chunked(
                 k,
                 dtype,
@@ -174,7 +185,7 @@ impl<'a> Recorder<'a> {
                 in_f,
                 out_f,
                 push,
-                |n| n.div_ceil(per_wg),
+                |n| n.div_ceil(b.per_wg),
             );
             return;
         }
@@ -187,24 +198,24 @@ impl<'a> Recorder<'a> {
         }
         // Binding 0 = `x` (small filler, unread by the STREAMED shader); 1 = x; 2 = y (the sole
         // write, kept LAST so `dispatch_wide`'s tail-n_out split marks it the write).
-        self.math(math);
+        self.math(b.math);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
             1,
             &push,
-            rows as u32 * (out_f as u32).div_ceil(per_wg),
+            rows as u32 * (out_f as u32).div_ceil(b.per_wg),
         );
     }
 
     /// The plain native GEMV build of `dtype` of the given `kind`: its kernel name and SPIR-V,
-    /// the precision its dispatch declares, and the output rows one of its workgroups owns (more
-    /// than one only for an F16 build, `gemv.f16_rows`). Panics on a dtype without a build.
-    fn native_gemv_build(
-        &self,
-        dtype: infr_core::DType,
-        kind: NativeGemv,
-    ) -> (&'static str, &'static [u32], Precision, u32) {
+    /// the precision its dispatch declares, the output rows one of its workgroups owns (more than
+    /// one only for an F16 build, `gemv.f16_rows`), and the subgroup width to pin (`32` for every
+    /// `native_gemv_bf16.comp` build, F16 and BF16 alike, because it sizes `part` by `MAX_SG = 8`
+    /// for subgroups of at least 8 lanes and a driver offering 4..32 that picked 4 would overrun
+    /// shared memory; `32` always works on native devices and `subgroup_pin` maps it to `64` on
+    /// wave64). Panics on a dtype without a build.
+    fn native_gemv_build(&self, dtype: infr_core::DType, kind: NativeGemv) -> NativeGemvBuild {
         let mrow = kind == NativeGemv::MultiRow;
         let res = kind == NativeGemv::Residual;
         if dtype == infr_core::DType::F16 {
@@ -214,7 +225,13 @@ impl<'a> Recorder<'a> {
             } else {
                 crate::kernels::native_f16_build_spv(per_wg, res)
             };
-            return (name, spv, om::F32_LINEAR, per_wg);
+            return NativeGemvBuild {
+                name,
+                spv,
+                math: om::F32_LINEAR,
+                per_wg,
+                sg: 32,
+            };
         }
         if dtype == infr_core::DType::Bf16 {
             let v = crate::kernels::bf16_gemv_variant(self.be.caps(), self.tuning());
@@ -228,14 +245,26 @@ impl<'a> Recorder<'a> {
             } else {
                 om::F32_LINEAR
             };
-            return (name, spv, math, 1);
+            return NativeGemvBuild {
+                name,
+                spv,
+                math,
+                per_wg: 1,
+                sg: 32,
+            };
         }
         let (name, spv) = if mrow {
             crate::kernels::native_mrow_spv(dtype).expect("native mrow streamed spv")
         } else {
             crate::kernels::native_streamed_build_spv(dtype, res).expect("native streamed GEMV spv")
         };
-        (name, spv, om::F32_LINEAR, 1)
+        NativeGemvBuild {
+            name,
+            spv,
+            math: om::F32_LINEAR,
+            per_wg: 1,
+            sg: 0,
+        }
     }
 
     /// Multi-row native GEMV (`2 <= rows <= GEMV_MROW_ROWS`): the GEMV's out_f-wide
@@ -294,8 +323,8 @@ impl<'a> Recorder<'a> {
         self.label_gemv("mrow_streamed", rows, in_f, out_f);
         self.be
             .note_linear_tier(crate::LinearTierEvent::MrowDequant);
-        let (name, spv, math, per_wg) = self.native_gemv_build(dtype, NativeGemv::MultiRow);
-        let k = self.be.kernel(name, spv, 3, 24);
+        let b = self.native_gemv_build(dtype, NativeGemv::MultiRow);
+        let k = self.be.kernel_sg(b.name, b.spv, 3, 24, b.sg);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -303,13 +332,13 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
-        self.math(math);
+        self.math(b.math);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
             1,
             &push,
-            (out_f as u32).div_ceil(per_wg),
+            (out_f as u32).div_ceil(b.per_wg),
         );
     }
 
@@ -595,10 +624,10 @@ impl<'a> Recorder<'a> {
                 return;
             }
         }
-        let (name, spv, math, per_wg) = self.native_gemv_build(dtype, NativeGemv::Residual);
-        let k = self.be.kernel(name, spv, 4, 24);
-        self.math(math);
-        let groups = rows as u32 * (out_f as u32).div_ceil(per_wg);
+        let b = self.native_gemv_build(dtype, NativeGemv::Residual);
+        let k = self.be.kernel_sg(b.name, b.spv, 4, 24, b.sg);
+        self.math(b.math);
+        let groups = rows as u32 * (out_f as u32).div_ceil(b.per_wg);
         self.dispatch_wide(k, &bufs, 1, &push, groups);
     }
 

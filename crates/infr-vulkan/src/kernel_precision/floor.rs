@@ -39,8 +39,9 @@ impl CoopmatUnit {
 /// `splits` is the split-K count the device takes for the case (`split_k_splits` for
 /// `native_gemm_warp_f16_sk`, or [`KqFmaCase::splits`] for `native_gemm_kq_fma_*`), read only by
 /// the split-K tiles. A stem with no entry panics, so a case for a new kernel cannot run with a
-/// guessed class. The F16 builds of `native_gemv_bf16.comp` are not listed: their order depends
-/// on the case's weight offset and row length as well as the stem, so [`f16_gemv`] picks it.
+/// guessed class. `native_f16` and `native_mrow_f16` take `Order::Dot8` here for `float_linear`'s
+/// zero-offset, single-chunk (`k = 512` at `m = 4`) cases; [`f16_gemv`] picks its own order per
+/// `w_off`, `in_f`, `_rm*`, and `_res` case.
 pub(super) fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     let lane_tree = |lanes, vec, split2| Order::LaneTree { lanes, vec, split2 };
     // A fresh-accumulator twin is its plain tile with each k-tile accumulated from zero
@@ -66,7 +67,11 @@ pub(super) fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
         }
         // 2^6 threads per output for rows of 512 and more (`gemv_f32.mo_tpo_log2`).
         "native_gemv_f32_mo" => lane_tree(64, 4, true),
-        "native_gemv_bf16_anyk" | "native_bf16" | "native_mrow_bf16" => Order::Dot8,
+        "native_gemv_bf16_anyk"
+        | "native_bf16"
+        | "native_mrow_bf16"
+        | "native_f16"
+        | "native_mrow_f16" => Order::Dot8,
         other => panic!("no reduction order for `{other}`: read its shader and add it"),
     }
 }

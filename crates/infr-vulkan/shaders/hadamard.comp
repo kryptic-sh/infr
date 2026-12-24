@@ -18,8 +18,16 @@
 #ifndef HAD_S
 #error "HAD_S (the max elements one workgroup transforms) must be defined"
 #endif
-#define HAD_THREADS (HAD_S / 2 < 256 ? HAD_S / 2 : 256)
-#define HAD_TILE (HAD_S < 1024 ? HAD_S : 1024)
+#if HAD_S / 2 < 256
+#define HAD_THREADS (HAD_S / 2)
+#else
+#define HAD_THREADS 256
+#endif
+#if HAD_S < 1024
+#define HAD_TILE HAD_S
+#else
+#define HAD_TILE 1024
+#endif
 #ifdef HAD_ONE_BLOCK
 #if HAD_S % HAD_TILE != 0 || HAD_TILE % HAD_THREADS != 0
 #error "HAD_S must be a multiple of HAD_TILE and HAD_TILE a multiple of HAD_THREADS"

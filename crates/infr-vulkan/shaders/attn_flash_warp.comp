@@ -387,15 +387,25 @@ void main() {
 #endif
     }
 
-    uint sl = split * pc.q_len;
-    for (uint i = li; i < BM * HD; i += gl_WorkGroupSize.x) {
-        uint r = i / HD;
-        uint d = i % HD;
-        po[(sl + (qr0 + r)) * pc.nh * HD + h * HD + d] = Os[i];
-    }
-    if (li < BM) {
-        uint idx = (sl + (qr0 + li)) * pc.nh + h;
-        pm[idx] = mrow[li];
-        pl[idx] = lrow[li];
+    if (pc.n_splits == 1u) {
+        // Single split: normalize directly into `po` (bound to the final output) and skip pm/pl.
+        for (uint i = li; i < BM * HD; i += gl_WorkGroupSize.x) {
+            uint r = i / HD;
+            uint d = i % HD;
+            float l = lrow[r];
+            po[(qr0 + r) * nhhd + h * HD + d] = (l > 0.0) ? Os[i] / l : 0.0;
+        }
+    } else {
+        uint sl = split * pc.q_len;
+        for (uint i = li; i < BM * HD; i += gl_WorkGroupSize.x) {
+            uint r = i / HD;
+            uint d = i % HD;
+            po[(sl + (qr0 + r)) * nhhd + h * HD + d] = Os[i];
+        }
+        if (li < BM) {
+            uint idx = (sl + (qr0 + li)) * pc.nh + h;
+            pm[idx] = mrow[li];
+            pl[idx] = lrow[li];
+        }
     }
 }

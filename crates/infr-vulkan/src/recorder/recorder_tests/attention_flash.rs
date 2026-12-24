@@ -1182,7 +1182,12 @@ fn attn_flash_sg_vs_warp_bitwise(name: &str, fresh_acc: bool) {
         // Pin `row_own = true` alongside `sg_rows = true` to confirm `sg_rows` takes
         // precedence over `row_own`.
         let sg_be = with(&[("attn_flash.row_own", "true")], true);
-        let (got, parts) = run(&sg_be, true);
+        let n_splits = sg_be
+            .tuning()
+            .flash
+            .count(((mpad / 64) * nh) as u32, kv_len as u32) as usize;
+        // Single-split dispatches write normalized output directly to `attn` and skip pm/pl.
+        let (got, parts) = run(&sg_be, n_splits > 1);
         assert!(
             sg_be.built_kernel_names().contains(&if fresh_acc {
                 "attn_flash_sg_fa"
@@ -1198,41 +1203,41 @@ fn attn_flash_sg_vs_warp_bitwise(name: &str, fresh_acc: bool) {
                 .any(|x| x.is_finite() && *x != 0.0),
             "{name}: degenerate output at q={q_len} kv={kv_len}"
         );
-        let n_splits = sg_be
-            .tuning()
-            .flash
-            .count(((mpad / 64) * nh) as u32, kv_len as u32) as usize;
-        let (po, pm, pl) = parts.unwrap();
         let mut deads = 0;
-        for row in 0..mpad {
-            for h in 0..nh {
-                let mut real = false;
-                for s in 0..n_splits {
-                    let i = (s * mpad + row) * nh + h;
-                    let o = &po[i * hd..(i + 1) * hd];
-                    assert!(
-                        pm[i].is_finite() && pm[i] >= -1e30 && pl[i].is_finite() && pl[i] >= 0.0,
-                        "{name}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
-                         max {} sum {}",
-                        pm[i],
-                        pl[i]
-                    );
-                    assert!(
-                        o.iter().all(|x| x.is_finite()),
-                        "{name}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
-                         non-finite partial O"
-                    );
-                    if pm[i] == -1e30 {
-                        deads += 1;
-                    } else {
-                        real = true;
+        if let Some((po, pm, pl)) = parts {
+            for row in 0..mpad {
+                for h in 0..nh {
+                    let mut real = false;
+                    for s in 0..n_splits {
+                        let i = (s * mpad + row) * nh + h;
+                        let o = &po[i * hd..(i + 1) * hd];
+                        assert!(
+                            pm[i].is_finite()
+                                && pm[i] >= -1e30
+                                && pl[i].is_finite()
+                                && pl[i] >= 0.0,
+                            "{name}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
+                             max {} sum {}",
+                            pm[i],
+                            pl[i]
+                        );
+                        assert!(
+                            o.iter().all(|x| x.is_finite()),
+                            "{name}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
+                             non-finite partial O"
+                        );
+                        if pm[i] == -1e30 {
+                            deads += 1;
+                        } else {
+                            real = true;
+                        }
                     }
+                    assert!(
+                        real,
+                        "{name}: q={q_len} kv={kv_len} row {row} head {h} has no split with a \
+                         real max, so the combine would weigh a dead partial"
+                    );
                 }
-                assert!(
-                    real,
-                    "{name}: q={q_len} kv={kv_len} row {row} head {h} has no split with a \
-                     real max, so the combine would weigh a dead partial"
-                );
             }
         }
         assert_eq!(
@@ -2745,4 +2750,159 @@ fn run_attn_flash_reg(
         .fold(0f32, infr_testkit::nan_max);
     println!("attn_flash_reg q_len={q_len} kv_len={kv_len} nh={nh} max_err={err:e}");
     assert!(err < 5e-3, "attn_flash_reg mismatch: {err}");
+}
+
+/// Single-split flash prefills (`n_splits == 1`) normalize directly into `attn` and skip
+/// `attn_flash_combine` across `warp`, `own`, `sg`, `stage` (`attn_flash_partial`), and `reg`,
+/// while `n_splits > 1` still dispatches `attn_flash_combine`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn single_split_flash_skips_combine_and_matches_cpu() {
+    const NAME: &str = "single_split_flash_skips_combine_and_matches_cpu";
+    let probe = be_with(|_| {});
+    if !crate::test_has_f16_coopmat(&probe, NAME) {
+        return;
+    }
+    let (q_len, kv_len, nh, nkv, hd) = (128usize, 256usize, 4usize, 2usize, 128usize);
+    let pos_offset = kv_len - q_len;
+    let mpad = q_len.div_ceil(64) * 64;
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+    let q = r16(&synth(q_len * nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
+    let want = attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, 0, 0.0);
+
+    let mut qp = q.clone();
+    qp.resize(mpad * nh * hd, 0.0);
+    let mut kp = k.clone();
+    kp.resize((kv_len + 128) * nkv * hd, 0.0);
+    let mut vp = v.clone();
+    vp.resize((kv_len + 128) * nkv * hd, 0.0);
+
+    let cases: &[(&str, FlashStage, &[(&str, &str)])] = &[
+        (
+            "warp",
+            FlashStage::Off,
+            &[
+                ("attn_flash.warp", "true"),
+                ("attn_flash.row_own", "false"),
+                ("attn_flash.sg_rows", "false"),
+                ("attn_flash.gqa_fold", "false"),
+                ("attn_flash.coopmat2", "false"),
+            ],
+        ),
+        (
+            "own",
+            FlashStage::Off,
+            &[
+                ("attn_flash.warp", "true"),
+                ("attn_flash.row_own", "true"),
+                ("attn_flash.sg_rows", "false"),
+                ("attn_flash.gqa_fold", "false"),
+                ("attn_flash.coopmat2", "false"),
+            ],
+        ),
+        (
+            "sg",
+            FlashStage::Off,
+            &[
+                ("attn_flash.warp", "true"),
+                ("attn_flash.row_own", "false"),
+                ("attn_flash.sg_rows", "true"),
+                ("attn_flash.gqa_fold", "false"),
+                ("attn_flash.coopmat2", "false"),
+            ],
+        ),
+        (
+            "stage",
+            FlashStage::Stage,
+            &[
+                ("attn_flash.warp", "false"),
+                ("attn_flash.row_own", "false"),
+                ("attn_flash.sg_rows", "false"),
+                ("attn_flash.gqa_fold", "false"),
+                ("attn_flash.coopmat2", "false"),
+            ],
+        ),
+    ];
+
+    for &(label, stage, pins) in cases {
+        if matches!(stage, FlashStage::Stage)
+            && probe.max_shared_memory_bytes() < flash_tile_shared_bytes(32, true)
+        {
+            continue;
+        }
+        for &(splits, expect_combine) in &[("1", false), ("2", true)] {
+            let be = be_with(|t| {
+                t.tune.pin("attn_flash.splits", splits);
+                for &(key, val) in pins {
+                    t.tune.pin(key, val);
+                }
+            });
+            let (bq, bk, bv) = (upf16(&be, &qp), upf16(&be, &kp), upf16(&be, &vp));
+            let (bytes, grids) = crate::recorder::capture_test_grids(|| {
+                run_flash_bytes(
+                    &be,
+                    bq.as_ref(),
+                    bk.as_ref(),
+                    bv.as_ref(),
+                    q_len,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    pos_offset,
+                    stage,
+                    None,
+                )
+            });
+            let has_combine = grids.iter().any(|(name, _)| *name == "attn_flash_combine");
+            assert_eq!(
+                has_combine, expect_combine,
+                "{NAME}: {label} splits={splits} dispatched {grids:?}"
+            );
+            if !expect_combine {
+                assert_eq!(
+                    grids.len(),
+                    1,
+                    "{NAME}: {label} splits=1 expected single dispatch, got {grids:?}"
+                );
+            }
+            let got: &[f32] = bytemuck::cast_slice(&bytes);
+            let err = got[..q_len * nh * hd]
+                .iter()
+                .zip(&want)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, infr_testkit::nan_max);
+            assert!(
+                err < 5e-3,
+                "{NAME}: {label} splits={splits} max_err={err:e}"
+            );
+        }
+    }
+
+    for &(splits, expect_combine) in &[("1", false), ("2", true)] {
+        let be = be_with(|t| {
+            t.tune.pin("attn_flash.splits", splits);
+        });
+        let ((), grids) = crate::recorder::capture_test_grids(|| {
+            run_attn_flash_reg(&be, q_len, kv_len, nh, nkv, hd);
+        });
+        let has_combine = grids.iter().any(|(name, _)| *name == "attn_flash_combine");
+        assert_eq!(
+            has_combine, expect_combine,
+            "{NAME}: reg splits={splits} dispatched {grids:?}"
+        );
+        if !expect_combine {
+            assert_eq!(
+                grids.len(),
+                1,
+                "{NAME}: reg splits=1 expected single dispatch, got {grids:?}"
+            );
+        }
+    }
 }

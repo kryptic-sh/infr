@@ -44,9 +44,58 @@ fn hyper_check_hc(hc: u32, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the op immediately following `Op::RmsNorm` at `op_idx` is a live, non-fused decode
+/// `Op::Linear` that reads `dst` via the `Q8_TAGS_DECODE` (`"mmv"`) memo path.
+fn next_linear_uses_decode_q8(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    op_idx: usize,
+    dst: TensorId,
+    dim: usize,
+) -> bool {
+    let next_idx = op_idx + 1;
+    if fused_add.contains_key(&next_idx) {
+        return false;
+    }
+    let Some(Op::Linear {
+        x,
+        weight,
+        m,
+        in_f,
+        out_f,
+        w_off,
+        ..
+    }) = graph.ops.get(next_idx)
+    else {
+        return false;
+    };
+    if *x != dst || *m != 1 || *in_f as usize != dim {
+        return false;
+    }
+    let dt = graph.desc(*weight).dtype;
+    decode_linear_uses_q8_memo(
+        be_,
+        graph,
+        dt,
+        *in_f as usize,
+        *out_f as usize,
+        *w_off as usize,
+    )
+}
+
 pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { rec, .. } = cx;
+    let LowerCtx {
+        be_,
+        graph,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
     let Op::RmsNorm {
         x,
         weight,
@@ -58,14 +107,40 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     else {
         unreachable!("`lower_op` sends only `Op::RmsNorm` here");
     };
-    rec.rmsnorm(
-        r(*x)?,
-        r(*weight)?,
-        r(*dst)?,
-        *rows as usize,
-        *dim as usize,
-        *eps,
-    );
+    let (rows_n, dim_n) = (*rows as usize, *dim as usize);
+    let single_pass_wg = dim_n <= 256
+        || (be_.tuning().rmsnorm_wide
+            && be_.kernel_limits().admits(
+                crate::kernels::rmsnorm_wide_q8_spv(),
+                crate::spec::Shape::Pinned(32),
+                be_.shared.wave64,
+            ));
+    let fuse_q8 = rows_n == 1
+        && dim_n > 0
+        && dim_n.is_multiple_of(32)
+        && be_.tuning().rmsnorm_fuse_q8
+        && dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim
+        && single_pass_wg
+        && graph.desc(*x).dtype == infr_core::DType::F32
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+        && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, dim_n);
+    if fuse_q8 {
+        let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, dim_n, Q8_TAGS_DECODE)?;
+        rec.rmsnorm_q8(
+            r(*x)?,
+            r(*weight)?,
+            r(*dst)?,
+            pool[&qa].as_ref(),
+            pool[&dact].as_ref(),
+            pool[&sact].as_ref(),
+            rows_n,
+            dim_n,
+            *eps,
+        );
+        *mmv_memo = Some((*dst, 1, dim_n, "mmv"));
+        return Ok(());
+    }
+    rec.rmsnorm(r(*x)?, r(*weight)?, r(*dst)?, rows_n, dim_n, *eps);
     Ok(())
 }
 

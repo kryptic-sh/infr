@@ -29,6 +29,32 @@ pub(super) const PARAMS: &[Param] = &[
         set: |t, _, v| t.rmsnorm_wide_min_dim = v.usize(),
     },
     Param {
+        family: "rmsnorm",
+        name: "fuse_q8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "fuse quant_q8 into decode RMSNorm (one row) when the next op consumes its int8 \
+              decode activations",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.rmsnorm_fuse_q8),
+        set: |t, _, v| t.rmsnorm_fuse_q8 = v.flag(),
+    },
+    Param {
+        family: "rmsnorm",
+        name: "fuse_q8_max_dim",
+        kind: Kind::Variant,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "largest row width that fuses quant_q8 into decode RMSNorm; past 1024 a single \
+              workgroup loops exact_div serially and loses to parallel quant_q8",
+        rule: "1024",
+        default: |_, _| Value::Uint(1024),
+        get: |t, _| Value::Uint(t.rmsnorm_fuse_q8_max_dim as u64),
+        set: |t, _, v| t.rmsnorm_fuse_q8_max_dim = v.usize(),
+    },
+    Param {
         family: "quant_q8",
         name: "blocks_per_wg",
         kind: Kind::Fixed,

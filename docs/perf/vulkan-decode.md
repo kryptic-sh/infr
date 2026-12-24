@@ -932,3 +932,51 @@ and 32k cells were not run (context).
 | Vulkan1 (MX550) | Qwen3.5-0.8B | pp512 d0    | 1632.57  | 1631.03 | +0.1%       | 0.0%        | 0.2%       |
 
 Decode differs by -1.3% to +1.4%; prefill by -0.2% to +0.1%.
+
+## Fused decode RMSNorm + Q8 quantize (2026-12-24)
+
+`rmsnorm_q8` (256 threads) and `rmsnorm_wide_q8` (1024 threads) fuse `quant_q8`
+into decode `Op::RmsNorm` (`m == 1`, `dim % 32 == 0`) when the immediately
+following live, non-fused `Op::Linear` consumes `Q8_TAGS_DECODE` (`"mmv"`).
+Both builds still write `y` (f32) alongside `(qa, dact, sact)` using the exact
+`quant_q8` math (`exact_div`, `roundEven`, `subgroupMax`, `subgroupAdd`),
+verified bit-for-bit on `Vulkan0` (RX 7900 XTX) and `Vulkan1` (Raphael iGPU)
+across `dim = 1024, 2048, 4096` (`rmsnorm_q8_parity`) and along full model runs
+(`gpu_op_tap`, 0.000e0 emulation RMS on all 3596 int8 Linears).
+
+Measured on `main` at `1fd82603` plus this change, release build, RADV
+(RX 7900 XTX `Vulkan0` and Raphael iGPU `Vulkan1`), under `gatr perf`, ABBA
+(`false` / `true` / `true` / `false`), unsloth `Q4_K_M` models, default
+llama-bench workload (`infr bench MODEL --dev VulkanN -p 0 -n N -d D -r R
+--json`).
+
+Dispatch and barrier counts (`INFR_PROF_OPS=1 INFR_SEAM_REPLAY=0` and
+`INFR_PROF_STAGES=1` on replay, `Vulkan0`, `-p 0 -n 16 -r 1`):
+
+- **Qwen3-0.6B (`dim = 1024`):** 482 to 425 dispatches/token (−57), 371 to 314
+  barriers/token (−57), `quant_q8` 112 to 56/token.
+- **Qwen3-8B (`dim = 4096`, with `fuse_q8_max_dim = 4096`):** 618 to 545
+  dispatches/token (−73), `quant_q8` 144 to 72/token.
+
+ABBA throughput (means of the two arms in t/s):
+
+| Device        | Model      | Shape       | Config                                 | Off t/s | On t/s | Change |
+| ------------- | ---------- | ----------- | -------------------------------------- | ------: | -----: | -----: |
+| Vulkan0 (XTX) | Qwen3-0.6B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 1 iter)    |  677.66 | 691.68 |  +2.1% |
+| Vulkan0 (XTX) | Qwen3-0.6B | tg64 d16384 | `rmsnorm_wide_q8` (1024 th, 1 iter)    |  282.47 | 283.40 |  +0.3% |
+| Vulkan1 (iGP) | Qwen3-0.6B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 1 iter)    |   85.10 |  85.08 |  +0.0% |
+| Vulkan0 (XTX) | Qwen3-0.6B | tg128 d0    | `rmsnorm_q8` (256 th, 4 iters)         |  675.19 | 633.34 |  −6.2% |
+| Vulkan0 (XTX) | Qwen3-1.7B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 2 iters)   |  435.07 | 418.36 |  −3.8% |
+| Vulkan0 (XTX) | Qwen3-8B   | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 4 iters)   |  145.84 | 139.92 |  −4.1% |
+
+**Why `rmsnorm.fuse_q8_max_dim` defaults to `1024`:** `rmsnorm` runs as a single
+workgroup (one WGP). Each pass-2 iteration runs two software `exact_div` calls
+per subgroup (~1.2 µs of serial ALU latency). At `dim <= 1024`,
+`rmsnorm_wide_q8` (1024 threads) finishes in one iteration, so eliminating the
+barrier and `quant_q8` dispatch launch wins +2.1% (+14.0 t/s) on Qwen3-0.6B.
+Past `dim = 1024` (or in a 256-thread workgroup at `dim = 1024`), one workgroup
+must loop `exact_div` 2–4 times serially and loses to standalone `quant_q8`
+spreading 8–16 workgroups across WGPs in parallel (1.6 µs on Qwen3-8B vs 4.9 µs
+added inside `rmsnorm_wide_q8`). `rmsnorm.fuse_q8` (default `true`) and
+`rmsnorm.fuse_q8_max_dim` (default `1024`) keep the win on `dim <= 1024` with
+zero regression on wider models.

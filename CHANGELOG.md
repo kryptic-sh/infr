@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,
+  `rmsnorm_wide_q8`): decode `Op::RmsNorm` (`m == 1`, `dim % 32 == 0`,
+  `dim <= rmsnorm.fuse_q8_max_dim`, default `1024`) now fuses `quant_q8` when
+  the immediately following `Op::Linear` consumes int8 decode activations,
+  controlled by `rmsnorm.fuse_q8` (default `true`) and
+  `rmsnorm.fuse_q8_max_dim` (default `1024`). Bit-identical to separate
+  `rmsnorm` + `quant_q8`.
 - **Vulkan F16 decode and small multi-row GEMV (`m=1..=8`)** now route to the
   coalesced `native_gemv_bf16.comp` F16 builds (`native_f16*`,
   `native_mrow_f16*`, widths from `gemv.f16_rows`, default `1`) when

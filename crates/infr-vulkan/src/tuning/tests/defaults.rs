@@ -144,7 +144,12 @@ fn defaults_are_the_pre_table_rules() {
         assert!(t.mmv_decode_enabled, "{id}");
         assert_eq!(t.canvas_chunks, 3, "{id}");
         assert_eq!((t.flash.splits, t.pv.splits), (0, 0));
-        assert!(t.rmsnorm_wide && t.rmsnorm_wide_min_dim == 2048);
+        assert!(
+            t.rmsnorm_wide
+                && t.rmsnorm_wide_min_dim == 2048
+                && t.rmsnorm_fuse_q8
+                && t.rmsnorm_fuse_q8_max_dim == 1024
+        );
     }
 }
 

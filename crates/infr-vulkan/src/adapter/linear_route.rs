@@ -75,8 +75,8 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
 }
 
 pub(super) use float::{f16_fused_add_native_ok, float_linear};
-pub(super) use q8::{Q8_TAGS_DECODE, Q8Act, quant_q8_pooled};
-pub(super) use quantized::{QuantWeight, quant_linear};
+pub(super) use q8::{Q8_TAGS_DECODE, Q8Act, alloc_q8_pooled, quant_q8_pooled};
+pub(super) use quantized::{QuantWeight, decode_linear_uses_q8_memo, quant_linear};
 pub(super) use recurrent::{DeltaNetRoute, deltanet_route};
 
 #[cfg(test)]

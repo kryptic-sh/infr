@@ -93,6 +93,72 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Fused decode RMSNorm + `quant_q8`: writes both `y` (f32) and the int8 activation blocks
+    /// `(qa, dact, sact)` in one dispatch (`rmsnorm.comp`'s `-DQ8` and `-DWIDE -DQ8` builds).
+    /// Bit-identical to the matching-width `rmsnorm` / `rmsnorm_wide` followed by
+    /// [`Self::quant_q8`], and `(qa, dact, sact)` is always bit-identical to `quant_q8(y)`.
+    /// Caller guarantees `dim > 0 && dim % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rmsnorm_q8(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) {
+        let sg = 32;
+        // Prefer the 1024-thread build for any decode width past 256 so each wave32 subgroup
+        // runs `exact_div` once per block instead of looping 4x in a 256-thread workgroup.
+        let wide = rows == 1
+            && self.be.tuning().rmsnorm_wide
+            && dim > 256
+            && dim.is_multiple_of(4)
+            && self.be.kernel_limits().admits(
+                crate::kernels::rmsnorm_wide_q8_spv(),
+                crate::spec::Shape::Pinned(sg),
+                self.be.shared.wave64,
+            );
+        let k = if wide {
+            self.be.kernel_sg(
+                "rmsnorm_wide_q8",
+                crate::kernels::rmsnorm_wide_q8_spv(),
+                6,
+                12,
+                sg,
+            )
+        } else {
+            self.be
+                .kernel_sg("rmsnorm_q8", crate::kernels::rmsnorm_q8_spv(), 6, 12, sg)
+        };
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(w),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
+            &push,
+            rows as u32,
+        );
+    }
+
     /// WEIGHTLESS RMSNorm: `y[i] = x[i] * inversesqrt(mean(x²) + eps)`, one workgroup per row
     /// (`rmsnorm.comp`'s -DNO_WEIGHT build) — `Op::QkNorm { weight: None }`, deepseek4's bare
     /// per-head `ggml_rms_norm` on Q. Same reduction as [`Self::rmsnorm`], one binding fewer.

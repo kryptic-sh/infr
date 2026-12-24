@@ -324,6 +324,10 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the 1024-thread vec4 RMSNorm (`rmsnorm.comp`'s -DWIDE build) — the decode-shaped
     // twin of [`rmsnorm_spv`], picked by the recorder when `rows==1 && dim>=2048 && dim%4==0`.
     profiled("rmsnorm_wide"),
+    // SPIR-V for fused decode RMSNorm + Q8 activation quantize (`rmsnorm.comp`'s -DQ8 and
+    // -DWIDE -DQ8 builds).
+    profiled("rmsnorm_q8"),
+    profiled("rmsnorm_wide_q8"),
     // SPIR-V for the fused per-head RMSNorm + SiLU gate multiply (`rmsnorm.comp`'s -DGATE build,
     // `Op::GatedRmsNorm`) — the qwen35 DeltaNet z-gate, one dispatch instead of `rmsnorm`+`silu_mul`.
     profiled("rmsnorm_gate"),

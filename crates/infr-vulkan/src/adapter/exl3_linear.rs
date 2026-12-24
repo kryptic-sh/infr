@@ -1,7 +1,7 @@
-//! `Op::Linear` on an EXL3 trellis weight (plan 31 S7d-3): the middle op of the graph
-//! `Hadamard(forward, suh)`, `Linear`, `Hadamard(inverse, svh / HADAMARD_BLOCK)`, so `x` is already rotated
-//! and `dst` stays in the rotated basis. One row runs the trellis GEMV; more rows dequantize the
-//! trellis once into a scratch `W_hat` and take the f16 GEMM the weight would take as an F16 one.
+//! `Op::Linear` on an EXL3 trellis weight : the middle op of the graph `Hadamard(forward, suh)`,
+//! `Linear`, `Hadamard(inverse, svh / HADAMARD_BLOCK)`, so `x` is already rotated and `dst` stays
+//! in the rotated basis. One row runs the trellis GEMV; more rows dequantize the trellis once into
+//! a scratch `W_hat` and take the f16 GEMM the weight would take as an F16 one.
 
 use super::*;
 

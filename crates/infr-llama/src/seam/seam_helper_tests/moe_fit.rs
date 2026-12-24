@@ -365,8 +365,8 @@ fn the_paged_fit_and_the_pager_grant_price_one_chunk() {
         floor + ring,
         "the fit and the grant must price one chunk"
     );
-    // What the ladder acceptance used to admit: a far larger window, whose grant at the
-    // session's chunk is below the floor — the pager would take more than the fit left.
+    // Accepting on the whole ladder would admit a far larger window, whose grant at the session's
+    // chunk is below the floor — the pager would take more than the fit left.
     let budget = vram.alloc_room().saturating_sub(held);
     let ladder = super::kv_fit_ctx_in_budget(
         &cfg,
@@ -627,17 +627,16 @@ fn near_ceiling_moe_at_32k_pages_experts_instead_of_overcommitting_resident() {
 
 /// A mixed-dtype role splits an MoE's expert banks into pools of different slot sizes and
 /// block counts; when the grant is close to the floors, reserving each pool's floor first keeps
-/// the arenas inside it. The old split gave every pool a proportional share and lifted the
-/// below-floor pools afterwards, so the arenas took the grant plus every lifted pool's
-/// shortfall — hundreds of MiB on a model whose bumped layers leave most pools below their
-/// floor.
+/// the arenas inside it. A split that gave every pool a proportional share and lifted the
+/// below-floor pools afterwards would give the arenas the grant plus every lifted pool's shortfall
+/// — hundreds of MiB on a model whose bumped layers leave most pools below their floor.
 #[test]
 fn moe_pool_floors_do_not_overdraw_the_grant() {
     const MIB: u64 = 1 << 20;
     let n_expert = 8usize;
     // One narrow layer of Gate and five wider layers of Down: the narrow Gate pool's
     // proportional share falls below its own floor, while the wider Down pool's stays above
-    // it — so the old clamp lifted Gate and overran the grant.
+    // it — so lifting Gate afterwards would overrun the grant.
     let pools = vec![
         (infr_vulkan::pager::Role::Gate, 18 * MIB as usize, n_expert),
         (

@@ -133,8 +133,7 @@ pub(super) fn declare_self_cond(d: &mut Declarer<'_>) -> SelfCond {
 
 /// gemma4 E2B: the per-layer input-embedding projection weights, native-uploaded like any other
 /// weight (model_proj stays bf16 — the seam's native bf16 GEMV/GEMM reads it directly; proj_norm
-/// is f32). The GPU graph prologue (in `emit_prologue`) runs the GEMV + RMSNorm that used to be a
-/// host loop.
+/// is f32). The GPU graph prologue (in `emit_prologue`) runs the GEMV + RMSNorm.
 pub(super) fn upload_per_layer_projection(up: &mut Uploader<'_>) -> AResult<()> {
     let c = up.cx.c;
     let npl = c.n_embd_per_layer;

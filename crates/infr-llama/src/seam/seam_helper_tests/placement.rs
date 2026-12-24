@@ -2,8 +2,7 @@
 
 use super::*;
 
-// NB: `parse_device_spec`'s own cases moved to `infr_core::config::tests` with the function
-// (this crate's duplicate of that grammar was deleted).
+// `parse_device_spec`'s own cases are in `infr_core::config::tests`, with the function.
 
 /// `device.ubatch` is TWO readers, and an unusable value must split them (see the
 /// `ubatch_specified` decision recorded on [`super::ubatch_rows`]): `-u 0` / a typo yields no
@@ -432,8 +431,8 @@ fn each_slot_prices_its_own_logits_row() {
 ///
 /// The two numbers this pins that a reader is most likely to "simplify": the score tile is ONE
 /// live pool (`4 * n_head * ctx_pad`), not two, and the only fixed byte term is the decode
-/// logits row — the non-activation slop a 256 MiB constant used to stand in for is measured by
-/// `reclamp_ctx_to_live_room` instead of estimated twice.
+/// logits row — the non-activation slop is measured by `reclamp_ctx_to_live_room`, not estimated
+/// here.
 #[test]
 fn act_reserve_is_the_measured_model() {
     let cfg = Config {
@@ -776,10 +775,9 @@ fn the_placement_room_is_read_after_the_release_where_the_cache_can_spill() {
 
 #[test]
 fn placement_pins_are_per_scope_not_process_global() {
-    // The multi-model fix: two independent sessions' pins are isolated. Session A pins a chunk;
-    // inside A's scope the readers see it, and OUTSIDE any scope (or in a fresh
-    // session B's scope) they are unset — the old process-global `OnceLock` leaked A's decision
-    // into B (a silent no-op `.set()`).
+    // Two independent sessions' pins are isolated. Session A pins a chunk; inside A's scope the
+    // readers see it, and OUTSIDE any scope (or in a fresh session B's scope) they are unset, so
+    // A's decision never reaches B.
     let a = std::sync::Arc::new(PlacementPins::default());
     let b = std::sync::Arc::new(PlacementPins::default());
     {

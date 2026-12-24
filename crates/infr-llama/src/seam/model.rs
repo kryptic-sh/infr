@@ -101,7 +101,7 @@ pub struct SeamModel {
     /// Q4_K table blown up to f32) for every load, while the GPU/Metal dense path never reads it:
     /// those upload `token_embd.weight` to the device in its NATIVE dtype and gather on-device.
     /// Only the host-gather consumers (MTP heads, the DiffusionGemma SC soft-embed, the CPU
-    /// runner) touch it, so they now pay for it — and only on first use.
+    /// runner) touch it, so they pay for it, and only on first use.
     token_embd: std::sync::OnceLock<Vec<f32>>,
     per_layer_embd: Option<PerLayerEmbd>,
     tokenizer: Tokenizer,

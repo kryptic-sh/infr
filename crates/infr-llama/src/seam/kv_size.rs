@@ -422,8 +422,8 @@ pub fn kv_ring_wanted(cfg: &Config, ec: &EngineConfig) -> bool {
     // Not-supplied = the f16 default = ring-capable; otherwise the requested format must PARSE to
     // f16 or q8 (a name the runner would not recognize either is not ring-capable — the
     // `specified && dtype.is_none()` case). The dtype comes from the ONE shared
-    // spelling table (`budget::parse_kv_dtype`, now applied in the config's env layer), so adding
-    // an alias cannot make this gate and the runner disagree.
+    // spelling table (`budget::parse_kv_dtype`, applied in the config's env layer), so adding an
+    // alias cannot make this gate and the runner disagree.
     let fmt_ok = |specified: bool, dt: Option<DType>| {
         !specified || matches!(dt, Some(DType::F16 | DType::Q8_0))
     };
@@ -463,9 +463,8 @@ const CTX_FIT_SEARCH_MAX_TOKENS: usize = 1 << 22;
 ///  - **The reserve is priced at the chunk height placement will ACTUALLY settle on.** A context
 ///    is accepted when it fits at ANY height in [`ubatch_candidates`], because the dense
 ///    placement sweep walks that same ladder and will shrink the prefill chunk to keep the
-///    session resident. Pricing only the default 1024-row chunk here made the KV-format decision
-///    against an assumption placement then abandons, and can choose a quantized cache that a
-///    shorter chunk does not need.
+///    session resident. Pricing only the default 1024-row chunk would clamp or refuse a context
+///    that a shorter chunk would hold.
 ///
 /// Returns the RAW fit, which may be below [`MIN_SESSION_CTX`] (or `0`) — that is the signal the
 /// refuse rung reads. `None` for a pure recurrent-state arch: no per-token KV to size.

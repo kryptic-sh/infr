@@ -198,13 +198,12 @@ pub(super) fn chain_step<F: FnMut(u32)>(
                 }
                 on_token(id);
                 st.cur.push(id);
-                // `abort_requested` was NOT polled here before (pre-existing bug, reported):
-                // the chained path is the DEFAULT decode fast path (greedy + gpu_embed), so
-                // an `infr serve` request with a `stop` sequence kept generating all the way
-                // to `max_tokens` after its stop had already fired. The client's TEXT was
-                // right (StopMatcher suppresses emission after a hit) but the server burned
-                // the whole budget on tokens nobody would ever see — and, now, held a slot
-                // other requests were queued behind. Same shape as the EOS/max_new checks.
+                // `abort_requested` is polled here because the chained path is the DEFAULT decode
+                // fast path (greedy + gpu_embed): without it an `infr serve` request with a `stop`
+                // sequence generates all the way to `max_tokens` after its stop fired. The client's
+                // TEXT stays right (StopMatcher suppresses emission after a hit) while the server
+                // burns the budget on tokens nobody sees and holds a slot other requests are queued
+                // behind. Same shape as the EOS/max_new checks.
                 if st.out.len() >= max_new || crate::sampling::abort_requested(req) {
                     stop = true;
                     break;

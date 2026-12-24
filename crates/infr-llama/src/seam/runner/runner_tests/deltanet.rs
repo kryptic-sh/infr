@@ -5,8 +5,7 @@ use crate::seam::TokenEmbd;
 
 /// `INFR_DELTA_STRIDED` makes the decode read DeltaNet's q/k/v as slices of the conv output.
 /// On a backend that honours `Op::DeltaNet::src_stride` (the CPU reference does) the logits
-/// must not move; the emitter used to leave the stride at 0, so a non-Vulkan backend read k
-/// and v from q's prefix.
+/// must not move; a stride left at 0 makes a non-Vulkan backend read k and v from q's prefix.
 #[test]
 fn qwen35_strided_deltanet_matches_packed_on_cpu() {
     let (g, cfg) = open_synthetic("qwen35-strided", &qwen35_gguf(false));
@@ -132,7 +131,7 @@ fn an_emulated_qwen35_run_fuses_the_gated_rmsnorm_where_the_gpu_did() {
 }
 
 /// The Vulkan half of `qwen35_strided_deltanet_matches_packed_on_cpu`: the strided decode
-/// kernel, now keyed on the op's own `src_stride`, scores like the CPU reference.
+/// kernel, keyed on the op's own `src_stride`, scores like the CPU reference.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen35_strided_deltanet_vulkan_matches_cpu() {

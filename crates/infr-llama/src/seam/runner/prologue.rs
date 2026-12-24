@@ -119,8 +119,8 @@ fn emit_per_layer_input(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<TensorId>
     } = *cx;
     // Matches llama.cpp's split (host: gather+dequant the per-layer token embedding row; GPU:
     // the model_proj GEMV + RMSNorm + combine). `hidden` here is already the scaled token
-    // embedding (`emb = token_embd[tok] * embed_scale`), so it IS the `emb` the host version
-    // used to dot against `model_proj`.
+    // embedding (`emb = token_embd[tok] * embed_scale`), so it is the `emb` that `model_proj` dots
+    // against.
     if let (Some(mp_w), Some(pn_w), Some(pl_tok_in)) = (mp_w, pn_w, pl_tok_in) {
         let nlnpl = c.n_layer * npl;
         let acc = g.internal(f32d(batch * nlnpl));

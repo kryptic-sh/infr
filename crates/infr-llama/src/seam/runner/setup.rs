@@ -89,10 +89,10 @@ pub(super) fn host_feed(
 ) -> HostFeed {
     // GPU embed gather (Op::EmbedGather): the host feeds token IDS (4 bytes each) and
     // the device gathers+dequantizes the embedding rows from the resident quantized table —
-    // decode and prefill stop uploading f32 embedding rows entirely (a 512-token prefill chunk
-    // was 4*n_embd*512 = ~8 MB of host-embedded f32; now it's 2 KB of ids). Tied-lm_head models
-    // reuse the already-uploaded lm_head buffer (same tensor); untied models upload token_embd
-    // once more (extra VRAM = its on-disk size). INFR_GPU_EMBED=0 forces the host path (A/B).
+    // decode and prefill upload no f32 embedding rows (which for a 512-token chunk would be
+    // 4*n_embd*512 bytes, ~8 MB, against 2 KB of ids). Tied-lm_head models reuse the
+    // already-uploaded lm_head buffer (same tensor); untied models upload token_embd once more
+    // (extra VRAM = its on-disk size). INFR_GPU_EMBED=0 forces the host path (A/B).
     let untied_lm = g.tensors().iter().any(|t| t.name == "output.weight");
     let gpu_embed = caps.embed_gather
         && c.n_embd.is_multiple_of(32)

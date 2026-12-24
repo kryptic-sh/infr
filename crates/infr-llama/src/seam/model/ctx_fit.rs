@@ -69,8 +69,8 @@ impl SeamModel {
     /// [`kv_fit_ctx`](Self::kv_fit_ctx)) + the dense activation reserve must fit the allocatable
     /// bytes. The rung ladder is [`crate::seam::post_load_ctx`]'s, in order:
     ///
-    ///  1. **f16 fits `want`** → use it, say nothing. (The overwhelmingly common case, and — since
-    ///     the fit walks the same prefill-chunk ladder placement walks.)
+    ///  1. **f16 fits `want`** → use it, say nothing. (The overwhelmingly common case: the fit
+    ///     walks the same prefill-chunk ladder placement walks.)
     ///  2. **f16 serves at least [`MIN_SESSION_CTX`](crate::seam::MIN_SESSION_CTX)** → clamp and
     ///     log, whether or not `kv.overflow` is on: the clamp comes before the spill (B62). The KV
     ///     format is never lowered on the way.
@@ -430,10 +430,10 @@ impl SeamModel {
         // The snapshot goes in whole: `kv_fit_ctx_for` derives its budget from the allocator's OWN
         // ceiling (`VramInfo::alloc_room`), not from the raw free figure — the VRAM guard reserves
         // the snapshot's `guard_headroom` below it and refuses anything reaching into it. Budgeting
-        // against `vram.available` planned a context past what could ever be allocated, and — now
-        // that the rest of this math is exact rather than 5%-shy — that overhang landed as a
-        // mid-prefill alloc failure. The placement sweeps derive from the same function, so the
-        // context this validates is one placement will actually take (`seam`'s drift tests).
+        // against `vram.available` would plan a context past what can ever be allocated, and the
+        // overhang would land as a mid-prefill alloc failure. The placement sweeps derive from the
+        // same function, so the context this validates is one placement will actually take
+        // (`seam`'s drift tests).
         crate::seam::kv_fit_ctx_for(
             &self.cfg,
             &self.ecfg,

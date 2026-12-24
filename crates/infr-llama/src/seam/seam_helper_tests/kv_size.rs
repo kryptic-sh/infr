@@ -213,9 +213,8 @@ fn kv_ladder_couples_metal_mixed_native_pairs_to_f16() {
     }
 }
 
-/// The KV precision is never lowered on its own: an unset pair is f16 on every backend (the
-/// old Vulkan-only auto-q8 default is gone), while a named q8_0 pair is q8_0 on every backend
-/// that reads it.
+/// The KV precision is never lowered on its own: an unset pair is f16 on every backend, while a
+/// named q8_0 pair is q8_0 on every backend that reads it.
 #[test]
 fn kv_ladder_never_picks_q8_for_an_unset_pair() {
     let cfg = kv_geometry(2, 128);
@@ -243,8 +242,8 @@ fn kv_ladder_never_picks_q8_for_an_unset_pair() {
 /// MLA's `key_length_mla` = `head_k_mla + qk_rope_dim`. Every other field stays at its default:
 /// nothing below reads them.
 ///
-/// `n_kv * head_dim` is 192 here and the real cached row is 576, which is exactly why the
-/// open-coded product looked plausible at five call sites while being a third of the truth.
+/// `n_kv * head_dim` is 192 here and the real cached row is 576, which is why an open-coded product
+/// looks plausible while being a third of the truth.
 fn deepseek_v2_lite_kv() -> Config {
     Config {
         deepseek2: true,
@@ -273,7 +272,7 @@ fn kv_row_elems_mla_is_the_compressed_row_with_no_v_side() {
     assert_ne!(
         k,
         cfg.layer_n_kv(0) * cfg.layer_head_dim(0),
-        "the open-coded product (1 x 192) is what three of the five sites used"
+        "the open-coded product (1 x 192) is not an MLA row"
     );
     // Every non-MLA arch keeps the plain per-side product on both sides.
     let dense = qwen3_14b();
@@ -308,9 +307,9 @@ fn kv_bytes_estimate_prices_the_mla_row_it_allocates() {
     let k_side = ctx * (cfg.kv_lora_rank + cfg.qk_rope_dim) * 2;
     let want = (cfg.n_layer * (k_side + super::kv_side_bytes(DType::F16, 0))) as u64;
     assert_eq!(est, want);
-    // The pre-fix pricing, spelled out: K+V at the head-dim product.
+    // The open-coded pricing, spelled out: K+V at the head-dim product.
     let old = ctx * 2 * (cfg.n_kv * cfg.head_dim) * 2;
-    assert_eq!(k_side, old * 3 / 2, "the estimate was 1.5x short");
+    assert_eq!(k_side, old * 3 / 2, "the head-dim product is 1.5x short");
 }
 
 /// deepseek4 stores its K=V row once (`build_attn_mha(q, k_all, k_all, …)`), so the footprint
@@ -762,17 +761,13 @@ fn kv_fit_swa_ring_is_exact_and_much_larger_than_linear() {
     }
 }
 
-/// **Regression, the reported case.** gemma-3-12b at its trained 131072 window on a 24 GiB
-/// XTX fits at f16 — it never needed the q8 cache the clamp used to pin. What used to make it
-/// miss is priced here explicitly: the DEFAULT 1024-row prefill chunk's activation reserve
-/// does not fit, a SHORTER rung of the same ladder the dense placement sweep walks does, and
-/// the sweep would have shrunk to it anyway. Pricing only the default chunk decided the KV
-/// format against an assumption the very next step abandoned.
+/// gemma-3-12b at its trained 131072 window on a 24 GiB XTX reaches that window at f16: some rung
+/// of the prefill-chunk ladder the dense placement sweep walks holds the weights, the KV cache and
+/// the activation reserve, and the fit reports at least the window. Pricing the fit at a chunk the
+/// sweep would shrink from clamps a context the session can hold.
 ///
-/// Deliberately does not name the winning rung. Which one it is moves with the reserve's own
-/// coefficients and that is not what this is guarding — the invariant is "the default chunk
-/// misses, a lower rung on the SHARED ladder saves it, and f16 therefore reaches the trained
-/// window".
+/// Deliberately does not name the rung: which one it is moves with the reserve's own coefficients,
+/// and it may be the default chunk itself.
 ///
 /// (Whole-run confirmation is `infr bench -d 120000` on the real model, which peaks at
 /// 17.5 GiB of 24.0 GiB — GPU + 8 GiB of weights, so not something a unit test can host.)
@@ -797,11 +792,7 @@ fn kv_fit_walks_the_placement_chunk_ladder_gemma3_12b() {
     };
     let cands = super::ubatch_candidates(&ec);
     assert_eq!(cands[0], 1024, "the default chunk leads the ladder");
-    // With the measured reserve this model now fits at the DEFAULT chunk — it no longer needs
-    // a shorter rung to reach its trained window, which is a strictly better outcome than the
-    // one this test was written for (and matches the device: `infr bench -p 131056` runs at
-    // ubatch 1024, 780 t/s, peaking 4735 MiB of activations against a 7146 MiB reserve).
-    // What still has to hold is that SOME rung of the shared ladder serves it.
+    // Some rung of the shared ladder serves the trained window.
     assert!(
         cands.iter().any(|&ub| need(ub) <= xtx_room()),
         "a rung of the shared ladder must serve the trained window: {:?}",

@@ -5,8 +5,8 @@ use super::{residual_dist, spec_accept_stochastic};
 fn empty_target_distribution_panics_not_token_zero() {
     // Degenerate caller contract violation: p_dists[0] is EMPTY. Then p_x == 0 ⇒ ratio 0 ⇒ the
     // coin always rejects; the residual is empty (no p mass); and p_dists[0] has no top choice.
-    // The old fallback silently returned token id 0 — now it must panic with a clear message
-    // instead of emitting a possibly-invalid token.
+    // It must panic with a clear message, not return token id 0 or any other possibly-invalid
+    // token.
     let cand = [5u32];
     let q_dists = vec![vec![(5u32, 1.0f32)]];
     let p_dists = vec![vec![], vec![(10u32, 1.0f32)]]; // len == cand.len() + 1

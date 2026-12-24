@@ -6,8 +6,8 @@ use super::*;
 /// the reserve the way the re-clamp prices it: a load whose layers stream holds the
 /// layer-major residual stream back, so the same device room seats less of the cache in VRAM.
 /// A window whose streamed footprint leaves it wholly in VRAM is admitted; the resident
-/// footprint (what the check used to price for every model) spills the whole cache to the host
-/// and is refused, and so is a streamed footprint that leaves too little.
+/// footprint, the wrong one for such a load, spills the whole cache to the host and is refused, and
+/// so is a streamed footprint that leaves too little.
 ///
 /// This drives `spill_split_held` and `refuse_unhostable_kv` directly, so it guards the split's
 /// `held`/`streamed` arithmetic and NOT the wiring in `SeamModel::preload_spill_split`, which
@@ -77,8 +77,8 @@ fn a_spills_split_prices_the_retake_footprint() {
     );
     assert_eq!(streamed.host, 0, "nothing spills to the host");
     admit(streamed).expect("the streamed footprint's spill fits the host");
-    // The resident footprint, which the check used to price regardless: the room is gone and
-    // the whole cache spills — more than the 64 MiB host can spare.
+    // The resident footprint for the same load: the room is gone and the whole cache spills — more
+    // than the 64 MiB host can spare.
     let resident = split(room - (16 << 20), false);
     assert_eq!(resident.vram, 0, "the resident footprint leaves no room");
     assert_eq!(resident.host, cache, "the whole cache spills");
@@ -246,9 +246,8 @@ fn the_fit_holds_back_the_devices_post_kv_reserve() {
     );
 }
 
-/// `post_load_ctx` as it stood before B62's spill reached the explicit window (HEAD 21c005f6),
-/// transcribed without the q8_0 rung the automatic-q8 removal took out, for the equivalence
-/// check below.
+/// The ladder with no spill for an explicit window: the oracle for what `post_load_ctx` answers
+/// wherever the spill is not armed.
 fn post_load_ctx_before_b62(
     want: usize,
     explicit: bool,
@@ -269,10 +268,10 @@ fn post_load_ctx_before_b62(
     Refuse
 }
 
-/// The re-clamp's rule is the one it was wherever the spill is not armed, over every window
-/// and fit at and around each boundary (zero, the minimum, the window), both window
-/// kinds; with the spill armed only an explicit window that does not fit changes, from
-/// "served as asked" to "spilled as asked", the same window either way.
+/// The re-clamp's rule is [`post_load_ctx_before_b62`]'s wherever the spill is not armed, over
+/// every window and fit at and around each boundary (zero, the minimum, the window), both window
+/// kinds; with the spill armed only an explicit window that does not fit changes, from "served as
+/// asked" to "spilled as asked", the same window either way.
 #[test]
 fn post_load_ctx_changes_only_the_armed_explicit_spill() {
     use super::CtxRung::{Serve, Spill};
@@ -614,17 +613,17 @@ fn kv_spill_is_armed_only_with_a_live_budget_off_unified_memory() {
     }
 }
 
-/// The KV refuse rung reads the spill flag it is handed where it read `kv.overflow` before:
-/// with the flag off nothing changes, over buffers past, at and under the room, with and
-/// without the guard, on either kind of device; with it on, only a unified-memory device (where
-/// nothing spills) now refuses, and exactly what the rung refuses without the flag.
+/// The KV refuse rung reads the armed-spill flag it is handed, not `kv.overflow`: over buffers
+/// past, at and under the room, with and without the guard, on either kind of device, it refuses
+/// what a rung reading `kv.overflow` alone would, except that a unified-memory device (where
+/// nothing spills) with the flag on refuses exactly what it refuses without the flag.
 #[test]
 fn kv_refuse_rung_reads_the_armed_spill() {
     let (k, v) = (DType::F16, DType::F16);
     let mib = 1usize << 20;
     let sizes = vec![(64 * mib, 64 * mib); 4];
     let need = 512 * (mib as u64);
-    // `refuse_unallocatable_kv` as it stood at HEAD 21c005f6: whether it refused.
+    // Whether a rung that takes `kv.overflow` itself as the spill refuses.
     let before = |room: Option<u64>, ec: &EngineConfig| {
         room.is_some_and(|r| !ec.kv.overflow && ec.kernels.vulkan.vram_guard && need > r)
     };

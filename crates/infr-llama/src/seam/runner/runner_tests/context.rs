@@ -163,8 +163,7 @@ fn classed_oneshot_executes(
 
 /// Two backends of different classes in one process each prefill at their own default chunk,
 /// in either order: each one-shot runs in a scope made for its own backend
-/// (`enter_backend_scope`), where the chunk used to come from whichever Vulkan device the
-/// process opened first.
+/// (`enter_backend_scope`), not at one taken from whichever device the process opened first.
 #[test]
 fn single_device_oneshot_chunks_by_the_backends_class() {
     let (g, cfg) = open_synthetic("llama-chunk-class-1dev", &llama_gguf("llama", None));

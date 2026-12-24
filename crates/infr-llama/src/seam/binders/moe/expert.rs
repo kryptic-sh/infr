@@ -29,12 +29,11 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
     // pages on what the device holds — never on a budget past the live reading; the alloc-time
     // VRAM budget guard is the backstop against over-commit.
     if first_load && cfg.moe.is_some() {
-        // NB: the load-time expert-bank dtype gate that used to live here (field report:
-        // MXFP4_MOE expert banks `expect`-panicked mid-inference before it existed) is GONE —
-        // the id-indexed GEMV floor now covers every dtype a GGUF expert bank can hold (the
-        // full dense native set plus F16/F32 for float banks), so
-        // `infr_vulkan::linear::moe_expert_dtype_ok` is true for all of them; the invariant is
-        // pinned by `moe_expert_floor_covers_dense_set` in infr-vulkan's linear.rs tests.
+        // No load-time dtype gate is needed for the expert banks: the id-indexed GEMV floor covers
+        // every dtype a GGUF expert bank can hold (the full dense native set plus F16/F32 for float
+        // banks), so `infr_vulkan::linear::moe_expert_dtype_ok` is true for all of them; the
+        // invariant is pinned by `moe_expert_floor_covers_dense_set` in infr-vulkan's linear.rs
+        // tests.
         match cache_override {
             Some(spec) => {
                 n_paged = cfg.n_layer;
@@ -264,11 +263,10 @@ pub(super) fn install_moe_pager(
             pager_budget_bytes = pager_budget_bytes.saturating_sub(ring_vram);
             // No per-pool arena ceiling: each MoE pool is a `bufferDeviceAddress` buffer read by
             // pointer, so it is NOT capped by one SSBO binding's maxStorageBufferRange (~4 GiB on
-            // RADV) the way it was when the arena was a bound SSBO. A pool now holds as many experts
-            // as its budget share allows — the whole point of the u64 addressing lift. The only
-            // backstop is the alloc-time VRAM budget guard (`GpuPager::new` -> `alloc_arena_bda`);
-            // the split below reserves every pool's floor before sharing the rest, so the arenas
-            // commit no more than `pager_budget_bytes`.
+            // RADV). A pool holds as many experts as its budget share allows — the point of u64
+            // addressing. The only backstop is the alloc-time VRAM budget guard (`GpuPager::new` ->
+            // `alloc_arena_bda`); the split below reserves every pool's floor before sharing the
+            // rest, so the arenas commit no more than `pager_budget_bytes`.
             // The tier below VRAM, one host pager per expert pool, sized before the pools so a
             // `Host` bank can name it. Pool order is preserved, so pool `i`'s tier is `moe_host[i]`.
             let classes: Vec<(usize, usize)> =

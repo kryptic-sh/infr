@@ -24,7 +24,7 @@ pub use layer_major::{
 /// INFR_UBATCH, default 1024; decode's single row is dwarfed by this).
 ///
 /// Every term but one is per ROW of the prefill chunk (the exception is the decode logits row, a
-/// fixed term below), and the whole estimate is now checked against the backend's own high-water
+/// fixed term below), and the whole estimate is checked against the backend's own high-water
 /// mark of live activation bytes at the end of every generation (see
 /// `DeviceMemory::activation_peak` and the runner's `activation reserve too low` warning), so the
 /// numbers below are a fit to measurements rather than an argument:
@@ -175,7 +175,7 @@ pub const NONFA_TILE_BIND_MAX_BYTES: u64 = u32::MAX as u64;
 /// | gemma-4-31B UD-Q5_K_XL| 128  |  15 440 |         261 |          334 |              1.28x |
 ///
 /// 1.5 is the first rung above the worst of them (the MTP 4B at 1.42x). The hybrid archs are what
-/// set it: their DeltaNet mixer and double-width q projection are named terms now, and the residue
+/// set it: their DeltaNet mixer and double-width q projection are named terms, and the residue
 /// is still the largest — which is the argument for deriving these bytes from the graph the runner
 /// already builds rather than re-deriving them here (backlog B8).
 pub(super) const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
@@ -297,9 +297,8 @@ pub const DENSE_UBATCH_LADDER: [usize; 3] = [512, 256, 128];
 /// **One ladder, two readers.** `vulkan_moe_binder`'s residency / streaming sweeps walk
 /// this to pick a height, and `SeamModel::kv_fit_ctx` walks the SAME list to decide how much
 /// context fits: a context is accepted when it fits at ANY height placement could settle on.
-/// Pricing the fit at one chunk height while placement may pick another chooses the KV format
-/// against an assumption placement then abandons. `dense_ubatch_ladder_is_the_only_one` guards
-/// the drift.
+/// Pricing the fit at one chunk height while placement may pick another would clamp or refuse a
+/// context that a shorter chunk would hold. `dense_ubatch_ladder_is_the_only_one` guards the drift.
 ///
 /// Filtering to heights `< ubatch_rows(ec)` matters on an INTEGRATED GPU, whose default chunk is
 /// already below 512 ([`default_ubatch_rows`]): an unfiltered ladder would let a "shrink" sweep
@@ -395,7 +394,7 @@ pub fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
 /// estimate of the weight bytes and the re-clamp knows the real ones. It still runs before the
 /// first KV allocation, so everything that reads the height — the prefill loop, the activation
 /// reserve, the SWA ring sizing — still sees one value for the session's whole life. `0` = unpinned
-/// (see [`repin_ubatch`]).
+/// (see [`repin_ubatch_lower`]).
 ///
 /// No `Default` outside tests: every set of pins names the backend it is for, so a Vulkan entry
 /// point cannot silently take the discrete chunk on an integrated GPU.

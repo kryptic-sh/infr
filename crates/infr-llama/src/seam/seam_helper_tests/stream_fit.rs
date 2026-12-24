@@ -6,9 +6,9 @@ use super::*;
 /// residency predicate, the streaming budget, the MoE expert budget — must be taken against the
 /// ALLOCATOR's ceiling
 /// (`VramInfo::alloc_room` = free minus the guard headroom the snapshot carries), never the raw
-/// free figure. The placement sweeps used to compare against `vram.available`, so they could
-/// declare a model resident, or hand a pager an arena, past anything `check_vram_budget` will
-/// ever allocate — which surfaces as a failed activation alloc mid-prefill.
+/// free figure. A sweep comparing against `vram.available` could declare a model resident, or hand
+/// a pager an arena, past anything `check_vram_budget` will ever allocate — which surfaces as a
+/// failed activation alloc mid-prefill.
 ///
 /// Each assertion below is placed ONE BYTE either side of the ceiling, so restoring any
 /// `vram.available` comparison flips it: the raw figure accepts every "must not" case here.
@@ -474,7 +474,7 @@ fn the_streaming_budget_leaves_the_fitted_context_its_room() {
         "the fit admitted {fit} tokens, but its {grant}-byte grant less a {ring_grant}-byte \
          ring leaves less than the {floor}-byte floor"
     );
-    // A budget priced the old way — the configured ring, unwidened — differs at this grant.
+    // A budget priced with the configured ring, unwidened, differs at this grant.
     let unwidened = infr_core::pager::ring_bytes(grant, ec.paging.ring) as u64;
     assert!(
         unwidened < ring_grant,
@@ -675,10 +675,10 @@ fn dense_stream_pool_slots_reserves_floors_before_sharing_excess() {
 
 /// **Drift guard, the rung half.** The shared `ubatch_candidates` ladder exists so
 /// the context-fit math and the placement sweep settle on the SAME prefill chunk. They only do
-/// while both budget against the same ceiling: with the sweep on `vram.available` and the fit
-/// math on `alloc_room()`, gemma-3-12b @131072 was validated at one rung and placed at a taller
-/// one (the reported case). Re-derives the expected rung from the primitives — weights + KV +
-/// reserve against `xtx_room()` — rather than from the function under test.
+/// while both budget against the same ceiling: a sweep on `vram.available` beside fit math on
+/// `alloc_room()` would validate a context at one rung and place it at a taller one. Re-derives the
+/// expected rung from the primitives — weights + KV + reserve against `xtx_room()` — rather than
+/// from the function under test.
 #[test]
 fn fit_math_and_placement_pick_the_same_rung() {
     let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -702,10 +702,9 @@ fn fit_math_and_placement_pick_the_same_rung() {
     // A shape where the ladder is genuinely WALKED — otherwise "they agree" would be satisfied
     // by both picking the default rung and the guard would prove nothing. Derived, not
     // hardcoded: the heaviest weights that still fit at the 512-row rung, which by construction
-    // cannot fit at 1024. (The reported gemma-3-12b @131072 case no longer needs a shorter rung
-    // at all — the measured reserve is small enough that the default chunk holds it — so the
-    // agreement is checked here and the trained-window outcome in
-    // `kv_fit_walks_the_placement_chunk_ladder_gemma3_12b`.)
+    // cannot fit at 1024. (gemma-3-12b @131072 itself needs no shorter rung: the measured reserve
+    // is small enough that the default chunk holds it, so the agreement is checked here and the
+    // trained-window outcome in `kv_fit_walks_the_placement_chunk_ladder_gemma3_12b`.)
     let want = cfg.n_ctx_train;
     let heavy = xtx_room()
         - super::kv_bytes_estimate_fmt(&cfg, want, true, 512, super::KvAlign::NONE, k, v)

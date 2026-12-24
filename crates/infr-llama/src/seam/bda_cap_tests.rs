@@ -159,9 +159,9 @@ fn element_cap_resident_expert_bank_uses_per_slice() {
     let slice = 9_000_000usize; // < 2^32
     let whole = n_expert * slice; // 4.608e9 > 2^32
     assert!(whole > BDA_ELEMENT_UNIT_MAX && slice < BDA_ELEMENT_UNIT_MAX);
-    // The old WHOLE-bank cap would (wrongly) reject this legal resident bank...
+    // A WHOLE-bank cap would (wrongly) reject this legal resident bank...
     assert!(check_bda_element_cap("blk.0.ffn_up_exps.weight", "tensor", whole).is_err());
-    // ...but the per-expert-slice cap the resident-bank path now applies accepts it.
+    // ...but the per-expert-slice cap the resident-bank path applies accepts it.
     check_bda_element_cap(
         "blk.0.ffn_up_exps.weight",
         "per-expert slice",
@@ -252,7 +252,7 @@ fn expert_parallel_refuses_the_dual_moe_ffn() {
 
 #[test]
 fn tp_pipeline_cap_exempts_chunk_covered_enforces_others() {
-    // The TP and pipeline binders now gate the whole-tensor cap on `!chunk_covered_dense_tensor`
+    // The TP and pipeline binders gate the whole-tensor cap on `!chunk_covered_dense_tensor`
     // (mirroring EP/resident) — model that exact decision: a >= 2^32-element lm_head / embedding
     // table is EXEMPT (dispatch-chunked reads), a normal huge non-chunk-covered tensor is caught.
     let over_cap = BDA_ELEMENT_UNIT_MAX + 1;

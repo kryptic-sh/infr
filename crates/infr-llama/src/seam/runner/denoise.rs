@@ -431,9 +431,9 @@ fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_>, mode: ScMode) -> AResult<Canva
                 // Premultiply by temp_inv on the HOST (one pass over cc*vocab floats,
                 // threaded) so the in-graph `Op::Softmax`'s `scale` stays a CONSTANT 1.0
                 // across steps whose temp_inv legitimately changes — see `sc_logits_in`'s doc
-                // in `declare_inputs`. Metal only now: Vulkan's `dyn_sc` path skips this entirely
-                // (the previous step's RAW logits are already GPU-resident in `sc_ping` and the
-                // scale rides `sc_temp_inv_buf` instead — see `denoise_forward`'s binds).
+                // in `declare_inputs`. Metal only: Vulkan's `dyn_sc` path skips this entirely (the
+                // previous step's RAW logits are already GPU-resident in `sc_ping` and the scale
+                // rides `sc_temp_inv_buf` instead — see `denoise_forward`'s binds).
                 use rayon::prelude::*;
                 let mut scaled = vec![0f32; sc_logits.len()];
                 scaled
@@ -480,8 +480,8 @@ fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_>, mode: ScMode) -> AResult<Canva
         }
     }
     if !gpu_sc {
-        // Host weightless canvas-embed norm (CPU only now — the gpu_sc path applies
-        // this IN-GRAPH for both the sc-on and no-sc plans, see `build_graph`).
+        // Host weightless canvas-embed norm (CPU only — the gpu_sc path applies this IN-GRAPH for
+        // both the sc-on and no-sc plans, see `build_graph`).
         for row in hidden_host.chunks_mut(ne) {
             let ms: f32 = row.iter().map(|&x| x * x).sum::<f32>() / ne as f32;
             let inv = 1.0 / (ms + c.rms_eps).sqrt();

@@ -63,7 +63,7 @@ pub fn layer_major_prefill(
     if want && !spannable {
         // gemma4-E2B: its layer stack reads `per_layer_inp`, which the graph PROLOGUE builds, so a
         // span starting past layer 0 would read an unbound tensor. This is the gate, and the
-        // matching `assert!` in `build_graph` is an internal invariant. (DeepSeek V4's wider
+        // matching `assert!` in `layer_span` is an internal invariant. (DeepSeek V4's wider
         // residual is carried by the spans themselves: `DecodeHandles::hc_resid`.)
         tracing::warn!(
             "layer-major prefill cannot split this architecture's layer stack (gemma4-E2B's \

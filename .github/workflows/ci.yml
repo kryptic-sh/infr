@@ -408,9 +408,9 @@ jobs:
         with:
           version: "0.15.1"
           use-cache: false
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-zigbuild
+          tool: cargo-zigbuild@0.25.1
       # `cargo zigbuild` always builds; its `check` subcommand is reached by
       # calling the binary directly.
       - run:
@@ -816,9 +816,9 @@ jobs:
           version: "0.15.1"
       - name: Install cargo-zigbuild
         if: env.DIST_ZIGBUILD_TARGET != ''
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-zigbuild
+          tool: cargo-zigbuild@0.25.1
       - uses: ./.github/actions/dist-package
         with:
           target: ${{ matrix.target }}

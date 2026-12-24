@@ -398,11 +398,9 @@ impl GpuPager {
         &self.lut_host[base..base + n]
     }
 
-    /// Mirror one miss's placement into the host LUT and mark it dirty — the shared
-    /// eviction-then-insert bookkeeping formerly triplicated across [`Self::touch_staged`],
-    /// [`Self::schedule_staged`] and [`Self::ensure_resident`]. Byte-for-byte the same writes those
-    /// inline blocks made (see [`apply_placement`]); the one place a wrong LUT entry becomes
-    /// silent-zero MoE output, so it lives in exactly one function now.
+    /// Mirror one miss's placement into the host LUT and mark it dirty: the eviction-then-insert
+    /// bookkeeping (see [`apply_placement`]) every miss goes through. A wrong LUT entry becomes
+    /// silent-zero MoE output, so it lives in this one function.
     fn record_placement(&mut self, id: BlockId, slot: u32, evicted: Option<u32>) {
         apply_placement(&mut self.lut_host, id, slot, evicted);
         self.lut_dirty = true;

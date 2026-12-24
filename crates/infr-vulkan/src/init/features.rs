@@ -70,7 +70,7 @@ pub(super) fn probe_features(
     // timestamps are reset from the host when the pool is created, so a command buffer a
     // watchdog reset discarded leaves them reliably unavailable
     // (`recorder::pending::account_segment`).
-    // Without it they are reset in the command buffer, as before.
+    // Without it they are reset in the command buffer.
     let mut host_reset_feat = vk::PhysicalDeviceHostQueryResetFeatures::default();
     // Chaining a struct the driver does not expose (neither promoted to its core API version
     // nor listed in its extension list) is undefined behaviour; gate every struct via `chain`.

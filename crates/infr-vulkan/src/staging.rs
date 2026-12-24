@@ -263,7 +263,7 @@ impl VulkanBackend {
     /// The tensor is chunked across fixed-size slots. For each chunk we wait only on the fence of
     /// the slot we are about to REUSE (not on the queue as a whole), memcpy into it, and submit its
     /// copy. With `RING_SLOTS` slots in flight the host's memcpy for chunk N+1 overlaps the DMA of
-    /// chunk N, instead of the old `queue_wait_idle`-after-every-tensor lockstep.
+    /// chunk N.
     ///
     /// Uploads are not awaited here. Each copy ends with a barrier to later compute and copies on
     /// the queue; a recorder waits for the copies still in flight before it records

@@ -563,9 +563,9 @@ rotation as after a drain. Why the restart wins there was not measured.
 **Considered and declined:** busy-polling the fence instead of `vkQueueWaitIdle`
 at the per-layer router drain (`sync_stream`) — 75.1-76.0 against 80.9-81.7 t/s
 on Qwen3-30B-A3B at `paging.cache=4g paging.dram=12g`; and splitting an expert's
-staging memcpy across the rayon pool (`par_copy_to_mapped` at 256 KiB chunks
-instead of 4 MiB) — 62.2-62.5 against 81.4-81.8 t/s. The single-thread copy into
-the ReBAR ring already runs near the PCIe link rate.
+staging memcpy across the rayon pool (`copy_to_mapped`, at 256 KiB chunks
+instead of the pager's `STAGE_CHUNK`, 4 MiB) — 62.2-62.5 against 81.4-81.8 t/s.
+The single-thread copy into the ReBAR ring already runs near the PCIe link rate.
 
 ### Filling a cache that holds the model (2026-11-14)
 

@@ -70,10 +70,10 @@ pub const KV_SPILL: SpillNouns<'static> = SpillNouns {
 
 /// Diagnostic cap (in MiB) on CUMULATIVE KV bytes the VRAM-first spill will place in device-local
 /// VRAM before spilling the rest to host: `INFR_KV_OVERFLOW_VRAM_MIB`. Unset ⇒ no cap (spill only
-/// when VRAM is genuinely full). `0` ⇒ nothing resident (whole-host). Its ONLY
-/// purpose is to make the partial-spill mix and the whole-host case reproducible on models that
-/// would otherwise fit entirely — for tests and apples-to-apples benchmarking. Gates KV placement
-/// alone, never the real VRAM guard. Ignored when `INFR_KV_OVERFLOW` is off.
+/// when VRAM is genuinely full). `0` ⇒ nothing resident (whole-host). Its ONLY purpose is to make
+/// the partial-spill mix and the whole-host case reproducible on models that would otherwise fit
+/// entirely — for tests and apples-to-apples benchmarking. Gates KV placement alone, never the real
+/// VRAM guard. Ignored when `INFR_KV_OVERFLOW` is off.
 ///
 /// Carried on the `Config` in MiB (`kv.overflow_vram_mib`); the byte conversion is this accessor's.
 ///

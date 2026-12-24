@@ -205,7 +205,8 @@ pub struct PostAshFeatures {
 /// Query the post-ash feature structs, skipping any whose extension the device does not advertise.
 ///
 /// # Safety
-/// `physical_device` must belong to `instance`. The `want_*` flags MUST be the result of an
+/// `physical_device` must belong to `instance` and report Vulkan 1.1 or later, for
+/// `vkGetPhysicalDeviceFeatures2`. The `want_*` flags MUST be the result of an
 /// extension-presence check: chaining a struct an implementation does not recognise is undefined
 /// behaviour, not a graceful no-op.
 pub unsafe fn query_post_ash_features(

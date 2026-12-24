@@ -100,9 +100,9 @@ pub(crate) fn check_copy_ranges(
 /// debug builds.
 ///
 /// Process-global because its consumer is `Recorder::vkb`, the single choke point every descriptor
-/// binding goes through, which is reached from expressions that hold no backend handle. Taking the MINIMUM keeps it conservative if a process ever opens two devices with
-/// different limits (a multi-GPU run) — a bind that fits the smallest device's limit fits every
-/// device's.
+/// binding goes through, which is reached from expressions that hold no backend handle. Taking the
+/// MINIMUM keeps it conservative if a process ever opens two devices with different limits (a
+/// multi-GPU run) — a bind that fits the smallest device's limit fits every device's.
 pub static MAX_STORAGE_BUFFER_RANGE: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// See [`MAX_STORAGE_BUFFER_RANGE`]. `u32::MAX` before any device has been opened, i.e. the check

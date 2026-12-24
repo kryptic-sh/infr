@@ -610,14 +610,14 @@ impl VulkanBackend {
                 Err(_) if self.shared.release_recycled_unsettled() > 0 => admit()?,
                 admitted => admitted?,
             }
-            // Overflow (issue: KV-in-system-RAM), VRAM-FIRST: keep this KV buffer resident
-            // in device-local VRAM while it leaves the session's spill reserve free (what the run
+            // Overflow (issue: KV-in-system-RAM), VRAM-FIRST: keep this KV buffer resident in
+            // device-local VRAM while it leaves the session's spill reserve free (what the run
             // allocates after its cache: activations, the driver's pipelines); else place it in
             // host RAM, read by attention over PCIe via its device address (the read seam is 100%
             // BDA — see `alloc_kv_host`). This bounds PCIe cost to the overflow tail instead of
-            // paying it on the whole cache; whole-host is just the case
-            // where nothing fits. On by default (`kv.overflow = true`); when disabled, KV stays in
-            // device-local VRAM without spilling.
+            // paying it on the whole cache; whole-host is just the case where nothing fits. On by
+            // default (`kv.overflow = true`); when disabled, KV stays in device-local VRAM without
+            // spilling.
             if self.spill_armed() {
                 // The placement reads the guard's own budget (`kv_stays_in_vram`), so a `true` here
                 // with any reserve means the VRAM alloc's own guard will pass. Guard against the

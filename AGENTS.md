@@ -927,6 +927,45 @@ rules.
     indent level: dedent the old block mechanically, run rustfmt on both sides,
     and the two must be identical.
 
+## Vulkan shaders
+
+`docs/internals/shader-guidelines.md`: before writing or modifying a Vulkan
+shader. The eight binding rules in short:
+
+1. **Subgroup-first reductions & `wave64.glsl`:** reduce with `subgroupAdd` /
+   `subgroupMax` + `part[NSGMAX]` (or 1-warp zero-barrier), include
+   `wave64.glsl`, pin subgroup width for bit-identical twins, and never swap in
+   `subgroupClusteredAdd` casually.
+2. **Coalesced wide loads:** use 128-bit/64-bit loads (`uvec4`/`vec4`/`NW4`),
+   packed metadata (`-DQ4K_PACKED_META`) and funnel-shifted `rw4` for
+   odd-stride blocks; never read packed 16-bit weights as native
+   `float16_t[]`/`bfloat16_t[]` SSBOs.
+3. **Scalar-base BDA (`saddr`) & binding order:** pass `(arena_lo, arena_hi)`
+   in push constants, reconstruct `w_addr` once in `main()`, index via
+   `BufferRef(w_addr + uint64_t(byte_off))`, and order bindings inputs first,
+   outputs last.
+4. **Dispatch & barrier amortization:** fuse producer+Q8 (`-DQ8`), residual
+   adds (`-DUSE_RES`, `rmsnorm -DADD`) and norm+RoPE+KV; use unified `MROW`
+   (`m=1..8`), multi-output/block WGs, record-once replay (`-DUSE_PARAMS`), 2-D
+   `dispatch_wide`, and uniform early-returns before any `barrier()` or
+   subgroup op.
+5. **Occupancy & compile-time specialization:** specialize hot dims to hold
+   accumulators in registers, `#ifdef`-guard `shared` arrays, keep LUTs <= 4 B
+   per entry, guard sub-32 KB LDS variants, and expose knobs in
+   `crates/infr-vulkan/src/tuning/`.
+6. **Deterministic math:** use `exact_div.glsl`, `rope_angle.glsl`,
+   `safe_tanh.glsl`, `roundEven`, `precise`/`fma` for bit-identical twins,
+   bit-level `f16_round`/`f16_ceil`, plain literal global `const`s (no
+   `uintBitsToFloat`), and no value-affecting atomics.
+7. **Measured hardware choices:** prefer `dotPacked4x8EXT` + add over
+   `dotPacked4x8AccSatEXT`, probe layouts at runtime (`coopmat_i8_layout.comp`),
+   and avoid dequant-bound low-bit coopmat swaps without a native low-bit
+   weight format.
+8. **Single-body `#ifdef` & build parity:** keep variants in one `.comp` with
+   `#error` guards, `shared_limits.glsl` parity, identical push-constant
+   layouts across interchangeable builds, and `precision_table.rs` +
+   `precision_tokens.txt` parity.
+
 ## Before opening a pull request
 
 Outside contributions come as pull requests against `main`. Each of these was

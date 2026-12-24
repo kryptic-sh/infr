@@ -103,7 +103,7 @@ replayed decode's (`gpu_seam_tolerance_static_decode_is_the_replayed_bits`), so
 a paged MoE model, which never replays, decodes what the resident one does
 (`gpu_seam_tolerance_paged_experts_are_the_resident_bits`). The static builds
 serve the graphs `graph_decode_refusal` refuses
-(`crates/infr-vulkan/src/adapter.rs`) and all of prefill.
+(`crates/infr-vulkan/src/adapter/eligibility.rs`) and all of prefill.
 
 The driver is held to the reference's own row identity in
 `forced_run_reproduces_the_cpu_reference_on_every_path` (normal test job, no GPU

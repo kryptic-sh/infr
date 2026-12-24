@@ -87,14 +87,14 @@ allows it.
 
 - **`Op::Mla` and `Op::LightningIndexer` each disqualify a graph from
   record-once decode replay — and that costs almost nothing.** The
-  decode-eligibility loop in `adapter.rs` returns false on either, for stated
-  reasons: MLA uses a non-standard kernel, and the indexer bakes its causal
-  bound from the `pos` push constant at record time with no params-driven `_dyn`
-  twin, so a replayed tape would select keys for the position it was recorded
-  at. So every DeepSeek decode token does rebuild and re-record its graph — but
-  `INFR_PROF_STAGES` prices that rebuild at **0.039 ms/tok of an 8.9 ms/tok**
-  decode step, 0.44%, both from the same run. A separate `INFR_PROF_OPS` run
-  puts GPU at 8.2 ms/tok, which INFERS (across runs, so the profiler's own
-  overhead is in it) that record+submit is the only other ~0.7 ms and a replay
-  tape's whole ceiling is under a tenth of the step. Do the kernel tiers first;
-  this is not the DeepSeek decode problem.
+  decode-eligibility loop in `adapter/eligibility.rs` returns false on either,
+  for stated reasons: MLA uses a non-standard kernel, and the indexer bakes its
+  causal bound from the `pos` push constant at record time with no params-driven
+  `_dyn` twin, so a replayed tape would select keys for the position it was
+  recorded at. So every DeepSeek decode token does rebuild and re-record its
+  graph — but `INFR_PROF_STAGES` prices that rebuild at **0.039 ms/tok of an 8.9
+  ms/tok** decode step, 0.44%, both from the same run. A separate
+  `INFR_PROF_OPS` run puts GPU at 8.2 ms/tok, which INFERS (across runs, so the
+  profiler's own overhead is in it) that record+submit is the only other ~0.7 ms
+  and a replay tape's whole ceiling is under a tenth of the step. Do the kernel
+  tiers first; this is not the DeepSeek decode problem.

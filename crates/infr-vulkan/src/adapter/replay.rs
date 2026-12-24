@@ -1,6 +1,6 @@
 //! The decode replay: the record-once command buffer a decode-eligible graph replays across tokens,
 //! its streamed-weight slots and placement epoch, and the recording that builds it. `DecodeReplay`
-//! itself and the eligibility checks stay in `adapter.rs`.
+//! itself stays in `adapter.rs`, and the eligibility checks are in `eligibility.rs`.
 
 use super::*;
 

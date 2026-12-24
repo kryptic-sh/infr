@@ -519,11 +519,13 @@ impl GpuPager {
                         .ok_or_else(|| be("pager staging ring is not persistently mapped"))?;
                     Ok(match bytes {
                         DenseBytes::Mmap(segments) => {
-                            let total: usize = segments.iter().map(|s| expert_bytes(s).len()).sum();
+                            // Each view is taken once: the bound below holds for these slices,
+                            // whatever a second `as_ref` would give.
+                            let slices: Vec<&[u8]> = segments.iter().map(expert_bytes).collect();
+                            let total: usize = slices.iter().map(|s| s.len()).sum();
                             fits(total)?;
                             let mut off = ring_off;
-                            for s in segments {
-                                let seg = expert_bytes(s);
+                            for seg in slices {
                                 // SAFETY: the segments add up to `total`, which `fits` placed
                                 // inside the ring's mapping at `ring_off`, a region that is this
                                 // call's until the recording that reads it completes (the ring

@@ -75,7 +75,7 @@ fn largest_difference(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn bitnet_b1_58_2b() -> Option<PathBuf> {
-    find_gguf("microsoft--bitnet-b1.58-2B-4T-gguf", "ggml-model-i2_s.gguf")
+    find_gguf("microsoft/bitnet-b1.58-2B-4T-gguf", "ggml-model-i2_s.gguf")
 }
 
 /// `Config::from_gguf` on Microsoft's file: SubLN, the NEOX row-permute and the squared-ReLU FFN,

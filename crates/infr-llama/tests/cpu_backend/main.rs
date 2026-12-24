@@ -25,9 +25,9 @@ use std::path::PathBuf;
 
 /// Locate a cached GGUF `<file>` in the HF Hub cache — found the way `infr` finds it, so
 /// `HF_HOME` and friends apply and Windows (no `$HOME`) works — or `None` if it isn't downloaded
-/// (the test self-skips). `repo` is the HF id with `/` → `--`.
+/// (the test self-skips). `repo` is the HF id, `owner/name`.
 fn find_gguf(repo: &str, file: &str) -> Option<PathBuf> {
-    infr_hub::Store::discover().ok()?.snapshot_file(repo, file)
+    infr_hub::test_support::cached_file(repo, file)
 }
 
 /// Resolve a model path or self-skip the test (it runs only when the GGUF is present). Where
@@ -640,13 +640,13 @@ fn qwen3_06b() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("INFR_TEST_MODEL") {
         return Some(PathBuf::from(p));
     }
-    find_gguf("unsloth--Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf")
+    find_gguf("unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf")
 }
 
 /// Path to a specific Qwen3-0.6B quantization in the HF cache (for the quant-coverage sweep).
 fn qwen3_quant(quant: &str) -> Option<PathBuf> {
     find_gguf(
-        "unsloth--Qwen3-0.6B-GGUF",
+        "unsloth/Qwen3-0.6B-GGUF",
         &format!("Qwen3-0.6B-{quant}.gguf"),
     )
 }
@@ -704,7 +704,7 @@ fn seam_vulkan_matches_cpu_cfg(
 }
 
 fn gemma3_1b() -> Option<PathBuf> {
-    find_gguf("unsloth--gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q4_K_M.gguf")
+    find_gguf("unsloth/gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q4_K_M.gguf")
 }
 
 fn llama32_1b() -> Option<PathBuf> {
@@ -712,13 +712,13 @@ fn llama32_1b() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     find_gguf(
-        "unsloth--Llama-3.2-1B-Instruct-GGUF",
+        "unsloth/Llama-3.2-1B-Instruct-GGUF",
         "Llama-3.2-1B-Instruct-Q8_0.gguf",
     )
 }
 
 fn smollm3_3b() -> Option<PathBuf> {
-    find_gguf("unsloth--SmolLM3-3B-GGUF", "SmolLM3-3B-Q4_K_M.gguf")
+    find_gguf("unsloth/SmolLM3-3B-GGUF", "SmolLM3-3B-Q4_K_M.gguf")
 }
 
 /// How many record-once decode recordings a short Vulkan session generation on `path` made, and
@@ -746,39 +746,39 @@ fn vulkan_decode_recordings(path: &std::path::Path) -> (u64, usize) {
 
 fn ernie4_5_03b() -> Option<PathBuf> {
     find_gguf(
-        "unsloth--ERNIE-4.5-0.3B-PT-GGUF",
+        "unsloth/ERNIE-4.5-0.3B-PT-GGUF",
         "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
     )
 }
 
 fn ernie4_5_03b_f16() -> Option<PathBuf> {
     find_gguf(
-        "unsloth--ERNIE-4.5-0.3B-PT-GGUF",
+        "unsloth/ERNIE-4.5-0.3B-PT-GGUF",
         "ERNIE-4.5-0.3B-PT-F16.gguf",
     )
 }
 
 fn ernie4_5_21b_a3b() -> Option<PathBuf> {
     find_gguf(
-        "unsloth--ERNIE-4.5-21B-A3B-PT-GGUF",
+        "unsloth/ERNIE-4.5-21B-A3B-PT-GGUF",
         "ERNIE-4.5-21B-A3B-PT-Q4_K_M.gguf",
     )
 }
 
 fn qwen35_08b() -> Option<PathBuf> {
-    find_gguf("unsloth--Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_K_M.gguf")
+    find_gguf("unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_K_M.gguf")
 }
 
 fn lfm3_17b() -> Option<PathBuf> {
-    find_gguf("LiquidAI--LFM3-1.7B-GGUF", "LFM3-1.7B-Q4_K_M.gguf")
+    find_gguf("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-Q4_K_M.gguf")
 }
 
 fn lfm3_17b_f16() -> Option<PathBuf> {
-    find_gguf("LiquidAI--LFM3-1.7B-GGUF", "LFM3-1.7B-F16.gguf")
+    find_gguf("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-F16.gguf")
 }
 
 fn qwen3moe_30b() -> Option<PathBuf> {
-    find_gguf("unsloth--Qwen3-30B-A3B-GGUF", "Qwen3-30B-A3B-Q4_K_M.gguf")
+    find_gguf("unsloth/Qwen3-30B-A3B-GGUF", "Qwen3-30B-A3B-Q4_K_M.gguf")
 }
 
 /// Whole-vector cosine similarity (f64 accumulation) — used by the CPU/Vulkan cross-backend

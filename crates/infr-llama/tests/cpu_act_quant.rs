@@ -21,37 +21,37 @@ use std::path::PathBuf;
 const MODELS: &[(&str, &str, &str)] = &[
     (
         "smollm3-3b",
-        "unsloth--SmolLM3-3B-GGUF",
+        "unsloth/SmolLM3-3B-GGUF",
         "SmolLM3-3B-Q4_K_M.gguf",
     ),
     (
         "gemma3-1b",
-        "unsloth--gemma-3-1b-it-GGUF",
+        "unsloth/gemma-3-1b-it-GGUF",
         "gemma-3-1b-it-Q4_K_M.gguf",
     ),
     (
         "ernie-0.3b",
-        "unsloth--ERNIE-4.5-0.3B-PT-GGUF",
+        "unsloth/ERNIE-4.5-0.3B-PT-GGUF",
         "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
     ),
     (
         "qwen3-0.6b",
-        "unsloth--Qwen3-0.6B-GGUF",
+        "unsloth/Qwen3-0.6B-GGUF",
         "Qwen3-0.6B-Q4_K_M.gguf",
     ),
     (
         "qwen3-1.7b",
-        "unsloth--Qwen3-1.7B-GGUF",
+        "unsloth/Qwen3-1.7B-GGUF",
         "Qwen3-1.7B-Q4_K_M.gguf",
     ),
     (
         "qwen3-30b-a3b",
-        "unsloth--Qwen3-30B-A3B-GGUF",
+        "unsloth/Qwen3-30B-A3B-GGUF",
         "Qwen3-30B-A3B-Q4_K_M.gguf",
     ),
     (
         "ernie-21b-a3b",
-        "unsloth--ERNIE-4.5-21B-A3B-PT-GGUF",
+        "unsloth/ERNIE-4.5-21B-A3B-PT-GGUF",
         "ERNIE-4.5-21B-A3B-PT-Q4_K_M.gguf",
     ),
 ];
@@ -77,7 +77,7 @@ fn cached_model(key: &str) -> Option<PathBuf> {
         .iter()
         .find(|m| m.0 == key)
         .unwrap_or_else(|| panic!("no model {key:?} in the catalogue"));
-    infr_hub::Store::discover().ok()?.snapshot_file(repo, file)
+    infr_hub::test_support::cached_file(repo, file)
 }
 
 /// Loads `path` on the CPU, on the environment's `rope.*` settings (`INFR_ROPE_SCALING`,

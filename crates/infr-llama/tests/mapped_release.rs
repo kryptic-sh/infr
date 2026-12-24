@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 /// Locate a cached GGUF the way `infr` does, or `None` (the test self-skips).
 fn find_gguf(repo: &str, file: &str) -> Option<PathBuf> {
-    infr_hub::Store::discover().ok()?.snapshot_file(repo, file)
+    infr_hub::test_support::cached_file(repo, file)
 }
 
 /// The device these tests load on (`INFR_DEV`, else the default pick).
@@ -82,7 +82,7 @@ fn run(path: &Path, release: bool) -> (String, f64, f64, infr_llama::SeamModel) 
 #[test]
 #[ignore = "requires a Vulkan GPU and Qwen3-1.7B: run with --run-ignored on a GPU box"]
 fn gpu_seam_resident_upload_releases_mapped_pages() {
-    let found = find_gguf("unsloth--Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf");
+    let found = find_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf");
     let Some(path) = infr_testkit::required_model(found, "Qwen3-1.7B Q4_K_M") else {
         return;
     };

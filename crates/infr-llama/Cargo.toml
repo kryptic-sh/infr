@@ -51,7 +51,7 @@ toml.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-infr-hub.workspace = true
+infr-hub = { workspace = true, features = ["test-support"] }
 infr-testkit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

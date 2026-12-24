@@ -23,7 +23,7 @@ fn diffusion_gemma_model() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     find_gguf(
-        "unsloth--diffusiongemma-26B-A4B-it-GGUF",
+        "unsloth/diffusiongemma-26B-A4B-it-GGUF",
         "diffusiongemma-26B-A4B-it-Q4_K_M.gguf",
     )
 }

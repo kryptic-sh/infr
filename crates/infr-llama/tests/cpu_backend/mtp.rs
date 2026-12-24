@@ -9,7 +9,7 @@ use super::*;
 // `h`-tap primitive the head needs — LOADING, not drafting.
 
 fn qwen35_4b_mtp() -> Option<PathBuf> {
-    find_gguf("unsloth--Qwen3.5-4B-MTP-GGUF", "Qwen3.5-4B-UD-Q4_K_XL.gguf")
+    find_gguf("unsloth/Qwen3.5-4B-MTP-GGUF", "Qwen3.5-4B-UD-Q4_K_XL.gguf")
 }
 
 /// The 4B MTP GGUF's `qwen35.block_count=33` INCLUDES the head layer

@@ -293,7 +293,7 @@ fn deepseek_v32() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     find_gguf(
-        "unsloth--DeepSeek-V3.2-GGUF",
+        "unsloth/DeepSeek-V3.2-GGUF",
         "Q2_K/DeepSeek-V3.2-Q2_K-00001-of-00005.gguf",
     )
 }

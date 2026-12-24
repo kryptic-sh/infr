@@ -98,8 +98,7 @@ const PAIRS: &[Pair] = &[
 
 /// The `(checkout directory, GGUF, pair)` of every pair on disk.
 fn pairs() -> Vec<(PathBuf, PathBuf, &'static Pair)> {
-    let store = infr_hub::Store::discover().ok();
-    let cached = |repo: &str, file: &str| store.as_ref().and_then(|s| s.snapshot_file(repo, file));
+    let cached = infr_hub::test_support::cached_file;
     let mut found = Vec::new();
     for pair in PAIRS {
         let dir = cached(pair.repo, pair.marker).and_then(|p| p.parent().map(PathBuf::from));

@@ -12,6 +12,10 @@ homepage.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `test_support`: helpers other crates' tests use, enabled from their dev-dependencies.
+test-support = []
+
 [dependencies]
 infr-core.workspace = true
 infr-plat.workspace = true

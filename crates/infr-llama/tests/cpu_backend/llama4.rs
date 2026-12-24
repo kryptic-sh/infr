@@ -12,7 +12,7 @@ use super::*;
 
 fn llama4_scout() -> Option<PathBuf> {
     find_gguf(
-        "unsloth--Llama-4-Scout-17B-16E-Instruct-GGUF",
+        "unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF",
         "Llama-4-Scout-17B-16E-Instruct-Q2_K.gguf",
     )
 }

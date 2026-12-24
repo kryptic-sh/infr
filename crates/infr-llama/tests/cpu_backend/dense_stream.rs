@@ -379,11 +379,11 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
 }
 
 fn qwen3_17b() -> Option<PathBuf> {
-    find_gguf("unsloth--Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")
+    find_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")
 }
 
 fn qwen3_14b_q8() -> Option<PathBuf> {
-    find_gguf("unsloth--Qwen3-14B-GGUF", "Qwen3-14B-Q8_0.gguf")
+    find_gguf("unsloth/Qwen3-14B-GGUF", "Qwen3-14B-Q8_0.gguf")
 }
 
 /// The BIG dense streaming shape: Qwen3-14B Q8_0 (~15.7 GB — genuinely more than an 8 GB budget)

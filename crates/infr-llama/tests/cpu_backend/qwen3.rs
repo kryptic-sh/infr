@@ -14,7 +14,7 @@ fn qwen2_05b() -> Option<PathBuf> {
     // held the model all along under Qwen's own org with a lower-case filename, and this
     // helper still could not see it — so every Qwen2.5 test self-skipped forever.
     find_gguf(
-        "Qwen--Qwen2.5-0.5B-Instruct-GGUF",
+        "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
         "qwen2.5-0.5b-instruct-q4_k_m.gguf",
     )
 }

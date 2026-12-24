@@ -15,9 +15,7 @@ pub fn test_qwen3_06b() -> Option<std::path::PathBuf> {
 /// (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, the home directory on every platform), or `None`
 /// when it is not downloaded.
 fn hub_cache_file(repo: &str, file: &str) -> Option<std::path::PathBuf> {
-    infr_hub::Store::discover()
-        .ok()
-        .and_then(|s| s.snapshot_file(repo, file))
+    infr_hub::test_support::cached_file(repo, file)
 }
 
 /// [`hub_cache_file`] for a required model: `None` means the test skips, but where

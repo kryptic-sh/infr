@@ -1404,9 +1404,7 @@ fn cached_gemma3_1b() -> Option<PathBuf> {
 }
 
 fn cached_model(repo: &str, file: &str) -> Option<PathBuf> {
-    let found = infr_hub::Store::discover()
-        .ok()
-        .and_then(|s| s.snapshot_file(repo, file));
+    let found = infr_hub::test_support::cached_file(repo, file);
     infr_testkit::required_model(found, &format!("{repo}/{file}"))
 }
 

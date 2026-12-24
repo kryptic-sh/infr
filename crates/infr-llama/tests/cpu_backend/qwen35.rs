@@ -133,7 +133,7 @@ fn unified_qwen35_session_no_rewind() {
 
 fn qwen35moe_35b_a3b() -> Option<PathBuf> {
     find_gguf(
-        "unsloth--Qwen3.6-35B-A3B-GGUF",
+        "unsloth/Qwen3.6-35B-A3B-GGUF",
         "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
     )
 }

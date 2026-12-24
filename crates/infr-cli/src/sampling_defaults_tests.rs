@@ -213,7 +213,6 @@ fn a_model_directory_is_local_and_reads_its_own_generation_config() {
 #[test]
 #[ignore = "needs the checkouts and their BF16 twins on disk (see hf_safetensors.rs)"]
 fn a_model_directory_samples_as_its_converted_gguf_declares() {
-    let store = infr_hub::Store::discover().ok();
     let twins = infr_plat::paths::cache_dir().map(|d| d.join("twins"));
     // `(repo, twin, whether the twin declares top_p)`: LFM3's `generation_config.json` sets
     // no `top_p`, so its twin has none.
@@ -225,16 +224,12 @@ fn a_model_directory_samples_as_its_converted_gguf_declares() {
         ),
         (
             "LiquidAI/LFM3-1.7B",
-            store
-                .as_ref()
-                .and_then(|s| s.snapshot_file("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-BF16.gguf")),
+            infr_hub::test_support::cached_file("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-BF16.gguf"),
             false,
         ),
     ];
     for (repo, twin, top_p) in pairs {
-        let dir = store
-            .as_ref()
-            .and_then(|s| s.snapshot_file(repo, "model.safetensors"))
+        let dir = infr_hub::test_support::cached_file(repo, "model.safetensors")
             .and_then(|p| p.parent().map(PathBuf::from));
         let both = dir.zip(twin.filter(|p| p.is_file()));
         let what = format!("the {repo} checkout or its twin");

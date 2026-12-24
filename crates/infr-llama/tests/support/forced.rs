@@ -80,88 +80,88 @@ pub use greedy::greedy;
 pub const MODELS: &[(&str, &str, &str)] = &[
     (
         "qwen3-0.6b",
-        "unsloth--Qwen3-0.6B-GGUF",
+        "unsloth/Qwen3-0.6B-GGUF",
         "Qwen3-0.6B-Q4_K_M.gguf",
     ),
     (
         "qwen3-1.7b",
-        "unsloth--Qwen3-1.7B-GGUF",
+        "unsloth/Qwen3-1.7B-GGUF",
         "Qwen3-1.7B-Q4_K_M.gguf",
     ),
     (
         "qwen3-1.7b-q6k",
-        "unsloth--Qwen3-1.7B-GGUF",
+        "unsloth/Qwen3-1.7B-GGUF",
         "Qwen3-1.7B-Q6_K.gguf",
     ),
     (
         "gemma3-1b",
-        "unsloth--gemma-3-1b-it-GGUF",
+        "unsloth/gemma-3-1b-it-GGUF",
         "gemma-3-1b-it-Q4_K_M.gguf",
     ),
     (
         "qwen35-0.8b",
-        "unsloth--Qwen3.5-0.8B-GGUF",
+        "unsloth/Qwen3.5-0.8B-GGUF",
         "Qwen3.5-0.8B-Q4_K_M.gguf",
     ),
     (
         "bonsai2-2b",
-        "prism-ml--Ternary-Bonsai-2-2B-gguf",
+        "prism-ml/Ternary-Bonsai-2-2B-gguf",
         "Ternary-Bonsai-2-2B-Q2_0.gguf",
     ),
     (
         "bonsai2-2b-pq2_0",
-        "prism-ml--Ternary-Bonsai-2-2B-gguf",
+        "prism-ml/Ternary-Bonsai-2-2B-gguf",
         "Ternary-Bonsai-2-2B-PQ2_0.gguf",
     ),
     (
         "bonsai2-2b-ptq1_0",
-        "prism-ml--Ternary-Bonsai-2-2B-gguf",
+        "prism-ml/Ternary-Bonsai-2-2B-gguf",
         "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
     ),
     (
         "bonsai-1.7b-q1_0",
-        "prism-ml--Bonsai-1.7B-gguf",
+        "prism-ml/Bonsai-1.7B-gguf",
         "Bonsai-1.7B-Q1_0.gguf",
     ),
     (
         "lfm3-q4",
-        "LiquidAI--LFM3-1.7B-GGUF",
+        "LiquidAI/LFM3-1.7B-GGUF",
         "LFM3-1.7B-Q4_K_M.gguf",
     ),
-    ("lfm3-f16", "LiquidAI--LFM3-1.7B-GGUF", "LFM3-1.7B-F16.gguf"),
+    ("lfm3-f16", "LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-F16.gguf"),
     (
         "ernie-0.3b-q4",
-        "unsloth--ERNIE-4.5-0.3B-PT-GGUF",
+        "unsloth/ERNIE-4.5-0.3B-PT-GGUF",
         "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
     ),
     (
         "ernie-0.3b-f16",
-        "unsloth--ERNIE-4.5-0.3B-PT-GGUF",
+        "unsloth/ERNIE-4.5-0.3B-PT-GGUF",
         "ERNIE-4.5-0.3B-PT-F16.gguf",
     ),
     (
         "smollm3-3b",
-        "unsloth--SmolLM3-3B-GGUF",
+        "unsloth/SmolLM3-3B-GGUF",
         "SmolLM3-3B-Q4_K_M.gguf",
     ),
     (
         "llama32-1b",
-        "unsloth--Llama-3.2-1B-Instruct-GGUF",
+        "unsloth/Llama-3.2-1B-Instruct-GGUF",
         "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
     ),
     (
         "qwen25-0.5b",
-        "Qwen--Qwen2.5-0.5B-Instruct-GGUF",
+        "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
         "qwen2.5-0.5b-instruct-q4_k_m.gguf",
     ),
     (
         "ernie-21b-moe",
-        "unsloth--ERNIE-4.5-21B-A3B-PT-GGUF",
+        "unsloth/ERNIE-4.5-21B-A3B-PT-GGUF",
         "ERNIE-4.5-21B-A3B-PT-Q4_K_M.gguf",
     ),
     (
         "qwen3-30b-moe",
-        "unsloth--Qwen3-30B-A3B-GGUF",
+        "unsloth/Qwen3-30B-A3B-GGUF",
         "Qwen3-30B-A3B-Q4_K_M.gguf",
     ),
 ];
@@ -398,7 +398,7 @@ pub fn find_model(key: &str) -> Option<std::path::PathBuf> {
         .iter()
         .find(|m| m.0 == key)
         .unwrap_or_else(|| panic!("no model {key:?} in the catalogue"));
-    infr_hub::Store::discover().ok()?.snapshot_file(repo, file)
+    infr_hub::test_support::cached_file(repo, file)
 }
 
 /// The `rope.*` settings of the test environment (`INFR_ROPE_SCALING`, `INFR_ROPE_SCALE`,

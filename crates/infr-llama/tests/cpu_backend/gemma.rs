@@ -65,7 +65,7 @@ fn gpu_seam_matches_cpu_gemma4() {
 
 /// gemma4 E2B (per-layer embeddings, KV/FFN sharing) through the Vulkan seam (per-token prefill —
 fn gemma4_e2b() -> Option<PathBuf> {
-    find_gguf("unsloth--gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_K_M.gguf")
+    find_gguf("unsloth/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_K_M.gguf")
 }
 
 // Captured + verified coherent (gemma4 E2B: per-layer input embeds + KV sharing): "The capital of
@@ -144,7 +144,7 @@ fn gpu_seam_streamed_e2b_stays_chunk_major() {
 // ─── Gemma 3 (dense) ────────────────────────────────────────────────────────────
 
 fn gemma3_1b_q2k() -> Option<PathBuf> {
-    find_gguf("unsloth--gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q2_K.gguf")
+    find_gguf("unsloth/gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q2_K.gguf")
 }
 
 // Captured + verified coherent: "The capital of France is Paris. 😊", a brave-knight short story
@@ -199,5 +199,5 @@ fn cpu_golden_gemma4_e2b() {
 // ─── Gemma 4 12b (dense) ────────────────────────────────────────────────────────
 
 fn gemma4_12b() -> Option<PathBuf> {
-    find_gguf("unsloth--gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf")
+    find_gguf("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf")
 }

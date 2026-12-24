@@ -6,80 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-24
+
 ### Breaking
 
-- **`infr_llama::seam::GreedyTail` has a new public field, `paged_layers`.**
-- **`infr_llama::arch::arch_of`, `declared_sampling` and
-  `unapplied_sampling_keys` are one read, `sampling_header`, and it and
-  `infr_llama::mtp::has_mtp_head` return `infr_gguf::Result`.** A file infr does
-  not read still answers "no"; one that cannot be read or is damaged is an
-  error.
-- **`infr_chat::render_chat_jinja` and `infr_chat::render_chat_user` return
-  `Result<String, TemplateError>`** where they returned `Option<String>`.
-- **`infr_chat::render_template` returns `RenderError`, and
-  `infr_chat::TemplateError::Render` holds one**, in place of
-  `minijinja::Error`: the message, and what the template raised
-  (`RenderError::raised`).
-- **`infr_vulkan::VulkanBackend::tp_free_cmds` is an `unsafe fn`.** Nothing can
-  check that its command buffers are this backend's and no longer pending.
-- **`infr_plat::signal::install_handlers` is an `unsafe fn`.** The latch it
-  takes runs in signal context and must be async-signal-safe, which the type
-  cannot say.
-- **`infr_prof_rt::set_profile_out` takes `Option<&Path>`** in place of
-  `Option<&str>`.
-- **`infr_vulkan::Recorder::sample` and its `moe_sample` shader are removed.**
-  Nothing called it: `Op::Sample` runs on `Recorder::sample_topk`.
-- **`infr_core::pager::trace::replay` returns `ReplayError`**, `Divergence` or a
-  refusal of the trace: a call that no pager can serve, or a slot or group count
-  too large to allocate. A damaged trace used to panic it.
-- **`infr_core::fusion::dst_only_read_by_next` is private.** Nothing outside the
-  module called it.
-- **`SeamModel::generate_dense_vulkan_pipeline`, `generate_dense_vulkan_tp` and
-  `generate_moe_vulkan_ep` return `(String, GenStats)`** in place of `String`,
-  so a caller can see that the context cut the reply.
-- **`infr_llama::diffusion::is_diffusion_gemma` returns
-  `infr_gguf::Result<bool>`** in place of `bool`: a model file that cannot be
-  read or breaks its format is an error, not "not a diffusion model".
-- **`infr_vulkan::RecordedCmd` and `PendingSegment` are not `Sync`.** Each owns
-  its command buffer and the pool it came from, which one thread uses at a time.
-  They are still `Send`; code that shared one between threads puts it behind a
-  `Mutex`.
-- **`infr_core::graph::Activation` has a new variant, `ReluSquared`,** which an
-  exhaustive `match` has to handle.
-- **`infr_llama::Config` has a new field, `ffn_act`,** which a struct literal
-  without `..Config::default()` has to set.
-- **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
-  had it set. Code that builds or matches a `KnobKey` drops the field.
-- **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
-  and `dequant_block` and `dequant_factored` return an error for a length that
-  is not whole elements or blocks, where the rest used to be dropped.
-- **`infr-gguf` has an error type of its own, `infr_gguf::Error`** (`Io`,
-  `Malformed`, `Unsupported`, `NoTensor`, `Changed`). `Gguf::open`,
-  `Gguf::tensor_file_range`, `Gguf::tensor_bytes_arc`, `watch::WeightWatch`,
-  `hf_layout::read_index_files` and `hf_layout::check_shard_file_name` return it
-  in place of `infr_core::Error`, and `dequant::dequant_block`,
-  `dequant::dequant_factored`, `exl3::dequant_exl3` and
-  `exl3::dequant_exl3_rotated` in place of `anyhow::Error`. It converts into
-  `infr_core::Error`. A GGUF version or a `tokenizer.json` infr does not read,
-  the legacy Q2_0 layout, and `tensor_file_range` of a tensor built at load are
-  `Unsupported`, where they were `Loader`. A missing shard of a split model, and
-  a side file or the shard index of a Hugging Face directory that cannot be
-  read, are `Io`, where they were `Loader`.
-- **`infr_core::Error::Loader` is replaced by `Malformed`, `Changed` and
-  `NoTensor`**, each displayed as its bare text. `blockio::FileBlockIo` reports
-  a length or range that does not hold as `Malformed`, a file that changed as
-  `Changed`, a failed read or re-check as `Io` with the system's `ErrorKind`,
-  and a read from a model with no files as `Backend`.
-- **`infr_core::blockio::FileStamp::of` returns `std::io::Result`.**
-- **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
-  Vulkan like any other model. A caller that needs the architecture reads
-  `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
-- **Settings that hold MiB are named `_mib`.** Same values; no old name is kept:
-  `kv.overflow_vram_mb`, `kv.overflow_reserve_mb`,
-  `kernels.vulkan.act_recycle_mb` and `kernels.cpu.repack_mb` end in `_mib`, and
-  so do their variables (`INFR_KV_OVERFLOW_VRAM_MIB`,
-  `INFR_KV_OVERFLOW_RESERVE_MIB`, `INFR_ACT_RECYCLE_MIB`,
-  `INFR_CPU_REPACK_MIB`).
+#### Settings
+
+- **Many settings have a new name, and no old name is kept.** An old `INFR_*`
+  variable that is still set is ignored, with a warning. An old key in a config
+  file is warned about as unknown and ignored, and `--set` refuses it. The new
+  names are below; `docs/config.md` describes the current ones. The public
+  fields of `infr_core::config` are renamed with their keys.
 - **Every boolean `INFR_*` variable reads one grammar.** Unset leaves the
   setting alone; an empty value, `0`, `false`, `off` and `no` are off; `1`,
   `true`, `on` and `yes` are on (ASCII case ignored); any other value is refused
@@ -99,54 +36,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `INFR_DEBUG_CHAT`, `INFR_MOE_COUNTS_DEBUG`, `INFR_MOE_COUNTS_DUMP`,
     `INFR_POISON_UNINIT` and `INFR_FULLBARRIER` (now `INFR_FULL_BARRIER`) turned
     their feature on whatever the value: an off word now turns it off.
-  - `INFR_MTP` took only `1`: `true`, `on` and `yes` now turn it on too.
+  - `INFR_MTP` took only `1`: `true`, `on` and `yes` now mean the same. MTP
+    decoding stays switched off in this release, so each of them is ignored with
+    a warning.
   - `INFR_LAYER_MAJOR` was chunk-major for `0` and layer-major for anything
     else: every off word is now chunk-major.
-  - `INFR_DIFFUSION_VISUAL` is not a boolean: it takes `1` or `force` as before,
-    and now refuses any other value instead of ignoring it.
-- **`infr_core::budget::flag_from` is gone**: `parse_switch` returns `None` for
-  a word it does not take. In `infr_core::config::manifest::Grammar`,
-  `Presence`, `PresenceInv`, `Flag`, `SetNotZero`, `SetNotZeroInv`, `TriState`
-  and `Literal` are gone, and a boolean is `Switch`.
-- **The multi-GPU transport variables are named for their keys.**
-  `INFR_PIPELINE_HOST`, `INFR_TP_HOST` and `INFR_EP_HOST` are
-  `INFR_PIPELINE_P2P`, `INFR_TP_P2P` and `INFR_EP_P2P`, with the opposite
-  meaning: the old variable set to anything staged through host RAM, which is
-  now `0`.
-- **`infr_core::config`'s `get_path` getter is `path_value`** on `Config` and
-  its sections.
-- **Public constants say what they bound.** `infr_core`'s `MIN_BDA_CHUNK_CAP` is
-  `MIN_BDA_CHUNK_SIZE` and `MOE_SMALL_M_CHUNK_CAP` is
-  `MOE_SMALL_M_CHUNK_MAX_ROWS`.
-- **Ceilings are named `max_*` and durations name their unit.** Same values and
-  meanings; no old name is kept, and an old variable that is still set is
-  ignored, with a warning; an old key in a config file is warned about as
-  unknown, and `--set` refuses it.
-  - `kernels.vulkan.vram_limit` (`INFR_VRAM_LIMIT`) is `kernels.vulkan.max_vram`
-    (`INFR_MAX_VRAM`), and `infr_vulkan`'s `DeviceInfo::vram_limit` is
-    `max_vram`
-  - `serve.max_tokens_cap` (`INFR_MAX_TOKENS_CAP`) is `serve.max_reply_tokens`
-    (`INFR_SERVE_MAX_REPLY_TOKENS`)
-  - `kernels.cpu.spin` (`INFR_CPU_SPIN`) is `kernels.cpu.max_spins`
-    (`INFR_CPU_MAX_SPINS`)
-  - `kernels.cpu.prefill_span` (`INFR_CPU_PREFILL_SPAN`) is
-    `kernels.cpu.prefill_span_tokens` (`INFR_CPU_PREFILL_SPAN_TOKENS`)
-  - `paging.early_submit` is `paging.early_submit_dispatches`
-  - `kernels.metal.lmhead_mrv_uncapped` is `kernels.metal.lmhead_mrv`
-    (`INFR_METAL_LMHEAD_MRV` is unchanged)
-  - the probe variables `INFR_WDDM_PROBE_HOLD_S` and `_WAIT_S` are
-    `INFR_WDDM_PROBE_HOLD_SECS` and `_WAIT_SECS`
-- **A boolean setting states the positive, and so does its variable.** No old
-  name is kept, and an old variable that is still set is ignored, with a
-  warning; an old key in a config file is warned about as unknown, and `--set`
-  refuses it. Config keys (each now on by default; invert the value you had):
-  `sampling.no_think` is `sampling.think`, `debug.no_barrier` is
-  `debug.barrier`, and `kernels.vulkan.no_replay`, `no_vram_guard`,
-  `no_attn_hd_spec` and `no_moe_sm_pool` are `replay`, `vram_guard`,
-  `attn_hd_spec` and `moe_sm_pool`. `--think` and `--no-think` keep their names.
+  - `INFR_DIFFUSION_VISUAL` and `--diffusion-visual` are not booleans: they take
+    `1` or `force` as before, and now refuse any other value instead of ignoring
+    it.
 - **Every `INFR_NO_*` variable is replaced by a positive one that reads its
-  value**, in the words of every boolean variable (above): unset leaves it to
-  the config file. Before, the old variable turned it off whatever its value, so
+  value**, in the words every boolean variable takes: unset leaves it to the
+  config file. Before, the old variable turned it off whatever its value, so
   `INFR_NO_X=1` is now `INFR_X=0`. Two did not: `INFR_NO_THINK=0` and
   `INFR_CPU_NO_SPINPOOL=0` left the feature on, so drop those settings rather
   than carrying the `0` over.
@@ -205,45 +105,143 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `INFR_NOBARRIER` is `INFR_BARRIER`
   - the test variables `INFR_TOL_NO_REPLAY` and `INFR_L4_NOBOS` are
     `INFR_TOL_REPLAY` and `INFR_L4_BOS`
+- **A boolean config key states the positive.** Each of these is on by default
+  now, so invert the value you had (`--think` and `--no-think` keep their
+  names):
+  - `sampling.no_think` is `sampling.think`
+  - `debug.no_barrier` is `debug.barrier`
+  - `kernels.vulkan.no_replay` is `kernels.vulkan.replay`
+  - `kernels.vulkan.no_vram_guard` is `kernels.vulkan.vram_guard`
+  - `kernels.vulkan.no_attn_hd_spec` is `kernels.vulkan.attn_hd_spec`
+  - `kernels.vulkan.no_moe_sm_pool` is `kernels.vulkan.moe_sm_pool`
+- **The multi-GPU transport variables are named for their keys.**
+  `INFR_PIPELINE_HOST`, `INFR_TP_HOST` and `INFR_EP_HOST` are
+  `INFR_PIPELINE_P2P`, `INFR_TP_P2P` and `INFR_EP_P2P`, with the opposite
+  meaning: the old variable set to anything staged through host RAM, which is
+  now `0`.
+- **Ceilings are named `max_*` and durations name their unit.** Same values and
+  meanings:
+  - `kernels.vulkan.vram_limit` (`INFR_VRAM_LIMIT`) is `kernels.vulkan.max_vram`
+    (`INFR_MAX_VRAM`), and `infr_vulkan`'s `DeviceInfo::vram_limit` is
+    `max_vram`
+  - `serve.max_tokens_cap` (`INFR_MAX_TOKENS_CAP`) is `serve.max_reply_tokens`
+    (`INFR_SERVE_MAX_REPLY_TOKENS`)
+  - `kernels.cpu.spin` (`INFR_CPU_SPIN`) is `kernels.cpu.max_spins`
+    (`INFR_CPU_MAX_SPINS`)
+  - `kernels.cpu.prefill_span` (`INFR_CPU_PREFILL_SPAN`) is
+    `kernels.cpu.prefill_span_tokens` (`INFR_CPU_PREFILL_SPAN_TOKENS`)
+  - `paging.early_submit` is `paging.early_submit_dispatches`
+  - `kernels.metal.lmhead_mrv_uncapped` is `kernels.metal.lmhead_mrv`
+    (`INFR_METAL_LMHEAD_MRV` is unchanged)
+  - the probe variables `INFR_WDDM_PROBE_HOLD_S` and `_WAIT_S` are
+    `INFR_WDDM_PROBE_HOLD_SECS` and `_WAIT_SECS`
+- **Settings that hold MiB are named `_mib`.** Same values:
+  - `kv.overflow_vram_mb` (`INFR_KV_OVERFLOW_VRAM_MB`) is `kv.overflow_vram_mib`
+    (`INFR_KV_OVERFLOW_VRAM_MIB`)
+  - `kv.overflow_reserve_mb` (`INFR_KV_OVERFLOW_RESERVE_MB`) is
+    `kv.overflow_reserve_mib` (`INFR_KV_OVERFLOW_RESERVE_MIB`)
+  - `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) is
+    `kernels.vulkan.act_recycle_mib` (`INFR_ACT_RECYCLE_MIB`)
+  - `kernels.cpu.repack_mb` (`INFR_CPU_REPACK_MB`) is `kernels.cpu.repack_mib`
+    (`INFR_CPU_REPACK_MIB`)
 - **`INFR_FULLBARRIER` is `INFR_FULL_BARRIER`** (same meaning).
-- **The Vulkan backend's one-shot op runners are no longer public:**
-  `VulkanBackend::rmsnorm`, `rope`, `silu_mul`, `add`, `attention`,
-  `matmul_f16`, `matmul_warp`, `bench_tiled_gemm` and `bench_warp_gemm`. They
-  served the crate's own tests.
-- **`infr_vulkan::Recorder::attn_kv_split_dynac` and `attn_kv_split_dynac_at`
-  are `unsafe fn`.** Their first pass takes its group counts from the `args`
-  buffer; their docs say what it has to hold.
-- **The Vulkan backend refuses a device whose compute stage cannot require a
-  subgroup size** (`requiredSubgroupSizeStages` without `COMPUTE`), as one
-  without subgroup size control. It used to pin a width there anyway.
-- **`infr_core::emulate::order::Order` gains a `LaneBlocks { lanes, fused }`
-  variant.**
-- **`infr_core::precision::PhaseMath` gains public `dispatched` and
-  `unclassified` fields, and `PrecisionReport` a public `unplaced` one**: the
-  dispatches of a run counted by graph, op index, op name and kernel
-  (`DispatchSite`), the second for the ops the report does not classify (norms,
-  activations, RoPE, the residual adds), and those under no op of a phase by
-  phase and kernel (`UnplacedSite`). No verdict, score, refusal or reference
-  cache key reads them.
-- **`infr_core::precision::DispatchTag` gains a public `order` field and
-  `OpEntry` a public `orders` field**: the order a kernel sums in
-  (`infr_core::emulate::order::ReduceOrder`, new): for an int8 kernel its lanes
-  and block term, the `Form` the driver computes the term in, and the order its
-  quantizer sums a block in (`BlockSum`, new). The int8 `native_mmv_mrow` GEMVs
-  over Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K declare it on RDNA2, RDNA3
-  and RDNA4 under RADV; the gate scores those runs against an emulated reference
-  computing those Linears in it, in the kernels' integer arithmetic, made
-  besides the six summation orders of the floor, which are unchanged.
-  `Emulation::fingerprint` holds the order, so those runs' cached emulated
-  references are keyed anew. `infr_cpu::emulation::Emulation` gains
-  `with_uniform_order`, `computes_declared_orders` and
-  `without_declared_orders`, and
-  `infr_llama::tolerance::gate::EmulatedOutcome::Scored` a public `f32_offset`
-  field: the offset to the f32 `Forward` run, where the scored reference
-  computes in a declared order. `infr_core::emulate::quantize_summing` (new)
-  takes a `BlockSum`, and `infr_core::emulate::order::block_terms` and
-  `block_terms_into` (new) form a block's terms. `Int8Order`, `Lanes`, `Term`,
-  `Form` and `HalfFused` also derive `Hash` and `Ord`.
+
+#### Server and devices
+
+- **A `stop` sequence sent to `infr serve` is limited to 4096 bytes.** A longer
+  one was accepted; it is now answered `400` naming `stop`.
+- **The Vulkan backend refuses a device that cannot fix a kernel's subgroup size
+  in compute shaders** (`requiredSubgroupSizeStages` without `COMPUTE`), as it
+  already refused one without subgroup size control. It used to ask such a
+  device for a size anyway.
+
+#### Rust API
+
+- **`infr-engine` is no longer published.** It only re-exported `infr-chat`; use
+  `infr-chat` for the same items (`ChatMessage`, `Delta`, `ChatStream`,
+  `ToolCall`, `ToolSchemas`, `TokenLogprob` and the rest). Its released versions
+  stay on crates.io.
+- **`infr-gguf` has an error type of its own, `infr_gguf::Error`** (`Io`,
+  `Malformed`, `Unsupported`, `NoTensor`, `Changed`). `Gguf::open`,
+  `Gguf::tensor_file_range`, `Gguf::tensor_bytes_arc`, `watch::WeightWatch`,
+  `hf_layout::read_index_files` and `hf_layout::check_shard_file_name` return it
+  in place of `infr_core::Error`, and `dequant::dequant_block`,
+  `dequant::dequant_factored`, `exl3::dequant_exl3` and
+  `exl3::dequant_exl3_rotated` in place of `anyhow::Error`. It converts into
+  `infr_core::Error`. A GGUF version or a `tokenizer.json` infr does not read,
+  the legacy Q2_0 layout, and `tensor_file_range` of a tensor built at load are
+  `Unsupported`, where they were `Loader`. A missing shard of a split model, and
+  a side file or the shard index of a Hugging Face directory that cannot be
+  read, are `Io`, where they were `Loader`.
+- **`infr_core::Error::Loader` is replaced by `Malformed`, `Changed` and
+  `NoTensor`**, each displayed as its bare text. `blockio::FileBlockIo` reports
+  a length or range that does not hold as `Malformed`, a file that changed as
+  `Changed`, a failed read or re-check as `Io` with the system's `ErrorKind`,
+  and a read from a model with no files as `Backend`.
+- **`infr_core::blockio::FileStamp::of` returns `std::io::Result`.**
+- **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
+  and `dequant_block` and `dequant_factored` return an error for a length that
+  is not whole elements or blocks, where the rest used to be dropped.
+- **`infr_llama::diffusion::is_diffusion_gemma` returns
+  `infr_gguf::Result<bool>`** in place of `bool`: a model file that cannot be
+  read or breaks its format is an error, not "not a diffusion model".
+- **`infr_llama::arch::arch_of`, `declared_sampling` and
+  `unapplied_sampling_keys` are one read, `sampling_header`, and it and
+  `infr_llama::mtp::has_mtp_head` return `infr_gguf::Result`.** A file infr does
+  not read still answers "no"; one that cannot be read or is damaged is an
+  error.
+- **`infr_core::backend::Backend` no longer has the ten device-memory methods.**
+  They are on the new `DeviceMemory` trait, reached through a required
+  `Backend::memory() -> Option<&dyn DeviceMemory>`; a backend without device
+  memory returns `None`. `device_alloc_room` is now `alloc_room` and
+  `device_reclaimable` is `reclaimable`; `release_reclaimable`, `live_budget`,
+  `post_kv_reserve`, `activation_peak`, `kv_spill_armed`,
+  `set_kv_spill_reserve`, `moe_paged_layers` and `promote_paged_moe_layer` keep
+  their names. `alloc_room`, `reclaimable`, `post_kv_reserve` and
+  `activation_peak` return `u64` instead of `Option<u64>`, and no method has a
+  default.
+- **Public structs and enums have new members**, which a struct literal or an
+  exhaustive `match` has to handle:
+  - `infr_core::graph`: the variants `Activation::ReluSquared` and
+    `Op::EbSample`
+  - `infr_core::precision`: `DispatchTag::order`, `OpEntry::orders`,
+    `Inconsistent::weight`, `PrecisionReport::unplaced`, and in `PhaseMath` the
+    fields `f32_weight`, `forwards`, `graph_forwards`, `dispatched` and
+    `unclassified`
+  - `infr_llama`: `Config::ffn_act`, `seam::GraphShape::gated_rmsnorm`,
+    `seam::GreedyTail::paged_layers`, and `f32_offset` in
+    `tolerance::gate::EmulatedOutcome::Scored`
+- **`infr_core::precision` files two things differently.**
+  `PhaseMath::conflicts` holds only an op that declared two precisions within
+  one forward, or broke the router's precision contract; one that differs
+  between forwards is in `forwards`. A Linear over F32-stored weights is in
+  `f32_weight` instead of `linear` and `kernels`.
+  `PrecisionReport::from_forward_tags` builds a report from tags numbered by
+  forward.
+- **`infr_core::backend::Backend::eb_sample_reduce` is removed.** `Op::EbSample`
+  takes its place, and every backend runs it through `compile` and `execute`.
+- **`infr_cpu::CpuBackend::reference_emulating` takes a fourth argument,
+  `gated_rmsnorm: bool`**, which says whether the GPU run it emulates fused
+  `Op::GatedRmsNorm`.
+- **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
+  had it set. Code that builds or matches a `KnobKey` drops the field.
+- **`infr_core::budget::flag_from` is gone**: `parse_switch` returns `None` for
+  a word it does not take. In `infr_core::config::manifest::Grammar`,
+  `Presence`, `PresenceInv`, `Flag`, `SetNotZero`, `SetNotZeroInv`, `TriState`
+  and `Literal` are gone, and a boolean is `Switch`.
+- **`infr_core::config`'s `get_path` getter is `path_value`** on `Config` and
+  its sections.
+- **Public constants say what they bound.** `infr_core`'s `MIN_BDA_CHUNK_CAP` is
+  `MIN_BDA_CHUNK_SIZE` and `MOE_SMALL_M_CHUNK_CAP` is
+  `MOE_SMALL_M_CHUNK_MAX_ROWS`.
+- **`infr_core::pager::trace::replay` returns `ReplayError`**, `Divergence` or a
+  refusal of the trace: a call that no pager can serve, or a slot or group count
+  too large to allocate. A damaged trace used to panic it.
+- **`infr_core::fusion::dst_only_read_by_next` is private.** Nothing outside the
+  module called it.
+- **`infr_core::backend::Capabilities` has no `buffer_device_address` field.**
+  The Vulkan backend refuses a device without that feature at init, so it was
+  always true there.
 - **Replaced `DiffusionGemmaCpuSession`, `DiffusionGemmaVulkanSession` and
   `DiffusionGemmaMetalSession` (`infr_llama::seam::model`) with one generic
   `DiffusionGemmaSession<B>`.**
@@ -256,109 +254,109 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   always return `DenoiseOutcome::Logits`. `infr_llama::chat::DiffusionGemmaChat`
   is generic over the backend too (`DiffusionGemmaChat<B>`); `new`, `new_cpu`
   and `new_metal` are unchanged.
-- **`infr-engine` is no longer published.** It only re-exported `infr-chat`; use
-  `infr-chat` for the same items (`ChatMessage`, `Delta`, `ChatStream`,
-  `ToolCall`, `ToolSchemas`, `TokenLogprob` and the rest). Its released versions
-  stay on crates.io.
-- **Removed `infr_llama::chat::CpuDenseChat::new_metal`, and the non-macOS
-  `DiffusionGemmaChat::new_metal`.** Nothing could use them: the only caller was
-  the non-macOS arm of `infr-cli`'s backend selection, which always answered
-  "only available on macOS". `DiffusionGemmaChat::new_metal` is now macOS only.
-- **Removed the public `buffer_device_address` field of
-  `infr_core::backend::Capabilities`.** The Vulkan backend already refuses a
-  device without bufferDeviceAddress at init, so nothing needed the field: only
-  a `debug_assert!` in the dense pager and a test read it.
+- **`infr_llama::chat::Chat` loses its lifetime parameter, and `Chat::new` takes
+  a `Box<dyn ChatModel>`.** Every `ChatModel` owns its model, so a borrowing one
+  is no longer expressible.
+- **`SeamModel::generate_dense_vulkan_pipeline`, `generate_dense_vulkan_tp` and
+  `generate_moe_vulkan_ep` return `(String, GenStats)`** in place of `String`,
+  so a caller can see that the context cut the reply.
+- **`infr_llama::is_llama4` is removed.** Nothing called it: llama4 runs on
+  Vulkan like any other model. A caller that needs the architecture reads
+  `general.architecture` and compares it with `infr_llama::arch::LLAMA4`.
 - **Removed the `infr_llama::qwen35` module, with `Cfg`, `render_chat`,
   `render_chat_messages` and `is_qwen35`.** Nothing but their own tests called
   them; the `qwen35` fields of `Config::from_gguf` and `SeamModel::render_chat`
   / `render_chat_messages` replace them.
-- **`infr_llama::chat::Chat` loses its lifetime parameter, and `Chat::new` takes
-  a `Box<dyn ChatModel>`.** Every `ChatModel` owns its model, so a borrowing one
-  is no longer expressible.
-- **`infr_cpu::CpuBackend::reference_emulating` takes a fourth argument,
-  `gated_rmsnorm: bool`, and `infr_llama::seam::GraphShape` gains a public
-  `gated_rmsnorm` field.** The emulated CPU reference reports it as
-  `Capabilities::gated_rmsnorm`, so it builds the fused `Op::GatedRmsNorm` graph
-  where the GPU run it emulates did.
-- **`infr_core::precision::PhaseMath` gains public `forwards` and
-  `graph_forwards` fields, and `PhaseMath::conflicts` /
-  `PrecisionReport::conflicts` now hold only an op that declared two precisions
-  within one forward** (or violated the router precision contract). An op whose
-  forwards filed anything differently, and that has no such conflict, is kept in
-  `forwards` by graph, index and forward; `graph_forwards` counts the forwards
-  each graph ran and names the ones that replayed a recording.
-  `PrecisionReport::from_forward_tags` builds a report from tags numbered by
-  forward and those counts; `from_tags` files every tag under one forward, with
-  no counts. `Refusal::Conflicted` reads "conflicted ops in one forward".
-- **`infr_core::precision::PhaseMath` gains a public `f32_weight` field, and
-  `DispatchTag` gains `is_f32_weight_exempt`.** `f32_weight` lists the kernels
-  of the phase's Linears over F32-stored weights, which now file there instead
-  of under `linear` and `kernels` (see Changed). `infr tune check --json` prints
-  it as each phase's `f32_weight` list, and the one-line report as
-  `; f32-weight <kernels>`.
-- **`infr_core::precision::Inconsistent` gains a public `weight` field.**
-  Vulkan's precision log now holds a dispatch declaring `Weight::F32` to the
-  weight the graph declares for the part of the op it runs in, and files one
-  over a non-F32 weight as inconsistent with that weight's type, so the
-  F32-stored exemption cannot be claimed over a quantized weight.
-  `infr tune check --json` prints it as each inconsistent dispatch's `weight`.
-- **`infr_core::backend::Backend` no longer has the ten device-memory methods.**
-  They are on the new `DeviceMemory` trait, reached through a required
-  `Backend::memory() -> Option<&dyn DeviceMemory>`; a backend without device
-  memory returns `None`. `device_alloc_room` is now `alloc_room` and
-  `device_reclaimable` is `reclaimable`; `release_reclaimable`, `live_budget`,
-  `post_kv_reserve`, `activation_peak`, `kv_spill_armed`,
-  `set_kv_spill_reserve`, `moe_paged_layers` and `promote_paged_moe_layer` keep
-  their names. `alloc_room`, `reclaimable`, `post_kv_reserve` and
-  `activation_peak` return `u64` instead of `Option<u64>`, and no method has a
-  default.
-- **`infr_core::graph::Op` has a new variant, `EbSample`, and
-  `Backend::eb_sample_reduce` is removed.** The op is the per-row argmax,
-  entropy and draw that DiffusionGemma's denoise loop takes of its canvas
-  logits; every backend runs it through `compile` and `execute`.
+- **`infr_llama::chat::CpuDenseChat::new_metal` is removed, and
+  `DiffusionGemmaChat::new_metal` exists only on macOS.** Off macOS both could
+  only fail.
+- **`infr_chat::render_chat_jinja` and `infr_chat::render_chat_user` return
+  `Result<String, TemplateError>`** where they returned `Option<String>`.
+- **`infr_chat::render_template` returns `RenderError`, and
+  `infr_chat::TemplateError::Render` holds one**, in place of
+  `minijinja::Error`: the message, and what the template raised
+  (`RenderError::raised`).
+- **The Vulkan backend's one-shot op runners are no longer public:**
+  `VulkanBackend::rmsnorm`, `rope`, `silu_mul`, `add`, `attention`,
+  `matmul_f16`, `matmul_warp`, `bench_tiled_gemm` and `bench_warp_gemm`. They
+  served the crate's own tests.
+- **`infr_vulkan::Recorder::sample` and its `moe_sample` shader are removed.**
+  Nothing called it: `Op::Sample` runs on `Recorder::sample_topk`.
+- **`infr_vulkan::Recorder::linear_kq_warp_mrow` is removed.** Call
+  `linear_kq_warp_mrow_at` with the weight's device address, which also serves a
+  streamed weight.
+- **`infr_vulkan::Recorder::attn_kv_split_dynac` and `attn_kv_split_dynac_at`
+  are `unsafe fn`.** Their first pass takes its group counts from the `args`
+  buffer; their docs say what it has to hold.
+- **`infr_vulkan::VulkanBackend::tp_free_cmds` is an `unsafe fn`.** Nothing can
+  check that its command buffers are this backend's and no longer pending.
+- **`infr_vulkan::RecordedCmd` and `PendingSegment` are not `Sync`.** Each owns
+  its command buffer and the pool it came from, which one thread uses at a time.
+  They are still `Send`; code that shared one between threads puts it behind a
+  `Mutex`.
+- **`infr_plat::signal::install_handlers` is an `unsafe fn`.** The latch it
+  takes runs in signal context and must be async-signal-safe, which the type
+  cannot say.
+- **`infr_prof_rt::set_profile_out` takes `Option<&Path>`** in place of
+  `Option<&str>`.
+- **`infr_core::hostpager::HostPager::register` returns an error for an id
+  already registered with another descriptor**, where it replaced the old one.
 
 ### Changed
 
 - **A one-shot reply follows a session's context rule.** This covers
   `INFR_DEV=cpu` (`run`, `serve`), `generate_cpu` and its siblings, and the
   multi-GPU paths. The reply is held to the context (`--ctx`, else the model's
-  trained one) and reported as cut there (`infr run` warns, in the REPL too),
-  where it could run past it. A prompt that fills the context is refused with
+  trained one), however large `--max-new` is, and `infr run` warns when the
+  context cut it, in the REPL too. It could run past the context, and a very
+  large `--max-new` overflowed. A prompt that fills the context is refused with
   `ContextOverflow`, which `serve` answers `400 context_length_exceeded`.
-- **`/v1/completions` names `logprobs` in the `400` for a request whose
-  `logprobs` and `logit_bias` are both at fault**, as the chat route does; it
-  named `logit_bias`.
+- **A model that fails to load names the file once, and its message no longer
+  starts with `loader: `.** The name stands in front, except that
+  `unsupported: ` precedes it. A file that cannot be opened or read is reported
+  as `<file> could not be read`, with the system's reason as the cause below it.
 - **On Windows no program can open a model's weight files for writing while infr
   has them open**, so a tool that rewrites a model in place is refused until
   infr lets go. Renaming a new file over one, as `infr pull` does, still works.
   A file another program already holds open or mapped for writing, or does not
   share for reading, now fails to load, and the error says so and names it.
-  Linux and macOS behave as before.
+- **Vulkan decodes `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`, `TQ2_0` and `MXFP4`
+  weights 32 at a time**, with the same output, where it read the scale and one
+  byte for every weight. On an RX 9060 XT under AMD Windows, `Q1_0` (Bonsai
+  1.7B) and `PTQ1_0` (Ternary-Bonsai-2 2B) gained 8.2x and 3.1x in pp512 and
+  2.4x and 3.7x in tg128; at depth 16384, 4.7x and 2.3x, and 1.5x and 3.3x. The
+  output was compared on AMD GPUs only.
+- **On a wave64-only device, or with `kernels.vulkan.force_wave64`, the Q6_K
+  subgroup decode GEMV runs natively at 64 lanes** instead of the 32-lane
+  emulation, so its output differs from before by summation order.
+  `gemv_sg.width=32` brings the emulation back. That GEMV runs only where no
+  other decode kernel takes the projection, as in a model with routed experts.
+  Forced onto that path, an RX 9060 XT decodes (tg128) up to 3% faster under
+  RADV and 13 to 15% slower under AMD Windows 26.11.2; no wave64-only (GCN) card
+  has run it. The figures are in `docs/kernel-tuning.md`.
+- **A kernel pinned to a subgroup width is now held to
+  `maxComputeWorkgroupSubgroups`:** a workgroup larger than that many subgroups
+  is refused by name at pipeline build instead of building an invalid pipeline,
+  and the wide `rmsnorm` falls back to the narrow one. A driver that reports 0
+  is not checked.
 - **`infr serve` warns about refused `Host` headers at most once a minute**,
   with the count of those it did not log (`unlogged`).
-- **A `stop` sequence sent to `infr serve` is limited to 4096 bytes.** A longer
-  one is answered `400` naming `stop`.
-- **Errors of `infr` from the model hub and from Vulkan keep their cause.** They
-  name the step that failed and then what caused it, where they were the cause
-  alone.
-- **The errors that refuse an EXL3 model no longer name internal plan items.**
-  They say what is not supported and what to run it on instead.
-- **Vulkan dispatches are held to the device's `maxComputeWorkGroupCount`.** A
-  recorded dispatch past it fails the recording, and `matmul_f32` returns an
-  error, each naming the kernel and dimension. Both split-K combines split their
-  grids in two dimensions, as other wide dispatches do.
+- **`infr run`, `infr serve` and `infr bench` on a non-macOS build refuse
+  `--dev metal` before opening a model file**, with the same "the Metal backend
+  is only available on macOS" message.
+- **`infr tune check` judges int8 runs more closely.**
+  - A Linear whose weight the model file stores as F32 (Bonsai-2's `ssm_alpha`
+    and `ssm_beta`) no longer makes a run "mixed", on every device. It is still
+    scored, as F32.
+  - On RDNA2, RDNA3 and RDNA4 under RADV, the int8 multi-row GEMVs over Q2_0,
+    PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K are scored against a CPU reference
+    that sums in the kernel's own order. The cached references of those runs are
+    computed again once.
+- **A Vulkan dispatch past the device's `maxComputeWorkGroupCount` is an error**
+  that names the kernel and the dimension, instead of being recorded.
 - **The Vulkan recorder's copies and fills are held to their buffers.** One that
   runs past the end of a buffer, or copies onto an overlapping range of the same
   buffer, fails the recording instead of being recorded.
-- **The Vulkan recorder leases its command buffers.** Each recording has a
-  command pool and fence of its own, reused once its work has been waited for,
-  in place of a buffer allocated from a shared pool and a fence made for each
-  submit.
-- **A model that fails to load names the file once, and its message no longer
-  starts with `loader: `.** The name stands in front, except that
-  `unsupported: ` precedes it and a failed read of a streamed weight names the
-  file in the middle. A file that cannot be opened is reported as
-  `<file>: <reason>` (`infr serve` puts `open gguf: ` there).
 - **Vulkan kernel names in logs and profiles changed for the float GEMV and GEMM
   shaders**, which now carry the newer family names, op first: `linear_*` is
   `native_gemv_*` (`linear_f16`, `linear_bf16`, `linear_res` and
@@ -372,255 +370,45 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the module path, so a `RUST_LOG` filter naming a full path may need its new
   one (`infr_server::stats`, `infr::cmd::serve`); a filter on a crate name
   matches as before.
-- **On the wave64 path (a wave64-only device, or `kernels.vulkan.force_wave64`)
-  the dense subgroup decode GEMV now runs natively at 64 lanes** instead of the
-  `wave64.glsl` emulation; `gemv_sg.width=32` keeps the emulation. Its output
-  differs from before by summation order. It serves Q6_K projections in the
-  `gemv_sg.min_out` to `max_out` band that no other decode route takes first: in
-  a model with routed experts (`mmv_mw.moe_float`), with
-  `mmv_mw.decode_int8@q6_k=false`, or on a device without an accelerated int8
-  dot, and in each case only where `gemv.kq_warp` and `gemv.kq_fma` do not take
-  it (`kq_fma` is on by default without that dot, for a K width that is a
-  multiple of 256). Devices off the wave64 path are unaffected. On an RX 9060 XT
-  forced onto the wave64 path, tg128 at depths 0 to 32768 is up to 3% faster
-  than the emulation under RADV, and at depths 0 and 16384 it is 13 to 15%
-  slower under AMD Windows 26.11.2; no wave64-only (GCN) card has run it. The
-  figures are in `docs/kernel-tuning.md`, "Subgroup width and rows of a
-  `params.glsl` kernel".
-- **A kernel pinned to a subgroup width is now held to
-  `maxComputeWorkgroupSubgroups`:** a workgroup larger than that many subgroups
-  is refused by name at pipeline build instead of building an invalid pipeline,
-  and the wide `rmsnorm` falls back to the narrow one. A driver that reports 0
-  is not checked.
-- **`Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`, `TQ2_0` and `MXFP4` weights decode a
-  32-element run at a time on Vulkan.** `native_decode.glsl` gives each its own
-  `dqblk`: the block's scale is read once and the run's codes as whole words,
-  where the fallback re-read the scale and one byte for every weight. Every
-  kernel that reads these formats through it (dense and expert GEMVs, the
-  coopmat GEMM, the embedding gather) is affected. The decoded values are the
-  same by construction; kernel outputs, compared for every such kernel but the
-  dense GEMVs' residual (`_res`) builds, were identical before and after on an
-  RX 9060 XT and a Raphael iGPU under AMD Windows 26.11.2, and on an RX 7900
-  XTX, an RX 9060 XT and a Raphael iGPU under RADV. Intel and NVIDIA have not
-  been compared. On an RX 9060 XT under AMD Windows, pp512 rose 3.1x (`PTQ1_0`)
-  to 8.2x (`Q1_0`) and tg128 2.4x to 3.7x.
-- **The crates.io metadata is complete, and the packaging metadata comes from
-  Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
-  (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so
-  crates.io shows them. `infr-cli`'s `description` is now
-  `Pure-Rust LLM inference engine with an OpenAI-compatible server`, without the
-  trailing `(the infr binary)`. The AUR, Homebrew and Scoop publish jobs read
-  the description, license, homepage and binaries (and, for the AUR, the
-  maintainer) from `infr-cli`'s `Cargo.toml`, and the completions, man page, AUR
-  dependencies and Scoop note from its `[package.metadata.kryptic]` table,
-  instead of repeating them in `.github/workflows/ci.yml`. The published formula
-  and Scoop manifest now carry the kryptic.sh homepage rather than the GitHub
-  URL, and the AUR repository's `LICENSE` is written by the action
-  (`pkg/aur/LICENSE` is gone).
-- **CI uses the shared `kryptic-sh/actions` for toolchain setup and checks.**
-  `rust-setup` replaces `setup-rust-toolchain` plus `rustup update`,
-  `cargo-audit`, `cargo-deny` and `miri` replace their hand-built steps,
-  `ci.yml` gains `cargo machete` and a final `CI verdict` job over every check
-  job, and a newer push to a branch or pull request cancels the older `ci.yml`
-  run while tags and manual runs never are. `metal.yml` runs are no longer
-  cancelled by a later dispatch.
-- **`infr-gguf`, `infr-cpu`, `infr-vulkan`, `infr-hub` and `infr-prof` drop
-  dependencies nothing used:** `thiserror` (`infr-vulkan`, `infr-hub`),
-  `tracing` (`infr-gguf`), `anyhow` (`infr-cpu`) and `proc-macro2`
-  (`infr-prof`). No public API changes.
-- **CI runs Linux and Windows as one job each.** `ci.yml`'s `linux` job
-  (`Linux (fmt, clippy, docs, audit, machete, tests)`) and `windows` job
-  (`Windows (clippy, tests, CPU goldens)`) replace the `fmt`, `clippy`, `docs`,
-  `audit` and `test` jobs, and, like the `macos` job, run
-  `kryptic-sh/actions/rust-checks` (v0.8.0). The jobs add a
-  `cargo build --workspace --locked` step, and a Windows golden step now also
-  runs when a check before it failed.
-- **CI runs macOS as one job.** `.github/workflows/ci.yml`'s `macos` job
-  (`macOS (clippy, tests, Metal, packaging dry run)`) replaces the `macos-15`
-  legs of the `clippy` and `test` matrices, `test-macos` and `cpu-bench-macos`,
-  and packages the aarch64 Apple release target through the new
-  `.github/actions/dist-package` action (also used by `dist`), so `dist` is now
-  the Linux and Windows targets only. `metal.yml`'s job id is now `macos` to
-  keep restoring that job's rust-cache entry.
-- **The macOS CPU bench (`mbench:` lines) runs on pushes to `main` and manual
-  runs only**, not on pull requests as `cpu-bench-macos` did, to save runner
-  minutes. It measures the aarch64 packaging step's binary instead of its own
-  release build of `infr-cli`.
-- **Apple release archives are uploaded as artifacts on `v*` tags only.** On a
-  push to `main` they are built, smoke-run and packed as a dry run, but not
-  uploaded.
-- **`infr run` / `infr serve` on a non-macOS build refuse `--dev metal` as soon
-  as the backend is selected, before any model file is opened**, with the same
-  "the Metal backend is only available on macOS" message, instead of building a
-  chat model that failed on its first turn.
-- **A Linear whose weight the model file stores as F32 no longer makes a plan 23
-  phase mixed, on every device.** A dispatch declaring f32 activations over the
-  weight read as stored in F32 (`Weight::F32`, f32 accumulation) is left out of
-  `PhaseMath::mixed`, as the S5i f32 router already was: its data type comes
-  from the file, not from a choice of route. Bonsai-2's `ssm_alpha` /
-  `ssm_beta`, stored F32 with no int8 form, no longer fail an Int8 run's shadow
-  gate as "mixed Linear data types". The Linear is still emulated and scored as
-  F32, and counts toward the phase's effective class. A quantized weight a
-  kernel decodes to f32 (`Weight::Widened`, such as Qwen3.5's Q8_0 `ssm_alpha`
-  on a shape gate), or an F32 weight computed in a narrower type, still mixes
-  the phase.
+- **The crates, the Homebrew formula and the Scoop manifest name
+  `https://www.kryptic.sh/projects/infr/` as the homepage**, and the crates name
+  their author.
 
 ### Added
 
 - **A set `INFR_*` variable that infr does not know is named in a warning at
   startup**, so a misspelt or removed one no longer passes in silence.
-- **The dense subgroup decode GEMV (Q6_K projections) has its own subgroup
-  width, `gemv_sg.width` (`8`, `16`, `32`, `64`).** One shader serves every
-  width: the width and `gemv_sg.rows` are specialization constants, and the
-  per-rows and per-width builds (`native_q6k_sg2`, `_sg16` and the rest) are
-  gone. It defaults to the width `device.sg_pref` resolves to (64 on the wave64
-  path).
-- **F16 builds of the BF16 decode/multi-row GEMV** (`native_f16`,
-  `native_f16_res`, `native_mrow_f16`, and `_rm2` / `_rm4` widths of each), with
-  the Vulkan tuning parameter `gemv.f16_rows` (`1`, `2` or `4`, default `1`) for
-  the output rows one workgroup owns. No model run selects them yet, so F16
-  models decode as before.
-
-- **`gemv.kq_warp_act` (`f32` or `exp_int8`, default `f32`) selects the
-  activation format of the 1-warp Q4_K/Q6_K decode GEMV; `exp_int8` is
-  experimental.** `exp_int8` runs the `exp_native_gemv_kq_warp_i8_*` builds of
-  `native_gemv_kq_warp` and the `exp_native_gemv_kq_warp_mrow_i8_*` builds of
-  its MTP-verify twin on `quant_q8`'s codes with dp4a, on the F32 kernel's lane
-  geometry. It needs an accelerated int8 dot, `kernels.vulkan.mmv`,
-  `mmv_mw.decode_int8` for the format and no `mmv_mw.moe_float` graph, and runs
-  the F32 build otherwise. It fails its accuracy checks on gemma-3-1b (the Xe1
-  TABLE row and the MX550 known-defect entry) and does not speed decode up on
-  the Xe1 or the MX550, so no device row sets it: it is opt-in through `--set`
-  or `INFR_TUNE`. The figures are in `docs/kernel-tuning.md`.
-
-- **`infr_core::emulate::order`, a public module holding the host f32 order
-  models of the GPU precision harness**, among them `Order`, `Int8Order` with
-  `Lanes`, `Term` and `Form`, `AttnOrder`, their evaluators (`sum_in_order`,
-  `dot_in_order`, `int8_dot_in_order`, the coopmat units' accumulates), the
-  `halving_tree` and `adjacent_tree` lane trees, and the int8 weight-block
-  `decode` with `WBlock`. They moved out of `infr-vulkan`'s test-only
-  `kernel_precision` unchanged, so the CPU emulation can call them.
+- **`infr tune check --json` prints two more fields:** `f32_weight` in each
+  phase, the kernels that ran over F32-stored weights, and `weight` in each
+  inconsistent dispatch.
+- **Tuning parameter `gemv_sg.width` (`8`, `16`, `32` or `64`)** sets the
+  subgroup width of the dense subgroup decode GEMV (Q6_K projections). It
+  defaults to the width `device.sg_pref` resolves to, and to 64 on the wave64
+  path.
 - **Tuning parameter `mmv_mrow.untiled_int8` (default `false`; `true` on
-  integrated Intel Xe1 under Mesa ANV only; the NVIDIA MX550 row is held for an
-  accuracy margin): a quantised `Linear` the tiled GEMMs cannot take (`out_f`
-  not a multiple of 64) runs the int8 multi-row GEMV in chunks of
-  `mmv_mrow.max_m` rows past the multi-row bands, instead of the per-row f32
-  dequantising GEMV.** An int8 prefill of Qwen3.5-0.8B-Q4_K_M on more than
-  `mmv_mrow.max_m` rows ran `ssm_alpha` / `ssm_beta` (Q8_0, `out_f = 16`) on
-  that f32 GEMV among int8 `Linear`s, which plan 23's precision report calls
-  "mixed Linear data types". On a device without a cooperative matrix tier,
-  `prefill_is_f32_only` counts such a `Linear` as int8, and the fp32 K-quant
-  tile's demotion (`gemm.kq_fma`) takes this route off together with the in-band
-  int8 GEMV, so this `Linear` no longer mixes an int8 prefill phase (a tileable
-  `Linear` of another type, or an F16 or BF16 weight, can still run the f32
-  tile). On a cooperative-matrix device the route swaps an f32 `Linear` for an
-  int8 one inside a phase that stays f16-operand mixed, so it is off there until
-  measured. `INFR_TUNE=mmv_mrow.untiled_int8=true|false` sets it.
+  integrated Intel Xe1 under Mesa ANV)** keeps a quantized `Linear` whose output
+  width is not a multiple of 64 on the int8 multi-row GEMV when a prefill chunk
+  has more than `mmv_mrow.max_m` rows, instead of an f32 GEMV per row. An int8
+  prefill of Qwen3.5, whose `ssm_alpha` and `ssm_beta` are such, then mixes no
+  f32 in. Set it with `INFR_TUNE=mmv_mrow.untiled_int8=true` to try it on
+  another device.
+- **Tuning parameter `gemv.kq_warp_act` (`f32` or `exp_int8`, default `f32`)**:
+  the activation format of the 1-warp Q4_K/Q6_K decode GEMV. `exp_int8` is
+  experimental: it fails its accuracy checks on gemma-3-1b and was no faster on
+  the Intel Xe1 and the NVIDIA MX550, so no device selects it. It needs an
+  accelerated int8 dot product and falls back to `f32` without one. The figures
+  are in `docs/kernel-tuning.md`.
+- **Tuning parameter `gemv.f16_rows` (`1`, `2` or `4`, default `1`)** for new
+  F16 builds of the BF16 decode GEMV. No model run selects those builds yet, so
+  it changes nothing for now.
+- **`infr_core::emulate::order`, a public module that models the order a GPU
+  kernel sums in**: `Order`, `ReduceOrder`, `Int8Order`, `BlockSum`, `AttnOrder`
+  and their evaluators. `infr_core::emulate::quantize_summing` takes a
+  `BlockSum`, and `infr_cpu::emulation::Emulation` gains `with_uniform_order`,
+  `computes_declared_orders` and `without_declared_orders`.
 
 ### Fixed
 
-- **A Vulkan transfer refuses another backend's buffer.** `upload`, `download`,
-  `copy_buffer` and the P2P copies took a `VkBuffer` of any backend and handed
-  its handle to their own device.
-- **A Vulkan 1.0 device is refused, or listed, without a 1.1 query.** The
-  feature and property queries that need 1.1 ran before the version was checked.
-- **A rope frequency table of the wrong length is refused.** gemma4's
-  `rope_freqs.weight` must hold half the attention head dimension, the length
-  LFM3's is now held to as well; the other architectures' holds half
-  `rope.dimension_count`. Vulkan and Metal refuse a graph whose `Op::Rope`,
-  `Op::QkNormRope` or `Op::Mla` takes a shorter or non-F32 `freq_factors`.
-- **A paged MoE layer's expert banks are paged all together or not at all.** A
-  layer with a bank the load rewrites on the host (BitNet `I2S`) stays resident
-  as a whole, and the VRAM plan counts it so.
-- Speculative decoding on Metal no longer panics on the request after one whose
-  draft session failed to open.
-- An I/O error from reading a model file says its reason once in an error chain.
-  `infr_gguf::Error::Io` displays as the path and that it could not be read, and
-  the reason is its source.
-- A safetensors header is checked as it is read, and the first thing refused
-  ends the parse, so the memory used to parse it grows with the number of
-  tensors, not with what an entry holds. A file whose header names a tensor,
-  `__metadata__` or an entry's field twice is refused, where the last one
-  written was used.
-- A cached blob whose sha256 matches the one the hub gives is kept when the hub
-  states another size for it, rather than downloaded again on every pull.
-- A Hugging Face repo id whose owner or name contains `--`, or starts or ends
-  with `-`, is refused. The cache directory writes `/` as `--`, and each id now
-  has a directory of its own.
-- A safetensors tensor shape is limited to 8 dimensions, as GGUF tensors are
-  limited in theirs.
-- A split GGUF model drops each later shard's metadata once its position is
-  checked, so the metadata held while loading no longer grows with the number of
-  shards.
-- **An I/O error is said once.** A printed error chain repeated the system's
-  message. `infr_core::Error::Io` shows as the I/O error itself, with no `io: `
-  in front, and the source of an unreadable config file is left to the chain.
-- **An environment variable that is not UTF-8 is an error.** It read as unset,
-  so the setting was silently left out.
-- **`HostPager::register` refuses another descriptor for a registered id.** It
-  replaced the old one, while a resident slot still held its bytes.
-- **A block read survives a thread the system refuses.** The streaming reader
-  panicked; it now reads the pieces on the threads it has.
-- **A host paging arena that cannot be allocated is an error.** It aborted the
-  process.
-- A very large `--max-new` no longer overflows a one-shot reply.
-- **A model whose widths make a tensor size past 32 bits is refused at load**,
-  naming both widths.
-- **A DeepSeek V3.2 or V4 file's `attention.indexer.key_length` is checked at
-  load**: it must be even and fit the rope width, and the error names both keys.
-- **The MTP library functions hold a reply to the context** (`--ctx`, else the
-  trained one) and their draft head refuses a token id with no embedding row; no
-  command can start an MTP run yet.
-- **A damaged or unreadable model file is reported where its header is only
-  peeked at.** The sampling defaults and `compare`'s MTP check took any failure
-  to open a file for a model that declares nothing.
-- **A `prism.hadamard` weight with no dimensions is refused** instead of
-  stopping the program.
-- **A model file that states a count or width it cannot back is refused with the
-  key's name.** `block_count`, the expert count and the rope dimension are held
-  to what the file's tensors carry, sizes past 32 bits are refused (embedding,
-  FFN, expert, MLA, state-space and window sizes among them), the counts
-  `hyper_connection.sinkhorn_iterations` and `diffusion.eb_max_steps` have a
-  ceiling, and a token embedding with a zero dimension is refused. Before, such
-  a file could load, abort on an arithmetic overflow or make the loader reserve
-  far more memory than the file holds.
-- **A slot's reset runs in its turn.** Under `--parallel` above 1, zeroing a
-  slot's recurrent state holds the step gate, as each prefill chunk and decode
-  step does.
-- **A chat template that fails to render in `infr run` or `infr bench` reports
-  its own error**, where it was reported as a model without a usable template.
-- **A chat template larger than 256 KiB is refused with an error, and templates
-  compile and render on a thread with its own stack, sized for a compile to
-  their length**, where a long or deeply recursive one could end the process by
-  overflowing the stack.
-- **A chat template that needs more stack, memory or time than a render may take
-  is refused with an error.** `infr` renders templates in a worker process,
-  which it keeps for the next render; the rendered text is unchanged. After an
-  upgrade on macOS or Windows, restart a running `infr serve`. A program built
-  on `infr-chat` calls `infr_chat::worker::init` first in its `main` to get the
-  same.
-- **A chat template whose format string asks for more digits of precision than
-  the formatter takes is refused with an error**, where it used to panic.
-- **Two threads can share a Metal backend.** An upload, download or graph run
-  could read or write a buffer while another one was writing it; they now run
-  one at a time.
-- **Metal refuses a buffer that another `MetalBackend` allocated** with an
-  error, at upload, download and graph execution.
-- **Metal runs a model with a Q2_K, Q3_K or Q5_K token embedding.** It had no
-  gather kernel for them and failed as unsupported at the first token.
-- **Metal refuses a mixture-of-experts routing it does not implement** (sigmoid
-  gating, expert groups) with an error. It panicked while commands were still
-  being encoded, which can abort the process.
-- **Metal returns an error for a strided `QkNorm`, `Rope` or `DeltaNet` input
-  and for a softmax scale buffer**, which no Metal kernel reads; they panicked.
-- **A chained Metal decode no longer replays another graph's recorded tape**
-  when two threads share one backend.
-- **A Vulkan decode replay is held to its KV cache's rows.** A step or chain
-  that would decode past them, or from a negative position, returns an error.
-- **`GpuPager::schedule_staged` returns an error** for a block larger than its
-  slot, or a slot whose ring region passes the ring's end.
-- **`VulkanBackend::matmul_f32` takes a shape with a zero dimension:** its
-  product is `m` by `n` zeros.
 - **Microsoft's BitNet (`bitnet-b1.58`) gave wrong answers.** Its feed-forward
   layers ran with SiLU; they now use the squared ReLU the model was trained
   with, on the CPU, Vulkan and Metal. infr still differs from the published
@@ -628,67 +416,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Microsoft's own GGUF, `infr run` and `/v1/chat/completions` still answer
   beside the question, because of the file's chat template
   (`docs/models/bitnet.md`).
-- **`infr pull` names a bad shard index once.** A refused
-  `model.safetensors.index.json` was reported as its path followed by its file
-  name again.
-- **The CPU backend panicked on a graph or buffer it could not run.** An unbound
-  tensor where an op asks for its buffer, a buffer of another backend, one with
-  fewer bytes than its F32, F16, BF16, I32 or U32 tensor takes, a non-empty
-  output's buffer of any size but four bytes an element, a read-only buffer for
-  a tensor the walk writes, a copy longer than its buffer, one owned buffer
-  bound to two operands that an expert FFN, router, MLA or attention op compares
-  before locking them, and op arguments that an op's own checks refuse are now
-  errors from `execute`, `upload` or `download`. A spin-pool worker the OS
-  refuses to start leaves a smaller pool.
-- **The CPU backend's per-op profile (`INFR_PROF_OPS`) left out `Linear` ops**
-  computed by the reference arm or by an emulated kernel arm, which in reference
-  mode is the largest op.
-- **The CPU backend panicked on a graph with an empty output**, or with a
-  `Linear` of no tokens. Both run now, the output staying empty.
-- **Vulkan refuses a strided `x` on `Op::QkNorm` and `Op::Rope`,** which it read
-  densely.
-- **A Vulkan expert GEMV refuses a buffer too short for its rows and experts**,
-  resident and paged, where it read or wrote past the end of it.
-- **A graph shape the Vulkan backend's kernels cannot read is an error, not a
-  panic:** a MoE expert stride that is not a whole number of blocks and of
-  4-byte words, or past a `u32`, an embedding row that is not a multiple of 32
-  elements and of its dtype's block, and, on a native-block GEMV, GEMM or expert
-  dispatch, a row width that is not a nonzero multiple of 32.
-- **`infr serve`'s log line for a failed or refused request names the causes of
-  the error**, not only its outermost message. The reply is unchanged.
-- **`infr serve` accepts a whole-number float (`5.0`) for `top_k`, `seed`,
-  `max_tokens` and `max_completion_tokens`**, on both generation routes, as it
-  did for `n`. It answered `400`.
-- **`infr compare` ignored an `INFR_LLAMA_DIFFUSION_CLI` or `PATH` that was not
-  UTF-8, and altered such a model path on its way to llama.cpp.**
-- **`infr compare` with one model reported a malformed `--turn` only after
-  running the cells before it.**
-- **A `generation_config.json` that could not be read or parsed was ignored
-  without a word.** It is logged now; the other sampling defaults still apply.
-- **`infr bench` and `infr compare` overflowed on huge `-p`, `-n`, `-d`, `--pg`,
-  `--ctx` or `--turn` values** (a panic in a debug build, a wrapped size
-  otherwise). Such sizes are refused.
-- **`infr bench --dev metal` off macOS opened the model before refusing.** It is
-  refused when the device is chosen.
-- **`infr tune check`, and the diffusion-gemma arm of `infr compare`, did not
-  notice a model file that changed while it was loaded,** so a verdict or a
-  figure could come from bytes that no longer matched the file. Both report an
-  error now.
-- **Some errors of `infr` were reported without their cause:** a failed turn in
-  the `infr run` REPL and a model that did not resolve in `infr compare --sweep`
-  now print it.
-- **`infr compare` showed `NA` for a llama.cpp run that could not start, or that
-  printed no row for the shape, without saying why.** Both are logged now.
-- **`infr compare` with one model printed `ERR` for a failed infr run and
-  dropped the error.** What the run said is logged now, as `--sweep` does.
-- **`infr run` across several GPUs (`INFR_PIPELINE`, `INFR_TENSOR_PARALLEL`,
-  `INFR_EXPERT_PARALLEL`) did not notice a model file that changed while the
-  model was loaded.** The reply was printed as if nothing had happened. It is an
-  error now, as in the other modes of `infr run`.
-- **Every graph allocated a query-wide f32 tensor that nothing read.** It is
-  gone, which frees 8 MiB for Qwen3.5-0.8B at 1024-row prefill chunks, and
-  qwen35's activation reserve no longer counts it, which can change an
-  auto-sized context.
 - **The Metal backend produced wrong results for runs of several rows, such as
   prefill, through an F16, BF16 or F32 weight of some row widths.** The
   cooperative `linear_*_cmm` kernels need a width that is a multiple of 32 and
@@ -699,13 +426,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every kernel it dispatches, not only the gate's.** A device allowing fewer for
   the up or down experts' kernel would have run it in a narrowed threadgroup and
   produced wrong output; it now takes the GEMV route.
-- A GGUF or safetensors tensor with an empty dimension beside dimensions too
-  large to multiply could be accepted when the file was opened; it is refused
-  now. The refusal of a `gguf-split` shard whose `split.no` is the largest
-  possible number names that shard's number instead of "shard 0".
-- **A failed decode setup leaked a Vulkan command recorder.** A decode on the
-  non-replayed path that could not set up its live parameters now frees the
-  recorder it had opened.
 - **A streamed model decodes on the same fp32 K-quant kernels as a resident
   one.** With `gemv.kq_warp` or `gemv.kq_fma` on (the NVIDIA MX550 and
   integrated Intel Xe1 rows turn both on, and `gemv.kq_fma` defaults on where
@@ -713,70 +433,185 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them, so its decode rows and MTP verify batches ran another GEMV than the
   resident model's: an int8 one, less accurate, where the device takes it, else
   the dequantising one. A streamed model's output changes on those devices.
-- A Vulkan kernel that fails to build at run time (out of device memory, a
-  driver error) no longer panics. The forward that needed it returns an error
-  naming the kernel, and the next request tries the build again. The panic ended
-  the process in `infr run` and the like; under `infr serve` it failed the one
-  request and leaked its command recorder.
-- A failed Vulkan descriptor set allocation (devices without push descriptors)
-  fails the forward with an error instead of panicking.
-- **`attn_mrows.gqa_heads` 2 and 4 could differ from 1 in the last bit where the
-  cache held a non-finite V row.** The masked re-sum of the rows-batched pass 1
-  (`attn_partial_mrows.comp`) is now `precise`, so the shared builds add it in
-  the same order as the one-head build.
-- **`/v1/completions` answers `prompt: []` with "prompt is required", and reads
-  `n`, `best_of` and the legacy `logprobs` count as whole numbers.** The empty
-  array used to answer "batched prompts are not supported". `"n": 1.0` is `1`,
-  as on the chat route (`n` now goes through the same check, so `n: 0` answers
-  "n must be >= 1"), and a fractional or non-numeric value is a `400` naming the
-  field, not a body-parse failure.
 - **Metal speculative decoding refuses a request with a `presence_penalty` or
   `frequency_penalty` other than 0, or a `repeat_penalty` other than 1.0 with a
   non-zero `repeat_last_n`, with a `400`,** as it already did for `logit_bias`,
   `min_p` and `logprobs`, instead of generating with the penalties dropped.
   DiffusionGemma, which also applies none, refuses them the same way.
-
-- **The plan 23 tolerance gate scores a chunked prefill whose last chunk is
-  short instead of refusing it as "N conflicted ops in one run".** Under
-  `gpu-ub32` and `gpu-float-ub32` the prompt's last 32-row chunk takes other
-  kernels for the same ops (a GEMV for a GEMM, F32 for Int8), and every chunk
-  shares one graph id. The Vulkan precision log now numbers each forward of a
-  graph, recorded or replayed, and the emulated CPU reference numbers its
-  forwards the same way and rounds each chunk as that chunk's kernels declared.
-  An emulated run that executes another number of forwards of a graph than the
-  GPU run did is an error. The two Qwen3-0.6B RDNA4 RADV `ub32` tail-conflict
-  `KNOWN_DEFECTS` entries that a rerun on the RX 9060 XT found stale are
-  removed.
-
-- **The plan 23 tolerance gate (`gpu_seam_tolerance_*`, `infr tune check`) no
-  longer refuses the emulated reference of every qwen35-family GPU run**
-  (Qwen3.5, Bonsai-2 2B and its `PQ2_0` / `PTQ1_0` variants) with "the emulated
-  GPU run filed no Linear at Prefill op N ... the CPU built another graph than
-  the GPU ran". Vulkan fuses the DeltaNet silu-gated RMSNorm into
-  `Op::GatedRmsNorm` while the CPU reference emitted `Op::QkNorm` +
-  `Op::GatedAct`, so the two graphs had different ids; the GPU run's choice is
-  now part of its graph shape and the emulated run follows it. The
-  `KNOWN_DEFECTS` entries that excused the refusal
-  (`qwen35-0.8b-*-graph-mismatch-*`, `bonsai2-2b-*-graph-mismatch-rdna4`) are
-  removed.
+- **`infr tune check` can judge Qwen3.5 and Bonsai-2 runs on the GPU.** It could
+  not score them against the emulated reference ("the CPU built another graph
+  than the GPU ran"), because only the GPU fused the gated RMSNorm.
+- **`infr tune check` scores a prefill whose last chunk is short.** The last
+  chunk can take other kernels than the ones before it, and the check refused
+  such a run as "N conflicted ops in one run".
+- **A model file that changes while it is loaded is an error in more commands.**
+  `infr tune check`, the diffusion-gemma arm of `infr compare`, and `infr run`
+  across several GPUs (`INFR_PIPELINE`, `INFR_TENSOR_PARALLEL`,
+  `INFR_EXPERT_PARALLEL`) did not notice.
+- **`infr serve` accepts a whole-number float (`5.0`) in every integer field, on
+  both generation routes.** `top_k`, `seed`, `max_tokens` and
+  `max_completion_tokens` answered `400`, as did `n`, `best_of` and `logprobs`
+  on `/v1/completions`. A fraction is still a `400`, and for `n`, `best_of` and
+  `logprobs` it now names the field.
+- **`/v1/completions` answers `prompt: []` with "prompt is required"**, not
+  "batched prompts are not supported".
+- **`infr serve`'s log line for a failed or refused request names the causes of
+  the error**, not only its outermost message. The reply is unchanged.
+- **A slot's reset runs in its turn.** Under `--parallel` above 1, zeroing a
+  slot's recurrent state holds the step gate, as each prefill chunk and decode
+  step does.
+- **A chat template that fails to render in `infr run` or `infr bench` reports
+  its own error**, where it was reported as a model without a usable template.
+- **A chat template larger than 256 KiB is refused with an error. So is one that
+  needs more stack, memory or time than a render may take.** `infr` renders
+  templates in a worker process, which it keeps for the next render; the
+  rendered text is unchanged. After an upgrade on macOS or Windows, restart a
+  running `infr serve`. A program built on `infr-chat` calls
+  `infr_chat::worker::init` first in its `main` to get the same.
+- **A chat template whose format string asks for more digits of precision than
+  the formatter takes is refused with an error**, where it used to panic.
+- **A `generation_config.json` that could not be read or parsed was ignored
+  without a word.** It is logged now; the other sampling defaults still apply.
+- **Errors of `infr` keep their cause.** Those from the model hub and from
+  Vulkan, a failed turn in the `infr run` REPL and a model that did not resolve
+  in `infr compare --sweep` now print the step that failed and what caused it.
+- **`infr compare` says what went wrong, and sooner.**
+  - A llama.cpp run that could not start or printed no figure (`NA`), and a
+    failed infr run (`ERR`), are logged with the reason.
+  - A malformed `--turn` is refused before any cell runs.
+  - `INFR_LLAMA_DIFFUSION_CLI`, `PATH` and a model path that are not UTF-8 are
+    used as they are.
+  - `llama-cli` is found beside a `--llama-bench` whose directory is itself
+    named `llama-bench`.
+- **`infr bench` and `infr compare` overflowed on huge `-p`, `-n`, `-d`, `--pg`,
+  `--ctx` or `--turn` values** (a panic in a debug build, a wrapped size
+  otherwise). Such sizes are refused.
+- **An I/O error is said once.** A printed error chain repeated the system's
+  message. `infr_gguf::Error::Io` shows as the path and that it could not be
+  read, `infr_core::Error::Io` as the I/O error itself with no `io: ` in front,
+  and an unreadable config file by its path; the reason is the source.
+- **An environment variable that is not UTF-8 is an error.** It read as unset,
+  so the setting was silently left out.
+- **A damaged or unreadable model file is reported where its header is only
+  peeked at.** The sampling defaults and `compare`'s MTP check took any failure
+  to open a file for a model that declares nothing.
+- **A model file that states a count or a width it cannot back is refused,
+  naming the key.** This covers the block and expert counts, the rope dimension,
+  widths whose tensor sizes pass 32 bits, DeepSeek's
+  `attention.indexer.key_length`, the iteration counts
+  `hyper_connection.sinkhorn_iterations` and `diffusion.eb_max_steps`, a
+  `prism.hadamard` weight with no dimensions, and a token embedding with a zero
+  one. Such a file could load, stop the program or make the loader reserve far
+  more memory than the file holds.
+- **A GGUF or safetensors tensor with an empty dimension beside dimensions too
+  large to multiply is refused** when the file is opened; it could be accepted.
+  The refusal of a `gguf-split` shard whose `split.no` is the largest possible
+  number names that shard's number instead of "shard 0".
+- **A rope frequency table of the wrong length is refused.** gemma4's
+  `rope_freqs.weight` must hold half the attention head dimension, the length
+  LFM3's is now held to as well; the other architectures' holds half
+  `rope.dimension_count`. Vulkan and Metal refuse a graph whose `Op::Rope`,
+  `Op::QkNormRope` or `Op::Mla` takes a shorter or non-F32 `freq_factors`.
+- **A safetensors header is checked as it is read.** The first thing refused
+  ends the parse, so the memory it takes grows with the number of tensors, not
+  with what an entry holds. A file whose header names a tensor, `__metadata__`
+  or an entry's field twice is refused, where the last one written was used.
+- **A safetensors tensor may have at most 8 dimensions**, a limit as GGUF
+  tensors have.
+- **Loading a split GGUF model takes less memory:** each later shard's metadata
+  is dropped once its position is checked.
+- **An intact cached blob is kept when the hub states another size for it.** Its
+  sha256 decides; it was downloaded again on every pull.
+- **A Hugging Face repo id whose owner or name contains `--`, or starts or ends
+  with `-`, is refused.** The cache directory writes `/` as `--`, so two such
+  ids could share a directory.
+- **A paged MoE layer's expert banks are paged all together or not at all.** A
+  layer with a bank the load rewrites on the host (BitNet `I2S`) stays resident
+  as a whole, and the VRAM plan counts it so.
+- **A block read survives a thread the system refuses.** The streaming reader
+  panicked; it now reads the pieces on the threads it has.
+- **A host paging arena that cannot be allocated is an error.** It aborted the
+  process.
+- **Metal runs a model with a Q2_K, Q3_K or Q5_K token embedding.** It had no
+  gather kernel for them and failed as unsupported at the first token.
+- **Metal refuses a mixture-of-experts routing it does not implement** (sigmoid
+  gating, expert groups) with an error. It panicked while commands were still
+  being encoded, which can abort the process.
+- **Speculative decoding on Metal no longer panics** on the request after one
+  whose draft session failed to open.
+- **Two threads can share a Metal backend.** An upload, download or graph run
+  could read or write a buffer while another one was writing it, and a chained
+  decode could replay the other thread's recorded tape. Uploads, downloads and
+  runs now go one at a time.
+- **Metal refuses a buffer that another `MetalBackend` allocated** with an
+  error, at upload, download and graph execution.
+- **Metal returns an error for a strided `QkNorm`, `Rope` or `DeltaNet` input
+  and for a softmax scale buffer**, which no Metal kernel reads; they panicked.
+- **Every graph allocated a query-wide f32 tensor that nothing read.** It is
+  gone, which frees 8 MiB for Qwen3.5-0.8B at 1024-row prefill chunks, and
+  qwen35's activation reserve no longer counts it, which can change an
+  auto-sized context.
+- **A Vulkan kernel that fails to build at run time (out of device memory, a
+  driver error) no longer panics.** The forward that needed it returns an error
+  naming the kernel, and the next request tries the build again. The panic ended
+  `infr run`; under `infr serve` it failed the request and leaked its command
+  recorder.
+- **A failed Vulkan descriptor set allocation** (devices without push
+  descriptors) fails the forward with an error instead of panicking.
+- **Vulkan refuses a model whose attention heads are wider than its kernels take
+  (512)** with an error that names the width. Only the compressed-cache route
+  checked it.
+- **A graph shape the Vulkan backend's kernels cannot read is an error, not a
+  panic:** a MoE expert stride that is not a whole number of blocks and of
+  4-byte words, or past a `u32`, an embedding row that is not a multiple of 32
+  elements and of its dtype's block, and, on a native-block GEMV, GEMM or expert
+  dispatch, a row width that is not a nonzero multiple of 32.
+- **A Vulkan expert GEMV refuses a buffer too short for its rows and experts**,
+  resident and paged, where it read or wrote past the end of it.
+- **Vulkan refuses a strided `x` on `Op::QkNorm` and `Op::Rope`,** which it read
+  densely.
+- **A Vulkan decode replay is held to its KV cache's rows.** A step or chain
+  that would decode past them, or from a negative position, returns an error.
+- **`GpuPager::schedule_staged` returns an error** for a block larger than its
+  slot, or a slot whose ring region passes the ring's end.
+- **`VulkanBackend::matmul_f32` takes a shape with a zero dimension:** its
+  product is `m` by `n` zeros.
+- **A Vulkan transfer refuses another backend's buffer.** `upload`, `download`,
+  `copy_buffer` and the P2P copies took a `VkBuffer` of any backend and handed
+  its handle to their own device.
+- **A Vulkan 1.0 device is refused, or listed, without a 1.1 query.** The
+  feature and property queries that need 1.1 ran before the version was checked.
+- **A failed decode setup leaked a Vulkan command recorder.** A decode on the
+  non-replayed path that could not set up its live parameters now frees the
+  recorder it had opened.
 - **diffusion-gemma on Vulkan recovers from a failed memory allocation.** If an
   allocation failed while a session was setting up self-conditioning, a later
   denoise step on that session could crash infr. A library caller that starts
   with self-conditioning on, whose first upload failed, got wrong output from
   the next step instead. The session now stays as it was, and the next step sets
   everything up again.
-- **The CPU backend divided by zero on a `Linear` with an empty weight.** It
-  refuses the graph now, naming the weight.
+- **With the tuning parameter `attn_mrows.gqa_heads` at 2 or 4, attention could
+  differ in the last bit from the default 1** where the cache held a non-finite
+  value. All three now sum in the same order.
+- **The CPU backend returns an error for a graph or a buffer it cannot run**,
+  where it panicked: a missing buffer, one of another backend or of the wrong
+  size, a read-only buffer the graph writes, one buffer bound to two operands
+  that an expert FFN, router, MLA or attention op has to lock apart, a `Linear`
+  with an empty weight, or arguments an op refuses. A graph with an empty
+  output, or a `Linear` of no tokens, runs. A worker thread the system refuses
+  leaves a smaller pool.
+- **The CPU backend's per-op profile (`INFR_PROF_OPS`) left out `Linear` ops**
+  computed by the reference arm or by an emulated kernel arm, which in reference
+  mode is the largest op.
+- **The MTP functions of `infr-llama` hold a reply to the context** (`--ctx`,
+  else the trained one), and their draft head refuses a token id with no
+  embedding row. `infr` itself keeps MTP switched off.
 
 ### Removed
 
-- **Prebuilt Intel macOS binaries and the Intel Homebrew bottle are no longer
-  published.** `x86_64-apple-darwin` is dropped from the release targets: the
-  `macos` job packages `aarch64-apple-darwin` only, and the Homebrew formula is
-  arm64-only. The last release with them is v0.9.1; Intel Mac users build from
-  source. The code is unchanged: `infr-plat`'s and the other crates'
-  x86_64-macOS `cfg` arms stay, since this drops a release target, not source
-  support.
+- **Prebuilt Intel macOS (`x86_64-apple-darwin`) binaries and the Intel Homebrew
+  bottle.** The last release with them is v0.9.1. The Homebrew formula is arm64
+  only; on an Intel Mac, build from source.
 
 ## [0.9.1] - 2026-12-18
 
@@ -9058,7 +8893,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pointer dereference in the `fmt::Pointer` impl for `Atomic`/`Shared`). Reached
   through `rayon`, so it applies to every CPU-backend build.
 
-[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/kryptic-sh/infr/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/kryptic-sh/infr/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/kryptic-sh/infr/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/kryptic-sh/infr/compare/v0.7.0...v0.8.0

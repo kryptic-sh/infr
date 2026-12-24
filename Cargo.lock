@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "infr-chat"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "infr-core",
  "infr-gguf",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "infr-cli"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "infr-core"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "half",
  "indicatif",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "infr-cpu"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -1212,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "infr-gguf"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "half",
  "infr-core",
@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "infr-hub"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "indicatif",
  "infr-core",
@@ -1246,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "infr-llama"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "infr-metal"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "infr-plat"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "dirs",
  "libc",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "infr-prof"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -1311,11 +1311,11 @@ dependencies = [
 
 [[package]]
 name = "infr-prof-rt"
-version = "0.9.1"
+version = "0.10.0"
 
 [[package]]
 name = "infr-server"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "infr-testkit"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "infr-vulkan"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "ash",
  "bytemuck",

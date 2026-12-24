@@ -6,7 +6,8 @@
 //! - [`render_chat_jinja`] / [`render_chat_user`] — render a GGUF's embedded `tokenizer.chat_template`
 //!   (jinja, via minijinja) into a prompt string. A missing template and one that fails to render
 //!   are a [`TemplateError`]; callers fail loud rather than fabricate a default — infr only
-//!   supports models that ship a chat template.
+//!   supports models that ship a chat template. A program calls
+//!   [`worker::init`] first in `main`, so that they render in a process of their own.
 //! - [`ChatStream`] / [`parse_any_tool_calls`] — split model output into reasoning, content, and
 //!   tool calls across every supported dialect (Hermes JSON, XML parameters, Gemma pipe-marker,
 //!   and Llama-3 bare JSON).
@@ -22,13 +23,14 @@ mod template;
 mod tojson;
 mod tool_schemas;
 mod tools;
+pub mod worker;
 
 pub use logprob::{TokenLogprob, TokenLogprobAlt};
 pub use reasoning::{split_channels, split_reasoning, split_think};
 pub use stream::{prompt_prefills_think, ChatStream, Delta};
 pub use template::{
     render_chat_jinja, render_chat_oai, render_chat_oai_thinking, render_chat_user,
-    render_template, thinking_enabled, TemplateError,
+    render_template, thinking_enabled, RenderError, TemplateError,
 };
 pub use tool_schemas::{ParamTypes, ToolSchemas};
 pub use tools::{parse_any_tool_calls, parse_hermes_tool_calls, parse_tool_calls, ToolCall};

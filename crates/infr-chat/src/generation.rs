@@ -234,7 +234,15 @@ mod tests {
     use super::*;
 
     fn render(src: &str) -> Result<String, minijinja::Error> {
-        crate::render_template(src, vec![], serde_json::Value::Null, "", "", false, true)
+        crate::template::render_here(crate::template::RenderJob {
+            template: src,
+            msgs: vec![],
+            tools: serde_json::Value::Null,
+            bos_token: "",
+            eos_token: "",
+            add_generation_prompt: false,
+            enable_thinking: true,
+        })
     }
 
     /// Each template beside what Python Jinja2 3.1.6 printed for it in transformers' environment

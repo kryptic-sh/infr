@@ -16,6 +16,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   error.
 - **`infr_chat::render_chat_jinja` and `infr_chat::render_chat_user` return
   `Result<String, TemplateError>`** where they returned `Option<String>`.
+- **`infr_chat::render_template` returns `RenderError`, and
+  `infr_chat::TemplateError::Render` holds one**, in place of
+  `minijinja::Error`: the message, and what the template raised
+  (`RenderError::raised`).
 - **`infr_vulkan::VulkanBackend::tp_free_cmds` is an `unsafe fn`.** Nothing can
   check that its command buffers are this backend's and no longer pending.
 - **`infr_plat::signal::install_handlers` is an `unsafe fn`.** The latch it
@@ -589,6 +593,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   compile and render on a thread with its own stack, sized for a compile to
   their length**, where a long or deeply recursive one could end the process by
   overflowing the stack.
+- **A chat template that needs more stack, memory or time than a render may take
+  is refused with an error.** `infr` renders templates in a worker process,
+  which it keeps for the next render; the rendered text is unchanged. After an
+  upgrade on macOS or Windows, restart a running `infr serve`. A program built
+  on `infr-chat` calls `infr_chat::worker::init` first in its `main` to get the
+  same.
 - **A chat template whose format string asks for more digits of precision than
   the formatter takes is refused with an error**, where it used to panic.
 - **Two threads can share a Metal backend.** An upload, download or graph run

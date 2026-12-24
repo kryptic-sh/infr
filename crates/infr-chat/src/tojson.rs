@@ -14,8 +14,7 @@ use minijinja::{Error, ErrorKind, Value};
 use crate::template::check_width;
 
 /// Deepest nesting the writer descends into before refusing, as the reference does: llama.cpp's
-/// `JINJA_RECURSIVE_LIMIT` (`common/jinja/utils.h`). It also keeps a deep value from overflowing
-/// the stack.
+/// `JINJA_RECURSIVE_LIMIT` (`common/jinja/utils.h`).
 pub const NESTING_MAX: usize = 128;
 
 /// The reference's separators when the template names none: Python's `json.dumps` defaults, with
@@ -223,14 +222,14 @@ fn python_float_repr(x: f64) -> String {
 mod tests {
     use serde_json::{json, Value};
 
-    use crate::render_template;
+    use crate::{render_template, RenderError};
 
     /// Render `src` with `messages` = `msgs` and nothing else of note.
-    fn render_with(src: &str, msgs: Vec<Value>) -> Result<String, minijinja::Error> {
+    fn render_with(src: &str, msgs: Vec<Value>) -> Result<String, RenderError> {
         render_template(src, msgs, Value::Null, "", "", false, true)
     }
 
-    fn render(src: &str) -> Result<String, minijinja::Error> {
+    fn render(src: &str) -> Result<String, RenderError> {
         render_with(src, vec![])
     }
 

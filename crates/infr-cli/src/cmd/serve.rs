@@ -81,6 +81,7 @@ pub fn cmd_serve(
     let (gguf, tok) = resolve(model, cfg)?;
     let model_id = model_id_of(model, &gguf);
     let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
+    start_template_worker();
     // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to 1, so
     // an unflagged `infr serve` hands one request the whole context window rather than a quarter of
     // it. Raising it is the user's call, and `--ctx` still pins the per-slot window either way.
@@ -202,6 +203,15 @@ fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     }
 }
 
+/// Start the process chat templates render in, so that a system which refuses it shows in the log
+/// now and not first in the answer to a request. The server starts all the same: each render tries
+/// again.
+fn start_template_worker() {
+    if let Err(e) = infr_chat::worker::start() {
+        tracing::error!("{e}. Until it can, every chat request fails.");
+    }
+}
+
 /// `infr multi` — host several models at once, each pinned to a physical GPU, on ONE OpenAI server
 /// routed by model name. Data-parallel multi-device serving: each model is a self-contained
 /// concurrent-slot [`infr_llama::parallel::ParallelSeam`] on its OWN backend/device (`new_on`), so
@@ -227,6 +237,7 @@ pub fn cmd_multi(
              (the CPU/Metal reference backends have no multi-slot engine)"
         );
     }
+    start_template_worker();
 
     // The per-slot context for every hosted model, from `device.ctx` exactly as `serve` reads it:
     // `--ctx` (validated into that field by `cli_flag_layer`), else `INFR_CTX` or `[device] ctx`.

@@ -21,6 +21,16 @@ minijinja-contrib.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 infr-plat.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 rngr.workspace = true
+
+# These start themselves as a worker process before the test harness would run.
+[[test]]
+name = "render_worker"
+harness = false
+
+[[test]]
+name = "render_time_limit"
+harness = false

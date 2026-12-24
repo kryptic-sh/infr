@@ -1,6 +1,27 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+/// [`render_here`], whose error keeps the engine's kind.
+fn render_template(
+    template: &str,
+    msgs: Vec<Value>,
+    tools: Value,
+    bos_token: &str,
+    eos_token: &str,
+    add_generation_prompt: bool,
+    enable_thinking: bool,
+) -> Result<String, minijinja::Error> {
+    render_here(RenderJob {
+        template,
+        msgs,
+        tools,
+        bos_token,
+        eos_token,
+        add_generation_prompt,
+        enable_thinking,
+    })
+}
+
 const TMPL: &str =
     "{% for m in messages %}{{ m.role }}:{{ m.content }}\n{% endfor %}bos={{ bos_token }}";
 
@@ -646,7 +667,7 @@ fn the_think_switch_drives_enable_thinking() {
 fn render_err(template: &str) -> TemplateError {
     let e = render_template(template, msgs(), Value::Null, "", "", true, true)
         .expect_err("the template fails");
-    TemplateError::Render(e)
+    TemplateError::Render(e.into())
 }
 
 /// `raise_exception` is told apart from a fault of the template, including one raised inside a
@@ -674,13 +695,13 @@ fn raised_is_found_through_a_wrapping_error() {
     )
     .with_source(raise_error("inner refusal".into()));
     assert_eq!(
-        TemplateError::Render(wrapped).raised(),
+        TemplateError::Render(wrapped.into()).raised(),
         Some("inner refusal")
     );
     let unmarked = minijinja::Error::new(minijinja::ErrorKind::BadInclude, "x").with_source(
         minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "not a raise"),
     );
-    assert_eq!(TemplateError::Render(unmarked).raised(), None);
+    assert_eq!(TemplateError::Render(unmarked.into()).raised(), None);
 }
 
 /// A `tokenizer.ggml.bos_token_id` above `u32::MAX` (such as `u32::MAX as u64 + 1`) must not

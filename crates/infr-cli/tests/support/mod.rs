@@ -12,7 +12,8 @@ impl Drop for TempFile {
     }
 }
 
-pub fn tiny_llama_gguf(tag: &str) -> TempGguf {
+/// Its tokens are the printable ASCII characters from `!` on, `chat_template` its template.
+pub fn tiny_llama_gguf(tag: &str, chat_template: Option<&str>) -> TempGguf {
     const NE: usize = 64;
     const NFF: usize = 128;
     const N_HEAD: usize = 2;
@@ -21,7 +22,7 @@ pub fn tiny_llama_gguf(tag: &str) -> TempGguf {
     const VOCAB: usize = 32;
     let k = |key: &str| format!("llama.{key}");
     let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
-    let meta = vec![
+    let mut meta = vec![
         (
             "general.architecture".to_string(),
             Meta::Str("llama".to_string()),
@@ -57,6 +58,12 @@ pub fn tiny_llama_gguf(tag: &str) -> TempGguf {
             Meta::Bool(false),
         ),
     ];
+    if let Some(template) = chat_template {
+        meta.push((
+            "tokenizer.chat_template".to_string(),
+            Meta::Str(template.to_string()),
+        ));
+    }
     let tensors = vec![
         TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(1.0)),
         TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
@@ -83,6 +90,13 @@ pub fn tiny_llama_gguf(tag: &str) -> TempGguf {
 }
 
 pub fn run_infr_headless(config: &Path, args: &[&str]) -> Output {
+    infr_headless(config, args)
+        .output()
+        .expect("spawn infr binary")
+}
+
+/// `infr` with nothing of this process's `INFR_*` settings and no window.
+pub fn infr_headless(config: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_infr"));
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("INFR_") {
@@ -102,5 +116,5 @@ pub fn run_infr_headless(config: &Path, args: &[&str]) -> Output {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.output().expect("spawn infr binary")
+    cmd
 }

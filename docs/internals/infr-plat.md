@@ -26,6 +26,7 @@ it that way.
 | `cache`     | data-cache sizes and sharing per level         |
 | `cpu`       | physical core count, compute-thread placement  |
 | `fileio`    | positioned reads and writes                    |
+| `helper`    | this program as a helper process, and its cap  |
 | `link`      | the content-addressed store's link step        |
 | `localtime` | `strftime` over the machine's local time       |
 | `lock`      | an exclusive, crash-safe file lock             |
@@ -58,6 +59,15 @@ case is documented at its definition rather than smoothed over:
   (`host_statistics64`; macOS has no per-process commit limit to clamp by).
   `Available::source` carries which, because sizing an arena from an unclamped
   figure inside a container is an OOM kill.
+- **`helper::cap_memory`** makes an allocation past the cap fail on Linux
+  (`RLIMIT_AS`, address space) and Windows (a job object's `ProcessMemoryLimit`,
+  commit). macOS accepts `RLIMIT_AS` without keeping to it, so there a thread
+  ends the process past the cap: the process's footprint (`proc_pid_rusage`) is
+  checked every few milliseconds while there is work
+  (`helper::MemoryCap::during`), and never while idle. That thread's tests run
+  on every Unix. `helper::command` clears the environment but for the library
+  paths and the time zone, and keeps the file descriptors the caller was itself
+  given to pass on (`gatr`'s lock is one).
 - **`lock::FileLock`** is advisory on Unix (`flock`) and mandatory on Windows
   (`LockFileEx`). It promises the weaker of the two; a caller written against
   the stronger one would work on Windows and quietly do nothing on Linux.

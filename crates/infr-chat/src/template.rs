@@ -410,8 +410,8 @@ fn raise_error(msg: String) -> minijinja::Error {
 pub enum TemplateError {
     /// The GGUF has no `tokenizer.chat_template` metadata at all.
     NoTemplate,
-    /// The embedded template failed to parse or render (the minijinja error says why).
-    Render(minijinja::Error),
+    /// The embedded template failed to parse or render.
+    Render(RenderError),
 }
 
 impl std::fmt::Display for TemplateError {
@@ -420,31 +420,64 @@ impl std::fmt::Display for TemplateError {
             Self::NoTemplate => {
                 write!(f, "model GGUF has no `tokenizer.chat_template`")
             }
-            Self::Render(e) => write!(f, "chat template failed to render: {e:#}"),
+            Self::Render(e) => write!(f, "chat template failed to render: {e}"),
         }
     }
 }
 
 impl std::error::Error for TemplateError {}
 
+/// Why a template did not compile or render, in the engine's words, or how its render ended
+/// without an answer (see [`crate::worker`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderError {
+    pub(crate) message: String,
+    pub(crate) raised: Option<String>,
+}
+
+impl RenderError {
+    /// See [`TemplateError::raised`].
+    pub fn raised(&self) -> Option<&str> {
+        self.raised.as_deref()
+    }
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+impl From<minijinja::Error> for RenderError {
+    /// The message a template gave `raise_exception` is looked for along the whole `source()`
+    /// chain: minijinja wraps the error of an `include`, a `super()` block or a recursion, so the
+    /// raise is not always the outermost one.
+    fn from(e: minijinja::Error) -> Self {
+        let chain = std::iter::successors(Some(&e as &(dyn std::error::Error + 'static)), |err| {
+            err.source()
+        });
+        let raised = chain
+            .filter_map(|err| err.downcast_ref::<TemplateRaised>())
+            .map(|raised| raised.0.clone())
+            .next();
+        Self {
+            message: format!("{e:#}"),
+            raised,
+        }
+    }
+}
+
 impl TemplateError {
     /// The message the template passed to `raise_exception`, when that is what stopped the render:
     /// the template refusing the messages it was given (roles that do not alternate, a system
     /// message it forbids), a fault of the request rather than of the server. `None` for every
     /// other failure.
-    ///
-    /// The marker is looked for along the whole `source()` chain: minijinja wraps the error of an
-    /// `include`, a `super()` block or a recursion, so the raise is not always the outermost one.
     pub fn raised(&self) -> Option<&str> {
-        let Self::Render(e) = self else {
-            return None;
-        };
-        let mut err: &(dyn std::error::Error + 'static) = e;
-        loop {
-            if let Some(raised) = err.downcast_ref::<TemplateRaised>() {
-                return Some(&raised.0);
-            }
-            err = err.source()?;
+        match self {
+            Self::Render(e) => e.raised(),
+            Self::NoTemplate => None,
         }
     }
 }
@@ -631,7 +664,7 @@ fn render_core(
         }
         Err(e) => {
             if cfg.debug.chat {
-                tracing::info!("[chat-template] render error: {e:#}");
+                tracing::info!("[chat-template] render error: {e}");
             }
             Err(TemplateError::Render(e))
         }
@@ -651,6 +684,9 @@ pub fn thinking_enabled(cfg: &Config) -> bool {
 /// `raise_exception`, `tojson` as llama.cpp writes it, `strftime_now`) and prompt context
 /// (`messages`, `tools`, bos/eos, `enable_thinking`). This is the GGUF-free seam — `render_core` wraps it, and
 /// template-compat regression tests feed known templates (e.g. Llama-3.x) straight through it.
+///
+/// A program that renders the templates of model files calls [`crate::worker::init`] first in its
+/// `main`, which gives every render a process of its own.
 pub fn render_template(
     template: &str,
     msgs: Vec<Value>,
@@ -659,7 +695,36 @@ pub fn render_template(
     eos_token: &str,
     add_generation_prompt: bool,
     enable_thinking: bool,
-) -> Result<String, minijinja::Error> {
+) -> Result<String, RenderError> {
+    let job = RenderJob {
+        template,
+        msgs,
+        tools,
+        bos_token,
+        eos_token,
+        add_generation_prompt,
+        enable_thinking,
+    };
+    match crate::worker::pool() {
+        Some(pool) => pool.render(job),
+        None => Ok(render_here(job)?),
+    }
+}
+
+/// The inputs of one render, as [`render_template`] takes them.
+pub struct RenderJob<'a> {
+    pub template: &'a str,
+    pub msgs: Vec<Value>,
+    pub tools: Value,
+    pub bos_token: &'a str,
+    pub eos_token: &'a str,
+    pub add_generation_prompt: bool,
+    pub enable_thinking: bool,
+}
+
+/// Compile and render in this process, on a thread with the stack for it.
+pub fn render_here(job: RenderJob<'_>) -> Result<String, minijinja::Error> {
+    let template = job.template;
     if template.len() > CHAT_TEMPLATE_BYTES_MAX {
         return Err(invalid(format!(
             "the chat template is {} bytes; the limit is {CHAT_TEMPLATE_BYTES_MAX}",
@@ -677,27 +742,14 @@ pub fn render_template(
             Some(env) => env,
             None => cached_env(template, build_env)?,
         };
-        render_compiled(
-            &env,
-            msgs,
-            tools,
-            bos_token,
-            eos_token,
-            add_generation_prompt,
-            enable_thinking,
-        )
+        render_compiled(&env, job)
     })
 }
 
-/// The render of [`render_template`], with the template compiled and on the thread for it.
+/// The render of [`render_here`], with the template compiled and on the thread for it.
 fn render_compiled(
     env: &minijinja::Environment<'static>,
-    msgs: Vec<Value>,
-    tools: Value,
-    bos_token: &str,
-    eos_token: &str,
-    add_generation_prompt: bool,
-    enable_thinking: bool,
+    job: RenderJob<'_>,
 ) -> Result<String, minijinja::Error> {
     let tmpl = env
         .get_template("chat")
@@ -706,12 +758,12 @@ fn render_compiled(
     use crate::pyvalue::from_json;
     use minijinja::Value as V;
     let ctx = V::from_iter([
-        ("messages", from_json(&Value::Array(msgs))),
-        ("tools", from_json(&tools)),
-        ("add_generation_prompt", V::from(add_generation_prompt)),
-        ("bos_token", V::from(bos_token)),
-        ("eos_token", V::from(eos_token)),
-        ("enable_thinking", V::from(enable_thinking)),
+        ("messages", from_json(&Value::Array(job.msgs))),
+        ("tools", from_json(&job.tools)),
+        ("add_generation_prompt", V::from(job.add_generation_prompt)),
+        ("bos_token", V::from(job.bos_token)),
+        ("eos_token", V::from(job.eos_token)),
+        ("enable_thinking", V::from(job.enable_thinking)),
     ]);
     tmpl.render(ctx)
 }

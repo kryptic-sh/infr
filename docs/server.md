@@ -38,6 +38,42 @@ kind of value into text is checked row by row by `tests/jinja2_text.rs`, whose
 compiled once, and compiles and renders on a thread with its own stack, sized
 for a compile to the template's length.
 
+**A process of its own.** Templates compile and render in a worker process: the
+`infr` program itself, kept for the next render (one per render running at the
+same time). `infr serve` and `infr multi` start one with themselves, and log an
+error where the system does not let them; every other command starts one at its
+first render. A render that needs more stack or memory than a worker may take
+ends the worker, not `infr`: that request gets an error like that of any other
+template that fails, and the next render starts a new worker. An error the
+template did not raise itself counts only from a new worker: a used one, which
+an earlier render may have left short of memory, is replaced and the render
+repeated. A worker that holds more than 64 MiB after a render
+(`WORKER_IDLE_MEMORY_MAX_BYTES` in `worker.rs`) is not kept. A worker may take 2
+GiB (`worker::WORKER_MEMORY_MAX_BYTES`), and a prompt over 256 MiB
+(`worker::ANSWER_MAX_BYTES`) is refused. A render may take 60 seconds
+(`worker::RENDER_TIME_MAX`), the start of its worker and a repeat in a new one
+included; then it is ended with an error and not tried again. A worker gets none
+of `infr`'s environment but the library paths and the time zone, and ends with
+`infr`, however that ends. Another program built on `infr-chat` gets the same by
+calling `infr_chat::worker::init` first in its `main`.
+
+**After an upgrade, restart a running server.** On Linux it goes on starting
+workers from the program it runs, even when the file has been replaced. On macOS
+and Windows a new worker comes from the file: once a server needs one after an
+upgrade, its chat requests fail with an error that asks for the restart.
+
+Checked 2026-12-24: 96 distinct templates (the cached GGUFs', this repository's
+fixtures and llama.cpp's `models/templates` at `89a6a4704`), eight conversations
+each with thinking on and off, 1536 renders, all byte-identical to rendering in
+`infr` itself, error texts included. What the worker adds to a render, over the
+16 distinct templates of the cached GGUFs, as medians of each build run twice in
+the order old, new, new, old, on a Ryzen 9 9950X3D under load (load average 19
+to 25, so the figures are rough): 0.01 to 0.04 ms for one short message, 0.13 to
+0.25 ms with 40 tools, 1.2 to 2.4 ms on a 2,000-message chat for the 13
+templates that render it in under 7 ms, and 5 to 17% on the other three, which
+take about 0.24 s. Starting a worker takes 0.7 ms. These times were taken on an
+earlier build of this change and not again on the final one.
+
 **llama.cpp departs from Python here, and infr follows Python** (from the same
 table, llama.cpp at `5676dfbe0`): bare `{{ none }}` and a list or dict printed
 bare come out empty or as concatenated items; `join` refuses non-strings;
@@ -57,9 +93,9 @@ bound: `tojson(indent=2000)` renders in llama.cpp and is refused by infr
 **Deliberate limits against Python.** A value nested deeper than
 `tojson::NESTING_MAX` is refused where Python prints it, by `tojson` and by the
 Python-style printing of a value (`py_str`); the limit is llama.cpp's
-`JINJA_RECURSIVE_LIMIT`, and it also keeps a deep value from overflowing the
-stack. minijinja itself refuses a string repeated past 100,000,000 bytes
-(`MAX_REPEATED_STRING_LEN`).
+`JINJA_RECURSIVE_LIMIT`. Everywhere else the depth of a value has no limit of
+its own: the worker process above bounds what it may cost. minijinja itself
+refuses a string repeated past 100,000,000 bytes (`MAX_REPEATED_STRING_LEN`).
 
 **Variables.** infr always passes `tools` (null without tools) and
 `add_generation_prompt`; llama.cpp leaves `tools` out when there are none and

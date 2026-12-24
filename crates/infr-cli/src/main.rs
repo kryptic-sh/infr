@@ -93,6 +93,8 @@ fn exit_status(e: &anyhow::Error) -> u8 {
 }
 
 fn main() -> std::process::ExitCode {
+    // Before anything else: a render worker is this program too, and none of the rest is for it.
+    infr_chat::worker::init();
     let Err(e) = run() else {
         return std::process::ExitCode::SUCCESS;
     };

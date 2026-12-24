@@ -5,7 +5,7 @@
 //! (`messages[1:]`), and the ipython/tool role branch. A render failure here is exactly the
 //! serve-side 500 on `/v1/chat/completions` with `tools`.
 
-use infr_chat::render_template;
+use infr_chat::{render_template, RenderError};
 use serde_json::{json, Value};
 
 const LLAMA3_TEMPLATE: &str = include_str!("fixtures/llama3_chat_template.jinja");
@@ -26,7 +26,7 @@ fn weather_tools() -> Value {
     }])
 }
 
-fn render(msgs: Vec<Value>, tools: Value) -> Result<String, minijinja::Error> {
+fn render(msgs: Vec<Value>, tools: Value) -> Result<String, RenderError> {
     render_template(
         LLAMA3_TEMPLATE,
         msgs,

@@ -60,7 +60,14 @@ serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a float in a request (a replayed tool call's argument) reaches the chat template
 # as the exact value the client sent; the default parser can land one ulp off, and the prompt then
 # prints different digits (`1e-25` came out `9.999999999999999e-26`).
-serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+# unbounded_depth: `infr_chat::worker` reads back JSON that infr itself wrote, a few levels deeper
+# than the arguments a client may nest to the default limit. It only adds the method that lifts the
+# limit; every other parse keeps it.
+serde_json = { version = "1", features = [
+    "preserve_order",
+    "float_roundtrip",
+    "unbounded_depth",
+] }
 # The config-file layer (`infr_core::config::file`). Parsed as a `toml::Value` tree rather than a
 # serde-derived struct, because an unknown key must WARN and be skipped (docs/config.md, "Unknown keys
 # warn") and `deny_unknown_fields` can only fail.

@@ -9,7 +9,7 @@ use support::{run_infr_headless, tiny_llama_gguf, TempFile};
 /// text, or diagnostic lines mixed in, both under default KV settings and under explicit Q8 KV.
 #[test]
 fn bench_json_stdout_parses_as_clean_json() {
-    let gguf = tiny_llama_gguf("bench-json-stdout");
+    let gguf = tiny_llama_gguf("bench-json-stdout", None);
     let cfg_file = TempFile(std::env::temp_dir().join(format!(
         "infr-bench-json-stdout-{}.toml",
         std::process::id()

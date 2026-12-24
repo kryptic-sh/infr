@@ -29,10 +29,13 @@
 //!   same string on every platform.
 //! - [`proc::pid_alive`] answers `true` on a platform with no probe — losing a tripwire rather
 //!   than misreporting a live process as dead.
+//! - [`helper::cap_memory`] fails an allocation past the cap on Linux and Windows, and ends the
+//!   process shortly after it is passed on macOS.
 
 pub mod cache;
 pub mod cpu;
 pub mod fileio;
+pub mod helper;
 pub mod link;
 pub mod localtime;
 pub mod lock;

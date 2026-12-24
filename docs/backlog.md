@@ -11122,8 +11122,7 @@ only `spec_accept`.
     `temp > 0` `spec_accept_stochastic` preserves the distribution but consumes
     the RNG in another order, so a seed gives different text.
   - It reports `natural_stop: false` always; a snapshot failure aborts the whole
-    generation where the decode loop degrades; its context is sized with no
-    `reply_budget` or trained-context clamp; and `mtp_restore_delta`'s callers
+    generation where the decode loop degrades; and `mtp_restore_delta`'s callers
     leave `cached` / `written_end` unchanged when a restore fails part-way
     (harmless today: the state is a local dropped on the error).
   - Not read then: `build_mtp_graph`, `build_mtp_draft_chain_graph`,
@@ -11131,11 +11130,14 @@ only `spec_accept`.
 - **MTP sessions are sized outside the context fit** (2026-11-15, read, not
   run). With MTP on, `generate_mtp_spec_*_timed` sizes the head's K and V cache
   (`MtpHeadSession::build`) and a fresh trunk session (`run_verify` into
-  `generate_dense_backend`, which takes `max_ctx` as given) to
-  `prompt tokens + max_new + DEFAULT_N_MAX + 8`, per call; `DenseSeamChat`'s MTP
-  branch of `generate`, and its warmup, never open the fitted persistent
-  session. When the head's allocation is refused, `build` returns the error and
-  the request fails, with no fallback to plain decode. The conflict:
+  `generate_dense_backend`, which takes `max_ctx` as given) to the prompt, the
+  reply and `DEFAULT_N_MAX + 8`, per call (`MtpBudget::of` holds the reply to
+  `--ctx`, else the trained context, and caps that capacity at it, with no fit
+  to VRAM, so a trunk session shrunk to the memory left can end a long reply in
+  `ContextOverflow` instead of `ctx_full`); `DenseSeamChat`'s MTP branch of
+  `generate`, and its warmup, never open the fitted persistent session. When the
+  head's allocation is refused, `build` returns the error and the request fails,
+  with no fallback to plain decode. The conflict:
   `DenseSeamChat::generate_constrained` always opens the fitted persistent
   session, which the default context sizes to fill VRAM, and keeps it, so a
   later MTP `generate` allocates the trunk session and the head's cache on a

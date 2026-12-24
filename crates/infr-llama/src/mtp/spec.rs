@@ -695,6 +695,37 @@ fn run_cycle(
     Ok(ControlFlow::Continue(()))
 }
 
+/// What one MTP run may use: the reply it was asked for, the reply it gets and the KV capacity
+/// of the trunk and the head.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MtpBudget {
+    asked: usize,
+    max_new: usize,
+    pub(super) max_ctx: usize,
+}
+
+impl MtpBudget {
+    /// The budget of a run over a `prompt_len`-token prompt. As a one-shot's, the reply is held
+    /// to [`crate::seam::one_shot_ctx`] (`--ctx`, else the trained context), and the KV capacity
+    /// never passes it, so the trunk refuses a longer prompt as [`crate::ContextOverflow`]. A
+    /// percentage resolves against the trained context: a session fits its default, and a
+    /// percentage of that fit, to VRAM, which MTP does not.
+    pub(super) fn of(model: &crate::SeamModel, prompt_len: usize, max_new: usize) -> Self {
+        let ctx = crate::seam::one_shot_ctx(model.config(), model.engine_cfg());
+        let reply = crate::seam::model::reply_budget(max_new, ctx, prompt_len);
+        // Room past the reply for the last cycle's drafts, never past the context.
+        let max_ctx = prompt_len
+            .saturating_add(reply)
+            .saturating_add(DEFAULT_N_MAX + 8)
+            .min(ctx);
+        Self {
+            asked: max_new,
+            max_new: reply,
+            max_ctx,
+        }
+    }
+}
+
 /// The backend-generic MTP draft-verify-catchup loop — the shared body of the `_vulkan`/`_metal`
 /// drivers. The trunk verify runs through `run_verify(be, bind, …)`; the draft head is the
 /// caller-built [`MtpHeadSession`] (bound to the same `be`). Everything between — draft, accept,
@@ -723,12 +754,16 @@ pub(super) fn generate_mtp_spec_core(
     bind: &BindWeightFn,
     model: &crate::SeamModel,
     head_sess: &mut MtpHeadSession,
-    max_ctx: usize,
+    budget: MtpBudget,
     prompt: &str,
-    max_new: usize,
     req: Option<&crate::sampling::RequestCtx>,
     mut on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
+    let MtpBudget {
+        asked,
+        max_new,
+        max_ctx,
+    } = budget;
     let cfg = model.config();
     let ec = model.engine_cfg();
     let ne = cfg.n_embd;
@@ -861,19 +896,18 @@ pub(super) fn generate_mtp_spec_core(
         );
     }
 
-    Ok((
-        crate::GenStats {
-            n_prompt: p,
-            prompt_secs: prime_verify_secs,
-            n_gen: out.len(),
-            decode_secs: t_decode.elapsed().as_secs_f64(),
-            n_cached: 0,
-            ctx_full: false,
-            natural_stop: false,
-            grammar_stuck: false,
-            n_chained: 0,
-            decode_chain_allowed: None,
-        },
-        timing,
-    ))
+    let mut stats = crate::GenStats {
+        n_prompt: p,
+        prompt_secs: prime_verify_secs,
+        n_gen: out.len(),
+        decode_secs: t_decode.elapsed().as_secs_f64(),
+        n_cached: 0,
+        ctx_full: false,
+        natural_stop: false,
+        grammar_stuck: false,
+        n_chained: 0,
+        decode_chain_allowed: None,
+    };
+    stats.ctx_full = crate::ran_out_of_context(asked, max_new, &stats);
+    Ok((stats, timing))
 }

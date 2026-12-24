@@ -36,9 +36,9 @@ use draft::{draft_stochastic, top1_softmax};
 pub(crate) use gate::MtpGate;
 use graph::{build_mtp_draft_chain_graph, build_mtp_graph};
 pub use session::MtpHeadSession;
-use spec::generate_mtp_spec_core;
 #[cfg(test)]
 use spec::nonleading_base;
+use spec::{generate_mtp_spec_core, MtpBudget};
 pub use spec::{MtpTiming, DEFAULT_N_MAX};
 use weights::{build_embed_chain_buf, upload_mtp_head_bufs, BindWeightFn};
 pub use weights::{load_mtp_head, resolve_own_embed_table, MtpHeadWeights, MtpTensor};

@@ -401,3 +401,47 @@ fn a_head_forward_refuses_a_token_past_the_embedding_table() {
         assert!(why.contains("has no embedding row"), "{why}");
     }
 }
+
+/// A reply budget far past the context is held to it, and the reply says the context cut it.
+#[test]
+fn a_huge_mtp_reply_budget_is_held_to_the_context() {
+    let (_tmp, model, head) = load_tiny_mtp("mtp-huge-budget", false);
+    let (stats, _) =
+        generate_mtp_spec_cpu_timed(&model, &head, "a", usize::MAX, None, |_| {}).expect("runs");
+    assert!(stats.n_gen > 0, "{stats:?}");
+    assert!(
+        stats.n_prompt + stats.n_gen <= model.config().n_ctx_train,
+        "{stats:?}"
+    );
+    assert!(stats.ctx_full, "{stats:?}");
+}
+
+#[test]
+fn an_mtp_prompt_past_the_context_is_an_overflow() {
+    let (_tmp, model, head) = load_tiny_mtp("mtp-long-prompt", false);
+    let prompt = "a".repeat(model.config().n_ctx_train);
+    let error = generate_mtp_spec_cpu_timed(&model, &head, &prompt, 4, None, |_| {})
+        .expect_err("the prompt fills the context");
+    let overflow = error
+        .downcast_ref::<crate::ContextOverflow>()
+        .unwrap_or_else(|| panic!("untyped: {error:#}"));
+    assert_eq!(overflow.max_ctx, model.config().n_ctx_train);
+}
+
+#[test]
+fn a_context_set_below_the_trained_one_holds_an_mtp_reply() {
+    const CTX: usize = 64;
+    let tmp = TempGguf::write("mtp-set-ctx", &tiny_qwen35_mtp_model(false));
+    let mut ec = crate::EngineConfig::default();
+    ec.sampling.temp = 0.0;
+    ec.sampling.ignore_eos = true;
+    ec.device.ctx = Some(infr_core::SizeSpec::Bytes(CTX as u64));
+    let model = crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec))
+        .expect("load synthetic MTP SeamModel");
+    let head = load_mtp_head(model.gguf(), model.config()).expect("load synthetic MTP head");
+    assert!(CTX < model.config().n_ctx_train);
+    let (stats, _) =
+        generate_mtp_spec_cpu_timed(&model, &head, "a", usize::MAX, None, |_| {}).expect("runs");
+    assert!(stats.n_prompt + stats.n_gen <= CTX, "{stats:?}");
+    assert!(stats.ctx_full, "{stats:?}");
+}

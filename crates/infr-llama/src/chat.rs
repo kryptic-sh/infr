@@ -220,7 +220,8 @@ pub(crate) fn cfg_ctx_spec(cfg: &crate::EngineConfig) -> Option<infr_core::SizeS
 
 /// [`cfg_ctx_spec`] resolved to a token count: a percentage resolves against the model's TRAINED
 /// context, since these paths have no VRAM-fit calc to take a fraction of. `None` = no override —
-/// the caller supplies its own default. Shared by the Metal chat and the diffusion-gemma chat.
+/// the caller supplies its own default. Shared by the Metal chat, the diffusion-gemma chat and
+/// [`crate::seam::one_shot_ctx`], which the MTP drivers use too.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn cfg_ctx(cfg: &crate::EngineConfig, n_ctx_train: usize) -> Option<usize> {
     cfg_ctx_spec(cfg).map(|s| s.resolve(n_ctx_train as u64) as usize)

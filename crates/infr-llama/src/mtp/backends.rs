@@ -6,7 +6,7 @@ use anyhow::{anyhow, Result};
 use infr_core::backend::{Backend, BufferUsage};
 
 use super::{
-    generate_mtp_spec_core, BindWeightFn, MtpHeadSession, MtpHeadWeights, MtpTiming, DEFAULT_N_MAX,
+    generate_mtp_spec_core, BindWeightFn, MtpBudget, MtpHeadSession, MtpHeadWeights, MtpTiming,
 };
 
 /// The MTP self-speculative generation loop (issue #33 — see `docs/models/mtp.md`'s "The driver"
@@ -154,7 +154,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
     // reuses the session the first one sized against these pins.
     let _scope = crate::seam::enter_backend_scope(vk);
     let cfg = model.config();
-    let max_ctx = model.encode(prompt)?.len() + max_new + DEFAULT_N_MAX + 8;
+    let budget = MtpBudget::of(model, model.encode(prompt)?.len(), max_new);
     let bind = crate::seam::vulkan_upload_bind(vk, model.gguf(), cfg);
     let mut head_sess = MtpHeadSession::new_vulkan(
         vk,
@@ -163,16 +163,15 @@ pub fn generate_mtp_spec_vulkan_timed_on(
         model.engine_cfg(),
         head,
         model.token_embd()?,
-        max_ctx,
+        budget.max_ctx,
     )?;
     generate_mtp_spec_core(
         vk,
         &*bind,
         model,
         &mut head_sess,
-        max_ctx,
+        budget,
         prompt,
-        max_new,
         req,
         on_piece,
     )
@@ -194,7 +193,7 @@ pub fn generate_mtp_spec_metal_timed(
         return Ok((crate::GenStats::default(), MtpTiming::default()));
     }
     let cfg = model.config();
-    let max_ctx = model.encode(prompt)?.len() + max_new + DEFAULT_N_MAX + 8;
+    let budget = MtpBudget::of(model, model.encode(prompt)?.len(), max_new);
     let mtl = infr_metal::MetalBackend::new_with(model.cfg().clone())
         .map_err(|e| anyhow!("metal init: {e}"))?;
     let bind: &BindWeightFn = &|_name, tb, dt, _n| {
@@ -212,16 +211,15 @@ pub fn generate_mtp_spec_metal_timed(
         model.engine_cfg(),
         head,
         model.token_embd()?,
-        max_ctx,
+        budget.max_ctx,
     )?;
     generate_mtp_spec_core(
         &mtl,
         bind,
         model,
         &mut head_sess,
-        max_ctx,
+        budget,
         prompt,
-        max_new,
         req,
         on_piece,
     )
@@ -243,7 +241,7 @@ pub fn generate_mtp_spec_cpu_timed(
         return Ok((crate::GenStats::default(), MtpTiming::default()));
     }
     let cfg = model.config();
-    let max_ctx = model.encode(prompt)?.len() + max_new + DEFAULT_N_MAX + 8;
+    let budget = MtpBudget::of(model, model.encode(prompt)?.len(), max_new);
     let cpu = infr_cpu::CpuBackend::new_with(model.engine_cfg().clone());
     let bind: &BindWeightFn = &|_name, tb, dt, _n| match tb {
         crate::seam::WBytes::Mmap(tb) => Ok((cpu.map_weight(tb), dt)),
@@ -263,16 +261,15 @@ pub fn generate_mtp_spec_cpu_timed(
         model.engine_cfg(),
         head,
         model.token_embd()?,
-        max_ctx,
+        budget.max_ctx,
     )?;
     generate_mtp_spec_core(
         &cpu,
         bind,
         model,
         &mut head_sess,
-        max_ctx,
+        budget,
         prompt,
-        max_new,
         req,
         on_piece,
     )

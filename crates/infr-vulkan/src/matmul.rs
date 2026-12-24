@@ -64,7 +64,7 @@ fn checked_matmul_shape(
 /// The function creates a shader module, two layouts, a pipeline and a descriptor pool as raw
 /// handles, and used to destroy them only in its success tail. Every `?` between them leaked
 /// whatever had already been created, as did the "driver returned VK_SUCCESS with a null pipeline"
-/// bail-out, which abandoned the shader module and both layouts (backlog B26).
+/// bail-out, which abandoned the shader module and both layouts.
 ///
 /// The leak was narrow — this helper is `#[doc(hidden)]`, its only callers are `examples/smoke.rs`
 /// and `matmul_f32_matches_the_host_product`, and nothing on a production path reaches it. It is
@@ -142,9 +142,10 @@ impl VulkanBackend {
     /// on any production path — hence `#[doc(hidden)]`.
     ///
     /// Decodes the built SPIR-V once (cached), then:
-    /// 1. Creates a compute pipeline + descriptor set for this call.
+    /// 1. Creates a compute pipeline for this call.
     /// 2. Uploads A and B to device-local storage buffers (via staging).
-    /// 3. Dispatches with `ceil(m/16) × ceil(n/16) × 1` workgroups.
+    /// 3. Writes a descriptor set over them and dispatches `ceil(m/16) × ceil(n/16) × 1`
+    ///    workgroups.
     /// 4. Downloads C to host.
     /// 5. Destroys all transient Vulkan objects (pool, pipeline, layouts, shader module) — on
     ///    EVERY path, success or error, via [`Transients`].
@@ -207,7 +208,10 @@ impl VulkanBackend {
         let vk_b = as_vk_buf(buf_b.as_ref())?.buffer;
         let vk_c = as_vk_buf(buf_c.as_ref())?.buffer;
 
-        let desc_set = self.matmul_descriptor_set(&mut tr, ds_layout, [vk_a, vk_b, vk_c])?;
+        // SAFETY: `matmul_pipeline` made the layout on this device with those bindings, and the
+        // three buffers live until this function returns, after the dispatch has been waited for.
+        let desc_set =
+            unsafe { self.matmul_descriptor_set(&mut tr, ds_layout, [vk_a, vk_b, vk_c]) }?;
 
         // ── push constant bytes (M, N, K as little-endian u32) ────────────────
         // to_le_bytes matches the GPU-side little-endian u32 contract.
@@ -225,9 +229,9 @@ impl VulkanBackend {
 
         // Clone Arc so the closure owns shared state independently.
         let shared = std::sync::Arc::clone(&self.shared);
-        // SAFETY: `cmd` is the buffer `one_shot` is recording; the pipeline, layout, set and buffers
-        // outlive its submission, which `one_shot` waits for. The push constants fill the layout's
-        // 12-byte range.
+        // SAFETY: `cmd` is the buffer `one_shot` is recording; the pipeline, layout, set and
+        // buffers outlive its submission, which `one_shot` waits for. The push constants fill the
+        // layout's 12-byte range.
         self.one_shot(move |cmd| unsafe {
             // Pipeline barrier: ensure transfer writes to A and B are visible to
             // the compute shader.  (queue_wait_idle in one_shot already serialises
@@ -297,7 +301,13 @@ impl VulkanBackend {
 
     /// The descriptor set of one [`Self::matmul_f32`] call, its three storage bindings written
     /// with `buffers` (A, B and C) and its pool registered in `tr`.
-    fn matmul_descriptor_set(
+    ///
+    /// # Safety
+    ///
+    /// `ds_layout` is a live layout of this device with a storage buffer at each of bindings 0 to
+    /// 2, `tr` is this device's, and each of `buffers` is a live buffer of this device that
+    /// outlives every use of the returned set.
+    unsafe fn matmul_descriptor_set(
         &self,
         tr: &mut Transients<'_>,
         ds_layout: vk::DescriptorSetLayout,
@@ -424,9 +434,9 @@ impl VulkanBackend {
         let push_range = vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
             .offset(0)
-            .size(12); // 3 × u32
-                       // SAFETY: a live device, the layout created above and a push range within the size every
-                       // Vulkan device guarantees.
+            .size(12);
+        // SAFETY: a live device, the layout created above and a push range within the size every
+        // Vulkan device guarantees.
         let pipeline_layout = unsafe {
             device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()

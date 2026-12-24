@@ -15,11 +15,11 @@ files move.
 Every slice leaves the ratio-0, hash, `deepseek2` and `deepseek32` tests
 unchanged.
 
-| #   | Slice                                                                                                                                                                                | Verification that can fail                                                                                  |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| S8  | Real-file CPU oracle against llama.cpp. Delivers: the shipped V4-Flash file's numbers checked, which no oracle has done yet (`docs/backlog.md` § B-DSV4-WIRING, § B-DSV4-REAL)       | `cpu_prefill_matches_llama_debug_dump` on V4-Flash, one prompt under 100 tokens and one over 300 (HCA live) |
-| S9  | Vulkan whole model; then paged MoE with hash routing and the SwiGLU clamp (both refused today; the model exceeds 24 GB). Delivers: a V4 file with compressed layers on a GPU backend | synthetic GPU-vs-CPU of the whole tier and of the chunked graph; the real-file dump comparison on Vulkan    |
-| S10 | Metal: gather, two-segment attention, the indexer ratio (written in S4b), sqrt-softplus router, `GatherI32`                                                                          | macOS CI only                                                                                               |
+| #   | Slice                                                                                                                                                                                                                                            | Verification that can fail                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| S8  | Real-file CPU oracle against llama.cpp. Delivers: the shipped V4-Flash file's numbers checked, which no oracle has done yet ([`dsv4-graph-left`](../backlog/dsv4-graph-left.md), [`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)) | `cpu_prefill_matches_llama_debug_dump` on V4-Flash, one prompt under 100 tokens and one over 300 (HCA live) |
+| S9  | Vulkan whole model; then paged MoE with hash routing and the SwiGLU clamp (both refused today; the model exceeds 24 GB). Delivers: a V4 file with compressed layers on a GPU backend                                                             | synthetic GPU-vs-CPU of the whole tier and of the chunked graph; the real-file dump comparison on Vulkan    |
+| S10 | Metal: gather, two-segment attention, the indexer ratio (written in S4b), sqrt-softplus router, `GatherI32`                                                                                                                                      | macOS CI only                                                                                               |
 
 ### S8: the real file against llama.cpp
 
@@ -48,7 +48,8 @@ The harness is `read_llama_debug_dump` and `prefill_matches_llama_debug_dump` in
 `INFR_LLAMA_DUMP_GEN`); add a `_dsv4` wrapper as LFM3 has. The bisect tools are
 in `docs/models/deepseek-v4-oracle.md` § "The synthetic llama.cpp oracle". The
 `deepseek-v3` tokenizer question is closed (`deepseek_v4_tokenizes_as_llama_cpp`
-holds twelve strings to `llama-tokenize`'s ids; backlog B-DSV4-REAL).
+holds twelve strings to `llama-tokenize`'s ids;
+[`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
 
 ### S9: the GPU backends
 
@@ -61,16 +62,19 @@ all exist on Vulkan, but no GPU-vs-CPU test of the whole tier exists, and a
 multi-row ratio-0 V4 graph (hyper-connection ops, `Op::GatherI32`, the sinks
 attention at `rows > 1`) has never run on Vulkan, so batched prefill stays the
 CPU's. The Vulkan paged MoE path refuses `expert_ids` and the clamp
-(`docs/backlog.md` § B-DSV4-HASH). Lifting the refusal needs a GPU-vs-CPU test
-of the tier and of the chunked graph first (`docs/backlog.md` § B-DSV4-WIRING).
+([`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md)). Lifting the
+refusal needs a GPU-vs-CPU test of the tier and of the chunked graph first
+([`dsv4-graph-left`](../backlog/dsv4-graph-left.md)).
 
 ### S10: Metal
 
 Metal refuses `Op::Attention::comp` (V4's head dim 512 is past its attention
 bound), `Op::GatherI32`, and its device MoE path asserts softmax gating where V4
 is mandatory sqrt-softplus. Lifting the sqrt-softplus assert is what makes the
-gather worth writing (`docs/backlog.md` § B-DSV4, § B-DSV4-HASH). Metal has
-never been executed on this project's hardware: macOS CI is the only check.
+gather worth writing
+([`dsv4-attention-primitives`](../backlog/dsv4-attention-primitives.md),
+[`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md)). Metal has never
+been executed on this project's hardware: macOS CI is the only check.
 
 ## 2. Performance, after correctness
 
@@ -78,31 +82,39 @@ Measure against `llama-bench` (CPU and Vulkan builds) on the same file; accuracy
 rules first (bit-identical output, or within the tolerance rows). In order:
 
 1. The CPU attention reading the kept rows once per head, a single KV head read
-   64 times from L2/L3 (`docs/backlog.md` § B-DSV4-CPU-PERF). Test: the
-   bit-for-bit attention tests stay green and
+   64 times from L2/L3
+   ([`dsv4-cpu-attention-rereads`](../backlog/dsv4-cpu-attention-rereads.md)).
+   Test: the bit-for-bit attention tests stay green and
    `crates/infr-llama/tests/dsv4_cpu_bench.rs` shows the layer's time at 64k
    context. It changes the attention dispatch every model uses, so measure
    across models.
-2. Paged MoE with hash routing and the clamp on Vulkan (S9), then B184.
+2. Paged MoE with hash routing and the clamp on Vulkan (S9), then
+   [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md).
 3. The sinks and compressed attention tiers on Vulkan, gathering the CSA top-k
    at long context instead of masking: the scalar `-DCOMP` kernel attends every
    visible compressed key, so a CSA layer's cost grows with `n_visible` where
-   the reference compacts to the top-k from position 2051 on (`docs/backlog.md`
-   § B-DSV4; `docs/models/deepseek-v4.md`, "Where upstream's fused DeepSeek
-   kernels live"). Test: the GPU-vs-CPU tier test of S9, then a depth sweep at
-   16384 and 32768.
+   the reference compacts to the top-k from position 2051 on
+   ([`dsv4-attention-primitives`](../backlog/dsv4-attention-primitives.md);
+   `docs/models/deepseek-v4.md`, "Where upstream's fused DeepSeek kernels
+   live"). Test: the GPU-vs-CPU tier test of S9, then a depth sweep at 16384
+   and 32768.
 4. The indexer's cost per CSA layer on Vulkan (`docs/models/deepseek-v4.md`,
    "Where upstream's fused DeepSeek kernels live").
-5. `CompressPool` and hyper-connection kernels (B-DSV4-POOL, B-DSV4-HC).
-6. Decode replay for V4, measured first (`docs/backlog.md` § B-DSV4, §
-   B-DSV4-HASH).
+5. `CompressPool` and hyper-connection kernels
+   ([`dsv4-compress-pool-op`](../backlog/dsv4-compress-pool-op.md),
+   [`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md)).
+6. Decode replay for V4, measured first
+   ([`dsv4-attention-primitives`](../backlog/dsv4-attention-primitives.md),
+   [`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md)).
 
 `deepseek2` / V3: an `Op::Mla` split-K decode arm and a prefill tier
-(B-DSHW-MLA-SCALAR-TIER has the gaps); B108 on CPU at depth. Do not reopen the
-activation-precision decision (`docs/models/deepseek.md`, "Activation precision:
-int8 is not a DeepSeek defect"). No `deepseek2` file is cached on the Windows
-box; V2-Lite has to be converted first (`docs/backlog.md` §
-B-DEEPSEEK-TEST-FILES).
+([`deepseek-mla-occupancy-arm`](../backlog/deepseek-mla-occupancy-arm.md) has
+the gaps);
+[`cpu-decode-attention-depth`](../backlog/cpu-decode-attention-depth.md) on CPU
+at depth. Do not reopen the activation-precision decision
+(`docs/models/deepseek.md`, "Activation precision: int8 is not a DeepSeek
+defect"). No `deepseek2` file is cached on the Windows box; V2-Lite has to be
+converted first ([`deepseek-test-files`](../backlog/deepseek-test-files.md)).
 
 ## 3. Not in this phase
 

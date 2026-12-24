@@ -2530,6 +2530,23 @@ constant, which the first of those slices adds to `params.glsl`, `spec.rs` and
     should differ. Then show the conversion costs no speed, as under "No
     conversion costs speed" above.
 
+What glslang and SPIR-V allow (read or run on 2026-11-17):
+
+1. `layout(local_size_x_id = N)` compiled for SPIR-V 1.6 emits `LocalSizeId`,
+   which needs the `maintenance4` device feature; compiled for SPIR-V 1.5 it
+   emits a `WorkgroupSize`-decorated specialization constant that overrides the
+   literal `LocalSize`. `build/glslc.rs` targets 1.5 for every source that
+   includes `params.glsl`, so no feature is required, and
+   `spirv::local_size_with` reads the constant.
+2. Writing only `local_size_x_id = N` gives a default of 1. The default must be
+   written in both forms
+   (`layout(local_size_x = 32) in; layout(local_size_x_id = N) in;`), and the
+   host should always supply every declared constant.
+3. `spirv-opt --freeze-spec-const -O --canonicalize-ids` on a spec-constant
+   module, compared with the `-D` module of the same values, differs only in the
+   `WorkgroupSize` constant, the order of constants and the numbering of types.
+   This is the basis of the "defaults are today's kernels" proof.
+
 ## Ladder values
 
 A tuning parameter may take a **ladder**: steps chosen by how far a measured
@@ -2835,7 +2852,7 @@ row where it wins:
   | tg128 at d16384 | 99.6           | not run                | 157.8         | 0.631        |
 
   So on a card with cheap bandwidth the native path loses at decode too (the
-  dispatch count, estimated in `docs/plan/31-model-formats.md`, S7d-3, "Decode
+  dispatch count, estimated in `docs/internals/model-formats.md`, "Decode
   dispatch cost"), and its prefill pays the fma GEMM on top of the rotations:
   the fix costs 0.72x of the coopmat route at pp512, narrowing to 0.88x at
   d16384. Native stays the default on every Vulkan device and no tuning row

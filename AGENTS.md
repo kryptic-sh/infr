@@ -810,9 +810,11 @@ session that learns another sends it to the orchestrator, which adds it here.
   quantized formats), `ref/exllamav3`
   (https://github.com/turboderp-org/exllamav3: EXL3) and
   `ref/stable-diffusion.cpp` (https://github.com/leejet/stable-diffusion.cpp:
-  FLUX GGUF layouts). Plans 29 to 31 say which slice uses which. `ref/.venv` is
-  the Python environment that runs them as oracles;
-  `docs/testing/reference-implementations.md` says how to recreate it.
+  FLUX GGUF layouts). Plans 29 to 31 say which slice uses which.
+  `docs/internals/model-formats.md`: before changing how a model file is read.
+  `docs/internals/vulkan-memory.md`: before changing how Vulkan memory is
+  allocated or recycled. `ref/.venv` is the Python environment that runs them as
+  oracles; `docs/testing/reference-implementations.md` says how to recreate it.
 - A reference is used only under a licence compatible with infr's MIT licence:
   MIT, BSD or Apache-2.0, checked before it is cloned and recorded in the
   README's Acknowledgments. Reading a reference and writing our own code is the

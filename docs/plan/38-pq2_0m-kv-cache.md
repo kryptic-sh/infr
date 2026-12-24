@@ -2,9 +2,10 @@
 
 **Status:** planned. Owner, 2026-12-13: "Schedule the PQ2_0M work after the
 accuracy fixes." Code slices start only once the accuracy fixes are done:
-`B-PLAN23-S9-SWITCH-OVER` is done (plan 23 S8, the known-defects list, is
-already done), and the cells in `B-PLAN23-S7-FINDINGS` are fixed or entered as
-known defects. Until then this plan is read, not built. S0 below is a
+[`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md) is done (plan
+23 S8, the known-defects list, is already done), and the cells in
+[`shadow-gate-findings`](../backlog/shadow-gate-findings.md) are fixed or
+entered as known defects. Until then this plan is read, not built. S0 below is a
 measurement and may run earlier only if the owner says so.
 
 Closes S6 of plan 28 (closed 2026-12-15, its record `docs/models/bonsai.md`).
@@ -35,7 +36,8 @@ The format is `PQ2_0M` (type id 145; `m + q·d`, 128-element blocks, 36 B), per
 `docs/models/bonsai.md`. The fork rotates every quantized KV side by an
 orthonormal Sylvester Hadamard matrix when the head width is a multiple of 64
 (`attn_rot_k` / `attn_rot_v` in `llama-kv-cache.cpp`). infr rotates only a
-session that names pq2_0m; widening that is `B-KV-ATTN-ROT`, an accuracy lever
+session that names pq2_0m; widening that is
+[`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md), an accuracy lever
 outside this plan.
 
 ## What already exists
@@ -94,16 +96,18 @@ does not copy them:
   both layer kinds rotate.
 - `B-PQ2_0M-BOUNDS`: what a GPU run may be held to. Its measurements are the
   input to S2.
-- `B-COOPMAT-NEG-ZERO-PRODUCT`: the RX 7900 XTX's coopmat multiply (AMD Windows
-  driver 2.0.353) biases a sum with a negative-times-zero product toward -inf.
-  Not specific to pq2_0m, but it is the candidate for the first-row gap there.
-  Plan 23 owns whether the emulation models it.
+- [`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md):
+  the RX 7900 XTX's coopmat multiply (AMD Windows driver 2.0.353) biases a sum
+  with a negative-times-zero product toward -inf. Not specific to pq2_0m, but it
+  is the candidate for the first-row gap there. Plan 23 owns whether the
+  emulation models it.
 
-Also relevant: `B-KV-ATTN-ROT`, already on `main` with the fork's measurements
-(S1 does not bring the branch's copy over again, and updates the entry where
-pq2_0m changes what is true); `B-BONSAI-FULL-SUPPORT` (this plan closes its KV
-item) and `B-BONSAI-GPU-OPT` (the GPU speed work for Bonsai formats; S5 is the
-KV part).
+Also relevant: [`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md),
+already on `main` with the fork's measurements (S1 does not bring the branch's
+copy over again, and updates the entry where pq2_0m changes what is true);
+[`bonsai-fork-parity`](../backlog/bonsai-fork-parity.md) (this plan closes its
+KV item) and [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md) (the GPU speed
+work for Bonsai formats; S5 is the KV part).
 
 **Which K/V pairs the branch supports with pq2_0m**, read from its `attn_rot` in
 `seam.rs`: pq2_0m on either side names the rotation. The other side may be f32,
@@ -185,17 +189,19 @@ The branch's whole-model GPU runs sat far from the CPU: worst KL 0.428
 defaults (`B-PQ2_0M-BOUNDS`). That is mostly the format's sensitivity: scaling K
 and V by `1 + 2^-20` before the write moved the CPU's own last row by KL 4.6e-4
 and 0.375 at pq2_0m, against 6.9e-7 and 1.5e-4 at f16. The coopmat first-row gap
-may be a device effect on top (`B-COOPMAT-NEG-ZERO-PRODUCT`). A bound taken from
-f32 would be meaningless, so the bound is taken from the emulated reference.
+may be a device effect on top
+([`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md)).
+A bound taken from f32 would be meaningless, so the bound is taken from the
+emulated reference.
 
 **The rule changes, and the owner confirms it.** The owner's 2026-12-06 ruling
 (`B-PQ2_0M-BOUNDS`: a quantized-KV row is the model's Float row plus 4 times the
 CPU reference's floor) assumed hand-set `TABLE` rows. After
-`B-PLAN23-S9-SWITCH-OVER`, the shadow gate replaces `TABLE` and `DEEP_TABLE`, so
-that rule cannot apply. The bound is the shadow gate's: the emulated noise floor
-times the fixed multiple. S2 takes this change of rule to the owner and does not
-land until the owner confirms. The ruling's floor measurements stay as the
-expectations to compare with.
+[`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md), the shadow
+gate replaces `TABLE` and `DEEP_TABLE`, so that rule cannot apply. The bound is
+the shadow gate's: the emulated noise floor times the fixed multiple. S2 takes
+this change of rule to the owner and does not land until the owner confirms. The
+ruling's floor measurements stay as the expectations to compare with.
 
 **The code S2 adds**, named from `crates/infr-llama/src/tolerance/shadow.rs` and
 `shadow/`, `offsets.rs` and `offsets.toml` as on `main` today:
@@ -237,9 +243,10 @@ or it is wrong.
 `NotEmulated` case needs the owner's OK and an open backlog id. S2 does not land
 while a gap is unexplained. Never a widened bound.
 
-**`B-COOPMAT-NEG-ZERO-PRODUCT`:** S2 decides with plan 23 whether the emulation
-models the negative-times-zero bias. If it does, the WMMA probe on the parked
-branch `xtx-win/coopmat-neg-zero-parked` (`9ca40627`) is ported as the test that
+**[`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md):**
+S2 decides with plan 23 whether the emulation models the negative-times-zero
+bias. If it does, the WMMA probe on the parked branch
+`xtx-win/coopmat-neg-zero-parked` (`9ca40627`) is ported as the test that
 confirms the bias (weights of -0 included, as the entry's next steps say), and
 the entry is closed or rewritten with the result. If it does not, the entry
 stays open and the branch stays.
@@ -324,7 +331,8 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
   case is the check.
 - **Machine:** the Linux RX 7900 XTX box for the first numbers. The RX 9060 XT
   and Xe1/MX550 boxes run their own tuning rows.
-- **Folds into:** `B-BONSAI-GPU-OPT`, whose KV part this is.
+- **Folds into:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md), whose KV
+  part this is.
 
 ## When it ships
 
@@ -332,5 +340,5 @@ Close out as `AGENTS.md` says: leftovers to the backlog, this file deleted, this
 plan's line in the index and plan 28's (which names this plan) marked done, and
 the branch `xtx-win/s6-pq2_0m-kv-parked` deleted after the owner agrees. The
 branch `xtx-win/coopmat-neg-zero-parked` is deleted if S2 closed
-`B-COOPMAT-NEG-ZERO-PRODUCT`, and stays, named in the entry, if the entry is
-still open.
+[`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md),
+and stays, named in the entry, if the entry is still open.

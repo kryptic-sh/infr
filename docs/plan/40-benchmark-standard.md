@@ -126,29 +126,16 @@ silently.
 
 ## Slices
 
-**S1, tooling.**
-
-- `infr compare --standard <models...>` (or new `--sweep` defaults) emits the
-  set with canonical labels, as markdown and `--json`, alternating rounds.
-- Stop rounding t/s to integers.
-- Print the per-rep spread, llama.cpp's `build_commit`, the load and the ubatch.
-- Refuse a cell where D + P + G exceeds the GGUF's `context_length`.
-- Fix the `--ctx` defaults to 16384,32768.
-- Print `@d` and `pp` sizes in k only when exactly divisible by 1024 (8000
-  prints as 8000). So `pp4096@dD` is `pp4k@dD`, as shipped in S1.
-- Update, in the same commit, every doc that names the defaults or labels it
-  changes: `AGENTS.md` ("Common commands" and "Performance claims"),
-  `docs/perf/results.md`, `docs/perf/benchmarking.md`, `docs/perf/playbook.md`
-  (`--sweep-depth 4096`) and the CLI's own `--sweep` and `--ctx` help text in
-  `crates/infr-cli/src/main.rs`.
+**S1, tooling.** Done (`80b9b612`): `infr compare --standard`,
+`docs/perf/benchmarking.md`.
 
 **S2, fill once per depth.**
 
-- `infr bench` fill-once-per-depth landed (closed `B-BENCH-DEPTH-REFILL`): for
-  append-only KV models (`Config::can_truncate_to_depth`), `bench_vulkan`,
-  `bench_cpu`, and `cmd_bench_metal` fill `depth` once per run (before the
-  shape-warm rep on Vulkan/CPU and before the rep loop on Metal) and truncate
-  the KV cache back to `depth` between reps instead of refilling on every rep.
+- `infr bench` fill-once-per-depth landed (done): for append-only KV models
+  (`Config::can_truncate_to_depth`), `bench_vulkan`, `bench_cpu`, and
+  `cmd_bench_metal` fill `depth` once per run (before the shape-warm rep on
+  Vulkan/CPU and before the rep loop on Metal) and truncate the KV cache back to
+  `depth` between reps instead of refilling on every rep.
 - Remaining in S2: `infr bench` taking several cells at one `-d` (multi-cell
   sharing one fill), and one `llama-bench` process per (model, depth) so its
   in-process state cache applies (check the restore actually hits).

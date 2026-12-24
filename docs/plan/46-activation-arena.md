@@ -47,8 +47,9 @@ default prefill chunk, at depth 0, 16384 and 32768. S0 does not edit
 **Decision after S0.** Build it if either holds:
 
 - it frees at least 100 MiB, or 20% of the reserve, on the 8B or the 30B;
-- the Windows measurement (`B-ACT-RETAIN-WDDM`) shows prefill at least 1% faster
-  from fewer allocations.
+- the Windows measurement
+  ([`activation-retain-wddm`](../backlog/activation-retain-wddm.md)) shows
+  prefill at least 1% faster from fewer allocations.
 
 Otherwise record the figures in `docs/internals/vulkan-memory.md`, delete this
 plan and keep the recycler. The orchestrator brings the figures to the owner.

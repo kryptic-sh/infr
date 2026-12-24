@@ -95,9 +95,10 @@ categories.
 
 ### Precedent at this exact size
 
-Backlog **B17** benched **Qwen3.6-27B Q4_K_M** — same `qwen35` family, same
-parameter scale, dense — end to end, including the Vulkan submit splitter. The
-27 B-scale loading, streaming and kernel paths are not speculative here.
+Backlog **[`submit-cap-ratchet`](../backlog/submit-cap-ratchet.md)** benched
+**Qwen3.6-27B Q4_K_M** — same `qwen35` family, same parameter scale, dense — end
+to end, including the Vulkan submit splitter. The 27 B-scale loading, streaming
+and kernel paths are not speculative here.
 
 ### What Stage A actually has to do
 
@@ -119,7 +120,8 @@ skips where it does not.
 safetensors route, plan 31). `unsloth/Qwen3.8-Flash-Next-GGUF` UD-Q2_K_XL is
 74.12 GiB and UD-Q4_K_XL 103.69 GiB, so Flash-Next runs through the streaming
 tiers here. The 27B repo also ships `mtp-*`, `dflash-*` and `mmproj-*` files:
-those follow `B-MTP-UNPARK`, the DFlash entry and plan 29.
+those follow [`mtp-unpark`](../backlog/mtp-unpark.md), the DFlash entry and
+plan 29.
 
 **Stage A's check:** pull the Q4_K_M, compare logits with llama.cpp on CPU and
 Vulkan, add tolerance rows, and measure against llama.cpp at the usual depths.
@@ -163,8 +165,9 @@ sizes `ssel_adj` from its own scan headroom, and the recorder's `moe_topk`
 refuses `n_expert` above `MOE_TOPK_MAX_EXPERTS` loudly
 (`moe_topk_shader_ceiling_matches_host` keeps the two in step). What is still
 open is that no model above 256 experts has ever been RUN, so routing at 512
-experts is unverified — see `backlog.md` § B70. Both Qwen3.8 MoE models are the
-first that would exercise it.
+experts is unverified — see
+[`moe-above-256-experts`](../backlog/moe-above-256-experts.md). Both Qwen3.8 MoE
+models are the first that would exercise it.
 
 ### Otherwise: hardware, not code
 
@@ -298,8 +301,9 @@ part of it into reuse. Doing it before means building that machinery twice.
 3 shards** (BF16 is 354.0 GB across 8). That fits local disk with room to spare
 but not the 25.75 GB card, so Stage C needs the expert pager plus host residency
 for the PLE table from the outset — and it is, with Stage B, the first run of
-`moe_topk` at 512 experts (B70). There is no small `qwen4exp` model to develop
-against, which is exactly the situation
+`moe_topk` at 512 experts
+([`moe-above-256-experts`](../backlog/moe-above-256-experts.md)). There is no
+small `qwen4exp` model to develop against, which is exactly the situation
 [`models/deepseek.md`](../models/deepseek.md) is staged around: build and test
 each op against the CPU reference on synthetic shapes first, and treat the
 full-model run as the last step rather than the development loop.
@@ -311,8 +315,9 @@ full-model run as the last step rather than the development loop.
 1. **Stage A** — pull, verify, bench, add a golden. Independent of everything
    else and probably the cheapest supported-model row infr has ever added.
 2. **Stage B config confirmation** — parse-only; do not claim support. The
-   `moe_topk.comp` 512-expert fix it once waited on has landed (B70 holds what
-   is still unverified).
+   `moe_topk.comp` 512-expert fix it once waited on has landed
+   ([`moe-above-256-experts`](../backlog/moe-above-256-experts.md) holds what is
+   still unverified).
 3. **Stage C** — after the DeepSeek V4 compressed-KV slice, to reuse rather than
    duplicate the indexer and compress-ratio machinery.
 

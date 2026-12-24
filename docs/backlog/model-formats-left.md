@@ -70,8 +70,8 @@ guessed):
   for the streaming tiers to page from safetensors shards.
 
 - **`infr compare <dir>` has no directory oracle path:** llama-bench cannot read
-  a directory, so the CLI's oracle path is GGUF only (facts recorded in plan 31,
-  "What a Hugging Face directory needs beyond tensors").
+  a directory, so the CLI's oracle path is GGUF only
+  (`docs/internals/model-formats.md`, "Hugging Face directories").
 - **A dependency policy is owed** (plan 31, "Decisions owed", has the
   questions). The rules so far are case by case: a new dependency is the owner's
   call and lands as an optional feature; `gemm`/`image` were refused for PR #110

@@ -12,15 +12,15 @@ hold was left out. Nothing here was run on a Mac.
 ## Why
 
 Nobody on the project has a Mac (`docs/setup.md`, and the `macos` job's comment
-in `.github/workflows/ci.yml`). `B-MAC-PARITY` indexes what the Metal backend
-(`crates/infr-metal`) lacks, and most of it waits on hardware. But CI's
-`macos-15` runner has a real Metal device: run 49049926541 reports "Apple
-Paravirtual device". That run was a cold build ("No cache found"; `cargo build`
-2m08s) and took about 4.5 minutes in all. Its test step took about 90 s: the 211
-parity tests finished in 18.30 s, and the bandwidth probes took about 64 s of
-the rest (the longest binary alone, 58.76 s). The `_cmm` simdgroup-matrix probes
-and the `MTLBinaryArchive` cache both worked. So a Metal kernel can be written
-blind and still checked: correctness yes, speed no.
+in `.github/workflows/ci.yml`). Most of what the Metal backend
+(`crates/infr-metal`) lacks waits on hardware. But CI's `macos-15` runner has a
+real Metal device: run 49049926541 reports "Apple Paravirtual device". That run
+was a cold build ("No cache found"; `cargo build` 2m08s) and took about 4.5
+minutes in all. Its test step took about 90 s: the 211 parity tests finished in
+18.30 s, and the bandwidth probes took about 64 s of the rest (the longest
+binary alone, 58.76 s). The `_cmm` simdgroup-matrix probes and the
+`MTLBinaryArchive` cache both worked. So a Metal kernel can be written blind and
+still checked: correctness yes, speed no.
 
 **What CI can prove:** that a kernel compiles, that its output matches the CPU
 reference within a stated bound, that a whole small model's logits match, that a
@@ -141,52 +141,9 @@ and it is built.
 
 ## Slices, in build order
 
-### S1 — route observation, and the vacuous replay test
+### S1 — route observation
 
-- **Does:** `MetalBackend::dispatched_kernel_names()`. Record the kernel name at
-  every `set_compute_pipeline_state` site under `exec/`: `dispatch()`, the
-  encoders behind the `encode*` paths, the `advance_position_i32` encoder and
-  `encode_tape`. Only the `advance_position_i32` site has the name in hand:
-  `dispatch()` and the `encode*` helpers take a `&ComputePipelineState`, and
-  `TapeEntry` carries none. So the name must be carried through: a `name` on
-  `TapeEntry` plus the `encode*` helpers taking it, or `Pipelines::get`
-  returning a handle that holds it, or a PSO-to-name map in `Pipelines` that the
-  dispatch sites look up. S1 picks one. The list is kernel names, not PSO
-  labels; `Pipelines::get` does not record, since it also serves lookups that
-  never run. A route-assertion helper in the tests builds on it. Then rewrite
-  `replay_gpu_decode_ops_observe_dynamic_inputs` (`exec_tests.rs`).
-- **Built:** the second way. `Pipelines::get` returns a `Pso` (the pipeline and
-  its kernel name, dereferencing to the pipeline); the `dispatch` and `encode*`
-  helpers and `TapeEntry` take and hold a `Pso`, so a dispatch site cannot lack
-  the name, and the `advance_position_i32` site records its own. Only the
-  `set_compute_pipeline_state` sites record, each through `note_dispatch`
-  (`src/route.rs`); the log is off until `observe_dispatches(true)`, so decode
-  pays one relaxed load per dispatch. `replayed_kernel_names()` lists what
-  `encode_tape` re-encoded, so a test can tell a replay from a re-record. The
-  helper is `kernel_fits` (returns the reason as `Err` when the pipeline cap is
-  under the need; it prints nothing, since infr-metal is a library) and
-  `infr_testkit::not_exercised`, which the caller reports it through (the
-  `not exercised on this device` line), plus `assert_kernel_dispatched` /
-  `assert_kernel_replayed`. A test in `tests/device_facts.rs` counts the binding
-  sites and checks each is preceded by `note_dispatch`.
-- **Why:** the test builds `Op::Rope`, which `replay_shape` refuses (a plain
-  `Rope` reads a fresh f32 positions copy, so a tape would freeze token 0's
-  angle), and it has no `Op::QkNormRope`, so `replay_capable` is false on every
-  device and the test returns at its early exit. The decode tape, which is the
-  production decode path, has no working test. B150 records that no test
-  observes a kernel being taken.
-- **Verified by:** red first: the rewritten test asserts `replay_capable` before
-  anything else and goes red on the current graph; the rewrite uses
-  `QkNormRope`. Its head width comes from the runner's caps: the tape needs a
-  pipeline that allows the threads its `attnvec_dyn_*` kernel needs, and head
-  width 256 needs the fewest (512, against 1024 for the narrower widths), so the
-  test uses 256, which the runner takes (cap 576, need 512). If the runner's cap
-  were short for every admitted width, the test would print a loud
-  `not exercised on this device` (which the dispatch workflow's guard turns red
-  on a filtered run) and the tape's test would be blocked on a Mac. The
-  `attnvec_dyn_*` kernels at head widths 64 and 128 are SHORT on the runner
-  (need 1024, caps 512 to 896): untestable on CI at that thread need, and they
-  wait on the SHORT-kernel line under "Blocked on a Mac".
+Done (`f96a26e8`): `docs/backends/metal.md`, "Tests".
 
 ### S2 — the whole-model arm, dense
 
@@ -237,7 +194,7 @@ and it is built.
   `attnsplit_*`. The route assertion says which kernel ran; the SHORT kernels
   wait on the SHORT-kernel line under "Blocked on a Mac".
 - **Verified by:** red proof above; the leg then runs on every `main` push in
-  `ci.yml`'s macOS job (owner decision). Closes `B-METAL-WHOLE-MODEL-CI`.
+  `ci.yml`'s macOS job (owner decision).
 
 ### S3 — per-op coverage
 
@@ -256,13 +213,8 @@ and it is built.
 
 ### S4 — command-buffer status
 
-- **Does:** after each `wait_until_completed` under `exec/`, read the command
-  buffer's status and error and return `Error::Backend` with the mapping held in
-  `policy.rs`. Closes `B-METAL-CMDBUF-ERROR-UNCHECKED`. Today nothing in
-  `exec.rs` reads either.
-- **Verified by:** a host unit test of the mapping in `tests/policy.rs` (CI
-  cannot make a command buffer fail on demand; a forced GPU error waits for a
-  Mac). Red first: the mapping test fails against a table that maps nothing.
+Done (`eadf0b79`, `wait_checked` in `exec/submit.rs`), but for a test: nothing
+makes a command buffer fail.
 
 ### S5 — RoPE accuracy
 
@@ -271,14 +223,14 @@ and it is built.
   port `rope_angle.glsl` to MSL, including the MLA rope in `attention.metal`.
   Fast math is already off (`Pipelines::build` calls
   `set_fast_math_enabled(false)`), so the defect is the `pow` and the sine and
-  cosine accuracy, not the compiler flag. Closes `B-METAL-ROPE-BUILTINS`.
+  cosine accuracy, not the compiler flag.
 - **Verified by:** a Metal counterpart of Vulkan's
   `ops::tests::rope_angle_matches_f64`, red first against the current shader.
   The bound is Vulkan's criterion: the frequency bit-identical to the host
   `rope_freqs`, and sine and cosine matching f64. If today's shader already
   passes it, the test stays as a guard that can fail, the red step is shown with
-  a planted fault, and `B-METAL-ROPE-BUILTINS` closes as "no defect found"
-  rather than as a fix.
+  a planted fault, and the slice closes as "no defect found" rather than as a
+  fix.
 
 ### S6 — the masked key's V
 
@@ -288,7 +240,7 @@ and it is built.
   than one row past a row's causal end (`attnvec_q_body`), and the 8-row flash
   diagonal. A causal single-row decode never reads a masked key. Guard the
   product (read the Vulkan side's fix first and follow it). The Metal part of
-  `B-MASKED-V-NAN`.
+  [`masked-v-nan-left`](../backlog/masked-v-nan-left.md).
 - **Verified by:** a parity test with a non-finite V under a masked key, at head
   width 256 (within the shader's `MAX_HD`), one case per shape above, red first.
   The occupancy cost of the guard waits for a Mac. The `attnvec_*` kernels at
@@ -299,12 +251,10 @@ and it is built.
 ### S7 — review leftovers
 
 - **Does:** the replayed `WriteKv` position is not bounds-checked
-  (`writekv_dyn_*`; `B-METAL-SHADER-REVIEW`): add the capacity check, testable
-  once S1 makes tapes record on CI. Add `cargo doc` for the Apple target to the
-  `metal-check` job. Move the `native_kern` match (a local in `weight_qui`) into
-  `policy.rs` and build the `weight_buf` refusal message from it (closing
-  `B-METAL-DEQUANT-CACHE-MESSAGE`), since its doc comment still says the IQ2,
-  IQ3, TQ and fp4 formats "fall here" though they have native kernels.
+  (`writekv_dyn_*`;
+  [`metal-kv-write-position`](../backlog/metal-kv-write-position.md)): add the
+  capacity check, testable once S1 makes tapes record on CI. Add `cargo doc` for
+  the Apple target to the `metal-check` job.
 - **Stale text fixed here:** `docs/backends/metal.md` saying the tape
   fingerprint uses bound-buffer addresses (it uses buffer uids, `replay_fp`) and
   calling the llama family "replay-safe" (plain `Rope` never tapes, see S16).
@@ -314,9 +264,8 @@ and it is built.
 ### S8 — the precision report
 
 - **Does:** give Metal an `op_phase` and a `ForcedLogits::precision`, so the
-  shadow gate can build its emulated reference for a Metal run. Closes
-  `B-METAL-PRECISION`; with S2 it closes `B-METAL-TOLERANCE-GATE` as far as CI
-  can.
+  shadow gate can build its emulated reference for a Metal run. Records
+  precision on Metal; with S2 the gate runs on Metal as far as CI can.
 - **Porting it** takes `Backend::op_phase` on the Metal backend, an op opened
   per graph op with its index where `exec.rs` walks the graph, and a `Precision`
   or `Rounds` mark where `exec.rs` and `exec/` pick each kernel, with the same
@@ -355,8 +304,7 @@ and it is built.
   (`crates/infr-vulkan/tests/attn_decode_parity.rs`) test the `attn_decode`
   kernel: two Vulkan kernels, neither the Metal one. Raise the Metal cap, write
   Metal cases at both widths modeled on those, and keep the loud refusal above
-  the new cap. Closes `B-METAL-HEAD-DIM-256` (rewritten: the entry's claim that
-  no family needs it was wrong).
+  the new cap.
 - **Why here:** the owner moved it ahead of the other features: Gemma 4 is the
   family it unblocks.
 - **Default:** replaces a refusal, not a GPU kernel; it is on.
@@ -391,11 +339,11 @@ and it is built.
 - **S14 — MoE expert coverage.** `moe_ffn_on_device` takes the device path only
   for Q4_K and Q6_K expert banks, separate gate and up, no per-expert down
   scale, `router_x == x`, `n_used <= 16` and widths that are multiples of 256.
-  Lift each limit that a Vulkan kernel already passes. `B-METAL-MOE-COVERAGE`,
-  `B100`.
+  Lift each limit that a Vulkan kernel already passes.
+  [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
 - **S15 — the SWA ring KV.** `kv_swa_ring: false` in the Metal capabilities.
-  Per-op parity first, then Gemma 3 1B as the whole-model case.
-  `B-METAL-SWA-RING`. Replaces nothing on the GPU, so it is on when it passes.
+  Per-op parity first, then Gemma 3 1B as the whole-model case. Replaces nothing
+  on the GPU, so it is on when it passes.
 - **S16 — `Op::RmsNormAdd` and plain `Op::Rope` in the tape.** `RmsNormAdd` runs
   on the host and `replay_shape` refuses it: its kernel replaces a host loop, so
   it is on. Plain `Rope` is refused until an i32-positions `rope_f32` variant
@@ -407,34 +355,40 @@ and it is built.
   tape. The taped `attnvec_dyn_*` kernels at head widths 64 and 128 are SHORT on
   the runner (need 1024), so a tape test at those widths is untestable on CI and
   waits on the SHORT-kernel line under "Blocked on a Mac".
-- **S17 — multi-row argmax and `ArgmaxProb`.** `B-METAL-ARGMAX-ROWS`; MTP needs
-  `ArgmaxProb`.
+- **S17 — multi-row argmax and `ArgmaxProb`.** MTP needs `ArgmaxProb`.
 - **S18 — DeepSeek V4.** `Op::GatherI32` (hash routing) and `Op::Attention` with
-  compressed keys are refused (`B-METAL-DSV4-COMPRESSED-ATTN`). Sinks and the
-  key bias exist only on coupled caches and are not taped, and a canvas mask
-  over Q8_0 is refused: DeepSeek V4 and DiffusionGemma only, and not in the
-  backlog today; S18 files them. The `attention_canvas32_*` kernels are SHORT on
-  the runner (need 1024, cap 704), so a canvas-mask case that reaches them takes
-  `attention_canvas_*` there: untestable on CI, and it waits on the SHORT-kernel
-  line under "Blocked on a Mac".
+  compressed keys are refused. Sinks and the key bias exist only on coupled
+  caches and are not taped, and a canvas mask over Q8_0 is refused: DeepSeek V4
+  and DiffusionGemma only, and not in the backlog today; S18 files them. The
+  `attention_canvas32_*` kernels are SHORT on the runner (need 1024, cap 704),
+  so a canvas-mask case that reaches them takes `attention_canvas_*` there:
+  untestable on CI, and it waits on the SHORT-kernel line under "Blocked on a
+  Mac".
 
 ## Blocked on a Mac
 
 Listed, not sliced; each needs numbers or hardware a runner cannot give.
-`B-METAL-PERF-SWEEP` first, since every other perf item needs its numbers, then
-`B-METAL-INT8-PATH`, `B-METAL-PREFILL-TILE-FLOOR`, Metal 4 tensor ops
-(`B-METAL-TENSOR-OPS`), native mixed and quantized KV
-(`B-METAL-KV-QUANT-NATIVE`: the dequant prepass stays off the tape),
-`B-METAL-SHADER-FRONTEND-CACHE`, the Metal part of `B-BONSAI-GPU-OPT`, the
+[`metal-perf-sweep`](../backlog/metal-perf-sweep.md) first, since every other
+perf item needs its numbers, then
+[`metal-prefill-levers`](../backlog/metal-prefill-levers.md),
+[`metal-prefill-levers`](../backlog/metal-prefill-levers.md), Metal 4 tensor ops
+([`metal-prefill-levers`](../backlog/metal-prefill-levers.md)), native mixed and
+quantized KV ([`metal-kv-quant-prepass`](../backlog/metal-kv-quant-prepass.md):
+the dequant prepass stays off the tape),
+[`metal-shader-front-end-cost`](../backlog/metal-shader-front-end-cost.md), the
+Metal part of [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md), the
 measurements that flip an off-by-default switch, a forced GPU error for S4, the
-occupancy cost of S6, and Metal paging (`B35` phase 4, which also waits on
-`docs/internals/disk-streaming.md` §7). `B-PROF-METAL-TAPE` (replays are not
-counted; `note_untimed_replay` is never called) and `B-METAL-BENCH-DRIVER` (no
-segmented bench runner) are CI-checkable in part: a guard test can assert the
-counter and the driver's refusal, and the timings wait. The 20 kernels the
-runner is SHORT on (listed in `docs/backends/metal.md`) need their parity and
-route tests run on a device whose `maxTotalThreadsPerThreadgroup` is at least
-1024 for them; until then CI covers their fallbacks only.
+occupancy cost of S6, and Metal paging
+([`tiered-paging-phase4-5`](../backlog/tiered-paging-phase4-5.md) phase 4, which
+also waits on `docs/internals/disk-streaming.md` §7).
+[`metal-replay-notice`](../backlog/metal-replay-notice.md) (replays are not
+counted; `note_untimed_replay` is never called) and
+[`metal-bench-runner`](../backlog/metal-bench-runner.md) (no segmented bench
+runner) are CI-checkable in part: a guard test can assert the counter and the
+driver's refusal, and the timings wait. The 20 kernels the runner is SHORT on
+(listed in `docs/backends/metal.md`) need their parity and route tests run on a
+device whose `maxTotalThreadsPerThreadgroup` is at least 1024 for them; until
+then CI covers their fallbacks only.
 
 ## Risks
 
@@ -449,8 +403,9 @@ route tests run on a device whose `maxTotalThreadsPerThreadgroup` is at least
   model without checking the budget. Runner memory is shared; S2 measures peak
   RSS.
 - **A paravirtual device** may take different code paths than Apple silicon; the
-  front-end figures from that run (`B-METAL-SHADER-FRONTEND-CACHE`) are not
-  representative either.
+  front-end figures from that run
+  ([`metal-shader-front-end-cost`](../backlog/metal-shader-front-end-cost.md))
+  are not representative either.
 
 ## Open questions for the owner
 
@@ -461,8 +416,9 @@ route tests run on a device whose `maxTotalThreadsPerThreadgroup` is at least
    no gate in between.
 3. **Copy the `macos` job's Metal steps, or a reusable workflow?** A reusable
    workflow changes the check's name; does branch protection match it?
-4. **`B-MACOS-DEFAULT-BACKEND`:** should a Mac with no `--dev` default to Metal?
-   Today `resolve_backend` falls back to `Vulkan(None)` with no device.
+4. **[`macos-default-backend`](../backlog/macos-default-backend.md):** should a
+   Mac with no `--dev` default to Metal? Today `resolve_backend` falls back to
+   `Vulkan(None)` with no device.
 5. **Does plan 38 S4** (Metal `PQ2_0M`) wait for S2 and S8? Its op-level check
    may need only S1 and a Metal write and read; its whole-model check would need
    S2, and the shadow gate S8. Decide, then plan 38 can say so.
@@ -470,6 +426,6 @@ route tests run on a device whose `maxTotalThreadsPerThreadgroup` is at least
 ## When it ships
 
 Each slice deletes its backlog entries as it lands. Leftovers go to
-`docs/backlog.md`; this file is deleted when S18 and the open questions are
-done, and what it established moves to `docs/backends/metal.md` and
+`docs/backlog/`; this file is deleted when S18 and the open questions are done,
+and what it established moves to `docs/backends/metal.md` and
 `docs/testing/gpu-tolerance.md`.

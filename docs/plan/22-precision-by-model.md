@@ -32,31 +32,6 @@ From `crates/infr-vulkan/src/tuning/fixtures.toml`:
 | (c)   | dot accelerated, no f16 matrix units | Raphael iGPU, Intel RPL-U, Arc A770 (8x8 coopmat opt-in), MX550 |
 | (d)   | dot accelerated, f16 matrix units    | RX 7900 XTX, RX 9060 XT, RTX 2080 Ti (untested)                 |
 
-## What runs today, in short
-
-- **Dense prefill (m > 16):** (a) per-row f32 GEMV (Q4_K/Q6_K/Q4_0 get the plain
-  f32 FMA tile `native_gemm_kq_fma` with `gemm.kq_fma`; Kahan compensation
-  removed in plan 23 S10); (b) and (c) int8 (`dp4a_kq`, `mmq`); (d) the f16
-  coopmat GEMMs (`native_gemm_warp`, `native_gemm_f16`), int8 coopmat for
-  K-quants under the AMD Windows driver on RDNA3 (`amd-proprietary-i8cm-kq`).
-  Metal: f16 coopmat. Float weights take `native_gemm_fma` (uncompensated f32)
-  off coopmat.
-- **Small batches:** m = 2 is f32 everywhere; m = 3..16 is int8
-  `native_mmv_mrow` only for weights of at least 8M elements in the formats of
-  `mrow_int8_prefill_dtypes`.
-- **Decode (m = 1):** Q4_K, Q6_K, Q2_K, Q4_0, Q5_0, Q5_1, IQ4_NL int8 on (c) and
-  (d) (`decode_int8_default`); (b) takes f32 for Q4_K/Q6_K (`gemv.kq_fma`
-  defaults to `!dot_accelerated`); Q8_0, Q5_K, Q3_K, Q4_1, IQ4_XS and float
-  formats f32 everywhere; weights under 2M elements and any graph with routed
-  experts f32. Rows: RDNA4 under RADV takes f32 Q4_K, the MX550 f32 Q4_K/Q6_K.
-- **MoE:** batched expert prefill int8 (`moe_mmq`) on every device with the dot,
-  (d) included; no float expert GEMM exists. Decode f32 (`mmv_mw.moe_float`).
-- **Attention:** Q in f16 everywhere but MLA. On (d) at `hd == 128` the flash
-  coopmat kernel keeps P in f16 in shared memory; at `hd != 128` the non-flash
-  coopmat path stores S and P in f16 in global memory. Norms and softmax are
-  f32.
-- **Metal:** f32 at decode, f16 at m >= 16, no tolerance rows.
-
 ## Gaps, ranked by likely impact
 
 Verified means read in code; impact is a guess until measured (M-numbers refer
@@ -66,9 +41,10 @@ to "Measurements" below).
    format; m = 3..16 splits at 8M; (d) prefills f16 and decodes int8; MoE models
    prefill experts int8 and decode f32. The two decode rows flip one phase only.
    Mixes measured worse than either pure lineup on the MX550
-   (B-MX550-FLOAT-FORWARD: f32 decode with int8 prefill moved gemma-3 and
-   Qwen3-0.6B away; with f32 prefill too, Qwen3-0.6B's decode `kl_max` fell from
-   3.6e-3 to 8.3e-6). Why is not established. M1.
+   ([`mx550-float-forward`](../backlog/mx550-float-forward.md): f32 decode with
+   int8 prefill moved gemma-3 and Qwen3-0.6B away; with f32 prefill too,
+   Qwen3-0.6B's decode `kl_max` fell from 3.6e-3 to 8.3e-6). Why is not
+   established. M1.
 2. **f16 scores and probabilities in the non-flash coopmat attention**
    (verified; the scores are f32 now, the probabilities stay f16).
    `attn_qk.comp` wrote S as f16 and `attn_softmax.comp` writes P as f16; at |s|
@@ -84,10 +60,7 @@ to "Measurements" below).
 5. **No range guard in the f16 coopmat GEMMs** (verified). bf16 weights and
    activations past 65504 become inf; small bf16 weights become f16 subnormals.
    M7.
-6. **Class (b) routes on the dot's presence, not its acceleration** (verified):
-   `mmv_gate`, `mmv_mw_choice`, `nc_gemm_choice` and the MoE batched gate read
-   `caps.i8_dot`, so the RX 580 runs emulated int8 everywhere but Q4_K/Q6_K
-   decode. M8.
+6. **Class (b) on emulated int8:** fixed (`f7dcb944`), so M8 falls away.
 7. **The same card has different precision under its two drivers** (verified):
    the RX 7900 XTX prefills K-quants int8 under the AMD Windows driver
    (`amd-proprietary-i8cm-kq`, evidence speed only) and f16 under RADV. M5.

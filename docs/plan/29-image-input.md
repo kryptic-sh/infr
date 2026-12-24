@@ -176,9 +176,6 @@ Every comparison with llama.cpp states the tool, the input and the tolerance.
 
 ## Carried over from the PR #110 review
 
-Moved here from the backlog entry `B-IMAGE-INPUT` (2026-12-13), which the plan
-replaces.
-
 **History and credit.** PR #110 (korewaChino, "feat(gemma4): image input for
 infr serve (gemma4v mmproj)", opened 2026-11-25, last updated 2026-11-28) built
 Gemma 4 image input from Noxyntious's encoder in the closed PR #96. The owner's

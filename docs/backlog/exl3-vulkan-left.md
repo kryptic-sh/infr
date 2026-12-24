@@ -7,7 +7,7 @@ trellis stays in VRAM, `exl3_mmv` serves one row, `exl3_dequant` plus the f16
 GEMM serve more, the rotations are graph ops (`seam::exl3::Rotations`), and the
 LM head stays a dense F16 weight. The measured dispatch cost, the VRAM fit, the
 `exl3.prefill_coopmat` finding and the dense fallback's looser bound are in
-`docs/plan/31-model-formats.md` (S7d-3, "Measurements and gaps"). What is left:
+`docs/internals/model-formats.md` ("EXL3"). What is left:
 
 - **The LM head is dense.** Its trellis (117 MB for this model) would need a
   `W_hat` scratch as large as the dense head (311 MB) at every multi-row

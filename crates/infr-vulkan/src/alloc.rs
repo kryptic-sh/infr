@@ -110,16 +110,16 @@ impl VulkanBackend {
     /// the record-once replay tapes are single-row decode graphs, which dequantize nothing.
     ///
     /// Exclusive use: the scratch is one buffer per backend, so two executes running at once would
-    /// dequantize into it over each other. They cannot: the backend's command pool is externally
-    /// synchronised (see `cmd_pool`), so one backend is never driven from two threads at once, and
-    /// under `infr serve --parallel N` the per-step baton (`StepGate`) is what takes the turns; a
-    /// step records, submits and waits for its whole forward inside its turn. Every `execute` is
-    /// therefore the scratch's only user while it runs. A graph that needs more than the buffer
-    /// holds (a span or partial-layer graph has a smaller maximum than a full one compiled after
-    /// it) grows it in `compile`, and that is safe for the same reason: `compile` and `execute`
-    /// take turns under the baton (the prefill chunk loop in `seam/runner/prefill.rs` compiles each
-    /// chunk's graph after taking its turn), so no other sequence is recording against the old
-    /// buffer while it is replaced.
+    /// dequantize into it over each other. They cannot: a backend is not driven from two threads at
+    /// once (its shared command pool rests on the same rule, see `cmd_pool`), and under `infr serve
+    /// --parallel N` the per-step baton (`StepGate`) is what takes the turns; a step records,
+    /// submits and waits for its whole forward inside its turn. Every `execute` is therefore the
+    /// scratch's only user while it runs. A graph that needs more than the buffer holds (a span or
+    /// partial-layer graph has a smaller maximum than a full one compiled after it) grows it in
+    /// `compile`, and that is safe for the same reason: `compile` and `execute` take turns under
+    /// the baton (the prefill chunk loop in `seam/runner/prefill.rs` compiles each chunk's graph
+    /// after taking its turn), so no other sequence is recording against the old buffer while it is
+    /// replaced.
     ///
     /// The buffer lives as long as the backend, which is as long as the model it serves (each
     /// loaded model owns its backend, like its weight arenas), so unloading the model frees it.

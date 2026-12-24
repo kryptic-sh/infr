@@ -202,7 +202,8 @@ impl VulkanBackend {
             .signal_semaphores(&sems)
             .push_next(&mut tl);
         // SAFETY: `cmd` was recorded and ended above, and `submit` and what it chains are locals.
-        // That `sem` is this device's, and the queue's external synchronisation, are the caller's.
+        // That `sem` is this device's is the caller's, and so is the queue's external
+        // synchronisation: this submit does not take `submit_queue`'s lock.
         if let Err(e) = unsafe {
             self.shared
                 .device
@@ -246,8 +247,8 @@ impl VulkanBackend {
             .wait_dst_stage_mask(&wait_stages)
             .push_next(&mut tl);
         // SAFETY: `cmd` was recorded and ended above, and `submit` and what it chains are locals.
-        // That the semaphores are this device's, and the queue's external synchronisation, are the
-        // caller's.
+        // That the semaphores are this device's is the caller's, and so is the queue's external
+        // synchronisation: this submit does not take `submit_queue`'s lock.
         if let Err(e) = unsafe {
             self.shared
                 .device
@@ -294,7 +295,7 @@ impl VulkanBackend {
         let cmds = [cmd];
         let submit = vk::SubmitInfo::default().command_buffers(&cmds);
         // SAFETY: `cmd` was recorded and ended by `tp_record_copies`; the queue's external
-        // synchronisation is the caller's.
+        // synchronisation is the caller's: this submit does not take `submit_queue`'s lock.
         let r = unsafe {
             self.shared
                 .device

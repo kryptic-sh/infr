@@ -320,9 +320,9 @@ impl VulkanBackend {
             // SAFETY: the slot's command buffer is not in flight (waited above); it, the slot's
             // buffer and fence are the ring's. `dst_buf` with `dst_base + src.len()` inside it is
             // what the caller passes (`upload` checks the extent). The ring's lock is held, but the
-            // queue's and the pool's external synchronisation is the caller's
-            // (`VulkanShared::cmd_pool`). Each copy is waited before a recording reads it
-            // (`settle_staging_ring`).
+            // pool's external synchronisation is the caller's (`VulkanShared::cmd_pool`), and so is
+            // the queue's: this submit does not take `submit_queue`'s lock. Each copy is waited
+            // before a recording reads it (`settle_staging_ring`).
             unsafe {
                 device
                     .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())

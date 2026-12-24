@@ -596,11 +596,9 @@ pub fn diffusion_generate(
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn is_diffusion_gemma(path: &std::path::Path) -> infr_gguf::Result<bool> {
     use infr_core::WeightSource;
-    match infr_gguf::Gguf::open(path) {
-        Ok(g) => Ok(g.metadata().str("general.architecture") == Some(crate::arch::DIFFUSION_GEMMA)),
-        Err(infr_gguf::Error::NoTensor { .. } | infr_gguf::Error::Unsupported { .. }) => Ok(false),
-        Err(e) => Err(e),
-    }
+    Ok(crate::arch::peek_header(path)?.is_some_and(|g| {
+        g.metadata().str("general.architecture") == Some(crate::arch::DIFFUSION_GEMMA)
+    }))
 }
 
 #[cfg(test)]

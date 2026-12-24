@@ -4,10 +4,10 @@ use super::*;
 
 /// Record-once replay applies to a single-token decode graph the `_dyn` kernels cover: every
 /// `Attention` is `rows==1` with a replayable KV dtype (f16, or coupled Q8_0); RoPE rides on
-/// `QkNormRope` or an f16-out standalone `Rope` (no ff there). SWA windows/scale/Softcap/MoeFfn/
-/// QkNorm and the qwen35 recurrent ops (`Conv1dSilu`/`DeltaNet`) are all replay-safe. Anything
-/// else (prefill batches, dequant-prepass KV dtypes, f32 in-place Rope) falls back to the static
-/// per-execute path.
+/// `QkNormRope` or an f16-out standalone `Rope` (including `freq_factors` via `rope_f16_dyn_ff`).
+/// SWA windows/scale/Softcap/MoeFfn/QkNorm and the qwen35 recurrent ops (`Conv1dSilu`/`DeltaNet`)
+/// are all replay-safe. Anything else (prefill batches, dequant-prepass KV dtypes, f32 in-place
+/// Rope) falls back to the static per-execute path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn decode_eligible(be_: &VulkanBackend, graph: &Graph) -> bool {
     decode_refusal(be_, graph).is_none()

@@ -436,9 +436,9 @@ fn alloc_step_io(be: &dyn Backend, req: Option<&crate::sampling::RequestCtx>) ->
         .map_err(|e| anyhow!("{e}"))?;
     // GPU stochastic sampling: the host-drawn uniform(s) for `Op::Sample`'s `u` Input — a 64-slot
     // ring (mirrors the chained id-log ring), indexed by `pos & 63` in BOTH the per-token and
-    // chained paths so a record-once recording can be replayed either way (see adapter.rs
-    // `Recorder::sample_topk_chain`). Sized 64*4 unconditionally: the same buffer is bound whether
-    // or not this decode ever actually chains.
+    // chained paths so a record-once recording can be replayed either way (see
+    // `Recorder::sample_topk_chain` in `infr-vulkan/src/recorder/sample.rs`). Sized 64*4
+    // unconditionally: the same buffer is bound whether or not this decode ever actually chains.
     let u_buf = be
         .alloc(64 * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;

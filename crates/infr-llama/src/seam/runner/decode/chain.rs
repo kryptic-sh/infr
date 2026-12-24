@@ -28,11 +28,12 @@ pub(super) fn can_chain(cx: &DecodeCx<'_, '_>, route_ask: Option<RouteAsk>, plan
     // per FED token — chained iterations 2..n would read the first token's stale rows. Lifting
     // this needs the per-layer table resident + gathered on-device.
     // Temperature sampling chains too (`gpu_sample`): `Op::Sample`'s `u` ring lets the SAME
-    // recording replay chained — see adapter.rs `Recorder::sample_topk_chain`. The gate reads
-    // `kernels.vulkan.gpu_pos` (`INFR_GPU_POS`) on every backend: without it a Vulkan recording
-    // cannot advance its own positions and declines every chunk (`Backend::execute_chain`), so
-    // not attempting one saves its uploads. Metal never reads the key, so turning it off there
-    // gives up chains Metal could have run.
+    // recording replay chained — see `Recorder::sample_topk_chain` in
+    // `infr-vulkan/src/recorder/sample.rs`. The gate reads `kernels.vulkan.gpu_pos`
+    // (`INFR_GPU_POS`) on every backend: without it a Vulkan recording cannot advance its own
+    // positions and declines every chunk (`Backend::execute_chain`), so not attempting one saves
+    // its uploads. Metal never reads the key, so turning it off there gives up chains Metal could
+    // have run.
     gpu_embed
         && (gpu_argmax || gpu_sample)
         // A chain feeds each step's sampled id on the device, with no host step between them to

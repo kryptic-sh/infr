@@ -55,12 +55,12 @@ use replay::*;
 
 /// Vulkan-specific compiled plan. Carries the cloned graph (like the old `GraphPlan`) plus, for an
 /// eligible single-token decode graph, a lazily-built record-once replay (see [`DecodeReplay`]). An
-/// ineligible graph (prefill batch, gemma/E2B/MoE/qwen35 decode, …) re-records every `execute` — the
-/// unchanged static path.
+/// ineligible graph (prefill batch, MLA, attention with sinks/bias/comp, dequant-prepass or
+/// decoupled-Q8 KV, f32 in-place Rope, …) re-records every `execute` — the unchanged static path.
 pub struct VkDecodePlan {
     pub graph: Graph,
-    /// True iff the graph is a qwen3-style decode the params-driven `_dyn` kernels can replay (see
-    /// [`decode_eligible`]). Computed once at compile time.
+    /// True iff the graph is a single-token decode the params-driven `_dyn` kernels can replay
+    /// (see [`decode_eligible`]). Computed once at compile time.
     eligible: bool,
     /// Built on the first eligible `execute` and replayed on every one after (interior mutability so
     /// `execute` can stay `&dyn Plan`). `None` until then; always `None` for an ineligible graph.

@@ -102,8 +102,8 @@ mod envelope;
 #[cfg(test)]
 use envelope::tmp_path;
 pub use envelope::{
-    fnv1a, seal, sealed_header, sealed_parts, unseal, write_sealed, Rejected, FORMAT_VERSION,
-    HEADER_LEN,
+    FORMAT_VERSION, HEADER_LEN, Rejected, fnv1a, seal, sealed_header, sealed_parts, unseal,
+    write_sealed,
 };
 
 /// Monotonic per-process sequence handed to each [`KernelCache`] as its tripwire-marker nonce.

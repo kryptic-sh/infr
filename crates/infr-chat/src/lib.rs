@@ -27,13 +27,13 @@ pub mod worker;
 
 pub use logprob::{TokenLogprob, TokenLogprobAlt};
 pub use reasoning::{split_channels, split_reasoning, split_think};
-pub use stream::{prompt_prefills_think, ChatStream, Delta};
+pub use stream::{ChatStream, Delta, prompt_prefills_think};
 pub use template::{
-    render_chat_jinja, render_chat_oai, render_chat_oai_thinking, render_chat_user,
-    render_template, thinking_enabled, RenderError, TemplateError,
+    RenderError, TemplateError, render_chat_jinja, render_chat_oai, render_chat_oai_thinking,
+    render_chat_user, render_template, thinking_enabled,
 };
 pub use tool_schemas::{ParamTypes, ToolSchemas};
-pub use tools::{parse_any_tool_calls, parse_hermes_tool_calls, parse_tool_calls, ToolCall};
+pub use tools::{ToolCall, parse_any_tool_calls, parse_hermes_tool_calls, parse_tool_calls};
 
 /// One chat message (OpenAI-shaped; tool fields preserved for the agentic round-trip).
 #[derive(Clone, Debug, Default)]

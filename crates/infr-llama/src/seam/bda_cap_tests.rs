@@ -1,6 +1,7 @@
 use super::{
-    check_bda_dense_chunk_cap, check_bda_element_cap, chunk_covered_dense_tensor, dense_shape_dims,
-    expert_parallel_guard, tp_bias_guard, tp_weight_role, Config, DType, BDA_ELEMENT_UNIT_MAX,
+    BDA_ELEMENT_UNIT_MAX, Config, DType, check_bda_dense_chunk_cap, check_bda_element_cap,
+    chunk_covered_dense_tensor, dense_shape_dims, expert_parallel_guard, tp_bias_guard,
+    tp_weight_role,
 };
 
 #[test]

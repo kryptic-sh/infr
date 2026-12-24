@@ -26,7 +26,7 @@ mod measure;
 mod toml;
 mod verify;
 
-pub use budgets::{budget, OffsetBudget, BUDGETS};
+pub use budgets::{BUDGETS, OffsetBudget, budget};
 pub use inputs::{live_inputs, live_profile_inputs, profile_fingerprint, prompts_digest};
 pub use measure::{build_report, measure_case};
 
@@ -226,11 +226,7 @@ pub struct OffsetReport {
 }
 
 fn normalize_zero(v: f64) -> f64 {
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 #[cfg(test)]

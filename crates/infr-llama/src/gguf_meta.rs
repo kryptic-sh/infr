@@ -1,5 +1,5 @@
 //! Typed reads of GGUF metadata values, refusing a wrong type by key.
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 

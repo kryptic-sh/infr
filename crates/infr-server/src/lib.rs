@@ -30,22 +30,22 @@ use std::{
     convert::Infallible,
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
-    extract::{rejection::JsonRejection, DefaultBodyLimit, State},
+    Json, Router,
+    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     middleware,
     response::{
-        sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
-    Json, Router,
 };
 use infr_chat::{ChatMessage, Delta, ToolCall};
 use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
@@ -70,9 +70,9 @@ mod stop;
 
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use oai::{
-    flatten_content, AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto,
-    ChunkChoice, CompletionChoice, DeltaPayload, ModelCard, ModelsResponse, OAIFunction,
-    OAIToolCall, PromptTokensDetails, UsageInfo,
+    AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,
+    CompletionChoice, DeltaPayload, ModelCard, ModelsResponse, OAIFunction, OAIToolCall,
+    PromptTokensDetails, UsageInfo, flatten_content,
 };
 pub use request::{
     ChatRequest, GenParams, LogitBiasArg, ParamError, ResponseFormat, StreamOptions,
@@ -92,20 +92,20 @@ use error::{
 };
 use generator::generate;
 pub use generator::{ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, PreparedRequest};
-use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};
 #[cfg(test)]
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
-use oai::{dto_to_engine, make_id, tool_call_id, unix_ts, CHAT_INPUT};
+use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};
+use oai::{CHAT_INPUT, dto_to_engine, make_id, tool_call_id, unix_ts};
 use request::{
-    check_against_model, minus_one_is_unset, tool_choice_str, validate_tool_choice, validate_tools,
-    whole_number, whole_or_absent, MAX_TOP_LOGPROBS,
+    MAX_TOP_LOGPROBS, check_against_model, minus_one_is_unset, tool_choice_str,
+    validate_tool_choice, validate_tools, whole_number, whole_or_absent,
 };
-use runner::{prepare_bounded, run_streamed, run_unary, ReqCtx, RequestDeadline};
+use runner::{ReqCtx, RequestDeadline, prepare_bounded, run_streamed, run_unary};
 pub use state::AppState;
 use state::ModelEntry;
 use stats::{
-    log_request_done, log_request_start, next_req_id, stats_interval, stats_reporter, ActiveGuard,
-    QueuedGuard, ReqRecord, ReqTally, RequestStart, ServeStats,
+    ActiveGuard, QueuedGuard, ReqRecord, ReqTally, RequestStart, ServeStats, log_request_done,
+    log_request_start, next_req_id, stats_interval, stats_reporter,
 };
 
 // ---------------------------------------------------------------------------

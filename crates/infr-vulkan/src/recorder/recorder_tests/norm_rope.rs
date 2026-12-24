@@ -362,7 +362,7 @@ fn run_qk_norm_rope(
     };
     let x = synth(rows * nheads * hd, 1);
     let nw: Vec<f32> = synth(hd, 2).iter().map(|v| v + 1.05).collect(); // ~gemma norm weights near 1
-                                                                      // proportional-rope freq_factors: first quarter rotate (1.0), rest unrotated (1e30) — like gemma4
+    // proportional-rope freq_factors: first quarter rotate (1.0), rest unrotated (1e30) — like gemma4
     let ff: Vec<f32> = (0..rope_dim / 2)
         .map(|p| if p < rope_dim / 4 { 1.0 } else { 1e30 })
         .collect();

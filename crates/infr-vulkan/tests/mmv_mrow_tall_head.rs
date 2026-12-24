@@ -13,8 +13,8 @@
 //! Run: cargo test -p infr-vulkan --test mmv_mrow_tall_head -- --ignored --nocapture
 mod gpuav_support;
 
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 fn f16v(lo: u8, hi: u8) -> f32 {

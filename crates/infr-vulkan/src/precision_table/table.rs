@@ -42,63 +42,57 @@ const ATTN_INLINE: &[Precision] = &[attn_f32(KvRead::F16Inline, KvRead::F16Inlin
 /// Every built kernel family. A stem matches exactly one row.
 pub static TABLE: &[Row] = &[
     Row {
-        stems: &[
-            Stem::Exact("attn_qk"),
-            Stem::Exact("attn_qk_warp"),
-        ],
+        stems: &[Stem::Exact("attn_qk"), Stem::Exact("attn_qk_warp")],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_THREE_PASS],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention (f32 scores, f16 P, scaled Q), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the three-pass attention (f32 scores, f16 P, scaled Q), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("attn_qk_s16"),
-            Stem::Exact("attn_qk_warp_s16"),
-        ],
+        stems: &[Stem::Exact("attn_qk_s16"), Stem::Exact("attn_qk_warp_s16")],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_THREE_PASS_S16],
         narrow: &[Store::F16],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention with f16 scores (the fallback for a tile too big to bind), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the three-pass attention with f16 scores (the fallback for a tile too big to bind), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("attn_pv"),
-            Stem::Exact("attn_pv_warp"),
-        ],
+        stems: &[Stem::Exact("attn_pv"), Stem::Exact("attn_pv_warp")],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_THREE_PASS, ATTN_THREE_PASS_S16],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention (f32 or f16 scores, f16 P, scaled Q), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the three-pass attention (f32 or f16 scores, f16 P, scaled Q), which the reference does not follow yet (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("attn_softmax"),
-            Stem::Exact("attn_softmax_s16"),
-        ],
+        stems: &[Stem::Exact("attn_softmax"), Stem::Exact("attn_softmax_s16")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention's softmax over f32 or f16 scores and its f16 P store (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the three-pass attention's softmax over f32 or f16 scores and its f16 P store (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     // Named under `attn_decode` (each row carries one case id); `attn_mrows` also dispatches
     // `attn_combine`.
     Row {
-        stems: &[
-            Stem::Exact("attn_combine"),
-        ],
+        stems: &[Stem::Exact("attn_combine")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -108,9 +102,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("attn_flash_combine"),
-        ],
+        stems: &[Stem::Exact("attn_flash_combine")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -131,19 +123,21 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the replay combine (_live), the three-pass attention's P·V reduce and the attention temperature scale (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the replay combine (_live), the three-pass attention's P·V reduce and the attention temperature scale (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("attn_live"),
-        ],
+        stems: &[Stem::Exact("attn_live")],
         unit: None,
         allowed: &[],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the replay prologue, which only computes the live chunk grid (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the replay prologue, which only computes the live chunk grid (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -156,7 +150,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: dequant-in-flash over Q4/Q5 block caches (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: dequant-in-flash over Q4/Q5 block caches (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -204,25 +200,24 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the other flash builds (the bm16 tile, the bm32 tiles other than `attn_flash_warp_bm32` and `attn_flash_own_bm32`, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the other flash builds (the bm16 tile, the bm32 tiles other than `attn_flash_warp_bm32` and `attn_flash_own_bm32`, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("attn_partial_ml_"),
-        ],
+        stems: &[Stem::Prefix("attn_partial_ml_")],
         unit: Some(ComputeUnit::Fma),
         allowed: ATTN_INLINE,
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the inline-decode builds over Q4/Q5 block caches (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the inline-decode builds over Q4/Q5 block caches (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("attn_kv"),
-            Stem::Exact("attn_partial"),
-        ],
+        stems: &[Stem::Exact("attn_kv"), Stem::Exact("attn_partial")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32],
         narrow: &[],
@@ -292,13 +287,12 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, the other rows-batched (_bda, _g2, _g4, un-chunked), head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, the other rows-batched (_bda, _g2, _g4, un-chunked), head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("mla"),
-            Stem::Exact("mla_sg"),
-        ],
+        stems: &[Stem::Exact("mla"), Stem::Exact("mla_sg")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],
         narrow: &[],
@@ -308,9 +302,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("attention"),
-        ],
+        stems: &[Stem::Exact("attention")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],
         narrow: &[],
@@ -331,43 +323,45 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the YaRN frequency-factor (_ff) and key-bias (_bias) latent attention builds (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the YaRN frequency-factor (_ff) and key-bias (_bias) latent attention builds (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("lightning_"),
-        ],
+        stems: &[Stem::Prefix("lightning_")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet (docs/backlog/per-kernel-attention-cases.md); lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open"),
+        reason: Some(
+            "no per-kernel case yet (docs/backlog/per-kernel-attention-cases.md); lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("compress_"),
-        ],
+        stems: &[Stem::Prefix("compress_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the compressed-segment pooling (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the compressed-segment pooling (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("dequant_"),
-        ],
+        stems: &[Stem::Prefix("dequant_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the KV dequantize prepasses into f16 (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the KV dequantize prepasses into f16 (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -381,43 +375,45 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the KV quantizers (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the KV quantizers (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("store_f16"),
-        ],
+        stems: &[Stem::Prefix("store_f16")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the f16 KV and activation stores (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the f16 KV and activation stores (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("store_kv_bf16"),
-        ],
+        stems: &[Stem::Prefix("store_kv_bf16")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Bf16],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the bf16 KV store (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the bf16 KV store (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("store_kv_f32"),
-        ],
+        stems: &[Stem::Prefix("store_kv_f32")],
         unit: None,
         allowed: &[],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the f32 KV store, a copy (docs/backlog/per-kernel-attention-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the f32 KV store, a copy (docs/backlog/per-kernel-attention-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -443,7 +439,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: none reaches it (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: none reaches it (docs/backlog/per-kernel-gemv-gemm-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -456,7 +454,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: no recorder dispatch declares these two; the descriptor is read from the shader (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: no recorder dispatch declares these two; the descriptor is read from the shader (docs/backlog/per-kernel-gemv-gemm-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -497,9 +497,7 @@ pub static TABLE: &[Row] = &[
         reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
-        stems: &[
-            Stem::Prefix("native_gemm_warp_bf16cm"),
-        ],
+        stems: &[Stem::Prefix("native_gemm_warp_bf16cm")],
         unit: Some(ComputeUnit::Coopmat),
         allowed: BF16_OPERAND,
         narrow: &[],
@@ -555,9 +553,7 @@ pub static TABLE: &[Row] = &[
         reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
-        stems: &[
-            Stem::Exact("native_gemm_fma_f32"),
-        ],
+        stems: &[Stem::Exact("native_gemm_fma_f32")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
@@ -580,9 +576,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Prefix("native_gemm_kq_"),
-        ],
+        stems: &[Stem::Prefix("native_gemm_kq_")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
@@ -592,23 +586,21 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("native_gemm_ab_f32"),
-        ],
+        stems: &[Stem::Exact("native_gemm_ab_f32")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader (docs/backlog/per-kernel-gemv-gemm-cases.md)",
+        ),
     },
     // Named under `kq_fma_gemm` (each row carries one case id); `float_gemm_coopmat`
     // (`native_gemm_warp_f16_sk`) and `exl3_mmv` also dispatch `splitk_reduce`.
     Row {
-        stems: &[
-            Stem::Exact("splitk_reduce"),
-        ],
+        stems: &[Stem::Exact("splitk_reduce")],
         unit: None,
         allowed: &[],
         narrow: &[],
@@ -641,7 +633,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the unit is read from the shader source (a bf16vec dot), not from a scan (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the unit is read from the shader source (a bf16vec dot), not from a scan (docs/backlog/per-kernel-gemv-gemm-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -669,7 +663,9 @@ pub static TABLE: &[Row] = &[
         router: true,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: none reaches the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_F32_V4=0) (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: none reaches the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_F32_V4=0) (docs/backlog/per-kernel-gemv-gemm-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -797,7 +793,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the dequantizing GEMVs over quantized weights, and the float GEMV variants that only a tuning knob or a device capability selects (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the dequantizing GEMVs over quantized weights, and the float GEMV variants that only a tuning knob or a device capability selects (docs/backlog/per-kernel-gemv-gemm-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -813,9 +811,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Prefix("e2b_"),
-        ],
+        stems: &[Stem::Prefix("e2b_")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
@@ -849,7 +845,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: Q5_K and the two-code (_lo) builds (docs/backlog/per-kernel-int8-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: Q5_K and the two-code (_lo) builds (docs/backlog/per-kernel-int8-cases.md)",
+        ),
     },
     // Every format with a dense `mmq` build and no two-code (`_lo`) one (Q4_0, Q2_K, Q3_K, the IQ
     // formats, MXFP4, NVFP4, and Q2_0 off the wide tile) runs its plain GEMM once per code under
@@ -857,9 +855,7 @@ pub static TABLE: &[Row] = &[
     // row has a case, which holds the plain quantizer (docs/backlog/per-kernel-int8-cases.md); the
     // other row below allows both.
     Row {
-        stems: &[
-            Stem::Exact("native_gemm_mmq_q4_0"),
-        ],
+        stems: &[Stem::Exact("native_gemm_mmq_q4_0")],
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
         narrow: &[],
@@ -909,7 +905,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (docs/backlog/per-kernel-int8-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet"),
+        reason: Some(
+            "no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (docs/backlog/per-kernel-int8-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet",
+        ),
     },
     Row {
         stems: &[
@@ -954,16 +952,16 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Prefix("native_gemm_i8cm_q8_0_rowscale"),
-        ],
+        stems: &[Stem::Prefix("native_gemm_i8cm_q8_0_rowscale")],
         unit: Some(ComputeUnit::Int8Coopmat),
         allowed: &[int8(Q8_ROW)],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the whole-row activation scale build of the Q8_0 int8 coopmat GEMM; covering it takes a case through the row-scale quantizer (docs/backlog/per-kernel-int8-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the whole-row activation scale build of the Q8_0 int8 coopmat GEMM; covering it takes a case through the row-scale quantizer (docs/backlog/per-kernel-int8-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -1011,7 +1009,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the RDNA4 (_gfx12) builds and the Q8_0 measurement kernel (docs/backlog/per-kernel-int8-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the other formats, the RDNA4 (_gfx12) builds and the Q8_0 measurement kernel (docs/backlog/per-kernel-int8-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -1030,7 +1030,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the residual-add (_res) and fused-quantizer (_fuseq) GEMV builds; covering them takes the residual add and the fused quantizer's rounding in the reference (docs/backlog/per-kernel-int8-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the residual-add (_res) and fused-quantizer (_fuseq) GEMV builds; covering them takes the residual add and the fused quantizer's rounding in the reference (docs/backlog/per-kernel-int8-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -1080,17 +1082,11 @@ pub static TABLE: &[Row] = &[
             ),
             (
                 int8_lanes(16, Term::HalvesThenScale),
-                &[
-                    "native_mmv_mrow_q6k_o4",
-                    "native_mmv_mrow_q6k_o4_m4",
-                ],
+                &["native_mmv_mrow_q6k_o4", "native_mmv_mrow_q6k_o4_m4"],
             ),
             (
                 int8_lanes(64, Term::HalvesThenScale),
-                &[
-                    "native_mmv_mrow_q6k",
-                    "native_mmv_mrow_q6k_m4",
-                ],
+                &["native_mmv_mrow_q6k", "native_mmv_mrow_q6k_m4"],
             ),
         ],
         case: Some("int8_mmv"),
@@ -1196,32 +1192,29 @@ pub static TABLE: &[Row] = &[
             ),
             (
                 int8_lanes(16, Term::HalvesThenScale),
-                &[
-                    "native_mmv_mrow_q6k_o4_m4_res",
-                ],
+                &["native_mmv_mrow_q6k_o4_m4_res"],
             ),
             (
                 int8_lanes(64, Term::HalvesThenScale),
-                &[
-                    "native_mmv_mrow_q6k_m16",
-                    "native_mmv_mrow_q6k_m4_res",
-                ],
+                &["native_mmv_mrow_q6k_m16", "native_mmv_mrow_q6k_m4_res"],
             ),
         ],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (docs/backlog/per-kernel-int8-cases.md). The Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K native_mmv_mrow builds here state their orders (a residual build adds the residual by one f32 add after the reduced sum) and int8_mmv_reproduces_its_order_bit_for_bit holds them; the expert, mmv_mw, native_mmv and other-format kernels state none"),
+        reason: Some(
+            "no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (docs/backlog/per-kernel-int8-cases.md). The Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K native_mmv_mrow builds here state their orders (a residual build adds the residual by one f32 add after the reduced sum) and int8_mmv_reproduces_its_order_bit_for_bit holds them; the expert, mmv_mw, native_mmv and other-format kernels state none",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("native_gemm_f8cm_"),
-        ],
+        stems: &[Stem::Prefix("native_gemm_f8cm_")],
         unit: Some(ComputeUnit::Fp8Coopmat),
         allowed: &[FP8],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the fp8 (E4M3) coopmat GEMM, opt-in on RDNA4; covering it takes an fp8 emulation and an RDNA4 device (docs/backlog/per-kernel-int8-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the fp8 (E4M3) coopmat GEMM, opt-in on RDNA4; covering it takes an fp8 emulation and an RDNA4 device (docs/backlog/per-kernel-int8-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -1239,35 +1232,31 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("quant_q8_lo"),
-            Stem::Prefix("quant_q8_row"),
-        ],
+        stems: &[Stem::Exact("quant_q8_lo"), Stem::Prefix("quant_q8_row")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Int8, Store::F16],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the two-code and row-scale int8 activation quantizers; their own tests (quant_q8_*) hold them to the host (docs/backlog/per-kernel-int8-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the two-code and row-scale int8 activation quantizers; their own tests (quant_q8_*) hold them to the host (docs/backlog/per-kernel-int8-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("quant_f8_"),
-            Stem::Prefix("repack_"),
-        ],
+        stems: &[Stem::Prefix("quant_f8_"), Stem::Prefix("repack_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Fp8],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the fp8 row quantizer and the Q8_0-to-E4M3 weight repack of the fp8 coopmat GEMM; covering them takes an fp8 emulation and an RDNA4 device (docs/backlog/per-kernel-int8-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the fp8 row quantizer and the Q8_0-to-E4M3 weight repack of the fp8 coopmat GEMM; covering them takes an fp8 emulation and an RDNA4 device (docs/backlog/per-kernel-int8-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("rmsnorm_f16"),
-        ],
+        stems: &[Stem::Exact("rmsnorm_f16")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
@@ -1312,9 +1301,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("softcap"),
-        ],
+        stems: &[Stem::Exact("softcap")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1324,10 +1311,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("softmax"),
-            Stem::Exact("softmax_dyn"),
-        ],
+        stems: &[Stem::Exact("softmax"), Stem::Exact("softmax_dyn")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1363,13 +1347,12 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the scaled adds and the head gate (docs/backlog/per-kernel-elementwise-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the scaled adds and the head gate (docs/backlog/per-kernel-elementwise-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("hadamard"),
-            Stem::Exact("hadamard_s128"),
-        ],
+        stems: &[Stem::Exact("hadamard"), Stem::Exact("hadamard_s128")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1379,9 +1362,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("exl3_reduce_had"),
-        ],
+        stems: &[Stem::Exact("exl3_reduce_had")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1391,22 +1372,19 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Prefix("qk_"),
-        ],
+        stems: &[Stem::Prefix("qk_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the fused per-head norm and rope, whose parts the norm and rope cases hold (docs/backlog/per-kernel-elementwise-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the fused per-head norm and rope, whose parts the norm and rope cases hold (docs/backlog/per-kernel-elementwise-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("rope_f16"),
-            Stem::Exact("rope_f16_ff"),
-        ],
+        stems: &[Stem::Exact("rope_f16"), Stem::Exact("rope_f16_ff")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
@@ -1427,7 +1405,9 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the record-once and device-address builds of the f16 rope, the same rotation as rope_f16 (docs/backlog/per-kernel-elementwise-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the record-once and device-address builds of the f16 rope, the same rotation as rope_f16 (docs/backlog/per-kernel-elementwise-cases.md)",
+        ),
     },
     Row {
         stems: &[
@@ -1445,22 +1425,19 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Prefix("rope_angle_"),
-        ],
+        stems: &[Stem::Prefix("rope_angle_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("a test-only kernel that drives rope_angle.glsl for ops::tests::rope_angle_matches_f64, which holds its sine and cosine to f64 and its divide bit for bit"),
+        reason: Some(
+            "a test-only kernel that drives rope_angle.glsl for ops::tests::rope_angle_matches_f64, which holds its sine and cosine to f64 and its divide bit for bit",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("argmax"),
-            Stem::Exact("argmax_part"),
-        ],
+        stems: &[Stem::Exact("argmax"), Stem::Exact("argmax_part")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1512,12 +1489,12 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: argmax with its softmax probability, the samplers and top-k mask, DiffusionGemma's sampler, and the quantized embedding gathers (docs/backlog/per-kernel-elementwise-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: argmax with its softmax probability, the samplers and top-k mask, DiffusionGemma's sampler, and the quantized embedding gathers (docs/backlog/per-kernel-elementwise-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("copy_"),
-        ],
+        stems: &[Stem::Prefix("copy_")],
         unit: None,
         allowed: &[],
         narrow: &[],
@@ -1538,24 +1515,24 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: integer and row gathers and the decode replay's id log and parameter advance, which move data without rounding it (docs/backlog/per-kernel-elementwise-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: integer and row gathers and the decode replay's id log and parameter advance, which move data without rounding it (docs/backlog/per-kernel-elementwise-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("hyper_"),
-        ],
+        stems: &[Stem::Prefix("hyper_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the hyper-connection mixes, which multiply streams but declare no Precision at their dispatch (docs/backlog/per-kernel-elementwise-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the hyper-connection mixes, which multiply streams but declare no Precision at their dispatch (docs/backlog/per-kernel-elementwise-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Exact("moe_topk"),
-        ],
+        stems: &[Stem::Exact("moe_topk")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1591,12 +1568,12 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap and the shared expert's gated add (docs/backlog/per-kernel-moe-recurrent-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap and the shared expert's gated add (docs/backlog/per-kernel-moe-recurrent-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("exl3_dequant_"),
-        ],
+        stems: &[Stem::Prefix("exl3_dequant_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
@@ -1606,9 +1583,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Prefix("exl3_mmv_"),
-        ],
+        stems: &[Stem::Prefix("exl3_mmv_")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
@@ -1618,22 +1593,19 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("deltanet_prep"),
-        ],
+        stems: &[Stem::Exact("deltanet_prep")],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (docs/backlog/per-kernel-moe-recurrent-cases.md, docs/backlog/precision-tags-undeclared.md)"),
+        reason: Some(
+            "no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (docs/backlog/per-kernel-moe-recurrent-cases.md, docs/backlog/precision-tags-undeclared.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("conv1d_"),
-            Stem::Prefix("shortconv"),
-        ],
+        stems: &[Stem::Prefix("conv1d_"), Stem::Prefix("shortconv")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1643,9 +1615,7 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[
-            Stem::Exact("deltanet"),
-        ],
+        stems: &[Stem::Exact("deltanet")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1669,19 +1639,21 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the strided build (docs/backlog/per-kernel-moe-recurrent-cases.md)"),
+        reason: Some(
+            "no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the strided build (docs/backlog/per-kernel-moe-recurrent-cases.md)",
+        ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("coopmat_"),
-        ],
+        stems: &[Stem::Prefix("coopmat_")],
         unit: Some(ComputeUnit::Int8Coopmat),
         allowed: &[],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
-        reason: Some("a diagnostic probe, not dispatched by a model run; no per-kernel case planned"),
+        reason: Some(
+            "a diagnostic probe, not dispatched by a model run; no per-kernel case planned",
+        ),
     },
     Row {
         stems: &[
@@ -1695,6 +1667,8 @@ pub static TABLE: &[Row] = &[
         router: false,
         orders: &[],
         case: None,
-        reason: Some("a diagnostic probe, not dispatched by a model run; no per-kernel case planned"),
+        reason: Some(
+            "a diagnostic probe, not dispatched by a model run; no per-kernel case planned",
+        ),
     },
 ];

@@ -3,11 +3,11 @@
 use super::dimensions::{loop_count, model_number, positive_model_dimension};
 use super::rope::even_rope_dimension;
 use super::{ArchCtx, Config};
-use crate::yarn::{yarn_freq_divisors, YARN_EXT_FACTOR};
-use crate::{meta_bool, meta_f32_per_layer, meta_f64, meta_u32, meta_u64, meta_u8};
-use anyhow::{bail, Context, Result};
-use infr_core::loader::MetaValue;
+use crate::yarn::{YARN_EXT_FACTOR, yarn_freq_divisors};
+use crate::{meta_bool, meta_f32_per_layer, meta_f64, meta_u8, meta_u32, meta_u64};
+use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
+use infr_core::loader::MetaValue;
 
 /// `get_mscale(f, mscale) / get_mscale(f, mscale_all_dims)`: what `llama-context.cpp` sets a
 /// YaRN file's `cparams.yarn_attn_factor` to when it declares a `yarn_log_multiplier` (`log_mul`,

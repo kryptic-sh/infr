@@ -260,7 +260,7 @@ pub fn static_walk_live_positions(
             Op::Mla { .. } => return Err("Mla keeps its baked position and length"),
             Op::TopkMask { .. } => return Err("TopkMask keeps its baked length"),
             Op::LightningIndexer { .. } => {
-                return Err("LightningIndexer keeps its baked position and length")
+                return Err("LightningIndexer keeps its baked position and length");
             }
             Op::CompressPool { .. } => return Err("CompressPool pools a baked number of rows"),
             Op::GatherRows { .. } => return Err("GatherRows gathers a baked number of rows"),

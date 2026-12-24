@@ -14,10 +14,10 @@
 //! Run: `cargo test -p infr-vulkan --test moe_mmq_fp4_parity -- --ignored --nocapture`
 mod moe_bank_support;
 
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
-use moe_bank_support::{dequantize_downloaded, make_banks, Banks};
+use moe_bank_support::{Banks, dequantize_downloaded, make_banks};
 
 /// Deterministic byte stream so failures reproduce.
 struct Rng(rngr::Lcg64);

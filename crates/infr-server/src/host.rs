@@ -9,13 +9,13 @@ use std::{
 
 use axum::{
     extract::{Request, State},
-    http::{uri::Authority, StatusCode},
+    http::{StatusCode, uri::Authority},
     middleware::Next,
     response::Response,
 };
 use infr_core::config::Config;
 
-use crate::{configured_api_keys, invalid_request, AppState};
+use crate::{AppState, configured_api_keys, invalid_request};
 
 /// The loopback names a keyless loopback server answers to, whatever loopback address it is bound
 /// to, beside every `*.localhost` name (RFC 6761 reserves those for loopback). IPv6 literals keep

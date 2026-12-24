@@ -61,7 +61,7 @@ use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 use crate::tp_allreduce::AllReduce;
-use crate::{be, VulkanBackend};
+use crate::{VulkanBackend, be};
 
 /// A buffer owned by an [`ExpertParallelBackend`]: `bufs[r]` is rank `r`'s buffer. A replica holds
 /// identical bytes on every rank (dense weights, router, norms, embeddings, KV, the residual/IO,

@@ -241,10 +241,10 @@ fn decodes_byte_level(tok: &tokenizers::Tokenizer) -> bool {
 fn token_bytes(tok: &tokenizers::Tokenizer, byte_level: bool, id: u32) -> Option<Vec<u8>> {
     if let Some(raw) = tok.id_to_token(id) {
         if !byte_level && let Some(byte) = hex_byte_token(&raw) {
-                return Some(vec![byte]);
+            return Some(vec![byte]);
         }
         if byte_level && let Some(bytes) = byte_level_bytes(&raw) {
-                return Some(bytes);
+            return Some(bytes);
         }
     }
     tok.decode(&[id], true).ok().map(String::into_bytes)

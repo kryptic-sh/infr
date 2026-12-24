@@ -114,7 +114,7 @@ fn attn_kv_decode_matches_cpu() {
 fn attn_kv_prefill_matches_cpu() {
     run_attn_kv(17, 17, 9, 3, 64);
     run_attn_kv(40, 1500, 9, 3, 64); // multi-tile prefill (kv_len > TILE)
-                                     // gemma4: SWA layers (hd=256, GQA 16:8) and full layers (hd=512, GQA 16:1).
+    // gemma4: SWA layers (hd=256, GQA 16:8) and full layers (hd=512, GQA 16:1).
     run_attn_kv(17, 17, 16, 8, 256);
     run_attn_kv(17, 17, 16, 1, 512);
     run_attn_kv(1, 200, 16, 1, 512); // gemma4 full-layer decode

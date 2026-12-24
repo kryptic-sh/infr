@@ -1,4 +1,4 @@
-use super::{e2b_ipl_rows, Gguf, PerLayerEmbd};
+use super::{Gguf, PerLayerEmbd, e2b_ipl_rows};
 
 /// The host gather reads each id's row, scaled by √npl, and an id past the table's last row
 /// is an error, not a panic.
@@ -16,9 +16,11 @@ fn an_id_past_the_table_is_an_error() {
     let out = e2b_ipl_rows(&g, &ple, &[0, rows as u32 - 1]).expect("ids in range");
     let scale = (npl as f32).sqrt();
     assert!(out[..npl * n_layer].iter().all(|&v| v == 0.0));
-    assert!(out[npl * n_layer..]
-        .iter()
-        .all(|&v| v == (rows - 1) as f32 * scale));
+    assert!(
+        out[npl * n_layer..]
+            .iter()
+            .all(|&v| v == (rows - 1) as f32 * scale)
+    );
     let e = e2b_ipl_rows(&g, &ple, &[1, rows as u32]).unwrap_err();
     assert!(e.to_string().contains("past"), "{e}");
 }

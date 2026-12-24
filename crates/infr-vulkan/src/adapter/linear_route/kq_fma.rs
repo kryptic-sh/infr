@@ -74,7 +74,7 @@ pub(in crate::adapter) fn kq_fma_plan(
     max_x: u32,
     fill: KqFmaFill,
 ) -> Option<(usize, usize)> {
-    use crate::kernels::{native_gemm_kq_fma_shared_bytes as shared_bytes, KQ_FMA_BM, KQ_FMA_BN};
+    use crate::kernels::{KQ_FMA_BM, KQ_FMA_BN, native_gemm_kq_fma_shared_bytes as shared_bytes};
     let [narrow, wide] = KQ_FMA_BN;
     let bn = if shared_bytes(wide) <= shared
         && out_f.is_multiple_of(wide)

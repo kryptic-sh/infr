@@ -127,7 +127,7 @@ fn eviction_picks_least_recently_used() {
     p.touch(1); // slot 0
     p.touch(2); // slot 1, full now
     p.touch(1); // hit, 1 is now MRU; 2 is LRU
-                // 3 must evict 2 (LRU), not 1 (just touched).
+    // 3 must evict 2 (LRU), not 1 (just touched).
     let Resolution::Miss { slot, evicted } = p.touch(3) else {
         panic!("expected miss")
     };

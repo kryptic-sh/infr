@@ -208,9 +208,9 @@ impl DType {
 
 mod moe;
 pub use moe::{
-    moe_expert_gemm_widths_ok, moe_mmq_needs_sact, moe_mmq_ok, moe_paged_mmq_ok,
     MOE_EXPERT_GEMM_TILE_N, MOE_MMQ_DTYPES, MOE_MMQ_PAGED_DTYPES, MOE_MMQ_SACT_DTYPES,
-    MOE_SMALL_M_CHUNK_MAX_ROWS,
+    MOE_SMALL_M_CHUNK_MAX_ROWS, moe_expert_gemm_widths_ok, moe_mmq_needs_sact, moe_mmq_ok,
+    moe_paged_mmq_ok,
 };
 
 pub type Shape = Vec<usize>;

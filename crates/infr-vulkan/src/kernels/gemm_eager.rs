@@ -3,10 +3,10 @@
 
 use ash::vk;
 use half::f16;
-use infr_core::{backend::BufferUsage, error::Result, Backend};
+use infr_core::{Backend, backend::BufferUsage, error::Result};
 
 use super::*;
-use crate::{as_vk_buf, VulkanBackend};
+use crate::{VulkanBackend, as_vk_buf};
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {

@@ -120,7 +120,7 @@ fn q2k_single_block() {
     // scales[0..16]
     block[0] = 0x23; // lo=3, hi=2
     block[1] = 0x23; // same for second sub-block
-                     // qs[16..80]
+    // qs[16..80]
     for b in &mut block[16..80] {
         *b = 0x55; // any bits; q2 at shift=0 for first 16 = 1
     }

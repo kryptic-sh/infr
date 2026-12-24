@@ -1,5 +1,5 @@
-use super::super::shapes::{cyclic_sweep, Moe};
-use super::super::trace::{replay, PoolTrace};
+use super::super::shapes::{Moe, cyclic_sweep};
+use super::super::trace::{PoolTrace, replay};
 use super::*;
 
 fn touches(ids: &[BlockId]) -> Vec<Call> {

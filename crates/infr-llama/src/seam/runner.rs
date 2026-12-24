@@ -12,29 +12,29 @@
 //! `dsv4` (each mixer's ops), `prologue` and `tail` (before and after the layer stack), `ffn` (a
 //! layer's FFN), `handles` (what a driver binds to a built graph), `verify` and `denoise` (the two
 //! one-forward calls), `prefill` (the batched prefill) and `decode` (the decode loop around it).
-use super::routing::RouteAsk;
-use super::weights::{SeamKv, SeamWeights, SessionStable};
 use super::BindWeight;
 use super::ForwardJob;
+use super::routing::RouteAsk;
+use super::weights::{SeamKv, SeamWeights, SessionStable};
 use crate::hadamard::Site;
 use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use build::BuildCx;
-use decode::{drive, Drive};
-use denoise::{denoise_forward, DenoiseCtx};
+use decode::{Drive, drive};
+use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use handles::DecodeHandles;
-use handles::{bind_layer_io, upload_step_i32, SessionBufs};
+use handles::{SessionBufs, bind_layer_io, upload_step_i32};
+use infr_core::WeightSource;
 use infr_core::backend::Backend;
 use infr_core::graph::AttnMask;
 use infr_core::tensor::{DType, TensorDesc, TensorId};
-use infr_core::WeightSource;
 use infr_gguf::Gguf;
 use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
-use session_init::{init_session, session_stable, InitCtx};
-use setup::{host_feed, model_dims, reply_room, settle_sampling, HostFeed, ModelDims, Sampling};
-use slot_start::{settle_start, SlotStartCtx};
-use verify::{verify_forward, VerifyCtx};
+use session_init::{InitCtx, init_session, session_stable};
+use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
+use slot_start::{SlotStartCtx, settle_start};
+use verify::{VerifyCtx, verify_forward};
 #[cfg(test)]
 use weight_order::permute_neox_rows;
 pub use weight_order::{is_norm_weight, widen_to_f32_bytes};

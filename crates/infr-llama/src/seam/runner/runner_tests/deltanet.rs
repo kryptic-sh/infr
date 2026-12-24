@@ -1,5 +1,5 @@
 //! The gated-DeltaNet mixer.
-use super::harness::{fresh_logits, open_synthetic, qwen35_gguf, Q35_VOCAB};
+use super::harness::{Q35_VOCAB, fresh_logits, open_synthetic, qwen35_gguf};
 use super::{Config, EngineConfig, Gguf};
 use crate::seam::TokenEmbd;
 

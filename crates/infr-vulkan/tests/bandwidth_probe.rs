@@ -45,11 +45,13 @@ fn mmap_source(min_bytes: usize) -> Mmap {
             f.exists().then_some(f)
         })
     });
-    if let Some(p) = &real && std::fs::metadata(p).is_ok_and(|m| m.len() as usize >= min_bytes) {
-            let f = std::fs::File::open(p).expect("open cached GGUF");
-            // SAFETY: a Hugging Face cache blob is named by its content and never rewritten in
-            // place, so the mapped bytes do not change under the probe.
-            return unsafe { Mmap::map(&f) }.expect("mmap cached GGUF");
+    if let Some(p) = &real
+        && std::fs::metadata(p).is_ok_and(|m| m.len() as usize >= min_bytes)
+    {
+        let f = std::fs::File::open(p).expect("open cached GGUF");
+        // SAFETY: a Hugging Face cache blob is named by its content and never rewritten in
+        // place, so the mapped bytes do not change under the probe.
+        return unsafe { Mmap::map(&f) }.expect("mmap cached GGUF");
     }
     eprintln!("(no cached Scout GGUF found — falling back to a scratch temp file)");
     let path = std::env::temp_dir().join(format!("infr_bw_probe_{}.bin", std::process::id()));

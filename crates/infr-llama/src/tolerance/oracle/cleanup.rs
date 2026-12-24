@@ -1,9 +1,9 @@
 //! Which files under a cache root are the cache's own, and the cleanup that removes old ones.
 use super::{
-    generation_name, Limits, ENTRY_EXT, ENTRY_HEX, ENTRY_MAGIC, ENTRY_PREFIX, FAMILY, GEN_HEX,
-    GEN_PREFIX, MARKER_MAGIC, MARKER_NAME, STAMP_MAGIC, STAMP_NAME,
+    ENTRY_EXT, ENTRY_HEX, ENTRY_MAGIC, ENTRY_PREFIX, FAMILY, GEN_HEX, GEN_PREFIX, Limits,
+    MARKER_MAGIC, MARKER_NAME, STAMP_MAGIC, STAMP_NAME, generation_name,
 };
-use infr_core::kernel_cache::{sealed_header, unseal, write_sealed, FORMAT_VERSION, HEADER_LEN};
+use infr_core::kernel_cache::{FORMAT_VERSION, HEADER_LEN, sealed_header, unseal, write_sealed};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};

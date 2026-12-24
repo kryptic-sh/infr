@@ -17,15 +17,15 @@ use crate::graph::Graph;
 use crate::tensor::TensorId;
 
 mod capabilities;
-pub use capabilities::{Capabilities, Exl3Weights, COOPMAT_TILE_16, COOPMAT_TILE_8};
+pub use capabilities::{COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities, Exl3Weights};
 mod kv;
 pub use kv::{KvAllocCost, KvRowAlign};
 mod memory;
 pub use memory::{DeviceMemory, PagedMoeLayer};
 mod submit;
 pub use submit::{
-    initial_submit_dispatch_cap, integrated_ubatch_rows, submit_cap_from_measurement,
-    SUBMIT_BUDGET_NS, SUBMIT_DANGER_NS,
+    SUBMIT_BUDGET_NS, SUBMIT_DANGER_NS, initial_submit_dispatch_cap, integrated_ubatch_rows,
+    submit_cap_from_measurement,
 };
 
 /// Bounds-check a [`Backend::copy_buffer`] prefix request: the copied prefix (`bytes`) must fit

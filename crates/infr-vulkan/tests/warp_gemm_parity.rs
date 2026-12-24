@@ -3,8 +3,8 @@
 //! Born as the resident-BDA perf campaign's ISA probe and kept for the coverage; it still doubles
 //! as the ISA-dump vehicle: RADV_DEBUG=shaders MESA_SHADER_CACHE_DISABLE=true <bin> --ignored
 //! 2> isa.txt (move ~/.cache/infr/vk-pipeline-cache-*.bin aside first).
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 /// Relative L2 bound for a warp GEMM against the f64 host GEMM over the same dequantized weight.

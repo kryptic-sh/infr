@@ -6,7 +6,7 @@ mod reply;
 use crate::*;
 use generator::{GenBackend, ParallelGenerator, SeamGenerator};
 use reply::{
-    count_completion_tokens, prepare_for_server, run_chat, run_completion, run_prepared, Prepared,
+    Prepared, count_completion_tokens, prepare_for_server, run_chat, run_completion, run_prepared,
 };
 
 /// Decode `org/repo` from a Hugging Face Hub cache snapshot directory

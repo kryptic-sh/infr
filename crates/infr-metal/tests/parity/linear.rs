@@ -529,11 +529,7 @@ fn weighty_values(n: usize, seed: u32) -> Vec<f32> {
         .map(|i| {
             let h = (i ^ seed).wrapping_mul(0x9E37_79B1) >> 24;
             let magnitude = (8 + (h & 7)) as f32 / 16.0;
-            if h & 8 == 0 {
-                magnitude
-            } else {
-                -magnitude
-            }
+            if h & 8 == 0 { magnitude } else { -magnitude }
         })
         .collect()
 }

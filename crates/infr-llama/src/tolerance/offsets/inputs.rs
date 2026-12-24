@@ -1,7 +1,7 @@
 //! The deterministic digests and header that record what a report was measured from.
 use super::{
-    budget, normalize_zero, DataTypeProfile, ModelInput, OffsetPhase, ProfileInput, ReportInputs,
-    SCHEMA_VERSION,
+    DataTypeProfile, ModelInput, OffsetPhase, ProfileInput, ReportInputs, SCHEMA_VERSION, budget,
+    normalize_zero,
 };
 use crate::tolerance::gate::{DEEP_DEPTH, DEEP_TAIL, DEEP_TEXT_SHA256, N_DECODE, PROMPTS};
 use crate::tolerance::table::FIRST_ROWS;

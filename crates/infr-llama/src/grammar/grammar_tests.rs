@@ -1010,11 +1010,13 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
         .map(drop)
         .expect_err("llguidance's integer range refuses it");
     assert!(!e.to_string().contains("panic"), "{e}");
-    assert!(refused(
-        serde_json::json!({"allOf": [{"maximum": -1e19}, {"type": "integer"}]}),
-        false
-    )
-    .contains("beyond"));
+    assert!(
+        refused(
+            serde_json::json!({"allOf": [{"maximum": -1e19}, {"type": "integer"}]}),
+            false
+        )
+        .contains("beyond")
+    );
 
     // Integer bounds stay inside llguidance's `i64` arithmetic: an added bound is clamped,
     // a schema's own bound past that range is refused.

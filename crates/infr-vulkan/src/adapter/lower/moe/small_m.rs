@@ -347,7 +347,7 @@ fn small_m_gate_up(
             Activation::Sigmoid => {
                 return Err(be(
                     "vulkan adapter: fused_gate_up MoeFfn Sigmoid unsupported",
-                ))
+                ));
             }
             Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
         }

@@ -6,10 +6,10 @@
 //! ones force `gemv.kq_fma` through the tuning override, since the parameter is off by default
 //! on a device with an accelerated int8 dot.
 //! Run: cargo test -p infr-vulkan --release --test kq_fma_gemv -- --ignored --nocapture
-use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
-use infr_vulkan::linear::pad_to_u32_align;
+use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::linear::pad_to_u32_align;
 
 struct Rng(rngr::Lcg64);
 impl Rng {

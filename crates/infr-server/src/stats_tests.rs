@@ -1,6 +1,6 @@
 use super::*;
 use crate::chat::non_streaming;
-use crate::tests::{deadline_entry, test_ctx, user_msg, EchoGen, FailGen};
+use crate::tests::{EchoGen, FailGen, deadline_entry, test_ctx, user_msg};
 
 // --- request / throughput logging ---------------------------------------
 

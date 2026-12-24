@@ -18,10 +18,10 @@
 
 mod csa;
 
-use super::dsv4_plan::{build_dsv4_comp_plan, Dsv4CompPlan, DSV4_CSA_RATIO, DSV4_HCA_RATIO};
+use super::dsv4_plan::{DSV4_CSA_RATIO, DSV4_HCA_RATIO, Dsv4CompPlan, build_dsv4_comp_plan};
 use super::weights::{Dsv4CompW, Dsv4CompressorW};
-use crate::seam::{Dsv4CompBuf, DSV4_TIER_BUFS};
 use crate::Config;
+use crate::seam::{DSV4_TIER_BUFS, Dsv4CompBuf};
 use infr_core::graph::{CompSegment, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 

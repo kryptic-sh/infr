@@ -1,9 +1,9 @@
 //! The decode loop: feeds, chains, replay, sampling and what the host reads.
-use super::harness::{
-    fresh_logits, llama_gguf, open_synthetic, qwen35_gguf, with_vulkan_run, Hooked, VkHooks,
-    Q35_FIRST, Q35_VOCAB,
-};
 use super::REPLAY_MIRROR_BYPASS;
+use super::harness::{
+    Hooked, Q35_FIRST, Q35_VOCAB, VkHooks, fresh_logits, llama_gguf, open_synthetic, qwen35_gguf,
+    with_vulkan_run,
+};
 use super::{Config, EngineConfig, Gguf, SeamKv};
 use crate::seam::TokenEmbd;
 use infr_core::backend::Backend as _;

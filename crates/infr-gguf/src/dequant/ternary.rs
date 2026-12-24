@@ -1,7 +1,7 @@
 //! Ternary and 1/2-bit formats without a grid: TQ, PTQ, Q2_0, PQ2_0, Q1_0, PQ1_0 and I2S.
 use super::rdf16;
-use infr_core::decode_spec::block_layout;
 use infr_core::DType;
+use infr_core::decode_spec::block_layout;
 
 /// The `Q2_0` codec on `qk`-element blocks (`[half d][u8 qs[qk / 4]]`): `Q2_0` (Bonsai's ternary
 /// format) is `qk = 64` (18 B), Prism ML's `PQ2_0` is `qk = 128` (34 B). 2 bits per element,

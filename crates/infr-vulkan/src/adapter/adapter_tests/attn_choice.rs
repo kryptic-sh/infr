@@ -964,8 +964,8 @@ fn attn_nc_fa_pv_unroll8_default_and_overrides() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel() {
-    use infr_core::graph::Op;
     use infr_core::AttnMask;
+    use infr_core::graph::Op;
     let (rows, kv_len, nh, nkv, hd) = (16usize, 8192usize, 32usize, 8usize, 128usize);
     let cap = kv_len + 64;
     struct Arm {

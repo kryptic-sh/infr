@@ -471,33 +471,37 @@ impl MetalBackend {
         // Canvas never takes this fast path: `nat4_kern` reads `pos + ti`/`window` like
         // every other non-canvas kernel here, with no notion of a per-row-independent
         // `[lo, kv_len)` reach.
-        if kdt == vdt && rows <= 8 && canvas_lo.is_none() && let Some(kern) = nat4_kern() {
-                let nsg = attnvec_nsg(hd);
-                let cap_ok = self
-                    .pipelines
-                    .get(kern)
-                    .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= nsg as u64 * 32);
-                if cap_ok {
-                    let pso = self.pipelines.get(kern)?;
-                    let mut p = (rows as u32).to_ne_bytes().to_vec();
-                    p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-                    p.extend_from_slice(&(nh as u32).to_ne_bytes());
-                    p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-                    p.extend_from_slice(&(hd as u32).to_ne_bytes());
-                    p.extend_from_slice(&scale.to_ne_bytes());
-                    p.extend_from_slice(&window.to_ne_bytes());
-                    p.extend_from_slice(&pos.to_ne_bytes());
-                    self.encode_tg(
-                        r,
-                        &pso,
-                        &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bd.as_ref()],
-                        &p,
-                        rows * nh * nsg * 32,
-                        nsg * 32,
-                    );
-                    r.loc[dst.0 as usize] = Loc::Device;
-                    return Ok(true);
-                }
+        if kdt == vdt
+            && rows <= 8
+            && canvas_lo.is_none()
+            && let Some(kern) = nat4_kern()
+        {
+            let nsg = attnvec_nsg(hd);
+            let cap_ok = self
+                .pipelines
+                .get(kern)
+                .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= nsg as u64 * 32);
+            if cap_ok {
+                let pso = self.pipelines.get(kern)?;
+                let mut p = (rows as u32).to_ne_bytes().to_vec();
+                p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
+                p.extend_from_slice(&(nh as u32).to_ne_bytes());
+                p.extend_from_slice(&(nkv as u32).to_ne_bytes());
+                p.extend_from_slice(&(hd as u32).to_ne_bytes());
+                p.extend_from_slice(&scale.to_ne_bytes());
+                p.extend_from_slice(&window.to_ne_bytes());
+                p.extend_from_slice(&pos.to_ne_bytes());
+                self.encode_tg(
+                    r,
+                    &pso,
+                    &[bq.as_ref(), &kbuf.raw, &vbuf.raw, bd.as_ref()],
+                    &p,
+                    rows * nh * nsg * 32,
+                    nsg * 32,
+                );
+                r.loc[dst.0 as usize] = Loc::Device;
+                return Ok(true);
+            }
         }
         Ok(false)
     }

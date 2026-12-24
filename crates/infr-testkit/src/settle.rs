@@ -70,11 +70,7 @@ mod tests {
         let mut n = 0;
         let got = settled("test figure", || {
             n += 1;
-            if n == 1 {
-                SETTLE_SLACK + 1
-            } else {
-                0
-            }
+            if n == 1 { SETTLE_SLACK + 1 } else { 0 }
         });
         assert_eq!((got, n), (0, SETTLE_STEADY + 1));
     }

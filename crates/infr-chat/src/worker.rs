@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::template::{render_here, RenderError, RenderJob};
+use crate::template::{RenderError, RenderJob, render_here};
 
 /// The first argument of a worker.
 const WORKER_ARG: &str = "--chat-template-worker";
@@ -131,13 +131,15 @@ fn serve() -> ! {
         Ok(cap) => (READY.to_owned(), Some(cap)),
         Err(e) => (e, None),
     };
-    if write_frame(&mut answers, first_words.as_bytes()).is_ok() && let Some(cap) = cap {
-            for job in jobs {
-                let answer = cap.during(|| answer(&job));
-                if write_frame(&mut answers, &answer).is_err() {
-                    break;
-                }
+    if write_frame(&mut answers, first_words.as_bytes()).is_ok()
+        && let Some(cap) = cap
+    {
+        for job in jobs {
+            let answer = cap.during(|| answer(&job));
+            if write_frame(&mut answers, &answer).is_err() {
+                break;
             }
+        }
     }
     std::process::exit(0);
 }

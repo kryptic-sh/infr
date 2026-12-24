@@ -1,6 +1,6 @@
 //! The norm and quantization parameters.
 
-use super::types::{fixed_set, uint, Axis, Kind, Param, Ty, Value, USIZE};
+use super::types::{Axis, Kind, Param, Ty, USIZE, Value, fixed_set, uint};
 
 pub(super) const PARAMS: &[Param] = &[
     Param {

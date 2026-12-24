@@ -377,7 +377,9 @@ fn q2_warp_decode_and_verify_share_one_choice() {
                 "{dt:?} m={m}: !caps.i8_dot must decline q2_warp"
             );
             assert_eq!(
-                q2_warp_choice(&dot, &vk_no_mmv, &t_nr2, dt, m, 256, 64, 0, mtp, false, false),
+                q2_warp_choice(
+                    &dot, &vk_no_mmv, &t_nr2, dt, m, 256, 64, 0, mtp, false, false
+                ),
                 None,
                 "{dt:?} m={m}: !vk.mmv must decline q2_warp"
             );
@@ -390,7 +392,7 @@ fn q2_warp_decode_and_verify_share_one_choice() {
 /// (m, out_f) either could see. A band edit that changes a routing decision fails here.
 #[test]
 fn mrow_bands_match_inline_formula() {
-    use infr_core::tier::{linear_tier, LinearTier};
+    use infr_core::tier::{LinearTier, linear_tier};
     // The pre-extraction expressions, verbatim.
     let old_mrow =
         |m: usize, out_f: usize| (2..=4).contains(&m) || ((5..=8).contains(&m) && out_f <= 65536);
@@ -837,7 +839,7 @@ fn integrated_mmv_selection_finds_every_build() {
 /// makes.
 #[test]
 fn mmv_q4k_meta_selects_the_packed_twin() {
-    use crate::recorder::{mmv_mrow_variant, MmvO4};
+    use crate::recorder::{MmvO4, mmv_mrow_variant};
     let mut packed = std::collections::BTreeSet::new();
     let mut fell_back = 0;
     for integrated in [false, true] {

@@ -1,13 +1,13 @@
 //! One decode step: the token at `pos` is fed, and sampled from at the frontier.
-use super::super::build::{build_graph, BuildArgs};
+use super::super::build::{BuildArgs, build_graph};
 use super::super::{
-    bind_layer_io, empty_step_outcome, seed_step_uniform, upload_step_i32, GatedPlan, SessionBufs,
+    GatedPlan, SessionBufs, bind_layer_io, empty_step_outcome, seed_step_uniform, upload_step_i32,
 };
-use super::replay::{bind_step_input, Replay};
+use super::replay::{Replay, bind_step_input};
 use super::{DecodeCx, DecodeState};
 use crate::seam::e2b_ipl_rows;
 use crate::seam::routing::RouteTap;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Bindings, Buffer, BufferUsage};
 
 /// What an executed step leaves to be read.

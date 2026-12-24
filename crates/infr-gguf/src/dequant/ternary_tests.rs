@@ -212,9 +212,11 @@ fn i2s_single_group() {
 
 #[test]
 fn i2s_short_or_unaligned_slices_error_without_panicking() {
-    assert!(dequant_block(infr_core::DType::I2S, &[])
-        .unwrap()
-        .is_empty());
+    assert!(
+        dequant_block(infr_core::DType::I2S, &[])
+            .unwrap()
+            .is_empty()
+    );
     assert!(dequant_codebook(infr_core::DType::I2S, &[]).is_empty());
 
     for bad in [

@@ -1,13 +1,13 @@
-use super::ShadowClass::{F16Operand, Int8, Kv8, F32};
+use super::ShadowClass::{F16Operand, F32, Int8, Kv8};
 use super::*;
 use crate::seam::Routing;
 use crate::tolerance::metrics::{RowScore, RunScore};
 use crate::tolerance::offsets::OffsetPhase::{Decode, First, Prefill};
+use infr_core::DType;
 use infr_core::precision::{
     Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
     Precision, QRound, ScaleType, Weight,
 };
-use infr_core::DType;
 use infr_cpu::emulation::SumOrder;
 
 fn linear_tag(phase: Phase, index: u32, act: Act, kernel: &'static str) -> DispatchTag {
@@ -440,14 +440,16 @@ fn the_floor_is_the_largest_pairwise_spread_per_row_and_sets_that_rows_limit_exa
     let used = prefill_phase(&saved).floor;
     assert_eq!((used.lifted, used.saved, used.max_ratio), (1, 1, 4.0));
     // The same row with no floor is over the bound: the floor is what passed it.
-    assert!(evaluate_prompt(
-        &report,
-        &gpu_rows(near, &[(3, bound * 3.0)]),
-        &zero_off,
-        None,
-        None
-    )
-    .is_fail());
+    assert!(
+        evaluate_prompt(
+            &report,
+            &gpu_rows(near, &[(3, bound * 3.0)]),
+            &zero_off,
+            None,
+            None
+        )
+        .is_fail()
+    );
     // Exactly at the floor passes; just over it fails.
     assert!(verdict(&[(3, bound * 4.0)]).is_pass());
     assert!(verdict(&[(3, bound * 4.0 * 1.001)]).is_fail());

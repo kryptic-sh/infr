@@ -1,6 +1,6 @@
 //! The contract between the server and a generation backend.
 
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{Arc, atomic::AtomicBool};
 
 use infr_chat::{ChatMessage, Delta};
 

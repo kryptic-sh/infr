@@ -1,5 +1,5 @@
 //! The mixers' weights: what each kind of layer mixer uploads and declares.
-use super::{blk, Declarer, Uploader};
+use super::{Declarer, Uploader, blk};
 use crate::seam::weights::{
     AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, HcTriple, IndexerW, LayerHcW,
     MlaW, ShortConvW,

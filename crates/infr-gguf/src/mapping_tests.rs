@@ -1,13 +1,13 @@
 //! What the handle behind a mapping lets other programs do to the file.
 
-use crate::{tests::build_fixture, Gguf};
+use crate::{Gguf, tests::build_fixture};
 use infr_core::WeightSource;
 
 #[cfg(windows)]
 use crate::{
+    Error,
     mapping::ERROR_SHARING_VIOLATION,
     tests::{assert_writer_refused, chain, two_shard_fixture, write_temp_gguf},
-    Error,
 };
 
 /// Windows lets a writer in once nothing holds the model.

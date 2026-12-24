@@ -83,7 +83,7 @@
 //! On any other box (no `VK_NV_cooperative_matrix2`) this just prints a skip message and exits 0.
 
 use ash::vk;
-use std::ffi::{c_void, CStr};
+use std::ffi::{CStr, c_void};
 use std::time::Instant;
 
 // ── hand-rolled VK_NV_cooperative_matrix2 structs (absent from ash 0.38) ───────────────────────

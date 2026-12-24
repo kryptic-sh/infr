@@ -13,10 +13,10 @@ mod tests {
     use super::super::max_vram_tests::harness::{
         in_use, limited_cfg, limited_cfg_with, qwen3_06b, reader,
     };
-    use infr_core::backend::Backend;
     use infr_core::DType;
+    use infr_core::backend::Backend;
 
-    use crate::seam::model::{open_backend, DenseVulkanSession, SeamModel};
+    use crate::seam::model::{DenseVulkanSession, SeamModel, open_backend};
 
     /// Decode steps run after the prefill, so the first tokens past the full context's fill are
     /// fed too.

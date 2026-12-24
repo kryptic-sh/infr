@@ -30,9 +30,9 @@ use infr_core::config::Config;
 #[cfg(doc)]
 use sweep::knee;
 
+use crate::VulkanBackend;
 use crate::tuning::resolve::TuningFile;
 use crate::tuning::{DeviceFacts, TuningReport};
-use crate::VulkanBackend;
 
 pub use store::store_dir;
 use store::{load, save, store_path};
@@ -210,7 +210,7 @@ mod tests {
 
     use super::store::tests::facts;
     use super::sweep::sweep_sizes;
-    use super::sweep::tests::{within_a_step, MIB};
+    use super::sweep::tests::{MIB, within_a_step};
 
     #[test]
     fn the_figure_settles_on_a_setting_then_the_kept_file_then_a_sweep() {
@@ -373,10 +373,12 @@ params = { "device.llc_bytes" = 1 }
             sweep.points.len(),
             sweep_sizes(caps.fixed.min(caps.live)).len()
         );
-        assert!(sweep
-            .points
-            .iter()
-            .all(|p| p.gbs.is_finite() && p.gbs > 0.0));
+        assert!(
+            sweep
+                .points
+                .iter()
+                .all(|p| p.gbs.is_finite() && p.gbs > 0.0)
+        );
         let k = sweep
             .knee
             .expect("a knee on every device this runs on so far");

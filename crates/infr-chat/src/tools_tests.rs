@@ -1,4 +1,4 @@
-use super::pipe::{parse_value, STR_DELIM};
+use super::pipe::{STR_DELIM, parse_value};
 use super::trace::remove_spans;
 use super::*;
 use crate::{split_channels, split_think};
@@ -190,9 +190,11 @@ fn a_valueless_entry_costs_only_itself() {
 
     // No entry to drop and no way forward: the array arm still takes the whole call down,
     // which is what stops the unbounded-allocation loop.
-    assert!(parse_tool_calls("<|tool_call>call:x{a:[}]}<tool_call|>")
-        .1
-        .is_empty());
+    assert!(
+        parse_tool_calls("<|tool_call>call:x{a:[}]}<tool_call|>")
+            .1
+            .is_empty()
+    );
 }
 
 /// Every container loop must advance its cursor on every path.

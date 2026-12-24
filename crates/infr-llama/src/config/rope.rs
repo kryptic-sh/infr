@@ -2,11 +2,11 @@
 
 use super::dimensions::positive_model_dimension;
 use super::{ArchCtx, Config};
-use crate::yarn::{Yarn, YARN_BETA_FAST, YARN_BETA_SLOW};
+use crate::yarn::{YARN_BETA_FAST, YARN_BETA_SLOW, Yarn};
 use crate::{meta_f64, meta_u64, meta_value_kind};
-use anyhow::{bail, Result};
-use infr_core::config::RopeCfg;
+use anyhow::{Result, bail};
 use infr_core::WeightSource;
+use infr_core::config::RopeCfg;
 use infr_gguf::Gguf;
 
 /// A rotary dimension count (`rope.dimension_count` or `rope.dimension_count_swa`): positive,

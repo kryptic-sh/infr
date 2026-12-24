@@ -518,8 +518,8 @@ fn device_verdict_skips_only_past_the_room() {
 #[test]
 fn resident_verdict_skips_only_what_starves_a_unified_host() {
     use hostroom::{
-        resident_verdict, unified_host_margin, UNIFIED_HOST_FRACTION, UNIFIED_HOST_MARGIN,
-        UNIFIED_RESIDENT_FACTOR,
+        UNIFIED_HOST_FRACTION, UNIFIED_HOST_MARGIN, UNIFIED_RESIDENT_FACTOR, resident_verdict,
+        unified_host_margin,
     };
     const GIB: u64 = 1 << 30;
 

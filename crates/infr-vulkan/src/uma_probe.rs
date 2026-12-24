@@ -90,15 +90,15 @@ mod tests {
     use crate::recorder::Recorder;
     use crate::uma_probe::AMD_BITS;
     use crate::{
-        be as err, VkBuffer, VulkanBackend, VulkanShared, BUFFER_USAGE, RING_SLOTS, RING_SLOT_BYTES,
+        BUFFER_USAGE, RING_SLOT_BYTES, RING_SLOTS, VkBuffer, VulkanBackend, VulkanShared, be as err,
     };
-    use arms::{content, weights_flags, Arm, Store};
+    use arms::{Arm, Store, content, weights_flags};
     use ash::vk;
-    use heapr_vulkan::{memory_type_for, Location};
-    use import::{import_alignment, read_only_import_reads, AlignedBytes, ImportHandle};
+    use heapr_vulkan::{Location, memory_type_for};
+    use import::{AlignedBytes, ImportHandle, import_alignment, read_only_import_reads};
+    use infr_core::DType;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_core::error::Result;
-    use infr_core::DType;
     use std::fmt::Write as _;
     use std::io::Write as _;
     use std::sync::Arc;
@@ -233,8 +233,10 @@ mod tests {
             if let Err(e) = std::fs::remove_file(&self.file) {
                 eprintln!("note: could not remove {}: {e}", self.file.display());
             }
-            if self.made_dir && let Err(e) = std::fs::remove_dir(&self.dir) {
-                    eprintln!("note: could not remove {}: {e}", self.dir.display());
+            if self.made_dir
+                && let Err(e) = std::fs::remove_dir(&self.dir)
+            {
+                eprintln!("note: could not remove {}: {e}", self.dir.display());
             }
         }
     }
@@ -657,7 +659,7 @@ mod tests {
             Ok(new) => new,
             Err(e) => {
                 if made_dir && let Err(e) = std::fs::remove_dir(&dir) {
-                        eprintln!("note: could not remove {}: {e}", dir.display());
+                    eprintln!("note: could not remove {}: {e}", dir.display());
                 }
                 panic!("create the file arm's file {}: {e}", file.display());
             }
@@ -1110,8 +1112,10 @@ mod tests {
             let n = arms.len();
             for k in 0..n {
                 let ai = (k + round) % n;
-                if round > 0 && let Some(t) = arms[ai].refill(reader.be, &src[..arms[ai].bytes]) {
-                        arms[ai].fill.push(t);
+                if round > 0
+                    && let Some(t) = arms[ai].refill(reader.be, &src[..arms[ai].bytes])
+                {
+                    arms[ai].fill.push(t);
                 }
                 let (gbs, got) = reader.scan(&arms[ai], groups);
                 let bad = got != expected[&arms[ai].bytes];

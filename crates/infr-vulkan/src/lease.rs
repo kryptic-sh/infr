@@ -33,7 +33,7 @@
 //! returns too.
 
 use ash::vk;
-use infr_core::error::{backend as be, Result};
+use infr_core::error::{Result, backend as be};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 

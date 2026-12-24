@@ -1,7 +1,7 @@
 //! The recurrent state's snapshot at the prefill boundary, around chains that stop early.
 use super::harness::{
-    lfm3_gguf, qwen35_gguf, with_vulkan_run, Hooked, Q35Run, VkHooks, LFM3_RING_CTX, Q35_FIRST,
-    Q35_VOCAB,
+    Hooked, LFM3_RING_CTX, Q35_FIRST, Q35_VOCAB, Q35Run, VkHooks, lfm3_gguf, qwen35_gguf,
+    with_vulkan_run,
 };
 use super::{Config, EngineConfig};
 use infr_core::backend::Backend as _;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{cli_flag_layer, exit_status, Against, Cli, Cmd, TuneCmd};
+use crate::{Against, Cli, Cmd, TuneCmd, cli_flag_layer, exit_status};
 use clap::Parser;
 
 fn tune_check(args: &[&str]) -> Result<TuneCmd, clap::Error> {

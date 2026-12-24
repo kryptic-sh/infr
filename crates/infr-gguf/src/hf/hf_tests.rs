@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::safetensors::tests::file;
-use infr_core::{loader::MetaValue, tensor::DType, WeightSource};
+use infr_core::{WeightSource, loader::MetaValue, tensor::DType};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -20,11 +20,7 @@ const TENSORS: &[T] = &[
 ];
 
 fn elem(dtype: &str) -> usize {
-    if dtype == "F32" {
-        4
-    } else {
-        2
-    }
+    if dtype == "F32" { 4 } else { 2 }
 }
 
 /// A safetensors file holding `tensors`, each filled with its own byte.
@@ -840,10 +836,12 @@ fn malformed_and_hostile_shard_indexes_are_refused() {
 
     assert!(parse(r#"{"metadata": {}}"#).contains("no weight_map object"));
     assert!(parse(r#"{"weight_map": {}}"#).contains("weight_map is empty"));
-    assert!(parse(
-        r#"{"weight_map": {"a": "m-1.safetensors"}, "weight_map": {"b": "m-2.safetensors"}}"#
-    )
-    .contains("duplicate weight_map key"));
+    assert!(
+        parse(
+            r#"{"weight_map": {"a": "m-1.safetensors"}, "weight_map": {"b": "m-2.safetensors"}}"#
+        )
+        .contains("duplicate weight_map key")
+    );
 
     for non_obj in ["[]", r#""str""#, "42", "null", "true"] {
         let e = parse(non_obj);

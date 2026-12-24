@@ -2,11 +2,11 @@
 //! [`super::generate_mtp_spec_core`] loop that differ only in which [`infr_core::backend::Backend`]
 //! + weight-bind closure they construct, and which [`super::MtpHeadSession`] constructor they use.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use infr_core::backend::{Backend, BufferUsage};
 
 use super::{
-    generate_mtp_spec_core, BindWeightFn, MtpBudget, MtpHeadSession, MtpHeadWeights, MtpTiming,
+    BindWeightFn, MtpBudget, MtpHeadSession, MtpHeadWeights, MtpTiming, generate_mtp_spec_core,
 };
 
 /// The MTP self-speculative generation loop (issue #33 — see `docs/models/mtp.md`'s "The driver"

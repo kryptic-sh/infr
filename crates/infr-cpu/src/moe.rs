@@ -4,9 +4,9 @@
 mod gemm;
 mod routing;
 
-use crate::quant::{Q8x32, Q8};
+use crate::quant::{Q8, Q8x32};
 pub use gemm::{
-    expert_gemm_range, gemm_tasks, stage_blocking, with_block_scratch, ExpertBlocking, ExpertRoute,
+    ExpertBlocking, ExpertRoute, expert_gemm_range, gemm_tasks, stage_blocking, with_block_scratch,
 };
 use infr_core::decode_spec::block_layout;
 use infr_core::tensor::DType;

@@ -115,7 +115,7 @@ impl MoePagerSession {
                             "moe pager: expert block {id} is {other:?} bytes in the host tier, \
                              expected {}",
                             source.stride_bytes
-                        )))
+                        )));
                     }
                 }
             }

@@ -14,11 +14,11 @@
 //! ALL shared reads of an iteration — a misplaced one shows up exactly here).
 //!
 //! Run: `cargo test -p infr-vulkan --test grid_mmq_parity -- --ignored --nocapture`
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
+use infr_vulkan::VulkanBackend;
 use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::pager::GpuPager;
-use infr_vulkan::VulkanBackend;
 
 /// Deterministic byte stream (`rngr::Lcg64`) so failures reproduce.
 struct Rng(rngr::Lcg64);

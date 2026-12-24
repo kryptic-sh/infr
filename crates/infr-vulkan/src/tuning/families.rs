@@ -22,9 +22,9 @@ mod types;
 
 use super::DeviceFacts;
 
-pub use types::parse_bool;
 #[cfg(test)]
 pub use types::Ty;
+pub use types::parse_bool;
 pub use types::{Axis, Kind, Param, Qual, Value};
 
 /// The parameters whose default stands for a figure measured on the device rather than one the

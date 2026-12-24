@@ -1,11 +1,11 @@
 //! The gate's two halves put together ([`check`], [`check_cached`]): the forced runs and the
 //! greedy check, and the [`Verdict`] they come to.
 
-use super::{evaluate_with, Case, Comparison, Evaluation, Event, GateMode, Log, Reference};
+use super::{Case, Comparison, Evaluation, Event, GateMode, Log, Reference, evaluate_with};
 use crate::seam::ForcedOn;
-use crate::tolerance::greedy::{greedy, GreedyOutcome};
-use crate::tolerance::oracle::RefCache;
 use crate::tolerance::PathClass;
+use crate::tolerance::greedy::{GreedyOutcome, greedy};
+use crate::tolerance::oracle::RefCache;
 use anyhow::Result;
 
 /// What [`check`] found: the teacher-forced evaluation and the greedy check.

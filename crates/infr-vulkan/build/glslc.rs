@@ -4,8 +4,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The arguments `glslc` compiles one build with, less its output path: the fixed flags, the
 /// include directory, the build's defines and its source. The kernel-to-precision test replays
@@ -169,7 +169,7 @@ fn glslc_failure(glslc: &Path, what: &str, err: GlslcError) -> String {
     let shown = glslc_display(glslc);
     let (status, stderr) = match err {
         GlslcError::Spawn(e) => {
-            return format!("cannot run {shown} to compile {what}: {e}\n{GLSLC_HELP}")
+            return format!("cannot run {shown} to compile {what}: {e}\n{GLSLC_HELP}");
         }
         GlslcError::Failed { status, stderr } => (status, stderr),
     };
@@ -233,14 +233,14 @@ pub fn glslc_path() -> PathBuf {
     let on_path = std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(&exe).is_file()));
     if !on_path && let Some(sdk) = std::env::var_os("VULKAN_SDK") {
-            let sdk = PathBuf::from(sdk);
-            if let Some(found) = ["Bin", "bin"]
-                .iter()
-                .map(|bin| sdk.join(bin).join(&exe))
-                .find(|cand| cand.is_file())
-            {
-                return found;
-            }
+        let sdk = PathBuf::from(sdk);
+        if let Some(found) = ["Bin", "bin"]
+            .iter()
+            .map(|bin| sdk.join(bin).join(&exe))
+            .find(|cand| cand.is_file())
+        {
+            return found;
+        }
     }
     PathBuf::from("glslc")
 }

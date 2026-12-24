@@ -17,8 +17,8 @@
 //! The report changes no verdict: it says what a run computed in, so that bounds can follow the
 //! data type.
 
-use crate::emulate::order::ReduceOrder;
 use crate::DType;
+use crate::emulate::order::ReduceOrder;
 use std::collections::BTreeMap;
 
 mod descriptor;

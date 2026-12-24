@@ -8,19 +8,19 @@
 use super::BLOCK;
 
 mod attention;
-pub use attention::{qk_lanes, row_sum, AttnOrder, Combine, Norm, PvOrder, QkOrder, RowSum};
+pub use attention::{AttnOrder, Combine, Norm, PvOrder, QkOrder, RowSum, qk_lanes, row_sum};
 mod coopmat;
 pub use coopmat::{
-    coopmat_fresh_acc_dot, coopmat_rdna3_dot, coopmat_rdna3_step, coopmat_rdna4_dot,
-    SPLIT_K_TILE_BK,
+    SPLIT_K_TILE_BK, coopmat_fresh_acc_dot, coopmat_rdna3_dot, coopmat_rdna3_step,
+    coopmat_rdna4_dot,
 };
 mod int8;
 pub use int8::{
-    block_terms, block_terms_into, int8_dot_in_form, int8_dot_in_order, BlockSum, BlockTerm, Form,
-    HalfFused, Int8Order, Lanes, ReduceOrder, Term,
+    BlockSum, BlockTerm, Form, HalfFused, Int8Order, Lanes, ReduceOrder, Term, block_terms,
+    block_terms_into, int8_dot_in_form, int8_dot_in_order,
 };
 mod weight_blocks;
-pub use weight_blocks::{decode, f16_at, WBlock};
+pub use weight_blocks::{WBlock, decode, f16_at};
 
 /// The reduction order of a kernel, which sets the floor its RMS is held to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

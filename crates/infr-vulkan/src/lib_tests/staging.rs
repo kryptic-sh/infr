@@ -155,8 +155,8 @@ fn a_recorder_in_a_load_scope_waits_for_staged_uploads() {
 /// `system` pin it whatever the device says.
 #[test]
 fn the_staging_ring_setting_resolves_to_a_placement() {
-    use tuning::StagingRing::{Auto, Bar, System};
     use RingPlacement::{Bar as InBar, System as InSystem};
+    use tuning::StagingRing::{Auto, Bar, System};
     // (setting, lowers_budget, has_system_type, placement)
     for (setting, doubled, has_type, want) in [
         (Auto, true, true, InSystem),

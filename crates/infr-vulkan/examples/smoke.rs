@@ -51,7 +51,9 @@ fn main() -> infr_core::Result<()> {
     let t_gpu = Instant::now();
     let c_gpu = backend.matmul_f32(&a, &b, m, k, n)?;
     let gpu_ms = t_gpu.elapsed().as_millis();
-    println!("GPU matmul {m}×{k}×{n} in {gpu_ms}ms (includes pipeline create + upload + dispatch + download)");
+    println!(
+        "GPU matmul {m}×{k}×{n} in {gpu_ms}ms (includes pipeline create + upload + dispatch + download)"
+    );
 
     // ── validate ──────────────────────────────────────────────────────────────
     assert_eq!(c_gpu.len(), m * n, "output length mismatch");

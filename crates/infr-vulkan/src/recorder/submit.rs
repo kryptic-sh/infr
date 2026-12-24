@@ -449,10 +449,10 @@ impl<'a> Recorder<'a> {
         }
         .limits
         .timestamp_period; // ns per tick
-                           // Accounted, aggregated and printed by the shared reporter (`infr_core::prof::OpProf`),
-                           // which is where the `gpu_add` fold into the process-wide exit table now happens too — the
-                           // same code path metal and the cpu backend report through, so the three tables are
-                           // column-for-column comparable.
+        // Accounted, aggregated and printed by the shared reporter (`infr_core::prof::OpProf`),
+        // which is where the `gpu_add` fold into the process-wide exit table now happens too — the
+        // same code path metal and the cpu backend report through, so the three tables are
+        // column-for-column comparable.
         let mut p = infr_core::prof::OpProf::new("vulkan", infr_core::prof::Unit::Device);
         for i in 0..n {
             let us = (ticks[i + 1].wrapping_sub(ticks[i]) as f64) * period as f64 / 1000.0;

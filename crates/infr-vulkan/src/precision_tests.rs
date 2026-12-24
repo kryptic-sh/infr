@@ -419,10 +419,11 @@ fn a_pending_mark_is_cleared_at_an_op_boundary() {
     log.end_op();
     let r = log.report();
     assert!(r.prefill.linear.is_empty(), "{}", r.prefill);
-    assert!(r
-        .prefill
-        .untagged
-        .contains(&(OpRole::Linear, "Linear", Some("gemv"))));
+    assert!(
+        r.prefill
+            .untagged
+            .contains(&(OpRole::Linear, "Linear", Some("gemv")))
+    );
 }
 
 /// The planted mis-tag: an int8 GEMM declared with the plain quantizer that reads codes the
@@ -824,10 +825,11 @@ fn check_int8_router_conflicts(ops: &RouterOps) {
         vec![(graph_id(g), 0, Part::Router)],
         "{r}"
     );
-    assert!(log
-        .tags()
-        .iter()
-        .any(|t| t.role == OpRole::Router && crate::precision_table::check_tag(t).is_err()));
+    assert!(
+        log.tags()
+            .iter()
+            .any(|t| t.role == OpRole::Router && crate::precision_table::check_tag(t).is_err())
+    );
 }
 
 /// `Weight::F32` is held to each part's own weight: over the F32 router it agrees, over
@@ -1708,9 +1710,11 @@ fn every_flash_kernel_blocks_keys_by_the_declared_tile() {
             "attn_flash_warp"
         ]
     );
-    assert!(std::fs::read_to_string(dir.join("attn_flash_softmax.glsl"))
-        .expect("the shared softmax")
-        .contains("FLASH_SOFTMAX_ROW"));
+    assert!(
+        std::fs::read_to_string(dir.join("attn_flash_softmax.glsl"))
+            .expect("the shared softmax")
+            .contains("FLASH_SOFTMAX_ROW")
+    );
     assert_eq!(
         declared_width("const uint BN = 64u; // keys", &["BN"]),
         Some(("BN".into(), 64))

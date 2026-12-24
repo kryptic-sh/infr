@@ -12,9 +12,9 @@
 //! precision").
 
 use super::{Dsv4LayerIn, Dsv4Rope, Dsv4Tier};
-use crate::seam::weights::{Dsv4CompressorW, Dsv4IndexerW};
-use crate::seam::DSV4_TIER_BUFS;
 use crate::Config;
+use crate::seam::DSV4_TIER_BUFS;
+use crate::seam::weights::{Dsv4CompressorW, Dsv4IndexerW};
 use infr_core::graph::{CompSegment, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 

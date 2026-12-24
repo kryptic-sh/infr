@@ -1,8 +1,8 @@
 //! Which devices run the model, and the grammar of the specs that name them.
 
-use super::partial::cfg_struct;
 #[cfg(doc)]
 use super::KvCfg;
+use super::partial::cfg_struct;
 use crate::SizeSpec;
 
 cfg_struct! {

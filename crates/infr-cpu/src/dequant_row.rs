@@ -11,8 +11,8 @@
 //! hand-written copies), and the dot keeps [`Dots::dot`]'s lane order.
 use crate::bytes_to_f32;
 use crate::kernels::{
-    dot_scalar, fma_twin, Dots, Q4K_BYTES, Q4K_D, Q4K_MIN, Q5K_BYTES, Q5K_D, Q5K_MIN, Q6K_D,
-    Q8_0_BYTES, Q8_0_D,
+    Dots, Q4K_BYTES, Q4K_D, Q4K_MIN, Q5K_BYTES, Q5K_D, Q5K_MIN, Q6K_D, Q8_0_BYTES, Q8_0_D,
+    dot_scalar, fma_twin,
 };
 use infr_core::tensor::DType;
 use infr_gguf::dequant::{expand_factored, factor_block, has_factored_form, k4, rdf16};

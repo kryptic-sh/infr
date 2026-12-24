@@ -21,8 +21,8 @@ mod tests {
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
     use super::super::test_hooks::{COPIES, FORCE_DIRECT, IN_GRAPH_COPIES};
-    use crate::seam::PrefillHead;
     use crate::SeamModel;
+    use crate::seam::PrefillHead;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct CopyCounts {

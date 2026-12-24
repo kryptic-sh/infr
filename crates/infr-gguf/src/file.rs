@@ -1,13 +1,12 @@
 //! One model file on its own: the mapping, and the parser of one GGUF file.
 
 use crate::{
-    dequant,
+    Error, Gguf, Result, ShardParts, dequant,
     layout::{
         block_layout, check_tensor_layout, checked_numel, checked_tensor_nbytes, ggml_type_to_dtype,
     },
     mapping::open_weights,
-    reader::{gguf_type_name, Reader, RESERVE_MAX_ENTRIES},
-    Error, Gguf, Result, ShardParts,
+    reader::{RESERVE_MAX_ENTRIES, Reader, gguf_type_name},
 };
 use infr_core::{
     blockio::FileStamp,

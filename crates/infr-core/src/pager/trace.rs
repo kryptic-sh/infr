@@ -66,7 +66,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 mod read;
-pub use read::{parse, replay, Divergence, ParseError, Parsed, ReplayError};
+pub use read::{Divergence, ParseError, Parsed, ReplayError, parse, replay};
 
 /// The first line of every trace file.
 pub const MAGIC: &str = "# infr pager trace v1";
@@ -385,8 +385,11 @@ impl Recorder {
     }
 
     fn spill(&mut self) {
-        if self.failed.is_none() && !self.buf.is_empty() && let Err(e) = self.file.write(&self.buf) {
-                self.failed = Some(e);
+        if self.failed.is_none()
+            && !self.buf.is_empty()
+            && let Err(e) = self.file.write(&self.buf)
+        {
+            self.failed = Some(e);
         }
         self.buf.clear();
     }

@@ -1,7 +1,7 @@
 //! Checking a report's inputs against the live code and its entries against the budgets.
 use super::{
-    budget, live_profile_inputs, prompts_digest, DataTypeProfile, OffsetPhase, OffsetReport,
-    CHECKED_IN_OFFSETS_TOML, SCHEMA_VERSION,
+    CHECKED_IN_OFFSETS_TOML, DataTypeProfile, OffsetPhase, OffsetReport, SCHEMA_VERSION, budget,
+    live_profile_inputs, prompts_digest,
 };
 use crate::tolerance::gate::{DEEP_DEPTH, DEEP_TAIL, N_DECODE};
 use crate::tolerance::table::{FIRST_ROWS, MIN_TOP1_SCORED};

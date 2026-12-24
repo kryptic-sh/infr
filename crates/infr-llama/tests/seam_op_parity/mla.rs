@@ -21,7 +21,7 @@ fn mla_parity() {
     // K cache: [kv_len, key_len] — kv_len rows of key_len=5 elements each (latent 3 + rope 2).
     // V = first kv_lora=3 columns of each K row (aliased).
     let k_cache = g.input(f32d(rows * key_len)); // kv_len = rows (simple case)
-                                                 // wk_b: [nh, kv_lora, qk_nope] = [2, 3, 2]
+    // wk_b: [nh, kv_lora, qk_nope] = [2, 3, 2]
     let wk_b = g.weight(f32d(nh * kv_lora * qk_nope));
     // wv_b: [nh, kv_lora, vhd] = [2, 3, 2]
     let wv_b = g.weight(f32d(nh * kv_lora * vhd));
@@ -70,7 +70,7 @@ fn mla_parity() {
     wk[qk_nope + 1] = 1.0; // h=0, latent 1 ← nope 1
     wk[s + qk_nope] = 1.0; // h=1, latent 1 ← nope 0
     wk[s + 2 * qk_nope + 1] = 1.0; // h=1, latent 2 ← nope 1
-                                   // wv_b[h][a_idx][o_idx]: identity for h=0, shifted for h=1.
+    // wv_b[h][a_idx][o_idx]: identity for h=0, shifted for h=1.
     let mut wv: Vec<f32> = vec![0f32; nh * kv_lora * vhd];
     for h in 0..nh {
         let off = h * kv_lora * vhd;

@@ -1,6 +1,6 @@
 //! The memory parameters: staging, pools and the shares of VRAM.
 
-use super::types::{uint, Axis, Kind, Param, Ty, Value};
+use super::types::{Axis, Kind, Param, Ty, Value, uint};
 use crate::tuning::StagingRing;
 
 pub(super) const PARAMS: &[Param] = &[

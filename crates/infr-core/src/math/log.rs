@@ -21,9 +21,9 @@
 //! (remainder below `2^-118` relative): relative error below `2^-100`. `ln x` is irrational for
 //! binary32 `x != 1` (Lindemann), so no input is an exact rounding boundary.
 
-use super::dd::{dd_to_f32, exp2i, horner, horner_dd, round_if_clear, two_prod, two_sum, Dd};
-use super::tables::{LN2_1, LN2_2, LN2_3, LOG1P_C, LOG_L, LOG_R};
 use super::NAN;
+use super::dd::{Dd, dd_to_f32, exp2i, horner, horner_dd, round_if_clear, two_prod, two_sum};
+use super::tables::{LN2_1, LN2_2, LN2_3, LOG_L, LOG_R, LOG1P_C};
 
 /// The fast paths' relative error allowance.
 pub(super) const LN_EPS: f64 = exp2i(-49);

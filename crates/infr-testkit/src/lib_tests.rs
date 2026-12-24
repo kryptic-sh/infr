@@ -1,6 +1,6 @@
 use super::*;
 use crate::linear::score;
-use infr_core::decode_spec::{block_layout, block_spec, WEIGHT_QUANTS};
+use infr_core::decode_spec::{WEIGHT_QUANTS, block_layout, block_spec};
 use infr_core::tensor::DType;
 
 /// The spec-driven builder must produce EXACTLY the byte count the spec claims, for every

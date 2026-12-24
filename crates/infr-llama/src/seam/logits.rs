@@ -15,7 +15,7 @@
 //! [`HostLogits::read_copied`]. Every other reader goes through [`HostLogits::read`], which
 //! performs the copy itself so a reader cannot skip the copy and read an earlier step's logits.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 
 /// A logits output the host may read: the buffer the LM head writes ([`Self::target`]) and the

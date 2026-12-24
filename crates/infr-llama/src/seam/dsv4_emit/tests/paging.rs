@@ -2,9 +2,9 @@
 //! (`paging.dram`): what a prompt of several chunks reads from the file in each prefill order.
 
 use super::super::dsv4_fixture::dsv4_dims;
-use super::session::{ids, session_model, Model};
-use crate::seam::HOST_LAYER_MAJOR_MIN_ROWS;
+use super::session::{Model, ids, session_model};
 use crate::EngineConfig;
+use crate::seam::HOST_LAYER_MAJOR_MIN_ROWS;
 use infr_cpu::op_tap::TappedOp;
 
 /// Blocks read from the file so far, over every pool of `store`.

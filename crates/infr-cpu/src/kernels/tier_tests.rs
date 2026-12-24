@@ -27,10 +27,10 @@
 #[cfg(test)]
 use super::*;
 use crate::quant::{quantize_q8, quantize_q8_32};
-use crate::simd::{with_tier, SimdTier};
+use crate::simd::{SimdTier, with_tier};
+use SimdTier::{Avx2, Avx512, Avx512Vnni as Vnni};
 use infr_core::decode_spec::block_spec;
 use infr_core::tensor::DType;
-use SimdTier::{Avx2, Avx512, Avx512Vnni as Vnni};
 
 /// A dispatcher's two compilations, `[uncapped, capped]` (`crate::simd`), indexed by `CAPPED`; a
 /// family with no SIMD tier has one function in both places.
@@ -710,7 +710,7 @@ const HI_SCALES: [&[(f32, f32)]; 2] = [
 /// maximum), on weights with finite scales and with infinite and NaN ones.
 #[test]
 fn the_fast_sparse_dot_gives_the_one_row_kernels_bits() {
-    use crate::synth::{spike_patterns, spiky_row, Q8_DTYPES};
+    use crate::synth::{Q8_DTYPES, spike_patterns, spiky_row};
     let host: Vec<SimdTier> = SimdTier::ALL
         .into_iter()
         .filter(|t| t.supported())
@@ -729,9 +729,10 @@ fn the_fast_sparse_dot_gives_the_one_row_kernels_bits() {
     assert!(parts().any(|p| p.codes().len() == 2));
     assert!(parts().any(|p| p.b == in_f / 256 - 1));
     assert!(parts().any(|p| p.codes().iter().any(|c| c.0 == 255)));
-    assert!(rows
-        .iter()
-        .any(|q| q.hi.windows(2).any(|w| w[0].b == w[1].b)));
+    assert!(
+        rows.iter()
+            .any(|q| q.hi.windows(2).any(|w| w[0].b == w[1].b))
+    );
     let mut checked = 0usize;
     for dt in Q8_DTYPES {
         for (k, scales) in HI_SCALES.iter().enumerate() {
@@ -1207,11 +1208,7 @@ fn bench_float_dots() {
             128,
             Box::new(|d| {
                 let (x, y) = (black_box(&a[..128]), black_box(&b[..128]));
-                if d {
-                    dots.dot(x, y)
-                } else {
-                    dot_scalar(x, y)
-                }
+                if d { dots.dot(x, y) } else { dot_scalar(x, y) }
             }),
         ),
         (
@@ -1424,17 +1421,19 @@ fn f16_store_matches_half_on_every_f32() {
     let next = AtomicUsize::new(0);
     std::thread::scope(|sc| {
         for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
-            sc.spawn(|| loop {
-                let k = next.fetch_add(1, Ordering::Relaxed) as u64;
-                if k * SPAN >= 1 << 32 {
-                    break;
+            sc.spawn(|| {
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed) as u64;
+                    if k * SPAN >= 1 << 32 {
+                        break;
+                    }
+                    let xs: Vec<f32> = (k * SPAN..(k + 1) * SPAN)
+                        .map(|b| f32::from_bits(b as u32))
+                        .collect();
+                    let (n, d) = f16_store_check(&xs);
+                    total.fetch_add(n, Ordering::Relaxed);
+                    nans.fetch_add(d, Ordering::Relaxed);
                 }
-                let xs: Vec<f32> = (k * SPAN..(k + 1) * SPAN)
-                    .map(|b| f32::from_bits(b as u32))
-                    .collect();
-                let (n, d) = f16_store_check(&xs);
-                total.fetch_add(n, Ordering::Relaxed);
-                nans.fetch_add(d, Ordering::Relaxed);
             });
         }
     });

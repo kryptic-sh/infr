@@ -1,6 +1,6 @@
 //! The prefill GEMM parameters.
 
-use super::types::{uint, Axis, Kind, Param, Ty, Value, U32, USIZE};
+use super::types::{Axis, Kind, Param, Ty, U32, USIZE, Value, uint};
 
 pub(super) const PARAMS: &[Param] = &[
     Param {
@@ -9,8 +9,7 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc:
-            "the non-coopmat tier's dense dp4a prefill GEMM (the native_gemm_mmq_* tile), and the \
+        doc: "the non-coopmat tier's dense dp4a prefill GEMM (the native_gemm_mmq_* tile), and the \
               coopmat tier's Q4_K matmul_mmq_q4k arm; off, a Linear the non-coopmat tier would \
               give that tile takes gemm.kq_fma where its plan covers the shape, else the fma \
               warptile or the scalar GEMV",

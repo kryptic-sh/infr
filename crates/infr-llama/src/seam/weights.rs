@@ -3,7 +3,7 @@ use infr_core::backend::Buffer;
 use infr_core::tensor::{DType, TensorId};
 
 pub(super) use super::recurrent_ckpt::{
-    delta_snapshot_len, invalidate_delta, restore_delta, snapshot_delta, MtpDeltaCkpt,
+    MtpDeltaCkpt, delta_snapshot_len, invalidate_delta, restore_delta, snapshot_delta,
 };
 pub(super) use super::session_state::alloc_dsv4_comp_bufs;
 pub use super::session_state::{SeamKv, SessionStable};

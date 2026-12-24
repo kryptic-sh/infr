@@ -309,20 +309,28 @@ fn rdna4_radv_takes_float_q4k_decode() {
     assert!(r.tuning.mmv_decode_int8(infr_core::DType::Q4K));
     let mut cfg = Config::default();
     cfg.kernels.vulkan.tuning.rows = false;
-    assert!(resolve_fixture(RDNA4, &cfg)
-        .tuning
-        .mmv_decode_int8(infr_core::DType::Q4K));
+    assert!(
+        resolve_fixture(RDNA4, &cfg)
+            .tuning
+            .mmv_decode_int8(infr_core::DType::Q4K)
+    );
     let back = env_cfg(&[("INFR_TUNE", "mmv_mw.decode_int8@q4_k=true")]);
-    assert!(resolve_fixture(RDNA4, &back)
-        .tuning
-        .mmv_decode_int8(infr_core::DType::Q4K));
+    assert!(
+        resolve_fixture(RDNA4, &back)
+            .tuning
+            .mmv_decode_int8(infr_core::DType::Q4K)
+    );
     let q8_off = env_cfg(&[("INFR_TUNE", "mmv_mw.decode_int8@q8_0=false")]);
-    assert!(!resolve_fixture("mx550-nvidia", &q8_off)
-        .tuning
-        .mmv_decode_int8(infr_core::DType::Q8_0));
-    assert!(!resolve_fixture("intel-rplu-igpu-anv", &q8_off)
-        .tuning
-        .mmv_decode_int8(infr_core::DType::Q8_0));
+    assert!(
+        !resolve_fixture("mx550-nvidia", &q8_off)
+            .tuning
+            .mmv_decode_int8(infr_core::DType::Q8_0)
+    );
+    assert!(
+        !resolve_fixture("intel-rplu-igpu-anv", &q8_off)
+            .tuning
+            .mmv_decode_int8(infr_core::DType::Q8_0)
+    );
 }
 
 /// A built-in row value that fails validation is dropped and the parameter falls through; a

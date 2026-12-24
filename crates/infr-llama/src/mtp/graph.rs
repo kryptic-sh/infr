@@ -68,8 +68,24 @@ impl HeadWeights {
             let (dt, n) = wspecs[i];
             g.weight(TensorDesc::new(vec![n], dt))
         });
-        let [attn_norm, q, k, v, q_norm, k_norm, o, ffn_norm, gate, up, down, eh_proj, enorm, hnorm, head_norm, lm_head] =
-            all;
+        let [
+            attn_norm,
+            q,
+            k,
+            v,
+            q_norm,
+            k_norm,
+            o,
+            ffn_norm,
+            gate,
+            up,
+            down,
+            eh_proj,
+            enorm,
+            hnorm,
+            head_norm,
+            lm_head,
+        ] = all;
         Self {
             all,
             attn_norm,

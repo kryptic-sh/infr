@@ -153,7 +153,7 @@ pub(crate) fn same_file(file: &File, path: &Path) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
 
     fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
@@ -236,7 +236,7 @@ fn lock(file: &File, blocking: Blocking) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
     };
     use windows::Win32::System::IO::OVERLAPPED;
 
@@ -332,13 +332,17 @@ mod tests {
         assert!(!path.exists(), "the probe must not create the file");
 
         let held = FileLock::acquire(&path).expect("create and lock");
-        assert!(FileLock::try_acquire_existing(&path)
-            .expect("contention is not an error")
-            .is_none());
+        assert!(
+            FileLock::try_acquire_existing(&path)
+                .expect("contention is not an error")
+                .is_none()
+        );
         drop(held);
-        assert!(FileLock::try_acquire_existing(&path)
-            .expect("free once released")
-            .is_some());
+        assert!(
+            FileLock::try_acquire_existing(&path)
+                .expect("free once released")
+                .is_some()
+        );
     }
 
     /// A lock knows which file it holds: its own path says yes, another file's says no, and so
@@ -359,7 +363,7 @@ mod tests {
     #[test]
     fn an_abandoned_wait_returns_interrupted() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{mpsc, Arc};
+        use std::sync::{Arc, mpsc};
         use std::time::Duration;
 
         let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");

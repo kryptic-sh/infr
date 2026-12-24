@@ -1,13 +1,13 @@
 //! The context fit before the load against the room and the commits after it.
 
-use super::super::{open_backend, DenseVulkanSession, SeamModel};
+use super::super::{DenseVulkanSession, SeamModel, open_backend};
 use super::harness::{
-    heap_deltas, in_use, limited_cfg, load, qwen35_08b, qwen3_06b, reader, retry_if_moved, slot,
-    Heaps, MIB,
+    Heaps, MIB, heap_deltas, in_use, limited_cfg, load, qwen3_06b, qwen35_08b, reader,
+    retry_if_moved, slot,
 };
-use crate::seam::{dense_act_reserve_at, kv_bytes_estimate_fmt, KvAlign, MIN_SESSION_CTX};
-use infr_core::backend::Backend;
+use crate::seam::{KvAlign, MIN_SESSION_CTX, dense_act_reserve_at, kv_bytes_estimate_fmt};
 use infr_core::DType;
+use infr_core::backend::Backend;
 
 /// How far the context a session opens with may exceed the one it runs with, priced as the KV
 /// cache and activation reserve the difference would have cost: what the device may lose to
@@ -333,9 +333,11 @@ fn the_load_bounds_fail_where_they_should() {
             .len(),
         1
     );
-    assert!(check(None, Some(COMMITTED), 0)
-        .failures("streamed", 0)
-        .is_empty());
+    assert!(
+        check(None, Some(COMMITTED), 0)
+            .failures("streamed", 0)
+            .is_empty()
+    );
 }
 
 /// `heap_deltas` counts the device-local heaps only (every heap on a unified-memory part): the
@@ -524,11 +526,7 @@ fn auto_ctx_before_the_load_is_the_ctx_after_it() {
             let ran = retry_if_moved(format!("{name} at {room} MiB"), || {
                 let (row, fails) = judge(room, auto_run(&path, room));
                 eprintln!("{name} at {room} MiB: {row}");
-                if fails.is_empty() {
-                    Ok(())
-                } else {
-                    Err(fails)
-                }
+                if fails.is_empty() { Ok(()) } else { Err(fails) }
             });
             failed.extend(ran.err().unwrap_or_default());
         }

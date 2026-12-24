@@ -2,7 +2,7 @@
 //! builder, and the canvas-denoise request and plan-cache types.
 use super::runner::DecodeHandles;
 use crate::Config;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Plan};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
@@ -410,7 +410,7 @@ pub enum DenoiseOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_sc_ping, EbPlan};
+    use super::{EbPlan, ensure_sc_ping};
     use infr_core::backend::Buffer;
 
     /// The pair follows the canvas: allocated on first use, kept while the size holds, and

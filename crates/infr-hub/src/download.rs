@@ -7,10 +7,10 @@
 //! belongs to [`crate::ranged`], and what an interrupted split leaves on disk to [`crate::parts`].
 
 use crate::blobs::{
-    finalize_hex, hash_file, partial_name, present_blob, ranged_partial_name, sized_blob,
-    verify_sha, LfsOid,
+    LfsOid, finalize_hex, hash_file, partial_name, present_blob, ranged_partial_name, sized_blob,
+    verify_sha,
 };
-use crate::http::{describe, download_client_for, token, Claim};
+use crate::http::{Claim, describe, download_client_for, token};
 use crate::parts;
 use crate::probe::{self, parse_content_range, parse_unsatisfied_range, validator_of};
 use crate::ranged::{self, RangedError};
@@ -421,17 +421,19 @@ fn fetch_stream(
     // A 206 is only a continuation if it describes the bytes that were asked for. Appending any
     // other span is a splice, and a non-LFS file has no sha256 gate to catch it.
     if resuming && let Err(why) = check_resume(&resp, have) {
-            return restart_stream(obj, temps, max_bytes, progress, &why);
+        return restart_stream(obj, temps, max_bytes, progress, &why);
     }
     let remaining = resp.content_length();
     let total = remaining.map(|r| if resuming { have + r } else { r });
 
     // Cheap pre-flight: refuse an announced size over the cap before opening the temp file at all.
     // Advisory only — the loop below is the enforcement (see the fn docs).
-    if let (Some(cap), Some(t)) = (max_bytes, total) && over_cap(t, max_bytes) {
-            return Err(Error::Other(format!(
-                "{label}: advertised size {t} bytes exceeds the {cap}-byte cap"
-            )));
+    if let (Some(cap), Some(t)) = (max_bytes, total)
+        && over_cap(t, max_bytes)
+    {
+        return Err(Error::Other(format!(
+            "{label}: advertised size {t} bytes exceeds the {cap}-byte cap"
+        )));
     }
 
     // Persist the validator for a FUTURE resume — before streaming, so an interrupt mid-body still

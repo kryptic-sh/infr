@@ -14,7 +14,7 @@ use minijinja::value::{Kwargs, ValueKind};
 use minijinja::{Error, ErrorKind, Value};
 
 use crate::pystr::py_str;
-use crate::template::{check_bound, FORMAT_PRECISION_MAX};
+use crate::template::{FORMAT_PRECISION_MAX, check_bound};
 
 /// Which argument a field reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,11 +55,16 @@ pub fn str_format_args(fmt: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
         if *used != FieldUse::Spec {
             continue;
         }
-        if let Some(value) = lookup(args, arg)? && matches!( value.kind(), ValueKind::None | ValueKind::Seq | ValueKind::Map ) {
-                return Err(Error::new(
-                    ErrorKind::InvalidOperation,
-                    format!("str.format: a {} has no format spec", value.kind()),
-                ));
+        if let Some(value) = lookup(args, arg)?
+            && matches!(
+                value.kind(),
+                ValueKind::None | ValueKind::Seq | ValueKind::Map
+            )
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidOperation,
+                format!("str.format: a {} has no format spec", value.kind()),
+            ));
         }
     }
     convert(args, |arg| {

@@ -2,7 +2,7 @@
 //! decode recording is driven, which every teacher-forced run is blind to because it executes
 //! each recording once, and what the check's token rule sees of a bug in the model.
 
-use super::{open_clean, open_planted, run_case, Bug, QWEN3};
+use super::{Bug, QWEN3, open_clean, open_planted, run_case};
 use crate::forced;
 use infr_llama::seam::ForcedOn;
 use infr_llama::tolerance::PathClass::{self, Float, Int8};

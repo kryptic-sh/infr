@@ -114,12 +114,14 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
                 for &name in linear_math {
                     match parse_canonical_math(name) {
                         Some((rank, m)) => {
-                            if let Some(prev) = prev_rank && rank <= prev {
-                                    errors.push(format!(
-                                        "{}: MixedPhase linear_math {:?} is not strictly sorted \
+                            if let Some(prev) = prev_rank
+                                && rank <= prev
+                            {
+                                errors.push(format!(
+                                    "{}: MixedPhase linear_math {:?} is not strictly sorted \
                                          in canonical Math coarseness order",
-                                        d.id, linear_math
-                                    ));
+                                    d.id, linear_math
+                                ));
                             }
                             prev_rank = Some(rank);
                             classes.insert(m.class());

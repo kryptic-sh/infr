@@ -1,11 +1,11 @@
 //! What a backend records: one tag per distinct kind of dispatch, and the dispatches it could not
 //! place or found inconsistent with their inputs.
 
-#[cfg(doc)]
-use super::{graph_id, PhaseMath, Weight};
 use super::{Math, OpRole, Part, Phase, Precision, Rounds};
-use crate::emulate::order::ReduceOrder;
+#[cfg(doc)]
+use super::{PhaseMath, Weight, graph_id};
 use crate::DType;
+use crate::emulate::order::ReduceOrder;
 
 /// One distinct kind of dispatch a backend recorded: the phase and op it ran in, what it
 /// computed in and the kernel that ran.

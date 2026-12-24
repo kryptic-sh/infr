@@ -851,16 +851,18 @@ fn kv_fit_is_none_without_a_per_token_cache() {
         n_ctx_train: 32768,
         ..Default::default() // n_kv == head_dim == 0
     };
-    assert!(super::kv_fit_ctx_for(
-        &cfg,
-        &EngineConfig::default(),
-        1 << 30,
-        &xtx(XTX_FREE),
-        super::KvAlign::NONE,
-        DType::F16,
-        DType::F16,
-    )
-    .is_none());
+    assert!(
+        super::kv_fit_ctx_for(
+            &cfg,
+            &EngineConfig::default(),
+            1 << 30,
+            &xtx(XTX_FREE),
+            super::KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        )
+        .is_none()
+    );
 }
 
 /// The KV refuse rung fires only when the buffers the guard checks provably cannot land: past

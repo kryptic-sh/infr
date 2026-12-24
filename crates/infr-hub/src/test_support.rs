@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::store::{check_repo_id, Store};
+use crate::store::{Store, check_repo_id};
 
 /// [`Store::snapshot_file`] in the discovered store, for a test that skips when its model is not
 /// downloaded.

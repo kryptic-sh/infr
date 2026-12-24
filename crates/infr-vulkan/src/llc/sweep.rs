@@ -396,11 +396,7 @@ pub(super) mod tests {
         for size in [1.0, 8.0, 32.0, 96.0, 128.0] {
             let pts = curve(
                 |b| {
-                    if b <= size * MIB {
-                        2000.0
-                    } else {
-                        500.0
-                    }
+                    if b <= size * MIB { 2000.0 } else { 500.0 }
                 },
                 0.0,
             );

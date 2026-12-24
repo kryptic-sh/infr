@@ -75,7 +75,7 @@ pub fn parse_size(s: &str) -> Option<SizeSpec> {
 
 #[cfg(test)]
 mod parse_size_tests {
-    use super::{parse_size, SizeSpec};
+    use super::{SizeSpec, parse_size};
 
     #[test]
     fn parse_size_grammar() {

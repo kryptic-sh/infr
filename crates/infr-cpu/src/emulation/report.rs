@@ -1,6 +1,6 @@
 //! Building the table from a GPU run's precision report.
 
-use super::{int8_arm, AttnEmu, Emulation, EntryKey, LinearEmu, Refusal};
+use super::{AttnEmu, Emulation, EntryKey, LinearEmu, Refusal, int8_arm};
 use infr_core::precision::{OpEntry, OpRole, Phase, PrecisionReport, Round, Rounds};
 use std::collections::HashSet;
 
@@ -106,7 +106,7 @@ impl Emulation {
                     (Some(_), Some(_)) => {
                         return Err(unsupported(
                             "the KV store rounds its source two ways".into(),
-                        ))
+                        ));
                     }
                 }
             }

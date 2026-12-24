@@ -260,7 +260,7 @@ impl Recorder<'_> {
 #[cfg(test)]
 mod expert_gemv_len_tests {
     use super::{
-        check_binding_lens, expert_gemv_needs, expert_lut_need, expert_mmv_needs, ExpertSlots,
+        ExpertSlots, check_binding_lens, expert_gemv_needs, expert_lut_need, expert_mmv_needs,
     };
 
     /// Exact lengths pass, and each binding one byte short is refused by name.

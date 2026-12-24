@@ -40,11 +40,7 @@ pub fn next_submit_cap(cur: usize, busy_ns: u64, dispatches: usize, disabled: bo
     if want == 0 {
         return cur; // measurement says "no split needed"; never loosen an existing cap on it
     }
-    if cur == 0 {
-        want
-    } else {
-        cur.min(want)
-    }
+    if cur == 0 { want } else { cur.min(want) }
 }
 
 /// One backend's counts of the segments its forwards closed and submitted before their recording

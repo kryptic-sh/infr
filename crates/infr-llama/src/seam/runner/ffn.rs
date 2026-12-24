@@ -1,9 +1,9 @@
 //! A layer's FFN emit (`FfnW`): the dense gate/up/down, the routed expert bank with its shared
 //! expert, and DiffusionGemma's dense-plus-experts block.
-use super::attention::Lin;
 use super::MixerCtx;
+use super::attention::Lin;
 use crate::hadamard::Site;
-use crate::seam::routing::{emit_route, RouteAsk, RouteHandles};
+use crate::seam::routing::{RouteAsk, RouteHandles, emit_route};
 use crate::seam::weights::{FfnW, LayerW, MoeSharedW};
 use infr_core::graph::{Activation, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};

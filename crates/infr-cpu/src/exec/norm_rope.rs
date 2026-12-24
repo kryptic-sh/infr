@@ -393,11 +393,11 @@ impl CpuBackend {
         let pos = &vals[positions.0 as usize];
         let ff = freq_factors.map(|f| &vals[f.0 as usize]);
         let mut out = rc.copy_of(xs); // dims beyond rope_dim pass through unchanged
-                                      // Pair p's two elements: INTERLEAVED (2p, 2p+1) for llama.cpp's ROPE_TYPE_NORM
-                                      // (the llama family, DeepSeek's q_pe/k_pe), SPLIT-HALF (p, p + rope_dim/2) for
-                                      // NEOX (deepseek32's lightning indexer). Angles and pass-through tail are the
-                                      // same either way — see `Op::Rope::neox`, and QkNormRope for the same pairing
-                                      // applied unconditionally.
+        // Pair p's two elements: INTERLEAVED (2p, 2p+1) for llama.cpp's ROPE_TYPE_NORM
+        // (the llama family, DeepSeek's q_pe/k_pe), SPLIT-HALF (p, p + rope_dim/2) for
+        // NEOX (deepseek32's lightning indexer). Angles and pass-through tail are the
+        // same either way — see `Op::Rope::neox`, and QkNormRope for the same pairing
+        // applied unconditionally.
         let hf = rd / 2;
         // `ggml_rope_ext_back` is this rotation with `sin` negated and `cos`
         // untouched (`sin_sign` in ggml_compute_forward_rope_flt) — the transpose,

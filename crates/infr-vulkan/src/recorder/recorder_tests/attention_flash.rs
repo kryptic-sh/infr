@@ -2119,11 +2119,7 @@ fn attention_prefill_flash_masked_nonfinite_v() {
         // Rows a masked key must span to be zeroed: a subgroup's 16, or the whole tile for
         // the `-DSTAGE` builds, whose staged block every subgroup shares.
         let group = if kernel.contains("_stage") || kernel.contains("_deq_") {
-            if kernel.contains("_bm32") {
-                32
-            } else {
-                64
-            }
+            if kernel.contains("_bm32") { 32 } else { 64 }
         } else {
             16
         };

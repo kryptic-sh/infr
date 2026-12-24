@@ -14,7 +14,7 @@
 //! the arithmetic below is the one both use.
 
 use crate::{meta_f64, meta_u64, meta_value_kind};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 

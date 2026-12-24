@@ -85,7 +85,7 @@ pub fn expect_crashes() {
     #[cfg(windows)]
     {
         use windows::Win32::System::Diagnostics::Debug::{
-            SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
+            SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
         };
         // SAFETY: sets flags of this process; no pointers.
         unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
@@ -292,17 +292,19 @@ mod watch {
             let watched = Arc::clone(&work);
             std::thread::Builder::new()
                 .name("memory-cap".into())
-                .spawn(move || loop {
-                    let idle = watched.under_way();
-                    let under_way = watched
-                        .begun
-                        .wait_while(idle, |under_way| !*under_way)
-                        .expect("nothing panics while this lock is held");
-                    drop(under_way);
-                    if !memory_used().is_ok_and(|used| used <= max_bytes) {
-                        std::process::abort();
+                .spawn(move || {
+                    loop {
+                        let idle = watched.under_way();
+                        let under_way = watched
+                            .begun
+                            .wait_while(idle, |under_way| !*under_way)
+                            .expect("nothing panics while this lock is held");
+                        drop(under_way);
+                        if !memory_used().is_ok_and(|used| used <= max_bytes) {
+                            std::process::abort();
+                        }
+                        std::thread::sleep(CHECK_INTERVAL);
                     }
-                    std::thread::sleep(CHECK_INTERVAL);
                 })?;
             Ok(Self(work))
         }
@@ -328,9 +330,9 @@ mod watch {
 fn cap_memory_os(max_bytes: u64) -> io::Result<MemoryCap> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
 

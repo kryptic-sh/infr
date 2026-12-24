@@ -6,7 +6,7 @@ use super::dimensions::{
 use super::ernie::ernie4_5_moe_expert_ff;
 use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
 use crate::{md_arr, meta_f64, meta_u64};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
 
 /// Routed-expert (MoE) shape: expert count, top-k, per-expert FFN width, routed-weight scale, and

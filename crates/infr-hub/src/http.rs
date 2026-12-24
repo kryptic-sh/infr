@@ -23,8 +23,8 @@
 
 use infr_core::error::{Error, Result};
 use reqwest::blocking::Client;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{sync::OnceLock, time::Duration};
 
 /// TCP+TLS handshake budget. Generous enough for a slow link, short enough to fail rather than hang.

@@ -1,18 +1,18 @@
 //! One layer of the stack: its input norm and mixer, the residual and FFN around it, and
 //! gemma4-E2B's per-layer input.
-use super::attention::{emit_attention, AttnLayer, AttnScratch, Lin};
+use super::MixerCtx;
+use super::attention::{AttnLayer, AttnScratch, Lin, emit_attention};
 use super::deltanet::emit_deltanet;
 use super::dsv4::emit_dsv4;
-use super::ffn::{emit_ffn, FfnCtx};
-use super::mla::{emit_mla, MlaScratch};
+use super::ffn::{FfnCtx, emit_ffn};
+use super::mla::{MlaScratch, emit_mla};
 use super::scratch::{HcScratch, Scratch};
 use super::shortconv::emit_shortconv;
-use super::MixerCtx;
+use crate::Config;
 use crate::hadamard::{HadamardOps, Site};
 use crate::seam::dsv4_emit::Dsv4Tiers;
 use crate::seam::routing::{RouteAsk, RouteHandles};
 use crate::seam::weights::{HcTriple, LayerW, MixerW};
-use crate::Config;
 use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::TensorId;
 
@@ -639,7 +639,7 @@ fn emit_mixer(
         };
         emit_attention(g, cx, &scratch, layer, lw, aw, lin);
     } // else (MixerW::Attn) — matches the `if let MixerW::DeltaNet` above
-      // gemma sandwich: post-attention norm on the sublayer output BEFORE the residual add.
+    // gemma sandwich: post-attention norm on the sublayer output BEFORE the residual add.
     if let Some(pa) = lw.post_attn {
         g.push(Op::RmsNorm {
             x: sub,

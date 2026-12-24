@@ -65,16 +65,16 @@
 //! altered as the fault would alter what the GEMM reads, and score the output against the
 //! unaltered reference; neither edits a shader.
 
-use super::moe::{conforming_floors, forms_note, order_figures, Floors, FUSED, WRITTEN};
-use super::{check_dispatch, run_linear, Lcg, LinearRun, Run, LONG_K, N, X_DECADES};
+use super::moe::{FUSED, Floors, WRITTEN, conforming_floors, forms_note, order_figures};
+use super::{LONG_K, Lcg, LinearRun, N, Run, X_DECADES, check_dispatch, run_linear};
 use crate::precision::Q8_PLAIN;
-use crate::precision_table::{row_of, TABLE};
+use crate::precision_table::{TABLE, row_of};
 use half::f16;
 use infr_core::emulate::order::{
-    block_terms, decode, f16_at, int8_dot_in_form, int8_dot_in_order, BlockTerm, Form, HalfFused,
-    Int8Order, Lanes, Term, WBlock,
+    BlockTerm, Form, HalfFused, Int8Order, Lanes, Term, WBlock, block_terms, decode, f16_at,
+    int8_dot_in_form, int8_dot_in_order,
 };
-use infr_core::emulate::{self, Quantized, BLOCK};
+use infr_core::emulate::{self, BLOCK, Quantized};
 use infr_core::precision::{Act, Int8Block, Int8Variant, MinSum, Precision, ScaleType, Weight};
 use infr_core::tensor::DType;
 use infr_testkit::bound::{self, Score};
@@ -99,9 +99,9 @@ mod reference;
 mod weight;
 
 use cases::{
-    cases_of, unreachable_reason, Int8Case, DP4A_TUNE, I8CM_TUNE, MMQ_TUNE, MMV_O4_MAX_IN_F,
+    DP4A_TUNE, I8CM_TUNE, Int8Case, MMQ_TUNE, MMV_O4_MAX_IN_F, cases_of, unreachable_reason,
 };
-pub(super) use cases::{mmv_stem, MMV_N, MMV_TUNE};
+pub(super) use cases::{MMV_N, MMV_TUNE, mmv_stem};
 pub(super) use exact::measure_int8_orders;
 use exact::{encode_exact, exact_int8_inputs, int8_order_classes, written_form_differs};
 pub(super) use forms::{candidates, int8_order_of};

@@ -1,5 +1,5 @@
 //! The token ids that end a generation.
-use crate::{md_u32, md_u64_arr, Config};
+use crate::{Config, md_u32, md_u64_arr};
 use anyhow::Result;
 use tokenizers::Tokenizer;
 

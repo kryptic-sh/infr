@@ -155,9 +155,11 @@ fn allowed_precisions_need_a_unit_and_no_repeats() {
     table[1].narrow = &[Store::F16, Store::F16];
     let problems = check(&table, &stems);
     assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(problems
-        .iter()
-        .any(|p| p.contains("precision") && p.contains("twice")));
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("precision") && p.contains("twice"))
+    );
     assert!(problems.iter().any(|p| p.contains("store F16 twice")));
 }
 
@@ -230,7 +232,7 @@ fn a_declared_order_the_row_does_not_state_fails_the_check() {
 /// a stem the recorder cannot pick.
 #[test]
 fn the_recorders_int8_gemv_orders_are_the_tables() {
-    use crate::recorder::{mmv_mrow_order, mmv_mrow_variant, MmvO4};
+    use crate::recorder::{MmvO4, mmv_mrow_order, mmv_mrow_variant};
     use infr_core::DType;
 
     let mut vk = infr_core::config::VulkanCfg::default();

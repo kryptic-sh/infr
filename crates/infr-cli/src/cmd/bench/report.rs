@@ -44,7 +44,12 @@ pub(super) fn print_bench_avg_mtp(
     // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
     println!(
         "{label}{d}: {avg:.1} t/s | mtp{}: {:.1} t/s ({ratio:.2}x, alpha={:.2}, draft {:.0}% verify {:.0}% catchup {:.0}%, workload {SENTENCE_WORKLOAD})  ({reps} reps{}){}{}",
-        m.n_gen, m.ts, m.alpha, m.draft_pct, m.verify_pct, m.catchup_pct,
+        m.n_gen,
+        m.ts,
+        m.alpha,
+        m.draft_pct,
+        m.verify_pct,
+        m.catchup_pct,
         spread_note(samples, avg),
         placement_note(placement),
         workload_note(workload),

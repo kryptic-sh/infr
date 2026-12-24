@@ -17,8 +17,8 @@ fn host_sample(logits: &[f32], k: usize, temp: f32, top_p: f32, u: f32) -> u32 {
 fn sample_topk_matches_host() {
     let be = VulkanBackend::new().unwrap();
     let n = 151_936usize; // qwen3 vocab
-                          // Deterministic pseudo-random logits (distinct values — exact ties would legitimately
-                          // diverge in sort order between the two implementations).
+    // Deterministic pseudo-random logits (distinct values — exact ties would legitimately
+    // diverge in sort order between the two implementations).
     let mut rng = rngr::XorShift64::new(0x2545F4914F6CDD1D);
     let logits: Vec<f32> = (0..n).map(|_| rng.next_f32() * 20.0 - 10.0).collect();
     let lb = be.alloc(n * 4, BufferUsage::Activations).unwrap();

@@ -5,7 +5,7 @@
 //! One [`Shape`] makes both, so a pipeline's pinned width and the width its shader was
 //! specialized to come from one value and cannot disagree.
 
-use crate::ops::{subgroup_pin, SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH};
+use crate::ops::{SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH, subgroup_pin};
 
 /// `constant_id` of `params.glsl`'s `P_SG`: the subgroup width, which is the workgroup's x size.
 pub const SG_SPEC_ID: u32 = 1010;

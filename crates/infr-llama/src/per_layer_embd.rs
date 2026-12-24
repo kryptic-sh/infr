@@ -1,6 +1,6 @@
 //! The gemma4 E2B per-layer-embedding table: what a load reads of it from the GGUF.
 use crate::Config;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 

@@ -1,10 +1,10 @@
 //! Which runs the gate holds a model to, read off its rows: per table, per depth and per rope,
 //! and whether a file or a session is the one a run asks for.
 
-use crate::tolerance::table::{lookup_in, DEEP_TABLE};
-use crate::tolerance::{lookup, Entry, PathClass};
 use crate::SeamModel;
-use anyhow::{anyhow, Result};
+use crate::tolerance::table::{DEEP_TABLE, lookup_in};
+use crate::tolerance::{Entry, PathClass, lookup};
+use anyhow::{Result, anyhow};
 
 /// The entry of `rows` (a case's table, [`Case::rows`]) for `table` and `class`, or the error a
 /// caller-supplied pair with no row gets.

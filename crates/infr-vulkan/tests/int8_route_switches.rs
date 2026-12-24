@@ -10,10 +10,10 @@
 //!
 //! Run: `cargo test -p infr-vulkan --test int8_route_switches -- --ignored --nocapture`
 
+use infr_core::DType;
 use infr_core::backend::Backend;
 use infr_core::graph::{Activation, Graph, MoeGating, Op};
 use infr_core::tensor::TensorDesc;
-use infr_core::DType;
 use infr_vulkan::VulkanBackend;
 
 /// A fresh backend on the environment's device, with the non-coopmat prefill tier forced (so the

@@ -21,7 +21,7 @@
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Plan};
 use infr_core::config::{Config, CpuCfg, KernelCfg};
-use infr_core::decode_spec::{block_spec, WEIGHT_QUANTS};
+use infr_core::decode_spec::{WEIGHT_QUANTS, block_spec};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_cpu::CpuBackend;

@@ -35,9 +35,11 @@ fn q6k_pack_gemm_bit_identical_to_batch() {
         }
         let (in_f, out_f, m) = (512usize, 16usize, 2 * MAX_TILE_TOKENS + 1);
         // Several full token tiles of every width and a remainder, so both passes run.
-        assert!(PackedTile::ALL
-            .iter()
-            .all(|t| m > 2 * t.tokens() && m % t.tokens() != 0));
+        assert!(
+            PackedTile::ALL
+                .iter()
+                .all(|t| m > 2 * t.tokens() && m % t.tokens() != 0)
+        );
         let nb256 = in_f / 256;
         let mut w = det_bytes(out_f * nb256 * 210, 90);
         for o in 0..out_f {

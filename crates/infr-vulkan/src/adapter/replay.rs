@@ -58,8 +58,14 @@ pub(super) fn current_replay<'a>(
         }
         return Ok(None);
     }
-    if be_.take_dense_epoch_move() && let Some(sess) = be_ .dense_pager() .lock() .expect("dense pager poisoned") .as_mut() {
-            sess.force_epoch_move();
+    if be_.take_dense_epoch_move()
+        && let Some(sess) = be_
+            .dense_pager()
+            .lock()
+            .expect("dense pager poisoned")
+            .as_mut()
+    {
+        sess.force_epoch_move();
     }
     for _ in 0..REPLAY_PREPARE_ATTEMPTS {
         let placements = be_.dense_pager().lock().expect("dense pager poisoned");

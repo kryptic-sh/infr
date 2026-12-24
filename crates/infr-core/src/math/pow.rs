@@ -25,10 +25,10 @@
 //! exact cases from mpmath, and RoPE's `theta^(-2p/d)` for the bases models use) and a
 //! dense-grid hash. docs/internals/math.md records the gap.
 
+use super::NAN;
 use super::dd::{dd_to_f32, exp2i, next_down, next_up, round_if_clear};
 use super::exp::{exp_dd_fast, exp_from_parts, exp_parts_dd};
 use super::log::{abs, ln_dd, ln_pow_fast};
-use super::NAN;
 
 /// The fast path's relative error allowance.
 const POW_EPS: f64 = exp2i(-50);
@@ -80,11 +80,7 @@ pub fn powf(x: f32, y: f32) -> f32 {
     }
     let ax = if x_neg { -x } else { x };
     let v = pow_pos(ax, y);
-    if x_neg && y_odd {
-        -v
-    } else {
-        v
-    }
+    if x_neg && y_odd { -v } else { v }
 }
 
 /// `ax^y` for finite positive `ax != 1` and finite nonzero `y`.

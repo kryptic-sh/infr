@@ -13,7 +13,7 @@ use infr_core::precision::{MinSum, Round};
 use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
 use infr_cpu::linear_tap::{self, ActSim};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
-use infr_llama::tolerance::{self, score_row, PathClass, RowScore};
+use infr_llama::tolerance::{self, PathClass, RowScore, score_row};
 use infr_llama::{EngineConfig, SeamModel};
 use std::path::PathBuf;
 
@@ -394,11 +394,7 @@ fn row_stats(x: &[f32]) -> RowStats {
         .map(|b| {
             let amax = b.iter().fold(0f32, |m, v| m.max(v.abs()));
             let rms = (b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).sqrt();
-            if rms > 0.0 {
-                amax / rms
-            } else {
-                0.0
-            }
+            if rms > 0.0 { amax / rms } else { 0.0 }
         })
         .fold(0f32, f32::max);
     let qs = |v: f32, i: usize| {
@@ -406,11 +402,7 @@ fn row_stats(x: &[f32]) -> RowStats {
             .iter()
             .fold(0f32, |m, w| m.max(w.abs()))
             / 127.0;
-        if d > 0.0 {
-            (v / d).round().abs()
-        } else {
-            0.0
-        }
+        if d > 0.0 { (v / d).round().abs() } else { 0.0 }
     };
     let n = x.len() as f32;
     let zero = x
@@ -502,7 +494,20 @@ fn localise_the_position_0_error() {
     println!("{key}: {} tokens, rows {rows:?}", toks.len());
     println!(
         "{:>3} {:>5} {:>11} {:>6} | row: {:>8} {:>8} {:>8} {:>8} {:>6} {:>5} {:>5} {:>6} {:>6} {:>4} outliers",
-        "#", "op", "shape", "dtype", "local", "kern", "q32", "drift", "crest", "zero", "±1", "snr256", "snr32", "n"
+        "#",
+        "op",
+        "shape",
+        "dtype",
+        "local",
+        "kern",
+        "q32",
+        "drift",
+        "crest",
+        "zero",
+        "±1",
+        "snr256",
+        "snr32",
+        "n"
     );
     for (k, (p, r)) in prod_ops.iter().zip(&ref_ops).enumerate() {
         for (pr, rr) in p.rows.iter().zip(&r.rows) {

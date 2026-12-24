@@ -20,7 +20,7 @@ pub enum ShaderClass {
     C5b,
 }
 
-use ShaderClass::{C5a, C5b, C1, C2, C3, C4};
+use ShaderClass::{C1, C2, C3, C4, C5a, C5b};
 
 /// `(source file stem, class)`, sorted by name.
 pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[

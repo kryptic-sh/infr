@@ -469,11 +469,7 @@ fn mtp_head_trunk_acceptance_rate() {
                 row.iter()
                     .enumerate()
                     .fold((0usize, f32::NEG_INFINITY), |(bi, bv), (i, &v)| {
-                        if v > bv {
-                            (i, v)
-                        } else {
-                            (bi, bv)
-                        }
+                        if v > bv { (i, v) } else { (bi, bv) }
                     });
             let ok = argmax as u32 == draft_id;
             println!(

@@ -47,7 +47,7 @@ const fn f(
 }
 
 use OffsetPhase::{Decode, First, Prefill};
-use ShadowClass::{Bf16Operand, F16Operand, Fp8, Int8, Kv8, F32};
+use ShadowClass::{Bf16Operand, F16Operand, F32, Fp8, Int8, Kv8};
 
 /// Per-`(ShadowClass, OffsetPhase)` noise floors and fixed near-tie thresholds.
 ///

@@ -7,8 +7,8 @@
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use infr_llama::tolerance::gate;
 pub use infr_llama::tolerance::gate::{
-    argmax, try_score, vulkan_float, vulkan_float_nocoopmat, GpuConfig, Reference, Scored,
-    GPU_CONFIGS, N_DECODE, SMALL_UBATCH,
+    GPU_CONFIGS, GpuConfig, N_DECODE, Reference, SMALL_UBATCH, Scored, argmax, try_score,
+    vulkan_float, vulkan_float_nocoopmat,
 };
 use infr_llama::tolerance::oracle::{Mode, Pick, Query, RefCache, Seconds};
 use infr_llama::tolerance::{PathClass, RunScore};
@@ -31,7 +31,7 @@ mod placement_room;
 mod routed;
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
-pub use routed::{route_line, self_check_on_a_synthetic_moe, synthetic_moe, SYNTHETIC_MOE};
+pub use routed::{SYNTHETIC_MOE, route_line, self_check_on_a_synthetic_moe, synthetic_moe};
 
 /// [`SYNTHETIC_MOE`] with one expert bank of its second layer in `I2S`, which the load rewrites.
 /// It has no tolerance row: it is for comparing two runs of one backend.
@@ -53,8 +53,8 @@ pub fn synthetic_moe_mixed() -> SyntheticModel {
 /// the check inside [`gate::check`]).
 #[cfg(feature = "mutations")]
 pub mod greedy {
-    use infr_llama::tolerance::greedy as check;
     use infr_llama::tolerance::PathClass;
+    use infr_llama::tolerance::greedy as check;
 
     /// The library's greedy check ([`check::greedy`]) on a test case: its report lines printed,
     /// its failures returned, a run that could not be made a panic.
@@ -1017,29 +1017,31 @@ pub fn watchdog(what: &str, limit: std::time::Duration) -> Watchdog {
     let what = what.to_string();
     let armed = std::time::Instant::now();
     let baseline = reference_compute_time();
-    std::thread::spawn(move || loop {
-        let credit = reference_compute_time().saturating_sub(baseline);
-        let remaining = (limit + credit).saturating_sub(armed.elapsed());
-        if remaining.is_zero() {
-            // Straight to the process's stderr: this thread inherits libtest's output capture,
-            // which `eprintln!` would write into and `exit` would then discard.
-            use std::io::Write;
-            let msg = format!(
-                "FAIL: {what} still running after {} s ({} s of CPU reference compute excused): \
+    std::thread::spawn(move || {
+        loop {
+            let credit = reference_compute_time().saturating_sub(baseline);
+            let remaining = (limit + credit).saturating_sub(armed.elapsed());
+            if remaining.is_zero() {
+                // Straight to the process's stderr: this thread inherits libtest's output capture,
+                // which `eprintln!` would write into and `exit` would then discard.
+                use std::io::Write;
+                let msg = format!(
+                    "FAIL: {what} still running after {} s ({} s of CPU reference compute excused): \
                  a hang, not a tolerance result; stopping the test process \
                  (docs/testing/gpu-tolerance.md, Running it)\n",
-                armed.elapsed().as_secs(),
-                credit.as_secs()
-            );
-            // A failed write leaves the exit status as the only report; nothing else can carry it.
-            let _ = std::io::stderr().write_all(msg.as_bytes());
-            std::process::exit(1);
-        }
-        // Wake when the deadline would pass without more credit, or at once on disarm; a second's
-        // cap picks up credit earned meanwhile.
-        match rx.recv_timeout(remaining.min(std::time::Duration::from_secs(1))) {
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            _ => return,
+                    armed.elapsed().as_secs(),
+                    credit.as_secs()
+                );
+                // A failed write leaves the exit status as the only report; nothing else can carry it.
+                let _ = std::io::stderr().write_all(msg.as_bytes());
+                std::process::exit(1);
+            }
+            // Wake when the deadline would pass without more credit, or at once on disarm; a second's
+            // cap picks up credit earned meanwhile.
+            match rx.recv_timeout(remaining.min(std::time::Duration::from_secs(1))) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                _ => return,
+            }
         }
     });
     Watchdog(Some(tx))
@@ -1296,15 +1298,17 @@ pub fn deep_host_verdict(
     let gb = |b: u64| b as f64 / 1e9;
     match available {
         None => Err("no figure for free host memory, so nothing shows the deep case fits".into()),
-        Some(a) if a < need => {
-            Err(format!(
+        Some(a) if a < need => Err(format!(
             "the deep case needs {:.1} GB of host memory (the reference{}: model and KV at depth, \
              the logit rows, the margin); {:.1} GB available",
             gb(need),
-            if integrated { " and the device run" } else { "" },
+            if integrated {
+                " and the device run"
+            } else {
+                ""
+            },
             gb(a)
-        ))
-        }
+        )),
         Some(_) => Ok(()),
     }
 }
@@ -1564,7 +1568,7 @@ pub fn cache_choice(ci: bool, setting: Option<&str>) -> Result<CacheChoice, Stri
         Some(other) => {
             return Err(format!(
                 "INFR_TOL_REFCACHE={other:?}: expected off, on, verify, refresh or clear"
-            ))
+            ));
         }
     })
 }

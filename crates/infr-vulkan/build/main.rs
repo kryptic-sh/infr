@@ -3,7 +3,7 @@ mod codegen;
 mod glslc;
 mod shaders;
 
-use glslc::{compile_shaders, glslc_path, Build};
+use glslc::{Build, compile_shaders, glslc_path};
 use std::path::PathBuf;
 
 /// Compile GLSL compute shaders (which need features WGSL/naga can't express, e.g.

@@ -413,7 +413,7 @@ impl GenParams {
                 return Err(ParamError {
                     param: "n",
                     message: format!("n must be >= 1, got {n}"),
-                })
+                });
             }
             Some(n) => return Err(unsupported("n", &format!("returning {n} choices"))),
         }
@@ -438,13 +438,15 @@ impl GenParams {
 
         let stop = parse_stop(req.stop.as_ref())?;
 
-        if let Some(p) = req.repeat_penalty && (!p.is_finite() || p <= 0.0 || !(1.0_f32 / p).is_finite()) {
-                return Err(ParamError {
-                    param: "repeat_penalty",
-                    message: format!(
-                        "repeat_penalty must be finite and > 0 with a finite reciprocal, got {p}"
-                    ),
-                });
+        if let Some(p) = req.repeat_penalty
+            && (!p.is_finite() || p <= 0.0 || !(1.0_f32 / p).is_finite())
+        {
+            return Err(ParamError {
+                param: "repeat_penalty",
+                message: format!(
+                    "repeat_penalty must be finite and > 0 with a finite reciprocal, got {p}"
+                ),
+            });
         }
 
         let repeat_last_n = parse_repeat_last_n(req.repeat_last_n.as_ref())?;
@@ -509,13 +511,13 @@ fn parse_top_logprobs(v: Option<&serde_json::Value>, logprobs: bool) -> Result<u
             return Err(ParamError {
                 param: "top_logprobs",
                 message: format!("top_logprobs must be >= 0, got {k}"),
-            })
+            });
         }
         Some(k) if k > MAX_TOP_LOGPROBS as i64 => {
             return Err(ParamError {
                 param: "top_logprobs",
                 message: format!("top_logprobs must be at most {MAX_TOP_LOGPROBS}, got {k}"),
-            })
+            });
         }
         Some(k) => k as usize,
     };
@@ -536,7 +538,7 @@ fn parse_top_k(top_k: Option<i64>) -> Result<Option<usize>, ParamError> {
             return Err(ParamError {
                 param: "top_k",
                 message: format!("top_k must be >= 0, got {k}"),
-            })
+            });
         }
         Some(k) => match i32::try_from(k).ok().and_then(|v| usize::try_from(v).ok()) {
             Some(v) => Some(v),
@@ -544,7 +546,7 @@ fn parse_top_k(top_k: Option<i64>) -> Result<Option<usize>, ParamError> {
                 return Err(ParamError {
                     param: "top_k",
                     message: format!("top_k must be at most {}, got {k}", i32::MAX),
-                })
+                });
             }
         },
         None => None,
@@ -565,7 +567,7 @@ fn parse_stop(v: Option<&serde_json::Value>) -> Result<Vec<String>, ParamError> 
                         return Err(ParamError {
                             param: "stop",
                             message: "stop must be a string or an array of strings".into(),
-                        })
+                        });
                     }
                 }
             }
@@ -575,7 +577,7 @@ fn parse_stop(v: Option<&serde_json::Value>) -> Result<Vec<String>, ParamError> 
             return Err(ParamError {
                 param: "stop",
                 message: "stop must be a string or an array of strings".into(),
-            })
+            });
         }
     };
     if stop.len() > MAX_STOP_SEQUENCES {
@@ -607,13 +609,13 @@ fn parse_repeat_last_n(v: Option<&serde_json::Value>) -> Result<Option<usize>, P
             return Err(ParamError {
                 param: "repeat_last_n",
                 message: format!("repeat_last_n must be >= 0, got {k}"),
-            })
+            });
         }
         Some(k) if k > MAX_REPEAT_LAST_N as i64 => {
             return Err(ParamError {
                 param: "repeat_last_n",
                 message: format!("repeat_last_n must be at most {MAX_REPEAT_LAST_N}, got {k}"),
-            })
+            });
         }
         Some(k) => Some(k as usize),
     })
@@ -683,7 +685,7 @@ fn parse_logit_bias(v: Option<&LogitBiasArg>) -> Result<Vec<(u32, f32)>, ParamEr
         Some(LogitBiasArg::NotAnObject(t)) => {
             return Err(err(format!(
                 "logit_bias must be an object mapping token ids to biases, got a {t}"
-            )))
+            )));
         }
     };
     let mut out = Vec::with_capacity(entries.len());

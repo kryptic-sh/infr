@@ -20,7 +20,7 @@
 
 use infr_core::DType;
 use infr_metal::MetalBackend;
-use infr_testkit::{sweep_linear_on, weight_quant_cases, LinearCase};
+use infr_testkit::{LinearCase, sweep_linear_on, weight_quant_cases};
 
 /// Relative tolerance for a Metal quant `Linear` against the f32 host oracle.
 ///

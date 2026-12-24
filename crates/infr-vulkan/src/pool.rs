@@ -69,11 +69,11 @@ use std::sync::{Arc, Mutex};
 use ash::vk;
 use heapr::{Allocation, AllocationKind, Heap, HeapErr, Policy};
 use heapr_vulkan::{
-    allocate, AllocationSizes, DedicatedBuffer, Location, MemoryTypeSel, VkBackend, VkErr, VkPolicy,
+    AllocationSizes, DedicatedBuffer, Location, MemoryTypeSel, VkBackend, VkErr, VkPolicy, allocate,
 };
-use infr_core::error::{backend as be, Error, Result};
+use infr_core::error::{Error, Result, backend as be};
 
-use crate::{reported_types, DEDICATED_MIN, VRAM_GUARD_MIN_ALLOC};
+use crate::{DEDICATED_MIN, VRAM_GUARD_MIN_ALLOC, reported_types};
 
 /// The first shared block of a memory type that is not host-visible. The budget counts an open
 /// block whole and the policy keeps a type's last block for the whole session, so a small heap

@@ -1,4 +1,4 @@
-use super::super::shapes::{cyclic_sweep, Moe, XorShift64};
+use super::super::shapes::{Moe, XorShift64, cyclic_sweep};
 use super::super::trace::{Call, Outcome};
 use super::super::{BlockId, Insert, Pager, Resolution};
 use super::Pager as Reference;
@@ -167,8 +167,10 @@ fn run(case: Case, seed: u64, reached: &mut Reached) {
     let mut held: Vec<BlockId> = Vec::new();
     let full_check_every = if n_ids <= 64 { 1 } else { 64 };
     for step in 0..case.steps {
-        if let Some((len, at)) = case.group && step == at {
-                p.group_by(len);
+        if let Some((len, at)) = case.group
+            && step == at
+        {
+            p.group_by(len);
         }
         let len = p.a.group_len();
         if rng.below(48) == 0 {
@@ -187,11 +189,13 @@ fn run(case: Case, seed: u64, reached: &mut Reached) {
         };
         match kind {
             0 => {
-                if let Some(every) = case.batch_every && rng.below(every) < 22 {
-                        if !held.is_empty() {
-                            reached.pins_across_batches += 1;
-                        }
-                        p.apply(Call::BeginBatch);
+                if let Some(every) = case.batch_every
+                    && rng.below(every) < 22
+                {
+                    if !held.is_empty() {
+                        reached.pins_across_batches += 1;
+                    }
+                    p.apply(Call::BeginBatch);
                 }
             }
             1..=7 => {
@@ -271,8 +275,10 @@ fn run(case: Case, seed: u64, reached: &mut Reached) {
             // Defined on an ungrouped pager only (`Pager::demote`). A pinned or batch-touched
             // block is demoted too: it stays protected, which is what is checked.
             25 => {
-                if p.r.groups.is_none() && let Outcome::Slot(Some(_)) = p.apply(Call::Demote(id)) {
-                        reached.demotions += 1;
+                if p.r.groups.is_none()
+                    && let Outcome::Slot(Some(_)) = p.apply(Call::Demote(id))
+                {
+                    reached.demotions += 1;
                 }
             }
             15..=18 => {

@@ -221,7 +221,8 @@ fn assert_legs(name: &str, l: &Legs) {
     );
     for (i, (&b, &p)) in l.bound.iter().zip(l.at0.iter()).enumerate() {
         assert_eq!(
-            b, p,
+            b,
+            p,
             "{name}: pointer@0 differs from bound at out {i}: {} vs {} (bits {b:#010x} vs {p:#010x})",
             f32::from_bits(b),
             f32::from_bits(p)
@@ -391,8 +392,8 @@ fn run_split(be: &VulkanBackend, c: &SplitCase, k_q8: bool, v_q8: bool) -> Legs 
     let scale = 0.0f32; // default 1/sqrt(hd)
     let window = 0usize;
     let pos = kv_len - rows; // decode suffix: row i attends up to pos+i (< kv_len)
-                             // chunk/n_chunks mirror the adapter: batched clamps to 256, else the ~32-chunk decode policy;
-                             // both cases below choose kv_len so n_chunks > 1.
+    // chunk/n_chunks mirror the adapter: batched clamps to 256, else the ~32-chunk decode policy;
+    // both cases below choose kv_len so n_chunks > 1.
     let chunk = if batched {
         256
     } else {
@@ -788,8 +789,13 @@ fn run_mainline(
         "{name}: prepass reference is all zeros — not exercising the kernel"
     );
     for (i, (&r, &p)) in ref_bits.iter().zip(inline0.iter()).enumerate() {
-        assert_eq!(r, p, "{name}: INLINE@0 differs from prepass at out {i}: {} vs {} (bits {r:#010x} vs {p:#010x})",
-            f32::from_bits(r), f32::from_bits(p));
+        assert_eq!(
+            r,
+            p,
+            "{name}: INLINE@0 differs from prepass at out {i}: {} vs {} (bits {r:#010x} vs {p:#010x})",
+            f32::from_bits(r),
+            f32::from_bits(p)
+        );
     }
     for (i, (&r, &p)) in ref_bits.iter().zip(inlineoff.iter()).enumerate() {
         assert_eq!(

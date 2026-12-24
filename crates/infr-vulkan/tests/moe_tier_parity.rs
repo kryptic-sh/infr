@@ -28,13 +28,13 @@ use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::blockio::{BlockDesc, BlockExtent, BlockIo};
 use infr_core::error::{Error, Result};
 use infr_core::hostpager::{HostPager, HostPagerStats};
-use infr_core::pager::{PagerStats, NOT_RESIDENT};
-use infr_vulkan::pager::{
-    buffer_identity, ExpertBytes, ExpertSource, MoePagerLayout, MoePagerSession, MoePoolSpec, Role,
-};
+use infr_core::pager::{NOT_RESIDENT, PagerStats};
 use infr_vulkan::VulkanBackend;
-use std::sync::atomic::{AtomicU32, Ordering};
+use infr_vulkan::pager::{
+    ExpertBytes, ExpertSource, MoePagerLayout, MoePagerSession, MoePoolSpec, Role, buffer_identity,
+};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const N_EXPERT: usize = 8;
 /// One expert's bytes — a whole number of u32 words, as the arena requires.

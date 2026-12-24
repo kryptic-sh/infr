@@ -46,14 +46,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use infr_core::Backend;
 use infr_core::backend::{Buffer, BufferUsage};
 use infr_core::error::Result;
 use infr_core::hostpager::HostPager;
 use infr_core::pager::trace::{PoolInfo, Tier, TraceFile};
-use infr_core::pager::{BlockId, Insert, Pager, PagerStats, Resolution, NOT_RESIDENT};
-use infr_core::Backend;
+use infr_core::pager::{BlockId, Insert, NOT_RESIDENT, Pager, PagerStats, Resolution};
 
-use super::{as_vk_buf, be, copy_to_mapped, VulkanBackend};
+use super::{VulkanBackend, as_vk_buf, be, copy_to_mapped};
 
 mod dense;
 mod fill;
@@ -63,7 +63,7 @@ pub use dense::{
     DenseBytes, DensePagerCell, DensePagerLayout, DensePagerSession, DensePoolSpec, DenseSource,
     DenseTotals,
 };
-pub use fill::{StoppedFillReader, FILL_AHEAD_BYTES};
+pub use fill::{FILL_AHEAD_BYTES, StoppedFillReader};
 pub use moe::{
     ExpertBytes, ExpertSource, MoePagerCell, MoePagerLayout, MoePagerSession, MoePoolSpec, Role,
     WeightAliases,
@@ -101,8 +101,10 @@ fn validate_pager_dims(n_slots: usize, slot_bytes: usize) -> Result<usize> {
 /// MoE output — is unit-testable. Out-of-range ids are ignored (mirrors the old inline
 /// `get_mut(..)` guards). See [`GpuPager::record_placement`].
 fn apply_placement(lut_host: &mut [u32], id: BlockId, slot: u32, evicted: Option<u32>) {
-    if let Some(e) = evicted && let Some(v) = lut_host.get_mut(e as usize) {
-            *v = NOT_RESIDENT;
+    if let Some(e) = evicted
+        && let Some(v) = lut_host.get_mut(e as usize)
+    {
+        *v = NOT_RESIDENT;
     }
     if let Some(v) = lut_host.get_mut(id as usize) {
         // Slot index — the shader scales it onto the arena's 64-bit base address (see the

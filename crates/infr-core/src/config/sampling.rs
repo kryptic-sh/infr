@@ -1,7 +1,7 @@
 //! Process-default sampling and the ranges its values must lie in.
 
-use super::partial::cfg_struct;
 use super::ConfigError;
+use super::partial::cfg_struct;
 
 /// The `temperature` values a sampler accepts. Shared with the server's request check so a value
 /// refused there is refused in the config, and the reverse.

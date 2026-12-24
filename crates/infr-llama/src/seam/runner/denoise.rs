@@ -1,12 +1,12 @@
 //! The DiffusionGemma canvas-denoise forward over the session's prefilled prompt KV.
-use super::build::{build_graph, BuildArgs, BuildCx};
-use super::{bind_layer_io, upload_step_i32, validate_token_ids, SessionBufs};
-use crate::seam::sc::{
-    build_sc_embt, diffusion_self_cond, DenoiseCache, DenoiseReq, EbPlan, SelfCondWeights,
-};
+use super::build::{BuildArgs, BuildCx, build_graph};
+use super::{SessionBufs, bind_layer_io, upload_step_i32, validate_token_ids};
 use crate::seam::TokenEmbd;
+use crate::seam::sc::{
+    DenoiseCache, DenoiseReq, EbPlan, SelfCondWeights, build_sc_embt, diffusion_self_cond,
+};
 use crate::{Config, EngineConfig, GenStats};
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_gguf::Gguf;
 

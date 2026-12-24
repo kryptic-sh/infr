@@ -15,7 +15,7 @@
 mod oracle;
 
 use infr_core::math;
-use oracle::{Verdict, D};
+use oracle::{D, Verdict};
 use std::time::Instant;
 
 type Unary = fn(f32) -> f32;

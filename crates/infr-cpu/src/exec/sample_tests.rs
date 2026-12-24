@@ -45,11 +45,7 @@ fn sample_token_survives_nan_logits() {
             let logits: Vec<f32> = (0..n)
                 .map(|i| {
                     let x = rng.next_f32();
-                    if i % every == 0 {
-                        f32::NAN
-                    } else {
-                        x * 10.0
-                    }
+                    if i % every == 0 { f32::NAN } else { x * 10.0 }
                 })
                 .collect();
             for k in [0usize, 1, 24, 40, 64] {

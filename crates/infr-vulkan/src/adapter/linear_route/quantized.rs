@@ -2,10 +2,10 @@
 
 use super::coopmat_gemm::coopmat_gemm;
 use super::f32_prefill::mrow_tier_of;
-use super::mrow::{mrow_arm, untiled_int8_chunk, MrowArm};
+use super::mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
 use super::nc_gemm::nc_prefill_gemm;
-use super::nc_tier::{gemm_route_caps, nc_gemm_choice, NcTier};
-use super::q8::{quant_q8_pooled, Q8Act, Q8_TAGS_DECODE, Q8_TAGS_VERIFY};
+use super::nc_tier::{NcTier, gemm_route_caps, nc_gemm_choice};
+use super::q8::{Q8_TAGS_DECODE, Q8_TAGS_VERIFY, Q8Act, quant_q8_pooled};
 use super::*;
 
 /// A quantised `Op::Linear` weight: where its bytes start, and the buffer holding them when it

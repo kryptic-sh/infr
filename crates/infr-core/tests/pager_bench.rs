@@ -20,13 +20,13 @@
 //! most any eviction policy could save), and the share of pager time a miss costs beyond a hit —
 //! the victim scan, which the data-structure refactor would remove.
 
-use infr_core::pager::shapes::{cyclic_sweep, Moe};
+use infr_core::Pager;
+use infr_core::pager::Resolution;
+use infr_core::pager::shapes::{Moe, cyclic_sweep};
 use infr_core::pager::sim::{
-    belady_is_a_bound, expand_groups, simulate, simulate_split, Belady, Recency,
+    Belady, Recency, belady_is_a_bound, expand_groups, simulate, simulate_split,
 };
 use infr_core::pager::trace::{self, Call, Outcome, PoolTrace};
-use infr_core::pager::Resolution;
-use infr_core::Pager;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
@@ -301,7 +301,9 @@ fn generated_traces() {
         report(&m.session(n / 2, 64, 1), overhead);
     }
     println!();
-    println!("| resident decode, one pool | pager µs/token: touch every expert | touch each layer as a group |");
+    println!(
+        "| resident decode, one pool | pager µs/token: touch every expert | touch each layer as a group |"
+    );
     println!("|---|---:|---:|");
     for (m, per_expert, grouped) in resident_per_token {
         println!(

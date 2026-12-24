@@ -1,6 +1,6 @@
 //! RoPE: frequency factors, YaRN and the angle limit.
 use super::harness::{
-    bits, fresh_logits, llama_gguf, open_synthetic, q35_values, Q35_NE, Q35_VOCAB,
+    Q35_NE, Q35_VOCAB, bits, fresh_logits, llama_gguf, open_synthetic, q35_values,
 };
 use super::{Config, EngineConfig, Gguf};
 use crate::seam::TokenEmbd;

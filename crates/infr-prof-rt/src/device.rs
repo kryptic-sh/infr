@@ -3,8 +3,8 @@
 #[cfg(doc)]
 use crate::report::{report, set_profile_out};
 use crate::span::global;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 /// Process-wide per-op device aggregate: label → (total µs, dispatch count). Fed by every
 /// backend's profiler through the shared reporter; printed as the device section of [`report`].

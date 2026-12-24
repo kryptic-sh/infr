@@ -2,8 +2,8 @@
 
 use super::*;
 use bind::{MoeBinder, PageReleaser};
-use dense::{place_dense, DensePlacement, DensePlan};
-use expert::{install_moe_pager, moe_placement, MoeHost};
+use dense::{DensePlacement, DensePlan, place_dense};
+use expert::{MoeHost, install_moe_pager, moe_placement};
 
 mod bind;
 mod dense;

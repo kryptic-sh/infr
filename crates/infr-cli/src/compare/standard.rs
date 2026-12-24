@@ -3,13 +3,13 @@
 //! as one JSON object. A device page's table adds a final `Run` column keyed to its `Runs` list
 //! (`docs/perf/README.md`), which is filled in when the output is pasted.
 
-use super::cells::{
-    fmt_ratio, fmt_ts, load_1min, model_dir_name, parse_turn, refusal, split_model_name,
-    standard_cells, Cell, Tool, ABBA,
-};
 use super::ModelBench;
+use super::cells::{
+    ABBA, Cell, Tool, fmt_ratio, fmt_ts, load_1min, model_dir_name, parse_turn, refusal,
+    split_model_name, standard_cells,
+};
 use infr_core::config::Config;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// The build `infr` was made from, set by `infr-cli/build.rs`.

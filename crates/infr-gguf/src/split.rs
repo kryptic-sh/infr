@@ -239,13 +239,15 @@ impl Gguf {
             }
         }
 
-        if let Some(expect) = expect_tensors && tensors.len() as u64 != expect {
-                return Err(Error::malformed(format!(
-                    "GGUF: the {} shards hold {} tensors between them but the model declares \
+        if let Some(expect) = expect_tensors
+            && tensors.len() as u64 != expect
+        {
+            return Err(Error::malformed(format!(
+                "GGUF: the {} shards hold {} tensors between them but the model declares \
                      {KEY_SPLIT_TENSORS_COUNT} = {expect} — the set is incomplete or mismatched",
-                    shards.len(),
-                    tensors.len()
-                )));
+                shards.len(),
+                tensors.len()
+            )));
         }
 
         Ok(Self {

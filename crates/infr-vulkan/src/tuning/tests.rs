@@ -9,14 +9,14 @@ use std::path::{Path, PathBuf};
 
 use infr_core::config::{Config, ConfigLayer, ConfigOverrides, PartialConfig};
 
-use super::classes::{ShaderClass, SHADER_CLASSES};
-use super::families::{self, Kind, Value, PARAMS};
-use super::resolve::{self, resolve_with, Resolved};
+use super::classes::{SHADER_CLASSES, ShaderClass};
+use super::families::{self, Kind, PARAMS, Value};
+use super::resolve::{self, Resolved, resolve_with};
 use super::table::{self, Row};
 use super::{
-    arch_from_name, arch_name, AttnMrowsMode, AttnSplit, DeltaNetPrefill, DeviceFacts,
-    LogitsDecodeRow, QueueFamily, StagingRing, Tuning, ATTN_PREFILL_MAX_SPLITS,
-    FLASH_FOLD_MAX_SPLITS, MMQ_DTYPES, MMV_MW_DTYPES,
+    ATTN_PREFILL_MAX_SPLITS, AttnMrowsMode, AttnSplit, DeltaNetPrefill, DeviceFacts,
+    FLASH_FOLD_MAX_SPLITS, LogitsDecodeRow, MMQ_DTYPES, MMV_MW_DTYPES, QueueFamily, StagingRing,
+    Tuning, arch_from_name, arch_name,
 };
 
 mod audit;
@@ -34,4 +34,4 @@ mod width;
 
 use fixtures::{cli_layer, env_cfg, env_layer, file_layer, resolve_fixture, tuning_dir, value_of};
 pub use fixtures::{fixture, fixture_tuning, fixture_tuning_env, fixtures};
-use resolution::{decode_int8_set, rows, DEFAULT_DECODE_INT8, DEFAULT_DECODE_INT8_NO_Q4K};
+use resolution::{DEFAULT_DECODE_INT8, DEFAULT_DECODE_INT8_NO_Q4K, decode_int8_set, rows};

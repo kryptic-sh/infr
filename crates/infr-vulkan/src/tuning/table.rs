@@ -177,7 +177,7 @@ fn parse_row(v: &toml::Value, label: &str) -> Result<Row, String> {
         Some(_) => {
             return Err(format!(
                 "{label}: `verified` must be \"maintainer\" or \"contributor\""
-            ))
+            ));
         }
     };
     let source = match t.get("source") {
@@ -362,12 +362,14 @@ pub fn conflicts(rows: &[Row]) -> Vec<String> {
                 continue;
             }
             for (k, va) in &a.params {
-                if let Some((_, vb)) = b.params.iter().find(|(kb, _)| kb == k) && va != vb {
-                        out.push(format!(
-                            "rows `{}` and `{}` can match the same device with equal \
+                if let Some((_, vb)) = b.params.iter().find(|(kb, _)| kb == k)
+                    && va != vb
+                {
+                    out.push(format!(
+                        "rows `{}` and `{}` can match the same device with equal \
                              specificity and set `{k}` to {va} and {vb}",
-                            a.id, b.id
-                        ));
+                        a.id, b.id
+                    ));
                 }
             }
         }

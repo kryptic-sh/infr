@@ -580,7 +580,9 @@ pub(super) fn reclamp_ctx_with_host(
                  later allocations) — the pre-load estimate prices the weights' arena and staging \
                  but not the driver's own memory; set INFR_CTX to override",
                 gib(room),
-                gib(kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt)),
+                gib(kv_bytes_estimate_fmt(
+                    cfg, ctx, ring, ubatch, align, k_fmt, v_fmt
+                )),
                 gib(dense_act_reserve_at(cfg, ctx, ubatch)
                     + forced_layer_major_bytes(cfg, ec, ctx, ubatch)),
                 gib(post_kv_reserve),

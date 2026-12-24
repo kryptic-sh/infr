@@ -3,7 +3,7 @@
 //! seam garbles; this pinpoints the culprit). Run with:
 //!   cargo test -p infr-llama --release --test seam_op_parity -- --include-ignored --nocapture
 use infr_core::backend::{Backend, Bindings, BufferUsage};
-use infr_core::graph::{check_attention, Activation, AttnMask, CompSegment, Graph, MoeGating, Op};
+use infr_core::graph::{Activation, AttnMask, CompSegment, Graph, MoeGating, Op, check_attention};
 use infr_core::tensor::TensorDesc;
 use infr_core::{DType, TensorId};
 use infr_testkit::{nan_max, nan_max64};

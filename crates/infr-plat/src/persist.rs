@@ -62,10 +62,10 @@ fn dir_sync_unsupported(e: &io::Error) -> bool {
 
 #[cfg(windows)]
 fn rename_durably(tmp: &Path, dest: &Path) -> io::Result<()> {
-    use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
+    use windows::core::HSTRING;
 
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_USER_MAPPED_FILE};
 

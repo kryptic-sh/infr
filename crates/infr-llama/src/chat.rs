@@ -14,7 +14,7 @@
 //! the shared REPL. The OpenAI-shaped renderer is in `renderer`.
 
 use crate::GenStats;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 mod cpu;
 mod diffusion;

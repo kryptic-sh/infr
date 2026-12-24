@@ -50,11 +50,7 @@ const HC_CASES: [HcCase; 7] = [
 ];
 
 fn hc_mix_dim(hc: usize, head: bool) -> usize {
-    if head {
-        hc
-    } else {
-        (2 + hc) * hc
-    }
+    if head { hc } else { (2 + hc) * hc }
 }
 
 /// Same generators as `infr-llama`'s `hc_mixes` / `hc_scale_base`.

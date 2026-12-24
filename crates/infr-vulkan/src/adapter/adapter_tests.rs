@@ -2,9 +2,9 @@
 //! experts, replay and refusals, one child module per concern.
 
 use super::*;
+use infr_core::DType;
 use infr_core::graph::Graph;
 use infr_core::tensor::TensorDesc;
-use infr_core::DType;
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.
 #[path = "adapter_tests/attn_choice.rs"]

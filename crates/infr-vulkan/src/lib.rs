@@ -85,7 +85,7 @@ pub use alloc::{GENERIC_WEIGHT_OVERHEAD_BP, VRAM_GUARD_MIN_ALLOC};
 pub use buffer::{decode_logits_direct, decode_logits_direct_for, mapped_device_local};
 pub use device_select::DeviceInfo;
 pub use ep::{EpBuffer, ExpertParallelBackend};
-pub use gpu_wait::{any_backend_poisoned, DEFAULT_GPU_WAIT_TIMEOUT_MS};
+pub use gpu_wait::{DEFAULT_GPU_WAIT_TIMEOUT_MS, any_backend_poisoned};
 pub use kernels::Q2WarpMode;
 pub use kv_spill::{
     kv_overflow_no_budget_warning, kv_overflow_vram_cap, kv_spill_armed, kv_stays_in_vram,
@@ -95,15 +95,15 @@ pub use llc::LlcFigure;
 pub use p2p::{P2pExport, P2pHandleType};
 pub use pacing::SegmentCuts;
 pub use pipeline::{PipelineBackend, PipelineBuffer};
-pub use recorder::{check_bda_chunk_cap, FlashStage, RecordedCmd, Recorder};
+pub use recorder::{FlashStage, RecordedCmd, Recorder, check_bda_chunk_cap};
 pub use staging::{
-    staging_ring_bytes, staging_ring_charge_from, staging_ring_price_from, WeightLoadCost,
+    WeightLoadCost, staging_ring_bytes, staging_ring_charge_from, staging_ring_price_from,
 };
 pub use telemetry::{I8cmKqCounts, LinearTierCounts, WeightProgress};
 pub use tp::{TensorParallelBackend, TpBuffer, TpRole};
 pub use tp_allreduce::{AllReduce, AllReduceMode};
 pub use tp_sem::{TpExportSemaphore, TpImportSemaphore};
-pub use vram::{heap_readings_of, prof_vram_checkpoint, prof_vram_session_init, VramInfo};
+pub use vram::{VramInfo, heap_readings_of, prof_vram_checkpoint, prof_vram_session_init};
 
 use alloc::*;
 use buffer::*;
@@ -155,12 +155,12 @@ use heapr::Allocation;
 use heapr_vulkan::{DedicatedBuffer, Location};
 
 use infr_core::{
+    Backend, SizeSpec,
     backend::{Bindings, Buffer, BufferUsage, Capabilities, KvAllocCost, KvRowAlign, Plan},
-    budget::{spill_report_line, SpillNouns, SpillTally},
+    budget::{SpillNouns, SpillTally, spill_report_line},
     config::Config,
     error::Result,
     graph::Graph,
-    Backend, SizeSpec,
 };
 
 // ── helpers ───────────────────────────────────────────────────────────────────

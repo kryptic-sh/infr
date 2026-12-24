@@ -82,7 +82,7 @@ impl CpuBackend {
                         "cpu backend: {} reads an expert bank paged per expert, which only \
                          Op::MoeFfn can read",
                         infr_core::prof::op_label(op, g)
-                    )))
+                    )));
                 }
                 CpuStore::Owned(_) | CpuStore::Mapped(_) => {}
             }

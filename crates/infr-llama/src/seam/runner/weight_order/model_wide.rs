@@ -1,11 +1,11 @@
 //! The weights that belong to no layer: the head, the embedding tables, the model-wide MLPs and
 //! the vectors the loader makes itself.
-use super::{declare_hc_triple, Declarer, Ones, SelfCond, Uploader};
-use crate::seam::weights::HcTriple;
+use super::{Declarer, Ones, SelfCond, Uploader, declare_hc_triple};
 use crate::Config;
-use anyhow::{anyhow, Result as AResult};
-use infr_core::tensor::{DType, TensorDesc, TensorId};
+use crate::seam::weights::HcTriple;
+use anyhow::{Result as AResult, anyhow};
 use infr_core::WeightSource;
+use infr_core::tensor::{DType, TensorDesc, TensorId};
 use std::collections::HashMap;
 
 /// Globals: output_norm, lm_head. lm_head = `output.weight`, or (tied) the quantized

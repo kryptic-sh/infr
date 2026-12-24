@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc, time::Instant};
 use infr_core::config::Config;
 use tokio::sync::Semaphore;
 
-use crate::{host::LogThrottle, ChatGenerator, ServeStats};
+use crate::{ChatGenerator, ServeStats, host::LogThrottle};
 
 /// One hosted model: its wire id, its generator, and its OWN admission semaphore.
 ///

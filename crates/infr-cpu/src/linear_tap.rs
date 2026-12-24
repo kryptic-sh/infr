@@ -280,11 +280,7 @@ mod tests {
         let x: Vec<f32> = (0..512)
             .map(|i| {
                 let v = ((i * 37 % 101) as f32 - 50.0) / 25.0;
-                if i % 200 == 7 {
-                    v * 4.0
-                } else {
-                    v
-                }
+                if i % 200 == 7 { v * 4.0 } else { v }
             })
             .collect();
         let q = crate::quant::quantize_q8(&x);
@@ -315,11 +311,7 @@ mod tests {
             (0..512)
                 .map(|i| {
                     let v = ((i * 37 % 101) as f32 - 50.0) / 25.0;
-                    if i == 5 {
-                        spike
-                    } else {
-                        v
-                    }
+                    if i == 5 { spike } else { v }
                 })
                 .collect()
         };
@@ -340,7 +332,7 @@ mod tests {
     /// block and two in another, where the second spike takes a second part.
     #[test]
     fn split_round_trip_matches_the_production_quantizer() {
-        use crate::quant::{dequantize_q8, quantize_q8, HI_KEEP, HI_RATIO};
+        use crate::quant::{HI_KEEP, HI_RATIO, dequantize_q8, quantize_q8};
         let sim = ActSim {
             block: 256,
             keep: HI_KEEP,

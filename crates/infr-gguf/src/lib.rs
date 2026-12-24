@@ -18,8 +18,8 @@ mod hf;
 mod layout;
 mod mapping;
 mod reader;
-pub use hf::layout as hf_layout;
 pub use hf::Exl3Weight;
+pub use hf::layout as hf_layout;
 mod safetensors;
 mod split;
 mod tensor_bytes;
@@ -38,16 +38,16 @@ use file::{DEFAULT_ALIGNMENT, GGUF_MAGIC, MAX_ALIGNMENT};
 #[cfg(test)]
 use infr_core::{loader::MetaValue, tensor::DType};
 #[cfg(test)]
-use layout::{ggml_type_to_dtype, GGML_TYPES};
+use layout::{GGML_TYPES, ggml_type_to_dtype};
 #[cfg(test)]
-use reader::{Reader, MAX_META_ARRAY_ELEMENTS};
+use reader::{MAX_META_ARRAY_ELEMENTS, Reader};
 #[cfg(test)]
 use split::{KEY_SPLIT_NO, KEY_SPLIT_TENSORS_COUNT};
 
 use infr_core::{
+    WeightSource,
     blockio::{FileStamp, ShardHandle},
     loader::{Metadata, TensorInfo},
-    WeightSource,
 };
 use memmap2::Mmap;
 use std::{

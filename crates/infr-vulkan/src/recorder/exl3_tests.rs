@@ -8,8 +8,8 @@
 mod tests {
     use crate::recorder::*;
     use half::f16;
-    use infr_core::{backend::BufferUsage, Backend};
-    use infr_gguf::exl3::{codebook_3inst, dequant_exl3_rotated, TILE, TILE_PERM};
+    use infr_core::{Backend, backend::BufferUsage};
+    use infr_gguf::exl3::{TILE, TILE_PERM, codebook_3inst, dequant_exl3_rotated};
     use std::collections::HashSet;
 
     /// xorshift64 from rngr, with the test's own draw helpers.
@@ -256,7 +256,7 @@ mod tests {
     /// Run `f` with `dispatch_wide`'s split point lowered to `split` (`None`: the real one), and
     /// return its result, how many dispatches took the 2-D split, and every grid it recorded.
     fn with_split<R>(split: Option<u32>, f: impl FnOnce() -> R) -> (R, u32, TestGrids) {
-        use crate::recorder::tests::{WIDE_SPLITS, WIDE_SPLIT_AT};
+        use crate::recorder::tests::{WIDE_SPLIT_AT, WIDE_SPLITS};
         WIDE_SPLIT_AT.with(|c| c.set(split));
         WIDE_SPLITS.with(|c| c.set(0));
         let (r, grids) = capture_test_grids(f);
@@ -576,24 +576,30 @@ mod tests {
         let short = |bytes: usize| be.alloc(bytes - 1, BufferUsage::Activations).unwrap();
         let (trellis, dst, x, y, partials) =
             (short(384), short(2048), short(128), short(128), short(256));
-        assert!(rec
-            .exl3_dequant_tiles(trellis.as_ref(), b, 32, 32, 3, 4)
-            .is_err());
-        assert!(rec
-            .exl3_dequant_tiles(b, dst.as_ref(), 32, 32, 3, 4)
-            .is_err());
-        assert!(rec
-            .exl3_mmv_warps(trellis.as_ref(), b, b, b, 32, 32, 3, 2, 2)
-            .is_err());
-        assert!(rec
-            .exl3_mmv_warps(b, x.as_ref(), b, b, 32, 32, 3, 2, 2)
-            .is_err());
-        assert!(rec
-            .exl3_mmv_warps(b, b, b, y.as_ref(), 32, 32, 3, 2, 2)
-            .is_err());
-        assert!(rec
-            .exl3_mmv_warps(b, b, partials.as_ref(), b, 32, 32, 3, 2, 2)
-            .is_err());
+        assert!(
+            rec.exl3_dequant_tiles(trellis.as_ref(), b, 32, 32, 3, 4)
+                .is_err()
+        );
+        assert!(
+            rec.exl3_dequant_tiles(b, dst.as_ref(), 32, 32, 3, 4)
+                .is_err()
+        );
+        assert!(
+            rec.exl3_mmv_warps(trellis.as_ref(), b, b, b, 32, 32, 3, 2, 2)
+                .is_err()
+        );
+        assert!(
+            rec.exl3_mmv_warps(b, x.as_ref(), b, b, 32, 32, 3, 2, 2)
+                .is_err()
+        );
+        assert!(
+            rec.exl3_mmv_warps(b, b, b, y.as_ref(), 32, 32, 3, 2, 2)
+                .is_err()
+        );
+        assert!(
+            rec.exl3_mmv_warps(b, b, partials.as_ref(), b, 32, 32, 3, 2, 2)
+                .is_err()
+        );
         // One range writes `y` directly and touches no partials, so a short one is no matter.
         rec.exl3_mmv_warps(b, b, partials.as_ref(), b, 32, 32, 3, 1, 2)
             .unwrap();

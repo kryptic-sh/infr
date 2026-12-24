@@ -20,10 +20,10 @@
 //! (`w_base`) gives the plain route's output bit for bit.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test nc_gemm_parity -- --ignored --nocapture`
-use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
-use infr_vulkan::linear::pad_to_u32_align;
+use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::linear::pad_to_u32_align;
 
 /// Deterministic byte stream so failures reproduce.
 struct Rng(rngr::Lcg64);

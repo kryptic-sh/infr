@@ -2,7 +2,7 @@
 //! refusals, one child module per concern. This file holds what the modules share.
 
 use super::*;
-use infr_core::{backend::BufferUsage, Backend};
+use infr_core::{Backend, backend::BufferUsage};
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.
 #[path = "recorder_tests/attention_flash.rs"]

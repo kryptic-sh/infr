@@ -1,6 +1,6 @@
 //! What a reference run is as bytes: the encoding of a cache entry's payload.
 use crate::seam::{ForcedLogits, GraphShape, Routing};
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{Result, anyhow, bail, ensure};
 
 /// A [`ForcedLogits`] of the CPU reference in a defined encoding, field by field, little-endian:
 /// `vocab`, `prefill_rows`, the chunk starts, the positions, the sequence, the logits' bits, the

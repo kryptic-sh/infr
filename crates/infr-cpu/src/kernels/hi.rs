@@ -27,14 +27,14 @@
 //! whole ([`HiPart::to_q8`]), is kept as [`vec_dot_hi_reference`].
 
 use super::{
-    iq1m_expand_row, iq1s_expand_row, iq2s_expand_row, iq2xs_expand_row, iq2xxs_expand_row,
-    iq3s_expand_row, iq3xxs_expand_row, iq4xs_ls_minus_32, q3k_scales, IQ1M_QK, IQ1S_QK, IQ2S_QK,
-    IQ2XS_QK, IQ2XXS_QK, IQ3S_QK, IQ3XXS_QK, IQ4XS_D, Q2K_D, Q2K_MIN, Q3K_D, Q4K_D, Q4K_MIN, Q5K_D,
-    Q5K_MIN, Q6K_D, Q8_0_BYTES, Q8_0_D, Q8_0_QK, TQ1_0_D, TQ1_POW3, TQ2_0_D,
+    IQ1M_QK, IQ1S_QK, IQ2S_QK, IQ2XS_QK, IQ2XXS_QK, IQ3S_QK, IQ3XXS_QK, IQ4XS_D, Q2K_D, Q2K_MIN,
+    Q3K_D, Q4K_D, Q4K_MIN, Q5K_D, Q5K_MIN, Q6K_D, Q8_0_BYTES, Q8_0_D, Q8_0_QK, TQ1_0_D, TQ1_POW3,
+    TQ2_0_D, iq1m_expand_row, iq1s_expand_row, iq2s_expand_row, iq2xs_expand_row,
+    iq2xxs_expand_row, iq3s_expand_row, iq3xxs_expand_row, iq4xs_ls_minus_32, q3k_scales,
 };
 use crate::quant::{HiPart, Q8};
 use infr_core::tensor::DType;
-use infr_gguf::dequant::{k4, rdf16, KVALUES_IQ4NL};
+use infr_gguf::dequant::{KVALUES_IQ4NL, k4, rdf16};
 
 /// The sparse part of `q8` ([`Q8::hi`]) dotted with a weight row of `dt` over `in_f` inputs:
 /// each part's one-block dot against the weight's matching 256-element block, summed from zero in
@@ -535,7 +535,7 @@ fn grid(dh: f32, c: &[(u8, i8)], (w, dls): (Vec<i8>, Vec<f32>), deltas: Option<&
 mod tests {
     use super::*;
     use crate::quant::quantize_q8;
-    use crate::synth::{synth_weights, Q8_DTYPES};
+    use crate::synth::{Q8_DTYPES, synth_weights};
 
     /// Microbenchmark: ns per weight row of a [`HiBatch`] table chunk's fill and of one hot row's
     /// evaluation from it, single-threaded, Q6_K weights 6144 wide, one activation row with two

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::config::Config;
 use infr_core::graph::{Graph, Op};
-use infr_core::tensor::{embed_gather_supported, DType, TensorDesc, EMBED_GATHER_DTYPES};
+use infr_core::tensor::{DType, EMBED_GATHER_DTYPES, TensorDesc, embed_gather_supported};
 use infr_cpu::CpuBackend;
 
 /// Elements per table row: a whole number of blocks of every dtype in the set.

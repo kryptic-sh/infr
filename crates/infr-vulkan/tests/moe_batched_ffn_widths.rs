@@ -20,12 +20,12 @@
 //! name instead of dispatching a short grid.
 //!
 //! Run: `cargo test -p infr-vulkan --test moe_batched_ffn_widths -- --ignored --nocapture`
+use infr_core::DType;
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::graph::{Activation, Graph, MoeGating, Op};
 use infr_core::tensor::TensorDesc;
-use infr_core::DType;
-use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::linear::pad_to_u32_align;
 
 /// The expert banks' format: the one the synthetic DeepSeek-V2 file failed with, and a member of
 /// `infr_core::tensor::MOE_MMQ_DTYPES`, so a chunk past the small-m threshold takes the batched arm

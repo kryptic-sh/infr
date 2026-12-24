@@ -1,10 +1,10 @@
 //! The canonical data-type profiles, each a uniform table and its KV storage.
 
 use super::{ActEmu, AttnEmu, Emulation, LinearEmu};
+use infr_core::DType;
 use infr_core::precision::{
     Int8Block, Int8Quant, Int8Variant, MinSum, Part, QRound, Round, ScaleType,
 };
-use infr_core::DType;
 
 /// The default GPU 32-element block plain int8 activation quantizer (`Q8_PLAIN`), with f16
 /// scales and stored block sums, matching `quant_q8.comp`.

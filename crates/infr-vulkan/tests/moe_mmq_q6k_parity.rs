@@ -15,10 +15,10 @@
 //! restage-barrier race lesson from `mmq_wide_bn_determinism.rs`).
 //!
 //! Run: `cargo test -p infr-vulkan --release --test moe_mmq_q6k_parity -- --ignored --nocapture`
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
-use infr_vulkan::linear::pad_to_u32_align;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::linear::pad_to_u32_align;
 
 /// Deterministic byte stream so failures reproduce.
 struct Rng(rngr::Lcg64);

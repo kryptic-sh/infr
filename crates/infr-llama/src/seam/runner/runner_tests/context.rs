@@ -1,6 +1,6 @@
 //! The context a session gets: chunking by backend class, caps and the KV allocation.
 use super::harness::{
-    gemma3_gguf, lfm3_gguf, llama_gguf, open_synthetic, qwen35_gguf, Q35_FIRST, Q35_VOCAB,
+    Q35_FIRST, Q35_VOCAB, gemma3_gguf, lfm3_gguf, llama_gguf, open_synthetic, qwen35_gguf,
 };
 use super::{Config, EngineConfig, Gguf, SeamKv};
 use crate::seam::TokenEmbd;

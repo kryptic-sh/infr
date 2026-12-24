@@ -5,7 +5,7 @@ use super::linear::{
     check_quant_linear_parity_impl, check_quant_linear_parity_tol,
 };
 use super::quant_synth::{
-    synth_iq1m, synth_iq1s, synth_iq2xxs, synth_iq3xxs, synth_iq4nl, synth_iq4xs, synth_iq_block,
+    synth_iq_block, synth_iq1m, synth_iq1s, synth_iq2xxs, synth_iq3xxs, synth_iq4nl, synth_iq4xs,
 };
 use super::*;
 

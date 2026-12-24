@@ -1,12 +1,12 @@
 //! The exit report: the two tables and the note as text, and the JSON.
 
+use crate::device::{DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE, untimed_replays};
 #[cfg(doc)]
 use crate::device::{arm_device_report, gpu_add, note_untimed_replay};
-use crate::device::{untimed_replays, DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE};
-use crate::span::{collect, Row, GLOBAL};
+use crate::span::{GLOBAL, Row, collect};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// The exit report's one line about what its device section is missing, or `None` when it
 /// misses nothing worth saying. `has_rows` is whether the device section has any rows.
@@ -120,21 +120,23 @@ pub fn report() {
     if !printed {
         return;
     }
-    if let Some(path) = profile_out() && !path.as_os_str().is_empty() {
-            use std::io::Write;
-            let mut stderr = std::io::stderr();
-            match write_json(&path, &rows, &gpu, untimed, nonfinite, n_threads, wall_ns) {
-                Ok(()) => {
-                    let _ = writeln!(stderr, "profile JSON written to {}", path.display());
-                }
-                Err(e) => {
-                    let _ = writeln!(
-                        stderr,
-                        "failed to write INFR_PROF_OUT={}: {e}",
-                        path.display()
-                    );
-                }
+    if let Some(path) = profile_out()
+        && !path.as_os_str().is_empty()
+    {
+        use std::io::Write;
+        let mut stderr = std::io::stderr();
+        match write_json(&path, &rows, &gpu, untimed, nonfinite, n_threads, wall_ns) {
+            Ok(()) => {
+                let _ = writeln!(stderr, "profile JSON written to {}", path.display());
             }
+            Err(e) => {
+                let _ = writeln!(
+                    stderr,
+                    "failed to write INFR_PROF_OUT={}: {e}",
+                    path.display()
+                );
+            }
+        }
     }
 }
 

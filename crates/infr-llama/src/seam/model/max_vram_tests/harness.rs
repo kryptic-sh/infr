@@ -1,12 +1,12 @@
 //! What the tests share: the limited configurations, the loads and readings, the retry when the
 //! device's memory moved, and the models.
 
-use super::super::{open_backend, DenseVulkanSession, SeamModel};
+use super::super::{DenseVulkanSession, SeamModel, open_backend};
 use super::vram_settle::settled_use;
-use crate::seam::SeamKv;
 use crate::EngineConfig;
-use infr_core::backend::Backend;
+use crate::seam::SeamKv;
 use infr_core::SizeSpec;
+use infr_core::backend::Backend;
 use std::sync::Arc;
 
 pub(super) const MIB: u64 = 1 << 20;
@@ -202,11 +202,7 @@ pub(super) fn retry_if_moved_with<T, E: MayRetry>(
 /// `Ok` when `holds`, else `Err` with `msg`: an assertion a [`retry_if_moved`] run reports
 /// instead of panicking, so that a run the device's movement failed can run again.
 pub(super) fn ensure(holds: bool, msg: impl FnOnce() -> String) -> Result<(), String> {
-    if holds {
-        Ok(())
-    } else {
-        Err(msg())
-    }
+    if holds { Ok(()) } else { Err(msg()) }
 }
 
 pub(in crate::seam::model) fn qwen3_06b() -> Option<std::path::PathBuf> {

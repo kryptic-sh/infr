@@ -23,7 +23,7 @@ mod exl3;
 mod lfm3;
 mod tokenizer;
 
-use crate::{map_file, safetensors, Error, Gguf, Result, ShardParts};
+use crate::{Error, Gguf, Result, ShardParts, map_file, safetensors};
 pub use exl3::Exl3Weight;
 use infr_core::loader::{Metadata, TensorInfo};
 use layout::{INDEX, MAX_INDEX_BYTES, MAX_JSON_BYTES, SINGLE};
@@ -35,8 +35,8 @@ use std::{collections::BTreeSet, path::Path};
 pub mod layout {
     pub use super::check_shard_file_name;
     use crate::{Error, Result};
-    use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
     use serde::Deserialize;
+    use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
     use std::collections::hash_map::Entry;
     use std::collections::{BTreeMap, BTreeSet, HashMap};
     use std::fmt;
@@ -358,12 +358,15 @@ pub fn read_optional_bytes(
         }
         Err(e) => return Err(Error::io(&path)(e)),
     };
-    if let Ok(meta) = file.metadata() && meta.is_file() && meta.len() > cap {
-            return Err(Error::malformed(format!(
-                "{} bytes exceeds the {cap}-byte cap for {kind}",
-                meta.len()
-            ))
-            .at(&path));
+    if let Ok(meta) = file.metadata()
+        && meta.is_file()
+        && meta.len() > cap
+    {
+        return Err(Error::malformed(format!(
+            "{} bytes exceeds the {cap}-byte cap for {kind}",
+            meta.len()
+        ))
+        .at(&path));
     }
     read_bounded(file, cap, &path, kind).map(Some)
 }

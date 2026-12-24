@@ -127,7 +127,9 @@ fn failures_are_classified_from_the_whole_of_what_the_tools_say() {
     );
     // The clamp refusal, as `deep-err-infr-*` captured it.
     assert_eq!(
-        classify_infr("WARN ctx clamp (measured): 16912 -> 2048 tokens\nError: prompt 16385 + gen 0 exceeds the session KV capacity 2048\n"),
+        classify_infr(
+            "WARN ctx clamp (measured): 16912 -> 2048 tokens\nError: prompt 16385 + gen 0 exceeds the session KV capacity 2048\n"
+        ),
         Failure::Memory
     );
     assert_eq!(
@@ -323,10 +325,12 @@ fn a_model_that_cannot_run_is_an_entry_not_a_missing_one() {
     let models = json["models"].as_array().unwrap();
     assert_eq!(models.len(), 3, "every model is in the object");
     assert_eq!(models[0]["status"], bad_status.as_str());
-    assert!(models[1]["status"]
-        .as_str()
-        .unwrap()
-        .starts_with("not run: context unknown"));
+    assert!(
+        models[1]["status"]
+            .as_str()
+            .unwrap()
+            .starts_with("not run: context unknown")
+    );
     assert_eq!(models[1]["cells"], json!([]));
     assert!(models[1]["n_ctx_train"].is_null());
 }

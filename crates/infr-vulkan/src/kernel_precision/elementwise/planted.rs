@@ -1,23 +1,24 @@
 //! Planted faults the families must catch.
 
+use super::activations::ActKind;
 use super::activations::act_inputs;
 use super::activations::act_reference;
 use super::activations::run_act;
-use super::activations::ActKind;
+use super::norms::NORM_EPS;
+use super::norms::NORM_SHAPES;
+use super::norms::NormCase;
+use super::norms::NormKind;
 use super::norms::norm_inputs;
 use super::norms::norm_reference;
 use super::norms::run_norm;
-use super::norms::NormCase;
-use super::norms::NormKind;
-use super::norms::NORM_EPS;
-use super::norms::NORM_SHAPES;
+use super::rope::ROPE_DIM;
+use super::rope::RopeKind;
 use super::rope::rope_divisors;
 use super::rope::rope_ranges;
 use super::rope::rope_reference;
 use super::rope::rope_x;
 use super::rope::run_rope;
-use super::rope::RopeKind;
-use super::rope::ROPE_DIM;
+use super::softmax::SOFTMAX_SHAPES;
 use super::softmax::argmax_inputs;
 use super::softmax::argmax_reference;
 use super::softmax::logits;
@@ -27,7 +28,6 @@ use super::softmax::run_softmax;
 use super::softmax::softcap_reference;
 use super::softmax::softmax_reference;
 use super::softmax::softmax_x;
-use super::softmax::SOFTMAX_SHAPES;
 use super::*;
 
 // ─── planted faults ───────────────────────────────────────────────────────────────────────────

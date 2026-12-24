@@ -168,7 +168,16 @@ pub fn vec_dot_q32_batch8<const CAPPED: bool>(
         }
     }
     let [r0, r1, r2, r3, r4, r5, r6, r7] = rows;
-    let [mut_o0, mut_o1, mut_o2, mut_o3, mut_o4, mut_o5, mut_o6, mut_o7] = outs;
+    let [
+        mut_o0,
+        mut_o1,
+        mut_o2,
+        mut_o3,
+        mut_o4,
+        mut_o5,
+        mut_o6,
+        mut_o7,
+    ] = outs;
     let per = |row: &[u8], out: &mut [f32]| {
         if q5 {
             vec_dot_q5_0_32_batch::<CAPPED>(row, q8s, in_f, out);

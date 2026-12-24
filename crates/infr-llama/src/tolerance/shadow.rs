@@ -41,7 +41,7 @@ use super::gate::Scored;
 use super::known_defects::{self, KnownDefectReport, RunEnv};
 use super::metrics::RouteScore;
 use super::offsets::OffsetPhase;
-use super::order_floor::{judge_kl_max, OrderFloor};
+use super::order_floor::{OrderFloor, judge_kl_max};
 use super::table::{Check, Limit, MIN_TOP1_SCORED};
 use infr_core::precision::PrecisionReport;
 use std::fmt::Write as _;
@@ -50,7 +50,7 @@ mod bounds;
 mod class;
 mod verdict;
 
-pub use bounds::{floor, ShadowBound, ShadowFloor, SHADOW_FLOORS, SHADOW_KL_MULTIPLE};
+pub use bounds::{SHADOW_FLOORS, SHADOW_KL_MULTIPLE, ShadowBound, ShadowFloor, floor};
 pub use class::ShadowClass;
 pub use verdict::{ShadowFailure, ShadowPhaseResult, ShadowVerdict};
 
@@ -430,13 +430,15 @@ impl ShadowRunOutcome {
                     decode.top1_scored, decode.positions
                 ));
             }
-            if let Some(rt) = routing && rt.scored < MIN_TOP1_SCORED {
-                    vacuity_failures.push(format!(
-                        "{run_name} shadow routing: only {} of {} emulated selections clear the \
+            if let Some(rt) = routing
+                && rt.scored < MIN_TOP1_SCORED
+            {
+                vacuity_failures.push(format!(
+                    "{run_name} shadow routing: only {} of {} emulated selections clear the \
                          uniform-share near tie (at least {MIN_TOP1_SCORED} needed, or the \
                          routing check is vacuous)",
-                        rt.scored, rt.calls
-                    ));
+                    rt.scored, rt.calls
+                ));
             }
         }
 

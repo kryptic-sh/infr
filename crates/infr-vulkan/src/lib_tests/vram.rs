@@ -184,9 +184,11 @@ fn config_max_vram_caps_the_budget_and_the_guard() {
         refused.to_string().contains("limited from"),
         "the refusal must say the budget is limited: {refused}"
     );
-    assert!(limited
-        .alloc(GIB as usize, BufferUsage::Activations)
-        .is_err());
+    assert!(
+        limited
+            .alloc(GIB as usize, BufferUsage::Activations)
+            .is_err()
+    );
     drop(limited);
 
     let above = build(Some(SizeSpec::Bytes(real.total.saturating_mul(2))));

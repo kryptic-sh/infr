@@ -1,7 +1,7 @@
 //! The DeepSeek V2+ MLA mixer's emit (`MixerW::Mla`), with deepseek32's lightning indexer.
 use super::MixerCtx;
-use crate::seam::weights::MlaW;
 use crate::Config;
+use crate::seam::weights::MlaW;
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::TensorId;
 

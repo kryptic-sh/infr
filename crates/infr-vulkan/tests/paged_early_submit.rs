@@ -25,7 +25,7 @@ use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::config::Config;
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::pager::{
-    buffer_identity, DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource,
+    DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource, buffer_identity,
 };
 use infr_vulkan::{SegmentCuts, VulkanBackend};
 use std::sync::Arc;

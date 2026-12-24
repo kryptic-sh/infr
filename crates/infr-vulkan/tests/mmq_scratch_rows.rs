@@ -12,8 +12,8 @@
 //! Run: cargo test -p infr-vulkan --test mmq_scratch_rows -- --ignored --nocapture
 mod gpuav_support;
 
-use infr_core::backend::Backend;
 use infr_core::DType;
+use infr_core::backend::Backend;
 use infr_core::{Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 

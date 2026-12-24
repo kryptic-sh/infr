@@ -1,7 +1,7 @@
 use super::*;
 use crate::tests::{
-    body_json, cpu_status, post_chat, req, router_for, test_router, EchoGen, FormatProbe,
-    VocabCountingGen, TEST_VOCAB,
+    EchoGen, FormatProbe, TEST_VOCAB, VocabCountingGen, body_json, cpu_status, post_chat, req,
+    router_for, test_router,
 };
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -793,10 +793,12 @@ fn response_format_parses_and_refuses_what_it_cannot_do() {
         let e = format_of(bad).expect_err(bad);
         assert_eq!(e.param, "response_format", "{bad}");
     }
-    assert!(format_of(r#"{"type":"xml"}"#)
-        .unwrap_err()
-        .message
-        .contains("\"xml\""));
+    assert!(
+        format_of(r#"{"type":"xml"}"#)
+            .unwrap_err()
+            .message
+            .contains("\"xml\"")
+    );
 }
 
 /// Through the router: the validated format reaches the generator, and a bad one is a `400`

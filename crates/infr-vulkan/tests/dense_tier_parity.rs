@@ -24,16 +24,16 @@
 //! compare pass vacuously, hiding exactly the mis-addressing this test exists to catch.
 //!
 //! Run: `cargo test -p infr-vulkan --test dense_tier_parity -- --ignored --nocapture`
+use infr_core::DType;
 use infr_core::backend::{Backend, BufferUsage};
 use infr_core::blockio::{BlockDesc, BlockExtent, BlockIo, FileBlockIo};
 use infr_core::hostpager::HostPager;
-use infr_core::DType;
-use infr_vulkan::pager::{
-    buffer_identity, DenseBytes, DensePagerLayout, DensePagerSession, DensePoolSpec, DenseSource,
-};
 use infr_vulkan::VulkanBackend;
-use std::sync::atomic::{AtomicU32, Ordering};
+use infr_vulkan::pager::{
+    DenseBytes, DensePagerLayout, DensePagerSession, DensePoolSpec, DenseSource, buffer_identity,
+};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const DTYPE: DType = DType::Q4_0;
 const N_BLOCKS: usize = 8;

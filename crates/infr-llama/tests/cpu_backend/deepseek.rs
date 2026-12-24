@@ -57,9 +57,13 @@ fn cpu_deepseek_config() {
     // deepseek-moe-16b-chat has n_expert_shared=2 → shexp_ff > 0.
     eprintln!(
         "deepseek V1: n_layer={} n_head={} n_embd={} moe.n_expert={} moe.n_used={} n_layer_dense_lead={} shexp_ff={}",
-        cfg.n_layer, cfg.n_head, cfg.n_embd,
-        moe.n_expert, moe.n_used,
-        cfg.n_layer_dense_lead, cfg.shexp_ff,
+        cfg.n_layer,
+        cfg.n_head,
+        cfg.n_embd,
+        moe.n_expert,
+        moe.n_used,
+        cfg.n_layer_dense_lead,
+        cfg.shexp_ff,
     );
 }
 
@@ -143,9 +147,15 @@ fn cpu_deepseek2_config() {
     );
     eprintln!(
         "deepseek2 V2-Lite: n_layer={} n_head={} n_embd={} kv_lora_rank={} qk_rope_dim={} head_k_mla={} v_head_dim={} moe.n_expert={} moe.n_used={}",
-        cfg.n_layer, cfg.n_head, cfg.n_embd,
-        cfg.kv_lora_rank, cfg.qk_rope_dim, cfg.head_k_mla, cfg.v_head_dim,
-        moe.n_expert, moe.n_used,
+        cfg.n_layer,
+        cfg.n_head,
+        cfg.n_embd,
+        cfg.kv_lora_rank,
+        cfg.qk_rope_dim,
+        cfg.head_k_mla,
+        cfg.v_head_dim,
+        moe.n_expert,
+        moe.n_used,
     );
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use crate::tests::{
-    body_json, cpu_status, multi_router, post_chat, router_for, sse_frames, EchoGen, FailGen,
-    FormatProbe, LogprobGen, VocabCountingGen, TEST_VOCAB,
+    EchoGen, FailGen, FormatProbe, LogprobGen, TEST_VOCAB, VocabCountingGen, body_json, cpu_status,
+    multi_router, post_chat, router_for, sse_frames,
 };
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -259,7 +259,11 @@ async fn a_generator_param_error_is_a_400_naming_the_field() {
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["error"]["type"], "invalid_request_error");
     assert_eq!(v["error"]["param"], "min_p");
-    let resp = post_chat(router_for(generator), &format!(r#"{{{base},"stream":true}}"#)).await;
+    let resp = post_chat(
+        router_for(generator),
+        &format!(r#"{{{base},"stream":true}}"#),
+    )
+    .await;
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains(r#""param":"min_p""#), "{text}");

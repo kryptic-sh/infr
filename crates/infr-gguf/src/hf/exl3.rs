@@ -17,7 +17,7 @@
 //! file does not name is refused at open, never guessed.
 
 use super::config::Arch;
-use crate::{safetensors::StTensor, Error, Result, ShardParts};
+use crate::{Error, Result, ShardParts, safetensors::StTensor};
 use infr_core::{loader::TensorInfo, tensor::DType};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -155,7 +155,7 @@ pub(super) fn declared(cfg: &Value) -> Result<bool> {
         other => {
             return Err(unread(format!(
                 "version is {other:?}, but only EXL3 version {SUPPORTED_VERSION:?} is read"
-            )))
+            )));
         }
     }
     // Targets only: a head may be stored unquantized (`head_bits` 16), and each tensor's own `K`,
@@ -174,8 +174,10 @@ pub(super) fn declared(cfg: &Value) -> Result<bool> {
             return Err(bad("calibration is not an object of rows and cols".into()));
         }
     }
-    if let Some(s) = q.get("out_scales") && !(s.is_string() || s.is_boolean()) {
-            return Err(bad("out_scales is not a string or a bool".into()));
+    if let Some(s) = q.get("out_scales")
+        && !(s.is_string() || s.is_boolean())
+    {
+        return Err(bad("out_scales is not a string or a bool".into()));
     }
     Ok(true)
 }
@@ -354,7 +356,7 @@ impl Collector {
                     return Err(Error::unsupported(format!(
                         "{QUANTIZATION_CONFIG}: module '{module}' has quant_format {other:?}, \
                          which is not read"
-                    )))
+                    )));
                 }
             }
             let stored = entry
@@ -407,13 +409,13 @@ impl Collector {
                 Some(b) => {
                     return Err(bad(format!(
                         "says '{module}' is {bits} bits per weight, but its trellis is {b} bits"
-                    )))
+                    )));
                 }
                 None => {
                     return Err(bad(format!(
                         "says '{module}' is an EXL3 linear, but the directory has no such \
                          linear"
-                    )))
+                    )));
                 }
             }
         }

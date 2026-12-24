@@ -18,7 +18,7 @@
 //! generation. Backends without constraint support fail with [`ConstraintUnsupported`], and
 //! grammars llguidance cannot compile fail with [`GrammarRejected`].
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 mod caps;
 mod request;
@@ -27,7 +27,7 @@ mod shape;
 use llguidance::api::TopLevelGrammar;
 use llguidance::toktrie::{TokEnv, TokTrie, TokenId, TokenizerEnv};
 use llguidance::{Matcher, ParserFactory};
-pub use request::{forced_tool_call_grammar, forces_tool_call, ToolConstrainer};
+pub use request::{ToolConstrainer, forced_tool_call_grammar, forces_tool_call};
 use std::sync::Arc;
 use tokenizers::Tokenizer;
 use toktrie_hf_tokenizers::{ByteTokenizer, ByteTokenizerEnv};

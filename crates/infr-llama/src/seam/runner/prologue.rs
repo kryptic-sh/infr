@@ -2,8 +2,8 @@
 use super::f32d;
 use super::scratch::HcScratch;
 use super::weight_order::SelfCond;
-use crate::hadamard::HadamardOps;
 use crate::Config;
+use crate::hadamard::HadamardOps;
 use infr_core::graph::{Activation, Graph, Op};
 use infr_core::tensor::TensorId;
 
@@ -72,15 +72,18 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
     }
     // gemma4-E2B: the per-layer token rows from the resident table — same gather, same ids,
     // scale = sqrt(npl) (mirrors the host `e2b_ipl_rows`).
-    if pl_gathered && prologue && let (Some(ids), Some(tbl), Some(dst)) = (tok_ids, w_ple, pl_tok_in) {
-            g.push(Op::EmbedGather {
-                ids,
-                table: tbl,
-                dst,
-                rows: batch as u32,
-                ne: (c.n_layer * npl) as u32,
-                scale: (npl as f32).sqrt(),
-            });
+    if pl_gathered
+        && prologue
+        && let (Some(ids), Some(tbl), Some(dst)) = (tok_ids, w_ple, pl_tok_in)
+    {
+        g.push(Op::EmbedGather {
+            ids,
+            table: tbl,
+            dst,
+            rows: batch as u32,
+            ne: (c.n_layer * npl) as u32,
+            scale: (npl as f32).sqrt(),
+        });
     }
     // Prism `prism.hadamard` version 2: `token_embd` holds latent rows, so the looked-up rows
     // (gathered here or on the host) take the inverse transform before the first layer.

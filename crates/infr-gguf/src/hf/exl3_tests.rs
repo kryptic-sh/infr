@@ -4,7 +4,7 @@
 use super::tests::{config, dir_with, open_err};
 use super::*;
 use crate::safetensors::tests::file;
-use infr_core::{tensor::DType, WeightSource};
+use infr_core::{WeightSource, tensor::DType};
 use serde_json::json;
 
 /// One stored tensor to write: its name, safetensors dtype, shape and bytes.
@@ -152,11 +152,12 @@ fn an_exl3_linear_opens_as_a_weight_over_its_trellis_with_scale_vectors_beside_i
     assert_eq!((w.dtype, &w.shape[..]), (DType::Exl3, &[128, 256][..]));
     // The weight is the trellis bytes, in the mapped file.
     assert_eq!(w.nbytes, 8 * 16 * 48 * 2);
-    assert!(g
-        .tensor_bytes("blk.0.attn_q.weight")
-        .unwrap()
-        .iter()
-        .all(|&b| b == 0x10 + 48));
+    assert!(
+        g.tensor_bytes("blk.0.attn_q.weight")
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0x10 + 48)
+    );
     let suh = info("blk.0.attn_q.exl3_suh");
     let svh = info("blk.0.attn_q.exl3_svh");
     assert_eq!((suh.dtype, &suh.shape[..]), (DType::F16, &[128][..]));
@@ -222,16 +223,18 @@ fn a_linear_spread_over_shards_is_gathered() {
     let index = json!({"metadata": {}, "weight_map": map});
     std::fs::write(d.path().join(INDEX), index.to_string()).unwrap();
     let g = Gguf::open(d.path()).unwrap();
-    assert!(g
-        .tensor_bytes("blk.0.attn_q.weight")
-        .unwrap()
-        .iter()
-        .all(|&b| b == 0x10 + 48));
-    assert!(g
-        .tensor_bytes("blk.0.attn_q.exl3_svh")
-        .unwrap()
-        .iter()
-        .all(|&b| b == 3));
+    assert!(
+        g.tensor_bytes("blk.0.attn_q.weight")
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0x10 + 48)
+    );
+    assert!(
+        g.tensor_bytes("blk.0.attn_q.exl3_svh")
+            .unwrap()
+            .iter()
+            .all(|&b| b == 3)
+    );
 }
 
 #[test]
@@ -563,7 +566,9 @@ fn the_real_qwen3_exl3_model_reads_as_197_linears() {
              INFR_TEST_REQUIRE_MODELS requires it"
         );
         // print-ok: the skip line of a model-backed test.
-        eprintln!("skip: INFR_EXL3_DUMP_MODEL is unset or not a directory (the Qwen3-0.6B EXL3 3.0bpw directory)");
+        eprintln!(
+            "skip: INFR_EXL3_DUMP_MODEL is unset or not a directory (the Qwen3-0.6B EXL3 3.0bpw directory)"
+        );
         return;
     };
     let g = Gguf::open(&dir).unwrap();
@@ -600,10 +605,11 @@ fn the_real_qwen3_exl3_model_reads_as_197_linears() {
         (3072, 1024, 3)
     );
     // No codebook marker anywhere: every linear is 3inst.
-    assert!(g
-        .tensors()
-        .iter()
-        .all(|t| !t.name.ends_with(".mcg") && !t.name.ends_with(".mul1")));
+    assert!(
+        g.tensors()
+            .iter()
+            .all(|t| !t.name.ends_with(".mcg") && !t.name.ends_with(".mul1"))
+    );
     // The embedding is the plain F16 table, and its head is the stored one, not tied.
     let embd = g
         .tensors()

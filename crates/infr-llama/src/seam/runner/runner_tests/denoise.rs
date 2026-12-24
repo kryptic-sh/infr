@@ -1,6 +1,6 @@
 //! The canvas denoise's lazily allocated self-conditioning buffers when making them fails.
 use super::harness::open_synthetic;
-use super::{generate_dense_backend, Config, EngineConfig, ForwardJob, Gguf, SeamKv};
+use super::{Config, EngineConfig, ForwardJob, Gguf, SeamKv, generate_dense_backend};
 use crate::seam::{DenoiseReq, TokenEmbd};
 use infr_core::backend::{
     Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Plan,

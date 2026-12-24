@@ -11,10 +11,10 @@ mod mtp;
 mod standard;
 mod sweep;
 
-use cells::{fmt_ratio, fmt_ts, parse_turn, Cell};
+use cells::{Cell, fmt_ratio, fmt_ts, parse_turn};
 use diffusion::dg_compare_measure;
 use mtp::should_compare_mtp;
-pub use standard::{cmd_compare_standard, StandardOpts};
+pub use standard::{StandardOpts, cmd_compare_standard};
 pub use sweep::cmd_compare_sweep;
 
 /// The global `--config` / `--set` flags this invocation was given, spelled for a child `infr`.
@@ -388,7 +388,10 @@ pub fn cmd_compare(
         println!(
             "  dg-e2e (informational — step counts differ, not apples-to-apples): infr {}   llama {}",
             fmt_st(infr_e2e, infr_steps),
-            fmt_st(llama.as_ref().map(|r| r.e2e_ts), llama.as_ref().map(|r| r.steps)),
+            fmt_st(
+                llama.as_ref().map(|r| r.e2e_ts),
+                llama.as_ref().map(|r| r.steps)
+            ),
         );
         return Ok(());
     }

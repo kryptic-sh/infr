@@ -1,6 +1,6 @@
 //! The quantized `Linear`'s coopmat tiled prefill GEMM tier: which kernel, and its recording.
 
-use super::q8::{quant_q8_pooled, Q8Act, Q8_TAGS_MMQ};
+use super::q8::{Q8_TAGS_MMQ, Q8Act, quant_q8_pooled};
 use super::quantized::QuantCall;
 use super::tiled::with_padded_dst;
 use super::*;

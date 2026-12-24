@@ -852,7 +852,7 @@ fn paged_small_m_ffn(
             Activation::Sigmoid => {
                 return Err(be(
                     "vulkan adapter: fused_gate_up paged MoeFfn Sigmoid unsupported",
-                ))
+                ));
             }
             Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
         },

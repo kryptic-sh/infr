@@ -23,7 +23,7 @@
 //!   of 256; this port reports the unpadded width instead — see
 //!   [`Dsv4CompPlan::n_visible_max`] for why that loses nothing.
 
-use anyhow::{anyhow, bail, Result as AResult};
+use anyhow::{Result as AResult, anyhow, bail};
 use std::collections::HashMap;
 
 /// Ratio at which the CSA compressor (and the LID compressor beside it) pools rows. Mirrors

@@ -81,10 +81,10 @@ mod fast_path_tests;
 pub use exp::{exp, tanh};
 pub use log::{ln, ln_1p};
 pub use pow::powf;
-pub use rope::{rope_freqs, rope_sin_cos, ROPE_ANGLE_MAX};
+pub use rope::{ROPE_ANGLE_MAX, rope_freqs, rope_sin_cos};
 pub use slices::{
-    exp_slice, exp_slice_to, exp_sub_slice, gelu_tanh_slice, sigmoid_slice, silu_slice, slice_fns,
-    tanh_slice, tier, SliceFns, Tier,
+    SliceFns, Tier, exp_slice, exp_slice_to, exp_sub_slice, gelu_tanh_slice, sigmoid_slice,
+    silu_slice, slice_fns, tanh_slice, tier,
 };
 pub use trig::{cos, sin, sin_cos};
 
@@ -96,11 +96,7 @@ pub const NAN: f32 = f32::from_bits(0x7fc0_0000);
 /// `v`, or [`NAN`] if `v` is any NaN.
 #[inline(always)]
 fn canon(v: f32) -> f32 {
-    if v.is_nan() {
-        NAN
-    } else {
-        v
-    }
+    if v.is_nan() { NAN } else { v }
 }
 
 /// `1 / (1 + e^-x)`, as the CPU backend's gated activation and gating call sites wrote it.

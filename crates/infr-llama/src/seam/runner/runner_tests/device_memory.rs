@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::harness::{llama_gguf, open_synthetic};
-use super::{generate_dense_backend, EngineConfig, ForwardJob, SeamKv};
+use super::{EngineConfig, ForwardJob, SeamKv, generate_dense_backend};
 use crate::seam::{MoePromotion, PlacementPins, PlacementScope, TokenEmbd};
 use infr_core::backend::{
     Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, PagedMoeLayer, Plan,

@@ -9,10 +9,10 @@
 //! mask, `0` to every combination of the layout's types.
 
 use ash::vk;
-use heapr_vulkan::{memory_type_for, Location};
+use heapr_vulkan::{Location, memory_type_for};
 
 use crate::tuning::StagingRing;
-use crate::{resolve_ring_placement, system_ring_type, RingPlacement};
+use crate::{RingPlacement, resolve_ring_placement, system_ring_type};
 
 const DL: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
 const HV: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::HOST_VISIBLE;

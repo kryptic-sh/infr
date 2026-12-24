@@ -99,13 +99,13 @@ pub fn rewrite_generation_tags(template: &str) -> Result<Cow<'_, str>, minijinja
                     "endgeneration" => match open.pop() {
                         Some((Open::Generation, _)) => Some("endwith"),
                         Some((Open::With, opened)) => {
-                            return Err(nesting_error(template, start, "endgeneration", opened))
+                            return Err(nesting_error(template, start, "endgeneration", opened));
                         }
                         None => {
                             return Err(syntax_error(format!(
                                 "`endgeneration` on line {} closes no `generation` block",
                                 line_of(template, start)
-                            )))
+                            )));
                         }
                     },
                     _ => None,
@@ -161,7 +161,7 @@ fn tag_end(template: &str, from: usize, end: &str) -> Option<usize> {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' => depth -= 1,
             b'}' | b'%' if depth == 0 && template[i..].starts_with(end) => {
-                return Some(i + end.len())
+                return Some(i + end.len());
             }
             b'}' => depth -= 1,
             _ => {}
@@ -256,13 +256,22 @@ mod tests {
                 "in=2 out=1",
             ),
             // Whitespace control on either tag, and trim_blocks / lstrip_blocks around them.
-            ("A\n  {%- generation -%}\n B \n{%- endgeneration -%}\nC", "ABC"),
-            ("A\n  {% generation %}\nB\n  {% endgeneration %}\nC", "A\nB\nC"),
+            (
+                "A\n  {%- generation -%}\n B \n{%- endgeneration -%}\nC",
+                "ABC",
+            ),
+            (
+                "A\n  {% generation %}\nB\n  {% endgeneration %}\nC",
+                "A\nB\nC",
+            ),
             (
                 "A\n  {%+ generation +%}\nB\n  {%+ endgeneration +%}\nC",
                 "A\n  \nB\n  \nC",
             ),
-            ("A\n  {%+ generation %}\nB{% endgeneration -%}\n  C", "A\n  BC"),
+            (
+                "A\n  {%+ generation %}\nB{% endgeneration -%}\n  C",
+                "A\n  BC",
+            ),
             // A tag split across lines.
             ("{%\n  generation\n%}x{%-\nendgeneration\n-%}\ny", "xy"),
             // Nested.

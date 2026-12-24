@@ -1,7 +1,7 @@
 //! What the build script writes into `OUT_DIR` from Rust: the shader includes, and the lists and
 //! lookups derived from the compiled build list.
 
-use crate::glslc::{glslc_args, Build};
+use crate::glslc::{Build, glslc_args};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -279,7 +279,8 @@ pub fn gen_grids(out: &Path) {
     s += "    uint gstep = gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z;\n";
     for (name, guard, n) in &tables {
         let _ = writeln!(s, "#if {guard}");
-        let _ = writeln!(s,
+        let _ = writeln!(
+            s,
             "    for (uint gi = gl_LocalInvocationIndex; gi < {n}u; gi += gstep) {{ {name}[gi] = C_{name}[gi]; }}"
         );
         s += "#endif\n";

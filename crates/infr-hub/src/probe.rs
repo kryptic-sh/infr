@@ -2,7 +2,7 @@
 //! validator to present, and the range headers a server answers with.
 
 use crate::download::Object;
-use crate::http::{api_client, describe, same_host_download_client, token, METADATA_TIMEOUT};
+use crate::http::{METADATA_TIMEOUT, api_client, describe, same_host_download_client, token};
 use infr_core::error::{Error, Result};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, ETAG, LAST_MODIFIED};
 use tracing::debug;

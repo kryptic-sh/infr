@@ -9,21 +9,21 @@
 //! `crate::simd`, and `kernels/tier_tests.rs` enforces it at every tier the host has). On aarch64
 //! the `dotprod` tier's NEON kernels (`kernels/neon.rs`) cover Q4_K, Q6_K and Q8_0, one-row and
 //! batch; every other family runs its scalar kernel there.
+use crate::quant::{Q8, Q8x32};
 #[cfg(target_arch = "x86_64")]
 use crate::quant::{hadd_i32_xmm, hadd_i32_ymm};
-use crate::quant::{Q8x32, Q8};
-use infr_core::decode_spec::{block_layout, block_spec, ScaleRole};
+use infr_core::decode_spec::{ScaleRole, block_layout, block_spec};
 use infr_core::graph::Activation;
 use infr_core::math;
 use infr_core::tensor::DType;
 use infr_gguf::dequant::{
-    e8m0_to_fp32_half, k4, rdf16, ue4m3_to_fp32, KVALUES_IQ4NL, KVALUES_MXFP4,
+    KVALUES_IQ4NL, KVALUES_MXFP4, e8m0_to_fp32_half, k4, rdf16, ue4m3_to_fp32,
 };
 #[cfg(target_arch = "x86_64")]
 use rows::RowDots;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{
-    __m128i, __m256i, __m512i, _mm256_loadu_si256, _mm512_loadu_si512, _mm_loadu_si128,
+    __m128i, __m256i, __m512i, _mm_loadu_si128, _mm256_loadu_si256, _mm512_loadu_si512,
 };
 
 // ── Weight block geometry, from the decode spec ─────────────────────────────────────────────
@@ -448,7 +448,7 @@ pub use dots::*;
 pub use fp4::*;
 #[cfg(test)]
 pub use hi::vec_dot_hi_reference;
-pub use hi::{vec_dot_hi, HiBatch};
+pub use hi::{HiBatch, vec_dot_hi};
 pub use iq4xs::*;
 pub use iquant::*;
 pub use q2k::*;

@@ -874,10 +874,11 @@ mod tests {
         assert!(Check::at_least("m", 1.0, 1.0).pass);
         assert!(!Check::at_least("m", 0.5, 1.0).pass);
         assert!(Check::at_most("m", f64::NAN, 1.0).pass);
-        assert!(TOL
-            .checks(&RunScore::new(TOL.near_tie))
-            .iter()
-            .all(|c| c.pass));
+        assert!(
+            TOL.checks(&RunScore::new(TOL.near_tie))
+                .iter()
+                .all(|c| c.pass)
+        );
         let (ok, bad, worse) = (
             Check::at_most("m", 0.5, 1.0),
             Check::at_most("m", 1.5, 1.0),

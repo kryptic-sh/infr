@@ -1,13 +1,13 @@
 use super::*;
+use infr_core::DType;
 use infr_core::emulate::order::{BlockSum, Int8Order, Lanes, Term};
 use infr_core::emulate::{self, LO_DIV};
 use infr_core::graph::Graph;
-use infr_core::precision::{
-    graph_id, Act, Int8Block, Int8Quant, Int8Variant, OpRole, Precision, PrecisionReport, QRound,
-    Rounds, ScaleType, Weight,
-};
 use infr_core::precision::{Acc, DispatchTag, Inconsistent, KvRead, Untagged};
-use infr_core::DType;
+use infr_core::precision::{
+    Act, Int8Block, Int8Quant, Int8Variant, OpRole, Precision, PrecisionReport, QRound, Rounds,
+    ScaleType, Weight, graph_id,
+};
 
 const PLAIN: Int8Quant = Int8Quant {
     block: Int8Block::B32,
@@ -1307,11 +1307,7 @@ fn two_tables_have_two_fingerprints_and_one_table_has_one() {
     for part in PARTS {
         let moved = Emulation::uniform_by_part(
             |p| {
-                if p == part {
-                    f16_act
-                } else {
-                    LinearEmu::F32
-                }
+                if p == part { f16_act } else { LinearEmu::F32 }
             },
             Round::None,
         );
@@ -1502,10 +1498,12 @@ fn a_min_term_reads_the_stored_block_sum() {
 fn a_stored_min_sum_changes_only_a_format_with_a_block_minimum() {
     let x = vec![0.5f32; 256];
     let stored = int8_min(MinSum::Stored);
-    assert!(stored
-        .min_corrections(DType::Q4_1, 256, &x)
-        .unwrap()
-        .is_some());
+    assert!(
+        stored
+            .min_corrections(DType::Q4_1, 256, &x)
+            .unwrap()
+            .is_some()
+    );
     // Q2_K's minimum changes every 16 elements and its kernels sum the codes, the decoded
     // sum; the other formats have none.
     for dt in [DType::Q2K, DType::Q3K, DType::Q6K, DType::Q8_0, DType::Q4_0] {

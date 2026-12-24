@@ -235,7 +235,9 @@ fn run_case(rows: usize, nv: usize, nk: usize, kd: usize, vd: usize, chunk: usiz
             .fold(0f32, infr_testkit::nan_max)
     };
     let (eo, es) = (err(&got, &want), err(&s_chn, &s_seq));
-    println!("chunked-delta rows={rows} nv={nv} nk={nk} kd={kd} vd={vd} C={chunk}: out_err={eo:e} state_err={es:e}");
+    println!(
+        "chunked-delta rows={rows} nv={nv} nk={nk} kd={kd} vd={vd} C={chunk}: out_err={eo:e} state_err={es:e}"
+    );
     assert!(eo < 1e-4, "out mismatch {eo}");
     assert!(es < 1e-4, "state mismatch {es}");
 }

@@ -1,9 +1,9 @@
 //! The router: its logits, each row's probabilities and scores, and the top experts.
 
-use super::{expert_acts_kind, expert_gemm_range, ActsKind, ExpertActs, ExpertBlocking};
+use super::{ActsKind, ExpertActs, ExpertBlocking, expert_acts_kind, expert_gemm_range};
 use crate::pool::SpinPool;
+use crate::quant::{Q8, Q8x32};
 use crate::quant::{quantize_q8, quantize_q8_32};
-use crate::quant::{Q8x32, Q8};
 use crate::repack::PackedTile;
 use infr_core::graph::MoeGating;
 use infr_core::math;

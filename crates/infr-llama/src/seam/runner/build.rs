@@ -1,12 +1,12 @@
 //! One call's graph builder: what each build is asked for.
-use super::layer::{emit_layer, LayerCtx};
-use super::prologue::{emit_prologue, PrologueCtx};
+use super::layer::{LayerCtx, emit_layer};
+use super::prologue::{PrologueCtx, emit_prologue};
 use super::scratch::declare_scratch;
-use super::tail::{emit_hc_head, emit_lm_head, TailCtx};
-use super::weight_order::{declare_weights, DeclareCtx, Declared, Ones};
-use super::{f32d, DecodeHandles};
-use crate::seam::routing::{RouteAsk, RouteHandles};
+use super::tail::{TailCtx, emit_hc_head, emit_lm_head};
+use super::weight_order::{DeclareCtx, Declared, Ones, declare_weights};
+use super::{DecodeHandles, f32d};
 use crate::Config;
+use crate::seam::routing::{RouteAsk, RouteHandles};
 use infr_core::backend::{Backend, Buffer};
 use infr_core::graph::{Activation, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};

@@ -23,9 +23,9 @@
 //! here catches a wrong unit on such a kernel; `every_rows_compute_unit_is_the_scans` does.
 
 use crate::precision::{
-    attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_THREE_PASS,
-    ATTN_THREE_PASS_S16, F32_LINEAR, F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN,
-    Q8_ROW, Q8_TWO_CODE,
+    ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_THREE_PASS, ATTN_THREE_PASS_S16, F32_LINEAR,
+    F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE, attn_f32,
+    attn_flash, int8,
 };
 #[cfg(test)]
 use infr_core::emulate::order::ReduceOrder;
@@ -44,7 +44,7 @@ use checks::{check, check_tag_in, rule_violations, scan_disagreements, unit_admi
 pub use row::{ComputeUnit, Row, Stem, Store};
 pub use table::TABLE;
 #[cfg(test)]
-use table::{int8_lanes, BF16_OPERAND};
+use table::{BF16_OPERAND, int8_lanes};
 
 // Every output stem the build script was asked to write, from its `builds` list (the file it
 // generates beside `shader_fingerprint.rs`), so a stale `.spv` left in `OUT_DIR` by a removed

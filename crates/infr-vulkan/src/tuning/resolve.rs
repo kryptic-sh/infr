@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 
 use infr_core::config::{Config, TuneLevel};
 
-use super::families::{self, Kind, Param, Qual, Value, PARAMS};
+use super::families::{self, Kind, PARAMS, Param, Qual, Value};
 use super::report::{ParamReport, RowReport, TuningReport};
 use super::table::{self, Row, Verified};
-use super::{width, DeviceFacts, Tuning};
+use super::{DeviceFacts, Tuning, width};
 
 /// The resolved set and its report.
 #[derive(Debug)]

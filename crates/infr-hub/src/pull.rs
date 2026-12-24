@@ -7,8 +7,8 @@
 //! This module decides which commit and which files of a repo are a model; getting them into the
 //! snapshot is [`crate::fetch`]'s business.
 
-use crate::fetch::{populate_snapshot, Target};
-use crate::listing::{log_download_fallback, repo_info, Pick};
+use crate::fetch::{Target, populate_snapshot};
+use crate::listing::{Pick, log_download_fallback, repo_info};
 use crate::{model_ref::ModelRef, store::Store};
 use infr_core::config::Config;
 use infr_core::error::Result;

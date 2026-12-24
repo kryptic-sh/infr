@@ -356,7 +356,7 @@ impl<const CAPPED: bool> RowDots for Q5_0Rows<CAPPED> {
 mod tests {
     use super::*;
     use crate::quant::{quantize_q8, quantize_q8_32};
-    use crate::simd::{with_tier, SimdTier};
+    use crate::simd::{SimdTier, with_tier};
     use crate::synth::{spiky_row, synth_weights};
     use infr_core::tensor::DType;
 

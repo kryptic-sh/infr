@@ -2,7 +2,7 @@
 //! dequantized or with its rows permuted.
 use super::{LoadCtx, Uploader};
 use crate::seam::WBytes;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::tensor::DType;
 use infr_core::{TensorInfo, WeightSource};
 
@@ -322,11 +322,7 @@ pub(in crate::seam::runner) fn permute_neox_rows(
     for h in 0..heads {
         for j in 0..hd {
             let sj = if j < rd {
-                if j % 2 == 0 {
-                    j / 2
-                } else {
-                    j / 2 + rd / 2
-                }
+                if j % 2 == 0 { j / 2 } else { j / 2 + rd / 2 }
             } else {
                 j
             };

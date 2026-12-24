@@ -139,8 +139,8 @@ fn embed_gather_refuses_a_forced_fold_on_an_unaligned_row() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn embed_gather_refuses_a_row_its_kernels_cannot_read() {
-    use infr_core::backend::BufferUsage;
     use infr_core::DType;
+    use infr_core::backend::BufferUsage;
     let be = be_with(|_| {});
     let buf = |usage| be.alloc(1 << 12, usage).unwrap();
     let w = buf(BufferUsage::Weights);

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 mod bench_support;
 
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::{Recorder, VulkanBackend};
 

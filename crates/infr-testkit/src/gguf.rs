@@ -490,8 +490,8 @@ mod tests {
     /// 32-byte stored tail padding against `Gguf::open`'s layout check.
     #[test]
     fn fill_quant_round_trips_every_weight_quant_and_i2s_through_gguf_open() {
-        use infr_core::decode_spec::WEIGHT_QUANTS;
         use infr_core::WeightSource;
+        use infr_core::decode_spec::WEIGHT_QUANTS;
 
         let mut specs: Vec<TensorSpec> = Vec::with_capacity(WEIGHT_QUANTS.len() + 2);
         // Leading I2S tensor (followed by more tensors, exercising offset advancement).

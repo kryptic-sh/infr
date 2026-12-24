@@ -1,8 +1,8 @@
 //! The data type a phase of a run computed in, read from its precision report.
 use super::floor;
 use crate::tolerance::offsets::OffsetPhase;
-use infr_core::precision::{MathClass, PhaseMath, PrecisionReport};
 use infr_core::DType;
+use infr_core::precision::{MathClass, PhaseMath, PrecisionReport};
 
 /// Effective arithmetic data type of a phase, derived solely from a [`PrecisionReport`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

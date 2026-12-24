@@ -60,17 +60,17 @@
 
 use crate::pcache_blob;
 use infr_core::config::Config;
-use infr_core::kernel_cache::{fnv1a, KernelCache};
+use infr_core::kernel_cache::{KernelCache, fnv1a};
 use metal::foreign_types::ForeignType;
 use metal::{BinaryArchive, BinaryArchiveDescriptor, ComputePipelineDescriptor};
 use metal::{ComputePipelineDescriptorRef, ComputePipelineState, Device, FunctionRef};
 use objc::runtime::Object;
 use objc::{class, msg_send, sel, sel_impl};
 use std::collections::BTreeSet;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Producer magic + on-disk layout version, in the shared envelope. `INFRMPC1` is the first: the

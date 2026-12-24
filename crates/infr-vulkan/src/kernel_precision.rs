@@ -76,14 +76,14 @@ macro_rules! say {
     };
 }
 
-use crate::precision_table::{check_tag, row_of, Row, Store, TABLE};
 use crate::VulkanBackend;
+use crate::precision_table::{Row, Store, TABLE, check_tag, row_of};
 use half::{bf16, f16};
 use infr_core::backend::Backend;
 use infr_core::emulate;
 use infr_core::emulate::order::{
-    coopmat_fresh_acc_dot, coopmat_rdna3_dot, coopmat_rdna4_dot, dot_in_order, sum_in_order, Order,
-    SPLIT_K_TILE_BK,
+    Order, SPLIT_K_TILE_BK, coopmat_fresh_acc_dot, coopmat_rdna3_dot, coopmat_rdna4_dot,
+    dot_in_order, sum_in_order,
 };
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{Act, DispatchTag, Phase, Precision, Round, Weight};
@@ -110,15 +110,15 @@ mod runner;
 mod sg_gemv;
 
 use float_linear::{
-    cases, expected_stem, family_of, fresh_acc_twin, judge, run_family, score_run, Case, FRESH_ACC,
-    FRESH_ACC_KEY, KQ_FMA, NO_KQ_FMA,
+    Case, FRESH_ACC, FRESH_ACC_KEY, KQ_FMA, NO_KQ_FMA, cases, expected_stem, family_of,
+    fresh_acc_twin, judge, run_family, score_run,
 };
 pub use floor::CoopmatUnit;
-use floor::{host_floor, host_floor_n, order_of, FRESH_ACC_BK, FRESH_ACC_SUFFIX};
-use kq_fma::{kq_fma_cases, kq_fma_inputs, score_kq_fma_run, KqFmaCase};
-use operands::{inputs, pack_weight, Inputs, Lcg, W_DECADES, X_DECADES};
+use floor::{FRESH_ACC_BK, FRESH_ACC_SUFFIX, host_floor, host_floor_n, order_of};
+use kq_fma::{KqFmaCase, kq_fma_cases, kq_fma_inputs, score_kq_fma_run};
+use operands::{Inputs, Lcg, W_DECADES, X_DECADES, inputs, pack_weight};
 use reference::{operand_roundings, reference, reference_n, slack, store_ulp};
-use runner::{check_dispatch, linear_run_config, run, run_linear, run_linear_with, LinearRun, Run};
+use runner::{LinearRun, Run, check_dispatch, linear_run_config, run, run_linear, run_linear_with};
 
 /// Output columns of every case: a multiple of 64 and 128, so the GEMM tiers take it.
 const N: usize = 128;
@@ -732,7 +732,9 @@ fn a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit() {
     let d = match measured {
         Ok(d) => d,
         Err(why) => {
-            say!("SKIPPED the planted round-to-nearest model: this device does not run `{stem}` ({why})");
+            say!(
+                "SKIPPED the planted round-to-nearest model: this device does not run `{stem}` ({why})"
+            );
             return;
         }
     };
@@ -969,9 +971,11 @@ fn the_dispatch_check_names_the_wrong_kernel_and_the_wrong_count() {
         tag("native_gemm_fma_f32", Some(f32_weight)),
         tag("native_gemm_fma_f16", Some(f32_linear)),
     ];
-    assert!(check_dispatch(&two, "native_gemm_fma_f32")
-        .unwrap_err()
-        .contains("2 tagged"));
+    assert!(
+        check_dispatch(&two, "native_gemm_fma_f32")
+            .unwrap_err()
+            .contains("2 tagged")
+    );
     // A descriptor the kernel's row does not allow is the table's refusal.
     let f16_on_fma = crate::precision_table::TABLE
         .iter()
@@ -1390,12 +1394,10 @@ fn a_fresh_accumulator_twin_takes_its_plain_tiles_order_in_runs_of_its_bk() {
             Order::Sequential
         );
     }
-    assert!(std::panic::catch_unwind(|| order_of(
-        "native_gemv_f16_anyk_fa",
-        CoopmatUnit::Rdna4,
-        1
-    ))
-    .is_err());
+    assert!(
+        std::panic::catch_unwind(|| order_of("native_gemv_f16_anyk_fa", CoopmatUnit::Rdna4, 1))
+            .is_err()
+    );
 }
 
 /// [`linear_run_config`] pins `gemm.float_coopmat = true` (and plain `gemm.coopmat_fresh_acc =

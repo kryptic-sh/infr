@@ -147,7 +147,7 @@ impl SeamModel {
         let prompt = workload.prompt(n_prompt.max(1), self.cfg.vocab)?;
         let req = workload.decode_req(prompt.len(), n_gen, self.cfg.vocab);
         if reset_tokens && let Some(s) = session.pool.single().as_mut() {
-                s.reset_tokens();
+            s.reset_tokens();
         }
         let _profile_guard = (!profile).then(|| session.be.suppress_profiling());
         let (_, stats) = crate::seam::generate_dense_metal_session(

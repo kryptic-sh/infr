@@ -1,6 +1,6 @@
 //! The DeepSeek V4 files the runner refuses by name rather than run into wrong numbers.
 use crate::Config;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::Backend;
 
 /// Refuse a compressed layer on a backend other than the CPU. Runs before the weight upload.
@@ -12,15 +12,18 @@ pub(super) fn refuse_dsv4_compressed_on_gpu(be: &dyn Backend, c: &Config) -> ARe
     // allocation, unlike the tier refusals of [`refuse_dsv4_shapes`], which run after the upload
     // on purpose so that every tensor of a V4 file is validated first; this one does not depend on
     // the tensors.
-    if c.deepseek4 && be.name() != "cpu" && let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) != 0) {
-            return Err(anyhow!(
-                "arch=deepseek4 (DeepSeek V4) layer {l} has compress_ratio {}: the compressed \
+    if c.deepseek4
+        && be.name() != "cpu"
+        && let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) != 0)
+    {
+        return Err(anyhow!(
+            "arch=deepseek4 (DeepSeek V4) layer {l} has compress_ratio {}: the compressed \
                  tiers run on the CPU backend only so far, and this is the {} backend. Select the \
                  CPU backend with `--dev cpu`, `INFR_DEV=cpu`, or `dev = \"cpu\"` under \
                  `[device]` in the config file. See docs/models/deepseek-v4.md § \"Status\".",
-                c.layer_compress_ratio(l),
-                be.name()
-            ));
+            c.layer_compress_ratio(l),
+            be.name()
+        ));
     }
     Ok(())
 }
@@ -41,14 +44,16 @@ pub(super) fn refuse_dsv4_shapes(c: &Config, nh: usize) -> AResult<()> {
         // every other head of the layer (`build_lid_top_k`'s `n_rot()`), so its key must be at
         // least that wide. `Config::from_gguf` refuses a narrower one, so this only guards a
         // `Config` built in code.
-        if let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) == 4) && c.indexer_head_size < c.rope_dim {
-                return Err(anyhow!(
-                    "arch=deepseek4 (DeepSeek V4) layer {l} has compress_ratio 4, but the \
+        if let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) == 4)
+            && c.indexer_head_size < c.rope_dim
+        {
+            return Err(anyhow!(
+                "arch=deepseek4 (DeepSeek V4) layer {l} has compress_ratio 4, but the \
                      lightning indexer's attention.indexer.key_length {} is narrower than \
                      rope.dimension_count {}, the tail every head of a compressed layer ropes.",
-                    c.indexer_head_size,
-                    c.rope_dim,
-                ));
+                c.indexer_head_size,
+                c.rope_dim,
+            ));
         }
         // Hash-routed layers: `Op::GatherI32` reads the token's row of `ffn_gate_tid2eid` and
         // `Op::MoeFfn::expert_ids` runs those experts. Its `[n_used, vocab]` shape is pinned in

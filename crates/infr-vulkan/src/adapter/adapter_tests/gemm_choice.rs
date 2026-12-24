@@ -38,7 +38,7 @@ fn float_weights_skip_native_tiers() {
 fn i8cm_kq_choice_picks_by_fill_and_shape() {
     use crate::kernels::I8cmTile::{L, M};
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5K, Q6K, Q8_0,
     };
     const CU: u32 = 96;
     // The large tile's fill per CU, as the 7900 XTX resolves it.
@@ -124,7 +124,7 @@ fn dp4a_kq_ok_gates_dtype_shape_and_rows() {
 #[test]
 fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
-    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5K, Q5_0, Q6K, Q8_0};
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q5K, Q6K, Q8_0};
     const SH32K: usize = 32 * 1024;
 
     let off = fixture_tuning("unknown");

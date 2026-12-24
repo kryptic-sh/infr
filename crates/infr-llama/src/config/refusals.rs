@@ -2,9 +2,9 @@
 
 use super::qwen35::{imrope_unrotated_pair, qwen35_rope_sections};
 use crate::{meta_f64, meta_u64, meta_value_kind};
-use anyhow::{bail, Result};
-use infr_core::loader::MetaValue;
+use anyhow::{Result, bail};
 use infr_core::WeightSource;
+use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
 /// `build_qkv` (`llama-graph.cpp`): the separate or fused q/k/v projections, each through

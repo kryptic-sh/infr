@@ -42,13 +42,14 @@ pub mod tier;
 
 mod size;
 pub use backend::{
-    initial_submit_dispatch_cap, integrated_ubatch_rows, submit_cap_from_measurement, Backend,
-    Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Exl3Weights, GraphPlan, KvAllocCost,
-    KvRowAlign, Plan, COOPMAT_TILE_16, COOPMAT_TILE_8, SUBMIT_BUDGET_NS, SUBMIT_DANGER_NS,
+    Backend, Bindings, Buffer, BufferUsage, COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities,
+    DeviceMemory, Exl3Weights, GraphPlan, KvAllocCost, KvRowAlign, Plan, SUBMIT_BUDGET_NS,
+    SUBMIT_DANGER_NS, initial_submit_dispatch_cap, integrated_ubatch_rows,
+    submit_cap_from_measurement,
 };
 pub use error::{Error, Result};
 pub use graph::{Activation, AttnMask, Graph, Op, TensorDecl, TensorKind};
 pub use loader::{MetaValue, Metadata, TensorInfo, WeightSource};
-pub use pager::{BlockId, Pager, PagerStats, Resolution, NOT_RESIDENT};
-pub use size::{parse_size, SizeSpec};
+pub use pager::{BlockId, NOT_RESIDENT, Pager, PagerStats, Resolution};
+pub use size::{SizeSpec, parse_size};
 pub use tensor::{DType, Shape, TensorDesc, TensorId};

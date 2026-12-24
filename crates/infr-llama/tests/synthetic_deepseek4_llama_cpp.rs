@@ -43,8 +43,8 @@
 mod dsv4_fixture;
 
 use dsv4_fixture::llama_fixture::{max_abs_diff, token_text};
-use dsv4_fixture::{dsv4_dims, dsv4_indexer, dsv4_model, Dsv4Dims, IndexerDims};
-use infr_testkit::gguf::{fnv1a64, splitmix64, Fill, Meta, SyntheticModel, TempGguf};
+use dsv4_fixture::{Dsv4Dims, IndexerDims, dsv4_dims, dsv4_indexer, dsv4_model};
+use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, fnv1a64, splitmix64};
 use infr_testkit::llama_cpp::{
     llama_cpp_version, llama_debug_logits, run_headless, write_or_compare_fixture,
 };
@@ -497,11 +497,7 @@ fn argmax(v: &[f32]) -> usize {
     v.iter()
         .enumerate()
         .fold((0, f32::NEG_INFINITY), |(bi, bv), (i, &x)| {
-            if x > bv {
-                (i, x)
-            } else {
-                (bi, bv)
-            }
+            if x > bv { (i, x) } else { (bi, bv) }
         })
         .0
 }

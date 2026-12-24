@@ -5,8 +5,8 @@
 
 use serde_json::Value;
 
-use super::trace::{remove_spans_traced, Trace, Traced};
-use super::{ensure_object, ToolCall};
+use super::trace::{Trace, Traced, remove_spans_traced};
+use super::{ToolCall, ensure_object};
 
 // Regex-free: scan for literal open/close delimiters.
 pub const TC_OPEN: &str = "<|tool_call>";
@@ -72,11 +72,7 @@ impl PipeEnd {
                 self.pos += 1;
             }
         }
-        if complete {
-            self.plain
-        } else {
-            None
-        }
+        if complete { self.plain } else { None }
     }
 }
 

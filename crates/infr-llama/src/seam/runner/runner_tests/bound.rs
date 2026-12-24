@@ -1,6 +1,6 @@
 //! Generations sharing one model: bound weights, the bench and concurrent runs.
-use super::harness::{llama_gguf, q35_values, Q35_NE, Q35_VOCAB};
 use super::EngineConfig;
+use super::harness::{Q35_NE, Q35_VOCAB, llama_gguf, q35_values};
 use infr_testkit::gguf::{Fill, Meta, TempGguf, TensorSpec};
 
 /// The vocabulary that makes [`llama_cpu_gguf`]'s `output.weight` exactly

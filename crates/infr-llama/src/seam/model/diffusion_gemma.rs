@@ -4,7 +4,7 @@
 
 use super::SeamModel;
 use crate::seam::{BindWeight, DenoiseOutcome, DenoiseReq, ForwardJob, PlacementScope, SeamKv};
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
 

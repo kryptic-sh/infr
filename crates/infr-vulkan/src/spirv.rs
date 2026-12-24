@@ -219,8 +219,10 @@ pub fn reads_num_workgroups(spv: &[u32]) -> bool {
             return true;
         }
         // Operands: target <id>, decoration, then the decoration's literals.
-        if let [w, _, DECORATION_BUILT_IN, BUILT_IN_NUM_WORKGROUPS] = spv[at..at + word_count] && w == inst_word(4, OP_DECORATE) {
-                return true;
+        if let [w, _, DECORATION_BUILT_IN, BUILT_IN_NUM_WORKGROUPS] = spv[at..at + word_count]
+            && w == inst_word(4, OP_DECORATE)
+        {
+            return true;
         }
         at += word_count;
     }

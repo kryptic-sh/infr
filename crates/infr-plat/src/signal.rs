@@ -114,7 +114,7 @@ const SIGTERM: i32 = 15;
 #[cfg(windows)]
 fn signal_for(ctrl_type: u32) -> Option<i32> {
     use windows::Win32::System::Console::{
-        CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
     };
     match ctrl_type {
         CTRL_C_EVENT | CTRL_BREAK_EVENT => Some(SIGINT),
@@ -182,8 +182,10 @@ const SECOND_SIGNAL_MSG: &[u8] = b"\ninfr: second signal - exiting NOW without d
 /// and `_exit`.
 #[cfg(unix)]
 extern "C" fn trampoline(signo: libc::c_int) {
-    if let Some(latch) = LATCH.get() && latch(signo) {
-            return; // first signal: let the caller wind down at its next safe point
+    if let Some(latch) = LATCH.get()
+        && latch(signo)
+    {
+        return; // first signal: let the caller wind down at its next safe point
     }
     // SAFETY: `write` and `_exit` are async-signal-safe; the message is a 'static byte string.
     unsafe {
@@ -251,7 +253,7 @@ mod tests {
     use std::sync::atomic::{AtomicI32, Ordering};
     use windows::Win32::Foundation::{FALSE, TRUE};
     use windows::Win32::System::Console::{
-        CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
     };
 
     static SAW: AtomicI32 = AtomicI32::new(0);

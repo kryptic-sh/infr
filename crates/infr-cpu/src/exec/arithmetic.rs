@@ -148,7 +148,7 @@ impl CpuBackend {
         let (rows, n) = (rows as usize, n as usize);
         let xs = &vals[x.0 as usize];
         let bv = weight(bias)?; // bias is a bound weight, not an activation
-                                // Rows independent — spin-pool over rows.
+        // Rows independent — spin-pool over rows.
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
             for (c, o) in orow.iter_mut().enumerate() {
@@ -203,7 +203,7 @@ impl CpuBackend {
         let (rows, n) = (rows as usize, n as usize);
         let xs = &vals[x.0 as usize];
         let vv = weight(vecid)?; // vec is a bound weight, not an activation
-                                 // Rows independent — spin-pool over rows.
+        // Rows independent — spin-pool over rows.
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
             for (c, o) in orow.iter_mut().enumerate() {

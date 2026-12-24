@@ -7,9 +7,9 @@
 //! Build-compiled GLSL → SPIR-V (see build/ and shaders/).
 
 use infr_core::{
+    Backend,
     backend::{Buffer, BufferUsage},
     error::Result,
-    Backend,
 };
 
 use super::VulkanBackend;
@@ -261,7 +261,7 @@ pub fn native_gemm_kernel_name(dtype: infr_core::DType) -> &'static str {
 // the reference cache's fingerprint hashes `infr-core` but not this crate. The MoE *stacked/
 // id-indexed* path (`native_id_*`/`native_idm_*`) covers the dense set PLUS F16/F32 (float expert
 // banks); use [`native_id_kernel_name`] for that.
-pub use infr_core::tensor::{embed_gather_supported, native_dense_supported, NATIVE_DENSE_DTYPES};
+pub use infr_core::tensor::{NATIVE_DENSE_DTYPES, embed_gather_supported, native_dense_supported};
 
 /// Dtypes whose dense `Op::Linear` weight can live in a dense layer-streaming arena slot (see
 /// [`crate::pager::DensePagerSession`]): every [`native_dense_supported`] format, plus F16 and

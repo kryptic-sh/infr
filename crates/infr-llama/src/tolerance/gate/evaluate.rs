@@ -2,20 +2,20 @@
 //! ([`evaluate_with`]), what was measured per run, and what failed.
 
 use super::{
-    entry, forced_with, gpu_config, overridden, Case, Event, GpuConfig, Log, Overridden, Reference,
+    Case, Event, GpuConfig, Log, Overridden, Reference, entry, forced_with, gpu_config, overridden,
 };
 use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn};
 use crate::tolerance::known_defects::RunEnv;
 use crate::tolerance::order_floor::OrderFloor;
 use crate::tolerance::shadow::{ShadowRunOutcome, ShadowVerdict};
 use crate::tolerance::{
-    Check, Entry, PathClass, RouteScore, RunScore, FIRST_ROWS, MIN_TOP1_SCORED,
+    Check, Entry, FIRST_ROWS, MIN_TOP1_SCORED, PathClass, RouteScore, RunScore,
 };
-use anyhow::{anyhow, Result};
+use PathClass::Int8;
+use anyhow::{Result, anyhow};
 use infr_core::precision::{MathClass, PrecisionReport};
 use infr_cpu::emulation::{Emulation, Refusal};
 use std::fmt::Write as _;
-use PathClass::Int8;
 
 /// One comparison, split by where the rows came from: the first [`FIRST_ROWS`] positions (whose
 /// hidden states carry a model's largest activations, and which every quantized path misses by
@@ -848,7 +848,7 @@ pub(super) fn emulated_lines(
             return format!(
                 "{label}: no emulated reference, the f32 reference's rows above stand alone: \
                  {why}\n"
-            )
+            );
         }
     };
     let mut out = String::new();

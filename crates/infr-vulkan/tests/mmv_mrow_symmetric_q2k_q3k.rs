@@ -15,8 +15,8 @@
 //! themselves agree, independent of that policy switch, exactly as it already does for Q2_K/Q3_K).
 //!
 //! Run: cargo test -p infr-vulkan --test mmv_mrow_symmetric_q2k_q3k -- --ignored --nocapture
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 #[test]

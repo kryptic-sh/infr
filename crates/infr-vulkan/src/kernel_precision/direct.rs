@@ -15,9 +15,9 @@
 //! the report prints.
 
 use super::elementwise::{backend, device_of, shown, verdict};
-use crate::precision_table::{check_tag, row_of, TABLE};
-use crate::recorder::Recorder;
 use crate::VulkanBackend;
+use crate::precision_table::{TABLE, check_tag, row_of};
+use crate::recorder::Recorder;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{Phase, Precision};

@@ -1,6 +1,6 @@
 //! Splitting a reply into reasoning and answer: the channel markers, and `<think>`.
 
-use crate::stream::think_gate::{leading_think, LeadingThink};
+use crate::stream::think_gate::{LeadingThink, leading_think};
 
 /// The marker that begins the final-answer channel.
 const FINAL_MARK: &str = "<channel|>";

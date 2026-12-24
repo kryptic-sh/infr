@@ -1,5 +1,5 @@
 use super::Error;
-use crate::{tests::chain, watch::WeightWatch, Gguf};
+use crate::{Gguf, tests::chain, watch::WeightWatch};
 use std::{error::Error as _, path::Path};
 
 /// A GGUF header of `version` with no tensors and the KV pairs `kv`, `count` of them.

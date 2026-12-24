@@ -1,9 +1,9 @@
 //! The expert banks the batched MoE parity runs bind, resident or paged, and the host's reading of
 //! the activations the GPU quantized for them.
 use infr_core::backend::{Backend, BufferUsage};
+use infr_vulkan::VulkanBackend;
 use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::pager::GpuPager;
-use infr_vulkan::VulkanBackend;
 
 /// Where the gate and down expert banks live for one run.
 pub enum Banks {

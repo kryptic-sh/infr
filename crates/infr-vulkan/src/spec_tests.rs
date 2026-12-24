@@ -5,11 +5,11 @@
 // (`infr-core/tests/no_bare_print.rs`) reads its skip notices as test output.
 #[cfg(test)]
 pub mod tests {
+    use crate::VulkanBackend;
     use crate::ops::{SubgroupPin, WAVE64_SPEC_ID};
     use crate::spec::{
-        check_constants_supplied, KernelParams, Shape, EMULATED_WIDTH, ROWS_SPEC_ID, SG_SPEC_ID,
+        EMULATED_WIDTH, KernelParams, ROWS_SPEC_ID, SG_SPEC_ID, Shape, check_constants_supplied,
     };
-    use crate::VulkanBackend;
     use infr_core::backend::{Backend, BufferUsage};
     use std::collections::BTreeSet;
 

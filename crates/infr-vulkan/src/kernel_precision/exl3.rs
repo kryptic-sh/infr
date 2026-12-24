@@ -45,15 +45,15 @@
 //! precision-class plants); a forward Hadamard scored as the inverse exceeds the bound.
 
 use super::direct::{
-    down, down_f32, measure_direct_orders, record, run_direct_family, up, up_f32, zeros,
-    DirectCase, Judged,
+    DirectCase, Judged, down, down_f32, measure_direct_orders, record, run_direct_family, up,
+    up_f32, zeros,
 };
 use super::elementwise::Bounded;
 use super::moe::{
-    bounded_score, conforming_floors, order_figures, Floors, FUSED, ORDINARY_MAX, OUTLIER,
-    OUTLIER_SWEEP, WRITTEN,
+    FUSED, Floors, ORDINARY_MAX, OUTLIER, OUTLIER_SWEEP, WRITTEN, bounded_score, conforming_floors,
+    order_figures,
 };
-use super::{expected_stem, run, score_run, Case, Inputs, Lcg, LONG_K};
+use super::{Case, Inputs, LONG_K, Lcg, expected_stem, run, score_run};
 use crate::precision::F32_LINEAR;
 use half::f16;
 use infr_core::backend::BufferUsage;
@@ -67,11 +67,11 @@ mod gemv;
 mod hadamard;
 
 use dequant::{
-    dequant_case, host_what, judge_exact, run_dequant, trellis, DEQUANT_IN, DEQUANT_OUT,
+    DEQUANT_IN, DEQUANT_OUT, dequant_case, host_what, judge_exact, run_dequant, trellis,
 };
-use gemv::{mmv_case, mmvs, reduce_case, w_hat_f32, Mmv, MMV_ORDERS, MMV_OUT, PLANE_SUMS};
+use gemv::{MMV_ORDERS, MMV_OUT, Mmv, PLANE_SUMS, mmv_case, mmvs, reduce_case, w_hat_f32};
 use hadamard::{
-    as_is, butterflies, had_case, judge_one_order, rotate, scaled, Had, Want, BLOCK, HADS,
+    BLOCK, HADS, Had, Want, as_is, butterflies, had_case, judge_one_order, rotate, scaled,
 };
 
 fn cases() -> Vec<DirectCase> {

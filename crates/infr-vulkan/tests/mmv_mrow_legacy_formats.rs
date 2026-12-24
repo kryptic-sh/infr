@@ -24,8 +24,8 @@
 //!     (`sact`), with `f1 = −m` through the shared `f0·dp − f1·sact` arm.
 //!
 //! Run: cargo test -p infr-vulkan --test mmv_mrow_legacy_formats -- --ignored --nocapture
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::{Q2WarpMode, VulkanBackend};
 
 /// Bytes per 32-element block (llama.cpp `block_q*` sizes), from the shared decode spec

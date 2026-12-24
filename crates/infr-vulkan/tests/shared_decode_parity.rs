@@ -19,7 +19,7 @@
 //!   cargo test -p infr-vulkan --test shared_decode_parity -- --include-ignored --nocapture
 
 use infr_core::DType;
-use infr_testkit::{sweep_linear_on, weight_quant_cases, LinearCase};
+use infr_testkit::{LinearCase, sweep_linear_on, weight_quant_cases};
 use infr_vulkan::VulkanBackend;
 
 /// Relative tolerance for a Vulkan quant `Linear` against the f32 host oracle.

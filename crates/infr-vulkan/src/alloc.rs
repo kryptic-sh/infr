@@ -317,11 +317,13 @@ impl VulkanBackend {
 
         // A host-visible location is one the host reads or writes through the mapping.
         // The pool asks for a coherent type there; this holds the rule whatever it picks.
-        if location != Location::GpuOnly && let Err(e) = check_host_mappable(label, self.shared.pool.memory_flags(&allocation)) {
-                // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
-                unsafe { self.shared.device.destroy_buffer(buffer, None) };
-                self.shared.pool.free(allocation);
-                return Err(e.into());
+        if location != Location::GpuOnly
+            && let Err(e) = check_host_mappable(label, self.shared.pool.memory_flags(&allocation))
+        {
+            // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
+            unsafe { self.shared.device.destroy_buffer(buffer, None) };
+            self.shared.pool.free(allocation);
+            return Err(e.into());
         }
 
         // SAFETY: `allocation` was made for this unbound buffer's requirements, at an aligned
@@ -631,9 +633,12 @@ impl VulkanBackend {
                 // this KV placement — never the real guard
                 // (`kv_stays_in_vram`/`check_vram_budget`), which keeps protecting weights +
                 // activations against true VRAM.
-                if self.kv_stays_in_vram(bytes as u64) && let Ok(buf) = self.make_buf_ex(bytes, Location::GpuOnly, "kv-cache", true, true) {
-                        self.shared.kv_spill.record_vram(bytes as u64);
-                        return Ok(buf);
+                if self.kv_stays_in_vram(bytes as u64)
+                    && let Ok(buf) =
+                        self.make_buf_ex(bytes, Location::GpuOnly, "kv-cache", true, true)
+                {
+                    self.shared.kv_spill.record_vram(bytes as u64);
+                    return Ok(buf);
                 }
                 let buf = self.alloc_kv_host(bytes)?;
                 self.shared.kv_spill.record_host(bytes as u64);
@@ -667,8 +672,15 @@ impl VulkanBackend {
         };
         // Advance the weight-load progress bar for host-weights too (the single funnel every
         // weight upload passes through, so no loader can forget to account for a tensor).
-        if matches!(usage, BufferUsage::HostWeights) && let Some(pb) = self .shared .weight_pb .lock() .expect("weight_pb lock poisoned") .as_ref() {
-                pb.inc(bytes as u64);
+        if matches!(usage, BufferUsage::HostWeights)
+            && let Some(pb) = self
+                .shared
+                .weight_pb
+                .lock()
+                .expect("weight_pb lock poisoned")
+                .as_ref()
+        {
+            pb.inc(bytes as u64);
         }
         // Charge the live-activation tally and raise the high-water mark (see
         // `VulkanShared::act_live`). The logical `bytes`, not the allocation's aligned size: this

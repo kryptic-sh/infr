@@ -1,5 +1,5 @@
 //! What a slot reuses across turns.
-use super::harness::{gemma3_gguf, lfm3_gguf, open_synthetic, qwen35_gguf, Q35_FIRST, Q35_VOCAB};
+use super::harness::{Q35_FIRST, Q35_VOCAB, gemma3_gguf, lfm3_gguf, open_synthetic, qwen35_gguf};
 use super::{Config, EngineConfig, Gguf, SeamKv};
 use crate::seam::TokenEmbd;
 

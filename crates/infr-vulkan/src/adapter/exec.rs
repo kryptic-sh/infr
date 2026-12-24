@@ -525,8 +525,10 @@ fn rope_positions(
             Op::Rope { positions, .. } | Op::QkNormRope { positions, .. } => Some(*positions),
             _ => None,
         };
-        if let Some(pid) = pid && let std::collections::hash_map::Entry::Vacant(e) = rope_pos.entry(pid.0) {
-                e.insert(read_pos0(be_, resolve(scratch, bindings, None, pid)?)? as usize);
+        if let Some(pid) = pid
+            && let std::collections::hash_map::Entry::Vacant(e) = rope_pos.entry(pid.0)
+        {
+            e.insert(read_pos0(be_, resolve(scratch, bindings, None, pid)?)? as usize);
         }
     }
     Ok(rope_pos)
@@ -775,14 +777,16 @@ impl<'be> StaticLowering<'be, '_> {
         // Linear arm with the pool arena + slot element base substituted for the placeholder
         // (see `LowerCtx::wsub`). No readbacks anywhere: layer order is deterministic,
         // so every miss is known the moment the op is reached.
-        if be_.dense_paged() && let Some(wid) = self.streamed_weight(op)? {
-                if let Some(t) = &self.tap {
-                    t.skipped(&[op_idx], "a streamed weight");
-                }
-                let arena_addr = stage_dense_linear(be_, rec, stream, wid)?;
-                let segment = rec.as_ref().expect("segment always Some between ops");
-                self.lower(op_idx, op, segment, Some(arena_addr))?;
-                return Ok(Folded::Nothing);
+        if be_.dense_paged()
+            && let Some(wid) = self.streamed_weight(op)?
+        {
+            if let Some(t) = &self.tap {
+                t.skipped(&[op_idx], "a streamed weight");
+            }
+            let arena_addr = stage_dense_linear(be_, rec, stream, wid)?;
+            let segment = rec.as_ref().expect("segment always Some between ops");
+            self.lower(op_idx, op, segment, Some(arena_addr))?;
+            return Ok(Folded::Nothing);
         }
         let segment = rec.as_ref().expect("segment always Some between ops");
         let (scratch, bindings, aliases) = (self.scratch, self.bindings, self.aliases);

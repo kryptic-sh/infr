@@ -1,6 +1,6 @@
 //! What `infr bench` feeds a model: `llama-bench`'s random ids, or real text.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 /// The text `infr bench --workload text` feeds when no file is named: the frozen deep-context
 /// prompt of the GPU tolerance gate (`docs/testing/gpu-tolerance.md`, "The prompt"), files of this

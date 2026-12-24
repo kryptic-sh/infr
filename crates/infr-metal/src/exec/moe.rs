@@ -1,6 +1,6 @@
 //! `run_op`'s arms for mixture of experts.
 
-use super::moe_grouped::{cmm_id_kernels, takes_grouped, CMM_ID_THREADS};
+use super::moe_grouped::{CMM_ID_THREADS, cmm_id_kernels, takes_grouped};
 use super::*;
 
 /// Gated-FFN activation applied to the gate value (the CPU backend's, element by element).

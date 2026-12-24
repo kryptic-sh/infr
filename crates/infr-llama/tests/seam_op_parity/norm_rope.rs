@@ -26,7 +26,10 @@ fn qknorm_parity() {
         x_stride: 0,
     });
     let xi = synth(rows * n_head * head_dim, 4);
-    let wi = synth(head_dim, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
+    let wi = synth(head_dim, 5)
+        .iter()
+        .map(|v| v + 1.0)
+        .collect::<Vec<_>>();
     let c = run(
         &cpu,
         &g,

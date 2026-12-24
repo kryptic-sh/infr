@@ -1508,8 +1508,10 @@ fn comp_ref(c: &CompCase, d: &CompData, var: CompVariant) -> Vec<f64> {
                 m = m.max(sv);
             }
             let mut l: f64 = keys.iter().map(|k| (k.0 - m).exp()).sum();
-            if let Some(sv) = sink && var != CompVariant::NoSinkInDenominator {
-                    l += (sv - m).exp();
+            if let Some(sv) = sink
+                && var != CompVariant::NoSinkInDenominator
+            {
+                l += (sv - m).exp();
             }
             let o = &mut out[(t * nh + h) * hd..][..hd];
             for (s, val) in keys {

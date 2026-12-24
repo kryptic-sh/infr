@@ -69,12 +69,14 @@ pub(super) fn check_bindings(g: &Graph, bindings: &Bindings<'_>) -> Result<()> {
                 format!("is {values} bytes, and its buffer is {have}"),
             ));
         }
-        if let Some(need) = decl.desc.dtype.dense_bytes(decl.desc.numel()) && have < need {
-                return Err(refused(
-                    g,
-                    id,
-                    format!("holds {need} bytes, and its buffer {have}"),
-                ));
+        if let Some(need) = decl.desc.dtype.dense_bytes(decl.desc.numel())
+            && have < need
+        {
+            return Err(refused(
+                g,
+                id,
+                format!("holds {need} bytes, and its buffer {have}"),
+            ));
         }
     }
     Ok(())

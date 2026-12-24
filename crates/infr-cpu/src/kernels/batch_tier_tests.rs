@@ -18,7 +18,7 @@
 
 use super::*;
 use crate::quant::quantize_q8;
-use crate::simd::{with_tier, SimdTier};
+use crate::simd::{SimdTier, with_tier};
 use infr_core::tensor::DType;
 
 /// A one-row tier kernel.

@@ -1,7 +1,7 @@
 use super::*;
+use crate::VulkanBackend;
 use crate::caps::I8cmLayout;
 use crate::tuning::ladder::Schedule;
-use crate::VulkanBackend;
 
 /// Every tile name the dense warp GEMM family can pick for `dtype`: the plain, narrow,
 /// A_GLOBAL, split-K and A_DIRECT tiles of each row-tile height.
@@ -600,7 +600,7 @@ fn i8cm_kq_tiles_match_build() {
 /// shader, a twin wired to the wrong file) would read the wrong rows on RDNA4.
 #[test]
 fn i8cm_layout_builds_are_distinct() {
-    use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
+    use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5K, Q6K, Q8_0};
     let (r, g) = (I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked);
     let mut pairs = vec![
         (native_gemm_i8cm_q8_0_spv(r), native_gemm_i8cm_q8_0_spv(g)),

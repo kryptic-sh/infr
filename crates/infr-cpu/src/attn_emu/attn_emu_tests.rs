@@ -373,21 +373,23 @@ fn a_declaration_becomes_the_roundings_its_kernel_applies() {
     )
     .unwrap();
     assert!(e.q_scaled && e.s == Round::None && e.p == Round::F16 && e.needs_rows());
-    assert!(ok(
-        "Attention",
-        declared(
-            Round::F16,
-            stored,
-            stored,
-            Round::None,
-            Round::F16,
-            false,
-            Some(0)
-        ),
-        &[],
-        &[]
-    )
-    .is_err());
+    assert!(
+        ok(
+            "Attention",
+            declared(
+                Round::F16,
+                stored,
+                stored,
+                Round::None,
+                Round::F16,
+                false,
+                Some(0)
+            ),
+            &[],
+            &[]
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -479,9 +481,11 @@ fn rounding_past_q_k_and_v_refuses_what_no_kernel_does() {
     };
     let dots = Dots::resolve::<false>();
     let mut out = [0.0f32];
-    assert!(FLASH
-        .attend(&pool, dots, &g(false, 0, None), &mut out)
-        .is_ok());
+    assert!(
+        FLASH
+            .attend(&pool, dots, &g(false, 0, None), &mut out)
+            .is_ok()
+    );
     let err = FLASH
         .attend(&pool, dots, &g(true, 0, None), &mut out)
         .unwrap_err();
@@ -501,7 +505,9 @@ fn rounding_past_q_k_and_v_refuses_what_no_kernel_does() {
         q_scaled: true,
         ..AttnEmu::F32
     };
-    assert!(split
-        .attend(&pool, dots, &g(false, 4, None), &mut out)
-        .is_ok());
+    assert!(
+        split
+            .attend(&pool, dots, &g(false, 4, None), &mut out)
+            .is_ok()
+    );
 }

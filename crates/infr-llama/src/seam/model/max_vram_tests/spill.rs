@@ -1,17 +1,17 @@
 //! Contexts that do not fit the device: the spill to system RAM, and the refusals.
 
-use super::super::{open_backend, DenseVulkanSession, SeamModel};
+use super::super::{DenseVulkanSession, SeamModel, open_backend};
 use super::harness::{
-    device_holds, ensure, limited_cfg, limited_cfg_with, load, long_prompt, qwen3_06b, reader,
-    reader_with_room, retry_if_moved, retry_if_moved_with, slot, wrong, MIB, RESIDUAL_SLACK,
-    SPILL_ROOM,
+    MIB, RESIDUAL_SLACK, SPILL_ROOM, device_holds, ensure, limited_cfg, limited_cfg_with, load,
+    long_prompt, qwen3_06b, reader, reader_with_room, retry_if_moved, retry_if_moved_with, slot,
+    wrong,
 };
 use super::vram_settle::settled_use;
-use crate::seam::{
-    extra_slot_logits_rows, kv_bytes_estimate_fmt, kv_spill_reserve, kv_spill_split, KvAlign,
-    MIN_SESSION_CTX,
-};
 use crate::EngineConfig;
+use crate::seam::{
+    KvAlign, MIN_SESSION_CTX, extra_slot_logits_rows, kv_bytes_estimate_fmt, kv_spill_reserve,
+    kv_spill_split,
+};
 use infr_core::backend::Backend;
 use infr_core::{DType, SizeSpec};
 use infr_testkit::settle::SETTLE_SLACK;

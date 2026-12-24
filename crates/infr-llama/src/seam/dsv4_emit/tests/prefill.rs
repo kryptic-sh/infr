@@ -4,11 +4,11 @@
 //! One token per graph is what `device.ubatch = 1` (`INFR_UBATCH=1`) gives, the switch every
 //! model's batched prefill takes.
 
-use super::super::dsv4_fixture::{dsv4_dims, Dsv4Dims, IndexerDims};
-use super::super::{prefill_chunk_rows, DSV4_PREFILL_SCORE_BYTES};
-use super::session::{ids, session_model, Model, SESSION_CTX};
-use crate::seam::weights::SeamKv;
+use super::super::dsv4_fixture::{Dsv4Dims, IndexerDims, dsv4_dims};
+use super::super::{DSV4_PREFILL_SCORE_BYTES, prefill_chunk_rows};
+use super::session::{Model, SESSION_CTX, ids, session_model};
 use crate::EngineConfig;
+use crate::seam::weights::SeamKv;
 use infr_core::tensor::DType;
 use infr_cpu::op_tap::TappedOp;
 use infr_testkit::gguf::{Fill, SyntheticModel};

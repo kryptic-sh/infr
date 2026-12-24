@@ -186,11 +186,7 @@ impl StatsWindow {
 /// a log line reading `inf` is worse than one reading 0.
 fn per_second(n: u64, d: Duration) -> f64 {
     let secs = d.as_secs_f64();
-    if secs > 0.0 {
-        n as f64 / secs
-    } else {
-        0.0
-    }
+    if secs > 0.0 { n as f64 / secs } else { 0.0 }
 }
 
 /// RAII gauge for [`ServeStats::queued`]: a request waiting for a slot permit. Dropped the moment

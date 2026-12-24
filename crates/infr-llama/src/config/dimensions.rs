@@ -2,9 +2,9 @@
 
 use super::Config;
 use crate::check_per_layer_len;
-use anyhow::{bail, Context, Result};
-use infr_core::loader::MetaValue;
+use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
+use infr_core::loader::MetaValue;
 
 /// A count or width from `key`, held to 32 bits: the graph's ops carry their dimensions as `u32`
 /// and a wider value would truncate there (a 2^32 head count to 0), and a product of two such

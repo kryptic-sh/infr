@@ -1,7 +1,7 @@
 //! Host-side weight loading: GGUF tensor → dequantized f32 or f16 bytes.
 //! Pure dequant kernels have moved to `infr_gguf::dequant`; re-exported here
 //! so all existing `crate::dequant_block` / `crate::rdf16` call-sites continue to work.
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 

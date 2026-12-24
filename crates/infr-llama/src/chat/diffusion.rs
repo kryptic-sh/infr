@@ -396,7 +396,7 @@ fn resolve_seed(req_seed: Option<u64>, cfg_seed: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ensure_session_slot, max_prompt, plan_turn, resolve_seed, TurnPlan, SESSION_MARGIN,
+        SESSION_MARGIN, TurnPlan, ensure_session_slot, max_prompt, plan_turn, resolve_seed,
     };
 
     /// A turn's session is sized to the turn but never past the trained context, and its reply

@@ -24,20 +24,20 @@
 //!     [`crate::download`], and a mismatch still discards the temp and refuses to link it.
 
 use crate::download::Object;
-use crate::http::{describe, download_client_for, token, Claim, ConnBudget, Permit};
+use crate::http::{Claim, ConnBudget, Permit, describe, download_client_for, token};
 use crate::parts::{self, Plan};
-use crate::probe::{parse_content_range, Probe};
+use crate::probe::{Probe, parse_content_range};
 use indicatif::{MultiProgress, ProgressBar};
 use infr_core::error::Error;
 use infr_core::shutdown::shutdown_requested;
 use infr_plat::fileio::write_all_at;
-use reqwest::header::{CONTENT_RANGE, IF_RANGE, RANGE};
 use reqwest::StatusCode;
+use reqwest::header::{CONTENT_RANGE, IF_RANGE, RANGE};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tracing::{debug, warn};
 
@@ -297,8 +297,10 @@ fn spawn_worker<'s, 'e>(
 /// of the allowance sits unused. Growth is bounded by the same budget as everything else, so it
 /// can only ever fill the allowance, never exceed it.
 fn grow<'s>(scope: &'s std::thread::Scope<'s, '_>, job: &'s Job<'s>, budget: &'s ConnBudget) {
-    if job.cursor.load(Ordering::Relaxed) < job.chunks && let Some(permit) = budget.try_grow() {
-            spawn_worker(scope, job, budget, permit);
+    if job.cursor.load(Ordering::Relaxed) < job.chunks
+        && let Some(permit) = budget.try_grow()
+    {
+        spawn_worker(scope, job, budget, permit);
     }
 }
 
@@ -543,11 +545,13 @@ fn fetch_chunk_once<'s>(
             ))));
         }
     };
-    if let Some(n) = resp.content_length() && n != served_end - start + 1 {
-            return Err(Permanent(RangedError::Fatal(Error::Other(format!(
-                "{}: {what} announced {n} bytes for the span {start}-{served_end}",
-                job.label
-            )))));
+    if let Some(n) = resp.content_length()
+        && n != served_end - start + 1
+    {
+        return Err(Permanent(RangedError::Fatal(Error::Other(format!(
+            "{}: {what} announced {n} bytes for the span {start}-{served_end}",
+            job.label
+        )))));
     }
     if served_end < end {
         // The last cell that ends inside what was served.
@@ -562,7 +566,7 @@ fn fetch_chunk_once<'s>(
                     "{}: asked for {what} and was served only bytes {start}-{served_end}, less \
                      than one chunk",
                     job.label
-                ))))
+                ))));
             }
         };
     }
@@ -622,7 +626,7 @@ fn read_cell(
                         "{}: chunk {cell} at {at}: {e} (partial kept for resume)",
                         job.label
                     ),
-                ))
+                ));
             }
         };
         if n == 0 {

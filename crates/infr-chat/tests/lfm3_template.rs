@@ -5,7 +5,7 @@
 //! prompt in `<think>` or, with thinking off, `<think></think>`.
 
 use infr_chat::render_template;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const LFM3_TEMPLATE: &str = include_str!("fixtures/lfm3_chat_template.jinja");
 
@@ -22,8 +22,7 @@ fn lfm3_render_matches_the_reference() {
             json!({"role": "user", "content": "北京在哪里？"}),
         ]
     };
-    let conversation =
-        "<|startoftext|><|im_start|>system\nYou are a helpful assistant.<|im_end|>\n\
+    let conversation = "<|startoftext|><|im_start|>system\nYou are a helpful assistant.<|im_end|>\n\
                         <|im_start|>user\nHi, who are you?<|im_end|>\n\
                         <|im_start|>assistant\n<think></think>I am LFM.<|im_end|>\n\
                         <|im_start|>user\n北京在哪里？<|im_end|>\n\

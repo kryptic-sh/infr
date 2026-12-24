@@ -328,9 +328,11 @@ mod tests {
         let mut unscored = reference.clone();
         unscored.scores.clear();
         assert!(RouteScore::new(0.0).add(&unscored, &reference).is_err());
-        assert!(RouteScore::new(0.0)
-            .add(&reference, &routing(&[[0, 1]]))
-            .is_err());
+        assert!(
+            RouteScore::new(0.0)
+                .add(&reference, &routing(&[[0, 1]]))
+                .is_err()
+        );
         // The test side needs none.
         assert!(RouteScore::new(0.0).add(&reference, &unscored).is_ok());
     }

@@ -3,19 +3,19 @@ use super::evaluate::{
     classify_emulated_error, emulated_lines, tail_without_boundary, without_int8_kernels,
 };
 use super::*;
+use crate::EngineConfig;
 use crate::seam::{ForcedLogits, ForcedOn};
 use crate::tolerance::table::lookup_in;
-use crate::tolerance::{lookup, PathClass, RunScore, TABLE};
-use crate::EngineConfig;
+use crate::tolerance::{PathClass, RunScore, TABLE, lookup};
+use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 use anyhow::anyhow;
 use infr_core::precision::PrecisionReport;
-use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 
 /// A failed emulated run is a refusal only when the table refused it: another error, with or
 /// without a refusal on record beside it, stays an error.
 #[test]
 fn an_emulated_run_failure_that_is_not_a_refusal_stays_an_error() {
-    use crate::seam::{relabel_refusal, EmulationRefused};
+    use crate::seam::{EmulationRefused, relabel_refusal};
     let refusal = || anyhow!(EmulationRefused("op 3 filed no Router".into()));
     assert!(matches!(
         classify_emulated_error(refusal().context("cpu reference run")),

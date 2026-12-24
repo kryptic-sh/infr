@@ -2,9 +2,9 @@
 
 use serde_json::Value;
 
-use super::trace::{remove_spans_traced, Trace, Traced};
+use super::trace::{Trace, Traced, remove_spans_traced};
 use super::xml::parse_xml_function_body;
-use super::{ensure_object, ToolCall};
+use super::{ToolCall, ensure_object};
 use crate::tool_schemas::ToolSchemas;
 
 pub const HERMES_OPEN: &str = "<tool_call>";

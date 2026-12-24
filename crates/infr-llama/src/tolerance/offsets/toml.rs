@@ -1,10 +1,10 @@
 //! TOML form of the offset report: its writer and its strict parser.
 
 use super::{
-    normalize_zero, DataTypeProfile, ModelInput, OffsetEntry, OffsetPhase, OffsetPrompt,
-    OffsetReport, ProfileInput, ReportInputs,
+    DataTypeProfile, ModelInput, OffsetEntry, OffsetPhase, OffsetPrompt, OffsetReport,
+    ProfileInput, ReportInputs, normalize_zero,
 };
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::fmt::Write as _;
 use toml::Value;
 

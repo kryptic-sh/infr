@@ -108,7 +108,7 @@ fn moe_ffn_graph_matches_host() {
     let (ne, n_expert, n_used, nff) = (32usize, 4usize, 2usize, 32usize);
     let scale = 1.3f32;
     let f = |i: usize, s: f32| (i as f32 * s).sin() * 0.5; // deterministic weight/act filler
-                                                           // Distinct per-expert router rows so top-k selection is unambiguous.
+    // Distinct per-expert router rows so top-k selection is unambiguous.
     let router: Vec<f32> = (0..n_expert * ne)
         .map(|i| f(i, 0.037) + (i / ne) as f32 * 0.15)
         .collect();

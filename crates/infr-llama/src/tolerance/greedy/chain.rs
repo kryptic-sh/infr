@@ -156,7 +156,7 @@ pub(super) fn boundary_resume_chain_verdict(
 #[cfg(test)]
 mod tests {
     use super::{
-        boundary_resume_chain_verdict, chain_off_failures, chain_verdict, ChainVerdict, GreedyTail,
+        ChainVerdict, GreedyTail, boundary_resume_chain_verdict, chain_off_failures, chain_verdict,
     };
     use crate::tolerance::greedy::GREEDY_STEPS;
 
@@ -286,14 +286,16 @@ mod tests {
         );
         // A non-chaining model that somehow chained still fails.
         let unexpected_chain = tail(GREEDY_STEPS, 4, None, 0);
-        assert!(failures(boundary_resume_chain_verdict(
-            &unexpected_chain,
-            None,
-            false,
-            GREEDY_STEPS,
-            CHAIN
-        ))[0]
-            .contains("does not chain"));
+        assert!(
+            failures(boundary_resume_chain_verdict(
+                &unexpected_chain,
+                None,
+                false,
+                GREEDY_STEPS,
+                CHAIN
+            ))[0]
+                .contains("does not chain")
+        );
 
         // A chaining model on a backend with `chain_allowed < 2` is NotExercised, not a failure.
         let low_bound = tail(GREEDY_STEPS, 0, Some(1), 20);
@@ -308,14 +310,16 @@ mod tests {
 
         // A chaining model with `chain_allowed >= 2` still fails at 0 chained and passes at 32.
         let zero_when_allowed = tail(GREEDY_STEPS, 0, Some(usize::MAX), 0);
-        assert!(failures(boundary_resume_chain_verdict(
-            &zero_when_allowed,
-            None,
-            true,
-            GREEDY_STEPS,
-            CHAIN
-        ))[0]
-            .contains("implies 32 of 33"));
+        assert!(
+            failures(boundary_resume_chain_verdict(
+                &zero_when_allowed,
+                None,
+                true,
+                GREEDY_STEPS,
+                CHAIN
+            ))[0]
+                .contains("implies 32 of 33")
+        );
         let full_chained = tail(GREEDY_STEPS, 32, Some(usize::MAX), 0);
         assert_eq!(
             boundary_resume_chain_verdict(&full_chained, None, true, GREEDY_STEPS, CHAIN),
@@ -329,13 +333,15 @@ mod tests {
             ChainVerdict::Ok
         );
         let replayed_bad = tail(GREEDY_STEPS, 2, Some(2), 0);
-        assert!(failures(boundary_resume_chain_verdict(
-            &replayed_bad,
-            Some(1),
-            true,
-            GREEDY_STEPS,
-            CHAIN
-        ))[0]
-            .contains("2 tokens still came"));
+        assert!(
+            failures(boundary_resume_chain_verdict(
+                &replayed_bad,
+                Some(1),
+                true,
+                GREEDY_STEPS,
+                CHAIN
+            ))[0]
+                .contains("2 tokens still came")
+        );
     }
 }

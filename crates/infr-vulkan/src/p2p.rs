@@ -44,12 +44,12 @@ use std::os::fd::RawFd;
 
 use ash::vk;
 
-use crate::{be, create_size, Backing, VkBuffer, VulkanBackend, BUFFER_USAGE};
+use crate::{BUFFER_USAGE, Backing, VkBuffer, VulkanBackend, be, create_size};
 use heapr_vulkan::Location;
 use infr_core::backend::Buffer;
 use infr_core::error::Result;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// External-memory handle type for a P2P export/import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 use super::*;
-use crate::sampling::{sample_logits, Sampler};
+use crate::sampling::{Sampler, sample_logits};
 
 /// The chunk boundaries a DeepSeek pre-tokenizer sequence yields, as slices of the ORIGINAL
 /// text. [`build_multi_split_seq`] ends the sequence with `ByteLevel`, which rewrites each

@@ -18,14 +18,14 @@
 //! of output rows per workgroup, so a last workgroup stores fewer than it owns. The weight offsets
 //! take both of the shader's load paths, the 4-byte-aligned one and the odd one.
 
-use super::direct::{down_f32, record, run_direct_family, up, up_f32, DirectCase, Judged};
+use super::direct::{DirectCase, Judged, down_f32, record, run_direct_family, up, up_f32};
 use super::elementwise::{backend, device_of};
-use super::{exact_inputs, pack_weight, reference_n, Lcg, W_DECADES, X_DECADES};
+use super::{Lcg, W_DECADES, X_DECADES, exact_inputs, pack_weight, reference_n};
+use crate::VulkanBackend;
 use crate::precision::F32_LINEAR;
 use crate::recorder::{capture_test_grids, note_test_grid};
-use crate::VulkanBackend;
 use infr_core::backend::BufferUsage;
-use infr_core::emulate::order::{dot_in_order, Order, DOT8_CHUNK, DOT8_LANES};
+use infr_core::emulate::order::{DOT8_CHUNK, DOT8_LANES, Order, dot_in_order};
 use infr_core::tensor::DType;
 use infr_testkit::bound;
 
@@ -90,11 +90,7 @@ impl F16Gemv {
 
     /// The `w_base` the shader is pushed: the residual builds take the offset in the address.
     fn w_base(&self) -> usize {
-        if self.res {
-            0
-        } else {
-            self.w_off
-        }
+        if self.res { 0 } else { self.w_off }
     }
 
     /// The workgroups the case launches at `per_wg` output rows each.
@@ -386,7 +382,7 @@ fn f16_gemv_matches_its_emulation() {
 /// loader returns for the case's `gemv.f16_rows` pin, and each is in a row of this family.
 #[test]
 fn every_f16_gemv_build_has_a_case_and_a_row() {
-    use crate::precision_table::{row_of, BUILT_STEMS, TABLE};
+    use crate::precision_table::{BUILT_STEMS, TABLE, row_of};
     let mut judged = std::collections::BTreeSet::new();
     for width in WIDTHS {
         let per_wg: u32 = width.tune[0].1.parse().expect("a width");

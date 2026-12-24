@@ -15,24 +15,24 @@ mod runs;
 mod verdict;
 
 pub use configs::{
-    gpu_config, kv_types, overridden, vulkan_float, vulkan_float_nocoopmat, GpuConfig, Overridden,
-    GPU_CONFIGS,
+    GPU_CONFIGS, GpuConfig, Overridden, gpu_config, kv_types, overridden, vulkan_float,
+    vulkan_float_nocoopmat,
 };
 pub use evaluate::{
-    evaluate_with, evaluate_with_emulation, score_routing, try_score, try_score_phases, Comparison,
-    EmulatedOutcome, Evaluation, GateMode, RunOutcome, Scored,
+    Comparison, EmulatedOutcome, Evaluation, GateMode, RunOutcome, Scored, evaluate_with,
+    evaluate_with_emulation, score_routing, try_score, try_score_phases,
 };
-pub use reference::{forced, forced_along, forced_reference, forced_with, Reference};
+pub use reference::{Reference, forced, forced_along, forced_reference, forced_with};
 pub(super) use runs::entry;
 pub use runs::{
-    capacity_verdict, check_file, deep_runs_for, runs_for, runs_under_rope, FileIdentity, RopeRuns,
+    FileIdentity, RopeRuns, capacity_verdict, check_file, deep_runs_for, runs_for, runs_under_rope,
 };
-pub use verdict::{check, check_cached, Verdict};
+pub use verdict::{Verdict, check, check_cached};
 
 use super::table::DEEP_TABLE;
 use super::{Entry, TABLE};
-use crate::seam::PrefillHead;
 use crate::SeamModel;
+use crate::seam::PrefillHead;
 use anyhow::{Context, Result};
 
 /// One thing an evaluation reports while it runs.

@@ -21,7 +21,7 @@
 // `infr-core/tests/no_bare_print.rs`, which scans a file down to its first one.
 #[cfg(test)]
 use super::*;
-use crate::quant::{quantize_q8, Q8};
+use crate::quant::{Q8, quantize_q8};
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::time::{Duration, Instant};

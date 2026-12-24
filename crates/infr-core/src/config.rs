@@ -59,17 +59,17 @@ mod tests;
 
 pub use cli::ConfigOverrides;
 pub use device::{
-    parse_device_spec, vulkan_dev_spec, DeviceCfg, MultiCfg, PartialDeviceCfg, PartialMultiCfg,
+    DeviceCfg, MultiCfg, PartialDeviceCfg, PartialMultiCfg, parse_device_spec, vulkan_dev_spec,
 };
 pub use diagnostics::{DebugCfg, MetalDeviceTime, PartialDebugCfg, PartialProfCfg, ProfCfg};
 pub use error::ConfigError;
 pub use hub::{HubCfg, PartialHubCfg};
 pub use kernels::{
-    CpuCfg, KernelCfg, MetalCfg, PackedTile, PartialCpuCfg, PartialKernelCfg, PartialMetalCfg,
-    PartialTuningCfg, PartialVulkanCfg, TuningCfg, VulkanCfg, MIN_BDA_CHUNK_SIZE,
+    CpuCfg, KernelCfg, MIN_BDA_CHUNK_SIZE, MetalCfg, PackedTile, PartialCpuCfg, PartialKernelCfg,
+    PartialMetalCfg, PartialTuningCfg, PartialVulkanCfg, TuningCfg, VulkanCfg,
 };
 pub use kv::{KvCfg, PartialKvCfg};
-pub use load::{announce_file_diagnostics, ConfigLayer};
+pub use load::{ConfigLayer, announce_file_diagnostics};
 pub use paging::{PagingCfg, PartialPagingCfg};
 pub use partial::{ConfigValue, SetPathError};
 pub use rope::{PartialRopeCfg, RopeCfg, RopeScaling, YarnOptIn};

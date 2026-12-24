@@ -2110,8 +2110,8 @@ fn attention_prefill_flash_masked_nonfinite_v() {
                 "{intended}: the case's knobs route elsewhere"
             );
         }
-        // A build whose shared memory the device lacks cannot be created on it (the
-        // `-DSTAGE` 32-row tile on a 32 KB device: docs/backlog/flash-stage-tile-32k.md).
+        // A build whose shared memory the device lacks cannot be created on it (e.g. the
+        // `-DSTAGE` 32-row tile on a 32 KB device, which the adapter and recorder now reject).
         if flash_build_shared_bytes(&kernel) > shared {
             not_buildable.push(kernel);
             continue;
@@ -2535,6 +2535,69 @@ fn flash_tile_picks_follow_the_shared_limit() {
     ] {
         assert!(flash_build_shared_bytes(n) <= k64, "{n}");
     }
+}
+
+/// Exact shared-memory byte counts for unstaged vs `-DSTAGE`/`-DDEQUANT` flash tiles at `BM=32`
+/// and `BM=64`, and the checked tile/stage selection across 64 KB, 32 KB and tiny (< 31,104 B)
+/// devices.
+#[test]
+fn staged_flash_tile_is_gated_on_shared_memory_limit() {
+    let (k16, k32, k64) = (16 * 1024, 32 * 1024, 64 * 1024);
+
+    // Exact shared-memory byte counts matching `attn_flash_{partial,warp}.comp`:
+    // - Unstaged (`FlashStage::Off`): `972 * BM` B (31,104 B at BM=32, 62,208 B at BM=64).
+    // - Staged/dequant (`-DSTAGE` / `-DDEQUANT`): `908 * BM + 4096` B (33,152 B at BM=32,
+    //   62,208 B at BM=64).
+    assert_eq!(flash_tile_shared_bytes(32, false), 31_104);
+    assert_eq!(flash_tile_shared_bytes(64, false), 62_208);
+    assert_eq!(flash_tile_shared_bytes(32, true), 33_152);
+    assert_eq!(flash_tile_shared_bytes(64, true), 62_208);
+    assert_eq!(flash_min_shared_bytes(), 31_104);
+
+    // Exact boundary checks on `flash_tile_fits`.
+    assert!(!flash_tile_fits(31_103, 32, false));
+    assert!(flash_tile_fits(31_104, 32, false));
+    assert!(flash_tile_fits(k32, 32, false));
+    assert!(!flash_tile_fits(k32, 32, true));
+    assert!(!flash_tile_fits(33_151, 32, true));
+    assert!(flash_tile_fits(33_152, 32, true));
+    assert!(!flash_tile_fits(62_207, 64, false));
+    assert!(flash_tile_fits(62_208, 64, false));
+    assert!(!flash_tile_fits(62_207, 64, true));
+    assert!(flash_tile_fits(62_208, 64, true));
+
+    // 32 KB device (e.g. MoltenVK / AMD Windows): staged BM=32 (33,152 B) is rejected,
+    // `FlashStage::Stage` falls back cleanly to `FlashStage::Off`, and unstaged BM=32 (31,104 B)
+    // is selected. `FlashStage::Dequant` is kept untouched by `resolve_flash_stage` (quantized
+    // buffers cannot be read as f16; the adapter gates it off in `flash_dequant_fmt` and
+    // `flash_bm_checked` rejects it in the recorder).
+    assert_eq!(flash_bm_checked(k32, 64, false, false, true), None);
+    assert_eq!(flash_bm_checked(k32, 32, false, false, true), None);
+    assert_eq!(resolve_flash_stage(k32, FlashStage::Stage), FlashStage::Off);
+    assert_eq!(flash_bm_checked(k32, 64, false, false, false), Some(32));
+    assert_eq!(
+        resolve_flash_stage(k32, FlashStage::Dequant(infr_core::DType::Q4_0)),
+        FlashStage::Dequant(infr_core::DType::Q4_0)
+    );
+
+    // 64 KB device: BM=64 is chosen for both unstaged and staged full tiles, and
+    // `FlashStage::Stage` stays enabled.
+    assert_eq!(flash_bm_checked(k64, 64, false, false, false), Some(64));
+    assert_eq!(flash_bm_checked(k64, 64, false, false, true), Some(64));
+    assert_eq!(flash_bm_checked(k64, 64, true, false, true), Some(32));
+    assert_eq!(
+        resolve_flash_stage(k64, FlashStage::Stage),
+        FlashStage::Stage
+    );
+
+    // Tiny (< 31,104 B) device: even unstaged BM=32 is rejected cleanly.
+    assert_eq!(flash_bm_checked(31_103, 64, false, false, false), None);
+    assert_eq!(flash_bm_checked(k16, 64, false, false, false), None);
+    assert_eq!(flash_bm_checked(k16, 64, false, false, true), None);
+    assert_eq!(
+        resolve_flash_stage(k16, FlashStage::Stage),
+        FlashStage::Stage
+    );
 }
 
 /// `n` elements of a GGUF block cache of `dt` (Q4_0, Q4_1, Q5_0 or Q5_1) with finite, small

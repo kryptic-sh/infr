@@ -114,11 +114,14 @@ use choose::{
 };
 pub use choose_expert::moe_mmq_hi_ok;
 use choose_expert::{moe_mmq_desc, moe_mmq_tile_choice};
-pub use choose_prefill::{flash_bm, flash_fold_plan, flash_reg_br, flash_warp_on};
 #[cfg(test)]
 pub use choose_prefill::{
-    flash_fold_tile_shared_bytes, flash_kernel_name, flash_own_tile_shared_bytes,
-    flash_reg_tile_shared_bytes, flash_routed_build, flash_tile_shared_bytes,
+    flash_bm, flash_fold_tile_shared_bytes, flash_kernel_name, flash_reg_tile_shared_bytes,
+    flash_routed_build,
+};
+pub use choose_prefill::{
+    flash_bm_checked, flash_fold_plan, flash_min_shared_bytes, flash_own_tile_shared_bytes,
+    flash_reg_br, flash_tile_fits, flash_tile_shared_bytes, flash_warp_on, resolve_flash_stage,
 };
 use choose_prefill::{flash_kernel, nonfa_pv_warp, nonfa_qk_warp};
 
@@ -342,13 +345,17 @@ pub struct Recorder<'a> {
 /// rounded up to this (V past `kv_len` they stage as zeros instead).
 pub const FLASH_KV_TILE: usize = 64;
 
-/// The shared-memory slab the `-DSTAGE` flash builds hold in place of the masked V tiles
-/// (`KVstg[BN*32]` f16).
+/// Shared-memory bytes per query row of the `-DSTAGE` / `-DDEQUANT` flash builds' tile scratch
+/// (`Ss` + `Ps` + `Os` + softmax state, without the per-subgroup `Vt` masked-V tiles):
+/// `64 * 4 + 64 * 2 + 128 * 4 + 3 * 4 = 908` B/row. Keep in sync with
+/// `attn_flash_{partial,warp}.comp`.
+const FLASH_STAGE_SHARED_PER_ROW: u32 = 908;
+
+/// The shared-memory slab the `-DSTAGE` / `-DDEQUANT` flash builds hold in place of the masked V
+/// tiles (`KVstg[BN*32]` f16 = 4,096 B).
 const FLASH_STAGE_SLAB_BYTES: u32 = 64 * 32 * 2;
 
-/// Shared memory `attn_flash_sg` takes: a 1024-float slab for each of its 4 subgroups. It fits
-/// every Vulkan device (16 KB is the guaranteed minimum), so the recorder does not check it.
-#[cfg(test)]
+/// Shared memory `attn_flash_sg` takes: a 1024-float slab for each of its 4 subgroups (16,384 B).
 const FLASH_SG_SHARED_BYTES: u32 = 4 * 1024 * 4;
 
 /// K/V rows the non-FA prefill pads `kv_len` to (the 8-warp `attn_qk`'s BN). `attn_qk` reads K up

@@ -124,11 +124,11 @@ use vram::*;
 /// Shared-memory bytes consumed per query row of a flash-attention prefill tile
 /// (`Ss` + `Ps` + `Os` + softmax state + the masked V tiles, at `BN=64` / `HD=128`) of the default
 /// builds: the most of `attn_flash` and `attn_flash_partial` (940) and `attn_flash_warp` (972).
-/// The opt-in `-DSTAGE` builds hold 908 per row plus a 4096-byte slab instead, 1036 per row at
-/// `BM=32` (33152 B), which this does not cover. The tile height is chosen so
-/// `rows * FLASH_SHARED_PER_ROW <= maxComputeSharedMemorySize`, else the smallest tile
-/// (`BM=32`) is taken; nothing checks that one fits (docs/backlog/flash-stage-tile-32k.md). Keep in
-/// sync with `attn_flash{,_warp,_partial}.comp`.
+/// The opt-in `-DSTAGE` / `-DDEQUANT` builds hold 908 per row plus a 4096-byte slab instead
+/// (33,152 B at `BM=32`, 62,208 B at `BM=64`; see `recorder::flash_tile_shared_bytes`). Both the
+/// adapter gate and `attention_prefill_flash` check the chosen tile against
+/// `maxComputeSharedMemorySize` rather than taking a tile that does not fit. Keep in sync with
+/// `attn_flash{,_warp,_partial}.comp`.
 pub const FLASH_SHARED_PER_ROW: u32 = 972;
 /// Shared-memory bytes consumed per query row of the `attn_flash_own` prefill tile: `Ss`, `Ps`,
 /// the per-subgroup rescale scratch, softmax state and the masked V tiles, at `BN=64` /

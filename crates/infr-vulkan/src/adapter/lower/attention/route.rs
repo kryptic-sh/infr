@@ -425,10 +425,11 @@ fn flash_gate(
     // `flash_row_gate` stay on `attn_partial` (measured faster there on 8B pp2@32k and
     // 30B pp8@16k). Planned here so `partials` sizes `flash_po`/`pm`/`pl` for the
     // resolved split count whenever the fold runs.
+    let max_shared = be_.max_shared_memory_bytes();
     let flash_fold = if crate::recorder::flash_warp_on(be_.tuning()) {
         crate::recorder::flash_fold_plan(
             be_.tuning(),
-            be_.max_shared_memory_bytes(),
+            max_shared,
             be_.caps().compute_units,
             rows,
             nh,
@@ -453,6 +454,7 @@ fn flash_gate(
             && flash_read_rows <= att_cap_rows
             && matches!(mask, AttnMask::Causal)
             && be_.caps().f16_coopmat()
+            && flash_shared_admits(max_shared)
             && matches!(graph.tensors[q.0 as usize].kind, TensorKind::Internal)
             && matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
     // The default scale rides as 0.0, which the flash kernels resolve to their own
@@ -464,12 +466,12 @@ fn flash_gate(
     } else {
         *scale
     };
-    let flash_deq_fmt = flash_dequant_fmt(be_.tuning(), flash_geom, kdt, vdt);
+    let flash_deq_fmt = flash_dequant_fmt(be_.tuning(), flash_geom, max_shared, kdt, vdt);
     // Coopmat prefill shmem-staging mode (Levers 2 & 5). Dequant wins over the pure-f16
-    // stage; both need the flash geometry. `attn_flash.stage`
-    // stages the f16 KV (cache, or the prepass f16 scratch on a quant model) into
-    // shmem — the reuse experiment.
-    let flash_stage = flash_stage_mode(be_.tuning(), flash_geom, flash_deq_fmt);
+    // stage; both need the flash geometry and a device that fits the staged 32-row tile
+    // (33,152 B). `attn_flash.stage` stages the f16 KV (cache, or the prepass f16 scratch
+    // on a quant model) into shmem — the reuse experiment.
+    let flash_stage = flash_stage_mode(be_.tuning(), flash_geom, max_shared, flash_deq_fmt);
     // #74 slice 4 resurrection (`attn_flash.kv_bda`, opt-in,
     // default OFF): read the KV cache in the coopmat flash prefill by 64-bit device
     // address instead of bound SSBOs.

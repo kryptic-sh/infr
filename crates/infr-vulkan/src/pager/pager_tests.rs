@@ -754,3 +754,34 @@ fn an_alias_install_invalidates_a_recording_made_before_it() {
     );
     assert!(aliases.admits(2), "the live revision is not replayable");
 }
+
+/// A block larger than its slot, and a slot's ring region past the ring's end, are refused and
+/// leave the block out.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_staged_block_past_its_slot_or_the_ring_is_refused() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let slot = 64usize;
+    let mut pager = GpuPager::new(&be, 2, 2, slot).unwrap();
+    let ring = be.alloc(2 * slot, BufferUsage::Staging).unwrap();
+    let block = |n: usize| {
+        DenseBytes::Mmap(vec![
+            Arc::new(vec![1u8; n]) as Arc<dyn AsRef<[u8]> + Send + Sync>
+        ])
+    };
+    let rec = be.recorder().unwrap();
+    for (ring_off, bytes, why) in [(0, slot + 4, "slot"), (slot + 32, 16, "ring overrun")] {
+        let e = pager
+            .schedule_staged(&rec, ring.as_ref(), ring_off, 0, &block(bytes), None)
+            .expect_err("staged")
+            .to_string();
+        assert!(e.contains(why), "{e}");
+        assert!(!pager.is_resident(0), "a refused block stayed resident");
+    }
+    pager
+        .schedule_staged(&rec, ring.as_ref(), slot, 0, &block(slot), None)
+        .expect("a block that fills the last region");
+    rec.finish().unwrap();
+}

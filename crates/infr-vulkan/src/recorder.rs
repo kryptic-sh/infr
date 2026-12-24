@@ -237,6 +237,13 @@ pub struct Recorder<'a> {
     /// Set while recording an indirect dispatch so `sync` widens the barrier to cover the
     /// indirect-command read of GPU-written dispatch args.
     indirect_pending: std::cell::Cell<bool>,
+    /// GPU-written dispatch args ([`Self::attn_live_prologue`]) that no barrier since has made
+    /// visible to the indirect-command read: the next barrier `sync` records covers it, whatever
+    /// that barrier is for, as it forgets the write the args came from.
+    args_unfenced: std::cell::Cell<bool>,
+    /// Barriers recorded here that cover the indirect-command read.
+    #[cfg(test)]
+    indirect_barriers: std::cell::Cell<usize>,
     /// Debug knobs, resolved ONCE at construction from the backend's `Config` — `debug.barrier`,
     /// `debug.full_barrier`, `prof.stages`. Per-dispatch paths read these fields, never a
     /// config tree walk and never the environment.

@@ -104,6 +104,7 @@ impl<'a> Recorder<'a> {
         p0[8..12].copy_from_slice(&(window as u32).to_ne_bytes());
         self.neutral();
         self.dispatch(kl, &[Self::vkb(params), Self::vkb(args)], 1, &p0, 1);
+        self.args_unfenced.set(true);
     }
 
     /// SELF-CHUNKING variant for record-once REPLAY over a growing kv_len. A one-thread prologue

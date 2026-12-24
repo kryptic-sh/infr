@@ -520,21 +520,30 @@ impl GpuPager {
             Resolution::Miss { slot, evicted } => {
                 let slot_bytes = self.slot_bytes;
                 let fits = |total: usize| {
-                    debug_assert!(
-                        total <= slot_bytes,
-                        "dense block bytes ({total}) exceed the pool's slot stride ({slot_bytes})"
-                    );
+                    if total > slot_bytes {
+                        return Err(be(format!(
+                            "dense pager: block {id} holds {total} bytes, more than the pool's \
+                             {slot_bytes}-byte slot"
+                        )));
+                    }
+                    Ok(())
                 };
                 // All-or-nothing, as in `touch_staged`: a block whose bytes cannot be produced is
                 // taken back out rather than left resident over its slot's previous occupant.
                 let total = self.fill_or_roll_back(id, evicted, || {
+                    if ring_off + slot_bytes > ring.len_bytes() {
+                        return Err(be(format!(
+                            "pager ring overrun: slot at {ring_off} + {slot_bytes} > {} bytes",
+                            ring.len_bytes()
+                        )));
+                    }
                     let base = as_vk_buf(ring)?
                         .mapped_ptr()
                         .ok_or_else(|| be("pager staging ring is not persistently mapped"))?;
                     Ok(match bytes {
                         DenseBytes::Mmap(segments) => {
                             let total: usize = segments.iter().map(|s| expert_bytes(s).len()).sum();
-                            fits(total);
+                            fits(total)?;
                             let mut off = ring_off;
                             for s in segments {
                                 let seg = expert_bytes(s);
@@ -554,7 +563,7 @@ impl GpuPager {
                                     "dense pager: block {id} is unknown to the host tier"
                                 ))
                             })?;
-                            fits(n);
+                            fits(n)?;
                             // Delivered STRAIGHT into the ring. `HostPager::fill` copies out of
                             // its arena on a hit and reads into a free slot while one remains, but
                             // once the arena is full it reads the block into this buffer directly

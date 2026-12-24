@@ -209,11 +209,16 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
             be_,
             resolve(&replay.scratch, bindings, None, replay.positions)?,
         )?;
+        check_replay_depth(held_through(pos)?, replay.depth)?;
         let kv_len = pos + 1;
         let mut pbytes = [0u8; 8];
         pbytes[0..4].copy_from_slice(&pos.to_le_bytes());
         pbytes[4..8].copy_from_slice(&kv_len.to_le_bytes());
         be_.upload(replay.params.as_ref(), &pbytes)?;
+    } else if replay.depth != usize::MAX {
+        // The device advances the position first: this run decodes the one after `params`'.
+        let last = read_pos0(be_, replay.params.as_ref())?;
+        check_replay_depth(held_in_params(last)? + 1, replay.depth)?;
     }
     replay.recorded.replay()?;
     if let Some(t) = &replay.tap {
@@ -319,6 +324,7 @@ pub fn execute_chain(
     }
     // The chunk decodes positions p0+1 ..= p0+n (params[0] = the last decoded position).
     let p0 = read_pos0(be_, replay.params.as_ref())?;
+    check_replay_depth(held_in_params(p0)? + n, replay.depth)?;
     if let Some(t) = &replay.tap {
         let ops: Vec<usize> = (0..plan.graph.ops.len()).collect();
         t.skipped(
@@ -562,6 +568,8 @@ fn live_decode_params(
         })
         .ok_or_else(|| be("vulkan adapter: a replayable decode has no positions tensor"))?
         as u32;
+    // The replay's own kernels, run once: held to the same positions.
+    check_replay_depth(held_through(pos)?, replay_depth(graph))?;
     #[cfg(test)]
     if let Some(why) = TEST_LIVE_PARAMS_FAILURE.with(std::cell::Cell::get) {
         return Err(be(why));

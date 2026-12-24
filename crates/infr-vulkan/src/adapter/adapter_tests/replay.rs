@@ -108,6 +108,8 @@ fn replay_follows_rebound_buffers() {
     let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return; // no GPU — self-skip
     };
+    // Rows the self-advancing replay reaches across the executes below.
+    const ROWS: usize = 4;
     let (nh, nkv, hd) = (2usize, 1usize, 128usize);
     let RopeAttention {
         g,
@@ -117,15 +119,13 @@ fn replay_follows_rebound_buffers() {
         kc,
         vc,
         dst,
-    } = rope_attention(nh, nkv, hd, 1);
+    } = rope_attention(nh, nkv, hd, ROWS);
     let plan = be_.compile(&g).unwrap();
     let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
     assert!(
         vk_plan.eligible,
         "the graph must take the record-once replay path"
     );
-    // Rows the self-advancing replay reaches across the executes below.
-    const ROWS: usize = 4;
     let buf = |bytes: usize, usage| be_.alloc(bytes, usage).unwrap();
     let up = |b: &dyn Buffer, bytes: &[u8]| be_.upload(b, bytes).unwrap();
     let data = |n: usize, salt: usize| -> Vec<f32> {
@@ -464,4 +464,218 @@ fn decode_around_a_failed_live_params_setup() {
     assert!(error.contains(injected), "another failure: {error}");
     decode().expect("a decode after the failed one");
     eprintln!("{LIVE_PARAMS_CHILD_RAN}");
+}
+
+/// The positions a replay may decode to are the rows of the KV cache it reads all of; a window
+/// shorter than the cache bounds nothing.
+#[test]
+fn the_replay_depth_is_the_rows_of_an_unwindowed_cache() {
+    let graph = |mask| {
+        let mut g = rope_attention(2, 1, 8, 16).g;
+        for op in &mut g.ops {
+            if let Op::Attention { mask: m, .. } = op {
+                *m = mask;
+            }
+        }
+        g
+    };
+    assert_eq!(replay_depth(&graph(AttnMask::Causal)), 16);
+    assert_eq!(replay_depth(&graph(AttnMask::SlidingWindow(8))), usize::MAX);
+    assert_eq!(replay_depth(&graph(AttnMask::SlidingWindow(16))), 16);
+    check_replay_depth(16, 16).expect("the last row");
+    check_replay_depth(17, 16).expect_err("past the last row");
+    // The shorter of the two caches is the bound.
+    let mut t = rope_attention(2, 1, 8, 16);
+    let short = t.g.input(TensorDesc::new(vec![12 * 8], DType::F16));
+    for op in &mut t.g.ops {
+        if let Op::Attention { v_cache, .. } = op {
+            *v_cache = short;
+        }
+    }
+    assert_eq!(replay_depth(&t.g), 12);
+    // A window bounds nothing only where K and V wrap at the same row.
+    for op in &mut t.g.ops {
+        if let Op::Attention { mask, .. } = op {
+            *mask = AttnMask::SlidingWindow(8);
+        }
+    }
+    assert_eq!(replay_depth(&t.g), 12);
+}
+
+/// A position negative as `i32` is refused, but for the -1 by which `params` say that nothing has
+/// been decoded.
+#[test]
+fn a_negative_decode_position_is_refused() {
+    assert_eq!(held_through(0).unwrap(), 1);
+    assert_eq!(held_in_params(u32::MAX).unwrap(), 0);
+    assert_eq!(held_in_params(4).unwrap(), 5);
+    held_through(u32::MAX).expect_err("-1 as a position");
+    held_through(-600i32 as u32).expect_err("a negative position");
+    held_in_params(-2i32 as u32).expect_err("a last position below -1");
+}
+
+/// Rows of the KV cache the decodes of [`decode_over_a_short_cache`] read.
+const SHORT_ROWS: usize = 3;
+
+/// A backend with `edit` applied to its Vulkan config, and a decode over [`SHORT_ROWS`] KV rows,
+/// attending under `attend`, that ends in an argmax: `body` gets the backend, the graph, its
+/// bindings and the positions setter.
+fn decode_over_a_short_cache(
+    attend: AttnMask,
+    edit: impl FnOnce(&mut infr_core::config::VulkanCfg),
+    body: impl FnOnce(&VulkanBackend, &Graph, &Bindings, &dyn Fn(i32)),
+) {
+    let mut cfg = crate::test_config();
+    edit(&mut cfg.kernels.vulkan);
+    let opened = VulkanBackend::new_with(std::sync::Arc::new(cfg));
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(opened) else {
+        return; // no GPU — self-skip
+    };
+    let (nh, nkv, hd) = (2usize, 1usize, 128usize);
+    let RopeAttention {
+        mut g,
+        x,
+        qw,
+        pos,
+        kc,
+        vc,
+        dst,
+    } = rope_attention(nh, nkv, hd, SHORT_ROWS);
+    for op in &mut g.ops {
+        if let Op::Attention { mask, .. } = op {
+            *mask = attend;
+        }
+    }
+    let id = g.output(TensorDesc::new(vec![1], DType::I32));
+    g.push(Op::Argmax {
+        x: dst,
+        dst: id,
+        n: (nh * hd) as u32,
+        rows: 1,
+    });
+    let zeros = |bytes: usize, usage| {
+        let b = be_.alloc(bytes, usage).unwrap();
+        be_.upload(b.as_ref(), &vec![0; bytes]).unwrap();
+        b
+    };
+    let xb = zeros(nh * hd * 4, BufferUsage::Activations);
+    let wb = zeros(hd * 4, BufferUsage::Weights);
+    let pb = zeros(4, BufferUsage::Staging);
+    let kb = zeros(SHORT_ROWS * nkv * hd * 2, BufferUsage::KvCache);
+    let vb = zeros(SHORT_ROWS * nkv * hd * 2, BufferUsage::KvCache);
+    let out = zeros(nh * hd * 4, BufferUsage::Activations);
+    let ids = zeros(4, BufferUsage::Activations);
+    let mut bindings = Bindings::new();
+    bindings
+        .bind(x, xb.as_ref())
+        .bind(qw, wb.as_ref())
+        .bind(pos, pb.as_ref())
+        .bind(kc, kb.as_ref())
+        .bind(vc, vb.as_ref())
+        .bind(dst, out.as_ref())
+        .bind(id, ids.as_ref());
+    let at = |p: i32| be_.upload(pb.as_ref(), bytemuck::cast_slice(&[p])).unwrap();
+    body(&be_, &g, &bindings, &at);
+}
+
+/// The refusal `run` must give, naming `why`.
+fn refused<T: std::fmt::Debug>(run: Result<T>, why: &str) {
+    let e = run.expect_err("the decode ran").to_string();
+    assert!(e.contains(why), "{e}");
+}
+
+const PAST: &str = "-row KV cache";
+const NEGATIVE: &str = "is negative";
+
+/// A replay and a chain that would decode past the KV cache's rows, or from a negative position,
+/// are refused, and one up to the last row runs.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_replay_past_the_kv_cache_is_refused() {
+    decode_over_a_short_cache(
+        AttnMask::Causal,
+        |_| {},
+        |be_, g, bindings, at| {
+            let plan = be_.compile(g).unwrap();
+            for _ in 0..SHORT_ROWS {
+                be_.execute(plan.as_ref(), bindings)
+                    .expect("within the cache");
+            }
+            refused(be_.execute(plan.as_ref(), bindings), PAST);
+            refused(be_.execute_chain(plan.as_ref(), bindings, 1), PAST);
+
+            let plan = be_.compile(g).unwrap();
+            be_.execute(plan.as_ref(), bindings)
+                .expect("within the cache");
+            refused(be_.execute_chain(plan.as_ref(), bindings, SHORT_ROWS), PAST);
+            be_.execute_chain(plan.as_ref(), bindings, SHORT_ROWS - 1)
+                .expect("a chain to the last row")
+                .expect("the plan chains");
+
+            for p in [-1, -600] {
+                at(p);
+                let plan = be_.compile(g).unwrap();
+                refused(be_.execute(plan.as_ref(), bindings), NEGATIVE);
+                refused(be_.execute_chain(plan.as_ref(), bindings, 1), NEGATIVE);
+            }
+        },
+    );
+}
+
+/// The same bounds on a decode whose position the host gives each step, replayed
+/// (`gpu_pos = false`) and recorded anew (`replay = false`).
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_host_positioned_decode_past_the_kv_cache_is_refused() {
+    let edits: [fn(&mut infr_core::config::VulkanCfg); 2] =
+        [|v| v.gpu_pos = false, |v| v.replay = false];
+    for edit in edits {
+        decode_over_a_short_cache(AttnMask::Causal, edit, |be_, g, bindings, at| {
+            let plan = be_.compile(g).unwrap();
+            for p in [0, SHORT_ROWS as i32 - 1] {
+                at(p);
+                be_.execute(plan.as_ref(), bindings)
+                    .expect("within the cache");
+            }
+            at(SHORT_ROWS as i32);
+            refused(be_.execute(plan.as_ref(), bindings), PAST);
+            for p in [-1, -600] {
+                at(p);
+                refused(be_.execute(plan.as_ref(), bindings), NEGATIVE);
+            }
+        });
+    }
+}
+
+/// Under a window shorter than the cache nothing bounds the depth, and a negative first position is
+/// still refused, before anything runs; the plan then takes a valid one.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_windowed_replay_from_a_negative_position_is_refused() {
+    use crate::adapter::replay::TEST_STOP_AFTER_FIRST_POSITION as STOP;
+    decode_over_a_short_cache(
+        AttnMask::SlidingWindow(SHORT_ROWS - 1),
+        |_| {},
+        |be_, g, bindings, at| {
+            let plan = be_.compile(g).unwrap();
+            // The negative runs stop after the check, so none of them can reach the device
+            // whatever the check answers.
+            STOP.with(|s| s.set(true));
+            at(0);
+            refused(be_.execute(plan.as_ref(), bindings), "test stop");
+            for p in [-1, -600] {
+                at(p);
+                let named = format!("position {p} is negative");
+                refused(be_.execute(plan.as_ref(), bindings), &named);
+                refused(be_.execute_chain(plan.as_ref(), bindings, 1), &named);
+            }
+            STOP.with(|s| s.set(false));
+            at(0);
+            // Past the cache's rows too: the window wraps them.
+            for _ in 0..=SHORT_ROWS {
+                be_.execute(plan.as_ref(), bindings)
+                    .expect("a windowed decode");
+            }
+        },
+    );
 }

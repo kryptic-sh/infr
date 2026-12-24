@@ -213,6 +213,14 @@ fn recorded_streamed_weights(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Stops [`record_decode_replay`] on this test thread once the first position has passed its
+    /// checks, before anything is recorded or run.
+    pub(super) static TEST_STOP_AFTER_FIRST_POSITION: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// Build the record-once decode replay: persistent scratch + params SSBO, one recording via the
 /// `_dyn` (params-driven) kernels for the pos-dependent ops. Only called for a [`decode_eligible`]
 /// graph.
@@ -249,12 +257,20 @@ fn record_decode_replay(
             _ => None,
         })
         .ok_or_else(|| be("vulkan adapter: eligible decode has no positions tensor"))?;
+    // The first position the recording decodes, checked before `params` is seeded from it: a
+    // self-advancing replay only counts up from there.
+    let first = read_pos0(be_, resolve(&scratch, bindings, aliases, positions)?)?;
+    let depth = replay_depth(graph);
+    check_replay_depth(held_through(first)?, depth)?;
+    #[cfg(test)]
+    if TEST_STOP_AFTER_FIRST_POSITION.with(std::cell::Cell::get) {
+        return Err(be(
+            "test stop: the first position passed, and nothing was recorded",
+        ));
+    }
     // The depth the tape is recorded at: every layer's ladder step is chosen from it, and
     // `execute` records the tape again when the live count reaches another band.
-    let record_kv_len = kv_len_at(read_pos0(
-        be_,
-        resolve(&scratch, bindings, aliases, positions)?,
-    )?);
+    let record_kv_len = kv_len_at(first);
     let mut gqa: Vec<crate::kernels::DecodeGqa> = Vec::new();
     let epoch = slots.as_ref().map(|s| s.epoch);
     // Every streamed Linear weight the graph reads, taken under the session's lock once: the walk
@@ -299,7 +315,7 @@ fn record_decode_replay(
     let mut segments: Vec<crate::recorder::RecordedSegment> = Vec::new();
     let mut rec = be_.recorder_persistent()?;
     let mut tap = ForwardTap::open(graph);
-    // Device-side position stream: seed params to [pos0-1, pos0] and record a one-thread
+    // Device-side position stream: seed params to [first-1, first] and record a one-thread
     // increment FIRST — every replay self-advances and the host never writes pos/params again
     // (no dyn kernel reads the `positions` buffer; they all read params). INFR_GPU_POS=0
     // keeps the per-replay host read_pos0 + params upload instead (A/B).
@@ -309,10 +325,9 @@ fn record_decode_replay(
     // than leak a command buffer and its descriptor pools. Hence one fallible block.
     let recorded_ops = (|| -> Result<Option<Box<dyn Buffer>>> {
         if self_advancing {
-            let pos0 = read_pos0(be_, resolve(&scratch, bindings, aliases, positions)?)?;
             let mut pbytes = [0u8; 8];
-            pbytes[0..4].copy_from_slice(&pos0.wrapping_sub(1).to_le_bytes());
-            pbytes[4..8].copy_from_slice(&pos0.to_le_bytes());
+            pbytes[0..4].copy_from_slice(&first.wrapping_sub(1).to_le_bytes());
+            pbytes[4..8].copy_from_slice(&first.to_le_bytes());
             be_.upload(params.as_ref(), &pbytes)?;
             // Cross-iteration fence for the chained decode (replay_n submits this recording n times
             // back-to-back): orders iteration i's tail writes (sampled id, id_log) before iteration
@@ -473,5 +488,6 @@ fn record_decode_replay(
         gqa,
         tap,
         _transient: transient,
+        depth,
     })
 }

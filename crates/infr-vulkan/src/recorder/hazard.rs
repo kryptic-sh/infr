@@ -64,10 +64,14 @@ impl<'a> Recorder<'a> {
                 dst |= vk::PipelineStageFlags::TRANSFER;
                 dst_access |= vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE;
             }
-            if self.indirect_pending.get() {
-                // The consumer reads GPU-written dispatch args: cover the indirect-command read.
+            if self.args_unfenced.replace(false) || self.indirect_pending.get() {
+                // Someone reads GPU-written dispatch args: cover the indirect-command read.
                 dst |= vk::PipelineStageFlags::DRAW_INDIRECT;
                 dst_access |= vk::AccessFlags::INDIRECT_COMMAND_READ;
+            }
+            #[cfg(test)]
+            if dst.contains(vk::PipelineStageFlags::DRAW_INDIRECT) {
+                self.indirect_barriers.set(self.indirect_barriers.get() + 1);
             }
             let mb = vk::MemoryBarrier::default()
                 .src_access_mask(src_access)

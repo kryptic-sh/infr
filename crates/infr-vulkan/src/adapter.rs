@@ -129,6 +129,8 @@ struct DecodeReplay {
     /// Transient GEMM/attention scratch the recording references. Empty for an eligible decode (all
     /// ops are GEMV/silu/dyn kernels with no transient), held anyway so a stray one can't dangle.
     _transient: Vec<Box<dyn Buffer>>,
+    /// The positions the recording may decode to ([`replay_depth`]), checked before each run.
+    depth: usize,
 }
 
 /// Whether `graph` is a forward. The one-op `Op::EbSample` graph is not: it reduces what a forward
@@ -526,6 +528,65 @@ fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
 /// sentinel a positions buffer holds before any position is written.
 fn kv_len_at(pos: u32) -> usize {
     usize::try_from(i64::from(pos as i32) + 1).unwrap_or(0)
+}
+
+/// The most positions a replayed decode of `graph` may hold: the rows of the smallest K or V cache
+/// an attention reads all of. One read through a window shorter than its cache attends no further
+/// back than the window, at any depth, where K and V have the same rows (the kernels wrap both by
+/// K's); a window as long as the cache counts as bounded. `usize::MAX` where nothing bounds it.
+fn replay_depth(graph: &Graph) -> usize {
+    graph
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Attention {
+                k_cache,
+                v_cache,
+                n_kv,
+                head_dim,
+                mask,
+                ..
+            } => {
+                let row = (*n_kv as usize * *head_dim as usize).max(1);
+                let k = graph.desc(*k_cache).numel() / row;
+                let v = graph.desc(*v_cache).numel() / row;
+                let rows = k.min(v);
+                let windowed =
+                    k == v && matches!(mask, AttnMask::SlidingWindow(w) if (1..rows).contains(w));
+                (!windowed).then_some(rows)
+            }
+            _ => None,
+        })
+        .min()
+        .unwrap_or(usize::MAX)
+}
+
+/// The positions a decode holds once it has decoded `pos`. A position negative as `i32` is
+/// refused: the kernels read it as a `u32`.
+fn held_through(pos: u32) -> Result<usize> {
+    let pos = pos as i32;
+    usize::try_from(pos)
+        .map(|p| p + 1)
+        .map_err(|_| be(format!("vulkan adapter: decode position {pos} is negative")))
+}
+
+/// [`held_through`] for the last decoded position a self-advancing replay's `params` hold, where
+/// -1 says that nothing has been decoded yet.
+fn held_in_params(last: u32) -> Result<usize> {
+    if last == u32::MAX {
+        return Ok(0);
+    }
+    held_through(last)
+}
+
+/// Refuse a replayed decode that would reach `kv_len` positions over caches of `depth` rows.
+fn check_replay_depth(kv_len: usize, depth: usize) -> Result<()> {
+    if kv_len > depth {
+        return Err(be(format!(
+            "vulkan adapter: a decode to {kv_len} positions runs past the {depth}-row KV cache"
+        )));
+    }
+    Ok(())
 }
 
 /// The identity of a bound buffer, as a recording sees it.

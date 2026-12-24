@@ -205,6 +205,26 @@ fn run_attn_kv_split_dynac_args(
     assert!(err < 5e-3, "dynac split mismatch: {err}");
 }
 
+/// The barrier that orders the prologue's arguments before an indirect read is recorded though
+/// another barrier comes first.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_barrier_between_the_prologue_and_the_pass_covers_the_indirect_read() {
+    let be = VulkanBackend::new().unwrap();
+    let buf = |n: usize| be.alloc(n, BufferUsage::Activations).unwrap();
+    let (params, args, y) = (buf(8), buf(16), buf(64 * 4));
+    be.upload(params.as_ref(), bytemuck::cast_slice(&[0u32, 1]))
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    rec.attn_live_prologue(params.as_ref(), args.as_ref(), 1, 64, 0);
+    assert_eq!(rec.indirect_barriers.get(), 0);
+    // Two writes of one buffer: a barrier between them.
+    rec.scale(y.as_ref(), 2.0, 64);
+    rec.scale(y.as_ref(), 2.0, 64);
+    assert_eq!(rec.indirect_barriers.get(), 1);
+    rec.finish().unwrap();
+}
+
 /// Arguments that are a sub-range of an arena block are read where the prologue wrote them.
 #[test]
 #[ignore = "requires a Vulkan GPU"]

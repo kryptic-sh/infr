@@ -590,6 +590,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and for a softmax scale buffer**, which no Metal kernel reads; they panicked.
 - **A chained Metal decode no longer replays another graph's recorded tape**
   when two threads share one backend.
+- **A Vulkan decode replay is held to its KV cache's rows.** A step or chain
+  that would decode past them, or from a negative position, returns an error.
+- **`GpuPager::schedule_staged` returns an error** for a block larger than its
+  slot, or a slot whose ring region passes the ring's end.
 - **`VulkanBackend::matmul_f32` takes a shape with a zero dimension:** its
   product is `m` by `n` zeros.
 - **`infr pull` names a bad shard index once.** A refused

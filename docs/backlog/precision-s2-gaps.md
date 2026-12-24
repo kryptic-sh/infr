@@ -34,13 +34,15 @@
   it; a method that calls `kv_inline` with `None` for a dequant build, for one,
   passes it. Cross-checking each dispatch's declared KV read against the kernel
   actually bound, at run time, is plan 23 S5's job.
-- **The per-forward emulation has run on the RX 7900 XTX, the Raphael iGPU and,
-  for Qwen3-0.6B, the RX 9060 XT (all Mesa RADV) only.** How it works:
-  `docs/testing/gpu-tolerance.md`, "The precision report". Owed on RDNA4 RADV
-  (RX 9060 XT): `qwen3-1.7b`, `ernie`, `lfm3-q4`, `qwen35-0.8b` and `bonsai2`
-  (`Q2_0`, `PQ2_0` and `PTQ1_0`), and an `exl3` run as a check of the emulation,
-  with no RDNA4 RADV tail-conflict entry to prune. Owed on every other device
-  class's machine: a gate run that scores the cells its
+- **The per-forward emulation has run on the RX 7900 XTX and the Raphael iGPU
+  (Mesa RADV) and on the RX 9060 XT (Mesa RADV and the AMD Windows driver)
+  only.** How it works: `docs/testing/gpu-tolerance.md`, "The precision report".
+  Gate runs on the RX 9060 XT have pruned its `ub32` tail-conflict entries under
+  Mesa RADV (Qwen3-1.7B, ERNIE, LFM3 Q4_K_M, Qwen3.5 and Bonsai-2) and under the
+  AMD Windows driver (ERNIE, LFM3 Q4_K_M, Qwen3 and Qwen3.5), exl3 apart
+  (2026-12-24, `main` at `70cb7b8e`). Owed on RDNA4 RADV: an `exl3` run as a
+  check of the emulation, with no RDNA4 RADV tail-conflict entry to prune. Owed
+  on every other device class: a gate run that scores the cells its
   `*-gpu-ub32-tail-conflict*` and `*-gpu-float-ub32-tail-conflict*` entries
   excuse (all `NotEmulated` "conflicted op") and prunes the entries it reports
   stale, unless a count mismatch or a conflict within one forward shows up
@@ -52,10 +54,11 @@
   recorded forward before it; no GPU run has exercised that.
   - **Coverage gap:** the Qwen3 tail-conflict entries are kept per device class,
     so these coopmat runs get none: a run with no driver id, a driver other than
-    RADV, AMD Windows, AMDVLK, NVIDIA, NVK, ANV and Intel Windows (MoltenVK,
-    Turnip, Qualcomm, ARM, Samsung, Venus, Dozen), and RADV on any arch but
-    RDNA4, which includes an RDNA4 card on a Mesa without `VK_EXT_shader_float8`
-    (bucketed `AmdRdna3`). Where those cells still conflict, the default
+    AMDVLK, NVIDIA, NVK, ANV and Intel Windows (RADV, AMD Windows, MoltenVK,
+    Turnip, Qualcomm, ARM, Samsung, Venus, Dozen). On RADV and AMD Windows the
+    entries were removed as stale; on AMD Windows they named every AMD card with
+    coopmat, and only the RX 9060 XT was run, so an RDNA3 card there is neither
+    excused nor checked. Where those cells still conflict, the default
     `GateMode::TableWithShadow` logs an advisory `UNEXPECTED` line;
     `GateMode::Emulated` (taken under opt-in YaRN) fails the verdict.
     `the_qwen3_tail_conflict_entries_cover_their_classes` pins the gap.

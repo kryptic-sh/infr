@@ -15,7 +15,12 @@
   `crates/infr-llama/src/tolerance/known_defects/defects.rs` cite this id for
   the device classes and models whose gate has not re-run since the per-forward
   emulation (`1f858fd2`, 2026-12-20). Each such run scores those cells and
-  prunes the entries it reports stale. The owed runs are in
+  prunes the entries it reports stale. Gate runs on the RX 9060 XT, under Mesa
+  RADV and under the AMD Windows driver (2026-12-24, `main` at `70cb7b8e`;
+  Qwen3-0.6B's RADV ones earlier), have pruned that card's `rdna4` entries (the
+  exl3 ones apart) and, with them, the two Qwen3 `gpu-float-ub32` `-amd-windows`
+  entries. Those two named every AMD card with coopmat on that driver, though
+  only the RX 9060 XT was run. The owed runs are in
   [`precision-s2-gaps`](precision-s2-gaps.md) (its per-forward emulation
   bullet), and the exl3 prune steps are below and the others' in the doc comment
   of `the_qwen3_tail_conflict_entries_cover_their_classes`.

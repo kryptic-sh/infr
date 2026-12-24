@@ -28,7 +28,15 @@ The mixed phases, with the Linear kernels of each data type the report named:
   `qwen3-0.6b-gpu-ub32-decode-mixed-radv`) now match only `AmdRdna4` with
   coopmat, where the mix is the deliberate `radv-rdna4-q4k-decode-float` row.
   Open: the AMD Windows `*-decode-mixed-*-win` entries were recorded on
-  2026-12-13 (`066da464`), before `8bef1c62`, and are not re-run.
+  2026-12-13 (`066da464`), before `8bef1c62`. Gate runs on the RX 9060 XT
+  (2026-12-24, `70cb7b8e` and `f9f6138c`, driver 26.12.1) report these stale:
+  `<model>-gpu-decode-mixed-f32-i8-rdna4-win` and
+  `<model>-gpu-ub32-decode-mixed-f32-i8-rdna4-win` for `ernie-0.3b-q4`,
+  `gemma3-1b`, `lfm3-q4` and `qwen3-0.6b`, and
+  `lfm3-q4-gpu-prefill-mixed-f32-f16-i8-rdna4-win`. They stay in the table until
+  the cause is confirmed (`8bef1c62` is the first candidate, not proven), so the
+  ERNIE Q4, Gemma-3, LFM3 Q4 and Qwen3-0.6B gates fail there. The `-rdna2-win`
+  ones are not re-run.
 - **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
   the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
   their `_res`/`_rm2` builds in the float run) beside the int8 or
@@ -37,11 +45,11 @@ The mixed phases, with the Linear kernels of each data type the report named:
   `min_elems` 0) and an F32 GEMV in `gpu-float-ub32` (the note on the
   `*-gpu-float-ub32-tail-conflict*` entries), and `1f858fd2` (2026-12-20) re-ran
   both on the RX 7900 XTX and Raphael and retired their refusals there. The RX
-  9060 XT rerun at `72848e70` retired Qwen3-0.6B's on RDNA4 RADV; Qwen3-1.7B's
-  `-rdna4` entries stay until its rerun. Open: the AMD Windows driver was not
-  re-run for either; the other driver classes are tracked under
-  [`precision-s2-gaps`](precision-s2-gaps.md) (the per-forward emulation
-  bullet).
+  9060 XT rerun at `72848e70` retired Qwen3-0.6B's on RDNA4 RADV, and gate runs
+  on 2026-12-24 (`main` at `70cb7b8e`) retired Qwen3-1.7B's there and both
+  models' under the AMD Windows driver. Open: the other driver classes are
+  tracked under [`precision-s2-gaps`](precision-s2-gaps.md) (the per-forward
+  emulation bullet).
 - **gemma-3-1b `gpu` and `gpu-ub32` prefill on the RX 7900 XTX**: the
   cooperative-matrix GEMMs for the Q5_0 and Q8_0 Linears
   (`native_gemm_warp_q5_0*`, `native_gemm_warp_q8_0*`, F16 operands) beside the

@@ -1332,29 +1332,24 @@ pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     }
 }
 
-/// What one prompt of a replayed RX 9060 XT run reported: the failures of its shadow verdict,
-/// or a refusal that is the verdict's whole content.
-enum Cell {
-    Fail(Vec<ShadowFailure>),
-    NotEmulated(&'static str),
-}
-
-/// Every non-PASS cell the RX 9060 XT (RDNA4, RADV, Mesa 26.3.1) reported in the shadow
-/// sweep of 2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device",
-/// "linux-9060xt"), replayed through the real
-/// table, the cells existing entries cover included. Each `(model, config)` is one run:
-/// every cell must match an entry and every entry applicable to it must match a cell, except
-/// Qwen3-0.6B's two `ub32` prompt 1 refusals, which the per-forward emulation removed; those
-/// must match no entry. Every other entry that applies to the card must also have been hit,
-/// except those of a model the run skipped, or the replay is missing a run.
-/// The three Bonsai-2 2B GGUFs were not cached for that sweep; their cells come from the later
-/// run at `fa312854` (the same "linux-9060xt" subsection) and are replayed with the rest.
+/// Every non-PASS cell the RX 9060 XT (RDNA4, RADV, Mesa 26.3.1) reported in the shadow sweep of
+/// 2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device", "linux-9060xt"), replayed
+/// through the real table, the cells existing entries cover included. Each `(model, config)` is one
+/// run: every cell must match an entry and every entry applicable to it must match a cell. Every
+/// entry that applies to the card must also have been hit, except those of a model the run skipped,
+/// or the replay is missing a run. The three Bonsai-2 2B GGUFs were not cached for that sweep;
+/// their cells come from the later run at `fa312854` (the same "linux-9060xt" subsection) and are
+/// replayed with the rest. The `ub32` prompt 1 "conflicted op" refusals that the sweep and that run
+/// reported are not among the replayed cells: the per-forward emulation removed them, and each must
+/// match no entry.
+///
 /// The `lfm3-f16` and `synthetic-f16` cells are not replayed: on RDNA4 RADV the
-/// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32
-/// linear math and passes.
-/// The `lfm3-q4` `gpu-float*` prompt 0 first `kl_mean` cell of that sweep is not replayed
-/// here: the `radv-rdna4-coopmat-fresh-acc` row takes it inside its shadow bound, so the run
-/// env carries `coopmat_fresh_acc` and the `-nofa` entries do not apply
+/// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32 linear
+/// math and passes.
+///
+/// The `lfm3-q4` `gpu-float*` prompt 0 first `kl_mean` cell of that sweep is not replayed here: the
+/// `radv-rdna4-coopmat-fresh-acc` row takes it inside its shadow bound, so the run env carries
+/// `coopmat_fresh_acc` and the `-nofa` entries do not apply
 /// (`the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting` replays it with the row off).
 #[test]
 fn the_rx_9060_xt_cells_are_all_accounted_for() {
@@ -1377,27 +1372,19 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
     let bonsai2_q2_0 = "Ternary-Bonsai-2-2B-Q2_0.gguf";
     let bonsai2_pq2_0 = "Ternary-Bonsai-2-2B-PQ2_0.gguf";
     let bonsai2_ptq1_0 = "Ternary-Bonsai-2-2B-PTQ1_0.gguf";
-    let dec = || Cell::Fail(vec![mixed_failure("decode", F32_INT8)]);
-    let pre = |math| Cell::Fail(vec![mixed_failure("prefill", math)]);
+    let dec = || vec![mixed_failure("decode", F32_INT8)];
+    let pre = |math| vec![mixed_failure("prefill", math)];
     let pre_dec = |math| {
-        Cell::Fail(vec![
+        vec![
             mixed_failure("prefill", math),
             mixed_failure("decode", F32_INT8),
-        ])
+        ]
     };
 
-    type Run = (&'static str, &'static str, Vec<(usize, Cell)>);
+    type Run = (&'static str, &'static str, Vec<(usize, Vec<ShadowFailure>)>);
     let mut runs: Vec<Run> = vec![
         (ernie, "gpu", vec![(0, dec()), (1, dec()), (2, dec())]),
-        (
-            ernie,
-            "gpu-ub32",
-            vec![
-                (0, dec()),
-                (1, Cell::NotEmulated("109 conflicted ops")),
-                (2, dec()),
-            ],
-        ),
+        (ernie, "gpu-ub32", vec![(0, dec()), (2, dec())]),
         (
             lfm3_q4,
             "gpu",
@@ -1410,11 +1397,7 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         (
             lfm3_q4,
             "gpu-ub32",
-            vec![
-                (0, pre_dec(F32_F16_INT8)),
-                (1, Cell::NotEmulated("119 conflicted ops")),
-                (2, pre_dec(F32_F16)),
-            ],
+            vec![(0, pre_dec(F32_F16_INT8)), (2, pre_dec(F32_F16))],
         ),
         (
             qwen3_17,
@@ -1424,20 +1407,9 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         (
             qwen3_17,
             "gpu-ub32",
-            vec![
-                (0, pre_dec(F16_INT8)),
-                (1, Cell::NotEmulated("169 conflicted ops")),
-                (2, dec()),
-            ],
-        ),
-        (
-            qwen3_17,
-            "gpu-float-ub32",
-            vec![(1, Cell::NotEmulated("169 conflicted ops"))],
+            vec![(0, pre_dec(F16_INT8)), (2, dec())],
         ),
         (qwen3_06, "gpu", vec![(0, dec()), (1, dec()), (2, dec())]),
-        // Prompt 1 of this run, and of `gpu-float-ub32`, was refused as conflicted; the
-        // per-forward emulation (1f858fd2) scores it, and the rerun hit no refusal (below).
         (qwen3_06, "gpu-ub32", vec![(0, dec()), (2, dec())]),
         (
             gemma3,
@@ -1464,44 +1436,33 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
             vec![(0, pre(F32_F16)), (1, pre(F32_F16)), (2, pre(F32_F16))],
         ));
     }
-    // `qwen35-0.8b` and Bonsai-2 2B: the `gpu-ub32` and `gpu-float-ub32` prompt 1 tail
-    // conflict. Every other prompt was refused on the graph-shape mismatch the emulated reference
-    // no longer makes (`GraphShape::gated_rmsnorm`), so it is not replayed.
-    for config in ["gpu-ub32", "gpu-float-ub32"] {
-        runs.push((
-            qwen35,
-            config,
-            vec![(1, Cell::NotEmulated("127 conflicted ops"))],
-        ));
-    }
-    let bonsai2_ub32_runs: [(&str, &[&str]); 3] = [
-        (bonsai2_q2_0, &["gpu-ub32", "gpu-float-ub32"]),
-        (bonsai2_pq2_0, &["gpu-ub32", "gpu-float-ub32"]),
-        (bonsai2_ptq1_0, &["gpu-ub32"]),
-    ];
-    for (model, configs) in bonsai2_ub32_runs {
-        for &config in configs {
-            runs.push((
-                model,
-                config,
-                vec![(1, Cell::NotEmulated("127 conflicted ops"))],
-            ));
-        }
-    }
-
-    // No entry may excuse the Qwen3-0.6B refusals: one that comes back is a regression. The
+    // No entry may excuse these refusals: one that comes back is a regression. The
     // `gpu_seam_tolerance` gate only logs an unexpected refusal under its default
     // `GateMode::TableWithShadow`; it does not fail on it.
-    for config in ["gpu-ub32", "gpu-float-ub32"] {
-        let refused = ShadowVerdict::NotEmulated("169 conflicted ops in one forward".into());
+    let refused = [
+        (ernie, "gpu-ub32", 109),
+        (lfm3_q4, "gpu-ub32", 119),
+        (qwen3_06, "gpu-ub32", 169),
+        (qwen3_06, "gpu-float-ub32", 169),
+        (qwen3_17, "gpu-ub32", 169),
+        (qwen3_17, "gpu-float-ub32", 169),
+        (qwen35, "gpu-ub32", 127),
+        (qwen35, "gpu-float-ub32", 127),
+        (bonsai2_q2_0, "gpu-ub32", 127),
+        (bonsai2_q2_0, "gpu-float-ub32", 127),
+        (bonsai2_pq2_0, "gpu-ub32", 127),
+        (bonsai2_pq2_0, "gpu-float-ub32", 127),
+        (bonsai2_ptq1_0, "gpu-ub32", 127),
+    ];
+    for (model, config, ops) in refused {
+        let reason = format!("{ops} conflicted ops in one forward");
+        let verdict = ShadowVerdict::NotEmulated(reason.clone());
         let env = run_env_for(config, &rdna4);
-        let report = evaluate_default_run(qwen3_06, config, &env, &[(1, refused)], &[]);
-        let expected =
-            format!("{config} prompt 1 shadow: not emulated (169 conflicted ops in one forward)");
+        let report = evaluate_default_run(model, config, &env, &[(1, verdict)], &[]);
         assert_eq!(
             report.unexpected_failures,
-            [expected],
-            "{qwen3_06} {config}: an entry excuses the refusal"
+            [format!("{config} prompt 1 shadow: not emulated ({reason})")],
+            "{model} {config}: an entry excuses the refusal"
         );
     }
 
@@ -1510,15 +1471,12 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         let env = &run_env_for(config, &rdna4);
         let verdicts: Vec<(usize, ShadowVerdict)> = prompts
             .into_iter()
-            .map(|(pi, cell)| {
-                let verdict = match cell {
-                    Cell::NotEmulated(reason) => ShadowVerdict::NotEmulated(reason.into()),
-                    Cell::Fail(structured_failures) => ShadowVerdict::Fail {
-                        phases: Vec::new(),
-                        routing: None,
-                        reasons: Vec::new(),
-                        structured_failures,
-                    },
+            .map(|(pi, structured_failures)| {
+                let verdict = ShadowVerdict::Fail {
+                    phases: Vec::new(),
+                    routing: None,
+                    reasons: Vec::new(),
+                    structured_failures,
                 };
                 (pi, verdict)
             })
@@ -1814,47 +1772,34 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             );
         }
     }
-    assert_eq!(checked, 31, "every RX 9060 XT entry must be checked");
+    assert_eq!(checked, 20, "every RX 9060 XT entry must be checked");
 }
 
 /// The Qwen3 `ub32` tail-conflict entries are kept one per device class, and each class's machine
 /// prunes its own. A family is every entry for one model and configuration that excuses a
 /// "conflicted op" refusal, whatever its id, so a widened or added entry shows here; the AMD
-/// Windows machine's own arch-scoped entries are left to `amd_windows_tests`. The `gpu-ub32`
-/// families cover RDNA4 RADV only; each `gpu-float-ub32` family has one entry per listed coopmat
-/// class. Qwen3-0.6B has no RDNA4 RADV entry in either configuration (stale there since the
-/// per-forward emulation), Qwen3-1.7B still has one in each. Classes with no entry are pinned
-/// at zero, the known coverage gap among them (`precision-s2-gaps`): a coopmat run with no
-/// driver id, a driver outside the listed ones, RADV on an arch other than RDNA4, and so an
-/// RDNA4 card on a Mesa too old to advertise `VK_EXT_shader_float8`, which is bucketed
-/// `AmdRdna3`.
+/// Windows machine's own arch-scoped entries are left to `amd_windows_tests`. No `gpu-ub32`
+/// family has an entry outside those, and each `gpu-float-ub32` family has one entry per listed
+/// coopmat class. RADV on RDNA4 and the AMD Windows driver have no class entry (stale on the
+/// RX 9060 XT since the per-forward emulation); on the AMD Windows driver that leaves every
+/// other AMD card with coopmat unexcused too, though none was run. Classes with no entry are
+/// pinned at zero, among them the coverage gap of `precision-s2-gaps`: a coopmat run with no
+/// driver id, a driver outside the listed ones, RADV on any arch, and so an RDNA4 card on a Mesa
+/// too old to advertise `VK_EXT_shader_float8`, which is bucketed `AmdRdna3`.
 ///
-/// Pruning an RDNA4 RADV entry: delete its id (`INT8` or `rdna4_float_id`), set its family's
-/// `on_rdna4` to 0, move its cell in `the_rx_9060_xt_cells_are_all_accounted_for` to the
-/// must-be-unexpected loop, and lower `checked` in
-/// `the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv`. Pruning another class: take it out of
-/// `CLASSES` and move its rows from `covered` to `uncovered`; if only one model's entry goes, make
-/// `CLASSES` and the expected counts per model first.
+/// Pruning a class: take it out of `CLASSES`, move its rows from `covered` to `uncovered`, and
+/// where that device's cells are replayed, move the refusal to the replay's must-be-unexpected
+/// list. If only one model's entry goes, make `CLASSES` and the expected counts per model first.
 #[test]
 fn the_qwen3_tail_conflict_entries_cover_their_classes() {
-    const INT8: [&str; 1] = ["qwen3-1.7b-gpu-ub32-tail-conflict-rdna4"];
     /// The float classes both models keep an entry for.
-    const CLASSES: [&str; 6] = [
-        "amd-windows",
-        "amdvlk",
-        "nvidia",
-        "nvk",
-        "anv",
-        "intel-windows",
-    ];
+    const CLASSES: [&str; 5] = ["amdvlk", "nvidia", "nvk", "anv", "intel-windows"];
     let float_ids = ["0.6b", "1.7b"].into_iter().flat_map(|model| {
         CLASSES
             .iter()
             .map(move |class| format!("qwen3-{model}-gpu-float-ub32-tail-conflict-{class}"))
     });
-    let rdna4_float_id = "qwen3-1.7b-gpu-float-ub32-tail-conflict-rdna4".to_string();
-    let ids = INT8.iter().map(|id| id.to_string()).chain(float_ids);
-    for id in ids.chain([rdna4_float_id]) {
+    for id in float_ids {
         assert!(
             KNOWN_DEFECTS.iter().any(|d| d.id == id),
             "{id} is missing from KNOWN_DEFECTS"
@@ -1864,22 +1809,19 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
     struct Family {
         model: &'static str,
         config: &'static str,
-        /// Entries expected on RDNA4 RADV.
-        on_rdna4: usize,
         /// Entries expected on each row of `covered`.
         on_class: usize,
     }
-    let family = |model, config, on_rdna4, on_class| Family {
+    let family = |model, config, on_class| Family {
         model,
         config,
-        on_rdna4,
         on_class,
     };
     let families = [
-        family("Qwen3-0.6B-Q4_K_M.gguf", "gpu-ub32", 0, 0),
-        family("Qwen3-1.7B-Q4_K_M.gguf", "gpu-ub32", 1, 0),
-        family("Qwen3-0.6B-Q4_K_M.gguf", "gpu-float-ub32", 0, 1),
-        family("Qwen3-1.7B-Q4_K_M.gguf", "gpu-float-ub32", 1, 1),
+        family("Qwen3-0.6B-Q4_K_M.gguf", "gpu-ub32", 0),
+        family("Qwen3-1.7B-Q4_K_M.gguf", "gpu-ub32", 0),
+        family("Qwen3-0.6B-Q4_K_M.gguf", "gpu-float-ub32", 1),
+        family("Qwen3-1.7B-Q4_K_M.gguf", "gpu-float-ub32", 1),
     ];
     let amd_windows_own = |d: &KnownDefect| {
         matches!(
@@ -1915,25 +1857,7 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
         arch: Some(arch),
         driver: Some(driver.into()),
     };
-    let rdna4_radv = env(true, "AmdRdna4", "MESA_RADV");
-    for f in &families {
-        assert_eq!(
-            applies(f, &rdna4_radv),
-            f.on_rdna4,
-            "{} {} on RDNA4 RADV",
-            f.model,
-            f.config
-        );
-    }
     let covered = [
-        (
-            "RDNA3 AMD Windows",
-            env(true, "AmdRdna3", "AMD_PROPRIETARY"),
-        ),
-        (
-            "RDNA4 AMD Windows",
-            env(true, "AmdRdna4", "AMD_PROPRIETARY"),
-        ),
         ("RDNA3 AMDVLK", env(true, "AmdRdna3", "AMD_OPEN_SOURCE")),
         (
             "Turing proprietary",
@@ -1961,9 +1885,18 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
             );
         }
     }
-    // No entry of any family: RDNA3 RADV (stale there), the coverage gap, and devices without
-    // coopmat.
+    // No entry of any family: RADV on RDNA3 and RDNA4 and the AMD Windows driver (stale or never
+    // run there), the coverage gap, and devices without coopmat.
     let uncovered = [
+        ("RDNA4 RADV", env(true, "AmdRdna4", "MESA_RADV")),
+        (
+            "RDNA3 AMD Windows",
+            env(true, "AmdRdna3", "AMD_PROPRIETARY"),
+        ),
+        (
+            "RDNA4 AMD Windows",
+            env(true, "AmdRdna4", "AMD_PROPRIETARY"),
+        ),
         (
             "RDNA3 RADV, or RDNA4 on an old Mesa",
             env(true, "AmdRdna3", "MESA_RADV"),

@@ -14,9 +14,19 @@ gate still reports "mixed Linear data types", which fails once a card is in
   Ternary-Bonsai-2-2B `PTQ1_0` (`gpu-ub32`), Qwen3-1.7B (`gpu-float-ub32`), LFM3
   and Qwen3.5-0.8B (every int8 and float configuration with coopmat, on every
   prompt).
-- **RX 9060 XT** (`72848e70` and `d74f845f`, Mesa 26.3.1), Qwen3-0.6B: `gpu` and
-  `gpu-ub32` on prompt 0, `gpu-ub32` and `gpu-float-ub32` on prompt 1. Its other
-  models are in `docs/testing/gpu-tolerance.md`, "Mixed phases, by model".
+- **RX 9060 XT** (2026-12-24, `70cb7b8e`, Mesa 26.3.1), cells logged
+  `UNEXPECTED` for a mix, by prompt. Prefill:
+  - ERNIE-0.3B Q4: `gpu` 0; `gpu-ub32` 0 and 1.
+  - Qwen3-0.6B: `gpu` 0; `gpu-ub32` 0 and 1; `gpu-float-ub32` 1.
+  - LFM3 Q4: `gpu` 0; `gpu-ub32` 0.
+  - Qwen3-1.7B: `gpu-ub32` 1; `gpu-float-ub32` 1.
+  - Ternary-Bonsai-2-2B `Q2_0` and `PQ2_0`: `gpu` 0; `gpu-ub32` 0 and 1;
+    `gpu-float-ub32` 1. `PTQ1_0`: `gpu-ub32` 1.
+  - Qwen3.5-0.8B: every int8 and float configuration, on every prompt.
+
+  Decode: Qwen3.5-0.8B `gpu` and `gpu-ub32`, on every prompt. The cells that
+  match a mixed-phase entry are not listed; the 2026-12-12 sweep's are in
+  `docs/testing/gpu-tolerance.md`, "Mixed phases, by model".
 
 When the rule is on `main`: rerun both cards, enter what still fails as a known
 defect or fix it, and score Gemma-3 and the MoE models on the XTX, which that

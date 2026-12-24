@@ -113,7 +113,6 @@ const RDNA4_CELLS: &[Cell] = &[
         config: "gpu-ub32",
         prompts: &[
             (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (1, &[Atom::Conflicted(109)]),
             (2, &[Atom::Mixed("decode", F32_INT8)]),
         ],
     },
@@ -195,7 +194,6 @@ const RDNA4_CELLS: &[Cell] = &[
                     Atom::Mixed("decode", F32_INT8),
                 ],
             ),
-            (1, &[Atom::Conflicted(119)]),
             (
                 2,
                 &[
@@ -309,7 +307,6 @@ const RDNA4_CELLS: &[Cell] = &[
         config: "gpu-ub32",
         prompts: &[
             (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (1, &[Atom::Conflicted(169)]),
             (2, &[Atom::Mixed("decode", F32_INT8)]),
         ],
     },
@@ -323,16 +320,6 @@ const RDNA4_CELLS: &[Cell] = &[
         ],
     },
     Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[(1, &[Atom::Conflicted(127)])],
-    },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        prompts: &[(1, &[Atom::Conflicted(127)])],
-    },
-    Cell {
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         prompts: &[(0, &[Atom::Mixed("prefill", F16_INT8)])],
@@ -340,11 +327,21 @@ const RDNA4_CELLS: &[Cell] = &[
     Cell {
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
-        prompts: &[
-            (0, &[Atom::Mixed("prefill", F16_INT8)]),
-            (1, &[Atom::Conflicted(169)]),
-        ],
+        prompts: &[(0, &[Atom::Mixed("prefill", F16_INT8)])],
     },
+];
+
+/// The `ub32` prompt 1 refusals the RX 9060 XT reported and the per-forward emulation removed,
+/// as `(model, config, conflicted ops)`: each must match no entry.
+const RDNA4_REFUSED: &[(&str, &str, u32)] = &[
+    ("ERNIE-4.5-0.3B-PT-Q4_K_M.gguf", "gpu-ub32", 109),
+    ("LFM3-1.7B-Q4_K_M.gguf", "gpu-ub32", 119),
+    ("Qwen3-0.6B-Q4_K_M.gguf", "gpu-ub32", 169),
+    ("Qwen3-0.6B-Q4_K_M.gguf", "gpu-float-ub32", 169),
+    ("Qwen3-1.7B-Q4_K_M.gguf", "gpu-ub32", 169),
+    ("Qwen3-1.7B-Q4_K_M.gguf", "gpu-float-ub32", 169),
+    ("Qwen3.5-0.8B-Q4_K_M.gguf", "gpu-ub32", 127),
+    ("Qwen3.5-0.8B-Q4_K_M.gguf", "gpu-float-ub32", 127),
 ];
 
 /// `Vulkan1`, Ryzen 5 7600 iGPU.
@@ -478,10 +475,10 @@ const RDNA2_CELLS: &[Cell] = &[
 /// The cells the two GPUs reported that no earlier entry covered, replayed through the real
 /// table: a ceiling below the measurement, a mistyped scope string or a missing entry fails
 /// here, where the table-with-shadow gate mode would only log an `UNEXPECTED:` line. Left out
-/// are the cells the older entries already matched on these devices (Bonsai's prefill mixing,
-/// the float `ub32` tail conflicts of `qwen3-0.6b` and `qwen3-1.7b`, and `synthetic-f16`'s
-/// `gpu-ub32` tail conflict), and the `qwen35-0.8b` prompts refused on the graph-shape mismatch
-/// the emulated reference no longer makes (`GraphShape::gated_rmsnorm`). The matched entries
+/// are the cells the older entries already matched on these devices (Bonsai's prefill mixing and
+/// `synthetic-f16`'s `gpu-ub32` tail conflict), and the `qwen35-0.8b` prompts refused on the
+/// graph-shape mismatch the emulated reference no longer makes (`GraphShape::gated_rmsnorm`).
+/// The RX 9060 XT's refusals in [`RDNA4_REFUSED`] must match no entry. The matched entries
 /// must be exactly the AMD Windows ones plus the all-device `exl3-qwen3-gpu-ub32-graph-mismatch`,
 /// which the exl3 cell's other prompts reach.
 #[test]
@@ -501,6 +498,22 @@ fn the_amd_windows_cells_are_all_accounted_for() {
             let report = accounted_verdicts(cell.model, cell.config, &env, &verdicts);
             matched_ids.extend(report.matched_known.iter().map(|m| m.id));
         }
+    }
+    // No entry may excuse these refusals: one that comes back is a regression, which the gate's
+    // default `GateMode::TableWithShadow` only logs.
+    for &(model, config, ops) in RDNA4_REFUSED {
+        let refused = verdict(&[Atom::Conflicted(ops)]);
+        let ShadowVerdict::NotEmulated(reason) = &refused else {
+            unreachable!("a conflict is a refusal");
+        };
+        let expected = format!("{config} prompt 1 shadow: not emulated ({reason})");
+        let env = run_env_for(config, &amd_windows_device("AmdRdna4", true));
+        let report = evaluate_default_run(model, config, &env, &[(1, refused)], &[]);
+        assert_eq!(
+            report.unexpected_failures,
+            [expected],
+            "{model} {config}: an entry excuses the refusal"
+        );
     }
     let amd_windows_ids: BTreeSet<&str> = KNOWN_DEFECTS
         .iter()
@@ -625,5 +638,5 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 56, "every AMD Windows entry must be checked");
+    assert_eq!(checked, 50, "every AMD Windows entry must be checked");
 }

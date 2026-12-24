@@ -586,17 +586,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     // the entry stale. The steps are in the doc comment of
     // `the_qwen3_tail_conflict_entries_cover_their_classes`.
     KnownDefect {
-        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-amd-windows",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: coopmat_driver("AMD_PROPRIETARY"),
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: qwen3_float_tail_note!("0.6B", "the AMD Windows driver; confirmed on RDNA4 only."),
-    },
-    KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict-amdvlk",
         backlog: "emulation-attention-gaps",
         model: "Qwen3-0.6B-Q4_K_M.gguf",
@@ -650,39 +639,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: qwen3_float_tail_note!("0.6B", "the Intel Windows driver; unconfirmed there."),
-    },
-    KnownDefect {
-        id: "qwen3-1.7b-gpu-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+1 chunks) hits 169 conflicted ops on RDNA4 RADV",
-    },
-    KnownDefect {
-        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3-1.7B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: qwen3_float_tail_note!("1.7B", "RDNA4 under Mesa RADV; confirmed there."),
-    },
-    KnownDefect {
-        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-amd-windows",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3-1.7B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: coopmat_driver("AMD_PROPRIETARY"),
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: qwen3_float_tail_note!("1.7B", "the AMD Windows driver; confirmed on RDNA4 only."),
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-float-ub32-tail-conflict-amdvlk",
@@ -1446,20 +1402,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 109 conflicted ops on \
-               RDNA4 RADV when the short tail chunk takes a different Linear kernel than the \
-               32-row chunk. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
-    },
-    KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-3way-rdna4",
         backlog: "shadow-gate-findings",
         model: "LFM3-1.7B-Q4_K_M.gguf",
@@ -1552,19 +1494,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4). Some Q6_K decode (native_q6k) is \
                F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
-    },
-    KnownDefect {
-        id: "lfm3-q4-gpu-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (a 32-row chunk plus a short tail) hits 119 \
-               conflicted ops on RDNA4 RADV. Scoped to RDNA4 RADV; this model's RX 7900 XTX and \
-               Raphael runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa",
@@ -1672,106 +1601,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                docs/testing/gpu-tolerance.md, \"linux-xtx\".",
     },
     KnownDefect {
-        id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV when the \
-               short tail chunk takes a different Linear kernel than the 32-row chunk. Scoped to \
-               RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3.5-0.8B gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV when \
-               the short tail chunk takes a different Linear kernel than the 32-row chunk. Scoped \
-               to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
-    },
-    // ── Bonsai-2 2B: the ub32 tail conflict, per model and configuration on RDNA4 RADV ──────
-    // (shadow-gate-findings).
-    KnownDefect {
-        id: "bonsai2-2b-q2_0-gpu-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Ternary-Bonsai-2 2B Q2_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV, \
-               in the tail-conflict class (emulation-attention-gaps); the cause was not investigated \
-               for this model. Other devices unverified: the office-infr sweep's ub32 conflicted \
-               tails are not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-q2_0-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Ternary-Bonsai-2 2B Q2_0 gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
-               RADV, in the tail-conflict class (emulation-attention-gaps); the cause was not \
-               investigated for this model. Other devices unverified: the office-infr sweep's ub32 \
-               conflicted tails are not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-pq2_0-gpu-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV, \
-               in the tail-conflict class (emulation-attention-gaps); the cause was not investigated \
-               for this model. Other devices unverified: the office-infr sweep's ub32 conflicted \
-               tails are not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-pq2_0-gpu-float-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
-               RADV, in the tail-conflict class (emulation-attention-gaps); the cause was not \
-               investigated for this model. Other devices unverified: the office-infr sweep's ub32 \
-               conflicted tails are not broken down by model.",
-    },
-    KnownDefect {
-        id: "bonsai2-2b-ptq1_0-gpu-ub32-tail-conflict-rdna4",
-        backlog: "emulation-attention-gaps",
-        model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Ternary-Bonsai-2 2B PTQ1_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
-               RADV, in the tail-conflict class (emulation-attention-gaps); the cause was not \
-               investigated for this model. Other devices unverified: the office-infr sweep's \
-               ub32 conflicted tails are not broken down by model.",
-    },
-    KnownDefect {
         id: "qwen3-1.7b-gpu-decode-mixed-rdna4",
         backlog: "mixed-precision-phases",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
@@ -1834,18 +1663,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 decode on AMD Windows RDNA4 (RX 9060 XT) mixes \
                F32 native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* \
                (prompts 0, 2)",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "emulation-attention-gaps",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 109 conflicted ops \
-               on AMD Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
         id: "gemma3-1b-gpu-prefill-mixed-f16-i8-rdna4-win",
@@ -1997,18 +1814,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-ub32 decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
                native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
                2)",
-    },
-    KnownDefect {
-        id: "lfm3-q4-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "emulation-attention-gaps",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (a 32-row chunk plus a short \
-               tail) hits 119 conflicted ops on AMD Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-f16-rdna4-win",
@@ -2223,18 +2028,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                2)",
     },
     KnownDefect {
-        id: "qwen3-0.6b-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+1 chunks) hits 169 conflicted ops on AMD \
-               Windows RDNA4 (RX 9060 XT)",
-    },
-    KnownDefect {
         id: "qwen3-1.7b-gpu-prefill-mixed-f16-i8-rdna4-win",
         backlog: "mixed-precision-phases",
         model: "Qwen3-1.7B-Q4_K_M.gguf",
@@ -2259,42 +2052,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "Qwen3-1.7B gpu-ub32 prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F16-operand \
                native_gemm_warp_* with Int8/b32 native_mmv_mrow_*_m16 (prompt 0)",
-    },
-    KnownDefect {
-        id: "qwen3-1.7b-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+1 chunks) hits 169 conflicted ops on AMD \
-               Windows RDNA4 (RX 9060 XT)",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna4-win",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 (32+1 chunks) hits 127 conflicted ops on AMD \
-               Windows RDNA4 (RX 9060 XT)",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-float-ub32-tail-conflict-rdna4-win",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_FLOAT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3.5-0.8B gpu-float-ub32 prompt 1 (32+1 chunks) hits 127 conflicted ops on \
-               AMD Windows RDNA4 (RX 9060 XT)",
     },
     // ── shadow-gate-findings: the same driver on the Ryzen 5 7600 iGPU (RDNA2), which the
     //    driver gives no cooperative matrices (`coopmat_trust`; the run is in

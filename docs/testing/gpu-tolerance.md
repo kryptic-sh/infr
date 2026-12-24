@@ -2249,9 +2249,30 @@ same 45 unexpected shadow cells. All 45 are `NotEmulated`, now known defects
 with test-only additions, from before the closed plan 43 split the Vulkan
 adapter into modules (`72848e70` is `main` after that split). Both entries are
 removed, and `the_rx_9060_xt_cells_are_all_accounted_for` now asserts that
-Qwen3-0.6B's two refusals are unexpected. The other RDNA4 RADV reruns are owed
-([`precision-s2-gaps`](../backlog/precision-s2-gaps.md), its per-forward
-emulation bullet).
+Qwen3-0.6B's two refusals are unexpected.
+
+**Later gate runs on the RX 9060 XT: the other `ub32` tail-conflict entries.**
+On 2026-12-24, release builds of `main` at `70cb7b8e`, runs under Mesa 26.3.1
+RADV (Qwen3-1.7B, ERNIE-4.5-0.3B Q4_K_M, LFM3 Q4_K_M, Qwen3.5-0.8B and the
+Bonsai-2 quantizations) and under the AMD Windows driver 26.12.1 (ERNIE, LFM3
+Q4_K_M, both Qwen3 sizes and Qwen3.5) reported the `ub32` tail-conflict entries
+for those models stale, the ones described above and in the sweeps below among
+them. They are removed, and the replays of that card's cells require each
+refusal to be unexpected. The two Qwen3 `-amd-windows` entries among them named
+every AMD card with coopmat on that driver; only the RX 9060 XT was run. Under
+RADV, phases still mix data types in many cells: prefill under `gpu` as well as
+under the `ub32` and float configurations, and decode too (Qwen3.5 `gpu` and
+`gpu-ub32` among them). Some cells match a mixed-phase entry and the others are
+logged as `UNEXPECTED`, which is advisory under the default gate mode
+([`rdna-mixed-phase-switch`](../backlog/rdna-mixed-phase-switch.md)).
+`lfm3-q4-gpu-prefill-mixed-3way-rdna4` is stale too and is kept
+([`shadow-gate-findings`](../backlog/shadow-gate-findings.md)). Under the AMD
+Windows driver more stale entries stay (decode mixes, an LFM3 prefill mix and a
+Gemma-3 `kl_max`), so the ERNIE Q4, Gemma-3, LFM3 Q4 and Qwen3-0.6B gates still
+fail there until they are resolved
+([`mixed-precision-phases`](../backlog/mixed-precision-phases.md),
+[`shadow-gate-findings`](../backlog/shadow-gate-findings.md)). Exl3 runs are
+owed ([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).
 
 ### linux-xtx: RX 7900 XTX and Raphael iGPU, ERNIE, LFM3 and Qwen3.5 (2026-12-13)
 

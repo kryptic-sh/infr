@@ -8,6 +8,8 @@
 //! small owned buffers. It exists to (a) run every model without a GPU and (b) serve as the oracle
 //! the GPU backends are validated against.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+
 mod attn_emu;
 mod attn_kv;
 mod indexer;

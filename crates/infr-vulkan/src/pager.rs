@@ -612,14 +612,13 @@ impl GpuPager {
         match self.pager.touch(id) {
             Resolution::Hit { slot } => Ok(slot),
             Resolution::Miss { slot, evicted } => {
-                vk.upload(staging, bytes)?;
-                // The slot's place in the arena.
-                let len = self.slot_bytes;
-                vk.copy_ranges(
-                    staging,
-                    self.arena.as_ref(),
-                    &[(0, slot as usize * len, len)],
-                )?;
+                // Checked against both buffers: `bytes` is only held to the slot's size in debug
+                // builds.
+                let at = slot as usize * self.slot_bytes;
+                let copied = vk.upload(staging, bytes).and_then(|()| {
+                    vk.copy_ranges(staging, self.arena.as_ref(), &[(0, at, self.slot_bytes)])
+                });
+                self.fill_or_roll_back(id, evicted, || copied)?;
                 self.record_placement(id, slot, evicted);
                 Ok(slot)
             }

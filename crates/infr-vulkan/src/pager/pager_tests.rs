@@ -108,6 +108,7 @@ fn a_short_staging_buffer_is_not_copied_past() {
     let resolved = pager.ensure_resident(&be, staging.as_ref(), 0, &[1u8; 128]);
     let err = resolved.unwrap_err().to_string();
     assert!(err.contains("copy_buffer"), "{err}");
+    assert!(!pager.is_resident(0), "a refused block stayed resident");
 }
 
 /// Every placement change moves the dense placement epoch, and a hit does not: a miss into a

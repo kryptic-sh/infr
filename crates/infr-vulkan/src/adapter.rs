@@ -148,6 +148,7 @@ pub fn plan_is_forward(plan: &dyn Plan) -> bool {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
     infr_core::graph::check_norm_weights_f32(graph)
+        .and_then(|()| infr_core::graph::check_freq_factors(graph))
         .map_err(|e| be(format!("vulkan adapter: {e}")))?;
     exl3_linear::check_rotated(graph)?;
     exl3_linear::provision_scratch(be_, graph)?;

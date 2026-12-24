@@ -471,6 +471,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A rope frequency table of the wrong length is refused.** gemma4's
+  `rope_freqs.weight` must hold half the attention head dimension, the length
+  LFM3's is now held to as well; the other architectures' holds half
+  `rope.dimension_count`. Vulkan and Metal refuse a graph whose `Op::Rope`,
+  `Op::QkNormRope` or `Op::Mla` takes a shorter or non-F32 `freq_factors`.
 - Speculative decoding on Metal no longer panics on the request after one whose
   draft session failed to open.
 - An I/O error from reading a model file says its reason once in an error chain.

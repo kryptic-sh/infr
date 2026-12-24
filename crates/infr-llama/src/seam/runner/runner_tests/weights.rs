@@ -878,6 +878,56 @@ fn llama_rope_freqs_of_the_wrong_length_are_refused() {
     );
 }
 
+/// `rope_freqs.weight` holds half the attention head dimension on gemma4 and LFM3, and half
+/// `rope.dimension_count` on llama: shorter and longer are refused. Each file here rotates a part
+/// narrower than its head, so the two sizes differ.
+#[test]
+fn a_frequency_table_is_held_to_the_size_its_family_gives_it() {
+    let be = infr_cpu::CpuBackend::new();
+    let derive = |arch: &str, gemma4: bool, len: usize| {
+        let mut model = if arch == "lfm3" {
+            let mut m = lfm3_gguf();
+            m.meta
+                .push(("lfm3.rope.dimension_count".into(), Meta::U32(4)));
+            m.tensors.retain(|t| t.name != "rope_freqs.weight");
+            m
+        } else {
+            llama_gguf(arch, None)
+        };
+        for (key, value) in &mut model.meta {
+            if key == "llama.rope.dimension_count" {
+                *value = Meta::U32(8);
+            }
+        }
+        model.tensors.push(TensorSpec::new(
+            "rope_freqs.weight".to_string(),
+            vec![len],
+            Fill::Exact(vec![1.0; len]),
+        ));
+        let (g, mut cfg) = open_synthetic(&format!("ff-{arch}-{gemma4}-{len}"), &model);
+        cfg.gemma4 = gemma4;
+        crate::seam::runner::session_init::session_stable(&be, &g, &cfg, &EngineConfig::default())
+            .map(|stable| stable.rope_freqs.map(|ff| ff.len()))
+            .map_err(|e| e.to_string())
+    };
+    // (file, loaded as gemma4, what sizes the table, that dimension, the length it needs)
+    for (arch, gemma4, sized_by, dim, needs) in [
+        ("lfm3", false, "attention head dimension", 8, 4),
+        ("llama", true, "attention head dimension", 16, 8),
+        ("llama", false, "rope.dimension_count", 8, 4),
+    ] {
+        assert_eq!(derive(arch, gemma4, needs), Ok(Some(needs)));
+        for len in [needs - 1, needs + 1] {
+            assert_eq!(
+                derive(arch, gemma4, len),
+                Err(format!(
+                    "rope_freqs.weight has {len} elements; {sized_by} {dim} needs {needs}"
+                ))
+            );
+        }
+    }
+}
+
 #[test]
 fn permute_neox_rows_rejects_invalid_rope_dim_and_size() {
     let src = vec![0u8; 2 * 4 * 4]; // 2 heads, hd = 4, row_b = 4

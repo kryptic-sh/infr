@@ -1478,3 +1478,80 @@ fn a_bad_eb_sample_geometry_is_refused() {
         assert!(err.contains(want), "{want:?} missing from: {err}");
     }
 }
+
+/// `check_freq_factors` refuses a rope op whose frequency table holds fewer f32 values than the
+/// pairs it rotates, or another dtype, and accepts one that holds them all, or no table.
+#[test]
+fn a_frequency_table_that_does_not_hold_its_layers_pairs_is_refused() {
+    let graph = |kind: &str, table: Option<(usize, DType)>| {
+        let mut g = Graph::default();
+        let f32s = |n: usize| TensorDesc::new(vec![n], DType::F32);
+        let x = g.input(f32s(16));
+        let positions = g.input(TensorDesc::new(vec![1], DType::I32));
+        let dst = g.internal(f32s(16));
+        let freq_factors = table.map(|(n, dt)| g.input(TensorDesc::new(vec![n], dt)));
+        // Every op rotates 8 wide, narrower than each of its other widths.
+        g.push(match kind {
+            "Rope" => Op::Rope {
+                x,
+                positions,
+                dst,
+                rows: 1,
+                n_head: 1,
+                head_dim: 16,
+                rope_dim: 8,
+                theta: 10000.0,
+                freq_factors,
+                neox: false,
+                backward: false,
+                x_stride: 0,
+            },
+            "QkNormRope" => Op::QkNormRope {
+                x,
+                weight: x,
+                positions,
+                dst,
+                rows: 1,
+                n_head: 1,
+                head_dim: 16,
+                rope_dim: 8,
+                theta: 10000.0,
+                eps: 1e-6,
+                freq_factors,
+                x_stride: 0,
+            },
+            _ => Op::Mla {
+                q: x,
+                k_cache: x,
+                wk_b: x,
+                wv_b: x,
+                dst,
+                rows: 1,
+                kv_len: 1,
+                n_head: 1,
+                q_head_dim: 24,
+                kv_lora_rank: 32,
+                qk_nope_dim: 16,
+                qk_rope_dim: 8,
+                v_head_dim: 12,
+                scale: 1.0,
+                mask: AttnMask::Causal,
+                pos: 0,
+                theta: 10000.0,
+                freq_factors,
+                key_bias: None,
+            },
+        });
+        g
+    };
+    for kind in ["Rope", "QkNormRope", "Mla"] {
+        for held in [None, Some((4, DType::F32)), Some((5, DType::F32))] {
+            assert_eq!(check_freq_factors(&graph(kind, held)), Ok(()), "{held:?}");
+        }
+        for refused in [(3, DType::F32), (4, DType::F16)] {
+            let err = check_freq_factors(&graph(kind, Some(refused))).expect_err("refused");
+            let named = format!("Op::{kind} ");
+            assert!(err.contains(&named) && err.contains("4 pairs"), "{err}");
+        }
+    }
+}

@@ -239,6 +239,37 @@ fn qk_norm_rope_unservable_shapes_are_refused() {
     refused(run(max + 64, false, false), "exceeds the kernel's");
 }
 
+/// A frequency table shorter than the pairs its op rotates is refused.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_short_frequency_table_is_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (nh, hd) = (2usize, 64usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![nh * hd], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
+    let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+    let f = g.weight(TensorDesc::new(vec![hd / 2 - 1], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![nh * hd], DType::F16));
+    g.push(Op::QkNormRope {
+        x,
+        weight: w,
+        positions: pos,
+        dst,
+        rows: 1,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        rope_dim: hd as u32,
+        theta: 1e4,
+        eps: 1e-6,
+        freq_factors: Some(f),
+        x_stride: 0,
+    });
+    refused(run_zeroed(&be_, &g, &[]), "its frequency table holds 31");
+}
+
 /// `Op::QkNorm` and `Op::Rope` have no strided build, so a strided `x` is refused by name where
 /// a dense one runs.
 #[test]

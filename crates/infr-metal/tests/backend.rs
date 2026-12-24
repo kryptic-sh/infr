@@ -57,6 +57,36 @@ fn an_impossible_allocation_is_an_error_naming_its_size() {
 
 #[test]
 #[ignore = "requires a Metal GPU"]
+fn a_short_frequency_table_is_refused_at_compile() {
+    let be = MetalBackend::new().expect("open metal backend");
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![8], DType::F32));
+    let positions = g.input(TensorDesc::new(vec![1], DType::I32));
+    let freq_factors = g.input(TensorDesc::new(vec![3], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![8], DType::F32));
+    g.push(Op::Rope {
+        x,
+        positions,
+        dst,
+        rows: 1,
+        n_head: 1,
+        head_dim: 8,
+        rope_dim: 8,
+        theta: 1e4,
+        freq_factors: Some(freq_factors),
+        neox: false,
+        backward: false,
+        x_stride: 0,
+    });
+    let err = match be.compile(&g) {
+        Ok(_) => panic!("a 3-element table for 4 pairs compiled"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("its frequency table holds 3"), "{err}");
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
 fn a_buffer_of_another_metal_backend_is_refused() {
     let mine = MetalBackend::new().expect("open metal backend");
     let theirs = MetalBackend::new().expect("open metal backend");

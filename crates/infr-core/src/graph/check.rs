@@ -36,6 +36,48 @@ pub fn check_norm_weights_f32(g: &Graph) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuse a graph whose rope op takes a frequency table that does not hold an f32 divisor for
+/// each of the `rope_dim / 2` pairs it rotates ([`Op::Rope`], [`Op::QkNormRope`] and
+/// [`Op::Mla`]'s `freq_factors`), naming the op and both counts. The GPU kernels index the table
+/// by pair and do not know its length; a GPU backend runs this when it compiles a graph.
+pub fn check_freq_factors(g: &Graph) -> Result<(), String> {
+    for (index, op) in g.ops.iter().enumerate() {
+        let (table, rope_dim) = match *op {
+            Op::Rope {
+                freq_factors,
+                rope_dim,
+                ..
+            }
+            | Op::QkNormRope {
+                freq_factors,
+                rope_dim,
+                ..
+            } => (freq_factors, rope_dim),
+            Op::Mla {
+                freq_factors,
+                qk_rope_dim,
+                ..
+            } => (freq_factors, qk_rope_dim),
+            _ => continue,
+        };
+        let Some(table) = table else {
+            continue;
+        };
+        let d = g.desc(table);
+        let pairs = rope_dim as usize / 2;
+        if d.dtype != DType::F32 || d.numel() < pairs {
+            return Err(format!(
+                "Op::{} (op {index}) rotates {pairs} pairs, and its frequency table holds {} \
+                 {:?} values, not {pairs} or more F32",
+                op.kind(),
+                d.numel(),
+                d.dtype
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The host-side geometry check every backend runs before an [`Op::EbSample`]: f32 operands, at
 /// least one row and one logit, `x` holding `rows × n` values, `draws` a graph input of `rows + 1`
 /// and each output `rows`.

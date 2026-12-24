@@ -644,7 +644,7 @@ pub(super) fn session_stable(
     // can select it without re-deriving the name. `None`/empty for every non-diffusion-gemma model
     // (never read there).
     let dec_out_scale = load_layer_scale("layer_output_scale")?;
-    // Per-pair rope frequency divisors (`rope_freqs.weight`, `[rope_dim/2]`) on the archs whose
+    // Per-pair rope frequency divisors (`rope_freqs.weight`) on the archs whose
     // reference applies them (`Config::rope_freq_factors`): gemma4's proportional RoPE on its
     // full-attention layers, and llama/llama4's llama3 long-context factors on every rope layer;
     // or the YaRN ramp of a qwen2 / qwen3 / qwen3moe file declaring it, or of any model taking
@@ -654,16 +654,20 @@ pub(super) fn session_stable(
     let rope_freqs: Option<Vec<f32>> =
         if c.rope_freq_factors && g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
             let (v, _) = crate::load_tensor_dequant(g, "rope_freqs.weight")?;
-            // Every rope kernel reads `ff[p]` for each of the `rope_dim/2` pairs, so a shorter
-            // tensor would be read past its end; llama.cpp's loader pins the same `{n_rot/2}`
-            // shape. gemma4 sizes its tensor by the full-attention head instead, which the
-            // QkNormRope path indexes on its own terms.
-            if !c.gemma4 && v.len() != c.rope_dim / 2 {
+            // Every rope kernel reads `ff[p]` for each of the `rope_dim/2` pairs of the layers
+            // that take the table (the sliding-window layers take none). Its length is the one
+            // llama.cpp's loader pins: `{n_embd_head/2}` on gemma4 and LFM3, `{n_rot/2}` on the
+            // others. `rope_dim` is never more than the head dimension.
+            let (sized_by, dim) = if c.gemma4 || c.lfm3 {
+                ("attention head dimension", c.head_dim)
+            } else {
+                ("rope.dimension_count", c.rope_dim)
+            };
+            if v.len() != dim / 2 {
                 return Err(anyhow!(
-                    "rope_freqs.weight has {} elements; rope.dimension_count {} needs {}",
+                    "rope_freqs.weight has {} elements; {sized_by} {dim} needs {}",
                     v.len(),
-                    c.rope_dim,
-                    c.rope_dim / 2
+                    dim / 2
                 ));
             }
             Some(v)

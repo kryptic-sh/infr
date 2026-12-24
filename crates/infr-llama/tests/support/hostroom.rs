@@ -104,16 +104,20 @@ fn host_memory() -> (Option<u64>, Option<u64>) {
 }
 
 /// [`resident_verdict`] on this host's memory, probed now.
-// `cpu_backend` prices its own loads ([`host_load_room`]).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "cpu_backend prices its own loads via host_load_room"
+)]
 pub fn host_room(unified: bool, model_bytes: u64) -> Result<(), String> {
     let (available, total) = host_memory();
     resident_verdict(unified, available, total, model_bytes)
 }
 
 /// [`load_verdict`] on this host's memory, probed now.
-// Only `cpu_backend` prices a load from the weights' footprint.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "only cpu_backend prices a load from the weights' footprint"
+)]
 pub fn host_load_room(unified: bool, load_bytes: u64) -> Result<(), String> {
     let (available, total) = host_memory();
     load_verdict(unified, available, total, load_bytes)

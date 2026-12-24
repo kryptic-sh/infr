@@ -343,7 +343,13 @@ impl RequestCtx {
     /// penalties, logprobs, decode feed, tenant, GPU gate, or tail flush). Used where a greedy-only
     /// speculative driver delegates prompt prefill or draft decode to the dense runner and must
     /// honour cancellation without leaking per-request sampling overrides into the sub-call.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(
+            dead_code,
+            reason = "called only by the Metal speculative driver and unit tests"
+        )
+    )]
     pub(crate) fn cancel_only(&self) -> Self {
         Self {
             sampling: RequestSampling::default(),

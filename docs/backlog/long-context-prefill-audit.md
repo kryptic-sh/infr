@@ -41,8 +41,8 @@ depth (Qwen3 on the q8 cache above all),
    (`attn_flash_own_bm32`, `attn_flash_sg`, `attn_flash.gqa_fold`, the
    `amd-proprietary-rdna3-flash-*` rows) is in the same doc, "The flash tier at
    depth (2026-12-03): what pp8/pp16 were missing", and in
-   `docs/plan/27-attention-at-depth.md`. Open: RDNA4 under the AMD Windows
-   driver is unmeasured for the accumulator-O build (`attn_flash.row_own`),
+   `docs/perf/vulkan-long-context.md`. Open: RDNA4 under the AMD Windows driver
+   is unmeasured for the accumulator-O build (`attn_flash.row_own`),
    `attn_flash.sg_rows` and `attn_flash.gqa_fold` (`table.toml` has no
    `amd-proprietary-rdna4-flash-*` row), and the test-only `attn_flash_reg` BR64
    build against bm32 is not measured.

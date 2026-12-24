@@ -1,4 +1,4 @@
-//! `device.llc_bytes`: the GPU's last-level cache size (`docs/plan/26-cache-aware-gpu-sizing.md`).
+//! `device.llc_bytes`: the GPU's last-level cache size (`docs/kernel-tuning.md`).
 //!
 //! Vulkan reports no cache size, so the figure comes from, in order of what wins: a setting
 //! (`INFR_TUNE`, config, command line), a tuning-table row holding the card's published figure,

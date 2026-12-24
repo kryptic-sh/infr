@@ -5,8 +5,8 @@
 **Tag:** vulkan · perf · paging · **Blocked on:** nothing
 
 Found while adding `paging.early_submit_dispatches` (`EarlySubmit` in
-`adapter/exec.rs`); the measurements are in `docs/plan/06-pager-eviction.md`, "A
-paged decode step, host and GPU".
+`adapter/exec.rs`); the measurements are in `docs/internals/disk-streaming.md`,
+"The paged MoE decode step".
 
 - **The splitter undercounts a paged forward's dispatches.** `execute_static`
   adds to `submitted_dispatches` only the segments its own cut submits and the

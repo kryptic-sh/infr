@@ -2,8 +2,8 @@
 
 2026-12-11.
 
-**Tag:** vulkan · memory · **Blocked on:** plan 36 (heapr), which replaces the
-block growth the reserve pays for
+**Tag:** vulkan · memory · **Blocked on:** nothing: heapr, which replaced the
+block growth the reserve pays for, is in
 
 `memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` exist (default 256
 MiB); the MX550 uses the generic 256. The runs, the sizing and its decision, the
@@ -31,7 +31,7 @@ rounding exactly, which would leave the guard headroom covering only
 driver-internal memory and alignment (the pool's first block is 4 MiB,
 [`pool-growing-blocks`](pool-growing-blocks.md)).
 
-One design to evaluate, possibly overtaken by plan 36 (heapr): where
+One design to evaluate, possibly overtaken by heapr: where
 `VK_EXT_memory_budget` is present, measure the driver's overhead live (its
 reported use minus the backend's tally) after the weight load and after the
 warmup, and reserve that plus a stated growth margin; keep a conservative

@@ -417,7 +417,7 @@ fn flash_gate(
     // scale-once). `flash_geom` is exactly flash_ok's geometry minus the quant-eff
     // check; with the prepass skipped and q8-eff forced off in `kv_sides`, flash_ok reduces to
     // `flash_geom`, so the flash arm is guaranteed taken.
-    // Plan 27 S5: the GQA fold takes flash-admitted small-m GQA prefills (`rows * nkv
+    // The GQA fold takes flash-admitted small-m GQA prefills (`rows * nkv
     // >= attn_flash.min_head_rows`, rows below `SPLIT_K_END_ROWS`, `kv_len >=
     // attn_flash.min_kv_deep`)
     // and folds the query-head group into the tile's rows, raising the split count up

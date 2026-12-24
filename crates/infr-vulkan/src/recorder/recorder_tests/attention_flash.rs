@@ -370,7 +370,7 @@ fn run_attn_prefill_flash_with(
     assert!(err < 5e-3, "attn_prefill_flash mismatch: {err}");
 }
 
-/// Plan 27 S5: the GQA-folded flash prefill (`attn_flash.gqa_fold`), at the deep short-suffix
+/// The GQA-folded flash prefill (`attn_flash.gqa_fold`), at the deep short-suffix
 /// shapes the tier could not reach before. A tile row is a (token, query head) pair, so a
 /// 2/4/8/16-row suffix fills a 16/32/64-row tile. Each shape is held to the CPU reference,
 /// and the dispatch is checked to be the folded build at the plan's tile, grid and split

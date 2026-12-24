@@ -25,8 +25,9 @@ against it.** Not read: the MLA and indexer shaders and Metal kernels, the
    the order matters. `n` is the count of causally visible keys by position, not
    the number of keys the top-k kept. **This is the new op** (CPU, Vulkan,
    Metal): infr's one attention temperature, `Op::AttnTemp` (Mistral-Large-3's,
-   plan 13 S5), takes one factor per position shared by every head, from a
-   floored logarithm, so it cannot carry a learned per-head scale and bias.
+   the closed plan 13 S5), takes one factor per position shared by every head,
+   from a floored logarithm, so it cannot carry a learned per-head scale and
+   bias.
 2. **A per-layer RoPE pattern** (`attention.rope_pattern`, a bool array): NoPE
    layers use the whole head width without rotation. The reference keeps the
    cache layout uniform by zero-padding the rope tail, and mirroring that needs

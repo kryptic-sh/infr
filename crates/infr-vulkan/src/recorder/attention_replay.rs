@@ -437,7 +437,7 @@ impl<'a> Recorder<'a> {
         let schedule = &self.tuning().attn_decode_gqa_heads;
         let size = crate::kernels::decode_kv_bytes(kv_len, nkv, hd, if q8 { 1 } else { 2 });
         // A fixed value needs no figure; a ladder without one keeps one head. `execute` settles
-        // the figure before recording (plan 26's quiet point).
+        // the figure before recording (its quiet point: nothing is in flight).
         let llc = if schedule.is_fixed() {
             0
         } else {

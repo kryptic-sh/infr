@@ -1,6 +1,6 @@
 #version 460
 // Register-blocked flash-attention partial (hd=128), O kept across the KV loop in the
-// cooperative-matrix accumulators (plan 27 S1). Same algorithm as attn_flash_warp.comp — the
+// cooperative-matrix accumulators. Same algorithm as attn_flash_warp.comp — the
 // score slab, mask, online-softmax cluster order, scale point, masked-V handling and split
 // boundaries are unchanged — but the PV accumulators survive the loop, so the 32 KB `Os` slab
 // and its whole-tile rescale pass are gone. Shared memory is Ss (BM*BN f32) + Ps (BM*BN f16) +
@@ -21,7 +21,7 @@
 // size / shared sizes — the coopmat fragment counts (QK/PV_CMS_N) and the kv block (BN) are
 // fixed, so the online-softmax accumulation order is identical across tiles (bit-for-bit).
 //
-// GQA_FOLD (plan 27 S5, `attn_flash.gqa_fold`): a tile row is a (token, query head) pair, not a
+// GQA_FOLD (`attn_flash.gqa_fold`): a tile row is a (token, query head) pair, not a
 // token. The g = nh/nkv query heads of one KV head take the tile's consecutive rows (row r →
 // token qr0 + r/g, head h0 + r%g), so a handful of tokens fills a BM-row tile and the split-K
 // partial can cover the small-m suffix at depth. The K/V read, score slab, online softmax and

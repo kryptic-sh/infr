@@ -10,10 +10,11 @@
 the estimate is what the device commits for the buffers as far as the backend
 measured it. Left:
 
-- **The refuse rung leaves the snapshot out, against plan 13 S2's text.** The
-  plan had `kv_floor_alloc_bytes` gain the snapshot term. It did not: the floor
-  is documented and tested as never refusing a run that would have worked, and
-  the snapshot is allocated on first use, the decode loop survives its refusal
+- **The refuse rung leaves the snapshot out, against the closed plan 13 S2's
+  text.** The plan had `kv_floor_alloc_bytes` gain the snapshot term. It did
+  not: the floor is documented and tested as never refusing a run that would
+  have worked, and the snapshot is allocated on first use, the decode loop
+  survives its refusal
   ([`qwen35-resume-ring-guard`](qwen35-resume-ring-guard.md)), and a slot that
   never snapshots never allocates it. So an explicit `--ctx` that fills the
   device is not refused over it, and the MTP path can still fail a request on

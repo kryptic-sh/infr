@@ -74,8 +74,8 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
 **Paged decode throughput** is no longer here: the early-submit cadence
 (`paging.early_submit_dispatches`) replaced the overlap the accidental watchdog
 split used to give, and the measured breakdown of a paged decode step and the
-larger options it points to are in `docs/plan/06-pager-eviction.md` ("A paged
-decode step, host and GPU" and step 5). What that slice found and left is
+larger options it points to are in `docs/internals/disk-streaming.md` ("The
+paged MoE decode step" and step 5). What that slice found and left is
 [`paged-early-submit-left`](paged-early-submit-left.md).
 
 **Not re-measured:** the README / `docs/perf/results.md` table, which is a RADV

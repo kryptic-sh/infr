@@ -26,5 +26,5 @@ Options:
 No recommendation is on record.
 
 **Owed whichever is chosen:** the same 40 iterations on that machine, before and
-after heapr (plan 36 S2). heapr picks the same preferred memory type, so the
-defect is expected to remain; that is not measured.
+after heapr (the closed plan 36 S2). heapr picks the same preferred memory type,
+so the defect is expected to remain; that is not measured.

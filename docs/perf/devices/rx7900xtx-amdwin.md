@@ -22,7 +22,7 @@ methodology a comparison has to respect, is [`../results.md`](../results.md);
 the prefill-at-depth analysis is
 [`../vulkan-long-context.md`](../vulkan-long-context.md), the decode analysis is
 [`../vulkan-decode.md`](../vulkan-decode.md), and the flash-prefill slices are
-[plan 27](../../plan/27-attention-at-depth.md).
+[the flash tier at depth](../vulkan-long-context.md).
 
 ## Summary table
 

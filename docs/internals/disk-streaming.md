@@ -185,8 +185,8 @@ that path on RDNA3 (7900 XTX) on the dense and qwen3-MoE paths.
 
 ### 1.4 The slot-indexed `Pager`: decisions and surprises
 
-Recorded 2026-11-13, when the slot-indexed `Pager` (plan 06 step 2) landed and
-was checked against the old pager by a differential test:
+Recorded 2026-11-13, when the slot-indexed `Pager` landed and was checked
+against the old pager by a differential test:
 
 - **Behaviour that may surprise: the group-touch path's timing moves with code
   it does not run.** Resident decode with group touches measured 4.2–4.7 ns per
@@ -206,6 +206,26 @@ was checked against the old pager by a differential test:
   nodes stay where they were, stale, and are unlinked when a victim walk reaches
   them; a group's node is dropped once no member is left in its run. Neither
   changes an outcome (the differential test), but a debugger shows both.
+
+### 1.5 What recorded traces show about eviction (2026-11-13)
+
+Five recorded runs (Ryzen 9 9950X3D, RX 7900 XTX and its integrated GPU; counts
+exact, machine busy), replayed by `pager_bench`:
+
+- **A DRAM tier smaller than VRAM hits nothing.** Qwen3-30B-A3B Q4_K_M,
+  `paging.cache=4g`, `paging.dram=1g`: 0 of 36,398 host requests hit. The tier
+  sees only VRAM's misses, and between two misses of one block it is asked for
+  more other blocks (median 910 to 1965) than it has slots (187 or 375). It
+  could work only as a victim cache. At `paging.dram=12g` it hits 35 to 46%,
+  disk reads fall to 21,500 and decode goes from 11.7 to 19.8 t/s.
+- **Only constrained MoE decode leaves room for a better policy.** With a fifth
+  of the experts in VRAM, Belady avoids 52 to 54% of the decode misses on that
+  request sequence; none in the first prefill sweep; 0.5 to 5.8% on dense
+  streaming, which is why dense stays on `schedule`.
+- **What a Belady figure means.** The fewest misses this recorded sequence
+  allows with the same slots, batch guard and pins. It is no bound for traces
+  with `pin_if_resident` or `repin`, and it does not say what another policy
+  saves end to end, since MoE requests depend on residency.
 
 ## 2. Physics — what this can and cannot deliver
 
@@ -328,11 +348,11 @@ This is a bigger change to `Pager` than "add two methods":
 `infr-server` admits `n_parallel` concurrent generations through one backend
 (`slots: Arc<Semaphore>`), each at its own layer. The floor is therefore
 `n_parallel × (max blocks pinned by one op)` — one layer's weight groups for
-dense, top-k experts per layer for MoE. `TierPlan` prices that, and a budget
-that cannot cover it is rejected at load with the knob named. Incremental
-blocking acquisition of an unordered pin set across N requests is a deadlock, so
-if the budget is tight the fallback is one permit for paged forwards
-(serialize), stated in the banner — never a wait.
+dense, top-k experts per layer for MoE. In the design a `TierPlan` (never built)
+prices that, and a budget that cannot cover it is rejected at load with the knob
+named. Incremental blocking acquisition of an unordered pin set across N
+requests is a deadlock, so if the budget is tight the fallback is one permit for
+paged forwards (serialize), stated in the banner — never a wait.
 
 **The arena needs an aliasing argument, not a lifetime trick.**
 `HostPager::pin(&self) -> Pin<'_>` hands out `&[u8]` into an arena other threads
@@ -401,7 +421,8 @@ speed) and four threads on a handle each 1.05 GB/s, eight or sixteen no more
 (standalone bench).
 
 A trivial in-memory `BlockIo` in `infr-testkit`, with fault injection (short
-reads, errors, delays), is what makes every tier assertion able to go red.
+reads, errors, delays), was planned to make every tier assertion able to go red.
+It does not exist.
 
 **Deliberately not in v1**, recorded so it is not re-proposed: io_uring
 (Linux-only, new dependency, and the win is queue depth threads already give);
@@ -440,14 +461,15 @@ processes sharing one model.
 ### 3.6 Tier policy — two shapes, chosen by model class
 
 **Dense: partition, do not cache.** For a cyclic sweep, caching the same block
-in two tiers is waste — a block resident in VRAM never needs a DRAM copy. So
-`TierPlan` assigns each block one home tier at load: VRAM home takes as many
-blocks as its budget holds minus a streaming window, DRAM home takes as many of
-the remainder as its budget holds, and everything left streams from disk each
-pass into those windows under the existing `schedule` (cold-insert, stable
-prefix) policy. Per-pass disk traffic is then `model − VRAM_home − DRAM_home`,
-which is within a fraction of a block per pass of the minimum any policy
-achieves on a sweep (Belady rotates which blocks it keeps and saves
+in two tiers is waste — a block resident in VRAM never needs a DRAM copy. So the
+design (`TierPlan`, not built; only `HostTierPlan` in `seam/host_tier.rs`
+exists) assigns each block one home tier at load: VRAM home takes as many blocks
+as its budget holds minus a streaming window, DRAM home takes as many of the
+remainder as its budget holds, and everything left streams from disk each pass
+into those windows under the existing `schedule` (cold-insert, stable prefix)
+policy. Per-pass disk traffic is then `model − VRAM_home − DRAM_home`, which is
+within a fraction of a block per pass of the minimum any policy achieves on a
+sweep (Belady rotates which blocks it keeps and saves
 `(n_slots − 1)/(n_blocks − 1)` misses per pass more).
 
 **The DRAM half of that partition is LANDED, without `TierPlan`.**
@@ -480,8 +502,8 @@ while it was also consulted on hits (and paid a disk read on such a hit whenever
 DRAM had already evicted the expert). The cost: an expert hot for a long stretch
 and then evicted from VRAM may no longer be in DRAM, because DRAM never saw its
 recent use, so its next miss reads the disk. Which shape misses less depends on
-the routing trace and has not been measured; the two-tier simulator in
-`docs/plan/06-pager-eviction.md` is the instrument for it.
+the routing trace and has not been measured; the two-tier simulator in "What
+recorded traces show about eviction" (§1.5) is the instrument for it.
 
 **Prefill order decides what a sweep costs.** A prefill chunk is a sweep: a
 chunk-major prompt of `n` chunks reads the streamed weights `n` times. Every
@@ -609,11 +631,12 @@ Both keep the mmap path until a later slice.
 
 ### 3.8 Placement
 
-`TierPlan` is pure arithmetic in `infr-core`, fed by the seam: the block list
-with sizes, the VRAM ceiling (`DeviceMemory::alloc_room` — the measurement that
-already outranks estimates), the host DRAM budget, the KV and activation
-reserves the ladder already prices, and `n_parallel`. It returns each block's
-home tier, the per-tier window sizes, and the numbers for the banner.
+`TierPlan` was designed as pure arithmetic in `infr-core`, and not built. It
+would be fed by the seam: the block list with sizes, the VRAM ceiling
+(`DeviceMemory::alloc_room` — the measurement that already outranks estimates),
+the host DRAM budget, the KV and activation reserves the ladder already prices,
+and `n_parallel`. It returns each block's home tier, the per-tier window sizes,
+and the numbers for the banner.
 
 The existing ladder gains one rung at the bottom, and the banner states per-pass
 disk bytes and the throughput ceiling they imply — so a user sees the number
@@ -728,6 +751,15 @@ upload, serve loses its KV and prefix cache, a failure midway leaves no model);
 only a bigger arena (a fully held paged model still runs the paged kernels
 without decode replay, 88.4 against 217.9 t/s above); budgeting against the heap
 size instead of the live `VK_EXT_memory_budget` figure.
+
+**Spill before stream (the orchestrator's call, 2026-11-25; the owner may still
+overrule it).** The order decided on 2026-11-13 streams the weights first. Under
+`kv.overflow`, when no cache format fits beside the weights but the weights fit
+alone, placement keeps the weights resident and spills the cache instead:
+spilled rows are read over PCIe in proportion to the depth a generation reaches,
+streamed weights in full every token, and the fit before the load already prices
+the window on resident weights. No run compared the two. When the weights do not
+fit even alone, streaming comes first.
 
 ### 3.9 Locks and panics in the CPU expert pager
 
@@ -986,10 +1018,10 @@ Needing the user's call:
 
 ## 8. Non-goals
 
-KV cache on disk (`INFR_KV_OVERFLOW` already spills KV to host, and KV has
-different access physics); compressed or re-quantized on-disk formats; network
-or object-store block sources; training. Each changes the block model and
-belongs to its own plan.
+Compressed or re-quantized on-disk formats; network or object-store block
+sources; training. Each changes the block model and belongs to its own plan. A
+KV cache on disk is not a non-goal: the owner decided on it on 2026-11-25 (plan
+15).
 
 ## 9. A streamed model that fits runs at resident speed (2026-11-15)
 
@@ -1095,13 +1127,13 @@ the order step 0 found them to cost:
    path.
 
 Checked and found the same on both paths: fused QKV and gate/up decisions, KV
-handling, per-op pager bookkeeping on a hit (tens of nanoseconds, plan 06), and
+handling, per-op pager bookkeeping on a hit (tens of nanoseconds), and
 statistics, which are opt-in.
 
-Already declined with evidence in plan 06, not to be re-proposed here:
-busy-polling the fence at drains, splitting the staging copy finer than the
-shipped 4 MiB chunks, carrying the cadence across a ring rotation, a fixed-count
-cadence.
+Already declined with evidence (§1.5 and "The paged MoE decode step"), not to be
+re-proposed here: busy-polling the fence at drains, splitting the staging copy
+finer than the shipped 4 MiB chunks, carrying the cadence across a ring
+rotation, a fixed-count cadence.
 
 ### Steps
 
@@ -1422,3 +1454,96 @@ holds for the streamed decode replay (step 3 above): its ordering argument is
 written on `DensePagerSession::stage` and checked only by token identity, the
 streamed parity suites passing 5 times on `Vulkan0` and 3 on `Vulkan1` with no
 flake.
+
+### The paged MoE decode step (2026-11-14)
+
+Qwen3-30B-A3B and ERNIE-4.5-21B-A3B Q4_K_M on the RX 7900 XTX,
+`infr bench -p 0 -n 128`, from a build with temporary timers in `execute_static`
+(wall, GPU time from the segment timestamps, time blocked in `vkQueueWaitIdle`
+and fence waits, time in `stage_and_window`, router drains), averaged over the
+last 64 forwards of a run. Total CPU load 1-6% (`typeperf`) throughout; no other
+GPU work was arranged around it. Per forward, `early` = `paging.early_submit`:
+
+| model, configuration                                    | early | wall, ms | GPU, ms | host not waiting, ms | staging, ms | drains | segments | t/s   |
+| ------------------------------------------------------- | ----- | -------- | ------- | -------------------- | ----------- | ------ | -------- | ----- |
+| Qwen3, `cache=20g -d 365` (all layers resident)         | 0     | 6.071    | 5.176   | 0.698                | 0.007       | 0      | 1        | 160.7 |
+| Qwen3, `cache=20g -d 365`                               | 8     | 5.493    | 5.365   | 0.881                | 0.008       | 0      | 8        | 176.6 |
+| Qwen3, `cache=20g -d 0` (no misses, readback per layer) | 0     | 8.211    | 5.422   | 0.956                | 0.042       | 48     | 49       | 114.7 |
+| Qwen3, `cache=20g -d 0`                                 | 8     | 7.702    | 5.309   | 1.668                | 0.036       | 48     | 98       | 121.4 |
+| Qwen3, `cache=4g dram=12g -d 365` (evicting)            | 0     | 12.403   | 5.793   | 4.315                | 3.387       | 48     | 49       | 80.6  |
+| Qwen3, `cache=4g dram=12g -d 365`                       | 8     | 12.152   | 5.646   | 5.157                | 3.388       | 48     | 98       | 82.2  |
+| ERNIE, `cache=20g -d 365`                               | 0     | 5.838    | 5.138   | 0.505                | 0.004       | 0      | 1        | 166.2 |
+| ERNIE, `cache=20g -d 365`                               | 8     | 5.442    | 5.323   | 0.605                | 0.004       | 0      | 7        | 178.2 |
+| ERNIE, `cache=20g -d 0`                                 | 0     | 6.720    | 5.018   | 0.630                | 0.014       | 27     | 28       | 141.8 |
+| ERNIE, `cache=20g -d 0`                                 | 8     | 6.866    | 5.135   | 1.629                | 0.018       | 27     | 83       | 138.0 |
+
+Before and after, interleaved (`infr bench -r 2`, two runs of each build,
+alternated; each cell is the two runs' averages; total CPU load 0.4-5.8% across
+the whole matrix):
+
+| model, configuration                   | `HEAD` t/s     | early submit t/s |
+| -------------------------------------- | -------------- | ---------------- |
+| Qwen3 tg128 `cache=4g dram=12g`        | 50.4, 50.2     | 51.3, 52.4       |
+| Qwen3 tg128 `cache=4g dram=12g -d 365` | 76.7, 79.8     | 82.5, 82.1       |
+| Qwen3 pp512 `cache=4g dram=12g`        | 444.0, 467.9   | 451.0, 470.0     |
+| Qwen3 tg128 `cache=20g -d 365`         | 160.4, 158.7   | 176.8, 177.1     |
+| Qwen3 tg128 `cache=20g`                | 116.1, 117.5   | 120.5, 120.3     |
+| Qwen3 pp512 `cache=20g`                | 3146.8, 3157.9 | 3193.5, 3199.0   |
+| Qwen3 tg128 `-d 365`, resident         | 186.3, 186.4   | 186.4, 186.4     |
+| Qwen3 pp512, resident                  | 3153.2, 3142.7 | 3137.6, 3142.4   |
+| ERNIE tg128 `cache=4g dram=12g`        | 123.9, 123.8   | 123.6, 123.2     |
+| ERNIE tg128 `cache=4g dram=12g -d 365` | 88.8, 88.9     | 89.6, 88.6       |
+| ERNIE pp512 `cache=4g dram=12g`        | 1160.9, 1177.6 | 1166.7, 1171.9   |
+| ERNIE tg128 `cache=20g -d 365`         | 166.2, 165.8   | 177.9, 178.1     |
+| ERNIE tg128 `cache=20g`                | 141.6, 141.5   | 139.8, 139.1     |
+| ERNIE pp512 `cache=20g`                | 2995.9, 3024.2 | 3109.2, 3120.8   |
+| ERNIE tg128 `-d 365`, resident         | 184.1, 184.5   | 184.5, 184.4     |
+| ERNIE pp512, resident                  | 3084.9, 3090.2 | 3063.1, 3073.5   |
+| SmolLM3-3B tg128, resident             | 227.8, 227.7   | 228.9, 227.2     |
+| SmolLM3-3B pp512, resident             | 3988.9, 3982.9 | 3992.4, 3999.3   |
+| Qwen3-1.7B tg32, iGPU, `cache=200m`    | 5.5, 5.4       | 5.6, 5.5         |
+| Qwen3-1.7B pp128, iGPU, `cache=200m`   | 117.3, 117.2   | 130.5, 130.2     |
+
+The readback rows above (`cache=20g -d 0`) come from experts no token routed to:
+no layer became wholly resident because nothing had read those experts.
+`MoePagerSession::request_fills` now has a background thread read them, straight
+into a host-memory staging buffer, and a layer that drains for its router ids
+copies what is ready into free slots in the segment it is about to wait for
+(`stage_ready_fills`), only in pools with a slot for every registered expert. A
+budget that holds most of the model (ERNIE at `paging.cache=10g` holds its
+routed set, not every expert) never fills and keeps the readbacks. On the RX
+7900 XTX (`INFR_DEV=Vulkan0`), `infr bench`, three builds alternated (`HEAD`
+without fills; the first fill build, whose forward copied each read expert from
+a host buffer into the staging ring; this one), two runs of each; each cell is a
+run's average; total CPU load 0.6-8.1% across the matrix (`typeperf`, sampled
+before each run):
+
+| model, configuration            | `HEAD` t/s   | first fill build t/s | this build t/s |
+| ------------------------------- | ------------ | -------------------- | -------------- |
+| Qwen3 tg128 `cache=20g`         | 121.4, 119.8 | 113.1, 113.5         | 117.0, 117.7   |
+| Qwen3 tg2048 `cache=20g`        | 123.7, 123.8 | 165.7, 167.7         | 167.6, 168.6   |
+| Qwen3 tg128 `cache=20g -d 365`  | 176.8, 176.9 | 177.0, 176.9         | 177.0, 177.2   |
+| Qwen3 tg128 `cache=4g dram=12g` | 52.0, 51.8   | 51.9, 52.6           | 52.4, 51.9     |
+| Qwen3 tg128 `-d 365`, resident  | 186.1, 186.4 | 186.0, 186.2         | 186.3, 186.4   |
+| ERNIE tg128 `cache=20g`         | 139.1, 139.9 | 132.1, 133.8         | 136.6, 135.9   |
+| ERNIE tg2048 `cache=20g`        | 141.1, 140.6 | 174.5, 174.5         | 174.4, 174.5   |
+| ERNIE tg128 `cache=20g -d 365`  | 177.7, 177.9 | 177.9, 178.1         | 177.9, 177.9   |
+| ERNIE tg128 `cache=4g dram=12g` | 122.2, 123.2 | 123.4, 122.8         | 121.8, 122.3   |
+| ERNIE tg128 `-d 365`, resident  | 183.8, 184.2 | 184.3, 184.2         | 184.6, 184.3   |
+
+- A layer that is not wholly resident drains the queue for its router ids: 48
+  drains a token on Qwen3-30B-A3B, about 37 µs each beyond the GPU's own time on
+  the RX 7900 XTX.
+- An evicting budget is bound by bytes: about 72 expert misses a token, 3.39 ms
+  of staging at about 21 GB/s.
+- **Declined, measured:** busy-polling the fence at the router drain (75.1 to
+  76.0 t/s against 80.9 to 81.7); splitting an expert's staging copy into 256
+  KiB chunks instead of `par_copy_to_mapped`'s 4 MiB (62.2 to 62.5 against 81.4
+  to 81.8); cutting every 8 dispatches (149.7 and 151.1 against 177.1 and
+  176.6); carrying the cadence across a ring rotation (1 to 2% slower on the
+  evicting decode, level on dense).
+- **Declined for the fills, measured:** a submission of their own (114 to 117
+  against 117), staging in ReBAR VRAM (no faster, and outside the cache budget),
+  reading synchronously in the forward (`infr run` decode 5.6 to 2.5 t/s).
+- While the fills run, a short decode loses 2 to 3%. With the reads replaced by
+  a sleep it loses nothing, so the cost is the reads (B186).

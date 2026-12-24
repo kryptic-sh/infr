@@ -170,3 +170,52 @@ Considered and declined, with the reason, so they are not re-proposed:
   MoE FFN (infr's batched-expert path) with minor quirks (post-norm, partial
   RoPE); some GLM variants ship native MTP heads, which infr parks
   ([`mtp.md`](mtp.md)).
+
+## Notes on the model phases
+
+Every phase was scoped on 2026-11-13 from llama.cpp at commit `5676dfbe0`
+(`ref/llama.cpp` now holds a later pin). Phase 02 was diffed against
+`src/models/llama.cpp`; 03 and 04 were scoped from the keys and tensors their
+files name; 07 from a full read of its builder. Each phase file states which.
+Phase 02's dense GGUF and its 21B-A3B MoE GGUF, and phase 03's LFM3 1.7B, have
+been dumped and run; no GGUF of any other open phase's family has been yet: step
+0 of the recipe comes first in each phase and may change its estimate.
+
+## Candidates with no phase yet
+
+Not declined, not planned:
+
+- **Nemotron-Nano / Nemotron-H** (Mamba2-Transformer hybrid MoE): adds a Mamba2
+  SSM, extending the existing `Conv1dSilu` and `DeltaNet` linear-attention
+  machinery. Medium-high effort and a weaker oracle (llama.cpp's Mamba-hybrid
+  GGUF path is weak), which is the reason to do it after the MLA families
+  (below). Step 0 of the recipe (dump the file, diff it) comes before believing
+  any estimate.
+
+**The MLA + indexer families** (from phase 04, closed 2026-12-15). **Why:** the
+newest large models in the reference share one skeleton, and infr already has
+most of it from the DeepSeek line: multi-head latent attention (`deepseek2`),
+the lightning indexer (`deepseek32`) and MoE with shared experts. Listing each
+file's metadata keys and tensors (llama.cpp `5676dfbe0`) shows:
+
+| Arch (`src/models/`)       | Added      | Lines | On top of MLA + indexer + shared-expert MoE                                                                          |
+| -------------------------- | ---------- | ----- | -------------------------------------------------------------------------------------------------------------------- |
+| `mistral-large4`           | 2026-10-29 | 508   | per-head attention scale and bias tensors (`attn_ssmax`, `indexer_ssmax`), a per-layer RoPE pattern, a KV source map |
+| `glm5-next`                | 2026-09-30 | 1087  | hyper-connections, a pooled-key indexer (`kpool`), a KDA attention variant, SwiGLU clamps                            |
+| `kimi-k31` (and `kimi-k3`) | 2026-11-06 | 701   | KDA, residual score tensors, a latent expert length, a custom activation (`situ`), recurrent memory                  |
+| `deepseek41`               | 2026-10-25 | 933   | follows `deepseek4`: KV compressor, hyper-connections, n-gram embedding heads (`ple`, `engram`), attention sinks     |
+| `qwen4exp`                 | 2026-08-27 | 1505  | recurrent (SSM) layers, hyper-connections, per-layer embeddings, compress ratios                                     |
+
+**Only the key and tensor names were read**, not one forward pass. The right
+column is what those names imply and nothing more.
+
+Where each stands: `deepseek4` is
+[plan 09](../plan/09-deepseek-v4-compressed.md); `mistral-large4` was read in
+full on 2026-11-13 and is plan 07 (the guess in the table held for the tensors
+it named and missed the removals: no query LoRA, no router bias, no YaRN boost
+on the score). `deepseek4` already has the hyper-connection ops that
+`glm5-next`, `deepseek41` and `qwen4exp` need; generalising them first is in
+[`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md). Then one of
+`glm5-next`, `kimi-k31`, `deepseek41` and `qwen4exp`, chosen by which has a file
+that can be run here and which the user wants most; each gets its own phase file
+then, and none is scoped yet.

@@ -1,0 +1,94 @@
+# Plans
+
+One line per phase, in build order within each track. A phase file says what the
+phase builds and how it is verified; what was raised and not done lives in the
+[backlog](../backlog/README.md). The whole-system description is
+[`../architecture.md`](../architecture.md); the recipe for adding an
+architecture is
+[`../models/adding-an-architecture.md`](../models/adding-an-architecture.md).
+
+## Model families
+
+**What gets a phase:** recent families people will actually run, and older ones
+only when they are genuinely little work. Each is taken through the full recipe:
+CPU reference first, a logit comparison with llama.cpp, a CPU golden, then the
+GPU seam test.
+
+| Phase | What                                                                                                                     | Status                                                                                                                                                                                      |
+| ----- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01    | SmolLM3 (`smollm3`): near config-only                                                                                    | done                                                                                                                                                                                        |
+| 02    | ERNIE 4.5 (`ernie4_5`, then `ernie4_5-moe`)                                                                              | done 2026-11-14; plan closed 2026-12-08 (the Metal parity cases pass in CI's macOS job)                                                                                                     |
+| 03    | LFM3 (`lfm3`): recent, 1.7B                                                                                              | done 2026-11-14; plan closed 2026-12-08 (the Metal parity cases pass in CI's macOS job)                                                                                                     |
+| 04    | The MLA + indexer families, Mistral Large 4 first                                                                        | closed 2026-12-15: its first two steps are plans 09 and 07; the families with no phase are in [adding-an-architecture.md](../models/adding-an-architecture.md#candidates-with-no-phase-yet) |
+| 07    | [Mistral Large 4](07-mistral-large4.md) (`mistral-large4`): scoped, staged                                               | scoped                                                                                                                                                                                      |
+| 09    | [DeepSeek V4: the real file and the GPU backends](09-deepseek-v4-compressed.md) (`deepseek4`), then DeepSeek performance | S0-S7 done (CPU, synthetic oracle); S8 to S10 and the performance list not started                                                                                                          |
+| 28    | Bonsai: everything the Prism fork runs (formats, `prism.hadamard`)                                                       | done 2026-12-07 (S1 to S5), plan closed 2026-12-15: `docs/models/bonsai.md`; the `PQ2_0M` KV cache is plan 38, the rest is in the backlog                                                   |
+| 29    | [Image input: one pipeline, a family per projector](29-image-input.md) (Gemma 4 first, then the Qwen line)               | not started                                                                                                                                                                                 |
+| 30    | [Image generation: diffusion pipelines and models that emit images](30-image-generation.md) (Bonsai Image first)         | not started                                                                                                                                                                                 |
+| 31    | [Model formats beyond GGUF](31-model-formats.md) (safetensors, FP8, MLX, EXL3)                                           | S1, S2a, S2b and S7a to S7d-3 done (EXL3 runs on CPU and Vulkan); S7d-4 and S7e not started                                                                                                 |
+| 33    | [Qwen 3.8 support](33-qwen38-support.md) (dense 27B on `qwen35`, 2.4T on `qwen35moe`, Flash-Next `qwen4exp`)             | not started: Stage A verification not run; Stage B blocked on hardware; Stage C unblocked on the CPU (plan 09 S7)                                                                           |
+
+## Streaming and paging
+
+The standing goal: any model size on any hardware, disk to DRAM to VRAM.
+
+| Phase | What                                                             | Status                                                                                                                                                         |
+| ----- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 05    | Streaming for any model on any hardware                          | done in part, plan closed 2026-12-24: `docs/internals/disk-streaming.md`; what is open is in the backlog                                                       |
+| 06    | Pager eviction: cost and policy                                  | done (steps 1, 2 and most of 5), plan closed 2026-12-24: `docs/internals/disk-streaming.md` §1.5 and §9; the policy and the per-layer drain are in the backlog |
+| 08    | A streamed model that fits runs at resident speed                | done 2026-11-15 (steps 0 to 4 and 6), plan closed 2026-12-15: `docs/internals/disk-streaming.md` §9; steps 5 and 7 are in the backlog                          |
+| 18    | [A model manager for serve and tests](18-serve-model-manager.md) | not started                                                                                                                                                    |
+
+## Numerics
+
+Priority: phase 11 (done) went ahead of the rest of phase 10, which needs the
+fixed CPU reference to judge tuned values against.
+
+| Phase | What                                                                                                  | Status                                                                                                                                                                       |
+| ----- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 11    | CPU output bit-identical on every platform, GPUs within tolerance of it                               | done (S0 to S6, G1 to G3, G4 in part), plan closed 2026-12-15: `docs/internals/math.md` and `docs/testing/gpu-tolerance.md`; what G4 left is in the backlog                  |
+| 17    | Cache the CPU reference                                                                               | done 2026-11-26, plan closed 2026-12-15: `docs/testing/gpu-tolerance.md`, "The reference cache"                                                                              |
+| 21    | CPU prefill cache blocking on every CPU                                                               | done 2026-12-01; per-CPU and per-format settings are in the backlog                                                                                                          |
+| 22    | [The right precision per op, format and model](22-precision-by-model.md)                              | parked until the current GPU kernel work is done (plan 21 is done)                                                                                                           |
+| 23    | [GPU tolerance bounds by data type, generated from the CPU](23-tolerance-by-data-type.md)             | in progress: S1 to S6 and S8 done; S7 partly done (other-device runs owed); S9's per-row `kl_max` floor landed, the switch-over next; S10 in progress (rows 1 and 2 removed) |
+| 24    | GPU math on every driver                                                                              | done 2026-12-08: custom math library removed for the built-ins; the design record is `docs/internals/math.md`, "On the GPU"                                                  |
+| 41    | [GPU-order emulation: the emulated reference sums in the GPU's own orders](41-gpu-order-emulation.md) | in progress; D1 to D3 decided 2026-12-21 (the recommendations); S0a to S0c done, S1's kernel side and int8 arm in the tree                                                   |
+
+## Vulkan backend
+
+| Phase | What                                                                                                    | Status                                                                                                                                                                                                                                                      |
+| ----- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 19    | Intel integrated GPUs: correct first, then tuned                                                        | done, plan closed 2026-12-08; what is left is in the backlog                                                                                                                                                                                                |
+| 10    | [Kernels with per-device tunable parameters](10-tunable-kernels.md), one tuning table                   | S1, S13a, S13b, S13d, S13h and S13k done; S2, S4 (checks on other hardware), S5 to S9, S11, S12 and the rest of S13 (every kernel switch through `INFR_TUNE`, no aliases) planned or partly done; S10 moved to plan 20; every subgroup width added, S3 done |
+| 12    | Vulkan devices without matrix units or fast int8 dot (GCN class)                                        | done 2026-11-28, plan closed 2026-12-15: `docs/internals/dispatch.md` and `docs/kernel-tuning.md`                                                                                                                                                           |
+| 16    | [A full float kernel lineup for GPUs without native int8](16-float-lineup.md)                           | next: S1                                                                                                                                                                                                                                                    |
+| 20    | [Reference kernels: the most accurate path is the default for an untested GPU](20-reference-kernels.md) | S0 done; S1 done, the `rx7900xtx-radv` fixture dumped from this box on 2026-12-02                                                                                                                                                                           |
+| 25    | [Memory paths: placement and upload mode, chosen per device](25-memory-paths.md)                        | S0 (the probe) measured on the AMD Windows driver, RADV, ANV and NVIDIA; S1 (correctness: host barriers, the staging ring, coherence, `Readback`) done                                                                                                      |
+| 26    | GPU work sized by the last-level cache                                                                  | done in part (S1, S2), plan closed 2026-12-24: `docs/kernel-tuning.md`; the rest is in the backlog                                                                                                                                                          |
+| 27    | Attention at depth: the coopmat prefill and the small-m suffix                                          | done (S1, S2, S4 to S6), plan closed 2026-12-24: `docs/perf/vulkan-long-context.md`; S3 and S7 are in the backlog                                                                                                                                           |
+| 32    | A shader language that catches memory bugs                                                              | plan closed 2026-12-24, not built: the safety net and the deferred language question are in the backlog                                                                                                                                                     |
+| 35    | One dispatch seam for GPU benchmarks and production                                                     | done 2026-12-09: `docs/perf/benchmarking.md`; the Metal driver is in the backlog                                                                                                                                                                            |
+| 36    | heapr, a GPU memory allocator crate                                                                     | done, plan closed 2026-12-24: `docs/internals/vulkan-memory.md`; checks left are in the backlog                                                                                                                                                             |
+
+## Caps, refusals and open decisions
+
+| Phase | What                                                               | Status                                                                                                                              |
+| ----- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 13    | Replace the caps, refusals and open decisions with implementations | done in part (S1 to S5, S9), plan closed 2026-12-24; chunked attention, scale tensors and the bounded all-reduce are in the backlog |
+| 14    | Expert placement that recovers                                     | done 2026-12-02, plan closed 2026-12-08; what it left is in the backlog                                                             |
+| 15    | [KV cache tiers: our own disk store](15-kv-disk-store.md)          | R0 done; the rest not started                                                                                                       |
+| 38    | [The `PQ2_0M` KV cache](38-pq2_0m-kv-cache.md)                     | planned; code waits on the accuracy fixes (owner, 2026-12-13)                                                                       |
+| 39    | [Metal parity through CI](39-metal-parity-through-ci.md)           | approved 2026-12-13; S0 and S1 done, S4 done but for its test; S2 and S3 next                                                       |
+
+## Other
+
+| Phase | What                                                                     | Status                                                                                          |
+| ----- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| 34    | [Training](34-training.md)                                               | not started                                                                                     |
+| 37    | Docs reorganization                                                      | done in part, plan closed 2026-12-24; the rest is in the backlog                                |
+| 40    | [One benchmark standard for every device page](40-benchmark-standard.md) | approved 2026-12-14; S1 landed (`80b9b612`), S2 next                                            |
+| 42    | Seams the unified runner outgrew                                         | done, plan closed 2026-12-23: what it declined is in `docs/architecture.md`, "The backend seam" |
+| 43    | Large files into modules                                                 | done, plan closed 2026-12-24; the two longest functions are in plan 47 S8                       |
+| 44    | [Self-describing benchmark runs](44-self-describing-runs.md)             | planned 2026-12-21; lands after plan 40's S2, before its S3 and S4                              |
+| 46    | [One planned arena for a pass's working buffers](46-activation-arena.md) | approved 2026-12-22; S0 (the estimate) next, on windows-9060xt; the rest waits for its decision |
+| 47    | [All of infr under the shared rules](47-shared-rules.md)                 | approved 2026-12-23, in progress; lands with the first refactor batch                           |

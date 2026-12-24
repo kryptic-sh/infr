@@ -401,7 +401,7 @@ fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
     assert!(built, "{name} never ran");
 }
 
-/// Plan 27 S6 (`attn_split.rows_x`): the `-DROWS_X` row-major pass-1 grid
+/// `attn_split.rows_x`: the `-DROWS_X` row-major pass-1 grid
 /// `(rows * group, n_chunks, nkv)` must be bit-identical (`to_bits()`) to the default grid on
 /// both bound and BDA paths across shallow, deep, GQA (`group = 2, 4, 8`), causal, windowed,
 /// and masked-nonfinite-V shapes, while leaving `rows == 1` decode untouched.

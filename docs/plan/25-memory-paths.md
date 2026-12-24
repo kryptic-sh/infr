@@ -215,5 +215,5 @@ adds:
 
 ## Not in this plan
 
-- Choosing which weights stay resident: plans 05, 06 and 08.
+- Choosing which weights stay resident: the closed plans 05, 06 and 08.
 - Multi-GPU peer memory.

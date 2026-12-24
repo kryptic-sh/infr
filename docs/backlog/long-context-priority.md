@@ -37,9 +37,9 @@ In order:
    policies at long `kv_len`, and
    [`cpu-decode-attention-depth`](cpu-decode-attention-depth.md) on the CPU
    (decode attention at depth). The kernel half of the prefill work is
-   `docs/plan/27-attention-at-depth.md` (S3 and S7 not built); what is measured
-   is in `docs/perf/vulkan-long-context.md`, "Flash prefill at depth: what
-   limits the kernel".
+   [`flash-prefill-kv-staging`](flash-prefill-kv-staging.md) (never built); what
+   is measured is in `docs/perf/vulkan-long-context.md`, "Flash prefill at
+   depth: what limits the kernel".
 3. **Turn-to-turn reuse.** An agent resends the same growing prefix, so KV
    prefix reuse across requests in `infr serve` decides the time to first token:
    check what is reused today, how far it reaches, and what breaks it.
@@ -50,8 +50,8 @@ In order:
    the append cost against the prefix length (e.g. 1K new tokens on 8K, 32K and
    longer prefixes) and find any step that scales with the whole cache.
 4. **Memory.** The KV cache at long context (formats, the q8/q4 V variants'
-   accuracy rows, plan 15's disk tier, plan 05's streaming) so the longest
-   context fits the device.
+   accuracy rows, plan 15's disk tier, the closed plan 05's streaming) so the
+   longest context fits the device.
 
 Accuracy rules still apply: a long-context speedup is held to the tolerance gate
 and to the deep-context tolerance tests (`-E 'test(gpu_deep_tolerance)'`).

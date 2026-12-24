@@ -73,3 +73,6 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
   disk reads. Related to the `--parallel` sizing gap recorded in
   [`tiered-paging-phase4-5`](tiered-paging-phase4-5.md) but a distinct problem:
   that one is about arena capacity, this one is about lock hold time.
+
+- **The GPU-side cost of an eviction was never measured:** the LUT write, the
+  ring rotation, and whether the uploads of one batch of misses go together.

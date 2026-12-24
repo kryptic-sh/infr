@@ -381,12 +381,12 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   allocates agree. It does not move the pager's and the dense stream's rings,
   which have their own allocations.
 - `memory.block_min_mib` and `memory.block_max_mib` (1 to 4096 each) are the
-  block schedule of the Vulkan pool (plan 36's heapr) for a memory type that is
-  not host-visible: a type's first shared block is the minimum, each further
-  open block doubles it (at most seven times), and the maximum caps it, as do
-  the device's `maxMemoryAllocationSize` and the size of the type's heap. A
-  buffer below 32 MiB (`DEDICATED_MIN`) larger than the block its type would
-  open next gets a block of its own; a pooled activation of that size or more
+  block schedule of the Vulkan pool (heapr) for a memory type that is not
+  host-visible: a type's first shared block is the minimum, each further open
+  block doubles it (at most seven times), and the maximum caps it, as do the
+  device's `maxMemoryAllocationSize` and the size of the type's heap. A buffer
+  below 32 MiB (`DEDICATED_MIN`) larger than the block its type would open next
+  gets a block of its own; a pooled activation of that size or more
   (`memory.act_pool_max_mib`) opens a shared block at least its own size. Where
   the allocation guard refuses the block a pooled buffer would open, the pool
   plans it once more with a shared block of exactly the buffer's size (counted
@@ -440,7 +440,7 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `Qwen3-0.6B:Q4_K_M` `d0`/`d4096`/`d16384`, opens 4→32, peak −63.8 MiB); on the
   RX 9060 XT under the AMD Windows driver, the Xe1 and the MX550 it made
   `pp2048` `d0` prefill about 2% slower, so the recycler stays on at 64 MiB
-  everywhere (`docs/plan/36-heapr.md`, S4d).
+  everywhere (`docs/internals/vulkan-memory.md`).
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads (recorded in-graph as an
@@ -824,14 +824,13 @@ Decision (orchestrator, 2026-12-13):
   28–42 MiB of margin, and the deep-fill test guards it.
 - No component formula now. Its biggest term is the pool's block growth
   ([`pool-growing-blocks`](backlog/pool-growing-blocks.md)), which was
-  gpu-allocator's when this was decided and is heapr's since plan 36's S2, on
-  the same block schedule.
+  gpu-allocator's when this was decided and is heapr's since then, on the same
+  block schedule.
 - No interim dedicated-allocation retry: heapr would build it twice.
-- Plan 36 carries the requirement: near the budget, an allocation must not
-  commit a block much larger than itself (size the block to need, or fall back
-  to an allocation of its own). The deep-fill test is plan 36 S2's acceptance
-  check, with a target reserve of about the activation peak plus drift, 140–170
-  MiB on the MX550.
+- The requirement: near the budget, an allocation must not commit a block much
+  larger than itself (size the block to need, or fall back to an allocation of
+  its own). The deep-fill test was heapr's acceptance check, with a target
+  reserve of about the activation peak plus drift, 140–170 MiB on the MX550.
 - Also decided (owner, 2026-12-07, through the orchestrator, carried over from
   the backlog's old `load@4k` entry): the post-load re-clamp keeps lowering the
   chunk when the requested context needs it, and `infr bench`'s `+16` stays,
@@ -857,23 +856,23 @@ Decision (orchestrator, 2026-12-13):
   reserve at the deepest fill the card serves; with no automatic q8 an f16 cache
   fits half that depth (Qwen3-0.6B 8192 and Bonsai-1.7B 7168 against 15360 and
   13312 at 256 MiB), so the test now sets `kv.type_k` / `kv.type_v` to q8_0
-  itself and the plan 36 S2 acceptance depth is unchanged.
+  itself and heapr's acceptance depth is unchanged.
 
-**The post-KV reserve after plan 36's S4c (office-infr, 2026-12-16, on
+**The post-KV reserve after fit-to-request (office-infr, 2026-12-16, on
 `land/heapr-s4` at `3caa274e`).** S4c sizes a refused shared block to its
 request. With it, the smallest `memory.post_kv_reserve_mib` with which
 `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` passes on the MX550
 is in (124, 128] MiB; before S4c it was in (214, 228] MiB. The bisection went
 256, 128 pass, then 64, 96, 112, 120, 124 fail, one run per step. The failing
 steps were refused at a 32.0 MiB request (Qwen3-0.6B) or a 23.5 to 26.8 MiB new
-shared block (Bonsai-1.7B). Plan 36 lands a row only in 140 to 170 MiB, so no
-row landed and the default stays 256. At 128 Qwen3-0.6B served 17152 tokens
-against 15360 at 256, and Bonsai-1.7B 18944 against 13312. Re-confirmed on
-`main` (`5800d299`, 2026-12-16: `128` pass on `Qwen3-0.6B` `17152` and
-`Ternary-Bonsai-1.7B` `18944`, `124` fail on `Ternary-Bonsai-1.7B` at a
-`32.0 MiB` request), where `INFR_PROF_VRAM=1` `infr run`/`infr bench` at `128`
-on `Ternary-Bonsai-1.7B` ctx `18944` hit a `12.8–13.8 MiB` right-sized refusal
-on forward 54–56, confirming `128` sits right on the edge.
+shared block (Bonsai-1.7B). A row lands only in 140 to 170 MiB, so no row landed
+and the default stays 256. At 128 Qwen3-0.6B served 17152 tokens against 15360
+at 256, and Bonsai-1.7B 18944 against 13312. Re-confirmed on `main` (`5800d299`,
+2026-12-16: `128` pass on `Qwen3-0.6B` `17152` and `Ternary-Bonsai-1.7B`
+`18944`, `124` fail on `Ternary-Bonsai-1.7B` at a `32.0 MiB` request), where
+`INFR_PROF_VRAM=1` `infr run`/`infr bench` at `128` on `Ternary-Bonsai-1.7B` ctx
+`18944` hit a `12.8–13.8 MiB` right-sized refusal on forward 54–56, confirming
+`128` sits right on the edge.
 
 **Premise cases, as found before the ring lever:** with the ring held back, the
 room a minimum-context session needs to load is above the room at which its
@@ -2591,9 +2590,8 @@ L3 and shared CPU LLC, and on the NVIDIA MX550 (TU117) a ~1.2–1.4 MiB knee for
 its 1 MiB L2. The cache-aware decode ladder reads it:
 `attn_split.decode_gqa_heads`'s `auto` (or custom ladder) value compares a
 layer's K/V bytes against it, and a decode forward settles it before recording
-when `auto` or a ladder is selected
-([`plan/26-cache-aware-gpu-sizing.md`](plan/26-cache-aware-gpu-sizing.md));
-`infr tune show` reads it too. It comes from the first of:
+when `auto` or a ladder is selected (`docs/perf/vulkan-decode.md`, "Cache-aware
+decode grouping"); `infr tune show` reads it too. It comes from the first of:
 
 1. a setting: `INFR_TUNE=device.llc_bytes=<bytes>`,
    `--set kernels.vulkan.tune.device.llc_bytes=<bytes>` or
@@ -2653,12 +2651,17 @@ figure is exact for them; a user tuning file's row that does could list another
 figure than an open settles. Any code that reads `VulkanBackend::llc` must read
 it after open or before or between forwards, never with segments in flight (the
 sweep submits its own command buffers and may block every other reader for up to
-about a second), and settle it before recording, as the adapter's
-`settle_llc_for_decode` does for the decode ladder. To measure a card that has a
-row, bypass the row (`--set kernels.vulkan.tuning.disable=<row id>`). The tuning
-hash leaves the measured figure out (see above). The sweep reads the whole
-device's cache while nothing else runs, so on a card shared with other work the
-cache a model can count on is smaller; a fixed value is the override for that.
+about a second; its segments and a forward's also add to one backend-wide
+GPU-time counter that the submit splitter and the sweep both read as a
+difference, so each would be charged for the other), and settle it before
+recording, as the adapter's `settle_llc_for_decode` does for the decode ladder.
+To measure a card that has a row, bypass the row
+(`--set kernels.vulkan.tuning.disable=<row id>`). The tuning hash leaves the
+measured figure out (see above). The sweep reads the whole device's cache while
+nothing else runs, so on a card shared with other work the cache a model can
+count on is smaller; a fixed value is the override for that. A GPU cache is
+shared by every compute unit and whatever else runs, so a fits-in-cache test is
+a threshold, not a guarantee.
 
 The sweep on the 9950X3D PC, moved here on 2026-12-15 from its Mesa RADV device
 pages:
@@ -2682,11 +2685,16 @@ Raphael iGPU (`perf/devices/raphael-radv-ddr5-6000-64gb.md`). Measured
 - 57 sizes from 0.06 to 1024 MiB in 0.90 s.
 - The same two-step shape was seen under RADV (`9982284a`); the figures in the
   next bullet are the AMD Windows driver's.
-- Under the AMD Windows driver, not RADV (`plan/26-cache-aware-gpu-sizing.md`,
-  "S1, as built"): six runs 0.33 to 0.41 MiB; the knee moves within its shallow
-  step between 0.25 and 0.6 MiB (`3bef0ce8`). Two-step curve: about 190 GB/s up
-  to 0.25 MiB, then about 85 to 90 GB/s from 0.7 to 1.4 MiB, then 63 GB/s from
-  2.8 MiB. The knee rule takes the first drop.
+- Under the AMD Windows driver, not RADV (2026-12-02): six runs 0.33 to 0.41
+  MiB; the knee moves within its shallow step between 0.25 and 0.6 MiB
+  (`3bef0ce8`). Two-step curve: about 190 GB/s up to 0.25 MiB, then about 85 to
+  90 GB/s from 0.7 to 1.4 MiB, then 63 GB/s from 2.8 MiB. The knee rule takes
+  the first drop.
+
+The sweeps under the AMD Windows driver: RX 7900 XTX, five runs: knee 99.90,
+99.46, 99.84, 98.67, 100.50 MiB, 3326 to 3359 GB/s in cache against 839 to 851
+from memory, 0.08 to 0.47 s a sweep. Raphael iGPU, six runs: 0.41, 0.40, 0.33,
+0.38, 0.40, 0.40 MiB, 192 to 193 against 63 GB/s, 0.93 to 0.97 s.
 
 `gemm.mmq` (default `true`) is the non-coopmat tier's dense dp4a prefill GEMM
 (the `native_gemm_mmq_*` tile, `NcGemm::Mmq`) and the coopmat tier's Q4_K

@@ -887,6 +887,14 @@ past the limits.
   `<module>_tests.rs` (`seam/logits_tests.rs`); a crate root's go to
   `src/lib_tests.rs` or `src/main_tests.rs`. A crate-level test-only module
   (`kq_gemm_tests.rs`) is a plain `#[cfg(test)] mod`.
+- **`infr-llama/src/config/`** holds no test file named `tests.rs`: two scans in
+  `infr-core/src/config/tests.rs` skip any path ending `config/tests.rs`, so
+  such a file would go unread.
+- **Exempt here, by decision:** `infr-core/src/iquant_grids.rs` (lookup tables),
+  `infr-core/src/graph/op.rs` (`Op` stays one enum), the declarative tables
+  `tolerance/known_defects/defects.rs` and `precision_table.rs`, and
+  `infr-vulkan/shaders/native_decode.glsl` (one block per format, a build reads
+  one).
 - **Functions:** a match over `Op` with arms that share state gets a context
   struct before the function is split.
 - **Shaders:** a variant is built with defines (`-DINT8`), never as a copied

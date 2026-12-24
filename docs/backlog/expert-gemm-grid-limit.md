@@ -2,11 +2,12 @@
 
 2026-11-25.
 
-Plan 13 S9 split the dense tiled GEMMs without matrix units past the workgroup
-limit (`dispatch_wide`). The batched-MoE expert GEMMs (`matmul_mmq_experts`,
-`matmul_mmq_experts_paged`) put the expert id on `gl_WorkGroupID.y`, so that
-split cannot apply; their x count is refused by name instead, against the limit
-the device reports (`caps::KernelLimits::workgroup_count`, read by
+The closed plan 13 S9 split the dense tiled GEMMs without matrix units past the
+workgroup limit (`dispatch_wide`). The batched-MoE expert GEMMs
+(`matmul_mmq_experts`, `matmul_mmq_experts_paged`) put the expert id on
+`gl_WorkGroupID.y`, so that split cannot apply; their x count is refused by name
+instead, against the limit the device reports
+(`caps::KernelLimits::workgroup_count`, read by
 `Recorder::expert_grid_x_or_refuse`; predicate `expert_grid_x`): the dispatch is
 not recorded, the open command buffer is never submitted, and finishing the
 recorder returns the error. Both RADV devices here report 4,294,967,295, so the

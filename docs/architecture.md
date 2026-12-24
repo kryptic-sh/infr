@@ -8,7 +8,7 @@ This is the whole-system shape in one place: what is built, the seams, the crate
 layout and the CLI. It describes the tree and is checked against it; where a
 claim names a file or a type, that is the authority. Current state of anything
 performance-related is [`perf/`](perf/README.md), what is planned is
-[`plan/`](plan/00-index.md), and the doc index is [`README.md`](README.md). The
+[`plan/`](plan/README.md), and the doc index is [`README.md`](README.md). The
 procedure for adding a family is
 [`models/adding-an-architecture.md`](models/adding-an-architecture.md).
 

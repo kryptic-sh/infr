@@ -6,22 +6,21 @@
 
 The spill itself ships (`docs/config.md`, `[kv]`;
 `docs/internals/disk-streaming.md` §3.8 "Placement"; the departure from the
-decided order and its reasoning are in
-`docs/plan/13-caps-refusals-and-decisions.md`, "S3 — ladder order and the cache
-percentage — done 2026-11-25"). Left:
+decided order and its reasoning are in the closed plan 13, "S3 — ladder order
+and the cache percentage — done 2026-11-25"). Left:
 
 - **A decision the orchestrator made, open to the owner's veto, not measured.**
   Under `kv.overflow`, when no cache format fits beside the weights but the
   weights fit without it, placement keeps the weights resident and spills the
-  cache, where the decided order streams the weights first (plan 13 S3, which
-  has the reasoning). No run compared the two. The measurement to take: decode
-  speed of a resident-weights session with a spilled cache against the same
-  model streaming its weights with the cache resident, at shallow and deep
-  context (for example Qwen3-1.7B at 512 and 32768 tokens of depth), in a quiet
-  window; if streaming wins at depth, the rung should choose by the window. The
-  rooms to start from are the 1900 MiB (streams) and 1950 MiB (weights resident)
-  rows of the window in `docs/internals/disk-streaming.md` §3.8 "Placement";
-  whether one room can run both arms is unchecked.
+  cache, where the decided order streams the weights first (the closed plan 13
+  S3, which has the reasoning). No run compared the two. The measurement to
+  take: decode speed of a resident-weights session with a spilled cache against
+  the same model streaming its weights with the cache resident, at shallow and
+  deep context (for example Qwen3-1.7B at 512 and 32768 tokens of depth), in a
+  quiet window; if streaming wins at depth, the rung should choose by the
+  window. The rooms to start from are the 1900 MiB (streams) and 1950 MiB
+  (weights resident) rows of the window in `docs/internals/disk-streaming.md`
+  §3.8 "Placement"; whether one room can run both arms is unchecked.
 - **The two sides read "explicit" from different places** (read in code, not
   run). Before the load it is which entry point was called:
   `SeamModel::vulkan_session_on` and the token-count arm of

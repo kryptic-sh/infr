@@ -2246,10 +2246,10 @@ same 45 unexpected shadow cells. All 45 are `NotEmulated`, now known defects
 `gpu_seam_tolerance_qwen3` exceeds no bound and fails only on two stale entries,
 `qwen3-0.6b-gpu-ub32-tail-conflict-rdna4` and
 `qwen3-0.6b-gpu-float-ub32-tail-conflict-rdna4`, as does a build of `3df65581`
-with test-only additions, from before plan 43 M3 split the Vulkan adapter into
-modules (`72848e70` is `main` after that split). Both entries are removed, and
-`the_rx_9060_xt_cells_are_all_accounted_for` now asserts that Qwen3-0.6B's two
-refusals are unexpected. The other RDNA4 RADV reruns are owed
+with test-only additions, from before the closed plan 43 split the Vulkan
+adapter into modules (`72848e70` is `main` after that split). Both entries are
+removed, and `the_rx_9060_xt_cells_are_all_accounted_for` now asserts that
+Qwen3-0.6B's two refusals are unexpected. The other RDNA4 RADV reruns are owed
 ([`precision-s2-gaps`](../backlog/precision-s2-gaps.md), its per-forward
 emulation bullet).
 
@@ -6299,6 +6299,10 @@ forced wave64 or the tuning rows off; Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
 the MoE models have no deep rows; the int8 kernels at `SMALL_UBATCH`, the static
 decode and the greedy check do not run at depth.
 [`deep-tolerance-gaps`](../backlog/deep-tolerance-gaps.md) keeps the list.
+
+**The past-16k shared-memory overrun.** 5b2206d3's `sc[GQA_G * 512]` was indexed
+past its end beyond 16k keys: silent wrong output on RADV, a lost device on
+NVIDIA. afafc120 caps the decode chunk at `SC_MAX`.
 
 ## The command: `infr tune check`
 

@@ -2,7 +2,7 @@
 
 2026-11-15.
 
-**Tag:** streaming · plan 05 · **Blocked on:** nothing; each is its own slice
+**Tag:** streaming · **Blocked on:** nothing; each is its own slice
 
 What dense streaming still lacks after phase 08's steps 0 to 4 and 6; the record
 is `docs/internals/disk-streaming.md` §9.

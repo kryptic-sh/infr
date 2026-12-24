@@ -13,6 +13,6 @@ rest helps.
   `memory.act_pool_max_mib=512`, the same with `memory.retain_mib=512`, and the
   recycler off, on Qwen3-0.6B and 8B, and on Qwen3-30B-A3B streamed. On the RX
   7900 XTX (RADV) the first two moved speed by about 1% or less, and the second
-  cost about 320 MiB more at peak (`docs/plan/36-heapr.md`, S4d).
+  cost about 320 MiB more at peak (`docs/internals/vulkan-memory.md`).
 - **If it wins:** a driver-scoped row, and it counts towards building plan 46,
   the activation arena.

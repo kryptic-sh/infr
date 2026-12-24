@@ -20,4 +20,4 @@ Speed, ranked:
 4. **Buffered reads grow the system file cache** beyond the budget
    (docs/internals/disk-streaming.md, `auto_arena_bytes`). Unbuffered reads
    (`FILE_FLAG_NO_BUFFERING`, sector-aligned) would stop it and the double
-   caching: plan 05, item 4.
+   caching.

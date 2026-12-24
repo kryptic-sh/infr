@@ -71,3 +71,12 @@ rediscovered:
   only been driven by unit tests, never through `infr serve` or a paged run. A
   failing `fstat` after a read is reported with the path and the read's own
   error, but no test drives that path.
+
+- **Concurrent reads on Windows:** a handle not opened with
+  `FILE_FLAG_OVERLAPPED` has its concurrent reads serialised by the kernel, so
+  `IO_FANOUT` may buy nothing there. Not measured.
+- **Closing check for streaming:** one dense and one MoE model, on CPU,
+  integrated and discrete GPU, at three budgets.
+
+Exclusive placement and frequency-warmed DRAM are tracked in
+[`moe-eviction-policy`](moe-eviction-policy.md).

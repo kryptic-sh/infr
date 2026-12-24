@@ -129,7 +129,7 @@ impl MoePagerSession {
             let n_slots = fill_slot_count(slot_bytes);
             // Host memory the GPU reads over the bus (`HostWeights`), not the ReBAR VRAM a
             // `Staging` buffer gets: it stays out of the VRAM budget, and the reader's writes stay
-            // off the bus (measured no slower; `docs/plan/06-pager-eviction.md`).
+            // off the bus (measured no slower; `docs/internals/disk-streaming.md`).
             let started = vk
                 .alloc_uninit(n_slots * slot_bytes, BufferUsage::HostWeights)
                 .and_then(|b| FillReader::spawn(FillMemory::Gpu(b), slot_bytes, n_slots));

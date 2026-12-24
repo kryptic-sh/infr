@@ -1,10 +1,10 @@
 //! Generated pager traces: the access patterns the engine's sessions make, as code, so the
 //! simulator and the replay benchmark run without a GPU or a model.
 //!
-//! Each shape follows a survey of the consumers (`docs/plan/06-pager-eviction.md`, "What the
-//! survey found"): dense streaming is one `schedule` per weight group, each its own batch; an MoE
-//! pool holds one block per (layer, expert) of one role, a batched prefill opens one batch per
-//! layer and cold-touches every expert in it, and decode either touches a fully resident layer
+//! Each shape follows a survey of the consumers (of 2026-11-13): dense streaming is one
+//! `schedule` per weight group, each its own batch; an MoE pool holds one block per (layer,
+//! expert) of one role, a batched prefill opens one batch per layer and cold-touches every expert
+//! in it, and decode either touches a fully resident layer
 //! as a whole (`touch_all_hits`: one group touch since the per-layer group landed, every expert
 //! MRU-touched before it) or the routed experts only.
 //!

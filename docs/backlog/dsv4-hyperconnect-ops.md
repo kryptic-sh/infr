@@ -51,4 +51,5 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
   (and the synthetic-model test in the style of
   `tests/synthetic_deepseek2/deepseek4.rs`) rather than adding a second set.
   Recorded when phase 04 of the plans (the MLA + indexer families, last present
-  at `90540239`) was folded into `docs/plan/00-index.md`'s candidates list.
+  at `90540239`) was folded into the candidates list in
+  `docs/models/adding-an-architecture.md`.

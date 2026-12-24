@@ -4,8 +4,8 @@
 
 **Waiting on the owner.** Proposed order when this was raised: tokenizer, the
 allocator, `llguidance`, the Metal bindings. The allocator is since done
-(`heapr`, plan 36). Left to decide: whether to replace the other three at all,
-and in which order.
+(`heapr`, the closed plan 36). Left to decide: whether to replace the other
+three at all, and in which order.
 
 Options: (a) tokenizer, then `llguidance`, then the Metal bindings; (b) another
 order; (c) none of them for now.

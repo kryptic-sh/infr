@@ -474,7 +474,7 @@ impl<'a> Recorder<'a> {
             let size =
                 crate::kernels::decode_kv_bytes(kv_len, nkv, hd, if k_q8 || v_q8 { 1 } else { 2 });
             // A fixed value needs no figure; reading it here is what can run the cache sweep, so
-            // `execute` settles it before recording (plan 26's quiet point).
+            // `execute` settles it before recording (its quiet point: nothing is in flight).
             let llc = if schedule.is_fixed() {
                 0
             } else {

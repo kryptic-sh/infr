@@ -8,7 +8,7 @@
   the splitter only lowers it. A cap per model needs watchdog evidence like the
   one it was set from (docs/backends/igpu.md).
 - **No read-ahead hint at model load:** `WillNeed` is `cfg(unix)`. Measure
-  `PrefetchVirtualMemory` on a cold cache (plan 05, item 3).
+  `PrefetchVirtualMemory` on a cold cache.
 - **Does CI ever take `link_blob`'s hard-link arm?** `windows-smoke` restores
   the model cache, so only on a cache miss. Look for its `warn!` in such a log.
 - **`bandwidth_probe` is unsafe on a small integrated GPU** and needs a small

@@ -83,7 +83,7 @@ bits and are never used, and types 8 to 15 repeat 0 to 7):
 
 When probed, gpu-allocator put weights (`GpuOnly`) in type 0 and the staging
 ring (`CpuToGpu`) in type 2, the 256 MiB heap; heapr, which has placed the pool
-since plan 36's S2, keeps that choice.
+since heapr took over, keeps that choice.
 
 | Arm                         | Type, heap  | Fill GB/s | Read GB/s (spread) | int8 GEMV µs: 4096², up, down | f32 GEMV µs: 4096², up, down | Integrity |
 | --------------------------- | ----------- | --------: | -----------------: | ----------------------------- | ---------------------------- | --------- |
@@ -150,8 +150,8 @@ iGPU.
   the sequence that triggers it was not pinned down.
 
 **Recorded 2026-12-22 on infr-windows-9060xt** (Ryzen 5 7600 Raphael, a 512 MiB
-carve-out, and the RX 9060 XT; AMD Windows driver 26.11.2), for plan 36's S2
-re-check of
+carve-out, and the RX 9060 XT; AMD Windows driver 26.11.2), for the move to
+heapr re-check of
 [`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md): a 40
 MiB `Backend::upload` then download, every byte compared, one backend, no
 compute, the destination allocated once and per iteration, 40 iterations each, 2
@@ -181,11 +181,11 @@ when the device opens (from `vkGetPhysicalDeviceMemoryProperties`, as
 `VulkanBackend::new_with` already reads it for `probe_uma_overflow_type`): a
 device-local host-visible type whose heap is as large as the largest
 device-local heap means the CPU can write all of VRAM. Because of it, the pool's
-`CpuToGpu` choice (gpu-allocator's when this was probed, heapr's since plan 36's
-S2, which keeps it) already puts today's staging ring in VRAM, so today's load
-is host → VRAM ring → VRAM arena. The no-Resizable-BAR path cannot be measured
-here except as the forced `device_local/staged` arm (ring in system memory);
-turning Resizable BAR off in the firmware is the owner's call.
+`CpuToGpu` choice (gpu-allocator's when this was probed, heapr's since then,
+which keeps it) already puts today's staging ring in VRAM, so today's load is
+host → VRAM ring → VRAM arena. The no-Resizable-BAR path cannot be measured here
+except as the forced `device_local/staged` arm (ring in system memory); turning
+Resizable BAR off in the firmware is the owner's call.
 
 | Arm                         | Type, heap | Fill GB/s | Read GB/s (spread) | int8 GEMV µs: 4096², up, down | f32 GEMV µs: 4096², up, down |
 | --------------------------- | ---------- | --------: | -----------------: | ----------------------------- | ---------------------------- |
@@ -232,7 +232,7 @@ The memory types differ from the AMD Windows driver's in one way that matters.
 The device-local host-visible type covers the whole 10.49 GiB device-local heap,
 where the Windows driver has a 256 MiB window. When probed, gpu-allocator put
 weights in type 0 and the staging ring (`CpuToGpu`) in type 3; heapr, which has
-placed the pool since plan 36's S2, keeps that choice.
+placed the pool since heapr took over, keeps that choice.
 
 | Type | Flags                                                          | Heap                         |
 | ---- | -------------------------------------------------------------- | ---------------------------- |
@@ -352,7 +352,7 @@ and `system/cached` were skipped: there is no host-visible type off the
 device-local heap. The probe reports the device-local host-visible type as
 covering the whole heap, the way it reports Resizable BAR. When probed,
 gpu-allocator put weights in type 0 and the staging ring in type 1; heapr, which
-has placed the pool since plan 36's S2, keeps that choice.
+has placed the pool since heapr took over, keeps that choice.
 
 | Type | Flags                                                          | Heap                         |
 | ---- | -------------------------------------------------------------- | ---------------------------- |
@@ -534,7 +534,7 @@ against refused, 3200 MiB 132 096 against 104 980; gemma-4-12b under
 `INFR_VRAM_LIMIT` 10 500 MiB 32 000 against 14 080. **What would reopen it:** a
 guard refusal during prefill or decode on a context the fit admitted.
 
-**Cost, measured with the ledger that plan 36's S2 removed (S2's perf gate
+**Cost, measured with the ledger that the move to heapr removed (its perf gate
 measures the heap).** Each pooled allocation and free updated the ledger under
 the pool's lock. Release build, in-process, 2000 allocate-and-free cycles with
 300 pooled buffers live, medians of 7 rounds over 3 alternated runs, load
@@ -550,8 +550,8 @@ RX 7900 XTX, 6 rounds alternating which build ran first, load average 1.92 to
 (22 642 to 24 134) and 24 048 (22 365 to 24 702). Measured with the block
 pricing still in the fit, which no allocation path read.
 
-Recorded 2026-12-14: plan 36's S3 (the count read from heapr's blocks)
-re-measured the cycle with the ignored test
+Recorded 2026-12-14: with the count read from heapr's blocks, the cycle was
+re-measured with the ignored test
 `pool::gpu_tests::pooled_allocate_and_free_cycle_time` (a `make_alloc` and drop
 of 256 KiB with 300 buffers held, median of 7 rounds), on the RX 9060 XT
 (Vulkan0, AMD Windows driver 26.11.2), under `gatr perf`, ABBA twice, release

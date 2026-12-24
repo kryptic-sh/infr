@@ -11,7 +11,7 @@ implemented:
   its attention chunk). Past it the reference uses chunked attention
   (`LLAMA_SWA_TYPE_CHUNKED`) and a position-dependent temperature on the NoPE
   layers; the mask needs a new attention-mask kind in the CPU, Vulkan and Metal
-  kernels. Implementing both lifts the cap (plan 13 S6).
+  kernels. Implementing both lifts the cap (the closed plan 13 S6).
 - **A `.scale` tensor the reference applies and infr does not is refused at
   load** (`applied_weight_scales`, one row per llama.cpp builder; scales the
   builder ignores load as before). This is the NVFP4 / ModelOpt case. Applying

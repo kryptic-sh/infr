@@ -21,7 +21,7 @@ fn settle_llc_for_decode(be_: &VulkanBackend, graph: &Graph) {
 
 /// Whether every group decision a recorded decode tape made still holds at the live depth. A
 /// ladder step that moved picks another kernel build and another prologue grid, so the tape must
-/// be recorded again (plan 26: "decisions follow the live count, not a figure frozen at load").
+/// be recorded again (decisions follow the live depth, not a figure frozen at load).
 fn gqa_current(be_: &VulkanBackend, replay: &DecodeReplay, kv_len: usize) -> bool {
     let schedule = &be_.tuning().attn_decode_gqa_heads;
     if schedule.is_fixed() {
@@ -132,7 +132,7 @@ pub fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings) -> Res
 
 fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -> Result<()> {
     // Before any recording, and before a replay whose ladder decision may be stale, settle the
-    // cache figure the grouped decode reads (plan 26's quiet point).
+    // cache figure the grouped decode reads (its quiet point: nothing is in flight).
     settle_llc_for_decode(be_, &plan.graph);
     // A paged model forces the static per-execute path regardless of `plan.eligible`: paged
     // execution needs a host readback between a MoE layer's router/top-k and its expert GEMVs
@@ -918,7 +918,7 @@ fn end_forward(
 /// A paged forward is re-recorded every token, and as one command buffer the GPU idles until the
 /// host has recorded all of it. Every cut costs a submit, a fence, a segment timestamp pair and a
 /// full `seed_barrier`, and cutting at a fixed count lost to this cadence on the RX 7900 XTX
-/// (`docs/plan/06-pager-eviction.md`, "A paged decode step, host and GPU"). So the threshold starts
+/// (`docs/internals/disk-streaming.md`, "The paged MoE decode step"). So the threshold starts
 /// at the configured count and doubles at every cut: the GPU starts after the first few
 /// dispatches, and each segment runs long enough to hide the recording of the next.
 ///

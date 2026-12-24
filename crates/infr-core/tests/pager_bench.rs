@@ -1,4 +1,4 @@
-//! Pager replay benchmark and eviction-policy report (`docs/plan/06-pager-eviction.md`).
+//! Pager replay benchmark and eviction-policy report (`docs/internals/disk-streaming.md` §1.5).
 //!
 //! The tests are `#[ignore]`d because they report timings rather than pass or fail on them, and
 //! timings are only worth reading from a release build run alone on an otherwise quiet machine:

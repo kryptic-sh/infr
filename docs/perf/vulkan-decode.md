@@ -147,8 +147,8 @@ KV head and Qwen3-1.7B has 2, so the group ratio looks like the other input.
 
 d8192 runs the other way, though. Both models have a 33.5 MB (32 MiB) layer
 there, about the cache's size, and Qwen3-1.7B (ratio 2) gains 0.9% while
-Qwen3-8B (ratio 4) loses. So neither input settles it alone. Plan 26 S2
-(`plan/26-cache-aware-gpu-sizing.md`) is the slice for that rule; see
+Qwen3-8B (ratio 4) loses. So neither input settles it alone. The cache-aware
+ladder below is that rule; see
 [`decode-gqa-left`](../backlog/decode-gqa-left.md). RADV on the Raphael and the
 RX 9060 XT under the AMD Windows driver are not timed.
 
@@ -360,14 +360,14 @@ grouped builds run 6.4 ms. Where the one-head build is slow is
 
 ## Cache-aware decode grouping (`auto`, 2026-12-02)
 
-Plan 26 S2 makes `attn_split.decode_gqa_heads` a ladder: `auto` (the default
-when S2 landed; later promoted to default `2` on 2026-12-05 with the four
-fixed-2 rows removed) takes one query head a workgroup while a layer's K and V
-together fit `device.llc_bytes`, two from one cache's worth, and four from four.
-A fixed 1/2/4 still forces, and a row, config, `INFR_TUNE` or `--set` may carry
-its own ladder (`1@0;2@1;4@4`; see `docs/kernel-tuning.md`, "Ladder values").
-The grouped builds are bit-identical to one head, so this measures only the
-build choice.
+`attn_split.decode_gqa_heads` is a ladder: `auto` (the default when S2 landed;
+later promoted to default `2` on 2026-12-05 with the four fixed-2 rows removed)
+takes one query head a workgroup while a layer's K and V together fit
+`device.llc_bytes`, two from one cache's worth, and four from four. A fixed
+1/2/4 still forces, and a row, config, `INFR_TUNE` or `--set` may carry its own
+ladder (`1@0;2@1;4@4`; see `docs/kernel-tuning.md`, "Ladder values"). The
+grouped builds are bit-identical to one head, so this measures only the build
+choice.
 
 **Setup.** infr release at `plan26s2` (2026-12-02), AMD Windows driver, under
 `agent-lock perf`, Qwen3-8B and Qwen3-1.7B Q6_K from the HF cache, f16 KV, the

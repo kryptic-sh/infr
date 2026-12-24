@@ -14,7 +14,7 @@ the deeper reference.
   deleted, not annotated; `git log` is the history.
 - **A plan is deleted when it ships.** What it left undone goes to the backlog,
   what it established goes to the owning reference doc, and its line in
-  `plan/00-index.md` is marked done without a link. A reference doc does not
+  `plan/README.md` is marked done without a link. A reference doc does not
   depend on a plan's slice ids.
 - **Device pages are owned by the machine they describe.** Only that machine
   edits a page under `perf/devices/`, only a measurement from it goes there, and
@@ -120,8 +120,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 
 ## Plans and backlog
 
-- [plan/00-index.md](plan/00-index.md): the phase plans, one file per phase,
-  grouped by track, in build order within each.
+- [plan/README.md](plan/README.md): the phase plans, one file per phase, grouped
+  by track, in build order within each.
 - [backlog/](backlog/README.md): open work only, one file per item: what was
   raised and not done, with the reason, plus decisions waiting on the owner.
 

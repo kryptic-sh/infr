@@ -17,9 +17,9 @@ by `GGML_VK_ASYNC_USE_TRANSFER_QUEUE`).
 a decode step moves almost nothing between host and device, so a transfer queue
 would not touch the compute-only queue's decode cost
 ([`compute-queue-on-linux`](compute-queue-on-linux.md)). The candidate is
-streaming (plans 05, 06 and 08): the pager's weight uploads on a queue of their
-own while a forward runs on the compute queue, where today they share one submit
-stream.
+streaming (the closed plans 05, 06 and 08): the pager's weight uploads on a
+queue of their own while a forward runs on the compute queue, where today they
+share one submit stream.
 
 **What is known.** Read with `vulkaninfo` on the Linux machine under RADV (Mesa
 26.3.1): neither the RX 7900 XTX nor the Ryzen integrated GPU has a

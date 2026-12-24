@@ -2,18 +2,15 @@
 
 2026-12-07.
 
-The pool (`heapr` over `heapr_vulkan`, since plan 36's S2) sizes each memory
-type's next shared block from `MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling up
-to `MAX_DEVICE_BLOCK` / `MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`), the
+The pool (`heapr` over `heapr_vulkan`) sizes each memory type's next shared
+block from `MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling up to
+`MAX_DEVICE_BLOCK` / `MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`), the
 schedule gpu-allocator 0.28 had; a block is capped at its heap, and the
 activation cache that keeps the churn away is `kernels.vulkan.act_recycle_mib`
-(`crates/infr-vulkan/src/recycle.rs`, `docs/config.md`). What is open here (the
-growth that sizes a block past its request near the budget) is plan 36's S4
-(block policy near the budget, and trimming the retained last block). S4c now
-sizes a refused block-opening request to the request itself (plan 36, S4c; the
-MX550 run that decides the reserve is still owed, and
-[`pool-fit-request-untracked`](pool-fit-request-untracked.md) lists what it
-leaves open).
+(`crates/infr-vulkan/src/recycle.rs`, `docs/config.md`). A refused block-opening
+request is now sized to the request itself;
+[`pool-fit-request-untracked`](pool-fit-request-untracked.md) lists what that
+leaves open.
 
 Measured with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1`, Qwen3-0.6B
 and gemma-3-1b-it Q4_K_M: open pool blocks went from 320 to 8 MiB on the MX550

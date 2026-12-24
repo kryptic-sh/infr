@@ -2,8 +2,8 @@
 
 2026-12-02.
 
-**Kind:** measurements owed by other machines and a slow local cell; plan 26 S2
-(`plan/26-cache-aware-gpu-sizing.md`, "S2, as built";
+**Kind:** measurements owed by other machines and a slow local cell, left by the
+cache-aware decode grouping (the closed plan 26, "S2, as built";
 `docs/perf/vulkan-decode.md`, "Cache-aware decode grouping").
 
 `attn_split.decode_gqa_heads` defaults to `2` across all devices (promoted from

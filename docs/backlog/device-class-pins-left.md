@@ -2,10 +2,11 @@
 
 2026-11-25.
 
-Plan 13 S4 made the default prefill chunk a field of `seam::PlacementPins`, set
-by `PlacementPins::for_caps` from the backend's `Capabilities`, and deleted
-`infr_vulkan::device_class()`. Each Vulkan entry point enters a scope made for
-its backend (`seam::enter_backend_scope`, or a session's own pins). Left:
+The closed plan 13 S4 made the default prefill chunk a field of
+`seam::PlacementPins`, set by `PlacementPins::for_caps` from the backend's
+`Capabilities`, and deleted `infr_vulkan::device_class()`. Each Vulkan entry
+point enters a scope made for its backend (`seam::enter_backend_scope`, or a
+session's own pins). Left:
 
 - **The guards are debug-only, and the runner's is a class match, not a scope
   check.** `seam::debug_assert_pins_for` (the runner, every one-shot) only

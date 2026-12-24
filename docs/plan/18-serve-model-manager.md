@@ -337,14 +337,14 @@ code:
   possible, as host-side accounting in the manager's ledger over the live budget
   each device reports. Sharing one backend between models would need several
   sessions per backend and one `Config` for all of them; out of scope.
-- **What streams is limited today.** Only llama-shaped projections stream (plan
-  05 item A1: LFM3's convolution projections, about 13% of its parameters, stay
-  resident; qwen35's DeltaNet projections and others are to confirm), and an MoE
-  model pages its experts only, its dense part staying resident
-  (`moe_expert_budget`'s doc). A fully held paged MoE model runs without decode
-  replay (plan 06 step 5 is unbuilt: 177 against 186 t/s, in plan 06), and plan
-  05 holds paged MoE to the resident path by a loose comparison, not bit for
-  bit.
+- **What streams is limited today.** Only llama-shaped projections stream (the
+  closed plan 05 item A1: LFM3's convolution projections, about 13% of its
+  parameters, stay resident; qwen35's DeltaNet projections and others are to
+  confirm), and an MoE model pages its experts only, its dense part staying
+  resident (`moe_expert_budget`'s doc). A fully held paged MoE model runs
+  without decode replay (the closed plan 06 step 5 is unbuilt: 177 against 186
+  t/s, in the closed plan 06), and the closed plan 05 holds paged MoE to the
+  resident path by a loose comparison, not bit for bit.
 
 **What partial demotion buys.** Taking a cold model's slots away a few at a time
 frees VRAM without a reload stall, and both models keep serving. What it costs
@@ -365,8 +365,8 @@ and its pipelines), it works for every kind of model (MoE, CPU, Metal, models
 whose projections do not stream), and it needs no new mechanism. Partial
 demotion is the refinement after it, for dense Vulkan models first, because it
 needs a VRAM pool that can give slots back (slice D2 here, no plan has it),
-every projection streaming (plan 05 item A1) for full effect, and for MoE the
-paged replay (plan 06 step 5), the weight-alias promotion
+every projection streaming (the closed plan 05 item A1) for full effect, and for
+MoE the paged replay (the closed plan 06 step 5), the weight-alias promotion
 (`pager::WeightAliases`, `VulkanBackend::promote_moe_layer`) and the pager drop
 (`retire_pager`), and a bit-identity check of paged against resident MoE. Since
 shares are the interface from M3 on, the D slices change what a model does
@@ -407,8 +407,8 @@ What each transition costs, from the code:
 ## One memory budget across models
 
 **Device memory.** Within a model, placement stays the owner and the rule stays:
-the estimate equals the allocation (plan 13 S2, B13). Across models the
-manager's ledger is the single owner, through the shares. Placement sizes
+the estimate equals the allocation (the closed plan 13 S2, B13). Across models
+the manager's ledger is the single owner, through the shares. Placement sizes
 against the share instead of the whole room (`alloc_room()` capped by it). A
 model with no declared share gets the whole device when resident and is never
 resident beside another model on that device; nothing changes for a single-model
@@ -440,23 +440,24 @@ therefore waits on R1 (pricing) and R3 (giving back).
 | Free VRAM on a device                            | promotion at safe points (`seam::next_promotable`, `MoePromotion`) | the manager: the promotion policy promotes inside its model's share, or it fills the room the manager freed to load another model                           |
 | "Held by others" in `settle_vram_reading`'s wait | `settle_vram_reading`                                              | another model in this process is not an "other": the manager frees it. Whether one process's two devices count in each other's budget usage is **to check** |
 | A spilled KV cache's host part                   | plan 15 R0/R1, the spill                                           | the ledger, mandatory class, per model                                                                                                                      |
-| The weights' host tier                           | plans 05, 06, 15 R1/R3                                             | the ledger, elastic class, split by the manager's recency                                                                                                   |
+| The weights' host tier                           | the closed plans 05 and 06; plan 15 R1/R3                          | the ledger, elastic class, split by the manager's recency                                                                                                   |
 | KV blocks on disk                                | plan 15 (`kv.disk_size`, LRU model first)                          | plan 15's store, unchanged: the manager does not own disk                                                                                                   |
 
 Inherited and not re-argued: the declined whole re-placement
 (`docs/internals/disk-streaming.md` §3.8) inside a running model (the manager
 parks a model whole or changes its share; it never re-places it in place), the
 "never demote" rule for experts, which holds until the D slices give demotion a
-share to answer to, plan 15's same-setup-only key, and plan 05 item A4
-(`--parallel N` under a tight host budget, B35) applying per model.
+share to answer to, plan 15's same-setup-only key, and the closed plan 05 item
+A4 (`--parallel N` under a tight host budget, B35) applying per model.
 
 ## Eviction
 
-Plan 06 found that bookkeeping cost matters only with thousands of items, that
-recency alone loses to a sweep or a burst of rare items, and that the policy is
-chosen by replaying recorded traces against Belady's bound before building. A
-server has a handful of models, so the bookkeeping is free and a miss costs a
-reload of seconds; the method carries over, the data structure does not.
+The closed plan 06 found that bookkeeping cost matters only with thousands of
+items, that recency alone loses to a sweep or a burst of rare items, and that
+the policy is chosen by replaying recorded traces against Belady's bound before
+building. A server has a handful of models, so the bookkeeping is free and a
+miss costs a reload of seconds; the method carries over, the data structure does
+not.
 
 **Never demoted or parked:** a model with a lease (a slot permit held), a pinned
 model, and a model with requests waiting for it while another has none.
@@ -472,7 +473,7 @@ model, and a model with requests waiting for it while another has none.
 
 Recommended: 1 with pins and priority first, recording a trace (model, arrival,
 duration, load, park and share events) from the first serve slice, and 2 or 3
-only if the simulator shows a gap worth closing, as plan 06 did.
+only if the simulator shows a gap worth closing, as the closed plan 06 did.
 
 **Thrashing** when the requested models do not fit together:
 
@@ -660,22 +661,22 @@ runs alongside T1 or after it and blocks nothing: T1's acceptance is the bit
 identity above plus a wall-time figure for the gate on one model, labelled with
 the host's load.
 
-| #   | Slice                                                                                                                                                                                                                                                                                                                           | Depends on                                                                                                                                                                                        | Unlocks                                                           |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| T0  | Measure only: per forced run, backend creation, weight upload, pipeline creation (warm and cold pipeline cache) and the run itself, gate models, both GPUs; with the quiet window of `docs/backlog.md` B-REFERENCE-CACHE                                                                                                        | —                                                                                                                                                                                                 | the size of T2's win; reload costs for M4 and D3                  |
-| T1  | `Residency` with one resident per device: a kept backend and `BoundWeights` keyed by model instance, device and the whole edited configuration; `forced_run` takes `prebound`; per-run kernel list; `INFR_TOL_RESIDENT` off, on, verify; the gate's loop turned around; this was plan 17's slice 3. CPU first (CI), then Vulkan | —                                                                                                                                                                                                 | reuse across prompts and greedy runs of one configuration         |
-| T2  | Split the backend's construction-time configuration from per-run knobs (audit every `be_.cfg()` read); key on the first only                                                                                                                                                                                                    | T1                                                                                                                                                                                                | three backends per device per model in the gate                   |
-| T3  | Leases and the per-device ledger: loading one model evicts another model's unleased resident when the room is short; tests holding two models                                                                                                                                                                                   | T1                                                                                                                                                                                                | the serve slices                                                  |
-| M1  | Serve: split `ModelEntry` into the always-present part (renderer, prepare, vocabulary) and a resident engine behind the manager; every model pinned; no behaviour change                                                                                                                                                        | T3                                                                                                                                                                                                | M2                                                                |
-| M2  | Lazy load, idle park, the wait-for-model stage, the park invariant on the slot semaphore, `serve.models.<id>` keys, `infr serve A B`, per-model sampling defaults, `/status` and `/metrics` fields                                                                                                                              | M1                                                                                                                                                                                                | swapping models on one device                                     |
-| M3  | Shares: placement sizes against a model's share; the charge checked against the measured take after every transition; recorded placement and refused reloads; the failure paths                                                                                                                                                 | M2                                                                                                                                                                                                | co-residency; plan 14 Q and D read the share                      |
-| M4  | Policy under contention: pins, priority, LRU, minimum residency, the batching hold, the queue timeout; the trace recorder and the thrash test                                                                                                                                                                                   | M3                                                                                                                                                                                                | the policy measurement                                            |
-| M5  | Streamed models priced in the host ledger, split by recency; give back on park                                                                                                                                                                                                                                                  | M3, plan 15 R1 and R3                                                                                                                                                                             | several streamed models in one server                             |
-| M6  | KV through the disk store at park                                                                                                                                                                                                                                                                                               | M2, plan 15 S5 and S6                                                                                                                                                                             | parked conversations survive                                      |
-| D1  | Load a demotable dense model streamed with a slot for every block, its chunk pinned to the resident one; bit identity against resident and decode within the figures of `docs/internals/disk-streaming.md` §9                                                                                                                   | M3, `docs/backlog.md` B193 (phase 08's step 5, the fusion for the last percent)                                                                                                                   | the top rung of the ladder                                        |
-| D2  | VRAM pools that give slots back and take more: a pool's arena in several BDA buffers, a buffer freed once its slots are evicted, a buffer added to grow; the placement epoch moves on both                                                                                                                                      | D1                                                                                                                                                                                                | shares that shrink and grow; also plan 14's bigger-arena fallback |
-| D3  | The manager lowers and raises shares: demote by D2, the host tier takes the blocks, promotion by the pager's fill; the policy chooses demote or park from T0's reload costs and M4's trace                                                                                                                                      | D2, M4, M5; plan 05 item A1 for models beyond llama-shaped projections                                                                                                                            | partial demotion for dense models                                 |
-| D4  | The same for MoE expert pools                                                                                                                                                                                                                                                                                                   | D3, plan 06 step 5 (paged replay), the weight-alias promotion (`pager::WeightAliases`, `VulkanBackend::promote_moe_layer`) and `retire_pager`, a bit-identity check of paged against resident MoE | partial demotion for MoE models                                   |
+| #   | Slice                                                                                                                                                                                                                                                                                                                           | Depends on                                                                                                                                                                                                   | Unlocks                                                           |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| T0  | Measure only: per forced run, backend creation, weight upload, pipeline creation (warm and cold pipeline cache) and the run itself, gate models, both GPUs; with the quiet window of `docs/backlog.md` B-REFERENCE-CACHE                                                                                                        | —                                                                                                                                                                                                            | the size of T2's win; reload costs for M4 and D3                  |
+| T1  | `Residency` with one resident per device: a kept backend and `BoundWeights` keyed by model instance, device and the whole edited configuration; `forced_run` takes `prebound`; per-run kernel list; `INFR_TOL_RESIDENT` off, on, verify; the gate's loop turned around; this was plan 17's slice 3. CPU first (CI), then Vulkan | —                                                                                                                                                                                                            | reuse across prompts and greedy runs of one configuration         |
+| T2  | Split the backend's construction-time configuration from per-run knobs (audit every `be_.cfg()` read); key on the first only                                                                                                                                                                                                    | T1                                                                                                                                                                                                           | three backends per device per model in the gate                   |
+| T3  | Leases and the per-device ledger: loading one model evicts another model's unleased resident when the room is short; tests holding two models                                                                                                                                                                                   | T1                                                                                                                                                                                                           | the serve slices                                                  |
+| M1  | Serve: split `ModelEntry` into the always-present part (renderer, prepare, vocabulary) and a resident engine behind the manager; every model pinned; no behaviour change                                                                                                                                                        | T3                                                                                                                                                                                                           | M2                                                                |
+| M2  | Lazy load, idle park, the wait-for-model stage, the park invariant on the slot semaphore, `serve.models.<id>` keys, `infr serve A B`, per-model sampling defaults, `/status` and `/metrics` fields                                                                                                                              | M1                                                                                                                                                                                                           | swapping models on one device                                     |
+| M3  | Shares: placement sizes against a model's share; the charge checked against the measured take after every transition; recorded placement and refused reloads; the failure paths                                                                                                                                                 | M2                                                                                                                                                                                                           | co-residency; plan 14 Q and D read the share                      |
+| M4  | Policy under contention: pins, priority, LRU, minimum residency, the batching hold, the queue timeout; the trace recorder and the thrash test                                                                                                                                                                                   | M3                                                                                                                                                                                                           | the policy measurement                                            |
+| M5  | Streamed models priced in the host ledger, split by recency; give back on park                                                                                                                                                                                                                                                  | M3, plan 15 R1 and R3                                                                                                                                                                                        | several streamed models in one server                             |
+| M6  | KV through the disk store at park                                                                                                                                                                                                                                                                                               | M2, plan 15 S5 and S6                                                                                                                                                                                        | parked conversations survive                                      |
+| D1  | Load a demotable dense model streamed with a slot for every block, its chunk pinned to the resident one; bit identity against resident and decode within the figures of `docs/internals/disk-streaming.md` §9                                                                                                                   | M3, `docs/backlog.md` B193 (phase 08's step 5, the fusion for the last percent)                                                                                                                              | the top rung of the ladder                                        |
+| D2  | VRAM pools that give slots back and take more: a pool's arena in several BDA buffers, a buffer freed once its slots are evicted, a buffer added to grow; the placement epoch moves on both                                                                                                                                      | D1                                                                                                                                                                                                           | shares that shrink and grow; also plan 14's bigger-arena fallback |
+| D3  | The manager lowers and raises shares: demote by D2, the host tier takes the blocks, promotion by the pager's fill; the policy chooses demote or park from T0's reload costs and M4's trace                                                                                                                                      | D2, M4, M5; the closed plan 05 item A1 for models beyond llama-shaped projections                                                                                                                            | partial demotion for dense models                                 |
+| D4  | The same for MoE expert pools                                                                                                                                                                                                                                                                                                   | D3, the closed plan 06 step 5 (paged replay), the weight-alias promotion (`pager::WeightAliases`, `VulkanBackend::promote_moe_layer`) and `retire_pager`, a bit-identity check of paged against resident MoE | partial demotion for MoE models                                   |
 
 Before plan 15 lands: T0 to T3, M1 to M4, D1 and D2. The promotion policy
 (`seam::next_promotable`, `MoePromotion`) and the pager drop (`retire_pager`)
@@ -744,8 +745,8 @@ are what must read the share once M3 exists.
 - Continuous batching, within or across models (`parallel.rs` explains why there
   is none).
 - Multi-GPU splits of one model (pipeline, tensor and expert parallel) under the
-  manager: they bypass the tiers too (plan 05 item A5); a declared model that
-  asks for one is refused by name.
+  manager: they bypass the tiers too (the closed plan 05 item A5); a declared
+  model that asks for one is refused by name.
 - One backend, pager or allocator shared by several models.
 - Moving a resident model between devices without a park.
 - Adding models at run time through the API; the set is declared.

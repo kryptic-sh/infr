@@ -50,8 +50,8 @@ default prefill chunk, at depth 0, 16384 and 32768. S0 does not edit
 - the Windows measurement (`B-ACT-RETAIN-WDDM`) shows prefill at least 1% faster
   from fewer allocations.
 
-Otherwise record the figures in `docs/plan/36-heapr.md`'s S4d, delete this plan
-and keep the recycler. The orchestrator brings the figures to the owner.
+Otherwise record the figures in `docs/internals/vulkan-memory.md`, delete this
+plan and keep the recycler. The orchestrator brings the figures to the owner.
 
 ## If it is built
 

@@ -541,10 +541,10 @@ impl<'a> Recorder<'a> {
         // `row_own`; every other path keeps its build.
         let cm2 =
             bound_off_warp && crate::kernels::flash_coopmat2_ok(self.be.caps(), self.be.tuning());
-        // Plan 27 S1: `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
+        // `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
         // an address-read KV cache keeps the shared-O `_bda` build.
         let row_own = bound_off_warp && !cm2 && self.be.tuning().flash_row_own;
-        // Plan 27 S5: the GQA fold picks its own tile (the build the folded rows fill) and split
+        // The GQA fold picks its own tile (the build the folded rows fill) and split
         // count (raised to refill the grid the fold shrank). When it activates it takes precedence
         // over `attn_flash.sg_rows` and `attn_flash.row_own`; unfolded calls keep their own route.
         let fold = if bound_off_warp && !cm2 {

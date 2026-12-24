@@ -427,14 +427,14 @@ Listed, not sliced; each needs numbers or hardware a runner cannot give.
 (`B-METAL-KV-QUANT-NATIVE`: the dequant prepass stays off the tape),
 `B-METAL-SHADER-FRONTEND-CACHE`, the Metal part of `B-BONSAI-GPU-OPT`, the
 measurements that flip an off-by-default switch, a forced GPU error for S4, the
-occupancy cost of S6, and Metal paging (`B35` phase 4, which also waits on plan
-05's section 7). `B-PROF-METAL-TAPE` (replays are not counted;
-`note_untimed_replay` is never called) and `B-METAL-BENCH-DRIVER` (no segmented
-bench runner) are CI-checkable in part: a guard test can assert the counter and
-the driver's refusal, and the timings wait. The 20 kernels the runner is SHORT
-on (listed in `docs/backends/metal.md`) need their parity and route tests run on
-a device whose `maxTotalThreadsPerThreadgroup` is at least 1024 for them; until
-then CI covers their fallbacks only.
+occupancy cost of S6, and Metal paging (`B35` phase 4, which also waits on
+`docs/internals/disk-streaming.md` §7). `B-PROF-METAL-TAPE` (replays are not
+counted; `note_untimed_replay` is never called) and `B-METAL-BENCH-DRIVER` (no
+segmented bench runner) are CI-checkable in part: a guard test can assert the
+counter and the driver's refusal, and the timings wait. The 20 kernels the
+runner is SHORT on (listed in `docs/backends/metal.md`) need their parity and
+route tests run on a device whose `maxTotalThreadsPerThreadgroup` is at least
+1024 for them; until then CI covers their fallbacks only.
 
 ## Risks
 

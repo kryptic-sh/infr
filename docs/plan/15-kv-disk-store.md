@@ -70,11 +70,11 @@ Rules that hold across them:
 Weights already stream disk → RAM → VRAM. With this plan system RAM serves three
 consumers, and what a gigabyte is worth to each sets the order:
 
-| Consumer                                  | What a gigabyte saves                                                                                                                                  | Class                                   |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
-| Live KV spill                             | without it the context is refused, clamped, or read from disk every token                                                                              | mandatory, sized at load, never shrinks |
-| Weights' host tier (streamed models only) | about a gigabyte of disk reads every token for a dense model; measured on Qwen3-30B-A3B, `paging.dram=12g` took decode from 11.7 to 19.8 t/s (plan 06) | elastic                                 |
-| Cached KV blocks                          | the gap between a disk read and a RAM read, once per request                                                                                           | elastic, lowest                         |
+| Consumer                                  | What a gigabyte saves                                                                                                                                             | Class                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Live KV spill                             | without it the context is refused, clamped, or read from disk every token                                                                                         | mandatory, sized at load, never shrinks |
+| Weights' host tier (streamed models only) | about a gigabyte of disk reads every token for a dense model; measured on Qwen3-30B-A3B, `paging.dram=12g` took decode from 11.7 to 19.8 t/s (the closed plan 06) | elastic                                 |
+| Cached KV blocks                          | the gap between a disk read and a RAM read, once per request                                                                                                      | elastic, lowest                         |
 
 Per-token value against per-request value differ by about the tokens in a
 request, so the order between classes is fixed, not measured at run time.
@@ -93,8 +93,8 @@ request, so the order between classes is fixed, not measured at run time.
   paged rows for S13.
 - **That needs the weights' streamed reads off the page cache.** `HostPager`
   fills its arena through buffered reads today, so every block may be held twice
-  (plan 05 item C4) and a streamed dense model pushes gigabytes per token
-  through the page cache, which would flush the KV blocks (inferred, not
+  (the closed plan 05 item C4) and a streamed dense model pushes gigabytes per
+  token through the page cache, which would flush the KV blocks (inferred, not
   measured). Direct reads for the weight tier fix both.
 - **The weight tier gives memory back.** Its arena is one allocation that cannot
   shrink today. It becomes an anonymous mapping whose slots can be retired and

@@ -815,6 +815,23 @@ One `INFR_PROF_OPS=1` run each on Qwen3-1.7B at d32768 (`-r 1`):
 `attn_flash_warp_bm32` took 314.4 ms over 28 dispatches on `main` (11.2 ms each)
 and 278.2 ms with the change (9.9 ms each), 11.5% less.
 
+### Q in A fragments, and what did not move the kernel
+
+Holding Q in A fragments (0bcbdb9d, output bit-identical) took Qwen3-8B Q6_K on
+the RX 7900 XTX (RADV) from 1543-1553 to 1577-1584 t/s at pp32000 and from 123.0
+to 125.8-126.2 at pp8@d32000.
+
+Measured before the own-rows tier, so on `attn_flash_warp`: Qwen3-8B pp16000,
+baseline 2040.6 t/s: `attn_flash.splits` 0/1/2/4/8 2002 to 2045;
+`attn_flash.full_wg` 512/1024/1536 2008 to 2040; `force_bm32=true` 2066.6
+(+1.3%); `INFR_SUBMIT_DISPATCHES=0` at small m and the split-K chunk, no change.
+
+Declined, for reasons that still hold: a `BN=128` flash tile (two 64-key blocks
+a round need 32 KB of scores plus 16 KB of probabilities at `BM=64`, past the
+shared-memory budget), and llama.cpp's lazy `FL_TAU` rescale (it changes the
+arithmetic; the exact skip is in place). `attn_flash.kv_bda` measured about
+0.8x.
+
 ## Depth measurements moved from the RX 7900 XTX device file
 
 The device file keeps the numbers; these are the runs, profiles and A/Bs behind
@@ -1082,7 +1099,7 @@ Qwen3-0.6B) `4` run `attn_nc_fa_hd128_g2`, and on Qwen3-8B `4` runs
 `4` are level here, and no row is added; `4` stays behind `attn_nc_fa.gqa_heads`
 under the keep-a-correct-kernel rule.
 
-**Plan 27 S1 (2026-12-03): the prefill's O in the loop-carried accumulators.**
+**2026-12-03: the prefill's O in the loop-carried accumulators.**
 `attn_flash_warp` keeps the output tile in a 32 KB shared slab, reloads it into
 the accumulators every 64-key block and rescales it there; `attn_flash_own`
 holds it in the accumulators across the whole KV loop and scales it through a
@@ -1128,7 +1145,7 @@ dispatch (516.3 ms over 28, 93.7% of the device time) and `attn_flash_own_bm32`
 `amd-proprietary-rdna3-flash-row-own` turns it on for discrete RDNA3 under that
 driver; the integrated RDNA2 part and RDNA4 under it are unmeasured.
 
-**Plan 27 S4 (2026-12-04): subgroups that own their rows (`attn_flash_sg`).**
+**2026-12-04: subgroups that own their rows (`attn_flash_sg`).**
 `attn_flash.sg_rows` routes the bound f16 `hd == 128` coopmat flash prefill to
 `attn_flash_sg`, where each of a workgroup's four subgroups owns 16 query rows
 outright: O stays in loop-carried accumulators, S and P share a 4 KB
@@ -1203,7 +1220,7 @@ RDNA3 under RADV ([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)).
 
 ### GQA-folded flash prefill on AMD Windows (`attn_flash.gqa_fold`, 2026-12-04)
 
-Plan 27 S5 (`attn_flash_own_fold{,_bm32,_bm16}`, `attn_flash.gqa_fold`) folds
+The GQA fold (`attn_flash_own_fold{,_bm32,_bm16}`, `attn_flash.gqa_fold`) folds
 the `g = nh / nkv` query heads of one KV head into consecutive tile rows and
 raises the split-K count up to 32 (`attn_flash.fold_max_splits`) to refill the
 shrunken grid across all 96 CUs. On `Vulkan0` (RX 7900 XTX, AMD Windows driver
@@ -1311,8 +1328,8 @@ without touching attention.
 1. Measure the experts' int8 tier on the MoE itself under RADV (the dense result
    does not transfer: the expert GEMV's shape and its routing differ).
 2. The attention share is still 74% at 8 rows, and that tier is the split-K
-   partial: plan 27's S5 fold (parked on `wip/plan27-s5-gqa-fold`) is what would
-   move it, since the MoE's 4 KV heads are what keeps it off the flash tier.
+   partial: the GQA fold (parked on `wip/plan27-s5-gqa-fold`) is what would move
+   it, since the MoE's 4 KV heads are what keeps it off the flash tier.
 3. Decode (0.90× shallow, 0.65× at 32k) has no profile in this doc yet; take one
    before attributing it.
 

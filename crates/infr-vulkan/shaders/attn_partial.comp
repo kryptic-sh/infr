@@ -245,7 +245,7 @@ void main() {
 #else
     uint kv_len = pc.kv_len;
 #ifdef ROWS_X
-    // Plan 27 S6: row-major small-m grid (rows * g, n_chunks, nkv). Every reader of one (kvh, c)
+    // Row-major small-m grid (rows * g, n_chunks, nkv). Every reader of one (kvh, c)
     // K/V slice is consecutive in gl_WorkGroupID.x for L2 reuse; pc.rows stays free for
     // canvas_lo+1 since row = x / g and hh = x % g need only g = nh / nkv.
     uint hh = gl_WorkGroupID.x % g;

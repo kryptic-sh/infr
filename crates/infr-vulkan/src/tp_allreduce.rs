@@ -441,16 +441,20 @@ impl AllReduce {
         //    cross-device ordering already happened GPU-side above. Run this on EVERY outcome so an
         //    error mid-submit still drains + frees what was already submitted. ─────────────────────
         let mut wait_err: Option<infr_core::error::Error> = None;
-        for rank in ranks {
-            if let Err(e) = rank.tp_queue_wait_idle() {
-                wait_err.get_or_insert(e);
+        let mut idle = vec![false; w];
+        for (rank, idle) in ranks.iter().zip(&mut idle) {
+            match rank.tp_queue_wait_idle() {
+                Ok(()) => *idle = true,
+                Err(e) => {
+                    wait_err.get_or_insert(e);
+                }
             }
         }
-        for (p, cmd) in pub_cmds {
-            ranks[p].tp_free_cmds(&[cmd]);
-        }
-        for (r, cmd) in gat_cmds {
-            ranks[r].tp_free_cmds(&[cmd]);
+        // A rank whose wait failed leaks its buffers: its queue may still be running them.
+        for (r, cmd) in pub_cmds.into_iter().chain(gat_cmds) {
+            if idle[r] {
+                ranks[r].tp_free_cmds(&[cmd]);
+            }
         }
         outcome?;
         if let Some(e) = wait_err {

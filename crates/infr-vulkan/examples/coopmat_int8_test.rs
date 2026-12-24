@@ -814,7 +814,8 @@ fn run_plain_add() -> Result<(), String> {
         }
     };
     let (outcome, data) =
-        // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+        // SAFETY: `ctx` is this process's only context, and it exits without reusing it. The shader
+        // was written for the two input lengths and the output size passed with it.
         unsafe { dispatch_one(&ctx, &spv, None, &a_bytes, &b_bytes, 64 * 4, (1, 1, 1)) }?;
     let correct = data.map(|bytes| {
         let c: Vec<f32> = bytes
@@ -860,7 +861,8 @@ fn run_f16_known_good() -> Result<(), String> {
             std::process::exit(4);
         }
     };
-    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it. The shader
+    // was written for the two input lengths and the output size passed with it.
     let (outcome, data) = unsafe {
         dispatch_one(
             &ctx,
@@ -918,7 +920,8 @@ fn run_looped_k() -> Result<(), String> {
             std::process::exit(4);
         }
     };
-    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it. The shader
+    // was written for the two input lengths and the output size passed with it.
     let (outcome, data) = unsafe {
         dispatch_one(
             &ctx,
@@ -986,7 +989,8 @@ fn run_multi_wg() -> Result<(), String> {
             std::process::exit(4);
         }
     };
-    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it. The shader
+    // was written for the two input lengths and the output size passed with it.
     let (outcome, data) = unsafe {
         dispatch_one(
             &ctx,
@@ -1049,7 +1053,8 @@ fn run_fragment_layout() -> Result<(), String> {
             std::process::exit(4);
         }
     };
-    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it. The shader
+    // was written for the two input lengths and the output size passed with it.
     let (outcome, data) = unsafe {
         dispatch_one(
             &ctx,
@@ -1123,7 +1128,8 @@ fn run_int8_variant(name: &str) -> Result<(), String> {
         }
     };
 
-    // SAFETY: `ctx` is this process's only context, and it exits without reusing it.
+    // SAFETY: `ctx` is this process's only context, and it exits without reusing it. The shader
+    // was written for the two input lengths and the output size passed with it.
     let (outcome, data) = unsafe {
         dispatch_one(
             &ctx,

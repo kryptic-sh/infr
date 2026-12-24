@@ -516,8 +516,8 @@ fn try_init_ctx() -> Result<VkCtx, String> {
         cm2_feat.cooperative_matrix_conversions
     );
 
-    // SAFETY: the physical device is one of `instance`.
     // 3. Both confirmed present — now (and only now) create the device with them enabled.
+    // SAFETY: the physical device is one of `instance`.
     let qf_props = unsafe { instance.get_physical_device_queue_family_properties(pdevice) };
     let qfi = qf_props
         .iter()
@@ -1094,7 +1094,8 @@ unsafe fn run_bench(
             in_bufs.push(buf);
         }
         let (c_buf, _c_mem, c_ptr) = alloc_host_buffer(ctx, out_bytes as u64)?;
-        std::ptr::write_bytes(c_ptr, 0xAA, out_bytes); // poison — a no-op shader can't look "correct"
+        // poison — a no-op shader can't look "correct"
+        std::ptr::write_bytes(c_ptr, 0xAA, out_bytes);
 
         let pool_sizes = [vk::DescriptorPoolSize {
             ty: vk::DescriptorType::STORAGE_BUFFER,

@@ -138,11 +138,6 @@ const EXEMPTIONS: &[Exemption] = &[
         "a test's own log, created in the system temp directory",
     ),
     exempt(
-        "docs/backlog.md",
-        "spread-d16384-ub2-def.killed.log",
-        "a file committed on the parked branch the entry names",
-    ),
-    exempt(
         "docs/config.md",
         "/home/you/",
         "sample of infr's own diagnostics line, with a placeholder user",

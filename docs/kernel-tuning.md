@@ -47,6 +47,13 @@ needs a model that has rows in the tolerance table, exits 0 within tolerance and
 3 outside it, and takes `--dev` and `--json` like `show`
 ([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "The command").
 
+`infr tune check` has no measuring mode: a model with no row is an error.
+Printing distances with no verdict (`--measure`) was left out, since without a
+row there is no class to pick the runs by and no near-tie margin to score top-1
+at, so it would be `measure_gpu_tolerance` rebuilt in the command (every
+configuration, margins at 0, the three-way comparison) rather than a flag. Worth
+doing when someone without a checkout has to set a row.
+
 `infr tune audit` audits the built-in Vulkan tuning table (`table.toml`) offline
 against the built-in device fixtures without opening a GPU. It warns on
 redundant row entries that already equal the resolved value without the entry,

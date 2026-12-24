@@ -317,6 +317,16 @@ and it is built.
   shadow gate can build its emulated reference for a Metal run. Closes
   `B-METAL-PRECISION`; with S2 it closes `B-METAL-TOLERANCE-GATE` as far as CI
   can.
+- **Porting it** takes `Backend::op_phase` on the Metal backend, an op opened
+  per graph op with its index where `exec.rs` walks the graph, and a `Precision`
+  or `Rounds` mark where `exec.rs` and `exec/` pick each kernel, with the same
+  buffer check as Vulkan's (`docs/testing/gpu-tolerance.md`, "The precision
+  report"). Read from the shaders on 2026-12-06 and not run: the quantized
+  `linear_*` GEMVs sum in f32 over exactly decoded weights; `HGEMM_KERNEL` takes
+  f16 activations and f16-staged weights with f32 accumulation;
+  `attnflash_f16kv` has an f16 Q, K and V with f32 accumulation; no
+  int8-activation kernel was found. The gate on Metal is done when a shadow
+  sweep has run on a Mac and its findings are filed, as for other devices.
 - **Verified by:** the mechanism, not the number: a precision report whose
   phases are named is asserted non-empty, and the gate goes red when a phase is
   unreported (red first). Which rows Metal is scored against is an open
@@ -369,7 +379,10 @@ and it is built.
 - **S11 — MoE gating.** Sigmoid and square-root-softplus gating, `norm_w` false,
   `weight_before`, and expert groups above one in the `Op::MoeFfn` arm; today
   they are refused (S9 makes that an error). `moe_topk.comp` is the Vulkan
-  reference. Update `B50`.
+  reference. Group-limited routing masks all but the top `n_expert_groups_used`
+  groups, scored by their top-2 sum. V2-Lite (`norm_topk_prob = false`), V3
+  (sigmoid) and llama4 need these; the softmax bias is held by
+  `moe_ffn_softmax_bias_device_parity` and `_host_parity`.
 - **S12 — `Op::MoeSharedExpertAdd`.** Refused today (qwen35moe).
 - **S13 — EXL3, dense.** Refused today (`Exl3Weights::Refused`, `seam/exl3.rs`'s
   `refuse_unsupported`); the `DenseF16Unpadded` route is nearly free. Plan 31

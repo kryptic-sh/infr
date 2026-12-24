@@ -170,9 +170,9 @@ pub trait ChatModel {
     }
 
     /// The longest prompt, in tokens, a [`generate`](Self::generate) call accepts here — one
-    /// longer fails with [`crate::ContextOverflow`]. `None` when the backend does not know yet
-    /// (a session not opened) or has no fixed limit (a stateless backend that sizes its context
-    /// per call). Serve reads it to refuse an over-long prompt before the request is queued.
+    /// longer fails with [`crate::ContextOverflow`]. `None`, the default, when the backend does
+    /// not know it, as before its session opens. Serve reads it to refuse an over-long prompt
+    /// before the request is queued.
     fn max_prompt_tokens(&self) -> Option<usize> {
         None
     }

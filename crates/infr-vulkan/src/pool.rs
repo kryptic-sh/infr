@@ -878,11 +878,10 @@ impl Pool {
     /// [`release_from`] on this pool's heap, under one hold of its lock.
     pub(crate) fn release(
         &self,
-        allocs: impl IntoIterator<Item = Allocation>,
+        allocs: Vec<Allocation>,
         counted: impl Fn(usize) -> bool,
     ) -> Released {
         let mut inner = self.lock();
-        let allocs: Vec<Allocation> = allocs.into_iter().collect();
         for alloc in &allocs {
             self.untrack(&mut inner, alloc);
         }

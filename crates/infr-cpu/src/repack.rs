@@ -137,7 +137,8 @@ pub unsafe fn q4k_pack(wbytes: &[u8], in_f: usize, out_f: usize) -> Q4kPack {
         .map(|g| {
             let mut pg = Q4kPackGroup::default();
             let rows = std::array::from_fn(|i| &wbytes[(g * 8 + i) * bpr..(g * 8 + i + 1) * bpr]);
-            q4k_pack_group_into(&mut pg, DType::Q4K, rows, nb);
+            // SAFETY: `q4k_pack_group_into` needs AVX2, which this fn has, and no more.
+            unsafe { q4k_pack_group_into(&mut pg, DType::Q4K, rows, nb) };
             pg
         })
         .collect();
@@ -185,65 +186,71 @@ pub unsafe fn q4k_pack_group_into(pg: &mut Q4kPackGroup, dt: DType, rows: [&[u8]
         DType::Q5K => Q5K_BYTES,
         _ => panic!("q4k_pack_group_into: {dt:?} is not Q4_K or Q5_K"),
     };
-    for b in 0..nb {
-        for i in 0..8 {
-            let blk = &rows[i][b * bsz..b * bsz + bsz];
-            d_rows[i] = rdf16(&blk[Q4K_D..Q4K_D + 2]);
-            dmin_rows[i] = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
-            let scales = &blk[4..16];
-            for s in 0..8usize {
-                let (sc, mv) = k4(s, scales);
-                sc_rows[i][s] = sc;
-                m_rows[i][s] = mv;
-            }
-            // Codes in element order: chunk k's 32 low nibbles, then its 32 high nibbles.
-            let qs = if bsz == Q4K_BYTES {
-                &blk[16..Q4K_BYTES]
-            } else {
-                &blk[48..Q5K_BYTES]
-            };
-            for k in 0..4usize {
-                let nibs = _mm256_loadu_si256(qs[k * 32..].as_ptr() as *const __m256i);
-                let lo = _mm256_and_si256(nibs, mask_lo);
-                let hi = _mm256_and_si256(_mm256_srli_epi16(nibs, 4), mask_lo);
-                _mm256_storeu_si256(tmp[i][k * 64..].as_mut_ptr() as *mut __m256i, lo);
-                _mm256_storeu_si256(tmp[i][k * 64 + 32..].as_mut_ptr() as *mut __m256i, hi);
-            }
-            if bsz == Q5K_BYTES {
-                // Q5_K's fifth bit: bit 2k of qh[l] for chunk k's low half, bit 2k+1 for its
-                // high half (`dequantize_row_q5_K`'s u1/u2 masks).
-                // Per byte: (qh & bit) == bit gives 0xFF or 0, masked down to the 0x10 it adds.
-                let qh = _mm256_loadu_si256(blk[16..48].as_ptr() as *const __m256i);
-                let b16 = _mm256_set1_epi8(0x10);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store is
+    // inside the 256-byte array `tmp[i]`, at `k * 64` or `k * 64 + 32` with `k < 4`.
+    unsafe {
+        for b in 0..nb {
+            for i in 0..8 {
+                let blk = &rows[i][b * bsz..b * bsz + bsz];
+                d_rows[i] = rdf16(&blk[Q4K_D..Q4K_D + 2]);
+                dmin_rows[i] = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
+                let scales = &blk[4..16];
+                for s in 0..8usize {
+                    let (sc, mv) = k4(s, scales);
+                    sc_rows[i][s] = sc;
+                    m_rows[i][s] = mv;
+                }
+                // Codes in element order: chunk k's 32 low nibbles, then its 32 high nibbles.
+                let qs = if bsz == Q4K_BYTES {
+                    &blk[16..Q4K_BYTES]
+                } else {
+                    &blk[48..Q5K_BYTES]
+                };
                 for k in 0..4usize {
-                    for (half, bit) in [(0usize, 1u8 << (2 * k)), (32, 2u8 << (2 * k))] {
-                        let m = _mm256_set1_epi8(bit as i8);
-                        let hi =
-                            _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(qh, m), m), b16);
-                        let dst = tmp[i][k * 64 + half..].as_mut_ptr() as *mut __m256i;
-                        _mm256_storeu_si256(dst, _mm256_or_si256(_mm256_loadu_si256(dst), hi));
+                    let nibs = _mm256_loadu_si256(qs[k * 32..].as_ptr() as *const __m256i);
+                    let lo = _mm256_and_si256(nibs, mask_lo);
+                    let hi = _mm256_and_si256(_mm256_srli_epi16(nibs, 4), mask_lo);
+                    _mm256_storeu_si256(tmp[i][k * 64..].as_mut_ptr() as *mut __m256i, lo);
+                    _mm256_storeu_si256(tmp[i][k * 64 + 32..].as_mut_ptr() as *mut __m256i, hi);
+                }
+                if bsz == Q5K_BYTES {
+                    // Q5_K's fifth bit: bit 2k of qh[l] for chunk k's low half, bit 2k+1 for its
+                    // high half (`dequantize_row_q5_K`'s u1/u2 masks).
+                    // Per byte: (qh & bit) == bit gives 0xFF or 0, masked down to the 0x10 it adds.
+                    let qh = _mm256_loadu_si256(blk[16..48].as_ptr() as *const __m256i);
+                    let b16 = _mm256_set1_epi8(0x10);
+                    for k in 0..4usize {
+                        for (half, bit) in [(0usize, 1u8 << (2 * k)), (32, 2u8 << (2 * k))] {
+                            let m = _mm256_set1_epi8(bit as i8);
+                            let hi = _mm256_and_si256(
+                                _mm256_cmpeq_epi8(_mm256_and_si256(qh, m), m),
+                                b16,
+                            );
+                            let dst = tmp[i][k * 64 + half..].as_mut_ptr() as *mut __m256i;
+                            _mm256_storeu_si256(dst, _mm256_or_si256(_mm256_loadu_si256(dst), hi));
+                        }
                     }
                 }
             }
-        }
-        for (j, &row) in PERM.iter().enumerate() {
-            pg.d[b * 8 + j] = d_rows[row];
-            pg.dmin[b * 8 + j] = dmin_rows[row];
-        }
-        for st in 0..8usize {
             for (j, &row) in PERM.iter().enumerate() {
-                pg.msc[b * 64 + st * 8 + j] = m_rows[row][st] as i32;
+                pg.d[b * 8 + j] = d_rows[row];
+                pg.dmin[b * 8 + j] = dmin_rows[row];
             }
-            for i in 0..8usize {
-                pg.sc16[b * 128 + st * 16 + 2 * i] = sc_rows[i][st] as i32;
-                pg.sc16[b * 128 + st * 16 + 2 * i + 1] = sc_rows[i][st] as i32;
-            }
-            for gg in 0..4usize {
-                let dst =
-                    &mut pg.ilv[b * 2048 + st * 256 + gg * 64..b * 2048 + st * 256 + gg * 64 + 64];
-                for i in 0..8 {
-                    dst[i * 8..i * 8 + 8]
-                        .copy_from_slice(&tmp[i][st * 32 + gg * 8..st * 32 + gg * 8 + 8]);
+            for st in 0..8usize {
+                for (j, &row) in PERM.iter().enumerate() {
+                    pg.msc[b * 64 + st * 8 + j] = m_rows[row][st] as i32;
+                }
+                for i in 0..8usize {
+                    pg.sc16[b * 128 + st * 16 + 2 * i] = sc_rows[i][st] as i32;
+                    pg.sc16[b * 128 + st * 16 + 2 * i + 1] = sc_rows[i][st] as i32;
+                }
+                for gg in 0..4usize {
+                    let dst = &mut pg.ilv
+                        [b * 2048 + st * 256 + gg * 64..b * 2048 + st * 256 + gg * 64 + 64];
+                    for i in 0..8 {
+                        dst[i * 8..i * 8 + 8]
+                            .copy_from_slice(&tmp[i][st * 32 + gg * 8..st * 32 + gg * 8 + 8]);
+                    }
                 }
             }
         }
@@ -318,11 +325,15 @@ impl<'a> GemmOut<'a> {
             last < self.len,
             "GemmOut: rows {o0}..+8 of token {r} are out of bounds"
         );
-        for (j, &row) in PERM.iter().enumerate() {
-            *self
-                .ptr
-                .get()
-                .add((o0 + row) * self.o_stride + r * self.r_stride) = lanes[j];
+        // SAFETY: `last < len` is asserted above and no index exceeds `last`; no other copy
+        // writes these elements (# Safety).
+        unsafe {
+            for (j, &row) in PERM.iter().enumerate() {
+                *self
+                    .ptr
+                    .get()
+                    .add((o0 + row) * self.o_stride + r * self.r_stride) = lanes[j];
+            }
         }
     }
 
@@ -340,11 +351,15 @@ impl<'a> GemmOut<'a> {
             last < self.len,
             "GemmOut: rows {o0}..+8 of token {r} are out of bounds"
         );
-        for (j, &v) in vals.iter().enumerate() {
-            *self
-                .ptr
-                .get()
-                .add((o0 + j) * self.o_stride + r * self.r_stride) += v;
+        // SAFETY: `last < len` is asserted above and no index exceeds `last`; no other copy
+        // touches these elements (# Safety).
+        unsafe {
+            for (j, &v) in vals.iter().enumerate() {
+                *self
+                    .ptr
+                    .get()
+                    .add((o0 + j) * self.o_stride + r * self.r_stride) += v;
+            }
         }
     }
 }
@@ -463,52 +478,61 @@ unsafe fn q4k_gemm_tile<const T: usize>(
     let dmin_p = pg.dmin.as_ptr();
     let qs_p: [*const i8; T] = std::array::from_fn(|t| q8s[t].qs.as_ptr());
     let mut sumf = [_mm256_setzero_ps(); T];
-    for b in 0..nb {
-        // Vertical accumulation: each sub-block's 16-lane sums are scaled with ONE 512-bit
-        // mullo (pair-duplicated scales, see `sc16`) and added vertically; the pair-merge hadd
-        // runs ONCE per super-block. Integer-exact (Σ_s sc·(a+b) = Σ_s (sc·a + sc·b)).
-        let mut sd = [_mm512_setzero_si512(); T];
-        let mut sm = [_mm256_setzero_si256(); T];
-        for st in 0..8usize {
-            let mut acc = [_mm512_setzero_si512(); T];
-            for gg in 0..4usize {
-                let w =
-                    _mm512_loadu_si512(ilv_p.add(b * 2048 + st * 256 + gg * 64) as *const __m512i);
-                for t in 0..T {
-                    let a = _mm512_set1_epi64(
-                        (qs_p[t].add(b * 256 + st * 32 + gg * 8) as *const i64).read_unaligned(),
+    // SAFETY: The asserts at the top bound the pack and every activation for `nb` super-blocks,
+    // and the offsets taken here are the pack's layout (# Safety).
+    unsafe {
+        for b in 0..nb {
+            // Vertical accumulation: each sub-block's 16-lane sums are scaled with ONE 512-bit
+            // mullo (pair-duplicated scales, see `sc16`) and added vertically; the pair-merge hadd
+            // runs ONCE per super-block. Integer-exact (Σ_s sc·(a+b) = Σ_s (sc·a + sc·b)).
+            let mut sd = [_mm512_setzero_si512(); T];
+            let mut sm = [_mm256_setzero_si256(); T];
+            for st in 0..8usize {
+                let mut acc = [_mm512_setzero_si512(); T];
+                for gg in 0..4usize {
+                    let w = _mm512_loadu_si512(
+                        ilv_p.add(b * 2048 + st * 256 + gg * 64) as *const __m512i
                     );
-                    acc[t] = _mm512_dpbusd_epi32(acc[t], w, a);
+                    for t in 0..T {
+                        let a = _mm512_set1_epi64(
+                            (qs_p[t].add(b * 256 + st * 32 + gg * 8) as *const i64)
+                                .read_unaligned(),
+                        );
+                        acc[t] = _mm512_dpbusd_epi32(acc[t], w, a);
+                    }
+                }
+                let sc16 = _mm512_loadu_si512(sc16_p.add(b * 128 + st * 16) as *const __m512i);
+                let m_v = _mm256_loadu_si256(msc_p.add(b * 64 + st * 8) as *const __m256i);
+                for t in 0..T {
+                    sd[t] = _mm512_add_epi32(sd[t], _mm512_mullo_epi32(acc[t], sc16));
+                    let isum = _mm256_set1_epi32(*q8s[t].bsums.as_ptr().add(b * 8 + st));
+                    sm[t] = _mm256_add_epi32(sm[t], _mm256_mullo_epi32(m_v, isum));
                 }
             }
-            let sc16 = _mm512_loadu_si512(sc16_p.add(b * 128 + st * 16) as *const __m512i);
-            let m_v = _mm256_loadu_si256(msc_p.add(b * 64 + st * 8) as *const __m256i);
+            let d_v = _mm256_loadu_ps(d_p.add(b * 8));
+            let dmin_v = _mm256_loadu_ps(dmin_p.add(b * 8));
             for t in 0..T {
-                sd[t] = _mm512_add_epi32(sd[t], _mm512_mullo_epi32(acc[t], sc16));
-                let isum = _mm256_set1_epi32(*q8s[t].bsums.as_ptr().add(b * 8 + st));
-                sm[t] = _mm256_add_epi32(sm[t], _mm256_mullo_epi32(m_v, isum));
+                let sd_lo = _mm512_castsi512_si256(sd[t]);
+                let sd_hi = _mm512_extracti64x4_epi64::<1>(sd[t]);
+                let sd_ymm = _mm256_hadd_epi32(sd_lo, sd_hi); // pair-merge -> PERM order
+                                                              // q8.d[b] * (d*sd - dmin*sm), 8 rows at once. No FMA: each mul/sub/add rounds
+                                                              // separately, matching the scalar expression (cvtepi32→f32 is exact here).
+                let sd_f = _mm256_cvtepi32_ps(sd_ymm);
+                let sm_f = _mm256_cvtepi32_ps(sm[t]);
+                let x = _mm256_sub_ps(_mm256_mul_ps(d_v, sd_f), _mm256_mul_ps(dmin_v, sm_f));
+                sumf[t] = _mm256_add_ps(
+                    sumf[t],
+                    _mm256_mul_ps(_mm256_set1_ps(*q8s[t].d.as_ptr().add(b)), x),
+                );
             }
-        }
-        let d_v = _mm256_loadu_ps(d_p.add(b * 8));
-        let dmin_v = _mm256_loadu_ps(dmin_p.add(b * 8));
-        for t in 0..T {
-            let sd_lo = _mm512_castsi512_si256(sd[t]);
-            let sd_hi = _mm512_extracti64x4_epi64::<1>(sd[t]);
-            let sd_ymm = _mm256_hadd_epi32(sd_lo, sd_hi); // pair-merge -> PERM order
-                                                          // q8.d[b] * (d*sd - dmin*sm), 8 rows at once. No FMA: each mul/sub/add rounds
-                                                          // separately, matching the scalar expression (cvtepi32→f32 is exact here).
-            let sd_f = _mm256_cvtepi32_ps(sd_ymm);
-            let sm_f = _mm256_cvtepi32_ps(sm[t]);
-            let x = _mm256_sub_ps(_mm256_mul_ps(d_v, sd_f), _mm256_mul_ps(dmin_v, sm_f));
-            sumf[t] = _mm256_add_ps(
-                sumf[t],
-                _mm256_mul_ps(_mm256_set1_ps(*q8s[t].d.as_ptr().add(b)), x),
-            );
         }
     }
     let mut out = [[0f32; 8]; T];
-    for t in 0..T {
-        _mm256_storeu_ps(out[t].as_mut_ptr(), sumf[t]);
+    // SAFETY: `out[t]` is the eight floats the store writes.
+    unsafe {
+        for t in 0..T {
+            _mm256_storeu_ps(out[t].as_mut_ptr(), sumf[t]);
+        }
     }
     out
 }
@@ -530,12 +554,16 @@ unsafe fn q4k_gemm_tiles<const T: usize>(
     r0: usize,
 ) -> usize {
     let mut r = r0;
-    while r + T <= q8s.len() {
-        let sums = q4k_gemm_tile::<T>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
-        for (t, s) in sums.into_iter().enumerate() {
-            out.store8(o0, r + t, s);
+    // SAFETY: The caller's contract (# Safety) covers both calls: the CPU features, and `out`
+    // writable at rows `o0..o0 + 8`.
+    unsafe {
+        while r + T <= q8s.len() {
+            let sums = q4k_gemm_tile::<T>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
+            for (t, s) in sums.into_iter().enumerate() {
+                out.store8(o0, r + t, s);
+            }
+            r += T;
         }
-        r += T;
     }
     r
 }
@@ -559,9 +587,12 @@ pub unsafe fn q4k_gemm_group_out(
     o0: usize,
     tile: PackedTile,
 ) {
-    let r = with_width!(tile.tokens(), q4k_gemm_tiles(pg, nb, q8s, out, o0, 0));
-    if r < q8s.len() {
-        with_width!(q8s.len() - r, q4k_gemm_tiles(pg, nb, q8s, out, o0, r));
+    // SAFETY: `q4k_gemm_tiles` has this fn's features and contract (# Safety).
+    unsafe {
+        let r = with_width!(tile.tokens(), q4k_gemm_tiles(pg, nb, q8s, out, o0, 0));
+        if r < q8s.len() {
+            with_width!(q8s.len() - r, q4k_gemm_tiles(pg, nb, q8s, out, o0, r));
+        }
     }
 }
 
@@ -591,10 +622,14 @@ pub unsafe fn q4k_pack_and_gemm_group(
     o0: usize,
     tile: PackedTile,
 ) {
-    Q4K_GROUP_SCRATCH.with_borrow_mut(|pg| {
-        q4k_pack_group_into(pg, dt, rows, nb);
-        q4k_gemm_group_out(pg, nb, q8s, out, o0, tile);
-    });
+    // SAFETY: This fn's features include the pack's AVX2, and `out`'s contract is passed on (#
+    // Safety).
+    unsafe {
+        Q4K_GROUP_SCRATCH.with_borrow_mut(|pg| {
+            q4k_pack_group_into(pg, dt, rows, nb);
+            q4k_gemm_group_out(pg, nb, q8s, out, o0, tile);
+        });
+    }
 }
 
 /// [`Q4kPackGroup`]'s Q6_K sibling: 16 sub-blocks of 16 (2 qwords each) instead of 8×32, int8
@@ -629,57 +664,61 @@ pub unsafe fn q6k_pack_group_into(pg: &mut Q6kPackGroup, rows: [&[u8]; 8], nb: u
     let mut tmp = [[0u8; 256]; 8];
     let mut sc_rows = [[0i32; 16]; 8];
     let mut d_rows = [0f32; 8];
-    for b in 0..nb {
-        for i in 0..8 {
-            let blk = &rows[i][b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
-            let ql = &blk[0..128];
-            let qh = &blk[128..192];
-            let scales = &blk[192..Q6K_D];
-            d_rows[i] = rdf16(&blk[Q6K_D..Q6K_D + 2]);
-            for (st, sv) in sc_rows[i].iter_mut().enumerate() {
-                *sv = scales[st] as i8 as i32;
-            }
-            // Linear element order, codes biased (q+32, 0..63) — the same mapping the batch
-            // kernels' flat expansion uses. The 16-bit shifts are safe bytewise: every shifted
-            // value is masked to bits that came from (or stay inside) its own byte.
-            let (m4, m3) = (_mm256_set1_epi8(0x0F), _mm256_set1_epi8(0x03));
-            for half in 0..2usize {
-                let (qlo, qho, base) = (half * 64, half * 32, half * 128);
-                let a = _mm256_loadu_si256(ql[qlo..].as_ptr() as *const __m256i);
-                let b = _mm256_loadu_si256(ql[qlo + 32..].as_ptr() as *const __m256i);
-                let h = _mm256_loadu_si256(qh[qho..].as_ptr() as *const __m256i);
-                let hi2 = |sh: i32| {
-                    let v = match sh {
-                        0 => h,
-                        2 => _mm256_srli_epi16::<2>(h),
-                        4 => _mm256_srli_epi16::<4>(h),
-                        _ => _mm256_srli_epi16::<6>(h),
+    // SAFETY: `ql` and `qh` are range-checked pieces of 128 and 64 bytes holding each load, and
+    // the four stores fill the half of the 256-byte array `tmp[i]` at `base`.
+    unsafe {
+        for b in 0..nb {
+            for i in 0..8 {
+                let blk = &rows[i][b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
+                let ql = &blk[0..128];
+                let qh = &blk[128..192];
+                let scales = &blk[192..Q6K_D];
+                d_rows[i] = rdf16(&blk[Q6K_D..Q6K_D + 2]);
+                for (st, sv) in sc_rows[i].iter_mut().enumerate() {
+                    *sv = scales[st] as i8 as i32;
+                }
+                // Linear element order, codes biased (q+32, 0..63) — the same mapping the batch
+                // kernels' flat expansion uses. The 16-bit shifts are safe bytewise: every shifted
+                // value is masked to bits that came from (or stay inside) its own byte.
+                let (m4, m3) = (_mm256_set1_epi8(0x0F), _mm256_set1_epi8(0x03));
+                for half in 0..2usize {
+                    let (qlo, qho, base) = (half * 64, half * 32, half * 128);
+                    let a = _mm256_loadu_si256(ql[qlo..].as_ptr() as *const __m256i);
+                    let b = _mm256_loadu_si256(ql[qlo + 32..].as_ptr() as *const __m256i);
+                    let h = _mm256_loadu_si256(qh[qho..].as_ptr() as *const __m256i);
+                    let hi2 = |sh: i32| {
+                        let v = match sh {
+                            0 => h,
+                            2 => _mm256_srli_epi16::<2>(h),
+                            4 => _mm256_srli_epi16::<4>(h),
+                            _ => _mm256_srli_epi16::<6>(h),
+                        };
+                        _mm256_slli_epi16::<4>(_mm256_and_si256(v, m3))
                     };
-                    _mm256_slli_epi16::<4>(_mm256_and_si256(v, m3))
-                };
-                let lo4 = |v: __m256i| _mm256_and_si256(v, m4);
-                let hi4 = |v: __m256i| _mm256_and_si256(_mm256_srli_epi16::<4>(v), m4);
-                let f = tmp[i][base..].as_mut_ptr() as *mut __m256i;
-                _mm256_storeu_si256(f, _mm256_or_si256(lo4(a), hi2(0)));
-                _mm256_storeu_si256(f.add(1), _mm256_or_si256(lo4(b), hi2(2)));
-                _mm256_storeu_si256(f.add(2), _mm256_or_si256(hi4(a), hi2(4)));
-                _mm256_storeu_si256(f.add(3), _mm256_or_si256(hi4(b), hi2(6)));
+                    let lo4 = |v: __m256i| _mm256_and_si256(v, m4);
+                    let hi4 = |v: __m256i| _mm256_and_si256(_mm256_srli_epi16::<4>(v), m4);
+                    let f = tmp[i][base..].as_mut_ptr() as *mut __m256i;
+                    _mm256_storeu_si256(f, _mm256_or_si256(lo4(a), hi2(0)));
+                    _mm256_storeu_si256(f.add(1), _mm256_or_si256(lo4(b), hi2(2)));
+                    _mm256_storeu_si256(f.add(2), _mm256_or_si256(hi4(a), hi2(4)));
+                    _mm256_storeu_si256(f.add(3), _mm256_or_si256(hi4(b), hi2(6)));
+                }
             }
-        }
-        for (j, &row) in PERM.iter().enumerate() {
-            pg.d[b * 8 + j] = d_rows[row];
-        }
-        for st in 0..16usize {
-            for i in 0..8usize {
-                pg.sc16[b * 256 + st * 16 + 2 * i] = sc_rows[i][st];
-                pg.sc16[b * 256 + st * 16 + 2 * i + 1] = sc_rows[i][st];
+            for (j, &row) in PERM.iter().enumerate() {
+                pg.d[b * 8 + j] = d_rows[row];
             }
-            for qw in 0..2usize {
-                let dst =
-                    &mut pg.ilv[b * 2048 + st * 128 + qw * 64..b * 2048 + st * 128 + qw * 64 + 64];
-                for i in 0..8 {
-                    dst[i * 8..i * 8 + 8]
-                        .copy_from_slice(&tmp[i][st * 16 + qw * 8..st * 16 + qw * 8 + 8]);
+            for st in 0..16usize {
+                for i in 0..8usize {
+                    pg.sc16[b * 256 + st * 16 + 2 * i] = sc_rows[i][st];
+                    pg.sc16[b * 256 + st * 16 + 2 * i + 1] = sc_rows[i][st];
+                }
+                for qw in 0..2usize {
+                    let dst = &mut pg.ilv
+                        [b * 2048 + st * 128 + qw * 64..b * 2048 + st * 128 + qw * 64 + 64];
+                    for i in 0..8 {
+                        dst[i * 8..i * 8 + 8]
+                            .copy_from_slice(&tmp[i][st * 16 + qw * 8..st * 16 + qw * 8 + 8]);
+                    }
                 }
             }
         }
@@ -708,10 +747,14 @@ pub unsafe fn q6k_pack_and_gemm_group(
     o0: usize,
     tile: PackedTile,
 ) {
-    Q6K_GROUP_SCRATCH.with_borrow_mut(|pg| {
-        q6k_pack_group_into(pg, rows, nb);
-        q6k_gemm_group_out(pg, nb, q8s, out, o0, tile);
-    });
+    // SAFETY: This fn's features include the pack's AVX2, and `out`'s contract is passed on (#
+    // Safety).
+    unsafe {
+        Q6K_GROUP_SCRATCH.with_borrow_mut(|pg| {
+            q6k_pack_group_into(pg, rows, nb);
+            q6k_gemm_group_out(pg, nb, q8s, out, o0, tile);
+        });
+    }
 }
 
 thread_local! {
@@ -835,44 +878,53 @@ unsafe fn q6k_gemm_tile<const T: usize>(
     let d_p = pg.d.as_ptr();
     let qs_p: [*const i8; T] = std::array::from_fn(|t| q8s[t].qs.as_ptr());
     let mut sumf = [_mm256_setzero_ps(); T];
-    for b in 0..nb {
-        let mut sd = [_mm512_setzero_si512(); T];
-        for st in 0..16usize {
-            let mut acc = [_mm512_setzero_si512(); T];
-            for qw in 0..2usize {
-                let w =
-                    _mm512_loadu_si512(ilv_p.add(b * 2048 + st * 128 + qw * 64) as *const __m512i);
-                for t in 0..T {
-                    let a = _mm512_set1_epi64(
-                        (qs_p[t].add(b * 256 + st * 16 + qw * 8) as *const i64).read_unaligned(),
+    // SAFETY: The asserts at the top bound the pack and every activation for `nb` super-blocks,
+    // and the offsets taken here are the pack's layout (# Safety).
+    unsafe {
+        for b in 0..nb {
+            let mut sd = [_mm512_setzero_si512(); T];
+            for st in 0..16usize {
+                let mut acc = [_mm512_setzero_si512(); T];
+                for qw in 0..2usize {
+                    let w = _mm512_loadu_si512(
+                        ilv_p.add(b * 2048 + st * 128 + qw * 64) as *const __m512i
                     );
-                    acc[t] = _mm512_dpbusd_epi32(acc[t], w, a);
+                    for t in 0..T {
+                        let a = _mm512_set1_epi64(
+                            (qs_p[t].add(b * 256 + st * 16 + qw * 8) as *const i64)
+                                .read_unaligned(),
+                        );
+                        acc[t] = _mm512_dpbusd_epi32(acc[t], w, a);
+                    }
+                }
+                let sc16 = _mm512_loadu_si512(sc16_p.add(b * 256 + st * 16) as *const __m512i);
+                for t in 0..T {
+                    // -32·bsum16 per sub-block, split as -16·bsum16 per pair lane (exact:
+                    // (a1-16bs)+(a2-16bs) = dp-32bs).
+                    let corr = _mm512_set1_epi32(16 * *q8s[t].bsums16.as_ptr().add(b * 16 + st));
+                    sd[t] = _mm512_add_epi32(
+                        sd[t],
+                        _mm512_mullo_epi32(_mm512_sub_epi32(acc[t], corr), sc16),
+                    );
                 }
             }
-            let sc16 = _mm512_loadu_si512(sc16_p.add(b * 256 + st * 16) as *const __m512i);
+            let d_v = _mm256_loadu_ps(d_p.add(b * 8));
             for t in 0..T {
-                // -32·bsum16 per sub-block, split as -16·bsum16 per pair lane (exact:
-                // (a1-16bs)+(a2-16bs) = dp-32bs).
-                let corr = _mm512_set1_epi32(16 * *q8s[t].bsums16.as_ptr().add(b * 16 + st));
-                sd[t] = _mm512_add_epi32(
-                    sd[t],
-                    _mm512_mullo_epi32(_mm512_sub_epi32(acc[t], corr), sc16),
-                );
+                let sd_lo = _mm512_castsi512_si256(sd[t]);
+                let sd_hi = _mm512_extracti64x4_epi64::<1>(sd[t]);
+                let sd_ymm = _mm256_hadd_epi32(sd_lo, sd_hi); // pair-merge -> PERM order
+                let s_f = _mm256_cvtepi32_ps(sd_ymm);
+                let x = _mm256_mul_ps(d_v, _mm256_set1_ps(*q8s[t].d.as_ptr().add(b)));
+                sumf[t] = _mm256_add_ps(sumf[t], _mm256_mul_ps(x, s_f));
             }
-        }
-        let d_v = _mm256_loadu_ps(d_p.add(b * 8));
-        for t in 0..T {
-            let sd_lo = _mm512_castsi512_si256(sd[t]);
-            let sd_hi = _mm512_extracti64x4_epi64::<1>(sd[t]);
-            let sd_ymm = _mm256_hadd_epi32(sd_lo, sd_hi); // pair-merge -> PERM order
-            let s_f = _mm256_cvtepi32_ps(sd_ymm);
-            let x = _mm256_mul_ps(d_v, _mm256_set1_ps(*q8s[t].d.as_ptr().add(b)));
-            sumf[t] = _mm256_add_ps(sumf[t], _mm256_mul_ps(x, s_f));
         }
     }
     let mut out = [[0f32; 8]; T];
-    for t in 0..T {
-        _mm256_storeu_ps(out[t].as_mut_ptr(), sumf[t]);
+    // SAFETY: `out[t]` is the eight floats the store writes.
+    unsafe {
+        for t in 0..T {
+            _mm256_storeu_ps(out[t].as_mut_ptr(), sumf[t]);
+        }
     }
     out
 }
@@ -894,12 +946,16 @@ unsafe fn q6k_gemm_tiles<const T: usize>(
     r0: usize,
 ) -> usize {
     let mut r = r0;
-    while r + T <= q8s.len() {
-        let sums = q6k_gemm_tile::<T>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
-        for (t, s) in sums.into_iter().enumerate() {
-            out.store8(o0, r + t, s);
+    // SAFETY: The caller's contract (# Safety) covers both calls: the CPU features, and `out`
+    // writable at rows `o0..o0 + 8`.
+    unsafe {
+        while r + T <= q8s.len() {
+            let sums = q6k_gemm_tile::<T>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
+            for (t, s) in sums.into_iter().enumerate() {
+                out.store8(o0, r + t, s);
+            }
+            r += T;
         }
-        r += T;
     }
     r
 }
@@ -922,9 +978,12 @@ pub unsafe fn q6k_gemm_group_out(
     o0: usize,
     tile: PackedTile,
 ) {
-    let r = with_width!(tile.tokens(), q6k_gemm_tiles(pg, nb, q8s, out, o0, 0));
-    if r < q8s.len() {
-        with_width!(q8s.len() - r, q6k_gemm_tiles(pg, nb, q8s, out, o0, r));
+    // SAFETY: `q6k_gemm_tiles` has this fn's features and contract (# Safety).
+    unsafe {
+        let r = with_width!(tile.tokens(), q6k_gemm_tiles(pg, nb, q8s, out, o0, 0));
+        if r < q8s.len() {
+            with_width!(q8s.len() - r, q6k_gemm_tiles(pg, nb, q8s, out, o0, r));
+        }
     }
 }
 

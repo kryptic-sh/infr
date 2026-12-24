@@ -2,10 +2,10 @@
 
 **Status:** in progress (2026-12-25): S1 (`088a1540`), S2 subgroup pinning
 (`30fb72b0`), S3 (`bc5e27a2`), S4 `silu_mul`/`attn_combine` (`4d9416aa`,
-`c227d836`), S5 (`111d976c`), S6 Part 1 `rope` (`91d6edcf`), and S7 Part B
-`q2_0` / `q6_k` MMQ wide loads (plus `q4_k` dead-include cleanup, `43f925ee`)
-done; next: S7 Part C (`q4_0`/`q4_1`/`q5_1`/`q5_k` MMQ wide loads), S6 Part 2
-(`attn_kv`), S2 `wave64.glsl` sweep.
+`c227d836`), S5 (`111d976c`), S6 Part 1 `rope` (`91d6edcf`), S7 Part B `q2_0` /
+`q6_k` MMQ wide loads (`43f925ee`), and S7 Part C `q4_0` / `q4_1` / `q5_1` /
+`q5_k` MMQ wide loads done; next: S7 remaining (`wb_k4` builds, `NVFP4`
+`dqblk`), S6 Part 2 (`attn_kv`), S2 `wave64.glsl` sweep.
 
 ## Goal
 
@@ -24,15 +24,15 @@ existing tolerance rows on every model it touches) and records shallow plus
 
 ### Weight formats
 
-| Format family                  | Open guideline gaps                                                                           | Slice  |
-| ------------------------------ | --------------------------------------------------------------------------------------------- | ------ |
-| `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) missing on `Q5_K` and remaining `Q4_K` builds (`FUSE_QUANT`, `_o2`) | S7     |
-| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Part B done)  | S7     |
-| `Q5_0`, `Q5_1`                 | Missing `mmq_wide`, `i8cm_kq` and `kq_fma` prefill tile coverage                              | S8     |
-| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                        | S7     |
-| `F16`                          | Narrow `float16_t[]` reads (`rope` done); missing `MR=16` band and wide prefill tile          | S6, S9 |
-| `PTQ1_0`, `Q1_0`, `TQ1_0`      | Float fallback instead of int8 `dp4a` + `MROW` tier                                           | S9     |
-| `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM         | S11    |
+| Format family                  | Open guideline gaps                                                                                        | Slice  |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------- | ------ |
+| `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) missing on `Q5_K` (`mmv_mrow`) and remaining `Q4_K` builds (`FUSE_QUANT`, `_o2`) | S7     |
+| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)               | S7     |
+| `Q5_0`, `Q5_1`                 | Missing `mmq_wide`, `i8cm_kq` and `kq_fma` prefill tile coverage                                           | S8     |
+| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                     | S7     |
+| `F16`                          | Narrow `float16_t[]` reads (`rope` done); missing `MR=16` band and wide prefill tile                       | S6, S9 |
+| `PTQ1_0`, `Q1_0`, `TQ1_0`      | Float fallback instead of int8 `dp4a` + `MROW` tier                                                        | S9     |
+| `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM                      | S11    |
 
 ### Attention and KV formats
 
@@ -117,15 +117,15 @@ and `native_gemv_f16_anyk*.comp`.
   (`attn_kv.comp`, `store_f16.comp`, `native_gemv_f16_anyk*.comp`) remains.
 - **Advances:** [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
 
-### S7 — Packed metadata, `rw4`/SWAR loads, and `NVFP4` run-decode (Part B `q2_0`/`q6_k` done: `43f925ee`)
+### S7 — Packed metadata, `rw4`/SWAR loads, and `NVFP4` run-decode (Parts B & C done)
 
 Add `wb_k4` packed metadata headers to `Q5_K` and the remaining `Q4_K` builds,
 adopt funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*`, and
 resolve `NVFP4` `dqblk` run-decode.
 
-- **Part B done (`43f925ee`):** `q2_0` / `q6_k` MMQ wide loads (plus `q4_k`
-  dead-include cleanup) landed; Part C (`q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ
-  wide loads), remaining `wb_k4` builds, and `NVFP4` `dqblk` remain.
+- **Parts B & C done (`43f925ee`, Part C):** `q2_0` / `q6_k` (plus `q4_k`
+  dead-include cleanup) and `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads
+  landed; remaining `wb_k4` builds and `NVFP4` `dqblk` remain.
 - **Closes:**
   [`q4k-packed-metadata-left`](../backlog/q4k-packed-metadata-left.md).
 - **Advances:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),

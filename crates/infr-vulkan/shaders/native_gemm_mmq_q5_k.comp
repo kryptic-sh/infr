@@ -37,7 +37,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same BDA pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -56,7 +56,7 @@ layout(binding = 3) readonly buffer WB { uint nw[]; };          // stacked Q5_K 
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, wb_rb() chokepoint).
+// unused, rw4() chokepoint).
 layout(binding = 4) readonly buffer LUT { uint lut[]; };
 layout(binding = 5) readonly buffer CNT { uint counts[]; };
 layout(binding = 6) readonly buffer OFF { uint offsets[]; };
@@ -98,17 +98,15 @@ shared float Bmm[BN];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; rw4() reads four words through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-#define NW(i) arena_word(i)
+uvec4 rw4(uint wi) { return arena_word4(wi); }
 #else
-#define NW(i) nw[i]
+uvec4 rw4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
-#include "wb_rb.glsl"
-#include "wb_ru16.glsl"
 #include "wb_f16.glsl"
-#include "wb_k4.glsl"
+#include "wb_k4r.glsl"
 
 void main() {
 #ifdef STREAMED
@@ -167,32 +165,34 @@ void main() {
             As2[r * SP + p] = qlo[(wgRow + r) * kw + blk * WPB + p];
 #endif
         }
-        // per-col 6-bit scale/min for this block
+        // per-col 6-bit scale/min for this block (16-byte aligned header: d/dmin + 12 scale bytes)
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / 256u) * 176u;
             uint sub = (gelem / 32u) & 7u;
-            uvec2 km = wb_k4(sub, bd + 4u);
-            Bdl[cc] = wb_f16tof32(wb_ru16(bd)) * float(km.x);
-            Bmm[cc] = wb_f16tof32(wb_ru16(bd + 2u)) * float(km.y);
+            uvec4 hdr = rw4(bd >> 2u);
+            uvec2 km = wb_k4r(sub, hdr.yzw);
+            Bdl[cc] = wb_f16tof32(hdr.x) * float(km.x);
+            Bmm[cc] = wb_f16tof32(hdr.x >> 16u) * float(km.y);
         }
-        // stage weights: BN cols × WPB words, q4 nibble + qh high bit → packed int8 (0..31)
-        for (uint idx = li; idx < BN * WPB; idx += THREADS) {
-            uint cc = idx / WPB;
-            uint j = idx % WPB;
+        // stage weights: BN cols × WPB words, q4 nibble + qh high bit → packed int8 (0..31).
+        // Two threads per column (h = 0: words 0..3, h = 1: words 4..7) issue 128-bit rw4 loads.
+        for (uint idx = li; idx < BN * 2u; idx += THREADS) {
+            uint cc = idx >> 1u;
+            uint h = idx & 1u;
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / 256u) * 176u;
             uint sub = (gelem / 32u) & 7u;
             uint qbase = bd + 48u + (sub >> 1u) * 32u;
-            bool lo = (sub & 1u) == 0u;
-            uint qp = 0u;
-            for (uint b = 0u; b < 4u; b++) {
-                uint qbyte = wb_rb(qbase + j * 4u + b);
-                uint hbyte = wb_rb(bd + 16u + j * 4u + b);
-                uint val = (lo ? (qbyte & 0xFu) : (qbyte >> 4u)) | (((hbyte >> sub) & 1u) << 4u);
-                qp |= val << (b * 8u);
-            }
-            Bs[cc * SP + j] = qp;
+            uvec4 wl = rw4((qbase >> 2u) + h * 4u);
+            uvec4 wh = rw4(((bd + 16u) >> 2u) + h * 4u);
+            uint sh = (sub & 1u) * 4u;
+            uvec4 w = ((wl >> sh) & 0x0F0F0F0Fu) | (((wh >> sub) & 0x01010101u) << 4u);
+            uint bo = cc * SP + h * 4u;
+            Bs[bo]      = w.x;
+            Bs[bo + 1u] = w.y;
+            Bs[bo + 2u] = w.z;
+            Bs[bo + 3u] = w.w;
         }
         barrier();
 

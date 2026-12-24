@@ -37,7 +37,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same BDA pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -55,7 +55,7 @@ layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q4_0 
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, wb_rb() chokepoint).
+// unused, rw()/rw4() chokepoint).
 layout(binding = 3) readonly buffer LUT { uint lut[]; };
 layout(binding = 4) readonly buffer CNT { uint counts[]; };
 layout(binding = 5) readonly buffer OFF { uint offsets[]; };
@@ -79,15 +79,15 @@ shared float Bdl[BN];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
+// this expert's slot byte base; rw()/rw4() read words through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-#define NW(i) arena_word(i)
+uint rw(uint wi) { return arena_word(wi); }
+uvec4 rw4(uint wi) { return arena_word4(wi); }
 #else
-#define NW(i) nw[i]
+uint rw(uint wi) { return nw[wi]; }
+uvec4 rw4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
-#include "wb_rb.glsl"
-#include "wb_ru16.glsl"
 #include "wb_f16.glsl"
 
 void main() {
@@ -144,27 +144,40 @@ void main() {
             uint p = idx % WPB;
             As[r * SP + p] = qa[(wgRow + r) * kw + blk * WPB + p];
         }
-        // per-col scale for this block (Q4_0: one f16 scale per 32-element block, no sub-scale)
+        // stage per-col scale (one f16 d per 32-element block) and weights (WPB packed int8 words,
+        // centered by -8 into signed int8 via SWAR). Q4_0 is 18 bytes/block (2-byte aligned): read
+        // 5 words (rw4(wi) + rw(wi + 4u), max word wi + 4 == last_word under 4-byte tail padding)
+        // and funnel-shift on (bd & 2u) == 0u.
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / 32u) * 18u;
-            Bdl[cc] = wb_f16tof32(wb_ru16(bd));
-        }
-        // stage weights: BN cols × WPB words — unpack nibble, center by -8 into signed int8 (same
-        // convention as Q6_K's `q-32`/Q5_0's `q5-16` centering; no highbit field to OR in).
-        for (uint idx = li; idx < BN * WPB; idx += THREADS) {
-            uint cc = idx / WPB;
-            uint p = idx % WPB;
-            uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / 32u) * 18u;
-            uint packed = 0u;
-            [[unroll]] for (uint b = 0u; b < 4u; b++) {
-                uint j = p * 4u + b;
-                uint val = (j < 16u) ? (wb_rb(bd + 2u + j) & 0xFu)
-                    : (wb_rb(bd + 2u + j - 16u) >> 4u);
-                packed |= (uint(int(val) - 8) & 0xFFu) << (b * 8u);
+            uint wi = bd >> 2u;
+            uvec4 wa = rw4(wi);
+            uint w4 = rw(wi + 4u);
+            uint d, q0, q1, q2, q3;
+            if ((bd & 2u) == 0u) {
+                d = wa.x;
+                q0 = (wa.x >> 16u) | (wa.y << 16u);
+                q1 = (wa.y >> 16u) | (wa.z << 16u);
+                q2 = (wa.z >> 16u) | (wa.w << 16u);
+                q3 = (wa.w >> 16u) | (w4 << 16u);
+            } else {
+                d = wa.x >> 16u;
+                q0 = wa.y;
+                q1 = wa.z;
+                q2 = wa.w;
+                q3 = w4;
             }
-            Bs[cc * SP + p] = packed;
+            Bdl[cc] = wb_f16tof32(d);
+            uint bo = cc * SP;
+            Bs[bo]      = ((q0 & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[bo + 1u] = ((q1 & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[bo + 2u] = ((q2 & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[bo + 3u] = ((q3 & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[bo + 4u] = (((q0 >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[bo + 5u] = (((q1 >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[bo + 6u] = (((q2 >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[bo + 7u] = (((q3 >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
         }
         barrier();
 

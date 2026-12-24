@@ -146,8 +146,8 @@ pub fn cmd_serve(
     // Seam-backed serve — the ONE engine: the SAME ChatModel + multi-slot session `infr run` uses
     // (built through the SAME `build_chat_model` funnel), so serve gets per-request suffix-only
     // prefill and cross-conversation prefix seeding for free. INFR_DEV=cpu / INFR_DEV=metal select
-    // the reference backends; Vulkan is the default. qwen35 shares the SAME funnel as every other arch
-    // (issue #30). Metal also honours INFR_SPEC_DRAFT (draft-verify speculative decode) via
+    // the reference backends; Vulkan is the default. qwen35 shares the SAME funnel as every other
+    // arch (issue #30). Metal also honours INFR_SPEC_DRAFT (draft-verify speculative decode) via
     // `metal_chat_model` inside the funnel.
     let backend = match selected_backend(cfg)? {
         Backend::Vulkan(_) => "vulkan",
@@ -182,8 +182,8 @@ pub fn cmd_serve(
 
 /// Split a `MODEL[@VulkanN]` spec into (model_ref, Option<device_index>). The device suffix is the
 /// text after the LAST `@` when it is `VulkanN` (case-insensitive) or bare digits; anything else is
-/// treated as part of the model reference (so an `@` inside a path or HF ref is left alone). Returns
-/// an error for an `@`-suffix that looks device-shaped but isn't a valid index.
+/// treated as part of the model reference (so an `@` inside a path or HF ref is left alone).
+/// Returns an error for an `@`-suffix that looks device-shaped but isn't a valid index.
 fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     let Some(at) = spec.rfind('@') else {
         return Ok((spec, None));
@@ -240,9 +240,10 @@ pub fn cmd_multi(
         anyhow::bail!("no Vulkan physical devices found (see `infr devices`)");
     }
 
-    // Load each model on its assigned device. Sequential on purpose: two concurrent multi-GiB weight
-    // uploads to two devices would spike total memory; one at a time is the safe order (the iGPU
-    // shares system RAM). Each `ParallelSeam::new_on` prints its own device selection + warmup line.
+    // Load each model on its assigned device. Sequential on purpose: two concurrent multi-GiB
+    // weight uploads to two devices would spike total memory; one at a time is the safe order (the
+    // iGPU shares system RAM). Each `ParallelSeam::new_on` prints its own device selection + warmup
+    // line.
     let mut entries: Vec<(
         String,
         std::sync::Arc<dyn infr_server::ChatGenerator>,

@@ -824,7 +824,8 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
     //    to `live.ctx` instead of throwing a spurious `ContextOverflow`.
     let embd = std::sync::OnceLock::new();
     let mut state = None;
-    // Use a prompt of length `live.ctx - 3` so the trimmed reply is at most 2 tokens (fast on CPU!).
+    // Use a prompt of length `live.ctx - 3` so the trimmed reply is at most 2 tokens (fast on
+    // CPU!).
     let prompt: Vec<u32> = (0..(live.ctx - 3)).map(|i| (i % 16) as u32).collect();
     let pre_clamp_budget = crate::seam::model::reply_budget(500, want_ctx, prompt.len());
     assert!(

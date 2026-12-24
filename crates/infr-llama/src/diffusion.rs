@@ -2,9 +2,9 @@
 //! [`crate::seam::model::DiffusionGemmaSession`] on any backend through the small
 //! [`DiffusionSession`] trait). Ports `diffusion_generate_entropy_bound` + `run_turn`'s block loop
 //! from the oracle reference (llama.cpp PR #24423's `examples/diffusion/diffusion.cpp` and
-//! `diffusion-cli.cpp`) — see `docs/models/diffusion-gemma.md`'s "Decode loop" section. Line refs in
-//! comments below point at `diffusion.cpp`'s `diffusion_generate_entropy_bound` (the sampler) and
-//! `diffusion-cli.cpp`'s `run_turn` (the block/commit/trim loop), both read 2026-07-05.
+//! `diffusion-cli.cpp`) — see `docs/models/diffusion-gemma.md`'s "Decode loop" section. Line refs
+//! in comments below point at `diffusion.cpp`'s `diffusion_generate_entropy_bound` (the sampler)
+//! and `diffusion-cli.cpp`'s `run_turn` (the block/commit/trim loop), both read 2026-07-05.
 //!
 //! Not bit-for-bit RNG-identical to the reference's `std::mt19937` (a house xorshift64 stands in —
 //! see `Rng`): the design doc's validation ladder explicitly does NOT require token-identical
@@ -368,9 +368,9 @@ fn denoise_block(
         prev_temp_inv = temp_inv;
         if eb_trace {
             let n_accepted = accepted.iter().filter(|&&a| a).count();
-            // `debug!`, not `info!`, unlike the other flag-gated diagnostics in this sweep: this one
-            // fires once per DENOISE STEP, so at `info` it would bury the request log it shares a
-            // stream with. `eb_trace` is already opt-in, so reaching it needs the flag AND
+            // `debug!`, not `info!`, unlike the other flag-gated diagnostics in this sweep: this
+            // one fires once per DENOISE STEP, so at `info` it would bury the request log it shares
+            // a stream with. `eb_trace` is already opt-in, so reaching it needs the flag AND
             // `RUST_LOG=debug` — deliberate for a per-step trace.
             tracing::debug!(
                 "[eb_trace] block={block} step={} temp_inv={temp_inv:.6} mean_entropy={mean_entropy:.6} accepted={n_accepted}/{c} held={held} stable={stable} confident={confident}",
@@ -445,9 +445,9 @@ fn trim_canvas(canvas: &[u32], is_eog: impl Fn(u32) -> bool) -> usize {
 /// prefill the committed prefix, denoise a block, trim it, commit (causal re-prefill next
 /// iteration treats it as prompt), repeat until an end token/repetition loop, the block budget
 /// (`ceil(n_predict / canvas_len)`), or the session's KV cache runs out of room. The RNG reseeds
-/// to `seed` at the start of EVERY block (matching the reference: `diffusion_generate_entropy_bound`
-/// constructs a fresh `std::mt19937(params.seed)` on each call, and `run_turn` calls it once per
-/// block — `diffusion.cpp:467`).
+/// to `seed` at the start of EVERY block (matching the reference:
+/// `diffusion_generate_entropy_bound` constructs a fresh `std::mt19937(params.seed)` on each call,
+/// and `run_turn` calls it once per block — `diffusion.cpp:467`).
 ///
 /// `on_block`, if set, fires once per block with EXACTLY the tokens just appended to `response`
 /// (`&canvas[..cut]`, post-`trim_canvas` — i.e. only ever the committed text, never the

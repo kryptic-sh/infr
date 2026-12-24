@@ -306,10 +306,10 @@ fn run_one_shot(
     Ok((out, stats))
 }
 
-/// Greedy CPU generation for a decoder (Qwen3 / Llama / Gemma 3 / Gemma 4 dense+E2B / qwen3moe). The
-/// attention block is shared; the FFN is either a dense gated FFN or a routed-expert MoE bank; gemma4
-/// E2B adds per-layer input embeddings + KV-layer sharing. `prompt` is the full token prefix; returns
-/// the generated continuation. Stops at EOS or `max_new`.
+/// Greedy CPU generation for a decoder (Qwen3 / Llama / Gemma 3 / Gemma 4 dense+E2B / qwen3moe).
+/// The attention block is shared; the FFN is either a dense gated FFN or a routed-expert MoE bank;
+/// gemma4 E2B adds per-layer input embeddings + KV-layer sharing. `prompt` is the full token
+/// prefix; returns the generated continuation. Stops at EOS or `max_new`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[expect(
     clippy::too_many_arguments,
@@ -341,7 +341,8 @@ pub(crate) fn generate_dense_cpu(
 /// backend-vs-backend token comparison must be scored against the reference mode.
 ///
 /// Each call allocates its own KV cache, sized to the prompt and the reply [`run_one_shot`] allows,
-/// and starts it empty: the resident carries the backend and its weights between calls, never a conversation.
+/// and starts it empty: the resident carries the backend and its weights between calls, never a
+/// conversation.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[expect(
     clippy::too_many_arguments,
@@ -451,11 +452,11 @@ pub(crate) fn generate_dense_cpu_session(
 }
 
 /// GPU seam runner: the SAME dense forward as [`generate_dense_cpu`], but on the Vulkan backend
-/// through the agnostic [`Graph`] adapter (weights padded + uploaded to VRAM instead of mmap-mapped).
-/// This is the end-to-end GPU parity/perf path — running it and diffing the CPU oracle proves the
-/// adapter, and its decode tok/s (still recompiling the graph per token) is the baseline
-/// record-once replay must close. Prefill's batched attention is decode-only on the seam, so the
-/// caller may pass short prompts to force the per-token path.
+/// through the agnostic [`Graph`] adapter (weights padded + uploaded to VRAM instead of
+/// mmap-mapped). This is the end-to-end GPU parity/perf path — running it and diffing the CPU
+/// oracle proves the adapter, and its decode tok/s (still recompiling the graph per token) is the
+/// baseline record-once replay must close. Prefill's batched attention is decode-only on the seam,
+/// so the caller may pass short prompts to force the per-token path.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one input of the run, handed on to the runner"

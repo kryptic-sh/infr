@@ -433,8 +433,10 @@ pub fn cmd_compare(
             (Some(b), Some(m)) if b > 0.0 => Some(m / b),
             _ => None,
         };
-        print_compare_row(Cell::tg(N, 0).label(), infr_base, llama_base); // infr-vs-llama @ baseline
-        print_compare_row(format!("mtp{N}"), infr_mtp, llama_mtp); // infr-vs-llama @ MTP
+        // infr-vs-llama @ baseline
+        print_compare_row(Cell::tg(N, 0).label(), infr_base, llama_base);
+        // infr-vs-llama @ MTP
+        print_compare_row(format!("mtp{N}"), infr_mtp, llama_mtp);
         let fmt_x = |v: Option<f64>| v.map_or_else(|| "-".into(), |v| format!("{v:.2}x"));
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
         println!(

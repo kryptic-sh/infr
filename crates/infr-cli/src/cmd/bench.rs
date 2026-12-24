@@ -71,8 +71,9 @@ pub fn cmd_bench(
         .transpose()?
         .unwrap_or(WorkloadArg::LlamaBench);
     // ONE backend reader shared with `cmd_run`/`cmd_serve` ([`selected_backend`], METAL > CPU >
-    // Vulkan) — bench used to read CPU before METAL, disagreeing with run/serve. `-ngl 0` is bench's
-    // own extra "force the CPU reference backend" gate (llama-bench semantics), so it wins first.
+    // Vulkan) — bench used to read CPU before METAL, disagreeing with run/serve. `-ngl 0` is
+    // bench's own extra "force the CPU reference backend" gate (llama-bench semantics), so it wins
+    // first.
     let backend = if ngl == 0 {
         Backend::Cpu
     } else {
@@ -116,9 +117,9 @@ pub fn cmd_bench(
     // `bench_vulkan` / `cmd_bench_metal`) — `SeamModel::load` drives it through the unified runner
     // (`Config::from_gguf` + `MixerW::DeltaNet`), reusing the exact same pp/tg/depth methodology
     // every other arch gets (no more qwen35-only bench arm or depth-accounting artifacts).
-    // -ngl 0 (or `--dev cpu` → INFR_DEV=cpu): run on the CPU reference backend (no GPU), comparable to
-    // `llama-bench -ngl 0`. llama4 benches through the standard Vulkan arm below like every other
-    // model now (the paged expert cache) — only these force it onto this CPU arm.
+    // -ngl 0 (or `--dev cpu` → INFR_DEV=cpu): run on the CPU reference backend (no GPU), comparable
+    // to `llama-bench -ngl 0`. llama4 benches through the standard Vulkan arm below like every
+    // other model now (the paged expert cache) — only these force it onto this CPU arm.
     if matches!(backend, Backend::Cpu) {
         return cmd_bench_cpu(
             &gguf,
@@ -133,9 +134,9 @@ pub fn cmd_bench(
             cfg,
         );
     }
-    // Metal (set by `--dev metal` or `INFR_DEV=metal`): bench the dense forward on the Metal backend
-    // through the agnostic seam — same pp/tg/pg + depth methodology as the CPU arm, directly
-    // comparable to `llama-bench` on the Metal build.
+    // Metal (set by `--dev metal` or `INFR_DEV=metal`): bench the dense forward on the Metal
+    // backend through the agnostic seam — same pp/tg/pg + depth methodology as the CPU arm,
+    // directly comparable to `llama-bench` on the Metal build.
     if matches!(backend, Backend::Metal) {
         return cmd_bench_metal(
             &gguf,
@@ -237,10 +238,10 @@ fn bench_mtp_tg(
     let prompt = MTP_SENTENCE.repeat(want.div_ceil(10));
     let mut samples = Vec::with_capacity(reps.max(1));
     let mut timing = infr_llama::mtp::MtpTiming::default();
-    // Backend selection mirrors the rest of the CLI: a Metal pick (`--dev metal` / `INFR_DEV=metal`)
-    // routes the MTP driver onto the Apple-GPU trunk+head (issue #39 — measuring Metal's accept rate
-    // needs the Metal timed path, not Vulkan's), everything else stays on Vulkan. Timed fns share a
-    // signature.
+    // Backend selection mirrors the rest of the CLI: a Metal pick (`--dev metal` /
+    // `INFR_DEV=metal`) routes the MTP driver onto the Apple-GPU trunk+head (issue #39 — measuring
+    // Metal's accept rate needs the Metal timed path, not Vulkan's), everything else stays on
+    // Vulkan. Timed fns share a signature.
     let use_metal = matches!(selected_backend(cfg)?, Backend::Metal);
     for _ in 0..reps.max(1) {
         let (stats, t) = if use_metal {
@@ -442,7 +443,8 @@ fn cmd_bench_metal(
 }
 
 /// CPU-backend bench (`infr bench -ngl 0`): the GPU bench's pp/tg/pg metrics on the agnostic CPU
-/// reference path, using `SeamModel`'s token-level timing — directly comparable to `llama-bench -ngl 0`.
+/// reference path, using `SeamModel`'s token-level timing — directly comparable to `llama-bench
+/// -ngl 0`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the shape of one bench and how to report it"

@@ -30,8 +30,9 @@ impl ThinkRender {
     fn feed(&mut self, delta: &str) {
         use std::io::Write;
         if !self.tty {
-            // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-            // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+            // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and
+            // takes no lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and
+            // locks.
             print!("{delta}");
             let _ = std::io::stdout().flush();
             return;
@@ -46,8 +47,9 @@ impl ThinkRender {
             let in_think = &mut self.in_think;
             self.split.finish(&mut |d| Self::render(d, in_think));
             if *in_think {
-                // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-                // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+                // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and
+                // takes no lock (see `infr_plat::signal::install_handlers`); `tracing` allocates
+                // and locks.
                 print!("[0m");
                 self.in_think = false;
             }
@@ -63,13 +65,15 @@ impl ThinkRender {
         match d {
             infr_chat::Delta::Reasoning(t) => {
                 if !*in_think {
-                    // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-                    // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+                    // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw
+                    // and takes no lock (see `infr_plat::signal::install_handlers`); `tracing`
+                    // allocates and locks.
                     print!("[2;3m");
                     *in_think = true;
                 }
-                // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-                // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+                // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and
+                // takes no lock (see `infr_plat::signal::install_handlers`); `tracing` allocates
+                // and locks.
                 print!("{t}");
             }
             infr_chat::Delta::Content(t) => {
@@ -78,19 +82,22 @@ impl ThinkRender {
                     // whitespace around `</think>`, but channel-format models (diffusion-gemma,
                     // E2B) end reasoning at a bare `<channel|>` — without this the answer renders
                     // GLUED to the last thinking line ("…clearly.The capital of France is Paris.").
-                    // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-                    // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+                    // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw
+                    // and takes no lock (see `infr_plat::signal::install_handlers`); `tracing`
+                    // allocates and locks.
                     print!("[0m\n\n");
                     *in_think = false;
                     // The splitter strips markers, not whitespace: a think-model's own newline
                     // after `</think>` shouldn't stack a third blank line on top of ours.
-                    // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-                    // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+                    // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw
+                    // and takes no lock (see `infr_plat::signal::install_handlers`); `tracing`
+                    // allocates and locks.
                     print!("{}", t.trim_start_matches('\n'));
                     return;
                 }
-                // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-                // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+                // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and
+                // takes no lock (see `infr_plat::signal::install_handlers`); `tracing` allocates
+                // and locks.
                 print!("{t}");
             }
             infr_chat::Delta::ToolCall { .. } => {}
@@ -199,9 +206,9 @@ pub fn cmd_run(
     // shared with `cmd_serve` (DG→Metal→CPU→Vulkan by the env-selected backend) — then wrap it in
     // the ONE shared `Chat` (infr_llama::model) that owns history + `<think>`-stripping and drives
     // the single REPL below. Every backend does history-based multi-turn; qwen35 (Qwen3.5) rides
-    // the SAME standard `ChatModel` structs (issue #30). Model-aware chat sampling first (arch-family
-    // table, generation_config sibling, then the GGUF's `general.sampling.*` keys; a user
-    // `--temp`/`--top-k`/`--top-p` already in the env wins).
+    // the SAME standard `ChatModel` structs (issue #30). Model-aware chat sampling first
+    // (arch-family table, generation_config sibling, then the GGUF's `general.sampling.*` keys; a
+    // user `--temp`/`--top-k`/`--top-p` already in the env wins).
     let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
     let mut model = build_chat_model(&gguf, tok.as_deref(), is_dg, &cfg)?;
     // Compile the lazily-built pipelines NOW (like `serve` does before its first request) so the
@@ -231,11 +238,13 @@ pub fn cmd_run(
     }
     loop {
         match chat.repl_status() {
-            // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-            // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+            // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and
+            // takes no lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and
+            // locks.
             Some(s) => print!("\n[{s}] > "),
-            // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-            // lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and locks.
+            // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and
+            // takes no lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and
+            // locks.
             None => print!("\n> "),
         }
         std::io::stdout().flush().ok();
@@ -261,8 +270,8 @@ pub fn cmd_run(
             // A shutdown-aborted turn reports the abort as an error; don't print it as a failure,
             // just leave the REPL (main then exits 130/143).
             if !infr_core::shutdown::shutdown_requested() {
-                // print-ok: the REPL's reply to a failed turn, not a diagnostic about the process — kept
-                // unprefixed so it reads like a shell reporting a failed command.
+                // print-ok: the REPL's reply to a failed turn, not a diagnostic about the process —
+                // kept unprefixed so it reads like a shell reporting a failed command.
                 eprintln!("{}", failed_turn_line(&e));
             }
         }
@@ -330,11 +339,11 @@ fn read_line_interruptible(line: &mut String) -> anyhow::Result<usize> {
     Ok(buf.len())
 }
 
-/// Run one chat turn through the shared [`infr_llama::chat::Chat`]: stream pieces via the `<think>` renderer, then
-/// print the prefill/decode stats line. `visual: Some` (diffusion-gemma, `INFR_DIFFUSION_VISUAL`
-/// set, stdout a tty) drives the turn through `turn_with_step_hook` instead, so the live canvas
-/// view redraws in a reserved terminal region while a block denoises; `None` is the exact
-/// pre-existing `chat.turn` call, byte-for-byte.
+/// Run one chat turn through the shared [`infr_llama::chat::Chat`]: stream pieces via the `<think>`
+/// renderer, then print the prefill/decode stats line. `visual: Some` (diffusion-gemma,
+/// `INFR_DIFFUSION_VISUAL` set, stdout a tty) drives the turn through `turn_with_step_hook`
+/// instead, so the live canvas view redraws in a reserved terminal region while a block denoises;
+/// `None` is the exact pre-existing `chat.turn` call, byte-for-byte.
 ///
 /// `on_piece` now fires once PER FINISHED BLOCK (`DiffusionGemmaChat::generate_impl` streams each
 /// block's committed text through the shared detok as soon as `diffusion_generate`'s `on_block`

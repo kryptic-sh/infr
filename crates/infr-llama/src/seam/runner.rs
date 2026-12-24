@@ -820,8 +820,8 @@ fn replay_mirror_bypassed() -> bool {
 /// Seed one per-token decode step's sampling uniform `u` into the host mirror of the `Op::Sample`
 /// uniform ring, for the step at `pos`. It goes to both slots a sampler may read: `pos & 63`, which
 /// a recorded replay indexes by the live position, and slot 0, which a static walk reads. Which of
-/// the two runs is the backend's own decision, not this loop's `dyn_replay`: on Metal the plan built
-/// for replay is either replayed from its tape or walked statically with live positions
+/// the two runs is the backend's own decision, not this loop's `dyn_replay`: on Metal the plan
+/// built for replay is either replayed from its tape or walked statically with live positions
 /// (`Backend::decode_replay_ready` accepts both), and a plan built per token is recorded on its own
 /// execute when its shape allows, a run that samples through the dynamic-position kernel.
 fn seed_step_uniform(ring: &mut [f32; 64], pos: usize, u: f32) {

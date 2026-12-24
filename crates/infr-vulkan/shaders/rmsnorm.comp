@@ -23,6 +23,13 @@
 // it to rows==1 && dim>=2048 && dim%4==0 — prefill (rows>1, already fills the GPU with row-
 // workgroups) and the per-head V/Q/K norms (rows=n_head, small dim) keep the 256-thread build.
 // Mutually exclusive with GATE/ADD/F16IO.
+//
+// -DQ8 build (`rmsnorm_q8`, and `-DWIDE -DQ8` for `rmsnorm_wide_q8`): fuses `quant_q8` into
+// pass 2 so decode RMSNorm writes `y` AND `(qa, dact, sact)` in one dispatch. Host gates
+// `dim % 32 == 0`; each wave32 subgroup owns one contiguous 32-element block per iteration
+// (`blk = i >> 5u`) and runs the exact `quant_q8` rounding (`exact_div`, `roundEven`,
+// `subgroupMax`, `subgroupAdd`), giving bit-identical `y`, `qa`, `dact` and `sact`.
+// Mutually exclusive with GATE/ADD/F16IO/NO_WEIGHT.
 // Requires requiredSubgroupSize=32 (wave32 → 8 subgroups, or 32 under WIDE).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -30,7 +37,18 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #endif
+#ifdef Q8
+#if defined(GATE) || defined(ADD) || defined(F16IO) || defined(NO_WEIGHT)
+#error "Q8 is mutually exclusive with GATE, ADD, F16IO and NO_WEIGHT"
+#endif
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#endif
 #include "wave64.glsl"
+#ifdef Q8
+#include "exact_div.glsl"
+#endif
 
 #ifdef WIDE
 #define NTHREAD 1024u
@@ -45,10 +63,19 @@ layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC { uint rows; uint dim; float eps; } pc;
 #ifdef WIDE
 // Same three bindings as the base build, viewed as vec4 (host guarantees dim%4==0 and the row
-// base r*dim is therefore 16 B-aligned).
+// base r*dim is therefore 16 B-aligned). Under -DQ8, pass 1 keeps vec4 loads on x4 while pass 2
+// runs scalar so each wave32 subgroup owns a contiguous 32-element Q8 block.
 layout(binding = 0) readonly buffer XB { vec4 x4[]; };
+#ifdef Q8
+layout(binding = 1) readonly buffer WB { float w[]; };
+layout(binding = 2) buffer YB { float y[]; };
+layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+#else
 layout(binding = 1) readonly buffer WB { vec4 w4[]; };
 layout(binding = 2) buffer YB { vec4 y4[]; };
+#endif
 #else
 #ifdef F16IO
 layout(binding = 0) readonly buffer XB { float16_t x[]; };
@@ -67,6 +94,11 @@ layout(binding = 3) buffer YB { float y[]; };
 layout(binding = 2) buffer DB { float dst[]; };
 #elif defined(F16IO)
 layout(binding = 2) buffer YB { float16_t y[]; };
+#elif defined(Q8)
+layout(binding = 2) buffer YB { float y[]; };
+layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
 #elif !defined(NO_WEIGHT)
 layout(binding = 2) buffer YB { float y[]; };
 #endif
@@ -112,7 +144,35 @@ void main() {
     for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
     float scale = inversesqrt(tot / float(pc.dim) + pc.eps);
 
+#ifdef Q8
+    // Pass 2: normalize and quantize to Q8 in one pass. Each wave32 subgroup owns one contiguous
+    // 32-element block per iteration (host gates dim % 32 == 0, so the loop condition is uniform
+    // across every 32-lane subgroup).
 #ifdef WIDE
+    uint base = r * pc.dim;
+#endif
+    uint nblk = pc.dim >> 5u;
+    for (uint i = t; i < pc.dim; i += NTHREAD) {
+#ifdef WIDE
+        float xv = x4[base4 + (i >> 2u)][i & 3u];
+#else
+        float xv = x[base + i];
+#endif
+        float v = xv * scale * w[i];
+        y[base + i] = v;
+        float amax = subgroupMax(abs(v));
+        float d = exact_div(amax, 127.0);
+        float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
+        int q = clamp(int(roundEven(v * inv)), -127, 127);
+        qa[base + i] = int8_t(q);
+        float s = subgroupAdd(d * float(q));
+        if (gl_SubgroupInvocationID == 0u) {
+            uint blk = i >> 5u;
+            dact[r * nblk + blk] = float16_t(d);
+            sact[r * nblk + blk] = float16_t(s);
+        }
+    }
+#elif defined(WIDE)
     // Pass 2: re-read x from L2 (it was just streamed in — cheaper than spilling it to LDS or
     // holding a variable-length register array) and store the normalized row.
     for (uint i = t; i < n4; i += NTHREAD) {

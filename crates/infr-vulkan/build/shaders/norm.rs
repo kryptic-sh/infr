@@ -7,6 +7,10 @@ pub(super) const NORM: &[Entry] = &[
     // Decode twin of `rmsnorm`: 1024 threads + vec4 loads in the single rows==1 workgroup, to
     // buy back the memory-level parallelism the 256-thread build lacks (see rmsnorm.comp).
     ("rmsnorm", "rmsnorm_wide", &["-DWIDE"]),
+    // Fused decode RMSNorm + Q8 activation quantize: writes `y` and `(qa, dact, sact)` in one
+    // dispatch when the following decode `Linear` consumes `Q8_TAGS_DECODE`.
+    ("rmsnorm", "rmsnorm_q8", &["-DQ8"]),
+    ("rmsnorm", "rmsnorm_wide_q8", &["-DWIDE", "-DQ8"]),
     // Fused per-head RMSNorm + SiLU gate multiply (qwen35 DeltaNet z-gate, Op::GatedRmsNorm) —
     // same reduction as `rmsnorm`, one extra buffer + the gate multiply on store.
     ("rmsnorm", "rmsnorm_gate", &["-DGATE"]),

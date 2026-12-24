@@ -499,6 +499,61 @@ fn mrow_route(
     Ok(false)
 }
 
+/// Whether a non-fused `Op::Linear` at decode (`m == 1`) with weight dtype `dt` consumes the
+/// `Q8_TAGS_DECODE` (`"mmv"`) int8 activation memo (`mmv_memo`). Shared with `lower::norm_rope`
+/// so `rmsnorm_q8` fuses only when the immediately-following `Linear` will reuse the quantized
+/// activations instead of running a float/F16/EXL3/fused-quant path.
+pub(in crate::adapter) fn decode_linear_uses_q8_memo(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    dt: infr_core::DType,
+    in_f: usize,
+    out_f: usize,
+    w_off: usize,
+) -> bool {
+    if dt == infr_core::DType::Exl3
+        || matches!(dt, infr_core::DType::F16 | infr_core::DType::F32)
+        || !native_dense_supported(dt)
+    {
+        return false;
+    }
+    if let Some((mode, act)) = kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, w_off) {
+        return mode == KqFma::Decode && act == crate::kernels::KqWarpAct::ExpInt8;
+    }
+    if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, w_off).is_some() {
+        return false;
+    }
+    if matches!(
+        q2_warp_gemv(be_, graph, dt, 1, in_f, out_f, w_off),
+        Some(Q2Warp::Decode(_))
+    ) {
+        return true;
+    }
+    let mw = !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
+        && !moe_decode_float(be_, graph)
+        && mmv_mw_choice(
+            be_.caps(),
+            &be_.cfg().kernels.vulkan,
+            be_.tuning(),
+            dt,
+            in_f,
+            out_f,
+            false,
+        );
+    if !mw {
+        return false;
+    }
+    !(be_.tuning().mmv_mw_fuse_quant
+        && crate::recorder::mmv_mrow_fuseq_variant(
+            &be_.cfg().kernels.vulkan,
+            dt,
+            in_f,
+            false,
+            crate::recorder::MmvO4::of(be_.tuning()),
+        )
+        .is_some())
+}
+
 /// The GEMV of a `Linear` no other route took: the int8 decode tiers of one row, else the
 /// dequantising GEMV.
 fn per_row_gemv(

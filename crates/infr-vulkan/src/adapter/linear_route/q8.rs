@@ -22,6 +22,23 @@ pub(in crate::adapter) struct Q8Act {
     pub(in crate::adapter) sact: (&'static str, usize),
 }
 
+/// Get-or-alloc the three `quant_q8` output buffers `(qa, dact, sact)` for `m` rows of `in_f`
+/// in `pool`, without recording a dispatch.
+pub(in crate::adapter) fn alloc_q8_pooled(
+    pool: &mut ScratchPool,
+    be_: &VulkanBackend,
+    m: usize,
+    in_f: usize,
+    tags: (&'static str, &'static str, &'static str),
+) -> Result<Q8Act> {
+    let nblk = in_f / 32;
+    Ok(Q8Act {
+        qa: pooled(pool, be_, tags.0, m * in_f)?,
+        dact: pooled(pool, be_, tags.1, m * nblk * 2)?,
+        sact: pooled(pool, be_, tags.2, m * nblk * 2)?,
+    })
+}
+
 /// Get-or-alloc the three `quant_q8` outputs for `m` rows of `in_f` and, unless `reuse` says the
 /// same `x` was already quantized into them, record the quantize.
 #[expect(
@@ -38,12 +55,7 @@ pub(in crate::adapter) fn quant_q8_pooled(
     tags: (&'static str, &'static str, &'static str),
     reuse: bool,
 ) -> Result<Q8Act> {
-    let nblk = in_f / 32;
-    let act = Q8Act {
-        qa: pooled(pool, be_, tags.0, m * in_f)?,
-        dact: pooled(pool, be_, tags.1, m * nblk * 2)?,
-        sact: pooled(pool, be_, tags.2, m * nblk * 2)?,
-    };
+    let act = alloc_q8_pooled(pool, be_, m, in_f, tags)?;
     if !reuse {
         rec.quant_q8(
             xb,

@@ -787,9 +787,11 @@ pub(crate) struct Tuning {
     pub gemm_mmq_wide_min_m: usize,
     /// `deltanet.prefill_mode`: the DeltaNet kernels a batched forward takes.
     pub deltanet_prefill: DeltaNetPrefill,
-    /// `rmsnorm.*`: the 1024-wide decode RMSNorm build.
+    /// `rmsnorm.*`: the 1024-wide decode RMSNorm build and fused Q8 activation quantization.
     pub rmsnorm_wide: bool,
     pub rmsnorm_wide_min_dim: usize,
+    pub rmsnorm_fuse_q8: bool,
+    pub rmsnorm_fuse_q8_max_dim: usize,
     /// `quant_q8.experts_hi`: the routed experts' batched GEMMs on the outlier quantizer
     /// (`quant_q8.comp`'s `-DHI` build) where their weight format has a build that reads it.
     pub quant_q8_experts_hi: bool,

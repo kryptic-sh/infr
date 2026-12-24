@@ -341,7 +341,7 @@ mod tests {
     fn score_is_the_definition_bit_for_bit() {
         let pool = SpinPool::new(&CpuCfg::default());
         let scale = 0.3f32;
-        let gen = |n: usize, s: u64| -> Vec<f32> {
+        let noise = |n: usize, s: u64| -> Vec<f32> {
             (0..n as u64)
                 .map(|i| (mix(s << 32 | i) >> 40) as f32 / (1u64 << 23) as f32 - 1.0)
                 .collect()
@@ -361,9 +361,9 @@ mod tests {
                 "rows {rows}, keys {n_keys}: the case does not split as it says"
             );
             let his: Vec<usize> = (0..rows).map(|t| n_keys - 2 * (rows - 1 - t)).collect();
-            let q = gen(rows * nh * hd, 1);
-            let ws = gen(rows * nh, 2);
-            let k16: Vec<half::f16> = gen(n_keys * hd, 3)
+            let q = noise(rows * nh * hd, 1);
+            let ws = noise(rows * nh, 2);
+            let k16: Vec<half::f16> = noise(n_keys * hd, 3)
                 .into_iter()
                 .map(half::f16::from_f32)
                 .collect();

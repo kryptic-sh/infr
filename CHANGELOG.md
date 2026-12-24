@@ -510,6 +510,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A Vulkan 1.0 device is refused, or listed, without a 1.1 query.** The
+  feature and property queries that need 1.1 ran before the version was checked.
 - **A rope frequency table of the wrong length is refused.** gemma4's
   `rope_freqs.weight` must hold half the attention head dimension, the length
   LFM3's is now held to as well; the other architectures' holds half

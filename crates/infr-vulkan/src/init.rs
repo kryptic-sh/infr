@@ -163,6 +163,11 @@ impl VulkanBackend {
         };
 
         let (physical_device, dev_props) = select_physical_device(instance, explicit_index, &cfg)?;
+        // The probes below are Vulkan 1.1 calls, so an older device is refused before them.
+        if dev_props.api_version < vk::API_VERSION_1_1 {
+            let name = device_name(&dev_props);
+            return Err(be(device_address_refusal(&name, dev_props.api_version)));
+        }
 
         // ── probe device extensions ────────────────────────────────────────────
         // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never

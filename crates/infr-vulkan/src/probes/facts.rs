@@ -324,29 +324,35 @@ pub fn probe_device_facts(
     base: &vk::PhysicalDeviceProperties,
     has_ext: &dyn Fn(&CStr) -> bool,
 ) -> crate::caps::DeviceProbe {
+    // `properties2`, which every chained struct needs, is core 1.1: a listed device below that is
+    // asked nothing more.
+    let has_props2 = base.api_version >= vk::API_VERSION_1_1;
     // Core 1.2 (promoted from VK_KHR_driver_properties).
-    let want_driver = crate::caps::feature_exposed(
-        base.api_version,
-        vk::API_VERSION_1_2,
-        has_ext(c"VK_KHR_driver_properties"),
-    );
+    let want_driver = has_props2
+        && crate::caps::feature_exposed(
+            base.api_version,
+            vk::API_VERSION_1_2,
+            has_ext(c"VK_KHR_driver_properties"),
+        );
     // Core 1.3 (promoted from VK_EXT_subgroup_size_control / VK_KHR_shader_integer_dot_product).
-    let want_sgctl = crate::caps::feature_exposed(
-        base.api_version,
-        vk::API_VERSION_1_3,
-        has_ext(c"VK_EXT_subgroup_size_control"),
-    );
-    let want_intdot = crate::caps::integer_dot_exposed(
-        base.api_version,
-        has_ext(c"VK_KHR_shader_integer_dot_product"),
-    );
-    let want_amd_core = has_ext(c"VK_AMD_shader_core_properties");
-    let want_nv_sm = has_ext(c"VK_NV_shader_sm_builtins");
+    let want_sgctl = has_props2
+        && crate::caps::feature_exposed(
+            base.api_version,
+            vk::API_VERSION_1_3,
+            has_ext(c"VK_EXT_subgroup_size_control"),
+        );
+    let want_intdot = has_props2
+        && crate::caps::integer_dot_exposed(
+            base.api_version,
+            has_ext(c"VK_KHR_shader_integer_dot_product"),
+        );
+    let want_amd_core = has_props2 && has_ext(c"VK_AMD_shader_core_properties");
+    let want_nv_sm = has_props2 && has_ext(c"VK_NV_shader_sm_builtins");
 
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut sgctl = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
     let mut intdot = vk::PhysicalDeviceShaderIntegerDotProductProperties::default();
-    let want_amd_core2 = has_ext(c"VK_AMD_shader_core_properties2");
+    let want_amd_core2 = has_props2 && has_ext(c"VK_AMD_shader_core_properties2");
 
     let mut amd_core = vk::PhysicalDeviceShaderCorePropertiesAMD::default();
     let mut amd_core2 = vk::PhysicalDeviceShaderCoreProperties2AMD::default();
@@ -370,11 +376,12 @@ pub fn probe_device_facts(
     if want_nv_sm {
         props2 = props2.push_next(&mut nv_sm);
     }
-    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-    // destroyed. Every struct chained is one this device exposes (the guards above), and each is a
-    // local that outlives the call. The call is core 1.1, which nothing here checks for a device
-    // that is only listed.
-    unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
+    if has_props2 {
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed, and is a 1.1 device. Every struct chained is one it exposes (the guards
+        // above), and each is a local that outlives the call.
+        unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
+    }
 
     crate::caps::DeviceProbe {
         vendor_id: base.vendor_id,

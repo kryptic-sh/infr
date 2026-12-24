@@ -183,3 +183,21 @@ fn a_device_below_vulkan_1_1_is_refused_for_the_device_address_path() {
         "{boundary}"
     );
 }
+
+/// A listed Vulkan 1.0 device is not asked for `properties2`, a 1.1 call, and reports no fact that
+/// would come from it, whatever extensions it lists.
+#[test]
+fn a_listed_vulkan_1_0_device_is_not_queried_through_a_1_1_call() {
+    // SAFETY: every function pointer the loader asks for is null, so `ash` fills each with a
+    // function that fails the test on a call, and the null instance handle reaches only those.
+    let instance = unsafe { ash::Instance::load_with(|_| std::ptr::null(), vk::Instance::null()) };
+    let props = vk::PhysicalDeviceProperties {
+        api_version: vk::API_VERSION_1_0,
+        ..Default::default()
+    };
+    let probe = probe_device_facts(&instance, vk::PhysicalDevice::null(), &props, &|_| true);
+    assert!(!probe.driver_id_reported);
+    assert!(!probe.has_amd_shader_core && !probe.has_amd_shader_core2);
+    assert!(!probe.has_integer_dot && !probe.has_nv_sm_builtins);
+    assert_eq!((probe.subgroup_min, probe.subgroup_max), (0, 0));
+}

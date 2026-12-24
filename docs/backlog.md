@@ -14,8 +14,6 @@ correctness reviews (2026-08); the tag is a historical marker, not a link.
 
 ---
 
-## Open
-
 ### B-HANDOFF — where the work stands, for the next session or model (2026-12-21)
 
 Read this first when picking up the project. Replace it, don't append to it,
@@ -5657,22 +5655,6 @@ latency-bound dispatch. To find out, get per-op device times for the decode
 submits on both builds (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`;
 `INFR_SEAM_NO_REPLAY` is those builds' name).
 
-### B-ROPE-REFUSAL-TIMING — the RoPE context refusal fires at the first generate (2026-11-27)
-
-**Kind:** gap found in review, not fixed (low severity: it needs a context past
-`infr_core::math::ROPE_ANGLE_MAX` tokens).
-
-`refuse_rope_past_angle_limit` runs in `generate_dense_backend_bound`'s init,
-which every path reaches before anything rotates. But a persistent session
-(`vulkan_session*`, `metal_session`, `diffusion_gemma_cpu_session`) stores its
-`max_ctx` at open, and the KV cache and the check come on its first generate. If
-`serve`'s warmup does not generate on the real session's window, an
-`infr serve --ctx` past the limit starts and then fails every request. Not
-checked. The fix is to call the refusal from `SeamModel::session_ctx`, the one
-point every session entry resolves its context through, which needs the rope
-divisors there. Also: `MtpHeadSession::new_vulkan` / `new_cpu` allocate the
-draft head's cache before the check (still refused before any rotation).
-
 ### B-METAL-ROPE-BUILTINS — Metal's RoPE still takes the built-in `pow`, `sin` and `cos` (2026-11-27)
 
 **Kind:** accuracy defect, not fixed. **Blocked on:** a Mac to run it on.
@@ -9611,8 +9593,6 @@ adapter's predicates check the same conditions first, so no route is known to
 break one. To do: make them release checks like `Recorder::native_k_fits`, each
 with a test that goes red.
 
-## Whole-codebase correctness review 2026-08-30
-
 ### Decision — a deadline that fires during prefill returns HTTP 500
 
 Since the prefill fix, a `serve.request_timeout_secs` deadline that fires before
@@ -9628,32 +9608,6 @@ Options: keep the 500 (honest: nothing was produced), or map
 clients can retry it differently from a crash. Needs the user's call on the
 status code; the change itself is a few lines in `infr-server`'s two chat
 handlers.
-
-### Hardening
-
-- DSV4 compressor-plan constructors should reject zero ratio/state dimensions if
-  that bring-up path becomes reachable.
-- Keep the non-empty distribution contract explicit in sampling internals rather
-  than relying on current callers.
-
-### Coverage
-
-Reviewed the clean working tree across workspace entry points, public APIs,
-unchecked arithmetic/indexing, panic and error paths, cancellation, HTTP range
-handling, unsafe/FFI boundaries, and sampled CPU, Vulkan, Metal, GGUF, server,
-CLI, hub, chat, profiling, and llama paths.
-
-**Gaps:** most numerical kernels and shader math were not reviewed line by line;
-platform-only Metal and Windows behavior was not executed. No formatter, linter,
-build, or test command was run for this report.
-
-## Whole-codebase review 2026-11-08
-
-Three read-only review passes over `main` @ `f2f89cb` (correctness, performance,
-docs/backlog drift). Nothing below was measured. Each entry says what was traced
-in the code versus what is inferred. Baseline at the time:
-`cargo clippy --workspace --all-targets -- -D warnings` and
-`cargo test --workspace` both green on Linux.
 
 ### B82 — `infr serve`: what the 2026-11-12 fixes left open
 
@@ -9853,14 +9807,6 @@ From `docs/perf/cpu.md`'s worklist, whose quant-coverage slices all landed:
    `crates/infr-cpu/src/kernels/iq4xs.rs` stop at AVX-512BW / AVX2; the other
    int8 formats have VNNI. (VNNI cannot be exercised on any dev or CI box — B3.)
 
-## Plan and code review 2026-11-11
-
-Every plan doc (the whole-system plan doc, `deepseek.md`, `qwen38.md`,
-`synthetic-models.md`, `train.md`, `mtp.md`) was read against the tree and
-corrected in place where it had drifted; the entries below are what that pass
-and the accompanying code review left open. `disk-streaming-plan.md` was not
-re-read in this pass (it was condensed on 2026-11-10).
-
 ### B102 — a real DeepSeek V3.2 file runs without the lightning indexer (2026-11-11)
 
 **Tag:** deepseek · **Kind:** surprising, not a bug; plus the coverage it leaves
@@ -10003,14 +9949,6 @@ d0/4096/16384/32768 for tg64 and pp512.
   Bonsai model of the 2026-12-06 measurement (`perf/cpu.md`,
   "Ternary-Bonsai-1.7B Q2_0 against llama.cpp") is not re-measured either.
 
-## Remaining-area review 2026-11-11
-
-The areas the earlier 2026-11-11 pass listed as unreviewed, taken one at a time.
-Same method: one reviewer reading only (nothing built or run), each finding then
-re-read at its site before being recorded. What was confirmed by that re-read
-and what is still the reviewer's inference is stated per entry. Coverage is at
-the end of the section.
-
 ### B116 — what the Vulkan lowering fixes left untested (2026-11-12)
 
 The prefill over-read of the dequantised KV scratch, both MoE placeholder
@@ -10125,22 +10063,9 @@ and first compiled and run by the macOS CI jobs. Left:
 
 ### B129 — what the qwen35 state-reset and Q8 KV seed fixes left untested (2026-11-12)
 
-Both bugs are fixed: `generate_dense_backend` zeroes the DeltaNet state whenever
-`cached` is empty and keeps `cached` empty across a qwen35 prefill, and KV
-prefix seeding goes through `Backend::copy_kv_prefix`, which Vulkan overrides
-for its planar Q8_0 layout. What is left:
-
-- The `cached.clear()` after `cached.truncate(start)` is now a backstop, not the
-  guard: `written_end != cached.len()` already refuses the overrun state, so
-  `qwen35_aborted_prefill_matches_a_fresh_slot` goes red only with both removed.
-  The clear's one remaining effect is to skip the snapshot-resume arm after an
-  aborted call, which costs a re-prefill from zero.
-- The Vulkan Q8_0 seed is covered only by
-  `seeded_kv_prefix_decodes_like_its_source_vulkan`, which is `#[ignore]` and
-  returns early without a device, so CI never runs it (see B140). It was run red
-  and green on the iGPU.
-- The `copy_kv_prefix` overrides in `tp.rs`, `ep.rs` and `pipeline.rs` compile
-  and were read, but were never run: they need a multi-GPU session.
+- **Never run:** the `copy_kv_prefix` overrides in `tp.rs`, `ep.rs` and
+  `pipeline.rs` compile and were read, but running them needs a multi-GPU
+  session.
 
 ### B131 — qwen35 resume and the ring guard: what is left (2026-11-12)
 
@@ -11552,23 +11477,6 @@ shows the router picks the reference's experts.
 `docs/models/adding-an-architecture.md`'s step 3 says only the loose form for
 MoE; adding the token test to it is the change. Not done here because the recipe
 is shared text the next port should decide on.
-
-### B175 — llama.cpp's ERNIE 4.5 MoE loader and graph disagree on layer kinds for an interleave step above 1 (2026-11-14)
-
-**Tag:** moe · reference
-
-`llama_model_ernie4_5::load_arch_tensors` (`src/models/ernie4-5.cpp`) creates
-MoE tensors on every layer from `leading_dense_block_count` on, whatever
-`interleave_moe_layer_step` says, while the graph (`ernie4-5-moe.cpp`) runs a
-layer as MoE only when it is past the lead AND `(il + 1) % step == 0`. With a
-step above 1 a file cannot satisfy both: the loader wants expert tensors on the
-off-step layers, the graph then runs them dense with tensors it never created.
-infr follows the graph (`Config::is_moe_layer`, and `ernie4_5_moe_tensors`
-expects dense FFN tensors off the step and refuses MoE tensors there). Every
-ERNIE 4.5 MoE file seen has step 1 (the 21B-A3B Q4_K_M), where the two agree.
-Not checked: which layout Baidu's checkpoints or the converter would produce for
-a step above 1, or what the Hugging Face modelling code does. Revisit if such a
-file appears.
 
 ### B177 — the CPU f32 expert dot keeps hand-written Q4_K/Q5_K/Q6_K/Q8_0 decoders beside `factor_block` (2026-11-14)
 
@@ -13530,15 +13438,6 @@ size there. Either needs its own A/B on the 7600; prefill runs in ubatch-sized
 chunks, so a token-count threshold would see the chunk's `m`, not the prompt's.
 Not attempted.
 
-## Driver-gate and uncovered-area review 2026-12-07
-
-Two read-only passes on the laptop with the Intel Xe1 and the NVIDIA MX550, when
-that machine's actionable items had run out: first the code that behaves
-differently on Intel or NVIDIA Vulkan drivers, then the first area the earlier
-reviews did not cover. Nothing was built or run. Each finding was re-read at its
-site before being recorded; what was confirmed by that re-read and what is still
-inference is stated per entry. Coverage is at the end of the section.
-
 ### B-WDDM-CAP-NVIDIA-INTEL — the Windows VRAM budget is unmeasured on NVIDIA and Intel (2026-12-08)
 
 `memory.wddm_budget_pct` (`crates/infr-vulkan/src/tuning/families/memory.rs`)
@@ -13636,17 +13535,6 @@ the owner's call.
 - **Not started here:** the server's request handling (reviewed in the next
   section) and the tolerance reference cache.
 
-## Server request-handling review 2026-12-07
-
-A read-only pass over `infr serve`'s request handling (`crates/infr-server`, and
-the CLI's `serve` wiring), which changed heavily after the 2026-11-11 reviews.
-Same method as the section above: nothing built or run, each finding re-read at
-its site, verified and inferred parts stated per entry. Priorities were
-request-size and token limits, cancellation and client disconnects, streaming
-error paths, slot reuse, and tool-call and grammar failures.
-
-Recorded in `docs/server.md`, "Cancellation, errors and slot reuse".
-
 ### B-SERVE-HANGUP-ACCOUNTING — client hang-ups have no distinct outcome in logs or metrics (2026-12-09)
 
 A client disconnect is not recorded as its own outcome in `infr-server`:
@@ -13711,14 +13599,6 @@ non-streaming drop paths should log and account for them.
   not traced.
 - **Not started here:** the tolerance harness's reference cache (reviewed in the
   next section).
-
-## Reference-cache review 2026-12-07
-
-A read-only pass over the GPU tolerance harness's CPU-reference cache
-(`INFR_TOL_REFCACHE`): its key, what `verify` recomputes, and whether a stale
-entry can pass a gate. Same method as the sections above. The reads of
-`infr-vulkan`, which the fingerprint does not hash, that remain are in
-B-TOL-REFCACHE-VULKAN-RESIDUE.
 
 ### Coverage of the reference-cache review
 
@@ -13993,12 +13873,6 @@ self-conditioning.
 cleared when a pair is made or a step without self-conditioning starts, and set
 at the flip. A self-conditioned step that finds it clear seeds from full-length
 logits or returns an error.
-
-### B-META-WRONG-TYPE-LEFTOVERS — diffusion-gemma `diffusion.eb_*` metadata types (2026-12-09)
-
-- **Real `diffusion-gemma` `diffusion.eb_*` types:** verify on a real GGUF
-  whether `diffusion.eb_*` keys are numeric or strings (if strings, parse them
-  explicitly).
 
 ## Sampling review 2026-12-07
 

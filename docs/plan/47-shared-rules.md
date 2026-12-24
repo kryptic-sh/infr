@@ -10,12 +10,10 @@ repository's `AGENTS.md`.
 
 ## Steps
 
-- **S3 Lints.** `infr-llama` and `infr-vulkan` still have an empty `[lints]`;
-  each takes `lints.workspace = true` in the commit that makes it clean.
-- **S4 Silenced warnings.** Each `#[allow]` left goes, or becomes an `#[expect]`
-  with a reason on the smallest item. The crate-wide `dead_code` of
-  `infr-vulkan` goes with the dead code it hides, except a kernel the "What to
-  work on" rules in `AGENTS.md` keep.
+- **S3 Lints.** `infr-llama` still has an empty `[lints]`; it takes
+  `lints.workspace = true` in the commit that makes it clean.
+- **S4 Silenced warnings.** Each `#[allow]` left in `infr-llama` goes, or
+  becomes an `#[expect]` with a reason on the smallest item.
 - **S5 Errors.** `infr-gguf` returns typed errors; `infr-llama` is still on
   `anyhow`. An `unwrap`, `expect` or panicking index on anything from input, a
   file, the network or the OS becomes an error; one that guards an invariant is

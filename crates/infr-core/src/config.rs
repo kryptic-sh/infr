@@ -11,7 +11,7 @@
 //! # Ok::<(), infr_core::config::ConfigError>(())
 //! ```
 //!
-//! [`manifest`](crate::config::manifest) lists every `INFR_*` variable that is a setting in
+//! [`manifest`] lists every `INFR_*` variable that is a setting in
 //! `KEYS`, and in `NOT_MIGRATED` the ones that are not: build-time constants, test and probe
 //! knobs and fixtures, and a CLI flag's `env =` fallback. Tests fail on an `INFR_*` name in the
 //! tree that the manifest does not account for, and on a direct read of one outside the config
@@ -19,8 +19,8 @@
 //!
 //! Module map:
 //! - `partial` — the `cfg_struct!` macro that generates both halves, plus the value grammar.
-//! - [`env`](crate::config::env) — the `INFR_*` layer, parsed through an INJECTED reader.
-//! - [`file`](crate::config::file) — TOML → `PartialConfig`, plus the path lookup.
+//! - [`env`](mod@env) — the `INFR_*` layer, parsed through an INJECTED reader.
+//! - [`file`](mod@file) — TOML → `PartialConfig`, plus the path lookup.
 //! - `cli` — `ConfigOverrides` (clap flags + `--set`) → `PartialConfig`.
 //! - `manifest` — the checked-in key table: env name → config path → grammar.
 //! - `load` — the layers folded into a `Config` (`ConfigLayer`, `Config::load*`).

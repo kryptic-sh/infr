@@ -107,7 +107,7 @@ impl Side {
     /// The mean of every rep of every round that ran.
     fn avg(&self) -> Option<f64> {
         let (sum, n) = self.reps().fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
-        (n > 0).then(|| sum / n as f64)
+        (n > 0).then_some(sum / n as f64)
     }
 
     /// What the t/s column shows.

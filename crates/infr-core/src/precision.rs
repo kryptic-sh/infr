@@ -3,11 +3,9 @@
 //! op of a run (`docs/testing/gpu-tolerance.md`, "The precision report").
 //!
 //! A backend tags a dispatch where it chooses the kernel, never from the kernel's name after the
-//! fact, with its [`Precision`](crate::precision::Precision) or its
-//! [`Rounds`](crate::precision::Rounds), the op's index and its [`Part`](crate::precision::Part), and
-//! keeps one [`DispatchTag`](crate::precision::DispatchTag) per distinct kind it saw, beside the
-//! dispatches it found [`Inconsistent`](crate::precision::Inconsistent) with what wrote their
-//! inputs. [`PrecisionReport::from_tags`](crate::precision::PrecisionReport::from_tags) folds those into
+//! fact, with its [`Precision`] or its [`Rounds`], the op's index and its [`Part`], and keeps one
+//! [`DispatchTag`] per distinct kind it saw, beside the dispatches it found [`Inconsistent`] with
+//! what wrote their inputs. [`PrecisionReport::from_tags`](crate::precision::PrecisionReport::from_tags) folds those into
 //! each phase's set of data types, the phase's effective class (the coarsest arithmetic it ran),
 //! whether its Linears mixed data types, each op's precisions
 //! ([`PhaseMath::ops`](crate::precision::PhaseMath::ops)), what each forward ran of an op whose

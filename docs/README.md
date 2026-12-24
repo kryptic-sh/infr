@@ -119,6 +119,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   crate allowed to touch the operating system directly.
 - [internals/model-formats.md](internals/model-formats.md): how safetensors and
   EXL3 model directories are read and run.
+- [internals/shader-guidelines.md](internals/shader-guidelines.md): the eight
+  Vulkan shader rules for performance, portability, occupancy and determinism.
 - [internals/vulkan-memory.md](internals/vulkan-memory.md): who allocates Vulkan
   memory, and what was decided about it.
 

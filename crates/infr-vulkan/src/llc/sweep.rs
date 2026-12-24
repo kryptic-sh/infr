@@ -299,7 +299,7 @@ impl VulkanBackend {
             sh.instance
                 .get_physical_device_memory_properties(sh.physical_device)
         };
-        let heap = mp.memory_heaps[..mp.memory_heap_count as usize]
+        let heap = crate::reported_heaps(&mp)
             .iter()
             .filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
             .map(|h| h.size)

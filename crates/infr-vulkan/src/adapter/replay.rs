@@ -239,6 +239,24 @@ fn log_sampled_ids<'a>(
         .transpose()
 }
 
+/// Close the final segment (holds the trailing `id_log`) and assemble the recording. A discrete
+/// GPU (a cap of 0) never split, so `segments` arrives empty and the result is a single-segment
+/// [`RecordedCmd`] that replays in one submit. A failure to close frees the earlier segments.
+fn close_recording(
+    be_: &VulkanBackend,
+    rec: Recorder<'_>,
+    mut segments: Vec<crate::recorder::RecordedSegment>,
+) -> Result<RecordedCmd> {
+    match rec.end_segment() {
+        Ok(seg) => segments.push(seg),
+        Err(e) => {
+            drop(RecordedCmd::from_segments(be_, segments));
+            return Err(be(e.to_string()));
+        }
+    }
+    Ok(RecordedCmd::from_segments(be_, segments))
+}
+
 #[cfg(test)]
 thread_local! {
     /// Stops [`record_decode_replay`] on this test thread once the first position has passed its
@@ -466,18 +484,8 @@ fn record_decode_replay(
             return Err(abort_segment(be_, Some(rec), e));
         }
     };
-    // Close the final segment (holds the trailing `id_log`) and assemble the recording. A discrete
-    // GPU (a cap of 0) never split, so `segments` is exactly this one — a single-segment `RecordedCmd`
-    // that replays in one submit, unchanged.
     gqa.extend(rec.take_gqa_decisions());
-    match rec.end_segment() {
-        Ok(seg) => segments.push(seg),
-        Err(e) => {
-            drop(crate::recorder::RecordedCmd::from_segments(be_, segments));
-            return Err(be(e.to_string()));
-        }
-    }
-    let recorded = crate::recorder::RecordedCmd::from_segments(be_, segments);
+    let recorded = close_recording(be_, rec, segments)?;
     let bound = recorded_bindings(&scratch, bindings);
     // The alias revision this tape resolved its expert banks at (0 when none exist): `replays`
     // refuses it once an install moves the map past it.

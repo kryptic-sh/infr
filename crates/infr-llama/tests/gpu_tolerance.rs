@@ -2237,16 +2237,26 @@ fn gpu_seam_tolerance_bonsai_q1_0() {
 }
 
 #[test]
-#[ignore = "needs LFM3-1.7B Q4_K_M and F16 and a Vulkan GPU"]
-fn gpu_seam_tolerance_lfm3() {
+#[ignore = "needs LFM3-1.7B Q4_K_M and a Vulkan GPU"]
+fn gpu_seam_tolerance_lfm3_q4() {
     forced::gate("lfm3-q4");
+}
+
+#[test]
+#[ignore = "needs LFM3-1.7B F16 and a Vulkan GPU"]
+fn gpu_seam_tolerance_lfm3_f16() {
     forced::gate("lfm3-f16");
 }
 
 #[test]
-#[ignore = "needs ERNIE-4.5-0.3B Q4_K_M and F16 and a Vulkan GPU"]
-fn gpu_seam_tolerance_ernie() {
+#[ignore = "needs ERNIE-4.5-0.3B Q4_K_M and a Vulkan GPU"]
+fn gpu_seam_tolerance_ernie_q4() {
     forced::gate("ernie-0.3b-q4");
+}
+
+#[test]
+#[ignore = "needs ERNIE-4.5-0.3B F16 and a Vulkan GPU"]
+fn gpu_seam_tolerance_ernie_f16() {
     forced::gate("ernie-0.3b-f16");
 }
 

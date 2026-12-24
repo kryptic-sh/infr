@@ -13,7 +13,8 @@ opened alone; see the reconciliation below):
 `gpu_seam_dense_stream_prefill_matches_resident`,
 `gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major`, the Qwen3-1.7B
 half of `gpu_seam_dense_stream_holding_every_block_replays`,
-`gpu_seam_lfm3_decode_replays_from_one_recording`, `gpu_seam_tolerance_lfm3` and
+`gpu_seam_lfm3_decode_replays_from_one_recording`, `gpu_seam_tolerance_lfm3_q4`,
+`gpu_seam_tolerance_lfm3_f16` and
 `gpu_seam_resident_upload_releases_mapped_pages`. Their streamed legs are the
 case a small card exists for, and they skip with the resident leg they compare
 with. A streamed leg is held to the CPU reference instead

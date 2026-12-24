@@ -609,7 +609,7 @@ is fixed** and its cause was not activation precision: `MixerW::Mla` in
 `seam/runner.rs` pushed its own `Op::Add{a: hidden, b: sub, dst: hidden}` AND
 fell through to the shared post-mixer residual add, so the attention output
 entered the residual stream TWICE on every DeepSeek2 layer, on both backends.
-Removed 2026-08-12; the generation that named that entry now reads
+Removed 2026-08-12; the same generation now reads
 
 ```
 The sky appears blue because of a phenomenon called Rayleigh scattering. When

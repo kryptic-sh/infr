@@ -213,7 +213,9 @@ unsafe fn load256<T>(s: &[T], off: usize) -> __m256i {
         s.len(),
         size_of_val(s)
     );
-    _mm256_loadu_si256(s[off..].as_ptr() as *const __m256i)
+    // SAFETY: the caller keeps the 32 bytes from `off` inside `s` (# Safety); the slicing
+    // checks that the first of them is.
+    unsafe { _mm256_loadu_si256(s[off..].as_ptr() as *const __m256i) }
 }
 
 /// Load the 64 bytes starting at ELEMENT offset `off` of `s` into a zmm register.
@@ -241,7 +243,9 @@ unsafe fn load512<T>(s: &[T], off: usize) -> __m512i {
         s.len(),
         size_of_val(s)
     );
-    _mm512_loadu_si512(s[off..].as_ptr() as *const __m512i)
+    // SAFETY: the caller keeps the 64 bytes from `off` inside `s` (# Safety); the slicing
+    // checks that the first of them is.
+    unsafe { _mm512_loadu_si512(s[off..].as_ptr() as *const __m512i) }
 }
 
 /// Load the 16 bytes starting at ELEMENT offset `off` of `s` into an xmm register.
@@ -272,7 +276,9 @@ unsafe fn load128<T>(s: &[T], off: usize) -> __m128i {
         s.len(),
         size_of_val(s)
     );
-    _mm_loadu_si128(s[off..].as_ptr() as *const __m128i)
+    // SAFETY: the caller keeps the 16 bytes from `off` inside `s` (# Safety); the slicing
+    // checks that the first of them is.
+    unsafe { _mm_loadu_si128(s[off..].as_ptr() as *const __m128i) }
 }
 
 /// Panics unless `row` holds `need_row` bytes, `out` holds `q8s.len()` slots, and every `Q8x32`

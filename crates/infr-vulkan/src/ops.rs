@@ -291,7 +291,7 @@ impl VulkanBackend {
         push[16..20].copy_from_slice(&theta.to_ne_bytes());
         push[20..24].copy_from_slice(&0u32.to_ne_bytes()); // pos_offset
         push[24..28].copy_from_slice(&0u32.to_ne_bytes()); // out_base (eager: write at row 0)
-        let groups = (t * n_heads).div_ceil(crate::recorder::ROPE_WG) as u32;
+        let groups = (t * n_heads) as u32;
         let freqs = infr_core::math::rope_freqs(theta, rope_dim);
         self.run_kernel(k, &[x, &freqs], t * n_heads * hd, &push, groups)
     }

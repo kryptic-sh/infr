@@ -1,5 +1,5 @@
 #version 460
-// RoPE over x laid out [t, n_heads, hd]. One thread per (t, head).
+// RoPE over x laid out [t, n_heads, hd]. One 64-lane workgroup per (t, head).
 // Variants: -DOUT_F16 writes f16 (the llama q/KV-cache write: `out_base` shifts the output row —
 // 0 for the Q scratch, `pos` for the fused K cache write); -DUSE_PARAMS additionally reads the
 // per-token pos from the params SSBO so the record-once decode can replay (`pc.pos_offset` is
@@ -86,10 +86,10 @@ void main() {
 #if defined(OUT_F16) && defined(KV_BDA)
     k_addr = kv_base(pc.d_lo, pc.d_hi);
 #endif
-    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
-    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
-    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
-        + gl_LocalInvocationID.x;
+    uint t = gl_LocalInvocationID.x;
+    // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_WorkGroupID.x` when unsplit.
+    uint idx = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (idx >= pc.t * pc.nheads) { return; }
 #ifdef USE_PARAMS
     uint pos = p_pos + idx / pc.nheads;
@@ -104,12 +104,12 @@ void main() {
     // [0, rope_dim), so copying it here too just doubled the store traffic (into the KV cache
     // under KV_BDA). Final bytes are identical (as in qk_norm_rope.comp's partial-RoPE tail).
 #ifdef OUT_F16
-    for (uint i = pc.rope_dim; i < pc.hd; i++) { KVWH(obase + i, x[base + i]); }
+    for (uint i = pc.rope_dim + t; i < pc.hd; i += 64u) { KVWH(obase + i, x[base + i]); }
 #else
-    for (uint i = pc.rope_dim; i < pc.hd; i++) { y[obase + i] = x[base + i]; }
+    for (uint i = pc.rope_dim + t; i < pc.hd; i += 64u) { y[obase + i] = x[base + i]; }
 #endif
     uint hf = pc.rope_dim / 2u;
-    for (uint i = 0u; i < hf; i++) {
+    for (uint i = t; i < hf; i += 64u) {
         precise float ang = float(pos) * rf[i];
 #ifdef FREQ_FACTORS
         ang = exact_div(ang, ff[i]);

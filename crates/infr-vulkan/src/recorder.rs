@@ -176,13 +176,14 @@ const MOE_TOPK_MAX_GROUPS: u32 = 64;
 /// so those hot recording paths never touch the heap; `ComputeKernel::check_call` guards the bound.
 pub const MAX_DISPATCH_BINDINGS: usize = 16;
 
-/// Threads per `rope.comp` workgroup, one per (token, head): a rope grid is this many times fewer
-/// workgroups than the (token, head) pairs it covers. MIRRORS the shader's `local_size_x`;
-/// `rope_wg_matches_shader` fails on a drift.
+/// Lanes per `rope.comp` workgroup, one workgroup per (token, head). MIRRORS the shader's
+/// `local_size_x`; `rope_wg_matches_shader` fails on a drift.
+#[cfg(test)]
 pub const ROPE_WG: usize = 64;
 
-/// Threads per `attn.comp` workgroup, one per (token, head), as [`ROPE_WG`] is for rope.
-/// MIRRORS the shader's `local_size_x`; `attention_wg_matches_shader` fails on a drift.
+/// Threads per `attn.comp` workgroup, one per (token, head): an attention grid is this many times
+/// fewer workgroups than the (token, head) pairs it covers. MIRRORS the shader's `local_size_x`;
+/// `attention_wg_matches_shader` fails on a drift.
 pub const ATTENTION_WG: usize = 64;
 
 /// Threads per `splitk_reduce.comp` workgroup, one per output element.

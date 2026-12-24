@@ -185,12 +185,11 @@ fn elementwise_ops_split_wide_grids() {
     // Not a multiple of the workgroup width or of `SPLIT_AT`, so the split grid has a ragged
     // last workgroup and padding workgroups after it.
     const N: usize = 64 * 10 + 5;
-    // Row-shaped cases. The rope family and `attention` take ROWS tokens of W heads: one
-    // thread per (token, head) pair in `ROPE_WG`- / `ATTENTION_WG`-wide workgroups, so their
-    // grid is N threads like the elementwise kernels'. Both runs here use one grid, so a grid
-    // sized short of the pairs leaves the same rows unwritten in both and passes:
-    // `rope_recorder_matches_host` and `attention_recorder_matches_host` hold the sizing to a
-    // host reference.
+    // Row-shaped cases. `attention` takes ROWS tokens of W heads: one thread per (token, head)
+    // pair in `ATTENTION_WG`-wide workgroups, so its grid is N threads like the elementwise
+    // kernels'. Both runs here use one grid, so a grid sized short of the pairs leaves the same
+    // rows unwritten in both and passes: `rope_recorder_matches_host` and
+    // `attention_recorder_matches_host` hold the sizing to a host reference.
     const ROWS: usize = 5;
     const W: usize = 129;
     const _: () = assert!(ROWS * W == N);
@@ -203,7 +202,7 @@ fn elementwise_ops_split_wide_grids() {
     const NQ8: usize = 32 * 11;
     // `quant_q8`: QUANT_Q8_BLOCKS_PER_WG blocks per workgroup, the last workgroup ragged.
     const NQ8B: usize = 32 * (QUANT_Q8_BLOCKS_PER_WG * 4 + 3);
-    // Workgroup-per-unit kernels (attn_kv, qk_norm_rope, native_gemv_bf16_anyk).
+    // Workgroup-per-unit kernels (rope, attn_kv, qk_norm_rope, native_gemv_bf16_anyk).
     const HD: usize = 64;
     const UNITS: usize = 5;
     // `native_gemv_f32_mo` outputs.
@@ -534,13 +533,13 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "rope",
-            vec![f(N * 16), f(N * 16)],
+            vec![f(UNITS * 16), f(UNITS * 16)],
             Box::new(|r, b| {
                 r.rope(
                     b[0],
                     b[1],
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,
@@ -554,13 +553,13 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "rope_f16",
-            vec![f(N * 16), f(N * 8)],
+            vec![f(UNITS * 16), f(UNITS * 8)],
             Box::new(|r, b| {
                 r.rope_f16(
                     b[0],
                     b[1],
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,
@@ -573,13 +572,13 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "rope_f16_ff",
-            vec![f(N * 16), f(8), f(N * 8)],
+            vec![f(UNITS * 16), f(8), f(UNITS * 8)],
             Box::new(|r, b| {
                 r.rope_f16(
                     b[0],
                     b[2],
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,
@@ -592,14 +591,14 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "rope_f16_dyn",
-            vec![f(N * 16), (8, Fill::Zero, Act), f(N * 8)],
+            vec![f(UNITS * 16), (8, Fill::Zero, Act), f(UNITS * 8)],
             Box::new(|r, b| {
                 r.rope_f16_dyn(
                     b[0],
                     b[1],
                     b[2],
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,
@@ -611,14 +610,14 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "rope_f16_dyn_ff",
-            vec![f(N * 16), (8, Fill::Zero, Act), f(8), f(N * 8)],
+            vec![f(UNITS * 16), (8, Fill::Zero, Act), f(8), f(UNITS * 8)],
             Box::new(|r, b| {
                 r.rope_f16_dyn(
                     b[0],
                     b[1],
                     b[3],
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,
@@ -630,15 +629,15 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "rope_f16_at",
-            vec![f(N * 16), (N * 32, Fill::Data, Kv)],
+            vec![f(UNITS * 16), (UNITS * 32, Fill::Data, Kv)],
             Box::new(|r, b| {
                 let a = b[1].device_addr().unwrap();
                 r.rope_f16_at(
                     b[0],
                     b[1],
                     a,
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,
@@ -651,15 +650,15 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "rope_f16_ff_at",
-            vec![f(N * 16), f(8), (N * 32, Fill::Data, Kv)],
+            vec![f(UNITS * 16), f(8), (UNITS * 32, Fill::Data, Kv)],
             Box::new(|r, b| {
                 let a = b[2].device_addr().unwrap();
                 r.rope_f16_at(
                     b[0],
                     b[2],
                     a,
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,
@@ -672,7 +671,11 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "rope_f16_dyn_at",
-            vec![f(N * 16), (8, Fill::Zero, Act), (N * 32, Fill::Data, Kv)],
+            vec![
+                f(UNITS * 16),
+                (8, Fill::Zero, Act),
+                (UNITS * 32, Fill::Data, Kv),
+            ],
             Box::new(|r, b| {
                 let a = b[2].device_addr().unwrap();
                 r.rope_f16_dyn_at(
@@ -680,8 +683,8 @@ fn elementwise_ops_split_wide_grids() {
                     b[1],
                     b[2],
                     a,
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,
@@ -694,10 +697,10 @@ fn elementwise_ops_split_wide_grids() {
         (
             "rope_f16_dyn_ff_at",
             vec![
-                f(N * 16),
+                f(UNITS * 16),
                 (8, Fill::Zero, Act),
                 f(8),
-                (N * 32, Fill::Data, Kv),
+                (UNITS * 32, Fill::Data, Kv),
             ],
             Box::new(|r, b| {
                 let a = b[3].device_addr().unwrap();
@@ -706,8 +709,8 @@ fn elementwise_ops_split_wide_grids() {
                     b[1],
                     b[3],
                     a,
-                    ROWS,
-                    W,
+                    UNITS,
+                    1,
                     16,
                     16,
                     1e4,

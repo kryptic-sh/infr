@@ -103,11 +103,11 @@ fn rmsnorm_falls_back_to_the_narrow_kernel_on_a_small_device() {
 }
 
 /// Every recorder rope dispatch site against `ops::tests::host_rope`, through `dispatch_wide`
-/// at two shapes: one whose last workgroup is ragged, and, with the split point lowered, one
-/// whose grid takes the 2-D split and ends in a padding workgroup. Each output starts NaN, so a
-/// (token, head) pair the grid leaves out fails the bound; the grid each site recorded is
-/// pinned to one thread per pair in `ROPE_WG`-wide workgroups, so a grid too large fails too.
-/// `elementwise_ops_split_wide_grids` cannot catch a short grid: both of its runs use one.
+/// at two shapes: one unsplit, and, with the split point lowered, one whose grid takes the 2-D
+/// split and ends in padding workgroups. Each output starts NaN, so a (token, head) pair the grid
+/// leaves out fails the bound; the grid each site recorded is pinned to one workgroup per pair,
+/// so a grid too large fails too. `elementwise_ops_split_wide_grids` cannot catch a short grid:
+/// both of its runs use one.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn rope_recorder_matches_host() {
@@ -142,9 +142,9 @@ fn rope_recorder_matches_host() {
     let (ffb, params) = (ffb.as_ref(), params.as_ref());
     let rf = be.rope_freq_table(THETA, RD).unwrap();
     let rf = rf.as_ref();
-    // (tokens, heads, split point): 143 pairs in three workgroups, the last ragged; then 645
-    // pairs in 11 workgroups, split at three into a 3 x 4 grid with one padding workgroup.
-    for (t, nh, split) in [(13usize, 11usize, None), (5, 129, Some(3u32))] {
+    // (tokens, heads, split point): 143 pairs in 143 workgroups unsplit; then 645 pairs in 645
+    // workgroups, split at four into a 4 x 162 grid with three padding workgroups.
+    for (t, nh, split) in [(13usize, 11usize, None), (5, 129, Some(4u32))] {
         let n = t * nh * HD;
         let x: Vec<f32> = (0..n)
             .map(|i| ((i * 37) % 101) as f32 * 0.02 - 1.0)
@@ -330,7 +330,7 @@ fn rope_recorder_matches_host() {
                     i / HD % nh,
                 );
             }
-            let groups = (t * nh).div_ceil(ROPE_WG) as u32;
+            let groups = (t * nh) as u32;
             assert_eq!(
                 grids,
                 [(*name, wide_grid(groups, split))],

@@ -1229,3 +1229,128 @@ fn deltanet_route_follows_prefill_mode() {
         );
     }
 }
+
+/// `Op::AddBias` preserves `mmv_memo` for a memoized input tensor `hn` when its destination is a
+/// different tensor (such as Qwen2's `q += qb` between `Linear(hn -> q)` and `Linear(hn -> k)`),
+/// and invalidates it whenever `dst == hn`.
+#[test]
+fn add_bias_on_distinct_dst_preserves_mmv_memo() {
+    let (hn, q, qb) = (TensorId(0), TensorId(1), TensorId(2));
+
+    // Distinct destination (Qwen2 `q += qb` after `Linear(hn -> q)`): preserved.
+    let q_bias = Op::AddBias {
+        x: q,
+        bias: qb,
+        dst: q,
+        rows: 1,
+        n: 1536,
+    };
+    assert!(preserves_mmv_memo(&q_bias, hn));
+
+    // Out-of-place read of `hn` into `q`: `hn` is not written, so still preserved.
+    let out_of_place = Op::AddBias {
+        x: hn,
+        bias: qb,
+        dst: q,
+        rows: 1,
+        n: 1536,
+    };
+    assert!(preserves_mmv_memo(&out_of_place, hn));
+
+    // In-place on `hn`: `hn` is overwritten, so the memo must be cleared.
+    let in_place_hn = Op::AddBias {
+        x: hn,
+        bias: qb,
+        dst: hn,
+        rows: 1,
+        n: 1536,
+    };
+    assert!(!preserves_mmv_memo(&in_place_hn, hn));
+
+    // Out-of-place write into `hn`: `hn` is overwritten, so the memo must be cleared.
+    let overwrite_hn = Op::AddBias {
+        x: q,
+        bias: qb,
+        dst: hn,
+        rows: 1,
+        n: 1536,
+    };
+    assert!(!preserves_mmv_memo(&overwrite_hn, hn));
+}
+
+/// Ops other than non-aliasing `Op::AddBias` do not preserve `mmv_memo` (even when their `dst`
+/// differs from the memoized tensor); `Op::Linear` manages the memo explicitly via `memo_prev`.
+#[test]
+fn non_add_bias_ops_invalidate_mmv_memo() {
+    let (hn, q, w, pos, dst) = (
+        TensorId(0),
+        TensorId(1),
+        TensorId(2),
+        TensorId(3),
+        TensorId(4),
+    );
+    let ops = [
+        Op::RmsNorm {
+            x: q,
+            weight: w,
+            dst,
+            rows: 1,
+            dim: 1536,
+            eps: 1e-6,
+        },
+        Op::Rope {
+            x: q,
+            positions: pos,
+            dst,
+            rows: 1,
+            n_head: 12,
+            head_dim: 128,
+            rope_dim: 128,
+            theta: 1_000_000.0,
+            freq_factors: None,
+            x_stride: 0,
+            neox: true,
+            backward: false,
+        },
+        Op::GatedAct {
+            gate: q,
+            up: w,
+            dst,
+            rows: 1,
+            nff: 8960,
+            act: Activation::Silu,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        },
+        Op::Linear {
+            x: hn,
+            weight: w,
+            dst,
+            m: 1,
+            in_f: 1536,
+            out_f: 1536,
+            w_off: 0,
+        },
+        Op::Add {
+            a: q,
+            b: w,
+            dst,
+            n: 1536,
+        },
+        Op::Scale {
+            x: q,
+            dst,
+            s: 0.5,
+            n: 1536,
+        },
+    ];
+    for op in &ops {
+        assert!(
+            !preserves_mmv_memo(op, hn),
+            "expected {op:?} to invalidate mmv_memo"
+        );
+    }
+}

@@ -543,9 +543,11 @@ struct LowerCtx<'a, 'r> {
     /// which not only drops the repeated quant dispatches but removes the WAR hazard (quant
     /// rewrites qa → barrier against the previous reader) that would otherwise serialize the
     /// sibling Linears. `take()`n at the top of every `lower_op` call: ONLY the branches that fill
-    /// a pool restore it, so any other op in between (which may rewrite `x` — e.g. next layer's
-    /// RmsNorm into the same scratch id) invalidates the memo by construction, and the pool tag
-    /// keeps one branch from trusting the other's scratch.
+    /// a pool — and non-aliasing ops accepted by [`preserves_mmv_memo`] (such as `Op::AddBias`
+    /// with `dst != x`, which touches neither `x` nor any pooled scratch) — restore it, so any
+    /// other op in between (which may rewrite `x` — e.g. next layer's RmsNorm into the same
+    /// scratch id) invalidates the memo by construction, and the pool tag keeps one branch from
+    /// trusting the other's scratch.
     mmv_memo: &'a mut Option<(TensorId, usize, usize, &'static str)>,
     /// Dense layer streaming (see `pager::DensePagerSession`): `Some(arena_addr)` when this op is
     /// an `Op::Linear` whose weight is a streamed block — `arena_addr` is the resident slot's arena
@@ -578,12 +580,28 @@ impl<'a> LowerCtx<'a, '_> {
     }
 }
 
+/// Whether `op` leaves `memo_tid` untouched and writes no pooled `quant_q8` scratch
+/// (`mmv_*`/`mmvr_*`/`mmq_*`), so `LowerCtx::mmv_memo` stays valid across it.
+///
+/// Only `Op::AddBias` on a different destination tensor is preserved: in Qwen2-style Q/K/V
+/// projections, `AddBias(q, qb -> q)` sits between `Linear(hn -> q)` and `Linear(hn -> k)`,
+/// mutating only `q` and touching no `ScratchPool` buffer, so `quant_q8(hn)` remains valid for
+/// `k` and `v`.
+fn preserves_mmv_memo(op: &Op, memo_tid: TensorId) -> bool {
+    matches!(op, Op::AddBias { dst, .. } if *dst != memo_tid)
+}
+
 /// Lower ONE graph op into the recorder. Shared by the static (`execute_static`) and record-once
 /// (`record_decode_replay`) paths — only the three pos-dependent ops branch on `mode`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     // Taken before any arm runs; see `LowerCtx::mmv_memo`.
     let memo_prev = cx.mmv_memo.take();
+    if let Some(memo) = memo_prev
+        && preserves_mmv_memo(op, memo.0)
+    {
+        *cx.mmv_memo = Some(memo);
+    }
     match op {
         Op::Add { .. } => lower::arithmetic::add(cx, op),
         Op::AddBias { .. } => lower::arithmetic::add_bias(cx, op),

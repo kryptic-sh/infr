@@ -1362,7 +1362,7 @@ fn embed_gather_matches_resident() {
     }
 }
 
-/// B64: an id at or past the table, or a negative one, gathers a zero row instead of reading past
+/// An id at or past the table, or a negative one, gathers a zero row instead of reading past
 /// the arena, and the in-range rows beside it are untouched. The id is the model's own token id,
 /// so this never fires on a healthy model; it is the contract enforced where the shader reads.
 #[test]
@@ -1422,7 +1422,7 @@ fn embed_gather_zeroes_an_out_of_range_id() {
     }
 }
 
-/// B64, integer half: `gather_i32` bounds an id by the bound table's own length, so a past-the-end
+/// The integer half: `gather_i32` bounds an id by the bound table's own length, so a past-the-end
 /// or negative id yields `0` beside correctly gathered rows.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
@@ -1940,15 +1940,15 @@ fn repack_matches_resident() {
     println!("ok: repack_q8_to_f8 streamed");
 }
 
-// ─── fused-residual family: native/mmv/mmv_mrow `-DUSE_RES` streamed twins ───────
-// The decode Linear+Add fusion (`linear_add_native` / `linear_add_mmv` / `linear_mmv_mrow` with
+// ─── fused-residual family: native/mmv/mmv_mrow `-DUSE_RES` streamed twins ─────── The decode
+// Linear+Add fusion (`linear_add_native` / `linear_add_mmv` / `linear_mmv_mrow` with
 // `Some(residual)`) dispatches resident weights today — the fused-add peephole filters streamed
-// weights OUT before this path is ever reached (the adapter's `unfuse_streamed_adds`). The tests here
-// cover the matching `_res_streamed` SPIR-V + Rust plumbing, so the resident-BDA endgame (deleting
-// every bound-SSBO weight path) has a residual twin ready when that filter is eventually lifted.
-// Same bitwise contract as the rest of this file (offset 0 AND a non-zero offset with a garbage
-// prefix), with a non-trivial MIXED-SIGN residual buffer so a dropped or zeroed residual add shows
-// up as a visibly wrong answer instead of an accidental pass.
+// weights OUT before this path is ever reached (the adapter's `unfuse_streamed_adds`). The tests
+// here cover the matching `_res_streamed` SPIR-V + Rust plumbing, so the resident-BDA endgame
+// (deleting every bound-SSBO weight path) has a residual twin ready when that filter is eventually
+// lifted. Same bitwise contract as the rest of this file (offset 0 AND a non-zero offset with a
+// garbage prefix), with a non-trivial MIXED-SIGN residual buffer so a dropped or zeroed residual
+// add shows up as a visibly wrong answer instead of an accidental pass.
 
 /// Mixed-sign residual values — deliberately not all-positive/all-zero so a broken (or missing)
 /// residual add can't pass by producing a coincidentally-plausible magnitude.

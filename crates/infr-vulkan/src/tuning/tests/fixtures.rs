@@ -49,7 +49,7 @@ pub fn fixtures() -> Vec<(String, DeviceFacts)> {
 }
 
 /// Each fixture's `tested` value, in file order: who has held that device class to the tolerance
-/// gate (`docs/plan/20-reference-kernels.md` §3.3). Test-side only; it is not a device fact.
+/// gate. Test-side only; it is not a device fact.
 fn fixture_tested() -> Vec<(String, Option<String>)> {
     let text = std::fs::read_to_string(tuning_dir().join("fixtures.toml")).expect("fixtures.toml");
     let doc: toml::Table = toml::from_str(&text).expect("fixtures.toml parses");

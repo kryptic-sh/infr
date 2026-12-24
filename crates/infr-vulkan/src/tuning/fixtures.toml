@@ -15,7 +15,7 @@
 # llama.cpp's `int dot: 0` on that card (issue 94) say its int8 dot is emulated.
 #
 # `tested` says who has run this device class (an arch and driver) through the tolerance gate:
-# "maintainer", "contributor" or "no" (docs/plan/20-reference-kernels.md §3.1 and §3.3). It is
+# "maintainer", "contributor" or "no". It is
 # separate from `measured`, which says only where the facts came from. It is test-side data and
 # not part of the resolved set, so it never reaches a snapshot.
 

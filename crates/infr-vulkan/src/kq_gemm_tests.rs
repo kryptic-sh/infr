@@ -589,8 +589,8 @@ mod tests {
     /// a defect that drops the second code, its sum or its scale measures a gain of 1 to 38.
     const LO_GAIN: f64 = 100.0;
 
-    /// Whether the two-code error `two` fails to come [`LO_GAIN`] times closer to the exact dot than
-    /// the one-code error `one`. A NaN error misses.
+    /// Whether the two-code error `two` fails to come [`LO_GAIN`] times closer to the exact dot
+    /// than the one-code error `one`. A NaN error misses.
     fn two_codes_miss(one: f64, two: f64) -> bool {
         one.is_nan() || two.is_nan() || two * LO_GAIN > one
     }
@@ -1785,7 +1785,7 @@ mod tests {
     /// product, which Vulkan allows one ULP off and the devices tested round as the host does).
     /// Ties come in two kinds, told apart by where the even code lies: toward zero (2.5 gives 2)
     /// or away from it (3.5 gives 4); half-away, half-toward-zero, half-up and truncation each get
-    /// one kind wrong (rounding them all away from zero biased the block, B-GEMMA3-INT8-MARGIN).
+    /// one kind wrong (rounding them all away from zero biased the block).
     /// The fixture must hold enough ties of each kind for equality to mean something.
     ///
     /// It drives the plain `rec.quant_q8` build only. The `-DHI`/`-DLO` variants (taken where

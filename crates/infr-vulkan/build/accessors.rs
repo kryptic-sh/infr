@@ -93,31 +93,31 @@ const ACCESSORS: &[Accessor] = &[
     // resident build died with the eager `VulkanBackend::linear_f16` caller, its sole consumer).
     // Production entry: [`crate::recorder::Recorder::linear_at`].
     profiled("native_gemv_f16_anyk"),
-    // `-DSTREAMED` twin SPIR-V of `native_gemv_f16_anyk_noext` (see the shader's
-    // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f16_anyk_noext` (see the shader's STREAMED doc —
+    // weight read through a typed 64-bit buffer_reference). Parity-test entry.
     profiled("native_gemv_f16_anyk_noext"),
     // The bf16-weight decode GEMV (`native_gemv_bf16_anyk.comp`; weight read through a typed 64-bit
     // buffer_reference — see the shader's STREAMED doc) — the ONLY weight build (the bound-SSBO
     // resident build died with the eager `VulkanBackend::linear_bf16` caller, its sole consumer).
     // Production entry: [`crate::recorder::Recorder::linear_bf16_at`].
     profiled("native_gemv_bf16_anyk"),
-    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32` (see the shader's
-    // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32` (see the shader's STREAMED doc — weight read
+    // through a typed 64-bit buffer_reference). Parity-test entry.
     profiled("native_gemv_f32"),
-    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow8` (see the shader's
-    // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow8` (see the shader's STREAMED doc — weight
+    // read through a typed 64-bit buffer_reference). Parity-test entry.
     profiled("native_gemv_f32_mrow8"),
     // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_v4` (one row, vec4 K stream; see the shader's
     // `MROW && VEC4` arm).
     profiled("native_gemv_f32_v4"),
-    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow4_v4` (see the shader's
-    // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow4_v4` (see the shader's STREAMED doc —
+    // weight read through a typed 64-bit buffer_reference). Parity-test entry.
     profiled("native_gemv_f32_mrow4_v4"),
-    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow8_v4` (see the shader's
-    // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f32_mrow8_v4` (see the shader's STREAMED doc —
+    // weight read through a typed 64-bit buffer_reference). Parity-test entry.
     profiled("native_gemv_f32_mrow8_v4"),
-    // `-DSTREAMED` twin SPIR-V of `native_gemv_f16_anyk_res` (see the shader's
-    // STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
+    // `-DSTREAMED` twin SPIR-V of `native_gemv_f16_anyk_res` (see the shader's STREAMED doc —
+    // weight read through a typed 64-bit buffer_reference). Parity-test entry.
     profiled("native_gemv_f16_anyk_res"),
     // SPIR-V for the probe-only sequential-read kernel (`bw_scan.comp`); see `tests/bw_scan.rs`.
     // Nothing in production dispatches it.
@@ -277,12 +277,12 @@ const ACCESSORS: &[Accessor] = &[
     profiled("attn_flash_reg"),
     // BR=64 build of the register-O flash partial (31488 B shared) for sub-64 KB shared devices.
     profiled("attn_flash_reg_br64"),
-    // KV-cache u64/BDA twins (#74): the coopmat flash-prefill kernels reading K/V by
-    // device address (kv_addr.glsl `KvMat(k_addr)/(v_addr)` coopMatLoad base). OPT-IN via
-    // `attn_flash.kv_bda` (default OFF): on RADV/RDNA3 the coopmat load gets no saddr from a
-    // buffer_reference base (~+33-40% code, ~0.8x prefill) so the bound build stays the default; kept for
-    // silicon that addresses coopmat loads better. Selected by `attention_prefill_flash`/`_reg` when the
-    // KV buffers report a device address AND the caller opts in (adapter's `kv_coopmat_bda` gate).
+    // KV-cache u64/BDA twins (#74): the coopmat flash-prefill kernels reading K/V by device address
+    // (kv_addr.glsl `KvMat(k_addr)/(v_addr)` coopMatLoad base). OPT-IN via `attn_flash.kv_bda`
+    // (default OFF): on RADV/RDNA3 the coopmat load gets no saddr from a buffer_reference base
+    // (~+33-40% code, ~0.8x prefill) so the bound build stays the default; kept for silicon that
+    // addresses coopmat loads better. Selected by `attention_prefill_flash`/`_reg` when the KV
+    // buffers report a device address AND the caller opts in (adapter's `kv_coopmat_bda` gate).
     profiled("attn_flash_partial_bda"),
     profiled("attn_flash_partial_bm32_bda"),
     profiled("attn_flash_warp_bda"),
@@ -661,12 +661,13 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("store_kv_bf16"),
     unprofiled("store_kv_bf16_from_f16"),
     // ── KV-cache u64/BDA store + dequant-read twins (#74) ────────────────────────────────────
-    // The `-DKV_BDA` builds: store kernels write the DEST cache / dequant kernels read the SOURCE cache by
-    // 64-bit device address (kv_addr.glsl) instead of the bound KV SSBO. The store_f16 twin keeps its
-    // bound build (it ALSO writes a non-KV f16 scratch, the f32-cast dequant read); the qk_norm_rope*/
-    // rope_f16* twins keep theirs (un-fused Q-scratch write). The store_q8/quant_kv/store_kv_dense/
-    // dequant_q8_f16/dequant_kv_f16 kernels went BDA-only: their base getters below now yield
-    // the (unconditional) BDA build and their bound twins/`*_bda` getters were deleted.
+    // The `-DKV_BDA` builds: store kernels write the DEST cache / dequant kernels read the SOURCE
+    // cache by 64-bit device address (kv_addr.glsl) instead of the bound KV SSBO. The store_f16
+    // twin keeps its bound build (it ALSO writes a non-KV f16 scratch, the f32-cast dequant read);
+    // the qk_norm_rope*/rope_f16* twins keep theirs (un-fused Q-scratch write). The
+    // store_q8/quant_kv/store_kv_dense/dequant_q8_f16/dequant_kv_f16 kernels went BDA-only: their
+    // base getters below now yield the (unconditional) BDA build and their bound twins/`*_bda`
+    // getters were deleted.
     unprofiled("store_f16_bda"),
     unprofiled("store_f16_dyn_bda"),
     unprofiled("rope_f16_bda"),
@@ -694,10 +695,11 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_partial_vq8"),
     unprofiled("attn_partial_dyn_q8"),
     unprofiled("attn_partial_dynac_q8"),
-    // KV-cache u64/BDA twins (#74): the `-DKV_BDA` builds of the flash-decoding split-K
-    // partial family — K/V read by 64-bit device address (kv_addr.glsl; wide KV2 b64 for the f16 vec4
-    // loads, scalar kv_word for Q8) instead of bound SSBOs. Bound twins above stay for kv_addr_parity.rs;
-    // production forks here via Recorder::attn_kv_split_at / _dyn_at / _dynac_at.
+    // KV-cache u64/BDA twins (#74): the `-DKV_BDA` builds of the flash-decoding split-K partial
+    // family — K/V read by 64-bit device address (kv_addr.glsl; wide KV2 b64 for the f16 vec4
+    // loads, scalar kv_word for Q8) instead of bound SSBOs. Bound twins above stay for
+    // kv_addr_parity.rs; production forks here via Recorder::attn_kv_split_at / _dyn_at /
+    // _dynac_at.
     unprofiled("attn_partial_bda"),
     unprofiled("attn_partial_nohd_bda"),
     // `-DROWS_X` row-major small-m grid twins (static rows > 1 only; `attn_split.rows_x`).
@@ -726,9 +728,9 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_partial_mrows_c256_g2_bda_sg16"),
     unprofiled("attn_partial_mrows_c256_g4_sg16"),
     unprofiled("attn_partial_mrows_c256_g4_bda_sg16"),
-    // DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.comp`) — the same
-    // hd=128 f16-BDA inner loop `attn_partial_bda` runs, with every non-decode arm deleted so it fits
-    // 96 VGPRs instead of 120 and 2.75 KB of LDS instead of 4.75 KB. Bit-identical output (the
+    // DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.comp`) — the same hd=128
+    // f16-BDA inner loop `attn_partial_bda` runs, with every non-decode arm deleted so it fits 96
+    // VGPRs instead of 120 and 2.75 KB of LDS instead of 4.75 KB. Bit-identical output (the
     // reduction stays a plain `subgroupAdd`). Selected in `Recorder::attn_kv_split_impl` /
     // `attn_kv_split_dynac_impl` when the shape qualifies; `attn_decode.enabled = false` forces
     // `attn_partial` back for the A/B.
@@ -739,11 +741,11 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_decode_g2_dynac"),
     unprofiled("attn_decode_g4"),
     unprofiled("attn_decode_g4_dynac"),
-    // The same kernel as `attn_decode`, widened by build-time specialization to the two exclusions that
-    // actually cost throughput — sliding-window layers (gemma3/gemma4 run SWA on most layers, and their
-    // SWA caches are RINGS: position j at row j % (cap/(nkv*hd))) and hd 256/512 (gemma4's per-layer
-    // head dims, qwen3.5). `-DSWA` always ships with `-DRING`, since the modulo is the identity on a
-    // full-context cache and one build then covers both.
+    // The same kernel as `attn_decode`, widened by build-time specialization to the two exclusions
+    // that actually cost throughput — sliding-window layers (gemma3/gemma4 run SWA on most layers,
+    // and their SWA caches are RINGS: position j at row j % (cap/(nkv*hd))) and hd 256/512
+    // (gemma4's per-layer head dims, qwen3.5). `-DSWA` always ships with `-DRING`, since the modulo
+    // is the identity on a full-context cache and one build then covers both.
     unprofiled("attn_decode_swa"),
     unprofiled("attn_decode_swa_dynac"),
     unprofiled("attn_decode_hd256"),
@@ -754,16 +756,18 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_decode_hd512_dynac"),
     unprofiled("attn_decode_hd512_swa"),
     unprofiled("attn_decode_hd512_swa_dynac"),
-    // PROBE (docs/backlog.md, B7): LDS-staged K-tile decode pass 1 — one whole 128-dim dot per THREAD out of
-    // shared memory instead of attn_partial's per-key cross-lane `subgroupAdd`. Reachable ONLY from
-    // `Recorder::attn_kv_split_ktile_at`, whose only caller is tests/attn_ktile_probe.rs.
+    // PROBE (docs/backlog.md, B7): LDS-staged K-tile decode pass 1 — one whole 128-dim dot per
+    // THREAD out of shared memory instead of attn_partial's per-key cross-lane `subgroupAdd`.
+    // Reachable ONLY from `Recorder::attn_kv_split_ktile_at`, whose only caller is
+    // tests/attn_ktile_probe.rs.
     unprofiled("attn_ktile_w64"),
     unprofiled("attn_ktile_w64_nopad"),
     unprofiled("attn_ktile_w128"),
     unprofiled("attn_ktile_w64_dw32"),
-    // PROBE (docs/backlog.md, B7): attn_partial's hd==128 QK loop with a build-time reduction WIDTH — w lanes
-    // per key via `subgroupClusteredAdd(., w)`, 32/w keys in flight per wave. Reachable ONLY from
-    // `Recorder::attn_kv_split_dsplit_at`, whose only caller is tests/attn_dsplit_probe.rs.
+    // PROBE (docs/backlog.md, B7): attn_partial's hd==128 QK loop with a build-time reduction WIDTH
+    // — w lanes per key via `subgroupClusteredAdd(., w)`, 32/w keys in flight per wave. Reachable
+    // ONLY from `Recorder::attn_kv_split_dsplit_at`, whose only caller is
+    // tests/attn_dsplit_probe.rs.
     unprofiled("attn_dsplit_w1"),
     unprofiled("attn_dsplit_w2"),
     unprofiled("attn_dsplit_w4"),

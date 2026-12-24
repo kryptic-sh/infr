@@ -1,4 +1,4 @@
-//! The tuning table's tests (`docs/plan/10-tunable-kernels.md` §3.6): the schema, the rows'
+//! The tuning table's tests: the schema, the rows'
 //! hygiene, parameter ranges, the resolution order and failure handling, the shader inventory, and
 //! the snapshot of every fixture device's resolved set.
 //!

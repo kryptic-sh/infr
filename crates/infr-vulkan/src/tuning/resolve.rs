@@ -1,4 +1,4 @@
-//! Resolution: most specific wins, per parameter (`docs/plan/10-tunable-kernels.md` §3.2).
+//! Resolution: most specific wins, per parameter.
 //!
 //! Levels, lowest first: the generic default (derived from the device's facts), class rows,
 //! device rows, the user's tuning file (class rows, then device rows), config, environment,

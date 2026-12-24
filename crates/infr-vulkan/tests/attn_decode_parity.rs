@@ -233,8 +233,8 @@ const SHAPES: &[Shape] = &[
         label: "hd128 gqa4 kv32768 c512 (Qwen3-8B at depth)",
     },
     // Past the 16k (16384 + 32 = 16416) SELF_CHUNK boundary with GQA_G=2: guards against
-    // `attn_decode.comp`'s `sc[GQA_G * 512]` OOB write when `span / 32 = 513 > SC_MAX`
-    // (B-MX550-GEMMA3-16K-LOST). `chunk = 64` keeps `n_chunks = 257 <= ATTN_MAX_CHUNKS` on the
+    // `attn_decode.comp`'s `sc[GQA_G * 512]` OOB write when `span / 32 = 513 > SC_MAX`.
+    // `chunk = 64` keeps `n_chunks = 257 <= ATTN_MAX_CHUNKS` on the
     // static path while replay's `SELF_CHUNK` clamps `16416 / 32 = 513` to `512`.
     Shape {
         kv_len: 16416,
@@ -369,8 +369,8 @@ const SHAPES: &[Shape] = &[
         cap_elems: false,
         label: "hd256 swa513 kv1500 ring1024 single-key chunk",
     },
-    // Exact `gemma-3-1b-it` shape at the exact 16k (16384 + 32 = 16416) OOB boundary
-    // (B-MX550-GEMMA3-16K-LOST): `span / 32 = 513` must clamp to `SC_MAX = 512` in replay.
+    // Exact `gemma-3-1b-it` shape at the exact 16k (16384 + 32 = 16416) OOB boundary:
+    // `span / 32 = 513` must clamp to `SC_MAX = 512` in replay.
     Shape {
         kv_len: 16416,
         nh: 4,

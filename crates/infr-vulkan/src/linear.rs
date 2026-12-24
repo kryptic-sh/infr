@@ -15,14 +15,14 @@ use infr_core::{
 use super::VulkanBackend;
 
 /// Unified quant dequant GEMV with fused residual add: `y = residual + x·Wᵀ`.
-// ─── Native-block dequant GEMV shaders (Phase 0-2) ─────────────────────────
+// ─── Native-block dequant GEMV shaders ─────────────────────────────────────
 //
 // Each shader reads raw GGUF block bytes (uploaded padded to a u32-multiple)
 // from `w_buf: array<u32>` and dequantizes elements in-shader. The outer GEMV
 // cooperative-over-K structure matches LINEAR_F16_WGSL: one workgroup per
 // output element, 64 threads stride K, tree-reduce.
 //
-/// Return the static kernel name for a native-block GEMV (Phase 0-2).
+/// Return the static kernel name for a native-block GEMV.
 /// Kernel cache name for the id-indexed native GEMV; `None` only for non-weight dtypes. Covers the
 /// FULL dense native-GEMV format set (affine quants, codebook/grid i-quants, fp4, ternary, bf16)
 /// plus F16/F32 for float expert banks — resident float banks arrive as effective f16 (the seam's
@@ -39,8 +39,8 @@ pub fn native_id_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
 /// Kernel cache name for the multi-slot id-indexed native GEMV; `None` for formats without it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_idm_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
-    // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift
-    // (see [`native_id_kernel_name`]).
+    // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift (see
+    // [`native_id_kernel_name`]).
     crate::kernels::native_idm_build_spv(dtype).map(|(name, _)| name)
 }
 
@@ -57,9 +57,9 @@ pub fn moe_expert_dtype_ok(dtype: infr_core::DType) -> bool {
 }
 
 /// [`native_id_kernel_name`]'s paged twin (`infr_vulkan::pager::GpuPager` build — one extra LUT
-/// hop, `w_addr = arena_base + uint64_t(lut[expert_id]) * slot_bytes` (a resident slot index
-/// scaled onto the arena's 64-bit device address), see `shaders/native_gemv_id.comp`'s `-DPAGED`
-/// doc comment).
+/// hop, `w_addr = arena_base + uint64_t(lut[expert_id]) * slot_bytes` (a resident slot index scaled
+/// onto the arena's 64-bit device address), see `shaders/native_gemv_id.comp`'s `-DPAGED` doc
+/// comment).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_id_paged_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
@@ -389,8 +389,8 @@ mod tests {
     fn moe_expert_floor_covers_dense_set() {
         use infr_core::DType::{F16, F32};
         // Derive the iteration set from `NATIVE_DENSE_DTYPES` (the SINGLE SOURCE behind
-        // `native_dense_supported`) plus the two float-bank forms — a newly dense-supported dtype is
-        // now covered here automatically, it can't escape the guard by being absent from a
+        // `native_dense_supported`) plus the two float-bank forms — a newly dense-supported dtype
+        // is now covered here automatically, it can't escape the guard by being absent from a
         // hand-written list.
         let all = NATIVE_DENSE_DTYPES
             .iter()
@@ -437,8 +437,8 @@ mod tests {
                 // return None), correctly excluded from native_dense_dtypes.
                 | Iq4Xs | Tq1_0 | Tq2_0 | Ptq1_0 | Q2_0 | Pq2_0 | Q1_0 | Pq1_0 | Mxfp4 | Nvfp4
                 // Exl3 (ExLlamaV3 trellis tiles): the runner dequantizes it to a dense f16 weight
-                // on the host at load, so it never reaches Vulkan as Exl3 and no
-                // gate takes it until the trellis kernels land.
+                // on the host at load, so it never reaches Vulkan as Exl3 and no gate takes it
+                // until the trellis kernels land.
                 | I2S | Exl3 | Turbo2 | Turbo3 | Turbo4 => {}
             }
         }

@@ -1,6 +1,6 @@
 //! The specialization of one pipeline: the constants the host supplies for the values
 //! `shaders/params.glsl` declares (and `W64`, `shaders/wave64.glsl`'s), and the subgroup pin that
-//! goes with them (`docs/plan/10-tunable-kernels.md` §2 and §3.3).
+//! goes with them.
 //!
 //! One [`Shape`] makes both, so a pipeline's pinned width and the width its shader was
 //! specialized to come from one value and cannot disagree.

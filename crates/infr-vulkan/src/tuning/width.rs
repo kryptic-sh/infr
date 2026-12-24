@@ -1,6 +1,5 @@
-//! The subgroup width of a `params.glsl` kernel family (`docs/plan/10-tunable-kernels.md`, "Every
-//! subgroup width"): its default, and which widths a device can take. [`WIDTHS`] lists every
-//! family with a width of its own.
+//! The subgroup width of a `params.glsl` kernel family: its default, and which widths a device
+//! can take. [`WIDTHS`] lists every family with a width of its own.
 
 use super::families::{Param, Value};
 use super::{DeviceFacts, Tuning};

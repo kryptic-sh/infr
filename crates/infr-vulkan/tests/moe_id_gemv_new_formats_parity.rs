@@ -404,7 +404,7 @@ fn new_dtype_id_gemv_paged_matches_host_under_eviction_churn() {
     }
 }
 
-/// Backlog B39: the native-block kernels walk K as `nsub = in_f / 32` whole 32-element sub-blocks,
+/// The native-block kernels walk K as `nsub = in_f / 32` whole 32-element sub-blocks,
 /// so an expert bank narrower than 32 ran ZERO iterations — and since the GEMV writes its
 /// accumulator unconditionally, `linear_native_id_multi` completed cleanly and stored an exact
 /// `0.0` over every output (a `-7.0` sentinel in `y` came back as zeros against a host reference of

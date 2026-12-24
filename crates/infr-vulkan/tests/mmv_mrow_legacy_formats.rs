@@ -1,8 +1,8 @@
 //! Host-reference parity for the LEGACY 32-block int8 dp4a GEMV arms — Q5_0, Q4_1, Q5_1, IQ4_NL
 //! (`native_mmv_mrow.comp`'s `FMT_Q5_0`/`FMT_Q4_1`/… `wdec`s). Q8_0 and Q4_0 are held to their
-//! bound by `kernel_precision`'s `int8_mmv` cases, at both block parities. The one
-//! Q8_0 test here, `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`, covers the
-//! chunked row ranges of `Recorder::linear_mmv_mrow_chunked_at`, not the weight decode.
+//! bound by `kernel_precision`'s `int8_mmv` cases, at both block parities. The one Q8_0 test here,
+//! `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`, covers the chunked row ranges
+//! of `Recorder::linear_mmv_mrow_chunked_at`, not the weight decode.
 //!
 //! Same technique as `mmv_mw_parity`'s Q2_K/Q3_K/Q5_K host references, and for the same reason: the
 //! shader unpacks these blocks WORD-parallel (aligned/funnel-shifted u32 loads, nibble masks, SWAR
@@ -895,8 +895,8 @@ fn check_q2_warp_mrow(be: &VulkanBackend, case: &Q2WarpDtypeCase<'_>) {
 }
 
 /// Adapter routing check: `mmv_mw.q2_warp=nr2|k16_nr1|k16_nr2` dispatches
-///    `native_mmv_q2_warp_*` / `native_mmv_pq2_warp_*` on decode and their `_mrow_*` twins on
-///    MTP verify, bit-identical row for row.
+/// `native_mmv_q2_warp_*` / `native_mmv_pq2_warp_*` on decode and their `_mrow_*` twins on
+/// MTP verify, bit-identical row for row.
 fn check_q2_warp_adapter_routing() {
     for (dt, qk, qual, prefix) in [
         (DType::Q2_0, 64usize, "mmv_mw.decode_int8@q2_0", "q2"),

@@ -3,12 +3,12 @@
 //!
 //! `attn_partial.comp`'s hd==128 QK loop has all 32 lanes of a wave cooperate on ONE key's 128-dim
 //! dot, reduced by a full `subgroupAdd`: reduction width 32, exactly one key in flight per wave.
-//! The LDS K-tile probe (`attn_ktile_probe.rs`) was the opposite extreme (width 1, a whole dot per thread, no
-//! cross-lane op) and lost 2.7x. llama.cpp runs this shape (hsk=hsv=128, n_rows=1, f16 KV) on RDNA3
-//! at width 8 — `get_fa_tuning_params_scalar`'s `d_split = min(min(subgroup_size, 8), D_lsb/4)`.
-//! `attn_partial_dsplit.comp` makes the width a build-time constant so the middle ground neither
-//! previous experiment tried can be measured. Nothing in production dispatches it; this file is its
-//! only caller.
+//! The LDS K-tile probe (`attn_ktile_probe.rs`) was the opposite extreme (width 1, a whole dot per
+//! thread, no cross-lane op) and lost 2.7x. llama.cpp runs this shape (hsk=hsv=128, n_rows=1, f16
+//! KV) on RDNA3 at width 8 — `get_fa_tuning_params_scalar`'s `d_split = min(min(subgroup_size, 8),
+//! D_lsb/4)`. `attn_partial_dsplit.comp` makes the width a build-time constant so the middle ground
+//! neither previous experiment tried can be measured. Nothing in production dispatches it; this
+//! file is its only caller.
 //!
 //! Two tests:
 //!  * `dsplit_matches_split_reference` — combined output vs the shipped `attn_kv_split_at` at

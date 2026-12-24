@@ -1,9 +1,9 @@
-//! Every kernel source assigned to the class `docs/plan/10-tunable-kernels.md` §1 sorts it into,
-//! which decides how its hardware-shaped numbers can become parameters. `tuning::tests` fails
-//! when a `.comp` file in `shaders/` is missing here (so a new shader cannot land unclassified)
-//! and checks each assignment against what the source actually uses.
+//! Every kernel source assigned to a [`ShaderClass`], which decides how its hardware-shaped numbers
+//! can become parameters. `tuning::tests` fails when a `.comp` file in `shaders/` is missing here
+//! (so a new shader cannot land unclassified) and checks each assignment against what the source
+//! actually uses.
 
-/// A kernel class (plan §1).
+/// A kernel class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShaderClass {
     /// Already parameterized by a define or a specialization constant, or width-agnostic.

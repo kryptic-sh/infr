@@ -174,7 +174,7 @@ const MOE_TOPK_MAX_GROUPS: u32 = 64;
 /// Upper bound on the number of buffers any single recorded dispatch binds (the widest kernel
 /// binds ≤ ~9). Sizes the stack scratch arrays in `dispatch3`/`dispatch_indirect`/`bind_descriptors`
 /// so those hot recording paths never touch the heap; `ComputeKernel::check_call` guards the bound.
-pub(crate) const MAX_DISPATCH_BINDINGS: usize = 16;
+pub const MAX_DISPATCH_BINDINGS: usize = 16;
 
 /// Threads per `rope.comp` workgroup, one per (token, head): a rope grid is this many times fewer
 /// workgroups than the (token, head) pairs it covers. MIRRORS the shader's `local_size_x`;

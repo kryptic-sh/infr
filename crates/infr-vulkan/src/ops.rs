@@ -38,7 +38,7 @@ pub const ROPE_SINCOS_ABS: f64 = 1.0 / 4_194_304.0;
 /// buffer in that case, and otherwise holds a descriptor pool of its own with one classic set in
 /// it, destroyed with the binding. Build with [`VulkanBackend::eager_bind`]; record with
 /// [`EagerBind::bind`].
-pub(crate) struct EagerBind<'a> {
+pub struct EagerBind<'a> {
     shared: &'a super::VulkanShared,
     /// `Some` iff the binding is a classic one; `set` is allocated from it.
     pool: Option<vk::DescriptorPool>,

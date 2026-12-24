@@ -67,7 +67,7 @@ pub fn check_extent(op: &str, role: &str, bytes: usize, size: usize) -> Result<(
 
 /// One side of a device copy: the handle and where in it the buffer's `size` bytes start.
 #[derive(Clone, Copy)]
-pub(crate) struct Extent {
+pub struct Extent {
     pub(crate) handle: vk::Buffer,
     pub(crate) sub_offset: usize,
     pub(crate) size: usize,
@@ -75,7 +75,7 @@ pub(crate) struct Extent {
 
 /// Whether `bytes` may be copied from `src_offset` in `src` to `dst_offset` in `dst`: each range
 /// inside its buffer (see [`check_extent`]), and the two apart, which `vkCmdCopyBuffer` requires.
-pub(crate) fn check_copy_ranges(
+pub fn check_copy_ranges(
     src: Extent,
     src_offset: usize,
     dst: Extent,

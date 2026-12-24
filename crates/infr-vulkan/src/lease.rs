@@ -42,7 +42,7 @@ use crate::VulkanShared;
 /// How many pools [`CmdPools`] keeps for reuse beyond the segments of the largest recording made
 /// ([`CmdPools::keep_for_recording`]); one given back past that is destroyed. Above what a forward
 /// holds at once: its pipelined segments and the ones it cut itself.
-pub(crate) const MAX_IDLE_POOLS: usize = 64;
+pub const MAX_IDLE_POOLS: usize = 64;
 
 /// A lock whose holder cannot leave its data half changed, so a panic elsewhere is no reason to
 /// refuse it.
@@ -65,13 +65,13 @@ thread_local! {
 /// The timeline semaphores one submit waits on and signals, each with its value. A wait holds the
 /// batch's transfers back.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Semaphores<'a> {
+pub struct Semaphores<'a> {
     pub(crate) wait: &'a [(vk::Semaphore, u64)],
     pub(crate) signal: &'a [(vk::Semaphore, u64)],
 }
 
 /// The device's queue.
-pub(crate) struct Queue(Mutex<vk::Queue>);
+pub struct Queue(Mutex<vk::Queue>);
 
 impl Queue {
     pub(crate) fn new(queue: vk::Queue) -> Self {
@@ -129,7 +129,7 @@ impl Queue {
 /// calls no wait of the backend's. A leak keeps the command buffer only: the backend stays
 /// healthy, so what that buffer uses is freed by its owners as ever, and a holder has drained the
 /// queue before it drops any of it.
-pub(crate) struct QueueHold<'a> {
+pub struct QueueHold<'a> {
     queue: &'a Queue,
     #[allow(dead_code)]
     guard: MutexGuard<'a, vk::Queue>,
@@ -168,7 +168,7 @@ struct Lists {
 }
 
 /// Every command pool of one device.
-pub(crate) struct CmdPools {
+pub struct CmdPools {
     device: ash::Device,
     queue_family_index: u32,
     lists: Mutex<Lists>,
@@ -300,7 +300,7 @@ impl CmdPools {
 /// an `Arc` of it would keep alive for ever. Dropping one does nothing; [`Self::release`] hands it
 /// back, and [`CmdPools::destroy`] ends every one. Every method takes the backend it was acquired
 /// from.
-pub(crate) struct PoolBuffer {
+pub struct PoolBuffer {
     slot: Slot,
     /// The device it was acquired from, which every method's backend has to be.
     device: vk::Device,
@@ -558,7 +558,7 @@ impl PoolBuffer {
 
 /// A [`PoolBuffer`] with the backend it came from, which it keeps alive. Dropping it hands the
 /// pool back, after a bounded wait when it is pending.
-pub(crate) struct CmdLease {
+pub struct CmdLease {
     buf: PoolBuffer,
     shared: Arc<VulkanShared>,
 }
@@ -645,7 +645,7 @@ impl Drop for CmdLease {
 }
 
 /// Wait for the queue to go idle; on success none of `leases`, which are of `shared`, is pending.
-pub(crate) fn wait_idle(
+pub fn wait_idle(
     shared: &VulkanShared,
     leases: &[&CmdLease],
     what: &dyn Fn() -> String,

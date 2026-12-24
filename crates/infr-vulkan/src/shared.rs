@@ -6,13 +6,13 @@ use super::*;
 
 /// A kernel's place in the cache: by name, then by its parameters where it takes
 /// `params.glsl`'s (`None` for every other kernel).
-pub(crate) type KernelCache =
+pub type KernelCache =
     HashMap<&'static str, HashMap<Option<crate::spec::KernelParams>, crate::ops::ComputeKernel>>;
 
 /// Why the last failed build of each kernel failed, keyed as [`KernelCache`] is.
-pub(crate) type BuildErrors = HashMap<(&'static str, Option<crate::spec::KernelParams>), String>;
+pub type BuildErrors = HashMap<(&'static str, Option<crate::spec::KernelParams>), String>;
 
-pub(crate) struct VulkanShared {
+pub struct VulkanShared {
     // NOTE: field declaration order matters for drop.
     // Rust drops struct fields in *declaration order*.  We keep `pool`
     // in a `ManuallyDrop` so we can drop it explicitly before calling

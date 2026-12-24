@@ -69,7 +69,7 @@ pub fn baked_min_chunk(cap_rows: usize, min_chunk: usize) -> usize {
 /// The most chunks `attn_live.comp` can count for a recording of `n_chunks` chunks of at least
 /// `chunk` keys: its chunk is a 32nd of the span, from `chunk` up to [`ATTN_DECODE_MAX_CHUNK`]
 /// keys, so a short span never gives 64, and a long one gives chunks of that ceiling or `chunk`.
-pub(crate) fn live_chunk_bound(chunk: usize, n_chunks: usize) -> usize {
+pub fn live_chunk_bound(chunk: usize, n_chunks: usize) -> usize {
     let long = (n_chunks * chunk).div_ceil(chunk.max(ATTN_DECODE_MAX_CHUNK));
     n_chunks.min(long.max(63))
 }

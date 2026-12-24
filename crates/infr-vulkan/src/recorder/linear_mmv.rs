@@ -182,7 +182,10 @@ impl<'a> Recorder<'a> {
         });
         let groups = (out_f as u32).div_ceil(outs);
         let nbind = if res { 6 } else { 5 };
-        let k = self.be.kernel(name, spv, nbind, 24);
+        // Pin `sg_pref` so decode (rows=1), verify (rows=2..=16), and fused-residual builds
+        // always compile at the same subgroup width and execute the exact same reduction tree
+        // (bit-identical row for row). On wave64 `subgroup_pin` overrides to 64 (`VW_HALVES`).
+        let k = self.be.kernel_sg(name, spv, nbind, 24, self.sgp());
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -526,7 +529,9 @@ impl<'a> Recorder<'a> {
                     )
                 });
         let nbind: usize = if res { 3 } else { 2 };
-        let k = self.be.kernel(name, spv, nbind, 24);
+        // Pin `sg_pref` to match `linear_mmv_mrow_rows_at` so every `native_mmv_mrow.comp` build
+        // compiles at the same subgroup width and uses the same reduction tree.
+        let k = self.be.kernel_sg(name, spv, nbind, 24, self.sgp());
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());

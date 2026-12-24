@@ -854,6 +854,85 @@ fn a_decode_recording_stops_at_the_first_kernel_that_does_not_build() {
     assert_eq!(be_.decode_recordings(), 0, "the recording was kept");
 }
 
+/// A kernel build failure in the trailing `id_log` dispatch hits `close_recording`'s failure arm
+/// (every graph op succeeded and earlier watchdog-split segments are already closed), tears down
+/// those earlier segments and the recorder without keeping a recording, and leaves the backend
+/// able to record and run the next execute cleanly.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_failed_id_log_build_tears_down_earlier_decode_segments_and_recovers() {
+    let mut cfg = crate::test_config();
+    cfg.device.submit_dispatches = Some(1);
+    cfg.kernels.vulkan.gpu_pos = true;
+    let Some(be_) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    else {
+        return; // no GPU — self-skip
+    };
+    assert_eq!(
+        be_.decode_submit_cap(),
+        1,
+        "test requires watchdog splitting so earlier segments exist before close_recording"
+    );
+    let (nh, nkv, hd) = (2usize, 1usize, 128usize);
+    let super::replay::RopeAttention {
+        mut g,
+        x,
+        qw,
+        pos,
+        kc,
+        vc,
+        dst,
+    } = super::replay::rope_attention(nh, nkv, hd, 1);
+    let id = g.output(TensorDesc::new(vec![1], DType::I32));
+    g.push(Op::Argmax {
+        x: dst,
+        dst: id,
+        n: (nh * hd) as u32,
+        rows: 1,
+    });
+    let plan = be_.compile(&g).unwrap();
+    let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+    assert!(vk_plan.eligible, "the graph must take the replay path");
+    let buf = |bytes: usize| {
+        let buffer = be_.alloc(bytes, BufferUsage::Staging).unwrap();
+        be_.upload(buffer.as_ref(), &vec![0u8; bytes]).unwrap();
+        buffer
+    };
+    let xb = buf(nh * hd * 4);
+    let qwb = buf(hd * 4);
+    let pb = buf(4);
+    let kcb = buf(nkv * hd * 2);
+    let vcb = buf(nkv * hd * 2);
+    let db = buf(nh * hd * 4);
+    let idb = buf(4);
+    let mut bind = Bindings::new();
+    for (tid, b) in [
+        (x, &xb),
+        (qw, &qwb),
+        (pos, &pb),
+        (kc, &kcb),
+        (vc, &vcb),
+        (dst, &db),
+        (id, &idb),
+    ] {
+        bind.bind(tid, b.as_ref());
+    }
+    let builds = builds_of_a_failing_kernel("id_log", || {
+        let why = be_.execute(plan.as_ref(), &bind).unwrap_err().to_string();
+        assert!(
+            why.contains("planted build failure of kernel \"id_log\""),
+            "{why}"
+        );
+    });
+    assert_eq!(builds, 1);
+    assert_eq!(be_.decode_recordings(), 0, "the recording was kept");
+
+    be_.execute(plan.as_ref(), &bind)
+        .expect("the next execute must record and run cleanly");
+    assert_eq!(be_.decode_recordings(), 1);
+}
+
 /// The bench runner leaves at the op that failed too, and not at the end of its segment.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]

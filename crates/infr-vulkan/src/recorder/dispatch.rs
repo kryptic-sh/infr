@@ -132,6 +132,10 @@ impl<'a> Recorder<'a> {
             self.skip_dispatch(self.be.build_error(&k));
             return;
         }
+        if let Err(why) = k.check_call(buffers.len(), push.len()) {
+            self.skip_dispatch(be(why));
+            return;
+        }
         // Auto-label (INFR_PROF_OPS): every dispatch stamps a timestamp tagged with its kernel name
         // — the chokepoint knows the kernel, so no op method needs a manual stamp call. Placed
         // before `sync` so a barrier's cost lands in the op it fences (same as the old
@@ -143,10 +147,6 @@ impl<'a> Recorder<'a> {
             "an indirect dispatch was tagged for the work bound"
         );
         let n = buffers.len();
-        debug_assert!(
-            n <= MAX_DISPATCH_BINDINGS,
-            "indirect dispatch binds {n} buffers"
-        );
         let split = n - n_out;
         // Stack scratch (no per-dispatch `Vec`): reads get `args` appended (the indirect-command
         // read joins the hazard reads), writes are the trailing `n_out` bindings.
@@ -183,9 +183,9 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// In place of a dispatch that cannot be recorded (its kernel did not build, or no
-    /// descriptor set could be allocated for it): drop what was said about the dispatch and
-    /// fail the recording with `e`.
+    /// In place of a dispatch that cannot be recorded (its kernel did not build, the call is not
+    /// the kernel's, its grid is past the device's limits, or no descriptor set could be allocated
+    /// for it): drop what was said about the dispatch and fail the recording with `e`.
     #[cold]
     fn skip_dispatch(&self, e: infr_core::error::Error) {
         self.work_next.set(None);
@@ -211,13 +211,20 @@ impl<'a> Recorder<'a> {
             self.skip_dispatch(self.be.build_error(&k));
             return;
         }
+        if let Err(why) = k.check_call(buffers.len(), push.len()) {
+            self.skip_dispatch(be(why));
+            return;
+        }
+        if let Err(why) = self.be.kernel_limits().check_grid(k.name, [gx, gy, gz]) {
+            self.skip_dispatch(be(why));
+            return;
+        }
         // Auto-label (INFR_PROF_OPS): see `dispatch_indirect` — kernel-name timestamp per dispatch.
         self.stamp(k.name, buffers, n_out);
         // The last `n_out` bound buffers are outputs; the rest are inputs. Inputs keep in-place
         // buffers (e.g. rope x==y) so a RAW from a prior op is still seen. Handles are copied into
         // one stack array (no per-dispatch `Vec`); reads/writes are then just subslices of it.
         let n = buffers.len();
-        debug_assert!(n <= MAX_DISPATCH_BINDINGS, "dispatch binds {n} buffers");
         let split = n - n_out;
         let mut handles: [vk::Buffer; MAX_DISPATCH_BINDINGS] =
             [vk::Buffer::null(); MAX_DISPATCH_BINDINGS];

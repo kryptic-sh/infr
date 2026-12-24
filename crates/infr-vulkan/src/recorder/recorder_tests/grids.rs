@@ -482,6 +482,18 @@ fn elementwise_ops_split_wide_grids() {
                 )
             }),
         ),
+        // The split-K combines: 5 rows x 2 heads of `HD` lanes, two partials each. Neither grid
+        // divides by `SPLIT_AT`, so the split one has padding workgroups.
+        (
+            "attn_combine",
+            vec![f(10 * 2), f(10 * 2), f(10 * 2 * HD), f(10 * HD)],
+            Box::new(|r, b| r.attn_split_combine([b[0], b[1], b[2]], b[3], 5, 2, HD, 2)),
+        ),
+        (
+            "attn_flash_combine",
+            vec![f(2 * 10 * HD), f(2 * 10), f(2 * 10), f(10 * HD)],
+            Box::new(|r, b| r.attn_flash_combine([b[0], b[1], b[2]], b[3], [5, 2, HD as u32, 2])),
+        ),
         (
             "moe_bucket_scatter",
             vec![
@@ -1039,7 +1051,7 @@ fn kq_fma_grid_x_refuses_a_grid_past_the_limit() {
 }
 
 /// `matmul_mmq_experts` refuses its grid against the limit the device reports
-/// (`KernelLimits::workgroup_count_x`, played smaller here through `TEST_KERNEL_LIMITS`): at
+/// (`KernelLimits::workgroup_count`, played smaller here through `TEST_KERNEL_LIMITS`): at
 /// the grid's own x count the recording finishes, one group below it the finish returns the
 /// refusal by name. Every bucket count is zero, so an accepted dispatch's workgroups all exit.
 #[test]
@@ -1075,7 +1087,7 @@ fn expert_grid_refusal_follows_the_device_limit() {
     let run = |limit: u32| {
         crate::TEST_KERNEL_LIMITS.with(|l| {
             l.set(Some(crate::caps::KernelLimits {
-                workgroup_count_x: limit,
+                workgroup_count: [limit, u32::MAX, u32::MAX],
                 ..be.shared.kernel_limits
             }))
         });
@@ -1132,4 +1144,106 @@ fn push_descriptor_recorder_creates_no_pool() {
         "push-descriptor recorder created a pool"
     );
     rec.finish().unwrap();
+}
+
+/// A dispatch whose grid is past the device's group count (played smaller here) is not recorded,
+/// and the finish says why.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_dispatch_past_the_group_count_fails_the_recording() {
+    let be = be_with(|_| {});
+    let (rows, dim) = (9usize, 16usize);
+    let f32s = |n: usize| be.alloc(n * 4, BufferUsage::Activations).unwrap();
+    let (x, w, b, y) = (f32s(rows * dim), f32s(dim), f32s(dim), f32s(rows * dim));
+    let run = |limit: u32| {
+        crate::TEST_KERNEL_LIMITS.with(|l| {
+            l.set(Some(crate::caps::KernelLimits {
+                workgroup_count: [limit, u32::MAX, u32::MAX],
+                ..be.shared.kernel_limits
+            }))
+        });
+        let rec = be.recorder().unwrap();
+        rec.layernorm(
+            x.as_ref(),
+            w.as_ref(),
+            b.as_ref(),
+            y.as_ref(),
+            rows,
+            dim,
+            1e-5,
+        );
+        let res = rec.finish();
+        crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+        res
+    };
+    run(rows as u32).expect("a grid at the device's limit must run");
+    let e = run(rows as u32 - 1)
+        .expect_err("a grid past the device's limit was dispatched")
+        .to_string();
+    assert!(e.contains("maxComputeWorkGroupCount[0]"), "{e}");
+}
+
+/// A dispatch that binds too few or too many buffers, or pushes another length, is not recorded,
+/// and the finish says why.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_dispatch_that_is_not_the_kernels_fails_the_recording() {
+    let be = be_with(|_| {});
+    let buf = || be.alloc(64 * 4, BufferUsage::Activations).unwrap();
+    let (gu, y) = (buf(), buf());
+    let kernel = || {
+        be.kernel(
+            "silu_mul_fused",
+            crate::kernels::silu_mul_fused_spv(),
+            2,
+            16,
+        )
+    };
+    let push = [0u8; 20];
+    let (gu, y) = (Recorder::vkb(gu.as_ref()), Recorder::vkb(y.as_ref()));
+    let run = |buffers: &[ash::vk::DescriptorBufferInfo], len: usize, indirect: bool| {
+        let rec = be.recorder().unwrap();
+        if indirect {
+            // The call is refused before the arguments are read.
+            rec.dispatch_indirect(kernel(), buffers, 1, &push[..len], gu.buffer, 0);
+        } else {
+            rec.dispatch(kernel(), buffers, 1, &push[..len], 1);
+        }
+        rec.finish()
+    };
+    run(&[gu, y], 16, false).expect("the kernel's own call must run");
+    for indirect in [false, true] {
+        for (buffers, len) in [
+            (&[gu][..], 16),
+            (&[gu, y, y][..], 16),
+            (&[gu, y][..], 12),
+            (&[gu, y][..], 20),
+        ] {
+            let e = run(buffers, len, indirect)
+                .expect_err("recorded")
+                .to_string();
+            assert!(e.contains("silu_mul_fused"), "{e}");
+        }
+    }
+}
+
+/// An eager dispatch past the device's group count (played smaller here) is refused by name.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn an_eager_grid_past_the_group_count_is_refused() {
+    let be = be_with(|_| {});
+    let run = |limit: u32| {
+        crate::TEST_KERNEL_LIMITS.with(|l| {
+            l.set(Some(crate::caps::KernelLimits {
+                workgroup_count: [limit, u32::MAX, u32::MAX],
+                ..be.shared.kernel_limits
+            }))
+        });
+        let res = be.rmsnorm(&[1.0; 9 * 16], &[1.0; 16], 9, 16, 1e-5);
+        crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+        res
+    };
+    run(9).expect("a grid at the device's limit must run");
+    let e = run(8).expect_err("dispatched").to_string();
+    assert!(e.contains("maxComputeWorkGroupCount[0]"), "{e}");
 }

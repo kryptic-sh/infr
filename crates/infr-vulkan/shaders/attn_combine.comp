@@ -25,8 +25,14 @@ shared float spl[ATTN_MAX_CHUNKS];
 shared float wexp[ATTN_MAX_CHUNKS];
 
 void main() {
-    uint h = gl_WorkGroupID.x / pc.ntile;
-    uint tile = gl_WorkGroupID.x % pc.ntile;
+    // The grid may be split in two dimensions (`Recorder::dispatch_wide`); its last row can have
+    // workgroups past the end.
+    uint flat_wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (flat_wg >= pc.nh * pc.ntile) {
+        return;
+    }
+    uint h = flat_wg / pc.ntile;
+    uint tile = flat_wg % pc.ntile;
     uint hd = pc.hd;
     uint hdt = hd / pc.ntile;
     uint d0 = tile * hdt;

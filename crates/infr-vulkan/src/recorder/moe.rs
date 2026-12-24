@@ -335,7 +335,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// The x workgroup count of the expert GEMM `name` ([`expert_grid_x`] at this device's
-    /// `maxComputeWorkGroupCount[0]`, `KernelLimits::workgroup_count_x`), or `None` once the
+    /// `maxComputeWorkGroupCount[0]`, `KernelLimits::workgroup_count`), or `None` once the
     /// refusal is kept for finishing the recorder to return: the dispatch is not recorded, and the
     /// open command buffer never runs. An `n` that is not a whole number of `bn`-column tiles is
     /// refused too: the grid would cover only the whole tiles (none at all below one tile), and
@@ -356,7 +356,7 @@ impl<'a> Recorder<'a> {
             )));
             return None;
         }
-        let max_x = self.be.kernel_limits().workgroup_count_x;
+        let max_x = self.be.kernel_limits().workgroup_count[0];
         match expert_grid_x(rows, bm, n, bn, max_x) {
             Ok(gx) => Some(gx),
             Err(gx) => {

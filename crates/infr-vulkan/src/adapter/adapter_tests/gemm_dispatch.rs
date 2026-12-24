@@ -63,9 +63,14 @@ fn worst_of_rms(got: &[f32], want: &[f32]) -> f64 {
 }
 
 /// End to end on a device without coopmat, with `gemm.kq_fma` on: a prefill `Linear` whose
-/// fp32 K-quant grid is wider than the device's `maxComputeWorkGroupCount[0]` (played smaller
-/// through `TEST_KERNEL_LIMITS`) still runs and matches the host, on the kernels the tier
-/// chose before that GEMM existed; at the grid's own width it takes the fp32 K-quant GEMM.
+/// fp32 K-quant grid is wider than the group count the route plans against (played smaller
+/// through `TEST_PLAN_MAX_X`) still runs and matches the host, on the kernels the tier chose
+/// before that GEMM existed; at the grid's own width it takes the fp32 K-quant GEMM.
+///
+/// Only the plan sees the played count. The int8 arm quantizes its activations first, on a grid
+/// far wider than the fp32 one here, and a dispatch is held to the device's limit, so no played
+/// device limit could turn the fp32 GEMM away and still run what replaces it. That the plan's
+/// count is otherwise the device's limit is checked without a dispatch.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn kq_fma_grid_past_the_limit_takes_the_other_arms() {
@@ -76,8 +81,16 @@ fn kq_fma_grid_past_the_limit_takes_the_other_arms() {
     };
     let cu = probe.caps().compute_units.max(1) as usize;
     let shared = probe.caps().max_shared_memory_bytes;
-    let real_x = probe.kernel_limits().workgroup_count_x;
+    let real_x = probe.kernel_limits().workgroup_count[0];
     let fill = KqFmaFill::of(probe.tuning());
+    let narrow = crate::caps::KernelLimits {
+        workgroup_count: [7, u32::MAX, u32::MAX],
+        ..probe.shared.kernel_limits
+    };
+    crate::TEST_KERNEL_LIMITS.with(|l| l.set(Some(narrow)));
+    let planned = crate::adapter::linear_route::NcTier::of(&probe).max_x;
+    crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+    assert_eq!(planned, 7, "the plan reads the device's limit");
     drop(probe);
     let Some((bn, splits)) = kq_fma_plan(m, in_f, out_f, cu, shared, real_x, fill) else {
         eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
@@ -87,12 +100,7 @@ fn kq_fma_grid_past_the_limit_takes_the_other_arms() {
     let (x, wq, want) = q4k_linear_case(m, in_f, out_f);
     for (limit, kq) in [(gx, true), (gx - 1, false)] {
         let Some(be_) = backend() else { return };
-        crate::TEST_KERNEL_LIMITS.with(|l| {
-            l.set(Some(crate::caps::KernelLimits {
-                workgroup_count_x: limit,
-                ..be_.shared.kernel_limits
-            }))
-        });
+        crate::TEST_PLAN_MAX_X.with(|l| l.set(Some(limit)));
         let (g, xi, wi, yi) = q4k_linear_graph(m, in_f, out_f);
         let got = infr_testkit::run_graph(
             &be_,
@@ -101,7 +109,7 @@ fn kq_fma_grid_past_the_limit_takes_the_other_arms() {
             yi,
             m * out_f,
         );
-        crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+        crate::TEST_PLAN_MAX_X.with(|l| l.set(None));
         let built = be_.built_kernel_names();
         assert_eq!(
             built.iter().any(|k| k.starts_with("native_gemm_kq_fma")),
@@ -405,7 +413,7 @@ fn kq_fma_split_k_linear_matches_host() {
         out_f,
         be_.caps().compute_units.max(1) as usize,
         be_.caps().max_shared_memory_bytes,
-        be_.kernel_limits().workgroup_count_x,
+        be_.kernel_limits().workgroup_count[0],
         KqFmaFill::of(be_.tuning()),
     );
     let Some((_, splits)) = plan else {
@@ -461,7 +469,7 @@ fn kq_fma_split_k_off_runs_one_slice() {
         out_f,
         be_.caps().compute_units.max(1) as usize,
         be_.caps().max_shared_memory_bytes,
-        be_.kernel_limits().workgroup_count_x,
+        be_.kernel_limits().workgroup_count[0],
         KqFmaFill::of(be_.tuning()),
     );
     let Some((_, splits)) = plan else {

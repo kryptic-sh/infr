@@ -494,7 +494,7 @@ impl<'a> Recorder<'a> {
 
     /// Pass 2 of [`Self::attn_kv_split_impl`]: merges each (row, head)'s `n_chunks` partials
     /// into `o`.
-    fn attn_split_combine(
+    pub(super) fn attn_split_combine(
         &self,
         [pm, pl, pacc]: [&dyn Buffer; 3],
         o: &dyn Buffer,
@@ -522,7 +522,7 @@ impl<'a> Recorder<'a> {
         p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
         self.neutral();
-        self.dispatch(
+        self.dispatch_wide(
             k2,
             &[Self::vkb(pm), Self::vkb(pl), Self::vkb(pacc), Self::vkb(o)],
             1,

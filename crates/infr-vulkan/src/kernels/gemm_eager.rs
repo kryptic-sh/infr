@@ -74,13 +74,16 @@ impl VulkanBackend {
             as_vk_buf(buf_b.as_ref())?.buffer,
             as_vk_buf(buf_c.as_ref())?.buffer,
         ];
+        let (gx, gy) = ((n / 64) as u32, (m / 64) as u32);
+        self.kernel_limits()
+            .check_grid(kern.name, [gx, gy, 1])
+            .map_err(infr_core::error::backend)?;
         let binding = self.eager_bind(&kern, &bufs)?;
 
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(m as u32).to_le_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_le_bytes());
         push[8..12].copy_from_slice(&(k as u32).to_le_bytes());
-        let (gx, gy) = ((n / 64) as u32, (m / 64) as u32);
 
         let dispatch = || {
             let shared = &self.shared;
@@ -131,12 +134,15 @@ impl VulkanBackend {
             as_vk_buf(buf_b.as_ref())?.buffer,
             as_vk_buf(buf_c.as_ref())?.buffer,
         ];
+        let (gx, gy) = ((n / 128) as u32, (m / 128) as u32);
+        self.kernel_limits()
+            .check_grid(kern.name, [gx, gy, 1])
+            .map_err(infr_core::error::backend)?;
         let binding = self.eager_bind(&kern, &bufs)?;
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(m as u32).to_le_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_le_bytes());
         push[8..12].copy_from_slice(&(k as u32).to_le_bytes());
-        let (gx, gy) = ((n / 128) as u32, (m / 128) as u32);
         let dispatch = || {
             let shared = &self.shared;
             // SAFETY: `cmd` is the buffer `one_shot` is recording; `kern` is a cached pipeline of
@@ -195,6 +201,9 @@ impl VulkanBackend {
             as_vk_buf(buf_b.as_ref())?.buffer,
             as_vk_buf(buf_c.as_ref())?.buffer,
         ];
+        self.kernel_limits()
+            .check_grid(kern.name, [gx, gy, 1])
+            .map_err(infr_core::error::backend)?;
         let binding = self.eager_bind(&kern, &bufs)?;
 
         let mut push = [0u8; 12];

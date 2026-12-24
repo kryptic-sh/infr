@@ -16,7 +16,10 @@ layout(binding = 2) readonly buffer PLB { float pl[]; }; // [n_splits, mpad, nh]
 layout(binding = 3) writeonly buffer OB  { float o[]; }; // [mpad, nh*hd]
 
 void main() {
-    uint unit = gl_WorkGroupID.x;     // row*nh + head
+    // row*nh + head. The grid may be split in two dimensions (`Recorder::dispatch_wide`); its
+    // last row can have workgroups past the end.
+    uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (unit >= pc.mpad * pc.nh) { return; }
     uint row = unit / pc.nh;
     uint h = unit % pc.nh;
     uint d = gl_LocalInvocationID.x;

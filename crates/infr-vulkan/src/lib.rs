@@ -269,6 +269,10 @@ thread_local! {
     /// it. Read only through [`VulkanBackend::kernel_limits`].
     pub(crate) static TEST_KERNEL_LIMITS: std::cell::Cell<Option<caps::KernelLimits>> =
         const { std::cell::Cell::new(None) };
+    /// Stand-in for the group count the linear routes plan against on this test thread, leaving
+    /// every dispatch held to the device's own ([`TEST_KERNEL_LIMITS`] moves both).
+    pub(crate) static TEST_PLAN_MAX_X: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
     /// The name of a kernel whose next builds on this test thread fail, as a driver error would.
     pub(crate) static TEST_KERNEL_FAIL: std::cell::Cell<Option<&'static str>> =
         const { std::cell::Cell::new(None) };

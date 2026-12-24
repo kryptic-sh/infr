@@ -66,6 +66,14 @@ pub fn baked_min_chunk(cap_rows: usize, min_chunk: usize) -> usize {
     tier::baked_chunk(cap_rows, ATTN_MAX_CHUNKS, min_chunk)
 }
 
+/// The most chunks `attn_live.comp` can count for a recording of `n_chunks` chunks of at least
+/// `chunk` keys: its chunk is a 32nd of the span, from `chunk` up to [`ATTN_DECODE_MAX_CHUNK`]
+/// keys, so a short span never gives 64, and a long one gives chunks of that ceiling or `chunk`.
+pub(crate) fn live_chunk_bound(chunk: usize, n_chunks: usize) -> usize {
+    let long = (n_chunks * chunk).div_ceil(chunk.max(ATTN_DECODE_MAX_CHUNK));
+    n_chunks.min(long.max(63))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,6 +86,31 @@ mod tests {
         // The replay shaders' adaptive ceiling matches `attn_decode.comp`'s `SC_MAX` (512), so
         // replay cuts a span like `static_chunk` at every depth without overflowing `sc[]`.
         baked.max((span / 32).clamp(1, ATTN_DECODE_MAX_CHUNK))
+    }
+
+    #[test]
+    fn the_live_chunk_bound_covers_every_span_a_recording_allows() {
+        for chunk in [1usize, 16, 64, 100, 128, 512, 1000, 4096] {
+            for n_chunks in [1usize, 2, 33, 63, 64, 100, 1024] {
+                let cap = chunk * n_chunks;
+                if cap > 1 << 21 {
+                    continue;
+                }
+                let count = |span: usize| span.div_ceil(live_chunk(chunk, span));
+                let most = (1..=cap).map(count).max().unwrap();
+                let bound = live_chunk_bound(chunk, n_chunks);
+                assert!(
+                    most <= bound,
+                    "chunk {chunk} x {n_chunks}: {most} > {bound}"
+                );
+                // No looser than the short spans' count, so that a recording is not refused
+                // for chunks it cannot count.
+                assert!(
+                    bound <= most.max(63),
+                    "chunk {chunk} x {n_chunks}: {bound} > {most}"
+                );
+            }
+        }
     }
 
     /// The plan, as literals. A change of the floor, of the target chunk count or of the ceiling

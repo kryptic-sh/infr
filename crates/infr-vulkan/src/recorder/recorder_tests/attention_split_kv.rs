@@ -2,9 +2,16 @@
 
 use super::*;
 
-fn run_attn_kv_split(kv_len: usize, nh: usize, nkv: usize, hd: usize, scale: f32, win: usize) {
-    let be = VulkanBackend::new().unwrap();
-    let _ = be.llc();
+/// One row of `attn_kv_split` on `be`: its output, and the CPU's.
+fn record_attn_kv_split(
+    be: &VulkanBackend,
+    kv_len: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    scale: f32,
+    win: usize,
+) -> (Vec<f32>, Vec<f32>) {
     let chunk = 512usize;
     let n_chunks = kv_len.div_ceil(chunk);
     let pos_offset = kv_len - 1; // decode: one new token at the end
@@ -16,9 +23,9 @@ fn run_attn_kv_split(kv_len: usize, nh: usize, nkv: usize, hd: usize, scale: f32
     let q = r16(&gen(nh * hd, 1));
     let k = r16(&gen(kv_len * nkv * hd, 2));
     let v = r16(&gen(kv_len * nkv * hd, 3));
-    let bq = upf16(&be, &q);
-    let bk = upf16(&be, &k);
-    let bv = upf16(&be, &v);
+    let bq = upf16(be, &q);
+    let bk = upf16(be, &k);
+    let bv = upf16(be, &v);
     let bo = be.alloc(nh * hd * 4, BufferUsage::Readback).unwrap();
     let pm = be
         .alloc(nh * n_chunks * 4, BufferUsage::Activations)
@@ -57,8 +64,15 @@ fn run_attn_kv_split(kv_len: usize, nh: usize, nkv: usize, hd: usize, scale: f32
     rec.finish().unwrap();
     let mut bytes = vec![0u8; nh * hd * 4];
     be.download(bo.as_ref(), &mut bytes).unwrap();
-    let got: &[f32] = bytemuck::cast_slice(&bytes);
     let want = attn_kv_cpu(&q, &k, &v, 1, nh, nkv, hd, pos_offset, win, scale);
+    (bytemuck::cast_slice(&bytes).to_vec(), want)
+}
+
+fn run_attn_kv_split(kv_len: usize, nh: usize, nkv: usize, hd: usize, scale: f32, win: usize) {
+    let be = VulkanBackend::new().unwrap();
+    let _ = be.llc();
+    let n_chunks = kv_len.div_ceil(512);
+    let (got, want) = record_attn_kv_split(&be, kv_len, nh, nkv, hd, scale, win);
     let err = got
         .iter()
         .zip(&want)
@@ -507,4 +521,96 @@ fn attn_partial_rows_x_matches_bitwise() {
             && !off_kernels.contains_key("attn_partial_bda_rx"),
         "rows_x kernel ran with attn_split.rows_x=false"
     );
+}
+
+/// The combine's grid split in two dimensions gives the same bits as the same combine in one.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_split_attention_combine_matches_the_unsplit_one() {
+    let be = be_with(|_| {});
+    let _ = be.llc();
+    let (kv_len, nh, nkv, hd) = (2050, 9, 3, 64);
+    let run = |split: Option<u32>| {
+        WIDE_SPLIT_AT.with(|c| c.set(split));
+        let (out, grids) = crate::recorder::capture_test_grids(|| {
+            record_attn_kv_split(&be, kv_len, nh, nkv, hd, 0.0, 0).0
+        });
+        WIDE_SPLIT_AT.with(|c| c.set(None));
+        let combine: Vec<[u32; 3]> = grids
+            .iter()
+            .filter(|(k, _)| *k == "attn_combine")
+            .map(|&(_, g)| g)
+            .collect();
+        (out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), combine)
+    };
+    let (one, grid_one) = run(None);
+    // Four tiles a head: 36 workgroups, 7 across, so the last row has padding.
+    let (two, grid_two) = run(Some(7));
+    assert_eq!(grid_one, [[36, 1, 1]]);
+    assert_eq!(grid_two, [[7, 6, 1]]);
+    assert_eq!(one, two);
+}
+
+/// A replay recording whose prologue could write a grid past the device's group count (played
+/// smaller here) is not recorded.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_replay_grid_past_the_group_count_fails_the_recording() {
+    let be = be_with(|_| {});
+    let (nh, nkv, hd, chunk, n_chunks) = (16usize, 8usize, 128usize, 64usize, 64usize);
+    let kv_len = chunk * n_chunks;
+    let buf = |n: usize| be.alloc(n * 4, BufferUsage::Activations).unwrap();
+    let (q, k, v) = (
+        buf(nh * hd / 2),
+        buf(kv_len * nkv * hd / 2),
+        buf(kv_len * nkv * hd / 2),
+    );
+    let (o, pm, pl) = (buf(nh * hd), buf(nh * n_chunks), buf(nh * n_chunks));
+    let (pacc, params, args) = (buf(nh * n_chunks * hd), buf(2), buf(4));
+    be.upload(
+        params.as_ref(),
+        bytemuck::cast_slice(&[kv_len as u32 - 1, kv_len as u32]),
+    )
+    .unwrap();
+    let run = |limit: Option<u32>| {
+        crate::TEST_KERNEL_LIMITS.with(|l| {
+            l.set(limit.map(|x| crate::caps::KernelLimits {
+                workgroup_count: [x, u32::MAX, u32::MAX],
+                ..be.shared.kernel_limits
+            }))
+        });
+        let rec = be.recorder().unwrap();
+        let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, 0, false, false);
+        rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, 0);
+        rec.attn_kv_split_dynac(
+            q.as_ref(),
+            k.as_ref(),
+            v.as_ref(),
+            o.as_ref(),
+            pm.as_ref(),
+            pl.as_ref(),
+            pacc.as_ref(),
+            params.as_ref(),
+            args.as_ref(),
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            chunk,
+            n_chunks,
+            1.0,
+            0,
+            false,
+            0,
+        );
+        let res = rec.finish();
+        crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
+        (res, (nh / gqa) as u32)
+    };
+    let (ok, per_chunk) = run(None);
+    ok.expect("within the device's limit");
+    let most = per_chunk * 63;
+    run(Some(most)).0.expect("a grid at the limit");
+    let e = run(Some(most - 1)).0.expect_err("recorded").to_string();
+    assert!(e.contains("maxComputeWorkGroupCount[0]"), "{e}");
 }

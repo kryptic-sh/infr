@@ -7671,26 +7671,34 @@ DiffusionGemma-26B, plus a GPU the user allows them on.
 
 The spec guarantees 65,535 workgroups per dimension. The elementwise kernels,
 the KV store / quantise / dequantise family, rope, `qk_norm_rope`, `attn_kv`,
-`attention` and `native_gemv_bf16_anyk` now go through `dispatch_wide`, and
-their shaders rebuild the flat index from the 2-D grid; a grid at or below the
-limit is dispatched exactly as before. A default prefill already takes the split
-on every device (`quant_q8` at 512 rows and a 4096-wide layer is 65,536 groups).
-`elementwise_ops_split_wide_grids` forces a split for each converted kernel and
-compares every byte, with sentinel bytes past each buffer's end. Still on a flat
-or tiled grid, each needing real shader rework:
+`attention`, `native_gemv_bf16_anyk` and the split-K combines now go through
+`dispatch_wide`, and their shaders rebuild the flat index from the 2-D grid; a
+grid at or below the limit is dispatched exactly as before. A default prefill
+already takes the split on every device (`quant_q8` at 512 rows and a 4096-wide
+layer is 65,536 groups). `elementwise_ops_split_wide_grids` forces a split for
+each converted kernel and compares every byte, with sentinel bytes past each
+buffer's end. Still on a flat or tiled grid, each needing real shader rework; a
+dispatch of one past the device's limit fails the recording:
 
-| Sites                                                                                                                      | Grid                                                        | Overflows when                                                                 |
-| -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `matmul_proj_at`, native off / cm8 / f16a / f32a, split-K's main GEMM                                                      | tiles: ⌈m/64⌉·(n/64), or n/128 for the warp tiles, × splits | m = 1,024 with n ≥ 262,144 (only if the vocab head ran over every prefill row) |
-| i8cm (three variants)                                                                                                      | ⌈m/128⌉·(n/16)                                              | m = 1,024 with n > 131,070                                                     |
-| f8cm (two variants), bf16cm                                                                                                | tiles                                                       | not computed                                                                   |
-| `attn_kv_split_impl`                                                                                                       | rows·nh·4, shared memory                                    | rows·nh > 16,383 (small-m decode path)                                         |
-| `attn_kv_split_dyn_inner`                                                                                                  | nh·n_chunks, shared memory                                  | nh·n_chunks > 65,535; the adapter's bound on n_chunks was not checked          |
-| `attention_prefill_flash`, `flash_reg`, `nc_fa`                                                                            | ⌈mpad/bm⌉·nh, shared memory                                 | (mpad/64)·nh > 65,535                                                          |
-| layernorm, softmax, the eager `ops.rs` rmsnorm, `embed_gather`, `dg_eb_sample`, `moe_topk`, `quant_f8_row`, `quant_q8_row` | one workgroup per row                                       | rows > 65,535                                                                  |
-| DeltaNet norm and scan passes, `hyper_mix`, `conv1d_silu_at`, `moe_ep_band_remap`                                          | per the dispatcher                                          | not computed                                                                   |
+| Sites                                                                                                                      | Grid                                                        | Overflows when                                                                          |
+| -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `matmul_proj_at`, native off / cm8 / f16a / f32a, split-K's main GEMM                                                      | tiles: ⌈m/64⌉·(n/64), or n/128 for the warp tiles, × splits | m = 1,024 with n ≥ 262,144 (only if the vocab head ran over every prefill row)          |
+| i8cm (three variants)                                                                                                      | ⌈m/128⌉·(n/16)                                              | m = 1,024 with n > 131,070                                                              |
+| f8cm (two variants), bf16cm                                                                                                | tiles                                                       | not computed                                                                            |
+| `attn_kv_split_impl`, partial pass                                                                                         | nh·n_chunks per row group, shared memory                    | nh·n_chunks > 65,535                                                                    |
+| `attn_kv_split_impl`, rows-batched (`attn_mrows`)                                                                          | nh·n_chunks, 256-key chunks, one head per group by default  | 64 heads at about 262k keys                                                             |
+| `attn_kv_split_dynac_impl`, replay partial pass                                                                            | (nh/gqa)·live chunks, indirect                              | its bound at the recorded capacity passes 65,535                                        |
+| `attention_prefill_nonfa`, QK pass                                                                                         | (mpad/64)·(kv/256)                                          | about 524k keys at 2,048 rows, 1M at 1,024; 262k at 1,024 with `attn_nonfa.qk_warp` off |
+| `attn_kv_split_dyn_inner`                                                                                                  | nh·n_chunks, shared memory                                  | nh·n_chunks > 65,535; the adapter's bound on n_chunks was not checked                   |
+| `attention_prefill_flash`, `flash_reg` (partial pass), `nc_fa`                                                             | ⌈mpad/bm⌉·nh, shared memory                                 | (mpad/64)·nh > 65,535                                                                   |
+| layernorm, softmax, the eager `ops.rs` rmsnorm, `embed_gather`, `dg_eb_sample`, `moe_topk`, `quant_f8_row`, `quant_q8_row` | one workgroup per row                                       | rows > 65,535                                                                           |
+| DeltaNet norm and scan passes, `hyper_mix`, `conv1d_silu_at`, `moe_ep_band_remap`                                          | per the dispatcher                                          | not computed                                                                            |
 
 Only the GEMM tiles are near today's shapes.
+
+The replay partial pass is held to the limit at record time, from the capacity
+the recording is made for, so it is refused by that capacity and not by the
+depth the conversation has reached.
 
 ### B-DSV4-WIRING — what the V4 graph slice still owes (2026-08-10)
 
@@ -8443,13 +8451,14 @@ B144), not on a device that actually has such limits. What is left:
   256-thread build, so such a device is refused at the first norm. Vulkan only
   guarantees 128; desktop drivers report 1024 or more. A 128-thread twin would
   close it if such a device ever matters.
-- **`maxComputeWorkGroupCount[0]`** is read (`KernelLimits::workgroup_count_x`)
-  only by the batched-MoE expert GEMMs' refusal (B-EXPERT-GRID-Z):
-  `Recorder::MAX_GROUP_COUNT_X` stays at the spec minimum for `dispatch_wide`,
-  so every dispatch wider than that takes the 2-D split (`dispatch_wide`) even
-  on RDNA3, whose limit is far higher. Correct everywhere; whether the split
-  costs anything measurable has never been profiled, and that measurement is the
-  blocker. The flat grids that do not go through `dispatch_wide` at all are B65.
+- **`maxComputeWorkGroupCount`** is read (`KernelLimits::workgroup_count`): a
+  dispatch past it is refused, and the batched-MoE expert GEMMs ask for x
+  beforehand (B-EXPERT-GRID-Z). `Recorder::MAX_GROUP_COUNT_X` stays at the spec
+  minimum for `dispatch_wide`, so every dispatch wider than that takes the 2-D
+  split (`dispatch_wide`) even on RDNA3, whose limit is far higher. Correct
+  everywhere; whether the split costs anything measurable has never been
+  profiled, and that measurement is the blocker. The flat grids that do not go
+  through `dispatch_wide` at all are B65.
 - **`minStorageBufferOffsetAlignment`** is not queried: 256, the spec's maximum
   for it, is used everywhere (`BDA_WEIGHT_ALIGN`, `vkb`'s ranges). Correct on
   every device; the over-alignment's cost is unmeasured.
@@ -10665,7 +10674,7 @@ Plan 13 S9 split the dense tiled GEMMs without matrix units past the workgroup
 limit (`dispatch_wide`). The batched-MoE expert GEMMs (`matmul_mmq_experts`,
 `matmul_mmq_experts_paged`) put the expert id on `gl_WorkGroupID.y`, so that
 split cannot apply; their x count is refused by name instead, against the limit
-the device reports (`caps::KernelLimits::workgroup_count_x`, read by
+the device reports (`caps::KernelLimits::workgroup_count`, read by
 `Recorder::expert_grid_x_or_refuse`; predicate `expert_grid_x`): the dispatch is
 not recorded, the open command buffer is never submitted, and finishing the
 recorder returns the error. Both RADV devices here report 4,294,967,295, so the

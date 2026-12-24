@@ -327,6 +327,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   alone.
 - **The errors that refuse an EXL3 model no longer name internal plan items.**
   They say what is not supported and what to run it on instead.
+- **Vulkan dispatches are held to the device's `maxComputeWorkGroupCount`.** A
+  recorded dispatch past it fails the recording and an eager one returns an
+  error, each naming the kernel and dimension. Both split-K combines split their
+  grids in two dimensions, as other wide dispatches do.
 - **The Vulkan recorder leases its command buffers.** Each recording has a
   command pool and fence of its own, reused once its work has been waited for,
   in place of a buffer allocated from a shared pool and a fence made for each

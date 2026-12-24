@@ -1193,6 +1193,25 @@ fn probe_inputs_multiply_to_the_expected_product() {
 
 // ── limits ──────────────────────────────────────────────────────────────────────────────────
 
+#[test]
+fn a_grid_past_the_device_group_count_is_refused_in_each_dimension() {
+    let limits = KernelLimits {
+        push_constants: 128,
+        workgroup_invocations: 128,
+        workgroup_size: [128, 128, 64],
+        workgroup_count: [8, 4, 2],
+        workgroup_subgroups: 64,
+    };
+    assert_eq!(limits.check_grid("k", [8, 4, 2]), Ok(()));
+    for (d, grid) in [[9, 4, 2], [8, 5, 2], [8, 4, 3]].into_iter().enumerate() {
+        let refusal = limits.check_grid("k", grid).unwrap_err();
+        assert!(
+            refusal.contains(&format!("maxComputeWorkGroupCount[{d}]")),
+            "{refusal}"
+        );
+    }
+}
+
 /// The Vulkan floors (128 invocations, 128 wide in x and y, 64 in z), against the widest
 /// workgroup here: a device at the floor must refuse it by name, one with room must not.
 #[test]
@@ -1201,7 +1220,7 @@ fn workgroup_size_is_checked_per_axis_and_in_total() {
         push_constants: 128,
         workgroup_invocations: 128,
         workgroup_size: [128, 128, 64],
-        workgroup_count_x: 65_535,
+        workgroup_count: [65_535; 3],
         workgroup_subgroups: 64,
     };
     let desktop = KernelLimits {
@@ -1234,7 +1253,7 @@ fn a_pinned_workgroup_is_checked_against_the_subgroup_count() {
         push_constants: 128,
         workgroup_invocations: 1024,
         workgroup_size: [1024, 1024, 1024],
-        workgroup_count_x: 65_535,
+        workgroup_count: [65_535; 3],
         workgroup_subgroups: 64,
     };
     let check = |x, pinned| check_workgroup_size("k", [x, 1, 1], pinned, &limits);
@@ -1263,7 +1282,7 @@ fn a_kernel_choice_is_checked_at_the_width_the_build_pins() {
         push_constants: 128,
         workgroup_invocations: 1024,
         workgroup_size: [1024, 1024, 1024],
-        workgroup_count_x: 65_535,
+        workgroup_count: [65_535; 3],
         workgroup_subgroups: 16,
     };
     let spv = crate::kernels::rmsnorm_wide_spv();

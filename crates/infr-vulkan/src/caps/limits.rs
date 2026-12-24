@@ -15,10 +15,11 @@ pub struct KernelLimits {
     pub(crate) workgroup_invocations: u32,
     /// `maxComputeWorkGroupSize`.
     pub(crate) workgroup_size: [u32; 3],
-    /// `maxComputeWorkGroupCount[0]`: the widest grid a dispatch may name in x. Read by the
-    /// batched-MoE expert GEMMs, whose grid cannot be split (`Recorder::expert_grid_x_or_refuse`);
-    /// `Recorder::dispatch_wide` still splits at the guaranteed minimum.
-    pub(crate) workgroup_count_x: u32,
+    /// `maxComputeWorkGroupCount`: the widest grid a dispatch may name in each dimension. Every
+    /// recorded dispatch is held to it ([`Self::check_grid`]). The batched-MoE expert GEMMs, whose
+    /// grid cannot be split, ask for x beforehand (`Recorder::expert_grid_x_or_refuse`);
+    /// `Recorder::dispatch_wide` splits at the guaranteed minimum.
+    pub(crate) workgroup_count: [u32; 3],
     /// `maxComputeWorkgroupSubgroups`: a pipeline that pins a width runs at most this many
     /// subgroups a workgroup. 0 where the driver reports none (which without subgroup size
     /// control is where nothing is pinned); no value can be true there, so nothing is checked
@@ -32,8 +33,21 @@ impl KernelLimits {
             push_constants: limits.max_push_constants_size,
             workgroup_invocations: limits.max_compute_work_group_invocations,
             workgroup_size: limits.max_compute_work_group_size,
-            workgroup_count_x: limits.max_compute_work_group_count[0],
+            workgroup_count: limits.max_compute_work_group_count,
             workgroup_subgroups,
+        }
+    }
+
+    /// Refuse a dispatch of kernel `name` whose `grid` exceeds [`Self::workgroup_count`] in any
+    /// dimension.
+    pub(crate) fn check_grid(&self, name: &str, grid: [u32; 3]) -> Result<(), String> {
+        match (0..3).find(|&d| grid[d] > self.workgroup_count[d]) {
+            None => Ok(()),
+            Some(d) => Err(format!(
+                "kernel {name:?} needs {} workgroups in dimension {d}, but this device's \
+                 maxComputeWorkGroupCount[{d}] is {}",
+                grid[d], self.workgroup_count[d]
+            )),
         }
     }
 

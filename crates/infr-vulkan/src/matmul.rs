@@ -226,6 +226,9 @@ impl VulkanBackend {
         // ── record + dispatch ──────────────────────────────────────────────────
         let groups_x = m32.div_ceil(WG);
         let groups_y = n32.div_ceil(WG);
+        self.kernel_limits()
+            .check_grid("native_gemm_ab_f32", [groups_x, groups_y, 1])
+            .map_err(be)?;
 
         // Clone Arc so the closure owns shared state independently.
         let shared = std::sync::Arc::clone(&self.shared);

@@ -40,11 +40,16 @@ pub(in crate::adapter) struct NcTier<'a> {
 
 impl<'a> NcTier<'a> {
     pub(in crate::adapter) fn of(be_: &'a VulkanBackend) -> Self {
+        let max_x = be_.kernel_limits().workgroup_count[0];
+        #[cfg(test)]
+        let max_x = crate::TEST_PLAN_MAX_X
+            .with(std::cell::Cell::get)
+            .unwrap_or(max_x);
         Self {
             caps: be_.caps(),
             vk: &be_.cfg().kernels.vulkan,
             tuning: be_.tuning(),
-            max_x: be_.kernel_limits().workgroup_count_x,
+            max_x,
             demote_int8_mrow: false,
         }
     }

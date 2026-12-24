@@ -33,7 +33,7 @@ impl<'a> Recorder<'a> {
             .expect("kq_fma_slices_at: dtype/tile gated by native_gemm_kq_fma_spv");
         debug_assert!(n.is_multiple_of(bn) && k.is_multiple_of(256) && w_base.is_multiple_of(256));
         debug_assert!(splits >= 1 && k.is_multiple_of(256 * splits));
-        let max_x = self.be.kernel_limits().workgroup_count_x;
+        let max_x = self.be.kernel_limits().workgroup_count[0];
         let groups = match kq_fma_grid_x(m, n, bn, splits, max_x) {
             Ok(gx) => gx,
             Err(gx) => {

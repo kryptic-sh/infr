@@ -173,8 +173,8 @@ const MOE_TOPK_MAX_GROUPS: u32 = 64;
 
 /// Upper bound on the number of buffers any single recorded dispatch binds (the widest kernel
 /// binds ≤ ~9). Sizes the stack scratch arrays in `dispatch3`/`dispatch_indirect`/`bind_descriptors`
-/// so those hot recording paths never touch the heap; a `debug_assert` guards the bound.
-const MAX_DISPATCH_BINDINGS: usize = 16;
+/// so those hot recording paths never touch the heap; `ComputeKernel::check_call` guards the bound.
+pub(crate) const MAX_DISPATCH_BINDINGS: usize = 16;
 
 /// Threads per `rope.comp` workgroup, one per (token, head): a rope grid is this many times fewer
 /// workgroups than the (token, head) pairs it covers. MIRRORS the shader's `local_size_x`;
@@ -311,9 +311,11 @@ pub struct Recorder<'a> {
     /// the middle of an op failed ([`Self::rollover`]), an expert GEMM's grid was refused
     /// ([`Self::expert_grid_x_or_refuse`]), a graph's shape was one the kernels cannot read
     /// ([`Self::expert_stride`], [`Self::native_k_fits`]), a binding was shorter than its dispatch
-    /// reads or writes ([`Self::bindings_fit`]), or the `DISPATCH_BASE` twin of a dispatch being cut
-    /// could not be built ([`VulkanBackend::dispatch_base_pipeline`]). The open command buffer is
-    /// then never submitted, and finishing the recorder returns this.
+    /// reads or writes ([`Self::bindings_fit`]), a grid was past the device's
+    /// `maxComputeWorkGroupCount` ([`crate::caps::KernelLimits::check_grid`]), a call was not the
+    /// kernel's ([`ComputeKernel::check_call`]), or the `DISPATCH_BASE` twin of a dispatch being
+    /// cut could not be built ([`VulkanBackend::dispatch_base_pipeline`]). The open command buffer
+    /// is then never submitted, and finishing the recorder returns this.
     failed: RefCell<Option<infr_core::error::Error>>,
     /// Command buffers this recorder already submitted itself, oldest first: a dispatch cut into
     /// ranges puts each range in its own submit ([`Self::rollover`]). Finishing the recorder waits

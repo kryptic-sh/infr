@@ -493,26 +493,7 @@ impl<'a> Recorder<'a> {
             1,
         );
         // combine → attn
-        let kc2 = self.be.kernel_sg(
-            "attn_flash_combine",
-            crate::kernels::attn_flash_combine_spv(),
-            4,
-            16,
-            32,
-        );
-        let mut pc2 = [0u8; 16];
-        pc2[0..4].copy_from_slice(&mpad.to_ne_bytes());
-        pc2[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
-        pc2[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
-        pc2[12..16].copy_from_slice(&n_splits.to_ne_bytes());
-        self.neutral();
-        self.dispatch(
-            kc2,
-            &[Self::vkb(po), Self::vkb(pm), Self::vkb(pl), Self::vkb(attn)],
-            1,
-            &pc2,
-            mpad * nh as u32,
-        );
+        self.attn_flash_combine([po, pm, pl], attn, [mpad, nh as u32, hd as u32, n_splits]);
     }
 
     /// The tile, split count and build family of an [`Self::attention_prefill_flash`] call.
@@ -715,6 +696,36 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// The last pass of a split flash prefill: merges each (row, head)'s `n_splits` partials into
+    /// `attn`.
+    pub(super) fn attn_flash_combine(
+        &self,
+        [po, pm, pl]: [&dyn Buffer; 3],
+        attn: &dyn Buffer,
+        [mpad, nh, hd, n_splits]: [u32; 4],
+    ) {
+        let kc2 = self.be.kernel_sg(
+            "attn_flash_combine",
+            crate::kernels::attn_flash_combine_spv(),
+            4,
+            16,
+            32,
+        );
+        let mut pc2 = [0u8; 16];
+        pc2[0..4].copy_from_slice(&mpad.to_ne_bytes());
+        pc2[4..8].copy_from_slice(&nh.to_ne_bytes());
+        pc2[8..12].copy_from_slice(&hd.to_ne_bytes());
+        pc2[12..16].copy_from_slice(&n_splits.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            kc2,
+            &[Self::vkb(po), Self::vkb(pm), Self::vkb(pl), Self::vkb(attn)],
+            1,
+            &pc2,
+            mpad * nh,
+        );
+    }
+
     /// [`Self::attention_prefill_flash_reg`] with the row tile `br` (128 or 64) given, so a test
     /// can run the BR=64 build on a device whose shared memory would pick 128.
     #[expect(
@@ -799,25 +810,7 @@ impl<'a> Recorder<'a> {
             n_splits,
             1,
         );
-        let kc2 = self.be.kernel_sg(
-            "attn_flash_combine",
-            crate::kernels::attn_flash_combine_spv(),
-            4,
-            16,
-            32,
-        );
-        let mut pc2 = [0u8; 16];
-        pc2[0..4].copy_from_slice(&mpad.to_ne_bytes());
-        pc2[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
-        pc2[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
-        pc2[12..16].copy_from_slice(&n_splits.to_ne_bytes());
-        self.neutral();
-        self.dispatch(
-            kc2,
-            &[Self::vkb(po), Self::vkb(pm), Self::vkb(pl), Self::vkb(attn)],
-            1,
-            &pc2,
-            mpad * nh as u32,
-        );
+        // combine → attn
+        self.attn_flash_combine([po, pm, pl], attn, [mpad, nh as u32, hd as u32, n_splits]);
     }
 }

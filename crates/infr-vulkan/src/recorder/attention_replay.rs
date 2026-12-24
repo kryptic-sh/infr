@@ -318,6 +318,14 @@ impl<'a> Recorder<'a> {
             p1[52..56].copy_from_slice(&(v_addr as u32).to_ne_bytes());
             p1[56..60].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
+        // The grid the prologue can write is held to the device's limit here, at the most live
+        // chunks a `kv_len` within the recorded capacity (`n_chunks * chunk`) gives it.
+        let per_chunk = nh / fast.map_or(1, |(_, _, gqa)| gqa);
+        let most = (per_chunk * crate::attn_chunk::live_chunk_bound(chunk, n_chunks)) as u32;
+        if let Err(why) = self.be.kernel_limits().check_grid(p1name, [most, 1, 1]) {
+            self.fail(infr_core::error::backend(why));
+            return;
+        }
         self.math(om::ATTN_F32);
         self.dispatch_indirect(
             k1,

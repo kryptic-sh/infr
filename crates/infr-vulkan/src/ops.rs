@@ -73,21 +73,29 @@ impl EagerBind {
         layout: vk::PipelineLayout,
     ) {
         match (&shared.push_descriptor, self.pooled_set) {
-            (Some(pd), _) => pd.cmd_push_descriptor_set(
-                cmd,
-                vk::PipelineBindPoint::COMPUTE,
-                layout,
-                0,
-                &self.writes(),
-            ),
-            (None, Some(set)) => shared.device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::COMPUTE,
-                layout,
-                0,
-                &[set],
-                &[],
-            ),
+            // SAFETY: the caller's (`cmd`, `layout`, what the writes name); the writes are this
+            // binding's own, built for that layout.
+            (Some(pd), _) => unsafe {
+                pd.cmd_push_descriptor_set(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    layout,
+                    0,
+                    &self.writes(),
+                )
+            },
+            // SAFETY: the caller's; the set was allocated for this layout and written, and lives
+            // until the kernel's pool is next reset.
+            (None, Some(set)) => unsafe {
+                shared.device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    layout,
+                    0,
+                    &[set],
+                    &[],
+                )
+            },
             (None, None) => unreachable!("pooled_set is Some whenever push_descriptor is None"),
         }
     }
@@ -149,8 +157,10 @@ impl VulkanBackend {
         push: &[u8],
         groups: u32,
     ) -> Result<Vec<f32>> {
-        assert_eq!(inputs.len() + 1, k.n_buf);
-        assert_eq!(push.len() as u32, k.push_size);
+        k.check_call(inputs.len() + 1, push.len()).map_err(be)?;
+        self.kernel_limits()
+            .check_grid(k.name, [groups, 1, 1])
+            .map_err(be)?;
 
         // input buffers (host-visible) + output buffer (readback)
         let mut bufs = Vec::with_capacity(k.n_buf);

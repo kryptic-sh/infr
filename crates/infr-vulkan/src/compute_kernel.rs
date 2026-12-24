@@ -1,5 +1,6 @@
 //! One compute kernel's Vulkan objects: the type, building them and destroying them.
 
+use crate::recorder::MAX_DISPATCH_BINDINGS;
 use ash::vk;
 
 use infr_core::error::Result;
@@ -68,6 +69,36 @@ impl ComputeKernel {
     #[inline]
     pub(crate) fn is_unbuilt(&self) -> bool {
         self.pipeline == vk::Pipeline::null()
+    }
+
+    /// Whether a dispatch binding `buffers` buffers and pushing `push` bytes is this kernel's: a
+    /// binding left unwritten or a push constant left unset is read by the shader as whatever
+    /// happens to be there.
+    pub(crate) fn check_call(
+        &self,
+        buffers: usize,
+        push: usize,
+    ) -> std::result::Result<(), String> {
+        if self.n_buf > MAX_DISPATCH_BINDINGS {
+            return Err(format!(
+                "kernel {:?} declares {} buffers, and a dispatch binds at most \
+                 {MAX_DISPATCH_BINDINGS}",
+                self.name, self.n_buf
+            ));
+        }
+        if buffers != self.n_buf {
+            return Err(format!(
+                "kernel {:?} takes {} buffers, not {buffers}",
+                self.name, self.n_buf
+            ));
+        }
+        if push != self.push_size as usize {
+            return Err(format!(
+                "kernel {:?} takes {} bytes of push constants, not {push}",
+                self.name, self.push_size
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -359,5 +390,22 @@ pub fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
         device.destroy_pipeline_layout(k.pipeline_layout, None);
         device.destroy_descriptor_set_layout(k.ds_layout, None);
         device.destroy_shader_module(k.shader, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_that_is_not_the_kernels_is_refused() {
+        let k = ComputeKernel::unbuilt("k", 2, 16, Shape::Driver);
+        assert!(k.check_call(2, 16).is_ok());
+        for (buffers, push) in [(1, 16), (3, 16), (2, 12), (2, 20), (2, 0)] {
+            assert!(k.check_call(buffers, push).is_err(), "{buffers} {push}");
+        }
+        let wide = MAX_DISPATCH_BINDINGS + 1;
+        let k = ComputeKernel::unbuilt("wide", wide, 0, Shape::Driver);
+        assert!(k.check_call(wide, 0).is_err());
     }
 }

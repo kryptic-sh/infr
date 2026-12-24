@@ -214,10 +214,10 @@ every `native_gemm_mmq_*` shader and `native_gemm_fma.comp` had to learn to (the
 `EXPERT_GRID` builds compile to the same SPIR-V as before). And the
 `EXPERT_GRID` grid can also pass the limit, at a user-set prefill chunk far
 above the default; it is refused by name, against the limit the device reports
-(`caps::KernelLimits::workgroup_count_x`), rather than split, and the split is
-the backlog entry. The resident Q4_K mmq GEMM (`matmul_mmq_q4k`, the Q4_K-mmq
-arm on a coopmat device) shares those shaders and had no guard at all; it takes
-the split too, as does its Q6_K twin `matmul_mmq_q6k`, which only tests call.
+(`caps::KernelLimits::workgroup_count`), rather than split, and the split is the
+backlog entry. The resident Q4_K mmq GEMM (`matmul_mmq_q4k`, the Q4_K-mmq arm on
+a coopmat device) shares those shaders and had no guard at all; it takes the
+split too, as does its Q6_K twin `matmul_mmq_q6k`, which only tests call.
 
 ### S10 — bounded all-reduce wait (M)
 

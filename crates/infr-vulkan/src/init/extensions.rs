@@ -306,3 +306,42 @@ pub(super) fn device_extensions(
 
     (ext_ptrs, has_device_fault)
 }
+
+/// Optional device-extension loaders built once the logical device is live.
+pub(super) struct ExtensionLoaders {
+    pub(super) push_descriptor: Option<ash::khr::push_descriptor::Device>,
+    pub(super) external_memory_fd: Option<ash::khr::external_memory_fd::Device>,
+    pub(super) external_semaphore_fd: Option<ash::khr::external_semaphore_fd::Device>,
+}
+
+/// Build the optional device-extension loaders for the extensions enabled at device creation.
+pub(super) fn create_extension_loaders(
+    instance: &ash::Instance,
+    device: &ash::Device,
+    has_push_descriptor: bool,
+    has_ext_mem_fd: bool,
+    has_ext_sem: bool,
+) -> ExtensionLoaders {
+    // Built before `device` moves into `VulkanShared`.
+    let push_descriptor =
+        has_push_descriptor.then(|| ash::khr::push_descriptor::Device::new(instance, device));
+
+    // External-memory fd loader (`vkGetMemoryFdKHR`/`vkGetMemoryFdPropertiesKHR`) — present
+    // only when the device extension was enabled (`device_extensions`). `Some` here is the sole
+    // gate the P2P path checks (`p2p.rs`); `None` = this backend offers no host-less
+    // cross-device transport.
+    let external_memory_fd =
+        has_ext_mem_fd.then(|| ash::khr::external_memory_fd::Device::new(instance, device));
+    // External-semaphore fd loader (`vkGetSemaphoreFdKHR`/`vkImportSemaphoreFdKHR`) — the gate
+    // for the tensor-parallel GPU-side all-reduce sync. `Some` only when the fd ext AND the
+    // timeline feature are both present (both enabled at device creation); else the all-reduce
+    // uses the host fence.
+    let external_semaphore_fd =
+        has_ext_sem.then(|| ash::khr::external_semaphore_fd::Device::new(instance, device));
+
+    ExtensionLoaders {
+        push_descriptor,
+        external_memory_fd,
+        external_semaphore_fd,
+    }
+}

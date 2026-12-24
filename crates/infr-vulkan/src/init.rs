@@ -130,10 +130,11 @@ impl VulkanBackend {
             .map_err(|e| be(e.to_string()))
     }
 
-    /// The constructor behind every other. It stays long: the phases and the larger steps are
-    /// functions of their own, and what is left calls them in order, takes their results apart,
-    /// makes the small objects the backend holds and fills the backend's literal from nearly all
-    /// of that, which no step with few inputs separates from what feeds it.
+    /// The constructor behind every other. It stays over 250 lines: each init phase is its own
+    /// function, and what remains calls them in order, unpacks their outputs, guards the device,
+    /// command pool, and pipeline cache with `DeviceCleanup` until `GpuWait::new` succeeds, builds
+    /// the remaining single-call handles (`get_device_queue`, memory properties, `GpuWait`,
+    /// `Pool`), and populates the `VulkanBackend`/`VulkanShared` literal from nearly all of them.
     fn new_selected(explicit_index: Option<usize>, cfg: Arc<Config>) -> Result<Self> {
         // Apple: the Vulkan backend is DELIBERATELY unsupported (the only Vulkan on Apple is
         // MoltenVK, which lacks features this backend depends on — e.g. `bufferDeviceAddress` for
@@ -299,22 +300,17 @@ impl VulkanBackend {
         let pipeline_cache =
             create_pipeline_cache(&device, &props, vkcfg.pipeline_cache_disk, &mut cleanup);
 
-        // Built before `device` moves into `VulkanShared` below.
-        let push_descriptor =
-            has_push_descriptor.then(|| ash::khr::push_descriptor::Device::new(instance, &device));
-
-        // External-memory fd loader (`vkGetMemoryFdKHR`/`vkGetMemoryFdPropertiesKHR`) — present
-        // only when the device extension was enabled (`device_extensions`). `Some` here is the sole
-        // gate the P2P path checks (`p2p.rs`); `None` = this backend offers no host-less
-        // cross-device transport.
-        let external_memory_fd =
-            has_ext_mem_fd.then(|| ash::khr::external_memory_fd::Device::new(instance, &device));
-        // External-semaphore fd loader (`vkGetSemaphoreFdKHR`/`vkImportSemaphoreFdKHR`) — the gate
-        // for the tensor-parallel GPU-side all-reduce sync. `Some` only when the fd ext AND the
-        // timeline feature are both present (both enabled at device creation); else the all-reduce
-        // uses the host fence.
-        let external_semaphore_fd =
-            has_ext_sem.then(|| ash::khr::external_semaphore_fd::Device::new(instance, &device));
+        let ExtensionLoaders {
+            push_descriptor,
+            external_memory_fd,
+            external_semaphore_fd,
+        } = create_extension_loaders(
+            instance,
+            &device,
+            has_push_descriptor,
+            has_ext_mem_fd,
+            has_ext_sem,
+        );
 
         // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
         // destroyed.

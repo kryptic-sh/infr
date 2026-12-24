@@ -1,6 +1,6 @@
-//! The tuning table's tests: the schema, the rows'
-//! hygiene, parameter ranges, the resolution order and failure handling, the shader inventory, and
-//! the snapshot of every fixture device's resolved set.
+//! The tuning table's tests: the schema, the rows' hygiene, parameter ranges, the resolution order
+//! and failure handling, the shader inventory, and the snapshot of every fixture device's resolved
+//! set.
 //!
 //! One child module per concern; the per-family row and parameter tests live in `match_keys/`,
 //! with `shared` there for the tests that span families.

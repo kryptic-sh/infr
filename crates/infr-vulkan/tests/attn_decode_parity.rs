@@ -234,8 +234,8 @@ const SHAPES: &[Shape] = &[
     },
     // Past the 16k (16384 + 32 = 16416) SELF_CHUNK boundary with GQA_G=2: guards against
     // `attn_decode.comp`'s `sc[GQA_G * 512]` OOB write when `span / 32 = 513 > SC_MAX`.
-    // `chunk = 64` keeps `n_chunks = 257 <= ATTN_MAX_CHUNKS` on the
-    // static path while replay's `SELF_CHUNK` clamps `16416 / 32 = 513` to `512`.
+    // `chunk = 64` keeps `n_chunks = 257 <= ATTN_MAX_CHUNKS` on the static path while replay's
+    // `SELF_CHUNK` clamps `16416 / 32 = 513` to `512`.
     Shape {
         kv_len: 16416,
         nh: 4,

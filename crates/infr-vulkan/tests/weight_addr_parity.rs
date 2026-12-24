@@ -1940,8 +1940,8 @@ fn repack_matches_resident() {
     println!("ok: repack_q8_to_f8 streamed");
 }
 
-// ─── fused-residual family: native/mmv/mmv_mrow `-DUSE_RES` streamed twins ─────── The decode
-// Linear+Add fusion (`linear_add_native` / `linear_add_mmv` / `linear_mmv_mrow` with
+// ─── fused-residual family: native/mmv/mmv_mrow `-DUSE_RES` streamed twins ───────
+// The decode Linear+Add fusion (`linear_add_native` / `linear_add_mmv` / `linear_mmv_mrow` with
 // `Some(residual)`) dispatches resident weights today — the fused-add peephole filters streamed
 // weights OUT before this path is ever reached (the adapter's `unfuse_streamed_adds`). The tests
 // here cover the matching `_res_streamed` SPIR-V + Rust plumbing, so the resident-BDA endgame

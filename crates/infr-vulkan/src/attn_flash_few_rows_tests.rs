@@ -1054,8 +1054,9 @@ mod tests {
                 failures.push(format!(
                     "the plain bias was expected on this architecture (CoopmatUnit::Rdna4) and \
                      was absent in some cell ({asserted} of {fresh_cells} asserted): the driver \
-                     may not lower to the modelled WMMA accumulate. This is not a twin failure; \
-                     the gate was not asserted there"
+                     may not lower to the modelled WMMA accumulate, unless a refused figure \
+                     above took the cell out. This is not a twin failure; the gate was not \
+                     asserted there"
                 ));
             }
         }

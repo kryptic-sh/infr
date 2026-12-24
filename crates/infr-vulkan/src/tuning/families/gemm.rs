@@ -161,9 +161,8 @@ pub(super) const PARAMS: &[Param] = &[
         rule: "false: where int8 arms run, a prefill with only its Q4_0/Q4_K/Q6_K Linears on \
                f32 measured further from the CPU reference than all-int8 (gemma-3, outside \
                its Int8 row); where none run, the plain tile passes the whole-model shadow \
-               gate but still reopens gemma-3's \
-               FloatNoCoopmat TABLE row, so the default waits for that \
-               tier's prefill to be f32 throughout",
+               gate but still reopens gemma-3's FloatNoCoopmat TABLE row, so the default waits \
+               for that tier's prefill to be f32 throughout",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_kq_fma),
         set: |t, _, v| t.gemm_kq_fma = v.flag(),

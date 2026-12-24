@@ -4,18 +4,52 @@
 use super::*;
 
 /// Shared memory a `bm`-row coopmat flash prefill tile needs: the default builds' bound
-/// ([`crate::FLASH_SHARED_PER_ROW`] a row), or the `-DSTAGE` builds' 908 a row plus their slab.
-pub fn flash_tile_shared_bytes(bm: u32, staged: bool) -> u32 {
+/// ([`crate::FLASH_SHARED_PER_ROW`] = 972 B a row → 31,104 B at `BM=32`, 62,208 B at `BM=64`), or
+/// the `-DSTAGE` / `-DDEQUANT` builds' 908 B a row plus their 4,096 B `KVstg` slab (33,152 B at
+/// `BM=32`, 62,208 B at `BM=64`).
+pub const fn flash_tile_shared_bytes(bm: u32, staged: bool) -> u32 {
     if staged {
-        908 * bm + FLASH_STAGE_SLAB_BYTES
+        FLASH_STAGE_SHARED_PER_ROW * bm + FLASH_STAGE_SLAB_BYTES
     } else {
         bm * crate::FLASH_SHARED_PER_ROW
     }
 }
 
+/// Whether a `bm`-row coopmat flash prefill tile (unstaged or `-DSTAGE`/`-DDEQUANT`) fits in
+/// `max_shared` bytes of shared memory.
+pub const fn flash_tile_fits(max_shared: u32, bm: u32, staged: bool) -> bool {
+    max_shared >= flash_tile_shared_bytes(bm, staged)
+}
+
+/// Minimum shared memory (bytes) required by the default coopmat flash prefill path (the smallest
+/// unstaged tile, `BM = 32`: `32 * FLASH_SHARED_PER_ROW = 31_104` B). Devices below this skip
+/// coopmat flash prefill at the adapter gate.
+pub const fn flash_min_shared_bytes() -> u32 {
+    flash_tile_shared_bytes(32, false)
+}
+
+/// Effective staging mode for a device with `max_shared` bytes of shared memory:
+/// - `FlashStage::Off` stays `Off`.
+/// - `FlashStage::Stage` (f16 K/V) falls back to `Off` when even the 32-row staged tile
+///   (33,152 B) exceeds `max_shared` and the unstaged 32-row tile (31,104 B) fits.
+/// - `FlashStage::Dequant(_)` stays as-is here because its K/V buffers are quantized blocks
+///   (falling back to `Off` requires the adapter's f16 dequant prepass, which `flash_dequant_fmt`
+///   gates on `flash_tile_fits(max_shared, 32, true)`); a direct recorder call whose staged tile
+///   does not fit fails cleanly in `attention_prefill_flash`.
+pub const fn resolve_flash_stage(max_shared: u32, stage: FlashStage) -> FlashStage {
+    match stage {
+        FlashStage::Stage
+            if !flash_tile_fits(max_shared, 32, true) && flash_tile_fits(max_shared, 32, false) =>
+        {
+            FlashStage::Off
+        }
+        other => other,
+    }
+}
+
 /// Shared memory a `bm`-row `attn_flash_own` tile needs ([`crate::FLASH_OWN_SHARED_PER_ROW`] a
 /// row): the loop-carried O accumulators hold no `Os` slab.
-pub fn flash_own_tile_shared_bytes(bm: u32) -> u32 {
+pub const fn flash_own_tile_shared_bytes(bm: u32) -> u32 {
     bm * crate::FLASH_OWN_SHARED_PER_ROW
 }
 
@@ -25,24 +59,52 @@ pub fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
 }
 
 /// The query-row tile `attention_prefill_flash` takes for `n` rows on a device with `shared`
-/// bytes of shared memory: 16 for small `attn_flash_own` (`row_own`) prefills (`n <= 16`), 64
-/// where the 64-row tile fits, the rows fill it and `attn_flash.force_bm32` is off, else 32 (with
-/// no check that 32 fits: docs/backlog/flash-stage-tile-32k.md). `row_own` is the `attn_flash_own`
-/// build's smaller tile (no `Os` slab, and the only unfolded family with a 16-row build).
-pub fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -> u32 {
-    if row_own && n <= 16 {
-        return 16;
+/// bytes of shared memory, or `None` when even the smallest tile for the chosen family does not
+/// fit `shared`:
+/// - `row_own` (`attn_flash_own`, unstaged): 16 for `n <= 16` (9,408 B), 64 for `n >= 64` when
+///   `!force_bm32` and 37,632 B fits, else 32 if 18,816 B fits.
+/// - `staged` (`-DSTAGE` / `-DDEQUANT`): 64 for `n >= 64` when `!force_bm32` and 62,208 B fits,
+///   else 32 if 33,152 B fits (rejects 32 KB devices).
+/// - Default unstaged (`attn_flash` / `attn_flash_partial` / `attn_flash_warp`): 64 for `n >= 64`
+///   when `!force_bm32` and 62,208 B fits, else 32 if 31,104 B fits.
+pub fn flash_bm_checked(
+    shared: u32,
+    n: usize,
+    force_bm32: bool,
+    row_own: bool,
+    staged: bool,
+) -> Option<u32> {
+    if row_own && !staged {
+        if n <= 16 {
+            return (shared >= flash_own_tile_shared_bytes(16)).then_some(16);
+        }
+        if !force_bm32 && n >= 64 && shared >= flash_own_tile_shared_bytes(64) {
+            return Some(64);
+        }
+        return (shared >= flash_own_tile_shared_bytes(32)).then_some(32);
     }
-    let need = if row_own {
-        flash_own_tile_shared_bytes(64)
+    if !force_bm32 && n >= 64 && flash_tile_fits(shared, 64, staged) {
+        Some(64)
+    } else if flash_tile_fits(shared, 32, staged) {
+        Some(32)
     } else {
-        flash_tile_shared_bytes(64, false)
-    };
-    if !force_bm32 && shared >= need && n >= 64 {
-        64
+        None
+    }
+}
+
+/// The unstaged query-row tile height for `n` rows on a device with `shared` bytes of shared
+/// memory: 16 for small `attn_flash_own` (`row_own`) prefills (`n <= 16`), 64 where the 64-row
+/// tile fits, the rows fill it and `attn_flash.force_bm32` is off, else 32. `row_own` is the
+/// `attn_flash_own` build's smaller tile (no `Os` slab, and the only unfolded family with a
+/// 16-row build). For staged/dequant builds and explicit shared-memory refusal, use
+/// [`flash_bm_checked`].
+#[cfg(test)]
+pub fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -> u32 {
+    flash_bm_checked(shared, n, force_bm32, row_own, false).unwrap_or(if row_own && n <= 16 {
+        16
     } else {
         32
-    }
+    })
 }
 
 /// Shared memory a `bm`-row GQA-folded `attn_flash_own` tile needs

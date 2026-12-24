@@ -216,33 +216,49 @@ fn small_m_deep_covers(
             && rows.saturating_mul(nkv) >= min_head_rows)
 }
 
+/// Whether a device with `max_shared` bytes of shared memory can run the default coopmat flash
+/// prefill tier (its smallest unstaged tile, `BM = 32`, takes `flash_min_shared_bytes()` =
+/// 31,104 B). Below this, the adapter skips coopmat flash and falls through to the other prefill
+/// tiers.
+pub(super) fn flash_shared_admits(max_shared: u32) -> bool {
+    max_shared >= crate::recorder::flash_min_shared_bytes()
+}
+
 /// The KV format the coopmat flash prefill decodes in-kernel (dequant-in-flash), or `None` for the
-/// `dequant_kv_f16` prepass: the flash geometry must hold, K and V must share one GGUF low-bit block
-/// format (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`, the native_decode `dqblk` substrate; Q8_0's planar cache
-/// and iq4_nl's codebook stay on the prepass — see attn_flash_partial.comp /
-/// build/shaders/attn.rs), and `attn_flash.dequant` must be on.
+/// `dequant_kv_f16` prepass: the flash geometry must hold, the staged 32-row tile (33,152 B) must
+/// fit `max_shared`, K and V must share one GGUF low-bit block format
+/// (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`, the native_decode `dqblk` substrate; Q8_0's planar cache and
+/// iq4_nl's codebook stay on the prepass — see attn_flash_partial.comp / build/shaders/attn.rs),
+/// and `attn_flash.dequant` must be on.
 pub(super) fn flash_dequant_fmt(
     t: &crate::tuning::Tuning,
     flash_geom: bool,
+    max_shared: u32,
     kdt: infr_core::DType,
     vdt: infr_core::DType,
 ) -> Option<infr_core::DType> {
     use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
-    (flash_geom && kdt == vdt && matches!(kdt, Q4_0 | Q4_1 | Q5_0 | Q5_1) && t.flash_dequant)
+    (flash_geom
+        && crate::recorder::flash_tile_fits(max_shared, 32, true)
+        && kdt == vdt
+        && matches!(kdt, Q4_0 | Q4_1 | Q5_0 | Q5_1)
+        && t.flash_dequant)
         .then_some(kdt)
 }
 
 /// The coopmat flash prefill's shared-memory staging mode: dequant-in-flash wins (`deq_fmt`, from
-/// [`flash_dequant_fmt`]), else the f16 stage where the flash geometry holds and `attn_flash.stage`
-/// is on, else the direct read.
+/// [`flash_dequant_fmt`]), else the f16 stage where the flash geometry holds, `attn_flash.stage`
+/// is on, and the staged 32-row tile (33,152 B) fits `max_shared`, else the direct read.
 pub(super) fn flash_stage_mode(
     t: &crate::tuning::Tuning,
     flash_geom: bool,
+    max_shared: u32,
     deq_fmt: Option<infr_core::DType>,
 ) -> crate::recorder::FlashStage {
     if let Some(dt) = deq_fmt {
         crate::recorder::FlashStage::Dequant(dt)
-    } else if flash_geom && t.flash_stage {
+    } else if flash_geom && t.flash_stage && crate::recorder::flash_tile_fits(max_shared, 32, true)
+    {
         crate::recorder::FlashStage::Stage
     } else {
         crate::recorder::FlashStage::Off

@@ -389,18 +389,22 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
 }
 
 /// `attn_flash.dequant`, `attn_flash.stage` and `attn_flash.kv_bda` are off by default (the
-/// direct bound read), and each tuning parameter turns its mode on where the geometry and
-/// formats allow it; dequant wins over the stage, and the BDA read only takes the direct-read
-/// stage.
+/// direct bound read), and each tuning parameter turns its mode on where the geometry, formats
+/// and device shared-memory limit allow it; dequant wins over the stage, a 32 KB device rejects
+/// staged/dequant builds (33,152 B at `BM=32`) and falls back to `Off`, and the BDA read only
+/// takes the direct-read stage.
 #[test]
 fn flash_stage_modes_follow_tuning() {
-    use crate::recorder::FlashStage;
+    use crate::recorder::{FlashStage, flash_tile_shared_bytes};
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
     let def = fixture_tuning("unknown");
     let (q4, f16) = (DType::Q4_0, DType::F16);
+    let (k32, k64) = (32 * 1024, 64 * 1024);
+    let staged_bm32 = flash_tile_shared_bytes(32, true);
+    assert_eq!(staged_bm32, 33_152);
 
-    assert_eq!(flash_dequant_fmt(&def, true, q4, q4), None);
-    assert_eq!(flash_stage_mode(&def, true, None), FlashStage::Off);
+    assert_eq!(flash_dequant_fmt(&def, true, k64, q4, q4), None);
+    assert_eq!(flash_stage_mode(&def, true, k64, None), FlashStage::Off);
     assert!(!flash_kv_bda(&def, FlashStage::Off));
 
     let on = fixture_tuning_env(
@@ -410,20 +414,48 @@ fn flash_stage_modes_follow_tuning() {
             "attn_flash.dequant=true,attn_flash.stage=true,attn_flash.kv_bda=true",
         )],
     );
-    assert_eq!(flash_dequant_fmt(&on, true, q4, q4), Some(q4));
-    assert_eq!(flash_dequant_fmt(&on, false, q4, q4), None);
-    assert_eq!(flash_dequant_fmt(&on, true, q4, DType::Q4_1), None);
-    assert_eq!(flash_dequant_fmt(&on, true, DType::Q8_0, DType::Q8_0), None);
-    assert_eq!(flash_dequant_fmt(&on, true, f16, f16), None);
+    assert_eq!(flash_dequant_fmt(&on, true, k64, q4, q4), Some(q4));
+    assert_eq!(flash_dequant_fmt(&on, false, k64, q4, q4), None);
+    assert_eq!(flash_dequant_fmt(&on, true, k64, q4, DType::Q4_1), None);
     assert_eq!(
-        flash_stage_mode(&on, true, Some(q4)),
+        flash_dequant_fmt(&on, true, k64, DType::Q8_0, DType::Q8_0),
+        None
+    );
+    assert_eq!(flash_dequant_fmt(&on, true, k64, f16, f16), None);
+    assert_eq!(
+        flash_stage_mode(&on, true, k64, Some(q4)),
         FlashStage::Dequant(q4)
     );
-    assert_eq!(flash_stage_mode(&on, true, None), FlashStage::Stage);
-    assert_eq!(flash_stage_mode(&on, false, None), FlashStage::Off);
+    assert_eq!(flash_stage_mode(&on, true, k64, None), FlashStage::Stage);
+    assert_eq!(flash_stage_mode(&on, false, k64, None), FlashStage::Off);
+    // On a 32 KB device (and one byte below the 33,152 B staged BM=32 need), both
+    // dequant-in-flash and f16 staging are rejected so the adapter runs the f16 prepass and
+    // unstaged BM=32 (31,104 B). At exactly 33,152 B they are admitted.
+    for small in [k32, staged_bm32 - 1] {
+        assert_eq!(flash_dequant_fmt(&on, true, small, q4, q4), None);
+        assert_eq!(flash_stage_mode(&on, true, small, None), FlashStage::Off);
+    }
+    assert_eq!(flash_dequant_fmt(&on, true, staged_bm32, q4, q4), Some(q4));
+    assert_eq!(
+        flash_stage_mode(&on, true, staged_bm32, None),
+        FlashStage::Stage
+    );
     assert!(flash_kv_bda(&on, FlashStage::Off));
     assert!(!flash_kv_bda(&on, FlashStage::Stage));
     assert!(!flash_kv_bda(&on, FlashStage::Dequant(q4)));
+}
+
+/// The adapter's shared-memory gate (`flash_shared_admits`) skips coopmat flash cleanly when
+/// even the smallest unstaged tile (`BM=32`, 31,104 B) does not fit, and admits 32 KB+ devices.
+#[test]
+fn flash_shared_memory_gate_skips_tiny_devices() {
+    let min = crate::recorder::flash_min_shared_bytes();
+    assert_eq!(min, 31_104);
+    assert!(!flash_shared_admits(16 * 1024));
+    assert!(!flash_shared_admits(min - 1));
+    assert!(flash_shared_admits(min));
+    assert!(flash_shared_admits(32 * 1024));
+    assert!(flash_shared_admits(64 * 1024));
 }
 
 /// The OLD static split-K chunk formula, spelled out inline (the else-branch decode/prefill

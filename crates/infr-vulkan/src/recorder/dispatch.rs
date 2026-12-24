@@ -246,6 +246,9 @@ impl<'a> Recorder<'a> {
         }
         let device = &self.be.shared.device;
 
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `device`,
+        // `k.pipeline_layout` was built on `device`, and `k.check_call` verified
+        // `push.len() == k.push_size`.
         unsafe {
             if k.push_size > 0 {
                 device.cmd_push_constants(

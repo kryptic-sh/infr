@@ -76,6 +76,8 @@ impl<'a> Recorder<'a> {
             let mb = vk::MemoryBarrier::default()
                 .src_access_mask(src_access)
                 .dst_access_mask(dst_access);
+            // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
+            // and `mb` is a local barrier struct valid for this call.
             unsafe {
                 self.be.shared.device.cmd_pipeline_barrier(
                     self.cmd.get(),

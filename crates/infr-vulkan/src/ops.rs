@@ -222,6 +222,11 @@ impl VulkanBackend {
 
         crate::recorder::note_test_grid(k.name, [groups, 1, 1]);
         let shared = &self.shared;
+        // SAFETY: `cmd` is the buffer `one_shot` is recording on this device; `k.check_call` and
+        // `check_grid` validated the binding count, push-constant size and grid, `binding` was
+        // built for `k` and `vk_bufs`, and `one_shot` waits for completion before returning, so
+        // `k`, `binding`, `bufs`, `out` and `push` all outlive the submission (or are leaked on a
+        // poisoned backend).
         self.one_shot(|cmd| unsafe {
             shared
                 .device

@@ -71,6 +71,9 @@ impl PendingSegment {
         let gpu_ns = account_segment(&self.shared, self.seg_query_pool, desc, self.recent)?;
         account_work(&self.shared, &mut self.watch, &self.work, gpu_ns);
         let device = &self.shared.device;
+        // SAFETY: all earlier segments and this segment's lease finished waiting above (a failed
+        // wait returned early and leaked these handles). `seg_query_pool` and `pools` were created
+        // on `device` and are cleared/drained here so `Drop` cannot destroy them a second time.
         unsafe {
             if self.seg_query_pool != vk::QueryPool::null() {
                 device.destroy_query_pool(self.seg_query_pool, None);

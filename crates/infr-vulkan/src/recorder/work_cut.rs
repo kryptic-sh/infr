@@ -158,6 +158,10 @@ impl<'a> Recorder<'a> {
     ) {
         let device = &self.be.shared.device;
         let Some(tag) = self.work_next.take() else {
+            // SAFETY: `self.cmd` is this recorder's open command buffer on `device`; `dispatch3`
+            // validated `k` and `grid`, bound `k.pipeline` and `buffers`, and pushed `push`. The
+            // caller holds the bound buffers alive until the GPU finishes with this recording (or
+            // its last replay).
             unsafe { device.cmd_dispatch(self.cmd.get(), grid[0], grid[1], grid[2]) };
             return;
         };
@@ -196,6 +200,10 @@ impl<'a> Recorder<'a> {
         if pieces <= 1 {
             self.count_work(k.name, tag.family, tag.flops, est);
             let watched = model.watch(est) && self.watch_stamp(None);
+            // SAFETY: `self.cmd` is this recorder's open command buffer on `device`; `dispatch3`
+            // validated `k` and `grid`, bound `k.pipeline` and `buffers`, and pushed `push`. The
+            // caller holds the bound buffers alive until the GPU finishes with this recording (or
+            // its last replay).
             unsafe { device.cmd_dispatch(self.cmd.get(), grid[0], grid[1], grid[2]) };
             if watched {
                 self.watch_stamp(Some((k.name, tag.family, tag.flops)));
@@ -210,6 +218,8 @@ impl<'a> Recorder<'a> {
             }
         };
         // Same layout as `k.pipeline`: the descriptors and push constants bound for it stay bound.
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `device`, and `twin` was
+        // built on `device` and stays cached in `self.be.shared.base_pipelines` until teardown.
         unsafe { device.cmd_bind_pipeline(self.cmd.get(), vk::PipelineBindPoint::COMPUTE, twin) };
         for (i, (base, n)) in crate::work::ranges(extent, pieces).enumerate() {
             let share = |v: u64| (v as u128 * u128::from(n) / u128::from(extent)) as u64;
@@ -234,6 +244,10 @@ impl<'a> Recorder<'a> {
             let mut c = grid;
             b[dim] = base;
             c[dim] = n;
+            // SAFETY: `self.cmd` is this recorder's open command buffer on `device`; `twin` (built
+            // with `DISPATCH_BASE`), `buffers` and `push` are bound, and `b + c <= grid` lies
+            // within the device limits `dispatch3` checked. The caller holds the bound buffers
+            // alive until the GPU finishes with this recording.
             unsafe { device.cmd_dispatch_base(self.cmd.get(), b[0], b[1], b[2], c[0], c[1], c[2]) };
             if watched {
                 self.watch_stamp(Some((k.name, tag.family, piece_flops)));
@@ -342,6 +356,9 @@ impl<'a> Recorder<'a> {
         self.seed_barrier();
         // Returned at the end: the older buffer is waited for either way.
         let bound = self.bind_descriptors(k, buffers);
+        // SAFETY: `fresh` is this recorder's newly begun command buffer on `device`; `twin` and
+        // `k.pipeline_layout` were built on `device` (and `twin` stays cached until teardown), and
+        // `dispatch3` verified `push.len() == k.push_size`.
         unsafe {
             device.cmd_bind_pipeline(fresh, vk::PipelineBindPoint::COMPUTE, twin);
             if k.push_size > 0 {
@@ -442,6 +459,9 @@ impl<'a> Recorder<'a> {
             }
         }
         let slot = 2 * w.covered.len() as u32 + u32::from(closing.is_some());
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `device`; `w.pool` was
+        // created above (or on the opening call) with `2 * WatchStamps::PAIRS` reset queries, and
+        // `w.covered.len() < WatchStamps::PAIRS` so `slot` is in bounds.
         unsafe {
             device.cmd_write_timestamp(
                 self.cmd.get(),

@@ -89,6 +89,9 @@ impl<'a> Recorder<'a> {
         buffers: &[vk::DescriptorBufferInfo],
     ) -> Result<()> {
         let device = &self.be.shared.device;
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `device` (not shared across
+        // threads), and `k.pipeline` was built on `device` and stays cached until device teardown
+        // after queue idle.
         unsafe {
             device.cmd_bind_pipeline(self.cmd.get(), vk::PipelineBindPoint::COMPUTE, k.pipeline)
         };
@@ -109,6 +112,11 @@ impl<'a> Recorder<'a> {
                     .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                     .buffer_info(&buffers[i..i + 1]);
             }
+            // SAFETY: `self.cmd` is this recorder's open command buffer on `device`;
+            // `k.pipeline_layout` was built on `device` with a push-descriptor set-0 layout
+            // matching `ds_writes[..n]`, which points into `buffers` for this call. The caller
+            // holds every buffer named in `buffers` alive until the GPU finishes with this
+            // recording (or its last replay).
             unsafe {
                 pd.cmd_push_descriptor_set(
                     self.cmd.get(),
@@ -127,6 +135,11 @@ impl<'a> Recorder<'a> {
                     .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                     .buffer_info(&buffers[i..i + 1]);
             }
+            // SAFETY: `set` was just allocated from a pool owned by this recorder for `k.ds_layout`
+            // and is in no submission; `ds_writes[..n]` points into `buffers` for the update.
+            // `self.cmd` is this recorder's open command buffer, `k.pipeline_layout` matches `set`,
+            // and this recorder keeps the pool alive until its submission (or last replay)
+            // completes. The caller holds the bound buffers alive until then.
             unsafe {
                 device.update_descriptor_sets(&ds_writes[..n], &[]);
                 device.cmd_bind_descriptor_sets(

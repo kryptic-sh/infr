@@ -25,6 +25,9 @@ impl Recorder<'_> {
             size: bytes as u64,
         };
         self.tap_barrier();
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `device`; `bytes > 0` and
+        // `check_copy_ranges` verified `[0, bytes)` fits both buffers. The caller holds `src` and
+        // `dst` alive until the GPU finishes with this recording (or its last replay).
         unsafe {
             device.cmd_copy_buffer(
                 self.cmd.get(),
@@ -47,6 +50,8 @@ impl Recorder<'_> {
                     | vk::AccessFlags::TRANSFER_READ
                     | vk::AccessFlags::HOST_READ,
             );
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
+        // and `mb` is a local barrier struct valid for this call.
         unsafe {
             self.be.shared.device.cmd_pipeline_barrier(
                 self.cmd.get(),

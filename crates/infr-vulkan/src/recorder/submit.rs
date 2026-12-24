@@ -15,6 +15,8 @@ impl<'a> Recorder<'a> {
         let mb = vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)
             .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
+        // and `mb` is a local barrier struct valid for this call.
         unsafe {
             self.be.shared.device.cmd_pipeline_barrier(
                 self.cmd.get(),
@@ -56,6 +58,8 @@ impl<'a> Recorder<'a> {
                     | vk::AccessFlags::SHADER_WRITE
                     | vk::AccessFlags::TRANSFER_WRITE,
             );
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
+        // and `mb` is a local barrier struct valid for this call.
         unsafe {
             self.be.shared.device.cmd_pipeline_barrier(
                 self.cmd.get(),
@@ -89,6 +93,10 @@ impl<'a> Recorder<'a> {
         }
         #[cfg(test)]
         crate::TEST_TRANSIENTS_FREED.with(|n| n.set(n.get() + 1));
+        // SAFETY: `drain_flushed` waited for every rolled-over segment above (a failed wait
+        // returned early), and this recorder's own command buffer was either never submitted or
+        // already waited for. Every pool destroyed below was created on `device` and `free_transient`
+        // runs at most once per consumed `Recorder`.
         unsafe {
             // query_pool is null unless prof_ops created one; the null check is equivalent to `prof_ops`.
             if self.query_pool != vk::QueryPool::null() {
@@ -131,6 +139,9 @@ impl<'a> Recorder<'a> {
         // Final timestamp so the last op has an interval to close.
         if self.prof_ops {
             let idx = self.ts_labels.borrow().len() as u32;
+            // SAFETY: `self.cmd` is still open on `device`; `self.query_pool` was created with
+            // `MAX_TS` reset queries, and `stamp` caps `ts_labels.len()` at `MAX_TS - 1` so `idx`
+            // is in bounds.
             unsafe {
                 device.cmd_write_timestamp(
                     self.cmd.get(),
@@ -298,6 +309,9 @@ impl<'a> Recorder<'a> {
     /// before the command buffer ends. No-op on an untimed recorder.
     pub(super) fn stamp_segment_end(&self) {
         if self.seg_query_pool.get() != vk::QueryPool::null() {
+            // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
+            // and non-null `seg_query_pool` was created by `open_segment_stamps` with 2 reset
+            // queries (index 1 is in bounds).
             unsafe {
                 self.be.shared.device.cmd_write_timestamp(
                     self.cmd.get(),
@@ -324,6 +338,8 @@ impl<'a> Recorder<'a> {
                     | vk::AccessFlags::TRANSFER_READ
                     | vk::AccessFlags::TRANSFER_WRITE,
             );
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
+        // and `mb` is a local barrier struct valid for this call.
         unsafe {
             self.be.shared.device.cmd_pipeline_barrier(
                 self.cmd.get(),

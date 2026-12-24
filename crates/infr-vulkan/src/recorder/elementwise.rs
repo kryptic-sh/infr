@@ -350,6 +350,10 @@ impl<'a> Recorder<'a> {
         let dst_sub = Self::vk_of(dst).sub_offset;
         self.sync(&[src_h], &[dst_h], true);
         self.dirty_transfer.set(true);
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `device`; `bytes > 0` and
+        // `check_copy_ranges` verified both ranges lie within their buffers (adding `sub_offset`
+        // keeps each inside its underlying `vk::Buffer`). The caller holds `src` and `dst` alive
+        // until the GPU finishes with this recording (or its last replay).
         unsafe {
             device.cmd_copy_buffer(
                 self.cmd.get(),
@@ -670,6 +674,10 @@ impl<'a> Recorder<'a> {
         let buf_h = Self::vk_handle(buf);
         let sub = Self::vk_of(buf).sub_offset;
         self.sync(&[], &[buf_h], true);
+        // SAFETY: `self.cmd` is this recorder's open command buffer on this device; `n > 0`,
+        // `check_extent` verified `n * 4 <= buf.size`, and `sub` and `n * 4` are 4-byte aligned.
+        // The caller holds `buf` alive until the GPU finishes with this recording (or its last
+        // replay).
         unsafe {
             self.be.shared.device.cmd_fill_buffer(
                 self.cmd.get(),

@@ -20,11 +20,12 @@ repository's `AGENTS.md`.
   an `expect` that says why it cannot fail.
 - **S6 `unsafe`.** Every block has a `SAFETY` comment that holds, and every
   `unsafe fn` a `# Safety` section. A block whose conditions nothing enforces is
-  fixed, not described. Left in `infr-vulkan`: the recording and teardown blocks
-  of `recorder/`, the one in `run_kernel`, and `VulkanShared`'s `Drop`, `Send`
-  and `Sync`, have no `SAFETY` comment; and no type keeps a buffer that a
-  recorder has recorded alive until the GPU is done with the recording (or, for
-  a replayed recording, until its last replay is).
+  fixed, not described. `infr-vulkan`'s `SAFETY` and `# Safety` comments are
+  done; what remains in `infr-vulkan` is the open buffer-lifetime design
+  ([`recorder-buffer-borrows`](../backlog/recorder-buffer-borrows.md)), where
+  no type yet keeps a buffer that a recorder has recorded alive until the GPU
+  is done with the recording (or, for a replayed recording, until its last
+  replay is).
 - **S8 Long functions.** Each production function over 250 lines is read and cut
   at steps with few inputs and one result; one that has no such cut stays whole,
   and its doc comment says why (test functions are not S8's subject).

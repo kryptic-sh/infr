@@ -50,6 +50,9 @@ impl<'a> Recorder<'a> {
                     return;
                 }
                 let device = &self.shared.device;
+                // SAFETY: `InitGuard` only runs on a partial-init error before `Recorder` is
+                // constructed, so `query_pool` and every pool in `self.pools` were created on
+                // `device` in this call and have never been submitted to the GPU.
                 unsafe {
                     if self.query_pool != vk::QueryPool::null() {
                         device.destroy_query_pool(self.query_pool, None);

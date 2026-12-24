@@ -289,10 +289,17 @@ pub struct VulkanShared {
     pub(crate) gpu_wait: gpu_wait::GpuWait,
 }
 
-// ash Instances/Devices/handles are Send+Sync per the Vulkan spec when
-// accessed through our Mutexes.
+// SAFETY: Vulkan handles (`ash::Device`, `vk::Queue`, `vk::PipelineCache`, extension loaders) and
+// the process-wide `&'static ash::Instance` are safe to move between threads; every mutable field
+// is behind a `Mutex`, an atomic, or a `OnceLock` (with `pool` dropped before `destroy_device` in
+// `Drop`).
 unsafe impl Send for VulkanShared {}
 
+// SAFETY: Concurrent access goes through atomics, `OnceLock`, or `Mutex`-guarded state (`pool`,
+// `kernels`, `base_pipelines`, `act_recycler`, `staging_ring`, `submit_queue`, `cmd_pools`,
+// `gpu_wait`). `cmd_pool` and direct submits to `queue` (in `tp_sem.rs` and `staging.rs`, which
+// bypass `submit_queue`) are externally synchronised by callers serialising use of a backend
+// (e.g. `StepGate` under `infr serve`).
 unsafe impl Sync for VulkanShared {}
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -364,6 +371,12 @@ impl Drop for VulkanShared {
         // The held activation buffers go back to the allocator while the device and the allocator
         // are both still alive.
         self.drain_recycled();
+        // SAFETY: `Drop` holds `&mut self` (the last `Arc<VulkanShared>` is gone, so no buffer,
+        // lease, pending segment or recording still references this device), and `wait_queue_idle`
+        // succeeded above (a failed wait returned early and leaked everything). Every handle
+        // destroyed below belongs to `self.device`, is no longer in use by the GPU, and is
+        // destroyed once before `destroy_device`; the process-wide `&'static ash::Instance`
+        // outlives the device.
         unsafe {
             self.gpu_wait.destroy(&self.device);
             {

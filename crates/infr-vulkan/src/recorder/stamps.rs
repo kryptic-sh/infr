@@ -132,6 +132,9 @@ impl<'a> Recorder<'a> {
             self.ts_dropped.set(self.ts_dropped.get() + 1);
             return;
         }
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`;
+        // `self.prof_ops` is true so `self.query_pool` was created with `MAX_TS` reset queries,
+        // and `idx < MAX_TS - 1` is in bounds.
         unsafe {
             self.be.shared.device.cmd_write_timestamp(
                 self.cmd.get(),

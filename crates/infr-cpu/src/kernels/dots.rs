@@ -253,20 +253,19 @@ fn widen8_f16(b: &[u8; 16]) -> [f32; 8] {
 }
 
 /// [`widen8_f16`]'s F16C form, for the FMA compilation of a build without F16C.
-///
-/// # Safety
-/// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). The 16 bytes it loads are `b`'s
-/// type.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 #[target_feature(enable = "avx2,fma,f16c")]
 #[inline]
-unsafe fn widen8_f16c(b: &[u8; 16]) -> [f32; 8] {
+fn widen8_f16c(b: &[u8; 16]) -> [f32; 8] {
     use std::arch::x86_64::*;
     let mut out = [0f32; 8];
-    _mm256_storeu_ps(
-        out.as_mut_ptr(),
-        _mm256_cvtph_ps(_mm_loadu_si128(b.as_ptr().cast())),
-    );
+    // SAFETY: `b` is the 16 bytes read and `out` the eight floats written.
+    unsafe {
+        _mm256_storeu_ps(
+            out.as_mut_ptr(),
+            _mm256_cvtph_ps(_mm_loadu_si128(b.as_ptr().cast())),
+        );
+    }
     out
 }
 
@@ -441,8 +440,11 @@ unsafe fn f16_from_f32_fma(dst: &mut [u16], src: &[f32]) {
     let (dc, dt) = dst.as_chunks_mut::<8>();
     let (sc, st) = src.as_chunks::<8>();
     for (d, s) in dc.iter_mut().zip(sc) {
-        let h = _mm256_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(_mm256_loadu_ps(s.as_ptr()));
-        _mm_storeu_si128(d.as_mut_ptr().cast(), h);
+        // SAFETY: `s` and `d` are eight-element chunks: the 32 bytes read and the 16 written.
+        unsafe {
+            let h = _mm256_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(_mm256_loadu_ps(s.as_ptr()));
+            _mm_storeu_si128(d.as_mut_ptr().cast(), h);
+        }
     }
     for (d, &s) in dt.iter_mut().zip(st) {
         *d = half::f16::from_f32(s).to_bits();

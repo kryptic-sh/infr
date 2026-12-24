@@ -248,7 +248,7 @@ fn the_fit_holds_back_the_devices_post_kv_reserve() {
 
 /// The ladder with no spill for an explicit window: the oracle for what `post_load_ctx` answers
 /// wherever the spill is not armed.
-fn post_load_ctx_before_b62(
+fn post_load_ctx_without_spill(
     want: usize,
     explicit: bool,
     overflow: bool,
@@ -268,7 +268,7 @@ fn post_load_ctx_before_b62(
     Refuse
 }
 
-/// The re-clamp's rule is [`post_load_ctx_before_b62`]'s wherever the spill is not armed, over
+/// The re-clamp's rule is [`post_load_ctx_without_spill`]'s wherever the spill is not armed, over
 /// every window and fit at and around each boundary (zero, the minimum, the window), both window
 /// kinds; with the spill armed only an explicit window that does not fit changes, from "served as
 /// asked" to "spilled as asked", the same window either way.
@@ -289,7 +289,7 @@ fn post_load_ctx_changes_only_the_armed_explicit_spill() {
             for explicit in [false, true] {
                 for overflow in [false, true] {
                     let now = super::post_load_ctx(want, explicit, overflow, fit);
-                    let was = post_load_ctx_before_b62(want, explicit, overflow, fit);
+                    let was = post_load_ctx_without_spill(want, explicit, overflow, fit);
                     let case =
                         format!("want {want}, fit {fit}, explicit {explicit}, overflow {overflow}");
                     if overflow && explicit && fit < want {
@@ -1031,11 +1031,11 @@ fn post_load_ctx_never_serves_below_the_minimum() {
     assert_eq!(post(8192, true, true, 8192), Serve(8192));
 }
 
-/// The pre-load ladder's order (B62): the clamp, then the spill, then the refusal, for a window
-/// the session chose and one the user set, with `kv.overflow` off and on, in every room shape:
-/// the window fits, fits only cut, fits only below the minimum, and fits nowhere. A q8_0 cache
-/// is no rung: where f16 does not fit the answer is a clamp, a spill or a refusal, never a
-/// lower precision.
+/// The pre-load ladder's order: the clamp, then the spill, then the refusal, for a window the
+/// session chose and one the user set, with `kv.overflow` off and on, in every room shape: the
+/// window fits, fits only cut, fits only below the minimum, and fits nowhere. A q8_0 cache is no
+/// rung: where f16 does not fit the answer is a clamp, a spill or a refusal, never a lower
+/// precision.
 #[test]
 fn post_load_ctx_clamps_before_it_spills() {
     use super::CtxRung::{Refuse, Serve, Spill};

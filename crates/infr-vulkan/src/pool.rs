@@ -36,8 +36,8 @@
 //! - An emptied shared block is destroyed unless it is the last one open in its type, or its type
 //!   is device-local and not host-visible and its empty blocks, this one included, fit
 //!   `memory.retain_mib` (the policy's `retain_empty`). At the default of 0 the block kept is the
-//!   last one to empty, whatever its size. [`Pool::trim`] destroys every empty block, the kept ones
-//!   included.
+//!   last one to empty, whatever its size. [`Pool::release`] destroys every empty block, the kept
+//!   ones included.
 //! - Every block carries `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT` and every host-visible one is
 //!   mapped whole, which the host fill and copy paths rely on.
 //!
@@ -867,18 +867,12 @@ impl Pool {
         })
     }
 
-    /// The bytes of every block of the memory types `counted` accepts (by type index): shared,
-    /// personal and dedicated, whether in use or empty. What those types' heaps' usage counts of
-    /// this pool. Read under the pool's lock.
-    pub(crate) fn block_bytes(&self, counted: impl Fn(usize) -> bool) -> u64 {
-        block_bytes_of(&self.lock().heap, counted)
-    }
-
     /// Destroy every empty shared block of every memory type ([`Heap::trim`]): each type's last
     /// block and the ones `memory.retain_mib` kept. Returns their bytes. A trimmed block holds no
     /// live allocation, so the breakdown's record ([`PoolInner::live`]) has nothing in it to drop,
     /// and [`Pool::blocks`] reads the adapter's counters, which the destroy itself moves. The
     /// opens count ([`Pool::opens`]) counts blocks made, so a trim leaves it as it is.
+    #[cfg(test)]
     pub(crate) fn trim(&self) -> u64 {
         self.lock().heap.trim()
     }

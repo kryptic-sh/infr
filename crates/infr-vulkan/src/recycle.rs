@@ -18,7 +18,7 @@
 //! out is charged to it again. The held bytes are [`VulkanShared::act_held`].
 //!
 //! They are given back to the pool ([`VulkanShared::release_recycled`]), which then destroys its
-//! empty blocks (`Pool::trim`), when an allocation is refused or fails (`make_buf_ex`,
+//! empty blocks (`Pool::release`), when an allocation is refused or fails (`make_buf_ex`,
 //! `check_vram_budget`), when a KV buffer is refused for the allocation count, when a
 //! unified-memory spill or an `INFR_KV_OVERFLOW` placement would send a buffer off the device
 //! without them, and at teardown, without the trim ([`VulkanShared::drain_recycled`]). With the
@@ -274,7 +274,7 @@ impl VulkanShared {
     }
 
     /// Give back to the pool everything the cache holds, then destroy the pool's empty blocks
-    /// ([`crate::pool::Pool::trim`]), among them those the held buffers emptied: the held bytes
+    /// ([`crate::pool::Pool::release`]), among them those the held buffers emptied: the held bytes
     /// plus the trimmed blocks' bytes, so non-zero whenever either gave anything back. A poisoned
     /// backend leaks both instead, as it does any buffer (`gpu_wait`).
     ///

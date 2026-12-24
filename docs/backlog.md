@@ -1933,20 +1933,6 @@ On Windows a wait that loops costs more per poll: `thread::sleep` of
 at S4b or S4c, so this has not cost anything yet. If the wait above shows up on
 a Windows APU, poll with a finer timer or by a count of reads.
 
-### B-SETTLE-GONE-UNLOCKED-READINGS — the settle's destroyed-bytes figure can undercount under concurrent allocation (2026-12-16)
-
-`VulkanShared::release_recycled` (`recycle.rs`) sizes its wait from `gone`, the
-difference of two `Pool::block_bytes` readings taken before and after the
-release. Each reading takes the pool's lock on its own, so the two are not one
-snapshot: a block another thread opens between them raises the second reading
-and lowers `gone`, possibly to 0, which skips the wait. The wait is then missed
-for that release and the retry is judged on the driver's figure as it reads. It
-predates the settle's move onto the guard's heap set (the earlier device-local
-reading was taken the same way). Not observed in a run; inferred from the code.
-To act on it: have the pool report the bytes of the blocks its frees and trim
-destroyed, counted inside each locked call, instead of differencing two
-readings.
-
 ### B-FLASH-SCORE-SCALE — what the score-scale input to the flash kernels left (2026-12-07)
 
 The flash prefill kernels (`attn_flash`, `attn_flash_partial`,

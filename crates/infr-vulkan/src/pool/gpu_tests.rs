@@ -1838,12 +1838,12 @@ impl<'a> Room<'a> {
 /// The guard counts the blocks the held buffers keep open. With room for a request but not for
 /// the block the schedule would open, the pool opens a block the request's size and the cache
 /// is left alone; only when the room cannot hold even that block does the refusal give the held
-/// buffers back, destroy the blocks they emptied (`Pool::trim`), and try again, which then
+/// buffers back, destroy the blocks they emptied (`Pool::release`), and try again, which then
 /// fits.
 ///
 /// The same with no cache and the blocks kept empty by `memory.retain_mib`: the refusal trims
 /// the kept blocks, whose bytes the guard counted as used, and the retry fits. Only this case
-/// depends on `Pool::trim`: leave it out of `VulkanShared::release_recycled` and the second
+/// depends on the trim in `Pool::release`: leave it out and the second
 /// step here is refused outright, while draining the cache empties blocks that the policy
 /// destroys unless they are a type's last.
 #[test]

@@ -504,3 +504,23 @@ fn a_transfer_refuses_another_backends_buffer() {
         assert!(err.contains("another backend"), "{err}");
     }
 }
+
+/// A request for no bytes is served, by `alloc` and by a P2P export, rather than passed to the
+/// driver as a zero-sized `VkBuffer`, which is invalid.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_zero_sized_buffer_is_allocated_and_exported() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    for usage in [BufferUsage::Activations, BufferUsage::Staging] {
+        assert_eq!(be.alloc(0, usage).unwrap().len_bytes(), 0);
+    }
+    let handle = P2pHandleType::OpaqueFd;
+    if !be.p2p_supported(handle) {
+        eprintln!("skip: no VK_KHR_external_memory_fd on this device");
+        return;
+    }
+    let export = be.p2p_export(0, handle).expect("a zero-sized export");
+    assert_eq!(export.buffer().len_bytes(), 0);
+}

@@ -91,6 +91,25 @@ fn a_staged_offset_that_wraps_is_refused() {
     rec.discard().unwrap();
 }
 
+/// `ensure_resident` refuses a copy longer than its staging buffer. Its `debug_assert` on the
+/// block's length hides that in a debug build, so this needs `--release`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_short_staging_buffer_is_not_copied_past() {
+    if cfg!(debug_assertions) {
+        eprintln!("skip: needs a build without debug assertions");
+        return;
+    }
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let mut pager = GpuPager::new(&be, 1, 1, 256).unwrap();
+    let staging = be.alloc(128, BufferUsage::Staging).unwrap();
+    let resolved = pager.ensure_resident(&be, staging.as_ref(), 0, &[1u8; 128]);
+    let err = resolved.unwrap_err().to_string();
+    assert!(err.contains("copy_buffer"), "{err}");
+}
+
 /// Every placement change moves the dense placement epoch, and a hit does not: a miss into a
 /// free slot, a miss that evicts, a miss whose bytes fail (rolled back, its victim staying
 /// evicted) and a placement taken back from a discarded recording. A decode replay bakes slot

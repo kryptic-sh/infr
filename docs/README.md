@@ -117,6 +117,10 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   forward into submits under the watchdog and the work budget.
 - [internals/infr-plat.md](internals/infr-plat.md): the platform seam, the one
   crate allowed to touch the operating system directly.
+- [internals/model-formats.md](internals/model-formats.md): how safetensors and
+  EXL3 model directories are read and run.
+- [internals/vulkan-memory.md](internals/vulkan-memory.md): who allocates Vulkan
+  memory, and what was decided about it.
 
 ## Plans and backlog
 

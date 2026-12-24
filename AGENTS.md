@@ -334,9 +334,9 @@ and, where it says otherwise, it wins here.
 `docs/README.md` indexes every doc, maps the folders, and its "How these docs
 are organized" section states the rules; read it before moving or adding a doc.
 
-- infr's own: `docs/backlog.md` is open work only. Facts, measurements,
-  decisions and declined ideas go in the doc that owns the topic, not in the
-  backlog or a plan.
+- infr's own: the backlog (`docs/backlog/`) is open work only. Facts,
+  measurements, decisions and declined ideas go in the doc that owns the topic,
+  not in the backlog or a plan.
 - A page under `docs/perf/devices/` is edited only by the machine it describes.
 - **Never cite a file that is not in the repo** reaches further here: it covers
   docs, code comments, tuning rows and commit messages, and any directory on one
@@ -515,7 +515,7 @@ on every command. Run GPU commands one at a time.
   cold build costs minutes and tens of gigabytes. A target that a full disk or a
   crash corrupted gets one `cargo clean`.
 - While sub-agents are working, the orchestrator plans what comes next rather
-  than waiting: plans under `docs/plan/`, findings in `docs/backlog.md`.
+  than waiting: plans under `docs/plan/`, findings in `docs/backlog/`.
 - Refactor first (owner, 2026-12-23). infr's own, beyond the planned refactors:
   a file past the limits in "File size" that the work would change is also
   refactored first, and that refactor lands before the change is written. Work
@@ -575,7 +575,7 @@ The owner's rules (2026-12-22), by what the fact depends on:
   has one, never a shared rules file deployed from the dotfiles. Name the
   machine in it, since such a folder can be copied to another one.
 
-A fact that mixes these is split. Open work goes to `docs/backlog.md`. A memory
+A fact that mixes these is split. Open work goes to `docs/backlog/`. A memory
 never holds a secret, finished work, or what the repo or `git log` already says.
 
 ## Lessons learned
@@ -720,7 +720,7 @@ session that learns another sends it to the orchestrator, which adds it here.
   comes last, after all of these. A free machine takes the highest item it can
   do. The target is to beat llama.cpp on every supported model and on every
   machine's hardware, shallow and at 16k and 32k depth, with accuracy held.
-  `docs/backlog.md` (`B-HANDOFF`) has the current queue.
+  `docs/backlog/work-queue.md` has the current queue.
 - Accuracy comes first. A performance change is accepted when its output stays
   within the accuracy bounds: unchanged (shown by a bit-identity check), or held
   to the CPU reference within the tolerance harness's rows on every model and
@@ -869,8 +869,6 @@ infr's own, beside the organisation's "Naming" rules:
   or a name kept in a constant. Before committing, grep the change for
   `env::var`, `env_usize`, `env!` and `option_env!` and check every name it
   adds.
-- **Docs:** a backlog entry's id is `B-UPPER-KEBAB` with its date in the
-  heading.
 - **Branches:** the `<machine>` of `<machine>/<slice>` may be a vendor
   (`rdna4-linux/…`, `intel/…`, `nvidia/…`).
 

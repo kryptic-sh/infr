@@ -11,8 +11,9 @@
 // Why 32 per step and word loads: the old 16-per-step loop ran twice the barriers for half the dp4a
 // work per staging round and decoded every int8 weight from two single-byte reads (8 global loads
 // per packed word); at ERNIE-4.5-21B-A3B's k=1536 down shape that kernel ran at ~1/3.7 of the Q4_K
-// one. A chunk's ql and qh bytes are contiguous runs, so each packed word now takes one ql and one
-// qh word (two of each when the 210-byte block sits 2 bytes off a word boundary — see `rw`).
+// one. A chunk's ql and qh bytes are contiguous runs, so each 16-element half loads 4 ql and 4
+// qh words via rw4() (plus one tail word each when the 210-byte block sits 2 bytes off a word
+// boundary, funnel-shifted in registers).
 // w_base = expert·stride. Requires n%64, k%32.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
@@ -50,7 +51,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same wb_rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same BDA pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -68,7 +69,7 @@ layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q6_K 
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, wb_rb() chokepoint).
+// unused, rword()/rw4() chokepoint).
 layout(binding = 3) readonly buffer LUT { uint lut[]; };
 layout(binding = 4) readonly buffer CNT { uint counts[]; };
 layout(binding = 5) readonly buffer OFF { uint offsets[]; };
@@ -115,27 +116,16 @@ shared float Bdl[2u * BN]; // d·sc per column for the step's two 16-element sub
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; wb_rb() reads a byte through it. The LUT stores the SLOT INDEX,
-// scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
+// this expert's slot byte base; rword()/rw4() read words through it. The LUT stores the SLOT
+// INDEX, scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO
+// read).
 #include "native_weight_addr.glsl"
 uint rword(uint wi) { return arena_word(wi); }
+uvec4 rw4(uint wi) { return arena_word4(wi); }
 #else
 uint rword(uint wi) { return nw[wi]; }
+uvec4 rw4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
-#define NW(i) rword(i)
-#include "wb_rb.glsl"
-// Four bytes starting at any byte offset, little-endian. A Q6_K block is 210 bytes, so a block
-// base is only 2-byte aligned; within it the ql/qh runs a word covers start 4-aligned relative
-// to that base, so the unaligned case funnels two words. Never reads past the block's own
-// bytes: every caller's run ends at or before byte 192 (the scales), so the second word stays in
-// the same block.
-uint rw(uint byte) {
-    uint sh = (byte & 3u) * 8u;
-    uint w0 = rword(byte >> 2);
-    if (sh == 0u) { return w0; }
-    return (w0 >> sh) | (rword((byte >> 2) + 1u) << (32u - sh));
-}
-#include "wb_ru16.glsl"
 #include "wb_f16.glsl"
 #include "wb_sgn8.glsl"
 
@@ -204,39 +194,47 @@ void main() {
             As2[r * SP + p] = qlo[(wgRow + r) * kw + blk32 * WPB + p];
 #endif
         }
-        // per-col scales d·sc for the step's two 16-element sub-blocks
+        // stage per-col scales d·sc and weights (q6 − 32) → packed signed int8:
+        // two threads per column (half4 = 0: words 0..3 + both 16-elem scales, half4 = 1: words 4..7).
         for (uint idx = li; idx < 2u * BN; idx += THREADS) {
             uint cc = idx >> 1u;
-            uint h = idx & 1u;
+            uint half4 = idx & 1u;
             uint gstart = wbase + (wgCol + cc) * pc.k + blk32 * BLK;
             uint bd = (gstart / 256u) * 210u;
             uint p0 = gstart % 256u; // a multiple of 32: the chunk never straddles a 128-half
             uint hf = p0 / 128u;
             uint og = (p0 % 128u) / 32u;
-            float d = wb_f16tof32(wb_ru16(bd + 208u));
-            uint sc_idx = hf * 8u + h + 2u * og;
-            Bdl[idx] = d * float(wb_sgn8_shift(wb_rb(bd + 192u + sc_idx)));
-        }
-        // stage weights: BN cols × WPB words, (q6 − 32) → packed signed int8
-        for (uint idx = li; idx < BN * WPB; idx += THREADS) {
-            uint cc = idx / WPB;
-            uint wd = idx % WPB; // word wd → chunk elements 4*wd .. 4*wd+3
-            uint gstart = wbase + (wgCol + cc) * pc.k + blk32 * BLK;
-            uint bd = (gstart / 256u) * 210u;
-            uint p0 = gstart % 256u;
-            uint hf = p0 / 128u;
-            uint og = (p0 % 128u) / 32u;
+            if (half4 == 0u) {
+                float d = wb_f16tof32(rword((bd + 208u) >> 2u) >> ((bd & 2u) * 8u));
+                uint scbase = bd + 192u + hf * 8u + 2u * og;
+                uint scw = rword(scbase >> 2u) >> ((scbase & 2u) * 8u);
+                Bdl[idx] = d * float(wb_sgn8_shift(scw));
+                Bdl[idx + 1u] = d * float(wb_sgn8_shift(scw >> 8u));
+            }
             // ggml Q6_K nibble map (see native_decode.glsl FMT_Q6K, the production GEMV decode):
             // og pairs {0,2} share ql[l] (low/high nibble), {1,3} share ql[l+32] — byte select on
             // og&1, nibble select on og<2; the 2 high bits sit at (qh[l] >> 2·og) & 3. A random
             // (non-64-periodic) bank is what catches a transposition here — nc_gemm_parity.rs and
             // moe_mmq_q6k_parity.rs use one.
-            uint ql = rw(bd + hf * 64u + (og & 1u) * 32u + 4u * wd);
-            uint qh = rw(bd + 128u + hf * 32u + 4u * wd);
-            uint nib = (og < 2u) ? (ql & 0x0F0F0F0Fu) : ((ql >> 4u) & 0x0F0F0F0Fu);
-            uint q = nib | (((qh >> (2u * og)) & 0x03030303u) << 4u);
-            // q − 32 per byte with no cross-byte borrow: lift each byte to [128,191] first.
-            Bs[cc * SP + wd] = ((q | 0x80808080u) - 0x20202020u) ^ 0x80808080u;
+            uint qwb = (bd + hf * 64u + (og & 1u) * 32u + 16u * half4) >> 2u;
+            uint hwb = (bd + 128u + hf * 32u + 16u * half4) >> 2u;
+            uvec4 ql = rw4(qwb);
+            uvec4 qh = rw4(hwb);
+            if ((bd & 2u) != 0u) {
+                uint qtail = rword(qwb + 4u);
+                uint htail = rword(hwb + 4u);
+                ql = (ql >> 16u) | (uvec4(ql.yzw, qtail) << 16u);
+                qh = (qh >> 16u) | (uvec4(qh.yzw, htail) << 16u);
+            }
+            uint nib_sh = (og & 2u) * 2u;
+            uvec4 q = ((ql >> nib_sh) & 0x0F0F0F0Fu) | (((qh >> (2u * og)) & 0x03030303u) << 4u);
+            // q − 32 per byte with no cross-byte borrow: q + 0x60 ∈ [0x60,0x9F], XOR 0x80 → [-32,31].
+            q = (q + 0x60606060u) ^ 0x80808080u;
+            uint o = cc * SP + 4u * half4;
+            Bs[o]      = q.x;
+            Bs[o + 1u] = q.y;
+            Bs[o + 2u] = q.z;
+            Bs[o + 3u] = q.w;
         }
         barrier();
 

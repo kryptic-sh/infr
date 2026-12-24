@@ -266,12 +266,25 @@ void main() {
 #endif
     }
 
+    if (pc.n_splits == 1u) {
+        // Single split: normalize in-register and store directly to `po` (bound to the final
+        // output), skipping pm/pl.
+        [[unroll]] for (uint i = 0u; i < rowof.length(); i++) {
+            uint r = uint(rowof[i]);
+            float a = subgroupShuffle(l0, (r & 7u) * 4u);
+            float b = subgroupShuffle(l1, (r & 7u) * 4u);
+            float lr = r < 8u ? a : b;
+            [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
+                oacc[j][i] = (lr > 0.0) ? oacc[j][i] / lr : 0.0;
+            }
+        }
+    }
     uint sl = split * pc.q_len;
     [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
         coopMatStore(oacc[j], po, (sl + row0) * nhhd + h * HD + j * 16u, nhhd,
                      gl_CooperativeMatrixLayoutRowMajor);
     }
-    if (cg == 0u) {
+    if (pc.n_splits != 1u && cg == 0u) {
         uint i0 = (sl + row0 + lane / 4u) * pc.nh + h;
         uint i1 = (sl + row0 + 8u + lane / 4u) * pc.nh + h;
         pm[i0] = m0;

@@ -221,14 +221,23 @@ void main() {
         barrier();
     }
 
-    // emit un-normalized partial: Of, m, l
-    uint sl = split * pc.q_len;
     uint orow = qr0 + row;
-    uint obase = (sl + orow) * pc.nh * (HD / 4u) + h * (HD / 4u) + cw * 16u;
-    [[unroll]] for (uint d = 0u; d < DPT; d++) po[obase + d] = Of[d];
-    if (cw == 0u) {
-        uint idx = (sl + orow) * pc.nh + h;
-        pm[idx] = mrow[row];
-        pl[idx] = lrow[row];
+    if (pc.n_splits == 1u) {
+        // Single split: normalize directly into `po` (bound to the final output) and skip pm/pl.
+        uint obase = orow * pc.nh * (HD / 4u) + h * (HD / 4u) + cw * 16u;
+        float l = lrow[row];
+        [[unroll]] for (uint d = 0u; d < DPT; d++) {
+            po[obase + d] = (l > 0.0) ? Of[d] / l : vec4(0.0);
+        }
+    } else {
+        // emit un-normalized partial: Of, m, l
+        uint sl = split * pc.q_len;
+        uint obase = (sl + orow) * pc.nh * (HD / 4u) + h * (HD / 4u) + cw * 16u;
+        [[unroll]] for (uint d = 0u; d < DPT; d++) po[obase + d] = Of[d];
+        if (cw == 0u) {
+            uint idx = (sl + orow) * pc.nh + h;
+            pm[idx] = mrow[row];
+            pl[idx] = lrow[row];
+        }
     }
 }

@@ -332,16 +332,37 @@ void main() {
             uint row = warp_r * 16u + e / 16u;
             uint tok = qr0 + row / g;
             uint head = h0 + row % g;
-            po[(sl + tok) * nhhd + head * HD + col + e % 16u] = Oscr[warp * 256u + e];
+            float val = Oscr[warp * 256u + e];
+            if (pc.n_splits == 1u) {
+                float l = lrow[row];
+                val = (l > 0.0) ? val / l : 0.0;
+            }
+            po[(sl + tok) * nhhd + head * HD + col + e % 16u] = val;
         }
         subgroupMemoryBarrierShared();
         subgroupBarrier();
 #else
-        coopMatStore(oacc[j], po, (sl + qr0 + warp_r * 16u) * nhhd + h * HD + col, nhhd,
-                     gl_CooperativeMatrixLayoutRowMajor);
+        if (pc.n_splits == 1u) {
+            // Single split: stage through Oscr to normalize per row directly into `po` (bound to
+            // the final output) and skip pm/pl.
+            coopMatStore(oacc[j], Oscr, warp * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+            subgroupMemoryBarrierShared();
+            subgroupBarrier();
+            for (uint e = gl_SubgroupInvocationID; e < 256u; e += gl_SubgroupSize) {
+                uint row = warp_r * 16u + e / 16u;
+                float l = lrow[row];
+                float val = Oscr[warp * 256u + e];
+                po[(qr0 + row) * nhhd + h * HD + col + e % 16u] = (l > 0.0) ? val / l : 0.0;
+            }
+            subgroupMemoryBarrierShared();
+            subgroupBarrier();
+        } else {
+            coopMatStore(oacc[j], po, (sl + qr0 + warp_r * 16u) * nhhd + h * HD + col, nhhd,
+                         gl_CooperativeMatrixLayoutRowMajor);
+        }
 #endif
     }
-    if (li < BM) {
+    if (pc.n_splits != 1u && li < BM) {
 #ifdef GQA_FOLD
         uint tok = qr0 + li / g;
         uint idx = (sl + tok) * pc.nh + h0 + li % g;

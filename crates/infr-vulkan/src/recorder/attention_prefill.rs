@@ -256,7 +256,8 @@ impl<'a> Recorder<'a> {
     /// warp-eligible hd==128 geometry it uses the register-tiled `attn_flash_warp_deq_*` build (keeps
     /// the fast kernel), else the `attn_flash_partial` staged build. `Stage` (Lever 5, f16) has builds
     /// only for `attn_flash_partial`, so it alone forces the split-K partial+combine path (no fused
-    /// `attn_flash`, no `attn_flash_warp`). Both staged modes still use partial+combine at n_splits==1.
+    /// `attn_flash`, no `attn_flash_warp`). When `n_splits == 1`, all partial builds except
+    /// `attn_flash_cm2` normalize directly into `attn` and skip `attn_flash_combine`.
     ///
     /// `attn_flash.gqa_fold` sends eligible small-m GQA calls (bound `Off` path at hd 128 with
     /// warp enabled, where `flash_fold_plan` activates) to the folded `attn_flash_own` build
@@ -379,17 +380,28 @@ impl<'a> Recorder<'a> {
             );
             return;
         }
-        // split-K partials
-        debug_assert!(
-            po.len_bytes() >= n_splits as usize * mpad as usize * nh * hd * 4
-                && pm.len_bytes() >= n_splits as usize * mpad as usize * nh * 4
-                && pl.len_bytes() >= n_splits as usize * mpad as usize * nh * 4,
-            "attention_prefill_flash: partials scratch too small for {n_splits} splits \
-             (po={} B, pm={} B, pl={} B)",
-            po.len_bytes(),
-            pm.len_bytes(),
-            pl.len_bytes(),
-        );
+        // split-K partials; when n_splits == 1 (except cm2), the partial normalizes directly into
+        // `attn` and skips `attn_flash_combine`.
+        let direct_out = n_splits == 1 && !cm2;
+        if direct_out {
+            debug_assert!(
+                attn.len_bytes() >= mpad as usize * nh * hd * 4,
+                "attention_prefill_flash: output buffer too small ({} B < {} B)",
+                attn.len_bytes(),
+                mpad as usize * nh * hd * 4,
+            );
+        } else {
+            debug_assert!(
+                po.len_bytes() >= n_splits as usize * mpad as usize * nh * hd * 4
+                    && pm.len_bytes() >= n_splits as usize * mpad as usize * nh * 4
+                    && pl.len_bytes() >= n_splits as usize * mpad as usize * nh * 4,
+                "attention_prefill_flash: partials scratch too small for {n_splits} splits \
+                 (po={} B, pm={} B, pl={} B)",
+                po.len_bytes(),
+                pm.len_bytes(),
+                pl.len_bytes(),
+            );
+        }
         let ksplit = (kv_len as u32).div_ceil(n_splits).div_ceil(64) * 64;
         // BDA is only wired for the Off (f16) split-K path — the Stage/Dequant experimental builds have
         // no `_bda` twin (a separate, mutually-exclusive flag family). So opt into BDA only when Off.
@@ -474,6 +486,7 @@ impl<'a> Recorder<'a> {
             pp[44..48].copy_from_slice(&(v_addr as u32).to_ne_bytes());
             pp[48..52].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
+        let out_buf = if direct_out { attn } else { po };
         self.math(om::attn_flash(kv, kv));
         self.dispatch3(
             kp,
@@ -481,7 +494,7 @@ impl<'a> Recorder<'a> {
                 Self::vkb(q),
                 Self::vkb(kc),
                 Self::vkb(vc),
-                Self::vkb(po),
+                Self::vkb(out_buf),
                 Self::vkb(pm),
                 Self::vkb(pl),
             ],
@@ -491,8 +504,10 @@ impl<'a> Recorder<'a> {
             n_splits,
             1,
         );
-        // combine → attn
-        self.attn_flash_combine([po, pm, pl], attn, [mpad, nh as u32, hd as u32, n_splits]);
+        if !direct_out {
+            // combine → attn
+            self.attn_flash_combine([po, pm, pl], attn, [mpad, nh as u32, hd as u32, n_splits]);
+        }
     }
 
     /// The tile, split count and build family of an [`Self::attention_prefill_flash`] call, or an
@@ -844,6 +859,8 @@ impl<'a> Recorder<'a> {
             pp[40..44].copy_from_slice(&(v_addr as u32).to_ne_bytes());
             pp[44..48].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
+        let direct_out = n_splits == 1;
+        let out_buf = if direct_out { attn } else { po };
         self.math(om::ATTN_FLASH);
         self.dispatch3(
             kp,
@@ -851,7 +868,7 @@ impl<'a> Recorder<'a> {
                 Self::vkb(q),
                 Self::vkb(kc),
                 Self::vkb(vc),
-                Self::vkb(po),
+                Self::vkb(out_buf),
                 Self::vkb(pm),
                 Self::vkb(pl),
             ],
@@ -861,7 +878,9 @@ impl<'a> Recorder<'a> {
             n_splits,
             1,
         );
-        // combine → attn
-        self.attn_flash_combine([po, pm, pl], attn, [mpad, nh as u32, hd as u32, n_splits]);
+        if !direct_out {
+            // combine → attn
+            self.attn_flash_combine([po, pm, pl], attn, [mpad, nh as u32, hd as u32, n_splits]);
+        }
     }
 }

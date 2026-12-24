@@ -499,6 +499,7 @@ fn a_transfer_refuses_another_backends_buffer() {
         be.download(theirs.as_ref(), &mut bytes),
         be.copy_buffer(theirs.as_ref(), mine.as_ref(), 16),
         be.copy_buffer(mine.as_ref(), theirs.as_ref(), 16),
+        be.p2p_publish_copy(theirs.as_ref(), mine.as_ref(), 16),
     ] {
         let err = err.unwrap_err().to_string();
         assert!(err.contains("another backend"), "{err}");

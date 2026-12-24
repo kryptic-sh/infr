@@ -82,21 +82,25 @@ pub(super) unsafe fn vec_dot_q8_0_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 
     );
     let ones = _mm256_set1_epi16(1i16);
     let mut sumf = 0f32;
-    for b in 0..nb_super {
-        let d8 = q8.d[b];
-        for s in 0..8usize {
-            let wb = b * 8 + s;
-            let blk = &row[wb * bpr..wb * bpr + bpr];
-            let d_w = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
-            let qw = load256(blk, 2);
-            let qx = load256(&q8.qs, b * 256 + s * Q8_0_QK);
-            // sign trick: qx_signed = sign(qw) * qx;  abs(qw) stays unsigned
-            let qw_abs = _mm256_abs_epi8(qw);
-            let qx_signed = _mm256_sign_epi8(qx, qw);
-            let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
-            let sum32 = _mm256_madd_epi16(prod, ones);
-            let iprod = hadd_i32_ymm(sum32);
-            sumf += d8 * d_w * iprod as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb_super {
+            let d8 = q8.d[b];
+            for s in 0..8usize {
+                let wb = b * 8 + s;
+                let blk = &row[wb * bpr..wb * bpr + bpr];
+                let d_w = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
+                let qw = load256(blk, 2);
+                let qx = load256(&q8.qs, b * 256 + s * Q8_0_QK);
+                // sign trick: qx_signed = sign(qw) * qx;  abs(qw) stays unsigned
+                let qw_abs = _mm256_abs_epi8(qw);
+                let qx_signed = _mm256_sign_epi8(qx, qw);
+                let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
+                let sum32 = _mm256_madd_epi16(prod, ones);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d8 * d_w * iprod as f32;
+            }
         }
     }
     sumf
@@ -126,41 +130,45 @@ pub(super) unsafe fn vec_dot_q8_0_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> 
     );
     let ones512 = _mm512_set1_epi16(1i16);
     let mut sumf = 0f32;
-    for b in 0..nb_super {
-        let d8 = q8.d[b];
-        for k in 0..4usize {
-            let s0 = 2 * k;
-            let s1 = 2 * k + 1;
-            let wb0 = b * 8 + s0;
-            let wb1 = b * 8 + s1;
-            let d_w0 = rdf16(&row[wb0 * bpr + Q8_0_D..wb0 * bpr + Q8_0_D + 2]);
-            let d_w1 = rdf16(&row[wb1 * bpr + Q8_0_D..wb1 * bpr + Q8_0_D + 2]);
-            // Load weight i8 bytes (32 each, non-contiguous due to f16 header)
-            let qw0 = load256(row, wb0 * bpr + 2);
-            let qw1 = load256(row, wb1 * bpr + 2);
-            // Load 64 contiguous activation bytes as zmm (s0*32 and s1*32 are adjacent)
-            let qx_z = load512(&q8.qs, b * 256 + s0 * Q8_0_QK);
-            // Sign trick at ymm level (no avx512 sign_epi8)
-            let qx0 = _mm512_castsi512_si256(qx_z);
-            let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
-            let qw_abs0 = _mm256_abs_epi8(qw0);
-            let qw_abs1 = _mm256_abs_epi8(qw1);
-            let qx_s0 = _mm256_sign_epi8(qx0, qw0);
-            let qx_s1 = _mm256_sign_epi8(qx1, qw1);
-            // Pack into zmm
-            let qw_a_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qw_abs0), qw_abs1);
-            let qx_s_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qx_s0), qx_s1);
-            // 512-bit dot
-            let prod = _mm512_maddubs_epi16(qw_a_z, qx_s_z);
-            let sum32_z = _mm512_madd_epi16(prod, ones512);
-            let lo_ymm = _mm512_castsi512_si256(sum32_z);
-            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-            let iprod0 = hadd_i32_ymm(lo_ymm);
-            let iprod1 = hadd_i32_ymm(hi_ymm);
-            // Block by block, as the scalar kernel's expression: `d8 * d_w * iprod` added to
-            // the row sum in block order. (Summing the pair first rounds differently.)
-            sumf += d8 * d_w0 * iprod0 as f32;
-            sumf += d8 * d_w1 * iprod1 as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb_super {
+            let d8 = q8.d[b];
+            for k in 0..4usize {
+                let s0 = 2 * k;
+                let s1 = 2 * k + 1;
+                let wb0 = b * 8 + s0;
+                let wb1 = b * 8 + s1;
+                let d_w0 = rdf16(&row[wb0 * bpr + Q8_0_D..wb0 * bpr + Q8_0_D + 2]);
+                let d_w1 = rdf16(&row[wb1 * bpr + Q8_0_D..wb1 * bpr + Q8_0_D + 2]);
+                // Load weight i8 bytes (32 each, non-contiguous due to f16 header)
+                let qw0 = load256(row, wb0 * bpr + 2);
+                let qw1 = load256(row, wb1 * bpr + 2);
+                // Load 64 contiguous activation bytes as zmm (s0*32 and s1*32 are adjacent)
+                let qx_z = load512(&q8.qs, b * 256 + s0 * Q8_0_QK);
+                // Sign trick at ymm level (no avx512 sign_epi8)
+                let qx0 = _mm512_castsi512_si256(qx_z);
+                let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
+                let qw_abs0 = _mm256_abs_epi8(qw0);
+                let qw_abs1 = _mm256_abs_epi8(qw1);
+                let qx_s0 = _mm256_sign_epi8(qx0, qw0);
+                let qx_s1 = _mm256_sign_epi8(qx1, qw1);
+                // Pack into zmm
+                let qw_a_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qw_abs0), qw_abs1);
+                let qx_s_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qx_s0), qx_s1);
+                // 512-bit dot
+                let prod = _mm512_maddubs_epi16(qw_a_z, qx_s_z);
+                let sum32_z = _mm512_madd_epi16(prod, ones512);
+                let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                let iprod0 = hadd_i32_ymm(lo_ymm);
+                let iprod1 = hadd_i32_ymm(hi_ymm);
+                // Block by block, as the scalar kernel's expression: `d8 * d_w * iprod` added to
+                // the row sum in block order. (Summing the pair first rounds differently.)
+                sumf += d8 * d_w0 * iprod0 as f32;
+                sumf += d8 * d_w1 * iprod1 as f32;
+            }
         }
     }
     sumf
@@ -240,23 +248,28 @@ pub(super) unsafe fn vec_dot_q8_0_dec_avx2(dec: &rows::Q8_0Dec, q8s: &[Q8], out:
     let (dw_arr, qw_flat) = (&dec.dw, &dec.qw);
     let ones = _mm256_set1_epi16(1i16);
 
-    for r in 0..m {
-        let q8 = &q8s[r];
-        let mut sumf = 0f32;
-        for b in 0..nb_super {
-            let d8 = q8.d[b];
-            for s in 0..8usize {
-                let qw = load256(qw_flat, b * 256 + s * Q8_0_QK);
-                let qx = load256(&q8.qs, b * 256 + s * Q8_0_QK);
-                let qw_abs = _mm256_abs_epi8(qw);
-                let qx_signed = _mm256_sign_epi8(qx, qw);
-                let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
-                let sum32 = _mm256_madd_epi16(prod, ones);
-                let iprod = hadd_i32_ymm(sum32);
-                sumf += d8 * dw_arr[b * 8 + s] * iprod as f32;
+    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8_batch_bounds` every activation
+    // for `nb_super` super-blocks; each load is inside them by the assertion on `8 * Q8_0_QK`
+    // above.
+    unsafe {
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb_super {
+                let d8 = q8.d[b];
+                for s in 0..8usize {
+                    let qw = load256(qw_flat, b * 256 + s * Q8_0_QK);
+                    let qx = load256(&q8.qs, b * 256 + s * Q8_0_QK);
+                    let qw_abs = _mm256_abs_epi8(qw);
+                    let qx_signed = _mm256_sign_epi8(qx, qw);
+                    let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
+                    let sum32 = _mm256_madd_epi16(prod, ones);
+                    let iprod = hadd_i32_ymm(sum32);
+                    sumf += d8 * dw_arr[b * 8 + s] * iprod as f32;
+                }
             }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 
@@ -275,39 +288,44 @@ pub(super) unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], 
     let (dw_arr, qw_flat) = (&dec.dw, &dec.qw);
     let ones512 = _mm512_set1_epi16(1i16);
 
-    for r in 0..m {
-        let q8 = &q8s[r];
-        let mut sumf = 0f32;
-        for b in 0..nb_super {
-            let d8 = q8.d[b];
-            // Process pairs of sub-blocks with zmm (identical to single-token avx512bw).
-            for k in 0..4usize {
-                let s0 = 2 * k;
-                let s1 = 2 * k + 1;
-                let qw0 = load256(qw_flat, b * 256 + s0 * Q8_0_QK);
-                let qw1 = load256(qw_flat, b * 256 + s1 * Q8_0_QK);
-                // Load 64 contiguous activation bytes
-                let qx_z = load512(&q8.qs, b * 256 + s0 * Q8_0_QK);
-                let qx0 = _mm512_castsi512_si256(qx_z);
-                let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
-                let qw_abs0 = _mm256_abs_epi8(qw0);
-                let qw_abs1 = _mm256_abs_epi8(qw1);
-                let qx_s0 = _mm256_sign_epi8(qx0, qw0);
-                let qx_s1 = _mm256_sign_epi8(qx1, qw1);
-                let qw_a_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qw_abs0), qw_abs1);
-                let qx_s_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qx_s0), qx_s1);
-                let prod = _mm512_maddubs_epi16(qw_a_z, qx_s_z);
-                let sum32_z = _mm512_madd_epi16(prod, ones512);
-                let lo_ymm = _mm512_castsi512_si256(sum32_z);
-                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-                let iprod0 = hadd_i32_ymm(lo_ymm);
-                let iprod1 = hadd_i32_ymm(hi_ymm);
-                // Block by block, as the scalar kernel's expression (see the one-row kernel).
-                sumf += d8 * dw_arr[b * 8 + s0] * iprod0 as f32;
-                sumf += d8 * dw_arr[b * 8 + s1] * iprod1 as f32;
+    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8_batch_bounds` every activation
+    // for `nb_super` super-blocks; each load is inside them by the assertion on `8 * Q8_0_QK`
+    // above.
+    unsafe {
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb_super {
+                let d8 = q8.d[b];
+                // Process pairs of sub-blocks with zmm (identical to single-token avx512bw).
+                for k in 0..4usize {
+                    let s0 = 2 * k;
+                    let s1 = 2 * k + 1;
+                    let qw0 = load256(qw_flat, b * 256 + s0 * Q8_0_QK);
+                    let qw1 = load256(qw_flat, b * 256 + s1 * Q8_0_QK);
+                    // Load 64 contiguous activation bytes
+                    let qx_z = load512(&q8.qs, b * 256 + s0 * Q8_0_QK);
+                    let qx0 = _mm512_castsi512_si256(qx_z);
+                    let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
+                    let qw_abs0 = _mm256_abs_epi8(qw0);
+                    let qw_abs1 = _mm256_abs_epi8(qw1);
+                    let qx_s0 = _mm256_sign_epi8(qx0, qw0);
+                    let qx_s1 = _mm256_sign_epi8(qx1, qw1);
+                    let qw_a_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qw_abs0), qw_abs1);
+                    let qx_s_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qx_s0), qx_s1);
+                    let prod = _mm512_maddubs_epi16(qw_a_z, qx_s_z);
+                    let sum32_z = _mm512_madd_epi16(prod, ones512);
+                    let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                    let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                    let iprod0 = hadd_i32_ymm(lo_ymm);
+                    let iprod1 = hadd_i32_ymm(hi_ymm);
+                    // Block by block, as the scalar kernel's expression (see the one-row kernel).
+                    sumf += d8 * dw_arr[b * 8 + s0] * iprod0 as f32;
+                    sumf += d8 * dw_arr[b * 8 + s1] * iprod1 as f32;
+                }
             }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 

@@ -95,53 +95,57 @@ pub(super) unsafe fn vec_dot_q5k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let sixteen = _mm256_set1_epi8(0x10_u8 as i8);
     let ones = _mm256_set1_epi16(1i16);
     let zero = _mm256_setzero_si256();
-    for b in 0..nb {
-        let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
-        let d = rdf16(&blk[Q5K_D..Q5K_D + 2]);
-        let dmin = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
-        let scales = &blk[4..16];
-        let qh = &blk[16..48];
-        let ql = &blk[48..Q5K_BYTES];
-        let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
-        let qh_ymm = load256(qh, 0);
-        let (mut sd, mut sm) = (0i32, 0i32);
-        let mut u1 = 1u8;
-        let mut u2 = 2u8;
-        for j in 0..4usize {
-            let (sc_e, m_e) = k4(2 * j, scales);
-            let (sc_o, m_o) = k4(2 * j + 1, scales);
-            // Unpack nibbles from ql[j*32..+32]
-            let nibbles = load256(ql, j * 32);
-            let lo_nib = _mm256_and_si256(nibbles, mask_lo);
-            let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
-            // High-bit extraction: if (qh[l] & u) != 0 → add 16 to that element.
-            let u1v = _mm256_set1_epi8(u1 as i8);
-            let u2v = _mm256_set1_epi8(u2 as i8);
-            let has_e = _mm256_and_si256(qh_ymm, u1v);
-            let has_o = _mm256_and_si256(qh_ymm, u2v);
-            // andnot(cmpeq_zero, 0x10) = 0x10 where nonzero, 0 otherwise
-            let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero), sixteen);
-            let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero), sixteen);
-            let q5_e = _mm256_or_si256(lo_nib, high_e);
-            let q5_o = _mm256_or_si256(hi_nib, high_o);
-            // Load Q8 activation bytes for both sub-blocks
-            let q8_e = load256(q8b, 2 * j * 32);
-            let q8_o = load256(q8b, (2 * j + 1) * 32);
-            // maddubs: q5 is u8 (0..31), q8 is i8 → direct, no sign trick needed
-            let prod_e = _mm256_maddubs_epi16(q5_e, q8_e);
-            let sum32_e = _mm256_madd_epi16(prod_e, ones);
-            let iprod_e = hadd_i32_ymm(sum32_e);
-            let prod_o = _mm256_maddubs_epi16(q5_o, q8_o);
-            let sum32_o = _mm256_madd_epi16(prod_o, ones);
-            let iprod_o = hadd_i32_ymm(sum32_o);
-            let isum_e = q8.bsums[b * 8 + 2 * j];
-            let isum_o = q8.bsums[b * 8 + 2 * j + 1];
-            sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
-            sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
-            u1 <<= 2;
-            u2 <<= 2;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
+            let d = rdf16(&blk[Q5K_D..Q5K_D + 2]);
+            let dmin = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
+            let scales = &blk[4..16];
+            let qh = &blk[16..48];
+            let ql = &blk[48..Q5K_BYTES];
+            let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+            let qh_ymm = load256(qh, 0);
+            let (mut sd, mut sm) = (0i32, 0i32);
+            let mut u1 = 1u8;
+            let mut u2 = 2u8;
+            for j in 0..4usize {
+                let (sc_e, m_e) = k4(2 * j, scales);
+                let (sc_o, m_o) = k4(2 * j + 1, scales);
+                // Unpack nibbles from ql[j*32..+32]
+                let nibbles = load256(ql, j * 32);
+                let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+                let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+                // High-bit extraction: if (qh[l] & u) != 0 → add 16 to that element.
+                let u1v = _mm256_set1_epi8(u1 as i8);
+                let u2v = _mm256_set1_epi8(u2 as i8);
+                let has_e = _mm256_and_si256(qh_ymm, u1v);
+                let has_o = _mm256_and_si256(qh_ymm, u2v);
+                // andnot(cmpeq_zero, 0x10) = 0x10 where nonzero, 0 otherwise
+                let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero), sixteen);
+                let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero), sixteen);
+                let q5_e = _mm256_or_si256(lo_nib, high_e);
+                let q5_o = _mm256_or_si256(hi_nib, high_o);
+                // Load Q8 activation bytes for both sub-blocks
+                let q8_e = load256(q8b, 2 * j * 32);
+                let q8_o = load256(q8b, (2 * j + 1) * 32);
+                // maddubs: q5 is u8 (0..31), q8 is i8 → direct, no sign trick needed
+                let prod_e = _mm256_maddubs_epi16(q5_e, q8_e);
+                let sum32_e = _mm256_madd_epi16(prod_e, ones);
+                let iprod_e = hadd_i32_ymm(sum32_e);
+                let prod_o = _mm256_maddubs_epi16(q5_o, q8_o);
+                let sum32_o = _mm256_madd_epi16(prod_o, ones);
+                let iprod_o = hadd_i32_ymm(sum32_o);
+                let isum_e = q8.bsums[b * 8 + 2 * j];
+                let isum_o = q8.bsums[b * 8 + 2 * j + 1];
+                sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+                sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+                u1 <<= 2;
+                u2 <<= 2;
+            }
+            sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
         }
-        sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
     }
     sumf
 }
@@ -167,52 +171,56 @@ pub(super) unsafe fn vec_dot_q5k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
     let sixteen = _mm256_set1_epi8(0x10_u8 as i8);
     let ones512 = _mm512_set1_epi16(1i16);
     let zero256 = _mm256_setzero_si256();
-    for b in 0..nb {
-        let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
-        let d = rdf16(&blk[Q5K_D..Q5K_D + 2]);
-        let dmin = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
-        let scales = &blk[4..16];
-        let qh = &blk[16..48];
-        let ql = &blk[48..Q5K_BYTES];
-        let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
-        let qh_ymm = load256(qh, 0);
-        let (mut sd, mut sm) = (0i32, 0i32);
-        let mut u1 = 1u8;
-        let mut u2 = 2u8;
-        for k in 0..4usize {
-            let (sc_e, m_e) = k4(2 * k, scales);
-            let (sc_o, m_o) = k4(2 * k + 1, scales);
-            let nibbles = load256(ql, k * 32);
-            let lo_nib = _mm256_and_si256(nibbles, mask_lo);
-            let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
-            // High-bit extraction per bit pair
-            let u1v = _mm256_set1_epi8(u1 as i8);
-            let u2v = _mm256_set1_epi8(u2 as i8);
-            let has_e = _mm256_and_si256(qh_ymm, u1v);
-            let has_o = _mm256_and_si256(qh_ymm, u2v);
-            let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero256), sixteen);
-            let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero256), sixteen);
-            // q5 values (0..31, unsigned)
-            let q5_e = _mm256_or_si256(lo_nib, high_e);
-            let q5_o = _mm256_or_si256(hi_nib, high_o);
-            // Pack into zmm: lower 256 = even sub-block, upper 256 = odd sub-block
-            let q5_zmm = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(q5_e), q5_o);
-            // 64 contiguous Q8 activation bytes for this pair
-            let q8_zmm = load512(q8b, k * 64);
-            let prod = _mm512_maddubs_epi16(q5_zmm, q8_zmm);
-            let sum32_z = _mm512_madd_epi16(prod, ones512);
-            let lo_ymm = _mm512_castsi512_si256(sum32_z);
-            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-            let iprod_e = hadd_i32_ymm(lo_ymm);
-            let iprod_o = hadd_i32_ymm(hi_ymm);
-            let isum_e = q8.bsums[b * 8 + 2 * k];
-            let isum_o = q8.bsums[b * 8 + 2 * k + 1];
-            sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
-            sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
-            u1 <<= 2;
-            u2 <<= 2;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
+            let d = rdf16(&blk[Q5K_D..Q5K_D + 2]);
+            let dmin = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
+            let scales = &blk[4..16];
+            let qh = &blk[16..48];
+            let ql = &blk[48..Q5K_BYTES];
+            let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+            let qh_ymm = load256(qh, 0);
+            let (mut sd, mut sm) = (0i32, 0i32);
+            let mut u1 = 1u8;
+            let mut u2 = 2u8;
+            for k in 0..4usize {
+                let (sc_e, m_e) = k4(2 * k, scales);
+                let (sc_o, m_o) = k4(2 * k + 1, scales);
+                let nibbles = load256(ql, k * 32);
+                let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+                let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+                // High-bit extraction per bit pair
+                let u1v = _mm256_set1_epi8(u1 as i8);
+                let u2v = _mm256_set1_epi8(u2 as i8);
+                let has_e = _mm256_and_si256(qh_ymm, u1v);
+                let has_o = _mm256_and_si256(qh_ymm, u2v);
+                let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero256), sixteen);
+                let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero256), sixteen);
+                // q5 values (0..31, unsigned)
+                let q5_e = _mm256_or_si256(lo_nib, high_e);
+                let q5_o = _mm256_or_si256(hi_nib, high_o);
+                // Pack into zmm: lower 256 = even sub-block, upper 256 = odd sub-block
+                let q5_zmm = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(q5_e), q5_o);
+                // 64 contiguous Q8 activation bytes for this pair
+                let q8_zmm = load512(q8b, k * 64);
+                let prod = _mm512_maddubs_epi16(q5_zmm, q8_zmm);
+                let sum32_z = _mm512_madd_epi16(prod, ones512);
+                let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                let iprod_e = hadd_i32_ymm(lo_ymm);
+                let iprod_o = hadd_i32_ymm(hi_ymm);
+                let isum_e = q8.bsums[b * 8 + 2 * k];
+                let isum_o = q8.bsums[b * 8 + 2 * k + 1];
+                sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+                sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+                u1 <<= 2;
+                u2 <<= 2;
+            }
+            sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
         }
-        sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
     }
     sumf
 }
@@ -312,69 +320,73 @@ pub(super) unsafe fn vec_dot_q5k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize,
     let mut m_arr = vec![[0u32; 8]; nb];
     let mut q5_flat = vec![0u8; nb * Q5K_QK];
 
-    for b in 0..nb {
-        let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
-        d_arr[b] = rdf16(&blk[Q5K_D..Q5K_D + 2]);
-        dmin_arr[b] = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
-        let scales = &blk[4..16];
-        let qh = &blk[16..48];
-        let ql = &blk[48..Q5K_BYTES];
-        for s in 0..8usize {
-            let (sc, mv) = k4(s, scales);
-            sc_arr[b][s] = sc;
-            m_arr[b][s] = mv;
-        }
-        let qh_ymm = load256(qh, 0);
-        let flat = &mut q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
-        let mut u1 = 1u8;
-        let mut u2 = 2u8;
-        for k in 0..4usize {
-            let nibbles = load256(ql, k * 32);
-            let lo_nib = _mm256_and_si256(nibbles, mask_lo);
-            let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
-            let u1v = _mm256_set1_epi8(u1 as i8);
-            let u2v = _mm256_set1_epi8(u2 as i8);
-            let has_e = _mm256_and_si256(qh_ymm, u1v);
-            let has_o = _mm256_and_si256(qh_ymm, u2v);
-            let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero), sixteen);
-            let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero), sixteen);
-            let q5_e = _mm256_or_si256(lo_nib, high_e);
-            let q5_o = _mm256_or_si256(hi_nib, high_o);
-            _mm256_storeu_si256(flat[k * 64..].as_mut_ptr() as *mut __m256i, q5_e);
-            _mm256_storeu_si256(flat[k * 64 + 32..].as_mut_ptr() as *mut __m256i, q5_o);
-            u1 <<= 2;
-            u2 <<= 2;
-        }
-    }
-
-    for r in 0..m {
-        let q8 = &q8s[r];
-        let mut sumf = 0f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
+    // writes 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`.
+    unsafe {
         for b in 0..nb {
-            let (mut sd, mut sm) = (0i32, 0i32);
-            let flat = &q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
-            let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
-            for j in 0..4usize {
-                let (sc_e, m_e) = (sc_arr[b][2 * j], m_arr[b][2 * j]);
-                let (sc_o, m_o) = (sc_arr[b][2 * j + 1], m_arr[b][2 * j + 1]);
-                let q5_e = load256(flat, j * 64);
-                let q5_o = load256(flat, j * 64 + 32);
-                let q8_e = load256(q8b, 2 * j * 32);
-                let q8_o = load256(q8b, (2 * j + 1) * 32);
-                let prod_e = _mm256_maddubs_epi16(q5_e, q8_e);
-                let sum32_e = _mm256_madd_epi16(prod_e, ones);
-                let iprod_e = hadd_i32_ymm(sum32_e);
-                let prod_o = _mm256_maddubs_epi16(q5_o, q8_o);
-                let sum32_o = _mm256_madd_epi16(prod_o, ones);
-                let iprod_o = hadd_i32_ymm(sum32_o);
-                let isum_e = q8.bsums[b * 8 + 2 * j];
-                let isum_o = q8.bsums[b * 8 + 2 * j + 1];
-                sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
-                sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+            let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
+            d_arr[b] = rdf16(&blk[Q5K_D..Q5K_D + 2]);
+            dmin_arr[b] = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
+            let scales = &blk[4..16];
+            let qh = &blk[16..48];
+            let ql = &blk[48..Q5K_BYTES];
+            for s in 0..8usize {
+                let (sc, mv) = k4(s, scales);
+                sc_arr[b][s] = sc;
+                m_arr[b][s] = mv;
             }
-            sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+            let qh_ymm = load256(qh, 0);
+            let flat = &mut q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+            let mut u1 = 1u8;
+            let mut u2 = 2u8;
+            for k in 0..4usize {
+                let nibbles = load256(ql, k * 32);
+                let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+                let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+                let u1v = _mm256_set1_epi8(u1 as i8);
+                let u2v = _mm256_set1_epi8(u2 as i8);
+                let has_e = _mm256_and_si256(qh_ymm, u1v);
+                let has_o = _mm256_and_si256(qh_ymm, u2v);
+                let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero), sixteen);
+                let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero), sixteen);
+                let q5_e = _mm256_or_si256(lo_nib, high_e);
+                let q5_o = _mm256_or_si256(hi_nib, high_o);
+                _mm256_storeu_si256(flat[k * 64..].as_mut_ptr() as *mut __m256i, q5_e);
+                _mm256_storeu_si256(flat[k * 64 + 32..].as_mut_ptr() as *mut __m256i, q5_o);
+                u1 <<= 2;
+                u2 <<= 2;
+            }
         }
-        out[r] = sumf;
+
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let (mut sd, mut sm) = (0i32, 0i32);
+                let flat = &q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+                let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+                for j in 0..4usize {
+                    let (sc_e, m_e) = (sc_arr[b][2 * j], m_arr[b][2 * j]);
+                    let (sc_o, m_o) = (sc_arr[b][2 * j + 1], m_arr[b][2 * j + 1]);
+                    let q5_e = load256(flat, j * 64);
+                    let q5_o = load256(flat, j * 64 + 32);
+                    let q8_e = load256(q8b, 2 * j * 32);
+                    let q8_o = load256(q8b, (2 * j + 1) * 32);
+                    let prod_e = _mm256_maddubs_epi16(q5_e, q8_e);
+                    let sum32_e = _mm256_madd_epi16(prod_e, ones);
+                    let iprod_e = hadd_i32_ymm(sum32_e);
+                    let prod_o = _mm256_maddubs_epi16(q5_o, q8_o);
+                    let sum32_o = _mm256_madd_epi16(prod_o, ones);
+                    let iprod_o = hadd_i32_ymm(sum32_o);
+                    let isum_e = q8.bsums[b * 8 + 2 * j];
+                    let isum_o = q8.bsums[b * 8 + 2 * j + 1];
+                    sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+                    sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+                }
+                sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+            }
+            out[r] = sumf;
+        }
     }
 }
 
@@ -407,68 +419,72 @@ pub(super) unsafe fn vec_dot_q5k_batch_avx512bw(
     let mut m_arr = vec![[0u32; 8]; nb];
     let mut q5_flat = vec![0u8; nb * Q5K_QK];
 
-    for b in 0..nb {
-        let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
-        d_arr[b] = rdf16(&blk[Q5K_D..Q5K_D + 2]);
-        dmin_arr[b] = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
-        let scales = &blk[4..16];
-        let qh = &blk[16..48];
-        let ql = &blk[48..Q5K_BYTES];
-        for s in 0..8usize {
-            let (sc, mv) = k4(s, scales);
-            sc_arr[b][s] = sc;
-            m_arr[b][s] = mv;
-        }
-        let qh_ymm = load256(qh, 0);
-        let flat = &mut q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
-        let mut u1 = 1u8;
-        let mut u2 = 2u8;
-        for k in 0..4usize {
-            let nibbles = load256(ql, k * 32);
-            let lo_nib = _mm256_and_si256(nibbles, mask_lo);
-            let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
-            let u1v = _mm256_set1_epi8(u1 as i8);
-            let u2v = _mm256_set1_epi8(u2 as i8);
-            let has_e = _mm256_and_si256(qh_ymm, u1v);
-            let has_o = _mm256_and_si256(qh_ymm, u2v);
-            let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero256), sixteen);
-            let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero256), sixteen);
-            let q5_e = _mm256_or_si256(lo_nib, high_e);
-            let q5_o = _mm256_or_si256(hi_nib, high_o);
-            _mm256_storeu_si256(flat[k * 64..].as_mut_ptr() as *mut __m256i, q5_e);
-            _mm256_storeu_si256(flat[k * 64 + 32..].as_mut_ptr() as *mut __m256i, q5_o);
-            u1 <<= 2;
-            u2 <<= 2;
-        }
-    }
-
-    for r in 0..m {
-        let q8 = &q8s[r];
-        let mut sumf = 0f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
+    // writes 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`.
+    unsafe {
         for b in 0..nb {
-            let (mut sd, mut sm) = (0i32, 0i32);
-            let flat = &q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
-            let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
-            for k in 0..4usize {
-                let (sc_e, m_e) = (sc_arr[b][2 * k], m_arr[b][2 * k]);
-                let (sc_o, m_o) = (sc_arr[b][2 * k + 1], m_arr[b][2 * k + 1]);
-                // flat[k*64..+64]: lower 32B = even sub-block, upper 32B = odd
-                let q5_zmm = load512(flat, k * 64);
-                let q8_zmm = load512(q8b, k * 64);
-                let prod = _mm512_maddubs_epi16(q5_zmm, q8_zmm);
-                let sum32_z = _mm512_madd_epi16(prod, ones512);
-                let lo_ymm = _mm512_castsi512_si256(sum32_z);
-                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-                let iprod_e = hadd_i32_ymm(lo_ymm);
-                let iprod_o = hadd_i32_ymm(hi_ymm);
-                let isum_e = q8.bsums[b * 8 + 2 * k];
-                let isum_o = q8.bsums[b * 8 + 2 * k + 1];
-                sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
-                sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+            let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
+            d_arr[b] = rdf16(&blk[Q5K_D..Q5K_D + 2]);
+            dmin_arr[b] = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
+            let scales = &blk[4..16];
+            let qh = &blk[16..48];
+            let ql = &blk[48..Q5K_BYTES];
+            for s in 0..8usize {
+                let (sc, mv) = k4(s, scales);
+                sc_arr[b][s] = sc;
+                m_arr[b][s] = mv;
             }
-            sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+            let qh_ymm = load256(qh, 0);
+            let flat = &mut q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+            let mut u1 = 1u8;
+            let mut u2 = 2u8;
+            for k in 0..4usize {
+                let nibbles = load256(ql, k * 32);
+                let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+                let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+                let u1v = _mm256_set1_epi8(u1 as i8);
+                let u2v = _mm256_set1_epi8(u2 as i8);
+                let has_e = _mm256_and_si256(qh_ymm, u1v);
+                let has_o = _mm256_and_si256(qh_ymm, u2v);
+                let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero256), sixteen);
+                let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero256), sixteen);
+                let q5_e = _mm256_or_si256(lo_nib, high_e);
+                let q5_o = _mm256_or_si256(hi_nib, high_o);
+                _mm256_storeu_si256(flat[k * 64..].as_mut_ptr() as *mut __m256i, q5_e);
+                _mm256_storeu_si256(flat[k * 64 + 32..].as_mut_ptr() as *mut __m256i, q5_o);
+                u1 <<= 2;
+                u2 <<= 2;
+            }
         }
-        out[r] = sumf;
+
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let (mut sd, mut sm) = (0i32, 0i32);
+                let flat = &q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+                let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+                for k in 0..4usize {
+                    let (sc_e, m_e) = (sc_arr[b][2 * k], m_arr[b][2 * k]);
+                    let (sc_o, m_o) = (sc_arr[b][2 * k + 1], m_arr[b][2 * k + 1]);
+                    // flat[k*64..+64]: lower 32B = even sub-block, upper 32B = odd
+                    let q5_zmm = load512(flat, k * 64);
+                    let q8_zmm = load512(q8b, k * 64);
+                    let prod = _mm512_maddubs_epi16(q5_zmm, q8_zmm);
+                    let sum32_z = _mm512_madd_epi16(prod, ones512);
+                    let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                    let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                    let iprod_e = hadd_i32_ymm(lo_ymm);
+                    let iprod_o = hadd_i32_ymm(hi_ymm);
+                    let isum_e = q8.bsums[b * 8 + 2 * k];
+                    let isum_o = q8.bsums[b * 8 + 2 * k + 1];
+                    sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+                    sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+                }
+                sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+            }
+            out[r] = sumf;
+        }
     }
 }
 

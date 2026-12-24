@@ -146,39 +146,45 @@ pub(super) unsafe fn vec_dot_q3k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let four = _mm256_set1_epi8(4i8);
     let zero = _mm256_setzero_si256();
     let ones_i16 = _mm256_set1_epi16(1i16);
-    for b in 0..nb {
-        let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
-        let hmask = &blk[0..32];
-        let qs = &blk[32..96];
-        let sc = q3k_scales(&blk[96..Q3K_D]);
-        let d = rdf16(&blk[Q3K_D..Q3K_D + 2]);
-        let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
-        let hmask_ymm = load256(hmask, 0);
-        let mut isum = 0i32;
-        for n in 0..2usize {
-            // 32 code bytes shared by the 4 shifts (sub-blocks 8n..8n+8).
-            let mut cur = load256(qs, n * 32);
-            for k in 0..4usize {
-                let m = 1u8 << (n * 4 + k);
-                // low 2 bits of the current shift; high bit selected from hmask plane m → value 4.
-                let low2 = _mm256_and_si256(cur, mask_03);
-                let hbit = _mm256_and_si256(hmask_ymm, _mm256_set1_epi8(m as i8));
-                let iszero = _mm256_cmpeq_epi8(hbit, zero);
-                let high4 = _mm256_andnot_si256(iszero, four);
-                let q3 = _mm256_or_si256(low2, high4); // codes 0..7
-                let q8v = load256(q8b, n * 128 + k * 32);
-                // maddubs: u8(0–7) × i8 → 16×i16 pair-sums (|pair| ≤ 2·7·127 = 1778, no overflow).
-                let prod = _mm256_maddubs_epi16(q3, q8v);
-                let sum32 = _mm256_madd_epi16(prod, ones_i16);
-                let iprod_lo = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
-                let iprod_hi = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
-                let is0 = 8 * n + 2 * k;
-                isum += sc[is0] as i32 * (iprod_lo - 4 * q8.bsums16[b * 16 + is0]);
-                isum += sc[is0 + 1] as i32 * (iprod_hi - 4 * q8.bsums16[b * 16 + is0 + 1]);
-                cur = _mm256_srli_epi16(cur, 2);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
+            let hmask = &blk[0..32];
+            let qs = &blk[32..96];
+            let sc = q3k_scales(&blk[96..Q3K_D]);
+            let d = rdf16(&blk[Q3K_D..Q3K_D + 2]);
+            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+            let hmask_ymm = load256(hmask, 0);
+            let mut isum = 0i32;
+            for n in 0..2usize {
+                // 32 code bytes shared by the 4 shifts (sub-blocks 8n..8n+8).
+                let mut cur = load256(qs, n * 32);
+                for k in 0..4usize {
+                    let m = 1u8 << (n * 4 + k);
+                    // low 2 bits of the current shift; high bit selected from hmask plane m → value
+                    // 4.
+                    let low2 = _mm256_and_si256(cur, mask_03);
+                    let hbit = _mm256_and_si256(hmask_ymm, _mm256_set1_epi8(m as i8));
+                    let iszero = _mm256_cmpeq_epi8(hbit, zero);
+                    let high4 = _mm256_andnot_si256(iszero, four);
+                    let q3 = _mm256_or_si256(low2, high4); // codes 0..7
+                    let q8v = load256(q8b, n * 128 + k * 32);
+                    // maddubs: u8(0–7) × i8 → 16×i16 pair-sums (|pair| ≤ 2·7·127 = 1778, no
+                    // overflow).
+                    let prod = _mm256_maddubs_epi16(q3, q8v);
+                    let sum32 = _mm256_madd_epi16(prod, ones_i16);
+                    let iprod_lo = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
+                    let iprod_hi = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
+                    let is0 = 8 * n + 2 * k;
+                    isum += sc[is0] as i32 * (iprod_lo - 4 * q8.bsums16[b * 16 + is0]);
+                    isum += sc[is0 + 1] as i32 * (iprod_hi - 4 * q8.bsums16[b * 16 + is0 + 1]);
+                    cur = _mm256_srli_epi16(cur, 2);
+                }
             }
+            sumf += d * q8.d[b] * isum as f32;
         }
-        sumf += d * q8.d[b] * isum as f32;
     }
     sumf
 }
@@ -206,49 +212,53 @@ pub(super) unsafe fn vec_dot_q3k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
     let mask_03 = _mm512_set1_epi8(0x03_u8 as i8);
     let four = _mm512_set1_epi8(4i8);
     let ones512 = _mm512_set1_epi16(1i16);
-    for b in 0..nb {
-        let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
-        let hmask = &blk[0..32];
-        let qs = &blk[32..96];
-        let sc = q3k_scales(&blk[96..Q3K_D]);
-        let d = rdf16(&blk[Q3K_D..Q3K_D + 2]);
-        let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
-        // qs[0..64] = both n halves contiguous → one zmm. hmask[0..32] broadcast to both lanes.
-        let mut cur = load512(qs, 0);
-        let hmask_ymm = load256(hmask, 0);
-        let hmask_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(hmask_ymm), hmask_ymm);
-        let mut isum = 0i32;
-        for k in 0..4usize {
-            // Plane byte per lane: n=0 → 1<<k (lower 256), n=1 → 1<<(4+k) (upper 256).
-            let m_lo = _mm256_set1_epi8((1u8 << k) as i8);
-            let m_hi = _mm256_set1_epi8((1u8 << (4 + k)) as i8);
-            let m_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(m_lo), m_hi);
-            let low2 = _mm512_and_si512(cur, mask_03);
-            let hset = _mm512_test_epi8_mask(hmask_z, m_z); // bytes with the plane bit set
-            let high4 = _mm512_maskz_mov_epi8(hset, four); // → 4 where set, else 0
-            let q3 = _mm512_or_si512(low2, high4);
-            // q8 for n=0 (lower 256) and n=1 (upper 256), 32 bytes each, non-contiguous.
-            let q8_lo = load256(q8b, k * 32);
-            let q8_hi = load256(q8b, 128 + k * 32);
-            let q8_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(q8_lo), q8_hi);
-            let prod = _mm512_maddubs_epi16(q3, q8_z);
-            let sum32 = _mm512_madd_epi16(prod, ones512);
-            // Lower ymm = n=0 (sub-blocks 2k, 2k+1); upper ymm = n=1 (sub-blocks 8+2k, 8+2k+1).
-            let lo_ymm = _mm512_castsi512_si256(sum32);
-            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32);
-            let ip_n0_0 = hadd_i32_xmm(_mm256_castsi256_si128(lo_ymm));
-            let ip_n0_1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(lo_ymm));
-            let ip_n1_0 = hadd_i32_xmm(_mm256_castsi256_si128(hi_ymm));
-            let ip_n1_1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(hi_ymm));
-            let is0 = 2 * k; // n=0
-            let is1 = 8 + 2 * k; // n=1
-            isum += sc[is0] as i32 * (ip_n0_0 - 4 * q8.bsums16[b * 16 + is0]);
-            isum += sc[is0 + 1] as i32 * (ip_n0_1 - 4 * q8.bsums16[b * 16 + is0 + 1]);
-            isum += sc[is1] as i32 * (ip_n1_0 - 4 * q8.bsums16[b * 16 + is1]);
-            isum += sc[is1 + 1] as i32 * (ip_n1_1 - 4 * q8.bsums16[b * 16 + is1 + 1]);
-            cur = _mm512_srli_epi16(cur, 2);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * Q3K_BYTES..b * Q3K_BYTES + Q3K_BYTES];
+            let hmask = &blk[0..32];
+            let qs = &blk[32..96];
+            let sc = q3k_scales(&blk[96..Q3K_D]);
+            let d = rdf16(&blk[Q3K_D..Q3K_D + 2]);
+            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+            // qs[0..64] = both n halves contiguous → one zmm. hmask[0..32] broadcast to both lanes.
+            let mut cur = load512(qs, 0);
+            let hmask_ymm = load256(hmask, 0);
+            let hmask_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(hmask_ymm), hmask_ymm);
+            let mut isum = 0i32;
+            for k in 0..4usize {
+                // Plane byte per lane: n=0 → 1<<k (lower 256), n=1 → 1<<(4+k) (upper 256).
+                let m_lo = _mm256_set1_epi8((1u8 << k) as i8);
+                let m_hi = _mm256_set1_epi8((1u8 << (4 + k)) as i8);
+                let m_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(m_lo), m_hi);
+                let low2 = _mm512_and_si512(cur, mask_03);
+                let hset = _mm512_test_epi8_mask(hmask_z, m_z); // bytes with the plane bit set
+                let high4 = _mm512_maskz_mov_epi8(hset, four); // → 4 where set, else 0
+                let q3 = _mm512_or_si512(low2, high4);
+                // q8 for n=0 (lower 256) and n=1 (upper 256), 32 bytes each, non-contiguous.
+                let q8_lo = load256(q8b, k * 32);
+                let q8_hi = load256(q8b, 128 + k * 32);
+                let q8_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(q8_lo), q8_hi);
+                let prod = _mm512_maddubs_epi16(q3, q8_z);
+                let sum32 = _mm512_madd_epi16(prod, ones512);
+                // Lower ymm = n=0 (sub-blocks 2k, 2k+1); upper ymm = n=1 (sub-blocks 8+2k, 8+2k+1).
+                let lo_ymm = _mm512_castsi512_si256(sum32);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32);
+                let ip_n0_0 = hadd_i32_xmm(_mm256_castsi256_si128(lo_ymm));
+                let ip_n0_1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(lo_ymm));
+                let ip_n1_0 = hadd_i32_xmm(_mm256_castsi256_si128(hi_ymm));
+                let ip_n1_1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(hi_ymm));
+                let is0 = 2 * k; // n=0
+                let is1 = 8 + 2 * k; // n=1
+                isum += sc[is0] as i32 * (ip_n0_0 - 4 * q8.bsums16[b * 16 + is0]);
+                isum += sc[is0 + 1] as i32 * (ip_n0_1 - 4 * q8.bsums16[b * 16 + is0 + 1]);
+                isum += sc[is1] as i32 * (ip_n1_0 - 4 * q8.bsums16[b * 16 + is1]);
+                isum += sc[is1 + 1] as i32 * (ip_n1_1 - 4 * q8.bsums16[b * 16 + is1 + 1]);
+                cur = _mm512_srli_epi16(cur, 2);
+            }
+            sumf += d * q8.d[b] * isum as f32;
         }
-        sumf += d * q8.d[b] * isum as f32;
     }
     sumf
 }
@@ -381,27 +391,32 @@ pub(super) unsafe fn vec_dot_q3k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize,
     let nb = in_f / Q3K_QK;
     let ones = _mm256_set1_epi16(1i16);
     let (d_arr, sc_arr, q3_flat) = q3k_decode_row(row, nb);
-    for r in 0..m {
-        let q8 = &q8s[r];
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            let mut isum = 0i32;
-            let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
-            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
-            for c in 0..8usize {
-                let f = load256(flat, c * 32);
-                let a = load256(q8b, c * 32);
-                let prod = _mm256_maddubs_epi16(f, a);
-                let sum32 = _mm256_madd_epi16(prod, ones);
-                let iprod_lo = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
-                let iprod_hi = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
-                let is0 = 2 * c;
-                isum += sc_arr[b * 16 + is0] * (iprod_lo - 4 * q8.bsums16[b * 16 + is0]);
-                isum += sc_arr[b * 16 + is0 + 1] * (iprod_hi - 4 * q8.bsums16[b * 16 + is0 + 1]);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let mut isum = 0i32;
+                let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+                let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+                for c in 0..8usize {
+                    let f = load256(flat, c * 32);
+                    let a = load256(q8b, c * 32);
+                    let prod = _mm256_maddubs_epi16(f, a);
+                    let sum32 = _mm256_madd_epi16(prod, ones);
+                    let iprod_lo = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
+                    let iprod_hi = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
+                    let is0 = 2 * c;
+                    isum += sc_arr[b * 16 + is0] * (iprod_lo - 4 * q8.bsums16[b * 16 + is0]);
+                    isum +=
+                        sc_arr[b * 16 + is0 + 1] * (iprod_hi - 4 * q8.bsums16[b * 16 + is0 + 1]);
+                }
+                sumf += d_arr[b] * q8.d[b] * isum as f32;
             }
-            sumf += d_arr[b] * q8.d[b] * isum as f32;
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 
@@ -428,33 +443,37 @@ pub(super) unsafe fn vec_dot_q3k_batch_avx512bw(
     let nb = in_f / Q3K_QK;
     let ones512 = _mm512_set1_epi16(1i16);
     let (d_arr, sc_arr, q3_flat) = q3k_decode_row(row, nb);
-    for r in 0..m {
-        let q8 = &q8s[r];
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            let mut isum = 0i32;
-            let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
-            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
-            for cp in 0..4usize {
-                let f = load512(flat, cp * 64);
-                let a = load512(q8b, cp * 64);
-                let prod = _mm512_maddubs_epi16(f, a);
-                let sum32 = _mm512_madd_epi16(prod, ones512);
-                let lo_ymm = _mm512_castsi512_si256(sum32);
-                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32);
-                let ip0 = hadd_i32_xmm(_mm256_castsi256_si128(lo_ymm));
-                let ip1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(lo_ymm));
-                let ip2 = hadd_i32_xmm(_mm256_castsi256_si128(hi_ymm));
-                let ip3 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(hi_ymm));
-                let base = b * 16 + 4 * cp;
-                isum += sc_arr[base] * (ip0 - 4 * q8.bsums16[base]);
-                isum += sc_arr[base + 1] * (ip1 - 4 * q8.bsums16[base + 1]);
-                isum += sc_arr[base + 2] * (ip2 - 4 * q8.bsums16[base + 2]);
-                isum += sc_arr[base + 3] * (ip3 - 4 * q8.bsums16[base + 3]);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let mut isum = 0i32;
+                let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+                let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+                for cp in 0..4usize {
+                    let f = load512(flat, cp * 64);
+                    let a = load512(q8b, cp * 64);
+                    let prod = _mm512_maddubs_epi16(f, a);
+                    let sum32 = _mm512_madd_epi16(prod, ones512);
+                    let lo_ymm = _mm512_castsi512_si256(sum32);
+                    let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32);
+                    let ip0 = hadd_i32_xmm(_mm256_castsi256_si128(lo_ymm));
+                    let ip1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(lo_ymm));
+                    let ip2 = hadd_i32_xmm(_mm256_castsi256_si128(hi_ymm));
+                    let ip3 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(hi_ymm));
+                    let base = b * 16 + 4 * cp;
+                    isum += sc_arr[base] * (ip0 - 4 * q8.bsums16[base]);
+                    isum += sc_arr[base + 1] * (ip1 - 4 * q8.bsums16[base + 1]);
+                    isum += sc_arr[base + 2] * (ip2 - 4 * q8.bsums16[base + 2]);
+                    isum += sc_arr[base + 3] * (ip3 - 4 * q8.bsums16[base + 3]);
+                }
+                sumf += d_arr[b] * q8.d[b] * isum as f32;
             }
-            sumf += d_arr[b] * q8.d[b] * isum as f32;
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 
@@ -475,32 +494,36 @@ pub(super) unsafe fn vec_dot_q3k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize,
     let m = q8s.len();
     let nb = in_f / Q3K_QK;
     let (d_arr, sc_arr, q3_flat) = q3k_decode_row(row, nb);
-    for r in 0..m {
-        let q8 = &q8s[r];
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            let mut isum = 0i32;
-            let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
-            let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
-            for cp in 0..4usize {
-                let f = load512(flat, cp * 64);
-                let a = load512(q8b, cp * 64);
-                let sum32 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), f, a);
-                let lo_ymm = _mm512_castsi512_si256(sum32);
-                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32);
-                let ip0 = hadd_i32_xmm(_mm256_castsi256_si128(lo_ymm));
-                let ip1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(lo_ymm));
-                let ip2 = hadd_i32_xmm(_mm256_castsi256_si128(hi_ymm));
-                let ip3 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(hi_ymm));
-                let base = b * 16 + 4 * cp;
-                isum += sc_arr[base] * (ip0 - 4 * q8.bsums16[base]);
-                isum += sc_arr[base + 1] * (ip1 - 4 * q8.bsums16[base + 1]);
-                isum += sc_arr[base + 2] * (ip2 - 4 * q8.bsums16[base + 2]);
-                isum += sc_arr[base + 3] * (ip3 - 4 * q8.bsums16[base + 3]);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let mut isum = 0i32;
+                let flat = &q3_flat[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+                let q8b = &q8.qs[b * Q3K_QK..b * Q3K_QK + Q3K_QK];
+                for cp in 0..4usize {
+                    let f = load512(flat, cp * 64);
+                    let a = load512(q8b, cp * 64);
+                    let sum32 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), f, a);
+                    let lo_ymm = _mm512_castsi512_si256(sum32);
+                    let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32);
+                    let ip0 = hadd_i32_xmm(_mm256_castsi256_si128(lo_ymm));
+                    let ip1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(lo_ymm));
+                    let ip2 = hadd_i32_xmm(_mm256_castsi256_si128(hi_ymm));
+                    let ip3 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(hi_ymm));
+                    let base = b * 16 + 4 * cp;
+                    isum += sc_arr[base] * (ip0 - 4 * q8.bsums16[base]);
+                    isum += sc_arr[base + 1] * (ip1 - 4 * q8.bsums16[base + 1]);
+                    isum += sc_arr[base + 2] * (ip2 - 4 * q8.bsums16[base + 2]);
+                    isum += sc_arr[base + 3] * (ip3 - 4 * q8.bsums16[base + 3]);
+                }
+                sumf += d_arr[b] * q8.d[b] * isum as f32;
             }
-            sumf += d_arr[b] * q8.d[b] * isum as f32;
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 

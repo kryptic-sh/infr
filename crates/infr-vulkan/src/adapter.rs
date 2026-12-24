@@ -160,12 +160,6 @@ pub fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
     Ok(VkDecodePlan::boxed(be_, graph))
 }
 
-/// Record-once replay applies to a single-token decode graph the `_dyn` kernels cover: every
-/// `Attention` is `rows==1` with a replayable KV dtype (f16, or coupled Q8_0); RoPE rides on
-/// `QkNormRope` or an f16-out standalone `Rope` (no ff there). SWA windows/scale/Softcap/MoeFfn/
-/// QkNorm and the qwen35 recurrent ops (`Conv1dSilu`/`DeltaNet`) are all replay-safe. Anything
-/// else (prefill batches, dequant-prepass KV dtypes, f32 in-place Rope) falls back to the static
-/// per-execute path.
 /// Standard-GGUF-block low-bit KV quants that ride the dequant→f16 prepass path (not native reads).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn is_kv_quant(dt: infr_core::DType) -> bool {
@@ -228,6 +222,12 @@ fn moe_small_m_threshold(be_: &VulkanBackend) -> usize {
     be_.tuning().moe_small_m
 }
 
+/// Record-once replay applies to a single-token decode graph the `_dyn` kernels cover: every
+/// `Attention` is `rows==1` with a replayable KV dtype (f16, or coupled Q8_0); RoPE rides on
+/// `QkNormRope` or an f16-out standalone `Rope` (no ff there). SWA windows/scale/Softcap/MoeFfn/
+/// QkNorm and the qwen35 recurrent ops (`Conv1dSilu`/`DeltaNet`) are all replay-safe. Anything
+/// else (prefill batches, dequant-prepass KV dtypes, f32 in-place Rope) falls back to the static
+/// per-execute path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn decode_eligible(be_: &VulkanBackend, graph: &Graph) -> bool {
     decode_refusal(be_, graph).is_none()

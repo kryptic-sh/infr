@@ -260,4 +260,459 @@ mod tests {
              coopmat ones — the check ran over nothing"
         );
     }
+
+    fn strip_line_comments(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        for line in src.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            out.push_str(code);
+            out.push('\n');
+        }
+        out
+    }
+
+    fn parse_fn_header<'a>(line: &'a str, expected_indent: Option<&str>) -> Option<&'a str> {
+        let rest = match expected_indent {
+            Some(indent) => line.strip_prefix(indent)?,
+            None => line.trim_start(),
+        };
+        let rest = if let Some(after) = rest.strip_prefix("pub") {
+            if let Some(t) = after.strip_prefix(' ') {
+                t
+            } else if let Some(inner) = after.strip_prefix('(') {
+                let (_, tail) = inner.split_once(')')?;
+                tail.strip_prefix(' ')?
+            } else {
+                rest
+            }
+        } else {
+            rest
+        };
+        let rest = rest.strip_prefix("unsafe ").unwrap_or(rest);
+        let name = rest.strip_prefix("fn ")?.split(['(', '<']).next()?;
+        (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .then_some(name)
+    }
+
+    fn split_fns<'a>(code: &'a str, expected_indent: Option<&str>) -> Vec<(&'a str, &'a str)> {
+        let mut starts = Vec::new();
+        let mut offset = 0usize;
+        for line in code.split_inclusive('\n') {
+            if let Some(name) = parse_fn_header(line, expected_indent) {
+                starts.push((name, offset));
+            }
+            offset += line.len();
+        }
+        let mut out = Vec::with_capacity(starts.len());
+        for (i, &(name, start)) in starts.iter().enumerate() {
+            let end = starts.get(i + 1).map_or(code.len(), |&(_, next)| next);
+            out.push((name, &code[start..end]));
+        }
+        out
+    }
+
+    fn quoted_strings(code: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let bytes = code.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\'' {
+                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                    i += 4;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+            } else if bytes[i] == b'"' {
+                let start = i + 1;
+                i = start;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        out.push(&code[start..i]);
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn ident_tokens(code: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let bytes = code.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                out.push(&code[start..i]);
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn extract_fp_add_shaders<'a>(
+        expr: &str,
+        fp_add_stems: &std::collections::HashMap<&'a str, &'a str>,
+        fn_to_shaders: &std::collections::HashMap<String, std::collections::BTreeSet<&'a str>>,
+    ) -> std::collections::BTreeSet<&'a str> {
+        let mut shaders = std::collections::BTreeSet::new();
+        for lit in quoted_strings(expr) {
+            if let Some(&shader) = fp_add_stems.get(lit) {
+                shaders.insert(shader);
+            }
+        }
+        for tok in ident_tokens(expr) {
+            if let Some(stem) = tok.strip_suffix("_spv")
+                && let Some(&shader) = fp_add_stems.get(stem)
+            {
+                shaders.insert(shader);
+            }
+            if let Some(sh) = fn_to_shaders.get(tok) {
+                shaders.extend(sh.iter().copied());
+            }
+        }
+        shaders
+    }
+
+    fn split_top_level_commas(s: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        for (i, ch) in s.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    out.push(s[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if start <= s.len() {
+            out.push(s[start..].trim());
+        }
+        out
+    }
+
+    fn find_last_let_binding<'a>(prefix: &'a str, var: &str) -> Option<&'a str> {
+        let mut best: Option<usize> = None;
+        let mut search = 0;
+        while let Some(rel) = prefix[search..].find("let ") {
+            let pos = search + rel;
+            let before_ok = pos.checked_sub(1).is_none_or(|prev| {
+                let b = prefix.as_bytes()[prev];
+                !b.is_ascii_alphanumeric() && b != b'_'
+            });
+            if before_ok {
+                let tail = &prefix[pos..];
+                if let Some(eq) = tail.find('=') {
+                    let pat = &tail[..eq];
+                    if !pat.contains(';') && ident_tokens(pat).contains(&var) {
+                        best = Some(pos);
+                    }
+                }
+            }
+            search = pos + 4;
+        }
+        let stmt = &prefix[best?..];
+        let mut depth = 0usize;
+        for (i, ch) in stmt.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                ';' if depth == 0 => return Some(&stmt[..i]),
+                _ => {}
+            }
+        }
+        Some(stmt)
+    }
+
+    /// Every recorder call in `src/recorder/` that builds a pipeline without pinning a subgroup
+    /// width (`be.kernel(...)` or `sg: 0` passed to `be.kernel_sg`) for a shader whose compiled
+    /// SPIR-V contains a floating-point `subgroupAdd` (`OpGroupNonUniformFAdd`) must be on
+    /// `ALLOWED_UNPINNED_FP_ADD` with its reason. Leaving the width to the driver lets it compile
+    /// two builds of one shader at different widths, breaking cross-build bit identity.
+    #[test]
+    fn unpinned_fp_subgroup_add_kernels_are_explicitly_listed() {
+        use std::collections::{BTreeMap, BTreeSet, HashMap};
+        use std::path::Path;
+
+        const OP_FADD: u32 = 350; // OpGroupNonUniformFAdd
+        const ALLOWED_UNPINNED_FP_ADD: &[(&str, &str)] = &[
+            (
+                "mla.comp",
+                "attention_mla.rs::mla routes only the scalar builds (sg == false, no \
+                 OpGroupNonUniformFAdd) to be.kernel; all sg == true builds pin MLA_SG_WIDTH via \
+                 be.kernel_sg",
+            ),
+            (
+                "native_gemv_bf16.comp",
+                "linear_native.rs::native_gemv_build intercepts F16 and Bf16 early and pins sg: \
+                 32; the trailing sg: 0 fallback calls native_streamed_build_spv / \
+                 native_mrow_spv (which statically list Bf16 arms) only for quantized dtypes",
+            ),
+            (
+                "native_gemv_bf16_anyk.comp",
+                "linear.rs::linear_bf16_at: single fallback build for non-multiple-of-32 in_f \
+                 bf16 weights; no cross-build bit-identity promise",
+            ),
+            (
+                "native_gemv_id.comp",
+                "linear_native.rs::linear_native_id_at / linear_native_id_paged: MoE expert \
+                 single-slot GEMVs; no cross-build bit-identity promise",
+            ),
+            (
+                "native_gemv_id_multi.comp",
+                "linear_native.rs::linear_native_id_multi_at / linear_native_id_multi_paged: MoE \
+                 expert multi-slot GEMVs; no cross-build bit-identity promise",
+            ),
+            (
+                "native_gemv_mrow.comp",
+                "linear_native.rs::native_gemv_build (sg: 0): one build per format for m=2..=8 \
+                 dequantized multi-row GEMV, decode uses another kernel; no cross-build \
+                 bit-identity promise",
+            ),
+            (
+                "native_gemv_rm_v2.comp",
+                "linear_native.rs::linear_native_rm_v2_at / linear_add_native_at: opt-in \
+                 experimental RM GEMV variants; no cross-build bit-identity promise",
+            ),
+        ];
+
+        // 1. Identify every compiled SPIR-V stem that executes OpGroupNonUniformFAdd and map it
+        //    to its source `.comp` filename.
+        let out_dir = Path::new(env!("OUT_DIR"));
+        let mut fp_add_stems: HashMap<&str, &str> = HashMap::new();
+        for &(stem, args) in crate::precision_table::BUILT_ARGS {
+            let spv_path = out_dir.join(format!("{stem}.spv"));
+            let spv = crate::kernels::spv_words(&std::fs::read(&spv_path).expect("read spv"));
+            let mut has_fadd = false;
+            let mut at = 5usize;
+            while at < spv.len() {
+                let wc = (spv[at] >> 16) as usize;
+                assert!(wc > 0 && at + wc <= spv.len(), "{stem}: malformed SPIR-V");
+                if (spv[at] & 0xffff) == OP_FADD {
+                    has_fadd = true;
+                    break;
+                }
+                at += wc;
+            }
+            if has_fadd {
+                let shader = args
+                    .last()
+                    .and_then(|s| s.rsplit(['/', '\\']).next())
+                    .expect("glslc source arg");
+                fp_add_stems.insert(stem, shader);
+            }
+        }
+        assert!(
+            !fp_add_stems.is_empty(),
+            "no SPIR-V module with OpGroupNonUniformFAdd found — the check ran over nothing"
+        );
+
+        // 2. Map SPIR-V selector helpers in `src/kernels/*.rs` and `src/recorder/choose*.rs` to
+        //    the fp-subgroupAdd shaders they can return.
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let kernels_dir = manifest_dir.join("src").join("kernels");
+        let recorder_dir = manifest_dir.join("src").join("recorder");
+
+        let mut helper_sources: Vec<String> = Vec::new();
+        let mut kernel_files: Vec<_> = std::fs::read_dir(&kernels_dir)
+            .expect("read src/kernels")
+            .map(|e| e.expect("dir entry").path())
+            .filter(|p| {
+                p.extension().is_some_and(|e| e == "rs")
+                    && !p.file_stem().unwrap().to_string_lossy().ends_with("_tests")
+            })
+            .collect();
+        kernel_files.sort();
+        for p in kernel_files {
+            helper_sources.push(strip_line_comments(
+                &std::fs::read_to_string(&p).expect("read kernel helper"),
+            ));
+        }
+        for name in ["choose.rs", "choose_expert.rs", "choose_prefill.rs"] {
+            let p = recorder_dir.join(name);
+            if p.exists() {
+                helper_sources.push(strip_line_comments(
+                    &std::fs::read_to_string(&p).expect("read recorder chooser"),
+                ));
+            }
+        }
+
+        let mut fn_to_shaders: HashMap<String, BTreeSet<&str>> = HashMap::new();
+        for code in &helper_sources {
+            for (fname, body) in split_fns(code, None) {
+                let mut shaders = BTreeSet::new();
+                for lit in quoted_strings(body) {
+                    if let Some(&shader) = fp_add_stems.get(lit) {
+                        shaders.insert(shader);
+                    }
+                }
+                if !shaders.is_empty() {
+                    fn_to_shaders
+                        .entry(fname.to_string())
+                        .or_default()
+                        .extend(shaders);
+                }
+            }
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for code in &helper_sources {
+                for (fname, body) in split_fns(code, None) {
+                    let mut cur = fn_to_shaders.get(fname).cloned().unwrap_or_default();
+                    let before = cur.len();
+                    for tok in ident_tokens(body) {
+                        if tok != fname
+                            && let Some(sh) = fn_to_shaders.get(tok)
+                        {
+                            cur.extend(sh.iter().copied());
+                        }
+                    }
+                    if cur.len() > before {
+                        fn_to_shaders.insert(fname.to_string(), cur);
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        // 3. Scan every production file in `src/recorder/` for unpinned `.kernel(` calls and
+        //    `sg: 0` builds (which `kernel_sg` treats as unpinned).
+        let mut recorder_files: Vec<_> = std::fs::read_dir(&recorder_dir)
+            .expect("read src/recorder")
+            .map(|e| e.expect("dir entry").path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().is_some_and(|e| e == "rs")
+                    && !p.file_stem().unwrap().to_string_lossy().ends_with("_tests")
+            })
+            .collect();
+        recorder_files.sort();
+        assert!(
+            !recorder_files.is_empty(),
+            "no recorder files scanned — check CARGO_MANIFEST_DIR"
+        );
+
+        let mut found: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        for path in &recorder_files {
+            let file_name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let code = strip_line_comments(&std::fs::read_to_string(path).expect("read recorder"));
+            for (mname, body) in split_fns(&code, Some("    ")) {
+                // (a) Direct `.kernel(` calls.
+                let mut search = 0;
+                while let Some(rel) = body[search..].find(".kernel(") {
+                    let call_start = search + rel;
+                    let args_start = call_start + ".kernel(".len();
+                    let mut depth = 1usize;
+                    let mut pos = args_start;
+                    for (off, ch) in body[args_start..].char_indices() {
+                        match ch {
+                            '(' => depth += 1,
+                            ')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    pos = args_start + off;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let args_str = &body[args_start..pos];
+                    let mut shaders =
+                        extract_fp_add_shaders(args_str, &fp_add_stems, &fn_to_shaders);
+                    if shaders.is_empty() {
+                        let args = split_top_level_commas(args_str);
+                        if let Some(&spv_arg) = args.get(1)
+                            && !spv_arg.is_empty()
+                            && spv_arg
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            && let Some(stmt) = find_last_let_binding(&body[..call_start], spv_arg)
+                        {
+                            shaders.extend(extract_fp_add_shaders(
+                                stmt,
+                                &fp_add_stems,
+                                &fn_to_shaders,
+                            ));
+                        }
+                    }
+                    for sh in shaders {
+                        found
+                            .entry(sh)
+                            .or_default()
+                            .insert(format!("{file_name}::{mname}"));
+                    }
+                    search = pos.saturating_add(1).min(body.len());
+                }
+
+                // (b) `sg: 0` struct fields passed to `kernel_sg` (0 means unpinned).
+                let mut sg_search = 0;
+                while let Some(rel) = body[sg_search..].find("sg: 0") {
+                    let pos = sg_search + rel;
+                    let after = body.as_bytes().get(pos + 5).copied();
+                    if after.is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_') {
+                        let slice_start = body[..pos]
+                            .rfind("return ")
+                            .map_or(0, |r| r + "return ".len());
+                        for sh in extract_fp_add_shaders(
+                            &body[slice_start..pos],
+                            &fp_add_stems,
+                            &fn_to_shaders,
+                        ) {
+                            found
+                                .entry(sh)
+                                .or_default()
+                                .insert(format!("{file_name}::{mname} (sg: 0)"));
+                        }
+                    }
+                    sg_search = (pos + 5).min(body.len());
+                }
+            }
+        }
+
+        let allowed: BTreeSet<&str> = ALLOWED_UNPINNED_FP_ADD.iter().map(|&(s, _)| s).collect();
+        let unexpected: Vec<String> = found
+            .iter()
+            .filter(|&(&sh, _)| !allowed.contains(sh))
+            .map(|(sh, sites)| format!("{sh} (at {sites:?})"))
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "unpinned recorder build(s) of shader(s) with floating-point subgroupAdd \
+             (OpGroupNonUniformFAdd): {unexpected:?} — pin them via kernel_sg/kernel_params, or \
+             add them to ALLOWED_UNPINNED_FP_ADD with a reason"
+        );
+        let stale: Vec<&str> = allowed
+            .iter()
+            .copied()
+            .filter(|sh| !found.contains_key(sh))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "stale entry in ALLOWED_UNPINNED_FP_ADD (now pinned or no longer uses \
+             OpGroupNonUniformFAdd): {stale:?} — remove it from the allowlist"
+        );
+    }
 }

@@ -320,8 +320,9 @@ pub(super) unsafe fn vec_dot_q5k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize,
     let mut m_arr = vec![[0u32; 8]; nb];
     let mut q5_flat = vec![0u8; nb * Q5K_QK];
 
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
-    // writes 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`.
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store writes
+    // 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`. The CPU
+    // features the calls need are among this fn's.
     unsafe {
         for b in 0..nb {
             let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
@@ -357,7 +358,12 @@ pub(super) unsafe fn vec_dot_q5k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize,
                 u2 <<= 2;
             }
         }
+    }
 
+    // SAFETY: Each load is inside a range-checked 256-byte piece of the decoded codes or of the
+    // activation; the widths rest on the assertion on `Q5K_QK` above. The CPU features the calls
+    // need are among this fn's.
+    unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
             let mut sumf = 0f32;
@@ -419,8 +425,9 @@ pub(super) unsafe fn vec_dot_q5k_batch_avx512bw(
     let mut m_arr = vec![[0u32; 8]; nb];
     let mut q5_flat = vec![0u8; nb * Q5K_QK];
 
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
-    // writes 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`.
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store writes
+    // 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`. The CPU
+    // features the calls need are among this fn's.
     unsafe {
         for b in 0..nb {
             let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
@@ -456,7 +463,12 @@ pub(super) unsafe fn vec_dot_q5k_batch_avx512bw(
                 u2 <<= 2;
             }
         }
+    }
 
+    // SAFETY: Each load is inside a range-checked 256-byte piece of the decoded codes or of the
+    // activation; the widths rest on the assertion on `Q5K_QK` above. The CPU features the calls
+    // need are among this fn's.
+    unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
             let mut sumf = 0f32;

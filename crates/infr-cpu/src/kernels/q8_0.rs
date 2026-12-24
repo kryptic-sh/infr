@@ -248,9 +248,9 @@ pub(super) unsafe fn vec_dot_q8_0_dec_avx2(dec: &rows::Q8_0Dec, q8s: &[Q8], out:
     let (dw_arr, qw_flat) = (&dec.dw, &dec.qw);
     let ones = _mm256_set1_epi16(1i16);
 
-    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8_batch_bounds` every activation
-    // for `nb_super` super-blocks; each load is inside them by the assertion on `8 * Q8_0_QK`
-    // above.
+    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8_batch_bounds` every activation for
+    // `nb_super` super-blocks; each load is inside them by the assertion on `8 * Q8_0_QK` above.
+    // The CPU features the calls need are among this fn's.
     unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
@@ -288,9 +288,9 @@ pub(super) unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], 
     let (dw_arr, qw_flat) = (&dec.dw, &dec.qw);
     let ones512 = _mm512_set1_epi16(1i16);
 
-    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8_batch_bounds` every activation
-    // for `nb_super` super-blocks; each load is inside them by the assertion on `8 * Q8_0_QK`
-    // above.
+    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8_batch_bounds` every activation for
+    // `nb_super` super-blocks; each load is inside them by the assertion on `8 * Q8_0_QK` above.
+    // The CPU features the calls need are among this fn's.
     unsafe {
         for r in 0..m {
             let q8 = &q8s[r];

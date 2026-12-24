@@ -323,8 +323,9 @@ pub(super) unsafe fn q4k_decode_row(row: &[u8], nb: usize, dec: &mut rows::Q4kDe
         m: m_arr,
         q4: q4_flat,
     } = dec;
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
-    // writes 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`.
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store writes
+    // 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`. The CPU
+    // features the calls need are among this fn's.
     unsafe {
         for b in 0..nb {
             let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
@@ -341,8 +342,9 @@ pub(super) unsafe fn q4k_decode_row(row: &[u8], nb: usize, dec: &mut rows::Q4kDe
             let flat = &mut q4_flat[b * Q4K_QK..b * Q4K_QK + Q4K_QK];
             for k in 0..4usize {
                 let nibbles = load256(qs, k * 32);
-                let lo_nib = _mm256_and_si256(nibbles, mask_lo); // sub-block 2k
-                                                                 // sub-block 2k+1
+                // sub-block 2k
+                let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+                // sub-block 2k+1
                 let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
                 _mm256_storeu_si256(flat[k * 64..].as_mut_ptr() as *mut __m256i, lo_nib);
                 _mm256_storeu_si256(flat[k * 64 + 32..].as_mut_ptr() as *mut __m256i, hi_nib);
@@ -368,7 +370,8 @@ pub(super) unsafe fn vec_dot_q4k_dec_avx2(dec: &rows::Q4kDec, q8s: &[Q8], out: &
     // Per-token dots: load pre-expanded q4 ymm + q8 ymm, maddubs → madd → hadd.
     // Accumulation order identical to single-token AVX2 kernel → bit-identical result.
     // SAFETY: Each load is inside a range-checked 256-byte piece of the decoded codes or of the
-    // activation; the widths rest on the assertion on `Q4K_QK` above.
+    // activation; the widths rest on the assertion on `Q4K_QK` above. The CPU features the calls
+    // need are among this fn's.
     unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
@@ -411,7 +414,8 @@ pub(super) unsafe fn vec_dot_q4k_dec_avx512bw(dec: &rows::Q4kDec, q8s: &[Q8], ou
     // Per-token: one zmm load per pair (64 pre-expanded bytes) + one zmm q8 load.
     // maddubs512 → madd512 → split ymm → hadd×2. Identical to single-token avx512bw kernel.
     // SAFETY: Each load is inside a range-checked 256-byte piece of the decoded codes or of the
-    // activation; the widths rest on the assertion on `Q4K_QK` above.
+    // activation; the widths rest on the assertion on `Q4K_QK` above. The CPU features the calls
+    // need are among this fn's.
     unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
@@ -463,7 +467,8 @@ pub(super) unsafe fn vec_dot_q4k_dec_vnni(dec: &rows::Q4kDec, q8s: &[Q8], out: &
     let (d_arr, dmin_arr, sc_arr, m_arr, q4_flat) = (&dec.d, &dec.dmin, &dec.sc, &dec.m, &dec.q4);
 
     // SAFETY: Each load is inside a range-checked 256-byte piece of the decoded codes or of the
-    // activation; the widths rest on the assertion on `Q4K_QK` above.
+    // activation; the widths rest on the assertion on `Q4K_QK` above. The CPU features the calls
+    // need are among this fn's.
     unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
@@ -550,9 +555,9 @@ pub(super) unsafe fn vec_dot_q4k_batch2_avx512bw(
     let mut m_b = vec![[0u32; 8]; nb];
     let mut flat_b = vec![0u8; nb * Q4K_QK];
 
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
-    // writes 32 bytes of the 256-byte piece `fa`, `fb`, at `k * 64` or `k * 64 + 32` with `k <
-    // 4`.
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store writes
+    // 32 bytes of the 256-byte pieces `fa` and `fb`, at `k * 64` or `k * 64 + 32` with `k < 4`. The
+    // CPU features the calls need are among this fn's.
     unsafe {
         for b in 0..nb {
             // Row A
@@ -597,6 +602,12 @@ pub(super) unsafe fn vec_dot_q4k_batch2_avx512bw(
         }
 
         // Per-token: load q8 ONCE per block per pair k; compute both row A and row B dots.
+    }
+
+    // SAFETY: Each load is inside a range-checked 256-byte piece of the decoded codes or of the
+    // activation; the widths rest on the assertion on `Q4K_QK` above. The CPU features the calls
+    // need are among this fn's.
+    unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
             let mut sumf_a = 0f32;
@@ -685,9 +696,9 @@ pub(super) unsafe fn vec_dot_q4k_batch2_vnni(
     let mut m_b = vec![[0u32; 8]; nb];
     let mut flat_b = vec![0u8; nb * Q4K_QK];
 
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
-    // writes 32 bytes of the 256-byte piece `fa`, `fb`, at `k * 64` or `k * 64 + 32` with `k <
-    // 4`.
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store writes
+    // 32 bytes of the 256-byte pieces `fa` and `fb`, at `k * 64` or `k * 64 + 32` with `k < 4`. The
+    // CPU features the calls need are among this fn's.
     unsafe {
         for b in 0..nb {
             let blk_a = &row_a[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
@@ -728,7 +739,12 @@ pub(super) unsafe fn vec_dot_q4k_batch2_vnni(
                 _mm256_storeu_si256(fb[k * 64 + 32..].as_mut_ptr() as *mut __m256i, hi);
             }
         }
+    }
 
+    // SAFETY: Each load is inside a range-checked 256-byte piece of the decoded codes or of the
+    // activation; the widths rest on the assertion on `Q4K_QK` above. The CPU features the calls
+    // need are among this fn's.
+    unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
             let mut sumf_a = 0f32;
@@ -837,8 +853,9 @@ pub(super) unsafe fn vec_dot_q4k_batch8_avx512bw(
     let mut sc_arr: [Vec<[u32; 8]>; 8] = std::array::from_fn(|_| vec![[0u32; 8]; nb]);
     let mut m_arr: [Vec<[u32; 8]>; 8] = std::array::from_fn(|_| vec![[0u32; 8]; nb]);
 
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
-    // writes 32 bytes of the 256-byte piece `f`, at `k * 64` or `k * 64 + 32` with `k < 4`.
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store writes
+    // 32 bytes of the 256-byte piece `f`, at `k * 64` or `k * 64 + 32` with `k < 4`. The CPU
+    // features the calls need are among this fn's.
     unsafe {
         for i in 0..8 {
             for b in 0..nb {
@@ -862,10 +879,15 @@ pub(super) unsafe fn vec_dot_q4k_batch8_avx512bw(
                 }
             }
         }
+    }
 
-        // Destructure outs so we can write to 8 independent &mut [f32] without aliasing.
-        let [o0, o1, o2, o3, o4, o5, o6, o7] = outs;
+    // Destructure outs so we can write to 8 independent &mut [f32] without aliasing.
+    let [o0, o1, o2, o3, o4, o5, o6, o7] = outs;
 
+    // SAFETY: Each load is inside a range-checked piece of the activation's codes or of `flats`,
+    // allocated here at `Q4K_QK` bytes a block; the widths rest on the assertion on `Q4K_QK` above.
+    // The CPU features the calls need are among this fn's.
+    unsafe {
         // Per-token dot: for each token r, load the Q8 activation zmm ONCE per (b, k) pair
         // and reuse it across all 8 weight rows — 8× the FMAs per activation load.
         for r in 0..m {

@@ -199,7 +199,7 @@ const NVFP4_D: usize = scale_offset(DType::Nvfp4, ScaleRole::D);
 ///
 /// # Safety
 /// The 32 bytes from element `off` on must lie inside `s`: only a `debug_assert!` checks it, and a
-/// release build checks no more than that the load starts inside. `avx` must be available. Every
+/// release build checks only that `off` is not past the end. `avx` must be available. Every
 /// caller is inside an `avx2`/`avx512*` `#[target_feature]` function, all of which imply it.
 #[cfg(target_arch = "x86_64")]
 #[inline]
@@ -214,7 +214,7 @@ unsafe fn load256<T>(s: &[T], off: usize) -> __m256i {
         size_of_val(s)
     );
     // SAFETY: the caller keeps the 32 bytes from `off` inside `s` (# Safety); the slicing
-    // checks that the first of them is.
+    // checks only that `off` is not past the end.
     unsafe { _mm256_loadu_si256(s[off..].as_ptr() as *const __m256i) }
 }
 
@@ -229,7 +229,7 @@ unsafe fn load256<T>(s: &[T], off: usize) -> __m256i {
 ///
 /// # Safety
 /// The 64 bytes from element `off` on must lie inside `s`: only a `debug_assert!` checks it, and a
-/// release build checks no more than that the load starts inside. `avx512f` must be available.
+/// release build checks only that `off` is not past the end. `avx512f` must be available.
 /// Every caller is inside an `avx512bw` `#[target_feature]` function, which implies it.
 #[cfg(target_arch = "x86_64")]
 #[inline]
@@ -244,7 +244,7 @@ unsafe fn load512<T>(s: &[T], off: usize) -> __m512i {
         size_of_val(s)
     );
     // SAFETY: the caller keeps the 64 bytes from `off` inside `s` (# Safety); the slicing
-    // checks that the first of them is.
+    // checks only that `off` is not past the end.
     unsafe { _mm512_loadu_si512(s[off..].as_ptr() as *const __m512i) }
 }
 
@@ -261,7 +261,7 @@ unsafe fn load512<T>(s: &[T], off: usize) -> __m512i {
 ///
 /// # Safety
 /// The 16 bytes from element `off` on must lie inside `s`: only a `debug_assert!` checks it, and a
-/// release build checks no more than that the load starts inside. `sse2` must be available. It is
+/// release build checks only that `off` is not past the end. `sse2` must be available. It is
 /// part of the x86_64 baseline, and every caller is additionally inside an `avx2`/`avx512*`
 /// `#[target_feature]` function, all of which imply it.
 #[cfg(target_arch = "x86_64")]
@@ -277,7 +277,7 @@ unsafe fn load128<T>(s: &[T], off: usize) -> __m128i {
         size_of_val(s)
     );
     // SAFETY: the caller keeps the 16 bytes from `off` inside `s` (# Safety); the slicing
-    // checks that the first of them is.
+    // checks only that `off` is not past the end.
     unsafe { _mm_loadu_si128(s[off..].as_ptr() as *const __m128i) }
 }
 

@@ -248,17 +248,18 @@ pub(super) unsafe fn vec_dot_q6k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f
     let mask_30_z = _mm512_set1_epi8(0x30_u8 as i8);
     let mask_03_z = _mm512_set1_epi8(0x03_u8 as i8);
     // i16 lane groups of eight for column `ci`: scales 2ci, 2ci + 1, 8 + 2ci, 9 + 2ci.
+    let pick: [__m512i; 4] = std::array::from_fn(|ci| {
+        let lanes: [i16; 32] = std::array::from_fn(|l| {
+            let sub = 2 * ci + (l / 8) % 2 + 8 * (l / 16);
+            sub as i16
+        });
+        // SAFETY: `lanes` is the 64 bytes read.
+        unsafe { _mm512_loadu_si512(lanes.as_ptr() as *const __m512i) }
+    });
+
     // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
     // CPU features of the functions it calls.
     unsafe {
-        let pick: [__m512i; 4] = std::array::from_fn(|ci| {
-            let lanes: [i16; 32] = std::array::from_fn(|l| {
-                let sub = 2 * ci + (l / 8) % 2 + 8 * (l / 16);
-                sub as i16
-            });
-            _mm512_loadu_si512(lanes.as_ptr() as *const __m512i)
-        });
-
         for b in 0..nb {
             let blk = &row[b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
             let ql = &blk[0..128];
@@ -417,8 +418,9 @@ pub(super) unsafe fn q6k_decode_avx2(row: &[u8], nb: usize, dec: &mut rows::Q6kD
     dec.q6.resize(nb * Q6K_QK, 0);
     let (d_arr, scales_arr, q6_flat) = (&mut dec.d, &mut dec.scales, &mut dec.q6);
 
-    // SAFETY: `ql`, `qh` and `flat` are range-checked pieces of 128, 64 and `Q6K_QK` bytes;
-    // each load and store is inside one of them.
+    // SAFETY: `ql`, `qh` and `flat` are range-checked pieces of 128, 64 and `Q6K_QK` bytes; each
+    // load and store is inside one of them, the stores by the assertion `Q6K_QK >= 256` above. The
+    // CPU features the calls need are among this fn's.
     unsafe {
         for b in 0..nb {
             let blk = &row[b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
@@ -486,8 +488,9 @@ pub(super) unsafe fn vec_dot_q6k_dec_avx2(dec: &rows::Q6kDec, q8s: &[Q8], out: &
 
     // Per-token: dot each column (32 elements) with q8, compute bsum simultaneously.
     // Identical column/scale accumulation order as single-token AVX2 Q6K → bit-identical.
-    // SAFETY: Each load is inside a range-checked piece of the decoded codes or of the
-    // activation; the widths rest on the assertion on `Q6K_QK` above.
+    // SAFETY: Each load is inside a range-checked piece of the decoded codes or of the activation;
+    // the widths rest on the assertion on `Q6K_QK` above. The CPU features the calls need are among
+    // this fn's.
     unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
@@ -551,8 +554,9 @@ pub(super) unsafe fn q6k_decode_vnni(row: &[u8], nb: usize, dec: &mut rows::Q6kD
     dec.q6.resize(nb * Q6K_QK, 0);
     let (d_arr, scales_arr, q6_flat) = (&mut dec.d, &mut dec.scales, &mut dec.q6);
 
-    // SAFETY: `ql`, `qh` and `flat` are range-checked pieces of 128, 64 and `Q6K_QK` bytes;
-    // each load and store is inside one of them.
+    // SAFETY: `ql`, `qh` and `flat` are range-checked pieces of 128, 64 and `Q6K_QK` bytes; each
+    // load and store is inside one of them, the stores by the assertion `Q6K_QK >= 256` above. The
+    // CPU features the calls need are among this fn's.
     unsafe {
         for b in 0..nb {
             let blk = &row[b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
@@ -633,12 +637,14 @@ pub(super) unsafe fn vec_dot_q6k_dec_vnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &
     let idx_q14 = _mm512_set_epi32(0, 0, 0, 0, 0, 0, 0, 0, 28, 24, 20, 16, 12, 8, 4, 0);
     let idx_cat = _mm512_set_epi32(23, 22, 21, 20, 19, 18, 17, 16, 7, 6, 5, 4, 3, 2, 1, 0);
 
-    // One row's integer dots for super-block `b` against the four preloaded weight chunks:
-    // sumi16[s] = Σ_{i∈sub-block s} q6[i]·q8[i] (q6 still biased +32 — corrected in the epilogue).
     // SAFETY: `dec.nb()` checked the decoded row and `assert_q8_batch_bounds` every activation
     // for its super-blocks, `bsums16` included; each load is inside one of those, its width
-    // resting on the assertion on `Q6K_QK` above.
+    // resting on the assertion on `Q6K_QK` above. The CPU features the calls need are among
+    // this fn's.
     unsafe {
+        // One row's integer dots for super-block `b` against the four preloaded weight chunks:
+        // sumi16[s] = Σ_{i∈sub-block s} q6[i]·q8[i] (q6 still biased +32, corrected in the
+        // epilogue).
         macro_rules! q6k_sumi16 {
             ($q8:expr, $b:expr, $w0:expr, $w1:expr, $w2:expr, $w3:expr) => {{
                 let qs = &$q8.qs[$b * Q6K_QK..$b * Q6K_QK + Q6K_QK];

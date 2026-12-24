@@ -45,68 +45,70 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
     // PERM-ordered per-block f32 weight-scale vector (the lane order of `repack::Q4kPackGroup`).
     let mut d_vec = vec![_mm256_setzero_ps(); nb];
     let mut ilv = vec![0u8; nb * 256];
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. The stores fill
-    // the `Q8_0_QK`-byte array `tmp[i]` in two halves and the eight floats of `lanes`.
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. The stores fill the
+    // `Q8_0_QK`-byte array `tmp[i]` in two halves. The CPU features the calls need are among this
+    // fn's.
     unsafe {
-        {
-            // One length for both formats' codes.
-            const { assert!(Q5_0_QK == Q8_0_QK) };
-            let bpr = if q5 { Q5_0_BYTES } else { Q8_0_BYTES };
-            let mut tmp = [[0u8; Q8_0_QK]; 8];
-            for b in 0..nb {
-                for i in 0..8 {
-                    let blk = &rows[i][b * bpr..b * bpr + bpr];
-                    d_w[i][b] = rdf16(&blk[d_at..d_at + 2]);
-                    if q5 {
-                        let qh = u32::from_le_bytes(
-                            blk[2..6]
-                                .try_into()
-                                .expect("the slice has the array's length"),
-                        );
-                        let qs = &blk[6..Q5_0_BYTES];
-                        for j in 0..16 {
-                            let xh0 = ((qh >> j) << 4) & 0x10;
-                            let xh1 = (qh >> (j + 12)) & 0x10;
-                            tmp[i][j] = (qs[j] as u32 & 0x0F | xh0) as u8;
-                            tmp[i][j + 16] = (qs[j] as u32 >> 4 | xh1) as u8;
-                        }
-                    } else {
-                        // Q8_0: bias the signed bytes to unsigned (two 16-byte xors).
-                        let q = &blk[2..Q8_0_BYTES];
-                        let v0 = load128(q, 0);
-                        let v1 = load128(q, 16);
-                        _mm_storeu_si128(
-                            tmp[i].as_mut_ptr() as *mut __m128i,
-                            _mm_xor_si128(v0, bias),
-                        );
-                        _mm_storeu_si128(
-                            tmp[i][16..].as_mut_ptr() as *mut __m128i,
-                            _mm_xor_si128(v1, bias),
-                        );
+        // One length for both formats' codes.
+        const { assert!(Q5_0_QK == Q8_0_QK) };
+        let bpr = if q5 { Q5_0_BYTES } else { Q8_0_BYTES };
+        let mut tmp = [[0u8; Q8_0_QK]; 8];
+        for b in 0..nb {
+            for i in 0..8 {
+                let blk = &rows[i][b * bpr..b * bpr + bpr];
+                d_w[i][b] = rdf16(&blk[d_at..d_at + 2]);
+                if q5 {
+                    let qh = u32::from_le_bytes(
+                        blk[2..6]
+                            .try_into()
+                            .expect("the slice has the array's length"),
+                    );
+                    let qs = &blk[6..Q5_0_BYTES];
+                    for j in 0..16 {
+                        let xh0 = ((qh >> j) << 4) & 0x10;
+                        let xh1 = (qh >> (j + 12)) & 0x10;
+                        tmp[i][j] = (qs[j] as u32 & 0x0F | xh0) as u8;
+                        tmp[i][j + 16] = (qs[j] as u32 >> 4 | xh1) as u8;
                     }
+                } else {
+                    // Q8_0: bias the signed bytes to unsigned (two 16-byte xors).
+                    let q = &blk[2..Q8_0_BYTES];
+                    let v0 = load128(q, 0);
+                    let v1 = load128(q, 16);
+                    _mm_storeu_si128(tmp[i].as_mut_ptr() as *mut __m128i, _mm_xor_si128(v0, bias));
+                    _mm_storeu_si128(
+                        tmp[i][16..].as_mut_ptr() as *mut __m128i,
+                        _mm_xor_si128(v1, bias),
+                    );
                 }
-                for g in 0..4usize {
-                    let dst = &mut ilv[b * 256 + g * 64..b * 256 + g * 64 + 64];
-                    for i in 0..8 {
-                        dst[i * 8..i * 8 + 8].copy_from_slice(&tmp[i][g * 8..g * 8 + 8]);
-                    }
-                }
-                const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
-                d_vec[b] = _mm256_setr_ps(
-                    d_w[PERM[0]][b],
-                    d_w[PERM[1]][b],
-                    d_w[PERM[2]][b],
-                    d_w[PERM[3]][b],
-                    d_w[PERM[4]][b],
-                    d_w[PERM[5]][b],
-                    d_w[PERM[6]][b],
-                    d_w[PERM[7]][b],
-                );
             }
+            for g in 0..4usize {
+                let dst = &mut ilv[b * 256 + g * 64..b * 256 + g * 64 + 64];
+                for i in 0..8 {
+                    dst[i * 8..i * 8 + 8].copy_from_slice(&tmp[i][g * 8..g * 8 + 8]);
+                }
+            }
+            const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
+            d_vec[b] = _mm256_setr_ps(
+                d_w[PERM[0]][b],
+                d_w[PERM[1]][b],
+                d_w[PERM[2]][b],
+                d_w[PERM[3]][b],
+                d_w[PERM[4]][b],
+                d_w[PERM[5]][b],
+                d_w[PERM[6]][b],
+                d_w[PERM[7]][b],
+            );
         }
+    }
 
-        let sub = if q5 { 16i32 } else { 128i32 }; // per-block bsum multiplier to subtract
-        let [o0, o1, o2, o3, o4, o5, o6, o7] = outs;
+    let sub = if q5 { 16i32 } else { 128i32 }; // per-block bsum multiplier to subtract
+    let [o0, o1, o2, o3, o4, o5, o6, o7] = outs;
+    // SAFETY: Each load is inside block `b` of `ilv` or of a range-checked piece of the activation,
+    // the 8 bytes `read_unaligned` takes from `q8b[g * 8..]` among them; the widths rest on the
+    // assertions on `Q8_0_QK` above. The store writes the eight floats of `lanes`. The CPU features
+    // the calls need are among this fn's.
+    unsafe {
         for (r, q8) in q8s.iter().enumerate() {
             let mut sumf_v = _mm256_setzero_ps();
             for b in 0..nb {

@@ -89,9 +89,9 @@ pub(in crate::kernels) unsafe fn vec_dot_q5_0_32_dec_avx2(
     );
     let ones = _mm256_set1_epi16(1i16);
     let (flat, d_arr) = (&dec.codes, &dec.d);
-    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8x32_batch_bounds` every
-    // activation for its blocks, so each load is inside them; the widths rest on the assertion
-    // on `Q5_0_QK` in this file.
+    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8x32_batch_bounds` every activation
+    // for its blocks, so each load is inside them; the widths rest on the assertion on `Q5_0_QK` in
+    // this file. The CPU features the calls need are among this fn's.
     unsafe {
         for (r, q8) in q8s.iter().enumerate() {
             let mut sumf = 0f32;
@@ -137,10 +137,10 @@ pub(in crate::kernels) unsafe fn vec_dot_q5_0_32_dec_vnni(
     );
     let pairs = nb / 2;
     let (flat, d_arr) = (&dec.codes, &dec.d);
-    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8x32_batch_bounds` every
-    // activation for its blocks. A 64-byte load starts at an even block below `2 * pairs`, a
-    // 32-byte one at the last block; the widths rest on the assertion on `Q5_0_QK` in this
-    // file.
+    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8x32_batch_bounds` every activation
+    // for its blocks. A 64-byte load starts at an even block below `2 * pairs`, a 32-byte one at
+    // the last block; the widths rest on the assertion on `Q5_0_QK` in this file. The CPU features
+    // the calls need are among this fn's.
     unsafe {
         for (r, q8) in q8s.iter().enumerate() {
             let mut sumf = 0f32;

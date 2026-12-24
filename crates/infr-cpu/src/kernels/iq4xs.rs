@@ -101,10 +101,10 @@ pub(super) unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32
     let mut sumf = 0f32;
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones_i16 = _mm256_set1_epi16(1i16);
-    // Codebook table broadcast into both 128-bit lanes for lane-local pshufb.
     // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
     // CPU features of the functions it calls.
     unsafe {
+        // Codebook table broadcast into both 128-bit lanes for lane-local pshufb.
         let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
         for b in 0..nb {
             let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
@@ -180,14 +180,17 @@ pub(super) unsafe fn vec_dot_iq4xs_avx512bw(row: &[u8], q8: &Q8, in_f: usize) ->
                 let ib = 2 * k;
                 // 32 code bytes covering sub-blocks ib (low lane) and ib+1 (high lane).
                 let codes32 = load256(qs, ib * 16);
-                let lo = _mm256_and_si256(codes32, mask_0f); // lanes: [lo(ib), lo(ib+1)]
-                let hi = _mm256_and_si256(_mm256_srli_epi16(codes32, 4), mask_0f); // [hi(ib), hi(ib+1)]
-                                                                                   // Reorder 128-bit lanes into [lo(ib), hi(ib)] and [lo(ib+1), hi(ib+1)].
+                // lanes: [lo(ib), lo(ib+1)]
+                let lo = _mm256_and_si256(codes32, mask_0f);
+                // [hi(ib), hi(ib+1)]
+                let hi = _mm256_and_si256(_mm256_srli_epi16(codes32, 4), mask_0f);
+                // Reorder 128-bit lanes into [lo(ib), hi(ib)] and [lo(ib+1), hi(ib+1)].
                 let low256 = _mm256_permute2x128_si256::<0x20>(lo, hi);
                 let up256 = _mm256_permute2x128_si256::<0x31>(lo, hi);
                 let codes_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(low256), up256);
-                let w_z = _mm512_shuffle_epi8(table_z, codes_z); // 64 signed weights
-                                                                 // 64 contiguous activation bytes = [a(ib) | a(ib+1)], lanes align with w_z.
+                // 64 signed weights
+                let w_z = _mm512_shuffle_epi8(table_z, codes_z);
+                // 64 contiguous activation bytes = [a(ib) | a(ib+1)], lanes align with w_z.
                 let a_z = load512(q8b, ib * 32);
                 // Sign trick at ymm level (no _mm512_sign_epi8), then repack into zmm.
                 let w0 = _mm512_castsi512_si256(w_z);
@@ -313,14 +316,17 @@ pub(super) unsafe fn vec_dot_iq4xs_batch_avx2(
     let nb = in_f / IQ4XS_QK;
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let ones_i16 = _mm256_set1_epi16(1i16);
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store
-    // writes 32 bytes of block `b` of `w_flat`, at `ib * 32` with `ib < 8`.
-    unsafe {
-        let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
+    // SAFETY: `KVALUES_IQ4NL` holds the 16 bytes read. The CPU features the calls need are among
+    // this fn's.
+    let table = unsafe { _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0)) };
 
-        let mut d_arr = vec![0f32; nb];
-        let mut ls_arr = vec![0i32; nb * 8];
-        let mut w_flat = vec![0i8; nb * IQ4XS_QK];
+    let mut d_arr = vec![0f32; nb];
+    let mut ls_arr = vec![0i32; nb * 8];
+    let mut w_flat = vec![0i8; nb * IQ4XS_QK];
+    // SAFETY: Each load is inside a range-checked piece of the row. Each store writes 32 bytes of
+    // block `b` of `w_flat`, at `ib * 32` with `ib < 8`. The CPU features the calls need are among
+    // this fn's.
+    unsafe {
         for b in 0..nb {
             let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
             d_arr[b] = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
@@ -344,7 +350,12 @@ pub(super) unsafe fn vec_dot_iq4xs_batch_avx2(
                 );
             }
         }
+    }
 
+    // SAFETY: Each load is inside block `b` of `w_flat` or of the activation's codes; the widths
+    // rest on the assertions on `IQ4XS_QK` above. The CPU features the calls need are among this
+    // fn's.
+    unsafe {
         for r in 0..m {
             let q8 = &q8s[r];
             let mut sumf = 0f32;

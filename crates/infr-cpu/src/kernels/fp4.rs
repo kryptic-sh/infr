@@ -68,7 +68,8 @@ unsafe fn iq4nl_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
     let mut flat = vec![0i8; nb * IQ4NL_QK];
     let mut d_arr = vec![0f32; nb];
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
-    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives.
+    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives. The CPU
+    // features the calls need are among this fn's.
     unsafe {
         let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
         for b in 0..nb {
@@ -314,7 +315,8 @@ unsafe fn mxfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
     let mut flat = vec![0i8; nb * MXFP4_QK];
     let mut d_arr = vec![0f32; nb];
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
-    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives.
+    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives. The CPU
+    // features the calls need are among this fn's.
     unsafe {
         let table = _mm256_broadcastsi128_si256(load128(&KVALUES_MXFP4, 0));
         for b in 0..nb {
@@ -566,7 +568,8 @@ unsafe fn nvfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
     let mut flat = vec![0i8; nb * NVFP4_QK];
     let mut d_arr = vec![0f32; nb * 4];
     let mask_0f = _mm_set1_epi8(0x0F_u8 as i8);
-    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives.
+    // SAFETY: Every load and store is in bounds for the reasons this fn's # Safety gives. The CPU
+    // features the calls need are among this fn's.
     unsafe {
         let table = load128(&KVALUES_MXFP4, 0);
         for b in 0..nb {

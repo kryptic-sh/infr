@@ -554,8 +554,9 @@ unsafe fn q4k_gemm_tiles<const T: usize>(
     r0: usize,
 ) -> usize {
     let mut r = r0;
-    // SAFETY: The caller's contract (# Safety) covers both calls: the CPU features, and `out`
-    // writable at rows `o0..o0 + 8`.
+    // SAFETY: The tile has this fn's CPU features. `store8` checks its bounds itself; what it asks
+    // is that no other copy writes the same elements at the same time, which this fn's contract
+    // holds (# Safety).
     unsafe {
         while r + T <= q8s.len() {
             let sums = q4k_gemm_tile::<T>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
@@ -622,8 +623,8 @@ pub unsafe fn q4k_pack_and_gemm_group(
     o0: usize,
     tile: PackedTile,
 ) {
-    // SAFETY: This fn's features include the pack's AVX2, and `out`'s contract is passed on (#
-    // Safety).
+    // SAFETY: The pack's AVX2 is among this fn's features, and the contract on `out` is passed on
+    // as it stands (# Safety).
     unsafe {
         Q4K_GROUP_SCRATCH.with_borrow_mut(|pg| {
             q4k_pack_group_into(pg, dt, rows, nb);
@@ -747,8 +748,8 @@ pub unsafe fn q6k_pack_and_gemm_group(
     o0: usize,
     tile: PackedTile,
 ) {
-    // SAFETY: This fn's features include the pack's AVX2, and `out`'s contract is passed on (#
-    // Safety).
+    // SAFETY: The pack's AVX2 is among this fn's features, and the contract on `out` is passed on
+    // as it stands (# Safety).
     unsafe {
         Q6K_GROUP_SCRATCH.with_borrow_mut(|pg| {
             q6k_pack_group_into(pg, rows, nb);
@@ -946,8 +947,9 @@ unsafe fn q6k_gemm_tiles<const T: usize>(
     r0: usize,
 ) -> usize {
     let mut r = r0;
-    // SAFETY: The caller's contract (# Safety) covers both calls: the CPU features, and `out`
-    // writable at rows `o0..o0 + 8`.
+    // SAFETY: The tile has this fn's CPU features. `store8` checks its bounds itself; what it asks
+    // is that no other copy writes the same elements at the same time, which this fn's contract
+    // holds (# Safety).
     unsafe {
         while r + T <= q8s.len() {
             let sums = q6k_gemm_tile::<T>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));

@@ -42,7 +42,8 @@ fn blk_bytes(dt: DType) -> usize {
 const F32_REORDER_TOL: f32 = 1e-4;
 /// The same bound for the int8 column against its own reference: the tree kernel run on the
 /// activation `quant_q8` produced, dequantized on the host (`qa · dact`). What is left is f32
-/// association and the f16 rounding of the block sums (`sact`) the kernel's min term reads.
+/// association and, for Q4_K alone, the f16 rounding of the block sums (`sact`) its min term
+/// reads; Q6_K and IQ4_XS take no minimum off.
 const INT8_TOL: f32 = 3e-4;
 /// The int8 column's bound against the f32 tree kernel's output: the activation's per-32-block
 /// int8 rounding sets it.
@@ -68,8 +69,11 @@ fn deviation(reference: &[f32], got: &[f32]) -> (f32, f32) {
         })
 }
 
-/// The suffixes of the one-row int8 GEMV builds without a residual, one per layout.
+/// The layout suffixes of the one-row int8 GEMV builds without a residual, every format's.
 const INT8_LAYOUTS: [&str; 4] = ["", "_m4", "_o4", "_o4_m4"];
+/// The suffixes of Q4_K's four-output builds that load the block metadata at once
+/// (`mmv_mrow.q4k_packed_meta`).
+const INT8_Q4K_PACKED_LAYOUTS: [&str; 2] = ["_o4_packed_meta", "_o4_m4_packed_meta"];
 
 /// A one-row GEMV kernel family, each its own column.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,9 +124,10 @@ impl Col {
 
     /// Whether `built`, the kernels this column's first dispatch built, are the ones [`Col::stem`]
     /// claims. The int8 build carries a layout suffix the `mmv_*` knobs choose, so it is one of
-    /// [`INT8_LAYOUTS`] on the stem; the rest match exactly. One SG build serves every rows and width by
-    /// specialization, so its name shows neither: that the pinned `gemv_sg.rows` reaches the
-    /// pipeline is what the library's `sg_gemv` cases check.
+    /// [`INT8_LAYOUTS`] on the stem, or for Q4_K one of [`INT8_Q4K_PACKED_LAYOUTS`]; the rest match
+    /// exactly. One SG build serves every rows and width by specialization, so its name shows
+    /// neither: that the pinned `gemv_sg.rows` reaches the pipeline is what the library's `sg_gemv`
+    /// cases check.
     fn runs(self, stem: &str, built: &[&str]) -> bool {
         let gemv: Vec<&str> = match self {
             Self::Int8 => {
@@ -137,9 +142,10 @@ impl Col {
             return false;
         };
         match self {
-            Self::Int8 => name
-                .strip_prefix(stem)
-                .is_some_and(|layout| INT8_LAYOUTS.contains(&layout)),
+            Self::Int8 => name.strip_prefix(stem).is_some_and(|layout| {
+                INT8_LAYOUTS.contains(&layout)
+                    || (stem.ends_with("_q4k") && INT8_Q4K_PACKED_LAYOUTS.contains(&layout))
+            }),
             _ => name == stem,
         }
     }
@@ -175,12 +181,26 @@ impl Col {
 
 #[test]
 fn the_int8_column_takes_only_its_own_builds() {
+    let runs = |dt, name: &'static str| {
+        let stem = Col::Int8.stem(dt).unwrap();
+        Col::Int8.runs(&stem, &["quant_q8", name])
+    };
+    assert!(runs(DType::Iq4Xs, "native_mmv_mrow_iq4xs"));
+    assert!(runs(DType::Iq4Xs, "native_mmv_mrow_iq4xs_o4_m4"));
+    assert!(!runs(
+        DType::Iq4Xs,
+        "native_mmv_mrow_iq4xs_o4_m4_packed_meta"
+    ));
+    assert!(!runs(DType::Iq4Xs, "native_mmv_mrow_iq4xs_m4_res"));
+    assert!(!runs(DType::Iq4Xs, "native_mmv_mrow_iq4xs_other"));
+    assert!(runs(DType::Q4K, "native_mmv_mrow_q4k_m4"));
+    assert!(runs(DType::Q4K, "native_mmv_mrow_q4k_o4_packed_meta"));
+    assert!(runs(DType::Q4K, "native_mmv_mrow_q4k_o4_m4_packed_meta"));
+    assert!(!runs(
+        DType::Q4K,
+        "native_mmv_mrow_q4k_o4_m4_res_packed_meta"
+    ));
     let stem = Col::Int8.stem(DType::Iq4Xs).unwrap();
-    let ran = |name: &'static str| Col::Int8.runs(&stem, &["quant_q8", name]);
-    assert!(ran("native_mmv_mrow_iq4xs"));
-    assert!(ran("native_mmv_mrow_iq4xs_o4_m4"));
-    assert!(!ran("native_mmv_mrow_iq4xs_m4_res"));
-    assert!(!ran("native_mmv_mrow_iq4xs_other"));
     assert!(!Col::Int8.runs(&stem, &["native_mmv_mrow_iq4xs"]));
 }
 

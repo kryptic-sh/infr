@@ -165,8 +165,8 @@ impl<'a> Recorder<'a> {
 
     /// Gather + dequantize embedding rows (`Op::EmbedGather`): `dst[r,:] = table[ids[r],:] *
     /// scale`. One workgroup per row; per-format decode from native_decode.glsl. Caller gates on
-    /// `crate::kernels::embed_gather_kernel_name`. Refuses a table that needs the 64-bit row fold
-    /// (see `embed_gather_folds`) but whose row stride is not word-aligned.
+    /// [`embed_gather_supported`](crate::linear::embed_gather_supported). Refuses a table that needs
+    /// the 64-bit row fold (see `embed_gather_folds`) but whose row stride is not word-aligned.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"

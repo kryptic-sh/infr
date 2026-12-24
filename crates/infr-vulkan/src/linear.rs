@@ -257,7 +257,7 @@ pub fn native_gemm_kernel_name(dtype: infr_core::DType) -> &'static str {
 // The dense native-block pipeline's dtype set (a decode GEMV `native_*`, see
 // [`native_kernel_name`], AND a prefill coopmat GEMM `native_gemm_*`, see
 // [`native_gemm_kernel_name`]) and the `embed_gather` set (`Op::EmbedGather`, see
-// `kernels::embed_gather_kernel_name`) are `infr-core`'s tables: the CPU reference reads them, and
+// `kernels::embed_gather_spv`) are `infr-core`'s tables: the CPU reference reads them, and
 // the reference cache's fingerprint hashes `infr-core` but not this crate. The MoE *stacked/
 // id-indexed* path (`native_id_*`/`native_idm_*`) covers the dense set PLUS F16/F32 (float expert
 // banks); use [`native_id_kernel_name`] for that.

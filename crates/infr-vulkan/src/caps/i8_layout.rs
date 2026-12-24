@@ -38,6 +38,7 @@ pub fn frag_probe_inputs() -> (Vec<i8>, Vec<i8>) {
 }
 
 /// The known product the probe must reproduce: `C[row][col]`.
+#[cfg(test)]
 pub fn frag_probe_expected(row: usize, col: usize) -> i32 {
     16 * row as i32 + col as i32 + 1
 }
@@ -88,7 +89,7 @@ impl I8cmLayout {
 ///
 /// The probe shader multiplies [`frag_probe_inputs`] and writes each lane's raw `csub[i]` to
 /// word `FRAG_PROBE_HEADER + lane*8 + i`. Every product element is distinct and non-zero
-/// ([`frag_probe_expected`]), so a value names the `(row, col)` it came from, and the readback is
+/// (`frag_probe_expected`), so a value names the `(row, col)` it came from, and the readback is
 /// the device's whole component-to-element map. `KHR_cooperative_matrix` fixes that map per
 /// IMPLEMENTATION, not across implementations, so a map that matches no layout a GEMM build exists
 /// for refuses the tier with the reason: the alternative is plausible wrong numbers on hardware

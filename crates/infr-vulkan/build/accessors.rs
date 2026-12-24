@@ -15,6 +15,8 @@ struct Accessor {
     profiled: bool,
     /// Whether it exists under `#[cfg(test)]` only.
     test_only: bool,
+    /// Whether it exists only for tests and the `parity` feature.
+    parity_only: bool,
 }
 
 const fn profiled(stem: &'static str) -> Accessor {
@@ -23,6 +25,7 @@ const fn profiled(stem: &'static str) -> Accessor {
         name: None,
         profiled: true,
         test_only: false,
+        parity_only: false,
     }
 }
 
@@ -47,6 +50,13 @@ impl Accessor {
             ..self
         }
     }
+
+    const fn parity_only(self) -> Self {
+        Self {
+            parity_only: true,
+            ..self
+        }
+    }
 }
 
 /// Generate `spv_accessors.rs` from [`ACCESSORS`]. The including module provides `OnceLock` and
@@ -64,6 +74,9 @@ pub fn gen_accessors(out: &str, builds: &[Build]) {
         let name = a.name.map_or_else(|| format!("{stem}_spv"), str::to_string);
         if a.test_only {
             s += "#[cfg(test)]\n";
+        }
+        if a.parity_only {
+            s += "#[cfg(any(test, feature = \"parity\"))]\n";
         }
         if a.profiled {
             s += "#[cfg_attr(feature = \"profile\", infr_prof::instrument)]\n";
@@ -172,7 +185,7 @@ const ACCESSORS: &[Accessor] = &[
     // same as `native_gemm_warp`) into the resident arena instead of the bound binding-0 SSBO. The
     // E4M3 output buffer (binding 1) is a derived scratch buffer and stays bound in both builds — see
     // the shader's STREAMED doc. Parity-test entry.
-    profiled("repack_q8_to_f8_streamed"),
+    profiled("repack_q8_to_f8_streamed").parity_only(),
     // SPIR-V for the MoE weighted-accumulate (sum of selected experts' down outputs into hidden).
     profiled("moe_accumulate"),
     // SPIR-V for the MoE weighted-accumulate with a per-expert down-output scale (diffusion-gemma
@@ -222,8 +235,8 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_weight_scale"),
     // SPIR-V for the split-K reduce (sum the partials planes).
     profiled("splitk_reduce"),
-    profiled("native_gemm_ab_f16"),
-    profiled("native_gemm_warp_ab_f16"),
+    profiled("native_gemm_ab_f16").test_only(),
+    profiled("native_gemm_warp_ab_f16").test_only(),
     // SPIR-V for the activation int8 quantize pass (Q8 per block) feeding the dp4a mmq matmul.
     profiled("quant_q8"),
     // `-DSTREAMED` twin SPIR-V of `native_gemm_f16` (the coopmat f16 projection GEMM, weight read

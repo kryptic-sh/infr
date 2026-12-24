@@ -372,13 +372,8 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// `-DSTREAMED` twin of [`Self::linear_mmv_mw`] (slice A2 build-variant: see
-    /// `crate::kernels::native_mmv_mw_spv`). `residual`: fused `y = residual + x·Wᵀ`,
-    /// same convention as the resident fn — the `_res_streamed` SPV already exists in the build
-    /// table (see `native_mmv_mw_spv`'s `res` column), this wrapper just wasn't
-    /// exposing it until the resident-BDA routing fork in [`Self::linear_mmv_mw`] needed it (a
-    /// non-unified-mmv-row1 GPU can reach the fused-add peephole on a wave32-native device with a
-    /// resident-BDA weight).
+    /// [`Self::linear_mmv_mw`] with the weight given as its arena address and element base rather
+    /// than as a buffer. `residual`: fused `y = residual + x·Wᵀ`, through the `_res` builds.
     ///
     /// Returns [`infr_core::Error::Backend`] if `in_f` is not a nonzero multiple of 32 or no
     /// SPIR-V build exists for `(dtype, residual.is_some(), warps, self.sg16())`.

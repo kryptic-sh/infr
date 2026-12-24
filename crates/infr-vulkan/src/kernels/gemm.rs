@@ -177,6 +177,7 @@ pub fn native_gemm_i8cm_q8_0_spv(layout: I8cmLayout) -> (&'static str, &'static 
 /// see the shader's STREAMED doc. Parity-test entry (the `-DROW_SCALE` twin
 /// `native_gemm_i8cm_q8_0_rowscale_streamed.spv` also compiles — same `rb()`/`NW()` seam, only the
 /// activation-scale binding differs — but isn't wired into Rust yet; covered by composition).
+#[cfg(any(test, feature = "parity"))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_i8cm_q8_0_streamed_spv(layout: I8cmLayout) -> (&'static str, &'static [u32]) {
     match layout {

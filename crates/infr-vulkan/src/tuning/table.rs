@@ -114,6 +114,7 @@ pub struct Row {
 }
 
 /// The fields a row's `source` must carry.
+#[cfg(test)]
 pub const SOURCE_FIELDS: &[&str] = &["by", "device", "driver", "date", "command", "evidence"];
 
 /// The built-in table, as compiled in.

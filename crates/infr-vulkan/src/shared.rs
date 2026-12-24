@@ -86,6 +86,10 @@ pub struct VulkanShared {
     /// `shaders/wave64.glsl`'s `W64`, which gives the wave32 kernels 32-lane virtual subgroups.
     pub(crate) wave64: bool,
     /// No matrix units and no fast int8 dot: seeds the submit splitter even on a discrete GPU.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the test of the seeded submit cap reads it")
+    )]
     pub(crate) slow_device: bool,
     /// Set once the int8 coopmat accumulator-layout known-answer probe has run on this device:
     /// `Some(layout)` = this driver lays the fragment out in a layout an int8 coopmat GEMM build

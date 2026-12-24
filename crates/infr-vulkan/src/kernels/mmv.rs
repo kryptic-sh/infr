@@ -13,11 +13,8 @@ pub fn native_mmv_kernel_name(dtype: infr_core::DType, res: bool) -> Option<&'st
     native_mmv_spv(dtype, res).map(|(name, _)| name)
 }
 
-/// SPIR-V + cache name for the multi-warp int8 dp4a decode GEMV (`native_mmv_mw.comp`, warp-per-row
-/// subgroupAdd, `warps` rows/block). No decode tier dispatches it (the adapter's `mmv_mw_choice`
-/// takes `native_mmv_mrow` at rows=1); its parity tests do. `warps` ∈ {4, 8}. `sg16` selects the
-/// `-DSG=16` twin (`caps.sg_pref == 16`).
-/// `None` for formats/warp counts without a build.
+/// The cache name alone of [`native_mmv_mw_spv`]'s pick, for the test of the name gates.
+#[cfg(test)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_mmv_mw_kernel_name(
     dtype: infr_core::DType,
@@ -297,10 +294,12 @@ pub fn native_mmv_mrow_m16_spv(dtype: infr_core::DType) -> Option<(&'static str,
     }
 }
 
-/// `-DSTREAMED` twin of [`native_mmv_mw_kernel_name`] (kernel-cache name + SPIR-V) — the multi-warp
-/// int8 dp4a decode GEMV. `res` mirrors [`native_mmv_mw_kernel_name`]'s residual arm, present at every
-/// `(dtype, warps, sg16)` combination the resident table has (see
-/// [`crate::recorder::Recorder::linear_mmv_mw`]).
+/// SPIR-V + cache name for the multi-warp int8 dp4a decode GEMV (`native_mmv_mw.comp`, warp-per-row
+/// subgroupAdd, `warps` rows/block), its weight read by 64-bit address. No decode tier dispatches it
+/// (the adapter's `mmv_mw_choice` takes `native_mmv_mrow` at rows=1); its parity tests do, through
+/// [`crate::recorder::Recorder::linear_mmv_mw`]. `warps` is 4 or 8, and for Q4_K without `sg16`
+/// also 1, 2 or 16. `res` selects the residual arm and `sg16` the `-DSG=16` twin
+/// (`caps.sg_pref == 16`). `None` for formats/warp counts without a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_mmv_mw_spv(
     dtype: infr_core::DType,

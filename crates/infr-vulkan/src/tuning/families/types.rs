@@ -144,6 +144,7 @@ impl Ty {
     }
 
     /// Whether `v` is a value of this type in range (what a resolved value must satisfy).
+    #[cfg(test)]
     pub(crate) fn admits(self, v: &Value) -> bool {
         match (self, v) {
             (Self::Uint { min, max }, Value::Uint(x)) => (min..=max).contains(x),

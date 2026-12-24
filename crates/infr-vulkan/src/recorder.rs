@@ -200,6 +200,7 @@ pub const QUANT_Q8_BLOCKS_PER_WG: usize = 8;
 /// How far a block's largest activation must stand above every other one for `quant_q8.comp`'s
 /// `-DHI` build to carry it apart (the CPU's `HI_RATIO`, at one outlier per 32-element block).
 /// MIRRORS the shader's `QUANT_Q8_HI_RATIO`; `quant_q8_hi_ratio_matches_shader` fails on a drift.
+#[cfg(test)]
 pub const QUANT_Q8_HI_RATIO: f32 = infr_core::emulate::HI_RATIO;
 
 /// The second code of the two-code activations (`quant_q8.comp`'s `-DLO`) counts in steps of a

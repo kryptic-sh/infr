@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// Kernel-cache NAME + availability for the embedding-row gather+dequant (`Op::EmbedGather`); the
-/// SPIR-V lives in [`embed_gather_spv`]. `None` = format has no
-/// build (grid-table IQ formats) — the runner then keeps the host embed path.
+/// The cache name alone of [`embed_gather_spv`]'s pick, for the test of the name gates.
+#[cfg(test)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn embed_gather_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift
@@ -12,10 +11,11 @@ pub fn embed_gather_kernel_name(dtype: infr_core::DType) -> Option<&'static str>
     embed_gather_spv(dtype).map(|(name, _)| name)
 }
 
-/// SPIR-V (kernel-cache name + words) for [`embed_gather_kernel_name`]'s pick — the token-embedding
-/// table read from a `bufferDeviceAddress` arena, same convention as [`native_streamed_build_spv`];
-/// the sole weight build. Production dispatches it via
-/// [`crate::recorder::Recorder::embed_gather`].
+/// SPIR-V (kernel-cache name + words) for the embedding-row gather+dequant (`Op::EmbedGather`): the
+/// token-embedding table read from a `bufferDeviceAddress` arena, same convention as
+/// [`native_streamed_build_spv`]; the sole weight build. `None` = the format has no build
+/// (grid-table IQ formats), and the runner then keeps the host embed path. Production dispatches it
+/// via [`crate::recorder::Recorder::embed_gather`].
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn embed_gather_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;

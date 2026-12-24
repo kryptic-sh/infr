@@ -45,94 +45,102 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
     // PERM-ordered per-block f32 weight-scale vector (the lane order of `repack::Q4kPackGroup`).
     let mut d_vec = vec![_mm256_setzero_ps(); nb];
     let mut ilv = vec![0u8; nb * 256];
-    {
-        // One length for both formats' codes.
-        const { assert!(Q5_0_QK == Q8_0_QK) };
-        let bpr = if q5 { Q5_0_BYTES } else { Q8_0_BYTES };
-        let mut tmp = [[0u8; Q8_0_QK]; 8];
-        for b in 0..nb {
-            for i in 0..8 {
-                let blk = &rows[i][b * bpr..b * bpr + bpr];
-                d_w[i][b] = rdf16(&blk[d_at..d_at + 2]);
-                if q5 {
-                    let qh = u32::from_le_bytes(
-                        blk[2..6]
-                            .try_into()
-                            .expect("the slice has the array's length"),
-                    );
-                    let qs = &blk[6..Q5_0_BYTES];
-                    for j in 0..16 {
-                        let xh0 = ((qh >> j) << 4) & 0x10;
-                        let xh1 = (qh >> (j + 12)) & 0x10;
-                        tmp[i][j] = (qs[j] as u32 & 0x0F | xh0) as u8;
-                        tmp[i][j + 16] = (qs[j] as u32 >> 4 | xh1) as u8;
-                    }
-                } else {
-                    // Q8_0: bias the signed bytes to unsigned (two 16-byte xors).
-                    let q = &blk[2..Q8_0_BYTES];
-                    let v0 = load128(q, 0);
-                    let v1 = load128(q, 16);
-                    _mm_storeu_si128(tmp[i].as_mut_ptr() as *mut __m128i, _mm_xor_si128(v0, bias));
-                    _mm_storeu_si128(
-                        tmp[i][16..].as_mut_ptr() as *mut __m128i,
-                        _mm_xor_si128(v1, bias),
-                    );
-                }
-            }
-            for g in 0..4usize {
-                let dst = &mut ilv[b * 256 + g * 64..b * 256 + g * 64 + 64];
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. The stores fill
+    // the `Q8_0_QK`-byte array `tmp[i]` in two halves and the eight floats of `lanes`.
+    unsafe {
+        {
+            // One length for both formats' codes.
+            const { assert!(Q5_0_QK == Q8_0_QK) };
+            let bpr = if q5 { Q5_0_BYTES } else { Q8_0_BYTES };
+            let mut tmp = [[0u8; Q8_0_QK]; 8];
+            for b in 0..nb {
                 for i in 0..8 {
-                    dst[i * 8..i * 8 + 8].copy_from_slice(&tmp[i][g * 8..g * 8 + 8]);
+                    let blk = &rows[i][b * bpr..b * bpr + bpr];
+                    d_w[i][b] = rdf16(&blk[d_at..d_at + 2]);
+                    if q5 {
+                        let qh = u32::from_le_bytes(
+                            blk[2..6]
+                                .try_into()
+                                .expect("the slice has the array's length"),
+                        );
+                        let qs = &blk[6..Q5_0_BYTES];
+                        for j in 0..16 {
+                            let xh0 = ((qh >> j) << 4) & 0x10;
+                            let xh1 = (qh >> (j + 12)) & 0x10;
+                            tmp[i][j] = (qs[j] as u32 & 0x0F | xh0) as u8;
+                            tmp[i][j + 16] = (qs[j] as u32 >> 4 | xh1) as u8;
+                        }
+                    } else {
+                        // Q8_0: bias the signed bytes to unsigned (two 16-byte xors).
+                        let q = &blk[2..Q8_0_BYTES];
+                        let v0 = load128(q, 0);
+                        let v1 = load128(q, 16);
+                        _mm_storeu_si128(
+                            tmp[i].as_mut_ptr() as *mut __m128i,
+                            _mm_xor_si128(v0, bias),
+                        );
+                        _mm_storeu_si128(
+                            tmp[i][16..].as_mut_ptr() as *mut __m128i,
+                            _mm_xor_si128(v1, bias),
+                        );
+                    }
                 }
+                for g in 0..4usize {
+                    let dst = &mut ilv[b * 256 + g * 64..b * 256 + g * 64 + 64];
+                    for i in 0..8 {
+                        dst[i * 8..i * 8 + 8].copy_from_slice(&tmp[i][g * 8..g * 8 + 8]);
+                    }
+                }
+                const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
+                d_vec[b] = _mm256_setr_ps(
+                    d_w[PERM[0]][b],
+                    d_w[PERM[1]][b],
+                    d_w[PERM[2]][b],
+                    d_w[PERM[3]][b],
+                    d_w[PERM[4]][b],
+                    d_w[PERM[5]][b],
+                    d_w[PERM[6]][b],
+                    d_w[PERM[7]][b],
+                );
             }
-            const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
-            d_vec[b] = _mm256_setr_ps(
-                d_w[PERM[0]][b],
-                d_w[PERM[1]][b],
-                d_w[PERM[2]][b],
-                d_w[PERM[3]][b],
-                d_w[PERM[4]][b],
-                d_w[PERM[5]][b],
-                d_w[PERM[6]][b],
-                d_w[PERM[7]][b],
-            );
         }
-    }
 
-    let sub = if q5 { 16i32 } else { 128i32 }; // per-block bsum multiplier to subtract
-    let [o0, o1, o2, o3, o4, o5, o6, o7] = outs;
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf_v = _mm256_setzero_ps();
-        for b in 0..nb {
-            let mut acc = _mm512_setzero_si512();
-            let q8b = &q8.qs[b * qk..b * qk + qk];
-            for g in 0..4usize {
-                let w = load512(&ilv, b * 256 + g * 64);
-                let a = _mm512_set1_epi64((q8b[g * 8..].as_ptr() as *const i64).read_unaligned());
-                acc = _mm512_dpbusd_epi32(acc, w, a);
+        let sub = if q5 { 16i32 } else { 128i32 }; // per-block bsum multiplier to subtract
+        let [o0, o1, o2, o3, o4, o5, o6, o7] = outs;
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf_v = _mm256_setzero_ps();
+            for b in 0..nb {
+                let mut acc = _mm512_setzero_si512();
+                let q8b = &q8.qs[b * qk..b * qk + qk];
+                for g in 0..4usize {
+                    let w = load512(&ilv, b * 256 + g * 64);
+                    let a =
+                        _mm512_set1_epi64((q8b[g * 8..].as_ptr() as *const i64).read_unaligned());
+                    acc = _mm512_dpbusd_epi32(acc, w, a);
+                }
+                let lo = _mm512_castsi512_si256(acc);
+                let hi = _mm512_extracti64x4_epi64::<1>(acc);
+                let sums_perm = _mm256_hadd_epi32(lo, hi);
+                // Same expression as the scalar oracles, 8 rows wide (no FMA — each mul/add rounds
+                // separately, matching the scalar `d_w * q8.d * iprod` left-assoc sequence): Q8_0
+                // has no bsum term of its own (the −128·bsum was the bias correction, folded into
+                // `corr`); Q5_0's −16·bsum likewise.
+                let corr = _mm256_set1_epi32(sub * q8.bsum[b]);
+                let iprod_f = _mm256_cvtepi32_ps(_mm256_sub_epi32(sums_perm, corr));
+                let scale = _mm256_mul_ps(d_vec[b], _mm256_set1_ps(q8.d[b]));
+                sumf_v = _mm256_add_ps(sumf_v, _mm256_mul_ps(scale, iprod_f));
             }
-            let lo = _mm512_castsi512_si256(acc);
-            let hi = _mm512_extracti64x4_epi64::<1>(acc);
-            let sums_perm = _mm256_hadd_epi32(lo, hi);
-            // Same expression as the scalar oracles, 8 rows wide (no FMA — each mul/add rounds
-            // separately, matching the scalar `d_w * q8.d * iprod` left-assoc sequence): Q8_0 has
-            // no bsum term of its own (the −128·bsum was the bias correction, folded into
-            // `corr`); Q5_0's −16·bsum likewise.
-            let corr = _mm256_set1_epi32(sub * q8.bsum[b]);
-            let iprod_f = _mm256_cvtepi32_ps(_mm256_sub_epi32(sums_perm, corr));
-            let scale = _mm256_mul_ps(d_vec[b], _mm256_set1_ps(q8.d[b]));
-            sumf_v = _mm256_add_ps(sumf_v, _mm256_mul_ps(scale, iprod_f));
+            let mut lanes = [0f32; 8];
+            _mm256_storeu_ps(lanes.as_mut_ptr(), sumf_v);
+            o0[r] = lanes[0];
+            o1[r] = lanes[1];
+            o4[r] = lanes[2];
+            o5[r] = lanes[3];
+            o2[r] = lanes[4];
+            o3[r] = lanes[5];
+            o6[r] = lanes[6];
+            o7[r] = lanes[7];
         }
-        let mut lanes = [0f32; 8];
-        _mm256_storeu_ps(lanes.as_mut_ptr(), sumf_v);
-        o0[r] = lanes[0];
-        o1[r] = lanes[1];
-        o4[r] = lanes[2];
-        o5[r] = lanes[3];
-        o2[r] = lanes[4];
-        o3[r] = lanes[5];
-        o6[r] = lanes[6];
-        o7[r] = lanes[7];
     }
 }
 

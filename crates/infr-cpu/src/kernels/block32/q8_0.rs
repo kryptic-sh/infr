@@ -43,40 +43,44 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_vnni(
     for b in 0..nb {
         d_arr[b] = rdf16(&row[b * bpr + Q8_0_D..b * bpr + Q8_0_D + 2]);
     }
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for k in 0..pairs {
-            let (b0, b1) = (2 * k, 2 * k + 1);
-            let qw0 = load256(row, b0 * bpr + 2);
-            let qw1 = load256(row, b1 * bpr + 2);
-            let qx_z = load512(&q8.qs, b0 * Q8_0_QK);
-            let qx0 = _mm512_castsi512_si256(qx_z);
-            let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
-            let qw_abs0 = _mm256_abs_epi8(qw0);
-            let qw_abs1 = _mm256_abs_epi8(qw1);
-            let qx_s0 = _mm256_sign_epi8(qx0, qw0);
-            let qx_s1 = _mm256_sign_epi8(qx1, qw1);
-            let qw_a_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qw_abs0), qw_abs1);
-            let qx_s_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qx_s0), qx_s1);
-            let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), qw_a_z, qx_s_z);
-            let lo_ymm = _mm512_castsi512_si256(sum32_z);
-            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-            let iprod0 = hadd_i32_ymm(lo_ymm);
-            let iprod1 = hadd_i32_ymm(hi_ymm);
-            sumf += d_arr[b0] * q8.d[b0] * iprod0 as f32;
-            sumf += d_arr[b1] * q8.d[b1] * iprod1 as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for k in 0..pairs {
+                let (b0, b1) = (2 * k, 2 * k + 1);
+                let qw0 = load256(row, b0 * bpr + 2);
+                let qw1 = load256(row, b1 * bpr + 2);
+                let qx_z = load512(&q8.qs, b0 * Q8_0_QK);
+                let qx0 = _mm512_castsi512_si256(qx_z);
+                let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
+                let qw_abs0 = _mm256_abs_epi8(qw0);
+                let qw_abs1 = _mm256_abs_epi8(qw1);
+                let qx_s0 = _mm256_sign_epi8(qx0, qw0);
+                let qx_s1 = _mm256_sign_epi8(qx1, qw1);
+                let qw_a_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qw_abs0), qw_abs1);
+                let qx_s_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qx_s0), qx_s1);
+                let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), qw_a_z, qx_s_z);
+                let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                let iprod0 = hadd_i32_ymm(lo_ymm);
+                let iprod1 = hadd_i32_ymm(hi_ymm);
+                sumf += d_arr[b0] * q8.d[b0] * iprod0 as f32;
+                sumf += d_arr[b1] * q8.d[b1] * iprod1 as f32;
+            }
+            if nb % 2 == 1 {
+                let b = nb - 1;
+                let qw = load256(row, b * bpr + 2);
+                let q8v = load256(&q8.qs, b * Q8_0_QK);
+                let qw_abs = _mm256_abs_epi8(qw);
+                let qx_signed = _mm256_sign_epi8(q8v, qw);
+                let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), qw_abs, qx_signed);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * iprod as f32;
+            }
+            out[r] = sumf;
         }
-        if nb % 2 == 1 {
-            let b = nb - 1;
-            let qw = load256(row, b * bpr + 2);
-            let q8v = load256(&q8.qs, b * Q8_0_QK);
-            let qw_abs = _mm256_abs_epi8(qw);
-            let qx_signed = _mm256_sign_epi8(q8v, qw);
-            let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), qw_abs, qx_signed);
-            let iprod = hadd_i32_ymm(sum32);
-            sumf += d_arr[b] * q8.d[b] * iprod as f32;
-        }
-        out[r] = sumf;
     }
 }
 
@@ -189,19 +193,23 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_avx2(
     for b in 0..nb {
         d_arr[b] = rdf16(&row[b * bpr + Q8_0_D..b * bpr + Q8_0_D + 2]);
     }
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            let qw = load256(row, b * bpr + 2);
-            let q8v = load256(&q8.qs, b * Q8_0_QK);
-            let qw_abs = _mm256_abs_epi8(qw);
-            let qx_signed = _mm256_sign_epi8(q8v, qw);
-            let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
-            let sum32 = _mm256_madd_epi16(prod, ones);
-            let iprod = hadd_i32_ymm(sum32);
-            sumf += d_arr[b] * q8.d[b] * iprod as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let qw = load256(row, b * bpr + 2);
+                let q8v = load256(&q8.qs, b * Q8_0_QK);
+                let qw_abs = _mm256_abs_epi8(qw);
+                let qx_signed = _mm256_sign_epi8(q8v, qw);
+                let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
+                let sum32 = _mm256_madd_epi16(prod, ones);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * iprod as f32;
+            }
+            out[r] = sumf;
         }
-        out[r] = sumf;
     }
 }
 
@@ -243,44 +251,49 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_avx512bw(
     for b in 0..nb {
         d_arr[b] = rdf16(&row[b * bpr + Q8_0_D..b * bpr + Q8_0_D + 2]);
     }
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for k in 0..pairs {
-            let (b0, b1) = (2 * k, 2 * k + 1);
-            let qw0 = load256(row, b0 * bpr + 2);
-            let qw1 = load256(row, b1 * bpr + 2);
-            // b0/b1 activation bytes are contiguous (`Q8x32::qs` is laid out `[b*32..b*32+32]`).
-            let qx_z = load512(&q8.qs, b0 * Q8_0_QK);
-            let qx0 = _mm512_castsi512_si256(qx_z);
-            let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
-            let qw_abs0 = _mm256_abs_epi8(qw0);
-            let qw_abs1 = _mm256_abs_epi8(qw1);
-            let qx_s0 = _mm256_sign_epi8(qx0, qw0);
-            let qx_s1 = _mm256_sign_epi8(qx1, qw1);
-            let qw_a_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qw_abs0), qw_abs1);
-            let qx_s_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qx_s0), qx_s1);
-            let prod = _mm512_maddubs_epi16(qw_a_z, qx_s_z);
-            let sum32_z = _mm512_madd_epi16(prod, ones512);
-            let lo_ymm = _mm512_castsi512_si256(sum32_z);
-            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-            let iprod0 = hadd_i32_ymm(lo_ymm);
-            let iprod1 = hadd_i32_ymm(hi_ymm);
-            // Two SEPARATE f32 adds (not `sumf += a + b`) — matches the scalar oracle's per-block
-            // sequential accumulation order exactly (f32 addition isn't associative).
-            sumf += d_arr[b0] * q8.d[b0] * iprod0 as f32;
-            sumf += d_arr[b1] * q8.d[b1] * iprod1 as f32;
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for k in 0..pairs {
+                let (b0, b1) = (2 * k, 2 * k + 1);
+                let qw0 = load256(row, b0 * bpr + 2);
+                let qw1 = load256(row, b1 * bpr + 2);
+                // b0/b1 activation bytes are contiguous (`Q8x32::qs` is laid out
+                // `[b*32..b*32+32]`).
+                let qx_z = load512(&q8.qs, b0 * Q8_0_QK);
+                let qx0 = _mm512_castsi512_si256(qx_z);
+                let qx1 = _mm512_extracti64x4_epi64::<1>(qx_z);
+                let qw_abs0 = _mm256_abs_epi8(qw0);
+                let qw_abs1 = _mm256_abs_epi8(qw1);
+                let qx_s0 = _mm256_sign_epi8(qx0, qw0);
+                let qx_s1 = _mm256_sign_epi8(qx1, qw1);
+                let qw_a_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qw_abs0), qw_abs1);
+                let qx_s_z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(qx_s0), qx_s1);
+                let prod = _mm512_maddubs_epi16(qw_a_z, qx_s_z);
+                let sum32_z = _mm512_madd_epi16(prod, ones512);
+                let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                let iprod0 = hadd_i32_ymm(lo_ymm);
+                let iprod1 = hadd_i32_ymm(hi_ymm);
+                // Two SEPARATE f32 adds (not `sumf += a + b`) — matches the scalar oracle's
+                // per-block sequential accumulation order exactly (f32 addition isn't associative).
+                sumf += d_arr[b0] * q8.d[b0] * iprod0 as f32;
+                sumf += d_arr[b1] * q8.d[b1] * iprod1 as f32;
+            }
+            if nb % 2 == 1 {
+                let b = nb - 1;
+                let qw = load256(row, b * bpr + 2);
+                let q8v = load256(&q8.qs, b * Q8_0_QK);
+                let qw_abs = _mm256_abs_epi8(qw);
+                let qx_signed = _mm256_sign_epi8(q8v, qw);
+                let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
+                let sum32 = _mm256_madd_epi16(prod, ones256);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * iprod as f32;
+            }
+            out[r] = sumf;
         }
-        if nb % 2 == 1 {
-            let b = nb - 1;
-            let qw = load256(row, b * bpr + 2);
-            let q8v = load256(&q8.qs, b * Q8_0_QK);
-            let qw_abs = _mm256_abs_epi8(qw);
-            let qx_signed = _mm256_sign_epi8(q8v, qw);
-            let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
-            let sum32 = _mm256_madd_epi16(prod, ones256);
-            let iprod = hadd_i32_ymm(sum32);
-            sumf += d_arr[b] * q8.d[b] * iprod as f32;
-        }
-        out[r] = sumf;
     }
 }

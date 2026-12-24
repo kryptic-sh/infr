@@ -16,6 +16,7 @@
 
 mod check;
 mod emulated_runs;
+pub use emulated_runs::scored_emulation;
 pub mod gate;
 pub mod greedy;
 pub mod known_defects;

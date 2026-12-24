@@ -177,7 +177,24 @@ impl CpuBackend {
                 op_hash::hash_f32(&vals[id.0 as usize])
             }
         };
+        // The test probe (`op_probe`), on an emulated run only. Like the hash tap, it sees an
+        // op's writes at the top of the next iteration (and after the loop for the last op).
+        let probe = emu.and_then(|(_, phase, graph, forward)| {
+            let at = move |op| crate::op_probe::Site {
+                phase,
+                graph,
+                forward,
+                op,
+            };
+            crate::op_probe::active().map(|p| (p, at))
+        });
         for (op_idx, op) in g.ops.iter().enumerate() {
+            if let Some((p, at)) = &probe {
+                if let Some(prev) = op_idx.checked_sub(1) {
+                    p.borrow_mut().after(at(prev), g, &mut vals);
+                }
+                p.borrow_mut().before(at(op_idx), g, &vals);
+            }
             if let Some(tap) = hash_tap.as_mut() {
                 if let Some(prev) = op_idx.checked_sub(1) {
                     tap.record(g, prev, &g.ops[prev], true, |id| tap_hash(&vals, id));
@@ -218,6 +235,11 @@ impl CpuBackend {
                 e.0 += 1;
                 e.1 += t0.elapsed().as_secs_f64();
             }
+        }
+        if let Some((p, at)) = &probe
+            && let Some(last) = g.ops.len().checked_sub(1)
+        {
+            p.borrow_mut().after(at(last), g, &mut vals);
         }
         if let Some(mut tap) = hash_tap {
             if let Some(last) = g.ops.len().checked_sub(1) {

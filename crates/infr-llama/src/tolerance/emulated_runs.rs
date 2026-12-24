@@ -37,6 +37,17 @@ impl EmulatedRuns {
     }
 }
 
+/// The table of the run a GPU run whose report gave `emulation` is scored against
+/// (`EmulatedRuns::reference`): in the declared orders where it computes in any, and otherwise
+/// in none, the f32 dot in [`SumOrder::Forward`] either way.
+pub fn scored_emulation(emulation: Emulation) -> Emulation {
+    let declared = match emulation.computes_declared_orders() {
+        true => emulation,
+        false => emulation.without_declared_orders(),
+    };
+    declared.with_sum_order(SumOrder::Forward)
+}
+
 /// Run `emulation` along `q` at `shape`: where it computes in a declared order, that run first,
 /// then the floor's orders (all of them where `floored`, else `Forward` alone).
 ///
@@ -61,7 +72,7 @@ pub(super) fn run(
     let plain = emulation.clone().without_declared_orders();
     let computed = emulation
         .computes_declared_orders()
-        .then(|| run(emulation.with_sum_order(SumOrder::Forward)))
+        .then(|| run(scored_emulation(emulation)))
         .transpose()?;
     let orders = if floored {
         &SumOrder::ALL[..]

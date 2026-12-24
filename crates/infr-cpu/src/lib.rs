@@ -18,6 +18,7 @@ pub mod indexer_tap;
 pub mod kvquant;
 pub mod linear_tap;
 mod op_hash;
+pub mod op_probe;
 pub mod op_tap;
 pub mod paged;
 #[cfg(test)]

@@ -880,7 +880,9 @@ ERNIE.
 
 This shows that computing the Linears this way did not close the gemma3 cell.
 The emulated Linear does equal the GPU's along gemma3's run on the XTX ("The op
-tap"), so why the first row moved away is unexplained.
+tap"). The int8 quantizer amplifies the other ops' small differences enough to
+make a distance of this size ("Int8 amplification of small differences"); why
+the first row moved away is not shown.
 
 **The Raphael baseline** (plan 41 S0c, all of `gpu_seam_tolerance_*` at
 `60907984`, RADV Mesa 26.3.2, 2026-12-23, default tuning): 26 of 26 pass.
@@ -1584,7 +1586,9 @@ each in the `gpu` and `gpu-ub32` configurations, and Ternary-Bonsai-2 2B as
   DeltaNet, convolution, Linear, attention, norm, activation, RoPE, embedding)
   in the prefill and in decode;
 - every int8 Linear of every forward has a declared order, is among the tapped,
-  and is bit-equal to the emulation;
+  and is bit-equal to the emulation; the one kind accepted without an order is a
+  prefill Linear computed by the int8 GEMM (`native_gemm_mmq_*`), which the test
+  prints and does not compare;
 - where the GPU stored an output as f16, each op reading it declared that it
   reads f16, which is what rounds it in an emulated run.
 
@@ -1647,10 +1651,17 @@ ranked.
   `qk_norm_rope`'s, 2.2e-4 in row 0 and 4.1e-4 in row 1; ERNIE, the LM head's
   5.5e-6 in row 0 and `rope_f16`'s 7.6e-5 in row 1.
 
+**The same cells on the Raphael iGPU** (RADV, Mesa 26.3.2, 2026-12-23,
+`0a37b7bd`): every int8 Linear with a declared order is bit-equal to the
+emulation, in the prefill 156 of 156 (gemma3) and 108 of 108 (ERNIE), over the
+decode steps 5024 of 5024 and 3488 of 3488. The prefill LM head is an int8 GEMM
+there (`native_gemm_mmq_*`) with no declared order, which is open.
+
 So the distance between the gate's emulated run and its GPU run on gemma3's
 first row ("What computing the int8 Linears in the GPU's order moved") is not an
-emulated int8 Linear disagreeing with its kernel. How these differences compound
-into it is not measured.
+emulated int8 Linear disagreeing with its kernel. How far the int8 quantizer
+amplifies differences of this size is in "Int8 amplification of small
+differences".
 
 **gemma3-1b and `ernie-0.3b-q4` on the RX 9060 XT** (RADV, Mesa 26.3.1,
 2026-12-23, `45e1b02c` plus the change that added the Ternary-Bonsai-2 cells):
@@ -1737,6 +1748,209 @@ and `bonsai2-2b-pq2_0` in `gpu`:
 So in this run a difference of the logits at row 0 does not come from RoPE or
 attention, which show no difference there. Which of the differences above int8
 quantization enlarges in the ops after them, and by how much, is not measured.
+
+## Int8 amplification of small differences
+
+The op tap shows the emulated int8 Linears equal to the GPU's on the GPU's own
+inputs, and the other ops within about `1e-5`, RoPE within a few f16 elements
+("The op tap"). This measures whether differences of that size, carried through
+the int8 activation quantizer, can make a distance as large as the GPU's.
+
+```bash
+INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --locked \
+  --test gpu_int8_amplification --run-ignored all --test-threads 1 --no-capture
+```
+
+**Method** (`crates/infr-llama/tests/gpu_int8_amplification.rs`, prompt 0, `gpu`
+configuration). The GPU run is tapped. The emulated reference then runs as the
+gate's scored run does (the same report, the declared orders, the same forced
+tokens), and again with seeded noise added to what chosen families of ops wrote:
+RoPE, attention, norms, activations and the LM head. `infr_cpu::op_probe` is the
+hook, and the families are a list (`support/amplification.rs`, `FAMILIES`), so
+another model's op takes an entry.
+
+The noise is the tap's own differences on the same run, taken per op, forward
+and row. In each row as many elements move as differed there, each by one of the
+measured differences, landing on a seeded element within the same block of the
+row's elements ranked by magnitude (`RANK_BLOCK`) and the same exponent binade.
+A difference under the type's resolution on its new element moves it one value.
+A bit-equal op or row takes none. Each run is asserted to move the tap's share
+of elements and its relative RMS, within `SHARE_WITHIN` and `RMS_WITHIN`, and
+prints both.
+
+The sets are each family alone; all together; all together on row 0 or row 1 of
+the prefill only; all without the norms, then without norms and attention, then
+without those and RoPE (what stays if ops are modelled exactly, one family after
+another); and the norms alone at a tenth and at ten times their differences. The
+first three kinds run in two arms: the int8 Linears as the GPU runs them, and
+the same graphs with f32 activations. The others run int8 only. Each figure is
+the KL of a perturbed run from the unperturbed run of its own arm. A run with
+the differences scaled to zero gives the unperturbed logits bit for bit, and one
+seed gives the same bits twice.
+
+**Figures** (RX 7900 XTX, RADV Mesa 26.3.3, 2026-12-24, `a5c79748` plus the
+change that added the test), as median (minimum to maximum) over the seeds. The
+families' rows are the int8 arm.
+
+`gemma3-1b`, kl_mean:
+
+| Perturbed                              | first                        | prefill                      | decode                    |
+| -------------------------------------- | ---------------------------- | ---------------------------- | ------------------------- |
+| RoPE                                   | 2.8e-3 (0 to 6.1e-3)         | 3.6e-3 (6.5e-4 to 4.4e-3)    | 1.4e-3 (9.3e-4 to 1.9e-3) |
+| attention                              | 0 (0 to 0)                   | 3.0e-4 (8.0e-5 to 1.8e-3)    | 1.1e-3 (8.9e-4 to 1.6e-3) |
+| norms (16 seeds)                       | 3.5e-3 (1.3e-3 to 1.5e-2)    | 9.2e-3 (4.2e-3 to 1.5e-2)    | 2.4e-3 (1.7e-3 to 3.4e-3) |
+| activations                            | 6.8e-4 (0 to 2.6e-3)         | 1.7e-3 (9.5e-4 to 2.8e-3)    | 1.3e-3 (1.1e-3 to 1.7e-3) |
+| LM head                                | 1.5e-11 (6.4e-12 to 3.4e-11) | 1.3e-10 (1.2e-10 to 1.7e-10) | 0 (0 to 0)                |
+| all five (32 seeds)                    | 3.6e-3 (1.2e-3 to 2.1e-2)    | 7.5e-3 (2.1e-3 to 1.9e-2)    | 2.3e-3 (1.3e-3 to 3.9e-3) |
+| without norms (16 seeds)               | 2.8e-3 (6.4e-12 to 9.2e-3)   | 3.3e-3 (9.9e-4 to 6.7e-3)    | 1.6e-3 (9.2e-4 to 2.0e-3) |
+| without norms, attention (16 seeds)    | 2.6e-3 (6.4e-12 to 9.2e-3)   | 3.1e-3 (1.0e-3 to 6.9e-3)    | 1.3e-3 (8.7e-4 to 3.7e-3) |
+| without norms, attn, RoPE (16 seeds)   | 1.6e-3 (6.4e-12 to 3.9e-3)   | 2.1e-3 (9.5e-4 to 6.6e-3)    | 1.3e-3 (9.3e-4 to 3.8e-3) |
+| norms x0.1 (16 seeds)                  | 3.3e-5 (0 to 5.7e-3)         | 1.6e-3 (2.1e-4 to 6.2e-3)    | 1.7e-3 (9.0e-4 to 4.4e-3) |
+| norms x10 (16 seeds)                   | 4.9e-3 (1.7e-3 to 8.9e-3)    | 7.5e-3 (3.8e-3 to 1.8e-2)    | 2.3e-3 (1.4e-3 to 5.5e-3) |
+| float arm: largest of any seed and set | 4.2e-7                       | 8.2e-7                       | 4.0e-7                    |
+| GPU against the unperturbed run        | 1.1e-2                       | 7.5e-3                       | 2.5e-3                    |
+
+`gemma3-1b`, kl_max:
+
+| Perturbed                              | first                        | prefill                      | decode                    |
+| -------------------------------------- | ---------------------------- | ---------------------------- | ------------------------- |
+| RoPE                                   | 5.6e-3 (0 to 1.2e-2)         | 1.2e-2 (1.3e-3 to 1.4e-2)    | 4.2e-3 (3.0e-3 to 6.5e-3) |
+| attention                              | 0 (0 to 0)                   | 1.5e-3 (2.8e-4 to 8.4e-3)    | 4.4e-3 (2.6e-3 to 5.6e-3) |
+| norms (16 seeds)                       | 5.4e-3 (2.3e-3 to 2.8e-2)    | 3.7e-2 (1.1e-2 to 7.3e-2)    | 9.4e-3 (5.1e-3 to 1.7e-2) |
+| activations                            | 1.1e-3 (0 to 5.1e-3)         | 5.1e-3 (2.7e-3 to 8.6e-3)    | 5.4e-3 (2.7e-3 to 7.0e-3) |
+| LM head                                | 1.9e-11 (8.9e-12 to 4.9e-11) | 3.4e-10 (3.0e-10 to 3.6e-10) | 0 (0 to 0)                |
+| all five (32 seeds)                    | 6.0e-3 (2.0e-3 to 4.0e-2)    | 2.4e-2 (4.9e-3 to 1.1e-1)    | 7.6e-3 (3.5e-3 to 1.8e-2) |
+| without norms (16 seeds)               | 4.5e-3 (8.9e-12 to 1.8e-2)   | 9.7e-3 (2.5e-3 to 2.1e-2)    | 7.1e-3 (2.6e-3 to 1.2e-2) |
+| without norms, attention (16 seeds)    | 4.6e-3 (8.9e-12 to 1.7e-2)   | 1.0e-2 (2.5e-3 to 2.8e-2)    | 4.1e-3 (2.5e-3 to 1.7e-2) |
+| without norms, attn, RoPE (16 seeds)   | 2.1e-3 (8.9e-12 to 7.4e-3)   | 6.3e-3 (2.7e-3 to 2.2e-2)    | 5.4e-3 (2.7e-3 to 1.3e-2) |
+| norms x0.1 (16 seeds)                  | 6.5e-5 (0 to 9.4e-3)         | 6.9e-3 (8.0e-4 to 2.6e-2)    | 5.6e-3 (2.7e-3 to 1.4e-2) |
+| norms x10 (16 seeds)                   | 9.0e-3 (2.8e-3 to 1.7e-2)    | 2.6e-2 (8.2e-3 to 9.5e-2)    | 8.5e-3 (3.7e-3 to 2.9e-2) |
+| float arm: largest of any seed and set | 7.8e-7                       | 4.1e-6                       | 2.0e-6                    |
+| GPU against the unperturbed run        | 2.2e-2                       | 2.2e-2                       | 8.5e-3                    |
+
+`ernie-0.3b-q4`, kl_mean:
+
+| Perturbed                              | first                        | prefill                      | decode                    |
+| -------------------------------------- | ---------------------------- | ---------------------------- | ------------------------- |
+| RoPE                                   | 3.8e-4 (0 to 9.3e-4)         | 1.0e-3 (6.0e-4 to 1.4e-3)    | 1.6e-3 (1.5e-3 to 1.8e-3) |
+| attention                              | 5.5e-4 (0 to 7.3e-4)         | 1.1e-3 (7.9e-4 to 1.4e-3)    | 1.8e-3 (1.6e-3 to 1.9e-3) |
+| norms (16 seeds)                       | 6.5e-4 (2.7e-4 to 7.7e-4)    | 1.1e-3 (7.0e-4 to 1.5e-3)    | 1.8e-3 (1.5e-3 to 2.4e-3) |
+| activations                            | 0 (0 to 7.9e-4)              | 6.5e-4 (0 to 8.6e-4)         | 1.2e-3 (9.0e-4 to 1.4e-3) |
+| LM head                                | 8.0e-11 (7.7e-11 to 1.0e-10) | 1.7e-10 (1.2e-10 to 2.5e-10) | 0 (0 to 0)                |
+| all five (32 seeds)                    | 7.2e-4 (4.1e-4 to 1.6e-3)    | 1.1e-3 (7.5e-4 to 1.5e-3)    | 1.8e-3 (1.5e-3 to 2.8e-3) |
+| without norms (16 seeds)               | 7.0e-4 (3.4e-5 to 1.1e-3)    | 1.1e-3 (7.4e-4 to 1.4e-3)    | 1.9e-3 (1.4e-3 to 2.3e-3) |
+| without norms, attention (16 seeds)    | 6.9e-5 (8.1e-11 to 1.6e-3)   | 1.0e-3 (7.0e-4 to 1.4e-3)    | 1.6e-3 (1.5e-3 to 2.4e-3) |
+| without norms, attn, RoPE (16 seeds)   | 7.9e-11 (7.6e-11 to 7.9e-4)  | 1.7e-4 (1.2e-10 to 9.1e-4)   | 1.2e-3 (7.8e-4 to 1.4e-3) |
+| norms x0.1 (16 seeds)                  | 2.5e-4 (0 to 6.5e-4)         | 1.3e-4 (0 to 5.2e-4)         | 1.2e-3 (6.6e-5 to 2.0e-3) |
+| norms x10 (16 seeds)                   | 8.6e-4 (6.5e-4 to 2.6e-3)    | 1.3e-3 (9.4e-4 to 1.9e-3)    | 1.8e-3 (1.5e-3 to 2.4e-3) |
+| float arm: largest of any seed and set | 8.9e-7                       | 1.3e-6                       | 8.2e-7                    |
+| GPU against the unperturbed run        | 6.5e-4                       | 1.1e-3                       | 1.9e-3                    |
+
+`ernie-0.3b-q4`, kl_max:
+
+| Perturbed                              | first                        | prefill                     | decode                    |
+| -------------------------------------- | ---------------------------- | --------------------------- | ------------------------- |
+| RoPE                                   | 7.7e-4 (0 to 1.9e-3)         | 2.4e-3 (1.2e-3 to 3.8e-3)   | 7.7e-3 (5.3e-3 to 1.0e-2) |
+| attention                              | 1.1e-3 (0 to 1.5e-3)         | 2.5e-3 (1.6e-3 to 4.4e-3)   | 7.5e-3 (5.8e-3 to 1.4e-2) |
+| norms (16 seeds)                       | 1.3e-3 (5.4e-4 to 1.5e-3)    | 2.3e-3 (1.2e-3 to 3.5e-3)   | 8.5e-3 (5.8e-3 to 1.8e-2) |
+| activations                            | 0 (0 to 1.6e-3)              | 1.5e-3 (0 to 2.5e-3)        | 5.4e-3 (4.0e-3 to 8.7e-3) |
+| LM head                                | 1.3e-10 (1.3e-10 to 1.8e-10) | 7.8e-10 (2.4e-10 to 1.2e-9) | 0 (0 to 0)                |
+| all five (32 seeds)                    | 1.4e-3 (8.3e-4 to 3.2e-3)    | 2.5e-3 (1.1e-3 to 4.3e-3)   | 9.2e-3 (5.1e-3 to 2.6e-2) |
+| without norms (16 seeds)               | 1.4e-3 (6.8e-5 to 2.3e-3)    | 2.3e-3 (1.6e-3 to 3.7e-3)   | 8.9e-3 (5.0e-3 to 1.9e-2) |
+| without norms, attention (16 seeds)    | 1.4e-4 (1.4e-10 to 3.2e-3)   | 2.3e-3 (1.2e-3 to 3.8e-3)   | 8.2e-3 (5.6e-3 to 1.1e-2) |
+| without norms, attn, RoPE (16 seeds)   | 1.3e-10 (1.3e-10 to 1.6e-3)  | 3.5e-4 (2.4e-10 to 2.5e-3)  | 5.7e-3 (4.0e-3 to 8.7e-3) |
+| norms x0.1 (16 seeds)                  | 4.9e-4 (0 to 1.3e-3)         | 2.7e-4 (0 to 1.6e-3)        | 6.2e-3 (5.0e-4 to 1.4e-2) |
+| norms x10 (16 seeds)                   | 1.7e-3 (1.3e-3 to 5.2e-3)    | 2.5e-3 (1.8e-3 to 4.2e-3)   | 8.5e-3 (6.2e-3 to 1.7e-2) |
+| float arm: largest of any seed and set | 1.8e-6                       | 6.1e-6                      | 5.3e-6                    |
+| GPU against the unperturbed run        | 1.3e-3                       | 2.0e-3                      | 1.3e-2                    |
+
+- The LM head's noise reaches no later op, and moves nothing to speak of.
+- gemma3 embeddings are bit-equal to the emulation; ERNIE's differ in the sign
+  of some zeros only. No noise is added to them.
+
+**One row's noise.** All five families were also run with the noise on one row
+of the prefill only, row 0 or row 1 (the prompt's position), sized from the
+tap's figures for that row, 8 seeds each; a run holds every other row of each
+perturbed tensor to its bits. Attention is bit-equal to the emulation on row 0
+in both models, and so is ERNIE's RoPE, so those take no noise there. The KL at
+positions 0 and 1 alone, as median (minimum to maximum), int8 arm:
+
+| Model     | Noise on | position 0                 | position 1                |
+| --------- | -------- | -------------------------- | ------------------------- |
+| gemma3-1b | row 0    | 1.2e-3 (8.3e-4 to 2.4e-3)  | 3.4e-3 (2.4e-3 to 1.6e-2) |
+| gemma3-1b | row 1    | 0                          | 4.3e-3 (1.9e-3 to 1.3e-2) |
+| gemma3-1b | GPU      | 5.9e-4                     | 2.2e-2                    |
+| ERNIE     | row 0    | 1.7e-5 (2.6e-11 to 1.7e-5) | 1.5e-3 (4.9e-4 to 1.5e-3) |
+| ERNIE     | row 1    | 0                          | 1.4e-3 (5.8e-4 to 1.7e-3) |
+| ERNIE     | GPU      | 1.7e-5                     | 1.3e-3                    |
+
+The float arm's figures for the same noise are at most `1.3e-6`. So on gemma3 it
+is position 1 that the GPU is far off at, not position 0, and noise on either
+row 0 or row 1 alone reaches `1e-2` at position 1 (row 0 feeds row 1 through
+attention; noise on row 1 cannot reach position 0).
+
+**Where the emulated run parts from the GPU.** The same test compares the
+emulated prefill, on its own inputs, with the GPU's captures of the same ops.
+gemma3's embedding is bit-equal, and the first norm differs by a relative RMS of
+`3.2e-7`. At the first int8 Linear that flips 7 of 12672 activation codes and no
+scale, and the output differs by `3.7e-4`. Per layer, over the int8 Linears
+(codes and scales that differ) and the worst unit's relative RMS difference. Q,
+K and V read one input, so its codes and scales count three times; "RoPE out"
+covers the query's RoPE only, since the key's is fused into the cache write:
+
+| Model, layer | codes differ  | scales differ | Linear in | attention out | RoPE out | norm out |
+| ------------ | ------------- | ------------- | --------- | ------------- | -------- | -------- |
+| gemma3, 0    | 11233/137984  | 2593/4312     | 5.18e-03  | 1.27e-03      | 5.33e-04 | 4.61e-03 |
+| gemma3, 1    | 48030/137984  | 4064/4312     | 1.81e-02  | 1.31e-02      | 8.59e-03 | 1.40e-02 |
+| gemma3, 2    | 61424/137984  | 4170/4312     | 2.47e-02  | 1.70e-02      | 1.32e-02 | 2.10e-02 |
+| gemma3, 4    | 82506/137984  | 4223/4312     | 3.63e-02  | 2.72e-02      | 1.74e-02 | 2.98e-02 |
+| gemma3, 8    | 98914/137984  | 4270/4312     | 7.46e-02  | 5.27e-02      | 3.81e-02 | 8.63e-02 |
+| gemma3, 13   | 108425/137984 | 4269/4312     | 8.18e-02  | 8.18e-02      | 6.64e-02 | 9.45e-02 |
+| gemma3, 20   | 106922/137984 | 4256/4312     | 6.09e-02  | 6.09e-02      | 4.80e-02 | 7.03e-02 |
+| gemma3, 25   | 98638/137984  | 4260/4312     | 6.79e-02  | 6.79e-02      | 4.71e-02 | 7.37e-02 |
+| ERNIE, 0     | 5827/101376   | 945/3168      | 3.17e-03  | 3.91e-04      | 1.57e-04 | 1.45e-03 |
+| ERNIE, 1     | 35354/101376  | 2370/3168     | 9.76e-03  | 7.89e-03      | 4.68e-03 | 9.76e-03 |
+| ERNIE, 2     | 42495/101376  | 2588/3168     | 2.16e-02  | 1.79e-02      | 7.33e-03 | 1.35e-02 |
+| ERNIE, 4     | 50111/101376  | 2769/3168     | 2.31e-02  | 2.31e-02      | 9.78e-03 | 1.88e-02 |
+| ERNIE, 8     | 53132/101376  | 2764/3168     | 3.58e-02  | 3.58e-02      | 1.68e-02 | 2.26e-02 |
+| ERNIE, 13    | 52198/101376  | 2859/3168     | 3.10e-02  | 3.10e-02      | 1.58e-02 | 2.20e-02 |
+| ERNIE, 17    | 51629/101376  | 2892/3168     | 3.90e-02  | 3.90e-02      | 1.24e-02 | 1.54e-02 |
+
+The difference is there from layer 0 and grows at the Linears and through the
+layers, then holds level.
+
+**What this shows.** With int8 Linears, noise of the size the tap measured moves
+the emulated run by a KL of the same order as the GPU's distance, in all five
+families together and in several alone (not in every one: attention alone stays
+at 0 on gemma3's first rows, and activations alone stay at 0 in the median on
+ERNIE's first rows). Removing one family at a time confirms no single family
+carries the whole distance: on gemma3, even with norms, attention and RoPE
+exact, activations alone still give a median `1.6e-3` on first and `2.1e-3` on
+prefill; on ERNIE, removing norms, attention and RoPE drops first to `7.9e-11`
+and prefill to `1.7e-4`, while decode stays at `1.2e-3`. Scaling norms by 0.1
+drops gemma3's first median to `3.3e-5` (still `5.7e-3` max when a code flips),
+while scaling by 10 saturates near the 1x level. With float Linears the same
+noise gives, in the median over the seeds of each whole-run set, a KL about
+three orders of magnitude smaller or more; the KL goes about as the square of
+the logit change, so the logits move by less than that ratio. So the int8
+quantizer amplifies these differences, far enough to produce the GPU's distance.
+
+gemma3's first rows are the cell that fails, and there the GPU is farther than
+the typical perturbed run: its kl_mean `1.1e-2` is reached by 3 of the 32 seeds
+of all five families (median `3.6e-3`, largest `2.1e-2`). Its kl_max `2.2e-2` is
+reached by 3 (median `6.0e-3`, largest `4.0e-2`). These are one observation, not
+two: the first rows are two, position 1 carries almost all of the distance, so
+kl_mean is about half of kl_max. Its prefill and decode figures, and ERNIE's,
+lie inside the seeds' range (19 of 32 seeds reach ERNIE's first kl_max and
+kl_mean).
+
+**What it does not show.** That the GPU's distance does arise this way: the
+noise is random and independent from element to element, the GPU's differences
+are not. Nor was any one op shown to start it: the per-layer comparison is of a
+whole run, so it cannot separate the norm's first difference from what RoPE,
+attention and the activations add later. The float arm is not what the GPU runs.
+Only prompt 0, the `gpu` configuration, two models and one card were measured,
+and on one row only rows 0 and 1.
 
 ## The kernel inventory
 

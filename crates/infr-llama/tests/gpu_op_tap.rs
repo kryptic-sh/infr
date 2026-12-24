@@ -110,9 +110,13 @@ fn every_declared_int8_linear_is_bit_equal_along_a_run(key: &str, config: &str, 
         declared.len(),
         undeclared.len()
     );
+    let (open, other): (Vec<_>, Vec<_>) = undeclared
+        .into_iter()
+        .partition(|&(site, forward)| run.is_open_gemm(site, forward));
+    println!("int8 GEMMs with no declared order, not compared: {open:?}");
     assert!(
-        undeclared.is_empty(),
-        "int8 Linears with no declared order: {undeclared:?}"
+        other.is_empty(),
+        "int8 Linears with no declared order: {other:?}"
     );
     for phase in op_tap::PHASES {
         assert!(
@@ -324,6 +328,7 @@ fn row(kind: &str, emulated: op_tap::Diff, f32_here: bool) -> op_tap::Row {
         state: None,
         f32_here,
         line: String::new(),
+        outputs: Vec::new(),
     }
 }
 

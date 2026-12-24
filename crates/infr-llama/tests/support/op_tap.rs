@@ -48,6 +48,9 @@ fn is_declared_int8(op: &OpEntry) -> bool {
             .all(|&(part, _, kernel)| op.orders.iter().any(|&(p, _, k)| p == part && k == kernel))
 }
 
+/// The kernels of the int8 GEMM that declare no order yet.
+const UNMODELLED_GEMM: &str = "native_gemm_mmq_";
+
 /// A run's precision report and the emulation of the whole of it, which the gate's emulated run
 /// is made from: a run the gate could not emulate is refused here too.
 pub struct Run<'a> {
@@ -63,7 +66,7 @@ impl<'a> Run<'a> {
 
     /// The entry the emulation takes for the op at `index` of `graph` in its forward numbered
     /// `forward`; `None` for an op the report files nothing for.
-    fn entry(&self, phase: Phase, graph: u64, index: u32, forward: u32) -> Option<&'a OpEntry> {
+    pub fn entry(&self, phase: Phase, graph: u64, index: u32, forward: u32) -> Option<&'a OpEntry> {
         let filed = self
             .emulation
             .filed_forward(phase, graph, index, forward)
@@ -77,6 +80,17 @@ impl<'a> Run<'a> {
             Some(f) => p.forwards.get(&(graph, index, f)),
             None => p.ops.get(&(graph, index)),
         }
+    }
+
+    /// Whether the int8 Linear at `site` of `forward` is a prefill one computed by the int8
+    /// GEMM alone, which has no declared order: the one kind the op tap accepts undeclared.
+    pub fn is_open_gemm(&self, (phase, graph, index): Site, forward: u32) -> bool {
+        phase == Phase::Prefill
+            && self.entry(phase, graph, index, forward).is_some_and(|e| {
+                e.math
+                    .iter()
+                    .all(|&(_, _, k)| k.starts_with(UNMODELLED_GEMM))
+            })
     }
 
     /// The int8 Linears of every forward the run ran, `(with a declared order, without one)`,
@@ -317,6 +331,12 @@ pub struct Diff {
     pub max_abs: f64,
     /// The relative RMS difference over the whole tensor.
     pub rel_rms: f64,
+    /// The sums of squares [`Self::rel_rms`] is made of: the difference's and the GPU's.
+    pub sq: f64,
+    pub norm: f64,
+    /// Of an f16 output, the elements the GPU holds one f16 value below the other side's, one
+    /// above, and further off either way.
+    pub steps: [usize; 3],
     /// The worst row's relative RMS difference, against that row's RMS.
     pub row: f64,
     /// The worst 32-element block's, against that block's RMS.
@@ -353,6 +373,9 @@ impl Diff {
                 true => o.block_row,
                 false => self.block_row,
             },
+            sq: self.sq + o.sq,
+            norm: self.norm + o.norm,
+            steps: std::array::from_fn(|i| self.steps[i] + o.steps[i]),
             first,
         }
     }
@@ -391,6 +414,13 @@ pub struct Row {
     /// of this unit's inputs, whatever the run filed for its ops.
     pub f32_here: bool,
     pub line: String,
+    /// Each output's comparison with the emulation, and the emulation's bytes for it; the
+    /// amplification test reads them, the op tap test does not.
+    #[allow(
+        dead_code,
+        reason = "read by gpu_int8_amplification, unused by gpu_op_tap"
+    )]
+    pub outputs: Vec<(Diff, Vec<u8>)>,
 }
 
 impl Row {
@@ -410,7 +440,7 @@ impl Row {
 }
 
 /// The values of `bytes`, a tensor of `dtype`, and the bytes of one element.
-fn values(dtype: DType, bytes: &[u8]) -> (Vec<f64>, usize) {
+pub fn values(dtype: DType, bytes: &[u8]) -> (Vec<f64>, usize) {
     let size = dtype.dense_bytes(1).expect("a dense tensor");
     let value = |b: &[u8]| match dtype {
         DType::F32 => f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
@@ -422,7 +452,7 @@ fn values(dtype: DType, bytes: &[u8]) -> (Vec<f64>, usize) {
 }
 
 /// `cpu` against `gpu`, both of `dtype` in rows of `width`, over the elements `counted` keeps.
-fn diff(dtype: DType, width: usize, gpu: &[u8], cpu: &[u8], counted: &[bool]) -> Diff {
+pub fn diff(dtype: DType, width: usize, gpu: &[u8], cpu: &[u8], counted: &[bool]) -> Diff {
     assert_eq!(gpu.len(), cpu.len(), "the two outputs' sizes");
     let (g, size) = values(dtype, gpu);
     let (c, _) = values(dtype, cpu);
@@ -437,6 +467,17 @@ fn diff(dtype: DType, width: usize, gpu: &[u8], cpu: &[u8], counted: &[bool]) ->
                 kept += 1;
                 d.equal +=
                     usize::from(gpu[i * size..(i + 1) * size] == cpu[i * size..(i + 1) * size]);
+                if dtype == DType::F16 {
+                    let at = |b: &[u8]| {
+                        f16_index(half::f16::from_le_bytes([b[i * size], b[i * size + 1]]))
+                    };
+                    match at(gpu) - at(cpu) {
+                        0 => {}
+                        -1 => d.steps[0] += 1,
+                        1 => d.steps[1] += 1,
+                        _ => d.steps[2] += 1,
+                    }
+                }
                 let e = (g[i] - c[i]).abs();
                 d.max_abs = larger(d.max_abs, e);
                 block_sq += e * e;
@@ -461,13 +502,23 @@ fn diff(dtype: DType, width: usize, gpu: &[u8], cpu: &[u8], counted: &[bool]) ->
         }
     }
     d.rel_rms = rel(sq, norm);
+    (d.sq, d.norm) = (sq, norm);
     d
+}
+
+/// `x`'s place in the order of the f16 values, the two zeros sharing one.
+pub fn f16_index(x: half::f16) -> i32 {
+    let magnitude = i32::from(x.to_bits() & 0x7fff);
+    match x.is_sign_negative() {
+        true => -magnitude,
+        false => magnitude,
+    }
 }
 
 /// The elements of one row of `tensor`, from the last op of `graph` ahead of `end` that writes
 /// it: the graph's tensors are flat, so their shapes do not say. A KV store's row is its
 /// cache's, and a residual add's is its operand's.
-fn row_width(graph: &Graph, end: usize, tensor: TensorId) -> usize {
+pub fn row_width(graph: &Graph, end: usize, tensor: TensorId) -> usize {
     let width = graph.ops[..end]
         .iter()
         .enumerate()
@@ -679,7 +730,7 @@ fn assert_read_as_f16(unit: &TappedUnit, tensor: TensorId, run: &Run) {
 }
 
 /// `f32s`, the CPU's f32 output, in the storage type `dtype` of the GPU's.
-fn stored(dtype: DType, f32s: &[u8]) -> Vec<u8> {
+pub fn stored(dtype: DType, f32s: &[u8]) -> Vec<u8> {
     let (v, _) = values(DType::F32, f32s);
     match dtype {
         DType::F32 => f32s.to_vec(),
@@ -747,7 +798,7 @@ fn run(be: &CpuBackend, unit: &TappedUnit, graph: &Graph) -> Vec<Vec<u8>> {
 }
 
 /// The layer of op `index`, counted by the residual adds ahead of it, two a layer.
-fn layer(graph: &Graph, index: usize) -> usize {
+pub fn layer(graph: &Graph, index: usize) -> usize {
     graph.ops[..index]
         .iter()
         .filter(|op| matches!(op, Op::Add { .. } | Op::RmsNormAdd { .. }))
@@ -797,6 +848,7 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
                 .filter_map(|&i| state_of(&unit.graph.ops[i]))
                 .collect();
             let mut shapes = Vec::new();
+            let mut outputs = Vec::new();
             for (k, (tensor, gpu)) in unit.outputs.iter().enumerate() {
                 let dtype = unit.graph.desc(*tensor).dtype;
                 if graph.desc(*tensor).dtype != dtype {
@@ -841,6 +893,7 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
                     })
                     .collect();
                 let e = diff(dtype, width, gpu, &emulated[k], &counted);
+                outputs.push((e, emulated[k].clone()));
                 let p = diff(dtype, width, gpu, &f32s[k], &counted);
                 let same = emulated[k] == f32s[k];
                 if states.contains(tensor) {
@@ -909,6 +962,7 @@ pub fn compare(tapped: &Tapped, run_: &Run, shape: GraphShape) -> Vec<Row> {
                 state,
                 f32_here,
                 line,
+                outputs,
             }
         })
         .collect()

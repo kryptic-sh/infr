@@ -284,20 +284,22 @@ The cells, re-measured at the default layout, are in
 `docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
 order moved": ERNIE's decode is closer on the XTX; on Raphael it passes only
 because the offset grew, so it is not fixed; gemma3's first row is farther on
-all three cards and still fails, unexplained, though the op tap shows the
-emulated int8 Linears equal the GPU's along its run on the XTX and the RX 9060
-XT; and gemma3 prompt 1 decode kl_mean on the XTX is newly over its bound
-(5.1350e-3 over 4.9787e-3).
+all three cards and still fails, though the op tap shows the emulated int8
+Linears equal the GPU's along its run on the XTX and the RX 9060 XT (the int8
+quantizer amplifies the other ops' differences enough to make a distance of that
+size, `docs/testing/gpu-tolerance.md`, "Int8 amplification of small
+differences"; that it does so on the GPU is not shown); and gemma3 prompt 1
+decode kl_mean on the XTX is newly over its bound (5.1350e-3 over 4.9787e-3).
 
 Verification still owed: the tap shows the int8 Linears bit-equal along the four
 cells' runs (shown for gemma3 and ERNIE prompt 0, `gpu` and `gpu-ub32`, on the
-XTX and the RX 9060 XT, and for Ternary-Bonsai-2 prompt 0, `gpu`, on the RX 9060
-XT; owed on the Raphael iGPU); a measurement of which of the other ops'
-differences int8 quantization enlarges in the ops after them, and by how much;
-the cells' figures under the other two layouts recorded (they are not expected
-to pass yet: the diagnosis says the Linears alone do not close the gap, a
-conclusion owed a re-check, "Why"); the CPU proving ground
-(`tests/cpu_emulation.rs`) unchanged, since its tables carry no descriptor.
+XTX and the RX 9060 XT, for Ternary-Bonsai-2 prompt 0, `gpu`, on the RX 9060 XT,
+and for every declared Linear of the four cells on the Raphael iGPU, where the
+prefill LM head is an int8 GEMM with no declared order, S3's); the cells'
+figures under the other two layouts recorded (they are not expected to pass yet:
+the diagnosis says the Linears alone do not close the gap, a conclusion owed a
+re-check, "Why"); the CPU proving ground (`tests/cpu_emulation.rs`) unchanged,
+since its tables carry no descriptor.
 
 **S2a.** For each built-in the inventory's kernels call (`inversesqrt`, `exp`,
 `tanh` through `safe_tanh`, and `/` at the divisors the norms and `silu_mul`

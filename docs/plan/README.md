@@ -69,7 +69,7 @@ fixed CPU reference to judge tuned values against.
 | 32    | A shader language that catches memory bugs                                                              | plan closed 2026-12-24, not built: the safety net and the deferred language question are in the backlog                      |
 | 35    | One dispatch seam for GPU benchmarks and production                                                     | done 2026-12-09: `docs/perf/benchmarking.md`; the Metal driver is in the backlog                                             |
 | 36    | heapr, a GPU memory allocator crate                                                                     | done, plan closed 2026-12-24: `docs/internals/vulkan-memory.md`; checks left are in the backlog                              |
-| 48    | [Shader guidelines rollout across all models and formats](48-shader-guidelines-rollout.md)              | approved 2026-12-25; S1 next                                                                                                 |
+| 48    | [Shader guidelines rollout across all models and formats](48-shader-guidelines-rollout.md)              | in progress: S1, S2 pinning, S3, S4 (silu/attn), S5, S6 (rope), S7b done; next: S7c, S6b, S2 wave64                          |
 
 ## Caps, refusals and open decisions
 

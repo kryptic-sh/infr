@@ -980,3 +980,31 @@ spreading 8–16 workgroups across WGPs in parallel (1.6 µs on Qwen3-8B vs 4.9 
 added inside `rmsnorm_wide_q8`). `rmsnorm.fuse_q8` (default `true`) and
 `rmsnorm.fuse_q8_max_dim` (default `1024`) keep the win on `dim <= 1024` with
 zero regression on wider models.
+
+## Producer-Q8 fusion and 64-lane RoPE on RX 7900 XTX (2026-12-25)
+
+Measured at `5be63609` on RX 7900 XTX (`Vulkan0`, RADV Mesa `26.3.3`), release
+build, default llama-bench workload (`-r 5`):
+
+- **Qwen3-0.6B `Q4_K_M`, `tg128@d0`:** **757.4 t/s** (756.2–758.3, spread
+  0.3%) after fusing `quant_q8` into `rmsnorm_wide_q8` (`39b73ec9`),
+  `silu_mul_fused_q8` (`4d9416aa`), and `attn_combine_live_q8` (`c227d836`), up
+  from the 666.1 t/s baseline and ahead of `llama.cpp`'s 746 t/s.
+- **ERNIE-4.5-0.3B-PT `F16`, `tg128@d0`:** **811.4 t/s** (809.8–812.9, spread
+  0.4%) after the 64-lane `rope.comp` workgroup-per-head rewrite (`91d6edcf`),
+  up from 681.4 t/s after the multi-row F16 GEMV and 365.4 t/s baseline, ahead
+  of `llama.cpp`'s 719.4 t/s.
+
+### Declined: dynamic single-split `attn_combine_live` skip in decode replay
+
+Prefill skips `attn_flash_combine` when `n_splits == 1` (`111d976c`). Extending
+that skip to decode replay via `dispatch_indirect(0)` was declined:
+
+- Static decode already routes `n_chunks == 1` to `attn_kv` with no combine
+  pass.
+- Under replay, `lv == 1` only holds at very shallow depth (`kv <= 16..64`),
+  and an indirect-zero dispatch still pays barrier and indirect-launch
+  overhead.
+- Writing final output directly from `attn_decode` risks pushing it past its
+  96-VGPR 16-wave occupancy ceiling and conflicts with `attn_combine_live_q8`
+  fusing the following `quant_q8`.

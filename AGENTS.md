@@ -901,6 +901,12 @@ rules.
   variant does too, with its own `exp_` names and its own `.glsl` include for
   what only it uses. A split body moves the shared code into a `<topic>.glsl`
   include.
+- **Moves and splits (code, docs, and data):** the "Splitting is a move" rule
+  above applies to every move or split of code, docs, and generated snapshot or
+  data files. Use `git mv` to move or rename files and directories, and use the
+  project's own generator (for example `INFR_TEST_TOKENS_UPDATE=1`) or a
+  deterministic script to move or split lines of code, docs, or data — never
+  retype code or values by hand.
 - **Splitting existing code is a move.** A move can still change behaviour, so a
   review checks these by name:
   - **Profiler sites.** `infr_prof::instrument` names a site by

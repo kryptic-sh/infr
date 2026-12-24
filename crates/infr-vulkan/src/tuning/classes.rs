@@ -42,7 +42,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("attn_flash_sg", C4),
     ("attn_flash_warp", C4),
     ("attn_ktile", C1),
-    ("attn_kv", C5b),
+    ("attn_kv", C2),
     ("attn_live", C3),
     ("attn_nc_fa", C5b),
     ("attn_partial", C3),

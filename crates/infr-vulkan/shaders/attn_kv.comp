@@ -3,6 +3,7 @@
 // q/k/v f16, o f32. hd <= ATTN_KV_MAX_HD (thread t owns output dims t, t+64, … that fall < hd).
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#include "wave64.glsl"
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
@@ -41,10 +42,14 @@ ATTN_KV_Q8_ELEM(attn_dq8k, ATTN_KQ8_WORD)
 #define KREAD(i) attn_dq8k(i)
 #else
 #ifdef KV_BDA
-#define KREAD(i) kv_half(k_addr, i)
+#define KREAD4(wbase) KV4(k_addr, (wbase))
+#define KREAD2(w) kv_word(k_addr, (w))
+#define KREAD(i) kv_half(k_addr, (i))
 #else
-layout(binding = 1) readonly buffer KB { float16_t k[]; };
-#define KREAD(i) float(k[i])
+layout(binding = 1) readonly buffer KB { uint ku[]; };
+#define KREAD4(wbase) uvec4(ku[(wbase)], ku[(wbase) + 1u], ku[(wbase) + 2u], ku[(wbase) + 3u])
+#define KREAD2(w) ku[(w)]
+#define KREAD(i) (unpackHalf2x16(ku[(i) >> 1u])[(i) & 1u])
 #endif
 #endif
 #ifdef VQ8
@@ -141,7 +146,8 @@ const uint TILE = 1024u;
 #define ATTN_KV_ACC (ATTN_KV_MAX_HD / 64)
 shared float q_sh[ATTN_KV_MAX_HD];
 shared float sc[1024];
-shared float red[64];
+shared float red_max[2];
+shared float red_sum[2];
 
 void main() {
     uint t = gl_LocalInvocationID.x;
@@ -201,20 +207,44 @@ void main() {
                 uint jr = RROW(j);
                 uint kbase = (jr * pc.nkv + kvh) * hd;
                 float dotv = 0.0;
+#ifdef KQ8
                 for (uint d = 0u; d < hd; d++) { dotv += q_sh[d] * KREAD(kbase + d); }
+#else
+                if ((kbase & 7u) == 0u && (hd & 7u) == 0u) {
+                    for (uint d = 0u; d < hd; d += 8u) {
+                        uvec4 w = KREAD4((kbase + d) >> 1u);
+                        vec2 h0 = unpackHalf2x16(w.x);
+                        vec2 h1 = unpackHalf2x16(w.y);
+                        vec2 h2 = unpackHalf2x16(w.z);
+                        vec2 h3 = unpackHalf2x16(w.w);
+                        dotv += q_sh[d + 0u] * h0.x;
+                        dotv += q_sh[d + 1u] * h0.y;
+                        dotv += q_sh[d + 2u] * h1.x;
+                        dotv += q_sh[d + 3u] * h1.y;
+                        dotv += q_sh[d + 4u] * h2.x;
+                        dotv += q_sh[d + 5u] * h2.y;
+                        dotv += q_sh[d + 6u] * h3.x;
+                        dotv += q_sh[d + 7u] * h3.y;
+                    }
+                } else if ((kbase & 1u) == 0u && (hd & 1u) == 0u) {
+                    for (uint d = 0u; d < hd; d += 2u) {
+                        vec2 h0 = unpackHalf2x16(KREAD2((kbase + d) >> 1u));
+                        dotv += q_sh[d + 0u] * h0.x;
+                        dotv += q_sh[d + 1u] * h0.y;
+                    }
+                } else {
+                    for (uint d = 0u; d < hd; d++) { dotv += q_sh[d] * KREAD(kbase + d); }
+                }
+#endif
                 s = ADD_BIAS(dotv * scale, ti, j);
             }
             sc[j - ts] = s;
             lmax = max(lmax, s);
         }
-        red[t] = lmax;
+        float sg_max = subgroupMax(lmax);
+        if (gl_SubgroupInvocationID == 0u) { red_max[gl_SubgroupID] = sg_max; }
         barrier();
-        for (uint stride = 32u; stride > 0u; stride /= 2u) {
-            if (t < stride) { red[t] = max(red[t], red[t + stride]); }
-            barrier();
-        }
-        float mnew = max(m, red[0]);
-        barrier();
+        float mnew = max(m, max(red_max[0], red_max[1]));
 
         float lsum = 0.0;
         for (uint j = ts + t; j < te; j += 64u) {
@@ -222,13 +252,10 @@ void main() {
             sc[j - ts] = p;
             lsum += p;
         }
-        red[t] = lsum;
+        float sg_sum = subgroupAdd(lsum);
+        if (gl_SubgroupInvocationID == 0u) { red_sum[gl_SubgroupID] = sg_sum; }
         barrier();
-        for (uint stride = 32u; stride > 0u; stride /= 2u) {
-            if (t < stride) { red[t] += red[t + stride]; }
-            barrier();
-        }
-        float tsum = red[0];
+        float tsum = red_sum[0] + red_sum[1];
 
         float corr = exp(m - mnew);
         l = l * corr + tsum;
@@ -270,14 +297,10 @@ void main() {
             sc[j - ts] = s;
             lmax = max(lmax, s);
         }
-        red[t] = lmax;
+        float sg_max = subgroupMax(lmax);
+        if (gl_SubgroupInvocationID == 0u) { red_max[gl_SubgroupID] = sg_max; }
         barrier();
-        for (uint stride = 32u; stride > 0u; stride /= 2u) {
-            if (t < stride) { red[t] = max(red[t], red[t + stride]); }
-            barrier();
-        }
-        float mnew = max(m, red[0]);
-        barrier();
+        float mnew = max(m, max(red_max[0], red_max[1]));
 
         float lsum = 0.0;
         for (uint j = ts + t; j < te; j += 64u) {
@@ -285,13 +308,10 @@ void main() {
             sc[j - ts] = p;
             lsum += p;
         }
-        red[t] = lsum;
+        float sg_sum = subgroupAdd(lsum);
+        if (gl_SubgroupInvocationID == 0u) { red_sum[gl_SubgroupID] = sg_sum; }
         barrier();
-        for (uint stride = 32u; stride > 0u; stride /= 2u) {
-            if (t < stride) { red[t] += red[t + stride]; }
-            barrier();
-        }
-        float tsum = red[0];
+        float tsum = red_sum[0] + red_sum[1];
 
         float corr = exp(m - mnew);
         l = l * corr + tsum;

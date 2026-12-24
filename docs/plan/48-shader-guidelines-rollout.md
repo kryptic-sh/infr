@@ -2,10 +2,11 @@
 
 **Status:** in progress (2026-12-25): S1 (`088a1540`), S2 subgroup pinning
 (`30fb72b0`), S3 (`bc5e27a2`), S4 `silu_mul`/`attn_combine` (`4d9416aa`,
-`c227d836`), S5 (`111d976c`), S6 Part 1 `rope` (`91d6edcf`), S7 Part B `q2_0` /
-`q6_k` MMQ wide loads (`43f925ee`), and S7 Part C `q4_0` / `q4_1` / `q5_1` /
-`q5_k` MMQ wide loads done; next: S7 remaining (`wb_k4` builds, `NVFP4`
-`dqblk`), S6 Part 2 (`attn_kv`), S2 `wave64.glsl` sweep.
+`c227d836`), S5 (`111d976c`), S6 Part 1 `rope` (`91d6edcf`), S6 Part 2
+`attn_kv`, S7 Part B `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), and S7 Part C
+`q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads done; next: S7 remaining
+(`wb_k4` builds, `NVFP4` `dqblk`), S6 remaining (`store_f16`,
+`native_gemv_f16_anyk`), S2 `wave64.glsl` sweep.
 
 ## Goal
 
@@ -41,7 +42,7 @@ existing tolerance rows on every model it touches) and records shallow plus
 | Staged flash prefill        | `attn_flash_partial` / `attn_flash_warp` 32-row tile > 32 KB LDS (done in `bc5e27a2`)        | S3 (done) |
 | Flash & decode combine      | Skip `attn_flash_combine` when `n_splits == 1` (done in `111d976c`; decode replay declined)  | S5 (done) |
 | Subgroup width portability  | `attn_flash_sg`, `attn_ktile`, `attn_nc_fa` unguarded for wave64 / clustered ops             | S2        |
-| F16 decode RoPE + KV        | Narrow `float16_t[]` path in `attn_kv.comp`, `store_f16.comp` (`rope.comp` done: `91d6edcf`) | S6        |
+| F16 decode RoPE + KV        | Narrow `float16_t[]` path in `store_f16.comp` (`rope.comp`, `attn_kv.comp` done)             | S6        |
 | Quantized KV, MLA, DeltaNet | Missing `-DUSE_PARAMS` / BDA replay (`quant_kv`, `store_kv_dense`), `mla.comp`, 0-LDS decode | S10       |
 
 ### Elementwise, MoE and producer-quant fusion
@@ -107,14 +108,16 @@ evaluate skipping `attn_combine_live` for single-split shallow `attn_decode`.
   decode replay `dispatch_indirect(0)` skip was declined (recorded in
   `docs/perf/vulkan-decode.md`). Closed `single-split-attn-combine-skip`.
 
-### S6 — Coalesced F16 decode RoPE + KV path and `float16_t[]` elimination (Part 1 `rope` done: `91d6edcf`)
+### S6 — Coalesced F16 decode RoPE + KV path and `float16_t[]` elimination (Part 1 `rope` + Part 2 `attn_kv` done)
 
 Replace narrow `float16_t[]` storage loads with coalesced 32-bit/128-bit loads
 and unpacked register math across `rope.comp`, `attn_kv.comp`, `store_f16.comp`
 and `native_gemv_f16_anyk*.comp`.
 
-- **Part 1 done (`91d6edcf`):** 64-lane `rope.comp` landed; Part 2
-  (`attn_kv.comp`, `store_f16.comp`, `native_gemv_f16_anyk*.comp`) remains.
+- **Part 1 done (`91d6edcf`):** 64-lane `rope.comp` landed.
+- **Part 2 done:** `attn_kv.comp` vectorized f16 K loads (`KV4` / `uint` +
+  `unpackHalf2x16`) and `wave64.glsl` `subgroupMax`/`subgroupAdd` reductions
+  landed; `store_f16.comp` and `native_gemv_f16_anyk*.comp` remain.
 - **Advances:** [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
 
 ### S7 — Packed metadata, `rw4`/SWAR loads, and `NVFP4` run-decode (Parts B & C done)

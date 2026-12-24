@@ -435,11 +435,13 @@ attn_kv_bias
 attn_kv_dyn
 attn_kv_sinks
 attn_kv_sinks_bias
+  6 call unpackHalf2x16
   1 const TILE=1024u
-  3 type float16_t
+  2 type float16_t
 
 attn_kv_bda
 attn_kv_dyn_bda
+  5 call unpackHalf2x16
   1 const TILE=1024u
   1 ctor float16_t
   3 type float16_t
@@ -448,8 +450,9 @@ attn_kv_comp
 attn_kv_comp_bias
 attn_kv_comp_sinks
 attn_kv_comp_sinks_bias
+  6 call unpackHalf2x16
   1 const TILE=1024u
-  4 type float16_t
+  3 type float16_t
 
 attn_kv_dyn_q8
 attn_kv_q8
@@ -465,14 +468,23 @@ attn_kv_q8_bda
   3 type float16_t
 
 attn_kv_kq8
-attn_kv_vq8
   1 call unpackHalf2x16
   1 const TILE=1024u
   2 type float16_t
 
 attn_kv_kq8_bda
-attn_kv_vq8_bda
   1 call unpackHalf2x16
+  1 const TILE=1024u
+  1 ctor float16_t
+  3 type float16_t
+
+attn_kv_vq8
+  7 call unpackHalf2x16
+  1 const TILE=1024u
+  1 type float16_t
+
+attn_kv_vq8_bda
+  6 call unpackHalf2x16
   1 const TILE=1024u
   1 ctor float16_t
   3 type float16_t

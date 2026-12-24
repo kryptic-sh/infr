@@ -597,7 +597,7 @@ impl VulkanBackend {
             let name = ids[pos].name.clone();
             // SAFETY: `pd` is one of `instance`'s.
             let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
-            let vram_bytes: u64 = (0..mp.memory_heap_count as usize)
+            let vram_bytes: u64 = (0..reported_heaps(&mp).len())
                 .filter(|&h| {
                     mp.memory_heaps[h]
                         .flags
@@ -609,7 +609,7 @@ impl VulkanBackend {
             // unified-memory part, which is every integrated one.
             let integrated = p.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU;
             let budgeted = if integrated {
-                (0..mp.memory_heap_count as usize)
+                (0..reported_heaps(&mp).len())
                     .map(|h| mp.memory_heaps[h].size)
                     .sum()
             } else {

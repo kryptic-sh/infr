@@ -15,7 +15,7 @@ pub fn heap_readings_of(buf: &dyn Buffer) -> Option<Vec<(u64, bool, u64, u64)>> 
 /// Each heap's `(size, device-local, heapBudget, heapUsage)`, `0` and `0` without the extension.
 pub fn heap_readings_from(s: &VulkanShared) -> Vec<(u64, bool, u64, u64)> {
     let (mp, reading) = memory_reading(s);
-    (0..mp.memory_heap_count as usize)
+    (0..reported_heaps(&mp).len())
         .map(|i| {
             let (budget, usage) = reading.get(i).copied().unwrap_or((0, 0));
             let heap = mp.memory_heaps[i];
@@ -56,7 +56,7 @@ pub fn memory_reading(s: &VulkanShared) -> (vk::PhysicalDeviceMemoryProperties, 
     };
     let mp = props2.memory_properties;
     let reading = if s.has_mem_budget {
-        let heaps = mp.memory_heap_count as usize;
+        let heaps = reported_heaps(&mp).len();
         budget.heap_budget[..heaps]
             .iter()
             .copied()
@@ -101,7 +101,7 @@ pub fn heap_free(budget: u64, usage: u64, size: u64, ceiling: Option<u64>) -> u6
 pub fn device_local_room(s: &VulkanShared) -> u64 {
     let (mp, reading) = memory_reading(s);
     let (mut size, mut avail) = (0u64, 0u64);
-    let heaps = &mp.memory_heaps[..mp.memory_heap_count as usize];
+    let heaps = reported_heaps(&mp);
     for (i, heap) in heaps.iter().enumerate() {
         if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
             size += heap.size;
@@ -253,7 +253,7 @@ pub(super) fn vram_info_with_limit(
     // VK_EXT_memory_budget figure is used on BOTH — it is what accounts for other processes, and
     // on a shared-memory part that matters more, not less: a second infr holding 21 GiB of the
     // same DDR is exactly the thing a UMA guard must see.
-    let heaps: Vec<HeapSnapshot> = mp.memory_heaps[..mp.memory_heap_count as usize]
+    let heaps: Vec<HeapSnapshot> = reported_heaps(&mp)
         .iter()
         .enumerate()
         .map(|(i, heap)| HeapSnapshot {
@@ -293,7 +293,7 @@ impl CountedHeaps {
     pub(crate) fn read(s: &VulkanShared) -> Self {
         let (mp, reading) = memory_reading(s);
         let uma = s.caps.unified_memory;
-        let counted: Vec<bool> = mp.memory_heaps[..mp.memory_heap_count as usize]
+        let counted: Vec<bool> = reported_heaps(&mp)
             .iter()
             .map(|h| heap_counted(uma, h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)))
             .collect();
@@ -317,7 +317,7 @@ impl CountedHeaps {
 
     /// Per memory type, by index, whether its heap is counted.
     pub(crate) fn counted_types(&self) -> Vec<bool> {
-        self.mp.memory_types[..self.mp.memory_type_count as usize]
+        reported_types(&self.mp)
             .iter()
             .map(|t| self.counted[t.heap_index as usize])
             .collect()

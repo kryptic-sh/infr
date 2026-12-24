@@ -241,8 +241,7 @@ pub fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
         mib(act_held),
     );
     if let Some(breakdown) = s.pool.breakdown() {
-        let types: Vec<(vk::MemoryPropertyFlags, usize)> = heaps.mp.memory_types
-            [..heaps.mp.memory_type_count as usize]
+        let types: Vec<(vk::MemoryPropertyFlags, usize)> = reported_types(&heaps.mp)
             .iter()
             .map(|t| (t.property_flags, t.heap_index as usize))
             .collect();

@@ -43,7 +43,7 @@ pub fn system_ring_type(mp: &vk::PhysicalDeviceMemoryProperties, type_bits: u32)
     use vk::MemoryPropertyFlags as F;
     let amd = F::DEVICE_COHERENT_AMD | F::DEVICE_UNCACHED_AMD;
     let pick = |avoid: F| {
-        (0..mp.memory_type_count).find(|&i| {
+        (0..reported_types(mp).len() as u32).find(|&i| {
             let t = mp.memory_types[i as usize];
             let heap = mp.memory_heaps[t.heap_index as usize];
             type_bits & (1 << i) != 0
@@ -155,13 +155,13 @@ pub fn staging_heap_budget_below_size_from(
     let staging = vk::MemoryPropertyFlags::HOST_VISIBLE
         | vk::MemoryPropertyFlags::HOST_COHERENT
         | vk::MemoryPropertyFlags::DEVICE_LOCAL;
-    let Some(ty) = (0..mp.memory_type_count as usize)
+    let Some(ty) = (0..reported_types(mp).len())
         .find(|&i| mp.memory_types[i].property_flags.contains(staging))
     else {
         return false;
     };
     let heap = mp.memory_types[ty].heap_index as usize;
-    let largest_local = (0..mp.memory_heap_count as usize)
+    let largest_local = (0..reported_heaps(mp).len())
         .filter(|&h| {
             mp.memory_heaps[h]
                 .flags
@@ -249,8 +249,8 @@ impl VulkanBackend {
                 .get_physical_device_memory_properties(self.shared.physical_device)
         };
         let mut types = [(vk::MemoryPropertyFlags::empty(), 0u64); vk::MAX_MEMORY_TYPES];
-        let n = (mp.memory_type_count as usize).min(vk::MAX_MEMORY_TYPES);
-        for (dst, t) in types[..n].iter_mut().zip(&mp.memory_types[..n]) {
+        let n = reported_types(&mp).len();
+        for (dst, t) in types[..n].iter_mut().zip(reported_types(&mp)) {
             *dst = (
                 t.property_flags,
                 mp.memory_heaps[t.heap_index as usize].size,

@@ -91,7 +91,7 @@ fn dedicated_commit(
         s.instance
             .get_physical_device_memory_properties(s.physical_device)
     };
-    let ty = (0..mp.memory_type_count).find(|&i| {
+    let ty = (0..reported_types(&mp).len() as u32).find(|&i| {
         req.memory_type_bits & (1 << i) != 0
             && mp.memory_types[i as usize]
                 .property_flags

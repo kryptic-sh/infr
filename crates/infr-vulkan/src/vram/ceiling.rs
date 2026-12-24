@@ -117,7 +117,7 @@ pub fn probe_budget_ceiling(s: &VulkanShared) -> Option<Vec<u64>> {
         s.instance
             .get_physical_device_memory_properties(s.physical_device)
     };
-    let ty = (0..mp.memory_type_count).find(|&i| {
+    let ty = (0..reported_types(&mp).len() as u32).find(|&i| {
         mp.memory_types[i as usize]
             .property_flags
             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
@@ -200,7 +200,7 @@ pub fn wddm_discrete_budget_ceiling(s: &VulkanShared, pct: u32) -> Option<Vec<u6
         s.instance
             .get_physical_device_memory_properties(s.physical_device)
     };
-    let heaps: Vec<(u64, bool)> = (0..mp.memory_heap_count as usize)
+    let heaps: Vec<(u64, bool)> = (0..reported_heaps(&mp).len())
         .map(|i| {
             let h = mp.memory_heaps[i];
             (h.size, h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))

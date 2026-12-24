@@ -85,7 +85,7 @@ impl VulkanBackend {
                 .instance
                 .get_physical_device_memory_properties(self.shared.physical_device)
         };
-        (0..mp.memory_type_count).find(|&i| {
+        (0..reported_types(&mp).len() as u32).find(|&i| {
             (type_bits & (1 << i)) != 0
                 && mp.memory_types[i as usize].property_flags.contains(props)
         })

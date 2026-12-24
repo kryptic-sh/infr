@@ -466,3 +466,16 @@ fn the_shared_handles_are_send_and_sync() {
     send_and_sync::<crate::tp_sem::TpExportSemaphore>();
     send_and_sync::<crate::tp_sem::TpImportSemaphore>();
 }
+
+/// A driver's memory type and heap counts are outside data: one past its array names no more
+/// than the array holds.
+#[test]
+fn an_overlong_memory_count_is_held_to_its_array() {
+    let mp = vk::PhysicalDeviceMemoryProperties {
+        memory_type_count: u32::MAX,
+        memory_heap_count: 100,
+        ..Default::default()
+    };
+    assert_eq!(reported_types(&mp).len(), vk::MAX_MEMORY_TYPES);
+    assert_eq!(reported_heaps(&mp).len(), vk::MAX_MEMORY_HEAPS);
+}

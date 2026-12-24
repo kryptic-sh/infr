@@ -156,7 +156,7 @@ pub(super) fn announce_device(
         // destroyed.
         let mp = unsafe { instance.get_physical_device_memory_properties(physical_device) };
         let (mut all, mut dev_local) = (0u64, 0u64);
-        for heap in &mp.memory_heaps[..mp.memory_heap_count as usize] {
+        for heap in reported_heaps(&mp) {
             all += heap.size;
             if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
                 dev_local += heap.size;
@@ -165,7 +165,7 @@ pub(super) fn announce_device(
         tracing::info!(
             "[infr] GPU: UNIFIED MEMORY — budgeting against all {} heaps ({}), not the \
              device-local slice alone ({}); this GPU's memory IS system RAM{}",
-            mp.memory_heap_count,
+            reported_heaps(&mp).len(),
             fmt_bytes(all),
             fmt_bytes(dev_local),
             match vram_cap(cfg.kernels.vulkan.max_vram, all) {

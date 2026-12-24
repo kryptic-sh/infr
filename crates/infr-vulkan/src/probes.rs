@@ -9,6 +9,18 @@ mod kv_cost;
 pub use facts::*;
 pub use kv_cost::*;
 
+/// The memory types `mp` reports. The count is the driver's, so it is held to the array's length.
+pub fn reported_types(mp: &vk::PhysicalDeviceMemoryProperties) -> &[vk::MemoryType] {
+    let n = (mp.memory_type_count as usize).min(vk::MAX_MEMORY_TYPES);
+    &mp.memory_types[..n]
+}
+
+/// The memory heaps `mp` reports, held to the array's length as [`reported_types`] holds them.
+pub fn reported_heaps(mp: &vk::PhysicalDeviceMemoryProperties) -> &[vk::MemoryHeap] {
+    let n = (mp.memory_heap_count as usize).min(vk::MAX_MEMORY_HEAPS);
+    &mp.memory_heaps[..n]
+}
+
 /// The UMA OVERFLOW memory type: a host-visible type on a NON-device-local heap. `None` on a
 /// discrete GPU (never probed) and on any UMA part that doesn't expose one.
 ///
@@ -34,7 +46,7 @@ pub use kv_cost::*;
 /// It is only on a DISCRETE card that the non-device-local heap means "across PCIe", which is why
 /// this is probed for UMA parts alone.
 pub fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Option<u32> {
-    (0..mp.memory_type_count).find(|&i| {
+    (0..reported_types(mp).len() as u32).find(|&i| {
         let t = mp.memory_types[i as usize];
         let heap = mp.memory_heaps[t.heap_index as usize];
         host_mappable(t.property_flags)

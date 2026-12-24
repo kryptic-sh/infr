@@ -32,7 +32,7 @@ pub(super) fn select_physical_device(
         let p = unsafe { instance.get_physical_device_properties(pd) };
         // SAFETY: `pd` is one of `instance`'s, from `physical_devices` above.
         let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
-        let dev_local: u64 = (0..mp.memory_heap_count as usize)
+        let dev_local: u64 = (0..reported_heaps(&mp).len())
             .filter(|&h| {
                 mp.memory_heaps[h]
                     .flags

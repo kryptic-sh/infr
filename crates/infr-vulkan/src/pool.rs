@@ -73,7 +73,7 @@ use heapr_vulkan::{
 };
 use infr_core::error::{backend as be, Error, Result};
 
-use crate::{DEDICATED_MIN, VRAM_GUARD_MIN_ALLOC};
+use crate::{reported_types, DEDICATED_MIN, VRAM_GUARD_MIN_ALLOC};
 
 /// The first shared block of a memory type that is not host-visible. The budget counts an open
 /// block whole and the policy keeps a type's last block for the whole session, so a small heap
@@ -275,8 +275,7 @@ impl Policy for BlockPolicy {
 /// The memory types of `props` that may keep emptied blocks ([`BlockPolicy`]): device-local and
 /// not host-visible, as a bit per type index.
 fn retaining_mask(props: &vk::PhysicalDeviceMemoryProperties) -> u32 {
-    let count = (props.memory_type_count as usize).min(props.memory_types.len());
-    props.memory_types[..count]
+    reported_types(props)
         .iter()
         .enumerate()
         .filter(|(_, t)| {
@@ -654,8 +653,7 @@ impl Pool {
         sizing: BlockSizing,
         track: bool,
     ) -> Self {
-        let types: Vec<vk::MemoryPropertyFlags> = props.memory_types
-            [..props.memory_type_count as usize]
+        let types: Vec<vk::MemoryPropertyFlags> = reported_types(&props)
             .iter()
             .map(|t| t.property_flags)
             .collect();

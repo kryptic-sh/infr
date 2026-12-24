@@ -1211,7 +1211,7 @@ impl HeapBackend for MockBackend {
     }
 }
 
-/// A release says what it destroyed of the counted types: the blocks its frees emptied and the
+/// A release says what it destroyed of the counted types: the blocks its frees destroyed and the
 /// ones the trim took, and nothing of an uncounted type's.
 #[test]
 fn a_release_says_what_it_destroyed_of_the_counted_types() {
@@ -1220,24 +1220,25 @@ fn a_release_says_what_it_destroyed_of_the_counted_types() {
         MockBackend,
         BlockPolicy::new(&props, u64::MAX, BlockSizing::default()),
     );
-    let mut alloc = |ty| {
-        h.alloc(&Request::<MockBackend>::shared(ty, 3 * MIB, 256), |_| {
-            Ok::<(), ()>(())
-        })
-        .unwrap()
-    };
-    let (vram, host) = (alloc(0), alloc(1));
+    let mut alloc =
+        |request: Request<MockBackend>| h.alloc(&request, |_| Ok::<(), ()>(())).unwrap();
+    let shared = |ty| Request::<MockBackend>::shared(ty, 3 * MIB, 256);
+    let (vram, host) = (alloc(shared(0)), alloc(shared(1)));
+    // A dedicated block goes at its free, before the trim.
+    let own = 16 * MIB;
+    let dedicated = alloc(Request::<MockBackend>::dedicated(0, own, ()));
     let block = h.type_stats(0).shared_bytes;
-    let all: u64 = h.types().map(|ty| h.type_stats(ty).shared_bytes).sum();
-    assert!(all > block, "both types opened a block");
+    let trimmed: u64 = h.types().map(|ty| h.type_stats(ty).shared_bytes).sum();
+    assert!(trimmed > block, "both types opened a block");
 
-    let released = release_from(&mut h, [vram, host], |ty| ty == 0);
+    let released = release_from(&mut h, [vram, host, dedicated], |ty| ty == 0);
     assert_eq!(
         released,
         Released {
-            trimmed: all,
-            destroyed: block
+            trimmed,
+            destroyed: block + own
         }
     );
+    assert!(released.destroyed > released.trimmed);
     assert_eq!(h.stats().blocks, 0);
 }

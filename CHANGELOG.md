@@ -297,9 +297,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A one-shot reply follows a session's context rule.** This covers
   `INFR_DEV=cpu` (`run`, `serve`), `generate_cpu` and its siblings, and the
   multi-GPU paths. The reply is held to the context (`--ctx`, else the model's
-  trained one) and reported as cut there, where it could run past it. A prompt
-  that fills the context is refused with `ContextOverflow`, which `serve`
-  answers `400 context_length_exceeded`.
+  trained one) and reported as cut there (`infr run` warns, in the REPL too),
+  where it could run past it. A prompt that fills the context is refused with
+  `ContextOverflow`, which `serve` answers `400 context_length_exceeded`.
 - **`/v1/completions` names `logprobs` in the `400` for a request whose
   `logprobs` and `logit_bias` are both at fault**, as the chat route does; it
   named `logit_bias`.

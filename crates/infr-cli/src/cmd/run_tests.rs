@@ -69,3 +69,24 @@ fn a_failed_turn_names_the_cause() {
     let e = anyhow::anyhow!("the device was lost").context("decoding");
     assert_eq!(failed_turn_line(&e), "error: decoding: the device was lost");
 }
+
+/// A reply the context ended says so and names the way out; one that ended otherwise is silent.
+#[test]
+fn a_reply_the_context_cut_is_said_once() {
+    let said = |ctx_full| {
+        let stats = infr_llama::GenStats {
+            n_gen: 7,
+            ctx_full,
+            ..Default::default()
+        };
+        crate::test_log::logged(|| super::warn_if_cut(&stats))
+    };
+    let cut = said(true);
+    assert_eq!(
+        cut.matches("cut the reply after 7 tokens").count(),
+        1,
+        "{cut}"
+    );
+    assert!(cut.contains("--ctx"), "{cut}");
+    assert_eq!(said(false), "");
+}

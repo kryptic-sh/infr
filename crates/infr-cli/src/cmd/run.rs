@@ -201,9 +201,7 @@ pub fn cmd_run(
             checked_one_shot(&watch, || generate(&loaded, devices, &rendered, max_new))?;
         // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
         println!("{out}");
-        if stats.ctx_full {
-            tracing::warn!("the context cut the reply after {} tokens", stats.n_gen);
-        }
+        warn_if_cut(&stats);
         return Ok(());
     }
 
@@ -417,7 +415,18 @@ fn run_chat_turn(
         stats.n_gen,
         rate(stats.n_gen, stats.decode_secs),
     );
+    warn_if_cut(&stats);
     Ok(())
+}
+
+/// Say on stderr that the context, and not `--max-new`, ended a reply.
+fn warn_if_cut(stats: &infr_llama::GenStats) {
+    if stats.ctx_full {
+        tracing::warn!(
+            "the context cut the reply after {} tokens; --ctx sets a larger one",
+            stats.n_gen
+        );
+    }
 }
 
 #[cfg(test)]

@@ -2,8 +2,7 @@
 
 use super::*;
 
-#[path = "../../../tests/gpuav_support/mod.rs"]
-mod gpuav_support;
+use crate::gpuav_support;
 
 /// The paged early-submit cadence starts at the configured count, doubles at every cut it
 /// opened the next recorder for, starts over when the paging paths opened the recorder (a

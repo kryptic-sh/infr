@@ -389,6 +389,8 @@ impl VulkanBackend {
             shared: Arc::new(VulkanShared {
                 instance,
                 physical_device,
+                submit_queue: crate::lease::Queue::new(queue),
+                cmd_pools: crate::lease::CmdPools::new(device.clone(), queue_family_index),
                 device,
                 queue,
                 queue_family_index,

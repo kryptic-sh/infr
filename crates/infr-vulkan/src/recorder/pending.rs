@@ -2,9 +2,9 @@
 
 use super::*;
 
-/// A submitted-but-unwaited segment from [`Recorder::finish_nowait`]: holds the fence its submit
-/// signals plus the transient objects (command buffer, descriptor pools) that must outlive GPU
-/// execution. [`Self::wait`] blocks on the fence and releases everything; `Drop` does the same
+/// A submitted-but-unwaited segment from [`Recorder::finish_nowait`]: holds its command buffer's
+/// lease plus the transient objects (descriptor pools) that must outlive GPU execution.
+/// [`Self::wait`] blocks on the submit's fence and releases everything; `Drop` does the same
 /// (best-effort) so an error path can never free a command buffer the GPU still owns.
 pub struct PendingSegment {
     /// The GPU time of a segment `finish_nowait` already drained (a profiling recorder degrades
@@ -12,8 +12,7 @@ pub struct PendingSegment {
     pub(super) drained_gpu_ns: Option<u64>,
     pub(super) shared: std::sync::Arc<crate::VulkanShared>,
     /// `None` = already drained (the profiling degrade path in `finish_nowait`, or after `wait`).
-    pub(super) fence: Option<vk::Fence>,
-    pub(super) cmd: vk::CommandBuffer,
+    pub(super) lease: Option<CmdLease>,
     pub(super) pools: Vec<vk::DescriptorPool>,
     /// The recorder's `seg_query_pool`, read and destroyed once the fence signals.
     pub(super) seg_query_pool: vk::QueryPool,
@@ -61,15 +60,14 @@ impl PendingSegment {
         for seg in std::mem::take(&mut self.earlier) {
             seg.wait()?;
         }
-        let Some(fence) = self.fence.take() else {
+        let Some(lease) = self.lease.take() else {
             return Ok(self.drained_gpu_ns.take()); // already drained
         };
         let desc = self.desc;
-        self.shared
-            .wait_fences(&[fence], &|| format!("a forward segment of {desc}"))?;
+        lease.wait(&|| format!("a forward segment of {desc}"))?;
         // Only reached once the segment completed: a failed wait (above, or a backend already
-        // poisoned) returns first and leaks the command buffer, pools and fence the GPU may still
-        // be using (see `gpu_wait`).
+        // poisoned) returns first and leaks the command buffer and pools the GPU may still be
+        // using (see `gpu_wait`).
         let gpu_ns = account_segment(&self.shared, self.seg_query_pool, desc, self.recent)?;
         account_work(&self.shared, &mut self.watch, &self.work, gpu_ns);
         let device = &self.shared.device;
@@ -78,13 +76,6 @@ impl PendingSegment {
                 device.destroy_query_pool(self.seg_query_pool, None);
                 self.seg_query_pool = vk::QueryPool::null();
             }
-            device.destroy_fence(fence, None);
-            let cmd_pool = *self
-                .shared
-                .cmd_pool
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            device.free_command_buffers(cmd_pool, &[self.cmd]);
             for p in self.pools.drain(..) {
                 device.destroy_descriptor_pool(p, None);
             }

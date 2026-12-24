@@ -4,10 +4,10 @@
 use super::*;
 
 /// One resubmittable command buffer of a [`RecordedCmd`] (from [`Recorder::end_segment`]). Owns
-/// its command buffer + descriptor pools (whose sets bind the persistent decode buffers); a
-/// `RecordedCmd` frees them all on drop after the GPU drains.
+/// its command buffer's lease + descriptor pools (whose sets bind the persistent decode buffers); a
+/// `RecordedCmd` releases them all on drop after the GPU drains.
 pub struct RecordedSegment {
-    pub(super) cmd: vk::CommandBuffer,
+    pub(super) lease: CmdLease,
     pub(super) pools: Vec<vk::DescriptorPool>,
     /// Dispatches recorded into this one segment, and its first and last kernel.
     pub(super) desc: SubmitDesc,
@@ -41,6 +41,7 @@ impl RecordedCmd {
         segments: Vec<RecordedSegment>,
     ) -> Self {
         let dispatches = segments.iter().map(|s| s.desc.dispatches).sum();
+        shared.cmd_pools.keep_for_recording(segments.len());
         Self {
             shared,
             segments,
@@ -111,12 +112,11 @@ impl RecordedCmd {
             }
             return Ok(());
         };
-        let cmds = vec![seg.cmd; n];
         // The wait fence rides on the replay's own submit: no extra submit per token.
-        self.shared
-            .submit_wait(&[vk::SubmitInfo::default().command_buffers(&cmds)], &|| {
-                self.replay_desc(n)
-            })
+        // SAFETY: the pipelines and descriptor pools are the backend's and this recording's; the
+        // buffers bound are the caller's, and every replay is waited for before it returns, a
+        // failed one included.
+        unsafe { seg.lease.submit_and_wait(n, &|| self.replay_desc(n)) }
     }
 
     /// Resubmit the recording and wait for completion. Each segment is a SEPARATE `vkQueueSubmit`,
@@ -134,43 +134,64 @@ impl RecordedCmd {
     /// error, and every wait is bounded (`gpu_wait`), so the lock is never held forever.
     pub fn replay(&self) -> Result<()> {
         self.shared.live()?;
-        let device = &self.shared.device;
         let (last, head) = self
             .segments
             .split_last()
             .expect("a recording has at least one segment");
         for seg in head {
-            let submitted = unsafe {
-                device.queue_submit(
-                    self.shared.queue,
-                    &[vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&seg.cmd))],
-                    vk::Fence::null(),
-                )
-            };
+            // SAFETY: as in `replay_n`; this function waits for the queue if a later submit fails.
+            let submitted = unsafe { seg.lease.submit_unfenced(&|| self.replay_desc(1)) };
             if let Err(e) = submitted {
-                let err = self.shared.submit_failed(e, &self.replay_desc(1));
-                return Err(
-                    match self.shared.wait_queue_idle(&|| {
-                        format!(
-                            "the segments submitted before a failed {}",
-                            self.replay_desc(1)
-                        )
-                    }) {
-                        Ok(()) => err,
-                        Err(w) => be(format!(
-                            "{err} (and the wait for the segments submitted before it: {w})"
-                        )),
-                    },
-                );
+                return Err(self.stopped(e));
             }
         }
         // The wait fence rides on the last segment's own submit: no extra submit per token. That
         // segment opens with a global barrier over the ones before it (`seed_barrier`), so its
-        // completion is the whole recording's.
-        self.shared.submit_wait(
-            &[vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&last.cmd))],
-            &|| self.replay_desc(1),
-        )
+        // completion is the whole recording's. The leases of the ones before it stay pending, so
+        // one dropped with the recording waits for the queue to go idle first.
+        // SAFETY: as in `replay_n`.
+        let last = unsafe { last.lease.submit_and_wait(1, &|| self.replay_desc(1)) };
+        last.map_err(|e| {
+            // A poisoned backend leaks what is still running; a healthy one waits for it.
+            if head.is_empty() || self.shared.poisoned() {
+                e
+            } else {
+                self.stopped(e)
+            }
+        })
+    }
+
+    /// Wait for the segments submitted before one that failed with `err`, and return the error.
+    fn stopped(&self, err: infr_core::error::Error) -> infr_core::error::Error {
+        match self.wait_idle(&|| {
+            format!(
+                "the segments submitted before a failed {}",
+                self.replay_desc(1)
+            )
+        }) {
+            Ok(()) => err,
+            Err(w) => be(format!(
+                "{err} (and the wait for the segments submitted before it: {w})"
+            )),
+        }
+    }
+
+    /// Submit the first segment and leave it running, as a replay cut short would.
+    #[cfg(test)]
+    pub(super) fn submit_without_waiting(&self) {
+        // SAFETY: as in `replay_n`.
+        unsafe {
+            self.segments[0]
+                .lease
+                .submit_unfenced(&|| self.replay_desc(1))
+        }
+        .expect("submit");
+    }
+
+    /// Wait for the queue to go idle, which covers every segment's submit.
+    fn wait_idle(&self, what: &dyn Fn() -> String) -> Result<()> {
+        let leases: Vec<&CmdLease> = self.segments.iter().map(|s| &s.lease).collect();
+        wait_idle(&self.shared, &leases, what)
     }
 }
 
@@ -179,24 +200,15 @@ impl Drop for RecordedCmd {
     fn drop(&mut self) {
         // A replay that never completed may still be executing these command buffers: on a
         // failed wait they are leaked, not freed (see `gpu_wait`).
-        let idle = self
-            .shared
-            .wait_queue_idle(&|| format!("{} before freeing it", self.replay_desc(1)));
+        let idle = self.wait_idle(&|| format!("{} before freeing it", self.replay_desc(1)));
         if idle.is_err() {
             return;
         }
         let device = &self.shared.device;
-        unsafe {
-            let cmd_pool = *self
-                .shared
-                .cmd_pool
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for seg in &self.segments {
-                device.free_command_buffers(cmd_pool, &[seg.cmd]);
-                for p in &seg.pools {
-                    device.destroy_descriptor_pool(*p, None);
-                }
+        for seg in &self.segments {
+            for p in &seg.pools {
+                // SAFETY: the pool is this recording's, and the queue has been waited idle.
+                unsafe { device.destroy_descriptor_pool(*p, None) };
             }
         }
     }

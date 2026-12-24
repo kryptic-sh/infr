@@ -148,8 +148,7 @@ adds:
   (`finish`, `finish_nowait`, `end_segment`, the work-cut rollover). One barrier
   per command buffer, none per dispatch. Raw `end_command_buffer` is left only
   in the functions where the host reads nothing back (`upload_staged_ring`,
-  `Recorder::discard`, `tp_record_copies`), which a unit test holds in the
-  source, site by site.
+  `tp_record_copies`), which a unit test holds in the source, site by site.
 - **Staging ring.** Each ring copy ends with a `TRANSFER` to
   `COMPUTE_SHADER | TRANSFER` barrier, and opening a recorder waits for the
   ring's copies still in flight (`VulkanShared::settle_staging_ring`), so a

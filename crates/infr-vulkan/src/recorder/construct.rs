@@ -25,21 +25,21 @@ impl<'a> Recorder<'a> {
         // Nothing recorded here may run before a weight upload still being copied in.
         backend.shared.settle_staging_ring()?;
         let device = &backend.shared.device;
-        let cmd_pool = *backend.shared.cmd_pool.lock().expect("cmd pool poisoned");
-        let cmd = unsafe {
-            device.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(cmd_pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )
-        }
-        .map_err(|e| be(format!("alloc cmd buffer: {e}")))?[0];
+        let begin_flags = if persistent {
+            // SIMULTANEOUS_USE: the chained decode submits the SAME recorded command buffer n
+            // times in one vkQueueSubmit (see RecordedCmd::replay_n) — the buffer must be legal
+            // in the pending state more than once.
+            vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
+        } else {
+            vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
+        };
+        // Declared before the guard, so what was recorded goes before the buffer is handed back.
+        let mut lease = CmdLease::acquire(&backend.shared)?;
+        let cmd = lease.begin(begin_flags)?;
         // Clean up any Vulkan handles already created if a later fallible step returns `Err`
         // (avoids VUID-vkDestroyDevice-device-05137 on partial-init failure).
         struct InitGuard<'b> {
             shared: &'b crate::VulkanShared,
-            cmd: vk::CommandBuffer,
             pools: Vec<vk::DescriptorPool>,
             query_pool: vk::QueryPool,
             armed: bool,
@@ -57,38 +57,15 @@ impl<'a> Recorder<'a> {
                     for p in self.pools.drain(..) {
                         device.destroy_descriptor_pool(p, None);
                     }
-                    let cmd_pool = *self
-                        .shared
-                        .cmd_pool
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    device.free_command_buffers(cmd_pool, &[self.cmd]);
                 }
             }
         }
         let mut init_guard = InitGuard {
             shared: &backend.shared,
-            cmd,
             pools: Vec::new(),
             query_pool: vk::QueryPool::null(),
             armed: true,
         };
-        let begin_flags = if persistent {
-            // SIMULTANEOUS_USE: the chained decode submits the SAME recorded command buffer n
-            // times in one vkQueueSubmit (see RecordedCmd::replay_n) — the buffer must be legal
-            // in the pending state more than once.
-            vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
-        } else {
-            vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-        };
-        unsafe {
-            device.begin_command_buffer(
-                cmd,
-                &vk::CommandBufferBeginInfo::default().flags(begin_flags),
-            )
-        }
-        .map_err(|e| be(format!("begin cmd buffer: {e}")))?;
-
         // Big pool: one descriptor set per recorded op. Push descriptors record every binding into
         // the command buffer and never allocate a set, so that path creates no pool at all.
         if backend.shared.push_descriptor.is_none() {
@@ -141,6 +118,7 @@ impl<'a> Recorder<'a> {
 
         Ok(Self {
             be: backend,
+            lease: RefCell::new(lease),
             cmd: std::cell::Cell::new(cmd),
             pools: std::cell::RefCell::new(pools),
             dirty_writes: RefCell::new(HashSet::new()),

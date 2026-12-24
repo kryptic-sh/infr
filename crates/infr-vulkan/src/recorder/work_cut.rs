@@ -284,31 +284,13 @@ impl<'a> Recorder<'a> {
         let device = &shared.device;
         shared.live()?;
         // A fresh command buffer, as `new_inner` opens one.
-        let cmd_pool = *shared.cmd_pool.lock().expect("cmd pool poisoned");
-        let fresh = unsafe {
-            device.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(cmd_pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )
-        }
-        .map_err(|e| be(format!("alloc cmd buffer: {e}")))?[0];
-        unsafe {
-            device.begin_command_buffer(
-                fresh,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )
-        }
-        .map_err(|e| {
-            unsafe { device.free_command_buffers(cmd_pool, &[fresh]) };
-            be(format!("begin cmd buffer: {e}"))
-        })?;
+        let mut lease = CmdLease::acquire(shared)?;
+        let fresh = lease.begin(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)?;
         // Close the old segment and hand the recorder the fresh one.
         let desc = self.submit_desc();
         self.stamp_segment_end();
-        let old = self.cmd.replace(fresh);
+        let mut old = self.lease.replace(lease);
+        self.cmd.set(fresh);
         let old_stamps = self
             .seg_query_pool
             .replace(Self::open_segment_stamps(self.be, fresh));
@@ -318,48 +300,27 @@ impl<'a> Recorder<'a> {
         self.first_op.set(Some(k.name));
         self.last_op.set(Some(k.name));
         self.work_ns.set(0);
-        let submitted = unsafe { crate::end_for_host(device, old) }
-            .map_err(|e| be(format!("end cmd: {e}")))
-            .and_then(|()| {
-                // SAFETY: the device is the backend's; the create info is a temporary.
-                unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
-                    .map_err(|e| be(format!("create fence: {e}")))
-            })
-            .and_then(|fence| {
-                let submit = unsafe {
-                    device.queue_submit(
-                        shared.queue,
-                        &[vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&old))],
-                        fence,
-                    )
-                };
-                submit.map(|()| fence).map_err(|e| {
-                    let err = shared.submit_failed(e, &format!("a forward segment of {desc}"));
-                    if !shared.poisoned() {
-                        // SAFETY: the submit failed, so the queue never took the fence, and nothing
-                        // else holds it.
-                        unsafe { device.destroy_fence(fence, None) };
-                    }
-                    err
+        let submitted = old.end().and_then(|()| {
+            // SAFETY: what was recorded goes with the segment pushed to `flushed`, which is waited
+            // for before anything it uses is destroyed.
+            unsafe {
+                old.submit(Semaphores::default(), &|| {
+                    format!("a forward segment of {desc}")
                 })
-            });
-        let fence = match submitted {
-            Ok(fence) => fence,
-            Err(e) => {
-                // Never submitted, so nothing is using the old buffer or its stamps; a lost
-                // device poisoned the backend, which then frees nothing (see `gpu_wait`).
-                if !shared.poisoned() {
-                    unsafe {
-                        device.free_command_buffers(cmd_pool, &[old]);
-                        if old_stamps != vk::QueryPool::null() {
-                            device.destroy_query_pool(old_stamps, None);
-                        }
-                    }
-                    old_watch.destroy(device);
-                }
-                return Err(e);
             }
-        };
+        });
+        if let Err(e) = submitted {
+            // Never submitted, so nothing is using its stamps; a lost device poisoned the
+            // backend, which then frees nothing (see `gpu_wait`).
+            if !shared.poisoned() {
+                if old_stamps != vk::QueryPool::null() {
+                    // SAFETY: no submitted command buffer writes into the pool.
+                    unsafe { device.destroy_query_pool(old_stamps, None) };
+                }
+                old_watch.destroy(device);
+            }
+            return Err(e);
+        }
         self.flushed_dispatches
             .set(self.flushed_dispatches.get() + desc.dispatches);
         // The descriptor pools stay with the recorder (later ranges allocate from them too) and
@@ -367,8 +328,7 @@ impl<'a> Recorder<'a> {
         let oldest = self.flushed.borrow_mut().push(PendingSegment {
             drained_gpu_ns: None,
             shared: std::sync::Arc::clone(shared),
-            fence: Some(fence),
-            cmd: old,
+            lease: Some(old),
             pools: Vec::new(),
             seg_query_pool: old_stamps,
             watch: old_watch,

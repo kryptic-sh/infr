@@ -71,13 +71,13 @@ impl<'a> Recorder<'a> {
         self.be.note_arena_barrier();
     }
 
-    /// Free the recorder's transient Vulkan objects — the query pool (if any), the command buffer,
-    /// and every descriptor-pool tranche. `Recorder` has no `Drop` (by design — the arena pools
-    /// would otherwise be reported live at `vkDestroyDevice`), so `finish`/`finish_nowait` must
-    /// call this on BOTH their success AND their `?`-error exits (as `discard` and a failed
-    /// `end_segment` do); a bare early return would leak these — and it leaks precisely on
-    /// device-lost, exactly when those live pools then trip `vkDestroyDevice`. Call once per
-    /// recorder.
+    /// Free the recorder's transient Vulkan objects — the query pools (if any) and every
+    /// descriptor-pool tranche; the command buffer goes back with its lease. `Recorder` has no
+    /// `Drop` (by design — the arena pools would otherwise be reported live at
+    /// `vkDestroyDevice`), so `finish`/`finish_nowait` must call this on BOTH their success AND
+    /// their `?`-error exits (as `discard` and a failed `end_segment` do); a bare early return
+    /// would leak these — and it leaks precisely on device-lost, exactly when those live pools
+    /// then trip `vkDestroyDevice`. Call once per recorder.
     fn free_transient(&self) {
         let device = &self.be.shared.device;
         // A command buffer this recorder already submitted may still read its descriptor pools
@@ -98,13 +98,6 @@ impl<'a> Recorder<'a> {
                 device.destroy_query_pool(self.seg_query_pool.get(), None);
             }
             self.watch.borrow_mut().destroy(device);
-            let cmd_pool = *self
-                .be
-                .shared
-                .cmd_pool
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            device.free_command_buffers(cmd_pool, &[self.cmd.get()]);
             for p in self.pools.borrow().iter() {
                 device.destroy_descriptor_pool(*p, None);
             }
@@ -149,9 +142,10 @@ impl<'a> Recorder<'a> {
         }
         self.stamp_segment_end();
         // Each fallible step frees the transient objects before propagating — see `free_transient`.
-        if let Err(e) = unsafe { crate::end_for_host(device, self.cmd.get()) } {
+        let ended = self.lease.borrow_mut().end();
+        if let Err(e) = ended {
             self.free_transient();
-            return Err(be(format!("end cmd: {e}")));
+            return Err(e);
         }
         let desc = self.submit_desc();
         // The wait fence rides on this submit, so waiting adds no submit. A submit that failed
@@ -159,10 +153,13 @@ impl<'a> Recorder<'a> {
         // poisons the backend (a failed wait, a lost device) leaves them to the GPU that may
         // still be running them: leaked, never freed (see `gpu_wait`).
         let submitted = std::time::Instant::now();
-        let waited = self.be.shared.submit_wait(
-            &[vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&self.cmd.get()))],
-            &|| format!("a forward submitted as one command buffer of {desc}"),
-        );
+        // SAFETY: what was recorded is the recorder's own objects and buffers its caller keeps
+        // until this returns; on a failed wait they are leaked with the poisoned backend.
+        let waited = unsafe {
+            self.lease.borrow().submit_and_wait(1, &|| {
+                format!("a forward submitted as one command buffer of {desc}")
+            })
+        };
         if let Err(e) = waited {
             if !self.be.shared.poisoned() {
                 self.free_transient();
@@ -211,14 +208,13 @@ impl<'a> Recorder<'a> {
     /// Only the NOT-yet-submitted buffer is abandoned. Anything already on the queue is still
     /// drained by the caller — a submitted command buffer cannot be cancelled, only waited on.
     pub fn discard(self) -> Result<()> {
-        // Freed even when ending fails: an early return would leak the command buffer and pools.
-        let ended = unsafe { self.be.shared.device.end_command_buffer(self.cmd.get()) };
-        // A poisoned backend leaks them: a buffer this recorder submitted before the loss may
+        // The command buffer is left as it is: its pool is reset when it is next begun. A
+        // poisoned backend leaks everything: a buffer this recorder submitted before the loss may
         // still name its pools (see `gpu_wait`).
         if !self.be.shared.poisoned() {
             self.free_transient();
         }
-        ended.map_err(|e| be(format!("end cmd: {e}")))
+        Ok(())
     }
 
     /// [`Self::finish`]'s pipelined twin: end recording and submit WITHOUT waiting, returning a
@@ -247,8 +243,7 @@ impl<'a> Recorder<'a> {
             return Ok(PendingSegment {
                 drained_gpu_ns,
                 shared,
-                fence: None,
-                cmd: vk::CommandBuffer::null(),
+                lease: None,
                 pools: Vec::new(),
                 seg_query_pool: vk::QueryPool::null(),
                 watch: WatchStamps::default(),
@@ -259,48 +254,25 @@ impl<'a> Recorder<'a> {
                 recent: 0,
             });
         }
-        let device = &self.be.shared.device;
         self.stamp_segment_end();
-        // On SUCCESS the cmd buffer + pools are handed to the returned `PendingSegment` (freed in
+        // On SUCCESS the lease + pools are handed to the returned `PendingSegment` (released in
         // its `wait`); on every ERROR exit we own them still and must free them here (`Recorder`
         // has no `Drop`) — see `free_transient`.
-        if let Err(e) = unsafe { crate::end_for_host(device, self.cmd.get()) } {
-            self.free_transient();
-            return Err(be(format!("end cmd: {e}")));
-        }
-        if let Err(e) = self.be.shared.live() {
+        let ended = self.lease.borrow_mut().end();
+        if let Err(e) = ended {
             self.free_transient();
             return Err(e);
         }
-        // SAFETY: the device is the backend's, alive while `self.be` is borrowed; the create info
-        // is a temporary.
-        let fence = match unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) } {
-            Ok(f) => f,
-            Err(e) => {
-                self.free_transient();
-                return Err(be(format!("create fence: {e}")));
-            }
+        // SAFETY: what was recorded goes with the `PendingSegment`, which waits before it destroys
+        // anything; the buffers bound are kept by the caller until then.
+        let submit = unsafe {
+            self.lease.borrow().submit(Semaphores::default(), &|| {
+                format!("a forward segment of {desc}")
+            })
         };
-        let submit =
-            unsafe {
-                device.queue_submit(
-                    self.be.shared.queue,
-                    &[vk::SubmitInfo::default()
-                        .command_buffers(std::slice::from_ref(&self.cmd.get()))],
-                    fence,
-                )
-            };
-        if let Err(e) = submit {
-            // Poison BEFORE touching transient handles: on `ERROR_DEVICE_LOST` the backend is
-            // poisoned immediately and in-flight / transient objects are leaked rather than freed.
-            let err = self
-                .be
-                .shared
-                .submit_failed(e, &format!("a forward segment of {desc}"));
+        if let Err(err) = submit {
+            // A lost device poisoned the backend, which then leaks the transient objects.
             if !self.be.shared.poisoned() {
-                // SAFETY: the submit failed, so the queue never took the fence, and nothing else
-                // holds it.
-                unsafe { device.destroy_fence(fence, None) };
                 self.free_transient();
             }
             return Err(err);
@@ -308,8 +280,6 @@ impl<'a> Recorder<'a> {
         Ok(PendingSegment {
             drained_gpu_ns: None,
             shared: std::sync::Arc::clone(&self.be.shared),
-            fence: Some(fence),
-            cmd: self.cmd.get(),
             pools: self.pools.borrow().clone(),
             seg_query_pool: self.seg_query_pool.get(),
             watch: std::mem::take(&mut *self.watch.borrow_mut()),
@@ -320,6 +290,7 @@ impl<'a> Recorder<'a> {
             earlier_dispatches,
             desc,
             recent: self.be.shared.note_segment_submitted(desc),
+            lease: Some(self.lease.into_inner()),
         })
     }
 
@@ -387,14 +358,15 @@ impl<'a> Recorder<'a> {
         if self.stages {
             tracing::info!("[prof] barriers emitted = {}", self.barriers.borrow());
         }
-        if let Err(e) = unsafe { crate::end_for_host(&self.be.shared.device, self.cmd.get()) } {
+        let ended = self.lease.borrow_mut().end();
+        if let Err(e) = ended {
             self.free_transient();
-            return Err(be(format!("end cmd: {e}")));
+            return Err(e);
         }
         Ok(RecordedSegment {
-            cmd: self.cmd.get(),
             pools: self.pools.borrow().clone(),
             desc: self.submit_desc(),
+            lease: self.lease.into_inner(),
         })
     }
 

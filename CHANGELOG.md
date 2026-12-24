@@ -33,6 +33,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::diffusion::is_diffusion_gemma` returns
   `infr_gguf::Result<bool>`** in place of `bool`: a model file that cannot be
   read or breaks its format is an error, not "not a diffusion model".
+- **`infr_vulkan::RecordedCmd` and `PendingSegment` are not `Sync`.** Each owns
+  its command buffer and the pool it came from, which one thread uses at a time.
+  They are still `Send`; code that shared one between threads puts it behind a
+  `Mutex`.
 - **`infr_core::config::manifest::KnobKey` has no `migrated` field.** Every key
   had it set. Code that builds or matches a `KnobKey` drops the field.
 - **`infr_gguf::dequant::dequant_codebook` is private** (call `dequant_block`),
@@ -323,6 +327,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   alone.
 - **The errors that refuse an EXL3 model no longer name internal plan items.**
   They say what is not supported and what to run it on instead.
+- **The Vulkan recorder leases its command buffers.** Each recording has a
+  command pool and fence of its own, reused once its work has been waited for,
+  in place of a buffer allocated from a shared pool and a fence made for each
+  submit.
 - **A model that fails to load names the file once, and its message no longer
   starts with `loader: `.** The name stands in front, except that
   `unsupported: ` precedes it and a failed read of a streamed weight names the

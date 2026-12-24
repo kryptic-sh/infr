@@ -23,12 +23,16 @@ pub(crate) struct VulkanShared {
     pub(crate) physical_device: vk::PhysicalDevice,
     pub(crate) device: ash::Device,
     pub(crate) queue: vk::Queue,
+    pub(crate) submit_queue: crate::lease::Queue,
+    /// Destroyed by `Drop`, before the device.
+    pub(crate) cmd_pools: crate::lease::CmdPools,
     pub(crate) queue_family_index: u32,
-    /// The command pool every recorder and one-shot submission allocates from. Every use copies
-    /// the handle out and drops the guard in the same statement, so this lock serialises nothing:
-    /// Vulkan's external synchronisation of the pool (allocate, record, free) rests on callers not
-    /// driving one backend from two threads at once — under `infr serve` that is the per-step GPU
-    /// baton (`StepGate`).
+    /// The command pool of the one-shot submissions, the weight-staging ring and the
+    /// tensor-parallel copies; recorders lease pools of their own ([`Self::cmd_pools`]). Every use
+    /// copies the handle out and drops the guard in the same statement, so this lock serialises
+    /// nothing: Vulkan's external synchronisation of the pool (allocate, record, free) rests on
+    /// callers not driving one backend from two threads at once — under `infr serve` that is the
+    /// per-step GPU baton (`StepGate`).
     pub(crate) cmd_pool: Mutex<vk::CommandPool>,
     /// The heap of device memory (see `pool`), the only way to reach it, which tells the VRAM guard
     /// whether a pooled buffer opens a block or lands in one already open. Must be dropped before
@@ -390,6 +394,8 @@ impl Drop for VulkanShared {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.device.destroy_command_pool(pool, None);
+            // Every `CmdLease` holds this struct alive, so none is left.
+            self.cmd_pools.destroy();
             // Drop the allocator *before* destroying the device.
             ManuallyDrop::drop(&mut self.pool);
             // The device is the last object this backend owns. The instance is the process's

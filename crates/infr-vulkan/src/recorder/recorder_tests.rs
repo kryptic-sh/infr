@@ -19,6 +19,8 @@ mod attention_split_kv;
 mod embed;
 #[path = "recorder_tests/grids.rs"]
 mod grids;
+#[path = "recorder_tests/lease.rs"]
+mod lease;
 #[path = "recorder_tests/linear.rs"]
 mod linear;
 #[path = "recorder_tests/matmul.rs"]

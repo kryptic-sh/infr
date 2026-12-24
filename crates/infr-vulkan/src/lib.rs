@@ -28,6 +28,9 @@ pub mod ep;
 #[cfg(test)]
 mod gemv_variant_tests;
 mod gpu_wait;
+#[cfg(test)]
+#[path = "../tests/gpuav_support/mod.rs"]
+mod gpuav_support;
 mod init;
 #[cfg(test)]
 mod kernel_precision;
@@ -35,6 +38,7 @@ mod kernels;
 #[cfg(test)]
 mod kq_gemm_tests;
 mod kv_spill;
+mod lease;
 pub mod linear;
 mod llc;
 mod matmul;

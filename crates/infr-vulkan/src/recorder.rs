@@ -19,6 +19,7 @@ use infr_core::{backend::Buffer, error::Result};
 
 use super::compute_kernel::ComputeKernel;
 use super::gpu_wait::SubmitDesc;
+use super::lease::{wait_idle, CmdLease, Semaphores};
 use super::{as_vk_buf, be, Backing, VkBuffer, VulkanBackend};
 
 mod attention;
@@ -217,6 +218,9 @@ enum ConvKind {
 
 pub struct Recorder<'a> {
     be: &'a VulkanBackend,
+    /// The command buffer being recorded and its pool, on lease for this recorder.
+    lease: RefCell<CmdLease>,
+    /// `lease`'s buffer, kept here for the recording calls; replaced together with it.
     cmd: std::cell::Cell<vk::CommandBuffer>,
     /// Descriptor pools, GROWN on exhaustion (a batched-MoE prefill chunk records ~50k dispatches
     /// — far beyond any fixed max_sets). The last entry is the active pool; `alloc_set` appends a

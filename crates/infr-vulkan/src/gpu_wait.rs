@@ -344,7 +344,14 @@ impl VulkanShared {
             }
         };
         let fence = *guard;
-        if let Err(e) = unsafe { self.device.queue_submit(self.queue, submits, fence) } {
+        let submitted = if submits.is_empty() {
+            // SAFETY: the fence is the idle fence, reset and held by its lock.
+            unsafe { self.submit_queue.submit_fence(&self.device, fence) }
+        } else {
+            let _held = self.submit_queue.hold();
+            unsafe { self.device.queue_submit(self.queue, submits, fence) }
+        };
+        if let Err(e) = submitted {
             return Err(self.submit_failed(e, &what()));
         }
         self.wait_fences(&[fence], what)?;

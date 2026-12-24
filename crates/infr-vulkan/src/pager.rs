@@ -324,12 +324,7 @@ impl GpuPager {
             Resolution::Miss { slot, evicted } => {
                 let slot_bytes = self.slot_bytes;
                 self.fill_or_roll_back(id, evicted, || {
-                    if ring_off + slot_bytes > ring.len_bytes() {
-                        return Err(be(format!(
-                            "pager ring overrun: slot at {ring_off} + {slot_bytes} > {} bytes",
-                            ring.len_bytes()
-                        )));
-                    }
+                    check_ring_region(ring.len_bytes(), ring_off, slot_bytes, slot_bytes)?;
                     let base = as_vk_buf(ring)?
                         .mapped_ptr()
                         .ok_or_else(|| be("pager staging ring is not persistently mapped"))?;
@@ -377,12 +372,7 @@ impl GpuPager {
                 "pager: fill of block {id} refused — every slot is taken, and a fill never evicts"
             )));
         }
-        if src_off + self.slot_bytes > src.len_bytes() {
-            return Err(be(format!(
-                "pager: fill of block {id} reads past its {}-byte source",
-                src.len_bytes()
-            )));
-        }
+        check_ring_region(src.len_bytes(), src_off, self.slot_bytes, self.slot_bytes)?;
         // A free slot exists, and the pager hands out free slots before it evicts anything.
         let Resolution::Miss { slot, evicted } = self.pager.touch_cold(id) else {
             return Err(be(format!(
@@ -675,8 +665,8 @@ unsafe fn par_copy_to_mapped(src: &[u8], dst: *mut u8) {
 }
 
 /// Refuse a staged block of `bytes` at `ring_off` that is over its pool's slot stride, or whose
-/// slot's region runs past a ring of `ring_len` bytes: the copy into the mapping is unchecked, so
-/// this is its bound.
+/// slot's region runs past a ring of `ring_len` bytes: neither the copy into the mapping nor the
+/// one out of the ring checks its bound, so this is it.
 fn check_ring_region(
     ring_len: usize,
     ring_off: usize,
@@ -685,7 +675,7 @@ fn check_ring_region(
 ) -> Result<()> {
     if bytes > slot_bytes {
         return Err(be(format!(
-            "dense pager: a {bytes}-byte block exceeds the pool's slot stride ({slot_bytes})"
+            "pager: a {bytes}-byte block exceeds the pool's slot stride ({slot_bytes})"
         )));
     }
     if ring_off
@@ -693,7 +683,7 @@ fn check_ring_region(
         .is_none_or(|end| end > ring_len)
     {
         return Err(be(format!(
-            "dense pager: the {slot_bytes}-byte slot region at {ring_off} does not fit the \
+            "pager: the {slot_bytes}-byte slot region at {ring_off} does not fit the \
              {ring_len}-byte staging ring"
         )));
     }

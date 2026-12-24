@@ -70,6 +70,27 @@ fn a_discarded_recording_unmarks_a_resident_layer() {
     assert_eq!(sess.stats(Role::Gate).misses, 5, "0, 1, 2, then 3 twice");
 }
 
+/// A staged miss and a fill at an offset whose end wraps are refused, and leave the block out.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_staged_offset_that_wraps_is_refused() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let mut pager = GpuPager::new(&be, 2, 2, 256).unwrap();
+    let ring = be.alloc(256, BufferUsage::Staging).unwrap();
+    let rec = be.recorder().unwrap();
+    let off = usize::MAX - 15;
+    let staged = pager.touch_staged(&rec, ring.as_ref(), off, 0, false, |_| Ok(()));
+    let err = staged.unwrap_err().to_string();
+    assert!(err.contains("staging ring"), "{err}");
+    let filled = pager.fill_staged(&rec, ring.as_ref(), off, 1);
+    let err = filled.unwrap_err().to_string();
+    assert!(err.contains("staging ring"), "{err}");
+    assert!(!pager.is_resident(0) && !pager.is_resident(1));
+    rec.discard().unwrap();
+}
+
 /// Every placement change moves the dense placement epoch, and a hit does not: a miss into a
 /// free slot, a miss that evicts, a miss whose bytes fail (rolled back, its victim staying
 /// evicted) and a placement taken back from a discarded recording. A decode replay bakes slot

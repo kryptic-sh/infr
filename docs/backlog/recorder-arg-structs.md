@@ -11,5 +11,5 @@ only a GPU run can show it. Argument structs with named fields, per family
 (attention split-K, GEMV, GEMM, rope), would close that. It touches the
 adapter's call sites and the recorder tests too, moves how the host code is
 compiled, and so needs the GPU suites on the changed routes and a speed check of
-the recording cost. Declined for the shared-rules slice (plan 47), which changes
+the recording cost. Declined for the shared-rules cleanup, which changed
 nothing a GPU runs.

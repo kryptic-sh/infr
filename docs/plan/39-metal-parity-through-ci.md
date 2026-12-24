@@ -1,8 +1,8 @@
 # 39 — Metal parity through CI
 
-**Status:** approved by the owner 2026-12-13; S0 done (the dispatch workflow and
-the runner's device facts, recorded in `docs/backends/metal.md`); S1 onward
-after the queued CPU-only work (owner, 2026-12-13).
+**Status:** approved by the owner 2026-12-13; S0 and S1 done (the dispatch
+workflow and runner's device facts are in `docs/backends/metal.md`), S4 done
+but for its test; S2 and S3 next.
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim

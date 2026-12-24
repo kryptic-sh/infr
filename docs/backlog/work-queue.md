@@ -26,8 +26,7 @@ item; a lower tier does not wait for every item above it.
    [`activation-retain-wddm`](activation-retain-wddm.md); plan 46's S0;
    [`int8-quantize-fusion`](int8-quantize-fusion.md); F16 GEMV S2 and S3; the
    parked RX 9060 XT tuning.
-5. **Cleanup:** the long functions plan 47's S8 lists, the WDDM budget plan,
-   `--man-dir`, plan 44 after plan 40's S2.
+5. **Cleanup:** the WDDM budget plan, `--man-dir`, plan 44 after plan 40's S2.
 6. **New model support**, after all of these.
 
 **Kernel slices of plans 10 and 16** are the kernels, their precision rows and

@@ -875,8 +875,7 @@ infr's own, beside the organisation's "Naming" rules:
 ## File size
 
 infr's own, beside the organisation's "File size" and "Splitting is a move"
-rules. `docs/plan/47-shared-rules.md` is the current plan for the files already
-past the limits.
+rules.
 
 - **Tests:** infr's own style is `<module>_tests.rs`. An inline test module that
   outgrows its file moves out, declared with

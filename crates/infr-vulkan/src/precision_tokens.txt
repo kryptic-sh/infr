@@ -642,7 +642,6 @@ attn_partial_nohd_rx
 attn_partial_rx
   3 type f16vec4
 
-attn_partial_dyn_q8
 attn_partial_dynac_q8
 attn_partial_q8
   2 call unpackHalf2x16

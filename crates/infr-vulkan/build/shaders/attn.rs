@@ -45,13 +45,8 @@ pub(super) const ATTN: &[Entry] = &[
     ("attn_partial", "attn_partial_q8", &["-DKQ8", "-DVQ8"]),
     ("attn_partial", "attn_partial_kq8", &["-DKQ8"]),
     ("attn_partial", "attn_partial_vq8", &["-DVQ8"]),
-    // Record-once (USE_PARAMS) is disabled for a Q8 cache (forced static), so only the coupled
-    // variant is kept for the dyn/dynac form-factors (referenced but unreachable at runtime).
-    (
-        "attn_partial",
-        "attn_partial_dyn_q8",
-        &["-DKQ8", "-DVQ8", "-DUSE_PARAMS"],
-    ),
+    // The coupled variant alone has a record-once build: a replayed Q8 cache runs
+    // `attn_partial_dynac_q8`.
     (
         "attn_partial",
         "attn_partial_dynac_q8",

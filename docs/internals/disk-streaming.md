@@ -1546,4 +1546,5 @@ before each run):
   against 117), staging in ReBAR VRAM (no faster, and outside the cache budget),
   reading synchronously in the forward (`infr run` decode 5.6 to 2.5 t/s).
 - While the fills run, a short decode loses 2 to 3%. With the reads replaced by
-  a sleep it loses nothing, so the cost is the reads (B186).
+  a sleep it loses nothing, so the cost is the reads
+  ([`moe-fill-left`](../backlog/moe-fill-left.md)).

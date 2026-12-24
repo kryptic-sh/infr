@@ -1089,8 +1089,9 @@ concurrent reads).
   passed 8 of 8 on each device, no self-skip; after the router ids went back to
   `Staging`, `gpu_seam_tolerance_paged_experts_are_the_resident_bits` was rerun
   on both. The tolerance gate (`INFR_TOL_REFCACHE=on`) ran on Vulkan0 only: 18
-  of 19, the failure pre-existing (B-ERNIE-MOE-FLOAT-BITS). Greedy output of
-  Qwen3-1.7B over 96 tokens was byte-identical to `main`'s on both devices.
+  of 19, the failure pre-existing (ERNIE-21B's shipped decode differing from its
+  forced-float run). Greedy output of Qwen3-1.7B over 96 tokens was
+  byte-identical to `main`'s on both devices.
 - **Real paged runs**, `main` (`96e01131`) and S1 each run once with the same
   command, greedy
   (`infr run --temp 0 --max-new 48 --ctx 4096 --no-think --dev <dev> <model> 'Explain how a hash map handles collisions.'`),
@@ -1109,7 +1110,8 @@ concurrent reads).
   alike: every run with the limit and no `INFR_CACHE`, the XTX dense at 3g, and
   the Raphael MoE at 8g and dense at 3g and 4g. That refusal is fixed for
   streaming at the default context (`docs/config.md`,
-  `kernels.vulkan.max_vram`); what is left is in B-VRAM-LIMIT-REFUSES-STREAM.
+  `kernels.vulkan.max_vram`); what is left is in
+  [`vram-limit-stream-followups`](../backlog/vram-limit-stream-followups.md).
 
 - **Decode cost** of the `HOST` barrier and the ring settle: tg64 at d0
   (`infr bench -p 0 -n 64 -r 3`, the default llama-bench workload), `main` and

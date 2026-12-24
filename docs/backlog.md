@@ -14811,7 +14811,7 @@ too, so it is the driver.
 | RX 9060 XT and Raphael, RADV 26.3.1     | pass                             |
 
 Each test stops at its first differing shape, hd128 gqa8 kv2048 c512, where
-2,216 of 4,096 outputs differ. A run of every shape at a516e366, on both call
+2,216 of 4,096 outputs differ. A run of every shape at fda2d566, on both call
 paths, shows which kernels differ:
 
 - **The one-head hd128 build is the odd one.** All 12 shapes without a sliding

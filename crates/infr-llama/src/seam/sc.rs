@@ -7,9 +7,9 @@ use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Plan};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
-/// One (canvas_len, prompt_len)-shaped DiffusionGemma canvas-denoise graph, compiled
-/// once and replayed across every denoise step that shares the shape (see the `denoise_req` branch
-/// in `generate_dense_backend`). `cc` (canvas length) never changes within a session — it's the
+/// One (canvas_len, prompt_len)-shaped DiffusionGemma canvas-denoise graph, compiled once and
+/// replayed across every denoise step that shares the shape (see the `denoise_req` branch in
+/// `generate_dense_backend`). `cc` (canvas length) never changes within a session — it's the
 /// model's fixed `canvas_length` — and `p` (prompt length) only changes when a block commits and
 /// the next block's prefill grows the prefix. So within one block every step hits this cache: only
 /// the canvas hidden/positions get re-uploaded into the buffers held here, the plan itself replays.
@@ -386,12 +386,11 @@ pub struct DenoiseReq<'a> {
     pub reduced: &'a mut Option<EbReduced>,
 }
 
-/// One denoise step's sampler
-/// state reduced on the backend, one entry per canvas row — the `argmax`/`entropy`/`sampled`
-/// triple `diffusion.rs::denoise_block`'s host reduction computes from the FULL downloaded
-/// `[C, vocab]` logits. The same math; a GPU's bits differ (see the op's doc). `sampled[pos]` is
-/// only ever consumed by the caller for positions this step's entropy bound actually ACCEPTS (see
-/// `denoise_block`'s accept loop) — the renoise path never reads it.
+/// One denoise step's sampler state reduced on the backend, one entry per canvas row — the
+/// `argmax`/`entropy`/`sampled` triple `diffusion.rs::denoise_block`'s host reduction computes from
+/// the FULL downloaded `[C, vocab]` logits. The same math; a GPU's bits differ (see the op's doc).
+/// `sampled[pos]` is only ever consumed by the caller for positions this step's entropy bound
+/// actually ACCEPTS (see `denoise_block`'s accept loop) — the renoise path never reads it.
 // `pub` (not `pub(crate)`): both types below flow through `DiffusionSession::denoise`'s return
 // type, and that trait is `pub` (`crate::diffusion`) — a private type in a public trait's
 // signature is a hard compile error, not just a lint.

@@ -544,9 +544,10 @@ impl SeamModel {
         Ok(BenchWorkload::Text { label, ids })
     }
 
-    /// Render a user turn with the model's OWN embedded chat template (so an instruct model — Gemma,
-    /// Qwen, … — answers coherently). Errors if the GGUF has no `tokenizer.chat_template` or it fails
-    /// to render — infr only supports models that ship one (no fabricated-ChatML fallback).
+    /// Render a user turn with the model's OWN embedded chat template (so an instruct model —
+    /// Gemma, Qwen, … — answers coherently). Errors if the GGUF has no `tokenizer.chat_template` or
+    /// it fails to render — infr only supports models that ship one (no fabricated-ChatML
+    /// fallback).
     pub fn render_chat(&self, user: &str) -> Result<String> {
         let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
         render_chat_user(&self.gguf, &self.tokenizer, self.cfg.eos, user, &self.ecfg)
@@ -554,9 +555,9 @@ impl SeamModel {
     }
 
     /// Render a multi-turn conversation `(role, content)` through the model's OWN embedded chat
-    /// template — the [`crate::chat::ChatModel::render`] primitive for the CPU dense/MoE path, so the
-    /// shared [`crate::chat::Chat`] can drive a history-based REPL. Same template + error contract as
-    /// [`render_chat`](Self::render_chat), generalized past a single user turn.
+    /// template — the [`crate::chat::ChatModel::render`] primitive for the CPU dense/MoE path, so
+    /// the shared [`crate::chat::Chat`] can drive a history-based REPL. Same template + error
+    /// contract as [`render_chat`](Self::render_chat), generalized past a single user turn.
     pub fn render_chat_messages(&self, messages: &[(&str, &str)]) -> Result<String> {
         let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
         render_chat_jinja(

@@ -563,15 +563,14 @@ fn vulkan_logits_past_the_mirror(
     Some((logits, vk.decode_recordings(), stats.n_gen))
 }
 
-/// B157: the runner builds its decode plan once, at position 0, only for a backend that will
-/// replay it — and it is the BACKEND that says so, after compiling the plan, not the runner's
-/// mirror of the backend's rules. A NoPE layer writes its K through a cast the Vulkan replay
-/// has no kernel for; SmolLM3 shipped with a mirror that did not know that, and its decode ran
-/// the position-0 plan statically: each token wrote its KV to row 0 and attended one row. Here
-/// the mirror is bypassed outright, so only the backend's answer stands between the decode
+/// The runner builds its decode plan once, at position 0, only for a backend that will replay it —
+/// and it is the BACKEND that says so, after compiling the plan, not the runner's mirror of the
+/// backend's rules. A NoPE layer writes its K through a cast the Vulkan replay has no kernel for,
+/// and a position-0 plan walked statically writes every token's KV to row 0 and attends one row.
+/// Here the mirror is bypassed outright, so only the backend's answer stands between the decode
 /// loop and that plan: the NoPE model must record no replay and still match the CPU. The same
-/// fixture with rope on its layer is the control: its whole decode must run from ONE
-/// recording (a per-token plan would record once per token), and match the CPU too.
+/// fixture with rope on its layer is the control: its whole decode must run from ONE recording (a
+/// per-token plan would record once per token), and match the CPU too.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_plan_the_backend_will_not_replay_takes_the_per_token_path_vulkan() {

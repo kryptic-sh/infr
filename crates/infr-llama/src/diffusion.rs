@@ -17,17 +17,17 @@ use crate::{Config, GenStats};
 use anyhow::Result;
 use infr_cpu::eb_sample_rows;
 
-/// The DiffusionGemma session's shape (`seam/model/diffusion_gemma.rs`): causal prefill
-/// of the committed prefix, then a canvas denoise forward. One decode loop below drives it; the
-/// trait exists so the loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one
+/// The DiffusionGemma session's shape (`seam/model/diffusion_gemma.rs`): causal prefill of the
+/// committed prefix, then a canvas denoise forward. One decode loop below drives it; the trait
+/// exists so the loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one
 /// implementation.
 ///
-/// `sample_temp_inv`/`u` make a Vulkan session reduce
-/// THIS step on the GPU with `Op::EbSample` (see [`DenoiseOutcome`]) — `sample_temp_inv` is the
-/// CURRENT step's sampler temperature divisor (`denoise_block`'s local `temp_inv`, NOT the 4th
-/// arg, which is the PREVIOUS step's self-conditioning divisor) and `u` is `canvas_tokens.len()`
-/// host-drawn uniform `[0,1)` floats (the seeded CDF-inversion draw — see `Rng::next_f32_01`).
-/// CPU/Metal ignore both and always return `DenoiseOutcome::Logits`.
+/// `sample_temp_inv`/`u` make a Vulkan session reduce THIS step on the GPU with `Op::EbSample` (see
+/// [`DenoiseOutcome`]) — `sample_temp_inv` is the CURRENT step's sampler temperature divisor
+/// (`denoise_block`'s local `temp_inv`, NOT the 4th arg, which is the PREVIOUS step's
+/// self-conditioning divisor) and `u` is `canvas_tokens.len()` host-drawn uniform `[0,1)` floats
+/// (the seeded CDF-inversion draw — see `Rng::next_f32_01`). CPU/Metal ignore both and always
+/// return `DenoiseOutcome::Logits`.
 pub trait DiffusionSession {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()>;
     fn denoise(
@@ -398,10 +398,8 @@ fn check_step_len(what: &str, got: usize, want: usize) -> Result<()> {
 /// a budget of `n_predict`.
 ///
 /// Block diffusion denoises a whole canvas and cannot produce a partial one, so `n_predict` can
-/// only ever be honoured on the way out. It used to be read once — to size `blocks_wanted` — and
-/// never again, so a `max_tokens: 1` turn returned (and billed) a whole `canvas_length` block.
-/// The arithmetic is apart because the loop it lives in cannot be unit-tested:
-/// `denoise_block` needs a real `SeamModel`, hence a real DiffusionGemma GGUF.
+/// only ever be honoured on the way out. Sizing the block count by it is not enough: a turn asking
+/// for one token would return (and bill) a whole `canvas_length` block.
 fn budget_take(cut: usize, so_far: usize, n_predict: usize) -> usize {
     cut.min(n_predict.saturating_sub(so_far))
 }
@@ -545,10 +543,8 @@ pub fn diffusion_generate(
         // `n_predict` is an UPPER BOUND on tokens returned, not a block count.
         //
         // A block denoises a whole `canvas_len` canvas and cannot produce a partial one, so the
-        // budget could only ever be enforced on what is HANDED BACK. It was not enforced at all:
-        // `n_predict` was read once to size `blocks_wanted` and never again, so `max_tokens: 1`
-        // against a DiffusionGemma model returned — and billed, via `GenStats.n_gen` — a full
-        // canvas. The compute is spent either way; the contract is about the reply.
+        // budget could only ever be enforced on what is HANDED BACK. The compute is spent either
+        // way; the contract is about the reply, which `GenStats.n_gen` bills.
         let take = budget_take(cut, response.len(), n_predict);
         if let Some(cb) = on_block.as_deref_mut() {
             cb(&canvas[..take]);

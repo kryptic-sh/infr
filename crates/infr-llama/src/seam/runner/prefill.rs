@@ -343,9 +343,9 @@ fn upload_chunk(
         end: cend,
     } = rows;
     let pf_m = cend - cstart;
-    // GPU embed gather: upload the chunk's token IDS (4*pf_m bytes) — the graph's
-    // Op::EmbedGather dequantizes the rows on-device. Host-embed fallback keeps
-    // the old f32 rows upload (4*n_embd*pf_m bytes).
+    // GPU embed gather: upload the chunk's token IDS (4*pf_m bytes) — the graph's Op::EmbedGather
+    // dequantizes the rows on-device. The host-embed fallback uploads f32 rows (4*n_embd*pf_m
+    // bytes).
     let upload_ids = || -> AResult<Box<dyn Buffer>> {
         let ids: Vec<i32> = prompt[cstart..cend].iter().map(|&t| t as i32).collect();
         let b = be

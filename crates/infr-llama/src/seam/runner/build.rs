@@ -33,13 +33,12 @@ pub(super) struct BuildArgs {
     // speculative-VERIFY call site in `verify` (`ForwardJob::verify` is `Some`);
     // `false` from every other caller (decode loop, batched prefill, DG denoise).
     pub(super) mtp_verify: bool,
-    // LAYER SPAN: emit the ops for `span` only, and carry the residual stream in a
-    // caller-owned buffer instead of graph scratch — `hidden` becomes an `Input` the
-    // caller binds and the ops mutate in place, so a span that is not the whole model
-    // can be chained with the spans around it (`Capabilities::graph_input_inplace` is
-    // what makes that chaining real; the seam's layer-major prefill is the caller).
-    // `None` = the whole model with `hidden` as scratch — every other call site, and
-    // byte-identical to what they built before the parameter existed.
+    // LAYER SPAN: emit the ops for `span` only, and carry the residual stream in a caller-owned
+    // buffer instead of graph scratch — `hidden` becomes an `Input` the caller binds and the ops
+    // mutate in place, so a span that is not the whole model can be chained with the spans around
+    // it (`Capabilities::graph_input_inplace` is what makes that chaining real; the seam's
+    // layer-major prefill is the caller). `None` = the whole model with `hidden` as scratch — every
+    // other call site.
     pub(super) span: Option<std::ops::Range<usize>>,
 }
 

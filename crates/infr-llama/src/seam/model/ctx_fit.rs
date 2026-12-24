@@ -72,8 +72,8 @@ impl SeamModel {
     ///  1. **f16 fits `want`** → use it, say nothing. (The overwhelmingly common case: the fit
     ///     walks the same prefill-chunk ladder placement walks.)
     ///  2. **f16 serves at least [`MIN_SESSION_CTX`](crate::seam::MIN_SESSION_CTX)** → clamp and
-    ///     log, whether or not `kv.overflow` is on: the clamp comes before the spill (B62). The KV
-    ///     format is never lowered on the way.
+    ///     log, whether or not `kv.overflow` is on: the clamp comes before the spill. The KV format
+    ///     is never lowered on the way.
     ///  3. **`kv.overflow`** (not on a unified-memory device, where a spill frees nothing) → keep
     ///     the minimum with the part of the cache that does not fit VRAM in system RAM, refused
     ///     here when that part does not fit the host

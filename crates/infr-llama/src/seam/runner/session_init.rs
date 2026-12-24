@@ -75,21 +75,18 @@ pub(super) fn init_session(
         reclaimable_after_load,
     } = load(cx)?;
     // ── re-decide the context against what the device says is LEFT ───────────────────────
-    // Every weight this session will hold is resident by now — including the arena block tails
-    // past the floor the pre-load fit priced, and the driver's own memory — and the upload
-    // staging is freed, so the budget query here is a MEASUREMENT of the room the session's
-    // own buffers get, where the clamp that sized `want_ctx` could only estimate.
-    // Shrinks only, and never a context the user pinned. See `reclamp_ctx_to_live_room`. It
-    // may also switch an f16 cache that would leave less than a usable window to q8_0, which
-    // nothing has been sized in yet: both formats ring alike, so the caller's `kv_ring` still
-    // holds.
+    // Every weight this session will hold is resident by now — including the arena block tails past
+    // the floor the pre-load fit priced, and the driver's own memory — and the upload staging is
+    // freed, so the budget query here is a MEASUREMENT of the room the session's own buffers get,
+    // where the clamp that sized `want_ctx` could only estimate. Shrinks only, and never a context
+    // the user pinned. See `reclamp_ctx_to_live_room`. The formats come back as given.
     let live = crate::seam::reclamp_ctx_to_live_room(be, c, ec, want_ctx, k_fmt, v_fmt)?;
     (k_fmt, v_fmt) = (live.k_fmt, live.v_fmt);
     let cold_reclamped = live.ctx < want_ctx;
     let want_ctx = live.ctx;
-    // A model infr only matches the reference over a bounded context gets no larger cache.
-    // Sessions arrive already capped (`SeamModel::session_ctx`); this is the one-shot paths'
-    // cap (they size `prompt + max_new + 1`). The load already warned.
+    // A model infr only matches the reference over a bounded context gets no larger cache. Sessions
+    // and one-shots arrive already capped (`SeamModel::session_ctx`, `one_shot_ctx`); this holds
+    // the cap for a caller that did not. The load already warned.
     let want_ctx = c
         .faithful_ctx_limit()
         .map_or(want_ctx, |limit| want_ctx.min(limit));

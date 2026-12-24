@@ -534,8 +534,8 @@ pub fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
 /// uploads it as ([`crate::weights::tensor_resident_bytes`]), except that a layer's q/k/v
 /// projections, and its gate/up projections, are one unit each wherever the runner uploads them
 /// concatenated ([`runner::fuse_qkv_decision`], [`runner::fuse_gu_decision`]). Not covered: the
-/// tensors the runner widens to f32 by name (B193) count at their file size, and the small
-/// ones-vectors some architectures upload count not at all.
+/// tensors the runner widens to f32 by name count at their file size, and the small ones-vectors
+/// some architectures upload count not at all.
 pub fn weight_upload_units(
     g: &Gguf,
     cfg: &Config,

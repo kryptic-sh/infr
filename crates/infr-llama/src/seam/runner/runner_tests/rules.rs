@@ -27,10 +27,10 @@ fn a_temperature_keeps_decode_off_the_replay_plan() {
     assert!(!super::replay_plan_covers_every_step(&temp));
 }
 
-/// B125: the runner cannot tell whether the backend replays its plan (sampler reads slot
-/// `pos & 63`) or walks it statically (slot 0) — Metal decides that per graph, and may walk
-/// a plan built for replay statically. Each step's draw must reach both, or a
-/// temperature > 0 decode samples with a stale or zero uniform.
+/// The runner cannot tell whether the backend replays its plan (sampler reads slot `pos & 63`) or
+/// walks it statically (slot 0) — Metal decides that per graph, and may walk a plan built for
+/// replay statically. Each step's draw must reach both, or a temperature > 0 decode samples with a
+/// stale or zero uniform.
 #[test]
 fn a_step_uniform_reaches_both_sampler_slots() {
     let mut ring = [0f32; 64];
@@ -49,10 +49,10 @@ fn a_step_uniform_reaches_both_sampler_slots() {
 
 #[test]
 fn resident_max_new_zero_excludes_unfed_frontier() {
-    // max_new == 0: every prompt token is fed EXCEPT the frontier (pos = plen-1), whose KV
-    // row is never written (the loop breaks before feeding it). cur == prompt; the last
-    // written position is plen-2. Must record prompt[..plen-1], NOT the full prompt (the old
-    // `*cached = prompt.to_vec()` bug that corrupted the next session-cache-warming turn).
+    // max_new == 0: every prompt token is fed EXCEPT the frontier (pos = plen-1), whose KV row is
+    // never written (the loop breaks before feeding it). cur == prompt; the last written position
+    // is plen-2. Must record prompt[..plen-1], NOT the full prompt, which would corrupt the next
+    // session-cache-warming turn.
     let prompt = [10u32, 11, 12, 13];
     let plen = prompt.len();
     let cached = resident_after_gen(&prompt, Some(plen - 2));
@@ -69,9 +69,9 @@ fn resident_single_token_prompt_max_new_zero_is_empty() {
 
 #[test]
 fn resident_normal_gen_excludes_last_sampled() {
-    // A normal decode: the last sampled token is pushed to `out` but never fed, so
-    // cur == prompt ++ out[..out.len()-1] and last_written == cur.len()-1. Result must equal
-    // the old `prompt ++ out[..out.len()-1]` exactly (no behavior change on correct runs).
+    // A normal decode: the last sampled token is pushed to `out` but never fed, so cur == prompt ++
+    // out[..out.len()-1] and last_written == cur.len()-1. Result must equal `prompt ++
+    // out[..out.len()-1]`.
     let prompt = [1u32, 2, 3];
     let out = [4u32, 5, 6]; // 6 is the final sampled token, never fed back
     let mut cur = prompt.to_vec();

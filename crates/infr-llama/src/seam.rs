@@ -173,8 +173,7 @@ pub(crate) use verify::{
 /// load pays for it up front: the Vulkan and Metal dense paths upload `token_embd.weight` to the
 /// device in its NATIVE dtype and gather embeddings ON DEVICE (`Op::EmbedGather` / the tied-lm_head
 /// `Op::Linear`), so they never look at the host table. Only the host-gather consumers touch it:
-/// the CPU runner's embed, the DiffusionGemma SC
-/// soft-embed, and the MTP heads.
+/// the CPU runner's embed, the DiffusionGemma SC soft-embed, and the MTP heads.
 ///
 /// Passing this handle instead of a materialized slice keeps the dequant OFF the GPU load path
 /// while leaving every host consumer byte-for-byte identical — they call [`get`](Self::get), which
@@ -751,16 +750,15 @@ fn kv_forces_static(dt: DType) -> bool {
 
 /// Exact KV buffer size for a format — pure format arithmetic, so it lives in the shared seam
 /// ([`infr_core::budget::kv_fmt_bytes`], which owns the doc and the pinning tests) next to the
-/// per-element rate the placement estimates use. Re-exported under the old crate-private name
-/// because every call site here is a `Backend::alloc` argument.
+/// per-element rate the placement estimates use. Re-exported here because every call site is a
+/// `Backend::alloc` argument.
 pub(crate) use infr_core::budget::kv_fmt_bytes;
 
 /// gemma4 E2B: gather + dequant this chunk's per-layer TOKEN embedding rows on the host — the ONLY
 /// part llama.cpp keeps host-side ("very little benefit to offloading the input layer"); the
-/// model_proj GEMV + RMSNorm + combine now run as GPU graph ops (see the E2B prologue in
-/// `emit_prologue`). Returns `pl_tok_scaled[r][l*npl+j] = per_layer_tok_embd[tok_r][l*npl+j] *
-/// √npl`, `[rows, n_layer*npl]` row-major — uploaded to `ipl_buf` and bound to the graph Input
-/// `pl_tok_in`.
+/// model_proj GEMV + RMSNorm + combine are GPU graph ops (see the E2B prologue in `emit_prologue`).
+/// Returns `pl_tok_scaled[r][l*npl+j] = per_layer_tok_embd[tok_r][l*npl+j] * √npl`, `[rows,
+/// n_layer*npl]` row-major — uploaded to `ipl_buf` and bound to the graph Input `pl_tok_in`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn e2b_ipl_rows(g: &Gguf, ple: &PerLayerEmbd, tokens: &[u32]) -> AResult<Vec<f32>> {
     use rayon::prelude::*;

@@ -26,7 +26,8 @@ impl SwaRing {
             || self
                 .rows
                 .iter()
-                .filter(|&&rows_l| rows_l < self.max_ctx) // a never-wrapping layer can't lose positions
+                // a never-wrapping layer can't lose positions
+                .filter(|&&rows_l| rows_l < self.max_ctx)
                 .all(|&rows_l| {
                     start.saturating_sub(self.window) >= high_water.saturating_sub(rows_l)
                 })
@@ -64,13 +65,13 @@ pub(super) enum Start {
 // prefill only the suffix. Always leave ≥1 prompt token to process so the first generated
 // token samples from fresh logits.
 //
-// A recurrent layer's state (qwen35's gated DeltaNet, LFM's short convolution) is an
-// APPEND-ONLY summary, not a per-position cache — it can't rewind to an arbitrary shared prefix
-// the way a real KV cache can, and neither can a DeepSeek V4 compressor's ring and block cache
+// A recurrent layer's state (qwen35's gated DeltaNet, LFM's short convolution) is an APPEND-ONLY
+// summary, not a per-position cache — it can't rewind to an arbitrary shared prefix the way a real
+// KV cache can, and neither can a DeepSeek V4 compressor's ring and block cache
 // (`Config::has_unrewindable_state` has why). So a turn reuses it ONLY when `prompt` exactly
-// EXTENDS `cached` (mirrors the old seam's `SeamState` rule); anything else (divergent prompt,
-// identical resend, first-ever call) zero-resets that state and re-prefills from scratch.
-// Dense/attention models keep the generic longest-common-prefix diff.
+// EXTENDS `cached`; anything else (divergent prompt, identical resend, first-ever call) zero-resets
+// that state and re-prefills from scratch. Dense/attention models keep the generic
+// longest-common-prefix diff.
 pub(super) fn session_start(turn: Turn<'_>) -> Start {
     let Turn {
         cached,

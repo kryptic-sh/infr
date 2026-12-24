@@ -210,10 +210,9 @@ pub(super) fn chain_step<F: FnMut(u32)>(
                 }
             }
             st.decode_t += step_t0.elapsed();
-            // The chain fed positions `pos..pos+fed-1` with kept tokens (`cur[pos]` then
-            // each accepted sampled id); the final sampled id was pushed but never fed, so
-            // its row isn't written — `pos + fed - 1` is the last materialized position.
-            // Matches the old `prompt ++ out[..out.len()-1]` teardown on every chain case.
+            // The chain fed positions `pos..pos+fed-1` with kept tokens (`cur[pos]` then each
+            // accepted sampled id); the final sampled id was pushed but never fed, so its row isn't
+            // written — `pos + fed - 1` is the last materialized position.
             if fed > 0 {
                 st.last_written = Some(pos + fed - 1);
             }

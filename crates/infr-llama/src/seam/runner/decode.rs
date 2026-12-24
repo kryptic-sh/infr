@@ -216,8 +216,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     let mut prompt_t = std::time::Duration::ZERO;
     // `prof.stages` (INFR_PROF_STAGES): split decode per-token wall time into host setup (build
     // graph + compile + bind) vs execute (record + submit + GPU + wait) to guide the
-    // record-once-replay decision. Hoisted here, ABOVE the loop — the old read was a `getenv` on
-    // EVERY decode step.
+    // record-once-replay decision. Read once, above the loop.
     let prof_dec = ec.prof.stages;
 
     let decode_start = batched_prefill(PrefillCtx {
@@ -388,11 +387,10 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     report_stages(prof, prof_dec, prompt.len(), &st);
     // Record what the KV cache now holds for the next turn's prefix diff, straight from the
     // per-step `last_written` bookkeeping (`resident_after_gen`): exactly the tokens whose KV rows
-    // were actually written by a kept token. This excludes the final sampled token (pushed to
-    // `out` but never fed back), the `max_new == 0` un-fed frontier (the loop breaks before
-    // feeding it — recording it corrupted the next "session cache warming" turn), and any
-    // grammar-forced tokens queued past the frontier that a break left un-fed. On every run where
-    // the old `prompt ++ out[..out.len()-1]` was already correct this is byte-identical to it.
+    // were actually written by a kept token. This excludes the final sampled token (pushed to `out`
+    // but never fed back), the `max_new == 0` un-fed frontier (the loop breaks before feeding it —
+    // recording it would corrupt the next "session cache warming" turn), and any grammar-forced
+    // tokens queued past the frontier that a break left un-fed.
     *cached = resident_after_gen(&st.cur, st.last_written);
     check_act_reserve(&cx, &caps, max_ctx, e2b);
     // The promotion's safe point: every forward of this call has drained (the replay tape was
@@ -489,8 +487,8 @@ fn decode_loop<F: FnMut(u32)>(
         // `chain_n` steps (the `can_chain` branch below submits them as one recording). Dropped at
         // the end of the iteration (including on `continue`, `break`, and `?`), handing the baton
         // to the longest-waiting sequence. THIS is the token-granularity round-robin: no request
-        // can be head-of-line blocked behind another's whole generation, only behind one step of it.
-        // `req` None (run/bench/tests) constructs nothing.
+        // can be head-of-line blocked behind another's whole generation, only behind one step of
+        // it. `req` None (run/bench/tests) constructs nothing.
         let _gp = req.and_then(|r| r.gate_pass());
         if can_chain
             && pos + 1 >= prompt.len()

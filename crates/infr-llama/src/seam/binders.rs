@@ -197,9 +197,8 @@ pub(super) fn check_bda_dense_chunk_cap(
 /// Open one Vulkan backend per physical device index (the shared front of every multi-GPU
 /// `generate_*` wrapper). Errors name the failing `VulkanN`.
 ///
-/// Every backend gets the SAME `Arc<Config>`: per-device configs are explicitly out of scope for
-/// the config campaign, and today's multi-GPU paths all read one process environment, so one
-/// shared handle reproduces that exactly.
+/// Every backend gets the SAME `Arc<Config>`: there are no per-device configs, and the multi-GPU
+/// paths all read one process environment.
 fn open_vulkan_devices(
     devices: &[usize],
     ec: &EngineConfig,

@@ -153,17 +153,16 @@ fn dense_residency(
             }
         }
     }
-    // ── spill rung (`kv.overflow`, B62): the session's cache format does not fit beside the
-    // weights at any chunk height, but the weights fit without it, with the spill reserve
-    // (`kv_spill_reserve`: the activation reserve, the driver's later allocations, the user's
-    // margin) left free at the spilled session's chunk (`spill_ubatch`). Keep them resident and
-    // let the cache take what device memory is left, the rest in system RAM (`kv_spill_split`):
-    // reading the spilled rows costs PCIe in proportion to the depth reached, where streaming
-    // re-reads every streamed weight each token. The weights are priced at the least the arena
-    // commits for them plus the pre-load tail/driver allowance and the upload staging past the
-    // reserve (`resident_load_held`), as the fit before the load prices them; because the real
-    // tails and driver memory vary by model and driver, a session this keeps resident can still
-    // be refused by the re-clamp's measured check.
+    // ── spill rung (`kv.overflow`): the session's cache format does not fit beside the weights at
+    // any chunk height, but the weights fit without it, with the spill reserve (`kv_spill_reserve`:
+    // the activation reserve, the driver's later allocations, the user's margin) left free at the
+    // spilled session's chunk (`spill_ubatch`). Keep them resident and let the cache take what
+    // device memory is left, the rest in system RAM (`kv_spill_split`): reading the spilled rows
+    // costs PCIe in proportion to the depth reached, where streaming re-reads every streamed weight
+    // each token. The weights are priced at the least the arena commits for them plus the pre-load
+    // tail/driver allowance and the upload staging past the reserve (`resident_load_held`), as the
+    // fit before the load prices them; because the real tails and driver memory vary by model and
+    // driver, a session this keeps resident can still be refused by the re-clamp's measured check.
     let spill_armed =
         infr_core::backend::DeviceMemory::kv_spill_armed(vk) && cache_override.is_none();
     if !resident && !forced_stream && spill_armed {

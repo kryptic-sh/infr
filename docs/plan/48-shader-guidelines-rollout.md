@@ -4,9 +4,10 @@
 (`30fb72b0`), S3 (`bc5e27a2`), S4 `silu_mul`/`attn_combine` (`4d9416aa`,
 `c227d836`), S5 (`111d976c`), S6 Part 1 `rope` (`91d6edcf`), S6 Part 2
 `attn_kv`, S7 Part A (`Q4_K`/`Q5_K` packed metadata), S7 Part B `q2_0` / `q6_k`
-MMQ wide loads (`43f925ee`), and S7 Part C `q4_0` / `q4_1` / `q5_1` / `q5_k`
-MMQ wide loads done; next: S7 remaining (`NVFP4` `dqblk`), S6 remaining
-(`store_f16`, `native_gemv_f16_anyk`), S2 `wave64.glsl` sweep.
+MMQ wide loads (`43f925ee`), S7 Part C `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ
+wide loads, and S9 Part A (F16 `MR=16` band) done; next: S7 remaining (`NVFP4`
+`dqblk`), S6 remaining (`store_f16`, `native_gemv_f16_anyk`), S2 `wave64.glsl`
+sweep.
 
 ## Goal
 
@@ -31,7 +32,7 @@ existing tolerance rows on every model it touches) and records shallow plus
 | `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C) | S7        |
 | `Q5_0`, `Q5_1`                 | Missing `mmq_wide`, `i8cm_kq` and `kq_fma` prefill tile coverage                             | S8        |
 | `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                       | S7        |
-| `F16`                          | Narrow `float16_t[]` reads (`rope` done); missing `MR=16` band and wide prefill tile         | S6, S9    |
+| `F16`                          | Narrow `float16_t[]` reads (`rope` done); `MR=16` done, wide prefill tile still open         | S6, S9    |
 | `PTQ1_0`, `Q1_0`, `TQ1_0`      | Float fallback instead of int8 `dp4a` + `MROW` tier                                          | S9        |
 | `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM        | S11       |
 
@@ -150,6 +151,9 @@ remaining float prefill tile (`kq_fma`) formats.
 Move `PTQ1_0`, `Q1_0` and `TQ1_0` onto the int8 `dp4a` + `MROW` tier, and add
 the F16 `MR=16` band and wide prefill tile.
 
+- **Part A done:** F16 `MR=16` band (`native_mrow_f16_m16`, `m=9..=16`) landed;
+  `PTQ1_0`/`Q1_0`/`TQ1_0` int8 `dp4a` + `MROW` and the F16 wide prefill tile
+  remain.
 - **Tracks:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
 

@@ -9,6 +9,7 @@ enum NativeGemv {
     Plain,
     Residual,
     MultiRow,
+    MultiRow16,
 }
 
 /// One build chosen by [`Recorder::native_gemv_build`]: its cache name, SPIR-V, declared
@@ -216,9 +217,19 @@ impl<'a> Recorder<'a> {
     /// shared memory; `32` always works on native devices and `subgroup_pin` maps it to `64` on
     /// wave64). Panics on a dtype without a build.
     fn native_gemv_build(&self, dtype: infr_core::DType, kind: NativeGemv) -> NativeGemvBuild {
-        let mrow = kind == NativeGemv::MultiRow;
+        let mrow = matches!(kind, NativeGemv::MultiRow | NativeGemv::MultiRow16);
         let res = kind == NativeGemv::Residual;
         if dtype == infr_core::DType::F16 {
+            if kind == NativeGemv::MultiRow16 {
+                let (name, spv) = crate::kernels::native_mrow_f16_m16_spv();
+                return NativeGemvBuild {
+                    name,
+                    spv,
+                    math: om::F32_LINEAR,
+                    per_wg: 1,
+                    sg: 32,
+                };
+            }
             let per_wg = self.tuning().gemv_f16_rows;
             let (name, spv) = if mrow {
                 crate::kernels::native_mrow_f16_spv(per_wg)
@@ -267,7 +278,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Multi-row native GEMV (`2 <= rows <= GEMV_MROW_ROWS`): the GEMV's out_f-wide
+    /// Multi-row native GEMV (`2 <= rows <= GEMV_MROW_ROWS`, or up to `GEMV_MROW_M16_ROWS` for
+    /// F16, which takes `native_mrow_f16_m16` above 8 rows): the GEMV's out_f-wide
     /// cooperative-over-K grid, each workgroup decoding a weight sub-block ONCE and dotting it
     /// against every row — the spec-decode verify / short-suffix-prefill shape, where the
     /// single-M-tile coopmat GEMM
@@ -316,14 +328,24 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        assert_mrow_rows("linear_native_mrow_at", rows, 2, GEMV_MROW_ROWS);
+        let max_rows = if dtype == infr_core::DType::F16 {
+            GEMV_MROW_M16_ROWS
+        } else {
+            GEMV_MROW_ROWS
+        };
+        assert_mrow_rows("linear_native_mrow_at", rows, 2, max_rows);
         if !self.native_k_fits("linear_native_mrow_at", in_f) {
             return;
         }
         self.label_gemv("mrow_streamed", rows, in_f, out_f);
         self.be
             .note_linear_tier(crate::LinearTierEvent::MrowDequant);
-        let b = self.native_gemv_build(dtype, NativeGemv::MultiRow);
+        let kind = if dtype == infr_core::DType::F16 && rows > GEMV_MROW_ROWS {
+            NativeGemv::MultiRow16
+        } else {
+            NativeGemv::MultiRow
+        };
+        let b = self.native_gemv_build(dtype, kind);
         let k = self.be.kernel_sg(b.name, b.spv, 3, 24, b.sg);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());

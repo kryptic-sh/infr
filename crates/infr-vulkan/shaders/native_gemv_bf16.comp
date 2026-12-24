@@ -20,6 +20,7 @@
 //   * -DFMT_F16                   : native_f16             (F16 weights)
 //   * -DFMT_F16 -DUSE_RES         : native_f16_res
 //   * -DFMT_F16 -DMROW            : native_mrow_f16
+//   * -DFMT_F16 -DMROW -DMRV=GEMV_MROW_M16_ROWS : native_mrow_f16_m16 (9 <= rows <= 16)
 //   * ... -DNR=<n>                : the three F16 builds with `_rm<n>`, NR output rows per
 //                                   workgroup over one set of activation loads (`gemv.f16_rows`)
 #extension GL_KHR_shader_subgroup_basic : require
@@ -134,7 +135,10 @@ float subgroup_sum(float v) {
 #ifdef MROW
 
 #include "shared_limits.glsl"
-const uint MR = GEMV_MROW_ROWS;
+#ifndef MRV
+#define MRV GEMV_MROW_ROWS
+#endif
+const uint MR = MRV;
 const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
 #ifdef NR
 // Accumulator and shared-sum slot of activation row `r`, for the output row of the FOR_OUT loop.

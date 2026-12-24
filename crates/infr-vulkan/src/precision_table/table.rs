@@ -693,6 +693,7 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("native_mrow_f16"),
             Stem::Exact("native_mrow_f16_rm2"),
             Stem::Exact("native_mrow_f16_rm4"),
+            Stem::Exact("native_mrow_f16_m16"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],

@@ -23,7 +23,7 @@ use super::elementwise::{backend, device_of};
 use super::{Lcg, W_DECADES, X_DECADES, exact_inputs, pack_weight, reference_n};
 use crate::VulkanBackend;
 use crate::precision::F32_LINEAR;
-use crate::recorder::{capture_test_grids, note_test_grid};
+use crate::recorder::{GEMV_MROW_ROWS, capture_test_grids, note_test_grid};
 use infr_core::backend::BufferUsage;
 use infr_core::emulate::order::{DOT8_CHUNK, DOT8_LANES, Order, dot_in_order};
 use infr_core::tensor::DType;
@@ -84,6 +84,7 @@ impl F16Gemv {
         match (self.res, self.mrow) {
             (true, _) => w.res,
             (false, false) => w.plain,
+            (false, true) if self.m > GEMV_MROW_ROWS => "native_mrow_f16_m16",
             (false, true) => w.mrow,
         }
     }
@@ -95,6 +96,9 @@ impl F16Gemv {
 
     /// The workgroups the case launches at `per_wg` output rows each.
     fn groups(&self, per_wg: u32) -> u32 {
+        if self.mrow && self.m > GEMV_MROW_ROWS {
+            return self.out_f as u32;
+        }
         let groups = (self.out_f as u32).div_ceil(per_wg);
         if self.mrow {
             groups
@@ -144,7 +148,7 @@ const fn multi_row(m: usize, in_f: usize, out_f: usize, w_off: usize) -> F16Gemv
     }
 }
 
-const SHAPES: [F16Gemv; 18] = [
+const SHAPES: [F16Gemv; 22] = [
     one_row(false, 1, 512, 131, 0),
     one_row(false, 1, 1536, 67, 2),
     one_row(false, 1, 1536, 67, 3),
@@ -168,6 +172,11 @@ const SHAPES: [F16Gemv; 18] = [
     multi_row(6, 4096, 65, 0),
     multi_row(7, 1536, 67, 513),
     multi_row(8, 512, 131, 0),
+    // Wide MR=16 band (`native_mrow_f16_m16`, 1 output row per workgroup).
+    multi_row(9, 1536, 67, 0),
+    multi_row(12, 512, 131, 3),
+    multi_row(12, 1536, 67, 2),
+    multi_row(16, 4096, 65, 0),
 ];
 
 /// Floats allocated past `[m, out_f]`, holding [`SENTINEL`] so a store out of range shows.
@@ -388,7 +397,9 @@ fn every_f16_gemv_build_has_a_case_and_a_row() {
         let per_wg: u32 = width.tune[0].1.parse().expect("a width");
         assert_eq!(per_wg, width.per_wg);
         for c in SHAPES {
-            let loaded = if c.mrow {
+            let loaded = if c.mrow && c.m > GEMV_MROW_ROWS {
+                crate::kernels::native_mrow_f16_m16_spv().0
+            } else if c.mrow {
                 crate::kernels::native_mrow_f16_spv(per_wg).0
             } else {
                 crate::kernels::native_f16_build_spv(per_wg, c.res).0

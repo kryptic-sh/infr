@@ -472,6 +472,11 @@ native_mrow_f16_rm4
   1 const MAX_SG=8u
   1 const MR=8u
 
+native_mrow_f16_m16
+  20 call unpackHalf2x16
+  1 const MAX_SG=8u
+  1 const MR=16u
+
 native_mrow_iq4nl
 native_mrow_iq4xs
 native_mrow_pq2_0

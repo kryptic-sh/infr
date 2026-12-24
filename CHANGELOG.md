@@ -15,9 +15,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   controlled by `rmsnorm.fuse_q8` (default `true`) and
   `rmsnorm.fuse_q8_max_dim` (default `1024`). Bit-identical to separate
   `rmsnorm` + `quant_q8`.
-- **Vulkan F16 decode and small multi-row GEMV (`m=1..=8`)** now route to the
-  coalesced `native_gemv_bf16.comp` F16 builds (`native_f16*`,
-  `native_mrow_f16*`, widths from `gemv.f16_rows`, default `1`) when
+- **Vulkan F16 decode and small multi-row GEMV (`m=1..=16`)** now route to the
+  coalesced `native_gemv_bf16.comp` F16 builds (`native_f16*` and
+  `native_mrow_f16*` for `m<=8`, widths from `gemv.f16_rows`, default `1`;
+  `native_mrow_f16_m16` for `m=9..=16`, one output row per workgroup) when
   `in_f % 32 == 0` and the device can pin a subgroup width of 32 or 64, and
   every `native_gemv_bf16.comp` pipeline (F16 and BF16 builds alike) now pins
   ≥8-lane subgroups (`32` on native, `64` on wave64).

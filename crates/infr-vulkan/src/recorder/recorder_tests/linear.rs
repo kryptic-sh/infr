@@ -84,6 +84,14 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
             }),
         ),
         (
+            "linear_native_mrow_at",
+            format!("rows={}", GEMV_MROW_M16_ROWS + 1),
+            Box::new(|| {
+                let rows = GEMV_MROW_M16_ROWS + 1;
+                rec.linear_native_mrow_at(DType::F16, addr, 0, x, y, rows, k, n)
+            }),
+        ),
+        (
             "linear_mmv_mrow_at",
             format!("rows={}", MMV_MROW_M16_ROWS + 1),
             Box::new(|| {

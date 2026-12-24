@@ -91,6 +91,9 @@ impl Case {
                     _ => "native_mrow_f16",
                 };
             }
+            if (9..=16).contains(&self.m) {
+                return "native_mrow_f16_m16";
+            }
         }
         // `float_linear`'s GEMM gate.
         let gemm = self.m > 1 && self.out_f.is_multiple_of(64) && self.in_f.is_multiple_of(32);
@@ -367,7 +370,8 @@ fn check(c: &Case, tune: &[(&str, &str)]) -> &'static str {
     want_kernel
 }
 
-/// Decode: the f16 GEMV and the f32 GEMV, f32 reading a row slice through `w_off`.
+/// Decode and short multi-row: the f16 GEMV (one row and the 12-row `MR=16` band) and the f32
+/// GEMV, f32 reading a row slice through `w_off`.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn streamed_float_decode_matches_resident() {
@@ -379,6 +383,13 @@ fn streamed_float_decode_matches_resident() {
         Case {
             dt: DType::F16,
             m: 1,
+            in_f: 256,
+            out_f: 96,
+            skip_rows: 0,
+        },
+        Case {
+            dt: DType::F16,
+            m: 12,
             in_f: 256,
             out_f: 96,
             skip_rows: 0,

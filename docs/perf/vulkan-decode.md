@@ -507,6 +507,20 @@ Why, from the code at `e20bcead`:
   ours) takes m up to 8, two rows per workgroup, vector loads and a subgroup
   reduction.
 
+### The `m=9..16` band (2026-12-25)
+
+`native_mrow_f16_m16` (`native_gemv_bf16.comp -DMROW` at `MR=16`, one output
+row per workgroup) takes F16 `m=9..16`, which used to run `native_gemm_fma_f16`.
+RX 7900 XTX (`Vulkan0`), RADV Mesa 26.3.3, `infr bench -p <m> -n 0 -r 5`:
+
+| Model          | `pp9` before | `pp9` after | `pp12` before | `pp12` after | `pp16` before | `pp16` after |
+| -------------- | -----------: | ----------: | ------------: | -----------: | ------------: | -----------: |
+| ERNIE-0.3B F16 |        652.2 |      2967.4 |         852.6 |       3553.1 |        1159.3 |       4102.1 |
+| LFM3-1.7B F16  |        267.4 |      1018.6 |         359.1 |       1100.4 |         481.2 |       1322.6 |
+
+Spreads were 8-34% across reps on these short shapes. Where a wider band stops
+beating the FMA tile above 16 rows was not measured.
+
 ## A contributor's GQA-batched decode pass, parked
 
 Recorded 2026-11-28, considered and declined for now:

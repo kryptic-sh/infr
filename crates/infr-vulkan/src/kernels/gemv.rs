@@ -178,6 +178,16 @@ pub fn native_mrow_f16_spv(per_wg: u32) -> (&'static str, &'static [u32]) {
     }
 }
 
+/// The wide (`-DMRV=GEMV_MROW_M16_ROWS`, `9 <= m <= 16`) multi-row F16 build of
+/// `native_gemv_bf16.comp`, routed from `float_linear` via `linear_native_mrow_at`. Always one
+/// output row per workgroup (`NR` undefined): at `MR = 16`, `float acc[16]` and 512 B of LDS
+/// already amortize each weight load across 9..=16 activation rows without the register pressure
+/// of `NR > 1`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mrow_f16_m16_spv() -> (&'static str, &'static [u32]) {
+    named_spv!("native_mrow_f16_m16")
+}
+
 /// The dense layer-streaming decode GEMV (kernel-cache name + SPIR-V): reads the weight from a
 /// `bufferDeviceAddress` arena pool by 64-bit address (native_weight_addr.glsl) instead of a bound
 /// SSBO — the ONLY weight build for this family (the bound-SSBO resident build died with the eager

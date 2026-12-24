@@ -173,11 +173,11 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
 - `gemv.f16_rows` is the output rows one workgroup owns in the F16 builds of
   `native_gemv_bf16.comp` (`native_f16`, `native_f16_res`, `native_mrow_f16`,
   built with `-DFMT_F16`; `2` and `4` take the `_rm2` and `_rm4` builds,
-  `-DNR`). **No model run selects these builds yet**, so the parameter changes
-  nothing there: only the recorder's `linear_native*` entries dispatch them, and
-  only tests call those for F16. Their `in_f` must be a multiple of 32. No speed
-  has been measured. Choices: `1`, `2`, `4`. Default: `1`, the geometry of the
-  BF16 builds.
+  `-DNR`). F16 decode and `m=2..8` take these builds when `in_f` is a multiple
+  of 32; `m=9..16` takes `native_mrow_f16_m16`, which always owns one output row
+  per workgroup and ignores this parameter. No speed has been measured for `2`
+  or `4`. Choices: `1`, `2`, `4`. Default: `1`, the geometry of the BF16
+  builds.
 - `gemv.coopvec` turns on the opt-in `VK_NV_cooperative_vector` F16 decode
   (`m = 1`) GEMV (`native_f16_coopvec`, `native_f16_coopvec_res`, built from
   `native_gemv_f16_coopvec.comp`, `M = 16, K = 32`), gated on

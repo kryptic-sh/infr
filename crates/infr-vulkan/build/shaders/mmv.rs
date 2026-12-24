@@ -581,6 +581,11 @@ pub(super) const GEMV: &[Entry] = &[
         "native_mrow_f16_rm4",
         &["-DMROW", "-DFMT_F16", "-DNR=4"],
     ),
+    (
+        "native_gemv_bf16",
+        "native_mrow_f16_m16",
+        &["-DMROW", "-DFMT_F16", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
     ("native_gemv_mrow", "native_mrow_q4_0", &["-DFMT_Q4_0"]),
     ("native_gemv_mrow", "native_mrow_q4_1", &["-DFMT_Q4_1"]),
     ("native_gemv_mrow", "native_mrow_q5_0", &["-DFMT_Q5_0"]),

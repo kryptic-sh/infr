@@ -379,9 +379,9 @@ fn tiled_gemms_refuse_only_a_breaching_weight() {
 }
 
 /// `f16_native_gemv_choice` and `f16_fused_add_native_ok` route F16 decode (`m = 1`) and small
-/// multi-row (`m = 2..=8`) to `native_gemv_bf16.comp` (`linear_native_at` /
+/// multi-row (`m = 2..=16`) to `native_gemv_bf16.comp` (`linear_native_at` /
 /// `linear_add_native_at` / `linear_native_mrow_at`), while keeping the fallback for `in_f % 32 != 0`,
-/// `m > 8`, opt-in `gemv.coopvec`, `vk.mrow == false`, breaching weights at `m = 2..=8`, and
+/// `m > 16`, opt-in `gemv.coopvec`, `vk.mrow == false`, breaching weights at `m = 2..=16`, and
 /// devices that cannot pin a subgroup width of 32 or 64.
 #[test]
 fn f16_native_gemv_routing_and_subgroup_guard() {
@@ -394,7 +394,7 @@ fn f16_native_gemv_routing_and_subgroup_guard() {
     let mut vk = infr_core::config::Config::default().kernels.vulkan;
     let mut tuning = crate::tuning::tests::fixture_tuning("unknown");
 
-    // Decode (m=1) and small multi-row (m=2..=8) with in_f % 32 == 0 take the native F16 builds.
+    // Decode (m=1) and small multi-row (m=2..=16) with in_f % 32 == 0 take the native F16 builds.
     assert_eq!(
         f16_native_gemv_choice(&caps, &vk, &tuning, 1, 1024, 3072, 0x1000),
         Some(F16NativeGemv::OneRow)
@@ -402,7 +402,7 @@ fn f16_native_gemv_routing_and_subgroup_guard() {
     assert!(f16_fused_add_native_ok(
         &caps, &tuning, 1, 1024, 3072, 0x1000
     ));
-    for m in 2..=crate::recorder::GEMV_MROW_ROWS {
+    for m in 2..=crate::recorder::GEMV_MROW_M16_ROWS {
         assert_eq!(
             f16_native_gemv_choice(&caps, &vk, &tuning, m, 1024, 3072, 0x1000),
             Some(F16NativeGemv::MultiRow),
@@ -414,9 +414,9 @@ fn f16_native_gemv_routing_and_subgroup_guard() {
         ));
     }
 
-    // Prefill (m > 8) and non-multiple-of-32 in_f stay off the native F16 GEMV path.
+    // Prefill (m > 16) and non-multiple-of-32 in_f stay off the native F16 GEMV path.
     assert_eq!(
-        f16_native_gemv_choice(&caps, &vk, &tuning, 9, 1024, 3072, 0x1000),
+        f16_native_gemv_choice(&caps, &vk, &tuning, 17, 1024, 3072, 0x1000),
         None
     );
     assert_eq!(
@@ -435,16 +435,18 @@ fn f16_native_gemv_routing_and_subgroup_guard() {
         &caps, &tuning, 1, 1000, 3072, 0x1000
     ));
 
-    // `vk.mrow == false` (INFR_MROW=0) disables m=2..=8 while keeping m=1.
+    // `vk.mrow == false` (INFR_MROW=0) disables m=2..=16 while keeping m=1.
     vk.mrow = false;
     assert_eq!(
         f16_native_gemv_choice(&caps, &vk, &tuning, 1, 1024, 3072, 0x1000),
         Some(F16NativeGemv::OneRow)
     );
-    assert_eq!(
-        f16_native_gemv_choice(&caps, &vk, &tuning, 4, 1024, 3072, 0x1000),
-        None
-    );
+    for m in [4, 12] {
+        assert_eq!(
+            f16_native_gemv_choice(&caps, &vk, &tuning, m, 1024, 3072, 0x1000),
+            None
+        );
+    }
     vk.mrow = true;
 
     // A weight breaching the BDA chunk cap still takes OneRow (linear_native_at chunks),
@@ -454,14 +456,16 @@ fn f16_native_gemv_routing_and_subgroup_guard() {
         f16_native_gemv_choice(&caps, &vk, &tuning, 1, 1024, 3072, 0x1000),
         Some(F16NativeGemv::OneRow)
     );
-    assert_eq!(
-        f16_native_gemv_choice(&caps, &vk, &tuning, 4, 1024, 3072, 0x1000),
-        None
-    );
+    for m in [4, 12] {
+        assert_eq!(
+            f16_native_gemv_choice(&caps, &vk, &tuning, m, 1024, 3072, 0x1000),
+            None
+        );
+    }
     vk.bda_chunk_elems = None;
 
     // Opt-in `gemv.coopvec` at m=1 takes precedence over OneRow (plain and fused),
-    // leaving m=2..=8 on MultiRow.
+    // leaving m=2..=16 on MultiRow.
     caps.coopvec_f16_f32 = true;
     tuning.gemv_coopvec = true;
     assert_eq!(
@@ -471,10 +475,12 @@ fn f16_native_gemv_routing_and_subgroup_guard() {
     assert!(!f16_fused_add_native_ok(
         &caps, &tuning, 1, 1024, 3072, 0x1000
     ));
-    assert_eq!(
-        f16_native_gemv_choice(&caps, &vk, &tuning, 4, 1024, 3072, 0x1000),
-        Some(F16NativeGemv::MultiRow)
-    );
+    for m in [4, 12] {
+        assert_eq!(
+            f16_native_gemv_choice(&caps, &vk, &tuning, m, 1024, 3072, 0x1000),
+            Some(F16NativeGemv::MultiRow)
+        );
+    }
     tuning.gemv_coopvec = false;
 
     // Subgroup width guard: every range that can pin 32 or 64 passes (including 4..=32, which
@@ -522,6 +528,7 @@ fn native_gemv_bf16_pin_guarantees_at_least_eight_lanes() {
         crate::kernels::native_f16_build_spv(1, false),
         crate::kernels::native_f16_build_spv(2, true),
         crate::kernels::native_mrow_f16_spv(4),
+        crate::kernels::native_mrow_f16_m16_spv(),
         crate::kernels::native_bf16_build_spv(crate::kernels::Bf16GemvVariant::Default, false),
         crate::kernels::native_bf16_build_spv(
             crate::kernels::Bf16GemvVariant::SubgroupRotate,

@@ -45,7 +45,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Bonsai-2 Q2_0's `gpu-ub32` decode is past its old row on the MX550 and the RX 7900 XTX under RADV](mx550-bonsai2-decode-bound.md)
 - [Optimize the Vulkan and Metal kernels for every Bonsai format](bonsai-gpu-speed.md)
 - [An XTX row for flash prefill at 4 to 7 query rows fails rule (c) on one Int8 cell](rdna3-flash-few-rows-row.md)
-- [F16 weights run fallback kernels at every m](f16-gemv-structure.md)
+- [F16 weights above 16 rows run fallback kernels](f16-gemv-structure.md)
 - [Beat llama.cpp across remaining Xe1 & MX550 shapes](xe1-mx550-beat-llama.md)
 - [BitNet's linear inputs are not rounded to 8 bits](bitnet-input-rounding.md)
 - [No way to give a model another chat template](chat-template-file.md)

@@ -155,6 +155,9 @@ pub fn gen_rope_limits(out: &Path) {
 /// Activation rows a workgroup of `native_gemv_mrow.comp` and `native_gemv_bf16.comp -DMROW`
 /// keeps a slot for, so the most one dispatch of them takes.
 const GEMV_MROW_ROWS: usize = 8;
+/// The wide tier of `native_gemv_bf16.comp -DMROW -DFMT_F16` (`native_mrow_f16_m16`), the most
+/// rows an F16 multi-row GEMV dispatch takes.
+const GEMV_MROW_M16_ROWS: usize = 16;
 /// The narrow tier of `native_mmv_mrow.comp`'s `-DMRV` builds, the fused-quant ones among them.
 const MMV_MROW_M4_ROWS: usize = 4;
 /// What `native_mmv_mrow.comp` is sized for when a build names no tier.
@@ -192,6 +195,7 @@ pub fn gen_shared_limits(out: &Path) {
     // (src/precision_tokens/*.snap) include.
     let limits = [
         ("GEMV_MROW_ROWS", GEMV_MROW_ROWS, "u"),
+        ("GEMV_MROW_M16_ROWS", GEMV_MROW_M16_ROWS, "u"),
         ("MMV_MROW_M4_ROWS", MMV_MROW_M4_ROWS, ""),
         ("MMV_MROW_ROWS", MMV_MROW_ROWS, ""),
         ("MMV_MROW_M16_ROWS", MMV_MROW_M16_ROWS, ""),

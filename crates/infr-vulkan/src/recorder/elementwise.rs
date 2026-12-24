@@ -1076,8 +1076,8 @@ impl<'a> Recorder<'a> {
         let max_block = infr_core::graph::HADAMARD_MAX_BLOCK as usize;
         if block > max_block {
             return Err(be(format!(
-                "hadamard: block={block} is past {max_block}, the most hadamard.comp's shared \
-                 array holds"
+                "hadamard: block={block} is past {max_block}, the most one hadamard.comp \
+                 workgroup transforms"
             )));
         }
         let Some(total) = rows.checked_mul(n).and_then(|t| u32::try_from(t).ok()) else {

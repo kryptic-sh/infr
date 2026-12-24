@@ -37,9 +37,9 @@ pub(super) const MISC: &[Entry] = &[
     ("add", "add", &[]),
     ("add_bias", "add_bias", &[]),
     ("mul_vec", "mul_vec", &[]),
-    // Prism's block Walsh-Hadamard transform (Op::Hadamard): `-DHAD_S` is the shared array of
-    // one workgroup; the narrow build serves blocks up to its width, several to a workgroup,
-    // and the wide one takes one block per workgroup (`-DHAD_ONE_BLOCK`).
+    // Prism's block Walsh-Hadamard transform (Op::Hadamard): `-DHAD_S` is the most elements one
+    // workgroup transforms; the narrow build serves blocks up to its width, several to a
+    // workgroup, and the wide one takes one block per workgroup (`-DHAD_ONE_BLOCK`).
     ("hadamard", "hadamard_s128", &["-DHAD_S=128"]),
     ("hadamard", "hadamard", &["-DHAD_S=4096", "-DHAD_ONE_BLOCK"]),
     // EXL3 trellis kernels: `-DTILES` tiles per dequant workgroup and `-DWARPS`

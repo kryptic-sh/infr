@@ -408,6 +408,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Int8 tests that expect a measured AMD card or a variable](int8-tests-other-cards.md)
 - [The llama.cpp logit check passes a wrong ERNIE graph](llama-debug-oracle-bounds.md)
 - [CI's macOS `glslc` install has no cached fallback](macos-glslc-not-cached.md)
+- [Model tests can still pass without their model](model-tests-pass-without-model.md)
 - [The recipe for a MoE port lacks the test that catches a wrong router](moe-port-token-test.md)
 - [`noisy_inputs` seeds every case from the seed alone, so the pairwise test's cases are correlated](mrows-test-seed-reuse.md)
 - [Some tests pass when the output is NaN](nan-blind-test-maxima.md)

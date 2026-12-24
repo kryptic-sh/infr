@@ -692,11 +692,10 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("dequant_turbo_t2"),
     unprofiled("dequant_turbo_t3"),
     unprofiled("dequant_turbo_t4"),
-    // Coupled Q8_0 KV: coalesced split-K decode partials reading Q8 blocks (static / dyn / self-chunk).
+    // Coupled Q8_0 KV: coalesced split-K decode partials reading Q8 blocks (static / self-chunk).
     unprofiled("attn_partial_q8"),
     unprofiled("attn_partial_kq8"),
     unprofiled("attn_partial_vq8"),
-    unprofiled("attn_partial_dyn_q8"),
     unprofiled("attn_partial_dynac_q8"),
     // KV-cache u64/BDA twins (#74): the `-DKV_BDA` builds of the flash-decoding split-K partial
     // family — K/V read by 64-bit device address (kv_addr.glsl; wide KV2 b64 for the f16 vec4

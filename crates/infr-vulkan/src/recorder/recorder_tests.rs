@@ -149,10 +149,6 @@ fn download_f16(be: &VulkanBackend, b: &dyn Buffer, n: usize) -> Vec<f32> {
         .collect()
 }
 
-fn dot(w: &[f32], row: usize, ne: usize, x: &[f32]) -> f32 {
-    (0..ne).map(|k| w[row * ne + k] * x[k]).sum()
-}
-
 // round f32 → f16 → f32 (matches what the f16 q/k/v buffers store)
 fn r16(v: &[f32]) -> Vec<f32> {
     v.iter().map(|&x| half::f16::from_f32(x).to_f32()).collect()

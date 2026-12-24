@@ -279,7 +279,7 @@ impl CmdPools {
     /// # Safety
     ///
     /// The queue has been waited idle, and no buffer of these pools is used again. Every
-    /// [`PoolBuffer`] has been released; a [`CmdLease`] keeps its backend alive, so none is left
+    /// [`PoolBuffer`] has been given back; a [`CmdLease`] keeps its backend alive, so none is left
     /// when the backend drops.
     pub(crate) unsafe fn destroy(&self) {
         let lists = std::mem::take(&mut *lock(&self.lists));
@@ -296,9 +296,9 @@ impl CmdPools {
     }
 }
 
-/// A pool and its command buffer, without the backend: for a holder inside `VulkanShared`, which
-/// an `Arc` of it would keep alive for ever. Dropping one does nothing; [`Self::release`] hands it
-/// back, and [`CmdPools::destroy`] ends every one. Every method takes the backend it was acquired
+/// A pool and its command buffer, without the backend: [`CmdLease`] adds that, and hands the pool
+/// back when it is dropped. Dropping a `PoolBuffer` on its own does not give the pool back, which
+/// [`CmdPools::destroy`] reports in a debug build. Every method takes the backend it was acquired
 /// from.
 pub struct PoolBuffer {
     slot: Slot,
@@ -320,7 +320,7 @@ pub struct PoolBuffer {
 
 impl PoolBuffer {
     /// A buffer nothing else holds: an idle one, or a new one when there is none.
-    #[must_use = "only `release` hands the pool back"]
+    #[must_use = "dropping it keeps the pool out until `CmdPools::destroy`"]
     pub(crate) fn acquire(shared: &VulkanShared) -> Result<Self> {
         shared.live()?;
         Ok(Self {
@@ -547,12 +547,6 @@ impl PoolBuffer {
             return;
         }
         shared.cmd_pools.put(self.slot);
-    }
-
-    /// [`Self::give_back`], for a holder that has no `Drop` to do it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the staging ring"))]
-    pub(crate) fn release(self, shared: &VulkanShared) {
-        self.give_back(shared);
     }
 }
 

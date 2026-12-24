@@ -839,17 +839,17 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
 /// No per-logit bound is derived for a whole forward pass of this fixture: it would be a sum, over
 /// every layer, of the f16 GEMM's and the rotations' f32 accumulation terms, which nothing here
 /// measures. So the row of `exl3-qwen3-0.6b-3.0bpw` is read at run time, as
-/// `exl3_last_row_matches_exllamav3`, a Qwen3 EXL3 model that borrows the ERNIE F16 row, reads
-/// that one, and every one of its limits applies to this run. The check is a wiring check, not an
-/// accuracy claim, and it is sensitive to some wiring faults and not others: a lost scale moves the
-/// logits far past the row, a reversed `suh` exceeds only the logit-deviation limit, by a small
-/// factor, and swapping `suh` between the first two trellis weights in upload order was not caught
-/// (the gate/up and `svh` swaps were not run). Which signs pair with which weight is not held by
-/// this test. The handle side (the positions of `weights` and `wspecs` to the sign handles) is held
-/// by `signs_are_paired_with_their_trellis_weight_by_upload_order` in `seam::exl3`; the upload side
-/// is paired by construction in `read_trellis` (`seam::runner::weight_order::bytes`), the one path
-/// that yields a `DType::Exl3` upload, which also records the name the sign uploads follow. That the
-/// native kernels ran is asserted, because the dense route also lands inside the row.
+/// `exl3_last_row_matches_exllamav3` reads the ERNIE F16 row it borrows for its Qwen3 EXL3 model,
+/// and every one of its limits applies to this run. The check is a wiring check, not an accuracy
+/// claim, and it is sensitive to some wiring faults and not others: a lost scale moves the logits
+/// far past the row, a reversed `suh` exceeds only the logit-deviation limit, by a small factor,
+/// and swapping `suh` between the first two trellis weights in upload order was not caught (the
+/// gate/up and `svh` swaps were not run). Which signs pair with which weight is not held by this
+/// test. The handle side (the positions of `weights` and `wspecs` to the sign handles) is held by
+/// `signs_are_paired_with_their_trellis_weight_by_upload_order` in `seam::exl3`; the upload side is
+/// paired by construction in `read_trellis` (`seam::runner::weight_order::bytes`), the one path
+/// that yields a `DType::Exl3` upload, which also records the name the sign uploads follow. That
+/// the native kernels ran is asserted, because the dense route also lands inside the row.
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn gpu_native_exl3_directory_agrees_with_the_cpu_reference() {

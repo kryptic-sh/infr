@@ -33,8 +33,8 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ),
     (
         "infr-llama/src/tolerance/known_defects",
-        "the KNOWN_DEFECTS table and its tests sit under the matching; the reference path never \
-         reads them",
+        "the KNOWN_DEFECTS table, its checks and their tests sit under the matching; the \
+         reference path never reads them",
     ),
     (
         "infr-llama/src/tolerance/order_floor.rs",

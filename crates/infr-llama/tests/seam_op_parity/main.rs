@@ -102,7 +102,7 @@ fn maxerr_helpers_propagate_nan() {
     assert_eq!(maxerr(&[1.0, 2.0], &[1.5, 2.0]), 0.5);
 }
 
-fn gen(n: usize, salt: usize) -> Vec<f32> {
+fn synth(n: usize, salt: usize) -> Vec<f32> {
     (0..n)
         .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
         .collect()

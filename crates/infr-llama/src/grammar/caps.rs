@@ -245,14 +245,12 @@ pub(super) fn check_schema(schema: &Value) -> Result<bool, GrammarRejected> {
     super::shape::for_each_schema_object(schema, &mut |obj| {
         if can_be_integer(obj) {
             for key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
-                if let Some(v) = obj.get(key).and_then(Value::as_f64) {
-                    if v.abs() > INTEGER_BOUND_MAX_MAGNITUDE {
+                if let Some(v) = obj.get(key).and_then(Value::as_f64) && v.abs() > INTEGER_BOUND_MAX_MAGNITUDE {
                         err.get_or_insert_with(|| {
                             format!(
                             "integer bound {key} {v} is beyond what the grammar engine can hold"
                         )
                         });
-                    }
                 }
             }
         }

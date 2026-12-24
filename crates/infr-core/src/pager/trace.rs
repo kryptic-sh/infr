@@ -385,10 +385,8 @@ impl Recorder {
     }
 
     fn spill(&mut self) {
-        if self.failed.is_none() && !self.buf.is_empty() {
-            if let Err(e) = self.file.write(&self.buf) {
+        if self.failed.is_none() && !self.buf.is_empty() && let Err(e) = self.file.write(&self.buf) {
                 self.failed = Some(e);
-            }
         }
         self.buf.clear();
     }

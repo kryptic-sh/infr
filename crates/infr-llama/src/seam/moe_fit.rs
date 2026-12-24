@@ -205,10 +205,8 @@ pub fn moe_expert_layers(g: &Gguf, cfg: &Config) -> usize {
     }
     let mut seen = vec![false; cfg.n_layer];
     for t in g.tensors() {
-        if let Some(l) = exps_layer(&t.name).filter(|&l| l < cfg.n_layer) {
-            if moe_role_of(&t.name).is_some() {
+        if let Some(l) = exps_layer(&t.name).filter(|&l| l < cfg.n_layer) && moe_role_of(&t.name).is_some() {
                 seen[l] = true;
-            }
         }
     }
     seen.iter().filter(|&&is_expert| is_expert).count()

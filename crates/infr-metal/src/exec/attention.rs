@@ -471,8 +471,7 @@ impl MetalBackend {
         // Canvas never takes this fast path: `nat4_kern` reads `pos + ti`/`window` like
         // every other non-canvas kernel here, with no notion of a per-row-independent
         // `[lo, kv_len)` reach.
-        if kdt == vdt && rows <= 8 && canvas_lo.is_none() {
-            if let Some(kern) = nat4_kern() {
+        if kdt == vdt && rows <= 8 && canvas_lo.is_none() && let Some(kern) = nat4_kern() {
                 let nsg = attnvec_nsg(hd);
                 let cap_ok = self
                     .pipelines
@@ -499,7 +498,6 @@ impl MetalBackend {
                     r.loc[dst.0 as usize] = Loc::Device;
                     return Ok(true);
                 }
-            }
         }
         Ok(false)
     }

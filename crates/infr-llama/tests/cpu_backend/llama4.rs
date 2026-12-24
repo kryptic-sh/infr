@@ -86,12 +86,12 @@ fn cpu_llama4_scout_greedy() {
         ids.insert(0, 200000);
     }
     println!("prompt ({} tok): {ids:?}", ids.len());
-    let mut gen = Vec::new();
+    let mut generated = Vec::new();
     let out = model
-        .generate_cpu_ids(&ids, n, |id| gen.push(id))
+        .generate_cpu_ids(&ids, n, |id| generated.push(id))
         .expect("cpu generate");
     println!("generated ids: {out:?}");
-    println!("captured  ids: {gen:?}");
+    println!("captured  ids: {generated:?}");
     println!("text: {:?}", model.decode(&out).expect("decode"));
     // Token-identity lock against the llama-completion oracle: the deterministic 19-token prefix
     // (before the open-ended country-list near-tie) must match exactly, on the default prompt.
@@ -131,9 +131,9 @@ fn gpu_seam_paged_moe_matches_scout_oracle() {
     let mut ids = model.encode("The capital of France is").expect("encode");
     ids.insert(0, 200000); // Scout's BOS (<|begin_of_text|>), matching cpu_llama4_scout_greedy
     let n = 24usize;
-    let mut gen = Vec::new();
+    let mut generated = Vec::new();
     let out = model
-        .generate_vulkan_ids(&ids, n, |id| gen.push(id))
+        .generate_vulkan_ids(&ids, n, |id| generated.push(id))
         .expect("vulkan seam generate (paged MoE)");
     println!("scout paged-GPU generated ids: {out:?}");
     println!(

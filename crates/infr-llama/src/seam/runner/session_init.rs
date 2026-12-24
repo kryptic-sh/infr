@@ -181,10 +181,8 @@ pub(super) fn init_session(
     let logits = crate::seam::logits::HostLogits::session_row(be, c.vocab * 4)?;
     // `prof.vram`: the device once a fresh load's session init is done — its weights, KV
     // cache and step buffers allocated. Through a weight buffer, as the checkpoint in `alloc_kv`.
-    if ec.prof.vram && prebound.is_none() {
-        if let Some(buf) = weights.wbufs.first() {
+    if ec.prof.vram && prebound.is_none() && let Some(buf) = weights.wbufs.first() {
             infr_vulkan::prof_vram_session_init(buf.as_ref());
-        }
     }
     *state = Some(SeamKv {
         weights,

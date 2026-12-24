@@ -41,8 +41,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let mut sha = "unknown".to_string();
-    if let Some(top) = toplevel(&manifest_dir) {
-        if let Some(head) = git(&top, &["rev-parse", "--short=8", "HEAD"]) {
+    if let Some(top) = toplevel(&manifest_dir) && let Some(head) = git(&top, &["rev-parse", "--short=8", "HEAD"]) {
             let dirty = git(&top, &["--no-optional-locks", "status", "--porcelain"])
                 .is_some_and(|s| !s.is_empty());
             sha = if dirty { format!("{head}-dirty") } else { head };
@@ -60,7 +59,6 @@ fn main() {
             for p in ["crates", "Cargo.toml", "Cargo.lock"] {
                 rerun_if_exists(&top.join(p));
             }
-        }
     }
     println!("cargo:rustc-env=INFR_BUILD_SHA={sha}");
 }

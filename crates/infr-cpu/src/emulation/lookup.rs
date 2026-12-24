@@ -178,13 +178,11 @@ impl Emulation {
             return Ok(id);
         }
         for (index, op) in g.ops.iter().enumerate() {
-            if let Some((_, name, _)) = classify(g, op) {
-                if !self.known.contains(&(phase, id, index as u32)) {
+            if let Some((_, name, _)) = classify(g, op) && !self.known.contains(&(phase, id, index as u32)) {
                     return Err(format!(
                         "the emulated GPU run filed no {name} at {phase:?} op {index} of graph \
                          {id:016x}: the CPU built another graph than the GPU ran"
                     ));
-                }
             }
         }
         Ok(id)

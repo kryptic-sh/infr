@@ -967,7 +967,7 @@ fn a_one_shot_budgets_a_reply_as_a_session_does() {
                 err.downcast_ref::<crate::ContextOverflow>(),
                 Some(&crate::ContextOverflow {
                     prompt: prompt_len,
-                    gen: 0,
+                    r#gen: 0,
                     max_ctx,
                 }),
                 "{name}: {err}"

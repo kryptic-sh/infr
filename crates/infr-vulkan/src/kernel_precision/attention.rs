@@ -1172,7 +1172,7 @@ fn the_exact_inputs_make_the_shapes_round() {
     let rounding = floor
         .iter()
         .zip(&reference.want)
-        .filter(|(&f, &w)| f64::from(f) != w)
+        .filter(|&(&f, &w)| f64::from(f) != w)
         .count();
     assert!(rounding * 2 > floor.len(), "{rounding} of {}", floor.len());
 }
@@ -1224,12 +1224,12 @@ fn attn_mrows_sg32_and_sg16_orders_are_distinct() {
     let round32 = f32_exact[last_row..]
         .iter()
         .zip(&ref_exact.want[last_row..])
-        .filter(|(&f, &w)| f64::from(f) != w)
+        .filter(|&(&f, &w)| f64::from(f) != w)
         .count();
     let round16 = f16_exact[last_row..]
         .iter()
         .zip(&ref_exact.want[last_row..])
-        .filter(|(&f, &w)| f64::from(f) != w)
+        .filter(|&(&f, &w)| f64::from(f) != w)
         .count();
     let differ = f32_exact[last_row..]
         .iter()

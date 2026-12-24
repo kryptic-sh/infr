@@ -420,22 +420,18 @@ fn fetch_stream(
     let resuming = have > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
     // A 206 is only a continuation if it describes the bytes that were asked for. Appending any
     // other span is a splice, and a non-LFS file has no sha256 gate to catch it.
-    if resuming {
-        if let Err(why) = check_resume(&resp, have) {
+    if resuming && let Err(why) = check_resume(&resp, have) {
             return restart_stream(obj, temps, max_bytes, progress, &why);
-        }
     }
     let remaining = resp.content_length();
     let total = remaining.map(|r| if resuming { have + r } else { r });
 
     // Cheap pre-flight: refuse an announced size over the cap before opening the temp file at all.
     // Advisory only — the loop below is the enforcement (see the fn docs).
-    if let (Some(cap), Some(t)) = (max_bytes, total) {
-        if over_cap(t, max_bytes) {
+    if let (Some(cap), Some(t)) = (max_bytes, total) && over_cap(t, max_bytes) {
             return Err(Error::Other(format!(
                 "{label}: advertised size {t} bytes exceeds the {cap}-byte cap"
             )));
-        }
     }
 
     // Persist the validator for a FUTURE resume — before streaming, so an interrupt mid-body still

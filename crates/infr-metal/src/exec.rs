@@ -126,10 +126,8 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
         if PROF {
             // Counter mode: seal this op's encoder (the command buffer stays open) so the
             // next op's dispatches land in their own sampled encoder.
-            if self.be.active_counter_set().is_some() {
-                if let Some(e) = self.r.enc.take() {
+            if self.be.active_counter_set().is_some() && let Some(e) = self.r.enc.take() {
                     e.end_encoding();
-                }
             }
             let enc = t0.expect("PROF ⇒ t0 taken").elapsed();
             // Per-op mode: flush now so this op's GPU wall is isolable (breaks batching).
@@ -382,11 +380,9 @@ impl MetalBackend {
         // disables it.
         if self.replay_capable(g, bindings) {
             let fp = replay_fp(g, bindings);
-            if let Some(tape) = self.replay.lock().unwrap().as_ref() {
-                if tape.fp == fp {
+            if let Some(tape) = self.replay.lock().unwrap().as_ref() && tape.fp == fp {
                     self.replay_tape(tape)?;
                     return Ok(());
-                }
             }
             let entries = objc::rc::autoreleasepool(|| self.run_graph(g, bindings, true))?;
             if let Some(entries) = entries {

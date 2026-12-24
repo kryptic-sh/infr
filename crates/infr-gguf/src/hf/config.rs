@@ -234,12 +234,10 @@ pub(super) fn metadata(arch: Arch, cfg: &Value) -> Result<Metadata> {
         Arch::Qwen2 | Arch::Qwen3 => {
             // Settings the converter does not carry into the GGUF but that change the model's
             // math: a file that sets them would run as something else here.
-            if let Some(act) = cfg.get("hidden_act").and_then(Value::as_str) {
-                if act != "silu" {
+            if let Some(act) = cfg.get("hidden_act").and_then(Value::as_str) && act != "silu" {
                     return Err(Error::unsupported(format!(
                         "config.json: {a} with hidden_act = {act:?} (only silu is supported)"
                     )));
-                }
             }
             if cfg.get("use_sliding_window").and_then(Value::as_bool) == Some(true) {
                 return Err(Error::unsupported(format!(

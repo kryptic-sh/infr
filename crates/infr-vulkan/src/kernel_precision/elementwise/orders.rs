@@ -158,7 +158,7 @@ pub fn measure_elementwise_orders() {
             let rounded = x
                 .chunks(dim)
                 .zip(&floors[0].1)
-                .filter(|(row, &host)| {
+                .filter(|&(row, &host)| {
                     let exact: f64 = row
                         .iter()
                         .map(|&t| f64::from(if squares.is_some() { t * t } else { t }))

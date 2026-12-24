@@ -121,7 +121,7 @@ impl AppState {
         );
         let models = entries
             .into_iter()
-            .map(|(id, gen, n)| ModelEntry::new(&id, Some(gen), n))
+            .map(|(id, generator, n)| ModelEntry::new(&id, Some(generator), n))
             .collect();
         Self {
             models: Arc::new(models),

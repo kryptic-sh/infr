@@ -438,15 +438,13 @@ impl GenParams {
 
         let stop = parse_stop(req.stop.as_ref())?;
 
-        if let Some(p) = req.repeat_penalty {
-            if !p.is_finite() || p <= 0.0 || !(1.0_f32 / p).is_finite() {
+        if let Some(p) = req.repeat_penalty && (!p.is_finite() || p <= 0.0 || !(1.0_f32 / p).is_finite()) {
                 return Err(ParamError {
                     param: "repeat_penalty",
                     message: format!(
                         "repeat_penalty must be finite and > 0 with a finite reciprocal, got {p}"
                     ),
                 });
-            }
         }
 
         let repeat_last_n = parse_repeat_last_n(req.repeat_last_n.as_ref())?;

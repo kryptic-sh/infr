@@ -254,7 +254,7 @@ fn a_cell_that_did_not_run_stays_in_the_table() {
 fn opts<'a>(turns: &'a [String], depths: &'a [usize]) -> StandardOpts<'a> {
     StandardOpts {
         depths,
-        gen: 256,
+        gen_tokens: 256,
         turns,
         dev: "Vulkan0",
         ngl: 99,

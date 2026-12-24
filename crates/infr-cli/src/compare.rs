@@ -305,7 +305,7 @@ fn print_compare_row(label: String, i: anyhow::Result<f64>, l: Option<f64>) {
 /// same binary) and `llama-bench` with matching flags, so both run the SAME model + GPU under one
 /// driver. Scenarios (the target workload, a coding agent):
 ///   • CONTEXT LOAD — cold prefill of a repo/file dump (pp at each ctx size)
-///   • REPLY @depth — decode a `gen`-token reply with a session already in context (tg @ depth)
+///   • REPLY @depth — decode a `gen_tokens`-token reply with a session already in context (tg @ depth)
 ///   • SESSION TURN — ingest P then generate G at session depth (pg, the realistic per-turn unit)
 #[expect(
     clippy::too_many_arguments,
@@ -319,7 +319,7 @@ pub fn cmd_compare(
     reps: usize,
     ubatch: usize,
     ctx: &[usize],
-    gen: usize,
+    gen_tokens: usize,
     turns: &[String],
     llama_bench: &str,
     cfg: &Arc<Config>,
@@ -404,13 +404,13 @@ pub fn cmd_compare(
     }
 
     hdr("REPLY @depth"); // decode a reply with a session already in context
-    let g = gen.to_string();
+    let g = gen_tokens.to_string();
     for &d in ctx {
         let ds = d.to_string();
         print_compare_row(
-            Cell::tg(gen, d).label(),
+            Cell::tg(gen_tokens, d).label(),
             infr_b(&["-p", "0", "-n", &g, "-d", &ds]),
-            llama_b(0, gen, &["-p", "0", "-n", &g, "-d", &ds]),
+            llama_b(0, gen_tokens, &["-p", "0", "-n", &g, "-d", &ds]),
         );
     }
 

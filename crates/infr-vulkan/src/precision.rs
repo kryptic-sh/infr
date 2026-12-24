@@ -460,10 +460,8 @@ fn file(
                 flag(Some(r), None);
             }
         }
-        if let Some(needs) = p.needs() {
-            if !inputs.iter().any(|&r| needs(r)) {
+        if let Some(needs) = p.needs() && !inputs.iter().any(|&r| needs(r)) {
                 flag(None, None);
-            }
         }
         // `Weight::F32` says the weight is stored F32, which exempts the dispatch from
         // `PhaseMath::mixed`: hold it to the weight the graph declares for this part.

@@ -220,10 +220,8 @@ pub fn mmv_mrow_variant(
     // Q4_K's OUTS4 builds have a packed-metadata twin: same dots, same lanes, one 16-byte header
     // load instead of the six or eight byte reads of `d`, `dmin` and the sub-block's scale bytes.
     // `mmv_mrow.q4k_packed_meta` A/Bs the pair.
-    if o4 && dtype == infr_core::DType::Q4K && packed_meta {
-        if let Some((n, s)) = crate::kernels::native_mmv_mrow_q4k_meta_spv(m4, res) {
+    if o4 && dtype == infr_core::DType::Q4K && packed_meta && let Some((n, s)) = crate::kernels::native_mmv_mrow_q4k_meta_spv(m4, res) {
             return Some((n, s, 4));
-        }
     }
     crate::kernels::native_mmv_mrow_variant_spv(dtype, o4, m4, res)
         .map(|(n, s)| (n, s, if o4 { 4 } else { 2 }))

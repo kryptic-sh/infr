@@ -362,14 +362,12 @@ pub fn conflicts(rows: &[Row]) -> Vec<String> {
                 continue;
             }
             for (k, va) in &a.params {
-                if let Some((_, vb)) = b.params.iter().find(|(kb, _)| kb == k) {
-                    if va != vb {
+                if let Some((_, vb)) = b.params.iter().find(|(kb, _)| kb == k) && va != vb {
                         out.push(format!(
                             "rows `{}` and `{}` can match the same device with equal \
                              specificity and set `{k}` to {va} and {vb}",
                             a.id, b.id
                         ));
-                    }
                 }
             }
         }

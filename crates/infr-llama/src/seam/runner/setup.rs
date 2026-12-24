@@ -147,7 +147,7 @@ pub(super) fn reply_room(
     if max_new >= max_ctx.saturating_sub(prompt.len()) {
         return Err(crate::ContextOverflow {
             prompt: prompt.len(),
-            gen: max_new,
+            r#gen: max_new,
             max_ctx,
         }
         .into());

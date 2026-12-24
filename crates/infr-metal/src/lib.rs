@@ -472,10 +472,8 @@ impl Backend for MetalBackend {
         unsafe { std::ptr::write_bytes(raw.contents() as *mut u8, 0u8, len) };
         // Advance the weight-load progress bar (if a scope is open) — the single funnel every
         // weight upload passes through (mirrors the Vulkan backend).
-        if matches!(usage, BufferUsage::Weights | BufferUsage::HostWeights) {
-            if let Some(pb) = self.weight_pb.lock().unwrap().as_ref() {
+        if matches!(usage, BufferUsage::Weights | BufferUsage::HostWeights) && let Some(pb) = self.weight_pb.lock().unwrap().as_ref() {
                 pb.inc(bytes as u64);
-            }
         }
         Ok(Box::new(MetalBuffer {
             raw,

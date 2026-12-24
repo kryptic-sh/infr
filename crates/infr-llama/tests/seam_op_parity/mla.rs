@@ -476,9 +476,9 @@ fn mla_key_bias_removes_the_masked_keys() {
     let key_len = kv_lora + qk_rope;
     let q_head_dim = qk_nope + qk_rope;
     let (theta, scale) = (10000.0f32, 1.0 / (q_head_dim as f32).sqrt());
-    let qi = gen(rows * nh * q_head_dim, 5);
-    let wk = gen(nh * kv_lora * qk_nope, 6);
-    let wv = gen(nh * kv_lora * vhd, 7);
+    let qi = synth(rows * nh * q_head_dim, 5);
+    let wk = synth(nh * kv_lora * qk_nope, 6);
+    let wv = synth(nh * kv_lora * vhd, 7);
     // Three logical keys; the middle one is the one the mask removes.
     // Key 1 — the one the mask removes — is scaled up so it DOMINATES the softmax: removing a key
     // that barely contributed would make "the output changed" a tolerance argument instead of an
@@ -486,7 +486,7 @@ fn mla_key_bias_removes_the_masked_keys() {
     let keys: Vec<Vec<f32>> = (0..3)
         .map(|j| {
             let s = if j == 1 { 4.0 } else { 1.0 };
-            gen(key_len, 40 + j).iter().map(|v| v * s).collect()
+            synth(key_len, 40 + j).iter().map(|v| v * s).collect()
         })
         .collect();
 

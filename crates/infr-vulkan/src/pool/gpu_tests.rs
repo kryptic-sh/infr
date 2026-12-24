@@ -2363,10 +2363,8 @@ fn a_trim_frees_the_empty_blocks_and_keeps_the_pool_tally_exact() {
     let mut kept = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for buf in live.drain(..) {
-        if let Backing::Pooled(alloc, _) = &buf.backing {
-            if seen.insert(vk::Handle::as_raw(pool.memory(alloc))) {
+        if let Backing::Pooled(alloc, _) = &buf.backing && seen.insert(vk::Handle::as_raw(pool.memory(alloc))) {
                 kept.push(buf);
-            }
         }
     }
     drop(opening_buffer(&be));

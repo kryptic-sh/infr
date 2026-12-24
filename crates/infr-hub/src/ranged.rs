@@ -297,10 +297,8 @@ fn spawn_worker<'s, 'e>(
 /// of the allowance sits unused. Growth is bounded by the same budget as everything else, so it
 /// can only ever fill the allowance, never exceed it.
 fn grow<'s>(scope: &'s std::thread::Scope<'s, '_>, job: &'s Job<'s>, budget: &'s ConnBudget) {
-    if job.cursor.load(Ordering::Relaxed) < job.chunks {
-        if let Some(permit) = budget.try_grow() {
+    if job.cursor.load(Ordering::Relaxed) < job.chunks && let Some(permit) = budget.try_grow() {
             spawn_worker(scope, job, budget, permit);
-        }
     }
 }
 
@@ -545,13 +543,11 @@ fn fetch_chunk_once<'s>(
             ))));
         }
     };
-    if let Some(n) = resp.content_length() {
-        if n != served_end - start + 1 {
+    if let Some(n) = resp.content_length() && n != served_end - start + 1 {
             return Err(Permanent(RangedError::Fatal(Error::Other(format!(
                 "{}: {what} announced {n} bytes for the span {start}-{served_end}",
                 job.label
             )))));
-        }
     }
     if served_end < end {
         // The last cell that ends inside what was served.

@@ -174,10 +174,8 @@ pub(super) fn declared(cfg: &Value) -> Result<bool> {
             return Err(bad("calibration is not an object of rows and cols".into()));
         }
     }
-    if let Some(s) = q.get("out_scales") {
-        if !(s.is_string() || s.is_boolean()) {
+    if let Some(s) = q.get("out_scales") && !(s.is_string() || s.is_boolean()) {
             return Err(bad("out_scales is not a string or a bool".into()));
-        }
     }
     Ok(true)
 }

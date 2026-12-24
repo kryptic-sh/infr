@@ -101,10 +101,8 @@ fn validate_pager_dims(n_slots: usize, slot_bytes: usize) -> Result<usize> {
 /// MoE output — is unit-testable. Out-of-range ids are ignored (mirrors the old inline
 /// `get_mut(..)` guards). See [`GpuPager::record_placement`].
 fn apply_placement(lut_host: &mut [u32], id: BlockId, slot: u32, evicted: Option<u32>) {
-    if let Some(e) = evicted {
-        if let Some(v) = lut_host.get_mut(e as usize) {
+    if let Some(e) = evicted && let Some(v) = lut_host.get_mut(e as usize) {
             *v = NOT_RESIDENT;
-        }
     }
     if let Some(v) = lut_host.get_mut(id as usize) {
         // Slot index — the shader scales it onto the arena's 64-bit base address (see the

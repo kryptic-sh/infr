@@ -147,15 +147,15 @@ const SHORT_BATCH: [usize; 4] = [2, 4, 8, 16];
 /// The tool-result sizes appended to a deep context.
 const TOOL_RESULT: [usize; 2] = [512, 4096];
 
-/// The standard cells for the depths `depths` (`--ctx`), reply length `gen` (`--gen`) and
+/// The standard cells for the depths `depths` (`--ctx`), reply length `gen_tokens` (`--gen`) and
 /// full turns `turns` (`--turn`), in the order they run, each cell once:
 ///
 /// - shallow: [`SHALLOW_PP`], [`SHALLOW_TG`] and the [`SHORT_BATCH`] sizes, at depth 0;
 /// - continuity: the `CONTINUITY_*` cells, at [`CONTINUITY_DEPTH`];
 /// - first prompt: [`FIRST_PROMPT`] and a prefill of each depth, at depth 0;
-/// - at each depth: the [`TOOL_RESULT`] sizes, the [`SHORT_BATCH`] sizes, a decode of `gen`, and
-///   each turn.
-pub fn standard_cells(depths: &[usize], gen: usize, turns: &[(usize, usize)]) -> Vec<Cell> {
+/// - at each depth: the [`TOOL_RESULT`] sizes, the [`SHORT_BATCH`] sizes, a decode of `gen_tokens`,
+///   and each turn.
+pub fn standard_cells(depths: &[usize], gen_tokens: usize, turns: &[(usize, usize)]) -> Vec<Cell> {
     let mut cells = vec![Cell::pp(SHALLOW_PP, 0), Cell::tg(SHALLOW_TG, 0)];
     cells.extend(SHORT_BATCH.map(|p| Cell::pp(p, 0)));
     cells.extend([
@@ -167,7 +167,7 @@ pub fn standard_cells(depths: &[usize], gen: usize, turns: &[(usize, usize)]) ->
     for &d in depths {
         cells.extend(TOOL_RESULT.map(|p| Cell::pp(p, d)));
         cells.extend(SHORT_BATCH.map(|p| Cell::pp(p, d)));
-        cells.push(Cell::tg(gen, d));
+        cells.push(Cell::tg(gen_tokens, d));
         cells.extend(turns.iter().map(|&(p, g)| Cell::pg(p, g, d)));
     }
     let mut seen = Vec::with_capacity(cells.len());

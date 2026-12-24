@@ -651,15 +651,19 @@ fn os_version() -> String {
 unsafe fn nsstring(s: &str) -> *mut Object {
     /// `NSUTF8StringEncoding`.
     const UTF8: usize = 4;
-    let obj: *mut Object = msg_send![class!(NSString), alloc];
-    let obj: *mut Object = msg_send![
-        obj,
-        initWithBytes: s.as_ptr() as *const c_void
-        length: s.len()
-        encoding: UTF8
-    ];
-    let _: *mut c_void = msg_send![obj, autorelease];
-    obj
+    // SAFETY: `NSString` responds to `alloc`, `initWithBytes:length:encoding:`, and `autorelease`,
+    // `s` is valid UTF-8 for `s.len()` bytes, and the caller is inside an autorelease pool.
+    unsafe {
+        let obj: *mut Object = msg_send![class!(NSString), alloc];
+        let obj: *mut Object = msg_send![
+            obj,
+            initWithBytes: s.as_ptr() as *const c_void
+            length: s.len()
+            encoding: UTF8
+        ];
+        let _: *mut c_void = msg_send![obj, autorelease];
+        obj
+    }
 }
 
 /// Copy an `NSString`'s UTF-8 out into an owned `String` (empty for nil).
@@ -670,11 +674,15 @@ unsafe fn nsstring_to_string(s: *mut Object) -> String {
     if s.is_null() {
         return String::new();
     }
-    let bytes: *const c_char = msg_send![s, UTF8String];
-    if bytes.is_null() {
-        return String::new();
+    // SAFETY: `s` is a non-nil valid `NSString` by the caller's contract, and `UTF8String` returns
+    // either null or a NUL-terminated UTF-8 C string valid for the current autorelease scope.
+    unsafe {
+        let bytes: *const c_char = msg_send![s, UTF8String];
+        if bytes.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(bytes).to_string_lossy().into_owned()
     }
-    CStr::from_ptr(bytes).to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

@@ -232,7 +232,7 @@ fn floor_row(
                     let acc = partials
                         .iter()
                         .zip(&w)
-                        .filter(|(_, &w)| w != 0.0)
+                        .filter(|&(_, &w)| w != 0.0)
                         .fold(0.0f32, |a, (p, &w)| a + p.acc[d] * w);
                     if order.combine == Combine::Flash {
                         acc / l

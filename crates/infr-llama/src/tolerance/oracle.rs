@@ -227,13 +227,13 @@ impl RefCache {
     pub fn clear(root: &Path) -> usize {
         let mut removed = 0;
         let now = SystemTime::now();
-        for gen in generations(root) {
+        for generation in generations(root) {
             // A temp file proven only by its name may be a write in progress: it goes only once
             // old enough for the cleanup to take it.
-            removed += remove_owned(&gen.files, |f| {
+            removed += remove_owned(&generation.files, |f| {
                 !f.by_name_only || stale_by_name(f, now, Limits::DEFAULT)
             });
-            removed += remove_generation_if_bare(&gen, None);
+            removed += remove_generation_if_bare(&generation, None);
         }
         removed
     }
@@ -513,8 +513,7 @@ impl<'a> Oracle<'a> {
         let t0 = Instant::now();
         let run = self.compute(q, emulated)?;
         let dt = t0.elapsed().as_secs_f64();
-        if cache.mode == Mode::Verify {
-            if let Some(stored) = cache.read(&key)? {
+        if cache.mode == Mode::Verify && let Some(stored) = cache.read(&key)? {
                 ensure!(
                     same_bits(&stored, &run)?,
                     "reference cache verify: the entry {} ({}) is not what the CPU reference \
@@ -525,7 +524,6 @@ impl<'a> Oracle<'a> {
                 );
                 log("verified", dt);
                 return Ok((run, false));
-            }
         }
         match cache.write(&key, &run) {
             Ok(()) => log("stored", dt),

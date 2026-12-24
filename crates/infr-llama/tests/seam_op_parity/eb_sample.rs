@@ -17,7 +17,7 @@ type Sampled = Vec<u32>;
 
 /// A row of small noise with `hot` positions set, the shape of a model's logits.
 fn peaked(n: usize, salt: usize, hot: &[(usize, f32)]) -> Vec<f32> {
-    let mut row = gen(n, salt);
+    let mut row = synth(n, salt);
     for &(i, v) in hot {
         row[i] = v;
     }

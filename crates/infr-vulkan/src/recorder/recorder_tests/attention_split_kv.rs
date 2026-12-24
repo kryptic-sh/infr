@@ -15,14 +15,14 @@ fn record_attn_kv_split(
     let chunk = 512usize;
     let n_chunks = kv_len.div_ceil(chunk);
     let pos_offset = kv_len - 1; // decode: one new token at the end
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
-    let q = r16(&gen(nh * hd, 1));
-    let k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let q = r16(&synth(nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     let bq = upf16(be, &q);
     let bk = upf16(be, &k);
     let bv = upf16(be, &v);
@@ -126,14 +126,14 @@ fn run_attn_kv_split_dynac_args(
     let chunk = cap.div_ceil(1024).max(64);
     let n_chunks = cap.div_ceil(chunk);
     let pos_offset = kv_len - 1;
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
-    let q = r16(&gen(nh * hd, 1));
-    let k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let q = r16(&synth(nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     let bq = upf16(&be, &q);
     let bk = upf16(&be, &k);
     let bv = upf16(&be, &v);

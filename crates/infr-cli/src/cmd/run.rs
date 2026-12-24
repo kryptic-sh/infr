@@ -262,21 +262,12 @@ pub fn cmd_run(
         if matches!(line, "exit" | "quit" | ":q" | ":quit") {
             break;
         }
-        if let Err(e) = run_chat_turn(
-            &mut chat,
-            line,
-            max_new,
-            visual.as_mut(),
-            &watch,
-            infr_chat::thinking_enabled(&cfg),
-        ) {
-            // A shutdown-aborted turn reports the abort as an error; don't print it as a failure,
-            // just leave the REPL (main then exits 130/143).
-            if !infr_core::shutdown::shutdown_requested() {
+        // A shutdown-aborted turn reports the abort as an error; don't print it as a failure,
+        // just leave the REPL (main then exits 130/143).
+        if let Err(e) = run_chat_turn( &mut chat, line, max_new, visual.as_mut(), &watch, infr_chat::thinking_enabled(&cfg), ) && !infr_core::shutdown::shutdown_requested() {
                 // print-ok: the REPL's reply to a failed turn, not a diagnostic about the process —
                 // kept unprefixed so it reads like a shell reporting a failed command.
                 eprintln!("{}", failed_turn_line(&e));
-            }
         }
         if infr_core::shutdown::shutdown_requested() {
             break;

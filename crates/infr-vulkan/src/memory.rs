@@ -69,10 +69,8 @@ impl DeviceMemory for VulkanBackend {
             .moe_paged_layers
             .lock()
             .expect("moe_paged_layers lock poisoned");
-        if let Some(entry) = table.get_mut(layer) {
-            if entry.0 == buf_ids {
+        if let Some(entry) = table.get_mut(layer) && entry.0 == buf_ids {
                 *entry = (Vec::new(), 0);
-            }
         }
         Ok(())
     }

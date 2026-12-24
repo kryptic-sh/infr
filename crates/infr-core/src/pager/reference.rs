@@ -635,8 +635,7 @@ impl Pager {
             return;
         };
         let i = g.index(id);
-        if i < g.stamp.len() {
-            if let Some((stamp, ep)) = g.clear_stamp(i) {
+        if i < g.stamp.len() && let Some((stamp, ep)) = g.clear_stamp(i) {
                 let first = id - id % g.len;
                 for k in 0..g.len {
                     let b = first + k;
@@ -647,7 +646,6 @@ impl Pager {
                         *e = (*e).max(ep);
                     }
                 }
-            }
         }
         g.admitted(id);
     }

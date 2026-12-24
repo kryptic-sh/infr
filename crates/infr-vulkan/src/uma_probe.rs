@@ -233,10 +233,8 @@ mod tests {
             if let Err(e) = std::fs::remove_file(&self.file) {
                 eprintln!("note: could not remove {}: {e}", self.file.display());
             }
-            if self.made_dir {
-                if let Err(e) = std::fs::remove_dir(&self.dir) {
+            if self.made_dir && let Err(e) = std::fs::remove_dir(&self.dir) {
                     eprintln!("note: could not remove {}: {e}", self.dir.display());
-                }
             }
         }
     }
@@ -658,10 +656,8 @@ mod tests {
         let new = match std::fs::File::create_new(&file) {
             Ok(new) => new,
             Err(e) => {
-                if made_dir {
-                    if let Err(e) = std::fs::remove_dir(&dir) {
+                if made_dir && let Err(e) = std::fs::remove_dir(&dir) {
                         eprintln!("note: could not remove {}: {e}", dir.display());
-                    }
                 }
                 panic!("create the file arm's file {}: {e}", file.display());
             }
@@ -1114,10 +1110,8 @@ mod tests {
             let n = arms.len();
             for k in 0..n {
                 let ai = (k + round) % n;
-                if round > 0 {
-                    if let Some(t) = arms[ai].refill(reader.be, &src[..arms[ai].bytes]) {
+                if round > 0 && let Some(t) = arms[ai].refill(reader.be, &src[..arms[ai].bytes]) {
                         arms[ai].fill.push(t);
-                    }
                 }
                 let (gbs, got) = reader.scan(&arms[ai], groups);
                 let bad = got != expected[&arms[ai].bytes];

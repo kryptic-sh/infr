@@ -189,10 +189,10 @@ fn the_outcome_counts_the_whole_prompt() {
 /// `400 context_length_exceeded`), also through added context; any other error is left alone.
 #[test]
 fn a_context_overflow_becomes_the_servers_typed_error() {
-    let message = |input: &str, prompt, gen, client_set_max_tokens| {
+    let message = |input: &str, prompt, gen_tokens, client_set_max_tokens| {
         let overflow = anyhow::Error::new(infr_llama::ContextOverflow {
             prompt,
-            gen,
+            r#gen: gen_tokens,
             max_ctx: 4096,
         })
         .context("generating");

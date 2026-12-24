@@ -51,16 +51,16 @@ fn attention_recorder_matches_host() {
 fn run_attn_kv(q_len: usize, kv_len: usize, nh: usize, nkv: usize, hd: usize) {
     let be = VulkanBackend::new().unwrap();
     let pos_offset = kv_len - q_len; // new tokens are the last q_len of the cache
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
     // q/k/v are f16 on the GPU; round the reference inputs to f16 too so the test isolates the
     // attention math (not f16 rounding).
-    let q = r16(&gen(q_len * nh * hd, 1));
-    let k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let q = r16(&synth(q_len * nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     let bq = upf16(&be, &q);
     let bk = upf16(&be, &k);
     let bv = upf16(&be, &v);

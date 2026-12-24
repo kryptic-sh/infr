@@ -358,14 +358,12 @@ pub fn read_optional_bytes(
         }
         Err(e) => return Err(Error::io(&path)(e)),
     };
-    if let Ok(meta) = file.metadata() {
-        if meta.is_file() && meta.len() > cap {
+    if let Ok(meta) = file.metadata() && meta.is_file() && meta.len() > cap {
             return Err(Error::malformed(format!(
                 "{} bytes exceeds the {cap}-byte cap for {kind}",
                 meta.len()
             ))
             .at(&path));
-        }
     }
     read_bounded(file, cap, &path, kind).map(Some)
 }

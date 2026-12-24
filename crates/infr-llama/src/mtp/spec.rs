@@ -231,10 +231,8 @@ fn prime(
     // First clean committed boundary: the trunk's DeltaNet state now covers the whole prompt (the
     // prime verify left `cached == prompt_tokens`). Snapshot it so cycle 1's partial-accept case
     // (if any) can roll back here instead of re-prefilling from zero.
-    if mtp_ckpt {
-        if let Some(st) = trunk_state.as_mut() {
+    if mtp_ckpt && let Some(st) = trunk_state.as_mut() {
             st.mtp_snapshot_delta(be, cfg)?;
-        }
     }
 
     let pending_h = h_rows0[(p - 1) * ne..].to_vec();

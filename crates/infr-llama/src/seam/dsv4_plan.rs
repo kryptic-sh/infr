@@ -310,23 +310,23 @@ pub fn build_dsv4_comp_plan(
                 }
             }
         }
-    } else if n_real_commits == 0 {
         // HCA: a ubatch that completes no block still commits one dummy, so the compress and
         // write ops stay in the graph. Reads go straight into `state_read_idxs`, as in the
         // reference — the HCA compressor does not overlap, so there are no halves to keep.
-        if let Some(source_idx) = dummy_source {
-            debug_assert!(kv_size > 0, "DSV4 dummy block needs a non-empty cache");
-            // A full cache implies a completed block, which implies a real commit, so the last
-            // row cannot be live here.
-            debug_assert!(
-                n_visible_max < kv_size as i64,
-                "DSV4 HCA dummy would overwrite a visible row"
-            );
-            state_write_idxs.push(kv_size as i32 - 1);
-            state_write_pos.push(0);
-            for _ in 0..ratio {
-                state_read_idxs.push(source_idx);
-            }
+    } else if n_real_commits == 0
+        && let Some(source_idx) = dummy_source
+    {
+        debug_assert!(kv_size > 0, "DSV4 dummy block needs a non-empty cache");
+        // A full cache implies a completed block, which implies a real commit, so the last
+        // row cannot be live here.
+        debug_assert!(
+            n_visible_max < kv_size as i64,
+            "DSV4 HCA dummy would overwrite a visible row"
+        );
+        state_write_idxs.push(kv_size as i32 - 1);
+        state_write_pos.push(0);
+        for _ in 0..ratio {
+            state_read_idxs.push(source_idx);
         }
     }
 

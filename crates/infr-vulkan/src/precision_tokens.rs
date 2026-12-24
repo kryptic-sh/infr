@@ -139,14 +139,11 @@ pub fn tokens(text: &str) -> Tokens {
             } else if name == "const"
                 && matches!(toks.get(i + 1), Some(Tok::Ident("uint" | "int")))
                 && toks.get(i + 3) == Some(&Tok::Punct('='))
-            {
-                if let (Some(Tok::Ident(var)), Some(Tok::Num(value))) =
+                && let (Some(Tok::Ident(var)), Some(Tok::Num(value))) =
                     (toks.get(i + 2), toks.get(i + 4))
-                {
-                    if depth == 0 {
-                        add("const", &format!("{var}={value}"));
-                    }
-                }
+                && depth == 0
+            {
+                add("const", &format!("{var}={value}"));
             }
         }
         i += 1;

@@ -365,10 +365,9 @@ impl SlotPool {
             }
             self.tenants[target] = tenant;
         }
-        if best_s >= MIN_SEED && best_i != target {
-            // Give the slot the shared prefix (system prompt etc.) via device-side KV copy —
-            // only when it beats whatever prefix the slot already shares with the prompt.
-            if best_s > score(&self.tenants, &self.slots, target, prompt, tenant) {
+        // Give the slot the shared prefix (system prompt etc.) via device-side KV copy —
+        // only when it beats whatever prefix the slot already shares with the prompt.
+        if best_s >= MIN_SEED && best_i != target && best_s > score(&self.tenants, &self.slots, target, prompt, tenant) {
                 let (src, dst) = if best_i < target {
                     let (left, right) = self.slots.split_at_mut(target);
                     (&left[best_i], &mut right[0])
@@ -380,7 +379,6 @@ impl SlotPool {
                 if let Some(dst) = dst.as_mut() {
                     dst.seed_from(be, cfg, src, best_s)?;
                 }
-            }
         }
         self.last_used[target] = self.tick;
         Ok(target)

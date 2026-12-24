@@ -182,10 +182,8 @@ const SECOND_SIGNAL_MSG: &[u8] = b"\ninfr: second signal - exiting NOW without d
 /// and `_exit`.
 #[cfg(unix)]
 extern "C" fn trampoline(signo: libc::c_int) {
-    if let Some(latch) = LATCH.get() {
-        if latch(signo) {
+    if let Some(latch) = LATCH.get() && latch(signo) {
             return; // first signal: let the caller wind down at its next safe point
-        }
     }
     // SAFETY: `write` and `_exit` are async-signal-safe; the message is a 'static byte string.
     unsafe {

@@ -799,13 +799,11 @@ fn emit_region(
     // group it falls in. When that is at or before where this delta starts, hold the text until
     // the next push. A cut at the region's own end is structural and stands. Reasoning carries no
     // entries, so it is cut anywhere.
-    if !reasoning && !(!hold && end == region_end) {
-        if let Some(s) = out.logprobs.iter().find(|s| s.start < end && s.end > end) {
+    if !reasoning && !(!hold && end == region_end) && let Some(s) = out.logprobs.iter().find(|s| s.start < end && s.end > end) {
             if s.start <= abs {
                 return;
             }
             end = s.start;
-        }
     }
     while end > abs && !raw.is_char_boundary(end) {
         end -= 1;

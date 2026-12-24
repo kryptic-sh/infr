@@ -183,9 +183,9 @@ fn moe_routing_parity(
     let ri: Vec<f32> = (0..n_expert * ne)
         .map(|i| if i % ne == 0 { lead[i / ne] } else { 0.0 })
         .collect();
-    let gi = gen(n_expert * n_ff_exp * ne, 21);
-    let ui = gen(n_expert * n_ff_exp * ne, 22);
-    let di = gen(n_expert * ne * n_ff_exp, 23);
+    let gi = synth(n_expert * n_ff_exp * ne, 21);
+    let ui = synth(n_expert * n_ff_exp * ne, 22);
+    let di = synth(n_expert * ne * n_ff_exp, 23);
     let ins = [(x, &xi[..]), (router_x, &xi[..])];
     let mut ws = vec![
         (router, &ri[..]),
@@ -310,9 +310,9 @@ fn moe_sqrt_softplus_parity() {
     let ri: Vec<f32> = (0..n_expert * ne)
         .map(|i| if i % ne == 0 { lead[i / ne] } else { 0.0 })
         .collect();
-    let gi = gen(n_expert * n_ff_exp * ne, 12);
-    let ui = gen(n_expert * n_ff_exp * ne, 13);
-    let di = gen(n_expert * ne * n_ff_exp, 14);
+    let gi = synth(n_expert * n_ff_exp * ne, 12);
+    let ui = synth(n_expert * n_ff_exp * ne, 13);
+    let di = synth(n_expert * ne * n_ff_exp, 14);
     let ins = [(x, &xi[..]), (router_x, &xi[..])];
     let ws = [
         (router, &ri[..]),
@@ -420,9 +420,9 @@ fn moe_groups_bias_parity() {
         .map(|i| if i % ne == 0 { lead[i / ne] } else { 0.0 })
         .collect();
     let bi = [0.0f32, 0.0, 0.0, 0.0, 0.6, 0.6, 0.6, 0.6];
-    let gi = gen(n_expert * n_ff_exp * ne, 15);
-    let ui = gen(n_expert * n_ff_exp * ne, 16);
-    let di = gen(n_expert * ne * n_ff_exp, 17);
+    let gi = synth(n_expert * n_ff_exp * ne, 15);
+    let ui = synth(n_expert * n_ff_exp * ne, 16);
+    let di = synth(n_expert * ne * n_ff_exp, 17);
     let ins = [(x, &xi[..]), (router_x, &xi[..])];
     let ws = [
         (router, &ri[..]),
@@ -608,22 +608,22 @@ fn moe_hash_routing_parity() {
     // Router rows = lead[e] * [1, 0, …]; `x` rows differ in their first element, so the two tokens
     // get different logits (and different weights) while the top-2 ranking stays 0, 1 for both.
     let lead = [3.0f32, 2.0, 1.5, 1.0, -1.0, 0.5];
-    let mut xi = gen(rows * ne, 21);
+    let mut xi = synth(rows * ne, 21);
     xi[0] = 1.0;
     xi[ne] = 0.6;
     let ri: Vec<f32> = (0..n_expert * ne)
         .map(|i| if i % ne == 0 { lead[i / ne] } else { 0.0 })
         .collect();
     // Scaled up so the gate/up projections land well outside ±limit and the clamp actually bites.
-    let gi: Vec<f32> = gen(n_expert * n_ff_exp * ne, 12)
+    let gi: Vec<f32> = synth(n_expert * n_ff_exp * ne, 12)
         .iter()
         .map(|v| v * 4.0)
         .collect();
-    let ui: Vec<f32> = gen(n_expert * n_ff_exp * ne, 13)
+    let ui: Vec<f32> = synth(n_expert * n_ff_exp * ne, 13)
         .iter()
         .map(|v| v * 4.0)
         .collect();
-    let di = gen(n_expert * ne * n_ff_exp, 14);
+    let di = synth(n_expert * ne * n_ff_exp, 14);
 
     let go = |be: &dyn Backend, hash: bool, clamp: Option<f32>| -> Vec<f32> {
         let (g, x, rx, eids, router, ge, ue, de, dst) = build(hash, clamp);
@@ -824,13 +824,13 @@ fn gather_i32_hash_selection_parity() {
         (g, x, ids, tbl, router, gate_exps, up_exps, down_exps, dst)
     };
 
-    let mut xi = gen(rows * ne, 21);
+    let mut xi = synth(rows * ne, 21);
     xi[0] = 1.0;
     xi[ne] = 0.6;
-    let ri = gen(n_expert * ne, 5);
-    let gi = gen(n_expert * n_ff_exp * ne, 12);
-    let ui = gen(n_expert * n_ff_exp * ne, 13);
-    let di = gen(n_expert * ne * n_ff_exp, 14);
+    let ri = synth(n_expert * ne, 5);
+    let gi = synth(n_expert * n_ff_exp * ne, 12);
+    let ui = synth(n_expert * n_ff_exp * ne, 13);
+    let di = synth(n_expert * ne * n_ff_exp, 14);
 
     let go = |be: &dyn Backend| -> Vec<f32> {
         let (g, x, ids, tbl, router, ge, ue, de, dst) = build();

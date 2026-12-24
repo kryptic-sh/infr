@@ -120,8 +120,7 @@ pub fn report() {
     if !printed {
         return;
     }
-    if let Some(path) = profile_out() {
-        if !path.as_os_str().is_empty() {
+    if let Some(path) = profile_out() && !path.as_os_str().is_empty() {
             use std::io::Write;
             let mut stderr = std::io::stderr();
             match write_json(&path, &rows, &gpu, untimed, nonfinite, n_threads, wall_ns) {
@@ -136,7 +135,6 @@ pub fn report() {
                     );
                 }
             }
-        }
     }
 }
 

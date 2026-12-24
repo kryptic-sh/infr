@@ -232,8 +232,7 @@ pub fn glslc_path() -> PathBuf {
     let exe = format!("glslc{}", std::env::consts::EXE_SUFFIX);
     let on_path = std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(&exe).is_file()));
-    if !on_path {
-        if let Some(sdk) = std::env::var_os("VULKAN_SDK") {
+    if !on_path && let Some(sdk) = std::env::var_os("VULKAN_SDK") {
             let sdk = PathBuf::from(sdk);
             if let Some(found) = ["Bin", "bin"]
                 .iter()
@@ -242,7 +241,6 @@ pub fn glslc_path() -> PathBuf {
             {
                 return found;
             }
-        }
     }
     PathBuf::from("glslc")
 }

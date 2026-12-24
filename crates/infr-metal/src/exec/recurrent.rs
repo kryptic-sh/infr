@@ -72,8 +72,7 @@ impl MetalBackend {
         // thread deps, rows loop in-kernel, state updated in the BOUND buffer (the
         // write-back self-copy guard keeps it authoritative). kk > 8 exceeds the
         // kernel's register window; no real conv ships that (qwen3-next uses 4).
-        if kk <= 8 && self.metal().deltanet {
-            if let Some(sb) = bindings.get(state) {
+        if kk <= 8 && self.metal().deltanet && let Some(sb) = bindings.get(state) {
                 let bx = self.ensure_device(r, x)?;
                 let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
                 let bd = self.dev_dst(r, dst, rr * cc)?;
@@ -117,7 +116,6 @@ impl MetalBackend {
                 }
                 r.loc[dst.0 as usize] = Loc::Device;
                 return Ok(());
-            }
         }
         self.ensure_host(r, g, x)?;
         self.ensure_host(r, g, state)?;
@@ -147,8 +145,7 @@ impl MetalBackend {
             unreachable!("`run_op` sends only `Op::ShortConv` here");
         };
         let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
-        if kk <= 8 && self.metal().deltanet {
-            if let Some(sb) = bindings.get(state) {
+        if kk <= 8 && self.metal().deltanet && let Some(sb) = bindings.get(state) {
                 let bx = self.ensure_device(r, bcx)?;
                 let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
                 let bd = self.dev_dst(r, dst, rr * cc)?;
@@ -191,7 +188,6 @@ impl MetalBackend {
                 }
                 r.loc[dst.0 as usize] = Loc::Device;
                 return Ok(());
-            }
         }
         self.ensure_host(r, g, bcx)?;
         self.ensure_host(r, g, state)?;
@@ -255,8 +251,7 @@ impl MetalBackend {
         // simdgroup packing).
         let kpl = policy::deltanet_kpl_index(kd)
             .filter(|_| vd.is_multiple_of(4) && vd <= 1024 && self.metal().deltanet);
-        if let Some(kpl) = kpl {
-            if let Some(sb) = bindings.get(state) {
+        if let Some(kpl) = kpl && let Some(sb) = bindings.get(state) {
                 // KPL = kd/32 is a compile-time template parameter (register
                 // promotion needs the fixed bound) — pick the instantiation. Each list is
                 // in `policy::DELTANET_KPL` order.
@@ -389,7 +384,6 @@ impl MetalBackend {
                     r.loc[dst.0 as usize] = Loc::Device;
                     return Ok(());
                 }
-            }
         }
         for id in [q, k, v, b, a, state] {
             self.ensure_host(r, g, id)?;

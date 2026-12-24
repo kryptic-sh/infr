@@ -89,7 +89,7 @@ impl Arena {
         debug_assert!(len <= self.slot_bytes);
         debug_assert!(self.offset(slot) + len <= self.total());
         // SAFETY: in bounds and free of writers, both by this function's contract.
-        std::slice::from_raw_parts(self.ptr.as_ptr().add(self.offset(slot)), len)
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().add(self.offset(slot)), len) }
     }
 }
 

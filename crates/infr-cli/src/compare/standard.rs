@@ -364,7 +364,7 @@ impl ModelBench {
 /// The flags `--standard` takes beyond a model list.
 pub struct StandardOpts<'a> {
     pub depths: &'a [usize],
-    pub gen: usize,
+    pub gen_tokens: usize,
     pub turns: &'a [String],
     pub dev: &'a str,
     pub ngl: usize,
@@ -574,7 +574,7 @@ pub fn cmd_compare_standard(
         .collect::<anyhow::Result<Vec<_>>>()?;
     anyhow::ensure!(!opts.depths.is_empty(), "--ctx needs at least one depth");
     anyhow::ensure!(opts.reps > 0, "-r needs at least one repetition");
-    let cells = standard_cells(opts.depths, opts.gen, &turns);
+    let cells = standard_cells(opts.depths, opts.gen_tokens, &turns);
 
     emit(
         opts.json,

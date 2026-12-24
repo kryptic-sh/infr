@@ -339,8 +339,7 @@ impl PipelineBackend {
             let (reads, writes) = op.io();
             let mut pinned: Option<usize> = None;
             for t in reads.iter().chain(writes.iter()) {
-                if let Some(buf) = bindings.get(*t) {
-                    if let Some(d) = as_pipe(buf)?.single_device() {
+                if let Some(buf) = bindings.get(*t) && let Some(d) = as_pipe(buf)?.single_device() {
                         match pinned {
                             None => pinned = Some(d),
                             Some(p) if p != d => {
@@ -353,7 +352,6 @@ impl PipelineBackend {
                             }
                             _ => {}
                         }
-                    }
                 }
             }
             if let Some(d) = pinned {

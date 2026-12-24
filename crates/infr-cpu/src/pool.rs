@@ -99,13 +99,11 @@ impl Shared {
         };
         self.panicked.store(true, Ordering::Release);
         drop(slot);
-        if let Some(extra) = extra {
-            // A payload's destructor is arbitrary code and may itself panic; unwinding out of
-            // here would end a worker before its check-in and hang the caller. Such a payload is
-            // leaked rather than dropped.
-            if let Err(again) = catch_unwind(AssertUnwindSafe(move || drop(extra))) {
+        // A payload's destructor is arbitrary code and may itself panic; unwinding out of
+        // here would end a worker before its check-in and hang the caller. Such a payload is
+        // leaked rather than dropped.
+        if let Some(extra) = extra && let Err(again) = catch_unwind(AssertUnwindSafe(move || drop(extra))) {
                 std::mem::forget(again);
-            }
         }
     }
 }

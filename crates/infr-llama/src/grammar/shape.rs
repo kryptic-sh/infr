@@ -289,12 +289,10 @@ pub(super) fn check_shape(schema: &Value) -> Result<(), GrammarRejected> {
     };
     let mut refs = 0usize;
     each_schema_object(schema, &mut |obj, is_root| {
-        if let Some((uri, unknown)) = dialect {
-            if let Some(k) = unknown.iter().find(|k| obj.contains_key(**k)) {
+        if let Some((uri, unknown)) = dialect && let Some(k) = unknown.iter().find(|k| obj.contains_key(**k)) {
                 err.get_or_insert_with(|| {
                     format!("`{k}` is not part of the schema's dialect, {uri}")
                 });
-            }
         }
         for k in IDENTITY_KEYWORDS {
             let Some(v) = obj.get(k) else { continue };
@@ -371,18 +369,12 @@ fn check_depth(schema: &Value) -> Result<(), String> {
             if own > MAX_COMPILE_LEVELS {
                 return Err(too_deep());
             }
-            if let Some(p) = obj
-                .get("$ref")
-                .and_then(Value::as_str)
-                .and_then(|t| t.strip_prefix('#'))
-            {
-                if let Some(target) = schema.pointer(p) {
+            if let Some(p) = obj .get("$ref") .and_then(Value::as_str) .and_then(|t| t.strip_prefix('#')) && let Some(target) = schema.pointer(p) {
                     let id = *index.entry(target as *const Value).or_insert_with(|| {
                         nodes.push(target);
                         nodes.len() - 1
                     });
                     refs.push((level, id));
-                }
             }
             stack.extend(subschemas(obj, false).into_iter().map(|s| (s, level + 1)));
         }
@@ -521,10 +513,8 @@ pub(super) fn relocate_refs(schema: &mut Value, at: &str) {
     let mut stack = vec![schema];
     while let Some(v) = stack.pop() {
         let Value::Object(obj) = v else { continue };
-        if let Some(Value::String(r)) = obj.get_mut("$ref") {
-            if let Some(rest) = r.strip_prefix('#') {
+        if let Some(Value::String(r)) = obj.get_mut("$ref") && let Some(rest) = r.strip_prefix('#') {
                 *r = format!("#{at}{rest}");
-            }
         }
         for (k, child) in obj.iter_mut() {
             let k = k.as_str();

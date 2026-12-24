@@ -135,11 +135,10 @@ fn dense_residency(
     // throughput, while a spilled cache costs PCIe reads at depth — prefer the cheaper
     // concession.
     let mut resident = !forced_stream && fits(ubatch_rows(ec));
-    if !resident && !forced_stream && !user_pinned_ubatch(ec) && cache_override.is_none() {
-        // `dense_resident_rung` walks the shared ladder — the SAME walk `kv_fit_ctx_for` makes
-        // to decide a context fits, so the rung it lands on here is the rung that math priced.
-        // Its first entry is the height `resident` above already priced and rejected.
-        if let Some(cand) = dense_resident_rung(cfg, ec, total, vram, want_ctx, align, kv_k, kv_v) {
+    // `dense_resident_rung` walks the shared ladder — the SAME walk `kv_fit_ctx_for` makes
+    // to decide a context fits, so the rung it lands on here is the rung that math priced.
+    // Its first entry is the height `resident` above already priced and rejected.
+    if !resident && !forced_stream && !user_pinned_ubatch(ec) && cache_override.is_none() && let Some(cand) = dense_resident_rung(cfg, ec, total, vram, want_ctx, align, kv_k, kv_v) {
             pin_ubatch(cand);
             // Re-read through the pin (a racing earlier set wins — use whatever stuck).
             if fits(ubatch_rows(ec)) {
@@ -151,7 +150,6 @@ fn dense_residency(
                 );
                 resident = true;
             }
-        }
     }
     // ── spill rung (`kv.overflow`): the session's cache format does not fit beside the weights at
     // any chunk height, but the weights fit without it, with the spill reserve (`kv_spill_reserve`:

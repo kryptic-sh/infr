@@ -1224,11 +1224,9 @@ fn production_lines(text: &str) -> Vec<String> {
                 i = j + 1;
                 continue;
             }
-            if is_mod && head.ends_with('{') {
-                if let Some(end) = lines[j + 1..].iter().position(|l| *l == "}") {
+            if is_mod && head.ends_with('{') && let Some(end) = lines[j + 1..].iter().position(|l| *l == "}") {
                     i = j + 1 + end + 1;
                     continue;
-                }
             }
         }
         let code = before_line_comment(lines[i]).trim();

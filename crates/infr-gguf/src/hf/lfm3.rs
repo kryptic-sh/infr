@@ -163,16 +163,11 @@ pub(super) fn metadata(
     // rope there.
     if let Some(sliding) = rope_params(cfg, "sliding_attention")? {
         check_rope_type(sliding, "sliding_attention", &["default"])?;
-        if let Some(f) = sliding
-            .get("partial_rotary_factor")
-            .filter(|v| !v.is_null())
-        {
-            if f.as_f64() != Some(1.0) {
+        if let Some(f) = sliding .get("partial_rotary_factor") .filter(|v| !v.is_null()) && f.as_f64() != Some(1.0) {
                 return Err(Error::unsupported(format!(
                     "config.json: lfm3 sliding_attention partial_rotary_factor = {f} is not \
                      supported"
                 )));
-            }
         }
         if let Some(theta) = sliding.get("rope_theta").filter(|v| !v.is_null()) {
             put(&k("rope.freq_base_swa"), f32_key(theta, "rope_theta")?);

@@ -281,8 +281,9 @@ fn pipelines_round_trip_through_the_persisted_binary_archive() {
     let dir = std::env::temp_dir().join(format!("infr-metal-pcache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // Safe here and ONLY here: this binary holds exactly one test. See the module doc.
-    std::env::set_var("XDG_CACHE_HOME", &dir);
+    // SAFETY: this test binary holds exactly one test and runs single-threaded before any
+    // Metal/cache threads start. See the module doc.
+    unsafe { std::env::set_var("XDG_CACHE_HOME", &dir) };
 
     // ── 1. COLD. Nothing on disk: every pipeline is compiled and added to a fresh archive.
     let (cold_out, cold) = run_once(Config::default());
@@ -301,7 +302,8 @@ fn pipelines_round_trip_through_the_persisted_binary_archive() {
             "a second uncached run must not find a cache: {again:?}"
         );
         assert_bit_identical("a second uncached run", &cold_out, &again_out);
-        std::env::remove_var("XDG_CACHE_HOME");
+        // SAFETY: this test binary holds exactly one test; no other thread reads the environment.
+        unsafe { std::env::remove_var("XDG_CACHE_HOME") };
         return;
     };
     assert!(
@@ -511,6 +513,7 @@ fn pipelines_round_trip_through_the_persisted_binary_archive() {
         "a clean run must leave only the blob, found {leftovers:?}"
     );
 
-    std::env::remove_var("XDG_CACHE_HOME");
+    // SAFETY: this test binary holds exactly one test; no other thread reads the environment.
+    unsafe { std::env::remove_var("XDG_CACHE_HOME") };
     let _ = std::fs::remove_dir_all(&dir);
 }

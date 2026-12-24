@@ -530,8 +530,7 @@ fn plant_negated_row(
         ..
     } = *cx;
     let SessionBufs { vbufs, .. } = bufs;
-    if let (true, Some(last)) = (planned, last_written) {
-        if crate::mutation::negates_last_row(c, last > decode_start) {
+    if let (true, Some(last)) = (planned, last_written) && crate::mutation::negates_last_row(c, last > decode_start) {
             if v_fmt != DType::F16 {
                 return Err(anyhow!(
                     "the planted row negation is written for an f16 V cache, not {v_fmt:?}"
@@ -545,7 +544,6 @@ fn plant_negated_row(
             crate::mutation::negate_f16(&mut rows[last * row..]);
             be.upload(vbufs[0].as_ref(), &rows)
                 .map_err(|e| anyhow!("{e}"))?;
-        }
     }
     Ok(())
 }

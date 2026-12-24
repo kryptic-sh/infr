@@ -84,17 +84,13 @@ fn is_skip_attr(a: &Attribute) -> bool {
     if is_infr_prof_skip_path(path) {
         return true;
     }
-    if path.is_ident("cfg_attr") {
-        if let Ok(nested) = a.parse_args_with(
-            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-        ) {
+    if path.is_ident("cfg_attr") && let Ok(nested) = a.parse_args_with( syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated, ) {
             // #[cfg_attr(pred, attr, ...)]: the first entry is the cfg predicate, the rest are
             // the attributes applied when it holds — match infr_prof::skip among those.
             return nested
                 .iter()
                 .skip(1)
                 .any(|m| is_infr_prof_skip_path(m.path()));
-        }
     }
     false
 }

@@ -231,8 +231,7 @@ fn moe_small_m_threshold(be_: &VulkanBackend) -> usize {
 /// that per-token full sync is the dominant residual cost.) Falls back to `download` if unmapped.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
-    if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>() {
-        if let Some(ptr) = vb.mapped_ptr() {
+    if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>() && let Some(ptr) = vb.mapped_ptr() {
             // A wait that failed may have left its submission running (see `gpu_wait`).
             be_.shared.live()?;
             if vb.len_bytes() < 4 {
@@ -249,7 +248,6 @@ fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
             // once a wait has failed.
             unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, b.as_mut_ptr(), 4) };
             return Ok(i32::from_le_bytes(b) as u32);
-        }
     }
     let mut b = [0u8; 4];
     be_.download(buf, &mut b)?;

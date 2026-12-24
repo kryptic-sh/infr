@@ -481,13 +481,11 @@ impl HostPager {
                     dst.len()
                 )));
             }
-            if inner.state.get(&id) == Some(&SlotState::Ready) {
-                if let Some(slot) = inner.pager.pin_if_resident(id) {
+            if inner.state.get(&id) == Some(&SlotState::Ready) && let Some(slot) = inner.pager.pin_if_resident(id) {
                     let pin = self.pinned(id, slot, &inner);
                     drop(inner); // copy out of the arena without holding every other block's lock
                     dst[..pin.len()].copy_from_slice(&pin);
                     return Ok(Fill::Hit);
-                }
             }
             if inner.state.get(&id) == Some(&SlotState::Loading) {
                 self.wait_for_fill(inner);

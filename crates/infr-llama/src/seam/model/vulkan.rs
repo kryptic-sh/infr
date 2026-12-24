@@ -437,11 +437,11 @@ impl SeamModel {
             depth > 0 && self.cfg.can_truncate_to_depth() && pg.is_none_or(|(p, _)| p > 0);
         let mut state: Option<crate::seam::SeamKv> = None;
         let run = |prompt_len: usize,
-                   gen: usize,
+                   gen_tokens: usize,
                    state: &mut Option<crate::seam::SeamKv>|
          -> Result<crate::GenStats> {
             let prompt = workload.prompt(prompt_len.max(1), vocab)?;
-            let req = workload.decode_req(prompt.len(), gen, vocab);
+            let req = workload.decode_req(prompt.len(), gen_tokens, vocab);
             let (_, stats) = crate::seam::generate_dense_vulkan_session(
                 &vk,
                 &self.gguf,
@@ -450,7 +450,7 @@ impl SeamModel {
                 self.embd(),
                 self.per_layer_embd.as_ref(),
                 &prompt,
-                gen,
+                gen_tokens,
                 |_| {},
                 state,
                 want,
@@ -470,10 +470,10 @@ impl SeamModel {
         // `gpu_reset` additionally drops anything profiled before the timed reps (e.g. session-init
         // submits) from the exit aggregate.
         let unprofiled = |prompt_len: usize,
-                          gen: usize,
+                          gen_tokens: usize,
                           state: &mut Option<crate::seam::SeamKv>|
          -> Result<crate::GenStats> {
-            crate::with_profiling_suppressed(|| run(prompt_len, gen, state))
+            crate::with_profiling_suppressed(|| run(prompt_len, gen_tokens, state))
         };
         // ONE rep, exactly as measured: rewind the KV to `depth` (truncating when safe, or
         // resetting and refilling untimed otherwise), time the metric, return it as tokens/sec. A

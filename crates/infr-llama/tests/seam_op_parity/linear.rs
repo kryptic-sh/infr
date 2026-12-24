@@ -90,7 +90,7 @@ fn grouped_output_projection_composes_from_linear_and_copystrided() {
 
     // Group g's weights scaled by (g+1): the groups are unmistakably different. Rounded through
     // bf16, which is the dtype actually uploaded (see this test's doc on `w_off`).
-    let wo_a: Vec<f32> = gen(n_groups * o_lora_rank * o_group_dim, 21)
+    let wo_a: Vec<f32> = synth(n_groups * o_lora_rank * o_group_dim, 21)
         .iter()
         .enumerate()
         .map(|(i, &v)| {
@@ -101,8 +101,8 @@ fn grouped_output_projection_composes_from_linear_and_copystrided() {
         .iter()
         .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
         .collect();
-    let wo_b = gen(n_embd * oa_w, 23);
-    let outi = gen(m * nh * hd, 25);
+    let wo_b = synth(n_embd * oa_w, 23);
+    let outi = synth(m * nh * hd, 25);
 
     let build = |pin_group0: bool| {
         let mut g = Graph::new();

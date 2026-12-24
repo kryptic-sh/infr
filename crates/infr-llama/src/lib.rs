@@ -68,7 +68,7 @@ pub(crate) use quant::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextOverflow {
     pub prompt: usize,
-    pub gen: usize,
+    pub r#gen: usize,
     pub max_ctx: usize,
 }
 
@@ -77,7 +77,7 @@ impl std::fmt::Display for ContextOverflow {
         write!(
             f,
             "prompt {} + gen {} exceeds the session KV capacity {}",
-            self.prompt, self.gen, self.max_ctx
+            self.prompt, self.r#gen, self.max_ctx
         )
     }
 }

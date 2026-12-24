@@ -347,15 +347,13 @@ pub fn replay(trace: &PoolTrace) -> Result<PagerStats, ReplayError> {
             return Err(ReplayError::Refused { at, call, reason });
         }
         let replayed = call.apply(&mut p);
-        if let Some(&recorded) = trace.outcomes.get(at) {
-            if recorded != replayed {
+        if let Some(&recorded) = trace.outcomes.get(at) && recorded != replayed {
                 return Err(ReplayError::Diverged(Divergence {
                     at,
                     call,
                     recorded,
                     replayed,
                 }));
-            }
         }
     }
     Ok(p.stats())

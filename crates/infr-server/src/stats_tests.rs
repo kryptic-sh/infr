@@ -8,21 +8,21 @@ use crate::tests::{deadline_entry, test_ctx, user_msg, EchoGen, FailGen};
 ///
 /// Defaults to "all of its deltas are in window 0, which is still open" — the ordinary case
 /// where no drain intervened. [`rec_in_window`] is for the case that does.
-fn rec(prompt: u32, gen: u32, deltas: u64) -> ReqRecord {
-    rec_in_window(prompt, gen, deltas, 0, deltas)
+fn rec(prompt: u32, gen_tokens: u32, deltas: u64) -> ReqRecord {
+    rec_in_window(prompt, gen_tokens, deltas, 0, deltas)
 }
 
 /// A finished request whose deltas landed in a specific stats window.
 fn rec_in_window(
     prompt: u32,
-    gen: u32,
+    gen_tokens: u32,
     deltas: u64,
     window: u64,
     deltas_in_window: u64,
 ) -> ReqRecord {
     ReqRecord {
         prompt_tokens: prompt,
-        gen_tokens: gen,
+        gen_tokens,
         deltas,
         window,
         deltas_in_window,

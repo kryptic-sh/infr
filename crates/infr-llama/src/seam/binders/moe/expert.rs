@@ -148,10 +148,7 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 // experts resident where the session's chunk pages them: paged experts never
                 // replay their decode, so the same trade the dense sweep in `dense.rs` makes. An
                 // explicit INFR_UBATCH is the user's height.
-                if budget < experts && !user_pinned_ubatch(ec) {
-                    if let Some(rung) = moe_resident_rung(
-                        cfg, ec, resident, staging, experts, &vram, want_ctx, align,
-                    ) {
+                if budget < experts && !user_pinned_ubatch(ec) && let Some(rung) = moe_resident_rung( cfg, ec, resident, staging, experts, &vram, want_ctx, align, ) {
                         pin_ubatch(rung);
                         // Re-read through the pin (a racing earlier set wins: use what stuck).
                         let (kv, act) =
@@ -166,7 +163,6 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                                 ubatch_rows(ec).min(want_ctx),
                             );
                         }
-                    }
                 }
                 if budget < experts {
                     // Page every expert layer that can page, with the WHOLE budget (tier-2

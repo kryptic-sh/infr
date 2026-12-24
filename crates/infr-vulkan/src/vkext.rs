@@ -250,7 +250,9 @@ pub unsafe fn query_post_ash_features(
         head = std::ptr::from_mut(&mut sgrot).cast();
     }
     features2.p_next = head;
-    instance.get_physical_device_features2(physical_device, &mut features2);
+    // SAFETY: `physical_device` belongs to `instance` (Vulkan 1.1+) and every chained struct's
+    // extension was checked as advertised by the caller (`# Safety` above).
+    unsafe { instance.get_physical_device_features2(physical_device, &mut features2) };
     PostAshFeatures {
         bf16_type: want_bf16 && bf16.shader_bfloat16_type != 0,
         bf16_dot: want_bf16 && bf16.shader_bfloat16_dot_product != 0,

@@ -310,8 +310,7 @@ impl VulkanShared {
         });
         let (freed, gone) =
             self.release_counting(|ty| watch.as_ref().is_some_and(|(counted, _)| counted[ty]));
-        if let Some((_, before)) = watch {
-            if gone > 0 {
+        if let Some((_, before)) = watch && gone > 0 {
                 wait_for_rise(
                     uma,
                     &before,
@@ -320,7 +319,6 @@ impl VulkanShared {
                     RELEASE_SETTLE,
                     RELEASE_POLL,
                 );
-            }
         }
         freed
     }

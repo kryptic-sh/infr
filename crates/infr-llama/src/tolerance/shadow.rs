@@ -430,15 +430,13 @@ impl ShadowRunOutcome {
                     decode.top1_scored, decode.positions
                 ));
             }
-            if let Some(rt) = routing {
-                if rt.scored < MIN_TOP1_SCORED {
+            if let Some(rt) = routing && rt.scored < MIN_TOP1_SCORED {
                     vacuity_failures.push(format!(
                         "{run_name} shadow routing: only {} of {} emulated selections clear the \
                          uniform-share near tie (at least {MIN_TOP1_SCORED} needed, or the \
                          routing check is vacuous)",
                         rt.scored, rt.calls
                     ));
-                }
             }
         }
 

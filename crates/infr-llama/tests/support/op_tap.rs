@@ -430,7 +430,7 @@ fn diff(dtype: DType, width: usize, gpu: &[u8], cpu: &[u8], counted: &[bool]) ->
         let (mut row_sq, mut row_norm, mut row_block, mut kept) = (0.0f64, 0.0f64, 0.0f64, 0);
         for (b, block) in row.chunks(BLOCK).enumerate() {
             let (mut block_sq, mut block_norm) = (0.0f64, 0.0f64);
-            for (j, _) in block.iter().enumerate().filter(|(_, &keep)| keep) {
+            for (j, _) in block.iter().enumerate().filter(|&(_, &keep)| keep) {
                 let i = r * width + b * BLOCK + j;
                 kept += 1;
                 d.equal +=

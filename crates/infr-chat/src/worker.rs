@@ -131,15 +131,13 @@ fn serve() -> ! {
         Ok(cap) => (READY.to_owned(), Some(cap)),
         Err(e) => (e, None),
     };
-    if write_frame(&mut answers, first_words.as_bytes()).is_ok() {
-        if let Some(cap) = cap {
+    if write_frame(&mut answers, first_words.as_bytes()).is_ok() && let Some(cap) = cap {
             for job in jobs {
                 let answer = cap.during(|| answer(&job));
                 if write_frame(&mut answers, &answer).is_err() {
                     break;
                 }
             }
-        }
     }
     std::process::exit(0);
 }

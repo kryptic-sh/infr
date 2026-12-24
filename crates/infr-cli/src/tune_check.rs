@@ -336,10 +336,8 @@ fn target(
     model: &str,
     fetch: impl FnOnce(&str) -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<(PathBuf, Vec<(&'static str, PathClass)>)> {
-    if let Some(name) = name_without_fetching(model) {
-        if gate::runs_for(&name).is_none() {
+    if let Some(name) = name_without_fetching(model) && gate::runs_for(&name).is_none() {
             return Err(no_row_error(&name));
-        }
     }
     let gguf = fetch(model)?;
     let table = table_name(&gguf)?;

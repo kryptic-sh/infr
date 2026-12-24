@@ -48,10 +48,8 @@ impl Config {
         let cfg = Self::resolve(&[file_layer.clone(), env_layer, cli_layer])?;
         // The file MAY set the diagnostic knobs, but it has to say so — otherwise
         // "why is my server printing timings" is unanswerable from the command line.
-        if let Some(path) = &file_path {
-            if let Some(line) = announce_file_diagnostics(&file_layer, path) {
+        if let Some(path) = &file_path && let Some(line) = announce_file_diagnostics(&file_layer, path) {
                 tracing::info!("{line}");
-            }
         }
         Ok(cfg)
     }

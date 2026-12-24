@@ -345,13 +345,11 @@ fn vocab(
     // have exactly one row per token, and a `vocab_size` that says otherwise describes a different
     // model. The cap keeps a hostile file (a one-column embedding millions of rows tall) from
     // making us build that many placeholder strings.
-    if let Some(declared) = cfg.get("vocab_size").filter(|v| !v.is_null()) {
-        if declared.as_u64() != Some(embd_rows as u64) {
+    if let Some(declared) = cfg.get("vocab_size").filter(|v| !v.is_null()) && declared.as_u64() != Some(embd_rows as u64) {
             return Err(Error::malformed(format!(
                 "config.json: vocab_size = {declared}, but the token embedding has {embd_rows} \
                  rows"
             )));
-        }
     }
     let n = embd_rows;
     if n > MAX_VOCAB {

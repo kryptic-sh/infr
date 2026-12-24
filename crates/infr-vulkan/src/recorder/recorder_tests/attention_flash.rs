@@ -242,14 +242,14 @@ fn run_attn_prefill_flash_with(
 ) {
     let pos_offset = kv_len - q_len;
     let mpad = q_len.div_ceil(64) * 64;
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
-    let mut q = r16(&gen(q_len * nh * hd, 1));
-    let mut k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let mut q = r16(&synth(q_len * nh * hd, 1));
+    let mut k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     // The planted keys score through dimension 0 alone, where every query is 1.0.
     // Two keys far above the rest, `mid` then `big` a few tenths higher, early enough that
     // every row sees both and blocks follow `big` in every row's range.
@@ -398,7 +398,7 @@ fn attention_prefill_flash_gqa_fold_matches_cpu() {
         v.tune.pin("attn_flash.row_own", "true");
         v.tune.pin("attn_flash.sg_rows", "false");
     });
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
@@ -421,9 +421,9 @@ fn attention_prefill_flash_gqa_fold_matches_cpu() {
     for &(q_len, kv_len, nh, nkv, stale) in cases {
         let pos_offset = kv_len - q_len;
         let mpad = q_len.div_ceil(64) * 64;
-        let q = r16(&gen(q_len * nh * hd, 1));
-        let k = r16(&gen(kv_len * nkv * hd, 2));
-        let v = r16(&gen(kv_len * nkv * hd, 3));
+        let q = r16(&synth(q_len * nh * hd, 1));
+        let k = r16(&synth(kv_len * nkv * hd, 2));
+        let v = r16(&synth(kv_len * nkv * hd, 3));
         let want = attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, 0, 0.0);
         let padrows = kv_len + 128;
         let mut qp = q.clone();
@@ -575,7 +575,7 @@ fn attention_prefill_flash_takes_any_score_scale() {
         ),
         ("kv_bda", &[("attn_flash.kv_bda", "true")]),
     ];
-    let gen = |n: usize, salt: u64| -> Vec<f32> {
+    let synth = |n: usize, salt: u64| -> Vec<f32> {
         (0..n as u64)
             .map(|i| {
                 let h = (i ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -618,9 +618,9 @@ fn attention_prefill_flash_takes_any_score_scale() {
             let pos_offset = kv_len - q_len;
             let mpad = q_len.div_ceil(64) * 64;
             let padrows = kv_len + 128;
-            let q = r16(&gen(q_len * nh * hd, 1));
-            let k = r16(&gen(kv_len * nkv * hd, 2));
-            let v = r16(&gen(kv_len * nkv * hd, 3));
+            let q = r16(&synth(q_len * nh * hd, 1));
+            let k = r16(&synth(kv_len * nkv * hd, 2));
+            let v = r16(&synth(kv_len * nkv * hd, 3));
             let mut qp = q.clone();
             qp.resize(mpad * nh * hd, 0.0);
             let mut kp = k.clone();
@@ -920,7 +920,7 @@ fn attn_flash_warp_tiles_bitwise(name: &str, fresh_acc: bool) {
     assert!(!own.tuning().flash_force_bm32 && own.tuning().flash_row_own);
     assert!(small.tuning().flash_force_bm32 && !small.tuning().flash_row_own);
     // A hashed fill, so no two heads or rows share a pattern a tile mix-up could hide behind.
-    let gen = |n: usize, salt: u64| -> Vec<f32> {
+    let synth = |n: usize, salt: u64| -> Vec<f32> {
         (0..n as u64)
             .map(|i| {
                 let h = (i ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -951,9 +951,9 @@ fn attn_flash_warp_tiles_bitwise(name: &str, fresh_acc: bool) {
             "q={q_len} kv={kv_len} takes {splits} split(s): the case must exercise split-K"
         );
         let padrows = kv_len + 128;
-        let q = r16(&gen(q_len * nh * hd, 1));
-        let k = r16(&gen(kv_len * nkv * hd, 2));
-        let v = r16(&gen(kv_len * nkv * hd, 3));
+        let q = r16(&synth(q_len * nh * hd, 1));
+        let k = r16(&synth(kv_len * nkv * hd, 2));
+        let v = r16(&synth(kv_len * nkv * hd, 3));
         // Buffers belong to the backend that allocated them: each gets its own copy of the
         // same bytes, K/V in KvCache buffers so the BDA builds can read them by address.
         let run = |be: &VulkanBackend| -> (Vec<u8>, Option<Vec<u8>>) {
@@ -1112,7 +1112,7 @@ fn attn_flash_sg_vs_warp_bitwise(name: &str, fresh_acc: bool) {
     if !crate::test_has_f16_coopmat(&sg, name) {
         return;
     }
-    let gen = |n: usize, salt: u64| -> Vec<f32> {
+    let synth = |n: usize, salt: u64| -> Vec<f32> {
         (0..n as u64)
             .map(|i| {
                 let h = (i ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -1143,9 +1143,9 @@ fn attn_flash_sg_vs_warp_bitwise(name: &str, fresh_acc: bool) {
         let pos_offset = kv_len - q_len;
         let mpad = q_len.div_ceil(64) * 64;
         let padrows = kv_len + 128;
-        let q = r16(&gen(q_len * nh * hd, 1));
-        let k = r16(&gen(kv_len * nkv * hd, 2));
-        let v = r16(&gen(kv_len * nkv * hd, 3));
+        let q = r16(&synth(q_len * nh * hd, 1));
+        let k = r16(&synth(kv_len * nkv * hd, 2));
+        let v = r16(&synth(kv_len * nkv * hd, 3));
         let run = |be: &VulkanBackend, keep: bool| {
             let mut qp = q.clone();
             qp.resize(mpad * nh * hd, 0.0);
@@ -1303,7 +1303,7 @@ fn attn_flash_stage_dequant_parity() {
     if !crate::test_has_f16_coopmat(&be, "attn_flash_stage_dequant_parity") {
         return;
     }
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let make_vals = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
@@ -1324,17 +1324,17 @@ fn attn_flash_stage_dequant_parity() {
         let mpad = q_len.div_ceil(64) * 64;
         let padrows = kv_len + 64; // Off reads tile-pad rows past kv_len (masked; must be finite)
         let bq = {
-            let mut v = r16(&gen(q_len * nh * hd, 1));
+            let mut v = r16(&make_vals(q_len * nh * hd, 1));
             v.resize(mpad * nh * hd, 0.0);
             upf16(&be, &v)
         };
         let bk = {
-            let mut v = r16(&gen(kv_len * nkv * hd, 2));
+            let mut v = r16(&make_vals(kv_len * nkv * hd, 2));
             v.resize(padrows * nkv * hd, 0.0);
             upf16(&be, &v)
         };
         let bv = {
-            let mut v = r16(&gen(kv_len * nkv * hd, 3));
+            let mut v = r16(&make_vals(kv_len * nkv * hd, 3));
             v.resize(padrows * nkv * hd, 0.0);
             upf16(&be, &v)
         };
@@ -1467,7 +1467,7 @@ fn attn_flash_warp_dequant_parity() {
     if !crate::test_has_f16_coopmat(&be, "attn_flash_warp_dequant_parity") {
         return;
     }
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let make_vals = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
@@ -1488,7 +1488,7 @@ fn attn_flash_warp_dequant_parity() {
         let mpad = q_len.div_ceil(64) * 64;
         let padrows = kv_len + 64; // warp reads tile-pad rows past kv_len (masked; must be finite)
         let bq = {
-            let mut v = r16(&gen(q_len * nh * hd, 1));
+            let mut v = r16(&make_vals(q_len * nh * hd, 1));
             v.resize(mpad * nh * hd, 0.0);
             upf16(&be, &v)
         };
@@ -1675,7 +1675,7 @@ fn run_flash_reg_bytes_br(
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn attn_flash_coopmat_bda_parity() {
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
@@ -1738,18 +1738,18 @@ fn attn_flash_coopmat_bda_parity() {
             Option<(u64, u64)>,
         ) {
             let bq = {
-                let mut v = r16(&gen(q_len * nh * hd, 1));
+                let mut v = r16(&synth(q_len * nh * hd, 1));
                 v.resize(q_len.div_ceil(128) * 128 * nh * hd, 0.0);
                 upf16(be, &v)
             };
             // K/V in KvCache buffers so both bound and BDA reads hit the same bytes.
             let bk = {
-                let mut v = r16(&gen(kv_len * nkv * hd, 2));
+                let mut v = r16(&synth(kv_len * nkv * hd, 2));
                 v.resize(padrows * nkv * hd, 0.0);
                 upf16_kv(be, &v)
             };
             let bv = {
-                let mut v = r16(&gen(kv_len * nkv * hd, 3));
+                let mut v = r16(&synth(kv_len * nkv * hd, 3));
                 v.resize(padrows * nkv * hd, 0.0);
                 upf16_kv(be, &v)
             };
@@ -2630,14 +2630,14 @@ fn run_attn_flash_reg(
 ) {
     let pos_offset = kv_len - q_len;
     let mpad = q_len.div_ceil(128) * 128;
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
-    let q = r16(&gen(q_len * nh * hd, 1));
-    let k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let q = r16(&synth(q_len * nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     let mut qp = q.clone();
     qp.resize(mpad * nh * hd, 0.0);
     let mut kp = k.clone();

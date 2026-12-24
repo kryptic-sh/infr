@@ -12,6 +12,41 @@ pub(super) fn exps_layer(name: &str) -> Option<usize> {
         .and_then(|l| l.parse::<usize>().ok())
 }
 
+/// The model's layers whose expert banks all stay resident: one of them is rewritten on the host
+/// at load ([`crate::weights::rewritten_at_load`]), so it has no mapped bytes to page, and a
+/// layer's banks are paged all together or not at all.
+pub(super) fn unpaged_expert_layers(g: &Gguf, cfg: &Config) -> std::collections::BTreeSet<usize> {
+    g.tensors()
+        .iter()
+        .filter(|t| crate::weights::rewritten_at_load(t.dtype) && moe_role_of(&t.name).is_some())
+        .filter_map(|t| exps_layer(&t.name).filter(|&l| l < cfg.n_layer))
+        .collect()
+}
+
+/// The layer and pool of `name` when a pager over the first `n_layers` layers serves it, `None`
+/// where it stays resident: not an expert weight bank ([`moe_role_of`]), past those layers, or in
+/// one of the `unpaged` ones ([`unpaged_expert_layers`]).
+pub(super) fn paged_bank(
+    name: &str,
+    n_layers: usize,
+    unpaged: &std::collections::BTreeSet<usize>,
+) -> Option<(usize, infr_vulkan::pager::Role)> {
+    let layer = exps_layer(name).filter(|l| *l < n_layers && !unpaged.contains(l))?;
+    Some((layer, moe_role_of(name)?))
+}
+
+/// The bytes the expert banks of the `unpaged` layers take on the device, which a paged placement
+/// holds resident beside the pager.
+pub(super) fn unpaged_expert_bytes(g: &Gguf, cfg: &Config, mode: infr_core::Exl3Weights) -> u64 {
+    let unpaged = unpaged_expert_layers(g, cfg);
+    g.tensors()
+        .iter()
+        .filter(|t| moe_role_of(&t.name).is_some())
+        .filter(|t| exps_layer(&t.name).is_some_and(|l| unpaged.contains(&l)))
+        .flat_map(|t| crate::weights::upload_units(t, mode))
+        .sum()
+}
+
 /// Bytes left for the MoE expert banks after the bytes a paged placement holds back beside them:
 /// the resident weights at the arena floor plus pre-load overhead ([`moe_resident_load_held`],
 /// not their raw footprint), the upload staging past the reserve ([`staging_past_reserve`]), the
@@ -134,12 +169,10 @@ pub(super) fn moe_pool_blocks(
     };
     let n_expert = moe.n_expert.max(1);
     let mut pools: Vec<(infr_vulkan::pager::Role, usize, usize)> = Vec::new();
+    let unpaged = unpaged_expert_layers(g, cfg);
     for t in g.tensors() {
-        if exps_layer(&t.name).is_none_or(|l| l >= n_layers) {
-            continue; // not a paged layer's `_exps` tensor
-        }
-        let Some(role) = moe_role_of(&t.name) else {
-            continue; // `_exps` but not a weight bank
+        let Some((_, role)) = paged_bank(&t.name, n_layers, &unpaged) else {
+            continue;
         };
         let sb = (t.nbytes / n_expert).max(4);
         match pools.iter_mut().find(|(r, s, _)| *r == role && *s == sb) {
@@ -150,18 +183,22 @@ pub(super) fn moe_pool_blocks(
     pools
 }
 
-/// Whether the binder pages `name` instead of uploading it resident: an expert weight bank
-/// ([`moe_role_of`]) in a paged layer. Placement pages every layer of the model
-/// (`n_paged = cfg.n_layer`), so a bank outside that range stays resident — the fits that price
-/// what a load keeps must count it there.
-pub fn moe_bank_pages(name: &str, cfg: &Config) -> bool {
-    moe_role_of(name).is_some() && exps_layer(name).is_some_and(|l| l < cfg.n_layer)
+/// Whether the binder pages `name` instead of uploading it resident ([`paged_bank`]). Placement
+/// pages every layer of the model (`n_paged = cfg.n_layer`) but the `unpaged` ones, so the fits
+/// that price what a load keeps must count every other bank there.
+pub fn moe_bank_pages(
+    name: &str,
+    cfg: &Config,
+    unpaged: &std::collections::BTreeSet<usize>,
+) -> bool {
+    paged_bank(name, cfg.n_layer, unpaged).is_some()
 }
 
 /// How many layers the model runs through expert weight banks ([`moe_role_of`]) — the `M` of the
 /// bench's `experts paged N/M`. Read from the GGUF instead of `cfg.n_layer`, which counts DENSE
 /// layers too on an interleaved model (a dense lead, a `moe_interleave_step`): the pager places
-/// every expert layer together, so a paged run reads `N == M`. `0` for a dense model.
+/// every expert layer together but the [`unpaged_expert_layers`], which a paged run leaves out
+/// of `N`. `0` for a dense model.
 pub fn moe_expert_layers(g: &Gguf, cfg: &Config) -> usize {
     if cfg.moe.is_none() {
         return 0;
@@ -262,13 +299,14 @@ pub(super) fn moe_resident_load_held(
     ec: &EngineConfig,
 ) -> (u64, u64) {
     let cost = vk.weight_load_cost();
+    let unpaged = unpaged_expert_layers(g, cfg);
     let units = weight_upload_units_of(
         g,
         cfg,
         ec,
         vk.capabilities().combined_gu,
         vk.capabilities().exl3,
-        |name| !moe_bank_pages(name, cfg),
+        |name| !moe_bank_pages(name, cfg, &unpaged),
     );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),

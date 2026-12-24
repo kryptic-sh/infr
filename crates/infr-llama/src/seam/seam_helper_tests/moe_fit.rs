@@ -115,6 +115,61 @@ fn the_expert_layer_count_skips_dense_layers() {
     );
 }
 
+/// A layer with a bank the load rewrites keeps all its banks resident: the pager binds none of
+/// them, holds no slot for them, and their bytes are the ones a paged placement holds beside it.
+#[test]
+fn a_layer_with_a_rewritten_bank_stays_resident_as_a_whole() {
+    use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+    let bank = |name: &str, dt| TensorSpec::new(name, vec![256, 4], Fill::Quant(dt));
+    let g = TempGguf::write(
+        "moe-unpaged-layer",
+        &SyntheticModel {
+            meta: vec![],
+            tensors: vec![
+                bank("blk.0.ffn_gate_exps.weight", DType::Q8_0),
+                bank("blk.0.ffn_up_exps.weight", DType::Q8_0),
+                bank("blk.0.ffn_down_exps.weight", DType::Q8_0),
+                bank("blk.1.ffn_gate_exps.weight", DType::I2S),
+                bank("blk.1.ffn_up_exps.weight", DType::Q8_0),
+                bank("blk.1.ffn_down_exps.weight", DType::Q8_0),
+                bank("blk.2.ffn_gate_up_exps.weight", DType::Q8_0),
+                bank("blk.2.ffn_down_exps.weight", DType::I2S),
+                // Past the model's layers: in no set, and counted by none.
+                bank("blk.3.ffn_gate_exps.weight", DType::I2S),
+            ],
+        },
+    );
+    let g = Gguf::open(g.path()).expect("open the fixture");
+    let cfg = Config {
+        n_layer: 3,
+        moe: Some(test_moe(4, 1, 8)),
+        ..Default::default()
+    };
+    let unpaged = super::unpaged_expert_layers(&g, &cfg);
+    assert_eq!(unpaged.iter().copied().collect::<Vec<_>>(), [1, 2]);
+    for t in g.tensors() {
+        let paged = t.name.starts_with("blk.0.");
+        assert_eq!(
+            super::moe_bank_pages(&t.name, &cfg, &unpaged),
+            paged,
+            "{}",
+            t.name
+        );
+    }
+    // Four experts for each of layer 0's three banks, and nothing for the other layers.
+    let blocks: usize = super::moe_pool_blocks(&g, &cfg, 3)
+        .iter()
+        .map(|&(_, _, n)| n)
+        .sum();
+    assert_eq!(blocks, 12);
+    // Q8_0 takes 34 bytes for 32 values; a rewritten bank loads as F16.
+    let (q8, f16) = (1024 / 32 * 34, 1024 * 2);
+    assert_eq!(
+        super::unpaged_expert_bytes(&g, &cfg, infr_core::Exl3Weights::Refused),
+        3 * q8 + 2 * f16
+    );
+}
+
 /// An MoE model whose activation reserve grows with the context (head dim 256: score tiles)
 /// keeps its experts resident at a shorter prefill chunk where the tallest chunk would page
 /// them, the walk the dense placement makes; and with no room at any chunk there is no rung.

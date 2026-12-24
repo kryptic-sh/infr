@@ -33,6 +33,22 @@ use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 pub use routed::{route_line, self_check_on_a_synthetic_moe, synthetic_moe, SYNTHETIC_MOE};
 
+/// [`SYNTHETIC_MOE`] with one expert bank of its second layer in `I2S`, which the load rewrites.
+/// It has no tolerance row: it is for comparing two runs of one backend.
+pub const SYNTHETIC_MOE_MIXED: &str = "synthetic-moe-mixed";
+
+/// The model of [`SYNTHETIC_MOE_MIXED`].
+pub fn synthetic_moe_mixed() -> SyntheticModel {
+    let mut model = synthetic_moe();
+    let bank = model
+        .tensors
+        .iter_mut()
+        .find(|t| t.name == "blk.1.ffn_gate_exps.weight")
+        .expect("the second layer's gate bank");
+    bank.fill = Fill::Quant(infr_core::DType::I2S);
+    model
+}
+
 /// The greedy check's test-side entry points, for the planted-bug demonstrations (the gate runs
 /// the check inside [`gate::check`]).
 #[cfg(feature = "mutations")]
@@ -248,9 +264,9 @@ pub fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
 }
 
 /// The [`Case`] for a [`MODELS`] key — [`gate::PROMPTS`] tokenized — or for `synthetic-f32` /
-/// `synthetic-f16` ([`synthetic_llama`] with f32 or f16 projections) or [`SYNTHETIC_MOE`]
-/// ([`synthetic_moe`]), each prompted with ids at the same three lengths; `None` when a cached
-/// model is not downloaded.
+/// `synthetic-f16` ([`synthetic_llama`] with f32 or f16 projections), [`SYNTHETIC_MOE`]
+/// ([`synthetic_moe`]) or [`SYNTHETIC_MOE_MIXED`] ([`synthetic_moe_mixed`]), each prompted with
+/// ids at the same three lengths; `None` when a cached model is not downloaded.
 pub fn open_case(key: &str) -> Option<Case> {
     open_case_scaled(key, None)
 }
@@ -296,6 +312,10 @@ pub fn open_case_scaled(key: &str, scaled: Option<(&str, f32)>) -> Option<Case> 
             bytes,
             _file: None,
         });
+    }
+    if key == SYNTHETIC_MOE_MIXED {
+        let file = TempGguf::write(&format!("tolerance-{key}"), &synthetic_moe_mixed());
+        return Some(open_file(file, true, false));
     }
     if key == SYNTHETIC_MOE {
         let file = TempGguf::write(&format!("tolerance-{key}"), &synthetic_moe());

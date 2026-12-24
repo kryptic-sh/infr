@@ -60,14 +60,21 @@ fn a_paged_expert_tier_leaves_a_usable_default_context() {
     );
     // The binder pages an expert bank in a model layer and nothing else; a bank past the
     // model's layers is uploaded resident, so the fit must price it there.
+    let unpaged = crate::seam::unpaged_expert_layers(&g, &cfg);
     assert!(crate::seam::moe_bank_pages(
         "blk.0.ffn_gate_exps.weight",
-        &cfg
+        &cfg,
+        &unpaged
     ));
-    assert!(!crate::seam::moe_bank_pages("blk.0.attn_q.weight", &cfg));
+    assert!(!crate::seam::moe_bank_pages(
+        "blk.0.attn_q.weight",
+        &cfg,
+        &unpaged
+    ));
     assert!(!crate::seam::moe_bank_pages(
         &format!("blk.{}.ffn_gate_exps.weight", cfg.n_layer),
-        &cfg
+        &cfg,
+        &unpaged
     ));
     // A Vulkan load's `weight_load_cost`, whose `staging` is the 4 x 32 MiB upload ring.
     let cost = infr_vulkan::WeightLoadCost {
@@ -117,7 +124,7 @@ fn a_paged_expert_tier_leaves_a_usable_default_context() {
         &ec,
         true,
         infr_core::Exl3Weights::Refused,
-        |name| !crate::seam::moe_bank_pages(name, &cfg),
+        |name| !crate::seam::moe_bank_pages(name, &cfg, &unpaged),
     );
     let pager_min = floor.saturating_add(crate::seam::pager_ring_over(
         floor,

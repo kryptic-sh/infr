@@ -503,6 +503,8 @@ pub struct GreedyTail {
     /// The record-once decode recordings the generation made: one where the whole decode replayed
     /// a single recording, none where the backend does not replay the model.
     pub recordings: u64,
+    /// The expert layers the pager still served when the generation ended.
+    pub paged_layers: usize,
     /// The generation ended itself on an end token ([`GenStats::natural_stop`]), which is then
     /// the last of `ids`; otherwise it ran the length it was asked for.
     pub natural_stop: bool,
@@ -582,6 +584,7 @@ pub fn greedy_tail_vulkan(
     )?;
     let recordings = vk.decode_recordings();
     let submit_cap = vk.submit_cap_now();
+    let paged_layers = vk.paged_moe_layers().len();
     let seq: Vec<u32> = prompt.iter().chain(&ids).copied().collect();
     let mut row = Vec::new();
     let (_, tail) = runner::generate_dense_backend(
@@ -633,6 +636,7 @@ pub fn greedy_tail_vulkan(
         chain_allowed: stats.decode_chain_allowed,
         submit_cap,
         recordings,
+        paged_layers,
         natural_stop: stats.natural_stop,
         row,
         resumed_at_boundary,

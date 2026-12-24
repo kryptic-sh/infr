@@ -14,7 +14,7 @@ impl Uploader<'_> {
         if first_dtype == DType::Exl3 && crate::seam::exl3::takes_trellis(self.exl3_mode, names[0])
         {
             self.read_trellis(names)
-        } else if matches!(first_dtype, DType::I2S | DType::Exl3) {
+        } else if crate::weights::rewritten_at_load(first_dtype) {
             self.read_dequantized(names, first_dtype)
         } else if let [name] = names {
             self.read_single(name)

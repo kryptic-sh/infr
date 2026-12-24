@@ -33,13 +33,14 @@ pub fn vulkan_moe_binder<'a>(
     // The pager (`infr_vulkan::pager`) is the ONLY MoE offload mechanism — the legacy
     // host-visible (HostWeights/GTT) split and its INFR_NCMOE knob are gone. Tiers, in
     // precedence order:
-    //   1. `INFR_CACHE=<size>` EXPLICIT override — force EVERY expert layer through the pager
-    //      with that byte budget, regardless of whether the banks would fit resident. Lets a
-    //      caller (or a test) force the paged path deterministically instead of depending on
-    //      this box's free VRAM — see the `gpu_seam_paged_moe_matches_*` tests. The value is the
-    //      shared size grammar (`infr_core::parse_size`): plain bytes, `k/m/g/t` 1024-suffixes
-    //      (`INFR_CACHE=19g`), or a percentage of the allocatable room at first load
-    //      (`INFR_CACHE=80%`; [`paging_cache_budget`]: free VRAM less the guard's headroom).
+    //   1. `INFR_CACHE=<size>` EXPLICIT override — force every expert layer through the pager, the
+    //      [`unpaged_expert_layers`] aside, with that byte budget, regardless of whether the banks
+    //      would fit resident. Lets a caller (or a test) force the paged path deterministically
+    //      instead of depending on this box's free VRAM — see the `gpu_seam_paged_moe_matches_*`
+    //      tests. The value is the shared size grammar (`infr_core::parse_size`): plain bytes,
+    //      `k/m/g/t` 1024-suffixes (`INFR_CACHE=19g`), or a percentage of the allocatable room at
+    //      first load (`INFR_CACHE=80%`; [`paging_cache_budget`]: free VRAM less the guard's
+    //      headroom).
     //   2. Auto (unset): fully resident (the fast path, zero change) when the banks fit VRAM;
     //      otherwise the pager with budget = remaining VRAM after dense, KV and the activation
     //      reserve, at the tallest chunk that keeps the experts resident if one does.
@@ -115,6 +116,7 @@ pub fn vulkan_moe_binder<'a>(
         g,
         cfg,
         n_paged,
+        unpaged: unpaged_expert_layers(g, cfg),
         dense_plan,
         dense_host,
         moe_host,

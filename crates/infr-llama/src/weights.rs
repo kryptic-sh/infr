@@ -30,6 +30,12 @@ impl WeightFootprint {
     }
 }
 
+/// Whether the load rewrites a weight of `dtype` on the host: BitNet `I2S` and `Exl3` are
+/// dequantized (`Uploader::read`), a native EXL3 trellis aside.
+pub(crate) fn rewritten_at_load(dtype: infr_core::DType) -> bool {
+    matches!(dtype, infr_core::DType::I2S | infr_core::DType::Exl3)
+}
+
 /// Resident VRAM bytes for one tensor, by its file dtype alone: the file's raw bytes, padded to
 /// u32, for every dtype — quant blocks, f16 and f32 alike, as `seam::vulkan_moe_binder` uploads
 /// them — except BitNet `I2S` and `Exl3`, which the runner's `wload` host-dequantizes to f16 at
@@ -43,7 +49,7 @@ impl WeightFootprint {
 /// and those still count at their file size here — small tensors.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbytes: usize) -> u64 {
-    if matches!(dtype, infr_core::DType::I2S | infr_core::DType::Exl3) {
+    if rewritten_at_load(dtype) {
         (numel * 2) as u64 // dequantized to f16
     } else {
         ((nbytes + 3) & !3) as u64 // raw, padded to u32 alignment

@@ -42,7 +42,11 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 pager_budget_bytes = paging_cache_budget(spec, &vk.vram());
             }
             None => {
-                let fp = crate::weights::weight_footprint_for(g, vk.capabilities().exl3);
+                let mode = vk.capabilities().exl3;
+                let fp = crate::weights::weight_footprint_for(g, mode);
+                // What the pager would serve: the banks that stay resident whatever is decided
+                // here are priced with the other resident weights.
+                let experts = fp.expert - unpaged_expert_bytes(g, cfg, mode);
                 let mut vram = vk.vram();
                 // The KV cache (SWA layers ring at window+ubatch rows, see `kv_rows_at`, and the
                 // pair is the one the runner will allocate) and the activation reserve at the
@@ -56,7 +60,7 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 // A first load that lands within ~150 ms of another process exiting can read that
                 // process's VRAM as still in use — `available` is `heapBudget - heapUsage`, so a
                 // buffer the driver has not released yet counts (`docs/internals/disk-streaming.md`
-                // §3.8) — and then page every expert layer for the whole run, or refuse it on a
+                // §3.8) — and then page the expert layers for the whole run, or refuse it on a
                 // smaller card. Before deciding, re-read for a bounded time. ONLY a reading that
                 // would page (no height on the placement ladder keeps the experts resident) or
                 // refuse arms the wait; a reading that already keeps them resident costs no extra
@@ -69,7 +73,7 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                     if refused {
                         moe_expert_budget(v, resident, staging, kv_bytes, act).is_some()
                     } else {
-                        moe_resident_rung(cfg, ec, resident, staging, fp.expert, v, want_ctx, align)
+                        moe_resident_rung(cfg, ec, resident, staging, experts, v, want_ctx, align)
                             .is_some()
                     }
                 };
@@ -105,7 +109,7 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                         ),
                         (false, false) => tracing::warn!(
                             "MoE placement: the device stayed short for {elapsed_ms} ms ({:.2} GB \
-                             allocatable); paging every expert layer",
+                             allocatable); paging the expert layers",
                             vram.alloc_room() as f64 / 1e9,
                         ),
                     }
@@ -144,9 +148,9 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 // experts resident where the session's chunk pages them: paged experts never
                 // replay their decode, so the same trade the dense sweep in `dense.rs` makes. An
                 // explicit INFR_UBATCH is the user's height.
-                if budget < fp.expert && !user_pinned_ubatch(ec) {
+                if budget < experts && !user_pinned_ubatch(ec) {
                     if let Some(rung) = moe_resident_rung(
-                        cfg, ec, resident, staging, fp.expert, &vram, want_ctx, align,
+                        cfg, ec, resident, staging, experts, &vram, want_ctx, align,
                     ) {
                         pin_ubatch(rung);
                         // Re-read through the pin (a racing earlier set wins: use what stuck).
@@ -155,7 +159,7 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                         if let Some(b) = moe_expert_budget(&vram, resident, staging, kv, act) {
                             budget = b;
                         }
-                        if budget >= fp.expert {
+                        if budget >= experts {
                             tracing::warn!(
                                 "MoE placement: experts resident with a {}-row prefill chunk (the \
                                  session's chunk would have paged them); set INFR_UBATCH to override",
@@ -164,15 +168,15 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                         }
                     }
                 }
-                if budget < fp.expert {
-                    // Page EVERY expert layer with the WHOLE budget (tier-2 semantics), NOT
-                    // "keep the first gpu_layers banks resident and page the overflow with
-                    // the leftover": the leftover degenerates to a few slots and the paged
-                    // layers thrash at a 0% hit rate (measured, Scout Q2_K on 24GB:
-                    // resident-26-layers + 3-slot pager decoded at 3.3 t/s; all-paged with
-                    // the same total VRAM = 307 slots/role, 66% hits, 6.2 t/s). A shared LRU
-                    // arena keeps the hot experts of EVERY layer resident — strictly more
-                    // flexible than pinning whole layer banks.
+                if budget < experts {
+                    // Page every expert layer that can page, with the WHOLE budget (tier-2
+                    // semantics), NOT "keep the first gpu_layers banks resident and page the
+                    // overflow with the leftover": the leftover degenerates to a few slots and the
+                    // paged layers thrash at a 0% hit rate (measured, Scout Q2_K on 24GB:
+                    // resident-26-layers + 3-slot pager decoded at 3.3 t/s; all-paged with the same
+                    // total VRAM = 307 slots/role, 66% hits, 6.2 t/s). A shared LRU arena keeps the
+                    // hot experts of EVERY layer resident — strictly more flexible than pinning
+                    // whole layer banks.
                     n_paged = cfg.n_layer;
                     pager_budget_bytes = budget;
                 }
@@ -230,8 +234,8 @@ pub(super) fn install_moe_pager(
         // the same key from the tensor bytes).
         let pool_blocks = moe_pool_blocks(g, cfg, n_paged);
         if pool_blocks.is_empty() {
-            // Defensive: an MoE config with NO pageable `_exps` weight banks (no arch this crate
-            // loads ships that). Nothing to page — stay fully resident and let the alloc-time
+            // Every expert layer is one of the `unpaged_expert_layers`, or there is no `_exps`
+            // weight bank at all. Nothing to page: stay fully resident and let the alloc-time
             // VRAM budget guard produce its clear error if that overflows. `n_paged = 0` also
             // turns the binder's paged divert (`bind.rs`) into a no-op (it re-checks `n_paged`).
             tracing::warn!(
@@ -309,8 +313,9 @@ pub(super) fn install_moe_pager(
                 })
                 .collect();
             tracing::info!(
-                "MoE pager: {n_paged}/{} expert layers PAGED ({cached} expert blocks cached — {}; \
+                "MoE pager: {}/{} expert layers PAGED ({cached} expert blocks cached — {}; \
              {:.2} GB budget; ctx={want_ctx})",
+                n_paged - unpaged_expert_layers(g, cfg).len(),
                 cfg.n_layer,
                 pool_desc.join(", "),
                 pager_budget_bytes as f64 / 1e9,

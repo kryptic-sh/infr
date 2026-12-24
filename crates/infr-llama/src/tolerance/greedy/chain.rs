@@ -172,6 +172,7 @@ mod tests {
             chain_allowed: allowed,
             submit_cap: cap,
             recordings: 1,
+            paged_layers: 0,
             natural_stop: false,
             row: Vec::new(),
             resumed_at_boundary: false,

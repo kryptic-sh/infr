@@ -2012,8 +2012,22 @@ fn gpu_seam_tolerance_own_routing_is_the_selection_it_runs() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
+    paged_experts_are_the_resident_bits(forced::SYNTHETIC_MOE);
+}
+
+/// The same with a layer one of whose expert banks the load rewrites: that layer stays resident as
+/// a whole while the other pages.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn gpu_seam_tolerance_paged_experts_beside_a_rewritten_bank_are_the_resident_bits() {
+    paged_experts_are_the_resident_bits(forced::SYNTHETIC_MOE_MIXED);
+}
+
+/// The model of `key` generates the same bits with its experts paged as resident, on every run of
+/// the synthetic MoE's rows.
+fn paged_experts_are_the_resident_bits(key: &str) {
     let _guard = forced::watchdog("the paged-experts check", forced::GATE_TIMEOUT);
-    let case = forced::open_case(forced::SYNTHETIC_MOE).expect("synthetic model");
+    let case = forced::open_case(key).expect("synthetic model");
     if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
         forced::env_cfg(),
     )))
@@ -2023,6 +2037,11 @@ fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
         return;
     }
     let prompt = &case.prompts[2];
+    let (expert_layers, rewritten) = expert_layers_of(&if key == forced::SYNTHETIC_MOE_MIXED {
+        forced::synthetic_moe_mixed()
+    } else {
+        forced::synthetic_moe()
+    });
     let runs = infr_llama::tolerance::gate::runs_for(forced::SYNTHETIC_MOE).expect("its row");
     for (name, _) in runs {
         let edit = forced::gpu_config_edit(name);
@@ -2059,6 +2078,11 @@ fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
         }
         let paged = generate(true);
         assert_eq!(
+            (resident.paged_layers, paged.paged_layers),
+            (0, expert_layers - rewritten),
+            "{name}: the layers the pager served, resident and paged"
+        );
+        assert_eq!(
             (resident.recordings, paged.recordings),
             (1, 0),
             "{name}: the resident generation must replay one recording and the paged one none"
@@ -2080,6 +2104,22 @@ fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
             paged.row.len()
         );
     }
+}
+
+/// How many layers of `model` have expert banks, and how many of those have one in `I2S`.
+fn expert_layers_of(model: &infr_testkit::gguf::SyntheticModel) -> (usize, usize) {
+    use infr_testkit::gguf::Fill;
+    let layers = |rewritten_only: bool| {
+        model
+            .tensors
+            .iter()
+            .filter(|t| t.name.contains("_exps"))
+            .filter(|t| !rewritten_only || matches!(t.fill, Fill::Quant(infr_core::DType::I2S)))
+            .filter_map(|t| t.name.split('.').nth(1))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    (layers(false), layers(true))
 }
 
 /// The decode's bits do not depend on which path ran it. On the synthetic MoE and the synthetic

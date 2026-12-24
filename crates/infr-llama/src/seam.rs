@@ -109,7 +109,7 @@ use kv_spill::{reclamp_ctx_with_host, refuse_unhostable_forks_with_host, ForkSou
 pub(crate) use kv_spill::{refuse_unpriced_kv, LiveCtx};
 use moe_fit::{
     exps_layer, is_expert_bank, moe_pool_blocks, moe_pool_slots, moe_resident_load_held,
-    moe_role_of, staging_ring_vram_charge,
+    moe_role_of, paged_bank, staging_ring_vram_charge, unpaged_expert_bytes, unpaged_expert_layers,
 };
 #[cfg(test)]
 pub(crate) use moe_fit::{moe_bank_pages, moe_max_slot, moe_page_floor, pager_ring_over};

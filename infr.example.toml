@@ -128,7 +128,8 @@ inline_decode = false
 
 [paging]
 # Force every layer through the paged VRAM cache with this budget, regardless of
-# whether the weights would have fit. Size grammar (19g / 80%).
+# whether the weights would have fit (an MoE layer with an I2S expert bank stays
+# resident). Size grammar (19g / 80%).
 # Default: unset = resident when it fits, paged with the remaining VRAM if not.
 # cache = "8g"
 

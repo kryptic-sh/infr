@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::seam::GreedyTail` has a new public field, `paged_layers`.**
 - **`infr_llama::arch::arch_of`, `declared_sampling` and
   `unapplied_sampling_keys` are one read, `sampling_header`, and it and
   `infr_llama::mtp::has_mtp_head` return `infr_gguf::Result`.** A file infr does
@@ -524,6 +525,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   LFM3's is now held to as well; the other architectures' holds half
   `rope.dimension_count`. Vulkan and Metal refuse a graph whose `Op::Rope`,
   `Op::QkNormRope` or `Op::Mla` takes a shorter or non-F32 `freq_factors`.
+- **A paged MoE layer's expert banks are paged all together or not at all.** A
+  layer with a bank the load rewrites on the host (BitNet `I2S`) stays resident
+  as a whole, and the VRAM plan counts it so.
 - Speculative decoding on Metal no longer panics on the request after one whose
   draft session failed to open.
 - An I/O error from reading a model file says its reason once in an error chain.

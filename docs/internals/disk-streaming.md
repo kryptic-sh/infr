@@ -130,7 +130,8 @@ The settings that choose among these (`paging.cache`, the size grammar,
 `[paging]`. This section is what the mechanisms do.
 
 **MoE expert placement.** The experts are resident when the expert banks fit
-VRAM. Otherwise every layer pages through a VRAM-resident LRU expert cache
+VRAM. Otherwise every layer, except one with an `I2S` expert bank (which stays
+resident as a whole), pages through a VRAM-resident LRU expert cache
 (`infr_vulkan::pager`) sized to the remaining VRAM, and `paging.cache` forces
 that path with a given budget whatever the fit. Every bank shape pages: split
 gate/up (llama4, Qwen3-MoE, Qwen3.6-MoE), fused gate_up (DiffusionGemma, Gemma-4
@@ -701,7 +702,8 @@ infr's round-1 pp512 was a cold 675.3 t/s (a 91.5 t/s first rep) and is left
 out; the infr and `-ncmoe 12` runs saw 1-minute loads of 0.68 to 1.49. At a
 matched resident share infr is about even on tg128 and ahead at depth and on
 pp512. infr has no knob that pages only some expert layers (placement is all
-resident or all paged), so the share is matched on llama.cpp's side.
+resident or all paged, a layer with an `I2S` expert bank aside), so the share is
+matched on llama.cpp's side.
 
 Recorded 2026-12-02, when the start-up VRAM re-read and the promotion of paged
 MoE layers landed (for backlog B-PP-SLOW-RUNS), from bench runs on the RX 7900

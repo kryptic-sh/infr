@@ -9,6 +9,8 @@ pub(super) struct MoeBinder<'a> {
     pub(super) g: &'a Gguf,
     pub(super) cfg: &'a Config,
     pub(super) n_paged: usize,
+    /// The layers whose banks stay resident in a paged placement.
+    pub(super) unpaged: std::collections::BTreeSet<usize>,
     pub(super) dense_plan: DensePlan,
     pub(super) dense_host: Vec<Option<std::sync::Arc<infr_core::hostpager::HostPager>>>,
     pub(super) moe_host: Vec<MoeHost>,
@@ -44,10 +46,13 @@ impl MoeBinder<'_> {
         if let Some((pool, block_id, comps)) = self.dense_plan.get(name) {
             return self.bind_streamed(*pool, *block_id, comps, name, &tb, dt, numel);
         }
-        if let Some(l) = exps_layer(name).filter(|&l| l < self.n_paged) {
-            if let (WBytes::Mmap(bytes), Some(role)) = (&tb, moe_role_of(name)) {
-                return self.bind_paged_expert(l, role, bytes, name, dt, numel);
-            }
+        if let Some((l, role)) = paged_bank(name, self.n_paged, &self.unpaged) {
+            let WBytes::Mmap(bytes) = &tb else {
+                return Err(anyhow!(
+                    "{name}: a paged expert bank needs its mapped bytes"
+                ));
+            };
+            return self.bind_paged_expert(l, role, bytes, name, dt, numel);
         }
         self.upload_resident(name, tb, dt, numel)
     }

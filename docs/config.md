@@ -335,9 +335,10 @@ device-appropriate base: allocatable VRAM (what the allocation guard would
 admit) for the expert cache, the free-VRAM KV capacity for the Vulkan context
 (`INFR_CACHE=80%`, `INFR_CTX=50%`; on the CPU and Metal chat paths a context `%`
 resolves against the model's trained context). A model that fits VRAM stays
-resident; `INFR_CACHE=<size>` forces every MoE layer, or the streamed dense
-projection weights, through the pager with that budget whatever the fit. How MoE
-expert paging and dense layer streaming work, and what streaming costs, is in
+resident; `INFR_CACHE=<size>` forces every MoE layer (except one with an `I2S`
+expert bank, which stays resident), or the streamed dense projection weights,
+through the pager with that budget whatever the fit. How MoE expert paging and
+dense layer streaming work, and what streaming costs, is in
 [`internals/disk-streaming.md`](internals/disk-streaming.md#13-the-vram-tier-moe-expert-paging-dense-layer-streaming-and-the-resident-bda-arena).
 
 **`[kernels]`** — two backend-independent graph-shape gates (`qkv_fuse`,

@@ -43,14 +43,13 @@ pub(super) fn cpu_bind_with<'a>(
         {
             // An expert bank goes to the per-expert pool when there is one, so that a pass
             // reads only its routed experts; a bank that pool declines is offered whole below.
-            if let Some(n) = n_expert.filter(|_| is_expert_bank(name)) {
-                if let Some(bank) = store
+            if let Some(n) = n_expert.filter(|_| is_expert_bank(name))
+                && let Some(bank) = store
                     .register_experts(&ranges, n)
                     .map_err(|e| anyhow!("{e}"))?
-                {
-                    let nbytes = ranges.iter().map(|(_, l)| l).sum();
-                    return Ok((be.paged_experts_weight(store.clone(), bank, nbytes), dt));
-                }
+            {
+                let nbytes = ranges.iter().map(|(_, l)| l).sum();
+                return Ok((be.paged_experts_weight(store.clone(), bank, nbytes), dt));
             }
             if let Some(id) = store.register(&ranges).map_err(|e| anyhow!("{e}"))? {
                 let nbytes = ranges.iter().map(|(_, l)| l).sum();

@@ -471,10 +471,9 @@ fn file(
             weight: Weight::F32,
             ..
         } = p
+            && let Some(dt) = op.weights.of(op.part).filter(|&dt| dt != DType::F32)
         {
-            if let Some(dt) = op.weights.of(op.part).filter(|&dt| dt != DType::F32) {
-                flag(None, Some(dt));
-            }
+            flag(None, Some(dt));
         }
     }
     let rounds = match mark {

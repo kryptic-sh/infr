@@ -125,10 +125,10 @@ pub(super) fn lower_tp_graph(
                 state.insert(dst, sx);
             }
             Op::WriteKv { src, cache, .. } => {
-                if shard_of(&state, src) == Shard::Sharded {
-                    if let Op::WriteKv { row_stride, .. } = &mut *op {
-                        *row_stride = shard_dim(*row_stride, wu, i, "WriteKv row_stride")?;
-                    }
+                if shard_of(&state, src) == Shard::Sharded
+                    && let Op::WriteKv { row_stride, .. } = &mut *op
+                {
+                    *row_stride = shard_dim(*row_stride, wu, i, "WriteKv row_stride")?;
                 }
                 // The cache tensor is a per-rank KV shard (state already Sharded from binding).
                 state.insert(cache, Shard::Sharded);
@@ -142,29 +142,29 @@ pub(super) fn lower_tp_graph(
                     "an Attention compressed segment is unsupported under TP",
                 )?;
                 let sq = shard_of(&state, q);
-                if sq == Shard::Sharded {
-                    if let Op::Attention { n_head, n_kv, .. } = &mut *op {
-                        *n_head = shard_dim(*n_head, wu, i, "Attention n_head")?;
-                        *n_kv = shard_dim(*n_kv, wu, i, "Attention n_kv")?;
-                    }
+                if sq == Shard::Sharded
+                    && let Op::Attention { n_head, n_kv, .. } = &mut *op
+                {
+                    *n_head = shard_dim(*n_head, wu, i, "Attention n_head")?;
+                    *n_kv = shard_dim(*n_kv, wu, i, "Attention n_kv")?;
                 }
                 state.insert(dst, sq);
             }
             Op::GatedAct { gate, dst, .. } => {
                 let sg = shard_of(&state, gate);
-                if sg == Shard::Sharded {
-                    if let Op::GatedAct { nff, .. } = &mut *op {
-                        *nff = shard_dim(*nff, wu, i, "GatedAct nff")?;
-                    }
+                if sg == Shard::Sharded
+                    && let Op::GatedAct { nff, .. } = &mut *op
+                {
+                    *nff = shard_dim(*nff, wu, i, "GatedAct nff")?;
                 }
                 state.insert(dst, sg);
             }
             Op::GatedActFused { gu, dst, .. } => {
                 let sg = shard_of(&state, gu);
-                if sg == Shard::Sharded {
-                    if let Op::GatedActFused { nff, .. } = &mut *op {
-                        *nff = shard_dim(*nff, wu, i, "GatedActFused nff")?;
-                    }
+                if sg == Shard::Sharded
+                    && let Op::GatedActFused { nff, .. } = &mut *op
+                {
+                    *nff = shard_dim(*nff, wu, i, "GatedActFused nff")?;
                 }
                 state.insert(dst, sg);
             }

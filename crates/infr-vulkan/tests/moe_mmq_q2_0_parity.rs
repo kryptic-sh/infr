@@ -302,13 +302,13 @@ fn run_config(
             }
         }
     }
-    if let (Banks::Paged { gate: gp, .. }, Some((_, expect_evict))) = (&banks, paged) {
-        if expect_evict {
-            assert!(
-                gp.stats().evictions > 0,
-                "{label}: paged config must actually exercise eviction"
-            );
-        }
+    if let (Banks::Paged { gate: gp, .. }, Some((_, expect_evict))) = (&banks, paged)
+        && expect_evict
+    {
+        assert!(
+            gp.stats().evictions > 0,
+            "{label}: paged config must actually exercise eviction"
+        );
     }
     println!("{label}: OK");
 }

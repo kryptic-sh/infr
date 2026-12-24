@@ -1422,7 +1422,7 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
             "tolerance/shadow.rs",
             &[
                 "use super::known_defects::{self, KnownDefectReport, RunEnv};",
-                "use super::order_floor::{judge_kl_max, OrderFloor};",
+                "use super::order_floor::{OrderFloor, judge_kl_max};",
                 "pub known_defects: KnownDefectReport,",
                 "let known_defects = if check_known_defects {",
                 "known_defects::evaluate_default_run(",

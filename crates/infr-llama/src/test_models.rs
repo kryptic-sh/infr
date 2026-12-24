@@ -25,10 +25,10 @@ fn hub_cache_file(repo: &str, file: &str) -> Option<std::path::PathBuf> {
 pub fn test_hub_gguf(repo: &str, file: &str) -> Option<std::path::PathBuf> {
     let policy = infr_testkit::RequireModels::from_env();
     let found = hub_cache_file(repo, file);
-    if found.is_none() {
-        if let Err(why) = policy.without_required(&format!("{repo}/{file}")) {
-            panic!("{why}");
-        }
+    if found.is_none()
+        && let Err(why) = policy.without_required(&format!("{repo}/{file}"))
+    {
+        panic!("{why}");
     }
     found
 }

@@ -154,10 +154,11 @@ fn subschemas(obj: &Map<String, Value>, with_definitions: bool) -> Vec<&Value> {
             if let Value::Array(items) = v {
                 out.extend(items);
             }
-        } else if SCHEMA_MAP.contains(&k) && (with_definitions || !DEFINITIONS.contains(&k)) {
-            if let Value::Object(m) = v {
-                out.extend(m.values());
-            }
+        } else if SCHEMA_MAP.contains(&k)
+            && (with_definitions || !DEFINITIONS.contains(&k))
+            && let Value::Object(m) = v
+        {
+            out.extend(m.values());
         }
     }
     out
@@ -532,10 +533,10 @@ pub(super) fn relocate_refs(schema: &mut Value, at: &str) {
                 if let Value::Array(items) = child {
                     stack.extend(items.iter_mut());
                 }
-            } else if SCHEMA_MAP.contains(&k) {
-                if let Value::Object(m) = child {
-                    stack.extend(m.values_mut());
-                }
+            } else if SCHEMA_MAP.contains(&k)
+                && let Value::Object(m) = child
+            {
+                stack.extend(m.values_mut());
             }
         }
     }

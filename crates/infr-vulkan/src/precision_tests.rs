@@ -1386,10 +1386,10 @@ fn every_f16_rounding_kv_read_is_declared() {
             let code = line.split("//").next().unwrap_or("");
             if let Some(name) = method_head(code) {
                 methods.push((name, Vec::new()));
-            } else if methods.len() > first {
-                if let Some((_, lines)) = methods.last_mut() {
-                    lines.push(code);
-                }
+            } else if methods.len() > first
+                && let Some((_, lines)) = methods.last_mut()
+            {
+                lines.push(code);
             }
         }
     }

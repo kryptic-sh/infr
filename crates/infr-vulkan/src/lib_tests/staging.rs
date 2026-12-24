@@ -542,3 +542,16 @@ fn the_staging_ring_price_follows_the_budget_the_guard_reads() {
         "a device with no counted staging heap has no budget to read"
     );
 }
+
+/// The inline and the chunked copy into a mapping write every byte of the source, and no more.
+#[test]
+fn a_mapped_copy_writes_the_source_and_nothing_past_it() {
+    let src: Vec<u8> = (0..=250).collect();
+    for (par_min, chunk) in [(usize::MAX, 8), (0, 8), (0, 251), (0, 1000)] {
+        let mut dst = vec![0xAA; src.len() + 4];
+        // SAFETY: `dst` is longer than `src`, and this test holds it alone.
+        unsafe { copy_to_mapped(&src, dst.as_mut_ptr(), par_min, chunk) };
+        assert_eq!(dst[..src.len()], src[..], "{par_min}/{chunk}");
+        assert_eq!(dst[src.len()..], [0xAA; 4], "{par_min}/{chunk}");
+    }
+}

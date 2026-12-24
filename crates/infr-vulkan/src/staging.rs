@@ -201,31 +201,34 @@ pub unsafe fn end_for_host(
     }
 }
 
-/// Copy `src` into a persistently-mapped destination, in PARALLEL for large buffers.
+/// From this many bytes a weight upload's copy into a mapping is worth the fork/join.
+pub const UPLOAD_PAR_MIN: usize = 4 << 20;
+/// One task's share of a weight upload's parallel copy.
+pub const UPLOAD_PAR_CHUNK: usize = 2 << 20;
+
+/// Copy `src` into a persistently-mapped destination: inline below `par_min` bytes, and in tasks
+/// of `chunk` bytes on the rayon pool from there.
 ///
 /// For a ReBAR weight the destination is write-combined VRAM across PCIe, where a single core
 /// cannot saturate the link (measured ~8.8 GB/s single-threaded on a 7900 XTX / PCIe 4.0 x16).
 /// Splitting the copy across cores lets several write-combine streams be in flight at once. Small
 /// buffers copy inline — below the threshold the rayon fork/join costs more than it saves.
-pub fn copy_to_mapped(src: &[u8], dst: *mut u8) {
-    /// Below this, a plain memcpy beats paying for fork/join.
-    const PAR_MIN: usize = 4 * 1024 * 1024;
-    /// Chunk per task: big enough to amortize scheduling, small enough to spread over cores.
-    const PAR_CHUNK: usize = 2 * 1024 * 1024;
-
-    if src.len() < PAR_MIN {
-        // SAFETY: the caller's `dst` takes `src.len()` bytes that `src`, borrowed, does not
-        // overlap.
+///
+/// # Safety
+///
+/// `dst` is valid for writes of `src.len()` bytes that do not overlap `src`, and nothing else
+/// reads or writes them until this returns.
+pub unsafe fn copy_to_mapped(src: &[u8], dst: *mut u8, par_min: usize, chunk: usize) {
+    if src.len() < par_min {
+        // SAFETY: this function's contract.
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
         return;
     }
-    // `dst` is valid for `src.len()` bytes and the chunks are disjoint, so the per-chunk raw
-    // writes never alias. `usize` is carried across the thread boundary because `*mut u8` is
-    // not `Send`.
+    // `usize` is carried across the thread boundary because `*mut u8` is not `Send`.
     let base = dst as usize;
-    src.par_chunks(PAR_CHUNK).enumerate().for_each(|(i, c)| {
-        let off = i * PAR_CHUNK;
-        // SAFETY: as above; each chunk writes its own range of them.
+    src.par_chunks(chunk).enumerate().for_each(|(i, c)| {
+        let off = i * chunk;
+        // SAFETY: this function's contract; each chunk writes its own range of `dst`.
         unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), (base + off) as *mut u8, c.len()) };
     });
 }
@@ -312,7 +315,10 @@ impl VulkanBackend {
             let ptr = ring.bufs[i]
                 .mapped_ptr()
                 .ok_or_else(|| be("staging ring slot is not mapped"))?;
-            copy_to_mapped(&src[off..off + n], ptr);
+            // SAFETY: the slot's buffer maps `RING_SLOT_BYTES` at `ptr`, which `n` does not
+            // exceed; its copy is not in flight (waited above), and the ring's lock keeps other
+            // threads out of it.
+            unsafe { copy_to_mapped(&src[off..off + n], ptr, UPLOAD_PAR_MIN, UPLOAD_PAR_CHUNK) };
 
             let cmd = ring.cmds[i];
             // SAFETY: the slot's command buffer is not in flight (waited above); it, the slot's

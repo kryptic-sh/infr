@@ -3,6 +3,7 @@
 use super::import::{AlignedBytes, HostImport};
 use super::mapped;
 use crate::{as_vk_buf, copy_to_mapped, Backing, VkBuffer, VulkanBackend, RING_SLOT_BYTES};
+use crate::{UPLOAD_PAR_CHUNK, UPLOAD_PAR_MIN};
 use ash::vk;
 use infr_core::backend::Buffer;
 use infr_core::DType;
@@ -124,9 +125,16 @@ impl<'b> Arm<'b> {
             Store::Mapped(b) => {
                 let ptr = b.mapped_ptr().expect("a mapped arm");
                 for (off, n) in blocks(src.len()) {
-                    // SAFETY: `off` is inside `src`, which fits the arm's buffer (asserted
-                    // above).
-                    copy_to_mapped(&src[off..off + n], unsafe { ptr.add(off) });
+                    // SAFETY: `off + n` is inside `src`, which fits the buffer mapped at `ptr`
+                    // (asserted above); nothing else uses the arm while it is written.
+                    unsafe {
+                        copy_to_mapped(
+                            &src[off..off + n],
+                            ptr.add(off),
+                            UPLOAD_PAR_MIN,
+                            UPLOAD_PAR_CHUNK,
+                        )
+                    };
                 }
             }
             _ => return None,

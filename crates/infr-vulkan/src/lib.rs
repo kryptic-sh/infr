@@ -516,7 +516,10 @@ impl Backend for VulkanBackend {
         // made visible to the device by the implicit host-write domain operation that
         // `vkQueueSubmit` performs.
         if let Some(ptr) = vk_dst.mapped_ptr() {
-            copy_to_mapped(src, ptr);
+            // SAFETY: `ptr` maps the `vk_dst.size` bytes of `dst`, which `src` fits (checked
+            // above), for as long as `dst` lives. That no other thread and no submitted work
+            // uses them meanwhile is `Backend::upload`'s caller's; nothing checks it.
+            unsafe { copy_to_mapped(src, ptr, UPLOAD_PAR_MIN, UPLOAD_PAR_CHUNK) };
             return Ok(());
         }
 

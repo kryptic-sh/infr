@@ -53,7 +53,7 @@ use infr_core::pager::trace::{PoolInfo, Tier, TraceFile};
 use infr_core::pager::{BlockId, Insert, Pager, PagerStats, Resolution, NOT_RESIDENT};
 use infr_core::Backend;
 
-use super::{as_vk_buf, be, VulkanBackend};
+use super::{as_vk_buf, be, copy_to_mapped, VulkanBackend};
 
 mod dense;
 mod fill;
@@ -528,7 +528,9 @@ impl GpuPager {
                                 // inside the ring's mapping at `ring_off`, a region that is this
                                 // call's until the recording that reads it completes (the ring
                                 // contract in this function's doc, which the caller keeps).
-                                unsafe { par_copy_to_mapped(seg, base.add(off)) };
+                                unsafe {
+                                    copy_to_mapped(seg, base.add(off), STAGE_PAR_MIN, STAGE_CHUNK)
+                                };
                                 off += seg.len();
                             }
                             total
@@ -638,31 +640,15 @@ impl GpuPager {
     }
 }
 
-/// Parallel memcpy of one expert's bytes into the mapped staging ring. The single-thread copy is
+/// One task's share of the pager's parallel copy into its staging ring. The single-thread copy is
 /// the staging bottleneck (the bandwidth probe's 22 GB/s is a hot-source best case; streaming
 /// distinct experts out of a 37 GB page-cache-backed mmap into write-combined ReBAR runs well
-/// below that) — chunked `copy_nonoverlapping` across the rayon pool recovers most of the
-/// PCIe/DRAM headroom. 4 MiB chunks: big enough for streaming stores, small enough to spread a
-/// 14-18 MB expert across several workers.
-///
-/// # Safety
-///
-/// `dst` is valid for writes of `src.len()` bytes that do not overlap `src`, and nothing else
-/// reads or writes them until this returns.
-unsafe fn par_copy_to_mapped(src: &[u8], dst: *mut u8) {
-    use rayon::prelude::*;
-    const CHUNK: usize = 4 << 20;
-    if src.len() <= CHUNK {
-        // SAFETY: this function's contract.
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
-        return;
-    }
-    let dst_addr = dst as usize; // Send-able; each chunk writes a disjoint range
-                                 // SAFETY: this function's contract; each chunk writes its own range of `dst`.
-    src.par_chunks(CHUNK).enumerate().for_each(|(i, c)| unsafe {
-        std::ptr::copy_nonoverlapping(c.as_ptr(), (dst_addr + i * CHUNK) as *mut u8, c.len());
-    });
-}
+/// below that), so chunks across the rayon pool recover most of the PCIe/DRAM headroom. 4 MiB:
+/// big enough for streaming stores, small enough to spread a 14-18 MB expert across several
+/// workers.
+const STAGE_CHUNK: usize = 4 << 20;
+/// A block of at most one chunk is copied inline.
+const STAGE_PAR_MIN: usize = STAGE_CHUNK + 1;
 
 /// Refuse a staged block of `bytes` at `ring_off` that is over its pool's slot stride, or whose
 /// slot's region runs past a ring of `ring_len` bytes: neither the copy into the mapping nor the
@@ -702,7 +688,7 @@ fn copy_block(src: &[u8], dst: &mut [u8]) -> Result<()> {
         ))
     })?;
     // SAFETY: `dst` is an exclusive slice of `src.len()` bytes.
-    unsafe { par_copy_to_mapped(src, dst.as_mut_ptr()) };
+    unsafe { copy_to_mapped(src, dst.as_mut_ptr(), STAGE_PAR_MIN, STAGE_CHUNK) };
     Ok(())
 }
 

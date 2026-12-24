@@ -10,9 +10,9 @@ mod iquant;
 mod ternary;
 
 pub use affine::{
-    dequant_factored, expand_factored, factor_block, has_factored_form, k4, Factored,
+    Factored, dequant_factored, expand_factored, factor_block, has_factored_form, k4,
 };
-pub use fp4::{e8m0_to_fp32_half, ue4m3_to_fp32, KVALUES_MXFP4};
+pub use fp4::{KVALUES_MXFP4, e8m0_to_fp32_half, ue4m3_to_fp32};
 pub use iquant::{IQ1S_DELTA, KVALUES_IQ4NL};
 pub use ternary::I2S_GROUP_ELEMS;
 
@@ -99,12 +99,12 @@ pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> 
             return Err(unsupported(format_args!(
                 "EXL3 trellis tiles have no per-row dequant (`infr_gguf::exl3` decodes a whole \
                  matrix)"
-            )))
+            )));
         }
         other => {
             return Err(unsupported(format_args!(
                 "dtype {other:?} (host dequant wants F16/F32/BF16/quant)"
-            )))
+            )));
         }
     })
 }

@@ -1,16 +1,16 @@
 //! Host memory imported as a device buffer through `VK_EXT_external_memory_host`.
 
-use super::{buffer_type_bits, AMD_BITS};
+use super::{AMD_BITS, buffer_type_bits};
 use crate::uma_probe::max_buffer_size;
-use crate::{be as err, Backing, VkBuffer, VulkanBackend, VulkanShared, BUFFER_USAGE};
+use crate::{BUFFER_USAGE, Backing, VkBuffer, VulkanBackend, VulkanShared, be as err};
 use ash::vk;
 use heapr_vulkan::Location;
 use infr_core::backend::{Backend, BufferUsage};
 use std::alloc::Layout;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// Host bytes a device buffer may alias.
 ///
@@ -393,7 +393,7 @@ impl<'b, H: HostBytes> Asked<'b, H> {
                 return Err(fail(
                     host,
                     format!("allocate_memory(import, type {ty}): {e}"),
-                ))
+                ));
             }
         };
         // SAFETY: `buffer` has no memory yet, and `memory` is of a type its requirements accept

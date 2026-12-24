@@ -1,13 +1,13 @@
 use super::*;
 use crate::device::{DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE, UNTIMED_REPLAYS};
 use crate::report::{
-    device_report_note, json_escape, profile_out, write_json, write_json_to, write_report,
-    DeviceNotes, PROFILE_OUT,
+    DeviceNotes, PROFILE_OUT, device_report_note, json_escape, profile_out, write_json,
+    write_json_to, write_report,
 };
-use crate::span::{collect, global, run_at_exit_guarded, DROPPED, MAX_SITES};
+use crate::span::{DROPPED, MAX_SITES, collect, global, run_at_exit_guarded};
 use std::path::Path;
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Serializes the tests that read or clear the process-global device aggregate.
 static GPU_LOCK: Mutex<()> = Mutex::new(());

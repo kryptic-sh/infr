@@ -20,7 +20,7 @@
 #[cfg(test)]
 use super::*;
 use crate::quant::quantize_q8;
-use crate::simd::{with_tier, SimdTier};
+use crate::simd::{SimdTier, with_tier};
 use infr_core::tensor::DType;
 use std::hint::black_box;
 use std::time::{Duration, Instant};

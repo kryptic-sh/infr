@@ -46,10 +46,10 @@
 //! root.
 
 use super::gate::kv_types;
-use crate::seam::ForcedLogits;
 use crate::SeamModel;
-use anyhow::{anyhow, bail, ensure, Context, Result};
-use infr_core::kernel_cache::{seal, unseal, write_sealed, Rejected};
+use crate::seam::ForcedLogits;
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use infr_core::kernel_cache::{Rejected, seal, unseal, write_sealed};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::fs::File;
@@ -63,7 +63,7 @@ mod query;
 mod weights_key;
 
 use cleanup::{
-    cleanup, generations, name_kind, remove_generation_if_bare, remove_owned, stale_by_name, Kind,
+    Kind, cleanup, generations, name_kind, remove_generation_if_bare, remove_owned, stale_by_name,
 };
 use codec::{decode, encode, encode_routing, same_bits};
 pub use query::{Emulated, Pick, Query};
@@ -227,13 +227,13 @@ impl RefCache {
     pub fn clear(root: &Path) -> usize {
         let mut removed = 0;
         let now = SystemTime::now();
-        for gen in generations(root) {
+        for generation in generations(root) {
             // A temp file proven only by its name may be a write in progress: it goes only once
             // old enough for the cleanup to take it.
-            removed += remove_owned(&gen.files, |f| {
+            removed += remove_owned(&generation.files, |f| {
                 !f.by_name_only || stale_by_name(f, now, Limits::DEFAULT)
             });
-            removed += remove_generation_if_bare(&gen, None);
+            removed += remove_generation_if_bare(&generation, None);
         }
         removed
     }
@@ -513,19 +513,19 @@ impl<'a> Oracle<'a> {
         let t0 = Instant::now();
         let run = self.compute(q, emulated)?;
         let dt = t0.elapsed().as_secs_f64();
-        if cache.mode == Mode::Verify {
-            if let Some(stored) = cache.read(&key)? {
-                ensure!(
-                    same_bits(&stored, &run)?,
-                    "reference cache verify: the entry {} ({}) is not what the CPU reference \
+        if cache.mode == Mode::Verify
+            && let Some(stored) = cache.read(&key)?
+        {
+            ensure!(
+                same_bits(&stored, &run)?,
+                "reference cache verify: the entry {} ({}) is not what the CPU reference \
                      computes now: a gap in the cache key or the code fingerprint. Clear the \
                      cache (INFR_TOL_REFCACHE=clear) and report it",
-                    cache.entry_path(&key).display(),
-                    q.summary(emulated)
-                );
-                log("verified", dt);
-                return Ok((run, false));
-            }
+                cache.entry_path(&key).display(),
+                q.summary(emulated)
+            );
+            log("verified", dt);
+            return Ok((run, false));
         }
         match cache.write(&key, &run) {
             Ok(()) => log("stored", dt),

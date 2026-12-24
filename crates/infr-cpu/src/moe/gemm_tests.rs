@@ -1,7 +1,7 @@
 use super::*;
 use crate::kernels::{vec_dot_hi, vec_dot_q4k, vec_dot_q5k, vec_dot_q6k};
-use crate::quant::{quantize_q8, Q8};
-use crate::repack::{packed_min_tokens, MAX_TILE_TOKENS};
+use crate::quant::{Q8, quantize_q8};
+use crate::repack::{MAX_TILE_TOKENS, packed_min_tokens};
 use crate::synth::det_quant_rows;
 
 /// Each task list covers every output row of every bucket exactly once, in 8-aligned chunks
@@ -51,7 +51,7 @@ fn gemm_tasks_cover_every_row_once_in_either_order() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn expert_gemm_range_is_bit_identical_under_every_blocking() {
-    use crate::quant::{quantize_q8_32, Q8x32};
+    use crate::quant::{Q8x32, quantize_q8_32};
     use crate::simd::with_tier;
     use crate::synth::{spiky_row, synth_weights};
     use infr_core::simd::SimdTier;

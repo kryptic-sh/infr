@@ -11,7 +11,7 @@ use infr_core::precision::{
 };
 use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu, SumOrder};
 use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
-use infr_llama::tolerance::gate::{self, EmulatedOutcome, Reference, N_DECODE};
+use infr_llama::tolerance::gate::{self, EmulatedOutcome, N_DECODE, Reference};
 use infr_llama::tolerance::offsets::OffsetPhase;
 use infr_llama::tolerance::oracle::{Emulated, Limits, Mode, Oracle, Query, RefCache};
 use infr_llama::tolerance::shadow::ShadowVerdict;
@@ -316,7 +316,7 @@ fn a_deep_case_canaries_its_deep_entry_without_a_stored_prefix() {
 /// each named mode is asked for; an unknown value is an error naming it.
 #[test]
 fn the_cache_mode_is_read_from_ci_and_the_variable() {
-    use forced::{cache_choice, CacheChoice};
+    use forced::{CacheChoice, cache_choice};
     for setting in [
         None,
         Some("on"),

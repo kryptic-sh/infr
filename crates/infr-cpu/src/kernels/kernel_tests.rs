@@ -5,7 +5,7 @@ use crate::quant::{quantize_q8, quantize_q8_32};
 // on aarch64.
 #[cfg(target_arch = "x86_64")]
 use crate::repack::{
-    q4k_gemm_group_out, q4k_pack, q6k_pack_and_gemm_group, GemmOut, PackedTile, MAX_TILE_TOKENS,
+    GemmOut, MAX_TILE_TOKENS, PackedTile, q4k_gemm_group_out, q4k_pack, q6k_pack_and_gemm_group,
 };
 use infr_core::tensor::DType;
 use infr_gguf::dequant::dequant_block;

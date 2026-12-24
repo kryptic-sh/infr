@@ -5,11 +5,11 @@
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::precision::{
-    classify, graph_id, Act, OpEntry, Phase, Precision, PrecisionReport, Round, Rounds,
+    Act, OpEntry, Phase, Precision, PrecisionReport, Round, Rounds, classify, graph_id,
 };
 use infr_core::{DType, TensorDesc, TensorId};
-use infr_cpu::emulation::Emulation;
 use infr_cpu::CpuBackend;
+use infr_cpu::emulation::Emulation;
 use infr_llama::seam::GraphShape;
 use infr_llama::tolerance::FIRST_ROWS;
 use infr_vulkan::op_tap::{Tapped, TappedUnit};
@@ -68,7 +68,9 @@ impl<'a> Run<'a> {
             .emulation
             .filed_forward(phase, graph, index, forward)
             .unwrap_or_else(|| {
-                panic!("no forward the run filed answers for {phase:?} op {index} of forward {forward}")
+                panic!(
+                    "no forward the run filed answers for {phase:?} op {index} of forward {forward}"
+                )
             });
         let p = self.report.phase(phase);
         match filed {
@@ -430,7 +432,7 @@ fn diff(dtype: DType, width: usize, gpu: &[u8], cpu: &[u8], counted: &[bool]) ->
         let (mut row_sq, mut row_norm, mut row_block, mut kept) = (0.0f64, 0.0f64, 0.0f64, 0);
         for (b, block) in row.chunks(BLOCK).enumerate() {
             let (mut block_sq, mut block_norm) = (0.0f64, 0.0f64);
-            for (j, _) in block.iter().enumerate().filter(|(_, &keep)| keep) {
+            for (j, _) in block.iter().enumerate().filter(|&(_, &keep)| keep) {
                 let i = r * width + b * BLOCK + j;
                 kept += 1;
                 d.equal +=

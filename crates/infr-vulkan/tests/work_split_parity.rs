@@ -252,11 +252,12 @@ fn gpu_seam_work_split_kill_switch_keeps_one_submit() {
         "the kill switch did not keep the forward in one submit"
     );
     assert_eq!(killed.segment_cuts(), Default::default());
-    assert!(got
-        .y
-        .iter()
-        .zip(&want.y)
-        .all(|(a, b)| a.to_bits() == b.to_bits()));
+    assert!(
+        got.y
+            .iter()
+            .zip(&want.y)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
 }
 
 /// Issue 94's class, simulated: wave64 only, no matrix kernels, no int8 dot, and on a discrete

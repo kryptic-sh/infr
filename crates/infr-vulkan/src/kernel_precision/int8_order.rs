@@ -31,23 +31,23 @@
 use super::direct::{down, down_f32, open_op, record, up, up_f32, zeros};
 use super::elementwise::{backend, device_of, edited};
 use super::int8::{candidates, exact_and_mag, halves, has_min, tensor_bytes, weight_bytes};
-use super::moe::{block_scale, quant_bufs, stored, Stored};
+use super::moe::{Stored, block_scale, quant_bufs, stored};
 use super::{Lcg, X_DECADES};
-use crate::precision::{
-    int8_reading, measures_subgroup_tree, subgroup_tree_generation, Q8_PLAIN, RADV_RDNA2,
-};
-use crate::precision_table::{check_tag, row_of, TABLE};
-use crate::recorder::{mmv_mrow_variant, MmvO4};
-use crate::tuning::{driver_name, DeviceFacts};
 use crate::VulkanBackend;
+use crate::precision::{
+    Q8_PLAIN, RADV_RDNA2, int8_reading, measures_subgroup_tree, subgroup_tree_generation,
+};
+use crate::precision_table::{TABLE, check_tag, row_of};
+use crate::recorder::{MmvO4, mmv_mrow_variant};
+use crate::tuning::{DeviceFacts, driver_name};
 use ash::vk;
 use half::f16;
 use infr_core::backend::BufferUsage;
 use infr_core::emulate::order::{
-    adjacent_tree, block_terms, decode, halving_tree, int8_dot_in_form, BlockSum, BlockTerm, Form,
-    Int8Order, Lanes, ReduceOrder, WBlock,
+    BlockSum, BlockTerm, Form, Int8Order, Lanes, ReduceOrder, WBlock, adjacent_tree, block_terms,
+    decode, halving_tree, int8_dot_in_form,
 };
-use infr_core::emulate::{self, Quantized, BLOCK};
+use infr_core::emulate::{self, BLOCK, Quantized};
 use infr_core::precision::{Int8Quant, Int8Variant, MinSum, Precision, Weight};
 use infr_core::tensor::DType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -572,11 +572,7 @@ fn shapes(b: &Build) -> impl Iterator<Item = (usize, usize)> + '_ {
 
 /// The name of the input set with an outlier in each row, or of the one without.
 fn set_name(outlier: bool) -> &'static str {
-    if outlier {
-        "outlier"
-    } else {
-        "rounding"
-    }
+    if outlier { "outlier" } else { "rounding" }
 }
 
 /// Run `stem`'s cases on this device into a [`Tally`] per input set, or why they were skipped.

@@ -6,7 +6,7 @@ mod diffusion;
 mod report;
 
 use diffusion::cmd_bench_diffusion_gemma;
-pub use diffusion::{dg_bench_run, DgBenchResult};
+pub use diffusion::{DgBenchResult, dg_bench_run};
 use report::{print_bench_avg, print_bench_avg_mtp};
 
 /// The most tokens `infr bench`'s sizes may add up to: far past any context, and small enough that
@@ -373,10 +373,8 @@ fn cmd_bench_metal(
         let _ = model.bench_metal(&mut sess, &workload, 8, 2, true, false);
         let reuse_depth =
             depth > 0 && model.config().can_truncate_to_depth() && pg.is_none_or(|(p, _)| p > 0);
-        if reuse_depth {
-            if let Some(warm_prompt) = shape.depth_warm_prompt {
-                let _ = model.bench_metal(&mut sess, &workload, warm_prompt, 0, true, false)?;
-            }
+        if reuse_depth && let Some(warm_prompt) = shape.depth_warm_prompt {
+            let _ = model.bench_metal(&mut sess, &workload, warm_prompt, 0, true, false)?;
         }
         let mut samples = Vec::with_capacity(reps);
         for _ in 0..reps {

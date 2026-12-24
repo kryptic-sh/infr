@@ -1,13 +1,13 @@
 //! The reduction orders, measured.
 
-use super::norms::norm_forms;
-use super::norms::square_sum;
 use super::norms::NormForm;
 use super::norms::NormKind;
-use super::planted::run_norm_spv;
-use super::planted::run_softmax_spv;
+use super::norms::norm_forms;
+use super::norms::square_sum;
 use super::planted::RSQRT_LINE;
 use super::planted::SOFTMAX_SUM_LINE;
+use super::planted::run_norm_spv;
+use super::planted::run_softmax_spv;
 use super::softmax::SOFTMAX_THREADS;
 use super::*;
 
@@ -158,7 +158,7 @@ pub fn measure_elementwise_orders() {
             let rounded = x
                 .chunks(dim)
                 .zip(&floors[0].1)
-                .filter(|(row, &host)| {
+                .filter(|&(row, &host)| {
                     let exact: f64 = row
                         .iter()
                         .map(|&t| f64::from(if squares.is_some() { t * t } else { t }))

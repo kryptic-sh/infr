@@ -1180,11 +1180,12 @@ fn a_buffer_no_memory_type_takes_is_refused_before_the_guard() {
     let pool = stub_pool(discrete(8192, 8192, 256), u64::MAX);
     let (seen, out) = guard_sees(&pool, Location::GpuOnly, req(MIB, 0b010), true, true);
     assert!(seen.is_empty());
-    assert!(out
-        .expect_err("host memory is not device-local")
-        .error
-        .to_string()
-        .contains("no compatible memory type"));
+    assert!(
+        out.expect_err("host memory is not device-local")
+            .error
+            .to_string()
+            .contains("no compatible memory type")
+    );
 }
 
 /// A backend with no device: a block is its size, and nothing is mapped.

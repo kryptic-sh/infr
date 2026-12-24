@@ -1,7 +1,7 @@
 //! `config`'s tests of `rope.rs`.
 
 use super::*;
-use crate::yarn::{yarn_freq_divisors, YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR};
+use crate::yarn::{YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR, yarn_freq_divisors};
 
 /// A qwen3 file declaring YaRN loads, and its knobs are read the way `load_hparams` and
 /// `llama-context.cpp` read them: the original context from its key (else `context_length`),

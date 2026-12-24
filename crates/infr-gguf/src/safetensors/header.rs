@@ -8,12 +8,12 @@
 //! A tensor name, an entry's field or `__metadata__` itself written twice is refused. The keys
 //! inside `__metadata__` are not held, so one may repeat: nothing reads them.
 
-use super::{invalid_json, parse_entry, StTensor, MAX_TENSOR_DIMS, METADATA_KEY};
+use super::{MAX_TENSOR_DIMS, METADATA_KEY, StTensor, invalid_json, parse_entry};
 use crate::Error;
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::{
     borrow::Cow,
-    collections::{hash_map::RandomState, HashSet},
+    collections::{HashSet, hash_map::RandomState},
     fmt,
     hash::BuildHasher,
     mem,

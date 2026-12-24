@@ -727,15 +727,15 @@ fn attention_prefill_nc_fa_cut_is_bit_identical() {
         };
         VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap()
     };
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
     let (q, k, v) = (
-        r16(&gen(q_len * nh * hd, 1)),
-        r16(&gen(kv_len * nkv * hd, 2)),
-        r16(&gen(kv_len * nkv * hd, 3)),
+        r16(&synth(q_len * nh * hd, 1)),
+        r16(&synth(kv_len * nkv * hd, 2)),
+        r16(&synth(kv_len * nkv * hd, 3)),
     );
     let run = |be: &VulkanBackend| -> Vec<f32> {
         let (bq, bk, bv) = (upf16(be, &q), upf16(be, &k), upf16(be, &v));
@@ -1007,7 +1007,7 @@ fn attention_prefill_nc_fa_bench() {
     );
     for &(label, rows, kv_len, nh, nkv, hd, window, ring_rows) in NC_FA_BENCH_CELLS {
         let rcap = ring_rows.unwrap_or(kv_len);
-        let gen = |n: usize, salt: usize| -> Vec<f32> {
+        let synth = |n: usize, salt: usize| -> Vec<f32> {
             (0..n)
                 .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
                 .collect()
@@ -1021,9 +1021,9 @@ fn attention_prefill_nc_fa_bench() {
             be.upload(b.as_ref(), bytemuck::cast_slice(&bits)).unwrap();
             b
         };
-        let bq = up(&gen(rows * nh * hd, 1), BufferUsage::Activations);
-        let bk = up(&gen(rcap * nkv * hd, 2), BufferUsage::KvCache);
-        let bv = up(&gen(rcap * nkv * hd, 3), BufferUsage::KvCache);
+        let bq = up(&synth(rows * nh * hd, 1), BufferUsage::Activations);
+        let bk = up(&synth(rcap * nkv * hd, 2), BufferUsage::KvCache);
+        let bv = up(&synth(rcap * nkv * hd, 3), BufferUsage::KvCache);
         let out = be
             .alloc(rows * nh * hd * 4, BufferUsage::Activations)
             .unwrap();

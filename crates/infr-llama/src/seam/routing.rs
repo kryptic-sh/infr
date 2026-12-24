@@ -4,7 +4,7 @@
 //! experts on a supplied one ([`RouteTap`]). Nothing here is reached outside a forced run
 //! (`super::forced_run`).
 use crate::Config;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};

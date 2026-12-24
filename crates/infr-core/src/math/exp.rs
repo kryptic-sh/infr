@@ -44,14 +44,14 @@
 //! functions ARE the lanes, and the slice functions call the same lanes in a loop the compiler
 //! can vectorize, so slice and scalar agree by construction.
 
+use super::NAN;
+use super::dd::{Dd, horner, horner_dd, pow2, two_sum};
 #[cfg(test)]
 use super::dd::{dd_to_f32, exp2i};
-use super::dd::{horner, horner_dd, pow2, two_sum, Dd};
 use super::tables::{
-    EXP2_J256, EXP2_J64, INV_FACT, INV_LN2_256, INV_LN2_64, LN2_256_1, LN2_256_2, LN2_64_1,
-    LN2_64_2, LN2_64_3,
+    EXP2_J64, EXP2_J256, INV_FACT, INV_LN2_64, INV_LN2_256, LN2_64_1, LN2_64_2, LN2_64_3,
+    LN2_256_1, LN2_256_2,
 };
-use super::NAN;
 
 /// `1.5 * 2^52`: adding and subtracting it rounds a binary64 of magnitude below `2^51` to the
 /// nearest integer (ties to even).
@@ -108,11 +108,7 @@ pub(super) fn exp_lane(x: f32) -> f32 {
     let xc = if x >= EXP_UNDERFLOW { x } else { EXP_UNDERFLOW };
     let xc = if xc > EXP_OVERFLOW { EXP_OVERFLOW } else { xc };
     let y = exp_fast(xc as f64) as f32;
-    if x.is_nan() {
-        NAN
-    } else {
-        y
-    }
+    if x.is_nan() { NAN } else { y }
 }
 
 /// `exp`'s binary64 value for `EXP_UNDERFLOW <= x <= EXP_OVERFLOW`.
@@ -244,11 +240,7 @@ pub(super) fn tanh_lane(x: f32) -> f32 {
     let v = tanh_fast(2.0 * ac as f64) as f32;
     // tanh is odd and tanh(+0) = +0, so the input's sign bit is the result's (±0 included).
     let v = f32::from_bits(v.to_bits() | sign);
-    if x.is_nan() {
-        NAN
-    } else {
-        v
-    }
+    if x.is_nan() { NAN } else { v }
 }
 
 /// `tanh`'s binary64 value of `tanh(t/2)` for `0 <= t <= 2*TANH_ONE`.

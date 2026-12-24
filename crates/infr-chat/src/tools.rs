@@ -12,7 +12,7 @@ use crate::tool_schemas::ToolSchemas;
 pub use hermes::parse_hermes_tool_calls;
 pub use hermes::{HERMES_CLOSE, HERMES_OPEN};
 pub use pipe::parse_tool_calls;
-pub use pipe::{pipe_block_end, PipeEnd, TC_CLOSE, TC_OPEN};
+pub use pipe::{PipeEnd, TC_CLOSE, TC_OPEN, pipe_block_end};
 pub use trace::{Origins, Traced};
 
 use hermes::parse_hermes_tool_calls_traced;

@@ -199,9 +199,9 @@ fn vram_peaks_keep_each_maximum_where_it_was_reached() {
 /// block the heap itself holds.
 #[test]
 fn vram_breakdown_groups_by_memory_type_and_kind() {
+    use Location::{CpuToGpu, GpuOnly, GpuToCpu};
     use pool::MemKind::{Mapped, MappedSpill, Own, Sub};
     use vk::MemoryPropertyFlags as F;
-    use Location::{CpuToGpu, GpuOnly, GpuToCpu};
     const MIB: u64 = 1 << 20;
     let host = F::HOST_VISIBLE | F::HOST_COHERENT;
     // NVIDIA's discrete layout, plus a device-local type with nothing in it.

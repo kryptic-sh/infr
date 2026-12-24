@@ -1,7 +1,7 @@
 use super::*;
 use crate::tests::{
-    body_json, cpu_status, multi_router, post_chat, router_for, sse_frames, EchoGen, FailGen,
-    FormatProbe, LogprobGen, VocabCountingGen, TEST_VOCAB,
+    EchoGen, FailGen, FormatProbe, LogprobGen, TEST_VOCAB, VocabCountingGen, body_json, cpu_status,
+    multi_router, post_chat, router_for, sse_frames,
 };
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -12,7 +12,7 @@ use tower::ServiceExt;
 /// `content: null` and `tool_calls` still gets its reply.
 #[tokio::test]
 async fn unsupported_message_content_is_a_400_naming_messages() {
-    let gen: Arc<dyn ChatGenerator> = Arc::new(VocabCountingGen(Arc::new(AtomicU64::new(0))));
+    let generator: Arc<dyn ChatGenerator> = Arc::new(VocabCountingGen(Arc::new(AtomicU64::new(0))));
     let image = r#"[{"type":"text","text":"what is this"},
             {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]"#;
     for content in [image, "42", "true", r#"{"a":1}"#] {
@@ -20,7 +20,7 @@ async fn unsupported_message_content_is_a_400_naming_messages() {
             let body = format!(
                 r#"{{"model":"m","stream":{stream},"messages":[{{"role":"user","content":{content}}}]}}"#
             );
-            let resp = post_chat(router_for(gen.clone()), &body).await;
+            let resp = post_chat(router_for(generator.clone()), &body).await;
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
             let v = body_json(resp).await;
             assert_eq!(v["error"]["param"], "messages", "{body}");
@@ -34,7 +34,7 @@ async fn unsupported_message_content_is_a_400_naming_messages() {
             {"role":"assistant","content":null,"tool_calls":[
                 {"id":"a1","type":"function","function":{"name":"ls","arguments":"{}"}}]},
             {"role":"tool","tool_call_id":"a1","content":"x"}]}"#;
-    let resp = post_chat(router_for(gen), body).await;
+    let resp = post_chat(router_for(generator), body).await;
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
@@ -251,15 +251,19 @@ impl ChatGenerator for RefusingGen {
 /// streaming a terminal error frame carrying the same, not a 500 or an anonymous failure.
 #[tokio::test]
 async fn a_generator_param_error_is_a_400_naming_the_field() {
-    let gen: Arc<dyn ChatGenerator> = Arc::new(RefusingGen);
+    let generator: Arc<dyn ChatGenerator> = Arc::new(RefusingGen);
     let base = r#""model":"m","messages":[{"role":"user","content":"hi"}]"#;
-    let resp = post_chat(router_for(gen.clone()), &format!("{{{base}}}")).await;
+    let resp = post_chat(router_for(generator.clone()), &format!("{{{base}}}")).await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["error"]["type"], "invalid_request_error");
     assert_eq!(v["error"]["param"], "min_p");
-    let resp = post_chat(router_for(gen), &format!(r#"{{{base},"stream":true}}"#)).await;
+    let resp = post_chat(
+        router_for(generator),
+        &format!(r#"{{{base},"stream":true}}"#),
+    )
+    .await;
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains(r#""param":"min_p""#), "{text}");

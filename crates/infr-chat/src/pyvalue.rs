@@ -13,8 +13,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-use minijinja::value::{DynObject, Enumerator, Object, ObjectRepr};
 use minijinja::Value;
+use minijinja::value::{DynObject, Enumerator, Object, ObjectRepr};
 use serde_json::Value as Json;
 
 use crate::pystr::py_str;

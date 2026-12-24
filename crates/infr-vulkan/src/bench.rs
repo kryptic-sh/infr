@@ -44,7 +44,7 @@ use crate::recorder::Recorder;
 #[cfg(test)]
 use crate::segmenter::MAX_INFLIGHT;
 use crate::segmenter::{InFlight, SegmentLimits};
-use crate::{be, VulkanBackend};
+use crate::{VulkanBackend, be};
 
 /// The most ops the probe times together.
 const PROBE_OPS: usize = 8;
@@ -422,8 +422,8 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn a_tiny_budget_splits_a_run_into_segments_inside_it() {
-        use infr_core::backend::BufferUsage;
         use infr_core::Backend;
+        use infr_core::backend::BufferUsage;
         use std::sync::Arc;
 
         let mut cfg = crate::test_config();

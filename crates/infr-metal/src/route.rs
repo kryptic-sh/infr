@@ -10,11 +10,11 @@
 //! relaxed atomic load per dispatch and no lock. Names come from [`Pso`], which only
 //! `Pipelines::get` makes, so a dispatch site cannot encode a pipeline without having its name.
 
-use crate::shaders::Pso;
 use crate::MetalBackend;
+use crate::shaders::Pso;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How a dispatch reached the encoder.
 #[derive(Clone, Copy)]

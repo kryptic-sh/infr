@@ -92,16 +92,16 @@
 //! [`a_planted_mrows_wrong_p_precision_exceeds_the_bound`]) run real kernels and score them
 //! against a reference the fault would have to match; none edits a shader.
 
-use super::{check_dispatch, CoopmatUnit, Lcg};
-use crate::precision_table::{row_of, TABLE};
-use crate::recorder::flash_routed_build;
+use super::{CoopmatUnit, Lcg, check_dispatch};
 use crate::VulkanBackend;
+use crate::precision_table::{TABLE, row_of};
+use crate::recorder::flash_routed_build;
 use half::{bf16, f16};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::emulate;
 use infr_core::emulate::order::{
-    adjacent_tree, coopmat_rdna3_dot, coopmat_rdna3_step, halving_tree, qk_lanes, row_sum,
-    AttnOrder, Combine, Norm, PvOrder, QkOrder, RowSum,
+    AttnOrder, Combine, Norm, PvOrder, QkOrder, RowSum, adjacent_tree, coopmat_rdna3_dot,
+    coopmat_rdna3_step, halving_tree, qk_lanes, row_sum,
 };
 use infr_core::graph::{AttnMask, Graph, Op};
 use infr_core::precision::{DispatchTag, KvRead, Phase, Precision, Round};
@@ -116,19 +116,19 @@ mod reference;
 mod run;
 
 use cases::{
-    cases, family_of, flash_tune, AttnCase, Kind, DECODE_TUNE, MLA_SCALAR_TUNE, MLA_SG_TUNE,
-    MROWS_SG16_TUNE, MROWS_SG32_TUNE, NC_FA_TUNE,
+    AttnCase, DECODE_TUNE, Kind, MLA_SCALAR_TUNE, MLA_SG_TUNE, MROWS_SG16_TUNE, MROWS_SG32_TUNE,
+    NC_FA_TUNE, cases, family_of, flash_tune,
 };
 use floor::{attention_floor, attn_order_of, mla_floor, qk_f32, scale_f32};
-use inputs::{attn_inputs, f32_inputs, mla_inputs, ramp_inputs, AttnInputs, MlaInputs};
+use inputs::{AttnInputs, MlaInputs, attn_inputs, f32_inputs, mla_inputs, ramp_inputs};
 use reference::{
-    attention_reference, mla_reference, mla_scale, narrow_step, reference_row, roundings,
-    Roundings, RowRef, RowSpec,
+    Roundings, RowRef, RowSpec, attention_reference, mla_reference, mla_scale, narrow_step,
+    reference_row, roundings,
 };
 pub use run::check_online_attention;
 use run::{
-    case_inputs, expected_stem, reference_and_floor, run_attention, run_attention_family, run_case,
-    unreachable_reason, AttnRun, CaseInputs,
+    AttnRun, CaseInputs, case_inputs, expected_stem, reference_and_floor, run_attention,
+    run_attention_family, run_case, unreachable_reason,
 };
 
 /// The case ids of the attention families, as the table's rows name them.
@@ -1172,7 +1172,7 @@ fn the_exact_inputs_make_the_shapes_round() {
     let rounding = floor
         .iter()
         .zip(&reference.want)
-        .filter(|(&f, &w)| f64::from(f) != w)
+        .filter(|&(&f, &w)| f64::from(f) != w)
         .count();
     assert!(rounding * 2 > floor.len(), "{rounding} of {}", floor.len());
 }
@@ -1224,12 +1224,12 @@ fn attn_mrows_sg32_and_sg16_orders_are_distinct() {
     let round32 = f32_exact[last_row..]
         .iter()
         .zip(&ref_exact.want[last_row..])
-        .filter(|(&f, &w)| f64::from(f) != w)
+        .filter(|&(&f, &w)| f64::from(f) != w)
         .count();
     let round16 = f16_exact[last_row..]
         .iter()
         .zip(&ref_exact.want[last_row..])
-        .filter(|(&f, &w)| f64::from(f) != w)
+        .filter(|&(&f, &w)| f64::from(f) != w)
         .count();
     let differ = f32_exact[last_row..]
         .iter()

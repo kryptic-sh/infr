@@ -1088,15 +1088,16 @@ fn paged_moe_ffn_with_squared_relu_is_refused() {
     .unwrap();
     // The resident path refuses with the same words: what makes this run take the paged one is the
     // pager holding the gate buffer.
-    assert!(be_
-        .moe_pager()
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|pager| pager.is_paged(
-            crate::pager::Role::Gate,
-            crate::pager::buffer_identity(gate.as_ref())
-        )));
+    assert!(
+        be_.moe_pager()
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|pager| pager.is_paged(
+                crate::pager::Role::Gate,
+                crate::pager::buffer_identity(gate.as_ref())
+            ))
+    );
     refused(
         execute_bound(&be_, &g, &bufs),
         "MoeFfn does not implement Activation::ReluSquared",

@@ -1,7 +1,7 @@
 //! `Op::Linear` on an F16 or F32 weight.
 
 use super::nc_gemm::nc_prefill_gemm;
-use super::nc_tier::{gemm_route_caps, nc_gemm_choice, NcTier};
+use super::nc_tier::{NcTier, gemm_route_caps, nc_gemm_choice};
 use super::tiled::with_padded_dst;
 use super::*;
 
@@ -60,7 +60,7 @@ pub(in crate::adapter) fn float_linear(
         _ => {
             return Err(be(format!(
                 "vulkan adapter: float Linear dispatch reached with a {dt:?} weight"
-            )))
+            )));
         }
     };
     if w_off != 0 && is_f16 {

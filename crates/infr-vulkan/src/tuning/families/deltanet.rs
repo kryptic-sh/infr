@@ -1,6 +1,6 @@
 //! The DeltaNet parameters.
 
-use super::types::{fixed_set, Axis, Kind, Param, Ty, Value};
+use super::types::{Axis, Kind, Param, Ty, Value, fixed_set};
 use crate::tuning::DeltaNetPrefill;
 
 pub(super) const PARAMS: &[Param] = &[

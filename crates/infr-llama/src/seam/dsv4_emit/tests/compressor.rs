@@ -5,9 +5,9 @@
 
 use super::super::{Dsv4LayerIn, Dsv4Rope, Dsv4Tier};
 use super::{max_diff, rand_vals, read_f16, read_f32, upload};
+use crate::Config;
 use crate::seam::dsv4_plan::{DSV4_CSA_RATIO, DSV4_HCA_RATIO};
 use crate::seam::weights::{Dsv4CompressorW, Dsv4IndexerW};
-use crate::Config;
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
@@ -570,11 +570,7 @@ fn csa_indexer_selects_by_its_definition_in_any_graphs() {
             .iter()
             .map(|&t| {
                 end += t;
-                if end / CSA > 0 {
-                    t
-                } else {
-                    0
-                }
+                if end / CSA > 0 { t } else { 0 }
             })
             .sum();
         assert_eq!(rows, want_rows, "{run}: a graph's rows went unscored");

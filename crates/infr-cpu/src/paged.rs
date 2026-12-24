@@ -38,8 +38,8 @@ use infr_core::blockio::{BlockDesc, BlockExtent, BlockIo};
 use infr_core::error::{Error, Result};
 use infr_core::graph::WeightReuse;
 use infr_core::hostpager::{HostPager, HostPagerStats, Pin};
-use infr_core::pager::trace::TraceFile;
 use infr_core::pager::Insert;
+use infr_core::pager::trace::TraceFile;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -271,12 +271,11 @@ pub fn plan_pools(budget_bytes: usize, weights: &[Pageable]) -> Vec<PoolPlan> {
         if let Reads::Experts {
             n_expert, layer, ..
         } = w.reads
+            && key.experts
         {
-            if key.experts {
-                let banks = c.banks_per_layer.entry(layer).or_insert(0);
-                *banks += 1;
-                c.floor = c.floor.max(n_expert * *banks);
-            }
+            let banks = c.banks_per_layer.entry(layer).or_insert(0);
+            *banks += 1;
+            c.floor = c.floor.max(n_expert * *banks);
         }
     }
     let mut order: Vec<Class> = classes.into_values().collect();

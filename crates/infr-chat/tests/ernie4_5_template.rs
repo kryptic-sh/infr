@@ -5,7 +5,7 @@
 //! `<|end_of_sentence|>`.
 
 use infr_chat::render_template;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const ERNIE4_5_TEMPLATE: &str = include_str!("fixtures/ernie4_5_chat_template.jinja");
 

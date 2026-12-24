@@ -2,7 +2,7 @@
 //! refusals, one child module per concern. This file holds what the modules share.
 
 use super::*;
-use infr_core::{backend::BufferUsage, Backend};
+use infr_core::{Backend, backend::BufferUsage};
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.
 #[path = "recorder_tests/attention_flash.rs"]
@@ -325,14 +325,14 @@ fn run_attn_prefill_nonfa(
     let mpad = q_len.div_ceil(64) * 64;
     let kv_pad = kv_len.div_ceil(256) * 256; // recorder pads kv to 256 (8-warp attn_qk BN)
     let score_size = if f16_scores { 2 } else { 4 };
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
-    let q = r16(&gen(q_len * nh * hd, 1));
-    let k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let q = r16(&synth(q_len * nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     let mut qp = q.clone();
     qp.resize(mpad * nh * hd, 0.0);
     // K/V must cover the padded kv (the kernel reads padded rows; softmax masks them).
@@ -457,14 +457,14 @@ fn finite_rows_match(
 
 /// The logical (position-ordered) Q, K and V of one [`NcFaShape`], rounded to f16.
 fn nc_fa_inputs((q_len, kv_len, nh, nkv, hd, ..): NcFaShape) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
     (
-        r16(&gen(q_len * nh * hd, 1)),
-        r16(&gen(kv_len * nkv * hd, 2)),
-        r16(&gen(kv_len * nkv * hd, 3)),
+        r16(&synth(q_len * nh * hd, 1)),
+        r16(&synth(kv_len * nkv * hd, 2)),
+        r16(&synth(kv_len * nkv * hd, 3)),
     )
 }

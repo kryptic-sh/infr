@@ -127,13 +127,13 @@ fn emit_decoded_suffix(
 mod stream_tests {
     use super::*;
     use std::cell::Cell;
+    use tokenizers::DecoderWrapper;
     use tokenizers::decoders::byte_fallback::ByteFallback;
     use tokenizers::decoders::byte_level::ByteLevel as ByteLevelDecoder;
     use tokenizers::decoders::fuse::Fuse;
     use tokenizers::decoders::sequence::Sequence as DecoderSequence;
     use tokenizers::models::bpe::BPE;
     use tokenizers::pre_tokenizers::byte_level::ByteLevel;
-    use tokenizers::DecoderWrapper;
 
     /// A byte-level BPE with one token per byte and no merges, so every multi-byte character is
     /// split across tokens.

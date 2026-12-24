@@ -17,7 +17,7 @@
 use infr_core::config::CpuCfg;
 use std::any::Any;
 use std::cell::UnsafeCell;
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -99,13 +99,13 @@ impl Shared {
         };
         self.panicked.store(true, Ordering::Release);
         drop(slot);
-        if let Some(extra) = extra {
-            // A payload's destructor is arbitrary code and may itself panic; unwinding out of
-            // here would end a worker before its check-in and hang the caller. Such a payload is
-            // leaked rather than dropped.
-            if let Err(again) = catch_unwind(AssertUnwindSafe(move || drop(extra))) {
-                std::mem::forget(again);
-            }
+        // A payload's destructor is arbitrary code and may itself panic; unwinding out of
+        // here would end a worker before its check-in and hang the caller. Such a payload is
+        // leaked rather than dropped.
+        if let Some(extra) = extra
+            && let Err(again) = catch_unwind(AssertUnwindSafe(move || drop(extra)))
+        {
+            std::mem::forget(again);
         }
     }
 }

@@ -118,17 +118,17 @@
 //! that sees a drifting sum.
 #[cfg(test)]
 mod tests {
+    use crate::VulkanBackend;
     use crate::attn_mrows_tests::tests::{
-        assert_pass1, bias, gamma, inputs, noisy_inputs, pool, reference, route_weight_err,
-        run_route, ulp_distance, upload_f16, z_score, Against, Case, Reference, Route, BIAS_SIGMAS,
-        EXP_BASE_ULPS, EXP_ULPS, PAIR_SEEDS, ULP_FLOOR,
+        Against, BIAS_SIGMAS, Case, EXP_BASE_ULPS, EXP_ULPS, PAIR_SEEDS, Reference, Route,
+        ULP_FLOOR, assert_pass1, bias, gamma, inputs, noisy_inputs, pool, reference,
+        route_weight_err, run_route, ulp_distance, upload_f16, z_score,
     };
     use crate::kernel_precision::CoopmatUnit;
     use crate::recorder::{
-        capture_test_grids, flash_bm, flash_fold_plan, flash_kernel_name, FlashStage, FLASH_KV_TILE,
+        FLASH_KV_TILE, FlashStage, capture_test_grids, flash_bm, flash_fold_plan, flash_kernel_name,
     };
     use crate::tuning::ATTN_PREFILL_MAX_SPLITS;
-    use crate::VulkanBackend;
     use infr_core::backend::{Backend, BufferUsage};
     use std::collections::BTreeMap;
 

@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use heapr_vulkan::memory_type_for;
+use infr_core::SizeSpec;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::config::Config;
-use infr_core::SizeSpec;
 use rngr::SplitMix64;
 
 use super::*;
-use crate::{host_mappable, test_config, Backing, VkBuffer, VulkanBackend};
+use crate::{Backing, VkBuffer, VulkanBackend, host_mappable, test_config};
 
 const MIB: u64 = 1 << 20;
 
@@ -2363,10 +2363,10 @@ fn a_trim_frees_the_empty_blocks_and_keeps_the_pool_tally_exact() {
     let mut kept = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for buf in live.drain(..) {
-        if let Backing::Pooled(alloc, _) = &buf.backing {
-            if seen.insert(vk::Handle::as_raw(pool.memory(alloc))) {
-                kept.push(buf);
-            }
+        if let Backing::Pooled(alloc, _) = &buf.backing
+            && seen.insert(vk::Handle::as_raw(pool.memory(alloc)))
+        {
+            kept.push(buf);
         }
     }
     drop(opening_buffer(&be));

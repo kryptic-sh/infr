@@ -23,7 +23,7 @@ mod forced;
 use infr_core::DType;
 use infr_llama::tolerance::gate::DEEP_DEPTH;
 use infr_llama::tolerance::offsets::{
-    budget, build_report, DataTypeProfile, OffsetPhase, OffsetPrompt, OffsetReport,
+    DataTypeProfile, OffsetPhase, OffsetPrompt, OffsetReport, budget, build_report,
 };
 use infr_testkit::gguf::{Fill, TempGguf};
 use std::path::PathBuf;
@@ -106,44 +106,54 @@ fn offset_report_input_mismatch_is_refused() {
     // 4. Stale deep_depth / first_rows / schema_version.
     let mut stale_depth = base.clone();
     stale_depth.inputs.deep_depth += 1;
-    assert!(stale_depth
-        .verify_inputs()
-        .iter()
-        .any(|e| e.contains("deep_depth")));
+    assert!(
+        stale_depth
+            .verify_inputs()
+            .iter()
+            .any(|e| e.contains("deep_depth"))
+    );
 
     let mut stale_schema = base.clone();
     stale_schema.inputs.schema_version += 1;
-    assert!(stale_schema
-        .verify_inputs()
-        .iter()
-        .any(|e| e.contains("schema_version")));
+    assert!(
+        stale_schema
+            .verify_inputs()
+            .iter()
+            .any(|e| e.contains("schema_version"))
+    );
 
     // 5. Missing matrix row.
     let mut missing_row = base.clone();
     missing_row.entries.pop();
-    assert!(missing_row
-        .verify_inputs()
-        .iter()
-        .any(|e| e.contains("missing entry")));
+    assert!(
+        missing_row
+            .verify_inputs()
+            .iter()
+            .any(|e| e.contains("missing entry"))
+    );
 
     // 6. Duplicate entry.
     let mut dup_row = base.clone();
     let dup = dup_row.entries[0].clone();
     dup_row.entries.insert(1, dup);
-    assert!(dup_row
-        .verify_inputs()
-        .iter()
-        .any(|e| e.contains("duplicate entry")));
+    assert!(
+        dup_row
+            .verify_inputs()
+            .iter()
+            .any(|e| e.contains("duplicate entry"))
+    );
 
     // 7. Unexpected entry for a model not declared in `inputs.model`.
     let mut extra_row = base.clone();
     let mut extra = extra_row.entries[0].clone();
     "undeclared-model.gguf".clone_into(&mut extra.model);
     extra_row.entries.push(extra);
-    assert!(extra_row
-        .verify_inputs()
-        .iter()
-        .any(|e| e.contains("unexpected entry")));
+    assert!(
+        extra_row
+            .verify_inputs()
+            .iter()
+            .any(|e| e.contains("unexpected entry"))
+    );
 
     // 8. `from_toml` refuses unknown keys (at root and inside `[[entry]]`) and non-finite floats.
     let base_toml = base.to_toml();
@@ -202,10 +212,12 @@ fn offset_over_budget_fails() {
         .find(|e| e.profile == DataTypeProfile::F16Operand && e.phase == OffsetPhase::Decode)
         .expect("f16-operand decode entry");
     entry.kl_mean = budget(entry.profile, entry.phase).kl_mean * 1.5 + 1e-6;
-    assert!(over_mean
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("kl_mean")));
+    assert!(
+        over_mean
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("kl_mean"))
+    );
 
     // 3. top-1 disagreement above near-tie margin.
     let mut top1_miss = base.clone();
@@ -215,10 +227,12 @@ fn offset_over_budget_fails() {
         .find(|e| e.top1_scored > 0)
         .expect("entry with scored top1 positions");
     entry.top1_agree -= 1;
-    assert!(top1_miss
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("top1 disagreement")));
+    assert!(
+        top1_miss
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("top1 disagreement"))
+    );
 
     // 4. Non-zero f32 anchor.
     let mut bad_f32 = base.clone();
@@ -228,18 +242,22 @@ fn offset_over_budget_fails() {
         .find(|e| e.profile == DataTypeProfile::F32)
         .expect("f32 entry");
     entry.kl_max = 1e-9;
-    assert!(bad_f32
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("kl_max") || e.contains("f32")));
+    assert!(
+        bad_f32
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("kl_max") || e.contains("f32"))
+    );
 
     // 5. Mismatched near-tie margin.
     let mut bad_near = base.clone();
     bad_near.entries[0].near_tie_margin += 0.1;
-    assert!(bad_near
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("near_tie_margin")));
+    assert!(
+        bad_near
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("near_tie_margin"))
+    );
 
     // 6. MoE routing flips over budget, flips > scored, vacuous route_scored, and routing on
     //    non-decode phase.
@@ -253,10 +271,12 @@ fn offset_over_budget_fails() {
     entry.route_flips = Some(1);
     entry.route_scored = Some(32);
     entry.route_near_tie_share = Some(share);
-    assert!(bad_route
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("routing flips")));
+    assert!(
+        bad_route
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("routing flips"))
+    );
 
     let mut flips_gt_scored = base.clone();
     let entry = flips_gt_scored
@@ -267,10 +287,12 @@ fn offset_over_budget_fails() {
     entry.route_flips = Some(20);
     entry.route_scored = Some(16);
     entry.route_near_tie_share = Some(share);
-    assert!(flips_gt_scored
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("exceeds route_scored")));
+    assert!(
+        flips_gt_scored
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("exceeds route_scored"))
+    );
 
     let mut vacuous_route = base.clone();
     let entry = vacuous_route
@@ -281,10 +303,12 @@ fn offset_over_budget_fails() {
     entry.route_flips = Some(0);
     entry.route_scored = Some(4);
     entry.route_near_tie_share = Some(share);
-    assert!(vacuous_route
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("routing check is vacuous")));
+    assert!(
+        vacuous_route
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("routing check is vacuous"))
+    );
 
     let mut route_on_prefill = base.clone();
     let entry = route_on_prefill
@@ -295,10 +319,12 @@ fn offset_over_budget_fails() {
     entry.route_flips = Some(0);
     entry.route_scored = Some(32);
     entry.route_near_tie_share = Some(budget(entry.profile, entry.phase).route_near_tie_share);
-    assert!(route_on_prefill
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("only allowed on decode entries")));
+    assert!(
+        route_on_prefill
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("only allowed on decode entries"))
+    );
 
     // 7. Anti-vacuity: `top1_scored < MIN_TOP1_SCORED` on prefill and decode must fail.
     for phase in [OffsetPhase::Prefill, OffsetPhase::Decode] {
@@ -326,10 +352,12 @@ fn offset_over_budget_fails() {
         .expect("int8 decode entry");
     entry.top1_scored = entry.positions + 1;
     entry.top1_agree = entry.top1_scored;
-    assert!(scored_gt_pos
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("exceeds positions")));
+    assert!(
+        scored_gt_pos
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("exceeds positions"))
+    );
 
     // 9. Contradictory `top1_agree == top1_scored` with `widest_miss > near_tie_margin` must fail.
     let mut contradictory = base.clone();
@@ -340,10 +368,12 @@ fn offset_over_budget_fails() {
         .expect("int8 prefill entry");
     entry.top1_agree = entry.top1_scored;
     entry.widest_miss = entry.near_tie_margin + 0.25;
-    assert!(contradictory
-        .verify_budgets()
-        .iter()
-        .any(|e| e.contains("contradictory entry")));
+    assert!(
+        contradictory
+            .verify_budgets()
+            .iter()
+            .any(|e| e.contains("contradictory entry"))
+    );
 }
 
 /// End-to-end CPU-only CI test on synthetic quantized llama and synthetic MoE models:

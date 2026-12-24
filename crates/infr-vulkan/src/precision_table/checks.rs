@@ -49,7 +49,7 @@ pub(super) fn check(table: &[Row], stems: &[&str]) -> Vec<String> {
     }
     let mut dead = Vec::new();
     for (i, (row, hit)) in table.iter().zip(&matcher_hit).enumerate() {
-        for (matcher, _) in row.stems.iter().zip(hit).filter(|(_, &hit)| !hit) {
+        for (matcher, _) in row.stems.iter().zip(hit).filter(|&(_, &hit)| !hit) {
             dead.push(format!("row {i} ({matcher:?})"));
         }
     }

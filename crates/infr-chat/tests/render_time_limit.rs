@@ -7,7 +7,7 @@ mod harness;
 use std::time::{Duration, Instant};
 
 use infr_chat::worker::init_with_time_limit;
-use infr_chat::{render_template, RenderError};
+use infr_chat::{RenderError, render_template};
 use serde_json::Value;
 
 const LIMIT: Duration = Duration::from_secs(3);

@@ -9,14 +9,14 @@ use ash::vk;
 
 use infr_core::error::Result;
 #[cfg(test)]
-use infr_core::{backend::BufferUsage, Backend};
+use infr_core::{Backend, backend::BufferUsage};
 
 #[cfg(test)]
 use super::as_vk_buf;
-use super::{be, VulkanBackend};
+use super::{VulkanBackend, be};
 
-pub use crate::compute_kernel::{destroy_compute_kernel, try_make_compute_kernel, ComputeKernel};
-pub use crate::subgroup::{subgroup_pin, SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH};
+pub use crate::compute_kernel::{ComputeKernel, destroy_compute_kernel, try_make_compute_kernel};
+pub use crate::subgroup::{SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH, subgroup_pin};
 
 #[cfg(test)]
 thread_local! {

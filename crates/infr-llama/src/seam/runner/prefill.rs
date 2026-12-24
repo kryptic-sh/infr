@@ -1,11 +1,11 @@
 //! The batched prefill: the un-cached suffix in chunks, chunk-major or layer-major, up to the last
 //! prompt token, which the decode loop feeds.
-use super::build::{build_graph, BuildArgs, BuildCx};
-use super::{bind_layer_io, upload_step_i32, DecodeHandles, PrefillTap, SessionBufs};
+use super::build::{BuildArgs, BuildCx, build_graph};
+use super::{DecodeHandles, PrefillTap, SessionBufs, bind_layer_io, upload_step_i32};
 use crate::seam::routing::RouteBufs;
-use crate::seam::{e2b_ipl_rows, TokenEmbd};
+use crate::seam::{TokenEmbd, e2b_ipl_rows};
 use crate::{Config, EngineConfig, PerLayerEmbd};
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities};
 use infr_core::graph::WeightReuse;
 use infr_gguf::Gguf;

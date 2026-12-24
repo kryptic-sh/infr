@@ -1224,11 +1224,12 @@ fn production_lines(text: &str) -> Vec<String> {
                 i = j + 1;
                 continue;
             }
-            if is_mod && head.ends_with('{') {
-                if let Some(end) = lines[j + 1..].iter().position(|l| *l == "}") {
-                    i = j + 1 + end + 1;
-                    continue;
-                }
+            if is_mod
+                && head.ends_with('{')
+                && let Some(end) = lines[j + 1..].iter().position(|l| *l == "}")
+            {
+                i = j + 1 + end + 1;
+                continue;
             }
         }
         let code = before_line_comment(lines[i]).trim();
@@ -1421,7 +1422,7 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
             "tolerance/shadow.rs",
             &[
                 "use super::known_defects::{self, KnownDefectReport, RunEnv};",
-                "use super::order_floor::{judge_kl_max, OrderFloor};",
+                "use super::order_floor::{OrderFloor, judge_kl_max};",
                 "pub known_defects: KnownDefectReport,",
                 "let known_defects = if check_known_defects {",
                 "known_defects::evaluate_default_run(",

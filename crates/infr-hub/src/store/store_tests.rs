@@ -160,14 +160,18 @@ fn resolve_hf_quant_selector() {
     fake_hf(hub, "u/r", "c", "model-Q4_K_M.gguf", "aa");
     fake_hf(hub, "u/r", "c", "model-Q8_0.gguf", "bb");
     let store = store_at(hub.to_path_buf());
-    assert!(store
-        .resolve_repo("u/r", Some("Q8_0"))
-        .unwrap()
-        .ends_with("model-Q8_0.gguf"));
-    assert!(store
-        .resolve_repo("u/r", Some("q4_k_m")) // case-insensitive
-        .unwrap()
-        .ends_with("model-Q4_K_M.gguf"));
+    assert!(
+        store
+            .resolve_repo("u/r", Some("Q8_0"))
+            .unwrap()
+            .ends_with("model-Q8_0.gguf")
+    );
+    assert!(
+        store
+            .resolve_repo("u/r", Some("q4_k_m")) // case-insensitive
+            .unwrap()
+            .ends_with("model-Q4_K_M.gguf")
+    );
 }
 
 /// prism-ml/Ternary-Bonsai-*-gguf ships Q2_0 next to PQ2_0 and Q2_0_g64 — all different layouts.
@@ -364,30 +368,38 @@ fn bare_ref_cache_lookup_requires_default_quant_and_never_falls_back() {
         None
     );
     // Explicit selectors still resolve the cached non-default quants.
-    assert!(store
-        .resolve_repo("u/r", Some("Q8_0"))
-        .unwrap()
-        .ends_with("model-Q8_0.gguf"));
-    assert!(store
-        .resolve_repo("u/r", Some("Q5_K_M"))
-        .unwrap()
-        .ends_with("model-Q5_K_M.gguf"));
+    assert!(
+        store
+            .resolve_repo("u/r", Some("Q8_0"))
+            .unwrap()
+            .ends_with("model-Q8_0.gguf")
+    );
+    assert!(
+        store
+            .resolve_repo("u/r", Some("Q5_K_M"))
+            .unwrap()
+            .ends_with("model-Q5_K_M.gguf")
+    );
 
     // Once Q4_K_M is cached, the bare lookup resolves it.
     fake_hf(hub, "u/r", "c", "model-Q4_K_M.gguf", "cc");
-    assert!(store
-        .resolve_repo("u/r", None)
-        .unwrap()
-        .ends_with("model-Q4_K_M.gguf"));
+    assert!(
+        store
+            .resolve_repo("u/r", None)
+            .unwrap()
+            .ends_with("model-Q4_K_M.gguf")
+    );
 
     // Sharded default quant also matches a bare lookup when all shards are present.
     fake_hf(hub, "u/sharded", "c", "m-Q8_0.gguf", "dd");
     fake_hf(hub, "u/sharded", "c", "m-Q4_K_M-00001-of-00002.gguf", "ee");
     fake_hf(hub, "u/sharded", "c", "m-Q4_K_M-00002-of-00002.gguf", "ff");
-    assert!(store
-        .resolve_repo("u/sharded", None)
-        .unwrap()
-        .ends_with("m-Q4_K_M-00001-of-00002.gguf"));
+    assert!(
+        store
+            .resolve_repo("u/sharded", None)
+            .unwrap()
+            .ends_with("m-Q4_K_M-00001-of-00002.gguf")
+    );
 }
 
 #[test]
@@ -558,10 +570,12 @@ fn resolve_hf_explicit_filename() {
     let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
     fake_hf(tmp.path(), "u/r", "c", "weird-name.gguf", "aa");
     let store = store_at(tmp.path().to_path_buf());
-    assert!(store
-        .resolve_repo("u/r", Some("weird-name.gguf"))
-        .unwrap()
-        .ends_with("weird-name.gguf"));
+    assert!(
+        store
+            .resolve_repo("u/r", Some("weird-name.gguf"))
+            .unwrap()
+            .ends_with("weird-name.gguf")
+    );
     assert_eq!(store.resolve_repo("u/r", Some("Q4_K_M")), None);
     assert_eq!(store.resolve_repo("u/r", None), None);
 }

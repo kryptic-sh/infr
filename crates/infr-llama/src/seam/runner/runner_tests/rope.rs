@@ -1,6 +1,6 @@
 //! RoPE: frequency factors, YaRN and the angle limit.
 use super::harness::{
-    bits, fresh_logits, llama_gguf, open_synthetic, q35_values, Q35_NE, Q35_VOCAB,
+    Q35_NE, Q35_VOCAB, bits, fresh_logits, llama_gguf, open_synthetic, q35_values,
 };
 use super::{Config, EngineConfig, Gguf};
 use crate::seam::TokenEmbd;
@@ -190,15 +190,14 @@ fn cpu_logits_under(
     let be = infr_cpu::CpuBackend::new();
     let (g, mut cfg) = open_synthetic_rope(tag, model, rope);
     edit(&mut cfg);
-    let logits = fresh_logits(
+    fresh_logits(
         &be,
         &crate::seam::cpu_upload_bind(&be),
         &g,
         &cfg,
         &EngineConfig::default(),
         &prompt,
-    );
-    logits
+    )
 }
 
 fn run_time_yarn(factor: f32, orig_ctx: Option<usize>) -> infr_core::config::RopeCfg {

@@ -1,6 +1,6 @@
 //! The log's dispatch counts: every dispatch recorded, under a classified op, another op or none.
 
-use super::tests::{graph, run, X, Y};
+use super::tests::{X, Y, graph, run};
 use super::*;
 
 /// [`graph`]'s Linear beside an RMS norm and an add over its tensors: the last two are ops

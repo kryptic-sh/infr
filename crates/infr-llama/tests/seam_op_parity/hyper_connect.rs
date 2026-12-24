@@ -35,11 +35,7 @@ impl HcDims {
     }
     /// `hc_scale` is `{3}` for the wrap and `{1}` for the head.
     fn n_scale(&self) -> usize {
-        if self.head {
-            1
-        } else {
-            3
-        }
+        if self.head { 1 } else { 3 }
     }
 }
 

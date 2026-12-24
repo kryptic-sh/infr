@@ -1,6 +1,6 @@
 //! What a driver binds to a built graph: the graph's handles and the slot's buffers.
 use crate::seam::routing::RouteHandles;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::tensor::TensorId;
 

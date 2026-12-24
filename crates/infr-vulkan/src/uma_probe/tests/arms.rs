@@ -2,11 +2,11 @@
 
 use super::import::{AlignedBytes, HostImport};
 use super::mapped;
-use crate::{as_vk_buf, copy_to_mapped, Backing, VkBuffer, VulkanBackend, RING_SLOT_BYTES};
+use crate::{Backing, RING_SLOT_BYTES, VkBuffer, VulkanBackend, as_vk_buf, copy_to_mapped};
 use crate::{UPLOAD_PAR_CHUNK, UPLOAD_PAR_MIN};
 use ash::vk;
-use infr_core::backend::Buffer;
 use infr_core::DType;
+use infr_core::backend::Buffer;
 use rayon::prelude::*;
 use std::time::Instant;
 

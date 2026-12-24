@@ -79,11 +79,11 @@ fn qwen35_attention_reads_the_kv_rows_its_own_graph_writes() {
         key_bias: None,
         comp: None,
     });
-    let qi = gen(rows * nh * hd, 4);
-    let ki = gen(rows * nkv * hd, 8);
-    let vi = gen(rows * nkv * hd, 9);
-    let qwi = gen(hd, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
-    let kwi = gen(hd, 6).iter().map(|v| v + 1.0).collect::<Vec<_>>();
+    let qi = synth(rows * nh * hd, 4);
+    let ki = synth(rows * nkv * hd, 8);
+    let vi = synth(rows * nkv * hd, 9);
+    let qwi = synth(hd, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
+    let kwi = synth(hd, 6).iter().map(|v| v + 1.0).collect::<Vec<_>>();
     let posv: Vec<i32> = (0..rows as i32).collect();
     let out_len = rows * nh * hd;
     let cache_bytes = kv_len * nkv * hd * 2;
@@ -247,9 +247,9 @@ fn attention_sinks_are_denominator_only() {
             .map(|&c| half::f16::from_le_bytes(c).to_f32())
             .collect()
     };
-    let qf = to_f16(&gen(rows * nh * hd, 4));
-    let kf = to_f16(&gen(kv_len * nkv * hd, 8));
-    let vf = to_f16(&gen(kv_len * nkv * hd, 9));
+    let qf = to_f16(&synth(rows * nh * hd, 4));
+    let kf = to_f16(&synth(kv_len * nkv * hd, 8));
+    let vf = to_f16(&synth(kv_len * nkv * hd, 9));
     // The references must see the SAME f16-rounded values the kernels read.
     let (qd, kd, vd) = (deq(&qf), deq(&kf), deq(&vf));
 
@@ -462,14 +462,14 @@ fn attention_key_bias_matches_f64_reference_and_combines_with_sinks() {
             .map(|&c| half::f16::from_le_bytes(c).to_f32())
             .collect()
     };
-    let qf = to_f16(&gen(rows * nh * hd, 34));
-    let kf = to_f16(&gen(kv_len * nkv * hd, 38));
-    let vf = to_f16(&gen(kv_len * nkv * hd, 39));
+    let qf = to_f16(&synth(rows * nh * hd, 34));
+    let kf = to_f16(&synth(kv_len * nkv * hd, 38));
+    let vf = to_f16(&synth(kv_len * nkv * hd, 39));
     let (qd, kd, vd) = (deq(&qf), deq(&kf), deq(&vf));
 
     // Moderate, distinct-per-(row,key) values — big enough to move the answer, nowhere near
     // dominating it (that case is `attention_key_bias_joins_before_the_max`, below).
-    let bias: Vec<f32> = gen(rows * kv_len, 44).iter().map(|v| v * 3.0).collect();
+    let bias: Vec<f32> = synth(rows * kv_len, 44).iter().map(|v| v * 3.0).collect();
     let sinks = vec![2.0f32, -5.0];
 
     let build = |with_bias: bool, with_sinks: bool| {
@@ -642,11 +642,11 @@ fn attention_key_bias_removes_the_masked_keys() {
     let keys: Vec<Vec<f32>> = (0..3)
         .map(|j| {
             let s = if j == 1 { 4.0 } else { 1.0 };
-            gen(nkv * hd, 50 + j).iter().map(|v| v * s).collect()
+            synth(nkv * hd, 50 + j).iter().map(|v| v * s).collect()
         })
         .collect();
-    let vals: Vec<Vec<f32>> = (0..3).map(|j| gen(nkv * hd, 60 + j)).collect();
-    let qv = gen(nh * hd, 70);
+    let vals: Vec<Vec<f32>> = (0..3).map(|j| synth(nkv * hd, 60 + j)).collect();
+    let qv = synth(nh * hd, 70);
     let qf: Vec<u8> = qv
         .iter()
         .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
@@ -796,9 +796,9 @@ fn attention_key_bias_joins_before_the_max() {
             .map(|&c| half::f16::from_le_bytes(c).to_f32())
             .collect()
     };
-    let qf = to_f16(&gen(rows * nh * hd, 84));
-    let kf = to_f16(&gen(kv_len * nkv * hd, 88));
-    let vf = to_f16(&gen(kv_len * nkv * hd, 89));
+    let qf = to_f16(&synth(rows * nh * hd, 84));
+    let kf = to_f16(&synth(kv_len * nkv * hd, 88));
+    let vf = to_f16(&synth(kv_len * nkv * hd, 89));
     let (qd, kd, vd) = (deq(&qf), deq(&kf), deq(&vf));
 
     // Row 2 is the only row that sees all 3 keys (causal); key 0 there gets the dominant bias.
@@ -919,14 +919,14 @@ fn attention_key_bias_indexed_by_key_position_not_ring_row() {
     let (kv_len, cap_rows, window, pos) = (5usize, 3usize, 3usize, 4usize);
     let n_out = nh * hd;
 
-    let qv = gen(nh * hd, 90);
+    let qv = synth(nh * hd, 90);
     let qf: Vec<u8> = qv
         .iter()
         .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
         .collect();
     // One distinct K/V row per logical position 0..kv_len.
-    let keys: Vec<Vec<f32>> = (0..kv_len).map(|j| gen(nkv * hd, 100 + j)).collect();
-    let vals: Vec<Vec<f32>> = (0..kv_len).map(|j| gen(nkv * hd, 110 + j)).collect();
+    let keys: Vec<Vec<f32>> = (0..kv_len).map(|j| synth(nkv * hd, 100 + j)).collect();
+    let vals: Vec<Vec<f32>> = (0..kv_len).map(|j| synth(nkv * hd, 110 + j)).collect();
     let to_f16 = |rows: &[Vec<f32>]| -> Vec<u8> {
         rows.iter()
             .flatten()
@@ -1069,7 +1069,7 @@ enum AliasMode {
 
 /// The f16-rounded query of a case.
 fn alias_q(case: &AliasCase) -> Vec<f32> {
-    gen(case.rows * case.n_head * case.hd, 41)
+    synth(case.rows * case.n_head * case.hd, 41)
         .iter()
         .map(|&x| half::f16::from_f32(x).to_f32())
         .collect()
@@ -1399,7 +1399,7 @@ struct CompData {
 }
 
 /// Mixed-sign values in `[-1, 1)` from a multiplicative hash, rounded through f16. A hash rather
-/// than [`gen`]'s short period, so no two cache rows of a wide head repeat each other.
+/// than [`synth`]'s short period, so no two cache rows of a wide head repeat each other.
 fn comp_gen(n: usize, salt: u64) -> Vec<f32> {
     (0..n as u64)
         .map(|i| {
@@ -1508,10 +1508,10 @@ fn comp_ref(c: &CompCase, d: &CompData, var: CompVariant) -> Vec<f64> {
                 m = m.max(sv);
             }
             let mut l: f64 = keys.iter().map(|k| (k.0 - m).exp()).sum();
-            if let Some(sv) = sink {
-                if var != CompVariant::NoSinkInDenominator {
-                    l += (sv - m).exp();
-                }
+            if let Some(sv) = sink
+                && var != CompVariant::NoSinkInDenominator
+            {
+                l += (sv - m).exp();
             }
             let o = &mut out[(t * nh + h) * hd..][..hd];
             for (s, val) in keys {

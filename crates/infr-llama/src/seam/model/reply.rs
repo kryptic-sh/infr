@@ -1,7 +1,7 @@
 //! [`ReplyStream`]: the incremental detokenization of one reply, as every single-reply generation
 //! of [`SeamModel`](super::SeamModel) streams it.
 
-use crate::{finish_stream, stream_token, tail_flush, StreamOffsets};
+use crate::{StreamOffsets, finish_stream, stream_token, tail_flush};
 use tokenizers::Tokenizer;
 
 /// One reply's accumulator: [`push`](Self::push) each generated id, then

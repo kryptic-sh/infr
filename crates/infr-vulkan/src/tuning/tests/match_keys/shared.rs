@@ -56,21 +56,27 @@ fn the_structural_tie_check_can_fail() {
         1
     );
     // Different drivers can never meet; different specificity is ordered, not tied.
-    assert!(table::conflicts(&rows(
-        "vendor = \"amd\", driver = \"MESA_RADV\"",
-        "vendor = \"amd\", driver = \"AMD_PROPRIETARY\""
-    ))
-    .is_empty());
-    assert!(table::conflicts(&rows(
-        "vendor = \"amd\", driver = \"MESA_RADV\"",
-        "vendor = \"amd\", driver = \"MESA_RADV\", integrated = true"
-    ))
-    .is_empty());
-    assert!(table::conflicts(&rows(
-        "vendor = \"amd\", cu_min = 40",
-        "vendor = \"amd\", cu_max = 20"
-    ))
-    .is_empty());
+    assert!(
+        table::conflicts(&rows(
+            "vendor = \"amd\", driver = \"MESA_RADV\"",
+            "vendor = \"amd\", driver = \"AMD_PROPRIETARY\""
+        ))
+        .is_empty()
+    );
+    assert!(
+        table::conflicts(&rows(
+            "vendor = \"amd\", driver = \"MESA_RADV\"",
+            "vendor = \"amd\", driver = \"MESA_RADV\", integrated = true"
+        ))
+        .is_empty()
+    );
+    assert!(
+        table::conflicts(&rows(
+            "vendor = \"amd\", cu_min = 40",
+            "vendor = \"amd\", cu_max = 20"
+        ))
+        .is_empty()
+    );
     // Same-stage device rows with equal specificity conflict; device vs class do not.
     assert_eq!(
         table::conflicts(&rows("name = \"7900\"", "device_id = 0x744c")).len(),

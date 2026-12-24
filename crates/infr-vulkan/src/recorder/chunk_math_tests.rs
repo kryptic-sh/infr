@@ -2,7 +2,7 @@
 //! output-row chunking stays under both u32 addressing caps, covers every row exactly once,
 //! keeps chunk starts binding-offset aligned, and fails loudly (never loops) on an un-chunkable
 //! single row. This is the math a `>= 2^32`-element lm_head/embed relies on to run at all.
-use super::{bda_out_f_chunks, check_bda_chunk_cap, OutRowChunk, BDA_CHUNK_ROW_ALIGN};
+use super::{BDA_CHUNK_ROW_ALIGN, OutRowChunk, bda_out_f_chunks, check_bda_chunk_cap};
 use infr_core::DType;
 
 const CHUNK_MAX_SIZE: u64 = 1 << 32; // the production element/byte cap

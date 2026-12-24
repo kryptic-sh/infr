@@ -46,10 +46,10 @@
 //! Run: `cargo test -p infr-vulkan --release --test streamed_nc_gemm -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::{DType, Graph, Op, TensorDesc};
-use infr_vulkan::pager::{
-    buffer_identity, DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource,
-};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::pager::{
+    DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource, buffer_identity,
+};
 use std::sync::Arc;
 
 /// Rows of the prefill chunk: past the multi-row GEMV bands, and not a whole 64-row tile, so the

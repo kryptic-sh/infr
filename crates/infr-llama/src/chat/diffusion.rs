@@ -353,7 +353,7 @@ fn plan_turn(
         // rather than underflowing `n_ctx_train - SESSION_MARGIN` or planning zero blocks.
         return Err(crate::ContextOverflow {
             prompt,
-            gen: 0,
+            r#gen: 0,
             max_ctx: 0,
         });
     }
@@ -363,7 +363,7 @@ fn plan_turn(
         // the row the seam paths keep for the first reply token, which here is that bound.
         return Err(crate::ContextOverflow {
             prompt,
-            gen: 0,
+            r#gen: 0,
             max_ctx: longest + 1,
         });
     }
@@ -396,7 +396,7 @@ fn resolve_seed(req_seed: Option<u64>, cfg_seed: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ensure_session_slot, max_prompt, plan_turn, resolve_seed, TurnPlan, SESSION_MARGIN,
+        SESSION_MARGIN, TurnPlan, ensure_session_slot, max_prompt, plan_turn, resolve_seed,
     };
 
     /// A turn's session is sized to the turn but never past the trained context, and its reply
@@ -435,7 +435,7 @@ mod tests {
         );
         // One token past the bound is refused, and the message's limit is that bound.
         let err = plan(longest + 1, 1).unwrap_err();
-        assert_eq!((err.prompt, err.gen), (longest + 1, 0));
+        assert_eq!((err.prompt, err.r#gen), (longest + 1, 0));
         assert_eq!(err.max_ctx - 1, longest);
     }
 
@@ -449,7 +449,7 @@ mod tests {
             err,
             crate::ContextOverflow {
                 prompt: 0,
-                gen: 0,
+                r#gen: 0,
                 max_ctx: 0,
             }
         );
@@ -461,7 +461,7 @@ mod tests {
             err,
             crate::ContextOverflow {
                 prompt: 0,
-                gen: 0,
+                r#gen: 0,
                 max_ctx: 0,
             }
         );

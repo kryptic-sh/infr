@@ -1,6 +1,6 @@
 //! The op tap over a replayed tape ([`crate::op_tap`]).
 
-use super::replay::{rope_attention, RopeAttention};
+use super::replay::{RopeAttention, rope_attention};
 use super::*;
 use crate::op_tap::{self, Tapped};
 use infr_core::precision::Phase;

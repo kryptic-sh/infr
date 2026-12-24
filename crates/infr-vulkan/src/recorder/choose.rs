@@ -220,10 +220,12 @@ pub fn mmv_mrow_variant(
     // Q4_K's OUTS4 builds have a packed-metadata twin: same dots, same lanes, one 16-byte header
     // load instead of the six or eight byte reads of `d`, `dmin` and the sub-block's scale bytes.
     // `mmv_mrow.q4k_packed_meta` A/Bs the pair.
-    if o4 && dtype == infr_core::DType::Q4K && packed_meta {
-        if let Some((n, s)) = crate::kernels::native_mmv_mrow_q4k_meta_spv(m4, res) {
-            return Some((n, s, 4));
-        }
+    if o4
+        && dtype == infr_core::DType::Q4K
+        && packed_meta
+        && let Some((n, s)) = crate::kernels::native_mmv_mrow_q4k_meta_spv(m4, res)
+    {
+        return Some((n, s, 4));
     }
     crate::kernels::native_mmv_mrow_variant_spv(dtype, o4, m4, res)
         .map(|(n, s)| (n, s, if o4 { 4 } else { 2 }))
@@ -235,7 +237,7 @@ pub fn mmv_mrow_variant(
 /// among them, over 64; Q6_K scales its two halves before the accumulate. `None` for the formats
 /// not modelled. The precision table states the same orders per stem, read from the shader.
 pub fn mmv_mrow_order(dtype: infr_core::DType, outs: u32) -> Option<(Int8Order, bool)> {
-    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q4_0, Q5_0, Q6K, Q8_0};
+    use infr_core::DType::{Pq2_0, Q2_0, Q4_0, Q4K, Q5_0, Q6K, Q8_0};
     let (term, min) = match dtype {
         Q4_0 | Q5_0 | Q8_0 | Q2_0 | Pq2_0 => (Term::ScaledThenMinusMin, false),
         Q4K => (Term::ScaledThenMinusMin, true),

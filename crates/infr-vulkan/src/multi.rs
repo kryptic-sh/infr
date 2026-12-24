@@ -9,7 +9,7 @@ use infr_core::error::Result;
 use infr_core::graph::{Graph, TensorKind};
 use infr_core::tensor::TensorId;
 
-use crate::{be, VulkanBackend};
+use crate::{VulkanBackend, be};
 
 /// Refuse a segmentation of `graph` in which an `Internal` tensor is written in one segment and read
 /// in a later one before that segment writes it again.

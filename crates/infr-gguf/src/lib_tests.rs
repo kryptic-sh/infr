@@ -884,9 +884,11 @@ fn an_empty_i2_s_tensor_occupies_nothing() {
     // Nothing to read either: no codes and no scale, so the next tensor's bytes are not its.
     let bytes = gguf.tensor_bytes("q").unwrap();
     assert_eq!(bytes.len(), 0);
-    assert!(dequant::dequant_block(DType::I2S, bytes)
-        .unwrap()
-        .is_empty());
+    assert!(
+        dequant::dequant_block(DType::I2S, bytes)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// A Q2_0 row that is not whole group-128 blocks has no legacy size, so a mismatch after it
@@ -1007,8 +1009,8 @@ fn deeply_nested_metadata_array_errors() {
     push_u64(&mut b, 1); // kv_count
     push_gguf_str(&mut b, "bomb");
     push_u32(&mut b, 9); // value type = ARRAY
-                         // Each pair opens one more ARRAY level holding exactly one element, which is itself
-                         // an ARRAY: 8192 levels in ~96 KB of file.
+    // Each pair opens one more ARRAY level holding exactly one element, which is itself
+    // an ARRAY: 8192 levels in ~96 KB of file.
     for _ in 0..8192 {
         push_u32(&mut b, 9); // elem_type = ARRAY
         push_u64(&mut b, 1); // count = 1

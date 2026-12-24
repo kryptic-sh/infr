@@ -116,11 +116,7 @@ impl Dsv4Dims {
     /// The compressor's channel multiplier for a layer at `ratio`: 2 for the CSA tier, 1 otherwise
     /// (`deepseek4.cpp`: `const int64_t coff = ratio == 4 ? 2 : 1`).
     pub fn coff(ratio: usize) -> usize {
-        if ratio == 4 {
-            2
-        } else {
-            1
-        }
+        if ratio == 4 { 2 } else { 1 }
     }
 }
 

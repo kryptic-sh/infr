@@ -36,7 +36,7 @@ pub use device::{
     set_profiling_suppressed,
 };
 pub use report::{report, set_profile_out};
-pub use span::{enter, Guard, Site};
+pub use span::{Guard, Site, enter};
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]

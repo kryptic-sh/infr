@@ -142,11 +142,7 @@ impl<'a> Recorder<'a> {
             let (w128, w32w) = desc
                 .xp_wide
                 .expect("wide_bn is set only for Q4_K/Q6_K, which carry xp_wide");
-            if small_tile {
-                w32w
-            } else {
-                w128
-            }
+            if small_tile { w32w } else { w128 }
         } else if small_tile {
             desc.xp32
         } else {

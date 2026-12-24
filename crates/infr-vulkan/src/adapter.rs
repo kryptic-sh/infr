@@ -5,9 +5,9 @@
 
 use crate::linear::native_dense_supported;
 use crate::op_tap::ForwardTap;
-use crate::recorder::{Recorder, FLASH_KV_TILE, NONFA_KV_TILE, STORAGE_OFFSET_ALIGN};
+use crate::recorder::{FLASH_KV_TILE, NONFA_KV_TILE, Recorder, STORAGE_OFFSET_ALIGN};
 use crate::segmenter::{InFlight, SegmentLimits};
-use crate::{be, VulkanBackend};
+use crate::{VulkanBackend, be};
 use infr_core::backend::{Bindings, Buffer, BufferUsage, Plan};
 use infr_core::error::{Error, Result};
 use infr_core::graph::{Activation, AttnMask, Graph, Op, TensorKind};
@@ -34,7 +34,7 @@ mod tests;
 
 use choose::*;
 pub use choose::{
-    mrow_int8_prefill_dtypes, ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK, ATTN_PARTIAL_MAX_CHUNK, ATTN_SPLIT,
+    ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK, ATTN_PARTIAL_MAX_CHUNK, ATTN_SPLIT, mrow_int8_prefill_dtypes,
 };
 use eligibility::*;
 #[cfg(test)]
@@ -231,25 +231,25 @@ fn moe_small_m_threshold(be_: &VulkanBackend) -> usize {
 /// that per-token full sync is the dominant residual cost.) Falls back to `download` if unmapped.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
-    if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>() {
-        if let Some(ptr) = vb.mapped_ptr() {
-            // A wait that failed may have left its submission running (see `gpu_wait`).
-            be_.shared.live()?;
-            if vb.len_bytes() < 4 {
-                return Err(be(format!(
-                    "vulkan adapter: the positions buffer holds {} bytes, fewer than the 4 of one \
+    if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>()
+        && let Some(ptr) = vb.mapped_ptr()
+    {
+        // A wait that failed may have left its submission running (see `gpu_wait`).
+        be_.shared.live()?;
+        if vb.len_bytes() < 4 {
+            return Err(be(format!(
+                "vulkan adapter: the positions buffer holds {} bytes, fewer than the 4 of one \
                      position",
-                    vb.len_bytes()
-                )));
-            }
-            let mut b = [0u8; 4];
-            // SAFETY: `ptr` is the persistent mapping of `vb`, borrowed here, and the check above
-            // holds it to four bytes. No submission still running writes them: every forward,
-            // replay and chain waits for its own before it returns, and `live` above refuses
-            // once a wait has failed.
-            unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, b.as_mut_ptr(), 4) };
-            return Ok(i32::from_le_bytes(b) as u32);
+                vb.len_bytes()
+            )));
         }
+        let mut b = [0u8; 4];
+        // SAFETY: `ptr` is the persistent mapping of `vb`, borrowed here, and the check above
+        // holds it to four bytes. No submission still running writes them: every forward,
+        // replay and chain waits for its own before it returns, and `live` above refuses
+        // once a wait has failed.
+        unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, b.as_mut_ptr(), 4) };
+        return Ok(i32::from_le_bytes(b) as u32);
     }
     let mut b = [0u8; 4];
     be_.download(buf, &mut b)?;

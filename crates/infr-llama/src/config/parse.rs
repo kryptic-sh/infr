@@ -10,16 +10,16 @@ use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
 use super::qwen35::{check_recurrent_layers, qwen35_recurrent_block, qwen35_rope_sections};
 use super::refusals::{
-    qkv_projection_biases, refuse_unapplied_rope, refuse_unapplied_weight_scales, RopeReads,
+    RopeReads, qkv_projection_biases, refuse_unapplied_rope, refuse_unapplied_weight_scales,
 };
 use super::rope::rope_dimension_count;
-use super::{Config, MoeConfig, LLAMA4_ATTN_CHUNK};
+use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig};
 use crate::yarn::Yarn;
 use crate::{check_per_layer_len, meta_f64, meta_u32, meta_u64, meta_value_kind};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
+use infr_core::WeightSource;
 use infr_core::config::RopeCfg;
 use infr_core::loader::MetaValue;
-use infr_core::WeightSource;
 use infr_gguf::Gguf;
 
 /// The `<arch>.context_length` a GGUF declares: the model's trained context, 8192 when the file

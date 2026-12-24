@@ -2,8 +2,8 @@
 //! files.
 
 use super::OpRole;
-use crate::graph::{Graph, Op};
 use crate::DType;
+use crate::graph::{Graph, Op};
 
 /// The identity the precision report gives `graph`: whether it is an MTP verify forward
 /// ([`Graph::mtp_verify`](crate::graph::Graph::mtp_verify), which lowers the trunk's ops through

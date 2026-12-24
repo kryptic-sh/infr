@@ -36,8 +36,8 @@
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test quant_kv_parity -- --ignored`
 
 use half::f16;
-use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_cpu::kvquant;
 use infr_testkit::NearTie;
 use infr_vulkan::VulkanBackend;
@@ -52,11 +52,7 @@ impl Lcg {
         let bits = self.0.next_u64();
         let u = (bits >> 40) as f32 / (1u64 << 24) as f32; // [0, 1)
         let mag = 10f32.powf(u * 4.0 - 2.0);
-        if bits & 1 == 0 {
-            mag
-        } else {
-            -mag
-        }
+        if bits & 1 == 0 { mag } else { -mag }
     }
 }
 
@@ -261,11 +257,7 @@ fn iq4_index(y: f32, exact_product: Option<f64>) -> usize {
         None => (y - lo as f32) < (hi as f32 - y),
         Some(p) => ((p - lo as f64) as f32) < ((hi as f64 - p) as f32),
     };
-    if below {
-        mu - 1
-    } else {
-        mu
-    }
+    if below { mu - 1 } else { mu }
 }
 
 /// The `iq4_nl` near-tie blocks are placed so a compare fed by a fused product picks another code

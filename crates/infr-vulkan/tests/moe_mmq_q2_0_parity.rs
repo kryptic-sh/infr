@@ -21,10 +21,10 @@
 //! Run: `cargo test -p infr-vulkan --test moe_mmq_q2_0_parity -- --ignored --nocapture`
 mod moe_bank_support;
 
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
-use moe_bank_support::{dequantize_downloaded, make_banks, Banks};
+use moe_bank_support::{Banks, dequantize_downloaded, make_banks};
 
 /// Deterministic byte stream so failures reproduce.
 struct Rng(rngr::Lcg64);
@@ -302,13 +302,13 @@ fn run_config(
             }
         }
     }
-    if let (Banks::Paged { gate: gp, .. }, Some((_, expect_evict))) = (&banks, paged) {
-        if expect_evict {
-            assert!(
-                gp.stats().evictions > 0,
-                "{label}: paged config must actually exercise eviction"
-            );
-        }
+    if let (Banks::Paged { gate: gp, .. }, Some((_, expect_evict))) = (&banks, paged)
+        && expect_evict
+    {
+        assert!(
+            gp.stats().evictions > 0,
+            "{label}: paged config must actually exercise eviction"
+        );
     }
     println!("{label}: OK");
 }

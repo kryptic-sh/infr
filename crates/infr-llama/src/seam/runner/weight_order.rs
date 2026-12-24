@@ -4,10 +4,10 @@
 //! is added, removed or moved in the other. The declare walk takes the uploads sequentially: a
 //! walk whose count differs from the upload's fails loudly, but a reordering with the same count
 //! binds weights to the wrong handles, silently.
-use crate::seam::weights::{FfnW, HcTriple, LayerW, MixerW, MoeSharedW};
-use crate::seam::BindWeight;
 use crate::Config;
-use anyhow::{anyhow, Result as AResult};
+use crate::seam::BindWeight;
+use crate::seam::weights::{FfnW, HcTriple, LayerW, MixerW, MoeSharedW};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::Graph;
 use infr_core::tensor::{DType, TensorDesc, TensorId};

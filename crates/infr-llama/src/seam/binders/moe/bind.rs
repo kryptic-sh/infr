@@ -337,10 +337,10 @@ impl PageReleaser {
 impl Drop for PageReleaser {
     fn drop(&mut self) {
         drop(self.tx.take());
-        if let Some(t) = self.thread.take() {
-            if t.join().is_err() {
-                tracing::warn!("the mapped-page release thread panicked");
-            }
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            tracing::warn!("the mapped-page release thread panicked");
         }
     }
 }

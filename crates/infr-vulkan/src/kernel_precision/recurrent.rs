@@ -45,15 +45,15 @@
 //! sequence-split DeltaNet kernels (`deltanet_chunked`, `_prep` on cooperative matrices, `_gates`,
 //! `_gates_seq`, `_scan`, `_norm`, `_seq`) and `deltanet_strided`.
 
-use super::direct::{
-    down_f32, measure_direct_orders, record, run_direct_family, up_f32, DirectCase, Judged,
-};
-use super::elementwise::{host_exp, silu, spec_exp_high, uniform, Bounded};
-use super::moe::{
-    bounded_score, conforming_floors, differ, ln, order_figures, sigmoid, sqrt, Floors, FUSED,
-    WRITTEN,
-};
 use super::Lcg;
+use super::direct::{
+    DirectCase, Judged, down_f32, measure_direct_orders, record, run_direct_family, up_f32,
+};
+use super::elementwise::{Bounded, host_exp, silu, spec_exp_high, uniform};
+use super::moe::{
+    FUSED, Floors, WRITTEN, bounded_score, conforming_floors, differ, ln, order_figures, sigmoid,
+    sqrt,
+};
 use crate::VulkanBackend;
 use infr_core::backend::BufferUsage;
 use infr_core::emulate::order::halving_tree;

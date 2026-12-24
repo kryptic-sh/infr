@@ -1,7 +1,7 @@
 //! The int8 kernels' block terms, the forms a driver may take them in, and their reduction orders.
 
-use super::{adjacent_tree, adjacent_tree_in, WBlock};
-use crate::emulate::{Quantized, BLOCK};
+use super::{WBlock, adjacent_tree, adjacent_tree_in};
+use crate::emulate::{BLOCK, Quantized};
 use crate::precision::MinSum;
 
 /// One block of one output as the kernel's arithmetic sees it: the activation scale and stored
@@ -50,7 +50,7 @@ pub fn block_terms_into(
             (min, _) => {
                 return Err(format!(
                     "a weight minimum taken as {min:?}, which no case here models"
-                ))
+                ));
             }
         };
         out.push(BlockTerm {
@@ -169,11 +169,7 @@ pub enum Form {
 
 /// `a·b + c` rounded once, or as a multiply then an add where `split`.
 fn fma_or_split(a: f32, b: f32, c: f32, split: bool) -> f32 {
-    if split {
-        a * b + c
-    } else {
-        a.mul_add(b, c)
-    }
+    if split { a * b + c } else { a.mul_add(b, c) }
 }
 
 impl Form {

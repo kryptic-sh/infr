@@ -13,10 +13,10 @@
 //! tr-group's 4×128 output slab — differing between two dispatches in one submission).
 //!
 //! Run: `cargo test -p infr-vulkan --release --test mmq_wide_bn_determinism -- --ignored --nocapture`
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
-use infr_vulkan::linear::pad_to_u32_align;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::linear::pad_to_u32_align;
 
 struct Rng(rngr::Lcg64);
 impl Rng {

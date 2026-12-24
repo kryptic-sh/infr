@@ -35,10 +35,10 @@
 //! Run: `cargo test -p infr-vulkan --release --test dense_float_stream_parity -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::{DType, Graph, Op, TensorDesc};
-use infr_vulkan::pager::{
-    buffer_identity, DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource,
-};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::pager::{
+    DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource, buffer_identity,
+};
 use std::sync::Arc;
 
 /// Weights in the sweep: more than [`SLOTS`], so blocks share and recycle slots.

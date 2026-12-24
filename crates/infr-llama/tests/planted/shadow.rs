@@ -24,16 +24,16 @@
 
 use super::patch::Patch;
 use super::{
-    open_clean, open_patched, synthetic_file, Target, BLOCK_SCALE, ERNIE_Q4, LLAMA32, QWEN3,
+    BLOCK_SCALE, ERNIE_Q4, LLAMA32, QWEN3, Target, open_clean, open_patched, synthetic_file,
 };
 use crate::forced::{self, Scored};
 use infr_llama::seam::ForcedOn;
+use infr_llama::tolerance::PathClass::{self, Int8};
 use infr_llama::tolerance::gate::{self, Comparison, EmulatedOutcome, GateMode};
 use infr_llama::tolerance::offsets::OffsetPhase;
 use infr_llama::tolerance::shadow::{
-    evaluate_prompt, ShadowBound, ShadowClass, ShadowFailure, ShadowVerdict,
+    ShadowBound, ShadowClass, ShadowFailure, ShadowVerdict, evaluate_prompt,
 };
-use infr_llama::tolerance::PathClass::{self, Int8};
 use std::collections::HashSet;
 
 /// The planted scale factors of the target's `ffn_down` (the last weight its FFN output passes

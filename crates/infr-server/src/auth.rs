@@ -9,7 +9,7 @@ use axum::{
 use infr_core::config::Config;
 use subtle::ConstantTimeEq;
 
-use crate::{invalid_request, AppState};
+use crate::{AppState, invalid_request};
 
 /// [`auth_gate`] as a layer, for the route that takes a body. A handler's extractors all run
 /// before its first statement, so a check inside the handler comes AFTER the JSON body has been

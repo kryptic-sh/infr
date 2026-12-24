@@ -493,7 +493,7 @@ fn run_bucketed_experts(
             Activation::Sigmoid => {
                 return Err(be(
                     "vulkan adapter: fused_gate_up batched MoeFfn Sigmoid unsupported",
-                ))
+                ));
             }
             Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
         }

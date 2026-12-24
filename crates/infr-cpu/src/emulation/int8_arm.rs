@@ -6,14 +6,14 @@
 
 use super::{ActEmu, Emulation, LinearEmu, SumOrder};
 use crate::pool::SpinPool;
+use infr_core::DType;
 use infr_core::emulate::order::{
-    block_terms_into, decode, int8_dot_in_form, BlockSum, Form, Lanes, ReduceOrder,
+    BlockSum, Form, Lanes, ReduceOrder, block_terms_into, decode, int8_dot_in_form,
 };
-use infr_core::emulate::{quantize_summing, Quantized, BLOCK};
+use infr_core::emulate::{BLOCK, Quantized, quantize_summing};
 use infr_core::precision::{
     Int8Block, Int8Quant, Int8Variant, MinSum, OpEntry, OpRole, Part, Phase, ScaleType,
 };
-use infr_core::DType;
 
 /// Whether `form` is one of a block with a scale per half.
 fn two_scales(form: Form) -> bool {

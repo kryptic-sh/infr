@@ -12,9 +12,9 @@
 //! to blame, and one dispatch reads one whole column — `out_f` different rows at once.
 //!
 //! Run: `cargo test -p infr-vulkan --test weight_dequant_parity -- --ignored --nocapture`
+use infr_core::DType;
 use infr_core::backend::{Backend, BufferUsage};
 use infr_core::loader::{TensorInfo, WeightSource};
-use infr_core::DType;
 use infr_gguf::Gguf;
 use infr_vulkan::VulkanBackend;
 use std::path::PathBuf;

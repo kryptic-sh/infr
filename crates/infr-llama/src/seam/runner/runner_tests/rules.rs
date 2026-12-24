@@ -1,6 +1,6 @@
 //! The runner's small rules on their own: how a step ended, the sampler's slots, what a turn
 //! records, the token range and the gated plan.
-use super::{resident_after_gen, seed_step_uniform, validate_token_ids, Config};
+use super::{Config, resident_after_gen, seed_step_uniform, validate_token_ids};
 
 /// **An empty constrained step ends the generation as what it was.** A legal end is a stop;
 /// a grammar with nowhere to go is `grammar_stuck` and not a stop; a spent budget is
@@ -131,10 +131,10 @@ fn validate_token_ids_rejects_far_out_of_vocab() {
 /// double-acquiring the non-reentrant ticket lock.
 #[test]
 fn gated_plan_drops_under_step_gate_on_normal_error_and_unwind() {
-    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     };
 
     struct CheckGateOnDrop {

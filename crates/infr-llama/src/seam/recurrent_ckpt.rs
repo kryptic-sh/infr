@@ -1,6 +1,6 @@
 //! The snapshot of a slot's recurrent state: taking it, restoring it and dropping it.
 use crate::Config;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 
 /// The device-resident recurrent-state snapshot backing [`snapshot_delta`] — a copy of both state

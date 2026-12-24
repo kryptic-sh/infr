@@ -1,9 +1,9 @@
 //! Which files under a cache root are the cache's own, and the cleanup that removes old ones.
 use super::{
-    generation_name, Limits, ENTRY_EXT, ENTRY_HEX, ENTRY_MAGIC, ENTRY_PREFIX, FAMILY, GEN_HEX,
-    GEN_PREFIX, MARKER_MAGIC, MARKER_NAME, STAMP_MAGIC, STAMP_NAME,
+    ENTRY_EXT, ENTRY_HEX, ENTRY_MAGIC, ENTRY_PREFIX, FAMILY, GEN_HEX, GEN_PREFIX, Limits,
+    MARKER_MAGIC, MARKER_NAME, STAMP_MAGIC, STAMP_NAME, generation_name,
 };
-use infr_core::kernel_cache::{sealed_header, unseal, write_sealed, FORMAT_VERSION, HEADER_LEN};
+use infr_core::kernel_cache::{FORMAT_VERSION, HEADER_LEN, sealed_header, unseal, write_sealed};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -185,27 +185,27 @@ pub(super) fn remove_owned<'a>(
         .count()
 }
 
-/// Remove `gen`'s marker and directory once nothing else is left in it, the marker only when
-/// older than `grace` (`None`: whatever its age); the count of files removed.
+/// Remove `generation`'s marker and directory once nothing else is left in it, the marker only
+/// when older than `grace` (`None`: whatever its age); the count of files removed.
 pub(super) fn remove_generation_if_bare(
-    gen: &Generation,
+    generation: &Generation,
     grace: Option<(SystemTime, Duration)>,
 ) -> usize {
-    remove_generation_if_bare_with(gen, grace, || {})
+    remove_generation_if_bare_with(generation, grace, || {})
 }
 
 pub(super) fn remove_generation_if_bare_with(
-    gen: &Generation,
+    generation: &Generation,
     grace: Option<(SystemTime, Duration)>,
     before_rmdir: impl FnOnce(),
 ) -> usize {
-    let left: Vec<PathBuf> = std::fs::read_dir(&gen.dir)
+    let left: Vec<PathBuf> = std::fs::read_dir(&generation.dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
         .collect();
-    let marker = gen.dir.join(MARKER_NAME);
+    let marker = generation.dir.join(MARKER_NAME);
     if left.iter().any(|p| *p != marker) {
         return 0;
     }
@@ -226,7 +226,7 @@ pub(super) fn remove_generation_if_bare_with(
     // a file here between the directory scan and `remove_dir`, restore the marker so the
     // generation stays identifiable to later `cleanup` and `clear` passes instead of becoming an
     // unowned orphan on disk.
-    match std::fs::remove_dir(&gen.dir) {
+    match std::fs::remove_dir(&generation.dir) {
         Ok(()) => 1,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 1,
         Err(_) => {
@@ -262,18 +262,18 @@ pub fn cleanup(root: &Path, fingerprint: &str, limits: Limits, now: SystemTime) 
     let deletable = |f: &Owned| !fresh(f) && (!f.by_name_only || stale_by_name(f, now, limits));
     let mut removed = 0;
     // Rule 4 first, so an old layout never counts against the cap.
-    for gen in generations(root) {
-        removed += remove_owned(&gen.files, |f| !f.current && deletable(f));
+    for generation in generations(root) {
+        removed += remove_owned(&generation.files, |f| !f.current && deletable(f));
     }
-    for gen in generations(root) {
+    for generation in generations(root) {
         let unused = now
-            .duration_since(gen.last_used)
+            .duration_since(generation.last_used)
             .is_ok_and(|d| d > limits.max_age);
-        if gen.name != current && unused {
-            removed += remove_owned(&gen.files, deletable);
-            removed += remove_generation_if_bare(&gen, Some((now, limits.grace)));
-        } else if gen.name == current {
-            removed += remove_owned(&gen.files, |f| {
+        if generation.name != current && unused {
+            removed += remove_owned(&generation.files, deletable);
+            removed += remove_generation_if_bare(&generation, Some((now, limits.grace)));
+        } else if generation.name == current {
+            removed += remove_owned(&generation.files, |f| {
                 matches!(f.kind, Kind::Entry | Kind::Temp(_))
                     && older_than(f, now, limits.max_age)
                     && deletable(f)

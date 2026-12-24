@@ -10,9 +10,9 @@ use std::sync::OnceLock;
 
 use ash::vk;
 
-use infr_core::{backend::BufferUsage, error::Result, Backend};
+use infr_core::{Backend, backend::BufferUsage, error::Result};
 
-use super::{as_vk_buf, be, VulkanBackend};
+use super::{VulkanBackend, as_vk_buf, be};
 
 // ── SPIR-V words (decoded once) ────────────────────────────────────────────────
 

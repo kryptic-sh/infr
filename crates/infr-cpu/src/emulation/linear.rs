@@ -1,11 +1,11 @@
 //! How one Linear is emulated: its activations, its weights and its minimum term.
 
-use crate::linear_tap::{uses_q8_32, ActSim};
-use infr_core::emulate::{self, Unsupported, LO_DIV};
+use crate::linear_tap::{ActSim, uses_q8_32};
+use infr_core::DType;
+use infr_core::emulate::{self, LO_DIV, Unsupported};
 use infr_core::precision::{
     Act, Int8Block, Int8Quant, Int8Variant, MinSum, Precision, Round, Weight,
 };
-use infr_core::DType;
 
 /// What happens to a Linear's activations before its dot.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,10 +1,10 @@
 //! The clamped default context against what the session really commits.
 
 use super::harness::{
-    in_use, kv_heap_usage, load, qwen35_08b, qwen3_06b, reader, retry_if_moved, slot, sweep,
-    MayRetry, MIB, RESIDUAL_SLACK, ROOM_MARGIN, ROOM_STEP,
+    MIB, MayRetry, RESIDUAL_SLACK, ROOM_MARGIN, ROOM_STEP, in_use, kv_heap_usage, load, qwen3_06b,
+    qwen35_08b, reader, retry_if_moved, slot, sweep,
 };
-use crate::seam::{kv_bytes_estimate_fmt, kv_recurrent_alloc_bytes, KvAlign, MIN_SESSION_CTX};
+use crate::seam::{KvAlign, MIN_SESSION_CTX, kv_bytes_estimate_fmt, kv_recurrent_alloc_bytes};
 
 /// What one clamped run allocated and committed for its KV cache.
 struct ClampedRun {

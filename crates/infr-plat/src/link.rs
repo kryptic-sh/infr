@@ -166,10 +166,12 @@ mod tests {
         let kind = link_with(target, &hard, refuse, |s, d| fs::hard_link(s, d)).expect("hard");
         assert_eq!(kind, LinkKind::HardLink);
         assert_eq!(fs::read(&hard).expect("read hard link"), b"payload");
-        assert!(!fs::symlink_metadata(&hard)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            !fs::symlink_metadata(&hard)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         let blob = dir.path().join("blobs/deadbeef");
         assert!(
             is_same_file(&hard, &blob).unwrap(),

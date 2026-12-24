@@ -4,8 +4,8 @@
 //! reduction (warp-per-row subgroupAdd vs shared-tree) and lane→sub-block mapping, so the gap is
 //! pure float-reassociation. Proves mmv_mw inherits native_mmv's correctness. Run:
 //!   cargo test -p infr-vulkan --test mmv_mw_parity -- --ignored --nocapture
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 /// Bytes per block, from the shared decode spec (`infr_core::decode_spec` via

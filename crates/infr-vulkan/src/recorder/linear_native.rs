@@ -85,23 +85,23 @@ impl<'a> Recorder<'a> {
         // `_streamed` twin (the build tables are 1:1 mirrored — see `linear_native`'s doc). Every
         // branch reachable here has a streamed kernel to route to.
         if rows == 1 {
-            if let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning()) {
-                if crate::kernels::native_sg_streamed_build_spv(dtype, false).is_some() {
-                    self.linear_native_sg_at(dtype, arena_addr, w_base, x, y, in_f, out_f, nr);
-                    return;
-                }
+            if let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning())
+                && crate::kernels::native_sg_streamed_build_spv(dtype, false).is_some()
+            {
+                self.linear_native_sg_at(dtype, arena_addr, w_base, x, y, in_f, out_f, nr);
+                return;
             }
-            if let Some(v) = &self.tuning().gemv_variant {
-                if crate::kernels::native_rm_v2_streamed_build_spv(v, dtype, false).is_some() {
-                    self.linear_native_rm_v2_at(v, dtype, arena_addr, w_base, x, y, in_f, out_f);
-                    return;
-                }
+            if let Some(v) = &self.tuning().gemv_variant
+                && crate::kernels::native_rm_v2_streamed_build_spv(v, dtype, false).is_some()
+            {
+                self.linear_native_rm_v2_at(v, dtype, arena_addr, w_base, x, y, in_f, out_f);
+                return;
             }
-            if let Some(rm) = native_rm_choice(dtype, out_f, self.tuning()) {
-                if crate::kernels::native_rm_streamed_build_spv(dtype, false, rm).is_some() {
-                    self.linear_native_rm_at(dtype, arena_addr, w_base, x, y, in_f, out_f, rm);
-                    return;
-                }
+            if let Some(rm) = native_rm_choice(dtype, out_f, self.tuning())
+                && crate::kernels::native_rm_streamed_build_spv(dtype, false, rm).is_some()
+            {
+                self.linear_native_rm_at(dtype, arena_addr, w_base, x, y, in_f, out_f, rm);
+                return;
             }
         }
         self.linear_native_at(dtype, arena_addr, w_base, x, y, rows, in_f, out_f);
@@ -562,41 +562,37 @@ impl<'a> Recorder<'a> {
             Self::vkb(y),
         ];
         // Reassociation-tolerant subgroup route — precedence over RM, mirrors linear_add_native.
-        if rows == 1 {
-            if let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning()) {
-                if let Some((name, spv)) = crate::kernels::native_sg_streamed_build_spv(dtype, true)
-                {
-                    let k = self
-                        .be
-                        .kernel_params(name, spv, 4, 24, self.gemv_sg_params(nr));
-                    self.math(om::F32_LINEAR);
-                    self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(nr));
-                    return;
-                }
-            }
+        if rows == 1
+            && let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning())
+            && let Some((name, spv)) = crate::kernels::native_sg_streamed_build_spv(dtype, true)
+        {
+            let k = self
+                .be
+                .kernel_params(name, spv, 4, 24, self.gemv_sg_params(nr));
+            self.math(om::F32_LINEAR);
+            self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(nr));
+            return;
         }
         // Multi-output-row route — mirrors linear_add_native's variant-then-RM fallback.
         if rows == 1 {
-            if let Some(v) = &self.tuning().gemv_variant {
-                if let Some((name, spv)) =
+            if let Some(v) = &self.tuning().gemv_variant
+                && let Some((name, spv)) =
                     crate::kernels::native_rm_v2_streamed_build_spv(v, dtype, true)
-                {
-                    let rm: u32 = 2;
-                    let k = self.be.kernel(name, spv, 4, 24);
-                    self.math(om::F32_LINEAR);
-                    self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(rm));
-                    return;
-                }
+            {
+                let rm: u32 = 2;
+                let k = self.be.kernel(name, spv, 4, 24);
+                self.math(om::F32_LINEAR);
+                self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(rm));
+                return;
             }
-            if let Some(rm) = native_rm_choice(dtype, out_f, self.tuning()) {
-                if let Some((name, spv)) =
+            if let Some(rm) = native_rm_choice(dtype, out_f, self.tuning())
+                && let Some((name, spv)) =
                     crate::kernels::native_rm_streamed_build_spv(dtype, true, rm)
-                {
-                    let k = self.be.kernel(name, spv, 4, 24);
-                    self.math(om::F32_LINEAR);
-                    self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(rm));
-                    return;
-                }
+            {
+                let k = self.be.kernel(name, spv, 4, 24);
+                self.math(om::F32_LINEAR);
+                self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(rm));
+                return;
             }
         }
         let (name, spv, math, per_wg) = self.native_gemv_build(dtype, NativeGemv::Residual);
@@ -814,18 +810,16 @@ impl<'a> Recorder<'a> {
             self.dispatch_wide(k, &bufs, 1, &push, groups);
             return;
         }
-        if rows == 1 {
-            if let Some(nr) = native_id_sg_choice(dtype, in_f, out_f, self.tuning()) {
-                if let Some((name, spv)) =
-                    crate::kernels::native_idm_sg_build_spv(dtype, nr, self.sg16())
-                {
-                    let k = self.be.kernel_sg(name, spv, 4, 32, self.sgp());
-                    let groups = (n_used * out_f.div_ceil(nr as usize)) as u32;
-                    self.math(om::F32_LINEAR);
-                    self.dispatch_wide(k, &bufs, 1, &push, groups);
-                    return;
-                }
-            }
+        if rows == 1
+            && let Some(nr) = native_id_sg_choice(dtype, in_f, out_f, self.tuning())
+            && let Some((name, spv)) =
+                crate::kernels::native_idm_sg_build_spv(dtype, nr, self.sg16())
+        {
+            let k = self.be.kernel_sg(name, spv, 4, 32, self.sgp());
+            let groups = (n_used * out_f.div_ceil(nr as usize)) as u32;
+            self.math(om::F32_LINEAR);
+            self.dispatch_wide(k, &bufs, 1, &push, groups);
+            return;
         }
         let (name, spv) =
             crate::kernels::native_idm_build_spv(dtype).expect("native idm streamed spv");

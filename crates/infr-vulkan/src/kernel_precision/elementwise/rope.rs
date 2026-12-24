@@ -240,11 +240,7 @@ fn angle_error(got: &[f32], t: f64) -> f64 {
         (f64::from(got[0]) - t.cos()).abs(),
         (f64::from(got[1]) - t.sin()).abs(),
     );
-    if err.is_nan() {
-        f64::INFINITY
-    } else {
-        err
-    }
+    if err.is_nan() { f64::INFINITY } else { err }
 }
 
 #[test]

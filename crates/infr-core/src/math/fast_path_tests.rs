@@ -3,9 +3,9 @@
 //! binary32 input. The answer decides where the check can be dropped; the test pins it.
 
 use super::dd::round_if_clear;
-use super::exp::{exp_accurate, exp_fast, tanh_accurate, tanh_fast, EXP_EPS, TANH_EPS, TANH_ONE};
-use super::log::{abs, ln_1p_fast, ln_fast, LN_EPS};
-use super::trig::{sin_cos_fast, TRIG_EPS};
+use super::exp::{EXP_EPS, TANH_EPS, TANH_ONE, exp_accurate, exp_fast, tanh_accurate, tanh_fast};
+use super::log::{LN_EPS, abs, ln_1p_fast, ln_fast};
+use super::trig::{TRIG_EPS, sin_cos_fast};
 
 /// `(inputs where the check fires, inputs where the fast value rounded alone differs from the
 /// function)` over all 2^32 inputs, for one function, on every core.

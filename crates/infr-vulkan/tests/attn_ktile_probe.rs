@@ -68,9 +68,11 @@ fn shared_memory_eligibility_boundaries() {
     assert!(eligible_configs(0).is_empty());
     for &(cfg, _) in CFGS {
         let required = shared_bytes(cfg);
-        assert!(!eligible_configs(required - 1)
-            .iter()
-            .any(|&(id, _)| id == cfg));
+        assert!(
+            !eligible_configs(required - 1)
+                .iter()
+                .any(|&(id, _)| id == cfg)
+        );
         assert!(eligible_configs(required).iter().any(|&(id, _)| id == cfg));
     }
     assert_eq!(shared_bytes(2), 39936);

@@ -3,12 +3,12 @@
 use super::*;
 
 mod room;
-pub use room::{
-    placement_room, room_with_reclaimable, settle_vram_reading, staging_past_reserve,
-    VRAM_SETTLE_STEP,
-};
 #[cfg(test)]
-pub use room::{vram_settle_reads, POST_KV_DEVICE_RESERVE};
+pub use room::{POST_KV_DEVICE_RESERVE, vram_settle_reads};
+pub use room::{
+    VRAM_SETTLE_STEP, placement_room, room_with_reclaimable, settle_vram_reading,
+    staging_past_reserve,
+};
 
 mod layer_major;
 #[cfg(test)]

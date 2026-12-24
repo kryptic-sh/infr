@@ -5,18 +5,18 @@ use super::{ActsKind, ExpertActs};
 use crate::dequant_row::dequant_dot_rows;
 use crate::f32_row;
 use crate::kernels::{
-    vec_dot_q32_batch8, vec_dot_q4k_batch, vec_dot_q4k_batch8, vec_dot_q5_0_32_batch,
-    vec_dot_q5k_batch, vec_dot_q6k_batch, vec_dot_q8_0_32_batch, vec_dot_q8_0_batch, Dots, HiBatch,
+    Dots, HiBatch, vec_dot_q4k_batch, vec_dot_q4k_batch8, vec_dot_q5_0_32_batch, vec_dot_q5k_batch,
+    vec_dot_q6k_batch, vec_dot_q8_0_32_batch, vec_dot_q8_0_batch, vec_dot_q32_batch8,
 };
 use crate::prefill::{Kernel, Shape, Tiling};
 #[cfg(target_arch = "x86_64")]
 use crate::quant::Q8;
 #[cfg(target_arch = "x86_64")]
 use crate::repack::{
-    pack_and_gemm_groups, packed_min_tokens, q4k_gemm_group_out, q4k_pack_and_gemm_group,
-    q6k_pack_and_gemm_group, GemmOut,
+    GemmOut, pack_and_gemm_groups, packed_min_tokens, q4k_gemm_group_out, q4k_pack_and_gemm_group,
+    q6k_pack_and_gemm_group,
 };
-use crate::repack::{packed_group_bytes, PackedTile, Q4kPack};
+use crate::repack::{PackedTile, Q4kPack, packed_group_bytes};
 use infr_core::tensor::DType;
 
 /// How [`expert_gemm_range`] runs a bank's 256-element (`Super`) or 32-element (`Blk32`) rows
@@ -514,11 +514,7 @@ pub fn expert_gemm_range<const CAPPED: bool>(
             if let Some(hb) = HiBatch::new(dt, in_f, q8s) {
                 hb.add_o_major(wbytes, bpr, o0, o1 - o0, out_t, count);
             }
-            if blocked {
-                held
-            } else {
-                ExpertRoute::Fixed
-            }
+            if blocked { held } else { ExpertRoute::Fixed }
         }
         ExpertActs::Blk32(q8s) => {
             let q5 = dt == DType::Q5_0;
@@ -561,11 +557,7 @@ pub fn expert_gemm_range<const CAPPED: bool>(
                 dot_col(o, &mut out_t[(o - o0) * count..(o - o0 + 1) * count]);
                 o += 1;
             }
-            if blocked {
-                held
-            } else {
-                ExpertRoute::Fixed
-            }
+            if blocked { held } else { ExpertRoute::Fixed }
         }
         ExpertActs::Raw { x: xin, min_corr } => {
             let dots = Dots::resolve::<CAPPED>();

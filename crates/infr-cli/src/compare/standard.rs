@@ -3,13 +3,13 @@
 //! as one JSON object. A device page's table adds a final `Run` column keyed to its `Runs` list
 //! (`docs/perf/README.md`), which is filled in when the output is pasted.
 
-use super::cells::{
-    fmt_ratio, fmt_ts, load_1min, model_dir_name, parse_turn, refusal, split_model_name,
-    standard_cells, Cell, Tool, ABBA,
-};
 use super::ModelBench;
+use super::cells::{
+    ABBA, Cell, Tool, fmt_ratio, fmt_ts, load_1min, model_dir_name, parse_turn, refusal,
+    split_model_name, standard_cells,
+};
 use infr_core::config::Config;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// The build `infr` was made from, set by `infr-cli/build.rs`.
@@ -364,7 +364,7 @@ impl ModelBench {
 /// The flags `--standard` takes beyond a model list.
 pub struct StandardOpts<'a> {
     pub depths: &'a [usize],
-    pub gen: usize,
+    pub gen_tokens: usize,
     pub turns: &'a [String],
     pub dev: &'a str,
     pub ngl: usize,
@@ -574,7 +574,7 @@ pub fn cmd_compare_standard(
         .collect::<anyhow::Result<Vec<_>>>()?;
     anyhow::ensure!(!opts.depths.is_empty(), "--ctx needs at least one depth");
     anyhow::ensure!(opts.reps > 0, "-r needs at least one repetition");
-    let cells = standard_cells(opts.depths, opts.gen, &turns);
+    let cells = standard_cells(opts.depths, opts.gen_tokens, &turns);
 
     emit(
         opts.json,

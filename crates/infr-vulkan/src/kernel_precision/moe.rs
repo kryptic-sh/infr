@@ -56,17 +56,17 @@
 //! [`a_planted_f16_expert_accumulate_exceeds_the_bound`]).
 
 use super::direct::{
-    down, down_f32, down_u32, measure_direct_orders, record, run_direct_family, up_f32, up_u32,
-    zeros, DirectCase, Judged,
+    DirectCase, Judged, down, down_f32, down_u32, measure_direct_orders, record, run_direct_family,
+    up_f32, up_u32, zeros,
 };
-use super::elementwise::{ulp32, uniform, Bounded};
-use super::{store_ulp, Lcg};
+use super::elementwise::{Bounded, ulp32, uniform};
+use super::{Lcg, store_ulp};
+use crate::VulkanBackend;
 use crate::precision::{Q8_OUTLIER, Q8_PLAIN};
 use crate::precision_table::Store;
-use crate::VulkanBackend;
 use half::f16;
 use infr_core::backend::{Buffer, BufferUsage};
-use infr_core::emulate::{self, Quantized, BLOCK};
+use infr_core::emulate::{self, BLOCK, Quantized};
 use infr_testkit::bound::{self, Score};
 
 /// The case ids of these families, as the table's rows name them.
@@ -77,18 +77,18 @@ mod bounded;
 mod quantizers;
 mod router;
 
-use accumulate::{acc_case, acc_run, Acc, ACCS, ACC_NE, ACC_ROWS, ACC_USED};
+use accumulate::{ACC_NE, ACC_ROWS, ACC_USED, ACCS, Acc, acc_case, acc_run};
 pub(super) use bounded::{
-    bounded_score, conforming_floors, differ, forms_note, ln, order_figures, sigmoid, sqrt, Floors,
-    FUSED, WRITTEN,
+    FUSED, Floors, WRITTEN, bounded_score, conforming_floors, differ, forms_note, ln,
+    order_figures, sigmoid, sqrt,
 };
 pub(super) use quantizers::{
-    block_scale, outlier_rows, quant_bufs, stored, Stored, ORDINARY_MAX, OUTLIER, OUTLIER_SWEEP,
+    ORDINARY_MAX, OUTLIER, OUTLIER_SWEEP, Stored, block_scale, outlier_rows, quant_bufs, stored,
 };
-use quantizers::{judge_quant, quant_case, QUANT_K, QUANT_TOKENS, TIED_MAX};
+use quantizers::{QUANT_K, QUANT_TOKENS, TIED_MAX, judge_quant, quant_case};
 use router::{
-    boundary_ties, check_selection, judge_router, router_case, router_inputs, run_topk, selection,
-    weights, Router, ROUTERS, SIGMOID,
+    ROUTERS, Router, SIGMOID, boundary_ties, check_selection, judge_router, router_case,
+    router_inputs, run_topk, selection, weights,
 };
 
 // ─── the families ─────────────────────────────────────────────────────────────────────────────

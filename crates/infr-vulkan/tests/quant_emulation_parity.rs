@@ -44,9 +44,9 @@
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --test quant_emulation_parity -- --ignored`
 use half::f16;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
-use infr_core::emulate::{self, Quantized, BLOCK, LO_DIV};
+use infr_core::emulate::{self, BLOCK, LO_DIV, Quantized};
 use infr_core::precision::{Int8Block, Int8Quant, Int8Variant, QRound, ScaleType};
-use infr_testkit::bound::{gamma, F32_UNIT as U};
+use infr_testkit::bound::{F32_UNIT as U, gamma};
 use infr_vulkan::VulkanBackend;
 
 const PLAIN: Int8Quant = Int8Quant {
@@ -67,11 +67,7 @@ impl Lcg {
         let bits = self.0.next_u64();
         let u = (bits >> 40) as f32 / (1u64 << 24) as f32; // [0, 1)
         let mag = 10f32.powf(u * 6.0 - 3.0);
-        if bits & 1 == 0 {
-            mag
-        } else {
-            -mag
-        }
+        if bits & 1 == 0 { mag } else { -mag }
     }
 }
 
@@ -106,11 +102,7 @@ fn tie_block() -> Vec<f32> {
     let mut b = vec![127.0];
     b.extend((0..BLOCK - 1).map(|i| {
         let m = (i / 2) as f32;
-        if i % 2 == 0 {
-            m + 0.5
-        } else {
-            -(m + 0.5)
-        }
+        if i % 2 == 0 { m + 0.5 } else { -(m + 0.5) }
     }));
     b
 }

@@ -17,11 +17,11 @@
 //!
 //! Run: `cargo test -p infr-vulkan --lib run_decode -- --ignored --nocapture`
 
+use crate::VulkanBackend;
 use crate::linear::pad_to_u32_align;
 use crate::recorder::capture_test_grids;
-use crate::VulkanBackend;
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 
 /// Blocks per bank: byte `j` of block `i` is `(i + 7j) mod 256`, so each position takes every
 /// value.

@@ -11,9 +11,9 @@
 //! packed bytes stay mapped beside it); the native mode removes that cost. Metal refuses an EXL3
 //! model.
 
-use crate::seam::wshape::expected_weight_shape;
 use crate::Config;
-use anyhow::{anyhow, bail, Result as AResult};
+use crate::seam::wshape::expected_weight_shape;
+use anyhow::{Result as AResult, anyhow, bail};
 use infr_core::{DType, Exl3Weights, Graph, Op, TensorId};
 use infr_gguf::exl3::HADAMARD_BLOCK;
 use infr_gguf::{Exl3Weight, Gguf};

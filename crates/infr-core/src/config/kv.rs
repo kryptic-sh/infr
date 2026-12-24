@@ -1,8 +1,8 @@
 //! The KV cache settings.
 
-use super::partial::cfg_struct;
 #[cfg(doc)]
 use super::Config;
+use super::partial::cfg_struct;
 use crate::DType;
 
 cfg_struct! {

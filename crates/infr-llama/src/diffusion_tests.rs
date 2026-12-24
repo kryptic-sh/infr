@@ -1,4 +1,4 @@
-use super::{accept_by_entropy_bound, budget_take, entropy_order, trim_canvas, Rng};
+use super::{Rng, accept_by_entropy_bound, budget_take, entropy_order, trim_canvas};
 
 /// Adjacent seeds must give different streams (`seed | 1` mapped `2k` and `2k + 1` onto one
 /// state), and seed 0 must not seed the xorshift fixed point.
@@ -395,8 +395,8 @@ fn a_denoise_answer_of_the_wrong_size_is_refused() {
 #[test]
 fn diffusion_generate_honors_cancellation_between_blocks_and_mid_block_steps() {
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     };
 
     let model = dummy_seam_model("dg-cancel");

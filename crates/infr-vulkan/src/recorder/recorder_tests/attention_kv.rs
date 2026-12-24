@@ -51,16 +51,16 @@ fn attention_recorder_matches_host() {
 fn run_attn_kv(q_len: usize, kv_len: usize, nh: usize, nkv: usize, hd: usize) {
     let be = VulkanBackend::new().unwrap();
     let pos_offset = kv_len - q_len; // new tokens are the last q_len of the cache
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
     // q/k/v are f16 on the GPU; round the reference inputs to f16 too so the test isolates the
     // attention math (not f16 rounding).
-    let q = r16(&gen(q_len * nh * hd, 1));
-    let k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let q = r16(&synth(q_len * nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     let bq = upf16(&be, &q);
     let bk = upf16(&be, &k);
     let bv = upf16(&be, &v);
@@ -114,7 +114,7 @@ fn attn_kv_decode_matches_cpu() {
 fn attn_kv_prefill_matches_cpu() {
     run_attn_kv(17, 17, 9, 3, 64);
     run_attn_kv(40, 1500, 9, 3, 64); // multi-tile prefill (kv_len > TILE)
-                                     // gemma4: SWA layers (hd=256, GQA 16:8) and full layers (hd=512, GQA 16:1).
+    // gemma4: SWA layers (hd=256, GQA 16:8) and full layers (hd=512, GQA 16:1).
     run_attn_kv(17, 17, 16, 8, 256);
     run_attn_kv(17, 17, 16, 1, 512);
     run_attn_kv(1, 200, 16, 1, 512); // gemma4 full-layer decode

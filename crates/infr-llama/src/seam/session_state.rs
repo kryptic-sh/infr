@@ -2,12 +2,12 @@
 //! token ids, over shared weights.
 use super::common_prefix_len;
 use super::recurrent_ckpt::{
-    delta_snapshot_len, invalidate_delta, restore_delta, snapshot_delta, MtpDeltaCkpt,
+    MtpDeltaCkpt, delta_snapshot_len, invalidate_delta, restore_delta, snapshot_delta,
 };
 use super::sc::{DenoiseCache, SelfCondWeights};
 use super::weights::{BoundWeights, SeamWeights};
 use crate::Config;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::tensor::DType;
 

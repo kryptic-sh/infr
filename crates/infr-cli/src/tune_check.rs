@@ -2,7 +2,7 @@
 //! device, from the shipped binary (`docs/testing/gpu-tolerance.md`, "The command").
 
 use super::{ensure_vulkan_backend, resolve, tune_backend};
-use anyhow::{anyhow, Context};
+use anyhow::{Context, anyhow};
 use infr_core::config::Config;
 use infr_core::precision::{PhaseMath, PrecisionReport};
 use infr_llama::tolerance::gate::{self, Event, FileIdentity, Overridden};
@@ -336,10 +336,10 @@ fn target(
     model: &str,
     fetch: impl FnOnce(&str) -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<(PathBuf, Vec<(&'static str, PathClass)>)> {
-    if let Some(name) = name_without_fetching(model) {
-        if gate::runs_for(&name).is_none() {
-            return Err(no_row_error(&name));
-        }
+    if let Some(name) = name_without_fetching(model)
+        && gate::runs_for(&name).is_none()
+    {
+        return Err(no_row_error(&name));
     }
     let gguf = fetch(model)?;
     let table = table_name(&gguf)?;

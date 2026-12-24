@@ -6,14 +6,14 @@
 //! Only the files the loader reads are fetched. A repo's other files — pickle weights, a second
 //! copy of the weights in another layout, README and images — are left on the hub.
 
-use crate::fetch::{fetch_all, fetch_and_link, fetch_companions, Target};
+use crate::fetch::{Target, fetch_all, fetch_and_link, fetch_companions};
 use crate::http::ConnBudget;
 use crate::snapshot::write_text_atomic;
 use indicatif::MultiProgress;
 use infr_core::error::{Error, Result};
 use infr_gguf::hf_layout::{
-    read_index_files, CONFIG, INDEX, MAX_INDEX_BYTES, MAX_JSON_BYTES, NAMED_TEMPLATES_DIR,
-    SIDE_FILES, SINGLE, TOKENIZER,
+    CONFIG, INDEX, MAX_INDEX_BYTES, MAX_JSON_BYTES, NAMED_TEMPLATES_DIR, SIDE_FILES, SINGLE,
+    TOKENIZER, read_index_files,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -420,8 +420,10 @@ mod tests {
         assert!(
             parse(r#"{"weight_map": {"w": 3}}"#).contains(r#"weight_map["w"] is not a file name"#)
         );
-        assert!(parse(r#"{"weight_map": {"w": "../x.safetensors"}}"#)
-            .contains("is not a .safetensors file name"));
+        assert!(
+            parse(r#"{"weight_map": {"w": "../x.safetensors"}}"#)
+                .contains("is not a .safetensors file name")
+        );
         assert!(parse("{").contains(INDEX));
         for value in ["true", "null", "1.5", "[1]", r#"{"x": 1}"#] {
             let e = parse(&format!(r#"{{"weight_map": {{"w": {value}}}}}"#));

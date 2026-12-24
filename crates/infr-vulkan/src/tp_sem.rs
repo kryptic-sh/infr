@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::{as_own_vk_buf, be, check_extent, VulkanBackend, VulkanShared};
+use crate::{VulkanBackend, VulkanShared, as_own_vk_buf, be, check_extent};
 use infr_core::backend::Buffer;
 use infr_core::error::Result;
 

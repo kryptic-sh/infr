@@ -444,11 +444,7 @@ fn gguf_match(fname: &str, sel: &str) -> Match {
         }
         loose = true; // a delimited hit elsewhere: split shards, `…-Q4_K_M-00001-of-00003.gguf`
     }
-    if loose {
-        Match::Loose
-    } else {
-        Match::No
-    }
+    if loose { Match::Loose } else { Match::No }
 }
 
 // ---------------------------------------------------------------------------

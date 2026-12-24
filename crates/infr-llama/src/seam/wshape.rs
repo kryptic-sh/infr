@@ -7,7 +7,7 @@
 //! expert banks, `Op::Mla`'s head-major K/V banks — in GGUF order (`ne0`, the contiguous axis,
 //! first). A tensor no rule here covers is NOT checked (see [`expected_weight_shape`]).
 use crate::Config;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 
 /// The shape `name` must have for `c`'s decode graph (or MTP head), or `None` when no rule covers
 /// it.

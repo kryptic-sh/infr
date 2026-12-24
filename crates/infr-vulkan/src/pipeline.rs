@@ -46,15 +46,15 @@
 //! crosses via a value-preserving copy.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
 use infr_core::error::Result;
 use infr_core::graph::Graph;
 use infr_core::tensor::{DType, TensorId};
 
-use crate::{be, P2pHandleType, VulkanBackend};
+use crate::{P2pHandleType, VulkanBackend, be};
 
 /// A buffer owned by a [`PipelineBackend`]: either resident on ONE device (weights, KV, logits) or
 /// REPLICATED across every device (the residual, positions, rope table, ones-vectors). The inner
@@ -339,20 +339,20 @@ impl PipelineBackend {
             let (reads, writes) = op.io();
             let mut pinned: Option<usize> = None;
             for t in reads.iter().chain(writes.iter()) {
-                if let Some(buf) = bindings.get(*t) {
-                    if let Some(d) = as_pipe(buf)?.single_device() {
-                        match pinned {
-                            None => pinned = Some(d),
-                            Some(p) if p != d => {
-                                return Err(be(format!(
-                                    "pipeline: op {} ({}) reads operands on two devices ({p} and \
+                if let Some(buf) = bindings.get(*t)
+                    && let Some(d) = as_pipe(buf)?.single_device()
+                {
+                    match pinned {
+                        None => pinned = Some(d),
+                        Some(p) if p != d => {
+                            return Err(be(format!(
+                                "pipeline: op {} ({}) reads operands on two devices ({p} and \
                                      {d}) — a weight/KV tensor is misplaced for a layer split",
-                                    i,
-                                    op.kind()
-                                )));
-                            }
-                            _ => {}
+                                i,
+                                op.kind()
+                            )));
                         }
+                        _ => {}
                     }
                 }
             }
@@ -457,7 +457,7 @@ impl PipelineBackend {
                         return Ok(Handoff::P2p {
                             export: Box::new(export),
                             imported,
-                        })
+                        });
                     }
                     Err(e) => tracing::warn!(
                         "pipeline: P2P import Vulkan{producer}→Vulkan{consumer} rejected \

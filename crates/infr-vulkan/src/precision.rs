@@ -37,16 +37,16 @@
 
 use crate::caps::DeviceArch;
 use crate::recorder::FLASH_KV_TILE;
-use crate::tuning::{arch_name, driver_name, DeviceFacts};
+use crate::tuning::{DeviceFacts, arch_name, driver_name};
 use ash::vk;
+use infr_core::DType;
 use infr_core::emulate::order::{BlockSum, Form, HalfFused, Int8Order, ReduceOrder, Term};
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
-    graph_id, Acc, Act, DispatchSite, DispatchTag, GraphForwards, Inconsistent, Int8Block,
-    Int8Quant, Int8Variant, KvRead, MinSum, OpRole, Part, Phase, Precision, PrecisionReport,
-    QRound, Round, Rounds, ScaleType, UnplacedSite, Untagged, Weight,
+    Acc, Act, DispatchSite, DispatchTag, GraphForwards, Inconsistent, Int8Block, Int8Quant,
+    Int8Variant, KvRead, MinSum, OpRole, Part, Phase, Precision, PrecisionReport, QRound, Round,
+    Rounds, ScaleType, UnplacedSite, Untagged, Weight, graph_id,
 };
-use infr_core::DType;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -460,10 +460,10 @@ fn file(
                 flag(Some(r), None);
             }
         }
-        if let Some(needs) = p.needs() {
-            if !inputs.iter().any(|&r| needs(r)) {
-                flag(None, None);
-            }
+        if let Some(needs) = p.needs()
+            && !inputs.iter().any(|&r| needs(r))
+        {
+            flag(None, None);
         }
         // `Weight::F32` says the weight is stored F32, which exempts the dispatch from
         // `PhaseMath::mixed`: hold it to the weight the graph declares for this part.
@@ -471,10 +471,9 @@ fn file(
             weight: Weight::F32,
             ..
         } = p
+            && let Some(dt) = op.weights.of(op.part).filter(|&dt| dt != DType::F32)
         {
-            if let Some(dt) = op.weights.of(op.part).filter(|&dt| dt != DType::F32) {
-                flag(None, Some(dt));
-            }
+            flag(None, Some(dt));
         }
     }
     let rounds = match mark {

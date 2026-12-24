@@ -239,7 +239,7 @@ fn unpadded(field: &str) -> &str {
 /// The C library takes the zone from the `TZ` environment variable, reading the process
 /// environment directly and not under `std`'s environment lock. A `std::env::set_var` or
 /// `remove_var` on another thread during that read is a data race, and this function cannot
-/// prevent it: edition 2021 still lets safe code call `set_var`, and `std`'s lock is private. It
+/// prevent it: even though edition 2024 makes `set_var` `unsafe`, `std`'s lock is private. It
 /// is the condition `set_var` itself documents — no other thread may be reading the environment
 /// — seen from the reader's side.
 ///

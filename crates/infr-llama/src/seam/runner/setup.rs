@@ -3,10 +3,10 @@
 //! sampling path.
 use super::{check_decode_feed, validate_token_ids};
 use crate::{Config, EngineConfig};
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
+use infr_core::WeightSource;
 use infr_core::backend::Capabilities;
 use infr_core::graph::Activation;
-use infr_core::WeightSource;
 use infr_gguf::Gguf;
 
 /// The sizes the call reads off the model.
@@ -147,7 +147,7 @@ pub(super) fn reply_room(
     if max_new >= max_ctx.saturating_sub(prompt.len()) {
         return Err(crate::ContextOverflow {
             prompt: prompt.len(),
-            gen: max_new,
+            r#gen: max_new,
             max_ctx,
         }
         .into());

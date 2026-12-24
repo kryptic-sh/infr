@@ -2,7 +2,7 @@
 //! filename stays inside the cache, and atomic replacement of a file.
 
 use infr_core::error::{Error, Result};
-use infr_plat::link::{link_blob, LinkKind};
+use infr_plat::link::{LinkKind, link_blob};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{
     fs,

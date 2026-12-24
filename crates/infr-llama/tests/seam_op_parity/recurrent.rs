@@ -31,9 +31,9 @@ fn state_persists_across_executes() {
         });
         (g, x, w, state, dst)
     };
-    let wi = gen(cc * kernel, 7);
-    let x1 = gen(cc, 10);
-    let x2 = gen(cc, 11);
+    let wi = synth(cc * kernel, 7);
+    let x1 = synth(cc, 10);
+    let x2 = synth(cc, 11);
     // Second-token output when the SAME state buffer is reused across two executes.
     let second = |be: &dyn Backend| -> Vec<f32> {
         let (g, x, w, state, dst) = build();
@@ -92,8 +92,8 @@ fn conv1d_silu_parity() {
         channels: cc as u32,
         kernel: kernel as u32,
     });
-    let xi = gen(rows * cc, 6);
-    let wi = gen(cc * kernel, 7);
+    let xi = synth(rows * cc, 6);
+    let wi = synth(cc * kernel, 7);
     let st = vec![0f32; (kernel - 1) * cc];
     let c = run(
         &cpu,
@@ -142,9 +142,9 @@ fn shortconv_parity() {
             channels: cc as u32,
             kernel: kernel as u32,
         });
-        let xi = gen(rows * 3 * cc, 21);
-        let wi = gen(cc * kernel, 22);
-        let st = gen((kernel - 1) * cc, 23);
+        let xi = synth(rows * 3 * cc, 21);
+        let wi = synth(cc * kernel, 22);
+        let st = synth((kernel - 1) * cc, 23);
         let go = |be: &dyn Backend| {
             run_and_read(
                 be,
@@ -186,8 +186,8 @@ fn head_gate_parity() {
         n_head: nh as u32,
         head_dim: hd as u32,
     });
-    let xi = gen(rows * nh * hd, 31);
-    let gi = gen(rows * nh, 32);
+    let xi = synth(rows * nh * hd, 31);
+    let gi = synth(rows * nh, 32);
     let go = |be: &dyn Backend| run(be, &g, &[(x, &xi), (gate, &gi)], &[], dst, rows * nh * hd);
     let (c, v) = (go(&cpu), go(&vk));
     println!("HeadGate max_err={:e}", maxerr(&c, &v));
@@ -277,15 +277,15 @@ fn deltanet_chunked_parity() {
         src_stride: 0,
     });
     let (qi, ki, vi) = (
-        gen(rows * nk * kd, 1),
-        gen(rows * nk * kd, 2),
-        gen(rows * nv * vd, 3),
+        synth(rows * nk * kd, 1),
+        synth(rows * nk * kd, 2),
+        synth(rows * nv * vd, 3),
     );
-    let (bi, ai) = (gen(rows * nv, 4), gen(rows * nv, 5));
-    // a_coef must be negative (log-decay scale); gen() is symmetric, so force sign.
-    let aci: Vec<f32> = gen(nv, 8).iter().map(|x| -x.abs() - 0.1).collect();
-    let dti = gen(nv, 9);
-    let st = gen(nv * kd * vd, 10);
+    let (bi, ai) = (synth(rows * nv, 4), synth(rows * nv, 5));
+    // a_coef must be negative (log-decay scale); synth() is symmetric, so force sign.
+    let aci: Vec<f32> = synth(nv, 8).iter().map(|x| -x.abs() - 0.1).collect();
+    let dti = synth(nv, 9);
+    let st = synth(nv * kd * vd, 10);
     let ins = [
         (q, &qi[..]),
         (k, &ki[..]),
@@ -342,12 +342,12 @@ fn deltanet_parity() {
         src_stride: 0,
     });
     let (qi, ki, vi) = (
-        gen(rows * nk * kd, 1),
-        gen(rows * nk * kd, 2),
-        gen(rows * nv * vd, 3),
+        synth(rows * nk * kd, 1),
+        synth(rows * nk * kd, 2),
+        synth(rows * nv * vd, 3),
     );
-    let (bi, ai) = (gen(rows * nv, 4), gen(rows * nv, 5));
-    let (aci, dti) = (gen(nv, 8), gen(nv, 9));
+    let (bi, ai) = (synth(rows * nv, 4), synth(rows * nv, 5));
+    let (aci, dti) = (synth(nv, 8), synth(nv, 9));
     let st = vec![0f32; nv * kd * vd];
     let ins = [
         (q, &qi[..]),

@@ -172,11 +172,11 @@ impl SeamModel {
             // reused and the timed call prefills only the suffix; every workload's prompts are
             // prefixes of its longer ones.
             let mut run = |prompt_len: usize,
-                           gen: usize,
+                           gen_tokens: usize,
                            state: &mut Option<crate::seam::SeamKv>|
              -> Result<(Vec<u32>, crate::GenStats, Vec<f32>)> {
                 let prompt = workload.prompt(prompt_len.max(1), vocab)?;
-                let req = workload.decode_req(prompt.len(), gen, vocab);
+                let req = workload.decode_req(prompt.len(), gen_tokens, vocab);
                 let (generated, stats) = crate::seam::generate_dense_cpu_session(
                     res,
                     &self.gguf,
@@ -185,7 +185,7 @@ impl SeamModel {
                     self.embd(),
                     self.per_layer_embd.as_ref(),
                     &prompt,
-                    gen,
+                    gen_tokens,
                     None, // constraint
                     // A sole sequence: env sampling, no abort latch, no gate; only the decode feed.
                     req.as_ref(),
@@ -193,7 +193,7 @@ impl SeamModel {
                     state,
                     want,
                 )?;
-                let logits = if gen > 0 {
+                let logits = if gen_tokens > 0 {
                     let mut buf = vec![0.0f32; vocab];
                     if let Some(st) = state.as_ref() {
                         st.logits.read(&res.be, &mut buf)?;

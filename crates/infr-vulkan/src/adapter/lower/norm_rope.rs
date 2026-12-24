@@ -307,14 +307,14 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                 // The interleaved `_dyn` build writes row `pos` with no ring modulo (the
                 // plain build takes `kcap`), so a replayed fused K write into a ring cache
                 // would land past the ring once pos outran its rows.
-                if let Some(&(cache, _)) = fused_kv_write.get(&op_idx) {
-                    if may_be_ring_cache(graph, cache) {
-                        return Err(be(
-                            "vulkan adapter: record-once Op::QkNormRope with x_stride \
+                if let Some(&(cache, _)) = fused_kv_write.get(&op_idx)
+                    && may_be_ring_cache(graph, cache)
+                {
+                    return Err(be(
+                        "vulkan adapter: record-once Op::QkNormRope with x_stride \
                              cannot write a sliding-window ring KV cache — the \
                              interleaved dyn kernel has no ring row mapping",
-                        ));
-                    }
+                    ));
                 }
                 match y_addr {
                     Some(a) => rec.qk_norm_rope_interleaved_dyn_at(
@@ -514,12 +514,12 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             }
             // `rope_f16_dyn` writes row `pos` with no ring modulo, so a replayed fused K
             // write into a ring cache would land past the ring once pos outran its rows.
-            if let Some(&(cache, _)) = fused_kv_write.get(&op_idx) {
-                if may_be_ring_cache(graph, cache) {
-                    return Err(be("vulkan adapter: record-once Op::Rope cannot write a \
+            if let Some(&(cache, _)) = fused_kv_write.get(&op_idx)
+                && may_be_ring_cache(graph, cache)
+            {
+                return Err(be("vulkan adapter: record-once Op::Rope cannot write a \
                          sliding-window ring KV cache — rope_f16_dyn has no ring row \
                          mapping"));
-                }
             }
             match y_addr {
                 Some(a) => rec.rope_f16_dyn_at(

@@ -122,11 +122,13 @@ fn no_row_matches_the_unknown_fixture() {
     }
     let resolved = resolve_fixture("unknown", &Config::default());
     assert!(resolved.report.rows.is_empty());
-    assert!(resolved
-        .report
-        .params
-        .iter()
-        .all(|p| p.source == "default" || p.source == "fixed"));
+    assert!(
+        resolved
+            .report
+            .params
+            .iter()
+            .all(|p| p.source == "default" || p.source == "fixed")
+    );
 }
 
 /// Two built-in rows at the same level and specificity that both match a fixture must not set

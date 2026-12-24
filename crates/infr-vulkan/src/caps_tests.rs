@@ -1125,18 +1125,22 @@ fn layout_check_refuses_an_unknown_layout() {
     // A value outside the product: a wrong multiply, not a layout.
     let mut wrong = simulate_probe(rdna3_layout);
     wrong[FRAG_PROBE_HEADER + 9] = 999;
-    assert!(check_i8_coopmat_layout(&wrong)
-        .unwrap_err()
-        .contains("no element"));
+    assert!(
+        check_i8_coopmat_layout(&wrong)
+            .unwrap_err()
+            .contains("no element")
+    );
     // The all-zero buffer a never-dispatched probe leaves behind, and a valid header over
     // components nobody wrote.
     assert!(check_i8_coopmat_layout(&vec![0i32; FRAG_PROBE_WORDS]).is_err());
     let mut unwritten = vec![0i32; FRAG_PROBE_WORDS];
     unwritten[0] = FRAG_ELEMS_PER_LANE;
     unwritten[1] = FRAG_SUBGROUP;
-    assert!(check_i8_coopmat_layout(&unwritten)
-        .unwrap_err()
-        .contains("never written"));
+    assert!(
+        check_i8_coopmat_layout(&unwritten)
+            .unwrap_err()
+            .contains("never written")
+    );
 }
 
 #[test]
@@ -1148,14 +1152,18 @@ fn layout_check_refuses_a_header_mismatch() {
     ] {
         let mut short = simulate_probe(layout);
         short[0] = 4;
-        assert!(check_i8_coopmat_layout(&short)
-            .unwrap_err()
-            .contains("elements"));
+        assert!(
+            check_i8_coopmat_layout(&short)
+                .unwrap_err()
+                .contains("elements")
+        );
         let mut wide = simulate_probe(layout);
         wide[1] = 64;
-        assert!(check_i8_coopmat_layout(&wide)
-            .unwrap_err()
-            .contains("subgroup size"));
+        assert!(
+            check_i8_coopmat_layout(&wide)
+                .unwrap_err()
+                .contains("subgroup size")
+        );
     }
     // A truncated readback is a failure, not a panic.
     assert!(check_i8_coopmat_layout(&[]).is_err());

@@ -285,17 +285,17 @@ pub fn evaluate_run(
             ShadowVerdict::NotEmulated(reason) => {
                 let mut matched_any = false;
                 for (idx, d) in applicable.iter().enumerate() {
-                    if let DefectMatch::NotEmulated { reason_contains } = d.matcher {
-                        if reason.contains(reason_contains) {
-                            hit_counts[idx] += 1;
-                            matched_any = true;
-                            report.matched_known.push(MatchedDefect {
-                                id: d.id,
-                                backlog: d.backlog,
-                                prompt: *pi,
-                                detail: format!("not emulated: {reason}"),
-                            });
-                        }
+                    if let DefectMatch::NotEmulated { reason_contains } = d.matcher
+                        && reason.contains(reason_contains)
+                    {
+                        hit_counts[idx] += 1;
+                        matched_any = true;
+                        report.matched_known.push(MatchedDefect {
+                            id: d.id,
+                            backlog: d.backlog,
+                            prompt: *pi,
+                            detail: format!("not emulated: {reason}"),
+                        });
                     }
                 }
                 if !matched_any {
@@ -330,21 +330,19 @@ pub fn evaluate_run(
                                     metric: want_metric,
                                     max_measured,
                                 } = d.matcher
+                                    && want_phase == *phase
+                                    && want_metric == *metric
+                                    && measured.is_finite()
+                                    && *measured <= max_measured
                                 {
-                                    if want_phase == *phase
-                                        && want_metric == *metric
-                                        && measured.is_finite()
-                                        && *measured <= max_measured
-                                    {
-                                        hit_counts[idx] += 1;
-                                        matched_any = true;
-                                        report.matched_known.push(MatchedDefect {
-                                            id: d.id,
-                                            backlog: d.backlog,
-                                            prompt: *pi,
-                                            detail: message.clone(),
-                                        });
-                                    }
+                                    hit_counts[idx] += 1;
+                                    matched_any = true;
+                                    report.matched_known.push(MatchedDefect {
+                                        id: d.id,
+                                        backlog: d.backlog,
+                                        prompt: *pi,
+                                        detail: message.clone(),
+                                    });
                                 }
                             }
                         }
@@ -360,20 +358,18 @@ pub fn evaluate_run(
                                     phase: want_phase,
                                     linear_math: want_math,
                                 } = d.matcher
+                                    && want_phase == *phase
+                                    && actual.len() == want_math.len()
+                                    && actual.iter().zip(want_math).all(|(a, b)| a == b)
                                 {
-                                    if want_phase == *phase
-                                        && actual.len() == want_math.len()
-                                        && actual.iter().zip(want_math).all(|(a, b)| a == b)
-                                    {
-                                        hit_counts[idx] += 1;
-                                        matched_any = true;
-                                        report.matched_known.push(MatchedDefect {
-                                            id: d.id,
-                                            backlog: d.backlog,
-                                            prompt: *pi,
-                                            detail: message.clone(),
-                                        });
-                                    }
+                                    hit_counts[idx] += 1;
+                                    matched_any = true;
+                                    report.matched_known.push(MatchedDefect {
+                                        id: d.id,
+                                        backlog: d.backlog,
+                                        prompt: *pi,
+                                        detail: message.clone(),
+                                    });
                                 }
                             }
                         }

@@ -40,7 +40,7 @@
 use crate::sampling::{RequestCtx, StepGate};
 use crate::seam::SeamKv;
 use crate::{Config, GenStats, SeamModel};
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// Why a poisoned slot pool stops the request: only a bug in the pool's own bookkeeping (a slot
@@ -73,11 +73,7 @@ fn pick_continuation(
 /// so another tenant's slot offers nothing to continue or to seed from. Twin of the pick in
 /// `seam::model::SlotPool`, which applies the same rule.
 pub(crate) fn visible_score(slot_tenant: Option<u32>, tenant: Option<u32>, score: usize) -> usize {
-    if slot_tenant == tenant {
-        score
-    } else {
-        0
-    }
+    if slot_tenant == tenant { score } else { 0 }
 }
 
 /// One KV slot: its cache (moved OUT while a request holds it, so the generation gets the
@@ -639,7 +635,7 @@ fn fork_spill_warning(
 
 #[cfg(test)]
 mod tests {
-    use super::{fork_spill_warning, pick_continuation, seed_unlocked, Pool, Slot};
+    use super::{Pool, Slot, fork_spill_warning, pick_continuation, seed_unlocked};
     use infr_core::budget::SpillCounts;
 
     /// A fork that placed buffers in host RAM is named, with the amount, the PCIe cost and the

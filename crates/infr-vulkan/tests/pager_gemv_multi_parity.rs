@@ -15,10 +15,10 @@
 //! Rust wrapper (`Recorder::linear_native_id_(multi_)paged`) — Y is now always the last binding.
 //!
 //! Run: `cargo test -p infr-vulkan --test pager_gemv_multi_parity -- --ignored --nocapture`
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
-use infr_vulkan::pager::GpuPager;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::pager::GpuPager;
 
 fn q8_0(x: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(x.len() / 32 * 34);

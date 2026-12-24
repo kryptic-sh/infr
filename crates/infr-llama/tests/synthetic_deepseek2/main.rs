@@ -52,7 +52,7 @@
 mod dsv4_fixture;
 use dsv4_fixture::llama_fixture::{max_abs_diff, token_text};
 
-use dsv4_fixture::{dsv4_dims, dsv4_indexer, dsv4_model, Dsv4Dims, IndexerDims};
+use dsv4_fixture::{Dsv4Dims, IndexerDims, dsv4_dims, dsv4_indexer, dsv4_model};
 use infr_core::WeightSource;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
@@ -716,11 +716,7 @@ fn argmax(v: &[f32]) -> usize {
     v.iter()
         .enumerate()
         .fold((0usize, f32::NEG_INFINITY), |(bi, bv), (i, &x)| {
-            if x > bv {
-                (i, x)
-            } else {
-                (bi, bv)
-            }
+            if x > bv { (i, x) } else { (bi, bv) }
         })
         .0
 }

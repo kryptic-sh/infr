@@ -24,8 +24,8 @@ use infr_core::precision::Phase;
 use infr_core::{Backend, TensorId};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Which ops to tap: `(graph, op index)`.
 type Keep = Arc<dyn Fn(&Graph, usize) -> bool + Send + Sync>;

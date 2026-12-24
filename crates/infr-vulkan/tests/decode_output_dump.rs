@@ -40,11 +40,11 @@
 //!
 //! To compare two drivers, run one build on both and diff the same way; drivers may differ in the
 //! last bits.
-use infr_core::backend::{Backend, Buffer, BufferUsage, COOPMAT_TILE_16};
 use infr_core::DType;
+use infr_core::backend::{Backend, Buffer, BufferUsage, COOPMAT_TILE_16};
+use infr_vulkan::VulkanBackend;
 use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::pager::GpuPager;
-use infr_vulkan::VulkanBackend;
 
 /// The formats dumped, each with the seed of its weight bank.
 const FORMATS: [(DType, u64); 7] = [

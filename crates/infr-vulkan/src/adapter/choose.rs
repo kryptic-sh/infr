@@ -460,7 +460,7 @@ pub(super) fn i8cm_kq_choice(
     l_fill_per_cu: usize,
 ) -> Option<crate::kernels::I8cmTile> {
     use crate::kernels::I8cmTile;
-    use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
+    use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5K, Q6K, Q8_0};
     let align = match dt {
         Q4K | Q5K | Q6K | Q3K | Q2K | Iq4Xs => 256,
         Pq2_0 => 128,
@@ -606,7 +606,7 @@ pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// `native_mmv_mrow` kernel.
 pub fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
     };
     matches!(
         dt,

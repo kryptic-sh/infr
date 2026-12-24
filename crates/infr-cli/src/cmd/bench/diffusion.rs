@@ -76,7 +76,7 @@ pub fn dg_bench_run(
     metal: bool,
     ecfg: &Arc<Config>,
 ) -> anyhow::Result<DgBenchResult> {
-    use infr_llama::diffusion::{diffusion_generate, EbConfig};
+    use infr_llama::diffusion::{EbConfig, diffusion_generate};
     // Stamped before the model loads and checked before any figure is returned, so both callers
     // report only what was measured against an unchanged file.
     let watch = infr_llama::WeightWatch::open_model(gguf)?;
@@ -285,7 +285,12 @@ pub(super) fn cmd_bench_diffusion_gemma(
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
         println!(
             "pp{}: {:.1} t/s | gen{}: {:.1} t/s (end-to-end) | {:.1} steps | in-step parallel {:.1} t/s{tag}  ({reps} reps){}",
-            r.last_np, r.pp_ts, r.last_ng, r.gen_ts, r.steps, r.parallel_ts,
+            r.last_np,
+            r.pp_ts,
+            r.last_ng,
+            r.gen_ts,
+            r.steps,
+            r.parallel_ts,
             workload_note(SENTENCE_WORKLOAD),
         );
     } else {

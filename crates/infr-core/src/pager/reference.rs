@@ -635,17 +635,17 @@ impl Pager {
             return;
         };
         let i = g.index(id);
-        if i < g.stamp.len() {
-            if let Some((stamp, ep)) = g.clear_stamp(i) {
-                let first = id - id % g.len;
-                for k in 0..g.len {
-                    let b = first + k;
-                    if let Some(r) = recency.get_mut(&b) {
-                        *r = (*r).max(stamp + i64::from(k));
-                    }
-                    if let Some(e) = epoch.get_mut(&b) {
-                        *e = (*e).max(ep);
-                    }
+        if i < g.stamp.len()
+            && let Some((stamp, ep)) = g.clear_stamp(i)
+        {
+            let first = id - id % g.len;
+            for k in 0..g.len {
+                let b = first + k;
+                if let Some(r) = recency.get_mut(&b) {
+                    *r = (*r).max(stamp + i64::from(k));
+                }
+                if let Some(e) = epoch.get_mut(&b) {
+                    *e = (*e).max(ep);
                 }
             }
         }

@@ -72,13 +72,13 @@ pub fn parse_reporting(
                 return Err(ConfigError::UnknownPath {
                     path: path.to_string(),
                     suggestion: super::suggest_path(path),
-                })
+                });
             }
             Err(SetPathError::Value(message)) => {
                 return Err(ConfigError::Value {
                     path: path.to_string(),
                     message,
-                })
+                });
             }
         }
         if overrides.flags.is_path_set(path) {

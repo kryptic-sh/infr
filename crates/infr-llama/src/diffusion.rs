@@ -11,8 +11,8 @@
 //! output (a 128-expert top-8 MoE model's CPU/Vulkan routing already diverges legitimately), only
 //! the SAME schedule/acceptance/stop semantics under a fixed seed.
 
-use crate::seam::model::{DiffusionGemmaSession, SeamModel};
 use crate::seam::DenoiseOutcome;
+use crate::seam::model::{DiffusionGemmaSession, SeamModel};
 use crate::{Config, GenStats};
 use anyhow::Result;
 use infr_cpu::eb_sample_rows;

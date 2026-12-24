@@ -1,4 +1,4 @@
-use super::super::{dot_in_order, Order};
+use super::super::{Order, dot_in_order};
 use super::*;
 
 /// RDNA3's WMMA accumulate on hand-worked pairs, each value derived from the rule in

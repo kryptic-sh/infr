@@ -86,13 +86,13 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
                 "{}: config {:?} does not exist in GPU_CONFIGS",
                 d.id, d.config
             ));
-        } else if let Some(runs) = crate::tolerance::gate::runs_for(d.model) {
-            if !runs.iter().any(|(name, _)| *name == d.config) {
-                errors.push(format!(
-                    "{}: config {:?} is not in runs_for({:?})",
-                    d.id, d.config, d.model
-                ));
-            }
+        } else if let Some(runs) = crate::tolerance::gate::runs_for(d.model)
+            && !runs.iter().any(|(name, _)| *name == d.config)
+        {
+            errors.push(format!(
+                "{}: config {:?} is not in runs_for({:?})",
+                d.id, d.config, d.model
+            ));
         }
 
         match d.matcher {
@@ -114,14 +114,14 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
                 for &name in linear_math {
                     match parse_canonical_math(name) {
                         Some((rank, m)) => {
-                            if let Some(prev) = prev_rank {
-                                if rank <= prev {
-                                    errors.push(format!(
-                                        "{}: MixedPhase linear_math {:?} is not strictly sorted \
+                            if let Some(prev) = prev_rank
+                                && rank <= prev
+                            {
+                                errors.push(format!(
+                                    "{}: MixedPhase linear_math {:?} is not strictly sorted \
                                          in canonical Math coarseness order",
-                                        d.id, linear_math
-                                    ));
-                                }
+                                    d.id, linear_math
+                                ));
                             }
                             prev_rank = Some(rank);
                             classes.insert(m.class());

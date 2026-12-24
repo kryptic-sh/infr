@@ -25,13 +25,13 @@
 //! relative error below `2^-100` unless the result is within `2^-60` of zero, which no nonzero
 //! binary32 input reaches (`sin x = 0` only at `x = 0`; `cos x != 0` for every binary32).
 
-use super::dd::{dd_to_f32, exp2i, fast_two_sum, horner, horner_dd, round_if_clear, Dd};
+use super::NAN;
+use super::dd::{Dd, dd_to_f32, exp2i, fast_two_sum, horner, horner_dd, round_if_clear};
 use super::exp::SHIFT;
 use super::log::abs;
 use super::tables::{
     COS_C, COS_J32, INV_PI_32, PI_32, PI_32_1, PI_32_2, PI_32_3, SIN_C, SIN_J32, TWO_OVER_PI,
 };
-use super::NAN;
 
 /// The fast reduction's domain: `k < 2^26` for every `|x|` below it.
 const CW_DOMAIN_END: f32 = exp2i(22) as f32;

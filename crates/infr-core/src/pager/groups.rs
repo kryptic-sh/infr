@@ -26,7 +26,7 @@
 
 use super::lru::Lru;
 use super::trace::{Call, Outcome};
-use super::{eligible, BlockId, Pager};
+use super::{BlockId, Pager, eligible};
 
 /// The per-group state. Indexed by group, `id / len`; grown as blocks of higher groups arrive.
 #[derive(Debug)]

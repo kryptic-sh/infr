@@ -145,7 +145,7 @@ fn hadamard_matches_the_dense_transform_on_cpu() {
         block: HADAMARD_BLOCK,
         inverse: false,
     };
-    let x = gen(fwd.rows * fwd.n, 5);
+    let x = synth(fwd.rows * fwd.n, 5);
     let signs = hadamard_signs(fwd.n, fwd.block);
     for inverse in [false, true] {
         let case = HadamardCase { inverse, ..fwd };
@@ -167,7 +167,7 @@ fn hadamard_matches_the_dense_transform_on_cpu() {
             block,
             inverse: false,
         };
-        let x = gen(fwd.rows * fwd.n, 7);
+        let x = synth(fwd.rows * fwd.n, 7);
         let signs = hadamard_signs(fwd.n, block);
         let z = hadamard_op(&cpu, &x, &signs, fwd, false);
         let inv = HadamardCase {
@@ -208,7 +208,7 @@ fn hadamard_vulkan_is_the_cpu_bits() {
         (3, 2 * 128, 128),
         (5, 3 * 128, 128),
     ] {
-        let x = gen(rows * n, 9);
+        let x = synth(rows * n, 9);
         let signs = hadamard_signs(n, block);
         for inverse in [false, true] {
             let case = HadamardCase {

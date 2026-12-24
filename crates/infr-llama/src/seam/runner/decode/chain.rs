@@ -5,7 +5,7 @@ use super::replay::Replay;
 use super::{DecodeCx, DecodeState};
 use crate::seam::routing::RouteAsk;
 use crate::seam::weights::MtpDeltaCkpt;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 
 /// Whether this call's steps may run in chained chunks. `planned`: there is a record-once plan.
 pub(super) fn can_chain(cx: &DecodeCx<'_, '_>, route_ask: Option<RouteAsk>, planned: bool) -> bool {

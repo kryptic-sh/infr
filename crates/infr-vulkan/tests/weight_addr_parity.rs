@@ -36,8 +36,8 @@
 //! yields visibly different finite floats.
 //!
 //! Run: `cargo test -p infr-vulkan --test weight_addr_parity -- --ignored --nocapture`
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 /// Pseudo-random weight bytes in `0x00..=0x3F` — see the module header for why the range matters.

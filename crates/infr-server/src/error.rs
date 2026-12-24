@@ -1,10 +1,10 @@
 //! The OpenAI error envelope: how each failure is shaped and which status it gets.
 
 use axum::{
+    Json,
     extract::rejection::JsonRejection,
     http::StatusCode,
-    response::{sse::Event, IntoResponse, Response},
-    Json,
+    response::{IntoResponse, Response, sse::Event},
 };
 
 use crate::{ContextLengthExceeded, ParamError};

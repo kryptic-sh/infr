@@ -21,7 +21,7 @@ fn mla_parity() {
     // K cache: [kv_len, key_len] — kv_len rows of key_len=5 elements each (latent 3 + rope 2).
     // V = first kv_lora=3 columns of each K row (aliased).
     let k_cache = g.input(f32d(rows * key_len)); // kv_len = rows (simple case)
-                                                 // wk_b: [nh, kv_lora, qk_nope] = [2, 3, 2]
+    // wk_b: [nh, kv_lora, qk_nope] = [2, 3, 2]
     let wk_b = g.weight(f32d(nh * kv_lora * qk_nope));
     // wv_b: [nh, kv_lora, vhd] = [2, 3, 2]
     let wv_b = g.weight(f32d(nh * kv_lora * vhd));
@@ -70,7 +70,7 @@ fn mla_parity() {
     wk[qk_nope + 1] = 1.0; // h=0, latent 1 ← nope 1
     wk[s + qk_nope] = 1.0; // h=1, latent 1 ← nope 0
     wk[s + 2 * qk_nope + 1] = 1.0; // h=1, latent 2 ← nope 1
-                                   // wv_b[h][a_idx][o_idx]: identity for h=0, shifted for h=1.
+    // wv_b[h][a_idx][o_idx]: identity for h=0, shifted for h=1.
     let mut wv: Vec<f32> = vec![0f32; nh * kv_lora * vhd];
     for h in 0..nh {
         let off = h * kv_lora * vhd;
@@ -476,9 +476,9 @@ fn mla_key_bias_removes_the_masked_keys() {
     let key_len = kv_lora + qk_rope;
     let q_head_dim = qk_nope + qk_rope;
     let (theta, scale) = (10000.0f32, 1.0 / (q_head_dim as f32).sqrt());
-    let qi = gen(rows * nh * q_head_dim, 5);
-    let wk = gen(nh * kv_lora * qk_nope, 6);
-    let wv = gen(nh * kv_lora * vhd, 7);
+    let qi = synth(rows * nh * q_head_dim, 5);
+    let wk = synth(nh * kv_lora * qk_nope, 6);
+    let wv = synth(nh * kv_lora * vhd, 7);
     // Three logical keys; the middle one is the one the mask removes.
     // Key 1 — the one the mask removes — is scaled up so it DOMINATES the softmax: removing a key
     // that barely contributed would make "the output changed" a tolerance argument instead of an
@@ -486,7 +486,7 @@ fn mla_key_bias_removes_the_masked_keys() {
     let keys: Vec<Vec<f32>> = (0..3)
         .map(|j| {
             let s = if j == 1 { 4.0 } else { 1.0 };
-            gen(key_len, 40 + j).iter().map(|v| v * s).collect()
+            synth(key_len, 40 + j).iter().map(|v| v * s).collect()
         })
         .collect();
 

@@ -26,8 +26,8 @@ pub(super) fn headroom(
 pub(super) fn probe() -> windows::core::Result<Option<u64>> {
     use windows::Win32::Foundation::{BOOL, HANDLE};
     use windows::Win32::System::JobObjects::{
-        IsProcessInJob, JobObjectExtendedLimitInformation, JobObjectReserved11Information,
-        QueryInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        IsProcessInJob, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        JobObjectReserved11Information, QueryInformationJobObject,
     };
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows::Win32::System::Threading::GetCurrentProcess;

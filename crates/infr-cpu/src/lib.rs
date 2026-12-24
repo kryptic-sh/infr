@@ -40,17 +40,17 @@ mod repack;
 mod simd;
 
 pub use buffer::CpuBuffer;
-use buffer::{check_relock, cpu_buf, next_buffer_uid, try_cpu_buf, Bank, CpuStore};
+use buffer::{Bank, CpuStore, check_relock, cpu_buf, next_buffer_uid, try_cpu_buf};
 pub(crate) use dequant::{
     bytes_to_f32, dequant_cache_prefix, dequant_prefix_q8_0, f32_row, tensor_slice,
 };
 use emulation::LinearEmu;
+use exec::ATTN_QUERY_BLOCK;
 pub(crate) use exec::blk32_batch;
 pub use exec::eb_sample_rows;
 pub use exec::q4k_expert_repack_available;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use exec::q8_0_decodes_once;
-use exec::ATTN_QUERY_BLOCK;
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, GraphPlan, Plan};
 use infr_core::config::Config;
 use infr_core::error::Result;
@@ -59,25 +59,25 @@ use infr_core::graph::{Activation, AttnMask, Graph, Op};
 use infr_core::math;
 use infr_core::precision::Part;
 use infr_core::tensor::{DType, TensorId};
-use infr_gguf::dequant::dequant_block;
 use infr_gguf::TensorBytes;
+use infr_gguf::dequant::dequant_block;
 use paged_weights::demote_paged_reads;
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use kernels::{
-    gated_act_row, vec_dot_hi, vec_dot_iq1m_batch, vec_dot_iq1s_batch, vec_dot_iq2s_batch,
-    vec_dot_iq2xs_batch, vec_dot_iq2xxs_batch, vec_dot_iq3s_batch, vec_dot_iq3xxs_batch,
-    vec_dot_iq4nl_32_batch, vec_dot_iq4xs_batch, vec_dot_mxfp4_32_batch, vec_dot_nvfp4_batch,
-    vec_dot_ptq1_0_batch, vec_dot_q1_0_batch, vec_dot_q2_0_batch, vec_dot_q2k_batch,
-    vec_dot_q3k_batch, vec_dot_q4_0_32_batch, vec_dot_q4_1_32_batch, vec_dot_q4k_batch,
-    vec_dot_q4k_batch2, vec_dot_q4k_batch8, vec_dot_q5_0_32_batch, vec_dot_q5_1_32_batch,
-    vec_dot_q5k_batch, vec_dot_q6k_batch, vec_dot_q8_0_32_batch, vec_dot_q8_0_batch,
-    vec_dot_q8_any, vec_dot_tq1_0_batch, vec_dot_tq2_0_batch, Dots, HiBatch,
+    Dots, HiBatch, gated_act_row, vec_dot_hi, vec_dot_iq1m_batch, vec_dot_iq1s_batch,
+    vec_dot_iq2s_batch, vec_dot_iq2xs_batch, vec_dot_iq2xxs_batch, vec_dot_iq3s_batch,
+    vec_dot_iq3xxs_batch, vec_dot_iq4nl_32_batch, vec_dot_iq4xs_batch, vec_dot_mxfp4_32_batch,
+    vec_dot_nvfp4_batch, vec_dot_ptq1_0_batch, vec_dot_q1_0_batch, vec_dot_q2_0_batch,
+    vec_dot_q2k_batch, vec_dot_q3k_batch, vec_dot_q4_0_32_batch, vec_dot_q4_1_32_batch,
+    vec_dot_q4k_batch, vec_dot_q4k_batch2, vec_dot_q4k_batch8, vec_dot_q5_0_32_batch,
+    vec_dot_q5_1_32_batch, vec_dot_q5k_batch, vec_dot_q6k_batch, vec_dot_q8_0_32_batch,
+    vec_dot_q8_0_batch, vec_dot_q8_any, vec_dot_tq1_0_batch, vec_dot_tq2_0_batch,
 };
-use moe::{expert_acts_kind, expert_gemm_range, ActsKind, ExpertActs};
-use quant::{quantize_q8, quantize_q8_32, Q8x32, Q8};
+use moe::{ActsKind, ExpertActs, expert_acts_kind, expert_gemm_range};
+use quant::{Q8, Q8x32, quantize_q8, quantize_q8_32};
 #[cfg(target_arch = "x86_64")]
 use repack::q4k_pack;
 use repack::{Q4kPack, RepackCacheState};

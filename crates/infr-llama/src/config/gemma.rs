@@ -1,15 +1,15 @@
 //! The gemma family's reader: sliding windows, per-kind heads and diffusion-gemma's keys.
 
+use super::ArchCtx;
 use super::dimensions::{
-    kv_heads_dimension, loop_count, model_number, positive_model_dimension, read_kv_heads_key,
-    KvHeadsKey,
+    KvHeadsKey, kv_heads_dimension, loop_count, model_number, positive_model_dimension,
+    read_kv_heads_key,
 };
 use super::rope::rope_dimension_count;
-use super::ArchCtx;
 use crate::{check_per_layer_len, meta_f64, meta_u32, meta_u64, meta_value_kind};
-use anyhow::{bail, Context, Result};
-use infr_core::loader::MetaValue;
+use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
+use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
 /// gemma4's and diffusion-gemma's `{arch}.attention.head_count_kv` (`key`, see

@@ -8,7 +8,7 @@
 
 use std::fmt::Write;
 
-use minijinja::value::{from_args, Kwargs, Rest, ValueKind};
+use minijinja::value::{Kwargs, Rest, ValueKind, from_args};
 use minijinja::{Error, ErrorKind, Value};
 
 use crate::template::check_width;
@@ -220,9 +220,9 @@ fn python_float_repr(x: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
-    use crate::{render_template, RenderError};
+    use crate::{RenderError, render_template};
 
     /// Render `src` with `messages` = `msgs` and nothing else of note.
     fn render_with(src: &str, msgs: Vec<Value>) -> Result<String, RenderError> {

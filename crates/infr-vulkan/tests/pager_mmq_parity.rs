@@ -8,10 +8,10 @@
 //! layout (counts 4/3/2 over 3 of 5 experts, two experts absent — their LUT entries stale).
 //!
 //! Run: `cargo test -p infr-vulkan --test pager_mmq_parity -- --ignored --nocapture`
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
-use infr_vulkan::pager::GpuPager;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::pager::GpuPager;
 
 // ---- Q2_K / Q3_K synthetic encoders + reference decoders. Same internal-round-trip-only
 // contract as the adapter's test helpers (self-consistent test-data encoders whose DECODERS

@@ -7,7 +7,7 @@ use std::process::Output;
 
 #[cfg(target_os = "linux")]
 use support::infr_headless;
-use support::{run_infr_headless, tiny_llama_gguf, TempFile};
+use support::{TempFile, run_infr_headless, tiny_llama_gguf};
 
 fn empty_config(tag: &str) -> TempFile {
     let config =

@@ -37,7 +37,7 @@ const fn b(
     }
 }
 
-use DataTypeProfile::{Bf16Operand, F16Operand, Int8, Kv8, F32};
+use DataTypeProfile::{Bf16Operand, F16Operand, F32, Int8, Kv8};
 use OffsetPhase::{Decode, First, Prefill};
 
 /// Per-data-type, depth-invariant offset budgets (one row per `(DataTypeProfile, OffsetPhase)`).

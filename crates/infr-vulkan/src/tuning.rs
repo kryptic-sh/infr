@@ -28,7 +28,7 @@ pub(crate) mod tests;
 
 pub use families::parse_bool;
 pub use report::{ParamReport, RowReport, TuningReport};
-pub use table::{audit_builtin_table, DefaultAuditCandidate, RedundantDefault, TableAudit};
+pub use table::{DefaultAuditCandidate, RedundantDefault, TableAudit, audit_builtin_table};
 
 use crate::caps::DeviceArch;
 use ash::vk;

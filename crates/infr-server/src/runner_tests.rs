@@ -1,8 +1,8 @@
 use super::*;
 use crate::chat::{non_streaming, streaming};
 use crate::tests::{
-    body_json, capture_log, cpu_status, deadline_entry, logged, post_chat, router_for, sse_frames,
-    test_ctx, user_msg, EchoGen, FormatProbe, TEST_VOCAB,
+    EchoGen, FormatProbe, TEST_VOCAB, body_json, capture_log, cpu_status, deadline_entry, logged,
+    post_chat, router_for, sse_frames, test_ctx, user_msg,
 };
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;

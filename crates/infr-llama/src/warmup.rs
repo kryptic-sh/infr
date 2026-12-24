@@ -28,7 +28,7 @@ pub fn with_profiling_suppressed<T>(f: impl FnOnce() -> T) -> T {
 mod tests {
     #[test]
     fn with_profiling_suppressed_restores_state_on_panic_unwind() {
-        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         let before = infr_prof_rt::set_profiling_suppressed(false);
         struct RestoreAfterTest(bool);

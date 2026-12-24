@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use infr_core::config::Config;
-use infr_core::kernel_cache::{seal, unseal, write_sealed, Rejected};
+use infr_core::kernel_cache::{Rejected, seal, unseal, write_sealed};
 
 use crate::tuning::DeviceFacts;
 
@@ -118,10 +118,10 @@ pub(super) mod tests {
     impl Drop for Scratch {
         fn drop(&mut self) {
             let file = store_path(&self.0, &facts());
-            if file.exists() {
-                if let Err(e) = std::fs::remove_file(&file) {
-                    eprintln!("note: could not remove {}: {e}", file.display());
-                }
+            if file.exists()
+                && let Err(e) = std::fs::remove_file(&file)
+            {
+                eprintln!("note: could not remove {}: {e}", file.display());
             }
             if let Err(e) = std::fs::remove_dir(&self.0) {
                 eprintln!("note: could not remove {}: {e}", self.0.display());

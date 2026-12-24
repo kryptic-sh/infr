@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::env::VarError;
 use std::path::{Path, PathBuf};
 
-use super::{cli, env, file, manifest, Config, ConfigError, ConfigOverrides, PartialConfig};
+use super::{Config, ConfigError, ConfigOverrides, PartialConfig, cli, env, file, manifest};
 
 impl Config {
     /// Fold `layers` (LOWEST precedence first) over [`Config::default`].
@@ -48,10 +48,10 @@ impl Config {
         let cfg = Self::resolve(&[file_layer.clone(), env_layer, cli_layer])?;
         // The file MAY set the diagnostic knobs, but it has to say so — otherwise
         // "why is my server printing timings" is unanswerable from the command line.
-        if let Some(path) = &file_path {
-            if let Some(line) = announce_file_diagnostics(&file_layer, path) {
-                tracing::info!("{line}");
-            }
+        if let Some(path) = &file_path
+            && let Some(line) = announce_file_diagnostics(&file_layer, path)
+        {
+            tracing::info!("{line}");
         }
         Ok(cfg)
     }

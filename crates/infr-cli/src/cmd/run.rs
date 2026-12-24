@@ -192,7 +192,9 @@ pub fn cmd_run(
             );
         };
         if is_dg || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
-            anyhow::bail!("{var} is a Vulkan {kind} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion-gemma");
+            anyhow::bail!(
+                "{var} is a Vulkan {kind} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion-gemma"
+            );
         }
         let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
@@ -262,6 +264,8 @@ pub fn cmd_run(
         if matches!(line, "exit" | "quit" | ":q" | ":quit") {
             break;
         }
+        // A shutdown-aborted turn reports the abort as an error; don't print it as a failure,
+        // just leave the REPL (main then exits 130/143).
         if let Err(e) = run_chat_turn(
             &mut chat,
             line,
@@ -269,14 +273,11 @@ pub fn cmd_run(
             visual.as_mut(),
             &watch,
             infr_chat::thinking_enabled(&cfg),
-        ) {
-            // A shutdown-aborted turn reports the abort as an error; don't print it as a failure,
-            // just leave the REPL (main then exits 130/143).
-            if !infr_core::shutdown::shutdown_requested() {
-                // print-ok: the REPL's reply to a failed turn, not a diagnostic about the process —
-                // kept unprefixed so it reads like a shell reporting a failed command.
-                eprintln!("{}", failed_turn_line(&e));
-            }
+        ) && !infr_core::shutdown::shutdown_requested()
+        {
+            // print-ok: the REPL's reply to a failed turn, not a diagnostic about the process —
+            // kept unprefixed so it reads like a shell reporting a failed command.
+            eprintln!("{}", failed_turn_line(&e));
         }
         if infr_core::shutdown::shutdown_requested() {
             break;

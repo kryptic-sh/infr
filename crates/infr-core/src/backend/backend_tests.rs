@@ -46,10 +46,10 @@ fn integrated_ubatch_rows_is_a_bounded_shrink() {
     assert_eq!(integrated_ubatch_rows(0), 128);
     assert_eq!(integrated_ubatch_rows(2), 128); // the calibrated part
     assert_eq!(integrated_ubatch_rows(1), 128); // never below the floor
-                                                // Linear in CU count, so a beefier iGPU is not needlessly throttled.
+    // Linear in CU count, so a beefier iGPU is not needlessly throttled.
     assert_eq!(integrated_ubatch_rows(4), 256);
     assert_eq!(integrated_ubatch_rows(12), 768); // Radeon 780M class
-                                                 // ...but clamped at the DISCRETE default: this can only shrink the chunk, never grow it.
+    // ...but clamped at the DISCRETE default: this can only shrink the chunk, never grow it.
     assert_eq!(integrated_ubatch_rows(16), 1024);
     assert_eq!(integrated_ubatch_rows(64), 1024);
     assert_eq!(integrated_ubatch_rows(u32::MAX), 1024);

@@ -135,9 +135,11 @@ fn a_replay_only_plan_the_adapter_will_not_replay_is_refused() {
     let (ready, executed, chained) = run(&be, false, false);
     assert!(!ready);
     executed.expect("an ordinary graph must still run statically");
-    assert!(chained
-        .expect("an ordinary graph declines a chain")
-        .is_none());
+    assert!(
+        chained
+            .expect("an ordinary graph declines a chain")
+            .is_none()
+    );
     assert_eq!(
         be.decode_recordings(),
         0,

@@ -1,6 +1,6 @@
 //! MXFP4 and NVFP4: their 4-bit codebook, block scales and decoders.
-use infr_core::decode_spec::block_layout;
 use infr_core::DType;
+use infr_core::decode_spec::block_layout;
 
 /// MXFP4 / NVFP4 signed 4-bit codebook (E2M1 format × 2).
 ///

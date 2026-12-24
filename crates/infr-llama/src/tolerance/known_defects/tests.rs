@@ -1,8 +1,8 @@
 use super::*;
-use crate::tolerance::gate::{gpu_config, Scored};
-use crate::tolerance::metrics::{RowScore, RunScore};
-use crate::tolerance::shadow::{evaluate_prompt, ShadowRunOutcome};
 use crate::EngineConfig;
+use crate::tolerance::gate::{Scored, gpu_config};
+use crate::tolerance::metrics::{RowScore, RunScore};
+use crate::tolerance::shadow::{ShadowRunOutcome, evaluate_prompt};
 use infr_core::precision::{
     Acc, Act, DispatchTag, Int8Act, Int8Block, Int8Quant, Int8Variant, Math, MinSum, OpRole, Part,
     Phase, Precision, PrecisionReport, QRound, ScaleType, Weight,
@@ -280,9 +280,11 @@ fn known_defect_matches_exact_mixing_signature_and_rejects_different_mix() {
         &[],
     );
     assert_eq!(rep.matched_known.len(), 1);
-    assert!(rep.matched_known[0]
-        .summary()
-        .contains("known, mixed-precision-phases"));
+    assert!(
+        rep.matched_known[0]
+            .summary()
+            .contains("known, mixed-precision-phases")
+    );
     assert!(
         rep.unexpected_failures.is_empty(),
         "{:?}",
@@ -648,9 +650,11 @@ fn known_not_emulated_defect_matches_reason_and_rejects_other_refusals() {
         &[],
     );
     assert_eq!(ok.matched_known.len(), 1);
-    assert!(ok.matched_known[0]
-        .summary()
-        .contains("known, emulation-attention-gaps"));
+    assert!(
+        ok.matched_known[0]
+            .summary()
+            .contains("known, emulation-attention-gaps")
+    );
     assert!(ok.unexpected_failures.is_empty());
     assert!(ok.stale_defects.is_empty());
 
@@ -711,9 +715,11 @@ fn fixed_run_triggers_stale_known_defect_failure() {
     assert!(rep.unexpected_failures.is_empty());
     assert_eq!(rep.stale_defects.len(), 1);
     assert_eq!(rep.stale_defects[0].id, "test-fixed-mix");
-    assert!(rep.stale_defects[0]
-        .summary()
-        .contains("mixed-precision-phases"));
+    assert!(
+        rep.stale_defects[0]
+            .summary()
+            .contains("mixed-precision-phases")
+    );
 }
 
 #[test]
@@ -1642,12 +1648,16 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
         .iter()
         .filter(|d| d.id.ends_with("-first-kl-mean-rdna4-nofa"))
     {
-        assert!(defect
-            .scope
-            .matches(&run_env_for(defect.config, &rdna4(false))));
-        assert!(!defect
-            .scope
-            .matches(&run_env_for(defect.config, &rdna4(true))));
+        assert!(
+            defect
+                .scope
+                .matches(&run_env_for(defect.config, &rdna4(false)))
+        );
+        assert!(
+            !defect
+                .scope
+                .matches(&run_env_for(defect.config, &rdna4(true)))
+        );
         assert!(!defect.scope.matches(&run_env_for(defect.config, &no_quant)));
     }
 }

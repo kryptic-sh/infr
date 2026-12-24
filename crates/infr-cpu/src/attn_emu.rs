@@ -23,10 +23,10 @@
 
 use crate::kernels::Dots;
 use crate::pool::SpinPool;
+use infr_core::DType;
 use infr_core::emulate;
 use infr_core::math;
 use infr_core::precision::{KvRead, Precision, Round, Rounds};
-use infr_core::DType;
 
 /// The running max a flash kernel starts a row at (`mrow[r] = -1e30`).
 const FLASH_MAX_INIT: f32 = -1e30;

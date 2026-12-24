@@ -148,24 +148,24 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 // experts resident where the session's chunk pages them: paged experts never
                 // replay their decode, so the same trade the dense sweep in `dense.rs` makes. An
                 // explicit INFR_UBATCH is the user's height.
-                if budget < experts && !user_pinned_ubatch(ec) {
-                    if let Some(rung) = moe_resident_rung(
+                if budget < experts
+                    && !user_pinned_ubatch(ec)
+                    && let Some(rung) = moe_resident_rung(
                         cfg, ec, resident, staging, experts, &vram, want_ctx, align,
-                    ) {
-                        pin_ubatch(rung);
-                        // Re-read through the pin (a racing earlier set wins: use what stuck).
-                        let (kv, act) =
-                            moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
-                        if let Some(b) = moe_expert_budget(&vram, resident, staging, kv, act) {
-                            budget = b;
-                        }
-                        if budget >= experts {
-                            tracing::warn!(
-                                "MoE placement: experts resident with a {}-row prefill chunk (the \
+                    )
+                {
+                    pin_ubatch(rung);
+                    // Re-read through the pin (a racing earlier set wins: use what stuck).
+                    let (kv, act) = moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
+                    if let Some(b) = moe_expert_budget(&vram, resident, staging, kv, act) {
+                        budget = b;
+                    }
+                    if budget >= experts {
+                        tracing::warn!(
+                            "MoE placement: experts resident with a {}-row prefill chunk (the \
                                  session's chunk would have paged them); set INFR_UBATCH to override",
-                                ubatch_rows(ec).min(want_ctx),
-                            );
-                        }
+                            ubatch_rows(ec).min(want_ctx),
+                        );
                     }
                 }
                 if budget < experts {

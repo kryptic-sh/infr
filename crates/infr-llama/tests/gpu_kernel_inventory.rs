@@ -22,12 +22,12 @@ mod forced;
 use infr_core::precision::{
     DispatchCounts, DispatchSite, GraphForwards, Phase, PrecisionReport, UnplacedSite,
 };
+use infr_llama::SeamModel;
 use infr_llama::seam::ForcedOn;
 use infr_llama::tolerance::gate::{self, Comparison, GateMode, Reference, Scored};
 use infr_llama::tolerance::offsets::OffsetPhase;
 use infr_llama::tolerance::shadow::{ShadowClass, ShadowRunOutcome};
 use infr_llama::tolerance::{PathClass, RunScore};
-use infr_llama::SeamModel;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

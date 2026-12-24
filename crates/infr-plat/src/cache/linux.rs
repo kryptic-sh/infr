@@ -1,6 +1,6 @@
 //! The caches Linux and Android report under sysfs.
 
-use super::{sort, Caches, Raw, Source};
+use super::{Caches, Raw, Source, sort};
 
 /// The number of processors in a Linux CPU list (`0-3,8,10-11`), or `None` if it does not parse.
 pub(super) fn cpu_list_len(s: &str) -> Option<usize> {

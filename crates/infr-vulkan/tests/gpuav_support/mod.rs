@@ -22,9 +22,13 @@ pub fn log_path(name: &str) -> PathBuf {
 )]
 pub fn enable(name: &str) -> PathBuf {
     let log = log_path(name);
-    std::env::set_var("VK_LOADER_LAYERS_ENABLE", "VK_LAYER_KHRONOS_validation");
-    std::env::set_var("VK_KHRONOS_VALIDATION_GPUAV_ENABLE", "1");
-    std::env::set_var("VK_KHRONOS_VALIDATION_LOG_FILENAME", &log);
+    // SAFETY: every binary calling `enable` holds exactly one test and calls it before the first
+    // Vulkan call, so no other thread is reading or writing the process environment.
+    unsafe {
+        std::env::set_var("VK_LOADER_LAYERS_ENABLE", "VK_LAYER_KHRONOS_validation");
+        std::env::set_var("VK_KHRONOS_VALIDATION_GPUAV_ENABLE", "1");
+        std::env::set_var("VK_KHRONOS_VALIDATION_LOG_FILENAME", &log);
+    }
     log
 }
 

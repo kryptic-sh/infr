@@ -1,6 +1,6 @@
 //! Reading a recorded trace back: the parser and the replay that checks it.
 
-use super::{Call, Outcome, PoolTrace, Tier, MAGIC};
+use super::{Call, MAGIC, Outcome, PoolTrace, Tier};
 use crate::pager::{BlockId, Insert, Pager, PagerStats, Resolution};
 use std::fmt;
 use std::io::BufRead;
@@ -347,15 +347,15 @@ pub fn replay(trace: &PoolTrace) -> Result<PagerStats, ReplayError> {
             return Err(ReplayError::Refused { at, call, reason });
         }
         let replayed = call.apply(&mut p);
-        if let Some(&recorded) = trace.outcomes.get(at) {
-            if recorded != replayed {
-                return Err(ReplayError::Diverged(Divergence {
-                    at,
-                    call,
-                    recorded,
-                    replayed,
-                }));
-            }
+        if let Some(&recorded) = trace.outcomes.get(at)
+            && recorded != replayed
+        {
+            return Err(ReplayError::Diverged(Divergence {
+                at,
+                call,
+                recorded,
+                replayed,
+            }));
         }
     }
     Ok(p.stats())

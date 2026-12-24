@@ -1,9 +1,9 @@
 //! What a reference run is asked: its prompt and token picks, and the emulation it runs through.
 use super::hex;
+use crate::SeamModel;
 use crate::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead, Routing};
 use crate::tolerance::gate::{argmax, kv_types};
-use crate::SeamModel;
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use infr_cpu::emulation::Emulation;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;

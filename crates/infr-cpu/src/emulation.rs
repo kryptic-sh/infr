@@ -25,8 +25,8 @@ mod sum_order;
 
 pub use crate::attn_emu::AttnEmu;
 use crate::linear_tap::ActSim;
+pub use linear::{ActEmu, LinearEmu, decode_int8};
 pub(crate) use linear::{add_min_term, corr_rows};
-pub use linear::{decode_int8, ActEmu, LinearEmu};
 pub use profile::DataTypeProfile;
 pub use refusal::Refusal;
 pub use sum_order::SumOrder;

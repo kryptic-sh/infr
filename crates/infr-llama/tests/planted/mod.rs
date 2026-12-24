@@ -22,12 +22,12 @@ mod patch;
 mod shadow;
 
 use super::forced::{self, Case, Reference, Scored};
+use PathClass::{Float, FloatNoCoopmat, Int8};
 use infr_llama::mutation::Planted;
 use infr_llama::seam::{ForcedLogits, ForcedOn};
-use infr_llama::tolerance::{gate, tolerance, PathClass};
+use infr_llama::tolerance::{PathClass, gate, tolerance};
 use infr_testkit::gguf::{Fill, TempGguf};
 use patch::Patch;
-use PathClass::{Float, FloatNoCoopmat, Int8};
 
 /// The planted bugs.
 #[derive(Clone, Copy, Debug, PartialEq)]

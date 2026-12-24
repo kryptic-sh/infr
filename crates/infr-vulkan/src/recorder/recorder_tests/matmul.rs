@@ -13,11 +13,7 @@ fn splitk_reduce_matches_its_host_sum() {
     let parts: Vec<f32> = (0..splits * n_elems)
         .map(|i| {
             let v = (rng.next_u32() >> 8) as f32 / (1u32 << 24) as f32 - 0.25;
-            if i / n_elems == 0 {
-                v * 1e4
-            } else {
-                v
-            }
+            if i / n_elems == 0 { v * 1e4 } else { v }
         })
         .collect();
     let want: Vec<f32> = (0..n_elems)

@@ -120,8 +120,7 @@ fn parse_llama_diffusion_cli_output_handles_multibyte_utf8() {
         throughput: 6.5 tok/s, in-step parallel 162 tok/s";
     assert!(parse_llama_diffusion_cli_output(emoji_before).is_none());
 
-    let standard =
-        "total time: 39559.95ms, time per step: 1582.40ms (25 steps over 1 blocks, entropy-bound)\n\
+    let standard = "total time: 39559.95ms, time per step: 1582.40ms (25 steps over 1 blocks, entropy-bound)\n\
         throughput: 6.5 tok/s (256 tok in 39559.95ms), in-step parallel 162 tok/s";
     let res = parse_llama_diffusion_cli_output(standard).expect("standard output");
     assert_eq!(res.steps, 25.0);

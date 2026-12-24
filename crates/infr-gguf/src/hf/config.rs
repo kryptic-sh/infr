@@ -234,12 +234,12 @@ pub(super) fn metadata(arch: Arch, cfg: &Value) -> Result<Metadata> {
         Arch::Qwen2 | Arch::Qwen3 => {
             // Settings the converter does not carry into the GGUF but that change the model's
             // math: a file that sets them would run as something else here.
-            if let Some(act) = cfg.get("hidden_act").and_then(Value::as_str) {
-                if act != "silu" {
-                    return Err(Error::unsupported(format!(
-                        "config.json: {a} with hidden_act = {act:?} (only silu is supported)"
-                    )));
-                }
+            if let Some(act) = cfg.get("hidden_act").and_then(Value::as_str)
+                && act != "silu"
+            {
+                return Err(Error::unsupported(format!(
+                    "config.json: {a} with hidden_act = {act:?} (only silu is supported)"
+                )));
             }
             if cfg.get("use_sliding_window").and_then(Value::as_bool) == Some(true) {
                 return Err(Error::unsupported(format!(
@@ -408,13 +408,13 @@ fn rope(
         (ty @ ("linear" | "yarn"), None) => {
             return Err(Error::malformed(format!(
                 "config.json: {ty} rope scaling has no factor"
-            )))
+            )));
         }
         (other, _) => {
             return Err(Error::unsupported(format!(
                 "config.json: rope scaling type {other:?} is not supported for safetensors \
                  loading (supported: linear and yarn)"
-            )))
+            )));
         }
     }
     Ok(())

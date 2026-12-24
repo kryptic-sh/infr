@@ -6,7 +6,7 @@
 
 pub mod think_gate;
 
-use think_gate::{leading_think, LeadingThink, ThinkGate, LEADING_WS};
+use think_gate::{LEADING_WS, LeadingThink, ThinkGate, leading_think};
 
 /// Does this rendered prompt end with a `<think>` PREFILL (the template opened the reasoning
 /// block itself — Qwen3.5 style — so the model's output starts MID-reasoning with only
@@ -714,7 +714,7 @@ fn leading_object(text: &str) -> Leading {
 
 /// The first `<think>` in `text[from..]` that no tool-call block that closes contains.
 fn think_outside_calls(text: &str, mut from: usize) -> Option<usize> {
-    use crate::tools::{pipe_block_end, HERMES_CLOSE, HERMES_OPEN, TC_CLOSE, TC_OPEN};
+    use crate::tools::{HERMES_CLOSE, HERMES_OPEN, TC_CLOSE, TC_OPEN, pipe_block_end};
     const TO: &str = think_gate::THINK_OPEN;
     loop {
         let rest = &text[from..];
@@ -799,13 +799,14 @@ fn emit_region(
     // group it falls in. When that is at or before where this delta starts, hold the text until
     // the next push. A cut at the region's own end is structural and stands. Reasoning carries no
     // entries, so it is cut anywhere.
-    if !reasoning && !(!hold && end == region_end) {
-        if let Some(s) = out.logprobs.iter().find(|s| s.start < end && s.end > end) {
-            if s.start <= abs {
-                return;
-            }
-            end = s.start;
+    if !reasoning
+        && !(!hold && end == region_end)
+        && let Some(s) = out.logprobs.iter().find(|s| s.start < end && s.end > end)
+    {
+        if s.start <= abs {
+            return;
         }
+        end = s.start;
     }
     while end > abs && !raw.is_char_boundary(end) {
         end -= 1;

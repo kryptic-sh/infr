@@ -1,8 +1,8 @@
-use super::{generate_mtp_spec_cpu_timed, load_mtp_head, nonleading_base, MtpGate, DEFAULT_N_MAX};
+use super::{DEFAULT_N_MAX, MtpGate, generate_mtp_spec_cpu_timed, load_mtp_head, nonleading_base};
 use crate::sampling::{RequestCtx, RequestSampling};
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Deterministic values in `[base - 0.5, base + 0.5)` from a 64-bit LCG.
 fn synth_values(n: usize, seed: u64, base: f32) -> Vec<f32> {

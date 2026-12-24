@@ -1,6 +1,6 @@
 //! [`MtpGate`]: a chat model's opt-in decision about MTP, and the head it loads when it takes it.
 
-use super::{load_mtp_head, should_use_mtp, MtpHeadWeights};
+use super::{MtpHeadWeights, load_mtp_head, should_use_mtp};
 use crate::SeamModel;
 use anyhow::Result;
 

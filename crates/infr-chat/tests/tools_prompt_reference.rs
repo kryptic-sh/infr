@@ -11,7 +11,7 @@
 //! reference writes Python's `", "` and `": "` separators.
 
 use infr_chat::render_template;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn tools() -> Value {
     json!([

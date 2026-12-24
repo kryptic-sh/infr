@@ -3,8 +3,8 @@
 
 use super::evaluate::{classify_emulated_error, emulated_lines};
 use super::{
-    score_routing, try_score_phases, Case, EmulatedOutcome, Event, Log, Scored, DEEP_CANARY_TOKENS,
-    N_DECODE,
+    Case, DEEP_CANARY_TOKENS, EmulatedOutcome, Event, Log, N_DECODE, Scored, score_routing,
+    try_score_phases,
 };
 use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::tolerance::emulated_runs;
@@ -13,7 +13,7 @@ use crate::tolerance::oracle::{Oracle, Query, RefCache};
 use crate::tolerance::order_floor::OrderFloor;
 use crate::tolerance::shadow::{self, ShadowClass, ShadowVerdict};
 use crate::{EngineConfig, SeamModel};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use infr_core::precision::PrecisionReport;
 use infr_cpu::emulation::{Emulation, Refusal};
 

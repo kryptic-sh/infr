@@ -1,7 +1,7 @@
 //! The decode GEMV parameters (the `gemv*.*` and `mmv*.*` families) and `decode_int8_default`.
 
-use super::types::{uint, Axis, Kind, Param, Ty, Value, U32, USIZE};
-use crate::tuning::{width, MMV_MW_DTYPES};
+use super::types::{Axis, Kind, Param, Ty, U32, USIZE, Value, uint};
+use crate::tuning::{MMV_MW_DTYPES, width};
 
 /// The most token rows the int8 multi-row GEMV bands can be tuned to: what the widest
 /// `native_mmv_mrow.comp` tier keeps slots for.
@@ -83,8 +83,8 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Text(crate::kernels::KqWarpAct::F32.name().to_string()),
         get: |t, _| Value::Text(t.gemv_kq_warp_act.name().to_string()),
         set: |t, _, v| {
-            t.gemv_kq_warp_act = crate::kernels::KqWarpAct::from_name(v.text())
-                .expect("validated as a KqWarpAct");
+            t.gemv_kq_warp_act =
+                crate::kernels::KqWarpAct::from_name(v.text()).expect("validated as a KqWarpAct");
         },
     },
     Param {
@@ -434,8 +434,8 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Text(crate::kernels::Q2WarpMode::Off.name().to_string()),
         get: |t, _| Value::Text(t.mmv_q2_warp.name().to_string()),
         set: |t, _, v| {
-            t.mmv_q2_warp = crate::kernels::Q2WarpMode::from_name(v.text())
-                .expect("validated as a Q2WarpMode");
+            t.mmv_q2_warp =
+                crate::kernels::Q2WarpMode::from_name(v.text()).expect("validated as a Q2WarpMode");
         },
     },
     Param {
@@ -654,7 +654,7 @@ fn dtype_of(q: usize) -> infr_core::DType {
 /// `mmv_mw.decode_int8`'s generic default for `dt` (its rule says why each format is on or off).
 fn decode_int8_default(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
     };
     matches!(
         dt,

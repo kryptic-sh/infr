@@ -1171,7 +1171,7 @@ fn tolerance_gate_goes_red_on_a_scaled_weight_cpu() {
 /// of a failing line is on the wrong side of its bound.
 #[test]
 fn tolerance_checks_go_red_with_the_evaluation_cpu() {
-    use infr_llama::tolerance::{gate, Limit};
+    use infr_llama::tolerance::{Limit, gate};
     const TABLE: &str = "synthetic-f32";
     let clean = forced::open_case("synthetic-f32").expect("synthetic model");
     let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))

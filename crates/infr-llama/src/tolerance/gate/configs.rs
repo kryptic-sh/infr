@@ -3,7 +3,7 @@
 
 use super::SMALL_UBATCH;
 use crate::EngineConfig;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use infr_core::config::tune::split_key;
 
 /// Turn every int8-activation Vulkan kernel off: the int8 coopmat and dp4a K-quant prefill GEMMs,

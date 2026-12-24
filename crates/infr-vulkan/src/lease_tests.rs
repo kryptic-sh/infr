@@ -131,9 +131,11 @@ fn a_pending_buffer_is_not_begun_again() {
     lease.end().expect("end");
     // SAFETY: nothing but the closing barrier is recorded.
     unsafe { lease.submit(Semaphores::default(), &empty) }.expect("submit");
-    assert!(lease
-        .begin(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)
-        .is_err());
+    assert!(
+        lease
+            .begin(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)
+            .is_err()
+    );
     lease.wait(&empty).expect("wait");
     lease
         .begin(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)

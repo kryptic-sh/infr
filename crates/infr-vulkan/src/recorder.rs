@@ -19,8 +19,8 @@ use infr_core::{backend::Buffer, error::Result};
 
 use super::compute_kernel::ComputeKernel;
 use super::gpu_wait::SubmitDesc;
-use super::lease::{wait_idle, CmdLease, Semaphores};
-use super::{as_vk_buf, be, Backing, VkBuffer, VulkanBackend};
+use super::lease::{CmdLease, Semaphores, wait_idle};
+use super::{Backing, VkBuffer, VulkanBackend, as_vk_buf, be};
 
 mod attention;
 mod attention_kv_store;
@@ -70,33 +70,33 @@ mod submit;
 #[path = "recorder/recorder_tests.rs"]
 mod tests;
 mod work_cut;
-use work_cut::{account_work, WatchStamps};
+use work_cut::{WatchStamps, account_work};
 
 pub use bda_chunk::bda_weight_breaches;
 pub use bda_chunk::check_bda_chunk_cap;
-use bda_chunk::{bda_chunk_caps, bda_gemv_needs_chunk, embed_gather_folds};
 #[cfg(test)]
 use bda_chunk::{
-    bda_out_f_chunks, with_bda_chunk_caps, OutRowChunk, BDA_CHUNK_ROW_ALIGN, BDA_CHUNK_UNIT_MAX,
+    BDA_CHUNK_ROW_ALIGN, BDA_CHUNK_UNIT_MAX, OutRowChunk, bda_out_f_chunks, with_bda_chunk_caps,
 };
+use bda_chunk::{bda_chunk_caps, bda_gemv_needs_chunk, embed_gather_folds};
 pub use binding::STORAGE_OFFSET_ALIGN;
 #[cfg(test)]
 pub use checks::ATTN_SPLIT_MAX_HD;
-use checks::{
-    assert_mrow_rows, assert_residual_rows, assert_shared_limit, assert_split_limits,
-    check_native_k, expert_gemv_needs, expert_grid_x, expert_lut_need, expert_mmv_needs,
-    nc_gemm_groups, ExpertSlots,
-};
 pub use checks::{
-    kq_fma_grid_x, row_chunks, ATTN_FLASH_MAX_HD, ATTN_KV_MAX_HD, ATTN_MAX_CHUNKS,
-    ATTN_MROWS_CHUNK, ATTN_MROWS_MAX_HD, ATTN_PARTIAL_MAX_CHUNK, DN_MAX_KD, F32_MO_MAX_TPO_LOG2,
-    GEMV_MROW_ROWS, MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK, MMV_MROW_M16_ROWS, MMV_MROW_M4_ROWS,
-    MMV_MROW_ROWS, QK_NORM_ROPE_MAX_HD, SAMPLE_KMAX,
+    ATTN_FLASH_MAX_HD, ATTN_KV_MAX_HD, ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK, ATTN_MROWS_MAX_HD,
+    ATTN_PARTIAL_MAX_CHUNK, DN_MAX_KD, F32_MO_MAX_TPO_LOG2, GEMV_MROW_ROWS, MLA_MAX_KEY_LEN,
+    MLA_MAX_KV_LORA_RANK, MMV_MROW_M4_ROWS, MMV_MROW_M16_ROWS, MMV_MROW_ROWS, QK_NORM_ROPE_MAX_HD,
+    SAMPLE_KMAX, kq_fma_grid_x, row_chunks,
+};
+use checks::{
+    ExpertSlots, assert_mrow_rows, assert_residual_rows, assert_shared_limit, assert_split_limits,
+    check_native_k, expert_gemv_needs, expert_grid_x, expert_lut_need, expert_mmv_needs,
+    nc_gemm_groups,
 };
 #[cfg(test)]
-pub use dispatch::{capture_test_grids, note_test_grid, TestGrids};
-use pending::account_segment;
+pub use dispatch::{TestGrids, capture_test_grids, note_test_grid};
 pub use pending::PendingSegment;
+use pending::account_segment;
 pub use recorded::RecordedCmd;
 pub use recorded::RecordedSegment;
 use stamps::intern_label;
@@ -105,12 +105,12 @@ use stamps::intern_label;
 use choose::gemm_proj_warp;
 #[cfg(test)]
 pub use choose::mmv_mrow_order;
+pub use choose::{
+    MmvO4, kq_fma_gemv_rows, mmv_mrow_declared, mmv_mrow_fuseq_variant, mmv_mrow_variant,
+};
 use choose::{
     f32_mo_tpo_log2, gemm_proj_kernel, gemm_warp_tile_choice, gemm_warp_use_wide_off, kq_warp_math,
     native_id_sg_choice, native_rm_choice, native_sg_choice,
-};
-pub use choose::{
-    kq_fma_gemv_rows, mmv_mrow_declared, mmv_mrow_fuseq_variant, mmv_mrow_variant, MmvO4,
 };
 pub use choose_expert::moe_mmq_hi_ok;
 use choose_expert::{moe_mmq_desc, moe_mmq_tile_choice};

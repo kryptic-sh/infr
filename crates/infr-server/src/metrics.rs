@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::{
     extract::State,
-    http::{header::CONTENT_TYPE, HeaderMap},
+    http::{HeaderMap, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
 
-use crate::{auth_gate, AppState, GeneratorStatus, ReqRecord};
+use crate::{AppState, GeneratorStatus, ReqRecord, auth_gate};
 
 /// The media type of the text exposition format.
 const CONTENT_TYPE_TEXT: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -248,7 +248,7 @@ fn escape_label(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{build_router, ChatGenerator, Config, Finish, ReqTally};
+    use crate::{ChatGenerator, Config, Finish, ReqTally, build_router};
     use axum::{body::Body, http::Request, http::StatusCode};
     use http_body_util::BodyExt;
     use std::sync::Arc;

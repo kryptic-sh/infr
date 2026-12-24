@@ -107,11 +107,7 @@ pub fn staging_vram_cap_from(
 /// How many bytes of a `bytes`-sized `BufferUsage::Staging` (`Location::CpuToGpu`)
 /// allocation count against [`VulkanBackend::vram`] given its BAR / staging capacity `cap`.
 pub fn staging_vram_bytes_from(cap: u64, bytes: u64) -> u64 {
-    if bytes <= cap {
-        bytes
-    } else {
-        0
-    }
+    if bytes <= cap { bytes } else { 0 }
 }
 
 /// Counted VRAM bytes of the weight-load ring at `placement` given a BAR / staging capacity `cap`:

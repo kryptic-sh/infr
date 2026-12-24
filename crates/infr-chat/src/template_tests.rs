@@ -729,7 +729,7 @@ fn overflowing_bos_token_id_does_not_wrap_to_token_zero() {
         b.extend_from_slice(&3u32.to_le_bytes()); // version 3
         b.extend_from_slice(&0u64.to_le_bytes()); // n_tensors
         b.extend_from_slice(&2u64.to_le_bytes()); // n_kv
-                                                  // KV 1: tokenizer.chat_template (STRING = 8)
+        // KV 1: tokenizer.chat_template (STRING = 8)
         push_str(&mut b, "tokenizer.chat_template");
         b.extend_from_slice(&8u32.to_le_bytes());
         push_str(&mut b, "{{ bos_token }}{{ messages[0].content }}");

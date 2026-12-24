@@ -1,7 +1,7 @@
 //! Whether a graph's whole prefill runs f32, which the fp32 K-quant tile needs.
 
 use super::kq_fma::kq_fma_covers;
-use super::mrow::{mrow_arm, untiled_int8_chunk, MrowArm};
+use super::mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
 use super::nc_tier::NcTier;
 use super::*;
 

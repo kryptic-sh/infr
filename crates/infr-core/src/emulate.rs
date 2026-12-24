@@ -42,7 +42,7 @@
 
 use crate::precision::{Int8Block, Int8Quant, Int8Variant, QRound, Round, ScaleType};
 use half::{bf16, f16};
-use order::{adjacent_tree_in, BlockSum};
+use order::{BlockSum, adjacent_tree_in};
 
 pub mod order;
 
@@ -211,11 +211,7 @@ fn amax(x: &[f32]) -> f32 {
 
 /// The multiplier a quantizer rounds by: `1/d`, or 0 when `amax` is 0.
 fn inverse(amax: f32, d: f32) -> f32 {
-    if amax > 0.0 {
-        1.0 / d
-    } else {
-        0.0
-    }
+    if amax > 0.0 { 1.0 / d } else { 0.0 }
 }
 
 /// `v` (an element times the inverse scale) as a code: ties to even, clamped to ±127.

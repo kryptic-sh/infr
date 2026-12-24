@@ -26,8 +26,8 @@
 //! through `infr_vulkan::bench::run`, which cuts them into segments inside its watchdog); skips a
 //! non-Vulkan `INFR_DEV`. The bandwidth is the host window, per op. Run:
 //!   INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --test decode_gemv_bw -- --ignored --nocapture
-use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_testkit::nan_max;
 use infr_vulkan::{Recorder, VulkanBackend};
 use std::fmt::Write as _;

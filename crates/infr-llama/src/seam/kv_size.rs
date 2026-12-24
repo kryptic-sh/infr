@@ -15,11 +15,7 @@ pub fn kv_v_follows_k(cfg: &Config) -> bool {
 
 /// The format the V side takes for `cfg`: `k_fmt` when [`kv_v_follows_k`], else `v_fmt`.
 pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
-    if kv_v_follows_k(cfg) {
-        k_fmt
-    } else {
-        v_fmt
-    }
+    if kv_v_follows_k(cfg) { k_fmt } else { v_fmt }
 }
 
 /// Per-token (K, V) ELEMENT counts for layer `l` — the one answer to "how wide is a row of this

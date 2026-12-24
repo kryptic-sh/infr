@@ -166,8 +166,8 @@ pub fn reopen_for_reads(file: &File) -> io::Result<File> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle};
         use windows::Win32::Foundation::{GENERIC_READ, HANDLE};
         use windows::Win32::Storage::FileSystem::{
-            ReOpenFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE,
+            FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            ReOpenFile,
         };
 
         // SAFETY: the handle is open for the borrow of `file`, and the call takes no pointers.
@@ -216,8 +216,8 @@ pub fn allow_out_of_order_writes(file: &File) -> io::Result<()> {
     {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
         use windows::Win32::System::IO::DeviceIoControl;
+        use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
 
         let mut returned = 0u32;
         // SAFETY: the handle is open for the borrow of `file`; the call takes no input or output
@@ -419,8 +419,8 @@ mod tests {
 
     #[cfg(windows)]
     fn allocated_bytes(path: &std::path::Path) -> u64 {
-        use windows::core::HSTRING;
         use windows::Win32::Storage::FileSystem::GetCompressedFileSizeW;
+        use windows::core::HSTRING;
 
         let mut high = 0u32;
         // SAFETY: the path is a NUL-terminated wide string owned by this frame, and `high`

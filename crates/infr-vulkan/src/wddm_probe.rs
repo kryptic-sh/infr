@@ -57,8 +57,8 @@
 #[cfg(test)]
 mod tests {
     use crate::recorder::Recorder;
-    use crate::uma_probe::{max_buffer_size, AMD_BITS};
-    use crate::{as_vk_buf, heap_readings_from, Backing, VkBuffer, VulkanBackend, VulkanShared};
+    use crate::uma_probe::{AMD_BITS, max_buffer_size};
+    use crate::{Backing, VkBuffer, VulkanBackend, VulkanShared, as_vk_buf, heap_readings_from};
     use ash::vk;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_plat::wddm::{Adapter, BudgetEvent, Luid, Segment, VideoMemory};

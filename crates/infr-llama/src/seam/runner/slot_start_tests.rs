@@ -60,9 +60,10 @@ fn a_slot_reset_zeroes_its_state_under_the_step_gate() {
     };
     let (k_elems, v_elems) = c.recurrent_state_elems(0).expect("a recurrent layer");
     let state = |elems: usize| {
-        vec![be
-            .alloc(elems * 4, BufferUsage::KvCache)
-            .expect("state buffer")]
+        vec![
+            be.alloc(elems * 4, BufferUsage::KvCache)
+                .expect("state buffer"),
+        ]
     };
     let (kbufs, vbufs) = (state(k_elems), state(v_elems));
     let (mut cached, mut written_end, mut ckpt) = (Vec::new(), 0, None);

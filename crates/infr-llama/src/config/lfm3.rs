@@ -3,9 +3,9 @@
 use super::dimensions::kv_heads_count;
 use super::{ArchCtx, Config};
 use crate::meta_bool;
-use anyhow::{bail, Context, Result};
-use infr_core::loader::MetaValue;
+use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
+use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
 /// LFM3's per-layer `attention.head_count_kv` (`key`): `0` marks a short-convolution layer, and
@@ -114,12 +114,10 @@ impl ArchCtx<'_> {
             // first full-attention layer (window layers take none), so a file with a full layer
             // and no divisors is refused there rather than roped without them.
             let full_layer = (0..n_layer).find(|&l| !shortconv_layers[l] && !swa[l]);
-            if let Some(l) = full_layer {
-                if !g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
-                    bail!(
-                        "LFM3 full-attention layer {l} needs rope_freqs.weight, which is missing"
-                    );
-                }
+            if let Some(l) = full_layer
+                && !g.tensors().iter().any(|t| t.name == "rope_freqs.weight")
+            {
+                bail!("LFM3 full-attention layer {l} needs rope_freqs.weight, which is missing");
             }
             let l_cache = req_dim("shortconv.l_cache")?;
             if l_cache < 2 {

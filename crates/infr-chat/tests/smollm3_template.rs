@@ -4,7 +4,7 @@
 //! `<|im_start|>` when the newline after each comment is trimmed, as the reference does.
 
 use infr_chat::render_template;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const SMOLLM3_TEMPLATE: &str = include_str!("fixtures/smollm3_chat_template.jinja");
 

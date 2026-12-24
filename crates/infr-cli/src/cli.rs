@@ -521,8 +521,8 @@ pub enum Cmd {
         #[arg(long, value_delimiter = ',', default_values_t = [16384usize, 32768])]
         ctx: Vec<usize>,
         /// Reply length for the decode-at-depth scenario.
-        #[arg(long, default_value_t = 256)]
-        gen: usize,
+        #[arg(long = "gen", default_value_t = 256)]
+        gen_tokens: usize,
         /// Session turns as `P,G` (ingest P tokens, generate G). Repeat the flag for several
         /// shapes; `--turn 8192,512` adds the large turn.
         #[arg(long = "turn", default_values_t = ["2048,256".to_string()])]

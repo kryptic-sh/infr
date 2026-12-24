@@ -17,7 +17,7 @@
 //! a FULL qwen35 attention-layer tensor set (same names/shapes/interleaved-q+gate layout as a
 //! trunk full-attention layer, `docs/models/qwen35.md`) plus the `nextn.*` bridging tensors.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::graph::{Activation, AttnMask, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
@@ -32,17 +32,17 @@ mod session;
 mod spec;
 mod weights;
 pub use backends::*;
-pub use draft::{catch_up, draft, DEFAULT_P_MIN};
+pub use draft::{DEFAULT_P_MIN, catch_up, draft};
 use draft::{draft_stochastic, top1_softmax};
 pub(crate) use gate::MtpGate;
 use graph::{build_mtp_draft_chain_graph, build_mtp_graph};
 pub use session::MtpHeadSession;
 #[cfg(test)]
 use spec::nonleading_base;
-use spec::{generate_mtp_spec_core, MtpBudget};
-pub use spec::{MtpTiming, DEFAULT_N_MAX};
-use weights::{build_embed_chain_buf, upload_mtp_head_bufs, BindWeightFn};
-pub use weights::{load_mtp_head, resolve_own_embed_table, MtpHeadWeights, MtpTensor};
+pub use spec::{DEFAULT_N_MAX, MtpTiming};
+use spec::{MtpBudget, generate_mtp_spec_core};
+use weights::{BindWeightFn, build_embed_chain_buf, upload_mtp_head_bufs};
+pub use weights::{MtpHeadWeights, MtpTensor, load_mtp_head, resolve_own_embed_table};
 
 /// MASTER KILL-SWITCH for the whole MTP self-speculative decode path — currently **DISABLED**.
 ///

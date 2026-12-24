@@ -3,10 +3,10 @@
 //! `metal`, `multi_gpu`); `ctx_fit` sizes the Vulkan context, `forced` holds the raw-logit entry
 //! points, `spec` speculative decoding.
 use crate::*;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use infr_chat::{render_chat_jinja, render_chat_user};
-use infr_core::backend::Backend;
 use infr_core::DType;
+use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
 use infr_gguf::Gguf;
 use std::path::Path;
@@ -23,9 +23,9 @@ mod multi_gpu;
 mod reply;
 mod spec;
 mod vulkan;
-pub use bench::{BenchWorkload, BENCH_TEXT_BUILTIN};
+pub use bench::{BENCH_TEXT_BUILTIN, BenchWorkload};
 #[cfg(test)]
-use ctx_fit::{explicit_ctx_rung, PreloadHeld, PreloadRetake};
+use ctx_fit::{PreloadHeld, PreloadRetake, explicit_ctx_rung};
 pub use diffusion_gemma::DiffusionGemmaSession;
 #[cfg(target_os = "macos")]
 pub use metal::DenseMetalSession;
@@ -365,21 +365,22 @@ impl SlotPool {
             }
             self.tenants[target] = tenant;
         }
-        if best_s >= MIN_SEED && best_i != target {
-            // Give the slot the shared prefix (system prompt etc.) via device-side KV copy —
-            // only when it beats whatever prefix the slot already shares with the prompt.
-            if best_s > score(&self.tenants, &self.slots, target, prompt, tenant) {
-                let (src, dst) = if best_i < target {
-                    let (left, right) = self.slots.split_at_mut(target);
-                    (&left[best_i], &mut right[0])
-                } else {
-                    let (left, right) = self.slots.split_at_mut(best_i);
-                    (&right[0], &mut left[target])
-                };
-                let src = src.as_ref().expect("scored slot is Some");
-                if let Some(dst) = dst.as_mut() {
-                    dst.seed_from(be, cfg, src, best_s)?;
-                }
+        // Give the slot the shared prefix (system prompt etc.) via device-side KV copy —
+        // only when it beats whatever prefix the slot already shares with the prompt.
+        if best_s >= MIN_SEED
+            && best_i != target
+            && best_s > score(&self.tenants, &self.slots, target, prompt, tenant)
+        {
+            let (src, dst) = if best_i < target {
+                let (left, right) = self.slots.split_at_mut(target);
+                (&left[best_i], &mut right[0])
+            } else {
+                let (left, right) = self.slots.split_at_mut(best_i);
+                (&right[0], &mut left[target])
+            };
+            let src = src.as_ref().expect("scored slot is Some");
+            if let Some(dst) = dst.as_mut() {
+                dst.seed_from(be, cfg, src, best_s)?;
             }
         }
         self.last_used[target] = self.tick;

@@ -1,6 +1,6 @@
 //! `run_op`'s arms for `Linear`.
 
-use super::float_shapes::{float_shapes, FloatShapes};
+use super::float_shapes::{FloatShapes, float_shapes};
 use super::*;
 
 pub(super) fn prefer_iq4nl_rt(kern: &str, m: usize) -> bool {

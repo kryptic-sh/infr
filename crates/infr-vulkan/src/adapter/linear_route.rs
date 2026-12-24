@@ -75,19 +75,19 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
 }
 
 pub(super) use float::float_linear;
-pub(super) use q8::{quant_q8_pooled, Q8Act, Q8_TAGS_DECODE};
-pub(super) use quantized::{quant_linear, QuantWeight};
-pub(super) use recurrent::{deltanet_route, DeltaNetRoute};
+pub(super) use q8::{Q8_TAGS_DECODE, Q8Act, quant_q8_pooled};
+pub(super) use quantized::{QuantWeight, quant_linear};
+pub(super) use recurrent::{DeltaNetRoute, deltanet_route};
 
 #[cfg(test)]
 pub(super) use f32_prefill::{
     kq_f32_prefill, moe_prefill_runs_int8, mrow_tier_of, prefill_is_f32_only,
 };
 #[cfg(test)]
-pub(super) use kq_fma::{kq_fma_plan, kq_fma_split_plan, KqFmaFill};
+pub(super) use kq_fma::{KqFmaFill, kq_fma_plan, kq_fma_split_plan};
 #[cfg(test)]
-pub(super) use mrow::{mrow_arm, untiled_int8_chunk, MrowArm};
+pub(super) use mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
 #[cfg(test)]
 pub(super) use nc_gemm::{dp4a_kq_ok, mmq_wide_ok};
 #[cfg(test)]
-pub(super) use nc_tier::{gemm_route_caps, nc_gemm_choice, NcGemm, NcTier};
+pub(super) use nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};

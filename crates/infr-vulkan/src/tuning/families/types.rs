@@ -2,7 +2,7 @@
 //! the helpers the descriptor lists use.
 
 use crate::tuning::ladder::Schedule;
-use crate::tuning::{DeviceFacts, Tuning, MMQ_DTYPES, MMV_MW_DTYPES};
+use crate::tuning::{DeviceFacts, MMQ_DTYPES, MMV_MW_DTYPES, Tuning};
 
 /// How a parameter acts on the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -503,7 +503,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&0u32.to_ne_bytes()); // w_base: unused under -DPREPACK
-                                                           // BM=64 (both tiles): one workgroup covers 64 rows x `bn` cols.
+        // BM=64 (both tiles): one workgroup covers 64 rows x `bn` cols.
         let groups = (m.div_ceil(64) * (n / bn)) as u32;
         self.math(om::FP8);
         self.dispatch(

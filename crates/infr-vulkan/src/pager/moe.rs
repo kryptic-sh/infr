@@ -9,7 +9,7 @@ mod staging;
 mod stats;
 
 pub use registry::WeightAliases;
-pub(super) use registry::{commit_promotion, Registrations};
+pub(super) use registry::{Registrations, commit_promotion};
 
 // ─── MoE expert-bank paging session: wiring into the execution path ─────────────────
 //

@@ -13,11 +13,11 @@
 mod forced;
 
 use forced::{argmax, max_dev, synthetic_llama, synthetic_moe};
+use infr_core::DType;
 use infr_core::precision::{
     Int8Block, Int8Quant, Int8Variant, MinSum, Part, PrecisionReport, QRound, Round, ScaleType,
 };
 use infr_core::simd::SimdTier;
-use infr_core::DType;
 use infr_cpu::emulation::{ActEmu, AttnEmu, Emulation, LinearEmu, SumOrder};
 use infr_cpu::linear_tap::{self, ActSim};
 use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
@@ -760,7 +760,11 @@ fn a_planted_quantizer_bug_fails_the_emulated_check() {
         println!(
             "{what}: gate logit deviation from f32 {from_f32:.3e} (stand-in bound {f32_bound:.3e}, \
              {}), from emulated {from_emu:.3e} (bound {emulated_bound:.3e}, clean {clean:.3e})",
-            if from_f32 <= f32_bound { "inside" } else { "over" }
+            if from_f32 <= f32_bound {
+                "inside"
+            } else {
+                "over"
+            }
         );
         assert!(
             from_emu > emulated_bound * MIN_RATIO,

@@ -1,6 +1,6 @@
 //! The caches Windows reports, and the parser of its records.
 
-use super::{sort, Caches, Raw, Source};
+use super::{Caches, Raw, Source, sort};
 #[cfg(windows)]
 use windows::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationCache};
 

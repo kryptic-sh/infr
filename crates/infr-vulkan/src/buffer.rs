@@ -319,17 +319,17 @@ impl Drop for VkBuffer {
         }
         // An `Activations` buffer in a shared block may be kept for the next forward instead (see
         // `recycle.rs`); then its buffer object and allocation are the cache's, not freed here.
-        if self.act_bytes > 0 && self.location == Location::GpuOnly {
-            if let Backing::Pooled(alloc, mapped) = &mut self.backing {
-                if !alloc.is_dedicated() {
-                    // SAFETY: taken once, and this returns without touching `backing` again, as
-                    // the `Pooled` arm below takes it once as well.
-                    let alloc = unsafe { ManuallyDrop::take(alloc) };
-                    let held = recycle::HeldBuf::new(self.buffer, alloc, *mapped, self.mem_size);
-                    self.shared.hold_activations(self.size, held);
-                    return;
-                }
-            }
+        if self.act_bytes > 0
+            && self.location == Location::GpuOnly
+            && let Backing::Pooled(alloc, mapped) = &mut self.backing
+            && !alloc.is_dedicated()
+        {
+            // SAFETY: taken once, and this returns without touching `backing` again, as
+            // the `Pooled` arm below takes it once as well.
+            let alloc = unsafe { ManuallyDrop::take(alloc) };
+            let held = recycle::HeldBuf::new(self.buffer, alloc, *mapped, self.mem_size);
+            self.shared.hold_activations(self.size, held);
+            return;
         }
         // SAFETY: the backend is not poisoned, and each handle here is this buffer's own (a
         // `BdaSub`'s is skipped), taken once. That the GPU is done with them rests on every submit

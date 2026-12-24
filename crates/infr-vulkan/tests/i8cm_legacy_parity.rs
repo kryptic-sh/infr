@@ -17,8 +17,8 @@
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::{DType, Graph, Op, TensorDesc};
-use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::linear::pad_to_u32_align;
 
 struct Rng(rngr::Lcg64);
 impl Rng {

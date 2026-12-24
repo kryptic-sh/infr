@@ -523,22 +523,22 @@ pub struct GreedyTail {
     pub precision: infr_core::precision::PrecisionReport,
 }
 
-/// Whether the step after a generation (`step`, after `gen` over a prompt of `prompt_len` and
+/// Whether the step after a generation (`step`, after `stats` over a prompt of `prompt_len` and
 /// `seq_len` tokens with what it sampled) resumed from the prefill-boundary snapshot, every prompt
 /// token but the last, as it must after a recurrent model's chained generation that ended on an
 /// end token ([`GreedyTail::resumed_at_boundary`]). Without a chain the decode never runs past
 /// its stop, so the same resume there is a fault, not this.
 pub(super) fn resumed_at_boundary(
     recurrent: bool,
-    gen: &crate::GenStats,
+    stats: &crate::GenStats,
     step: &crate::GenStats,
     prompt_len: usize,
     seq_len: usize,
 ) -> bool {
     let boundary = prompt_len.saturating_sub(1);
     recurrent
-        && gen.natural_stop
-        && gen.n_chained > 0
+        && stats.natural_stop
+        && stats.n_chained > 0
         && (step.n_cached, step.n_prompt) == (boundary, seq_len - boundary)
 }
 

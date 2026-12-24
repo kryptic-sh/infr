@@ -27,7 +27,7 @@
 //! everything submitted before it has completed.
 
 use ash::vk;
-use infr_core::error::{backend as be, Error, Result};
+use infr_core::error::{Error, Result, backend as be};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

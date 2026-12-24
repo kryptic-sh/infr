@@ -508,8 +508,8 @@ fn inconsistent_dispatches_are_reported() {
 /// shapes, so two chunks of one prefill share it.
 #[test]
 fn ops_of_two_graphs_are_kept_apart() {
-    use crate::graph::{Graph, Op};
     use crate::TensorDesc;
+    use crate::graph::{Graph, Op};
     let mut g = Graph::new();
     let x = g.internal(TensorDesc::new(vec![64], DType::F32));
     let y = g.internal(TensorDesc::new(vec![64], DType::F32));
@@ -551,8 +551,8 @@ fn ops_of_two_graphs_are_kept_apart() {
 /// a non-trailing `Op::Copy` still changes `graph_id`.
 #[test]
 fn graph_id_ignores_only_trailing_output_copies() {
-    use crate::graph::{Graph, Op};
     use crate::TensorDesc;
+    use crate::graph::{Graph, Op};
     let f32_64 = || TensorDesc::new(vec![64], DType::F32);
     let mut base = Graph::new();
     let x = base.internal(f32_64());
@@ -970,8 +970,8 @@ fn an_f32_computed_linear_over_a_quantized_weight_still_mixes_the_phase() {
 
 #[test]
 fn classify_marks_moe_route_as_router_and_linear_and_moe_ffn_as_linear() {
-    use crate::graph::{Graph, MoeGating, Op};
     use crate::TensorDesc;
+    use crate::graph::{Graph, MoeGating, Op};
     let mut g = Graph::new();
     let x = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
     let w = g.weight(TensorDesc::new(vec![4, 64], DType::F32));

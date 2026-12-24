@@ -2,17 +2,17 @@
 //! and what the slot records afterwards. `replay` builds the record-once plan, `chain` runs
 //! chunks of it, and `step` feeds one token.
 use super::build::BuildCx;
-use super::prefill::{batched_prefill, PrefillCtx};
-use super::{resident_after_gen, GatedPlan, PrefillTap, SessionBufs};
-use crate::seam::routing::{RouteAsk, RouteBufs, RouteTap};
+use super::prefill::{PrefillCtx, batched_prefill};
+use super::{GatedPlan, PrefillTap, SessionBufs, resident_after_gen};
 use crate::seam::TokenEmbd;
+use crate::seam::routing::{RouteAsk, RouteBufs, RouteTap};
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
-use anyhow::{anyhow, Result as AResult};
-use chain::{can_chain, chain_step, snapshot_at_boundary, Chain};
+use anyhow::{Result as AResult, anyhow};
+use chain::{Chain, can_chain, chain_step, snapshot_at_boundary};
 use infr_core::backend::{Backend, Buffer, BufferUsage, Capabilities};
 use infr_core::tensor::DType;
 use infr_gguf::Gguf;
-use replay::{record_plan, replays, Replay};
+use replay::{Replay, record_plan, replays};
 use step::{run_step, take_token};
 
 mod chain;
@@ -530,22 +530,22 @@ fn plant_negated_row(
         ..
     } = *cx;
     let SessionBufs { vbufs, .. } = bufs;
-    if let (true, Some(last)) = (planned, last_written) {
-        if crate::mutation::negates_last_row(c, last > decode_start) {
-            if v_fmt != DType::F16 {
-                return Err(anyhow!(
-                    "the planted row negation is written for an f16 V cache, not {v_fmt:?}"
-                ));
-            }
-            let _gp = req.and_then(|r| r.gate_pass());
-            let row = infr_core::budget::kv_fmt_bytes(v_fmt, crate::seam::kv_row_elems(c, 0).1);
-            let mut rows = vec![0u8; (last + 1) * row];
-            be.download(vbufs[0].as_ref(), &mut rows)
-                .map_err(|e| anyhow!("{e}"))?;
-            crate::mutation::negate_f16(&mut rows[last * row..]);
-            be.upload(vbufs[0].as_ref(), &rows)
-                .map_err(|e| anyhow!("{e}"))?;
+    if let (true, Some(last)) = (planned, last_written)
+        && crate::mutation::negates_last_row(c, last > decode_start)
+    {
+        if v_fmt != DType::F16 {
+            return Err(anyhow!(
+                "the planted row negation is written for an f16 V cache, not {v_fmt:?}"
+            ));
         }
+        let _gp = req.and_then(|r| r.gate_pass());
+        let row = infr_core::budget::kv_fmt_bytes(v_fmt, crate::seam::kv_row_elems(c, 0).1);
+        let mut rows = vec![0u8; (last + 1) * row];
+        be.download(vbufs[0].as_ref(), &mut rows)
+            .map_err(|e| anyhow!("{e}"))?;
+        crate::mutation::negate_f16(&mut rows[last * row..]);
+        be.upload(vbufs[0].as_ref(), &rows)
+            .map_err(|e| anyhow!("{e}"))?;
     }
     Ok(())
 }

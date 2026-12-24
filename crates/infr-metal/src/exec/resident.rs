@@ -486,11 +486,7 @@ impl MetalBackend {
     /// How many bytes of `buf` hold `desc`'s tensor: none for an empty one, whatever the backend's
     /// minimum size made it. What a per-expert stride is divided from.
     pub(super) fn tensor_len(buf: &crate::MetalBuffer, desc: &TensorDesc) -> usize {
-        if desc.numel() == 0 {
-            0
-        } else {
-            buf.len
-        }
+        if desc.numel() == 0 { 0 } else { buf.len }
     }
 
     /// Read `len` bytes at `off` from a buffer's (unified-memory) contents.

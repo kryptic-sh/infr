@@ -12,13 +12,13 @@
 //! runs; `binders` holds the weight binders. This file keeps the thin per-backend entry wrappers
 //! and the small shared helpers every submodule reaches into.
 
-use crate::{dequant_block, Config, EngineConfig, GenStats, PerLayerEmbd};
-use anyhow::{anyhow, Result as AResult};
+use crate::{Config, EngineConfig, GenStats, PerLayerEmbd, dequant_block};
+use anyhow::{Result as AResult, anyhow};
+use infr_core::WeightSource;
 use infr_core::backend::{
     Backend, Buffer, BufferUsage, DeviceMemory, KvAllocCost, KvRowAlign, PagedMoeLayer,
 };
 use infr_core::tensor::DType;
-use infr_core::WeightSource;
 use infr_cpu::CpuBackend;
 use infr_gguf::{Gguf, TensorBytes};
 
@@ -58,8 +58,8 @@ pub(crate) use weights::SeamKv;
 use binders::metal_upload_bind;
 #[cfg(test)]
 use binders::{
-    check_bda_dense_chunk_cap, check_bda_element_cap, chunk_covered_dense_tensor, dense_shape_dims,
-    run_dense_oneshot, BDA_ELEMENT_UNIT_MAX,
+    BDA_ELEMENT_UNIT_MAX, check_bda_dense_chunk_cap, check_bda_element_cap,
+    chunk_covered_dense_tensor, dense_shape_dims, run_dense_oneshot,
 };
 use binders::{cpu_bind_with, cpu_upload_bind, warm_binder};
 pub use binders::{expert_parallel_devices, pipeline_devices, tensor_parallel_devices};
@@ -73,40 +73,40 @@ pub(crate) use binders::{
 pub(crate) use forced::relabel_refusal;
 #[cfg(test)]
 use forced::resumed_at_boundary;
-pub(crate) use forced::{forced_ctx_vulkan, forced_run_cpu, forced_run_vulkan, greedy_tail_vulkan};
 pub use forced::{
-    forced_want_ctx, EmulationRefused, ForcedLogits, ForcedOn, GraphShape, GreedyTail, PrefillHead,
+    EmulationRefused, ForcedLogits, ForcedOn, GraphShape, GreedyTail, PrefillHead, forced_want_ctx,
+};
+pub(crate) use forced::{forced_ctx_vulkan, forced_run_cpu, forced_run_vulkan, greedy_tail_vulkan};
+use host_tier::{
+    StreamedSpill, cpu_paged_store, host_arena_bytes, price_host_tier, report_host_paging,
+    vulkan_host_tier,
 };
 #[cfg(test)]
 use host_tier::{cpu_kv_bytes, cpu_repack_reserve};
-use host_tier::{
-    cpu_paged_store, host_arena_bytes, price_host_tier, report_host_paging, vulkan_host_tier,
-    StreamedSpill,
-};
 use kv_size::largest_fitting_ctx;
 pub use kv_size::window_ring_rows;
 pub(crate) use kv_size::{
-    dsv4_comp_bufs, kv_bytes_estimate_fmt, kv_fit_ctx_for, kv_fit_ctx_in_budget, kv_fit_fmts,
-    kv_floor_alloc_bytes, kv_init_allocs, kv_ladder_fmts, kv_layer_alloc_bytes,
-    kv_recurrent_alloc_bytes, kv_ring_wanted, kv_row_elems, kv_rows_at, kv_session_fmts,
-    kv_side_elems, kv_slot_allocs, kv_v_fmt, moe_kv_estimate, paged_fit_ctx,
-    refuse_unallocatable_kv, Dsv4CompBuf, KvAlign, DSV4_TIER_BUFS, MIN_SESSION_CTX,
+    DSV4_TIER_BUFS, Dsv4CompBuf, KvAlign, MIN_SESSION_CTX, dsv4_comp_bufs, kv_bytes_estimate_fmt,
+    kv_fit_ctx_for, kv_fit_ctx_in_budget, kv_fit_fmts, kv_floor_alloc_bytes, kv_init_allocs,
+    kv_ladder_fmts, kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_wanted, kv_row_elems,
+    kv_rows_at, kv_session_fmts, kv_side_elems, kv_slot_allocs, kv_v_fmt, moe_kv_estimate,
+    paged_fit_ctx, refuse_unallocatable_kv,
 };
 #[cfg(test)]
 pub(crate) use kv_size::{
-    kv_row_align_ok, kv_side_bytes, kv_turbo_align_ok, mla_kv_fmt, paged_fit_candidates,
-    KV_PLACEHOLDER_ELEMS,
+    KV_PLACEHOLDER_ELEMS, kv_row_align_ok, kv_side_bytes, kv_turbo_align_ok, mla_kv_fmt,
+    paged_fit_candidates,
 };
 pub(crate) use kv_spill::{
-    adopt_retake, kv_spill_cap, kv_spill_reserve, kv_spill_reserve_terms, kv_spill_split,
-    post_load_ctx, reclamp_ctx_to_live_room, refuse_spill_short_of_reserve,
+    CtxRung, KvSplit, adopt_retake, kv_spill_cap, kv_spill_reserve, kv_spill_reserve_terms,
+    kv_spill_split, post_load_ctx, reclamp_ctx_to_live_room, refuse_spill_short_of_reserve,
     refuse_unhostable_forks, refuse_unhostable_kv, retake_needed, spill_room_held,
-    spill_split_held, spill_ubatch, CtxRung, KvSplit,
+    spill_split_held, spill_ubatch,
 };
 #[cfg(test)]
-use kv_spill::{reclamp_ctx_with_host, refuse_unhostable_forks_with_host, ForkSource};
+use kv_spill::{ForkSource, reclamp_ctx_with_host, refuse_unhostable_forks_with_host};
 #[cfg(test)]
-pub(crate) use kv_spill::{refuse_unpriced_kv, LiveCtx};
+pub(crate) use kv_spill::{LiveCtx, refuse_unpriced_kv};
 use moe_fit::{
     exps_layer, is_expert_bank, moe_pool_blocks, moe_pool_slots, moe_resident_load_held,
     moe_role_of, paged_bank, staging_ring_vram_charge, unpaged_expert_bytes, unpaged_expert_layers,
@@ -120,34 +120,34 @@ pub(crate) use moe_fit::{
 #[cfg(test)]
 pub(crate) use moe_promote::next_promotable;
 #[cfg(test)]
-use moe_promote::{confirm_promotion, plan_promotion, MOE_PROMOTE_RETRY};
-pub(crate) use moe_promote::{promote_moe_expert_layer, MoePromotion};
+use moe_promote::{MOE_PROMOTE_RETRY, confirm_promotion, plan_promotion};
+pub(crate) use moe_promote::{MoePromotion, promote_moe_expert_layer};
+#[cfg(test)]
+use placement::{ACT_RESERVE_PAD, default_ubatch_rows, vram_settle_reads};
+#[cfg(test)]
+pub(crate) use placement::{
+    DENSE_UBATCH_LADDER, HOST_LAYER_MAJOR_MIN_ROWS, NONFA_TILE_BIND_MAX_BYTES,
+    POST_KV_DEVICE_RESERVE, moe_small_m_chunk_cap,
+};
+pub(crate) use placement::{
+    PlacementPins, PlacementScope, claim_act_over_reserve_report, debug_assert_pins_for,
+    debug_assert_scope_for, dense_act_reserve_at, dense_stream_fit_pinned, enter_backend_scope,
+    enter_model_scope, extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major,
+    host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
+    layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
+    logits_row_bytes, moe_experts_run_int8, pin_dense_stream_fit, pin_model_chunk_cap,
+    placement_room, room_with_reclaimable, staging_past_reserve, ubatch_candidates, ubatch_rows,
+    ubatch_rows_parallel, user_pinned_ubatch,
+};
 use placement::{
-    backend_chunk_scope, pin_host_tier, pin_ubatch, repin_ubatch_lower, settle_vram_reading,
-    VRAM_SETTLE_STEP,
-};
-pub(crate) use placement::{
-    claim_act_over_reserve_report, debug_assert_pins_for, debug_assert_scope_for,
-    dense_act_reserve_at, dense_stream_fit_pinned, enter_backend_scope, enter_model_scope,
-    extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major, host_tier_bytes,
-    kv_spill_priced, layer_major_act_bytes, layer_major_prefill, layer_major_row_bytes,
-    layer_major_segment_rows, layer_major_segments, layer_major_this_prompt, logits_row_bytes,
-    moe_experts_run_int8, pin_dense_stream_fit, pin_model_chunk_cap, placement_room,
-    room_with_reclaimable, staging_past_reserve, ubatch_candidates, ubatch_rows,
-    ubatch_rows_parallel, user_pinned_ubatch, PlacementPins, PlacementScope,
-};
-#[cfg(test)]
-use placement::{default_ubatch_rows, vram_settle_reads, ACT_RESERVE_PAD};
-#[cfg(test)]
-pub(crate) use placement::{
-    moe_small_m_chunk_cap, DENSE_UBATCH_LADDER, HOST_LAYER_MAJOR_MIN_ROWS,
-    NONFA_TILE_BIND_MAX_BYTES, POST_KV_DEVICE_RESERVE,
+    VRAM_SETTLE_STEP, backend_chunk_scope, pin_host_tier, pin_ubatch, repin_ubatch_lower,
+    settle_vram_reading,
 };
 use stream_fit::dense_stream_resident_held;
 #[cfg(test)]
 pub(crate) use stream_fit::{
-    dense_placement_fits, dense_resident_need, dense_stream_fit_rung, preload_weight_overhead,
-    weight_upload_units, DenseStreamGroup, PRELOAD_WEIGHT_OVERHEAD_DENOM,
+    DenseStreamGroup, PRELOAD_WEIGHT_OVERHEAD_DENOM, dense_placement_fits, dense_resident_need,
+    dense_stream_fit_rung, preload_weight_overhead, weight_upload_units,
 };
 pub(crate) use stream_fit::{
     dense_resident_fits, dense_resident_rung, dense_stream_budget_at, dense_stream_fit_ctx,

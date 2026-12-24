@@ -28,8 +28,8 @@
 //! fix; no decode tier calls it any more, on any vendor (see the adapter's `mmv_mw_choice`).
 //!
 //! Run: cargo test -p infr-vulkan --test mmv_row1_bit_identical -- --ignored --nocapture
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 /// (bytes per block, elements per block) — the k-quants are 256-element super-blocks, the legacy

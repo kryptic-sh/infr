@@ -201,9 +201,9 @@ impl DiffusionVisual {
             let _ = write!(frame, "\x1b[{}A", self.prev_rows);
         }
         frame.push_str("\r\x1b[J\x1b[?25h"); // erase from cursor to end of screen, show cursor
-                                             // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
-                                             // lock (see `infr_plat::signal::install_handlers`);
-                                             // `tracing` allocates and locks.
+        // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and takes no
+        // lock (see `infr_plat::signal::install_handlers`);
+        // `tracing` allocates and locks.
         print!("{frame}");
         std::io::stdout().flush().ok();
         self.prev_rows = 0;

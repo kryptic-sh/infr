@@ -1,6 +1,6 @@
 //! The `device.*` parameters.
 
-use super::types::{uint, Axis, Kind, Param, Ty, Value};
+use super::types::{Axis, Kind, Param, Ty, Value, uint};
 use crate::tuning::width;
 
 pub(super) const PARAMS: &[Param] = &[

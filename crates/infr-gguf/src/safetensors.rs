@@ -8,7 +8,7 @@
 
 mod header;
 
-use crate::{layout::checked_numel, Error, Result};
+use crate::{Error, Result, layout::checked_numel};
 use header::{Fields, Shallow};
 use infr_core::tensor::DType;
 

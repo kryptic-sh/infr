@@ -10,7 +10,7 @@
 //!
 //! Nothing here reads the environment, the config, or a `VkPhysicalDevice`.
 
-use infr_core::{COOPMAT_TILE_16, COOPMAT_TILE_8};
+use infr_core::{COOPMAT_TILE_8, COOPMAT_TILE_16};
 
 use crate::spec::Shape;
 use ash::vk;

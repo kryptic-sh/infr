@@ -5,8 +5,8 @@
 use crate::kernels::Dots;
 use crate::pool::SpinPool;
 use crate::recycle::Recycler;
-use infr_core::graph::{comp_visible, CompSegment};
 use infr_core::DType;
+use infr_core::graph::{CompSegment, comp_visible};
 
 /// Elements of the f16 KV prefix one pool task widens to f32 in `Op::Attention`: large enough
 /// that a task outweighs its claim, small enough to spread a few-thousand-row prefix over

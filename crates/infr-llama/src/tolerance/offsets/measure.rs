@@ -1,14 +1,14 @@
 //! Measuring each data type's emulated run against the f32 reference and building the report.
 use super::{
-    budget, live_inputs, normalize_zero, DataTypeProfile, ModelInput, OffsetEntry, OffsetPhase,
-    OffsetPrompt, OffsetReport,
+    DataTypeProfile, ModelInput, OffsetEntry, OffsetPhase, OffsetPrompt, OffsetReport, budget,
+    live_inputs, normalize_zero,
 };
 use crate::seam::ForcedLogits;
-use crate::tolerance::gate::{score_routing, Case, Event, Log, Reference};
+use crate::tolerance::gate::{Case, Event, Log, Reference, score_routing};
 use crate::tolerance::metrics::{RouteScore, RunScore};
 use crate::tolerance::oracle::{Emulated, Query, RefCache};
 use crate::tolerance::table::FIRST_ROWS;
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{Context, Result, anyhow, ensure};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

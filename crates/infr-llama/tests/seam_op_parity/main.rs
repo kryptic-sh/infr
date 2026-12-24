@@ -3,7 +3,7 @@
 //! seam garbles; this pinpoints the culprit). Run with:
 //!   cargo test -p infr-llama --release --test seam_op_parity -- --include-ignored --nocapture
 use infr_core::backend::{Backend, Bindings, BufferUsage};
-use infr_core::graph::{check_attention, Activation, AttnMask, CompSegment, Graph, MoeGating, Op};
+use infr_core::graph::{Activation, AttnMask, CompSegment, Graph, MoeGating, Op, check_attention};
 use infr_core::tensor::TensorDesc;
 use infr_core::{DType, TensorId};
 use infr_testkit::{nan_max, nan_max64};
@@ -102,7 +102,7 @@ fn maxerr_helpers_propagate_nan() {
     assert_eq!(maxerr(&[1.0, 2.0], &[1.5, 2.0]), 0.5);
 }
 
-fn gen(n: usize, salt: usize) -> Vec<f32> {
+fn synth(n: usize, salt: usize) -> Vec<f32> {
     (0..n)
         .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
         .collect()

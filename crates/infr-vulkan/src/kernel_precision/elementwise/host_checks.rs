@@ -1,41 +1,41 @@
 //! Checks that need no GPU.
 
-use super::activations::act_inputs;
-use super::activations::act_reference;
 use super::activations::GELU_C;
 use super::activations::GELU_K;
+use super::activations::act_inputs;
+use super::activations::act_reference;
+use super::norms::NORM_EPS;
+use super::norms::NORM_SHAPES;
+use super::norms::NormCase;
+use super::norms::NormKind;
 use super::norms::norm_floors;
 use super::norms::norm_inputs;
 use super::norms::norm_reference;
 use super::norms::silu_f32;
 use super::norms::spec_exp_low;
-use super::norms::NormCase;
-use super::norms::NormKind;
-use super::norms::NORM_EPS;
-use super::norms::NORM_SHAPES;
 use super::orders::SOFTMAX_INV_LINE;
 use super::orders::SOFTMAX_OUT_LINE;
-use super::planted::source_of;
 use super::planted::RSQRT_LINE;
 use super::planted::SOFTMAX_SCALE_LINE;
 use super::planted::SOFTMAX_SUM_LINE;
 use super::planted::SS_LINE;
-use super::rope::rope_ranges;
-use super::rope::rope_reference;
-use super::rope::rope_x;
-use super::rope::RopeKind;
+use super::planted::source_of;
 use super::rope::EXACT_DIV_LINE;
 use super::rope::ROPE_DIM;
 use super::rope::ROPE_HD;
 use super::rope::ROPE_NH;
 use super::rope::ROPE_THETA;
+use super::rope::RopeKind;
 use super::rope::SINCOS_LINE;
+use super::rope::rope_ranges;
+use super::rope::rope_reference;
+use super::rope::rope_x;
+use super::softmax::SOFTMAX_SHAPES;
 use super::softmax::argmax_reference;
 use super::softmax::logits;
 use super::softmax::softcap_reference;
 use super::softmax::softmax_reference;
 use super::softmax::softmax_x;
-use super::softmax::SOFTMAX_SHAPES;
 use super::*;
 
 // ─── checks that need no GPU ──────────────────────────────────────────────────────────────────

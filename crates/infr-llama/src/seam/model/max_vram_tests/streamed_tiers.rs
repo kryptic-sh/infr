@@ -2,13 +2,13 @@
 
 use super::super::SeamModel;
 use super::harness::{
-    device_holds, ensure, limited_cfg, limited_cfg_with, load, long_prompt, qwen3_30b, qwen3_8b,
-    reader, reader_with_room, retry_if_moved, slot, MIB,
+    MIB, device_holds, ensure, limited_cfg, limited_cfg_with, load, long_prompt, qwen3_8b,
+    qwen3_30b, reader, reader_with_room, retry_if_moved, slot,
 };
 use super::vram_settle::settled_use;
 use crate::seam::{KvAlign, MIN_SESSION_CTX};
-use infr_core::backend::Backend;
 use infr_core::DType;
+use infr_core::backend::Backend;
 use infr_gguf::Gguf;
 
 /// The device room the paged-default-context tests limit to: below Qwen3-30B-A3B's 17.28 GiB
@@ -633,7 +633,7 @@ fn auto_ctx_prefills_full_chunks_on_a_large_model() {
                         return Ok(false);
                     }
                     Err(e) => {
-                        return Err(format!("{room} MiB, chunk {ubatch:?}: did not open: {e}"))
+                        return Err(format!("{room} MiB, chunk {ubatch:?}: did not open: {e}"));
                     }
                 };
                 if sess.max_ctx < PROMPT_TOKENS_MAX {

@@ -5,11 +5,11 @@ use ash::vk;
 
 use infr_core::error::Result;
 
+#[cfg(doc)]
+use crate::VulkanBackend;
 use crate::be;
 use crate::spec::{Constants, KernelParams, Shape};
 use crate::subgroup::SubgroupPin;
-#[cfg(doc)]
-use crate::VulkanBackend;
 
 /// Cached, reusable compute objects for one kernel. All fields are Vulkan handles (Copy).
 #[derive(Clone, Copy)]

@@ -1,14 +1,14 @@
 //! One-time session init: what is derived from the model once, and the cold init of a slot's
 //! weights, KV cache and per-step IO.
-use super::weight_order::{load_weights, LoadCtx, Loaded};
+use super::weight_order::{LoadCtx, Loaded, load_weights};
 use super::{fuse_gu_decision, fuse_qkv_decision, refuse_rope_past_angle_limit};
-use crate::seam::weights::{BoundWeights, SeamKv, SeamWeights, SessionStable};
 use crate::seam::BindWeight;
+use crate::seam::weights::{BoundWeights, SeamKv, SeamWeights, SessionStable};
 use crate::{Config, EngineConfig};
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
+use infr_core::WeightSource;
 use infr_core::backend::{Backend, Buffer, BufferUsage, DeviceMemory};
 use infr_core::tensor::DType;
-use infr_core::WeightSource;
 use infr_gguf::Gguf;
 
 /// What a cold init reads: the call's model and backend, and what it settled before the slot had
@@ -181,10 +181,11 @@ pub(super) fn init_session(
     let logits = crate::seam::logits::HostLogits::session_row(be, c.vocab * 4)?;
     // `prof.vram`: the device once a fresh load's session init is done — its weights, KV
     // cache and step buffers allocated. Through a weight buffer, as the checkpoint in `alloc_kv`.
-    if ec.prof.vram && prebound.is_none() {
-        if let Some(buf) = weights.wbufs.first() {
-            infr_vulkan::prof_vram_session_init(buf.as_ref());
-        }
+    if ec.prof.vram
+        && prebound.is_none()
+        && let Some(buf) = weights.wbufs.first()
+    {
+        infr_vulkan::prof_vram_session_init(buf.as_ref());
     }
     *state = Some(SeamKv {
         weights,

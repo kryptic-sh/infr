@@ -31,11 +31,11 @@
 // (`infr-core/tests/no_bare_print.rs`) reads its skip notices as test output.
 #[cfg(test)]
 mod tests {
-    use crate::kernels::{I8cmTile, DP4A_KQ_TILE};
-    use crate::recorder::Recorder;
     use crate::VulkanBackend;
-    use infr_core::backend::{Backend, Buffer, BufferUsage};
+    use crate::kernels::{DP4A_KQ_TILE, I8cmTile};
+    use crate::recorder::Recorder;
     use infr_core::DType;
+    use infr_core::backend::{Backend, Buffer, BufferUsage};
 
     /// Tokens: two large tiles, the second partial, and a partial medium tile.
     const M: usize = 200;
@@ -120,12 +120,12 @@ mod tests {
             // int8 half-sums computed from `qa` rather than f16 `sact`, so its decomposition equals
             // `dA · Σ qa·w` directly.
             DType::Q6K | DType::Q3K | DType::Q2K | DType::Iq4Xs => {
-                return vec![0.0; bank.len() / bpb * 8]
+                return vec![0.0; bank.len() / bpb * 8];
             }
             DType::Q2_0 => return vec![0.0; bank.len() / bpb * 2],
             DType::Pq2_0 => return vec![0.0; bank.len() / bpb * 4],
             DType::Q5_0 | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl => {
-                return vec![0.0; bank.len() / bpb]
+                return vec![0.0; bank.len() / bpb];
             }
             DType::Q4_1 => 4..20,
             DType::Q5_1 => 4..24,
@@ -2478,7 +2478,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn mmq_wide_matches_mmq_and_decomposition_across_all_20_builds() {
-        use crate::kernels::MmqWideTile::{Tile128x128, Tile128x64};
+        use crate::kernels::MmqWideTile::{Tile128x64, Tile128x128};
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
             return;
         };

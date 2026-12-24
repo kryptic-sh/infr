@@ -16,16 +16,16 @@ mod tune_check;
 #[cfg(test)]
 mod test_log;
 
-use backend::{dev_spec_of, metal_unavailable, parse_dev_spec, selected_backend, Backend};
+use backend::{Backend, dev_spec_of, metal_unavailable, parse_dev_spec, selected_backend};
 use chat_model::build_chat_model;
 use cli::{Against, Cli, Cmd, TuneCmd, WorkloadArg};
-use cmd::bench::{cmd_bench, dg_bench_run, DgBenchResult, MTP_SENTENCE};
+use cmd::bench::{DgBenchResult, MTP_SENTENCE, cmd_bench, dg_bench_run};
 use cmd::devices::cmd_devices;
 use cmd::run::cmd_run;
 use cmd::serve::{cmd_multi, cmd_serve};
 use cmd::tune::{cmd_tune, ensure_vulkan_backend, tune_backend};
 use compare::{
-    cmd_compare, cmd_compare_standard, cmd_compare_sweep, global_flag_args, StandardOpts,
+    StandardOpts, cmd_compare, cmd_compare_standard, cmd_compare_sweep, global_flag_args,
 };
 use sampling_defaults::apply_model_sampling_defaults;
 
@@ -298,7 +298,7 @@ fn dispatch(
             reps,
             ubatch,
             ctx,
-            gen,
+            gen_tokens,
             turns,
             llama_bench,
         } => {
@@ -307,7 +307,7 @@ fn dispatch(
                     &models,
                     &StandardOpts {
                         depths: &ctx,
-                        gen,
+                        gen_tokens,
                         turns: &turns,
                         dev: &dev,
                         ngl,
@@ -349,7 +349,7 @@ fn dispatch(
                     reps,
                     ubatch,
                     &ctx,
-                    gen,
+                    gen_tokens,
                     &turns,
                     &llama_bench,
                     cfg,
@@ -360,7 +360,7 @@ fn dispatch(
     }
 }
 
-use anyhow::{anyhow, Context};
+use anyhow::{Context, anyhow};
 use std::path::{Path, PathBuf};
 
 /// Which paths some LAYER actually specified — the question a resolved [`Config`] cannot answer,
@@ -379,7 +379,7 @@ use std::path::{Path, PathBuf};
 /// (diffusion-gemma wants a different fallback from the autoregressive one). Nothing publishes
 /// `INFR_*` any more.
 fn specified_by_the_layers(overrides: &ConfigOverrides) -> anyhow::Result<PartialConfig> {
-    use infr_core::config::{cli as cfg_cli, file as cfg_file, ConfigLayer};
+    use infr_core::config::{ConfigLayer, cli as cfg_cli, file as cfg_file};
     let mut layers = PartialConfig::default();
     if let Some(path) = cfg_file::discover(overrides.config_path.as_deref())? {
         let text = std::fs::read_to_string(&path)
@@ -399,18 +399,14 @@ fn specified_by_the_layers(overrides: &ConfigOverrides) -> anyhow::Result<Partia
 /// stand-in for one. Must run before any parallel work spins the pool up, hence: in `main`.
 fn publish_thread_count(cfg: &Config) {
     if let Some(t) = cfg.device.threads.or_else(default_thread_count) {
-        // TODO(edition-2024): `std::env::set_var` becomes an `unsafe fn` in edition 2024, so THIS
-        // call is the migration point for this crate — bumping the edition will not compile until
-        // it is wrapped in `unsafe { .. }` with the argument below written out as its SAFETY note.
-        // Why it is sound today, and will still be sound then: `set_var` is only UB when it races
-        // another thread reading or writing the environment (glibc's `setenv` can reallocate
-        // `environ` out from under a concurrent `getenv`). This runs from `main`, in the
-        // single-threaded prologue, BEFORE rayon's global pool is built, before any backend
-        // spawns a worker, and before any tokio runtime exists — the same placement requirement
-        // the doc comment above already imposes for the value to be picked up at all. Do not move
-        // this call later to satisfy anything else; the correctness argument and the
-        // does-it-work-at-all argument are the same argument.
-        std::env::set_var("RAYON_NUM_THREADS", t.to_string());
+        // SAFETY: `set_var` is only UB when it races another thread reading or writing the
+        // environment (glibc's `setenv` can reallocate `environ` out from under a concurrent
+        // `getenv`). This runs from `main`, in the single-threaded prologue, BEFORE rayon's
+        // global pool is built, before any backend spawns a worker, and before any tokio runtime
+        // exists — the same placement requirement the doc comment above already imposes for the
+        // value to be picked up at all. Do not move this call later to satisfy anything else; the
+        // correctness argument and the does-it-work-at-all argument are the same argument.
+        unsafe { std::env::set_var("RAYON_NUM_THREADS", t.to_string()) };
     }
 }
 

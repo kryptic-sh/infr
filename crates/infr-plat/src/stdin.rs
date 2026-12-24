@@ -62,9 +62,9 @@ mod console {
     use std::collections::VecDeque;
     use std::io;
     use std::sync::{Mutex, PoisonError};
-    use windows::Win32::Foundation::{GetLastError, ERROR_OPERATION_ABORTED, HANDLE};
+    use windows::Win32::Foundation::{ERROR_OPERATION_ABORTED, GetLastError, HANDLE};
     use windows::Win32::System::Console::{
-        GetConsoleMode, GetStdHandle, ReadConsoleW, CONSOLE_MODE, STD_INPUT_HANDLE,
+        CONSOLE_MODE, GetConsoleMode, GetStdHandle, ReadConsoleW, STD_INPUT_HANDLE,
     };
 
     /// UTF-16 units per `ReadConsoleW`. A cooked-mode read returns at most one line, so this only

@@ -834,8 +834,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             metric: "kl_mean",
             max_measured: 1.02e-2,
         },
-        note:
-            "gemma-3-1b gpu prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow bound on \
+        note: "gemma-3-1b gpu prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow bound on \
                Intel Xe1 ANV",
     },
     KnownDefect {
@@ -878,8 +877,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             metric: "kl_max",
             max_measured: 6.8e-2,
         },
-        note:
-            "gemma-3-1b gpu-ub32 prompt 1 decode kl_max 6.3592e-2 over the 1.7367e-2 shadow bound \
+        note: "gemma-3-1b gpu-ub32 prompt 1 decode kl_max 6.3592e-2 over the 1.7367e-2 shadow bound \
                on Intel Xe1 ANV",
     },
     KnownDefect {

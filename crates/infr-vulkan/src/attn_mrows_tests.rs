@@ -37,9 +37,9 @@
 //! f64 is legitimate.
 #[cfg(test)]
 pub mod tests {
+    use crate::VulkanBackend;
     use crate::adapter::{ATTN_MROWS_CHUNK, ATTN_SPLIT};
     use crate::recorder::capture_test_grids;
-    use crate::VulkanBackend;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
 
     /// `(nh, nkv, hd)`: Qwen3's attention shapes (0.6B and 1.7B, 8B) with a q-heads to

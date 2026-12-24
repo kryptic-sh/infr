@@ -1,6 +1,6 @@
 //! The submit splitter's parameters.
 
-use super::types::{uint, Axis, Kind, Param, Value, U32, USIZE};
+use super::types::{Axis, Kind, Param, U32, USIZE, Value, uint};
 
 pub(super) const PARAMS: &[Param] = &[
     Param {

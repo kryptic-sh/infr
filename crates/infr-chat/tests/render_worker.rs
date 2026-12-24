@@ -4,9 +4,9 @@
 
 mod harness;
 
-use infr_chat::worker::{init, WORKER_MEMORY_MAX_BYTES};
-use infr_chat::{render_template, RenderError};
-use serde_json::{json, Value};
+use infr_chat::worker::{WORKER_MEMORY_MAX_BYTES, init};
+use infr_chat::{RenderError, render_template};
+use serde_json::{Value, json};
 
 const CASES: &[(&str, fn())] = &[
     (

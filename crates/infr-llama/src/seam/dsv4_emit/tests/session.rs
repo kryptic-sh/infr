@@ -1,16 +1,16 @@
 //! The synthetic V4 file through the runner's sessions: which weights move which logits, prefix
 //! reuse across turns, and the reset a turn that does not extend the session takes.
 
-use super::super::dsv4_fixture::{dsv4_dims, dsv4_model, Dsv4Dims};
+use super::super::dsv4_fixture::{Dsv4Dims, dsv4_dims, dsv4_model};
 use super::rand_vals;
-use crate::seam::weights::SeamKv;
 use crate::seam::TokenEmbd;
+use crate::seam::weights::SeamKv;
 use crate::{Config, EngineConfig};
 use infr_core::backend::Backend;
 use infr_core::tensor::DType;
 use infr_cpu::CpuBackend;
 use infr_gguf::Gguf;
-use infr_testkit::gguf::{fnv1a64, splitmix64, Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec, fnv1a64, splitmix64};
 
 const HCA: usize = crate::seam::dsv4_plan::DSV4_HCA_RATIO as usize;
 const CSA: usize = crate::seam::dsv4_plan::DSV4_CSA_RATIO as usize;

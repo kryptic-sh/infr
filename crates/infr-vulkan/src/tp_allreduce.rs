@@ -38,7 +38,7 @@ use infr_core::error::Result;
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
-use crate::{be, P2pExport, P2pHandleType, TpExportSemaphore, TpImportSemaphore, VulkanBackend};
+use crate::{P2pExport, P2pHandleType, TpExportSemaphore, TpImportSemaphore, VulkanBackend, be};
 
 /// How the all-reduce moves + orders data across the device pair (for the report).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

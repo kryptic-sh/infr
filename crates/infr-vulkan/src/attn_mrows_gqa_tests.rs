@@ -14,9 +14,9 @@
 //! same test then asserts the stock builds ran.
 #[cfg(test)]
 pub mod tests {
+    use crate::VulkanBackend;
     use crate::attn_mrows_tests::tests::{inputs, upload_f16};
     use crate::recorder::capture_test_grids;
-    use crate::VulkanBackend;
     use infr_core::backend::{Backend, BufferUsage};
 
     /// `(nh, nkv, hd)`: eight and two kv heads at four heads per kv head (the g = 4 builds), and
@@ -59,11 +59,7 @@ pub mod tests {
     fn expected_subgroup(be: &VulkanBackend, subgroup: u32) -> u32 {
         let caps = be.caps();
         let can16 = !be.shared.wave64 && caps.subgroup_min <= 16 && 16 <= caps.subgroup_max;
-        if subgroup == 16 && can16 {
-            16
-        } else {
-            32
-        }
+        if subgroup == 16 && can16 { 16 } else { 32 }
     }
 
     fn bits(be: &VulkanBackend, b: &dyn infr_core::backend::Buffer, n: usize) -> Vec<u32> {

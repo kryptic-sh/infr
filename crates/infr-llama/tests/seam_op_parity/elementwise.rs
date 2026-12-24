@@ -25,7 +25,7 @@ fn copystrided_parity() {
         rows: rows as u32,
         n: key_dim as u32,
     });
-    let input = gen(rows * cc, 1);
+    let input = synth(rows * cc, 1);
     let c = run(&cpu, &g, &[(src, &input)], &[], dq, rows * key_dim);
     let v = run(&vk, &g, &[(src, &input)], &[], dq, rows * key_dim);
     println!(
@@ -62,8 +62,8 @@ fn gated_sigmoid_parity() {
         gate_block_width: 0,
         swiglu_clamp: None,
     });
-    let gi = gen(rows * nff, 2);
-    let ui = gen(rows * nff, 3);
+    let gi = synth(rows * nff, 2);
+    let ui = synth(rows * nff, 3);
     let c = run(&cpu, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
     let v = run(&vk, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
     println!("GatedAct(sigmoid) max_err={:e}", maxerr(&c, &v));
@@ -97,8 +97,8 @@ fn gated_gelu_offset_parity() {
         gate_block_width: 0,
         swiglu_clamp: None,
     });
-    let gi = gen(rows * nff, 2);
-    let ui = gen(up_off + rows * nff + 8, 3);
+    let gi = synth(rows * nff, 2);
+    let ui = synth(up_off + rows * nff + 8, 3);
     let c = run(&cpu, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
     let v = run(&vk, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
     println!("GatedAct(gelu,up_off) max_err={:e}", maxerr(&c, &v));

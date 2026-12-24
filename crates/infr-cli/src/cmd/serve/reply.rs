@@ -718,14 +718,14 @@ pub(super) fn context_length_exceeded(
     let o = e.downcast_ref::<infr_llama::ContextOverflow>()?;
     let usable = o.max_ctx.saturating_sub(1);
     Some(
-        if o.gen == 0 {
+        if o.r#gen == 0 {
             infr_server::ContextLengthExceeded::prompt_too_long(input, usable, o.prompt)
         } else {
             infr_server::ContextLengthExceeded::reply_too_long(
                 input,
                 usable,
                 o.prompt,
-                o.gen,
+                o.r#gen,
                 client_set_max_tokens,
             )
         }

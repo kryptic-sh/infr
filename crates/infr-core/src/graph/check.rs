@@ -1,4 +1,4 @@
-use super::{AttnMask, Graph, Op, TensorKind, HADAMARD_MAX_BLOCK};
+use super::{AttnMask, Graph, HADAMARD_MAX_BLOCK, Op, TensorKind};
 use crate::tensor::{DType, TensorId};
 
 /// Refuse a graph whose norm op reads a weight that is not f32, naming the op, the tensor and its

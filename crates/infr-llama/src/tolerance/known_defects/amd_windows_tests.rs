@@ -4,8 +4,8 @@
 //! scoping of every entry to its own device.
 
 use super::tests::{
-    accounted_verdicts, mixed_failure, numeric, run_env_for, F16_INT8, F32_F16, F32_F16_INT8,
-    F32_INT8,
+    F16_INT8, F32_F16, F32_F16_INT8, F32_INT8, accounted_verdicts, mixed_failure, numeric,
+    run_env_for,
 };
 use super::*;
 use crate::tolerance::shadow::ShadowVerdict;

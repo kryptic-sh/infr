@@ -7,10 +7,10 @@
 //! reference" test the pager task's validation step asks for.
 //!
 //! Run: `cargo test -p infr-vulkan --test pager_gemv_parity -- --ignored --nocapture`
-use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
-use infr_vulkan::pager::GpuPager;
+use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::pager::GpuPager;
 
 // Q8_0: 32-elem blocks, f16 scale + 32 int8 = 34 bytes/block.
 fn q8_0(x: &[f32]) -> Vec<u8> {

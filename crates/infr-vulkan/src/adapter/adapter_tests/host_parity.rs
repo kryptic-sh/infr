@@ -433,7 +433,7 @@ fn qk_norm_f16_inplace_matches_host() {
     let w: Vec<f32> = (0..hd).map(|i| 1.0 + i as f32 * 0.05).collect(); // NOT ones — general
     let xb16 = to_f16(&x_f32);
     let x = deq(&xb16); // the f16-rounded input the GPU shader actually reads
-                        // host reference: per-head rmsnorm(x) * w, on the SAME f16-rounded input.
+    // host reference: per-head rmsnorm(x) * w, on the SAME f16-rounded input.
     let mut want = vec![0f32; nh * hd];
     for h in 0..nh {
         let b = h * hd;
@@ -565,7 +565,7 @@ fn attention_graph_matches_host() {
         .collect();
     let (qf, kf, vf) = (to_f16(&q), to_f16(&k), to_f16(&v));
     let (qd, kd, vd) = (deq(&qf), deq(&kf), deq(&vf)); // host uses the same f16-rounded values
-                                                       // host GQA softmax attention
+    // host GQA softmax attention
     let mut want = vec![0f32; nh * hd];
     for h in 0..nh {
         let kvh = h / group;

@@ -287,7 +287,7 @@ fn one_thread_stepping_two_sequences_keeps_their_sampling_separate() {
 /// across, and only by the sequence it was handed to.
 #[test]
 fn a_linked_cancel_aborts_its_own_sequence() {
-    use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
     let cancel = Arc::new(AtomicBool::new(false));
     let linked = RequestCtx::new(RequestSampling::default()).with_cancel(cancel.clone());
     let other = RequestCtx::new(RequestSampling::default());
@@ -307,7 +307,7 @@ fn a_linked_cancel_aborts_its_own_sequence() {
 /// and tail flush while preserving both pre-aborted state and live `cancel` latch flips.
 #[test]
 fn cancel_only_strips_request_overrides_and_keeps_cancel_state() {
-    use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
     let cancel = Arc::new(AtomicBool::new(false));
     let gate = Arc::new(StepGate::new());
     let full = RequestCtx::with_gate(
@@ -533,8 +533,8 @@ fn penalties_skip_ids_past_the_end_of_the_logits_row() {
     let mut logits = vec![0.0f32; 4];
     logits[1] = 8.0;
     p.apply(&mut logits); // must not panic
-                          // The in-range id still gets the full llama.cpp treatment: repeat (8/2 = 4) then
-                          // presence+frequency (-(1.0 + 0.5*1) = -1.5).
+    // The in-range id still gets the full llama.cpp treatment: repeat (8/2 = 4) then
+    // presence+frequency (-(1.0 + 0.5*1) = -1.5).
     assert_eq!(logits[1], 2.5, "in-range id must still be penalized");
     assert_eq!(logits[0], 0.0, "untouched ids stay untouched");
     assert_eq!(logits.len(), 4, "the row is not resized");

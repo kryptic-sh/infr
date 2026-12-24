@@ -447,8 +447,8 @@ pub fn native_gemm_mmq_wide_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
-    use infr_core::DType::*;
     use MmqWideTile::*;
+    use infr_core::DType::*;
     Some(match (dtype, tile, lo) {
         (Q4K, Tile128x64, false) => spv!("native_gemm_mmq_wide_q4k_128x64"),
         (Q4K, Tile128x64, true) => spv!("native_gemm_mmq_wide_q4k_128x64_lo"),

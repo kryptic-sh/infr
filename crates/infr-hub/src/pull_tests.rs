@@ -1,5 +1,5 @@
 use super::*;
-use crate::fetch::{fetch_all, fetch_companions, Target, MAX_COMPANION_BYTES};
+use crate::fetch::{MAX_COMPANION_BYTES, Target, fetch_all, fetch_companions};
 use crate::head::resolve_url;
 use crate::http::ConnBudget;
 use crate::listing::pick;

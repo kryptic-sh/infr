@@ -36,8 +36,8 @@ use infr_core::tensor::TensorId;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Serializes the appends of every tap in the process.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());

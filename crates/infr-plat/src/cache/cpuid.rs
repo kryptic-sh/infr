@@ -5,7 +5,7 @@ use super::Caches;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 use super::Raw;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use super::{available, sort, Caches, Source};
+use super::{Caches, Source, available, sort};
 
 /// One CPUID deterministic-cache-parameters subleaf (leaf 4 on Intel, `0x8000001D` on AMD, same
 /// layout) as `(level, bytes, logical processors sharing it)`, or `None` for the terminating null

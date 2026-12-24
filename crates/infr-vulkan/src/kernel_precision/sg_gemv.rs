@@ -14,16 +14,16 @@
 //! own accumulator and reduction are the same at each), and whether 32 lanes are a native subgroup
 //! or the `wave64.glsl` emulation of one.
 
-use super::direct::{down_f32, record, run_direct_family, up, up_f32, DirectCase, Judged};
+use super::direct::{DirectCase, Judged, down_f32, record, run_direct_family, up, up_f32};
 use super::elementwise::backend;
-use super::{reference_n, Lcg, X_DECADES};
+use super::{Lcg, X_DECADES, reference_n};
+use crate::VulkanBackend;
 use crate::precision::F32_LINEAR;
-use crate::spec::{KernelParams, EMULATED_WIDTH};
+use crate::spec::{EMULATED_WIDTH, KernelParams};
 use crate::spec_tests::tests::backend_at_width;
 use crate::work::{Family, Split};
-use crate::VulkanBackend;
 use infr_core::backend::BufferUsage;
-use infr_core::emulate::order::{decode, dot_in_order, Order};
+use infr_core::emulate::order::{Order, decode, dot_in_order};
 use infr_core::tensor::DType;
 use infr_testkit::bound;
 
@@ -206,11 +206,7 @@ fn case(build: Build, res: bool, shape: (usize, usize)) -> DirectCase {
                 (0..out_f)
                     .map(|o| {
                         let dot = dot_in_order(order, &x, &w[o * in_f..(o + 1) * in_f]);
-                        if res {
-                            residual[o] + dot
-                        } else {
-                            dot
-                        }
+                        if res { residual[o] + dot } else { dot }
                     })
                     .collect()
             };

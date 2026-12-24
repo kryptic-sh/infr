@@ -26,7 +26,7 @@ use std::path::PathBuf;
 mod hf_dir;
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
-use hf_dir::{synthetic_config, synthetic_dir, synthetic_qwen3_dir, StTensor};
+use hf_dir::{StTensor, synthetic_config, synthetic_dir, synthetic_qwen3_dir};
 use llama_fixture::max_abs_diff;
 
 /// Where a pair's GGUF comes from.
@@ -854,7 +854,7 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
 fn gpu_native_exl3_directory_agrees_with_the_cpu_reference() {
     use infr_llama::seam::{ForcedOn, PrefillHead};
     use infr_llama::tolerance::gate::{forced_along, forced_reference, try_score};
-    use infr_llama::tolerance::{lookup, PathClass};
+    use infr_llama::tolerance::{PathClass, lookup};
     let row = lookup("exl3-qwen3-0.6b-3.0bpw", PathClass::Float).expect("the EXL3 Float row");
     let prompt = [0u32, 1, 2, 3, 4];
     let (exl3, twin) = exl3_dirs("gpu-native", "F16", 128, 128, 128, 128);

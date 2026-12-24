@@ -17,10 +17,10 @@ use infr_core::blockio::{BlockDesc, BlockExtent, BlockIo};
 use infr_core::error::{Error, Result};
 use infr_core::hostpager::HostPager;
 use infr_core::pager::NOT_RESIDENT;
-use infr_vulkan::pager::{
-    buffer_identity, ExpertBytes, ExpertSource, MoePagerLayout, MoePagerSession, MoePoolSpec, Role,
-};
 use infr_vulkan::VulkanBackend;
+use infr_vulkan::pager::{
+    ExpertBytes, ExpertSource, MoePagerLayout, MoePagerSession, MoePoolSpec, Role, buffer_identity,
+};
 use std::sync::Arc;
 
 const N_EXPERT: usize = 8;

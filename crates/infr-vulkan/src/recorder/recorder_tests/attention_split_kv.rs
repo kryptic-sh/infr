@@ -15,14 +15,14 @@ fn record_attn_kv_split(
     let chunk = 512usize;
     let n_chunks = kv_len.div_ceil(chunk);
     let pos_offset = kv_len - 1; // decode: one new token at the end
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
-    let q = r16(&gen(nh * hd, 1));
-    let k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let q = r16(&synth(nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     let bq = upf16(be, &q);
     let bk = upf16(be, &k);
     let bv = upf16(be, &v);
@@ -126,14 +126,14 @@ fn run_attn_kv_split_dynac_args(
     let chunk = cap.div_ceil(1024).max(64);
     let n_chunks = cap.div_ceil(chunk);
     let pos_offset = kv_len - 1;
-    let gen = |n: usize, salt: usize| -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
             .collect()
     };
-    let q = r16(&gen(nh * hd, 1));
-    let k = r16(&gen(kv_len * nkv * hd, 2));
-    let v = r16(&gen(kv_len * nkv * hd, 3));
+    let q = r16(&synth(nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
     let bq = upf16(&be, &q);
     let bk = upf16(&be, &k);
     let bv = upf16(&be, &v);
@@ -239,7 +239,7 @@ fn attn_kv_split_dynac_matches_cpu() {
     run_attn_kv_split_dynac(600, 8065, 9, 3, 64, 0.0, 0); // wide bake, few live
     run_attn_kv_split_dynac(8000, 8065, 16, 8, 128, 0.0, 0); // deep: 32 live chunks
     run_attn_kv_split_dynac(130, 40960, 4, 2, 128, 0.0, 0); // huge cap (chunk floor rises)
-                                                            // gemma-family replay shapes: SWA windows (span-chunked grid) + explicit scale.
+    // gemma-family replay shapes: SWA windows (span-chunked grid) + explicit scale.
     run_attn_kv_split_dynac(2050, 8065, 16, 8, 256, 0.0, 512); // gemma3 SWA deep (window << kv)
     run_attn_kv_split_dynac(300, 8065, 16, 8, 256, 0.0, 512); // SWA shallow (kv < window)
     run_attn_kv_split_dynac(700, 8065, 16, 8, 256, 0.0, 640); // window not chunk-aligned

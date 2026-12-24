@@ -1,6 +1,6 @@
 use super::*;
-use std::path::PathBuf;
 use Activation::{Gelu, ReluSquared, Silu};
+use std::path::PathBuf;
 
 /// A file in the temp directory holding `bytes`, removed on drop.
 struct Scratch(PathBuf);

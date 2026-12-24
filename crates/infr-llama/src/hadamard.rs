@@ -24,7 +24,7 @@ mod ops;
 
 pub use ops::HadamardOps;
 
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{Result, anyhow, bail, ensure};
 use infr_core::{MetaValue, Metadata, WeightSource};
 use infr_gguf::Gguf;
 use std::collections::{BTreeMap, BTreeSet};

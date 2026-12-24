@@ -138,7 +138,7 @@ fn page_span(bytes: &[u8], page: usize) -> (usize, usize) {
 #[cfg(windows)]
 fn windows_resident_pages(bytes: &[u8]) -> io::Result<u64> {
     use windows::Win32::System::ProcessStatus::{
-        QueryWorkingSetEx, PSAPI_WORKING_SET_EX_BLOCK, PSAPI_WORKING_SET_EX_INFORMATION,
+        PSAPI_WORKING_SET_EX_BLOCK, PSAPI_WORKING_SET_EX_INFORMATION, QueryWorkingSetEx,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
 

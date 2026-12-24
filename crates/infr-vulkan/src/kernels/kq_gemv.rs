@@ -108,8 +108,8 @@ pub fn native_gemv_kq_warp_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
-    use infr_core::DType::*;
     use KqWarpAct::{ExpInt8, F32};
+    use infr_core::DType::*;
     Some(match (dtype, act, res, nr) {
         (Q4K, F32, false, 2) => spv!("native_gemv_kq_warp_q4k"),
         (Q4K, F32, true, 2) => spv!("native_gemv_kq_warp_q4k_res"),
@@ -148,8 +148,8 @@ pub fn native_gemv_kq_warp_mrow_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
-    use infr_core::DType::*;
     use KqWarpAct::{ExpInt8, F32};
+    use infr_core::DType::*;
     Some(match (dtype, act, nr) {
         (Q4K, F32, 2) => spv!("native_gemv_kq_warp_mrow_q4k"),
         (Q6K, F32, 2) => spv!("native_gemv_kq_warp_mrow_q6k"),

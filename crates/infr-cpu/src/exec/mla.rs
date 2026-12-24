@@ -38,14 +38,13 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::Mla` here")
         };
         op_tap::record(op_tap::TappedOp::Mla { rows });
-        if let Some(b) = key_bias {
-            if let Err(e) =
+        if let Some(b) = key_bias
+            && let Err(e) =
                 infr_core::graph::check_score_bias(g, b, rows, kv_len, "Op::Mla key_bias")
-            {
-                return Err(infr_core::error::Error::backend(format!(
-                    "cpu backend: {e}"
-                )));
-            }
+        {
+            return Err(infr_core::error::Error::backend(format!(
+                "cpu backend: {e}"
+            )));
         }
         let (rows, kv_len, nh, qhd, kv_lora, np, qkr, vhd) = (
             rows as usize,

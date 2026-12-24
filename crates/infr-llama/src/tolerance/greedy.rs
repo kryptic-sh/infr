@@ -16,9 +16,9 @@
 //! prints nothing itself: measured values go to the caller's [`Log`], and what it could not
 //! compare on the device or model comes back in [`GreedyOutcome::not_exercised`].
 
-use super::gate::{argmax, entry, gpu_config, Case, Event, GpuConfig, Log, Reference};
+use super::gate::{Case, Event, GpuConfig, Log, Reference, argmax, entry, gpu_config};
 use super::oracle::{Pick, Query};
-use super::{Check, PathClass, TokenScore, MIN_TOP1_SCORED};
+use super::{Check, MIN_TOP1_SCORED, PathClass, TokenScore};
 use crate::seam::{ForcedLogits, ForcedOn, GreedyTail, PrefillHead};
 use anyhow::{Context, Result};
 use infr_core::precision::PrecisionReport;
@@ -26,7 +26,7 @@ use infr_core::precision::PrecisionReport;
 mod chain;
 
 use chain::{
-    boundary_resume_chain_verdict, chain_bound, chain_off_failures, chain_verdict, ChainVerdict,
+    ChainVerdict, boundary_resume_chain_verdict, chain_bound, chain_off_failures, chain_verdict,
 };
 
 /// The configurations of a gate's runs the greedy check drives as well: one per set of decode

@@ -2,7 +2,7 @@
 
 use super::{AttnEmu, Emulation, EntryKey, LinearEmu, OpKey};
 use infr_core::graph::Graph;
-use infr_core::precision::{classify, graph_id, Part, Phase, Round};
+use infr_core::precision::{Part, Phase, Round, classify, graph_id};
 use std::collections::HashMap;
 
 impl Emulation {
@@ -178,13 +178,13 @@ impl Emulation {
             return Ok(id);
         }
         for (index, op) in g.ops.iter().enumerate() {
-            if let Some((_, name, _)) = classify(g, op) {
-                if !self.known.contains(&(phase, id, index as u32)) {
-                    return Err(format!(
-                        "the emulated GPU run filed no {name} at {phase:?} op {index} of graph \
+            if let Some((_, name, _)) = classify(g, op)
+                && !self.known.contains(&(phase, id, index as u32))
+            {
+                return Err(format!(
+                    "the emulated GPU run filed no {name} at {phase:?} op {index} of graph \
                          {id:016x}: the CPU built another graph than the GPU ran"
-                    ));
-                }
+                ));
             }
         }
         Ok(id)

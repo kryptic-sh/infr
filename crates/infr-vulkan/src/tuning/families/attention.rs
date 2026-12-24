@@ -1,9 +1,9 @@
 //! The attention parameters, MLA's included.
 
-use super::types::{fixed_set, uint, Axis, Kind, Param, Ty, Value, U32, USIZE};
+use super::types::{Axis, Kind, Param, Ty, U32, USIZE, Value, fixed_set, uint};
 use crate::tuning::ladder::Schedule;
 use crate::tuning::{
-    AttnMrowsMode, ATTN_PREFILL_MAX_SPLITS, FLASH_FOLD_MAX_SPLITS, FLASH_FOLD_MIN_KV_PER_SPLIT,
+    ATTN_PREFILL_MAX_SPLITS, AttnMrowsMode, FLASH_FOLD_MAX_SPLITS, FLASH_FOLD_MIN_KV_PER_SPLIT,
 };
 
 pub(super) const PARAMS: &[Param] = &[
@@ -80,8 +80,7 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc:
-            "the hd=128 flash prefill over a bound f16 cache takes attn_flash_sg, in which each \
+        doc: "the hd=128 flash prefill over a bound f16 cache takes attn_flash_sg, in which each \
               subgroup owns 16 query rows with O in registers and no workgroup barrier (the \
               output is bit-identical); other head dims, BDA, staged and dequant builds keep theirs",
         rule: "false (rows turn it on for AMD RDNA4 under RADV and discrete RDNA3 under AMD_PROPRIETARY)",
@@ -112,8 +111,7 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc:
-            "the flash prefill folds the query-head group of a KV head into the tile's rows, so a \
+        doc: "the flash prefill folds the query-head group of a KV head into the tile's rows, so a \
               few tokens fill a 16/32/64-row tile, and raises the split count to refill the \
               shrunken grid (output bits may move, when the folded and unfolded partials \
               pick different split counts)",

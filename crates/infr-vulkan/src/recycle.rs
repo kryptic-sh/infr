@@ -36,7 +36,7 @@ use ash::vk;
 use heapr::Allocation;
 use heapr_vulkan::Location;
 
-use crate::{heap_readings_from, Backing, VkBuffer, VulkanBackend, VulkanShared};
+use crate::{Backing, VkBuffer, VulkanBackend, VulkanShared, heap_readings_from};
 
 /// The longest [`VulkanShared::release_recycled`] waits for the driver's reading to show what it
 /// freed.
@@ -310,17 +310,17 @@ impl VulkanShared {
         });
         let (freed, gone) =
             self.release_counting(|ty| watch.as_ref().is_some_and(|(counted, _)| counted[ty]));
-        if let Some((_, before)) = watch {
-            if gone > 0 {
-                wait_for_rise(
-                    uma,
-                    &before,
-                    gone,
-                    || heap_readings_from(self),
-                    RELEASE_SETTLE,
-                    RELEASE_POLL,
-                );
-            }
+        if let Some((_, before)) = watch
+            && gone > 0
+        {
+            wait_for_rise(
+                uma,
+                &before,
+                gone,
+                || heap_readings_from(self),
+                RELEASE_SETTLE,
+                RELEASE_POLL,
+            );
         }
         freed
     }

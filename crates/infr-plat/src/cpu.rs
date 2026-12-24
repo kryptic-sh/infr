@@ -168,8 +168,8 @@ fn parse_cpu_sets(buf: &[u8]) -> Option<Vec<Logical>> {
 
 #[cfg(windows)]
 mod imp {
-    use super::{cores_of, parse_cpu_sets, spread, Logical, Placement};
-    use windows::Win32::System::SystemInformation::{GetSystemCpuSetInformation, GROUP_AFFINITY};
+    use super::{Logical, Placement, cores_of, parse_cpu_sets, spread};
+    use windows::Win32::System::SystemInformation::{GROUP_AFFINITY, GetSystemCpuSetInformation};
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, GetProcessAffinityMask, GetProcessDefaultCpuSets,
         GetProcessGroupAffinity, GetThreadGroupAffinity, GetThreadSelectedCpuSets,

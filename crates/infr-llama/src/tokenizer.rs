@@ -1,8 +1,8 @@
 //! GGUF-embedded tokenizer construction (byte-level BPE + SentencePiece), and the one loader that
 //! picks between it and a `tokenizer.json` sidecar ([`load_tokenizer`]).
-use anyhow::{anyhow, bail, Context, Result};
-use infr_core::loader::{MetaValue, Metadata};
+use anyhow::{Context, Result, anyhow, bail};
 use infr_core::WeightSource;
+use infr_core::loader::{MetaValue, Metadata};
 use infr_gguf::Gguf;
 use tokenizers::decoders::byte_fallback::ByteFallback;
 use tokenizers::decoders::byte_level::ByteLevel as ByteLevelDecoder;
@@ -10,11 +10,11 @@ use tokenizers::decoders::fuse::Fuse;
 use tokenizers::decoders::sequence::Sequence as DecoderSequence;
 use tokenizers::models::bpe::BPE;
 use tokenizers::normalizers::{Prepend, Replace};
+use tokenizers::pre_tokenizers::PreTokenizerWrapper;
 use tokenizers::pre_tokenizers::byte_level::ByteLevel;
 use tokenizers::pre_tokenizers::metaspace::{Metaspace, PrependScheme};
 use tokenizers::pre_tokenizers::sequence::Sequence as PreSequence;
 use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
-use tokenizers::pre_tokenizers::PreTokenizerWrapper;
 use tokenizers::{AddedToken, DecoderWrapper, SplitDelimiterBehavior, Tokenizer};
 
 mod pre_patterns;

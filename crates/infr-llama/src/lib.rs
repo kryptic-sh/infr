@@ -14,7 +14,7 @@ pub(crate) use chat::template_err;
 mod config;
 mod hadamard;
 pub mod seam;
-pub use seam::model::{BenchPlacement, BenchWorkload, SeamModel, BENCH_TEXT_BUILTIN};
+pub use seam::model::{BENCH_TEXT_BUILTIN, BenchPlacement, BenchWorkload, SeamModel};
 pub mod diffusion;
 mod eog;
 mod gguf_meta;
@@ -37,7 +37,7 @@ pub mod mutation;
 pub mod parallel;
 pub mod sampling;
 pub mod tolerance;
-pub use config::{trained_context, Config, MoeConfig};
+pub use config::{Config, MoeConfig, trained_context};
 
 /// The ENGINE configuration ([`infr_core::config::Config`]), re-exported under a name that cannot
 /// be confused with this crate's own MODEL [`Config`] (the GGUF-derived architecture description).
@@ -50,7 +50,7 @@ pub use config::{trained_context, Config, MoeConfig};
 pub use infr_core::config::Config as EngineConfig;
 mod weights;
 mod yarn;
-pub use weights::{weight_footprint, weight_footprint_for, WeightFootprint};
+pub use weights::{WeightFootprint, weight_footprint, weight_footprint_for};
 
 /// Notices a weight file being overwritten under a live mapping — see [`infr_gguf::watch`].
 ///
@@ -68,7 +68,7 @@ pub(crate) use quant::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextOverflow {
     pub prompt: usize,
-    pub gen: usize,
+    pub r#gen: usize,
     pub max_ctx: usize,
 }
 
@@ -77,7 +77,7 @@ impl std::fmt::Display for ContextOverflow {
         write!(
             f,
             "prompt {} + gen {} exceeds the session KV capacity {}",
-            self.prompt, self.gen, self.max_ctx
+            self.prompt, self.r#gen, self.max_ctx
         )
     }
 }
@@ -129,7 +129,7 @@ pub(crate) fn ran_out_of_context(asked: usize, budget: usize, stats: &GenStats) 
 
 #[cfg(test)]
 mod tests {
-    use super::{ran_out_of_context, GenStats};
+    use super::{GenStats, ran_out_of_context};
 
     fn stats(n_gen: usize, natural_stop: bool) -> GenStats {
         GenStats {

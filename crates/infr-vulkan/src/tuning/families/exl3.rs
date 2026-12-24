@@ -1,6 +1,6 @@
 //! The EXL3 trellis kernels' parameters.
 
-use super::types::{uint, Axis, Kind, Param, Ty, Value};
+use super::types::{Axis, Kind, Param, Ty, Value, uint};
 
 pub(super) const PARAMS: &[Param] = &[
     Param {

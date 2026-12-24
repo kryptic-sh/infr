@@ -93,12 +93,11 @@ pub fn parse_str(text: &str, label: &Path) -> Result<(PartialConfig, Vec<String>
     // A relative tuning-file path inside a config file names a file beside THAT file, the usual
     // convention for a path in a config file; `INFR_TUNE_FILE` and `--set` stay relative to the
     // working directory.
-    if let Some(Some(tf)) = &mut partial.kernels.vulkan.tuning.file {
-        if tf.is_relative() {
-            if let Some(dir) = label.parent().filter(|d| !d.as_os_str().is_empty()) {
-                *tf = dir.join(&*tf);
-            }
-        }
+    if let Some(Some(tf)) = &mut partial.kernels.vulkan.tuning.file
+        && tf.is_relative()
+        && let Some(dir) = label.parent().filter(|d| !d.as_os_str().is_empty())
+    {
+        *tf = dir.join(&*tf);
     }
     super::tune::stamp_layer(&mut partial, super::TuneLevel::Config);
     Ok((partial, warnings))

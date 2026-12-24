@@ -3,9 +3,9 @@
 use super::dimensions::{model_number, positive_model_dimension, size_fits};
 use super::{ArchCtx, Config};
 use crate::{check_per_layer_len, meta_u64};
-use anyhow::{bail, Context, Result};
-use infr_core::loader::MetaValue;
+use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
+use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
 /// Whether qwen35 block `il` is a gated-DeltaNet (recurrent) layer by the periodic rule both

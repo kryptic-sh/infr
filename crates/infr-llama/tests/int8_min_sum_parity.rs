@@ -17,13 +17,13 @@
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test int8_min_sum_parity -- --ignored --nocapture`
 
+use infr_core::DType;
 use infr_core::backend::Backend;
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{Act, MinSum, Phase, Precision, PrecisionReport, Weight};
 use infr_core::tensor::TensorDesc;
-use infr_core::DType;
-use infr_cpu::emulation::Emulation;
 use infr_cpu::CpuBackend;
+use infr_cpu::emulation::Emulation;
 use infr_vulkan::VulkanBackend;
 use std::sync::Arc;
 

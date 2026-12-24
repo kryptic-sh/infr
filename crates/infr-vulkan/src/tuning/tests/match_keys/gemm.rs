@@ -339,7 +339,7 @@ fn the_removed_device_i8_dot_name_is_not_read() {
 /// and reject invalid spellings or zero `min_m`.
 #[test]
 fn mmq_wide_defaults_overrides_and_validation() {
-    use crate::kernels::MmqWideTile::{Off, Tile128x128, Tile128x64};
+    use crate::kernels::MmqWideTile::{Off, Tile128x64, Tile128x128};
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
     const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
@@ -431,7 +431,7 @@ fn mmq_wide_defaults_overrides_and_validation() {
 /// device gets is `caps::select_f16_coopmat_shape`'s, tested beside it.
 #[test]
 fn gemm_cm8_defaults_off_takes_overrides_and_its_tile_reads_as_the_cm8_tier_only() {
-    use infr_core::{Capabilities, COOPMAT_TILE_16, COOPMAT_TILE_8};
+    use infr_core::{COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities};
     for (id, _) in fixtures() {
         assert!(!fixture_tuning(&id).gemm_cm8, "{id}");
     }

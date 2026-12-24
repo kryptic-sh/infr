@@ -155,7 +155,7 @@ pub(in crate::adapter) fn write_kv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             // The only f16 WriteKv (K) is always fused into the QkNormRope and skipped, so a
             // standalone f16 WriteKv shouldn't reach the record-once path.
             infr_core::DType::F16 => {
-                return Err(be("vulkan adapter: dynamic decode f16 WriteKv unexpected"))
+                return Err(be("vulkan adapter: dynamic decode f16 WriteKv unexpected"));
             }
             _ => match c_addr {
                 Some(a) => rec.store_f16_dyn_at(s, *params, c, a, n, cap_rows),

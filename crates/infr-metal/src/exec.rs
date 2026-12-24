@@ -3,7 +3,8 @@
 
 use crate::route::DispatchVia;
 use crate::shaders::Pso;
-use crate::{metal_buf, new_shared_buffer, policy, MetalBackend};
+use crate::{MetalBackend, metal_buf, new_shared_buffer, policy};
+use infr_core::Result;
 use infr_core::backend::{Bindings, Plan};
 use infr_core::config::MetalCfg;
 use infr_core::error::Error;
@@ -11,7 +12,6 @@ use infr_core::exec::Provision;
 use infr_core::graph::{Op, TensorKind};
 use infr_core::math;
 use infr_core::tensor::{DType, TensorId};
-use infr_core::Result;
 use infr_gguf::dequant::dequant_block;
 use metal::foreign_types::ForeignType;
 use metal::{
@@ -39,14 +39,14 @@ mod sample;
 mod submit;
 
 use embed_kernels::metal_embed_gather_kern;
+pub use replay::{Tape, TapeEntry};
 use replay::{dyn_attnvec_kern, replay_fp};
 #[cfg(test)]
 use replay::{replay_gpu_decode_op_supported, replay_shape};
-pub use replay::{Tape, TapeEntry};
 pub use resident::QuiWeight;
-use resident::{bytes_to_f32, undecodable, CacheUse, Loc, Resident};
+use resident::{CacheUse, Loc, Resident, bytes_to_f32, undecodable};
 #[cfg(test)]
-use resident::{f32_cache_cause, native_quant_kernel, NATIVE_QUANT_KERNELS};
+use resident::{NATIVE_QUANT_KERNELS, f32_cache_cause, native_quant_kernel};
 use submit::wait_checked;
 
 #[cfg(test)]
@@ -126,10 +126,10 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
         if PROF {
             // Counter mode: seal this op's encoder (the command buffer stays open) so the
             // next op's dispatches land in their own sampled encoder.
-            if self.be.active_counter_set().is_some() {
-                if let Some(e) = self.r.enc.take() {
-                    e.end_encoding();
-                }
+            if self.be.active_counter_set().is_some()
+                && let Some(e) = self.r.enc.take()
+            {
+                e.end_encoding();
             }
             let enc = t0.expect("PROF ⇒ t0 taken").elapsed();
             // Per-op mode: flush now so this op's GPU wall is isolable (breaks batching).
@@ -204,11 +204,7 @@ fn moe_ffn_on_device(op: &Op, g: &infr_core::graph::Graph, m: &MetalCfg) -> bool
 /// Simdgroups per threadgroup of the vector attention kernels: head width 256 instantiates at
 /// NSG=16 (see the shader), half the threadgroup of the narrower widths.
 fn attnvec_nsg(hd: usize) -> usize {
-    if hd == 256 {
-        16
-    } else {
-        32
-    }
+    if hd == 256 { 16 } else { 32 }
 }
 
 /// Threads per threadgroup the `attnvec_*` kernels (and their `attnvec_dyn_*` twins) of head width
@@ -382,11 +378,11 @@ impl MetalBackend {
         // disables it.
         if self.replay_capable(g, bindings) {
             let fp = replay_fp(g, bindings);
-            if let Some(tape) = self.replay.lock().unwrap().as_ref() {
-                if tape.fp == fp {
-                    self.replay_tape(tape)?;
-                    return Ok(());
-                }
+            if let Some(tape) = self.replay.lock().unwrap().as_ref()
+                && tape.fp == fp
+            {
+                self.replay_tape(tape)?;
+                return Ok(());
             }
             let entries = objc::rc::autoreleasepool(|| self.run_graph(g, bindings, true))?;
             if let Some(entries) = entries {

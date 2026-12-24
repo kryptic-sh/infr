@@ -108,11 +108,11 @@
 //! evidence on whether the rope's workaround is still needed. It gates nothing.
 
 use super::attention::{EXP_ULPS_BASE, EXP_ULPS_PER_ARG};
-use super::moe::{conforming_floors, forms_note, order_figures, Floors, FUSED, WRITTEN};
-use super::{slack, Lcg};
-use crate::ops::ROPE_SINCOS_ABS;
-use crate::precision_table::{row_of, Row, TABLE};
+use super::moe::{FUSED, Floors, WRITTEN, conforming_floors, forms_note, order_figures};
+use super::{Lcg, slack};
 use crate::VulkanBackend;
+use crate::ops::ROPE_SINCOS_ABS;
+use crate::precision_table::{Row, TABLE, row_of};
 use half::{bf16, f16};
 use infr_core::emulate::order::adjacent_tree;
 use infr_core::graph::{Activation, Graph, Op};
@@ -132,8 +132,8 @@ mod rope;
 mod softmax;
 
 use activations::activation_cases;
-use bounded::{sin_cos, DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS, SPEC_SINCOS_ABS};
-pub(super) use bounded::{ulp32, Bounded};
+pub(super) use bounded::{Bounded, ulp32};
+use bounded::{DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS, SPEC_SINCOS_ABS, sin_cos};
 pub(super) use norms::host_exp;
 use norms::norm_cases;
 pub(super) use norms::silu;

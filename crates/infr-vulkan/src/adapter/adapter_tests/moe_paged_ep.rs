@@ -29,7 +29,7 @@ use super::*;
 #[ignore = "requires a Vulkan-capable GPU"]
 fn promoting_every_paged_layer_drops_the_pager_and_restores_decode_replay() {
     use crate::pager::{
-        buffer_identity, ExpertBytes, ExpertSource, MoePagerLayout, MoePoolSpec, Role,
+        ExpertBytes, ExpertSource, MoePagerLayout, MoePoolSpec, Role, buffer_identity,
     };
     use std::sync::Arc;
 
@@ -636,12 +636,12 @@ fn ep_matches_single_device_synthetic() {
 
         let got1 = run_ep(&[d0], &x, rows); // world=1: single-device (identity band, no reduce)
         let got2 = run_ep(&[d0, d1], &x, rows); // world=2: real 2-device expert split
-                                                // THE EP correctness bar: the 2-device expert split reproduces the single-device MoE
-                                                // (same runner path; world=1 is the identity lowering). Holds for BOTH the small-m
-                                                // id-GEMV path (rows=1/4) and the batched dp4a path (rows=16), so it validates the
-                                                // per-band compute + `moe_ep_band_remap` local-id rewrite + the P2P/all-reduce combine
-                                                // on both. Reduction-order tolerance (the cross-rank sum reassociates the weighted
-                                                // accumulate).
+        // THE EP correctness bar: the 2-device expert split reproduces the single-device MoE
+        // (same runner path; world=1 is the identity lowering). Holds for BOTH the small-m
+        // id-GEMV path (rows=1/4) and the batched dp4a path (rows=16), so it validates the
+        // per-band compute + `moe_ep_band_remap` local-id rewrite + the P2P/all-reduce combine
+        // on both. Reduction-order tolerance (the cross-rank sum reassociates the weighted
+        // accumulate).
         for i in 0..rows * ne {
             assert!(
                 (got2[i] - got1[i]).abs() < 3e-3,

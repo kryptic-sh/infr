@@ -62,7 +62,7 @@ use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 use crate::tp_allreduce::AllReduce;
-use crate::{be, VulkanBackend};
+use crate::{VulkanBackend, be};
 
 mod buffer;
 mod lower;
@@ -422,7 +422,7 @@ impl Backend for TensorParallelBackend {
                     "tp: copy_buffer of a {role:?}-parallel weight shard is not supported — the \
                      per-rank byte range of a logical prefix depends on the weight's device role, \
                      so there is no single correct divisor; weights are filled by the binder"
-                )))
+                )));
             }
         };
         // Same-layout copy on every rank (KV fork/seed within a rank, replica→replica).
@@ -464,7 +464,7 @@ impl Backend for TensorParallelBackend {
             TpKind::Weight(role) => {
                 return Err(be(format!(
                     "tp: copy_kv_prefix of a {role:?}-parallel weight shard — weights are not KV"
-                )))
+                )));
             }
         };
         for (i, b) in self.ranks.iter().enumerate() {

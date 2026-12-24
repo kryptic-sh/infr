@@ -1,7 +1,7 @@
 //! The IQ codebook quants (IQ1 to IQ4): their offset, codebook and grid expansions.
 use super::rdf16;
-use infr_core::decode_spec::block_layout;
 use infr_core::DType;
+use infr_core::decode_spec::block_layout;
 
 /// IQ1_S / IQ1_M delta offset applied to each grid element.
 ///
@@ -37,11 +37,7 @@ fn apply_signs(out: &mut [f32], grid: u64, signs: u8, sign_off: usize, n: usize,
 /// The IQ1 offset added to every grid value of a group of 8, negated when its sign bit is set.
 #[inline]
 fn iq1_delta(negative: bool) -> f32 {
-    if negative {
-        -IQ1S_DELTA
-    } else {
-        IQ1S_DELTA
-    }
+    if negative { -IQ1S_DELTA } else { IQ1S_DELTA }
 }
 
 /// IQ1 grid expansion: decode the 8 signed bytes of `grid`, offset each by `delta`, scale by

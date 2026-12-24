@@ -3,7 +3,7 @@
 
 mod support;
 
-use support::{run_infr_headless, tiny_llama_gguf, TempFile};
+use support::{TempFile, run_infr_headless, tiny_llama_gguf};
 
 /// `infr bench --json` must emit a single valid JSON array on `stdout` with no banners, progress
 /// text, or diagnostic lines mixed in, both under default KV settings and under explicit Q8 KV.

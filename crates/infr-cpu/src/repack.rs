@@ -515,8 +515,8 @@ unsafe fn q4k_gemm_tile<const T: usize>(
                 let sd_lo = _mm512_castsi512_si256(sd[t]);
                 let sd_hi = _mm512_extracti64x4_epi64::<1>(sd[t]);
                 let sd_ymm = _mm256_hadd_epi32(sd_lo, sd_hi); // pair-merge -> PERM order
-                                                              // q8.d[b] * (d*sd - dmin*sm), 8 rows at once. No FMA: each mul/sub/add rounds
-                                                              // separately, matching the scalar expression (cvtepi32→f32 is exact here).
+                // q8.d[b] * (d*sd - dmin*sm), 8 rows at once. No FMA: each mul/sub/add rounds
+                // separately, matching the scalar expression (cvtepi32→f32 is exact here).
                 let sd_f = _mm256_cvtepi32_ps(sd_ymm);
                 let sm_f = _mm256_cvtepi32_ps(sm[t]);
                 let x = _mm256_sub_ps(_mm256_mul_ps(d_v, sd_f), _mm256_mul_ps(dmin_v, sm_f));

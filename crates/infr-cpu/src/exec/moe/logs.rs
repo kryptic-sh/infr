@@ -81,14 +81,14 @@ pub(super) fn log_stage_times(
         single += (c == 1) as usize;
     }
     tracing::info!(
-            "[prof-moe] gather {:.2}ms gate_up {:.2}ms act {:.2}ms down {:.2}ms  bucket[min={},max={}] active={} single={}",
-            t_gather.as_secs_f64() * 1e3,
-            t_gate_up.as_secs_f64() * 1e3,
-            t_act.as_secs_f64() * 1e3,
-            t_down.as_secs_f64() * 1e3,
-            bmin,
-            bmax,
-            buckets.len(),
-            single,
-        );
+        "[prof-moe] gather {:.2}ms gate_up {:.2}ms act {:.2}ms down {:.2}ms  bucket[min={},max={}] active={} single={}",
+        t_gather.as_secs_f64() * 1e3,
+        t_gate_up.as_secs_f64() * 1e3,
+        t_act.as_secs_f64() * 1e3,
+        t_down.as_secs_f64() * 1e3,
+        bmin,
+        bmax,
+        buckets.len(),
+        single,
+    );
 }

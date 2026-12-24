@@ -6,15 +6,15 @@
 //! a zero that would read as a measurement.
 
 use axum::{
+    Json,
     extract::State,
     http::HeaderMap,
     response::{IntoResponse, Response},
-    Json,
 };
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 
-use crate::{auth_gate, AppState};
+use crate::{AppState, auth_gate};
 
 /// Where a generator runs and how much room it has there, as [`crate::ChatGenerator::status`]
 /// reports it.
@@ -113,10 +113,10 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
 #[cfg(test)]
 mod tests {
     use super::{DeviceMemory, GeneratorStatus};
-    use crate::{build_router, AppState, ChatGenerator, Config};
+    use crate::{AppState, ChatGenerator, Config, build_router};
     use axum::{body::Body, http::Request, http::StatusCode};
     use http_body_util::BodyExt;
-    use std::sync::{atomic::AtomicBool, Arc};
+    use std::sync::{Arc, atomic::AtomicBool};
     use tower::ServiceExt;
 
     async fn get_status(state: AppState, auth: Option<&str>) -> (StatusCode, serde_json::Value) {

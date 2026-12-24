@@ -1,7 +1,7 @@
 use super::*;
 use crate::tests::{
-    body_json, cpu_status, post_chat, req, router_for, test_router, EchoGen, FormatProbe,
-    VocabCountingGen, TEST_VOCAB,
+    EchoGen, FormatProbe, TEST_VOCAB, VocabCountingGen, body_json, cpu_status, post_chat, req,
+    router_for, test_router,
 };
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -568,15 +568,15 @@ fn top_k_accepts_i32_max_and_rejects_above() {
 #[tokio::test]
 async fn the_vocab_size_is_read_only_for_a_logit_bias() {
     let calls = Arc::new(AtomicU64::new(0));
-    let gen: Arc<dyn ChatGenerator> = Arc::new(VocabCountingGen(calls.clone()));
+    let generator: Arc<dyn ChatGenerator> = Arc::new(VocabCountingGen(calls.clone()));
     let base = r#""model":"m","messages":[{"role":"user","content":"hi"}]"#;
     for extra in ["", r#","logit_bias":{}"#, r#","logit_bias":null"#] {
-        let resp = post_chat(router_for(gen.clone()), &format!("{{{base}{extra}}}")).await;
+        let resp = post_chat(router_for(generator.clone()), &format!("{{{base}{extra}}}")).await;
         assert_eq!(resp.status(), StatusCode::OK);
     }
     assert_eq!(calls.load(Ordering::Relaxed), 0, "asked without a bias");
     let body = format!(r#"{{{base},"logit_bias":{{"3":-100}}}}"#);
-    let resp = post_chat(router_for(gen), &body).await;
+    let resp = post_chat(router_for(generator), &body).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(calls.load(Ordering::Relaxed), 1, "the bias was not checked");
 }
@@ -586,7 +586,7 @@ async fn the_vocab_size_is_read_only_for_a_logit_bias() {
 /// generator — and the neutral values still get a reply.
 #[tokio::test]
 async fn unsupported_and_invalid_sampling_fields_are_400s() {
-    let gen: Arc<dyn ChatGenerator> = Arc::new(EchoGen("a"));
+    let generator: Arc<dyn ChatGenerator> = Arc::new(EchoGen("a"));
     let base = r#""model":"m","messages":[{"role":"user","content":"hi"}]"#;
     let vocab = TEST_VOCAB;
     for stream in [false, true] {
@@ -605,7 +605,7 @@ async fn unsupported_and_invalid_sampling_fields_are_400s() {
             (r#""top_logprobs":1.5"#.to_string(), "top_logprobs"),
         ] {
             let body = format!(r#"{{{base},"stream":{stream},{extra}}}"#);
-            let resp = post_chat(router_for(gen.clone()), &body).await;
+            let resp = post_chat(router_for(generator.clone()), &body).await;
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
             let bytes = resp.into_body().collect().await.unwrap().to_bytes();
             let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -618,7 +618,7 @@ async fn unsupported_and_invalid_sampling_fields_are_400s() {
         r#"{{{base},"n":1.0,"logprobs":false,"top_logprobs":0,"min_p":0.1,
                 "logit_bias":{{"{last}":-100}}}}"#
     );
-    let resp = post_chat(router_for(gen), &body).await;
+    let resp = post_chat(router_for(generator), &body).await;
     assert_eq!(resp.status(), StatusCode::OK, "{body}");
 }
 
@@ -793,10 +793,12 @@ fn response_format_parses_and_refuses_what_it_cannot_do() {
         let e = format_of(bad).expect_err(bad);
         assert_eq!(e.param, "response_format", "{bad}");
     }
-    assert!(format_of(r#"{"type":"xml"}"#)
-        .unwrap_err()
-        .message
-        .contains("\"xml\""));
+    assert!(
+        format_of(r#"{"type":"xml"}"#)
+            .unwrap_err()
+            .message
+            .contains("\"xml\"")
+    );
 }
 
 /// Through the router: the validated format reaches the generator, and a bad one is a `400`

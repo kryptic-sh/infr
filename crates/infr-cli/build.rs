@@ -41,25 +41,25 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let mut sha = "unknown".to_string();
-    if let Some(top) = toplevel(&manifest_dir) {
-        if let Some(head) = git(&top, &["rev-parse", "--short=8", "HEAD"]) {
-            let dirty = git(&top, &["--no-optional-locks", "status", "--porcelain"])
-                .is_some_and(|s| !s.is_empty());
-            sha = if dirty { format!("{head}-dirty") } else { head };
-            // A linked worktree keeps HEAD in its own git dir and the refs in the common one.
-            if let Some(dir) = git(&top, &["rev-parse", "--absolute-git-dir"]) {
-                rerun_if_exists(&Path::new(&dir).join("HEAD"));
+    if let Some(top) = toplevel(&manifest_dir)
+        && let Some(head) = git(&top, &["rev-parse", "--short=8", "HEAD"])
+    {
+        let dirty = git(&top, &["--no-optional-locks", "status", "--porcelain"])
+            .is_some_and(|s| !s.is_empty());
+        sha = if dirty { format!("{head}-dirty") } else { head };
+        // A linked worktree keeps HEAD in its own git dir and the refs in the common one.
+        if let Some(dir) = git(&top, &["rev-parse", "--absolute-git-dir"]) {
+            rerun_if_exists(&Path::new(&dir).join("HEAD"));
+        }
+        if let Some(common) = git(&top, &["rev-parse", "--git-common-dir"]) {
+            let common = top.join(common);
+            rerun_if_exists(&common.join("packed-refs"));
+            if let Some(branch) = git(&top, &["symbolic-ref", "-q", "HEAD"]) {
+                rerun_if_exists(&common.join(branch));
             }
-            if let Some(common) = git(&top, &["rev-parse", "--git-common-dir"]) {
-                let common = top.join(common);
-                rerun_if_exists(&common.join("packed-refs"));
-                if let Some(branch) = git(&top, &["symbolic-ref", "-q", "HEAD"]) {
-                    rerun_if_exists(&common.join(branch));
-                }
-            }
-            for p in ["crates", "Cargo.toml", "Cargo.lock"] {
-                rerun_if_exists(&top.join(p));
-            }
+        }
+        for p in ["crates", "Cargo.toml", "Cargo.lock"] {
+            rerun_if_exists(&top.join(p));
         }
     }
     println!("cargo:rustc-env=INFR_BUILD_SHA={sha}");

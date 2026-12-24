@@ -5,7 +5,7 @@
 //! template already closed the empty block, so one after content has started is prose.
 
 use super::{BareHead, BareJson, Cursor};
-use crate::tools::{PipeEnd, HERMES_CLOSE, HERMES_OPEN, TC_CLOSE, TC_OPEN};
+use crate::tools::{HERMES_CLOSE, HERMES_OPEN, PipeEnd, TC_CLOSE, TC_OPEN};
 
 pub(super) const THINK_OPEN: &str = "<think>";
 

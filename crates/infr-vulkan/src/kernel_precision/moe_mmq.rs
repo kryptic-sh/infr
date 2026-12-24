@@ -25,23 +25,23 @@
 //! over the unquantized activations ([`outlier_offsets`]), which is what those workarounds change.
 
 use super::direct::{
-    down_f32, measure_direct_orders, record, run_direct_family, up, up_f32, up_u32, zeros,
-    DirectCase, Judged,
+    DirectCase, Judged, down_f32, measure_direct_orders, record, run_direct_family, up, up_f32,
+    up_u32, zeros,
 };
 use super::int8::{
-    evaluate, halves, has_min, int8_order_of, mmv_stem, tensor_bytes, weight_bytes,
-    INT8_LEAF_MULTIPLIES, MMV_N, MMV_TUNE,
+    INT8_LEAF_MULTIPLIES, MMV_N, MMV_TUNE, evaluate, halves, has_min, int8_order_of, mmv_stem,
+    tensor_bytes, weight_bytes,
 };
 use super::moe::{
-    conforming_floors, order_figures, outlier_rows, quant_bufs, stored, Floors, FUSED, OUTLIER,
-    OUTLIER_SWEEP, WRITTEN,
+    FUSED, Floors, OUTLIER, OUTLIER_SWEEP, WRITTEN, conforming_floors, order_figures, outlier_rows,
+    quant_bufs, stored,
 };
-use super::{check_dispatch, run_linear, Lcg, LinearRun};
-use crate::precision::{int8, Q8_OUTLIER, Q8_PLAIN};
+use super::{Lcg, LinearRun, check_dispatch, run_linear};
 use crate::VulkanBackend;
+use crate::precision::{Q8_OUTLIER, Q8_PLAIN, int8};
 use half::f16;
 use infr_core::backend::BufferUsage;
-use infr_core::emulate::order::{decode, BlockTerm, WBlock};
+use infr_core::emulate::order::{BlockTerm, WBlock, decode};
 use infr_core::emulate::{self, BLOCK};
 use infr_core::tensor::DType;
 use infr_testkit::bound::{self, Score};
@@ -902,9 +902,11 @@ fn the_expert_gemm_cases_name_their_orders_and_route_every_slot() {
             "a segment spans more than one BM=32 tile"
         );
         for e in 0..MMQ_EXPERTS {
-            assert!(experts[offsets[e] as usize..][..counts[e] as usize]
-                .iter()
-                .all(|&x| x == e));
+            assert!(
+                experts[offsets[e] as usize..][..counts[e] as usize]
+                    .iter()
+                    .all(|&x| x == e)
+            );
         }
     }
 }

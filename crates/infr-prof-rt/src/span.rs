@@ -156,7 +156,7 @@ pub fn run_at_exit_guarded(f: impl FnOnce() + std::panic::UnwindSafe) {
 pub fn global() -> &'static Global {
     GLOBAL.get_or_init(|| {
         // SAFETY: the declaration is C's `int atexit(void (*)(void))`.
-        extern "C" {
+        unsafe extern "C" {
             fn atexit(cb: extern "C" fn()) -> i32;
         }
         extern "C" fn report_at_exit() {

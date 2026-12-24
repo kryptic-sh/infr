@@ -1,11 +1,10 @@
 use super::generator::lock_recovered;
 use super::reply::{
-    chat_outcome, context_length_exceeded, finish_reason, forced_tool_call, prepare,
-    request_sampling, tool_parsing_allowed, unsupported_constraint, unsupported_sampling,
-    ConstrainedReply, Plan,
+    ConstrainedReply, Plan, chat_outcome, context_length_exceeded, finish_reason, forced_tool_call,
+    prepare, request_sampling, tool_parsing_allowed, unsupported_constraint, unsupported_sampling,
 };
 use super::*;
-use crate::tests::{resolve_cfg, ScratchDir};
+use crate::tests::{ScratchDir, resolve_cfg};
 
 #[test]
 fn tool_parsing_requires_nonempty_tools() {
@@ -189,10 +188,10 @@ fn the_outcome_counts_the_whole_prompt() {
 /// `400 context_length_exceeded`), also through added context; any other error is left alone.
 #[test]
 fn a_context_overflow_becomes_the_servers_typed_error() {
-    let message = |input: &str, prompt, gen, client_set_max_tokens| {
+    let message = |input: &str, prompt, gen_tokens, client_set_max_tokens| {
         let overflow = anyhow::Error::new(infr_llama::ContextOverflow {
             prompt,
-            gen,
+            r#gen: gen_tokens,
             max_ctx: 4096,
         })
         .context("generating");
@@ -215,11 +214,15 @@ fn a_context_overflow_becomes_the_servers_typed_error() {
          the messages or completion."
     );
     // A reply budget the client did not choose is not advice it can follow.
-    assert!(message("messages", 3000, 2048, false)
-        .ends_with("Please reduce the length of the messages."));
+    assert!(
+        message("messages", 3000, 2048, false)
+            .ends_with("Please reduce the length of the messages.")
+    );
     // A request the size of the whole context is refused, and must not read as fitting.
-    assert!(message("messages", 4096, 0, true)
-        .contains("is 4095 tokens. However, your messages resulted in 4096"));
+    assert!(
+        message("messages", 4096, 0, true)
+            .contains("is 4095 tokens. However, your messages resulted in 4096")
+    );
     // A raw completion's overflow names its prompt, in the same sentences.
     assert_eq!(
         message("prompt", 5000, 0, true),
@@ -283,9 +286,11 @@ fn a_panicked_generation_does_not_poison_the_served_model() {
     }));
     assert!(first.is_err(), "the first generation panics");
     for _ in 0..2 {
-        assert!(lock_recovered(&model)
-            .generate("", 1, None, &mut |_| {})
-            .is_ok());
+        assert!(
+            lock_recovered(&model)
+                .generate("", 1, None, &mut |_| {})
+                .is_ok()
+        );
     }
     assert_eq!(
         resets.load(std::sync::atomic::Ordering::Relaxed),

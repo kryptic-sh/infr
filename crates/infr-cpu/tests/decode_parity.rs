@@ -22,9 +22,9 @@
 //!
 //! Run: `cargo test -p infr-cpu --test decode_parity -- --nocapture`
 
-use infr_core::config::{Config, CpuCfg, KernelCfg};
 use infr_core::DType;
-use infr_testkit::{sweep_linear_on, weight_quant_cases, LinearCase};
+use infr_core::config::{Config, CpuCfg, KernelCfg};
+use infr_testkit::{LinearCase, sweep_linear_on, weight_quant_cases};
 use std::sync::Arc;
 
 /// A reference-mode backend built the way the config campaign says a mode is chosen: a typed field

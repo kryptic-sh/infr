@@ -1,11 +1,11 @@
 //! The record-once decode plan: whether this call replays one, and its build.
-use super::super::build::{build_graph, BuildArgs};
-use super::super::{bind_layer_io, replay_mirror_bypassed, replay_plan_covers_every_step};
+use super::super::build::{BuildArgs, build_graph};
 use super::super::{DecodeHandles, SessionBufs};
+use super::super::{bind_layer_io, replay_mirror_bypassed, replay_plan_covers_every_step};
 use super::DecodeCx;
 use crate::seam::kv_forces_static;
 use crate::{Config, EngineConfig};
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, Capabilities, Plan};
 use infr_core::tensor::DType;
 

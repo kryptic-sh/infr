@@ -1,8 +1,8 @@
 //! The weights a model uploads and declares: shapes, fused and permuted projections, norms,
 //! the Hadamard fold and the router ops.
 use super::harness::{
-    fresh_logits, lfm3_gguf, llama_gguf, open_synthetic, qwen35_gguf, qwen35_gguf_heads,
-    Q35_DT_RANK, Q35_D_INNER, Q35_NE, Q35_N_GROUP, Q35_VOCAB,
+    Q35_D_INNER, Q35_DT_RANK, Q35_N_GROUP, Q35_NE, Q35_VOCAB, fresh_logits, lfm3_gguf, llama_gguf,
+    open_synthetic, qwen35_gguf, qwen35_gguf_heads,
 };
 use super::{Config, EngineConfig, Gguf};
 use crate::seam::TokenEmbd;
@@ -955,7 +955,7 @@ fn permute_neox_rows_rejects_invalid_rope_dim_and_size() {
 fn moe_graph_emission_classifies_router_ops_across_architectures() {
     use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
     use infr_core::graph::{Graph, Op};
-    use infr_core::precision::{classify, OpRole};
+    use infr_core::precision::{OpRole, classify};
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
 
     struct SpyCpu {

@@ -1,17 +1,17 @@
 use super::super::{Emulation, LinearEmu, SumOrder};
+use infr_core::DType;
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::emulate::order::{
-    block_terms, decode, int8_dot_in_form, BlockSum, Form, HalfFused, Int8Order, Lanes,
-    ReduceOrder, Term,
+    BlockSum, Form, HalfFused, Int8Order, Lanes, ReduceOrder, Term, block_terms, decode,
+    int8_dot_in_form,
 };
-use infr_core::emulate::{quantize_summing, BLOCK};
+use infr_core::emulate::{BLOCK, quantize_summing};
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
-    graph_id, Acc, Act, DispatchTag, GraphForwards, Int8Block, Int8Quant, Int8Variant, MinSum,
-    OpRole, Part, Phase, Precision, PrecisionReport, QRound, Round, ScaleType, Weight,
+    Acc, Act, DispatchTag, GraphForwards, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part,
+    Phase, Precision, PrecisionReport, QRound, Round, ScaleType, Weight, graph_id,
 };
 use infr_core::tensor::TensorDesc;
-use infr_core::DType;
 
 const PLAIN: Int8Quant = Int8Quant {
     block: Int8Block::B32,

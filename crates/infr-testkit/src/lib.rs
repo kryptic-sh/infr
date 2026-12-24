@@ -50,18 +50,18 @@ pub mod require_models;
 pub mod settle;
 mod synth;
 
-pub use attn_temp::{attn_temp_cases, check_attn_temp, AttnTempCase};
+pub use attn_temp::{AttnTempCase, attn_temp_cases, check_attn_temp};
 pub use gpu_env::{
     env_config, env_device_config, gpu_devices_or_skip_noted, gpu_or_skip, gpu_or_skip_noted,
     honour_env, note_skip,
 };
 pub use linear::{
-    case_inputs, check_linear, run_linear, sweep_linear, sweep_linear_on, weight_quant_cases,
-    CaseReport, LinearCase, SweepReport,
+    CaseReport, LinearCase, SweepReport, case_inputs, check_linear, run_linear, sweep_linear,
+    sweep_linear_on, weight_quant_cases,
 };
-pub use near_tie::{near_tie_block, near_ties, NearTie};
+pub use near_tie::{NearTie, near_tie_block, near_ties};
 pub use oracle::{dequant_oracle, ref_linear};
-pub use require_models::{optional_model, required_model, test_name, RequireModels};
+pub use require_models::{RequireModels, optional_model, required_model, test_name};
 pub use synth::{f16_bytes, f32_bytes, gen_f32, lcg_bytes, synth_scales, synth_weight};
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};

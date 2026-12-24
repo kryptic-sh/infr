@@ -25,8 +25,11 @@ fn qknorm_parity() {
         eps: 1e-6,
         x_stride: 0,
     });
-    let xi = gen(rows * n_head * head_dim, 4);
-    let wi = gen(head_dim, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
+    let xi = synth(rows * n_head * head_dim, 4);
+    let wi = synth(head_dim, 5)
+        .iter()
+        .map(|v| v + 1.0)
+        .collect::<Vec<_>>();
     let c = run(
         &cpu,
         &g,
@@ -75,8 +78,8 @@ fn qknormrope_parity_qwen35_dims() {
         freq_factors: None,
         x_stride: 0,
     });
-    let xi = gen(rows * nh * hd, 4);
-    let wi = gen(hd, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
+    let xi = synth(rows * nh * hd, 4);
+    let wi = synth(hd, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
     let posv: Vec<i32> = (0..rows as i32).collect();
     // positions are I32; upload the raw bytes as if f32 (same 4-byte width) via a tiny inline run.
     let run256 = |be: &dyn Backend| -> Vec<f32> {
@@ -165,8 +168,8 @@ fn attention_reads_the_f16_q_that_qk_norm_rope_writes() {
         key_bias: None,
         comp: None,
     });
-    let xi = gen(rows * nh * hd, 4);
-    let wi = gen(hd, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
+    let xi = synth(rows * nh * hd, 4);
+    let wi = synth(hd, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
     let posv: Vec<i32> = (0..rows as i32).collect();
     // f16 KV cache (as the seam's WriteKv produces).
     let f16b = |vals: &[f32]| -> Vec<u8> {
@@ -174,8 +177,8 @@ fn attention_reads_the_f16_q_that_qk_norm_rope_writes() {
             .flat_map(|&v| half::f16::from_f32(v).to_bits().to_le_bytes())
             .collect()
     };
-    let kf = f16b(&gen(kv_len * nkv * hd, 8));
-    let vf = f16b(&gen(kv_len * nkv * hd, 9));
+    let kf = f16b(&synth(kv_len * nkv * hd, 8));
+    let vf = f16b(&synth(kv_len * nkv * hd, 9));
     let runner = |be: &dyn Backend| -> Vec<f32> {
         let plan = be.compile(&g).unwrap();
         let xb = be.alloc(xi.len() * 4, BufferUsage::Activations).unwrap();
@@ -290,8 +293,8 @@ fn layernorm_parity() {
     });
 
     let xi = layernorm_rows(rows, dim);
-    let wi = gen(dim, 3);
-    let bi = gen(dim, 17);
+    let wi = synth(dim, 3);
+    let bi = synth(dim, 17);
     let ins = [(x, &xi[..])];
     let ws = [(w, &wi[..]), (b, &bi[..])];
 
@@ -386,7 +389,7 @@ fn rope_freq_factors_match_ggml_at_long_positions() {
     );
     let rows = 2usize;
     let row = n_head * head_dim;
-    let xi = gen(rows * row, 29);
+    let xi = synth(rows * row, 29);
     let mut backends: Vec<Box<dyn Backend>> = vec![Box::new(infr_cpu::CpuBackend::new())];
     if let Some(vk) = gpu() {
         backends.push(Box::new(vk));
@@ -548,7 +551,7 @@ fn rope_neox_and_norm_parity() {
     let cpu = infr_cpu::CpuBackend::new();
     let (rows, n_head, head_dim, rope_dim) = (3usize, 4usize, 24usize, 12usize);
     let theta = 10000.0f32;
-    let xi = gen(rows * n_head * head_dim, 11);
+    let xi = synth(rows * n_head * head_dim, 11);
     // CONSECUTIVE from a base: `rope.comp` derives each row's position as `pos_offset + row`,
     // which is what the seam always binds (one contiguous ubatch). A non-consecutive vector would
     // be testing something no caller can produce.
@@ -801,7 +804,7 @@ fn rope_back_inverts_rope_forward() {
     let (rows, nh, hd, rope_dim) = (3usize, 2usize, 8usize, 4usize);
     let theta = 1e4f32;
     let n = rows * nh * hd;
-    let xi = gen(n, 11);
+    let xi = synth(n, 11);
     // Non-trivial positions: 37/38/39, not 0/1/2 (a de-rope at position 0 is the identity, so a
     // dropped sign would pass unnoticed there).
     let posv: Vec<i32> = vec![37, 38, 39];

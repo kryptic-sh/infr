@@ -4,9 +4,9 @@ use ash::vk;
 
 use infr_core::error::Result;
 
-use crate::compute_kernel::{create_pipeline, hash_spv, try_make_compute_kernel, ComputeKernel};
+use crate::compute_kernel::{ComputeKernel, create_pipeline, hash_spv, try_make_compute_kernel};
 use crate::spec::{KernelParams, Shape};
-use crate::{be, VulkanBackend};
+use crate::{VulkanBackend, be};
 
 /// The outcome of creating kernel `name`'s `DISPATCH_BASE` twin as an error the forward can
 /// return: a Vulkan failure, or a null handle reported as success, is refused alike.
@@ -235,9 +235,10 @@ mod tests {
     fn a_failed_dispatch_base_twin_is_an_error_not_a_panic() {
         let err = twin_pipeline("rope", Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY))
             .expect_err("a Vulkan failure must be returned");
-        assert!(err
-            .to_string()
-            .contains("DISPATCH_BASE twin of kernel \"rope\""));
+        assert!(
+            err.to_string()
+                .contains("DISPATCH_BASE twin of kernel \"rope\"")
+        );
         // A null handle reported as success is refused too.
         assert!(twin_pipeline("rope", Ok(vk::Pipeline::null())).is_err());
         let live = vk::Pipeline::from_raw(1);

@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
+use infr_core::WeightSource; // brings `Gguf::metadata()` into scope
 use infr_core::config::Config;
 use infr_core::loader::MetaValue;
-use infr_core::WeightSource; // brings `Gguf::metadata()` into scope
 use infr_gguf::Gguf;
 use serde_json::Value;
 use tokenizers::Tokenizer;

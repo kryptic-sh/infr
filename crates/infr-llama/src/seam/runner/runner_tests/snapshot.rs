@@ -1,7 +1,7 @@
 //! The recurrent state's snapshot at the prefill boundary, around chains that stop early.
 use super::harness::{
-    lfm3_gguf, qwen35_gguf, with_vulkan_run, Hooked, Q35Run, VkHooks, LFM3_RING_CTX, Q35_FIRST,
-    Q35_VOCAB,
+    Hooked, LFM3_RING_CTX, Q35_FIRST, Q35_VOCAB, Q35Run, VkHooks, lfm3_gguf, qwen35_gguf,
+    with_vulkan_run,
 };
 use super::{Config, EngineConfig};
 use infr_core::backend::Backend as _;
@@ -149,7 +149,7 @@ fn q35_seam_model(eos: u32) -> (TempGguf, crate::SeamModel) {
 fn only_a_chained_recurrent_stop_resumes_at_the_boundary() {
     use crate::GenStats;
     let (plen, seq) = (8, 12);
-    let gen = |n_chained, natural_stop| GenStats {
+    let stats = |n_chained, natural_stop| GenStats {
         n_chained,
         natural_stop,
         ..Default::default()
@@ -163,16 +163,16 @@ fn only_a_chained_recurrent_stop_resumes_at_the_boundary() {
     let ok = |recurrent, g: &GenStats, s: &GenStats| {
         crate::seam::resumed_at_boundary(recurrent, g, s, plen, seq)
     };
-    assert!(ok(true, &gen(3, true), &resume));
-    assert!(!ok(true, &gen(0, true), &resume), "no chain ran");
-    assert!(!ok(false, &gen(3, true), &resume), "no recurrent state");
-    assert!(!ok(true, &gen(3, false), &resume), "no end token");
+    assert!(ok(true, &stats(3, true), &resume));
+    assert!(!ok(true, &stats(0, true), &resume), "no chain ran");
+    assert!(!ok(false, &stats(3, true), &resume), "no recurrent state");
+    assert!(!ok(true, &stats(3, false), &resume), "no end token");
     assert!(
-        !ok(true, &gen(3, true), &step(seq - 1, 1)),
+        !ok(true, &stats(3, true), &step(seq - 1, 1)),
         "the plain reuse"
     );
     assert!(
-        !ok(true, &gen(3, true), &step(plen - 2, seq - (plen - 2))),
+        !ok(true, &stats(3, true), &step(plen - 2, seq - (plen - 2))),
         "another reuse"
     );
 }

@@ -1,8 +1,8 @@
 //! Deterministic synthetic payloads: activations and valid quantized weights.
 
-use infr_core::decode_spec::block_spec;
 #[cfg(doc)]
 use infr_core::decode_spec::WEIGHT_QUANTS;
+use infr_core::decode_spec::block_spec;
 use infr_core::tensor::DType;
 
 /// Deterministic LCG byte stream — an arbitrary but reproducible payload for the code / nibble /

@@ -1,10 +1,10 @@
 //! Doing what the start of a turn asks of its slot: restore or zero the recurrent state, apply
 //! the SWA ring's rewind guard and settle the position to prefill from.
-use super::session_start::{session_start, Start, SwaRing, Turn};
+use super::session_start::{Start, SwaRing, Turn, session_start};
+use crate::Config;
 use crate::seam::sc::DenoiseReq;
 use crate::seam::weights::MtpDeltaCkpt;
-use crate::Config;
-use anyhow::{anyhow, Result as AResult};
+use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer};
 use infr_core::tensor::DType;
 

@@ -314,10 +314,10 @@ impl RequestCtx {
     /// loads — no allocation, no lock).
     pub fn aborted(&self) -> bool {
         #[cfg(test)]
-        if let Some((at, polls)) = &self.abort_at_poll {
-            if polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= *at {
-                return true;
-            }
+        if let Some((at, polls)) = &self.abort_at_poll
+            && polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= *at
+        {
+            return true;
         }
         self.abort.load(std::sync::atomic::Ordering::Relaxed)
             || self

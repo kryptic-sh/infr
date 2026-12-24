@@ -1,5 +1,5 @@
-use super::placement_room as restated;
 use super::Config;
+use super::placement_room as restated;
 
 /// The integration tests price a resident run with `tests/support/placement_room.rs`, which
 /// restates private items of this module; each must stay what it restates.

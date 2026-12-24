@@ -1,6 +1,6 @@
 //! The caches macOS reports through `sysctlbyname`.
 
-use super::{sort, Caches, Raw, Source};
+use super::{Caches, Raw, Source, sort};
 
 /// The caches macOS reports through `sysctlbyname`, read with `int` (an integer value by name,
 /// `None` when the name is unknown) and `cacheconfig` (`hw.cacheconfig`'s first four entries:

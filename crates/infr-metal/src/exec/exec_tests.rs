@@ -1,9 +1,9 @@
 use super::attention_mla::{MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
 use super::kv_write::check_kv_write;
 use super::linear::{
-    counter_linear_label, prefer_iq4nl_rt, prefer_q5k_rt, qui_linear_kerns, MRV_BAND,
+    MRV_BAND, counter_linear_label, prefer_iq4nl_rt, prefer_q5k_rt, qui_linear_kerns,
 };
-use super::norm_rope::{prefer_rmsnorm_vec4, softmax_tier, SoftmaxTier};
+use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, softmax_tier};
 use super::recurrent::{
     prefer_conv1d_parallel, prefer_deltanet_gate_prep, prefer_deltanet_norm_prep,
 };
@@ -449,7 +449,7 @@ fn iq4nl_small_multirow_prefers_rt() {
 /// band must reproduce the OLD inline `(2..=8).contains(&m) && out_f < 65536` decision exactly.
 #[test]
 fn mrv_band_matches_inline_formula() {
-    use infr_core::tier::{linear_tier, LinearTier};
+    use infr_core::tier::{LinearTier, linear_tier};
     let old = |m: usize, out_f: usize| (2..=8).contains(&m) && out_f < 65536;
     for m in 0usize..=12 {
         for &out_f in &[1usize, 1152, 6912, 9216, 65_535, 65_536, 248_320] {
@@ -1030,8 +1030,16 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
     assert_eq!(i32::from_le_bytes(token_bytes), 2);
 
     let (unsupported, ids) = unreplayable_decode_graph();
-    let [bad_rope_x, bad_positions, bad_ids, bad_table, bad_gathered, bad_logits, bad_uniform, bad_sampled] =
-        ids;
+    let [
+        bad_rope_x,
+        bad_positions,
+        bad_ids,
+        bad_table,
+        bad_gathered,
+        bad_logits,
+        bad_uniform,
+        bad_sampled,
+    ] = ids;
     be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&[6i32]))
         .unwrap();
     let mut bad_bindings = Bindings::new();

@@ -201,7 +201,7 @@ fn the_emulated_reference_of_a_gpu_run() {
         .forwards
         .iter()
         .filter(|(_, op)| op.role == OpRole::Linear && op.name == "Linear")
-        .max_by_key(|(&(_, _, forward), _)| forward)
+        .max_by_key(|&(&(_, _, forward), _)| forward)
         .expect("a Linear kept forward by forward");
     let mut unordered = ub32_report.clone();
     drop_order(unordered.prefill.forwards.get_mut(&tail).unwrap());

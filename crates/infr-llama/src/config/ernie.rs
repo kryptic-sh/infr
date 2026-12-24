@@ -1,10 +1,10 @@
 //! The ernie4_5-moe reader: its expert width and tensor inventory.
 
-use super::dimensions::model_number;
 use super::Config;
-use anyhow::{bail, Context, Result};
-use infr_core::loader::MetaValue;
+use super::dimensions::model_number;
+use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
+use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
 /// ernie4_5-moe's routed-expert width from `key` (`expert_feed_forward_length`). The reference

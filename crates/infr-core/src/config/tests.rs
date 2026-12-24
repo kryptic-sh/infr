@@ -10,8 +10,8 @@ use std::path::Path;
 
 use super::manifest::{BadValue, Grammar, KEYS, NOT_KNOBS, NOT_MIGRATED};
 use super::{
-    cli, env, file, Config, ConfigError, ConfigOverrides, MetalDeviceTime, PartialConfig,
-    SetPathError,
+    Config, ConfigError, ConfigOverrides, MetalDeviceTime, PartialConfig, SetPathError, cli, env,
+    file,
 };
 
 /// Drive the env layer with a synthetic environment. `recorder.rs`'s
@@ -2204,11 +2204,13 @@ fn tune_key_shape_is_checked() {
     })
     .unwrap_err();
     assert!(matches!(err, ConfigError::Value { .. }), "{err:?}");
-    assert!(file::parse_str(
-        "[kernels.vulkan.tune]\n\"Bad.key\" = 1\n",
-        Path::new("infr.toml")
-    )
-    .is_err());
+    assert!(
+        file::parse_str(
+            "[kernels.vulkan.tune]\n\"Bad.key\" = 1\n",
+            Path::new("infr.toml")
+        )
+        .is_err()
+    );
     // A well-formed key for a parameter that does not exist passes here.
     assert!(try_env_layer(&[("INFR_TUNE", "no_such.param=1")]).is_ok());
 }
@@ -2249,11 +2251,13 @@ fn a_code_pin_is_the_highest_level_and_appends() {
 /// empty.
 #[test]
 fn a_layer_without_tuning_keys_has_no_tuning_map() {
-    assert!(env_layer(&[("INFR_MMV", "0")])
-        .kernels
-        .vulkan
-        .tune
-        .is_none());
+    assert!(
+        env_layer(&[("INFR_MMV", "0")])
+            .kernels
+            .vulkan
+            .tune
+            .is_none()
+    );
     assert!(env_layer(&[]).is_empty());
 }
 

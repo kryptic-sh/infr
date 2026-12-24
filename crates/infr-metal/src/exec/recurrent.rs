@@ -72,52 +72,53 @@ impl MetalBackend {
         // thread deps, rows loop in-kernel, state updated in the BOUND buffer (the
         // write-back self-copy guard keeps it authoritative). kk > 8 exceeds the
         // kernel's register window; no real conv ships that (qwen3-next uses 4).
-        if kk <= 8 && self.metal().deltanet {
-            if let Some(sb) = bindings.get(state) {
-                let bx = self.ensure_device(r, x)?;
-                let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
-                let bd = self.dev_dst(r, dst, rr * cc)?;
-                let sbuf = metal_buf(sb);
-                let i = state.0 as usize;
-                r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
-                r.loc[i] = Loc::Device;
-                let mut p = (rr as u32).to_ne_bytes().to_vec();
-                p.extend_from_slice(&(cc as u32).to_ne_bytes());
-                p.extend_from_slice(&(kk as u32).to_ne_bytes());
-                let parallel = prefer_conv1d_parallel(rr, kk) && self.metal().conv1d_par;
-                if parallel {
-                    let pso = self.pipelines.get("conv1d_silu_par_f32")?;
-                    self.encode_w(
-                        r,
-                        &pso,
-                        &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
-                        1 << 3,
-                        &p,
-                        rr * cc,
-                    );
-                    let shift = self.pipelines.get("conv1d_shift_f32")?;
-                    self.encode_w(
-                        r,
-                        &shift,
-                        &[bx.as_ref(), &sbuf.raw],
-                        1 << 1,
-                        &p,
-                        (kk - 1) * cc,
-                    );
-                } else {
-                    let pso = self.pipelines.get("conv1d_silu_f32")?;
-                    self.encode_w(
-                        r,
-                        &pso,
-                        &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
-                        (1 << 2) | (1 << 3),
-                        &p,
-                        cc,
-                    );
-                }
-                r.loc[dst.0 as usize] = Loc::Device;
-                return Ok(());
+        if kk <= 8
+            && self.metal().deltanet
+            && let Some(sb) = bindings.get(state)
+        {
+            let bx = self.ensure_device(r, x)?;
+            let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+            let bd = self.dev_dst(r, dst, rr * cc)?;
+            let sbuf = metal_buf(sb);
+            let i = state.0 as usize;
+            r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
+            r.loc[i] = Loc::Device;
+            let mut p = (rr as u32).to_ne_bytes().to_vec();
+            p.extend_from_slice(&(cc as u32).to_ne_bytes());
+            p.extend_from_slice(&(kk as u32).to_ne_bytes());
+            let parallel = prefer_conv1d_parallel(rr, kk) && self.metal().conv1d_par;
+            if parallel {
+                let pso = self.pipelines.get("conv1d_silu_par_f32")?;
+                self.encode_w(
+                    r,
+                    &pso,
+                    &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
+                    1 << 3,
+                    &p,
+                    rr * cc,
+                );
+                let shift = self.pipelines.get("conv1d_shift_f32")?;
+                self.encode_w(
+                    r,
+                    &shift,
+                    &[bx.as_ref(), &sbuf.raw],
+                    1 << 1,
+                    &p,
+                    (kk - 1) * cc,
+                );
+            } else {
+                let pso = self.pipelines.get("conv1d_silu_f32")?;
+                self.encode_w(
+                    r,
+                    &pso,
+                    &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
+                    (1 << 2) | (1 << 3),
+                    &p,
+                    cc,
+                );
             }
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
         }
         self.ensure_host(r, g, x)?;
         self.ensure_host(r, g, state)?;
@@ -147,51 +148,52 @@ impl MetalBackend {
             unreachable!("`run_op` sends only `Op::ShortConv` here");
         };
         let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
-        if kk <= 8 && self.metal().deltanet {
-            if let Some(sb) = bindings.get(state) {
-                let bx = self.ensure_device(r, bcx)?;
-                let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
-                let bd = self.dev_dst(r, dst, rr * cc)?;
-                let sbuf = metal_buf(sb);
-                let i = state.0 as usize;
-                r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
-                r.loc[i] = Loc::Device;
-                let mut p = (rr as u32).to_ne_bytes().to_vec();
-                p.extend_from_slice(&(cc as u32).to_ne_bytes());
-                p.extend_from_slice(&(kk as u32).to_ne_bytes());
-                if prefer_conv1d_parallel(rr, kk) && self.metal().conv1d_par {
-                    let pso = self.pipelines.get("shortconv_par_f32")?;
-                    self.encode_w(
-                        r,
-                        &pso,
-                        &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
-                        1 << 3,
-                        &p,
-                        rr * cc,
-                    );
-                    let shift = self.pipelines.get("shortconv_shift_f32")?;
-                    self.encode_w(
-                        r,
-                        &shift,
-                        &[bx.as_ref(), &sbuf.raw],
-                        1 << 1,
-                        &p,
-                        (kk - 1) * cc,
-                    );
-                } else {
-                    let pso = self.pipelines.get("shortconv_f32")?;
-                    self.encode_w(
-                        r,
-                        &pso,
-                        &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
-                        (1 << 2) | (1 << 3),
-                        &p,
-                        cc,
-                    );
-                }
-                r.loc[dst.0 as usize] = Loc::Device;
-                return Ok(());
+        if kk <= 8
+            && self.metal().deltanet
+            && let Some(sb) = bindings.get(state)
+        {
+            let bx = self.ensure_device(r, bcx)?;
+            let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+            let bd = self.dev_dst(r, dst, rr * cc)?;
+            let sbuf = metal_buf(sb);
+            let i = state.0 as usize;
+            r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
+            r.loc[i] = Loc::Device;
+            let mut p = (rr as u32).to_ne_bytes().to_vec();
+            p.extend_from_slice(&(cc as u32).to_ne_bytes());
+            p.extend_from_slice(&(kk as u32).to_ne_bytes());
+            if prefer_conv1d_parallel(rr, kk) && self.metal().conv1d_par {
+                let pso = self.pipelines.get("shortconv_par_f32")?;
+                self.encode_w(
+                    r,
+                    &pso,
+                    &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
+                    1 << 3,
+                    &p,
+                    rr * cc,
+                );
+                let shift = self.pipelines.get("shortconv_shift_f32")?;
+                self.encode_w(
+                    r,
+                    &shift,
+                    &[bx.as_ref(), &sbuf.raw],
+                    1 << 1,
+                    &p,
+                    (kk - 1) * cc,
+                );
+            } else {
+                let pso = self.pipelines.get("shortconv_f32")?;
+                self.encode_w(
+                    r,
+                    &pso,
+                    &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
+                    (1 << 2) | (1 << 3),
+                    &p,
+                    cc,
+                );
             }
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
         }
         self.ensure_host(r, g, bcx)?;
         self.ensure_host(r, g, state)?;
@@ -255,140 +257,139 @@ impl MetalBackend {
         // simdgroup packing).
         let kpl = policy::deltanet_kpl_index(kd)
             .filter(|_| vd.is_multiple_of(4) && vd <= 1024 && self.metal().deltanet);
-        if let Some(kpl) = kpl {
-            if let Some(sb) = bindings.get(state) {
-                // KPL = kd/32 is a compile-time template parameter (register
-                // promotion needs the fixed bound) — pick the instantiation. Each list is
-                // in `policy::DELTANET_KPL` order.
-                let gate_prep = prefer_deltanet_gate_prep(rr) && self.metal().dn_gate_prep;
-                let norm_prep =
-                    gate_prep && prefer_deltanet_norm_prep(rr) && self.metal().dn_norm_prep;
-                let dn_kern: &'static str = match (gate_prep, norm_prep) {
-                    (false, _) => [
-                        "deltanet_f32_k1",
-                        "deltanet_f32_k2",
-                        "deltanet_f32_k4",
-                        "deltanet_f32_k8",
-                    ][kpl],
-                    (true, false) => [
-                        "deltanet_gates_k1",
-                        "deltanet_gates_k2",
-                        "deltanet_gates_k4",
-                        "deltanet_gates_k8",
-                    ][kpl],
-                    (true, true) => [
-                        "deltanet_prepared_k1",
-                        "deltanet_prepared_k2",
-                        "deltanet_prepared_k4",
-                        "deltanet_prepared_k8",
-                    ][kpl],
+        if let Some(kpl) = kpl
+            && let Some(sb) = bindings.get(state)
+        {
+            // KPL = kd/32 is a compile-time template parameter (register
+            // promotion needs the fixed bound) — pick the instantiation. Each list is
+            // in `policy::DELTANET_KPL` order.
+            let gate_prep = prefer_deltanet_gate_prep(rr) && self.metal().dn_gate_prep;
+            let norm_prep = gate_prep && prefer_deltanet_norm_prep(rr) && self.metal().dn_norm_prep;
+            let dn_kern: &'static str = match (gate_prep, norm_prep) {
+                (false, _) => [
+                    "deltanet_f32_k1",
+                    "deltanet_f32_k2",
+                    "deltanet_f32_k4",
+                    "deltanet_f32_k8",
+                ][kpl],
+                (true, false) => [
+                    "deltanet_gates_k1",
+                    "deltanet_gates_k2",
+                    "deltanet_gates_k4",
+                    "deltanet_gates_k8",
+                ][kpl],
+                (true, true) => [
+                    "deltanet_prepared_k1",
+                    "deltanet_prepared_k2",
+                    "deltanet_prepared_k4",
+                    "deltanet_prepared_k8",
+                ][kpl],
+            };
+            // The norm-prep kernel launches the same 128-wide threadgroup as the
+            // scan; a pipeline capped lower would skip elements, so it must fit too.
+            let norm_kern = norm_prep.then(|| {
+                [
+                    "deltanet_norm_k1",
+                    "deltanet_norm_k2",
+                    "deltanet_norm_k4",
+                    "deltanet_norm_k8",
+                ][kpl]
+            });
+            let fits = std::iter::once(dn_kern).chain(norm_kern).all(|name| {
+                self.pipelines
+                    .get(name)
+                    .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= 128)
+            });
+            if fits {
+                let bq = self.ensure_device(r, q)?;
+                let bk = self.ensure_device(r, k)?;
+                let bv = self.ensure_device(r, v)?;
+                let bb = self.ensure_device(r, b)?;
+                let ba = self.ensure_device(r, a)?;
+                let bac = self.weight_buf(a_coef, CacheUse::NonLinear, g, bindings)?;
+                let bdt = self.weight_buf(dt_bias, CacheUse::NonLinear, g, bindings)?;
+                let gates = if gate_prep {
+                    self.scratch_buf(rr * nv * 2, 15)?
+                } else {
+                    bb.clone()
                 };
-                // The norm-prep kernel launches the same 128-wide threadgroup as the
-                // scan; a pipeline capped lower would skip elements, so it must fit too.
-                let norm_kern = norm_prep.then(|| {
-                    [
-                        "deltanet_norm_k1",
-                        "deltanet_norm_k2",
-                        "deltanet_norm_k4",
-                        "deltanet_norm_k8",
-                    ][kpl]
-                });
-                let fits = std::iter::once(dn_kern).chain(norm_kern).all(|name| {
-                    self.pipelines
-                        .get(name)
-                        .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                });
-                if fits {
-                    let bq = self.ensure_device(r, q)?;
-                    let bk = self.ensure_device(r, k)?;
-                    let bv = self.ensure_device(r, v)?;
-                    let bb = self.ensure_device(r, b)?;
-                    let ba = self.ensure_device(r, a)?;
-                    let bac = self.weight_buf(a_coef, CacheUse::NonLinear, g, bindings)?;
-                    let bdt = self.weight_buf(dt_bias, CacheUse::NonLinear, g, bindings)?;
-                    let gates = if gate_prep {
-                        self.scratch_buf(rr * nv * 2, 15)?
-                    } else {
-                        bb.clone()
-                    };
-                    let (scan_q, scan_k) = if norm_prep {
-                        (
-                            self.scratch_buf(rr * nk * kd, 16)?,
-                            self.scratch_buf(rr * nk * kd, 17)?,
-                        )
-                    } else {
-                        (bq.clone(), bk.clone())
-                    };
-                    let bd = self.dev_dst(r, dst, rr * nv * vd)?;
-                    let sbuf = metal_buf(sb);
-                    let i = state.0 as usize;
-                    r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
-                    r.loc[i] = Loc::Device;
-                    let pso = self.pipelines.get(dn_kern)?;
-                    let mut p = (rr as u32).to_ne_bytes().to_vec();
-                    p.extend_from_slice(&(nv as u32).to_ne_bytes());
-                    p.extend_from_slice(&(nk as u32).to_ne_bytes());
-                    p.extend_from_slice(&(kd as u32).to_ne_bytes());
-                    p.extend_from_slice(&(vd as u32).to_ne_bytes());
-                    p.extend_from_slice(&eps.to_ne_bytes());
-                    if gate_prep {
-                        let gpso = self.pipelines.get("deltanet_gates_f32")?;
-                        let mut gp = (rr as u32).to_ne_bytes().to_vec();
-                        gp.extend_from_slice(&(nv as u32).to_ne_bytes());
-                        self.encode_w(
-                            r,
-                            &gpso,
-                            &[
-                                bb.as_ref(),
-                                ba.as_ref(),
-                                bac.as_ref(),
-                                bdt.as_ref(),
-                                gates.as_ref(),
-                            ],
-                            1 << 4,
-                            &gp,
-                            rr * nv,
-                        );
-                    }
-                    if let Some(norm_kern) = norm_kern {
-                        let npso = self.pipelines.get(norm_kern)?;
-                        let mut np = (rr as u32).to_ne_bytes().to_vec();
-                        np.extend_from_slice(&(nk as u32).to_ne_bytes());
-                        np.extend_from_slice(&(kd as u32).to_ne_bytes());
-                        np.extend_from_slice(&eps.to_ne_bytes());
-                        self.encode_tg_w(
-                            r,
-                            &npso,
-                            &[bq.as_ref(), bk.as_ref(), scan_q.as_ref(), scan_k.as_ref()],
-                            (1 << 2) | (1 << 3),
-                            &np,
-                            (rr * nk).div_ceil(4) * 128,
-                            128,
-                        );
-                    }
-                    self.encode_tg_w(
+                let (scan_q, scan_k) = if norm_prep {
+                    (
+                        self.scratch_buf(rr * nk * kd, 16)?,
+                        self.scratch_buf(rr * nk * kd, 17)?,
+                    )
+                } else {
+                    (bq.clone(), bk.clone())
+                };
+                let bd = self.dev_dst(r, dst, rr * nv * vd)?;
+                let sbuf = metal_buf(sb);
+                let i = state.0 as usize;
+                r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
+                r.loc[i] = Loc::Device;
+                let pso = self.pipelines.get(dn_kern)?;
+                let mut p = (rr as u32).to_ne_bytes().to_vec();
+                p.extend_from_slice(&(nv as u32).to_ne_bytes());
+                p.extend_from_slice(&(nk as u32).to_ne_bytes());
+                p.extend_from_slice(&(kd as u32).to_ne_bytes());
+                p.extend_from_slice(&(vd as u32).to_ne_bytes());
+                p.extend_from_slice(&eps.to_ne_bytes());
+                if gate_prep {
+                    let gpso = self.pipelines.get("deltanet_gates_f32")?;
+                    let mut gp = (rr as u32).to_ne_bytes().to_vec();
+                    gp.extend_from_slice(&(nv as u32).to_ne_bytes());
+                    self.encode_w(
                         r,
-                        &pso,
+                        &gpso,
                         &[
-                            scan_q.as_ref(),
-                            scan_k.as_ref(),
-                            bv.as_ref(),
                             bb.as_ref(),
                             ba.as_ref(),
                             bac.as_ref(),
                             bdt.as_ref(),
                             gates.as_ref(),
-                            &sbuf.raw,
-                            bd.as_ref(),
                         ],
-                        (1 << 8) | (1 << 9),
-                        &p,
-                        nv * (vd / 4) * 128,
+                        1 << 4,
+                        &gp,
+                        rr * nv,
+                    );
+                }
+                if let Some(norm_kern) = norm_kern {
+                    let npso = self.pipelines.get(norm_kern)?;
+                    let mut np = (rr as u32).to_ne_bytes().to_vec();
+                    np.extend_from_slice(&(nk as u32).to_ne_bytes());
+                    np.extend_from_slice(&(kd as u32).to_ne_bytes());
+                    np.extend_from_slice(&eps.to_ne_bytes());
+                    self.encode_tg_w(
+                        r,
+                        &npso,
+                        &[bq.as_ref(), bk.as_ref(), scan_q.as_ref(), scan_k.as_ref()],
+                        (1 << 2) | (1 << 3),
+                        &np,
+                        (rr * nk).div_ceil(4) * 128,
                         128,
                     );
-                    r.loc[dst.0 as usize] = Loc::Device;
-                    return Ok(());
                 }
+                self.encode_tg_w(
+                    r,
+                    &pso,
+                    &[
+                        scan_q.as_ref(),
+                        scan_k.as_ref(),
+                        bv.as_ref(),
+                        bb.as_ref(),
+                        ba.as_ref(),
+                        bac.as_ref(),
+                        bdt.as_ref(),
+                        gates.as_ref(),
+                        &sbuf.raw,
+                        bd.as_ref(),
+                    ],
+                    (1 << 8) | (1 << 9),
+                    &p,
+                    nv * (vd / 4) * 128,
+                    128,
+                );
+                r.loc[dst.0 as usize] = Loc::Device;
+                return Ok(());
             }
         }
         for id in [q, k, v, b, a, state] {

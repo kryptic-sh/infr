@@ -1,7 +1,7 @@
 //! Exact scalar/packed Q4_K metadata parity, including OUTS4 tails and both row caps.
 //! Run headlessly with INFR_DEV=VulkanN; GPU workloads must run serially.
-use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::{Recorder, VulkanBackend};
 use std::collections::BTreeSet;
 
@@ -288,10 +288,11 @@ fn packed_metadata_matches_scalar_exact() {
                 }
             }
         }
-        assert!(!old
-            .built_kernel_names()
-            .iter()
-            .any(|n| n.ends_with("_packed_meta")));
+        assert!(
+            !old.built_kernel_names()
+                .iter()
+                .any(|n| n.ends_with("_packed_meta"))
+        );
         if o4 {
             for name in [
                 "native_mmv_mrow_q4k_o4_packed_meta",
@@ -303,10 +304,11 @@ fn packed_metadata_matches_scalar_exact() {
                 }
             }
         } else {
-            assert!(!new
-                .built_kernel_names()
-                .iter()
-                .any(|n| n.ends_with("_packed_meta")));
+            assert!(
+                !new.built_kernel_names()
+                    .iter()
+                    .any(|n| n.ends_with("_packed_meta"))
+            );
         }
     }
 }

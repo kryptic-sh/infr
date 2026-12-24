@@ -1,7 +1,7 @@
 //! Decode (m=1) bandwidth of the float-weight GEMVs at Gemma 4 E4B's per-layer shapes.
 //! Run: cargo test -p infr-vulkan --release --test float_gemv_bw -- --ignored --nocapture
-use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
+use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::{Recorder, VulkanBackend};
 use std::fmt::Write as _;
 

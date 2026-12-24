@@ -1,8 +1,8 @@
 //! The grammar a request asks for: forced tool calls ([`ToolConstrainer`]) and
 //! `response_format` replies.
 
-use super::{caps, shape, Constraint, ConstraintEnv, GrammarRejected};
-use anyhow::{anyhow, Result};
+use super::{Constraint, ConstraintEnv, GrammarRejected, caps, shape};
+use anyhow::{Result, anyhow};
 use llguidance::api::TopLevelGrammar;
 use serde_json::Value;
 use tokenizers::Tokenizer;

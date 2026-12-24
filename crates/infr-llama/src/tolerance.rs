@@ -26,8 +26,8 @@ pub mod order_floor;
 pub mod shadow;
 pub mod table;
 
-pub use metrics::{score_row, RouteFlip, RouteScore, RowError, RowScore, RunScore, TokenScore};
+pub use metrics::{RouteFlip, RouteScore, RowError, RowScore, RunScore, TokenScore, score_row};
 pub use table::{
-    lookup, lookup_in, tolerance, Check, Entry, Limit, PathClass, Tolerance, DEEP_TABLE,
-    FIRST_ROWS, MIN_TOP1_SCORED, TABLE,
+    Check, DEEP_TABLE, Entry, FIRST_ROWS, Limit, MIN_TOP1_SCORED, PathClass, TABLE, Tolerance,
+    lookup, lookup_in, tolerance,
 };

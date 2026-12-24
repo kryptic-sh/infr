@@ -24,7 +24,7 @@ fn resume_headers_build() {
 
 #[test]
 fn response_validator_prefers_etag() {
-    use reqwest::header::{HeaderMap, HeaderValue, ETAG, LAST_MODIFIED};
+    use reqwest::header::{ETAG, HeaderMap, HeaderValue, LAST_MODIFIED};
     let mut h = HeaderMap::new();
     assert_eq!(response_validator(&h), None);
     h.insert(
@@ -138,9 +138,11 @@ fn a_complete_partial_is_committed_on_416() {
     }
     let served = hub.served_bodies(&name);
     assert_eq!(served.len(), 2, "one request per attempt: {served:?}");
-    assert!(served
-        .iter()
-        .all(|s| s.range == Some((body.len() as u64, None)) && !s.honoured));
+    assert!(
+        served
+            .iter()
+            .all(|s| s.range == Some((body.len() as u64, None)) && !s.honoured)
+    );
 }
 
 /// A partial LONGER than the object is not complete, whatever the `416` says: it is thrown away

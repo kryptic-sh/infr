@@ -219,7 +219,7 @@ pub fn kv_turbo_align_ok(cfg: &Config) -> bool {
 /// The KV formats an MLA (deepseek2) session may actually run with on `backend`, given the pair
 /// the dtype ladder resolved.
 ///
-/// The GPU MLA kernels type the cache f16 UNCONDITIONALLY — `mla.comp`'s `kread` is
+/// The GPU MLA kernels type the cache f16 UNCONDITIONALLY — `mla.comp`'s `kread2` is
 /// `unpackHalf2x16`, Metal's `mla_f16kv_one` takes `device const half*` — so any other dtype is
 /// REINTERPRETED rather than converted: silent wrong output, no error. (The CPU `Op::Mla` arm
 /// dequantizes through its own closure and is dtype-correct, which is why a CPU-vs-GPU parity run

@@ -224,7 +224,7 @@ fn mla_ring_and_mask_matches_cpu_reference_at(sg: bool) {
         c.tune
             .pin("mla.sg_enabled", if sg { "true" } else { "false" })
     });
-    // key_len = kv_lora + qk_rope must be EVEN: `kread` addresses the f16 cache as u32-packed
+    // key_len = kv_lora + qk_rope must be EVEN: `kread2` addresses the f16 cache as u32-packed
     // PAIRS, so an odd row width would put a row's last element in a half-word past the end of
     // the allocation.
     let (nh, kv_lora, qk_nope, qk_rope, vhd) = (2usize, 4usize, 2usize, 2usize, 2usize);

@@ -128,6 +128,12 @@ compared engine's column when comparing against another engine) plus a final
 - **Bottom table — Winning (`infr/oracle >= 1.0`)**: cells where `infr` matches
   or beats the compared engine.
 
+Both tables hold **only measured cells with numeric ratios**: never put
+`not run` / `-` / OOM / context-cap rows into either table. Record unrun cells
+as a concise `Not run:` sub-bullet under the corresponding `Run` entry in
+`### Runs`, naming the model, shapes and reason (e.g. context window or VRAM
+limit).
+
 Under the two tables, `### Runs` is a concise **bullet-only** provenance list
 containing **only** the runs referenced by the two tables. A `Runs` entry gives
 the date, the `infr` sha, the compared engine's `build_commit` (and fork or
@@ -141,10 +147,10 @@ The required models and shapes come first, in the order of the canonical shapes
 in `docs/perf/benchmarking.md` (until moved into `docs/perf/benchmarking.md`,
 plan 40 holds them), and carry both ends of the context range (`@16k` and
 `@32k`). Other models follow with whatever shapes they were measured at. A cell
-that cannot run says the tool's own `not run: …` / `error: …` text, plus these
-for hand-entered cells: `not run: context`, `not run: memory`, `not run: time`;
-`owed` for a model with no oracle figure; `n/a: format` for a format the oracle
-cannot run. A page with no sweep yet says so in one line here and has no table.
+that could not be run is never a table row — it is a `Not run:` sub-bullet under
+its `Run` entry, with the shape and the reason (`context`, `memory`, `time`,
+OOM); only measured cells with numeric ratios appear in the two tables. A page
+with no sweep yet says so in one line here and has no table.
 
 Ratios keep each source's own precision. `0.000` is only for a ratio computed
 from the tools' unrounded t/s, and those t/s go in the entry; a three-decimal

@@ -386,6 +386,11 @@ infr's own, beside the organisation's "Backlog and plans" rules:
     or beats the compared engine. Per-run per-cell spread/load sub-tables are
     explicitly not kept; a run's load range (min–max / start–end) belongs folded
     into its `Runs` bullet.
+  - Both tables hold **only measured cells with numeric ratios** — never put
+    `not run` / `-` / OOM / context-cap rows into either table. Record unrun
+    cells as a concise `Not run:` sub-bullet under the corresponding `Run` entry
+    in `### Runs`, naming the model, shapes and reason (e.g. context window or
+    VRAM limit).
 - **No history and no dated A/B sections.** Old performance figures and dated
   A/B sections do not live on a device page — `git log` is the history. No prose
   either: analysis, diagnosis, profiles, lever A/Bs, history and methodology go

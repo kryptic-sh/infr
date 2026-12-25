@@ -42,5 +42,6 @@ embed_gather_q5k
 embed_gather_q6k
 embed_gather_q8_0
 lightning_indexer
+lightning_indexer_mask
   1 call unpackHalf2x16
 

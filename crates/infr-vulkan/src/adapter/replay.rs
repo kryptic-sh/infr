@@ -310,6 +310,10 @@ fn record_decode_replay(
     let fused_add = plan.linear_add;
     let fused_add_rms_norm = plan.add_rms_norm;
     let fused_rmsnorm_act_quant = plan.rmsnorm_act_quant;
+    let fused_mla_kv = plan.mla_kv;
+    let fused_indexer_kv = plan.indexer_kv;
+    let fused_rope_gain = plan.rope_gain;
+    let fused_indexer_mask = plan.indexer_mask;
     let mut skip_op = plan.skip;
     let folds = exl3_linear::Exl3Folds::plan(
         graph,
@@ -450,6 +454,10 @@ fn record_decode_replay(
                     fused_rmsnorm_act_quant: &fused_rmsnorm_act_quant,
                     fused_moe_add: &fused_moe_add,
                     fused_shared_expert_add: &fused_shared_expert_add,
+                    fused_mla_kv: &fused_mla_kv,
+                    fused_indexer_kv: &fused_indexer_kv,
+                    fused_rope_gain: &fused_rope_gain,
+                    fused_indexer_mask: &fused_indexer_mask,
                     mode: &mode,
                     live_kv_len: record_kv_len,
                     transient: &mut transient,

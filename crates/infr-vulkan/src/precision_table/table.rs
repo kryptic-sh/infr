@@ -1480,6 +1480,42 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Prefix("mla_kv_norm_rope_write")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused MLA norm + rope + f16 cache write is held to the split chain by its own ignored GPU parity test (fused_mla_kv_norm_rope_write_matches_unfused_chain)",
+        ),
+    },
+    Row {
+        stems: &[Stem::Prefix("indexer_kv_write")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused indexer LayerNorm + rope + f16 cache write is held to the split chain by its own ignored GPU parity test (fused_indexer_kv_write_matches_unfused_chain)",
+        ),
+    },
+    Row {
+        stems: &[Stem::Prefix("rope_gain")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused in-place NEOX rope + gain is held bit-for-bit to rope + mul_vec by its own ignored GPU parity test (fused_rope_gain_matches_rope_plus_mul_vec)",
+        ),
+    },
+    Row {
         stems: &[
             Stem::Exact("rmsnorm_act_quant"),
             Stem::Exact("rmsnorm_act_quant_wide"),

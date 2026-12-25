@@ -124,6 +124,8 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
         graph,
         rec,
         pool,
+        op_idx,
+        fused_indexer_mask,
         ..
     } = cx;
     let Op::LightningIndexer {
@@ -191,21 +193,54 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
         "lidx_scores",
         (*rows as usize) * (*kv_len as usize) * 4,
     )?;
-    rec.lightning_indexer(
-        r(*q)?,
-        r(*k_cache)?,
-        r(*weights)?,
-        pool[&sk].as_ref(),
-        r(*dst)?,
-        *rows,
-        *kv_len,
-        *n_head,
-        *head_dim,
-        *top_k,
-        *scale,
-        *pos,
-        *block_ratio,
-    );
+    if let Some(&mask_idx) = fused_indexer_mask.get(&op_idx) {
+        let mask_dst = match graph.ops.get(mask_idx) {
+            Some(Op::TopkMask {
+                idx,
+                dst: mask_dst,
+                rows: mr,
+                kv_len: mk,
+                top_k: mt,
+            }) if idx == dst && mr == rows && mk == kv_len && mt == top_k => *mask_dst,
+            _ => {
+                return Err(be(
+                    "vulkan adapter: fused lightning_indexer_mask lacks a matching TopkMask",
+                ));
+            }
+        };
+        rec.lightning_indexer_mask(
+            r(*q)?,
+            r(*k_cache)?,
+            r(*weights)?,
+            pool[&sk].as_ref(),
+            r(*dst)?,
+            r(mask_dst)?,
+            *rows,
+            *kv_len,
+            *n_head,
+            *head_dim,
+            *top_k,
+            *scale,
+            *pos,
+            *block_ratio,
+        );
+    } else {
+        rec.lightning_indexer(
+            r(*q)?,
+            r(*k_cache)?,
+            r(*weights)?,
+            pool[&sk].as_ref(),
+            r(*dst)?,
+            *rows,
+            *kv_len,
+            *n_head,
+            *head_dim,
+            *top_k,
+            *scale,
+            *pos,
+            *block_ratio,
+        );
+    }
     Ok(())
 }
 

@@ -59,6 +59,7 @@ fn arena_overlap_unfuses_add_rms_norm() {
                 moe_add: false,
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
+                mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
             },
         )
     };
@@ -164,6 +165,7 @@ fn arena_overlap_unfuses_moe_add_and_zero_fill_blocks() {
                 moe_add: true,
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
+                mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
             },
         )
     };
@@ -208,6 +210,7 @@ fn arena_overlap_unfuses_moe_add_and_zero_fill_blocks() {
                 moe_add: true,
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
+                mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
             },
         )
     };
@@ -315,6 +318,7 @@ fn add_rms_norm_q8_scratch_spans_the_fused_pair_and_its_linear_consumer() {
         &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
         &HashMap::new(),
         &fused,
+        &HashMap::new(),
         &skip,
         false,
         |_| false,
@@ -338,6 +342,7 @@ fn add_rms_norm_q8_scratch_spans_the_fused_pair_and_its_linear_consumer() {
         env,
         &g,
         &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+        &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
         &std::collections::HashSet::new(),
@@ -387,6 +392,7 @@ fn q8_producer_aliasing_gate_applies_only_at_rows_one() {
             &exl3_linear::Exl3Folds::plan(g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
             &HashMap::new(),
             fused_add_rms_norm,
+            &HashMap::new(),
             skip,
             false,
             |_| false,

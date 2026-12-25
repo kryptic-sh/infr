@@ -267,7 +267,7 @@ fn strided_and_bias_write_kv_match_packed_on_gpu() {
     }
 }
 
-/// A fused `Rope(bias, stride) → WriteKv` (the Plan 56 bias+stride prologue folded into the KV
+/// A fused `Rope(bias, stride) → WriteKv` (the bias+stride prologue folded into the KV
 /// write) matches the unfused packed `Rope → WriteKv`, for both f16 and Q8_0 caches.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]

@@ -395,6 +395,15 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the DeepSeek V4 compressor pooling (`compress_pool.comp`, `Op::CompressPool`). Used
     // by the recorder's `compress_pool`.
     profiled("compress_pool"),
+    // Fused DeepSeek chain kernels with their `-DFREQ_FACTORS` twins and the fused
+    // lightning-indexer + top-k mask build.
+    profiled("mla_kv_norm_rope_write"),
+    profiled("mla_kv_norm_rope_write_ff"),
+    profiled("indexer_kv_write"),
+    profiled("indexer_kv_write_ff"),
+    profiled("rope_gain"),
+    profiled("rope_gain_ff"),
+    profiled("lightning_indexer_mask"),
     // SPIR-V for the 256-thread subgroup row-softmax (`y=softmax(x*scale)`). Used by the recorder's
     // `softmax` (diffusion-gemma's in-graph self-conditioning).
     profiled("softmax"),

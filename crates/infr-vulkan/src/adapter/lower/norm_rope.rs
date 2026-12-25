@@ -64,6 +64,8 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         rec,
         fused_add,
         fused_rmsnorm_act_quant,
+        fused_mla_kv,
+        mode,
         pool,
         mmv_memo,
         ..
@@ -96,6 +98,56 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         dim_n,
         crate::buffer::buffers_overlap(r(*x)?, r(*dst)?),
     );
+    if let Some(&plan) = fused_mla_kv.get(&op_idx) {
+        let (key_len, kv_lora, qk_rope, rows) =
+            (plan.key_len, plan.kv_lora, plan.qk_rope, plan.rows as usize);
+        if kv_lora == 0
+            || qk_rope == 0
+            || !qk_rope.is_multiple_of(2)
+            || key_len != kv_lora + qk_rope
+        {
+            return Err(be(format!(
+                "vulkan adapter: mla_kv_norm_rope_write shape key_len {key_len} / kv_lora \
+                 {kv_lora} / qk_rope {qk_rope} is not a valid MLA key row"
+            )));
+        }
+        if graph.desc(plan.cache).dtype != infr_core::DType::F16 {
+            return Err(be(
+                "vulkan adapter: mla_kv_norm_rope_write requires an F16 cache",
+            ));
+        }
+        let rope_pos = match mode {
+            RopeMode::Static(map) => *map.get(&plan.positions.0).ok_or_else(|| {
+                be("vulkan adapter: mla_kv_norm_rope_write has no positions entry")
+            })?,
+            // Static-only: eligibility refuses every such graph replay (`Op::Mla` / `Op::LightningIndexer` / f32 `Rope`).
+            RopeMode::Dynamic(_) => {
+                return Err(be(
+                    "vulkan adapter: fused mla_kv_norm_rope_write is static-only",
+                ));
+            }
+        };
+        let ff = match plan.freq_factors {
+            Some(f) => Some(r(f)?),
+            None => None,
+        };
+        let rf = be_.rope_freq_table(plan.theta, qk_rope as usize)?;
+        rec.mla_kv_norm_rope_write(
+            r(plan.src)?,
+            r(plan.weight)?,
+            &*rf,
+            ff,
+            r(plan.cache)?,
+            rows,
+            key_len as usize,
+            kv_lora as usize,
+            qk_rope as usize,
+            plan.pos as usize,
+            rope_pos,
+            plan.eps,
+        );
+        return Ok(());
+    }
     let width_ok = if rows_n == 1 {
         let single_pass_wg = dim_n <= 256
             || (be_.tuning().rmsnorm_wide
@@ -293,7 +345,15 @@ pub(in crate::adapter) fn rmsnorm_add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
 /// Mean-centred LayerNorm (deepseek32's `indexer_k_norm`) — the family's one non-RMS norm.
 pub(in crate::adapter) fn layernorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { rec, .. } = cx;
+    let LowerCtx {
+        be_,
+        graph,
+        op_idx,
+        mode,
+        rec,
+        fused_indexer_kv,
+        ..
+    } = cx;
     let Op::LayerNorm {
         x,
         weight,
@@ -306,6 +366,57 @@ pub(in crate::adapter) fn layernorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     else {
         unreachable!("`lower_op` sends only `Op::LayerNorm` here");
     };
+    if let Some(&plan) = fused_indexer_kv.get(&op_idx) {
+        let (rows, hd, rd) = (
+            plan.rows as usize,
+            plan.head_dim as usize,
+            plan.rope_dim as usize,
+        );
+        let max_hd = infr_core::fusion::INDEXER_KV_WRITE_MAX_HD;
+        if hd > max_hd as usize {
+            return Err(be(format!(
+                "vulkan adapter: indexer_kv_write head_dim {hd} exceeds the kernel's \
+                 {max_hd}-element shared staging"
+            )));
+        }
+        if rd == 0 || !rd.is_multiple_of(2) || rd > hd {
+            return Err(be(format!(
+                "vulkan adapter: indexer_kv_write rope_dim {rd} / head_dim {hd} has no kernel"
+            )));
+        }
+        if graph.desc(plan.cache).dtype != infr_core::DType::F16 {
+            return Err(be("vulkan adapter: indexer_kv_write requires an F16 cache"));
+        }
+        let rope_pos = match mode {
+            RopeMode::Static(map) => *map
+                .get(&plan.positions.0)
+                .ok_or_else(|| be("vulkan adapter: indexer_kv_write has no positions entry"))?,
+            // Static-only: eligibility refuses every such graph replay (`Op::Mla` / `Op::LightningIndexer` / f32 `Rope`).
+            RopeMode::Dynamic(_) => {
+                return Err(be("vulkan adapter: fused indexer_kv_write is static-only"));
+            }
+        };
+        let ff = match plan.freq_factors {
+            Some(f) => Some(r(f)?),
+            None => None,
+        };
+        let rf = be_.rope_freq_table(plan.theta, rd)?;
+        rec.indexer_kv_write(
+            r(plan.x)?,
+            r(plan.weight)?,
+            r(plan.bias)?,
+            &*rf,
+            ff,
+            r(plan.cache)?,
+            rows,
+            hd,
+            rd,
+            plan.pos as usize,
+            rope_pos,
+            plan.eps,
+        );
+        return Ok(());
+    }
     rec.layernorm(
         r(*x)?,
         r(*weight)?,
@@ -588,6 +699,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         op_idx,
         rec,
         fused_kv_write,
+        fused_rope_gain,
         mode,
         ..
     } = cx;
@@ -610,6 +722,49 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     else {
         unreachable!("`lower_op` sends only `Op::Rope` here");
     };
+    if let Some(&mul_idx) = fused_rope_gain.get(&op_idx) {
+        let gain_vec = match graph.ops.get(mul_idx) {
+            Some(Op::MulVec { vec, .. }) => *vec,
+            _ => {
+                return Err(be(
+                    "vulkan adapter: fused rope_gain lacks its absorbed MulVec",
+                ));
+            }
+        };
+        if !*neox || *backward || *x_stride != 0 || *x_off != 0 || bias.is_some() || *x != *dst {
+            return Err(be(
+                "vulkan adapter: fused rope_gain only covers in-place NEOX f32 Rope",
+            ));
+        }
+        let rope_pos = match mode {
+            RopeMode::Static(map) => *map
+                .get(&positions.0)
+                .ok_or_else(|| be("vulkan adapter: fused rope_gain has no positions entry"))?,
+            // Static-only: eligibility refuses every such graph replay (`Op::Mla` / `Op::LightningIndexer` / f32 `Rope`).
+            RopeMode::Dynamic(_) => {
+                return Err(be("vulkan adapter: fused rope_gain is static-only"));
+            }
+        };
+        let ff = match freq_factors {
+            Some(f) => Some(r(*f)?),
+            None => None,
+        };
+        let rf = be_.rope_freq_table(*theta, *rope_dim as usize)?;
+        rec.rope_gain(
+            r(*x)?,
+            &*rf,
+            ff,
+            r(gain_vec)?,
+            r(*dst)?,
+            *rows as usize,
+            *n_head as usize,
+            *head_dim as usize,
+            *rope_dim as usize,
+            *theta,
+            rope_pos,
+        );
+        return Ok(());
+    }
     let f16_out = matches!(graph.desc(*dst).dtype, infr_core::DType::F16);
     // NEOX (deepseek32's indexer): only the static f32 builds carry `-DNEOX`.
     // Dropping it silently would rotate the wrong element pairs — fluent nonsense, no

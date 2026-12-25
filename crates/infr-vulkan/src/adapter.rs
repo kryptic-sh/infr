@@ -640,6 +640,12 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
         moe_add: true,
         shared_expert_add: true,
         rmsnorm_act_quant: true,
+        mla_indexer: infr_core::fusion::MlaIndexerFolds {
+            mla_kv: true,
+            indexer_kv: true,
+            rope_gain: true,
+            indexer_mask: true,
+        },
     }
 }
 
@@ -819,6 +825,11 @@ struct LowerCtx<'a, 'r> {
     fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
     /// `MoeSharedExpertAdd` op indices fused with their following residual `Add`.
     fused_shared_expert_add: &'a HashMap<usize, FusedMoeAdd>,
+    /// Fused DeepSeek MLA/indexer chains (see [`infr_core::fusion::MlaIndexerFolds`]).
+    fused_mla_kv: &'a HashMap<usize, infr_core::fusion::MlaKvNormRope>,
+    fused_indexer_kv: &'a HashMap<usize, infr_core::fusion::IndexerKvWrite>,
+    fused_rope_gain: &'a HashMap<usize, usize>,
+    fused_indexer_mask: &'a HashMap<usize, usize>,
     mode: &'a RopeMode<'a>,
     /// The forward's live depth, for a ladder-valued `attn_split.decode_gqa_heads` on the replay
     /// lowering (`RopeMode::Dynamic`); the static attention arm reads its own from the op.

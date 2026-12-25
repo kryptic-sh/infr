@@ -1,0 +1,114 @@
+#version 460
+// DeepSeek V3.2 indexer key-run fold (`indexer_kv_write`): mean-centred `LayerNorm` (with bias),
+// NEOX `Rope` over the first `rope_dim` columns of each head (tail passed through), and the f16
+// cache write, in one dispatch. The `LayerNorm` reduction and `Rope` pairs match `layernorm.comp`
+// and `rope_comp`'s NEOX build. `head_dim` must fit the `ys[]` staging (the adapter refuses more).
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "wave64.glsl"
+#include "rope_angle.glsl"
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint head_dim;
+    uint rope_dim;
+    uint cache_pos;
+    uint rope_pos;
+    float eps;
+} pc;
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) readonly buffer WB { float w[]; };
+layout(binding = 2) readonly buffer BB { float b[]; };
+layout(binding = 3) readonly buffer RF { float rf[]; };
+#ifdef FREQ_FACTORS
+layout(binding = 4) readonly buffer FB { float ff[]; };
+layout(binding = 5) buffer CB { float16_t c[]; };
+#else
+layout(binding = 4) buffer CB { float16_t c[]; };
+#endif
+
+#define NTHREAD 256u
+#define NSGMAX 8
+shared float part[NSGMAX];
+shared float ys[1024];
+
+float wg_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) { part[gl_SubgroupID] = v; }
+    barrier();
+    float tot = 0.0;
+    uint nsg = gl_NumSubgroups;
+    for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
+    barrier();
+    return tot;
+}
+
+void main() {
+    uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (r >= pc.rows) { return; }
+    uint t = gl_LocalInvocationIndex;
+    uint base = r * pc.head_dim;
+    uint dim4 = pc.head_dim & ~3u;
+
+    float s = 0.0;
+    for (uint i = t * 4u; i < dim4; i += NTHREAD * 4u) {
+        uint p = base + i;
+        vec4 vx = vec4(x[p], x[p + 1u], x[p + 2u], x[p + 3u]);
+        s += (vx.x + vx.y) + (vx.z + vx.w);
+    }
+    for (uint i = dim4 + t; i < pc.head_dim; i += NTHREAD) { s += x[base + i]; }
+    float mean = wg_sum(s) / float(pc.head_dim);
+
+    float vs = 0.0;
+    for (uint i = t * 4u; i < dim4; i += NTHREAD * 4u) {
+        uint p = base + i;
+        vec4 vx = vec4(x[p], x[p + 1u], x[p + 2u], x[p + 3u]);
+        vec4 d = vx - mean;
+        vs += dot(d, d);
+    }
+    for (uint i = dim4 + t; i < pc.head_dim; i += NTHREAD) {
+        float d = x[base + i] - mean;
+        vs += d * d;
+    }
+    float scale = inversesqrt(wg_sum(vs) / float(pc.head_dim) + pc.eps);
+
+    for (uint i = t * 4u; i < dim4; i += NTHREAD * 4u) {
+        uint p = base + i;
+        vec4 vx = vec4(x[p], x[p + 1u], x[p + 2u], x[p + 3u]);
+        vec4 vw = vec4(w[i], w[i + 1u], w[i + 2u], w[i + 3u]);
+        vec4 vb = vec4(b[i], b[i + 1u], b[i + 2u], b[i + 3u]);
+        vec4 vy = (vx - mean) * scale * vw + vb;
+        ys[i] = vy.x;
+        ys[i + 1u] = vy.y;
+        ys[i + 2u] = vy.z;
+        ys[i + 3u] = vy.w;
+    }
+    for (uint i = dim4 + t; i < pc.head_dim; i += NTHREAD) {
+        ys[i] = (x[base + i] - mean) * scale * w[i] + b[i];
+    }
+    barrier();
+
+    uint out_row = (pc.cache_pos + r) * pc.head_dim;
+    uint hf = pc.rope_dim / 2u;
+    for (uint i = t; i < hf; i += NTHREAD) {
+        precise float ang = float(pc.rope_pos + r) * rf[i];
+#ifdef FREQ_FACTORS
+        ang = exact_div(ang, ff[i]);
+#endif
+        vec2 sc = rope_sincos(ang);
+        float sn = sc.x;
+        float co = sc.y;
+        float a = ys[i];
+        float bb = ys[i + hf];
+        precise float r0 = a * co - bb * sn;
+        precise float r1 = a * sn + bb * co;
+        c[out_row + i] = float16_t(r0);
+        c[out_row + i + hf] = float16_t(r1);
+    }
+    for (uint i = pc.rope_dim + t; i < pc.head_dim; i += NTHREAD) {
+        c[out_row + i] = float16_t(ys[i]);
+    }
+}

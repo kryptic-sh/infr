@@ -80,6 +80,7 @@ fn fusion_cfg() -> infr_core::fusion::FusionCfg<'static> {
         moe_add: false,
         shared_expert_add: false,
         rmsnorm_act_quant: false,
+        mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
     }
 }
 

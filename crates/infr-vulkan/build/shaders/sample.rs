@@ -6,6 +6,11 @@ pub(super) const SAMPLE: &[Entry] = &[
     // DeepSeek V3.2 lightning indexer top-k key selection (Op::LightningIndexer), and the
     // expansion of its indices into the additive score mask `Op::Mla` adds (Op::TopkMask).
     ("lightning_indexer", "lightning_indexer", &[]),
+    (
+        "lightning_indexer",
+        "lightning_indexer_mask",
+        &["-DTOPK_MASK"],
+    ),
     ("topk_mask", "topk_mask", &[]),
     // DeepSeek V4 Sinkhorn hyper-connections (Op::HyperConnectMix / Pre / Post). `-DGATES`
     // adds the `post` + `comb` outputs; without it the mix kernel is `build_hc_head`'s

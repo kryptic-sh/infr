@@ -21,6 +21,7 @@ mod key_reduction;
 mod kv_write;
 mod linear;
 mod mla;
+mod mla_indexer;
 mod moe;
 mod norm_rope;
 mod recurrent;
@@ -225,6 +226,12 @@ impl CpuBackend {
             let absorbed_op = fusion.and_then(|f| {
                 if let Some(&norm_idx) = f.add_rms_norm.get(&op_idx) {
                     Some(&g.ops[norm_idx])
+                } else if let Some(&mul_idx) = f.rope_gain.get(&op_idx) {
+                    // The fused Rope reads the absorbed MulVec's gain weight.
+                    g.ops.get(mul_idx)
+                } else if let Some(&mask_idx) = f.indexer_mask.get(&op_idx) {
+                    // The fused indexer writes the absorbed TopkMask's mask tensor.
+                    g.ops.get(mask_idx)
                 } else if f.linear_add.contains_key(&op_idx)
                     || f.moe_add.contains_key(&op_idx)
                     || f.shared_expert_add.contains_key(&op_idx)
@@ -521,18 +528,45 @@ impl CpuBackend {
             Op::CopyStrided { .. } => self.op_copy_strided(cx, op)?,
             Op::ActQuant { .. } => self.op_act_quant(cx, op)?,
             Op::RmsNorm { .. } => {
-                if let Some(&fused_add) = cx.fusion.and_then(|f| f.rms_norm_add.get(&cx.op_idx)) {
+                if let Some(plan) = cx.fusion.and_then(|f| f.mla_kv.get(&cx.op_idx).copied()) {
+                    self.op_mla_kv_norm_rope(cx, plan)?;
+                } else if let Some(&fused_add) =
+                    cx.fusion.and_then(|f| f.rms_norm_add.get(&cx.op_idx))
+                {
                     self.op_fused_rms_norm_add(cx, op, fused_add)?;
                 } else {
                     return self.op_rms_norm(cx, op);
                 }
             }
             Op::RmsNormAdd { .. } => self.op_rms_norm_add(cx, op)?,
-            Op::LayerNorm { .. } => self.op_layer_norm(cx, op)?,
+            Op::LayerNorm { .. } => {
+                if let Some(plan) = cx
+                    .fusion
+                    .and_then(|f| f.indexer_kv.get(&cx.op_idx).copied())
+                {
+                    self.op_indexer_kv_write(cx, plan)?;
+                } else {
+                    self.op_layer_norm(cx, op)?;
+                }
+            }
             Op::Softmax { .. } => self.op_softmax(cx, op)?,
             Op::QkNorm { .. } => self.op_qk_norm(cx, op)?,
             Op::GatedRmsNorm { .. } => self.op_gated_rms_norm(cx, op)?,
-            Op::Rope { .. } => self.op_rope(cx, op)?,
+            Op::Rope { .. } => {
+                if let Some(mul_idx) = cx.fusion.and_then(|f| f.rope_gain.get(&cx.op_idx).copied())
+                {
+                    let g = cx.g;
+                    let Some(mul_op) = g.ops.get(mul_idx) else {
+                        return Err(self.refuse(format!(
+                            "cpu backend: op {}: fused rope_gain lacks its MulVec",
+                            cx.op_idx
+                        )));
+                    };
+                    self.op_rope_gain(cx, op, mul_op)?;
+                } else {
+                    self.op_rope(cx, op)?;
+                }
+            }
             Op::QkNormRope { .. } => self.op_qk_norm_rope(cx, op)?,
             Op::HyperConnectMix { .. } => self.op_hyper_connect_mix(cx, op)?,
             Op::HyperConnectPre { .. } => self.op_hyper_connect_pre(cx, op)?,
@@ -555,7 +589,23 @@ impl CpuBackend {
             Op::HeadGate { .. } => self.op_head_gate(cx, op)?,
             Op::GatherRows { .. } => self.op_gather_rows(cx, op)?,
             Op::Mla { .. } => self.op_mla(cx, op)?,
-            Op::LightningIndexer { .. } => self.op_lightning_indexer::<CAPPED>(cx, op)?,
+            Op::LightningIndexer { .. } => {
+                if let Some(mask_idx) = cx
+                    .fusion
+                    .and_then(|f| f.indexer_mask.get(&cx.op_idx).copied())
+                {
+                    let g = cx.g;
+                    let Some(mask_op) = g.ops.get(mask_idx) else {
+                        return Err(self.refuse(format!(
+                            "cpu backend: op {}: fused indexer_mask lacks its TopkMask",
+                            cx.op_idx
+                        )));
+                    };
+                    self.op_indexer_topk_mask::<CAPPED>(cx, op, mask_op)?;
+                } else {
+                    self.op_lightning_indexer::<CAPPED>(cx, op)?;
+                }
+            }
             Op::TopkMask { .. } => self.op_topk_mask(cx, op)?,
             Op::CompressPool { .. } => self.op_compress_pool(cx, op)?,
         }

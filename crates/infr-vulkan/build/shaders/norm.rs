@@ -59,6 +59,22 @@ pub(super) const NORM: &[Entry] = &[
     // Mean-centred LayerNorm (deepseek32's `indexer_k_norm`, Op::LayerNorm) — a separate
     // shader, not an rmsnorm build: it needs two cooperative reductions and a bias binding.
     ("layernorm", "layernorm", &[]),
+    // Fused DeepSeek chains: MLA norm+rope+f16 cache write, indexer LayerNorm+rope+
+    // f16 cache write, and the in-place NEOX rope+gain query fold.
+    ("mla_kv_norm_rope_write", "mla_kv_norm_rope_write", &[]),
+    (
+        "mla_kv_norm_rope_write",
+        "mla_kv_norm_rope_write_ff",
+        &["-DFREQ_FACTORS"],
+    ),
+    ("indexer_kv_write", "indexer_kv_write", &[]),
+    (
+        "indexer_kv_write",
+        "indexer_kv_write_ff",
+        &["-DFREQ_FACTORS"],
+    ),
+    ("rope_gain", "rope_gain", &[]),
+    ("rope_gain", "rope_gain_ff", &["-DFREQ_FACTORS"]),
 ];
 
 pub(super) const ROPE: &[Entry] = &[

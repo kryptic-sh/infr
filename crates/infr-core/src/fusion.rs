@@ -66,6 +66,58 @@ pub enum KvWriteMode {
     Full,
 }
 
+/// The DeepSeek MLA / V3.2 indexer folds. Each flag enables one pattern; all default
+/// off, so a backend opts in only where its fused kernels cover it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MlaIndexerFolds {
+    /// MLA `emit_kv_row`'s 7 post-`Linear` dispatches collapsed into `mla_kv_norm_rope_write`.
+    pub mla_kv: bool,
+    /// Indexer key chain `LayerNorm → Rope → WriteKv` collapsed into `indexer_kv_write`.
+    pub indexer_kv: bool,
+    /// Indexer query `Rope → MulVec` (in-place gain) collapsed into `rope_gain`.
+    pub rope_gain: bool,
+    /// `LightningIndexer → TopkMask` collapsed into one dispatch writing both outputs.
+    pub indexer_mask: bool,
+}
+
+/// The MLA key-row fold: `CopyStrided → RmsNorm → CopyStrided × 3 → Rope → CopyStrided → WriteKv`
+/// (plus the `CopyStrided` before the `RmsNorm`) collapsed into one `mla_kv_norm_rope_write`
+/// dispatch, anchored at the `RmsNorm`. `src` is the preceding `Linear`'s f32 `dst`; `pos` is the
+/// cache row of row 0 (ring-modded for an SWA cache).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MlaKvNormRope {
+    pub src: TensorId,
+    pub weight: TensorId,
+    pub positions: TensorId,
+    pub freq_factors: Option<TensorId>,
+    pub cache: TensorId,
+    pub pos: u32,
+    pub rows: u32,
+    pub key_len: u32,
+    pub kv_lora: u32,
+    pub qk_rope: u32,
+    pub eps: f32,
+    pub theta: f32,
+}
+
+/// The DeepSeek V3.2 indexer key fold: `LayerNorm → Rope(NEOX, in-place) → WriteKv`, anchored at
+/// the `LayerNorm` and writing only the f16 cache (the intermediate f32 `x` need not be updated).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndexerKvWrite {
+    pub x: TensorId,
+    pub weight: TensorId,
+    pub bias: TensorId,
+    pub positions: TensorId,
+    pub freq_factors: Option<TensorId>,
+    pub cache: TensorId,
+    pub pos: u32,
+    pub rows: u32,
+    pub head_dim: u32,
+    pub rope_dim: u32,
+    pub eps: f32,
+    pub theta: f32,
+}
+
 /// Which peephole rewrites a backend wants planned, and the per-pattern predicates/hatches.
 /// A `None`/`false` field leaves that pattern un-planned (its ops stay split).
 pub struct FusionCfg<'a> {
@@ -81,11 +133,17 @@ pub struct FusionCfg<'a> {
     pub shared_expert_add: bool,
     /// `RmsNorm(dst) → ActQuant(in-place on dst)` fusion.
     pub rmsnorm_act_quant: bool,
+    /// The DeepSeek MLA/indexer folds.
+    pub mla_indexer: MlaIndexerFolds,
 }
 
 /// Widest head the fused KV-write kernels stage in shared memory (matching the Vulkan
 /// `qk_norm_rope` / post-RoPE norm-plus-write builds).
 pub const KV_WRITE_MAX_HD: u32 = 512;
+
+/// Widest indexer head `indexer_kv_write.comp`'s shared `ys[]` staging holds; a wider head stays
+/// unfused.
+pub const INDEXER_KV_WRITE_MAX_HD: u32 = 1024;
 
 /// A KV-cache write fused into a producer op, with the write row already reduced modulo an SWA
 /// ring cache's row capacity.
@@ -165,6 +223,15 @@ pub struct FusionPlan {
     /// `RmsNorm` op idx → absorbed `ActQuant` op idx. The absorbed `ActQuant` is at `idx + 1`.
     pub rmsnorm_act_quant: HashMap<usize, usize>,
     /// Op indices the executor elides (absorbed `Add`s, `WriteKv`s, `RmsNorm`s and `ActQuant`s).
+    /// `RmsNorm` op idx → fused MLA key-row write (absorbs the preceding `CopyStrided` and the
+    /// five following copies/Rope/WriteKv).
+    pub mla_kv: HashMap<usize, MlaKvNormRope>,
+    /// `LayerNorm` op idx → fused indexer key write (absorbs the following `Rope` and `WriteKv`).
+    pub indexer_kv: HashMap<usize, IndexerKvWrite>,
+    /// `Rope` op idx → absorbed `MulVec` op idx (`Rope → MulVec`, in-place gain).
+    pub rope_gain: HashMap<usize, usize>,
+    /// `LightningIndexer` op idx → absorbed `TopkMask` op idx (one dispatch writes both outputs).
+    pub indexer_mask: HashMap<usize, usize>,
     pub skip: HashSet<usize>,
 }
 
@@ -192,6 +259,18 @@ pub fn plan_fusions(graph: &Graph, cfg: &FusionCfg) -> FusionPlan {
     }
     if cfg.rmsnorm_act_quant {
         plan_rmsnorm_act_quant(graph, &mut plan);
+    }
+    if cfg.mla_indexer.mla_kv {
+        plan_mla_kv_norm_rope(graph, &liveness, &mut plan);
+    }
+    if cfg.mla_indexer.indexer_kv {
+        plan_indexer_kv_write(graph, &liveness, &mut plan);
+    }
+    if cfg.mla_indexer.rope_gain {
+        plan_rope_gain(graph, &mut plan);
+    }
+    if cfg.mla_indexer.indexer_mask {
+        plan_indexer_mask(graph, &mut plan);
     }
     plan
 }
@@ -865,6 +944,478 @@ fn plan_norm_write(
     plan.skip.insert(i + 1);
 }
 
+/// `Linear(f32 dst) → CopyStrided → RmsNorm(kv_cmpr) → CopyStrided → CopyStrided → Rope →
+/// CopyStrided → WriteKv`: collapse the seven post-`Linear` dispatches into one fused
+/// `mla_kv_norm_rope_write` at the `RmsNorm` (which raises the `Linear`'s output row directly).
+fn plan_mla_kv_norm_rope(graph: &Graph, liveness: &LivenessIndex, plan: &mut FusionPlan) {
+    let len = graph.ops.len();
+    for a in 2..len {
+        if a + 5 >= len {
+            break;
+        }
+        if (a - 1..=a + 5).any(|j| plan.skip.contains(&j)) {
+            continue;
+        }
+        let Op::RmsNorm {
+            x: kv_cmpr,
+            weight,
+            dst: rms_dst,
+            rows,
+            dim: kv_lora,
+            eps,
+        } = &graph.ops[a]
+        else {
+            continue;
+        };
+        if kv_cmpr != rms_dst || *kv_lora == 0 || *rows == 0 {
+            continue;
+        }
+        let Op::Linear {
+            dst: linear_out,
+            out_f: key_len,
+            ..
+        } = &graph.ops[a - 2]
+        else {
+            continue;
+        };
+        let Op::CopyStrided {
+            src: c0s,
+            src_off: 0,
+            src_stride: c0ss,
+            dst: c0d,
+            dst_off: 0,
+            dst_stride: c0ds,
+            rows: c0r,
+            n: c0n,
+        } = &graph.ops[a - 1]
+        else {
+            continue;
+        };
+        if c0s != linear_out
+            || c0d != kv_cmpr
+            || c0ss != key_len
+            || c0ds != kv_lora
+            || c0r != rows
+            || c0n != kv_lora
+        {
+            continue;
+        }
+        let Op::CopyStrided {
+            src: c1s,
+            src_off: 0,
+            src_stride: c1ss,
+            dst: c1d,
+            dst_off: 0,
+            dst_stride: c1ds,
+            rows: c1r,
+            n: c1n,
+        } = &graph.ops[a + 1]
+        else {
+            continue;
+        };
+        if c1s != kv_cmpr
+            || c1d != linear_out
+            || c1ss != kv_lora
+            || c1ds != key_len
+            || c1r != rows
+            || c1n != kv_lora
+        {
+            continue;
+        }
+        let Op::CopyStrided {
+            src: c2s,
+            src_off: c2so,
+            src_stride: c2ss,
+            dst: kv_rope,
+            dst_off: 0,
+            dst_stride: c2ds,
+            rows: c2r,
+            n: c2n,
+        } = &graph.ops[a + 2]
+        else {
+            continue;
+        };
+        if c2s != linear_out || c2so != kv_lora || c2ss != key_len || c2r != rows {
+            continue;
+        }
+        if kv_rope == linear_out || kv_rope == kv_cmpr || kv_cmpr == linear_out {
+            continue;
+        }
+        let Op::Rope {
+            x: r_x,
+            positions,
+            dst: r_dst,
+            rows: r_rows,
+            n_head: r_nh,
+            head_dim: r_hd,
+            rope_dim: r_rd,
+            theta,
+            freq_factors,
+            x_stride: r_stride,
+            x_off: r_off,
+            neox: r_neox,
+            backward: r_back,
+            bias: r_bias,
+        } = &graph.ops[a + 3]
+        else {
+            continue;
+        };
+        if r_x != kv_rope
+            || r_dst != kv_rope
+            || r_rows != rows
+            || *r_nh != 1
+            || r_hd != r_rd
+            || *r_stride != 0
+            || *r_off != 0
+            || r_bias.is_some()
+            || *r_neox
+            || *r_back
+        {
+            continue;
+        }
+        let qk_rope = *r_rd;
+        if qk_rope == 0
+            || !qk_rope.is_multiple_of(2)
+            || *key_len != *kv_lora + qk_rope
+            || *c2ds != qk_rope
+            || *c2n != qk_rope
+        {
+            continue;
+        }
+        let Op::CopyStrided {
+            src: c4s,
+            src_off: 0,
+            src_stride: c4ss,
+            dst: c4d,
+            dst_off: c4do,
+            dst_stride: c4ds,
+            rows: c4r,
+            n: c4n,
+        } = &graph.ops[a + 4]
+        else {
+            continue;
+        };
+        if c4s != kv_rope
+            || c4ss != &qk_rope
+            || c4d != linear_out
+            || *c4do != *kv_lora
+            || c4ds != key_len
+            || c4r != rows
+            || *c4n != qk_rope
+        {
+            continue;
+        }
+        let Op::WriteKv {
+            src: w_src,
+            cache,
+            rows: w_rows,
+            row_stride: w_stride,
+            pos: w_pos,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        } = &graph.ops[a + 5]
+        else {
+            continue;
+        };
+        if w_src != linear_out || w_rows != rows || w_stride != key_len {
+            continue;
+        }
+        if !matches!(
+            graph.tensors[linear_out.0 as usize].kind,
+            TensorKind::Internal
+        ) || !matches!(graph.tensors[kv_cmpr.0 as usize].kind, TensorKind::Internal)
+            || !matches!(graph.tensors[kv_rope.0 as usize].kind, TensorKind::Internal)
+        {
+            continue;
+        }
+        if graph.desc(*linear_out).dtype != DType::F32
+            || graph.desc(*kv_cmpr).dtype != DType::F32
+            || graph.desc(*kv_rope).dtype != DType::F32
+            || graph.desc(*weight).dtype != DType::F32
+            || graph.desc(*positions).dtype != DType::I32
+            || graph.desc(*cache).dtype != DType::F16
+            || freq_factors.is_some_and(|f| graph.desc(f).dtype != DType::F32)
+        {
+            continue;
+        }
+        let Some(pos) = kv_ring_row(graph, *cache, *w_pos, *w_rows, *w_stride) else {
+            continue;
+        };
+        if !liveness.dst_only_read_by_next(a + 6, *linear_out)
+            || !liveness.dst_only_read_by_next(a + 6, *kv_cmpr)
+            || !liveness.dst_only_read_by_next(a + 6, *kv_rope)
+        {
+            continue;
+        }
+        plan.mla_kv.insert(
+            a,
+            MlaKvNormRope {
+                src: *linear_out,
+                weight: *weight,
+                positions: *positions,
+                freq_factors: *freq_factors,
+                cache: *cache,
+                pos: pos as u32,
+                rows: *rows,
+                key_len: *key_len,
+                kv_lora: *kv_lora,
+                qk_rope,
+                eps: *eps,
+                theta: *theta,
+            },
+        );
+        for j in [a - 1, a + 1, a + 2, a + 3, a + 4, a + 5] {
+            plan.skip.insert(j);
+        }
+    }
+}
+
+/// `LayerNorm(in-place f32) → Rope(NEOX, in-place, first `rope_dim` of each head) → WriteKv`:
+/// collapse into one `indexer_kv_write` at the `LayerNorm`. The write needs no `x` update (the
+/// liveness check proves nothing reads the intermediate before its next write).
+fn plan_indexer_kv_write(graph: &Graph, liveness: &LivenessIndex, plan: &mut FusionPlan) {
+    let len = graph.ops.len();
+    for a in 0..len {
+        if a + 2 >= len {
+            break;
+        }
+        if (a..=a + 2).any(|j| plan.skip.contains(&j)) {
+            continue;
+        }
+        let Op::LayerNorm {
+            x,
+            weight,
+            bias,
+            dst,
+            rows,
+            dim,
+            eps,
+        } = &graph.ops[a]
+        else {
+            continue;
+        };
+        if x != dst || *dim == 0 || *rows == 0 || *dim > INDEXER_KV_WRITE_MAX_HD {
+            continue;
+        }
+        let Op::Rope {
+            x: r_x,
+            positions,
+            dst: r_dst,
+            rows: r_rows,
+            n_head: r_nh,
+            head_dim: r_hd,
+            rope_dim,
+            theta,
+            freq_factors,
+            x_stride: r_stride,
+            x_off: r_off,
+            neox: r_neox,
+            backward: r_back,
+            bias: r_bias,
+        } = &graph.ops[a + 1]
+        else {
+            continue;
+        };
+        if r_x != x
+            || r_dst != x
+            || r_rows != rows
+            || *r_nh != 1
+            || r_hd != dim
+            || *rope_dim == 0
+            || !rope_dim.is_multiple_of(2)
+            || rope_dim > dim
+            || *r_stride != 0
+            || *r_off != 0
+            || !*r_neox
+            || *r_back
+            || r_bias.is_some()
+        {
+            continue;
+        }
+        let Op::WriteKv {
+            src: w_src,
+            cache,
+            rows: w_rows,
+            row_stride: w_stride,
+            pos: w_pos,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        } = &graph.ops[a + 2]
+        else {
+            continue;
+        };
+        if w_src != x || w_rows != rows || w_stride != dim {
+            continue;
+        }
+        if !matches!(graph.tensors[x.0 as usize].kind, TensorKind::Internal)
+            || graph.desc(*x).dtype != DType::F32
+            || graph.desc(*weight).dtype != DType::F32
+            || graph.desc(*bias).dtype != DType::F32
+            || graph.desc(*positions).dtype != DType::I32
+            || graph.desc(*cache).dtype != DType::F16
+            || freq_factors.is_some_and(|f| graph.desc(f).dtype != DType::F32)
+        {
+            continue;
+        }
+        let Some(pos) = kv_ring_row(graph, *cache, *w_pos, *w_rows, *w_stride) else {
+            continue;
+        };
+        if !liveness.dst_only_read_by_next(a + 3, *x) {
+            continue;
+        }
+        plan.indexer_kv.insert(
+            a,
+            IndexerKvWrite {
+                x: *x,
+                weight: *weight,
+                bias: *bias,
+                positions: *positions,
+                freq_factors: *freq_factors,
+                cache: *cache,
+                pos: pos as u32,
+                rows: *rows,
+                head_dim: *dim,
+                rope_dim: *rope_dim,
+                eps: *eps,
+                theta: *theta,
+            },
+        );
+        plan.skip.insert(a + 1);
+        plan.skip.insert(a + 2);
+    }
+}
+
+/// In-place NEOX f32 `Rope → MulVec` (same tensor, `rows*n_head == MulVec.rows`, `head_dim ==
+/// MulVec.n`): fold the gain multiply into the rope dispatch (`rope_gain`).
+fn plan_rope_gain(graph: &Graph, plan: &mut FusionPlan) {
+    let len = graph.ops.len();
+    for a in 0..len {
+        if a + 1 >= len {
+            break;
+        }
+        if plan.skip.contains(&a) || plan.skip.contains(&(a + 1)) {
+            continue;
+        }
+        let Op::Rope {
+            x,
+            positions,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            rope_dim,
+            freq_factors,
+            x_stride,
+            x_off,
+            neox,
+            backward,
+            bias,
+            ..
+        } = &graph.ops[a]
+        else {
+            continue;
+        };
+        if x != dst || !*neox || *backward || *x_stride != 0 || *x_off != 0 || bias.is_some() {
+            continue;
+        }
+        if *rows == 0
+            || *n_head == 0
+            || *head_dim == 0
+            || *rope_dim == 0
+            || !rope_dim.is_multiple_of(2)
+            || rope_dim > head_dim
+        {
+            continue;
+        }
+        let Op::MulVec {
+            x: mx,
+            vec,
+            dst: mdst,
+            rows: mrows,
+            n: mn,
+        } = &graph.ops[a + 1]
+        else {
+            continue;
+        };
+        if mx != dst
+            || mdst != dst
+            || vec == dst
+            || *mn != *head_dim
+            || rows.checked_mul(*n_head) != Some(*mrows)
+        {
+            continue;
+        }
+        if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal)
+            || graph.desc(*x).dtype != DType::F32
+            || graph.desc(*positions).dtype != DType::I32
+            || graph.desc(*vec).dtype != DType::F32
+            || freq_factors.is_some_and(|f| graph.desc(f).dtype != DType::F32)
+        {
+            continue;
+        }
+        plan.rope_gain.insert(a, a + 1);
+        plan.skip.insert(a + 1);
+    }
+}
+
+/// Adjacent `LightningIndexer → TopkMask` with matching shapes: one fused dispatch writes the
+/// indexer's `dst` indices and the mask, absorbing the `TopkMask`.
+fn plan_indexer_mask(graph: &Graph, plan: &mut FusionPlan) {
+    let len = graph.ops.len();
+    for a in 0..len {
+        if a + 1 >= len {
+            break;
+        }
+        if plan.skip.contains(&a) || plan.skip.contains(&(a + 1)) {
+            continue;
+        }
+        let Op::LightningIndexer {
+            q,
+            k_cache,
+            weights,
+            dst: idx_dst,
+            rows,
+            kv_len,
+            top_k,
+            ..
+        } = &graph.ops[a]
+        else {
+            continue;
+        };
+        let Op::TopkMask {
+            idx,
+            dst: mask_dst,
+            rows: mrows,
+            kv_len: mkv,
+            top_k: mtop,
+        } = &graph.ops[a + 1]
+        else {
+            continue;
+        };
+        if idx != idx_dst
+            || mrows != rows
+            || mkv != kv_len
+            || mtop != top_k
+            || mask_dst == idx_dst
+            || mask_dst == q
+            || mask_dst == k_cache
+            || mask_dst == weights
+            || *kv_len == 0
+            || *top_k == 0
+            || *top_k > *kv_len
+        {
+            continue;
+        }
+        if graph.desc(*idx_dst).dtype != DType::I32 || graph.desc(*mask_dst).dtype != DType::F32 {
+            continue;
+        }
+        plan.indexer_mask.insert(a, a + 1);
+        plan.skip.insert(a + 1);
+    }
+}
+
 /// Per-tensor read/write op index, built in one pass over the graph (`Op::visit_io` visited once
 /// per op instead of per live-range query). Answers [`Self::dst_only_read_by_next`] without touching
 /// the ops again.
@@ -1010,6 +1561,7 @@ mod tests {
                     moe_add: false,
                     shared_expert_add: false,
                     rmsnorm_act_quant: false,
+                    mla_indexer: MlaIndexerFolds::default(),
                 },
             )
         };
@@ -1078,6 +1630,7 @@ mod tests {
                 moe_add: false,
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds::default(),
             },
         );
         assert!(no_prefill.linear_add.is_empty());
@@ -1095,6 +1648,7 @@ mod tests {
                 moe_add: false,
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds::default(),
             },
         );
         assert_eq!(with_prefill.linear_add.get(&0), Some(&(res, out)));
@@ -1228,6 +1782,7 @@ mod tests {
                 moe_add: false,
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds::default(),
             },
         )
     }
@@ -1412,6 +1967,7 @@ mod tests {
                 moe_add: false,
                 shared_expert_add: false,
                 rmsnorm_act_quant: enabled,
+                mla_indexer: MlaIndexerFolds::default(),
             },
         )
     }
@@ -1625,6 +2181,7 @@ mod tests {
                 moe_add: enabled,
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds::default(),
             },
         )
     }
@@ -1756,6 +2313,7 @@ mod tests {
             moe_add: false,
             shared_expert_add: false,
             rmsnorm_act_quant: false,
+            mla_indexer: MlaIndexerFolds::default(),
         };
         let mut g = Graph::new();
         let x = g.input(TensorDesc::new(vec![4, 8], DType::F32));
@@ -1814,6 +2372,7 @@ mod tests {
                 moe_add: false,
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds::default(),
             },
         )
     }
@@ -2440,6 +2999,7 @@ mod tests {
             moe_add: false,
             shared_expert_add: false,
             rmsnorm_act_quant: false,
+            mla_indexer: MlaIndexerFolds::default(),
         };
         let plan = |g: &Graph, mode| crate::fusion::plan_fusions(g, &cfg(mode));
         let rope_graph = |x_stride: u32,
@@ -2728,6 +3288,22 @@ mod tests {
                 moe_add: false,
                 shared_expert_add: enabled,
                 rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds::default(),
+            },
+        )
+    }
+
+    fn plan_mla_indexer(g: &Graph, mla_indexer: MlaIndexerFolds) -> FusionPlan {
+        plan_fusions(
+            g,
+            &FusionCfg {
+                linear_add: None,
+                kv_write: None,
+                add_rms_norm: false,
+                moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
+                mla_indexer,
             },
         )
     }
@@ -2810,5 +3386,772 @@ mod tests {
             panic!("expected MoeSharedExpertAdd");
         }
         assert!(plan_shared_expert(&g, true).shared_expert_add.is_empty());
+    }
+
+    fn mla_kv_norm_rope_graph(
+        rows: u32,
+        kv_lora: u32,
+        qk_rope: u32,
+        cache_dt: DType,
+        neox: bool,
+    ) -> Graph {
+        let key_len = kv_lora + qk_rope;
+        let mut g = Graph::new();
+        let hn = g.input(TensorDesc::new(vec![rows as usize, 8], DType::F32));
+        let wlin = g.weight(TensorDesc::new(vec![key_len as usize, 8], DType::F32));
+        let mla_k16 = g.internal(TensorDesc::new(vec![(rows * key_len) as usize], DType::F32));
+        let kv_cmpr = g.internal(TensorDesc::new(vec![(rows * kv_lora) as usize], DType::F32));
+        let kv_rope = g.internal(TensorDesc::new(vec![(rows * qk_rope) as usize], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![kv_lora as usize], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let ff = g.weight(TensorDesc::new(vec![(qk_rope / 2) as usize], DType::F32));
+        let cache = g.input(TensorDesc::new(vec![8 * key_len as usize], cache_dt));
+        g.push(Op::Linear {
+            x: hn,
+            weight: wlin,
+            dst: mla_k16,
+            m: rows,
+            in_f: 8,
+            out_f: key_len,
+            w_off: 0,
+        });
+        g.push(Op::CopyStrided {
+            src: mla_k16,
+            src_off: 0,
+            src_stride: key_len,
+            dst: kv_cmpr,
+            dst_off: 0,
+            dst_stride: kv_lora,
+            rows,
+            n: kv_lora,
+        });
+        g.push(Op::RmsNorm {
+            x: kv_cmpr,
+            weight: w,
+            dst: kv_cmpr,
+            rows,
+            dim: kv_lora,
+            eps: 1e-6,
+        });
+        g.push(Op::CopyStrided {
+            src: kv_cmpr,
+            src_off: 0,
+            src_stride: kv_lora,
+            dst: mla_k16,
+            dst_off: 0,
+            dst_stride: key_len,
+            rows,
+            n: kv_lora,
+        });
+        g.push(Op::CopyStrided {
+            src: mla_k16,
+            src_off: kv_lora,
+            src_stride: key_len,
+            dst: kv_rope,
+            dst_off: 0,
+            dst_stride: qk_rope,
+            rows,
+            n: qk_rope,
+        });
+        g.push(Op::Rope {
+            x: kv_rope,
+            positions: pos,
+            dst: kv_rope,
+            rows,
+            n_head: 1,
+            head_dim: qk_rope,
+            rope_dim: qk_rope,
+            theta: 1e4,
+            freq_factors: Some(ff),
+            neox,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        g.push(Op::CopyStrided {
+            src: kv_rope,
+            src_off: 0,
+            src_stride: qk_rope,
+            dst: mla_k16,
+            dst_off: kv_lora,
+            dst_stride: key_len,
+            rows,
+            n: qk_rope,
+        });
+        g.push(Op::WriteKv {
+            src: mla_k16,
+            cache,
+            rows,
+            row_stride: key_len,
+            pos: 2,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g
+    }
+
+    #[test]
+    fn mla_kv_norm_rope_fuses_chain_and_rejects_bad_shapes() {
+        let all = MlaIndexerFolds {
+            mla_kv: true,
+            ..Default::default()
+        };
+        let g = mla_kv_norm_rope_graph(2, 8, 4, DType::F16, false);
+        let p = plan_mla_indexer(&g, all);
+        let plan = p.mla_kv.get(&2).expect("anchor RmsNorm at index 2");
+        assert_eq!(
+            (plan.rows, plan.key_len, plan.kv_lora, plan.qk_rope),
+            (2, 12, 8, 4)
+        );
+        assert_eq!(plan.pos, 2);
+        assert_eq!(plan.freq_factors, Some(TensorId(7)));
+        for j in [1, 3, 4, 5, 6, 7] {
+            assert!(p.skip.contains(&j), "skip op {j}");
+        }
+        assert!(!p.skip.contains(&0) && !p.skip.contains(&2));
+        // Hatch off.
+        assert!(
+            plan_mla_indexer(&g, MlaIndexerFolds::default())
+                .mla_kv
+                .is_empty()
+        );
+        // Bad cache dtype.
+        assert!(
+            plan_mla_indexer(&mla_kv_norm_rope_graph(2, 8, 4, DType::F32, false), all)
+                .mla_kv
+                .is_empty()
+        );
+        // Wrong rope mode (NEOX instead of NORM).
+        assert!(
+            plan_mla_indexer(&mla_kv_norm_rope_graph(2, 8, 4, DType::F16, true), all)
+                .mla_kv
+                .is_empty()
+        );
+        // Extra reader after the WriteKv blocks the fold.
+        let mut live = g.clone();
+        let out = live.output(TensorDesc::new(vec![24], DType::F32));
+        live.push(Op::Copy {
+            src: TensorId(2),
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: 24,
+        });
+        assert!(plan_mla_indexer(&live, all).mla_kv.is_empty());
+        // Mismatched WriteKv row_stride.
+        let mut bad = g.clone();
+        if let Op::WriteKv { row_stride, .. } = &mut bad.ops[7] {
+            *row_stride += 1;
+        }
+        assert!(plan_mla_indexer(&bad, all).mla_kv.is_empty());
+        // Aliasing the rope scratch with kv_cmpr.
+        let mut alias = g.clone();
+        let kv_cmpr = TensorId(3);
+        if let Op::CopyStrided { dst, .. } = &mut alias.ops[4] {
+            *dst = kv_cmpr;
+        }
+        assert!(plan_mla_indexer(&alias, all).mla_kv.is_empty());
+        // The real next-layer order rewrites the scratch before any later read: the fold holds.
+        let mut next_layer = g.clone();
+        let out = next_layer.output(TensorDesc::new(vec![24], DType::F32));
+        let hn = TensorId(0);
+        let mla_k16 = TensorId(2);
+        next_layer.push(Op::Copy {
+            src: hn,
+            src_off: 0,
+            dst: mla_k16,
+            dst_off: 0,
+            n: 2,
+        });
+        next_layer.push(Op::Copy {
+            src: mla_k16,
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: 24,
+        });
+        assert!(plan_mla_indexer(&next_layer, all).mla_kv.contains_key(&2));
+    }
+
+    fn indexer_kv_write_graph(cache_dt: DType, neox: bool) -> Graph {
+        let (rows, hd, rd) = (2u32, 8u32, 4u32);
+        let mut g = Graph::new();
+        let src = g.input(TensorDesc::new(vec![(rows * hd) as usize], DType::F32));
+        let ix_k = g.internal(TensorDesc::new(vec![(rows * hd) as usize], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        let b = g.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let cache = g.input(TensorDesc::new(vec![8 * hd as usize], cache_dt));
+        g.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst: ix_k,
+            dst_off: 0,
+            n: rows * hd,
+        });
+        g.push(Op::LayerNorm {
+            x: ix_k,
+            weight: w,
+            bias: b,
+            dst: ix_k,
+            rows,
+            dim: hd,
+            eps: 1e-6,
+        });
+        g.push(Op::Rope {
+            x: ix_k,
+            positions: pos,
+            dst: ix_k,
+            rows,
+            n_head: 1,
+            head_dim: hd,
+            rope_dim: rd,
+            theta: 1e4,
+            freq_factors: None,
+            neox,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        g.push(Op::WriteKv {
+            src: ix_k,
+            cache,
+            rows,
+            row_stride: hd,
+            pos: 3,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g
+    }
+
+    #[test]
+    fn indexer_kv_write_fuses_layernorm_rope_writekv_and_rejects_bad_cases() {
+        let all = MlaIndexerFolds {
+            indexer_kv: true,
+            ..Default::default()
+        };
+        let g = indexer_kv_write_graph(DType::F16, true);
+        let p = plan_mla_indexer(&g, all);
+        let plan = p.indexer_kv.get(&1).expect("anchor LayerNorm at index 1");
+        assert_eq!(
+            (plan.rows, plan.head_dim, plan.rope_dim, plan.pos),
+            (2, 8, 4, 3)
+        );
+        assert!(p.skip.contains(&2) && p.skip.contains(&3));
+        assert!(
+            plan_mla_indexer(&g, MlaIndexerFolds::default())
+                .indexer_kv
+                .is_empty()
+        );
+        assert!(
+            plan_mla_indexer(&indexer_kv_write_graph(DType::F32, true), all)
+                .indexer_kv
+                .is_empty()
+        );
+        assert!(
+            plan_mla_indexer(&indexer_kv_write_graph(DType::F16, false), all)
+                .indexer_kv
+                .is_empty()
+        );
+        // Extra reader of ix_k after WriteKv.
+        let mut live = g.clone();
+        let out = live.output(TensorDesc::new(vec![16], DType::F32));
+        live.push(Op::Copy {
+            src: TensorId(1),
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: 16,
+        });
+        assert!(plan_mla_indexer(&live, all).indexer_kv.is_empty());
+        // Non-in-place LayerNorm (dst != x).
+        let mut inp = g.clone();
+        let other = inp.internal(TensorDesc::new(vec![16], DType::F32));
+        if let Op::LayerNorm { dst, .. } = &mut inp.ops[1] {
+            *dst = other;
+        }
+        assert!(plan_mla_indexer(&inp, all).indexer_kv.is_empty());
+        // The real next-layer order rewrites ix_k before reading it: the fold still plans.
+        let mut next_layer = g.clone();
+        let out = next_layer.output(TensorDesc::new(vec![16], DType::F32));
+        let src = TensorId(0);
+        let ix_k = TensorId(1);
+        next_layer.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst: ix_k,
+            dst_off: 0,
+            n: 16,
+        });
+        next_layer.push(Op::Copy {
+            src: ix_k,
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: 16,
+        });
+        assert!(
+            plan_mla_indexer(&next_layer, all)
+                .indexer_kv
+                .contains_key(&1)
+        );
+        // An indexer head past the kernel's shared staging stays unfused rather than erroring
+        // at lowering.
+        let (rows, hd, rd, cap) = (2u32, INDEXER_KV_WRITE_MAX_HD + 2, 4u32, 8u32);
+        let mut wide = Graph::new();
+        let src = wide.input(TensorDesc::new(vec![(rows * hd) as usize], DType::F32));
+        let ix_k = wide.internal(TensorDesc::new(vec![(rows * hd) as usize], DType::F32));
+        let w = wide.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        let b = wide.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        let pos = wide.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let cache = wide.input(TensorDesc::new(vec![(cap * hd) as usize], DType::F16));
+        wide.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst: ix_k,
+            dst_off: 0,
+            n: rows * hd,
+        });
+        wide.push(Op::LayerNorm {
+            x: ix_k,
+            weight: w,
+            bias: b,
+            dst: ix_k,
+            rows,
+            dim: hd,
+            eps: 1e-6,
+        });
+        wide.push(Op::Rope {
+            x: ix_k,
+            positions: pos,
+            dst: ix_k,
+            rows,
+            n_head: 1,
+            head_dim: hd,
+            rope_dim: rd,
+            theta: 1e4,
+            freq_factors: None,
+            neox: true,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        wide.push(Op::WriteKv {
+            src: ix_k,
+            cache,
+            rows,
+            row_stride: hd,
+            pos: 3,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        assert!(plan_mla_indexer(&wide, all).indexer_kv.is_empty());
+    }
+
+    fn rope_gain_graph(neox: bool) -> Graph {
+        let (rows, nh, hd, rd) = (2u32, 3u32, 8u32, 4u32);
+        let mut g = Graph::new();
+        let src = g.input(TensorDesc::new(vec![(rows * nh * hd) as usize], DType::F32));
+        let ix_q = g.internal(TensorDesc::new(vec![(rows * nh * hd) as usize], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let gain = g.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        g.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst: ix_q,
+            dst_off: 0,
+            n: rows * nh * hd,
+        });
+        g.push(Op::Rope {
+            x: ix_q,
+            positions: pos,
+            dst: ix_q,
+            rows,
+            n_head: nh,
+            head_dim: hd,
+            rope_dim: rd,
+            theta: 1e4,
+            freq_factors: None,
+            neox,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        g.push(Op::MulVec {
+            x: ix_q,
+            vec: gain,
+            dst: ix_q,
+            rows: rows * nh,
+            n: hd,
+        });
+        g
+    }
+
+    #[test]
+    fn rope_gain_fuses_in_place_rope_mulvec_and_rejects_bad_cases() {
+        let all = MlaIndexerFolds {
+            rope_gain: true,
+            ..Default::default()
+        };
+        let g = rope_gain_graph(true);
+        let p = plan_mla_indexer(&g, all);
+        assert_eq!(p.rope_gain.get(&1), Some(&2));
+        assert!(p.skip.contains(&2));
+        assert!(
+            plan_mla_indexer(&g, MlaIndexerFolds::default())
+                .rope_gain
+                .is_empty()
+        );
+        // Wrong rope mode.
+        assert!(
+            plan_mla_indexer(&rope_gain_graph(false), all)
+                .rope_gain
+                .is_empty()
+        );
+        // Mismatched rows.
+        let mut bad = g.clone();
+        if let Op::MulVec { rows, .. } = &mut bad.ops[2] {
+            *rows += 1;
+        }
+        assert!(plan_mla_indexer(&bad, all).rope_gain.is_empty());
+        // Non-in-place Rope (x != dst).
+        let mut out_of_place = g.clone();
+        let dst = out_of_place.internal(TensorDesc::new(vec![48], DType::F32));
+        if let Op::Rope { dst: d, .. } = &mut out_of_place.ops[1] {
+            *d = dst;
+        }
+        assert!(plan_mla_indexer(&out_of_place, all).rope_gain.is_empty());
+        // A downstream reader of `dst` (the real emit's LightningIndexer reads ix_q next) does
+        // not block the fold: the fused op writes the same tensor the MulVec would have.
+        let mut live = g.clone();
+        let out = live.output(TensorDesc::new(vec![48], DType::F32));
+        live.push(Op::Copy {
+            src: TensorId(1),
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: 48,
+        });
+        let p = plan_mla_indexer(&live, all);
+        assert_eq!(p.rope_gain.get(&1), Some(&2));
+        assert!(p.skip.contains(&2));
+    }
+
+    fn indexer_mask_graph() -> Graph {
+        let (rows, kv_len, nh, hd, top_k) = (2u32, 6u32, 2u32, 8u32, 3u32);
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![(rows * nh * hd) as usize], DType::F32));
+        let k_cache = g.input(TensorDesc::new(vec![(8 * hd) as usize], DType::F16));
+        let weights = g.input(TensorDesc::new(vec![(rows * nh) as usize], DType::F32));
+        let topk = g.internal(TensorDesc::new(vec![(rows * top_k) as usize], DType::I32));
+        let mask = g.internal(TensorDesc::new(vec![(rows * kv_len) as usize], DType::F32));
+        g.push(Op::LightningIndexer {
+            q,
+            k_cache,
+            weights,
+            dst: topk,
+            rows,
+            kv_len,
+            n_head: nh,
+            head_dim: hd,
+            top_k,
+            scale: 0.5,
+            pos: 4,
+            block_ratio: 1,
+        });
+        g.push(Op::TopkMask {
+            idx: topk,
+            dst: mask,
+            rows,
+            kv_len,
+            top_k,
+        });
+        g
+    }
+
+    #[test]
+    fn indexer_topk_mask_fuses_adjacent_pair_and_rejects_mismatch() {
+        let all = MlaIndexerFolds {
+            indexer_mask: true,
+            ..Default::default()
+        };
+        let g = indexer_mask_graph();
+        let p = plan_mla_indexer(&g, all);
+        assert_eq!(p.indexer_mask.get(&0), Some(&1));
+        assert!(p.skip.contains(&1));
+        assert!(
+            plan_mla_indexer(&g, MlaIndexerFolds::default())
+                .indexer_mask
+                .is_empty()
+        );
+        // Mismatched top_k.
+        let mut bad = g.clone();
+        if let Op::TopkMask { top_k, .. } = &mut bad.ops[1] {
+            *top_k -= 1;
+        }
+        assert!(plan_mla_indexer(&bad, all).indexer_mask.is_empty());
+        // Mismatched rows.
+        let mut bad = g.clone();
+        if let Op::TopkMask { rows, .. } = &mut bad.ops[1] {
+            *rows += 1;
+        }
+        assert!(plan_mla_indexer(&bad, all).indexer_mask.is_empty());
+        // Non-adjacent (an op between them).
+        let mut gap = g.clone();
+        let tmp = gap.internal(TensorDesc::new(vec![6], DType::F32));
+        let q = TensorId(0);
+        gap.ops.insert(
+            1,
+            Op::Copy {
+                src: q,
+                src_off: 0,
+                dst: tmp,
+                dst_off: 0,
+                n: 6,
+            },
+        );
+        assert!(plan_mla_indexer(&gap, all).indexer_mask.is_empty());
+        // Bad index dtype.
+        let mut dt = g.clone();
+        dt.tensors[3].desc.dtype = DType::F32;
+        assert!(plan_mla_indexer(&dt, all).indexer_mask.is_empty());
+    }
+    #[test]
+    fn rope_gain_rejects_gain_vec_aliasing_its_destination() {
+        let (rows, nh, hd, rd) = (2u32, 3u32, 8u32, 4u32);
+        let n = (rows * nh * hd) as usize;
+        let mut g = Graph::new();
+        let src = g.input(TensorDesc::new(vec![n], DType::F32));
+        let ix_q = g.internal(TensorDesc::new(vec![n], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        g.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst: ix_q,
+            dst_off: 0,
+            n: n as u32,
+        });
+        g.push(Op::Rope {
+            x: ix_q,
+            positions: pos,
+            dst: ix_q,
+            rows,
+            n_head: nh,
+            head_dim: hd,
+            rope_dim: rd,
+            theta: 1e4,
+            freq_factors: None,
+            neox: true,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        g.push(Op::MulVec {
+            x: ix_q,
+            vec: ix_q,
+            dst: ix_q,
+            rows: rows * nh,
+            n: hd,
+        });
+        let plan = plan_fusions(
+            &g,
+            &FusionCfg {
+                linear_add: None,
+                kv_write: None,
+                add_rms_norm: false,
+                moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds {
+                    rope_gain: true,
+                    ..Default::default()
+                },
+            },
+        );
+        assert!(plan.rope_gain.is_empty());
+    }
+
+    #[test]
+    fn mla_kv_norm_rope_rejects_kv_cmpr_aliasing_linear_out() {
+        let (rows, kv_lora, qk_rope) = (2u32, 8u32, 4u32);
+        let key_len = kv_lora + qk_rope;
+        let r = rows as usize;
+        let mut g = Graph::new();
+        let hn = g.input(TensorDesc::new(vec![r * 8], DType::F32));
+        let wlin = g.weight(TensorDesc::new(vec![key_len as usize, 8], DType::F16));
+        let a = g.internal(TensorDesc::new(vec![r * key_len as usize], DType::F32));
+        let c = g.internal(TensorDesc::new(vec![r * qk_rope as usize], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![kv_lora as usize], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![r], DType::I32));
+        let cache = g.input(TensorDesc::new(vec![4 * key_len as usize], DType::F16));
+        g.push(Op::Linear {
+            x: hn,
+            weight: wlin,
+            dst: a,
+            m: rows,
+            in_f: 8,
+            out_f: key_len,
+            w_off: 0,
+        });
+        g.push(Op::CopyStrided {
+            src: a,
+            src_off: 0,
+            src_stride: key_len,
+            dst: a,
+            dst_off: 0,
+            dst_stride: kv_lora,
+            rows,
+            n: kv_lora,
+        });
+        g.push(Op::RmsNorm {
+            x: a,
+            weight: w,
+            dst: a,
+            rows,
+            dim: kv_lora,
+            eps: 1e-6,
+        });
+        g.push(Op::CopyStrided {
+            src: a,
+            src_off: 0,
+            src_stride: kv_lora,
+            dst: a,
+            dst_off: 0,
+            dst_stride: key_len,
+            rows,
+            n: kv_lora,
+        });
+        g.push(Op::CopyStrided {
+            src: a,
+            src_off: kv_lora,
+            src_stride: key_len,
+            dst: c,
+            dst_off: 0,
+            dst_stride: qk_rope,
+            rows,
+            n: qk_rope,
+        });
+        g.push(Op::Rope {
+            x: c,
+            positions: pos,
+            dst: c,
+            rows,
+            n_head: 1,
+            head_dim: qk_rope,
+            rope_dim: qk_rope,
+            theta: 1e4,
+            freq_factors: None,
+            neox: false,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        g.push(Op::CopyStrided {
+            src: c,
+            src_off: 0,
+            src_stride: qk_rope,
+            dst: a,
+            dst_off: kv_lora,
+            dst_stride: key_len,
+            rows,
+            n: qk_rope,
+        });
+        g.push(Op::WriteKv {
+            src: a,
+            cache,
+            rows,
+            row_stride: key_len,
+            pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        let plan = plan_fusions(
+            &g,
+            &FusionCfg {
+                linear_add: None,
+                kv_write: None,
+                add_rms_norm: false,
+                moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds {
+                    mla_kv: true,
+                    ..Default::default()
+                },
+            },
+        );
+        assert!(plan.mla_kv.is_empty());
+    }
+
+    #[test]
+    fn indexer_mask_rejects_mask_dst_aliasing_an_indexer_input() {
+        let (rows, kv_len, nh, hd, top_k, cap) = (2u32, 6u32, 2u32, 8u32, 3u32, 8u32);
+        let build = |mask_is: u8| -> Graph {
+            let mut g = Graph::new();
+            let q = g.input(TensorDesc::new(vec![(rows * nh * hd) as usize], DType::F32));
+            let k_cache = g.input(TensorDesc::new(vec![(cap * hd) as usize], DType::F32));
+            let weights = g.input(TensorDesc::new(vec![(rows * nh) as usize], DType::F32));
+            let topk = g.internal(TensorDesc::new(vec![(rows * top_k) as usize], DType::I32));
+            let mask_dst = match mask_is {
+                0 => q,
+                1 => k_cache,
+                _ => weights,
+            };
+            g.push(Op::LightningIndexer {
+                q,
+                k_cache,
+                weights,
+                dst: topk,
+                rows,
+                kv_len,
+                n_head: nh,
+                head_dim: hd,
+                top_k,
+                scale: 0.5,
+                pos: 4,
+                block_ratio: 1,
+            });
+            g.push(Op::TopkMask {
+                idx: topk,
+                dst: mask_dst,
+                rows,
+                kv_len,
+                top_k,
+            });
+            g
+        };
+        for mask_is in [0u8, 1, 2] {
+            let g = build(mask_is);
+            let plan = plan_fusions(
+                &g,
+                &FusionCfg {
+                    linear_add: None,
+                    kv_write: None,
+                    add_rms_norm: false,
+                    moe_add: false,
+                    shared_expert_add: false,
+                    rmsnorm_act_quant: false,
+                    mla_indexer: MlaIndexerFolds {
+                        indexer_mask: true,
+                        ..Default::default()
+                    },
+                },
+            );
+            assert!(
+                plan.indexer_mask.is_empty(),
+                "mask_dst alias {mask_is} must not fuse"
+            );
+        }
     }
 }

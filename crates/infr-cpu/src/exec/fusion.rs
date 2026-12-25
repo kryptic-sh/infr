@@ -6,7 +6,7 @@
 //! IEEE-754 arithmetic and summation order of unfused execution.
 
 use super::*;
-use infr_core::fusion::{FusionCfg, LinearAddCfg, plan_fusions};
+use infr_core::fusion::{FusionCfg, IndexerKvWrite, LinearAddCfg, MlaKvNormRope, plan_fusions};
 use infr_core::graph::TensorKind;
 use std::collections::{HashMap, HashSet};
 
@@ -67,6 +67,14 @@ pub struct CpuFusionPlan {
     pub(super) cache_q8_on_read: HashSet<usize>,
     /// Same as [`Self::cache_q8_on_read`] for `Q8x32`.
     pub(super) cache_q8_32_on_read: HashSet<usize>,
+    /// `RmsNorm` op idx → fused MLA key-row write.
+    pub(super) mla_kv: HashMap<usize, MlaKvNormRope>,
+    /// `LayerNorm` op idx → fused indexer key write.
+    pub(super) indexer_kv: HashMap<usize, IndexerKvWrite>,
+    /// `Rope` op idx → absorbed `MulVec` op idx.
+    pub(super) rope_gain: HashMap<usize, usize>,
+    /// `LightningIndexer` op idx → absorbed `TopkMask` op idx.
+    pub(super) indexer_mask: HashMap<usize, usize>,
     /// Op indices absorbed into an earlier op and skipped by the interpreter loop.
     pub(super) skip: HashSet<usize>,
 }
@@ -207,6 +215,12 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
             moe_add: false,
             shared_expert_add: true,
             rmsnorm_act_quant: true,
+            mla_indexer: infr_core::fusion::MlaIndexerFolds {
+                mla_kv: true,
+                indexer_kv: true,
+                rope_gain: true,
+                indexer_mask: true,
+            },
         },
     );
     for (i, (residual, dst)) in shared.linear_add {
@@ -234,6 +248,14 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
             },
         );
     }
+    for (i, v) in shared.mla_kv {
+        plan.mla_kv.insert(i, v);
+    }
+    for (i, v) in shared.indexer_kv {
+        plan.indexer_kv.insert(i, v);
+    }
+    plan.rope_gain.extend(shared.rope_gain);
+    plan.indexer_mask.extend(shared.indexer_mask);
     plan.skip.extend(shared.skip);
 
     // 2. `MoeFfn + Add(residual)`.
@@ -977,5 +999,238 @@ mod tests {
         );
         assert!(has_later_quant_read(&g, &liveness, 1, t1, 2, 256, true));
         assert!(!has_later_quant_read(&g, &liveness, 5, t1, 2, 256, true));
+    }
+    #[test]
+    fn mla_indexer_folds_land_in_the_cpu_plan_with_their_absorbed_skips() {
+        // MLA: Linear, CopyStrided, RmsNorm (anchor at 2), then the 5 absorbed copies/Rope/WriteKv.
+        let (rows, kv_lora, qk_rope) = (2u32, 4u32, 4u32);
+        let key_len = kv_lora + qk_rope;
+        let mut g = Graph::new();
+        let hn = g.input(TensorDesc::new(vec![rows as usize * 8], DType::F32));
+        let wlin = g.weight(TensorDesc::new(vec![key_len as usize, 8], DType::F32));
+        let mla_k16 = g.internal(TensorDesc::new(vec![(rows * key_len) as usize], DType::F32));
+        let kv_cmpr = g.internal(TensorDesc::new(vec![(rows * kv_lora) as usize], DType::F32));
+        let kv_rope = g.internal(TensorDesc::new(vec![(rows * qk_rope) as usize], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![kv_lora as usize], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let cache = g.input(TensorDesc::new(vec![4 * key_len as usize], DType::F16));
+        g.push(Op::Linear {
+            x: hn,
+            weight: wlin,
+            dst: mla_k16,
+            m: rows,
+            in_f: 8,
+            out_f: key_len,
+            w_off: 0,
+        });
+        g.push(Op::CopyStrided {
+            src: mla_k16,
+            src_off: 0,
+            src_stride: key_len,
+            dst: kv_cmpr,
+            dst_off: 0,
+            dst_stride: kv_lora,
+            rows,
+            n: kv_lora,
+        });
+        g.push(Op::RmsNorm {
+            x: kv_cmpr,
+            weight: w,
+            dst: kv_cmpr,
+            rows,
+            dim: kv_lora,
+            eps: 1e-6,
+        });
+        g.push(Op::CopyStrided {
+            src: kv_cmpr,
+            src_off: 0,
+            src_stride: kv_lora,
+            dst: mla_k16,
+            dst_off: 0,
+            dst_stride: key_len,
+            rows,
+            n: kv_lora,
+        });
+        g.push(Op::CopyStrided {
+            src: mla_k16,
+            src_off: kv_lora,
+            src_stride: key_len,
+            dst: kv_rope,
+            dst_off: 0,
+            dst_stride: qk_rope,
+            rows,
+            n: qk_rope,
+        });
+        g.push(Op::Rope {
+            x: kv_rope,
+            positions: pos,
+            dst: kv_rope,
+            rows,
+            n_head: 1,
+            head_dim: qk_rope,
+            rope_dim: qk_rope,
+            theta: 1e4,
+            freq_factors: None,
+            neox: false,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        g.push(Op::CopyStrided {
+            src: kv_rope,
+            src_off: 0,
+            src_stride: qk_rope,
+            dst: mla_k16,
+            dst_off: kv_lora,
+            dst_stride: key_len,
+            rows,
+            n: qk_rope,
+        });
+        g.push(Op::WriteKv {
+            src: mla_k16,
+            cache,
+            rows,
+            row_stride: key_len,
+            pos: 1,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        let p = plan_cpu_fusions(&g);
+        assert!(p.mla_kv.contains_key(&2));
+        for j in [1, 3, 4, 5, 6, 7] {
+            assert!(p.skip.contains(&j), "mla_kv skip {j}");
+        }
+
+        // Indexer key: Copy, LayerNorm (anchor at 1), Rope, WriteKv.
+        let (rows, hd, rd) = (2u32, 8u32, 4u32);
+        let mut g = Graph::new();
+        let src = g.input(TensorDesc::new(vec![(rows * hd) as usize], DType::F32));
+        let ix_k = g.internal(TensorDesc::new(vec![(rows * hd) as usize], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        let b = g.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let cache = g.input(TensorDesc::new(vec![4 * hd as usize], DType::F16));
+        g.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst: ix_k,
+            dst_off: 0,
+            n: rows * hd,
+        });
+        g.push(Op::LayerNorm {
+            x: ix_k,
+            weight: w,
+            bias: b,
+            dst: ix_k,
+            rows,
+            dim: hd,
+            eps: 1e-6,
+        });
+        g.push(Op::Rope {
+            x: ix_k,
+            positions: pos,
+            dst: ix_k,
+            rows,
+            n_head: 1,
+            head_dim: hd,
+            rope_dim: rd,
+            theta: 1e4,
+            freq_factors: None,
+            neox: true,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        g.push(Op::WriteKv {
+            src: ix_k,
+            cache,
+            rows,
+            row_stride: hd,
+            pos: 1,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        let p = plan_cpu_fusions(&g);
+        assert!(p.indexer_kv.contains_key(&1));
+        assert!(p.skip.contains(&2) && p.skip.contains(&3));
+
+        // Query: Copy, Rope (anchor at 1), MulVec.
+        let (rows, nh, hd, rd) = (2u32, 3u32, 8u32, 4u32);
+        let n = (rows * nh * hd) as usize;
+        let mut g = Graph::new();
+        let src = g.input(TensorDesc::new(vec![n], DType::F32));
+        let ix_q = g.internal(TensorDesc::new(vec![n], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let gain = g.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        g.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst: ix_q,
+            dst_off: 0,
+            n: n as u32,
+        });
+        g.push(Op::Rope {
+            x: ix_q,
+            positions: pos,
+            dst: ix_q,
+            rows,
+            n_head: nh,
+            head_dim: hd,
+            rope_dim: rd,
+            theta: 1e4,
+            freq_factors: None,
+            neox: true,
+            backward: false,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+        });
+        g.push(Op::MulVec {
+            x: ix_q,
+            vec: gain,
+            dst: ix_q,
+            rows: rows * nh,
+            n: hd,
+        });
+        let p = plan_cpu_fusions(&g);
+        assert_eq!(p.rope_gain.get(&1), Some(&2));
+        assert!(p.skip.contains(&2));
+
+        // Indexer score: LightningIndexer (anchor at 0), TopkMask.
+        let (rows, kv_len, nh, hd, top_k) = (2u32, 6u32, 2u32, 8u32, 3u32);
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![(rows * nh * hd) as usize], DType::F32));
+        let k_cache = g.input(TensorDesc::new(vec![8 * hd as usize], DType::F16));
+        let weights = g.input(TensorDesc::new(vec![(rows * nh) as usize], DType::F32));
+        let topk = g.internal(TensorDesc::new(vec![(rows * top_k) as usize], DType::I32));
+        let mask = g.internal(TensorDesc::new(vec![(rows * kv_len) as usize], DType::F32));
+        g.push(Op::LightningIndexer {
+            q,
+            k_cache,
+            weights,
+            dst: topk,
+            rows,
+            kv_len,
+            n_head: nh,
+            head_dim: hd,
+            top_k,
+            scale: 0.5,
+            pos: 4,
+            block_ratio: 1,
+        });
+        g.push(Op::TopkMask {
+            idx: topk,
+            dst: mask,
+            rows,
+            kv_len,
+            top_k,
+        });
+        let p = plan_cpu_fusions(&g);
+        assert_eq!(p.indexer_mask.get(&0), Some(&1));
+        assert!(p.skip.contains(&1));
     }
 }

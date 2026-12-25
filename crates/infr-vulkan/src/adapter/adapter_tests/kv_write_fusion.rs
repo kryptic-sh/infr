@@ -1032,3 +1032,868 @@ fn llama4_chain_graph_matches_unfused_cache() {
         }
     }
 }
+
+/// Fused MLA `mla_kv_norm_rope_write` matches the unfused rmsnorm + rope + store_f16 chain.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn fused_mla_kv_norm_rope_write_matches_unfused_chain() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (rows, kv_lora, qk_rope, key_len, cap_rows, theta, eps) =
+        (2usize, 8usize, 4usize, 12usize, 8usize, 1e4f32, 1e-6f32);
+    let (cache_pos, rope_pos) = (2usize, 2usize);
+    let n = rows * key_len;
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 11 + salt) % 23) as f32 - 11.0) * 0.06)
+            .collect()
+    };
+    let x = synth(n, 1);
+    let w: Vec<f32> = synth(kv_lora, 2).iter().map(|v| v + 1.05).collect();
+    let ff: Vec<f32> = (0..qk_rope / 2).map(|p| 1.0 + p as f32 * 0.3).collect();
+    let bx = upf32(&be, &x);
+    let bw = upf32(&be, &w);
+    let bff = upf32(&be, &ff);
+    let rf = be.rope_freq_table(theta, qk_rope).unwrap();
+    let mut src_kv = vec![0f32; rows * kv_lora];
+    let mut src_pe = vec![0f32; rows * qk_rope];
+    for r in 0..rows {
+        for j in 0..kv_lora {
+            src_kv[r * kv_lora + j] = x[r * key_len + j];
+        }
+        for j in 0..qk_rope {
+            src_pe[r * qk_rope + j] = x[r * key_len + kv_lora + j];
+        }
+    }
+    let b_kv = upf32(&be, &src_kv);
+    let b_pe = upf32(&be, &src_pe);
+    let kv_out = be
+        .alloc(rows * kv_lora * 4, BufferUsage::Activations)
+        .unwrap();
+    let pe_out = be
+        .alloc(rows * qk_rope * 4, BufferUsage::Activations)
+        .unwrap();
+    for ff_buf in [None, Some(bff.as_ref())] {
+        let unfused = cache(&be, DType::F16, cap_rows * key_len);
+        run(&be, |rec| {
+            rec.rmsnorm(
+                b_kv.as_ref(),
+                bw.as_ref(),
+                kv_out.as_ref(),
+                rows,
+                kv_lora,
+                eps,
+            );
+            rec.rope(
+                b_pe.as_ref(),
+                pe_out.as_ref(),
+                rows,
+                1,
+                qk_rope,
+                qk_rope,
+                theta,
+                &*rf,
+                rope_pos,
+                ff_buf,
+                false,
+                false,
+            );
+            for r in 0..rows {
+                rec.store_f16_off(
+                    kv_out.as_ref(),
+                    unfused.as_ref(),
+                    kv_lora,
+                    (cache_pos + r) * key_len,
+                    r * kv_lora,
+                );
+                rec.store_f16_off(
+                    pe_out.as_ref(),
+                    unfused.as_ref(),
+                    qk_rope,
+                    (cache_pos + r) * key_len + kv_lora,
+                    r * qk_rope,
+                );
+            }
+        });
+        let fused = cache(&be, DType::F16, cap_rows * key_len);
+        run(&be, |rec| {
+            rec.mla_kv_norm_rope_write(
+                bx.as_ref(),
+                bw.as_ref(),
+                &*rf,
+                ff_buf,
+                fused.as_ref(),
+                rows,
+                key_len,
+                kv_lora,
+                qk_rope,
+                cache_pos,
+                rope_pos,
+                eps,
+            );
+        });
+        let bytes = cache_bytes(DType::F16, cap_rows * key_len);
+        assert_eq!(
+            read(&be, unfused.as_ref(), bytes),
+            read(&be, fused.as_ref(), bytes),
+            "fused MLA key row ff={}",
+            ff_buf.is_some()
+        );
+    }
+}
+
+/// Fused indexer `indexer_kv_write` matches layernorm + NEOX rope + store_f16.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn fused_indexer_kv_write_matches_unfused_chain() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (rows, hd, rd, cap_rows, theta, eps) = (2usize, 8usize, 4usize, 8usize, 1e4f32, 1e-6f32);
+    let (cache_pos, rope_pos) = (2usize, 2usize);
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+    let x = synth(rows * hd, 1);
+    let w: Vec<f32> = synth(hd, 2).iter().map(|v| v + 1.05).collect();
+    let b: Vec<f32> = synth(hd, 3).iter().map(|v| v * 0.1).collect();
+    let ff: Vec<f32> = (0..rd / 2).map(|p| 1.0 + p as f32 * 0.25).collect();
+    let bx = upf32(&be, &x);
+    let bw = upf32(&be, &w);
+    let bb = upf32(&be, &b);
+    let bff = upf32(&be, &ff);
+    let rf = be.rope_freq_table(theta, rd).unwrap();
+    for ff_buf in [None, Some(bff.as_ref())] {
+        let ln = be.alloc(rows * hd * 4, BufferUsage::Activations).unwrap();
+        let mid = be.alloc(rows * hd * 4, BufferUsage::Activations).unwrap();
+        let unfused = cache(&be, DType::F16, cap_rows * hd);
+        run(&be, |rec| {
+            rec.layernorm(
+                bx.as_ref(),
+                bw.as_ref(),
+                bb.as_ref(),
+                ln.as_ref(),
+                rows,
+                hd,
+                eps,
+            );
+            rec.rope(
+                ln.as_ref(),
+                mid.as_ref(),
+                rows,
+                1,
+                hd,
+                rd,
+                theta,
+                &*rf,
+                rope_pos,
+                ff_buf,
+                true,
+                false,
+            );
+            rec.store_f16_off(mid.as_ref(), unfused.as_ref(), rows * hd, cache_pos * hd, 0);
+        });
+        let fused = cache(&be, DType::F16, cap_rows * hd);
+        run(&be, |rec| {
+            rec.indexer_kv_write(
+                bx.as_ref(),
+                bw.as_ref(),
+                bb.as_ref(),
+                &*rf,
+                ff_buf,
+                fused.as_ref(),
+                rows,
+                hd,
+                rd,
+                cache_pos,
+                rope_pos,
+                eps,
+            );
+        });
+        let bytes = cache_bytes(DType::F16, cap_rows * hd);
+        assert_eq!(
+            read(&be, unfused.as_ref(), bytes),
+            read(&be, fused.as_ref(), bytes),
+            "fused indexer key row ff={}",
+            ff_buf.is_some()
+        );
+    }
+}
+
+/// Fused `rope_gain` matches recorder `rope` + `mul_vec` bit-for-bit.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn fused_rope_gain_matches_rope_plus_mul_vec() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (rows, nh, hd, rd, theta, pos_off) = (2usize, 3usize, 8usize, 4usize, 1e4f32, 3usize);
+    let n = rows * nh * hd;
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 7 + salt) % 19) as f32 - 9.0) * 0.07)
+            .collect()
+    };
+    let x = synth(n, 1);
+    let gain: Vec<f32> = synth(hd, 2).iter().map(|v| v + 1.15).collect();
+    let ff: Vec<f32> = (0..rd / 2).map(|p| 1.0 + p as f32 * 0.2).collect();
+    let bx = upf32(&be, &x);
+    let bg = upf32(&be, &gain);
+    let bff = upf32(&be, &ff);
+    let rf = be.rope_freq_table(theta, rd).unwrap();
+    for ff_buf in [None, Some(bff.as_ref())] {
+        let mid = be.alloc(n * 4, BufferUsage::Activations).unwrap();
+        run(&be, |rec| {
+            rec.rope(
+                bx.as_ref(),
+                mid.as_ref(),
+                rows,
+                nh,
+                hd,
+                rd,
+                theta,
+                &*rf,
+                pos_off,
+                ff_buf,
+                true,
+                false,
+            );
+            rec.mul_vec(mid.as_ref(), bg.as_ref(), mid.as_ref(), rows * nh, hd);
+        });
+        let dst = be.alloc(n * 4, BufferUsage::Activations).unwrap();
+        run(&be, |rec| {
+            rec.rope_gain(
+                bx.as_ref(),
+                &*rf,
+                ff_buf,
+                bg.as_ref(),
+                dst.as_ref(),
+                rows,
+                nh,
+                hd,
+                rd,
+                theta,
+                pos_off,
+            );
+        });
+        assert_eq!(
+            read(&be, mid.as_ref(), n * 4),
+            read(&be, dst.as_ref(), n * 4),
+            "fused rope_gain ff={}",
+            ff_buf.is_some()
+        );
+    }
+}
+
+/// Fused `lightning_indexer_mask` writes the same top-k indices and mask as the pair.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn fused_lightning_indexer_mask_matches_indexer_plus_mask() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (rows, kv_len, nh, hd, top_k, cap_rows) = (2usize, 5usize, 2usize, 8usize, 3usize, 8usize);
+    let scale = 0.5f32;
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 5 + salt) % 17) as f32 - 8.0) * 0.09)
+            .collect()
+    };
+    let bq = upf32(&be, &synth(rows * nh * hd, 1));
+    let bw = upf32(&be, &synth(rows * nh, 2));
+    let mut kbytes = vec![0u8; cap_rows * hd * 2];
+    for (i, c) in kbytes.chunks_mut(2).enumerate() {
+        let v = 0.25 + (i % 9) as f32 * 0.125;
+        c.copy_from_slice(&half::f16::from_f32(v).to_le_bytes());
+    }
+    let bk = cache(&be, DType::F16, cap_rows * hd);
+    be.upload(bk.as_ref(), &kbytes).unwrap();
+    let scores_u = be
+        .alloc(rows * kv_len * 4, BufferUsage::Activations)
+        .unwrap();
+    let topk_u = be
+        .alloc(rows * top_k * 4, BufferUsage::Activations)
+        .unwrap();
+    let mask_u = be
+        .alloc(rows * kv_len * 4, BufferUsage::Activations)
+        .unwrap();
+    run(&be, |rec| {
+        rec.lightning_indexer(
+            bq.as_ref(),
+            bk.as_ref(),
+            bw.as_ref(),
+            scores_u.as_ref(),
+            topk_u.as_ref(),
+            rows as u32,
+            kv_len as u32,
+            nh as u32,
+            hd as u32,
+            top_k as u32,
+            scale,
+            4,
+            1,
+        );
+        rec.topk_mask(
+            topk_u.as_ref(),
+            mask_u.as_ref(),
+            rows as u32,
+            kv_len as u32,
+            top_k as u32,
+        );
+    });
+    let scores_f = be
+        .alloc(rows * kv_len * 4, BufferUsage::Activations)
+        .unwrap();
+    let topk_f = be
+        .alloc(rows * top_k * 4, BufferUsage::Activations)
+        .unwrap();
+    let mask_f = be
+        .alloc(rows * kv_len * 4, BufferUsage::Activations)
+        .unwrap();
+    run(&be, |rec| {
+        rec.lightning_indexer_mask(
+            bq.as_ref(),
+            bk.as_ref(),
+            bw.as_ref(),
+            scores_f.as_ref(),
+            topk_f.as_ref(),
+            mask_f.as_ref(),
+            rows as u32,
+            kv_len as u32,
+            nh as u32,
+            hd as u32,
+            top_k as u32,
+            scale,
+            4,
+            1,
+        );
+    });
+    assert_eq!(
+        read(&be, topk_u.as_ref(), rows * top_k * 4),
+        read(&be, topk_f.as_ref(), rows * top_k * 4),
+        "fused indexer top-k indices"
+    );
+    assert_eq!(
+        read(&be, mask_u.as_ref(), rows * kv_len * 4),
+        read(&be, mask_f.as_ref(), rows * kv_len * 4),
+        "fused indexer mask"
+    );
+}
+
+type GraphCase = (
+    Graph,
+    Vec<(TensorId, Vec<u8>, BufferUsage)>,
+    Vec<(TensorId, BufferUsage, usize)>,
+);
+
+fn case_f32_bytes(v: &[f32]) -> Vec<u8> {
+    bytemuck::cast_slice(v).to_vec()
+}
+
+fn case_f16_bytes(v: &[f32]) -> Vec<u8> {
+    v.iter()
+        .flat_map(|x| half::f16::from_f32(*x).to_le_bytes())
+        .collect()
+}
+
+fn case_i32_bytes(v: &[i32]) -> Vec<u8> {
+    bytemuck::cast_slice(v).to_vec()
+}
+
+fn synth_vals(n: usize, salt: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| (((i * 7 + salt * 13) % 19) as f32 - 9.0) * 0.07)
+        .collect()
+}
+
+fn run_graph_case(
+    be: &VulkanBackend,
+    g: &Graph,
+    inputs: &[(TensorId, Vec<u8>, BufferUsage)],
+    outputs: &[(TensorId, BufferUsage, usize)],
+) -> Vec<Vec<u8>> {
+    let plan = be.compile(g).unwrap();
+    let mut all: Vec<(TensorId, Box<dyn Buffer>, usize)> = Vec::new();
+    for (id, bytes, usage) in inputs {
+        let b = be.alloc(bytes.len().max(4), *usage).unwrap();
+        be.upload(b.as_ref(), bytes).unwrap();
+        all.push((*id, b, bytes.len()));
+    }
+    let out_start = all.len();
+    for &(id, usage, len) in outputs {
+        let b = be.alloc(len.max(4), usage).unwrap();
+        be.upload(b.as_ref(), &vec![0u8; len.max(4)]).unwrap();
+        all.push((id, b, len));
+    }
+    let mut bind = Bindings::new();
+    for (id, b, _) in &all {
+        bind.bind(*id, b.as_ref());
+    }
+    be.execute(plan.as_ref(), &bind).unwrap();
+    all[out_start..]
+        .iter()
+        .map(|(_, b, len)| read(be, b.as_ref(), *len))
+        .collect()
+}
+
+fn mla_kv_case(unfused: bool) -> GraphCase {
+    let (rows, kv_lora, qk_rope, key_len, cap_rows, theta, eps) =
+        (2usize, 8usize, 4usize, 12usize, 8usize, 1e4f32, 1e-6f32);
+    let mut g = Graph::new();
+    let hn = g.input(TensorDesc::new(vec![rows * 8], DType::F32));
+    let wlin = g.weight(TensorDesc::new(vec![key_len, 8], DType::F16));
+    let linear_out = g.internal(TensorDesc::new(vec![rows * key_len], DType::F32));
+    let kv_cmpr = g.internal(TensorDesc::new(vec![rows * kv_lora], DType::F32));
+    let kv_rope = g.internal(TensorDesc::new(vec![rows * qk_rope], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![kv_lora], DType::F32));
+    let pos = g.input(TensorDesc::new(vec![rows], DType::I32));
+    let cache = g.input(TensorDesc::new(vec![cap_rows * key_len], DType::F16));
+    let (kl, lo, ro, r) = (key_len as u32, kv_lora as u32, qk_rope as u32, rows as u32);
+    g.push(Op::Linear {
+        x: hn,
+        weight: wlin,
+        dst: linear_out,
+        m: r,
+        in_f: 8,
+        out_f: kl,
+        w_off: 0,
+    });
+    let c0_src = if unfused {
+        let tmp = g.internal(TensorDesc::new(vec![rows * key_len], DType::F32));
+        g.push(Op::Copy {
+            src: linear_out,
+            src_off: 0,
+            dst: tmp,
+            dst_off: 0,
+            n: (rows * key_len) as u32,
+        });
+        tmp
+    } else {
+        linear_out
+    };
+    g.push(Op::CopyStrided {
+        src: c0_src,
+        src_off: 0,
+        src_stride: kl,
+        dst: kv_cmpr,
+        dst_off: 0,
+        dst_stride: lo,
+        rows: r,
+        n: lo,
+    });
+    g.push(Op::RmsNorm {
+        x: kv_cmpr,
+        weight: w,
+        dst: kv_cmpr,
+        rows: r,
+        dim: lo,
+        eps,
+    });
+    g.push(Op::CopyStrided {
+        src: kv_cmpr,
+        src_off: 0,
+        src_stride: lo,
+        dst: linear_out,
+        dst_off: 0,
+        dst_stride: kl,
+        rows: r,
+        n: lo,
+    });
+    g.push(Op::CopyStrided {
+        src: linear_out,
+        src_off: lo,
+        src_stride: kl,
+        dst: kv_rope,
+        dst_off: 0,
+        dst_stride: ro,
+        rows: r,
+        n: ro,
+    });
+    g.push(Op::Rope {
+        x: kv_rope,
+        positions: pos,
+        dst: kv_rope,
+        rows: r,
+        n_head: 1,
+        head_dim: ro,
+        rope_dim: ro,
+        theta,
+        freq_factors: None,
+        neox: false,
+        backward: false,
+        x_stride: 0,
+        x_off: 0,
+        bias: None,
+    });
+    g.push(Op::CopyStrided {
+        src: kv_rope,
+        src_off: 0,
+        src_stride: ro,
+        dst: linear_out,
+        dst_off: lo,
+        dst_stride: kl,
+        rows: r,
+        n: ro,
+    });
+    g.push(Op::WriteKv {
+        src: linear_out,
+        cache,
+        rows: r,
+        row_stride: kl,
+        pos: 2,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
+    });
+    let inputs = vec![
+        (
+            hn,
+            case_f32_bytes(&synth_vals(rows * 8, 1)),
+            BufferUsage::Activations,
+        ),
+        (
+            wlin,
+            case_f16_bytes(&synth_vals(key_len * 8, 2)),
+            BufferUsage::Weights,
+        ),
+        (
+            w,
+            case_f32_bytes(
+                &synth_vals(kv_lora, 3)
+                    .iter()
+                    .map(|v| v + 1.05)
+                    .collect::<Vec<_>>(),
+            ),
+            BufferUsage::Weights,
+        ),
+        (pos, case_i32_bytes(&[2, 3]), BufferUsage::Activations),
+    ];
+    (
+        g,
+        inputs,
+        vec![(cache, BufferUsage::KvCache, cap_rows * key_len * 2)],
+    )
+}
+
+fn indexer_kv_case(unfused: bool) -> GraphCase {
+    let (rows, hd, rd, cap_rows, theta, eps) = (2usize, 8usize, 4usize, 8usize, 1e4f32, 1e-6f32);
+    let mut g = Graph::new();
+    let src = g.input(TensorDesc::new(vec![rows * hd], DType::F32));
+    let ix_k = g.internal(TensorDesc::new(vec![rows * hd], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
+    let b = g.weight(TensorDesc::new(vec![hd], DType::F32));
+    let pos = g.input(TensorDesc::new(vec![rows], DType::I32));
+    let cache = g.input(TensorDesc::new(vec![cap_rows * hd], DType::F16));
+    let (r, h, d) = (rows as u32, hd as u32, rd as u32);
+    g.push(Op::Copy {
+        src,
+        src_off: 0,
+        dst: ix_k,
+        dst_off: 0,
+        n: r * h,
+    });
+    g.push(Op::LayerNorm {
+        x: ix_k,
+        weight: w,
+        bias: b,
+        dst: ix_k,
+        rows: r,
+        dim: h,
+        eps,
+    });
+    let rope_x = if unfused {
+        let tmp = g.internal(TensorDesc::new(vec![rows * hd], DType::F32));
+        g.push(Op::Copy {
+            src: ix_k,
+            src_off: 0,
+            dst: tmp,
+            dst_off: 0,
+            n: r * h,
+        });
+        tmp
+    } else {
+        ix_k
+    };
+    g.push(Op::Rope {
+        x: rope_x,
+        positions: pos,
+        dst: rope_x,
+        rows: r,
+        n_head: 1,
+        head_dim: h,
+        rope_dim: d,
+        theta,
+        freq_factors: None,
+        neox: true,
+        backward: false,
+        x_stride: 0,
+        x_off: 0,
+        bias: None,
+    });
+    g.push(Op::WriteKv {
+        src: rope_x,
+        cache,
+        rows: r,
+        row_stride: h,
+        pos: 2,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
+    });
+    let inputs = vec![
+        (
+            src,
+            case_f32_bytes(&synth_vals(rows * hd, 1)),
+            BufferUsage::Activations,
+        ),
+        (
+            w,
+            case_f32_bytes(
+                &synth_vals(hd, 2)
+                    .iter()
+                    .map(|v| v + 1.0)
+                    .collect::<Vec<_>>(),
+            ),
+            BufferUsage::Weights,
+        ),
+        (
+            b,
+            case_f32_bytes(
+                &synth_vals(hd, 3)
+                    .iter()
+                    .map(|v| v * 0.1)
+                    .collect::<Vec<_>>(),
+            ),
+            BufferUsage::Weights,
+        ),
+        (pos, case_i32_bytes(&[2, 3]), BufferUsage::Activations),
+    ];
+    (
+        g,
+        inputs,
+        vec![(cache, BufferUsage::KvCache, cap_rows * hd * 2)],
+    )
+}
+
+fn rope_gain_case(unfused: bool) -> GraphCase {
+    let (rows, nh, hd, rd, theta) = (2usize, 3usize, 8usize, 4usize, 1e4f32);
+    let n = rows * nh * hd;
+    let mut g = Graph::new();
+    let src = g.input(TensorDesc::new(vec![n], DType::F32));
+    let ix_q = g.internal(TensorDesc::new(vec![n], DType::F32));
+    let pos = g.input(TensorDesc::new(vec![rows], DType::I32));
+    let gain = g.weight(TensorDesc::new(vec![hd], DType::F32));
+    let out = g.output(TensorDesc::new(vec![n], DType::F32));
+    g.push(Op::Copy {
+        src,
+        src_off: 0,
+        dst: ix_q,
+        dst_off: 0,
+        n: n as u32,
+    });
+    g.push(Op::Rope {
+        x: ix_q,
+        positions: pos,
+        dst: ix_q,
+        rows: rows as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        rope_dim: rd as u32,
+        theta,
+        freq_factors: None,
+        neox: true,
+        backward: false,
+        x_stride: 0,
+        x_off: 0,
+        bias: None,
+    });
+    let mul_x = if unfused {
+        let tmp = g.internal(TensorDesc::new(vec![n], DType::F32));
+        g.push(Op::Copy {
+            src: ix_q,
+            src_off: 0,
+            dst: tmp,
+            dst_off: 0,
+            n: n as u32,
+        });
+        tmp
+    } else {
+        ix_q
+    };
+    g.push(Op::MulVec {
+        x: mul_x,
+        vec: gain,
+        dst: ix_q,
+        rows: (rows * nh) as u32,
+        n: hd as u32,
+    });
+    g.push(Op::Copy {
+        src: ix_q,
+        src_off: 0,
+        dst: out,
+        dst_off: 0,
+        n: n as u32,
+    });
+    let inputs = vec![
+        (
+            src,
+            case_f32_bytes(&synth_vals(n, 1)),
+            BufferUsage::Activations,
+        ),
+        (pos, case_i32_bytes(&[2, 3]), BufferUsage::Activations),
+        (
+            gain,
+            case_f32_bytes(
+                &synth_vals(hd, 2)
+                    .iter()
+                    .map(|v| v + 1.2)
+                    .collect::<Vec<_>>(),
+            ),
+            BufferUsage::Weights,
+        ),
+    ];
+    (g, inputs, vec![(out, BufferUsage::Readback, n * 4)])
+}
+
+fn indexer_mask_case(unfused: bool) -> GraphCase {
+    let (rows, kv_len, nh, hd, top_k, cap_rows) = (2usize, 6usize, 2usize, 8usize, 3usize, 8usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows * nh * hd], DType::F32));
+    let k_cache = g.input(TensorDesc::new(vec![cap_rows * hd], DType::F16));
+    let weights = g.input(TensorDesc::new(vec![rows * nh], DType::F32));
+    let topk = g.internal(TensorDesc::new(vec![rows * top_k], DType::I32));
+    let mask = g.internal(TensorDesc::new(vec![rows * kv_len], DType::F32));
+    let out = g.output(TensorDesc::new(vec![rows * kv_len], DType::F32));
+    g.push(Op::LightningIndexer {
+        q,
+        k_cache,
+        weights,
+        dst: topk,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        top_k: top_k as u32,
+        scale: 0.5,
+        pos: 3,
+        block_ratio: 1,
+    });
+    if unfused {
+        let dummy = g.internal(TensorDesc::new(vec![rows * nh], DType::F32));
+        g.push(Op::Copy {
+            src: weights,
+            src_off: 0,
+            dst: dummy,
+            dst_off: 0,
+            n: (rows * nh) as u32,
+        });
+    }
+    g.push(Op::TopkMask {
+        idx: topk,
+        dst: mask,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        top_k: top_k as u32,
+    });
+    g.push(Op::Copy {
+        src: mask,
+        src_off: 0,
+        dst: out,
+        dst_off: 0,
+        n: (rows * kv_len) as u32,
+    });
+    let inputs = vec![
+        (
+            q,
+            case_f32_bytes(&synth_vals(rows * nh * hd, 1)),
+            BufferUsage::Activations,
+        ),
+        (
+            k_cache,
+            case_f16_bytes(
+                &(0..cap_rows * hd)
+                    .map(|i| 0.25 + (i % 9) as f32 * 0.125)
+                    .collect::<Vec<_>>(),
+            ),
+            BufferUsage::KvCache,
+        ),
+        (
+            weights,
+            case_f32_bytes(&synth_vals(rows * nh, 2)),
+            BufferUsage::Activations,
+        ),
+    ];
+    (
+        g,
+        inputs,
+        vec![(out, BufferUsage::Readback, rows * kv_len * 4)],
+    )
+}
+
+/// The fused DeepSeek graph chains run through `execute_static` (planning, arena and lowering) to
+/// the same bytes as the unfused graphs built by breaking each fusion's adjacency.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn fused_mla_indexer_graph_matches_unfused_path() {
+    let Some(be_fused) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(
+        std::sync::Arc::new(crate::test_config()),
+    )) else {
+        return;
+    };
+    let be_ref =
+        VulkanBackend::new_with(std::sync::Arc::new(crate::test_config())).expect("the GPU opened");
+    for (name, fused, unfused) in [
+        ("mla_kv_norm_rope", mla_kv_case(false), mla_kv_case(true)),
+        (
+            "indexer_kv_write",
+            indexer_kv_case(false),
+            indexer_kv_case(true),
+        ),
+        ("rope_gain", rope_gain_case(false), rope_gain_case(true)),
+        (
+            "lightning_indexer_mask",
+            indexer_mask_case(false),
+            indexer_mask_case(true),
+        ),
+    ] {
+        let (g_f, in_f, out_f) = fused;
+        let (g_u, in_u, out_u) = unfused;
+        let got_f = run_graph_case(&be_fused, &g_f, &in_f, &out_f);
+        let got_u = run_graph_case(&be_ref, &g_u, &in_u, &out_u);
+        assert_eq!(
+            got_f, got_u,
+            "fused {name} graph differs from the unfused graph"
+        );
+        assert!(
+            got_f.iter().any(|bytes| bytes.iter().any(|&b| b != 0)),
+            "fused {name} graph wrote only zeros"
+        );
+    }
+    let fused_names = be_fused.built_kernel_names();
+    for k in [
+        "mla_kv_norm_rope_write",
+        "indexer_kv_write",
+        "rope_gain",
+        "lightning_indexer_mask",
+    ] {
+        assert!(
+            fused_names.contains(&k),
+            "fused graphs did not build {k}: {fused_names:?}"
+        );
+    }
+    let ref_names = be_ref.built_kernel_names();
+    for k in [
+        "mla_kv_norm_rope_write",
+        "indexer_kv_write",
+        "rope_gain",
+        "lightning_indexer_mask",
+    ] {
+        assert!(
+            !ref_names.contains(&k),
+            "unfused graphs built {k}: {ref_names:?}"
+        );
+    }
+}

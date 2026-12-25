@@ -138,6 +138,7 @@ pub(super) fn collect_extra_scratch(
     aliases: Option<&crate::pager::WeightAliases>,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     fused_add_rms_norm: &HashMap<usize, usize>,
+    fused_indexer_mask: &HashMap<usize, usize>,
     skip_op: &HashSet<usize>,
     is_dynamic: bool,
     dense_paged: bool,
@@ -181,6 +182,7 @@ pub(super) fn collect_extra_scratch(
         folds,
         fused_add,
         fused_add_rms_norm,
+        fused_indexer_mask,
         skip_op,
         is_dynamic,
         is_streamed_linear,
@@ -200,6 +202,7 @@ pub(super) fn collect_extra_scratch_with(
     folds: &exl3_linear::Exl3Folds,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     fused_add_rms_norm: &HashMap<usize, usize>,
+    fused_indexer_mask: &HashMap<usize, usize>,
     skip_op: &HashSet<usize>,
     is_dynamic: bool,
     is_streamed_linear: impl Fn(TensorId) -> bool,
@@ -273,8 +276,16 @@ pub(super) fn collect_extra_scratch_with(
                 ..
             } => {
                 if *kv_len > 0 && *top_k > 0 && top_k <= kv_len && head_dim.is_multiple_of(2) {
-                    b.add_op_local(
+                    // A fused `LightningIndexer -> TopkMask` writes the mask at `op_idx`, so the
+                    // score scratch stays live through the absorbed `TopkMask` op.
+                    let last_op = if fused_indexer_mask.contains_key(&op_idx) {
+                        op_idx + 1
+                    } else {
+                        op_idx
+                    };
+                    b.add_op_span(
                         op_idx,
+                        last_op,
                         "lidx_scores",
                         (*rows as usize) * (*kv_len as usize) * 4,
                     );
@@ -404,21 +415,25 @@ impl ScratchBuilder {
     }
 
     fn add_op_local(&mut self, op_idx: usize, tag: &'static str, bytes: usize) {
+        self.add_op_span(op_idx, op_idx, tag, bytes);
+    }
+
+    fn add_op_span(&mut self, first_op: usize, last_op: usize, tag: &'static str, bytes: usize) {
         let aligned = bytes.max(4).next_multiple_of(4);
         if crate::buffer::check_bindable_size(aligned).is_err() {
             return;
         }
-        if self.planned.contains_key(&(op_idx, tag, aligned)) {
+        if self.planned.contains_key(&(first_op, tag, aligned)) {
             return;
         }
         let id = self.extra.len();
         self.extra.push(ExtraScratch {
             id: id as u32,
             size: aligned,
-            first_op: op_idx,
-            last_op: op_idx,
+            first_op,
+            last_op,
         });
-        self.planned.insert((op_idx, tag, aligned), id);
+        self.planned.insert((first_op, tag, aligned), id);
     }
 
     fn add_q8_unmemoized(

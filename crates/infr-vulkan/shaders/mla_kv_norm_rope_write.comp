@@ -1,0 +1,80 @@
+#version 460
+// DeepSeek MLA key-row fold (`mla_kv_norm_rope_write`): the seven post-`Linear` dispatches of
+// `emit_kv_row` (four `CopyStrided`, `RmsNorm`, `Rope`, `WriteKv`) in one dispatch. One workgroup
+// per row: the 256 lanes norm the first `kv_lora` columns (the same reduction as `rmsnorm.comp`),
+// rotate the last `qk_rope` columns (NORM pairing, `rope.comp`'s angle and rotation) and store the
+// f16 cache row directly.
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "wave64.glsl"
+#include "rope_angle.glsl"
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint key_len;
+    uint kv_lora;
+    uint qk_rope;
+    uint cache_pos;
+    uint rope_pos;
+    float eps;
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) readonly buffer WB { float w[]; };
+layout(binding = 2) readonly buffer RF { float rf[]; };
+#ifdef FREQ_FACTORS
+layout(binding = 3) readonly buffer FB { float ff[]; };
+layout(binding = 4) buffer CB { float16_t c[]; };
+#else
+layout(binding = 3) buffer CB { float16_t c[]; };
+#endif
+
+#define NTHREAD 256u
+#define NSGMAX 8
+shared float part[NSGMAX];
+
+void main() {
+    uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (r >= pc.rows) { return; }
+    uint t = gl_LocalInvocationIndex;
+    uint base = r * pc.key_len;
+
+    float ss = 0.0;
+    for (uint i = t; i < pc.kv_lora; i += NTHREAD) {
+        float v = x[base + i];
+        ss += v * v;
+    }
+    ss = subgroupAdd(ss);
+    if (subgroupElect()) { part[gl_SubgroupID] = ss; }
+    barrier();
+    float tot = 0.0;
+    uint nsg = gl_NumSubgroups;
+    for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
+    float scale = inversesqrt(tot / float(pc.kv_lora) + pc.eps);
+
+    uint out_row = (pc.cache_pos + r) * pc.key_len;
+    for (uint i = t; i < pc.kv_lora; i += NTHREAD) {
+        float v = x[base + i] * scale * w[i];
+        c[out_row + i] = float16_t(v);
+    }
+    uint hf = pc.qk_rope / 2u;
+    for (uint i = t; i < hf; i += NTHREAD) {
+        precise float ang = float(pc.rope_pos + r) * rf[i];
+#ifdef FREQ_FACTORS
+        ang = exact_div(ang, ff[i]);
+#endif
+        vec2 sc = rope_sincos(ang);
+        float s = sc.x;
+        float co = sc.y;
+        uint i0 = 2u * i, i1 = i0 + 1u;
+        float a = x[base + pc.kv_lora + i0];
+        float b = x[base + pc.kv_lora + i1];
+        precise float r0 = a * co - b * s;
+        precise float r1 = a * s + b * co;
+        c[out_row + pc.kv_lora + i0] = float16_t(r0);
+        c[out_row + pc.kv_lora + i1] = float16_t(r1);
+    }
+}

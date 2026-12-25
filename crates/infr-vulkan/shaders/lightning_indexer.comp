@@ -45,7 +45,14 @@ layout(binding = 2) readonly buffer WB { float w[]; };
 // scores scratch: [rows, kv_len] — f32, written in phase 1 and read in phase 2
 layout(binding = 3) buffer SB { float sc[]; };
 // dst: [rows, top_k] — i32 key indices
+#ifdef TOPK_MASK
+// -DTOPK_MASK (`lightning_indexer_mask`, the fused `LightningIndexer → TopkMask`): dst becomes
+// readable and a second output carries the additive score mask `topk_mask.comp` would expand.
+layout(binding = 4) buffer DB { uint dst[]; };
+layout(binding = 5) writeonly buffer MB { float mask[]; };
+#else
 layout(binding = 4) writeonly buffer DB { uint dst[]; };
+#endif
 
 #define NTHREAD 256u
 #define INVALID 0xFFFFFFFFu
@@ -147,4 +154,17 @@ void main() {
         }
         barrier(); // publish this round's winner before the next round's filter reads it
     }
+#ifdef TOPK_MASK
+    // Expand this row's selected indices into the additive score mask (`topk_mask.comp`): fill
+    // -inf, make the stores visible, then scatter 0.0 at the kept keys.
+    uint mbase = row * pc.kv_len;
+    for (uint j = t; j < pc.kv_len; j += NTHREAD) {
+        mask[mbase + j] = uintBitsToFloat(0xFF800000u);
+    }
+    memoryBarrierBuffer();
+    barrier();
+    for (uint k = t; k < pc.top_k; k += NTHREAD) {
+        mask[mbase + dst[row * pc.top_k + k]] = 0.0;
+    }
+#endif
 }

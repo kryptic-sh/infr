@@ -120,15 +120,22 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             moe_add: false,
             shared_expert_add: false,
             rmsnorm_act_quant: false,
+            mla_indexer: infr_core::fusion::MlaIndexerFolds {
+                mla_kv: true,
+                indexer_kv: true,
+                rope_gain: true,
+                indexer_mask: true,
+            },
         },
     );
     graph_decode_refusal_with_kv(graph, &kv_fused.skip)
 }
 
-/// [`graph_decode_refusal`] with the KV-write fusion skips already planned (`plan.skip` from
-/// `plan_fusions` with `KvWriteMode::Full`), so a caller that already planned the graph does not
-/// plan it again. Eligibility only asks whether a `WriteKv` is absorbed, and the other fusion
-/// passes never skip a `WriteKv`, so a full plan's `skip` gives the same answer.
+/// [`graph_decode_refusal`] with the fusion skips already planned (`plan.skip` from
+/// `plan_fusions` with the adapter's `FusionCfg`), so a caller that already planned the graph does
+/// not plan it again. Eligibility only asks whether a `WriteKv` is absorbed: `plan_kv_write` and
+/// the `mla_kv` / `indexer_kv` folds skip one (the other fusion passes skip none), so a full
+/// plan's `skip` gives the same answer.
 pub(super) fn graph_decode_refusal_with_kv(
     graph: &Graph,
     kv_skip: &std::collections::HashSet<usize>,
@@ -142,10 +149,11 @@ pub(super) fn graph_decode_refusal_with_kv(
     }
     let mut has_rope = false;
     let mut has_attn = false;
-    // The KV-write fusions the adapter plans (only the KV-write pass; the other fusions do not
-    // touch replay eligibility): A `WriteKv` whose op index this plan absorbs is written by its
-    // producer's `_dyn` kernel. It covers Rope/QkNormRope → WriteKv, Llama4's Rope → QkNorm →
-    // WriteKv chain, and QkNorm → WriteKv (V-side).
+    // The KV-write fusions the adapter plans: a `WriteKv` whose op index the plan absorbs is
+    // written by its producer's (or a fused chain's) kernel. It covers Rope/QkNormRope →
+    // WriteKv, Llama4's Rope → QkNorm → WriteKv chain, QkNorm → WriteKv (V-side), and the
+    // `mla_kv` / `indexer_kv` folds; those graphs are still refused below by their `Op::Mla`,
+    // `Op::LightningIndexer` or f32 `Rope` ops.
     // Record-once replay drives ALL pos-dependent ops (QkNormRope/WriteKv/Attention) from ONE shared
     // `params` position (a single-token decode: every layer sits at the same absolute position). A
     // graph whose attention ops sit at DIFFERENT positions (e.g. the MTP self-chaining draft, which
@@ -155,12 +163,12 @@ pub(super) fn graph_decode_refusal_with_kv(
     let mut attn_kv_len: Option<u32> = None;
     for (i, op) in graph.ops.iter().enumerate() {
         match op {
-            // An f16 K row reaches an f16 cache under replay only through the kv_write fusion
-            // (`infr_core::fusion`'s `plan_kv_write`: a rope/norm producer writes the cache itself
-            // — Rope/QkNormRope, or the Llama4 Rope → QkNorm chain); a standalone f16→f16 WriteKv
-            // has no dyn kernel. A NoPE layer (llama4's or smollm3's, `Config::is_nope_layer`)
-            // writes its raw K through an `Op::Copy` cast with no rope at all, so its WriteKv is
-            // not absorbed and such a graph stays static.
+            // An f16 K row reaches an f16 cache under replay only through a fused write (the
+            // kv_write pass — Rope/QkNormRope, the Llama4 Rope → QkNorm chain — or the MLA /
+            // indexer key folds); a standalone f16→f16 WriteKv has no dyn kernel. A NoPE layer
+            // (llama4's or smollm3's, `Config::is_nope_layer`) writes its raw K through an
+            // `Op::Copy` cast with no rope at all, so its WriteKv is not absorbed and such a
+            // graph stays static.
             Op::WriteKv { src, cache, .. }
                 if matches!(graph.desc(*src).dtype, infr_core::DType::F16)
                     && matches!(graph.desc(*cache).dtype, infr_core::DType::F16) =>

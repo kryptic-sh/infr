@@ -611,6 +611,48 @@ pub(super) fn unfuse_arena_aliasing_adds(
         plan.add_rms_norm.remove(&op_idx);
         plan.skip.remove(&(op_idx + 1));
     }
+
+    // `LightningIndexer + TopkMask`: the fused kernel writes the mask at `op_idx` instead of
+    // `op_idx + 1`; unfuse when the mask slot overlaps an input the indexer reads there, or its
+    // zero-fill lands at `op_idx + 1` after the fused write.
+    let drop_idx_mask: Vec<usize> = plan
+        .indexer_mask
+        .iter()
+        .filter_map(|(&op_idx, &mask_idx)| {
+            if !matches!(&graph.ops[op_idx], Op::LightningIndexer { .. }) {
+                return None;
+            }
+            let Op::TopkMask { dst: mask_dst, .. } = &graph.ops[mask_idx] else {
+                return None;
+            };
+            let mask_slot = arena.slot_of(*mask_dst);
+            let zf = mask_slot.is_some_and(|s| s.needs_zero_fill && s.first_op == op_idx + 1);
+            let mut read_hits = false;
+            graph.ops[op_idx].visit_io(
+                |id| {
+                    if overlaps(id, *mask_dst) {
+                        read_hits = true;
+                    }
+                },
+                |_| {},
+            );
+            // `lidx_scores` is op-local scratch the fused indexer also writes at `op_idx`; an arena
+            // scratch slot live at `op_idx` that shares the mask's bytes aliases the mask write.
+            let scratch_hit = mask_slot.is_some_and(|ms| {
+                arena.scratch_slots.iter().any(|s| {
+                    s.first_op <= op_idx
+                        && op_idx <= s.last_op
+                        && s.offset < ms.offset.saturating_add(ms.size)
+                        && ms.offset < s.offset.saturating_add(s.size)
+                })
+            });
+            (zf || read_hits || scratch_hit).then_some(op_idx)
+        })
+        .collect();
+    for op_idx in drop_idx_mask {
+        plan.indexer_mask.remove(&op_idx);
+        plan.skip.remove(&(op_idx + 1));
+    }
 }
 
 /// Outcome of planning the activation arena against `maxStorageBufferRange`.
@@ -826,6 +868,7 @@ fn execute_static_inner(
                 aliases,
                 &plan.linear_add,
                 &plan.add_rms_norm,
+                &plan.indexer_mask,
                 &plan.skip,
                 is_dynamic,
                 dense_paged,
@@ -891,6 +934,10 @@ fn execute_static_inner(
     }
     let fused_moe_add = fused_moe_add_map(&plan);
     let fused_shared_expert_add = fused_shared_expert_add_map(&plan);
+    let fused_mla_kv = plan.mla_kv;
+    let fused_indexer_kv = plan.indexer_kv;
+    let fused_rope_gain = plan.rope_gain;
+    let fused_indexer_mask = plan.indexer_mask;
     let fused_kv_write = plan.kv_write;
     let fused_add = plan.linear_add;
     let fused_add_rms_norm = plan.add_rms_norm;
@@ -968,6 +1015,10 @@ fn execute_static_inner(
         fused_rmsnorm_act_quant: &fused_rmsnorm_act_quant,
         fused_moe_add: &fused_moe_add,
         fused_shared_expert_add: &fused_shared_expert_add,
+        fused_mla_kv: &fused_mla_kv,
+        fused_indexer_kv: &fused_indexer_kv,
+        fused_rope_gain: &fused_rope_gain,
+        fused_indexer_mask: &fused_indexer_mask,
         mode: &mode,
         live_kv_len: live_pos.map_or(0, kv_len_at),
         tap: &mut tap,
@@ -1282,6 +1333,10 @@ struct StaticLowering<'be, 'a> {
     fused_rmsnorm_act_quant: &'a HashMap<usize, usize>,
     fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
     fused_shared_expert_add: &'a HashMap<usize, FusedMoeAdd>,
+    fused_mla_kv: &'a HashMap<usize, infr_core::fusion::MlaKvNormRope>,
+    fused_indexer_kv: &'a HashMap<usize, infr_core::fusion::IndexerKvWrite>,
+    fused_rope_gain: &'a HashMap<usize, usize>,
+    fused_indexer_mask: &'a HashMap<usize, usize>,
     mode: &'a RopeMode<'a>,
     live_kv_len: usize,
     tap: &'a mut Option<ForwardTap>,
@@ -1454,6 +1509,10 @@ impl<'be> StaticLowering<'be, '_> {
                 fused_rmsnorm_act_quant: self.fused_rmsnorm_act_quant,
                 fused_moe_add: self.fused_moe_add,
                 fused_shared_expert_add: self.fused_shared_expert_add,
+                fused_mla_kv: self.fused_mla_kv,
+                fused_indexer_kv: self.fused_indexer_kv,
+                fused_rope_gain: self.fused_rope_gain,
+                fused_indexer_mask: self.fused_indexer_mask,
                 mode: self.mode,
                 live_kv_len: self.live_kv_len,
                 transient: self.transient,

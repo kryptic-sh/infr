@@ -77,6 +77,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the multiple-of-256 rule. Split-K slices of the 32-element formats are whole
   32-element blocks, so with the parameter set a Q4_0 Linear can split into more
   slices than before. The parameter stays off by default.
+- **Fused DeepSeek MLA and V3.2 indexer kernels on Vulkan and CPU**:
+  `mla_kv_norm_rope_write`, `indexer_kv_write`, `rope_gain`, and
+  `lightning_indexer_mask` collapse the MLA key-row, indexer key/query, and
+  indexer top-k mask chains into single dispatches.
 - **Opt-in GPU-resident paged-MoE decode handoff
   (`moe.paged_decode_handoff`, default `false`)**: a small-m paged layer
   whose unrouted experts are not all resident records a GPU hit-check

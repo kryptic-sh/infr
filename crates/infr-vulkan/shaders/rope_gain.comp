@@ -1,0 +1,53 @@
+#version 460
+// In-place NEOX RoPE plus the broadcast query gain multiply (`rope_gain`): one 64-lane workgroup
+// per (row, head), as `rope.comp`'s NEOX build, with `mul_vec`'s per-column multiply folded in.
+#include "rope_angle.glsl"
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint t;
+    uint nheads;
+    uint hd;
+    uint rope_dim;
+    float theta; // layout-only: the host builds rf from theta
+    uint pos_offset;
+} pc;
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) readonly buffer RF { float rf[]; };
+#ifdef FREQ_FACTORS
+layout(binding = 2) readonly buffer FB { float ff[]; };
+layout(binding = 3) readonly buffer VB { float vec_[]; };
+layout(binding = 4) buffer DB { float dst[]; };
+#else
+layout(binding = 2) readonly buffer VB { float vec_[]; };
+layout(binding = 3) buffer DB { float dst[]; };
+#endif
+
+void main() {
+    uint ti = gl_LocalInvocationID.x;
+    uint idx = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (idx >= pc.t * pc.nheads) { return; }
+    uint pos = pc.pos_offset + idx / pc.nheads;
+    uint base = idx * pc.hd;
+    uint hf = pc.rope_dim / 2u;
+    for (uint i = ti; i < hf; i += 64u) {
+        precise float ang = float(pos) * rf[i];
+#ifdef FREQ_FACTORS
+        ang = exact_div(ang, ff[i]);
+#endif
+        vec2 sc = rope_sincos(ang);
+        float sn = sc.x;
+        float co = sc.y;
+        uint i0 = i;
+        uint i1 = i + hf;
+        float a = x[base + i0];
+        float b = x[base + i1];
+        float r0 = a * co - b * sn;
+        float r1 = a * sn + b * co;
+        dst[base + i0] = r0 * vec_[i0];
+        dst[base + i1] = r1 * vec_[i1];
+    }
+    for (uint i = pc.rope_dim + ti; i < pc.hd; i += 64u) {
+        dst[base + i] = x[base + i] * vec_[i];
+    }
+}

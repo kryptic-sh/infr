@@ -56,6 +56,7 @@ mod matmul_cm;
 mod matmul_experts;
 mod matmul_fma;
 mod matmul_mmq;
+mod mla_indexer;
 mod moe;
 mod norm;
 mod op_tap;

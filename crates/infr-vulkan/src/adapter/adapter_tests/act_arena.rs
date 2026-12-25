@@ -169,6 +169,7 @@ fn mmv_memo_chain_spans_producer_to_last_consumer_across_add_bias() {
         &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
         &HashMap::new(),
         &HashMap::new(),
+        &HashMap::new(),
         &std::collections::HashSet::new(),
         false,
         |_| false,
@@ -446,6 +447,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
             &HashMap::new(),
             &HashMap::new(),
+            &HashMap::new(),
             &std::collections::HashSet::new(),
             false,
             |_| false,
@@ -507,6 +509,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             env,
             &g,
             &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+            &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
             &std::collections::HashSet::new(),
@@ -573,6 +576,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             ),
             &HashMap::new(),
             &HashMap::new(),
+            &HashMap::new(),
             &std::collections::HashSet::new(),
             false,
             |_| false,
@@ -596,6 +600,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             env_lo,
             &g,
             &exl3_linear::Exl3Folds::plan(&g, env_lo.tuning.exl3_mmv_fuse_had, env_lo.vk.fuse_add),
+            &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
             &std::collections::HashSet::new(),
@@ -1644,6 +1649,7 @@ fn small_m_q4k_moe_scratch_serves_every_moe_sm_tag_from_the_planned_arena() {
             &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
             &HashMap::new(),
             &HashMap::new(),
+            &HashMap::new(),
             &std::collections::HashSet::new(),
             false,
             |_| false,
@@ -1729,6 +1735,7 @@ fn new_q8_producers_plan_their_linear_consumer_memo() {
             env,
             g,
             &exl3_linear::Exl3Folds::plan(g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+            &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
             &std::collections::HashSet::new(),
@@ -1942,6 +1949,7 @@ fn small_m_q4k_moe_publishes_xb_q8_for_a_following_linear() {
         &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
         &HashMap::new(),
         &HashMap::new(),
+        &HashMap::new(),
         &std::collections::HashSet::new(),
         false,
         |_| false,
@@ -2061,6 +2069,7 @@ fn small_m_q4k_moe_reuses_a_preceding_linears_xb_q8_memo() {
         &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
         &HashMap::new(),
         &HashMap::new(),
+        &HashMap::new(),
         &std::collections::HashSet::new(),
         false,
         |_| false,
@@ -2136,6 +2145,7 @@ fn prefill_fused_add_linear_plans_arena_scratch() {
         &g,
         &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
         &fused_add,
+        &HashMap::new(),
         &HashMap::new(),
         &skip_op,
         false,
@@ -2216,6 +2226,7 @@ fn unfuse_arena_aliasing_adds_drops_overlapping_and_zero_fill_folds() {
         moe_add: false,
         shared_expert_add: false,
         rmsnorm_act_quant: false,
+        mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
     };
     let slot = |tid, offset, first_op, needs_zero_fill| ArenaSlot {
         tid,
@@ -2262,6 +2273,106 @@ fn unfuse_arena_aliasing_adds_drops_overlapping_and_zero_fill_folds() {
         slot(res, 448, 1, false),
     ]);
     assert!(kept.linear_add.contains_key(&0));
+    assert!(kept.skip.contains(&1));
+}
+
+/// `unfuse_arena_aliasing_adds` drops a fused `LightningIndexer → TopkMask` when the mask slot
+/// overlaps an indexer input or needs zero-fill at the absorbed `TopkMask` op, and keeps a
+/// disjoint, no-zero-fill ones.
+#[test]
+fn unfuse_arena_aliasing_drops_indexer_mask_folds() {
+    use infr_core::fusion::{FusionCfg, MlaIndexerFolds, plan_fusions};
+    use infr_core::graph::{ArenaPlan, ArenaSlot};
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![2 * 2 * 8], DType::F32));
+    let k_cache = g.input(TensorDesc::new(vec![8 * 8], DType::F16));
+    let weights = g.input(TensorDesc::new(vec![2 * 2], DType::F32));
+    let topk = g.internal(TensorDesc::new(vec![2 * 3], DType::I32));
+    let mask = g.internal(TensorDesc::new(vec![2 * 6], DType::F32));
+    g.push(Op::LightningIndexer {
+        q,
+        k_cache,
+        weights,
+        dst: topk,
+        rows: 2,
+        kv_len: 6,
+        n_head: 2,
+        head_dim: 8,
+        top_k: 3,
+        scale: 0.5,
+        pos: 4,
+        block_ratio: 1,
+    });
+    g.push(Op::TopkMask {
+        idx: topk,
+        dst: mask,
+        rows: 2,
+        kv_len: 6,
+        top_k: 3,
+    });
+    let cfg = FusionCfg {
+        linear_add: None,
+        kv_write: None,
+        add_rms_norm: false,
+        moe_add: false,
+        shared_expert_add: false,
+        rmsnorm_act_quant: false,
+        mla_indexer: MlaIndexerFolds {
+            indexer_mask: true,
+            ..Default::default()
+        },
+    };
+    let slot = |tid, offset, first_op, needs_zero_fill| ArenaSlot {
+        tid,
+        offset,
+        size: 64,
+        first_op,
+        last_op: 1,
+        needs_zero_fill,
+    };
+    let plan_with = |slots: [ArenaSlot; 4]| {
+        let mut arena = ArenaPlan {
+            total_bytes: 1024,
+            alignment: STORAGE_OFFSET_ALIGN,
+            slots: slots.to_vec(),
+            scratch_slots: Vec::new(),
+            live_lower_bound: 64,
+        };
+        arena.slots.sort_by_key(|s| s.tid.0);
+        let mut plan = plan_fusions(&g, &cfg);
+        assert!(
+            plan.indexer_mask.contains_key(&0),
+            "indexer mask pair not planned"
+        );
+        unfuse_arena_aliasing_adds(&mut plan, &g, &arena);
+        plan
+    };
+    // The mask slot shares bytes with `q`, which the LightningIndexer reads.
+    let overlap = plan_with([
+        slot(q, 0, 0, false),
+        slot(weights, 256, 0, false),
+        slot(topk, 512, 0, false),
+        slot(mask, 0, 1, false),
+    ]);
+    assert!(overlap.indexer_mask.is_empty());
+    assert!(!overlap.skip.contains(&1));
+    // The mask slot needs zero-fill at op 1, the absorbed TopkMask.
+    let zf = plan_with([
+        slot(q, 0, 0, false),
+        slot(weights, 256, 0, false),
+        slot(topk, 512, 0, false),
+        slot(mask, 768, 1, true),
+    ]);
+    assert!(zf.indexer_mask.is_empty());
+    assert!(!zf.skip.contains(&1));
+    // Disjoint slots and no zero-fill keep the fused pair.
+    let kept = plan_with([
+        slot(q, 0, 0, false),
+        slot(weights, 256, 0, false),
+        slot(topk, 512, 0, false),
+        slot(mask, 768, 1, false),
+    ]);
+    assert!(kept.indexer_mask.contains_key(&0));
     assert!(kept.skip.contains(&1));
 }
 
@@ -2317,4 +2428,200 @@ fn zero_fill_due_handles_empty_pending_and_multi_slot_first_op_order() {
     // The cursor has advanced past every slot: another query reports nothing.
     rt.drain_zero_fill_due(5, |s| due.push((5, s.tid)));
     assert_eq!(due.len(), 3);
+}
+
+/// `unfuse_arena_aliasing_adds` drops a fused `LightningIndexer → TopkMask` when the mask bytes
+/// overlap an arena scratch slot live at the indexer's op, and keeps it when the slot is dead or
+/// disjoint.
+#[test]
+fn unfuse_arena_aliasing_drops_indexer_mask_over_live_scratch() {
+    use infr_core::fusion::{FusionCfg, MlaIndexerFolds, plan_fusions};
+    use infr_core::graph::{ArenaPlan, ArenaSlot, ExtraScratchSlot};
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![4 * 8], DType::F32));
+    let k_cache = g.input(TensorDesc::new(vec![8 * 8], DType::F16));
+    let weights = g.input(TensorDesc::new(vec![4], DType::F32));
+    let topk = g.internal(TensorDesc::new(vec![6], DType::I32));
+    let mask = g.internal(TensorDesc::new(vec![12], DType::F32));
+    g.push(Op::LightningIndexer {
+        q,
+        k_cache,
+        weights,
+        dst: topk,
+        rows: 2,
+        kv_len: 6,
+        n_head: 2,
+        head_dim: 8,
+        top_k: 3,
+        scale: 0.5,
+        pos: 4,
+        block_ratio: 1,
+    });
+    g.push(Op::TopkMask {
+        idx: topk,
+        dst: mask,
+        rows: 2,
+        kv_len: 6,
+        top_k: 3,
+    });
+    let cfg = FusionCfg {
+        linear_add: None,
+        kv_write: None,
+        add_rms_norm: false,
+        moe_add: false,
+        shared_expert_add: false,
+        rmsnorm_act_quant: false,
+        mla_indexer: MlaIndexerFolds {
+            indexer_mask: true,
+            ..Default::default()
+        },
+    };
+    let slot = |tid, offset, first_op| ArenaSlot {
+        tid,
+        offset,
+        size: 64,
+        first_op,
+        last_op: 1,
+        needs_zero_fill: false,
+    };
+    let plan_with = |scratch: Vec<ExtraScratchSlot>| {
+        let mut arena = ArenaPlan {
+            total_bytes: 1024,
+            alignment: STORAGE_OFFSET_ALIGN,
+            slots: vec![
+                slot(q, 0, 0),
+                slot(weights, 256, 0),
+                slot(topk, 512, 0),
+                slot(mask, 768, 1),
+            ],
+            scratch_slots: scratch,
+            live_lower_bound: 64,
+        };
+        arena.slots.sort_by_key(|s| s.tid.0);
+        let mut plan = plan_fusions(&g, &cfg);
+        assert!(
+            plan.indexer_mask.contains_key(&0),
+            "indexer mask pair not planned"
+        );
+        unfuse_arena_aliasing_adds(&mut plan, &g, &arena);
+        plan
+    };
+    let scratch = |offset, first_op, last_op| ExtraScratchSlot {
+        id: 0,
+        offset,
+        size: 64,
+        first_op,
+        last_op,
+    };
+    let live_overlap = plan_with(vec![scratch(768, 0, 1)]);
+    assert!(live_overlap.indexer_mask.is_empty());
+    assert!(!live_overlap.skip.contains(&1));
+    let dead_overlap = plan_with(vec![scratch(768, 2, 2)]);
+    assert!(dead_overlap.indexer_mask.contains_key(&0));
+    let disjoint = plan_with(vec![scratch(896, 0, 1)]);
+    assert!(disjoint.indexer_mask.contains_key(&0));
+}
+
+/// A fused indexer mask stretches the `lidx_scores` arena scratch through the absorbed `TopkMask`
+/// op so the arena keeps the mask slot disjoint from it.
+#[test]
+fn fused_indexer_mask_stretches_lidx_scratch_through_the_absorbed_topk_mask() {
+    use infr_core::fusion::{FusionCfg, MlaIndexerFolds, plan_fusions};
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![2 * 2 * 8], DType::F32));
+    let k_cache = g.input(TensorDesc::new(vec![8 * 8], DType::F16));
+    let weights = g.input(TensorDesc::new(vec![2 * 2], DType::F32));
+    let topk = g.internal(TensorDesc::new(vec![2 * 3], DType::I32));
+    let mask = g.internal(TensorDesc::new(vec![2 * 6], DType::F32));
+    g.push(Op::LightningIndexer {
+        q,
+        k_cache,
+        weights,
+        dst: topk,
+        rows: 2,
+        kv_len: 6,
+        n_head: 2,
+        head_dim: 8,
+        top_k: 3,
+        scale: 0.5,
+        pos: 4,
+        block_ratio: 1,
+    });
+    g.push(Op::TopkMask {
+        idx: topk,
+        dst: mask,
+        rows: 2,
+        kv_len: 6,
+        top_k: 3,
+    });
+    let cfg = crate::test_config();
+    let tuning = crate::tuning::Tuning::default();
+    let caps = nc_caps(true);
+    let env = arena_scratch::ArenaScratchEnv {
+        caps: &caps,
+        vk: &cfg.kernels.vulkan,
+        kv_inline_decode: false,
+        tuning: &tuning,
+        max_shared: 65536,
+        max_x: 65535,
+        i8_coopmat_ready: false,
+        i8cm_kq_ready: false,
+        rmsnorm_q8_ok: true,
+        rmsnorm_wide_q8_ok: true,
+        rmsnorm_gate_q8_ok: true,
+        add_rmsnorm_q8_ok: true,
+        add_rmsnorm_wide_q8_ok: true,
+        hadamard_q8_ok: true,
+        hadamard_narrow_q8_ok: true,
+        hadamard_s512_q8_ok: true,
+        hadamard_s1024_q8_ok: true,
+    };
+    let fusion = plan_fusions(
+        &g,
+        &FusionCfg {
+            linear_add: None,
+            kv_write: None,
+            add_rms_norm: false,
+            moe_add: false,
+            shared_expert_add: false,
+            rmsnorm_act_quant: false,
+            mla_indexer: MlaIndexerFolds {
+                indexer_mask: true,
+                ..Default::default()
+            },
+        },
+    );
+    assert!(fusion.indexer_mask.contains_key(&0));
+    let exl3 = exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add);
+    let fused = arena_scratch::collect_extra_scratch_with(
+        env,
+        &g,
+        &exl3,
+        &HashMap::new(),
+        &HashMap::new(),
+        &fusion.indexer_mask,
+        &fusion.skip,
+        false,
+        |_| false,
+        |_| false,
+    );
+    assert_eq!(fused.extra.len(), 1);
+    assert_eq!((fused.extra[0].first_op, fused.extra[0].last_op), (0, 1));
+    let unfused = arena_scratch::collect_extra_scratch_with(
+        env,
+        &g,
+        &exl3,
+        &HashMap::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+        &std::collections::HashSet::new(),
+        false,
+        |_| false,
+        |_| false,
+    );
+    assert_eq!(unfused.extra.len(), 1);
+    assert_eq!(
+        (unfused.extra[0].first_op, unfused.extra[0].last_op),
+        (0, 0)
+    );
 }

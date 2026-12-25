@@ -334,13 +334,20 @@ fn pairings() -> Vec<Pairing> {
             dot!(vec_dot_iq4xs_avx2),
             per_row!(vec_dot_iq4xs_batch_avx2),
         ),
-        // The batch kernel tops out at AVX2: every AVX-512 host pairs it with this one.
+        // No AVX-512BW batch form: without VNNI the batch drops to AVX2.
         (
             DType::Iq4Xs,
             Avx512bw,
             "batch",
             dot!(vec_dot_iq4xs_avx512bw),
             per_row!(vec_dot_iq4xs_batch_avx2),
+        ),
+        (
+            DType::Iq4Xs,
+            Vnni,
+            "batch",
+            dot!(vec_dot_iq4xs_vnni),
+            per_row!(vec_dot_iq4xs_batch_vnni),
         ),
     ]
 }

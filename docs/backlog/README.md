@@ -245,7 +245,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Per-expert paging on the CPU: what is left](cpu-expert-paging-left.md)
 - [What the FMA tier left](cpu-fma-tier-left.md)
 - [CPU bit-identity: what no test would catch](cpu-identity-test-gaps.md)
-- [CPU kernels not built: native f16/bf16 dots, wider fusion, VNNI for IQ4_XS](cpu-kernel-gaps.md)
+- [CPU kernels not built: native f16/bf16 dots and wider fusion](cpu-kernel-gaps.md)
 - [CPU prefill blocking: what is left](cpu-prefill-blocking-left.md)
 - [What the CPU backend still leaves on prefill and decode](cpu-prefill-decode-remaining.md)
 - [CPU tuning per CPU and per data type](cpu-tuning-table.md)

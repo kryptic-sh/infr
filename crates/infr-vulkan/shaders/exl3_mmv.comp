@@ -14,10 +14,12 @@
 // `splits` planes: `exl3_reduce_had` sums them, rotates each 128-block of the sum back and
 // multiplies by `svh`.
 //
-// -DUSE_RES (the `exl3_mmv_w*_res` builds, mutually exclusive with -DFWD_HAD) adds a residual
-// vector (`binding = 1`) directly into the final output write (`binding = 2`) for `splits == 1`.
+// -DUSE_RES (the `exl3_mmv_w*_res` and `exl3_mmv_mrow_w*_res` builds, mutually exclusive with
+// -DFWD_HAD) adds a residual vector (`binding = 1`) directly into the final output write
+// (`binding = 2`) for `splits == 1`, one residual row per output row at `r * pc.out_f` in the
+// multi-row build.
 //
-// -DMROW (the `exl3_mmv_mrow_w*` builds, mutually exclusive with -DFWD_HAD and -DUSE_RES) serves
+// -DMROW (the `exl3_mmv_mrow_w*` builds, mutually exclusive with -DFWD_HAD) serves
 // `pc.rows` activation rows (`1..=EXL3_MROW_MAX`) in one pass: each trellis tile is decoded once
 // per `(kt, strip)` and multiplied against all active rows in registers, writing `pc.rows` output
 // rows per split plane (`split * pc.rows * pc.out_f + r * pc.out_f + col`), bit for bit identical
@@ -44,8 +46,8 @@
 #if defined(FWD_HAD) && defined(USE_RES)
 #error "FWD_HAD and USE_RES are mutually exclusive (apply USE_RES in exl3_reduce_had)"
 #endif
-#if defined(MROW) && (defined(FWD_HAD) || defined(USE_RES))
-#error "MROW is mutually exclusive with FWD_HAD and USE_RES"
+#if defined(MROW) && defined(FWD_HAD)
+#error "MROW is mutually exclusive with FWD_HAD"
 #endif
 layout(local_size_x = 32 * WARPS, local_size_y = 1, local_size_z = 1) in;
 
@@ -178,8 +180,13 @@ void main() {
             float s1 = subgroupClusteredAdd(acc1[r], 4u);
             if ((lane & 3u) == 0u && strip < strips) {
                 uint row_off = plane_off + r * pc.out_f;
+#ifdef USE_RES
+                y[row_off + col0] = res[r * pc.out_f + col0] + s0;
+                y[row_off + col1] = res[r * pc.out_f + col1] + s1;
+#else
                 y[row_off + col0] = s0;
                 y[row_off + col1] = s1;
+#endif
             }
         }
     }

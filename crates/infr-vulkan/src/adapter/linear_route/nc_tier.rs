@@ -75,7 +75,7 @@ impl<'a> NcTier<'a> {
 
     /// `of(be_)`, seeing `caps` instead of the device's own where a route changed them
     /// (`gemm_route_caps`).
-    pub(super) fn with_caps(
+    pub(in crate::adapter) fn with_caps(
         be_: &'a VulkanBackend,
         caps: &'a Option<infr_core::backend::Capabilities>,
     ) -> Self {

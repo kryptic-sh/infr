@@ -894,11 +894,7 @@ void main() {
                 float sum = subgroupClusteredAdd(acc[r], 16u);
                 if (sl == 0u && live) {
 #ifdef USE_RES
-                    // USE_RES is only ever dispatched at pc.rows=1 (the decode Linear+Add fusion),
-                    // so this branch is only reached by r==0 — add the residual unconditionally
-                    // rather than special-casing r, keeping the code identical to the non-res path
-                    // plus one term.
-                    y_buf[r * pc.out_f + o0 + ot] = r_buf[o0 + ot] + sum;
+                    y_buf[r * pc.out_f + o0 + ot] = r_buf[r * pc.out_f + o0 + ot] + sum;
 #else
                     y_buf[r * pc.out_f + o0 + ot] = sum;
 #endif
@@ -918,7 +914,7 @@ void main() {
         if (sl < pc.rows && live) {
             float sum = part4[(ot * MR + sl) * 2u] + part4[(ot * MR + sl) * 2u + 1u];
 #ifdef USE_RES
-            y_buf[sl * pc.out_f + o0 + ot] = r_buf[o0 + ot] + sum;
+            y_buf[sl * pc.out_f + o0 + ot] = r_buf[sl * pc.out_f + o0 + ot] + sum;
 #else
             y_buf[sl * pc.out_f + o0 + ot] = sum;
 #endif
@@ -1043,10 +1039,8 @@ void main() {
             t1 += part[(MR + t) * MAX_SG + s];
         }
 #ifdef USE_RES
-        // Same reasoning as the OUTS4 write above: USE_RES only ever dispatches at pc.rows=1, so
-        // this is only reached by t==0.
-        y_buf[t * pc.out_f + o0] = r_buf[o0] + t0;
-        if (has1) { y_buf[t * pc.out_f + o0 + 1u] = r_buf[o0 + 1u] + t1; }
+        y_buf[t * pc.out_f + o0] = r_buf[t * pc.out_f + o0] + t0;
+        if (has1) { y_buf[t * pc.out_f + o0 + 1u] = r_buf[t * pc.out_f + o0 + 1u] + t1; }
 #else
         y_buf[t * pc.out_f + o0] = t0;
         if (has1) { y_buf[t * pc.out_f + o0 + 1u] = t1; }

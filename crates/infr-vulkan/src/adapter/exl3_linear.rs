@@ -332,7 +332,7 @@ pub(super) fn exl3_linear(
             None
         };
         let part = partials.map_or(y, |k| pool[&k].as_ref());
-        return rec.exl3_mmv_mrow(weight, xb, part, y, m, in_f, out_f, bits, splits);
+        return rec.exl3_mmv_mrow(weight, xb, None, part, y, m, in_f, out_f, bits, splits);
     }
     // The scratch is a device-address buffer (the f16 GEMM reads its weight by address), sized for
     // the largest multi-row linear of the graph so every one of them shares it, and provisioned by

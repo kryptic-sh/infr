@@ -131,6 +131,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (split and fused) now emit `(qa, dact, sact)` in the activation dispatch,
   skipping the separate `quant_q8`, and `small_m` reuses and publishes its
   quantized `xb` through `mmv_memo` for a following `Linear`.
+- **Vulkan `Linear + Add` fusion now covers streamed decode weights, multi-row
+  GEMVs and supported prefill GEMMs**: dense streamed decode weights route
+  through the arena-addressed `_at` residual recorders instead of unfusing;
+  `native_mmv_mrow`, `native_gemv_mrow` and `exl3_mmv_mrow` gain row-indexed
+  `-DUSE_RES` epilogues (`m = 1..=16`); dense `mmq` and `fma` prefill GEMMs gain
+  residual epilogues, and `LinearAddCfg::allow_prefill` is enabled for Vulkan,
+  with routes lacking a residual build keeping the same pair unfused.
 - **Discrete AMD RDNA3 under Mesa RADV lowers the flash-attention entry floors
   to `attn_flash.min_rows = 4` and `attn_flash.min_head_rows = 16`** (new row
   `radv-rdna3-flash-few-rows`): `pp4` at 16k / 32k depth rises +40.0% / +54.5%

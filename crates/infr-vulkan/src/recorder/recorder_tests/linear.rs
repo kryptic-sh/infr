@@ -2,6 +2,59 @@
 
 use super::*;
 
+/// The multi-row and streamed `Linear+Add` paths select their `-DUSE_RES` builds: the int8
+/// multi-row GEMVs across every row band (decode, narrow, default and m16), the f32 dequant
+/// multi-row GEMV, and the dense mmq / fma prefill GEMMs. A streamed weight takes the same
+/// `_at` recorders through its slot address, so the build selection is identical.
+#[test]
+fn fused_add_residual_builds_are_selected_for_multi_row_and_streamed_shapes() {
+    use crate::recorder::{MmvO4, mmv_mrow_variant};
+    use infr_core::DType;
+    let vk = infr_core::config::VulkanCfg::default();
+    let o4 = MmvO4 {
+        max_in_f: 0,
+        all_widths: true,
+        q4k_packed_meta: false,
+    };
+    for rows in [2usize, 4, 8, 9, 16] {
+        let (name, _, _) = mmv_mrow_variant(&vk, DType::Q4K, rows, 256, true, o4)
+            .unwrap_or_else(|| panic!("no residual mrow build for rows={rows}"));
+        assert!(
+            name.ends_with("_res"),
+            "rows={rows} picked non-residual {name}"
+        );
+    }
+    for dt in [DType::Q4K, DType::Q8_0] {
+        let (name, _) = crate::kernels::native_mrow_spv(dt, true)
+            .unwrap_or_else(|| panic!("no residual native mrow build for {dt:?}"));
+        assert!(name.ends_with("_res"), "{dt:?}: {name}");
+        let (name, _) = crate::kernels::native_mmv_mrow_variant_spv(dt, false, false, true)
+            .unwrap_or_else(|| panic!("no residual int8 mrow build for {dt:?}"));
+        assert!(name.ends_with("_res"), "{dt:?}: {name}");
+        let (name, _) = crate::kernels::native_mmv_mrow_m16_spv(dt, true)
+            .unwrap_or_else(|| panic!("no residual m16 build for {dt:?}"));
+        assert!(name.ends_with("_m16_res"), "{dt:?}: {name}");
+        let (name, _) = crate::kernels::native_gemm_mmq_dense_spv(dt, true)
+            .unwrap_or_else(|| panic!("no residual dense mmq build for {dt:?}"));
+        assert!(name.ends_with("_res"), "{dt:?}: {name}");
+    }
+    for dt in [DType::F16, DType::Bf16, DType::F32] {
+        let (name, _) = crate::kernels::native_gemm_fma_spv(dt, true)
+            .unwrap_or_else(|| panic!("no residual fma build for {dt:?}"));
+        assert!(name.ends_with("_res"), "{dt:?}: {name}");
+        for bn in crate::kernels::FMA_WIDE_BN {
+            let (name, _) = crate::kernels::native_gemm_fma_wide_spv(dt, bn, true)
+                .unwrap_or_else(|| panic!("no residual wide fma build for {dt:?} bn={bn}"));
+            assert!(name.ends_with("_res"), "{dt:?} bn={bn}: {name}");
+        }
+    }
+    for warps in [1usize, 2, 4] {
+        let (name, _) = crate::recorder::exl3::exl3_mmv_mrow_spv(warps, true)
+            .unwrap_or_else(|| panic!("no residual exl3 mrow build for warps={warps}"));
+        assert!(name.ends_with("_res"), "warps={warps}: {name}");
+    }
+}
+
 /// The GEMV and projection-GEMM shape picks read their tuning parameters: at the defaults they
 /// pick what the hardcoded thresholds did, and an override moves the pick.
 #[test]
@@ -80,7 +133,7 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
             format!("rows={}", GEMV_MROW_ROWS + 1),
             Box::new(|| {
                 let rows = GEMV_MROW_ROWS + 1;
-                rec.linear_native_mrow_at(DType::Q8_0, addr, 0, x, y, rows, k, n)
+                rec.linear_native_mrow_at(DType::Q8_0, addr, 0, x, None, y, rows, k, n)
             }),
         ),
         (
@@ -88,7 +141,7 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
             format!("rows={}", GEMV_MROW_M16_ROWS + 1),
             Box::new(|| {
                 let rows = GEMV_MROW_M16_ROWS + 1;
-                rec.linear_native_mrow_at(DType::F16, addr, 0, x, y, rows, k, n)
+                rec.linear_native_mrow_at(DType::F16, addr, 0, x, None, y, rows, k, n)
             }),
         ),
         (
@@ -97,13 +150,6 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
             Box::new(|| {
                 let rows = MMV_MROW_M16_ROWS + 1;
                 rec.linear_mmv_mrow_at(DType::Q4K, addr, 0, x, aux, aux, None, y, rows, k, n)
-            }),
-        ),
-        (
-            "linear_mmv_mrow_at",
-            "fused residual is decode-only (got rows=2)".into(),
-            Box::new(|| {
-                rec.linear_mmv_mrow_at(DType::Q4K, addr, 0, x, aux, aux, Some(x), y, 2, k, n)
             }),
         ),
         (

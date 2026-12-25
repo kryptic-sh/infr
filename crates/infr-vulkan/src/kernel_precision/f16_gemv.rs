@@ -220,6 +220,7 @@ fn run_case(
                 addr,
                 c.w_off,
                 xb.as_ref(),
+                None,
                 y.as_ref(),
                 m,
                 k,

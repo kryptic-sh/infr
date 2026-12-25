@@ -914,7 +914,7 @@ fn fma_wide_shared_matches_shader() {
         infr_core::DType::F32,
     ] {
         for bn in FMA_WIDE_BN {
-            let (name, _) = native_gemm_fma_wide_spv(dtype, bn).expect("fma_wide build");
+            let (name, _) = native_gemm_fma_wide_spv(dtype, bn, false).expect("fma_wide build");
             let at = build
                 .find(&format!("\"{name}\""))
                 .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));

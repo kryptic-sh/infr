@@ -156,11 +156,12 @@ impl<'a> Recorder<'a> {
         arena_addr: u64,
         w_base: usize,
         c: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
         m: usize,
         k: usize,
         n: usize,
     ) {
-        let (name, spv) = crate::kernels::native_gemm_fma_spv(dtype)
+        let (name, spv) = crate::kernels::native_gemm_fma_spv(dtype, residual.is_some())
             .expect("matmul_fma_at: dtype gated by native_gemm_fma_spv");
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel(name, spv, 3, 24);
@@ -180,7 +181,7 @@ impl<'a> Recorder<'a> {
         });
         self.dispatch_wide(
             kern,
-            &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],
+            &[Self::vkb(a), Self::vkb(residual.unwrap_or(a)), Self::vkb(c)],
             1,
             &push,
             groups,
@@ -218,7 +219,7 @@ impl<'a> Recorder<'a> {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: matmul_fma requires a u64 BDA device address");
-        self.matmul_fma_at(dtype, a, arena_addr, w_base, c, m, k, n);
+        self.matmul_fma_at(dtype, a, arena_addr, w_base, c, None, m, k, n);
     }
 
     /// fp32 K-quant prefill GEMM for GPUs without fast int8 dot (`native_gemm_kq_fma.comp`):
@@ -291,12 +292,13 @@ impl<'a> Recorder<'a> {
         arena_addr: u64,
         w_base: usize,
         dst: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
         m: usize,
         k: usize,
         n: usize,
         splits: usize,
     ) -> bool {
-        let (name, spv) = crate::kernels::native_gemm_fma_wide_spv(dtype, bn)
+        let (name, spv) = crate::kernels::native_gemm_fma_wide_spv(dtype, bn, residual.is_some())
             .expect("fma_wide_slices_at: dtype/tile gated by native_gemm_fma_wide_spv");
         if !self.fma_wide_gemm_align_fits(name, k, n, bn, w_base, splits) {
             return false;
@@ -332,7 +334,11 @@ impl<'a> Recorder<'a> {
         });
         self.dispatch(
             kern,
-            &[Self::vkb(a), Self::vkb(a), Self::vkb(dst)],
+            &[
+                Self::vkb(a),
+                Self::vkb(residual.unwrap_or(a)),
+                Self::vkb(dst),
+            ],
             1,
             &push,
             groups,
@@ -354,11 +360,12 @@ impl<'a> Recorder<'a> {
         arena_addr: u64,
         w_base: usize,
         c: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
         m: usize,
         k: usize,
         n: usize,
     ) {
-        self.fma_wide_slices_at(dtype, bn, a, arena_addr, w_base, c, m, k, n, 1);
+        self.fma_wide_slices_at(dtype, bn, a, arena_addr, w_base, c, residual, m, k, n, 1);
     }
 
     /// Split-K twin of [`Self::matmul_fma_wide_at`]: `fma_wide_slices_at` over `splits` k slices
@@ -383,7 +390,9 @@ impl<'a> Recorder<'a> {
         splits: usize,
     ) {
         debug_assert!(splits > 1);
-        if !self.fma_wide_slices_at(dtype, bn, a, arena_addr, w_base, partials, m, k, n, splits) {
+        if !self.fma_wide_slices_at(
+            dtype, bn, a, arena_addr, w_base, partials, None, m, k, n, splits,
+        ) {
             return;
         }
         let mpad = m.div_ceil(64) * 64;
@@ -426,7 +435,7 @@ impl<'a> Recorder<'a> {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: matmul_fma_wide requires a u64 BDA device address");
-        self.fma_wide_slices_at(dtype, bn, a, arena_addr, w_base, c, m, k, n, 1);
+        self.fma_wide_slices_at(dtype, bn, a, arena_addr, w_base, c, None, m, k, n, 1);
     }
 
     /// Bound-buffer wrapper around [`Self::matmul_fma_wide_splitk_at`] for parity tests.

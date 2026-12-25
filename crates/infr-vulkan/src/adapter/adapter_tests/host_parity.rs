@@ -2,6 +2,7 @@
 
 use super::quant_blocks::{deq_q8, q8_0};
 use super::*;
+use std::sync::Arc;
 
 /// Prove the adapter machinery end-to-end (compile → bind → execute → download): a one-op
 /// `RmsNorm` graph run through the Vulkan seam must match a host reference. (Milestone #2: a
@@ -1572,5 +1573,195 @@ fn int8_decode_knobs_never_request_a_missing_build() {
                 worst / rms
             );
         }
+    }
+}
+
+/// A Q8_0 weight's raw block bytes for an `[out_f, in_f]` matrix.
+fn q8_weight_bytes(out_f: usize, in_f: usize) -> Vec<u8> {
+    let w: Vec<f32> = (0..out_f * in_f)
+        .map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.011)
+        .collect();
+    q8_0(&w)
+}
+
+/// A `Linear(m, in_f -> out_f)` with a Q8_0 weight followed by `Add(residual)`, the fused pair
+/// under test: `(graph, x, weight, residual, output)`.
+fn linear_add_graph(
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> (Graph, TensorId, TensorId, TensorId, TensorId) {
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q8_0));
+    let yi = g.internal(TensorDesc::new(vec![m, out_f], DType::F32));
+    let ri = g.input(TensorDesc::new(vec![m, out_f], DType::F32));
+    let oi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    g.push(Op::Add {
+        a: ri,
+        b: yi,
+        dst: oi,
+        n: (m * out_f) as u32,
+    });
+    (g, xi, wi, ri, oi)
+}
+
+fn linear_test_cfg(fuse_add: bool) -> infr_core::config::Config {
+    let mut cfg = crate::test_config();
+    cfg.kernels.vulkan.fuse_add = fuse_add;
+    // Keep the int8 multi-row GEMVs and the dense non-coopmat mmq GEMM on the residual builds
+    // for every row band (`1`, `2..8`, `9..16`, `>16`) instead of a tuning-row detour.
+    cfg.kernels.vulkan.coopmat = false;
+    cfg.kernels.vulkan.tune.pin("mmv_mrow.min_elems", "0");
+    cfg.kernels.vulkan.tune.pin("mmv_mrow.min_m", "2");
+    cfg.kernels.vulkan.tune.pin("mmv_mw.min_elems", "0");
+    cfg.kernels.vulkan.tune.pin("mmv_mrow.max_m", "16");
+    cfg.kernels.vulkan.tune.pin("gemm.mmq_lo@q8_0", "false");
+    cfg
+}
+
+fn bit_equal(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
+/// Fused `Linear + Add` on resident Q8_0 weights matches the unfused Linear followed by Add
+/// bit for bit at decode (`m = 1`), the multi-row GEMV bands (`m = 2..8`, `9..16`) and the
+/// dense prefill mmq GEMM (`m > 16`), and dispatches a `-DUSE_RES` kernel for each shape.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn fused_linear_add_matches_unfused_for_every_row_band() {
+    let fused_be = VulkanBackend::new_with(Arc::new(linear_test_cfg(true))).ok();
+    let plain_be = VulkanBackend::new_with(Arc::new(linear_test_cfg(false))).ok();
+    let (Some(be_fused), Some(be_plain)) = (fused_be, plain_be) else {
+        eprintln!("skip: no Vulkan-capable GPU");
+        return;
+    };
+    let (in_f, out_f) = (256usize, 64usize);
+    let wbytes = q8_weight_bytes(out_f, in_f);
+    for m in [1usize, 2, 4, 8, 9, 16, 17] {
+        let (g, xi, wi, ri, oi) = linear_add_graph(m, in_f, out_f);
+        let x: Vec<f32> = (0..m * in_f)
+            .map(|i| (i % 23) as f32 * 0.02 - 0.3)
+            .collect();
+        let res: Vec<f32> = (0..m * out_f)
+            .map(|i| (i % 11) as f32 * 0.05 - 0.2)
+            .collect();
+        let bindings = [
+            (xi, infr_testkit::f32_bytes(&x)),
+            (wi, wbytes.clone()),
+            (ri, infr_testkit::f32_bytes(&res)),
+        ];
+        let fused = infr_testkit::run_graph(&be_fused, &g, &bindings, oi, m * out_f);
+        let plain = infr_testkit::run_graph(&be_plain, &g, &bindings, oi, m * out_f);
+        assert!(
+            bit_equal(&fused, &plain),
+            "resident Q8_0 m={m}: fused Linear+Add differs from unfused Linear + Add"
+        );
+        let built = be_fused.built_kernel_names();
+        assert!(
+            built.iter().any(|k| k.ends_with("_res")),
+            "resident Q8_0 m={m}: no residual build was dispatched: {built:?}"
+        );
+    }
+}
+
+/// Run a `Linear + Add` graph over a dense-streamed Q8_0 weight and return the output plus the
+/// kernels the backend built.
+fn run_streamed_linear_add(
+    fuse_add: bool,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    x: &[f32],
+    res: &[f32],
+    wbytes: &[u8],
+) -> Option<(Vec<f32>, Vec<&'static str>)> {
+    use crate::pager::{DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource};
+    let cfg = linear_test_cfg(fuse_add);
+    let be_ = VulkanBackend::new_with(Arc::new(cfg)).ok()?;
+    let (g, xi, wi, ri, oi) = linear_add_graph(m, in_f, out_f);
+    let stride = crate::linear::dense_stream_slot_stride(DType::Q8_0, wbytes.len());
+    be_.init_dense_pager(DensePagerLayout {
+        pools: vec![DensePoolSpec {
+            dtype: DType::Q8_0,
+            slot_bytes: stride,
+            n_slots: 1,
+            n_blocks: 1,
+            host: None,
+        }],
+        ring_bytes: 2 * stride,
+    })
+    .unwrap();
+    let placeholder = be_.alloc(4, BufferUsage::Weights).unwrap();
+    let src: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(wbytes.to_vec());
+    be_.register_dense_stream(
+        0,
+        crate::pager::buffer_identity(placeholder.as_ref()),
+        DenseSource {
+            bytes: DenseBytes::Mmap(vec![src]),
+            block_id: 0,
+        },
+    )
+    .unwrap();
+    let xb = be_.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+    be_.upload(xb.as_ref(), &infr_testkit::f32_bytes(x))
+        .unwrap();
+    let rb = be_.alloc(res.len() * 4, BufferUsage::Activations).unwrap();
+    be_.upload(rb.as_ref(), &infr_testkit::f32_bytes(res))
+        .unwrap();
+    let ob = be_.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(xi, xb.as_ref());
+    bindings.bind(wi, placeholder.as_ref());
+    bindings.bind(ri, rb.as_ref());
+    bindings.bind(oi, ob.as_ref());
+    let plan = be_.compile(&g).expect("compile streamed Linear+Add graph");
+    be_.execute(plan.as_ref(), &bindings)
+        .expect("execute streamed Linear+Add graph");
+    let mut out = vec![0f32; m * out_f];
+    be_.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+        .unwrap();
+    let built = be_.built_kernel_names();
+    Some((out, built))
+}
+
+/// Fused `Linear + Add` over a dense-streamed Q8_0 weight (decode, the multi-row GEMV bands and
+/// the prefill mmq GEMM) matches the unfused pair bit for bit and dispatches a `-DUSE_RES` kernel.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn fused_linear_add_matches_unfused_over_a_streamed_weight() {
+    let (in_f, out_f) = (256usize, 64usize);
+    let wbytes = q8_weight_bytes(out_f, in_f);
+    for m in [1usize, 2, 4, 8, 9, 16, 17] {
+        let x: Vec<f32> = (0..m * in_f)
+            .map(|i| (i % 29) as f32 * 0.03 - 0.4)
+            .collect();
+        let res: Vec<f32> = (0..m * out_f)
+            .map(|i| (i % 13) as f32 * 0.04 - 0.1)
+            .collect();
+        let (Some((fused, built)), Some((plain, _))) = (
+            run_streamed_linear_add(true, m, in_f, out_f, &x, &res, &wbytes),
+            run_streamed_linear_add(false, m, in_f, out_f, &x, &res, &wbytes),
+        ) else {
+            eprintln!("skip: no Vulkan-capable GPU");
+            return;
+        };
+        assert!(
+            bit_equal(&fused, &plain),
+            "streamed Q8_0 m={m}: fused Linear+Add differs from unfused Linear + Add"
+        );
+        assert!(
+            built.iter().any(|k| k.ends_with("_res")),
+            "streamed Q8_0 m={m}: no residual build was dispatched: {built:?}"
+        );
     }
 }

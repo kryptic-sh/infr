@@ -553,8 +553,14 @@ pub(super) const GEMV: &[Entry] = &[
         &["-DFMT_Q6K", "-DUSE_RES"],
     ),
     // Multi-row GEMV (m = 2..8: spec verify / short suffix prefill) — mainstream dense
-    // projection formats only; the rest fall back to the tiled GEMM.
+    // projection formats only; the rest fall back to the tiled GEMM. Every build has its
+    // `-DUSE_RES` residual-epilogue twin (`native_mrow_*_res`), for a multi-row fused Linear+Add.
     ("native_gemv_mrow", "native_mrow_q8_0", &["-DFMT_Q8_0"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q8_0_res",
+        &["-DFMT_Q8_0", "-DUSE_RES"],
+    ),
     ("native_gemv_bf16", "native_mrow_bf16", &["-DMROW"]),
     (
         "native_gemv_bf16",
@@ -587,33 +593,118 @@ pub(super) const GEMV: &[Entry] = &[
         &["-DMROW", "-DFMT_F16", "-DMRV=GEMV_MROW_M16_ROWS"],
     ),
     ("native_gemv_mrow", "native_mrow_q4_0", &["-DFMT_Q4_0"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4_0_res",
+        &["-DFMT_Q4_0", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q4_1", &["-DFMT_Q4_1"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4_1_res",
+        &["-DFMT_Q4_1", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q5_0", &["-DFMT_Q5_0"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5_0_res",
+        &["-DFMT_Q5_0", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q5_1", &["-DFMT_Q5_1"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5_1_res",
+        &["-DFMT_Q5_1", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q2k", &["-DFMT_Q2K"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q2k_res",
+        &["-DFMT_Q2K", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q3k", &["-DFMT_Q3K"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q3k_res",
+        &["-DFMT_Q3K", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q4k", &["-DFMT_Q4K"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4k_res",
+        &["-DFMT_Q4K", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q5k", &["-DFMT_Q5K"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5k_res",
+        &["-DFMT_Q5K", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q6k", &["-DFMT_Q6K"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q6k_res",
+        &["-DFMT_Q6K", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_iq4nl", &["-DFMT_IQ4NL"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq4nl_res",
+        &["-DFMT_IQ4NL", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_iq4xs", &["-DFMT_IQ4XS"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq4xs_res",
+        &["-DFMT_IQ4XS", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q2_0", &["-DFMT_Q2_0"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q2_0_res",
+        &["-DFMT_Q2_0", "-DUSE_RES"],
+    ),
     (
         "native_gemv_mrow",
         "native_mrow_pq2_0",
         &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
     ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_pq2_0_res",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_q1_0", &["-DFMT_Q1_0"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q1_0_res",
+        &["-DFMT_Q1_0", "-DUSE_RES"],
+    ),
     (
         "native_gemv_mrow",
         "native_mrow_pq1_0",
         &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
     ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_pq1_0_res",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DUSE_RES"],
+    ),
     ("native_gemv_mrow", "native_mrow_tq1_0", &["-DFMT_TQ1_0"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_tq1_0_res",
+        &["-DFMT_TQ1_0", "-DUSE_RES"],
+    ),
     (
         "native_gemv_mrow",
         "native_mrow_ptq1_0",
         &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_ptq1_0_res",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DUSE_RES"],
     ),
     (
         "native_gemv",

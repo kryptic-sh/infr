@@ -93,10 +93,6 @@ fn builds() -> BTreeMap<&'static str, Build> {
             [(false, true), (false, false), (true, true), (true, false)]
         {
             for (rows, res) in (1..=16).flat_map(|r| [(r, false), (r, true)]) {
-                // A residual is fused at one row only.
-                if res && rows != 1 {
-                    continue;
-                }
                 let o4 = MmvO4 {
                     max_in_f: 0,
                     all_widths,

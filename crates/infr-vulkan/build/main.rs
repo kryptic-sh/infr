@@ -120,6 +120,35 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                     (src_stem.to_string(), format!("{dst_stem}_sg16"), sg_defines),
                 ));
             }
+            // Residual-epilogue twin of every `native_mmv_mrow` build that has none yet: the
+            // multi-row int8 GEMV adds a row's residual in-kernel (`-DUSE_RES`, see
+            // native_mmv_mrow.comp), so a fused Linear+Add at any row count from 1 to 16 needs
+            // the `_res` twin of the layout it picks. The explicit `_m4_res` entries in the table
+            // cover the narrow tier; this gives the default, `-DOUTS4` and `_m16` tiers the same
+            // twin (packed-metadata twins included, named `<layout>_res_packed_meta`).
+            if src_stem == "native_mmv_mrow" {
+                let twins: Vec<_> = out
+                    .iter()
+                    .filter_map(|(family, (src, dst, defines))| {
+                        if defines
+                            .iter()
+                            .any(|d| d == "-DUSE_RES" || d == "-DFUSE_QUANT")
+                            || defines.iter().any(|d| d.contains("MMV_MROW_M4_ROWS"))
+                        {
+                            return None;
+                        }
+                        let mut res_defines = defines.clone();
+                        res_defines.push("-DUSE_RES".to_string());
+                        let res_dst = if let Some(base_name) = dst.strip_suffix("_packed_meta") {
+                            format!("{base_name}_res_packed_meta")
+                        } else {
+                            format!("{dst}_res")
+                        };
+                        Some((*family, (src.clone(), res_dst, res_defines)))
+                    })
+                    .collect();
+                out.extend(twins);
+            }
             out
         })
         .collect()

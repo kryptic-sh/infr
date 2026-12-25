@@ -12,13 +12,14 @@ use super::*;
 /// resident path, keeping the GEMV on the streamed one). The dp4a arm quantizes `x` into the
 /// pooled `mmq_*` scratch unless `memo_prev` says that scratch already holds it (the
 /// `mmv_memo` protocol of `lower_op`), and records that it does.
-pub(super) fn nc_prefill_gemm(
+pub(in crate::adapter) fn nc_prefill_gemm(
     call: LinearCall<'_, '_, u64>,
     kind: NcGemm,
+    residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     let LinearCall {
         be_,
         graph,
@@ -35,13 +36,55 @@ pub(super) fn nc_prefill_gemm(
         rec,
         memo_prev,
     } = call;
+    // The dp4a mmq arm's route is decided up front: the dense single-code tile is the one with
+    // the `-DUSE_RES` residual epilogue, and a fused caller must fall back unfused before any
+    // output copy is recorded when the selected tile has no residual build.
+    let nblk = in_f / 32;
+    let mpad = m.div_ceil(64) * 64;
+    let kq = dp4a_kq_ok(be_.tuning(), dt, m, in_f, out_f, w_off);
+    let kq_lo = kq
+        && crate::kernels::native_gemm_dp4a_kq_lo_spv(dt).is_some()
+        && crate::kernels::dp4a_kq_lo_shared_bytes(dt)
+            <= be_.caps().max_shared_memory_bytes as usize;
+    let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
+    let lo = be_.tuning().gemm_mmq_lo(dt)
+        && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
+    let kq = if lo && !kq_lo && mmq_lo { false } else { kq };
+    let wide = !kq
+        && mmq_wide_ok(
+            be_.tuning(),
+            be_.caps().max_shared_memory_bytes as usize,
+            dt,
+            lo,
+            m,
+            in_f,
+            out_f,
+            w_off,
+        );
+    let fused = lo
+        && if kq {
+            kq_lo
+        } else if wide {
+            true
+        } else {
+            mmq_lo
+        };
+    if residual.is_some() {
+        let supported = match kind {
+            NcGemm::Mmq => !(kq || lo || wide),
+            NcGemm::Fma => true,
+            NcGemm::FmaWide { splits, .. } => splits == 1,
+            NcGemm::KqFma { .. } => false,
+        };
+        if !supported {
+            return Ok(false);
+        }
+    }
     with_padded_dst(be_, graph, rec, dst, y, m, out_f, transient, |out| {
         match kind {
             NcGemm::Mmq => {
                 // Same pooled scratch tags/sizes as the coopmat tier's Q4_K-mmq arm — one shape's
                 // scratch serves both, and only one of them runs per Linear.
-                let nblk = in_f / 32;
-                let mpad = m.div_ceil(64) * 64;
                 let qa = pooled(pool, be_, "mmq_qa", mpad * in_f)?;
                 let dact = pooled(pool, be_, "mmq_dact", mpad * nblk * 2)?;
                 let sact = pooled(pool, be_, "mmq_sact", mpad * nblk * 2)?;
@@ -52,35 +95,6 @@ pub(super) fn nc_prefill_gemm(
                 // add its output scaled down to the second code's step.
                 // A format whose GEMM reads the block sum needs a fused build (the plain GEMM
                 // cannot take the second code's sum on its scale): every such format has one.
-                let kq = dp4a_kq_ok(be_.tuning(), dt, m, in_f, out_f, w_off);
-                let kq_lo = kq
-                    && crate::kernels::native_gemm_dp4a_kq_lo_spv(dt).is_some()
-                    && crate::kernels::dp4a_kq_lo_shared_bytes(dt)
-                        <= be_.caps().max_shared_memory_bytes as usize;
-                let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
-                let lo = be_.tuning().gemm_mmq_lo(dt)
-                    && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
-                // The dp4a GEMM's two-code build where it fits, else the wide or 64x64 mmq tile.
-                let kq = if lo && !kq_lo && mmq_lo { false } else { kq };
-                let wide = !kq
-                    && mmq_wide_ok(
-                        be_.tuning(),
-                        be_.caps().max_shared_memory_bytes as usize,
-                        dt,
-                        lo,
-                        m,
-                        in_f,
-                        out_f,
-                        w_off,
-                    );
-                let fused = lo
-                    && if kq {
-                        kq_lo
-                    } else if wide {
-                        true
-                    } else {
-                        mmq_lo
-                    };
                 let lo_bufs = if lo {
                     Some((
                         pooled(pool, be_, "mmq_qlo", mpad * in_f)?,
@@ -201,7 +215,7 @@ pub(super) fn nc_prefill_gemm(
                         );
                     } else {
                         rec.matmul_mmq_quant_at(
-                            dt, quant, q, d, s, w_addr, w_off, o, m, in_f, out_f,
+                            dt, quant, q, d, s, w_addr, w_off, o, residual, m, in_f, out_f,
                         );
                     }
                 };
@@ -218,10 +232,11 @@ pub(super) fn nc_prefill_gemm(
                     );
                 }
             }
-            NcGemm::Fma => rec.matmul_fma_at(dt, xb, w_addr, w_off, out, m, in_f, out_f),
+            NcGemm::Fma => {
+                rec.matmul_fma_at(dt, xb, w_addr, w_off, out, residual, m, in_f, out_f);
+            }
             NcGemm::FmaWide { bn, splits } => {
                 if splits > 1 {
-                    let mpad = m.div_ceil(64) * 64;
                     let pk = pooled(pool, be_, "kq_splitk_part", splits * mpad * out_f * 4)?;
                     rec.matmul_fma_wide_splitk_at(
                         dt,
@@ -237,12 +252,13 @@ pub(super) fn nc_prefill_gemm(
                         splits,
                     );
                 } else {
-                    rec.matmul_fma_wide_at(dt, bn, xb, w_addr, w_off, out, m, in_f, out_f);
+                    rec.matmul_fma_wide_at(
+                        dt, bn, xb, w_addr, w_off, out, residual, m, in_f, out_f,
+                    );
                 }
             }
             NcGemm::KqFma { bn, splits } => {
                 if splits > 1 {
-                    let mpad = m.div_ceil(64) * 64;
                     let pk = pooled(pool, be_, "kq_splitk_part", splits * mpad * out_f * 4)?;
                     rec.matmul_kq_fma_splitk_at(
                         dt,
@@ -263,7 +279,8 @@ pub(super) fn nc_prefill_gemm(
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(true)
 }
 
 /// Does the non-coopmat tier's dp4a GEMM for `(dt, m, in_f, out_f, w_off)` take the K-quant

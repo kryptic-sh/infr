@@ -387,7 +387,7 @@ fn kq_fma_mrow_bw() {
             // and the exact-but-slow fallback the kq tier must beat, not just the int8 one.
             let (deq, deq_segs) = if m <= NATIVE_MROW_ROWS {
                 let (gbps, segs) = time(&|rec, w| {
-                    rec.linear_native_mrow(dt, w, 0, x.as_ref(), y.as_ref(), m, in_f, out_f);
+                    rec.linear_native_mrow(dt, w, 0, x.as_ref(), None, y.as_ref(), m, in_f, out_f);
                 });
                 (format!("{gbps:5.1}"), segs.to_string())
             } else {

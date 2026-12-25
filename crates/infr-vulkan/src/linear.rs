@@ -506,30 +506,30 @@ mod tests {
             );
             assert_eq!(
                 kernels::native_mmv_mrow_m16_kernel_name(d),
-                kernels::native_mmv_mrow_m16_spv(d).map(|(n, _)| n),
+                kernels::native_mmv_mrow_m16_spv(d, false).map(|(n, _)| n),
                 "native_mmv_mrow_m16 gate vs spv disagree for {d:?}"
             );
             assert_eq!(
                 kernels::native_mrow_kernel_name(d),
-                kernels::native_mrow_spv(d).map(|(n, _)| n),
+                kernels::native_mrow_spv(d, false).map(|(n, _)| n),
                 "native_mrow gate vs spv disagree for {d:?}"
             );
             assert_eq!(
                 kernels::native_gemm_fma_kernel_name(d),
-                kernels::native_gemm_fma_spv(d).map(|(n, _)| n),
+                kernels::native_gemm_fma_spv(d, false).map(|(n, _)| n),
                 "native_gemm_fma gate vs spv disagree for {d:?}"
             );
             for bn in kernels::FMA_WIDE_BN {
                 assert_eq!(
                     kernels::native_gemm_fma_kernel_name(d).is_some(),
-                    kernels::native_gemm_fma_wide_spv(d, bn).is_some(),
+                    kernels::native_gemm_fma_wide_spv(d, bn, false).is_some(),
                     "native_gemm_fma_wide gate vs spv availability disagree for {d:?} bn={bn}"
                 );
             }
             // The non-coopmat mmq tier gates on `moe_mmq_ok` and loads this table.
             assert_eq!(
                 infr_core::tensor::moe_mmq_ok(d),
-                kernels::native_gemm_mmq_dense_spv(d).is_some(),
+                kernels::native_gemm_mmq_dense_spv(d, false).is_some(),
                 "nc_mmq gate vs native_gemm_mmq_dense_spv availability disagree for {d:?}"
             );
             // The non-coopmat tier gates the fp32 K-quant GEMM on the dtype alone, then loads a

@@ -219,7 +219,14 @@ pub(in crate::adapter) fn quant_linear(
     } else if let Some(kind) = nc {
         // Non-coopmat prefill GEMM tier (see the NON-COOPMAT doc above), reading the weight by
         // address.
-        nc_prefill_gemm(call.with_weight(w.addr), kind, pool, transient, mmv_memo)?;
+        nc_prefill_gemm(
+            call.with_weight(w.addr),
+            kind,
+            None,
+            pool,
+            transient,
+            mmv_memo,
+        )?;
     } else if native_dense_supported(dt) {
         per_row_gemv(call, pool, mmv_memo)?;
     } else {
@@ -482,7 +489,7 @@ fn mrow_route(
             );
             return Ok(true);
         }
-        rec.linear_native_mrow_at(dt, w.addr, w_off, xb, y, m, in_f, out_f);
+        rec.linear_native_mrow_at(dt, w.addr, w_off, xb, None, y, m, in_f, out_f);
         return Ok(true);
     }
     // Past the bands, on a shape the tiled tier cannot take: the same int8 kernel and activation

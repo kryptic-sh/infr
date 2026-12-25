@@ -1033,7 +1033,7 @@ fn collect_linear(
         return;
     }
 
-    if !streamed && fused_add.contains_key(&op_idx) {
+    if m == 1 && fused_add.contains_key(&op_idx) {
         if w_off == 0
             && native_dense_supported(dt)
             && decode_linear_uses_q8_memo_for(

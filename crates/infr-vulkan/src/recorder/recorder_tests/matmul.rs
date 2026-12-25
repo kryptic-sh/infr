@@ -295,7 +295,7 @@ fn nc_gemm_split_grid_matches_unsplit() {
             }),
             Box::new(move |r: &Recorder, b: &[&dyn Buffer], m: usize| {
                 let w = b[1].device_addr().unwrap();
-                r.matmul_fma_at(dt, b[0], w, 0, b[2], m, K, N)
+                r.matmul_fma_at(dt, b[0], w, 0, b[2], None, m, K, N)
             }),
         ));
     }
@@ -1036,6 +1036,7 @@ fn matmul_fma_wide_matches_fma_and_cpu() {
                     w_addr,
                     w_base,
                     out_ref.as_ref(),
+                    None,
                     m,
                     k,
                     n,
@@ -1062,6 +1063,7 @@ fn matmul_fma_wide_matches_fma_and_cpu() {
                         w_addr,
                         w_base,
                         out_wide.as_ref(),
+                        None,
                         m,
                         k,
                         n,

@@ -146,38 +146,6 @@ fn stage_for_replay(be_: &VulkanBackend, wids: &[usize]) -> Result<()> {
     ps.drain()
 }
 
-/// Take the Linear+Add fusion back from every pair whose Linear weight `streamed` names (by
-/// `buffer_identity`): the fused kernels bake a zero weight offset, so the pair runs as the
-/// streamed Linear plus the standalone Add (the same arithmetic: the fused kernel only moves the
-/// same add in-kernel). The static path and the decode recording both apply it.
-pub(super) fn unfuse_streamed_adds(
-    plan: &mut infr_core::fusion::FusionPlan,
-    graph: &Graph,
-    bindings: &Bindings,
-    streamed: impl Fn(usize) -> bool,
-) -> Result<()> {
-    let mut unfuse: Vec<usize> = Vec::new();
-    for &idx in plan.linear_add.keys() {
-        if let Op::Linear { weight, .. } = &graph.ops[idx] {
-            if matches!(graph.tensors[weight.0 as usize].kind, TensorKind::Internal) {
-                continue;
-            }
-            // No aliases: only a dense block streams, and an alias replaces a MoE expert bank.
-            let w = bindings
-                .get(*weight)
-                .ok_or_else(|| be(format!("vulkan adapter: unbound tensor {}", weight.0)))?;
-            if streamed(crate::pager::buffer_identity(w)) {
-                unfuse.push(idx);
-            }
-        }
-    }
-    for idx in unfuse {
-        plan.linear_add.remove(&idx);
-        plan.skip.remove(&(idx + 1));
-    }
-    Ok(())
-}
-
 /// Every non-`Internal` tensor `bindings` supplies, with its buffer's identity: what a recording
 /// resolves from `bindings` and freezes into its descriptors. Taken once, at record time.
 fn recorded_bindings(
@@ -335,8 +303,7 @@ fn record_decode_replay(
     // Every streamed Linear weight the graph reads, taken under the session's lock once: the walk
     // below checks each Linear against it without locking again.
     let streamed = recorded_streamed_weights(be_, graph, bindings, slots.as_ref());
-    let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
-    unfuse_streamed_adds(&mut plan, graph, bindings, |wid| streamed.contains(&wid))?;
+    let plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
     let fused_moe_add = fused_moe_add_map(&plan);
     let fused_kv_write = plan.kv_write;
     let fused_add = plan.linear_add;

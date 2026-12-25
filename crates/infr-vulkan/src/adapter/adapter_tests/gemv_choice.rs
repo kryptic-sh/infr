@@ -704,11 +704,11 @@ fn o4_of(integrated: bool) -> crate::recorder::MmvO4 {
 /// The decode tier offers the int8 mrow kernel only when the EXACT build the recorder will
 /// request exists: for every int8 decode dtype, layout knob and residual flag, on a discrete
 /// and an integrated device, a `true` from `mmv_mw_choice` must name a variant
-/// `mmv_mrow_variant` can load. The residual builds exist only at `mmv_m4`, so with that knob
-/// off a fused decode must be declined, not offered.
+/// `mmv_mrow_variant` can load. The residual twins now cover every layout (not only `mmv_m4`),
+/// so a fused decode under `mmv_m4=false` is offered and must resolve too.
 #[test]
 fn mmv_choice_offers_only_built_variants() {
-    let mut declined_res = 0;
+    let mut checked_res = 0;
     for integrated in [false, true] {
         let caps = infr_core::backend::Capabilities {
             i8_dot: true,
@@ -751,8 +751,14 @@ fn mmv_choice_offers_only_built_variants() {
                                      res={res} in_f={in_f}: offered a variant the recorder \
                                      has no build for"
                                 );
-                            } else if res && !m4 {
-                                declined_res += 1;
+                            }
+                            if res && !m4 {
+                                assert!(
+                                    built,
+                                    "{dt:?} integrated={integrated} m4={m4} o4={o4} \
+                                     res={res} in_f={in_f}: no residual variant outside mmv_m4"
+                                );
+                                checked_res += 1;
                             }
                         }
                     }
@@ -761,8 +767,8 @@ fn mmv_choice_offers_only_built_variants() {
         }
     }
     assert!(
-        declined_res > 0,
-        "no fused decode was declined under mmv_m4=false — the check above never ran"
+        checked_res > 0,
+        "no fused decode was checked under mmv_m4=false — the check above never ran"
     );
 }
 
@@ -839,15 +845,14 @@ fn integrated_mmv_selection_finds_every_build() {
 
 /// `mmv_mrow.q4k_packed_meta` swaps in the packed-metadata twin for every Q4_K and Q5_K
 /// `native_mmv_mrow` build: both output layouts, both row caps, fused residual, `_m16`, and
-/// `FUSE_QUANT`. Everywhere else — the parameter off, another dtype, or a residual build that
-/// does not exist — the selection is the one the parameter-off lookup makes.
+/// `FUSE_QUANT`. Everywhere else — the parameter off or another dtype — the selection is the
+/// one the parameter-off lookup makes.
 #[test]
 fn mmv_q4k_meta_selects_the_packed_twin() {
     use crate::recorder::{MmvO4, mmv_mrow_fuseq_variant, mmv_mrow_variant};
     let mut packed = std::collections::BTreeSet::new();
     let mut packed_m16 = std::collections::BTreeSet::new();
     let mut packed_fuseq = std::collections::BTreeSet::new();
-    let mut fell_back = 0;
     for integrated in [false, true] {
         for &dt in &POLICY_DTYPES {
             for m4 in [false, true] {
@@ -892,9 +897,6 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
                                     on, scalar,
                                     "{at}: the parameter changed a build with no twin"
                                 );
-                                if is_k45 {
-                                    fell_back += 1;
-                                }
                             }
                             if let Some((n, _)) = scalar {
                                 assert!(
@@ -933,8 +935,8 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
     }
     assert_eq!(
         packed.len(),
-        12,
-        "expected all 12 (dtype, outs, m4, res) Q4_K/Q5_K packed twins, got {packed:?}"
+        16,
+        "expected all 16 (dtype, outs, m4, res) Q4_K/Q5_K packed twins, got {packed:?}"
     );
     assert_eq!(
         packed_m16.into_iter().collect::<Vec<_>>(),
@@ -945,10 +947,6 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
         packed_fuseq.into_iter().collect::<Vec<_>>(),
         [(2, false), (2, true), (4, false), (4, true)],
         "expected all 4 Q4_K FUSE_QUANT packed twins"
-    );
-    assert!(
-        fell_back > 0,
-        "no Q4_K/Q5_K lookup without a build was checked"
     );
 }
 

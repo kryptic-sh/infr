@@ -10,7 +10,7 @@ use super::*;
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V table the recorder loads, so the gate cannot name a missing build.
-    native_mrow_spv(dtype).map(|(name, _)| name)
+    native_mrow_spv(dtype, false).map(|(name, _)| name)
 }
 
 /// Which `native_gemv_bf16.comp` build variant to dispatch for `DType::Bf16`.
@@ -279,12 +279,17 @@ pub fn native_streamed_build_spv(
 }
 
 /// SPIR-V (kernel-cache name + words) for [`native_mrow_kernel_name`]'s pick — the multi-row GEMV's
-/// weight read from a `bufferDeviceAddress` arena; the sole weight build. Production dispatches it
-/// via [`crate::recorder::Recorder::linear_native_mrow`]; parity tests call the streamed entry
+/// weight read from a `bufferDeviceAddress` arena; the sole weight build. `res` selects its
+/// `-DUSE_RES` fused-residual twin (`<name>_res`), which adds one residual row per output row.
+/// Production dispatches it via [`crate::recorder::Recorder::linear_native_mrow`] (plain or via
+/// [`crate::recorder::Recorder::linear_add_native_mrow_at`]); parity tests call the streamed entry
 /// directly with an explicit arena address (`tests/weight_addr_parity.rs`). `None` for a dtype
 /// without an mrow build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
+pub fn native_mrow_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
         ($name:literal) => {{
@@ -297,26 +302,44 @@ pub fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, &'stati
             Some(($name, s))
         }};
     }
-    match dtype {
-        Q8_0 => v!("native_mrow_q8_0"),
-        Bf16 => v!("native_mrow_bf16"),
-        Q4_0 => v!("native_mrow_q4_0"),
-        Q4_1 => v!("native_mrow_q4_1"),
-        Q5_0 => v!("native_mrow_q5_0"),
-        Q5_1 => v!("native_mrow_q5_1"),
-        Q2K => v!("native_mrow_q2k"),
-        Q3K => v!("native_mrow_q3k"),
-        Q4K => v!("native_mrow_q4k"),
-        Q5K => v!("native_mrow_q5k"),
-        Q6K => v!("native_mrow_q6k"),
-        Iq4Nl => v!("native_mrow_iq4nl"),
-        Iq4Xs => v!("native_mrow_iq4xs"),
-        Q2_0 => v!("native_mrow_q2_0"),
-        Pq2_0 => v!("native_mrow_pq2_0"),
-        Q1_0 => v!("native_mrow_q1_0"),
-        Pq1_0 => v!("native_mrow_pq1_0"),
-        Tq1_0 => v!("native_mrow_tq1_0"),
-        Ptq1_0 => v!("native_mrow_ptq1_0"),
+    match (dtype, res) {
+        (Q8_0, false) => v!("native_mrow_q8_0"),
+        (Q8_0, true) => v!("native_mrow_q8_0_res"),
+        (Bf16, false) => v!("native_mrow_bf16"),
+        (Q4_0, false) => v!("native_mrow_q4_0"),
+        (Q4_0, true) => v!("native_mrow_q4_0_res"),
+        (Q4_1, false) => v!("native_mrow_q4_1"),
+        (Q4_1, true) => v!("native_mrow_q4_1_res"),
+        (Q5_0, false) => v!("native_mrow_q5_0"),
+        (Q5_0, true) => v!("native_mrow_q5_0_res"),
+        (Q5_1, false) => v!("native_mrow_q5_1"),
+        (Q5_1, true) => v!("native_mrow_q5_1_res"),
+        (Q2K, false) => v!("native_mrow_q2k"),
+        (Q2K, true) => v!("native_mrow_q2k_res"),
+        (Q3K, false) => v!("native_mrow_q3k"),
+        (Q3K, true) => v!("native_mrow_q3k_res"),
+        (Q4K, false) => v!("native_mrow_q4k"),
+        (Q4K, true) => v!("native_mrow_q4k_res"),
+        (Q5K, false) => v!("native_mrow_q5k"),
+        (Q5K, true) => v!("native_mrow_q5k_res"),
+        (Q6K, false) => v!("native_mrow_q6k"),
+        (Q6K, true) => v!("native_mrow_q6k_res"),
+        (Iq4Nl, false) => v!("native_mrow_iq4nl"),
+        (Iq4Nl, true) => v!("native_mrow_iq4nl_res"),
+        (Iq4Xs, false) => v!("native_mrow_iq4xs"),
+        (Iq4Xs, true) => v!("native_mrow_iq4xs_res"),
+        (Q2_0, false) => v!("native_mrow_q2_0"),
+        (Q2_0, true) => v!("native_mrow_q2_0_res"),
+        (Pq2_0, false) => v!("native_mrow_pq2_0"),
+        (Pq2_0, true) => v!("native_mrow_pq2_0_res"),
+        (Q1_0, false) => v!("native_mrow_q1_0"),
+        (Q1_0, true) => v!("native_mrow_q1_0_res"),
+        (Pq1_0, false) => v!("native_mrow_pq1_0"),
+        (Pq1_0, true) => v!("native_mrow_pq1_0_res"),
+        (Tq1_0, false) => v!("native_mrow_tq1_0"),
+        (Tq1_0, true) => v!("native_mrow_tq1_0_res"),
+        (Ptq1_0, false) => v!("native_mrow_ptq1_0"),
+        (Ptq1_0, true) => v!("native_mrow_ptq1_0_res"),
         _ => None,
     }
 }

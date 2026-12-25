@@ -241,7 +241,17 @@ fn bf16_gemv_qwen3_bw() {
         let g_lin = bench_n(&|rec, w| rec.linear_bf16(w, x.as_ref(), y.as_ref(), 1, in_f, out_f));
         let g_mrow4 = if out_f <= 8192 {
             bench_n(&|rec, w| {
-                rec.linear_native_mrow(DType::Bf16, w, 0, x.as_ref(), y.as_ref(), 4, in_f, out_f)
+                rec.linear_native_mrow(
+                    DType::Bf16,
+                    w,
+                    0,
+                    x.as_ref(),
+                    None,
+                    y.as_ref(),
+                    4,
+                    in_f,
+                    out_f,
+                )
             })
         } else {
             0.0
@@ -396,6 +406,7 @@ fn bf16_gemv_decode_and_mrow_parity() {
             w.as_ref(),
             w_base,
             x.as_ref(),
+            None,
             y.as_ref(),
             rows,
             in_f,
@@ -546,6 +557,7 @@ fn check_bf16_gemv_variant(be: &VulkanBackend, label: &str, abs_tol: f32, rel_to
             w.as_ref(),
             w_base,
             x.as_ref(),
+            None,
             y.as_ref(),
             rows,
             in_f,

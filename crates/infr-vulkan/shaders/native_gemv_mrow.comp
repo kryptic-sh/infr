@@ -32,7 +32,12 @@ layout(push_constant) uniform PC {
 // loads per (row, sub-block) instead of 32 scalar ones — at m=8 the inner loop is issue-bound
 // (m*32 scalar FMAs + loads per decoded block), and the vec4 form keeps the cost near-flat in m.
 layout(binding = 1) readonly buffer XB { vec4 x4[]; };
+#ifdef USE_RES
+layout(binding = 2) readonly buffer RB2 { float r_buf[]; };
+layout(binding = 3) buffer YB { float y_buf[]; };
+#else
 layout(binding = 2) buffer YB { float y_buf[]; };
+#endif
 
 #include "shared_limits.glsl"
 const uint MR = GEMV_MROW_ROWS;
@@ -87,6 +92,10 @@ void main() {
     if (t < pc.rows) {
         float tot = 0.0;
         for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[t * MAX_SG + s]; }
+#ifdef USE_RES
+        y_buf[t * pc.out_f + o] = r_buf[t * pc.out_f + o] + tot;
+#else
         y_buf[t * pc.out_f + o] = tot;
+#endif
     }
 }

@@ -1693,6 +1693,7 @@ mod tests {
                         rec.exl3_mmv_mrow_warps(
                             trellis.as_ref(),
                             x_all.as_ref(),
+                            None,
                             partials.as_ref(),
                             y.as_ref(),
                             rows,

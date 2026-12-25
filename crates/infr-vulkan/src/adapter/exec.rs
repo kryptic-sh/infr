@@ -711,19 +711,14 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     };
 
     let plan_for = |g: &Graph| -> Result<(infr_core::fusion::FusionPlan, bool)> {
-        let mut plan = infr_core::fusion::plan_fusions(g, &fusion_cfg(be_));
-        // Dense layer streaming: no streamed Linear keeps its residual Add fused.
-        let dense_paged = if let Some(sess) = be_
+        let plan = infr_core::fusion::plan_fusions(g, &fusion_cfg(be_));
+        // Dense layer streaming: a streamed weight's fused Linear+Add reads its arena slot
+        // address like the rest of the Linear routes, so the pair stays fused.
+        let dense_paged = be_
             .dense_pager()
             .lock()
             .expect("dense pager poisoned")
-            .as_ref()
-        {
-            unfuse_streamed_adds(&mut plan, g, bindings, |wid| sess.is_streamed(wid))?;
-            true
-        } else {
-            false
-        };
+            .is_some();
         Ok((plan, dense_paged))
     };
 

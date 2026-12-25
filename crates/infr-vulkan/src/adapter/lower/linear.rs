@@ -96,6 +96,67 @@ pub(in crate::adapter) fn linear(
         };
         return exl3_linear::exl3_linear(call.with_weight(w), pool, transient, mmv_memo, rotated);
     }
+    // Fused Linear+Add residual: one fused dispatch adds the residual in the epilogue when the
+    // selected route has a residual build; otherwise the pair runs cleanly unfused (the Linear
+    // into its scratch dst, then the absorbed Add with the graph's operand order).
+    if let Some(&(residual, final_dst)) = fused_add.get(&op_idx) {
+        let (rr, yf) = (r(residual)?, r(final_dst)?);
+        if w_off == 0 {
+            // Dense streaming reads the weight from its slot's 64-bit address, like a resident
+            // weight's BDA, so both take the same fused `_at` recorders; only a weight without a
+            // device address at all is refused.
+            let w_addr = wsub.or_else(|| w.device_addr()).ok_or_else(|| {
+                be("vulkan adapter: a fused Linear+Add weight without a device address")
+            })?;
+            let fused = FusedAddGemv {
+                be_,
+                graph,
+                rec,
+                dt,
+                w_addr,
+                x: *x,
+                xb,
+                rr,
+                yf,
+                final_dst,
+                m,
+                in_f,
+                out_f,
+                memo_prev,
+            };
+            if fused_add_gemv(fused, pool, transient, mmv_memo)? {
+                return Ok(());
+            }
+        }
+        linear_weighted(call, w, wsub, pool, transient, mmv_memo)?;
+        let n = m * out_f;
+        let linear_is_a = matches!(
+            graph.ops.get(op_idx + 1),
+            Some(Op::Add { a, .. }) if *a == *dst
+        );
+        if linear_is_a {
+            rec.add(y, rr, yf, n);
+        } else {
+            rec.add(rr, y, yf, n);
+        }
+        *mmv_memo = None;
+        return Ok(());
+    }
+    linear_weighted(call, w, wsub, pool, transient, mmv_memo)
+}
+
+/// The non-residual Linear routing: a streamed weight runs the arena-addressed route its
+/// resident twin would for the same shape, device and switches, and a resident weight reads its
+/// own BDA address (explicit refusal only when no device address exists).
+fn linear_weighted(
+    call: LinearCall<'_, '_, ()>,
+    w: &dyn Buffer,
+    wsub: Option<u64>,
+    pool: &mut ScratchPool,
+    transient: &mut Vec<Box<dyn Buffer>>,
+    mmv_memo: &mut Option<MmvMemo>,
+) -> Result<()> {
+    let LinearCall { dt, .. } = call;
     // Dense layer streaming: the weight lives in a `bufferDeviceAddress` arena pool (see
     // the `LowerCtx::wsub` doc). The op reads the arena by 64-bit address (`arena_addr`),
     // with the op's own `w_off` (a fused-qkv slice offset, usually 0) riding on top as a
@@ -131,45 +192,12 @@ pub(in crate::adapter) fn linear(
             mmv_memo,
         );
     }
-    // Fused Linear+Add (decode residual): one GEMV with the residual added in-kernel —
-    // see linear_add_peephole. `y` (the Linear's scratch dst) is never written.
-    if let Some((residual, final_dst)) = fused_add.get(&op_idx) {
-        // Streamed weights are filtered OUT of `fused_add` before the op loop (the fused
-        // kernels bake a zero weight offset); reaching here with a substitution means the
-        // filter was bypassed — fail loudly, slot 0's `elem_base == 0` would otherwise
-        // slip through the w_off check below.
-        if wsub.is_some() {
-            return Err(be(
-                "vulkan adapter: streamed Linear reached the fused-add path",
-            ));
-        }
-        if w_off != 0 {
-            return Err(be("vulkan adapter: Linear w_off with fused residual"));
-        }
-        let (rr, yf) = (r(*residual)?, r(*final_dst)?);
-        let cx = FusedAddGemv {
-            be_,
-            graph,
-            rec,
-            dt,
-            w,
-            x: *x,
-            xb,
-            rr,
-            yf,
-            m,
-            in_f,
-            out_f,
-            memo_prev,
-        };
-        return fused_add_gemv(cx, pool, mmv_memo);
-    }
     // Float weights take their own dispatch, shared with the streamed arm above. None of
     // the native-only tiers below has a float build (`float_weights_skip_native_tiers`).
     if matches!(dt, infr_core::DType::F16 | infr_core::DType::F32) {
         let w_addr = w
             .device_addr()
-            .expect("resident-BDA weight: float Linear requires a u64 BDA address");
+            .ok_or_else(|| be("vulkan adapter: a float Linear weight without a device address"))?;
         return float_linear(call.with_weight(w_addr), pool, transient, mmv_memo, true);
     }
     let w_addr = w
@@ -187,51 +215,157 @@ pub(in crate::adapter) fn linear(
     Ok(())
 }
 
-/// What [`fused_add_gemv`] records: the Linear's weight and input, the residual it adds and the
-/// buffer the sum goes to.
+/// What [`fused_add_gemv`] records: the Linear's weight address and input, the residual it adds
+/// and the buffer the sum goes to.
 struct FusedAddGemv<'a, 'r> {
     be_: &'a VulkanBackend,
     graph: &'a Graph,
     rec: &'a Recorder<'r>,
     dt: infr_core::DType,
-    w: &'a dyn Buffer,
+    w_addr: u64,
     x: TensorId,
     xb: &'a dyn Buffer,
     rr: &'a dyn Buffer,
     yf: &'a dyn Buffer,
+    final_dst: TensorId,
     m: usize,
     in_f: usize,
     out_f: usize,
     memo_prev: Option<MmvMemo>,
 }
 
-/// The GEMV of a fused Linear+Add: the kernel that adds the residual in place, by weight format
-/// and tuning.
+/// Record the fused Linear+Add epilogue when the selected route has a residual build; `false`
+/// when the route has none, so the caller records the Linear and the Add unfused. `m == 1` runs
+/// the decode routes; multi-row routes take the multi-row GEMVs and tiled prefill GEMMs with
+/// their own residual epilogues.
 fn fused_add_gemv(
     cx: FusedAddGemv<'_, '_>,
     pool: &mut ScratchPool,
+    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
+    let overwrites_x = cx.final_dst == cx.x;
+    let fused = fused_add_gemv_record(cx, pool, transient, mmv_memo)?;
+    if fused && overwrites_x {
+        *mmv_memo = None;
+    }
+    Ok(fused)
+}
+
+/// Records the fused `Linear + Add` residual dispatch for [`fused_add_gemv`].
+fn fused_add_gemv_record(
+    cx: FusedAddGemv<'_, '_>,
+    pool: &mut ScratchPool,
+    transient: &mut Vec<Box<dyn Buffer>>,
+    mmv_memo: &mut Option<MmvMemo>,
+) -> Result<bool> {
     let FusedAddGemv {
         be_,
         graph,
         rec,
         dt,
-        w,
+        w_addr,
         x,
         xb,
         rr,
         yf,
+        final_dst,
         m,
         in_f,
         out_f,
         memo_prev,
     } = cx;
+    if m > 1 {
+        if crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan) {
+            return Ok(false);
+        }
+        if native_dense_supported(dt) {
+            if kq_warp_gemv(be_, graph, dt, m, in_f, out_f, 0).is_some()
+                || kq_fma_gemv(be_, graph, dt, m, in_f, out_f, 0).is_some()
+                || q2_warp_gemv(be_, graph, dt, m, in_f, out_f, 0).is_some()
+            {
+                return Ok(false);
+            }
+            // Multi-row GEMVs: the int8 mrow build quantizes the activation rows once, and the
+            // dequant mrow build reads the f32 rows directly; both carry the residual epilogue.
+            let route_caps = gemm_route_caps(
+                be_.caps(),
+                dt,
+                be_.tuning().gemm_float_coopmat,
+                be_.tuning().gemm_quant_coopmat,
+                true,
+            );
+            let nc_tier = NcTier::with_caps(be_, &route_caps);
+            let mrow_tier = mrow_tier_of(nc_tier, graph, m);
+            match mrow_arm(mrow_tier, graph, dt, m, in_f, out_f) {
+                Some(MrowArm::Int8) => {
+                    let (q8, _) = quant_q8_pooled(
+                        rec,
+                        pool,
+                        be_,
+                        xb,
+                        m,
+                        in_f,
+                        Q8_TAGS_VERIFY,
+                        Some((memo_prev, x, "mmvr")),
+                    )?;
+                    *mmv_memo = Some(MmvMemo::q8(x, m, in_f, "mmvr", &q8));
+                    rec.linear_mmv_mrow_at(
+                        dt,
+                        w_addr,
+                        0,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        Some(rr),
+                        yf,
+                        m,
+                        in_f,
+                        out_f,
+                    );
+                    return Ok(true);
+                }
+                Some(MrowArm::F32) if crate::kernels::native_mrow_spv(dt, true).is_some() => {
+                    rec.linear_native_mrow_at(dt, w_addr, 0, xb, Some(rr), yf, m, in_f, out_f);
+                    return Ok(true);
+                }
+                _ => {
+                    if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() {
+                        return Ok(false);
+                    }
+                }
+            }
+            return fused_prefill_gemm(
+                be_, graph, rec, dt, w_addr, x, xb, rr, yf, final_dst, m, in_f, out_f, memo_prev,
+                pool, transient, mmv_memo,
+            );
+        }
+        if dt == infr_core::DType::F16 {
+            if f16_native_gemv_choice(
+                be_.caps(),
+                &be_.cfg().kernels.vulkan,
+                be_.tuning(),
+                m,
+                in_f,
+                out_f,
+                w_addr,
+            )
+            .is_some()
+            {
+                return Ok(false);
+            }
+            return fused_prefill_gemm(
+                be_, graph, rec, dt, w_addr, x, xb, rr, yf, final_dst, m, in_f, out_f, memo_prev,
+                pool, transient, mmv_memo,
+            );
+        }
+        return Ok(false);
+    }
     if native_dense_supported(dt) {
         match kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
             Some((KqFma::Decode, crate::kernels::KqWarpAct::F32)) => {
-                rec.linear_kq_warp(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
-                return Ok(());
+                rec.linear_kq_warp_at(dt, w_addr, 0, xb, Some(rr), yf, in_f, out_f);
+                return Ok(true);
             }
             Some((KqFma::Decode, crate::kernels::KqWarpAct::ExpInt8)) => {
                 let (q8, _) = quant_q8_pooled(
@@ -245,9 +379,9 @@ fn fused_add_gemv(
                     Some((memo_prev, x, "mmv")),
                 )?;
                 *mmv_memo = Some(MmvMemo::q8(x, 1, in_f, "mmv", &q8));
-                rec.linear_exp_kq_warp_i8(
+                rec.linear_exp_kq_warp_i8_at(
                     dt,
-                    w,
+                    w_addr,
                     0,
                     pool[&q8.qa].as_ref(),
                     pool[&q8.dact].as_ref(),
@@ -256,13 +390,13 @@ fn fused_add_gemv(
                     in_f,
                     out_f,
                 );
-                return Ok(());
+                return Ok(true);
             }
             _ => {}
         }
         if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
-            rec.linear_kq_fma(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
-            return Ok(());
+            rec.linear_kq_fma_at(dt, w_addr, 0, xb, Some(rr), yf, in_f, out_f);
+            return Ok(true);
         }
         if let Some(Q2Warp::Decode(mode)) = q2_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) {
             let (q8, _) = quant_q8_pooled(
@@ -276,13 +410,9 @@ fn fused_add_gemv(
                 Some((memo_prev, x, "mmv")),
             )?;
             *mmv_memo = Some(MmvMemo::q8(x, 1, in_f, "mmv", &q8));
-            let arena_addr = w.device_addr().expect(
-                "resident-BDA weight: linear_mmv_q2_warp_mode_at requires a u64 BDA \
-                     device address",
-            );
             rec.linear_mmv_q2_warp_mode_at(
                 dt,
-                arena_addr,
+                w_addr,
                 0,
                 pool[&q8.qa].as_ref(),
                 pool[&q8.dact].as_ref(),
@@ -292,7 +422,7 @@ fn fused_add_gemv(
                 out_f,
                 mode,
             );
-            return Ok(());
+            return Ok(true);
         }
         // The int8 decode GEMV takes precedence where `mmv_mw_choice` offers it;
         // otherwise the scalar/old-mmv path.
@@ -309,7 +439,7 @@ fn fused_add_gemv(
         if mw {
             // FUSE_QUANT opt-in (`mmv_mw.fuse_quant`): inline activation
             // quantization, skip the separate quant_q8 dispatch. Only some dtypes
-            // have that build.
+            // have that build (rows == 1 decode only).
             if be_.tuning().mmv_mw_fuse_quant
                 && crate::recorder::mmv_mrow_fuseq_variant(
                     &be_.cfg().kernels.vulkan,
@@ -320,8 +450,8 @@ fn fused_add_gemv(
                 )
                 .is_some()
             {
-                rec.linear_mmv_mrow_fuseq(dt, w, 0, xb, Some(rr), yf, 1, in_f, out_f);
-                return Ok(());
+                rec.linear_mmv_mrow_fuseq_at(dt, w_addr, 0, xb, Some(rr), yf, 1, in_f, out_f);
+                return Ok(true);
             }
             let (q8, _) = quant_q8_pooled(
                 rec,
@@ -338,9 +468,9 @@ fn fused_add_gemv(
             // tier (`linear_mmv_mrow`, rows=1) — see `mmv_mw_choice`'s doc. This is
             // the fix for the mmv_mw/mrow reassociation gap (README footnote 3):
             // bit-identical to its m>=3 twin at the same position.
-            rec.linear_mmv_mrow(
+            rec.linear_mmv_mrow_at(
                 dt,
-                w,
+                w_addr,
                 0,
                 pool[&q8.qa].as_ref(),
                 pool[&q8.dact].as_ref(),
@@ -369,9 +499,9 @@ fn fused_add_gemv(
                 Some((memo_prev, x, "mmv")),
             )?;
             *mmv_memo = Some(MmvMemo::q8(x, 1, in_f, "mmv", &q8));
-            rec.linear_add_mmv(
+            rec.linear_add_mmv_at(
                 dt,
-                w,
+                w_addr,
                 pool[&q8.qa].as_ref(),
                 pool[&q8.dact].as_ref(),
                 pool[&q8.sact].as_ref(),
@@ -381,19 +511,139 @@ fn fused_add_gemv(
                 out_f,
             );
         } else {
-            rec.linear_add_native(dt, w, xb, rr, yf, m, in_f, out_f);
+            rec.linear_add_native_at(dt, w_addr, xb, rr, yf, m, in_f, out_f);
         }
-    } else if dt == infr_core::DType::F16 {
-        let w_addr = w
-            .device_addr()
-            .expect("resident-BDA weight: fused F16 Linear+Add requires a u64 BDA device address");
+        return Ok(true);
+    }
+    if dt == infr_core::DType::F16 {
         if f16_fused_add_native_ok(be_.caps(), be_.tuning(), m, in_f, out_f, w_addr) {
             rec.linear_add_native_at(dt, w_addr, xb, rr, yf, m, in_f, out_f);
         } else {
             rec.linear_add_at(w_addr, xb, rr, yf, m, in_f, out_f);
         }
-    } else {
-        rec.linear_add(w, xb, rr, yf, m, in_f, out_f);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
+}
+
+/// Fused prefill `Linear(m > 1)+Add`: record the selected tiled route with its residual epilogue
+/// when that route has a residual build; `false` leaves the caller to run the pair unfused (the
+/// Linear's route picks a build without the epilogue, so the standalone Add runs after it).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fused lowering call's inputs, residual operands and scratch context"
+)]
+fn fused_prefill_gemm(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    rec: &Recorder<'_>,
+    dt: infr_core::DType,
+    w_addr: u64,
+    x: TensorId,
+    xb: &dyn Buffer,
+    rr: &dyn Buffer,
+    yf: &dyn Buffer,
+    final_dst: TensorId,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    memo_prev: Option<MmvMemo>,
+    pool: &mut ScratchPool,
+    transient: &mut Vec<Box<dyn Buffer>>,
+    mmv_memo: &mut Option<MmvMemo>,
+) -> Result<bool> {
+    if dt == infr_core::DType::F16 {
+        // The f16 GEMV route (decode/multi-row) has no residual mrow build: keep its pair unfused.
+        // The non-coopmat fma prefill tile does carry one, so take that when the routing picks it.
+        if f16_native_gemv_choice(
+            be_.caps(),
+            &be_.cfg().kernels.vulkan,
+            be_.tuning(),
+            m,
+            in_f,
+            out_f,
+            w_addr,
+        )
+        .is_some()
+        {
+            return Ok(false);
+        }
+        let route_caps = gemm_route_caps(
+            be_.caps(),
+            dt,
+            be_.tuning().gemm_float_coopmat,
+            be_.tuning().gemm_quant_coopmat,
+            true,
+        );
+        let gemm_ok = out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+        if gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat() {
+            return Ok(false);
+        }
+        let nc_tier = NcTier::with_caps(be_, &route_caps);
+        if let Some(kind) = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, 0) {
+            let call = LinearCall {
+                be_,
+                graph,
+                dt,
+                w: w_addr,
+                w_off: 0,
+                x: &x,
+                xb,
+                y: yf,
+                dst: &final_dst,
+                m,
+                in_f,
+                out_f,
+                rec,
+                memo_prev,
+            };
+            return nc_prefill_gemm(call, kind, Some(rr), pool, transient, mmv_memo);
+        }
+        return Ok(false);
+    }
+    if !native_dense_supported(dt) {
+        return Ok(false);
+    }
+    let route_caps = gemm_route_caps(
+        be_.caps(),
+        dt,
+        be_.tuning().gemm_float_coopmat,
+        be_.tuning().gemm_quant_coopmat,
+        true,
+    );
+    let nc_tier = NcTier::with_caps(be_, &route_caps);
+    let gemm_ok = out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+    let coopmat_gemm =
+        gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat() && native_dense_supported(dt);
+    let cm8_ok = gemm_ok
+        && be_.caps().f16_coopmat_8x8()
+        && out_f.is_multiple_of(128)
+        && in_f.is_multiple_of(64)
+        && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some();
+    if coopmat_gemm || cm8_ok {
+        return Ok(false);
+    }
+    if let Some(kind) = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, 0) {
+        let call = LinearCall {
+            be_,
+            graph,
+            dt,
+            w: w_addr,
+            w_off: 0,
+            x: &x,
+            xb,
+            y: yf,
+            dst: &final_dst,
+            m,
+            in_f,
+            out_f,
+            rec,
+            memo_prev,
+        };
+        return nc_prefill_gemm(call, kind, Some(rr), pool, transient, mmv_memo);
+    }
+    // Per-row GEMV fallback route: the residual build is the same native GEMV with the residual
+    // added in its epilogue, row-indexed by the shader.
+    rec.linear_add_native_at(dt, w_addr, xb, rr, yf, m, in_f, out_f);
+    Ok(true)
 }

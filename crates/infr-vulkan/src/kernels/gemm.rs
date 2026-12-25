@@ -31,6 +31,7 @@ pub fn f8cm_coopmat2_ok(
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_mmq_dense_spv(
     dtype: infr_core::DType,
+    res: bool,
 ) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
@@ -40,25 +41,43 @@ pub fn native_gemm_mmq_dense_spv(
         }};
     }
     use infr_core::DType::*;
-    Some(match dtype {
-        Q4K => spv!("native_gemm_mmq_q4k_streamed"),
-        Q6K => spv!("native_gemm_mmq_q6k_streamed"),
-        Q8_0 => spv!("native_gemm_mmq_q8_0"),
-        Q5_0 => spv!("native_gemm_mmq_q5_0"),
-        Q5K => spv!("native_gemm_mmq_q5k"),
-        Q5_1 => spv!("native_gemm_mmq_q5_1"),
-        Q2K => spv!("native_gemm_mmq_q2_k"),
-        Q3K => spv!("native_gemm_mmq_q3_k"),
-        Q4_0 => spv!("native_gemm_mmq_q4_0"),
-        Q4_1 => spv!("native_gemm_mmq_q4_1"),
-        Iq4Nl => spv!("native_gemm_mmq_iq4_nl"),
-        Iq4Xs => spv!("native_gemm_mmq_iq4_xs"),
-        Iq2S => spv!("native_gemm_mmq_iq2_s"),
-        Iq3S => spv!("native_gemm_mmq_iq3_s"),
-        Mxfp4 => spv!("native_gemm_mmq_mxfp4"),
-        Nvfp4 => spv!("native_gemm_mmq_nvfp4"),
-        Q2_0 => spv!("native_gemm_mmq_q2_0"),
-        Pq2_0 => spv!("native_gemm_mmq_pq2_0"),
+    Some(match (dtype, res) {
+        (Q4K, false) => spv!("native_gemm_mmq_q4k_streamed"),
+        (Q4K, true) => spv!("native_gemm_mmq_q4k_res"),
+        (Q6K, false) => spv!("native_gemm_mmq_q6k_streamed"),
+        (Q6K, true) => spv!("native_gemm_mmq_q6k_res"),
+        (Q8_0, false) => spv!("native_gemm_mmq_q8_0"),
+        (Q8_0, true) => spv!("native_gemm_mmq_q8_0_res"),
+        (Q5_0, false) => spv!("native_gemm_mmq_q5_0"),
+        (Q5_0, true) => spv!("native_gemm_mmq_q5_0_res"),
+        (Q5K, false) => spv!("native_gemm_mmq_q5k"),
+        (Q5K, true) => spv!("native_gemm_mmq_q5k_res"),
+        (Q5_1, false) => spv!("native_gemm_mmq_q5_1"),
+        (Q5_1, true) => spv!("native_gemm_mmq_q5_1_res"),
+        (Q2K, false) => spv!("native_gemm_mmq_q2_k"),
+        (Q2K, true) => spv!("native_gemm_mmq_q2_k_res"),
+        (Q3K, false) => spv!("native_gemm_mmq_q3_k"),
+        (Q3K, true) => spv!("native_gemm_mmq_q3_k_res"),
+        (Q4_0, false) => spv!("native_gemm_mmq_q4_0"),
+        (Q4_0, true) => spv!("native_gemm_mmq_q4_0_res"),
+        (Q4_1, false) => spv!("native_gemm_mmq_q4_1"),
+        (Q4_1, true) => spv!("native_gemm_mmq_q4_1_res"),
+        (Iq4Nl, false) => spv!("native_gemm_mmq_iq4_nl"),
+        (Iq4Nl, true) => spv!("native_gemm_mmq_iq4_nl_res"),
+        (Iq4Xs, false) => spv!("native_gemm_mmq_iq4_xs"),
+        (Iq4Xs, true) => spv!("native_gemm_mmq_iq4_xs_res"),
+        (Iq2S, false) => spv!("native_gemm_mmq_iq2_s"),
+        (Iq2S, true) => spv!("native_gemm_mmq_iq2_s_res"),
+        (Iq3S, false) => spv!("native_gemm_mmq_iq3_s"),
+        (Iq3S, true) => spv!("native_gemm_mmq_iq3_s_res"),
+        (Mxfp4, false) => spv!("native_gemm_mmq_mxfp4"),
+        (Mxfp4, true) => spv!("native_gemm_mmq_mxfp4_res"),
+        (Nvfp4, false) => spv!("native_gemm_mmq_nvfp4"),
+        (Nvfp4, true) => spv!("native_gemm_mmq_nvfp4_res"),
+        (Q2_0, false) => spv!("native_gemm_mmq_q2_0"),
+        (Q2_0, true) => spv!("native_gemm_mmq_q2_0_res"),
+        (Pq2_0, false) => spv!("native_gemm_mmq_pq2_0"),
+        (Pq2_0, true) => spv!("native_gemm_mmq_pq2_0_res"),
         _ => return None,
     })
 }
@@ -67,7 +86,10 @@ pub fn native_gemm_mmq_dense_spv(
 /// adapter's `nc_prefill_gemm`, resident or streamed); [`crate::recorder::Recorder::matmul_fma`]
 /// is the bound-buffer wrapper the parity tests use.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn native_gemm_fma_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
+pub fn native_gemm_fma_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
@@ -76,10 +98,13 @@ pub fn native_gemm_fma_spv(dtype: infr_core::DType) -> Option<(&'static str, &'s
         }};
     }
     use infr_core::DType::*;
-    Some(match dtype {
-        F16 => spv!("native_gemm_fma_f16"),
-        Bf16 => spv!("native_gemm_fma_bf16"),
-        F32 => spv!("native_gemm_fma_f32"),
+    Some(match (dtype, res) {
+        (F16, false) => spv!("native_gemm_fma_f16"),
+        (F16, true) => spv!("native_gemm_fma_f16_res"),
+        (Bf16, false) => spv!("native_gemm_fma_bf16"),
+        (Bf16, true) => spv!("native_gemm_fma_bf16_res"),
+        (F32, false) => spv!("native_gemm_fma_f32"),
+        (F32, true) => spv!("native_gemm_fma_f32_res"),
         _ => return None,
     })
 }
@@ -106,6 +131,7 @@ pub const fn native_gemm_fma_wide_shared_bytes(bn: usize) -> u32 {
 pub fn native_gemm_fma_wide_spv(
     dtype: infr_core::DType,
     bn: usize,
+    res: bool,
 ) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
@@ -115,13 +141,19 @@ pub fn native_gemm_fma_wide_spv(
         }};
     }
     use infr_core::DType::*;
-    Some(match (dtype, bn) {
-        (F16, 64) => spv!("native_gemm_fma_wide_f16_t64"),
-        (F16, 128) => spv!("native_gemm_fma_wide_f16_t128"),
-        (Bf16, 64) => spv!("native_gemm_fma_wide_bf16_t64"),
-        (Bf16, 128) => spv!("native_gemm_fma_wide_bf16_t128"),
-        (F32, 64) => spv!("native_gemm_fma_wide_f32_t64"),
-        (F32, 128) => spv!("native_gemm_fma_wide_f32_t128"),
+    Some(match (dtype, bn, res) {
+        (F16, 64, false) => spv!("native_gemm_fma_wide_f16_t64"),
+        (F16, 64, true) => spv!("native_gemm_fma_wide_f16_t64_res"),
+        (F16, 128, false) => spv!("native_gemm_fma_wide_f16_t128"),
+        (F16, 128, true) => spv!("native_gemm_fma_wide_f16_t128_res"),
+        (Bf16, 64, false) => spv!("native_gemm_fma_wide_bf16_t64"),
+        (Bf16, 64, true) => spv!("native_gemm_fma_wide_bf16_t64_res"),
+        (Bf16, 128, false) => spv!("native_gemm_fma_wide_bf16_t128"),
+        (Bf16, 128, true) => spv!("native_gemm_fma_wide_bf16_t128_res"),
+        (F32, 64, false) => spv!("native_gemm_fma_wide_f32_t64"),
+        (F32, 64, true) => spv!("native_gemm_fma_wide_f32_t64_res"),
+        (F32, 128, false) => spv!("native_gemm_fma_wide_f32_t128"),
+        (F32, 128, true) => spv!("native_gemm_fma_wide_f32_t128_res"),
         _ => return None,
     })
 }
@@ -183,7 +215,7 @@ pub fn native_gemm_kq_fma_supported(dtype: infr_core::DType) -> bool {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_fma_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V table the recorder loads, so the gate cannot name a missing build.
-    native_gemm_fma_spv(dtype).map(|(name, _)| name)
+    native_gemm_fma_spv(dtype, false).map(|(name, _)| name)
 }
 /// `(kernel cache name, spv)` of one of the int8 coopmat GEMM builds named `$name`: the default
 /// build for [`I8cmLayout::Rdna3Interleaved`], its `_gfx12` twin (`-DI8CM_GFX12`, build/main.rs)

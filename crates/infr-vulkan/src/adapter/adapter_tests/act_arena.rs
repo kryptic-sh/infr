@@ -2067,3 +2067,179 @@ fn small_m_q4k_moe_reuses_a_preceding_linears_xb_q8_memo() {
         assert_eq!(e.last_op, 2, "{tag} must span op 0 through op 2");
     }
 }
+
+/// A prefill `Linear(m > 1) + Add` fusion must plan its `ExtraScratch` (here the `mmvr` Q8
+/// triple for the multi-row int8 GEMV) into the activation arena even though the Add is fused:
+/// only the decode-only (`m == 1`) fused-add route skips arena scratch planning.
+#[test]
+fn prefill_fused_add_linear_plans_arena_scratch() {
+    const M: usize = 4;
+    const DIM: usize = 256;
+    const OUT_F: usize = 256;
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![M, DIM], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+    let dst = g.internal(TensorDesc::new(vec![M, OUT_F], DType::F32));
+    let res = g.input(TensorDesc::new(vec![M, OUT_F], DType::F32));
+    let out = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: M as u32,
+        in_f: DIM as u32,
+        out_f: OUT_F as u32,
+        w_off: 0,
+    });
+    g.push(Op::Add {
+        a: res,
+        b: dst,
+        dst: out,
+        n: (M * OUT_F) as u32,
+    });
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let tuning = crate::tuning::Tuning {
+        mmv_mrow_enabled: true,
+        mmv_mrow_prefill_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mrow_min_m: 2,
+        mmv_mrow_max_m: 16,
+        mmv_mrow_narrow_max_m: 4,
+        mmv_mrow_max_out_f: 65536,
+        mmv_mrow_wide_out_f_max: 65536,
+        mmv_mrow_m16_wide_out_f_max: 65536,
+        ..Default::default()
+    };
+    let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+    let fused_add = HashMap::from([(0usize, (res, out))]);
+    let skip_op = std::collections::HashSet::from([1usize]);
+    let extra_plan = arena_scratch::collect_extra_scratch_with(
+        env,
+        &g,
+        &fused_add,
+        &HashMap::new(),
+        &skip_op,
+        false,
+        |_| false,
+        |_| false,
+    );
+    let nblk = DIM / 32;
+    let expected = [
+        ("mmvr_qa", M * DIM),
+        ("mmvr_dact", M * nblk * 2),
+        ("mmvr_sact", M * nblk * 2),
+    ];
+    assert_eq!(
+        extra_plan.extra.len(),
+        expected.len(),
+        "prefill fused Linear+Add must plan its Q8 scratch into the arena"
+    );
+    for &(tag, bytes) in &expected {
+        let aligned = bytes.max(4).next_multiple_of(4);
+        assert!(
+            extra_plan.planned.contains_key(&(0, tag, aligned)),
+            "missing planned prefill scratch {tag}"
+        );
+    }
+    assert!(
+        !extra_plan
+            .planned
+            .keys()
+            .any(|&(_, tag, _)| matches!(tag, "mmv_qa" | "mmv_dact" | "mmv_sact")),
+        "m > 1 fused Linear+Add must not plan decode-only mmv scratch"
+    );
+    let arena = infr_core::graph::plan_arena_with_scratch(
+        &g,
+        STORAGE_OFFSET_ALIGN,
+        |desc| alloc_scratch_bytes(desc).unwrap().next_multiple_of(4),
+        &extra_plan.extra,
+    );
+    assert_eq!(arena.verify_no_overlaps(), Ok(()));
+    assert_eq!(arena.scratch_slots.len(), expected.len());
+}
+
+/// A prefill `Linear → Add` fusion is dropped when its fused dispatch would read `x` and write
+/// the Add dst into overlapping arena bytes, or when the residual needs zero-fill at the Add;
+/// otherwise it stays. The unfused pair writes the same bytes in the same order.
+#[test]
+fn unfuse_arena_aliasing_adds_drops_overlapping_and_zero_fill_folds() {
+    use infr_core::fusion::{FusionCfg, LinearAddCfg, plan_fusions};
+    use infr_core::graph::{ArenaPlan, ArenaSlot};
+    let mut g = Graph::new();
+    let x = g.internal(TensorDesc::new(vec![4, 8], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![6, 8], DType::Q4K));
+    let dst = g.internal(TensorDesc::new(vec![4, 6], DType::F32));
+    let res = g.internal(TensorDesc::new(vec![4, 6], DType::F32));
+    let out = g.output(TensorDesc::new(vec![4, 6], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: 4,
+        in_f: 8,
+        out_f: 6,
+        w_off: 0,
+    });
+    g.push(Op::Add {
+        a: res,
+        b: dst,
+        dst: out,
+        n: 24,
+    });
+    let cfg = FusionCfg {
+        linear_add: Some(LinearAddCfg {
+            weight_ok: &|_| true,
+            enabled: true,
+            allow_prefill: true,
+        }),
+        kv_write: false,
+        add_rms_norm: false,
+        moe_add: false,
+    };
+    let slot = |tid, offset, first_op, needs_zero_fill| ArenaSlot {
+        tid,
+        offset,
+        size: 192,
+        first_op,
+        last_op: 1,
+        needs_zero_fill,
+    };
+    let plan_with = |slots: [ArenaSlot; 3]| {
+        let mut arena = ArenaPlan {
+            total_bytes: 512,
+            alignment: STORAGE_OFFSET_ALIGN,
+            slots: slots.to_vec(),
+            scratch_slots: Vec::new(),
+            live_lower_bound: 192,
+        };
+        arena.slots.sort_by_key(|s| s.tid.0);
+        let mut plan = plan_fusions(&g, &cfg);
+        assert!(plan.linear_add.contains_key(&0), "prefill pair not planned");
+        unfuse_arena_aliasing_adds(&mut plan, &g, &arena);
+        plan
+    };
+    // x and dst share arena bytes: the fused Linear would write dst before reading x.
+    let overlap = plan_with([
+        slot(x, 0, 0, false),
+        slot(out, 0, 0, false),
+        slot(res, 256, 0, false),
+    ]);
+    assert!(overlap.linear_add.is_empty());
+    assert!(!overlap.skip.contains(&1));
+    // dst and residual do not overlap, but the residual needs zero-fill at op 1 (the Add).
+    let zf = plan_with([
+        slot(x, 0, 0, false),
+        slot(out, 256, 0, false),
+        slot(res, 448, 1, true),
+    ]);
+    assert!(zf.linear_add.is_empty());
+    assert!(!zf.skip.contains(&1));
+    // Disjoint slots with no zero-fill keep the fused pair.
+    let kept = plan_with([
+        slot(x, 0, 0, false),
+        slot(out, 256, 0, false),
+        slot(res, 448, 1, false),
+    ]);
+    assert!(kept.linear_add.contains_key(&0));
+    assert!(kept.skip.contains(&1));
+}

@@ -30,6 +30,9 @@ const uint TN = 4u;
 const uint THREADS = (BM / TM) * (BN / TN); // 256
 const uint SP = WPB + 1u;
 
+#if defined(USE_RES) && (defined(PAGED) || defined(EXPERT_GRID) || defined(ACT_LO) || defined(ACT_HI))
+#error "USE_RES is built for the dense single-code mmq GEMM only"
+#endif
 layout(local_size_x = THREADS, local_size_y = 1, local_size_z = 1) in;
 #ifdef PAGED
 // -DPAGED appends the arena's 64-bit base address (lo/hi) + per-slot byte stride — see
@@ -72,7 +75,12 @@ layout(binding = 3) readonly buffer CNT { uint counts[]; };
 layout(binding = 4) readonly buffer OFF { uint offsets[]; };
 layout(binding = 5) writeonly buffer CB { float c[]; };         // [n_pairs, n] packed
 #else
+#ifdef USE_RES
+layout(binding = 3) readonly buffer RES { float res[]; };         // [m, n]
+layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
+#else
 layout(binding = 3) writeonly buffer CB { float c[]; };         // [m, n]
+#endif
 #endif
 
 shared uint As[BM * SP];
@@ -241,7 +249,11 @@ void main() {
         if (rr >= rowEnd) { continue; }
 #endif
         [[unroll]] for (uint j = 0u; j < TN; j++) {
+#ifdef USE_RES
+            c[rr * pc.n + (wgCol + tc * TN + j)] = (rr < pc.m ? res[rr * pc.n + (wgCol + tc * TN + j)] : 0.0) + acc[i][j];
+#else
             c[rr * pc.n + (wgCol + tc * TN + j)] = acc[i][j];
+#endif
         }
     }
 }

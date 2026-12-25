@@ -73,8 +73,8 @@ pub const ATTN_MROWS_MAX_HD: usize = 128;
 /// thread of.
 pub const F32_MO_MAX_TPO_LOG2: usize = 8;
 
-/// Refuse a fused residual on more than one row: the `-DUSE_RES` builds hold one row of it and add
-/// that row to every output row.
+/// Refuse a fused residual on more than one row where the build holds one row of it and adds it
+/// to every output row (the decode-only FUSE_QUANT mrow builds).
 #[track_caller]
 pub(super) fn assert_residual_rows(kernel: &str, residual: bool, rows: usize) {
     assert!(
@@ -638,10 +638,10 @@ mod tests {
 
     #[test]
     fn a_fused_residual_takes_one_row_and_refuses_two() {
-        assert_residual_rows("linear_mmv_mrow_at", true, 1);
-        assert_residual_rows("linear_mmv_mrow_at", false, 2);
+        assert_residual_rows("linear_mmv_mrow_fuseq_at", true, 1);
+        assert_residual_rows("linear_mmv_mrow_fuseq_at", false, 2);
         let refused =
-            std::panic::catch_unwind(|| assert_residual_rows("linear_mmv_mrow_at", true, 2));
+            std::panic::catch_unwind(|| assert_residual_rows("linear_mmv_mrow_fuseq_at", true, 2));
         assert!(refused.is_err(), "two rows took one row's residual");
     }
 

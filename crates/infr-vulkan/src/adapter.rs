@@ -625,9 +625,11 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
                 &LINEAR_ADD_WEIGHT_OK_NO_F16
             },
             // `INFR_FUSE_ADD` (config `kernels.vulkan.fuse_add`): off, the fold is
-            // off.
+            // off. Prefill `m > 1` pairs fuse where the selected route has a residual epilogue
+            // (multi-row GEMVs and the dense mmq / fma prefill GEMMs); a route without one
+            // keeps the pair unfused in the lowering.
             enabled: be_.cfg().kernels.vulkan.fuse_add,
-            allow_prefill: false,
+            allow_prefill: true,
         }),
         kv_write: true,
         add_rms_norm: true,
@@ -826,8 +828,9 @@ struct LowerCtx<'a, 'r> {
     /// (`DensePagerSession::stage`, which argues why a hit needs none) — the SAME barrier covers
     /// the prefill dispatch. Every other op — and every non-streamed model — passes `None` (zero
     /// change). Only the `Op::Linear` arm reads it; the seam's placement admits only
-    /// `linear::dense_stream_supported` dtypes, and a streamed weight never takes the
-    /// fused-residual peephole (filtered by `unfuse_streamed_adds` before the loop, on both paths).
+    /// `linear::dense_stream_supported` dtypes, streamed or resident — a streamed weight's fused
+    /// Linear+Add reads its slot's arena address through the same `_at` residual recorders, and a
+    /// weight without a device address at all is refused.
     /// An F16/F32 weight runs `float_linear` — the resident float dispatch — at the slot address.
     wsub: Option<u64>,
     /// Resident replacements for promoted paged expert banks, or `None` (see `resolve`).

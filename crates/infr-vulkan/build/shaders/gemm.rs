@@ -47,7 +47,17 @@ pub(super) const KQ_FMA: &[Entry] = &[
 
 pub(super) const MMQ: &[Entry] = &[
     ("native_gemm_mmq_q4_k", "native_gemm_mmq_q4k", &[]),
+    (
+        "native_gemm_mmq_q4_k",
+        "native_gemm_mmq_q4k_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_q6_k", "native_gemm_mmq_q6k", &[]),
+    (
+        "native_gemm_mmq_q6_k",
+        "native_gemm_mmq_q6k_res",
+        &["-DUSE_RES"],
+    ),
     // DENSE (non-expert-grid) builds of the remaining mmq dtypes — the non-coopmat prefill
     // GEMM tier (the adapter's `nc_mmq`): on a device without a usable 16x16x16 f16 coopmat
     // (Intel Arc/ANV) but WITH packed int8 dot, dense prefill GEMMs of every
@@ -55,39 +65,135 @@ pub(super) const MMQ: &[Entry] = &[
     // scalar GEMVs. Same shader sources as the `_xp` expert-grid builds below — only the
     // grid mapping differs (base compile, no defines), so the dp4a math is the already
     // parity-proven code. The Q4_K/Q6_K dense builds are listed above, with the coopmat tier's
-    // Q4_K-mmq arm.
+    // Q4_K-mmq arm. Every dense build has its `-DUSE_RES` residual-epilogue twin
+    // (`<stem>_res`), the fused Linear+Add epilogue.
     ("native_gemm_mmq_q8_0", "native_gemm_mmq_q8_0", &[]),
+    (
+        "native_gemm_mmq_q8_0",
+        "native_gemm_mmq_q8_0_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_q5_0", "native_gemm_mmq_q5_0", &[]),
+    (
+        "native_gemm_mmq_q5_0",
+        "native_gemm_mmq_q5_0_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_q5_k", "native_gemm_mmq_q5k", &[]),
+    (
+        "native_gemm_mmq_q5_k",
+        "native_gemm_mmq_q5k_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_q5_1", "native_gemm_mmq_q5_1", &[]),
+    (
+        "native_gemm_mmq_q5_1",
+        "native_gemm_mmq_q5_1_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_q2_k", "native_gemm_mmq_q2_k", &[]),
+    (
+        "native_gemm_mmq_q2_k",
+        "native_gemm_mmq_q2_k_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_q3_k", "native_gemm_mmq_q3_k", &[]),
+    (
+        "native_gemm_mmq_q3_k",
+        "native_gemm_mmq_q3_k_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_q4_0", "native_gemm_mmq_q4_0", &[]),
+    (
+        "native_gemm_mmq_q4_0",
+        "native_gemm_mmq_q4_0_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_q4_1", "native_gemm_mmq_q4_1", &[]),
+    (
+        "native_gemm_mmq_q4_1",
+        "native_gemm_mmq_q4_1_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_iq4_nl", "native_gemm_mmq_iq4_nl", &[]),
+    (
+        "native_gemm_mmq_iq4_nl",
+        "native_gemm_mmq_iq4_nl_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_iq4_xs", "native_gemm_mmq_iq4_xs", &[]),
+    (
+        "native_gemm_mmq_iq4_xs",
+        "native_gemm_mmq_iq4_xs_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_mxfp4", "native_gemm_mmq_mxfp4", &[]),
+    (
+        "native_gemm_mmq_mxfp4",
+        "native_gemm_mmq_mxfp4_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_nvfp4", "native_gemm_mmq_nvfp4", &[]),
+    (
+        "native_gemm_mmq_nvfp4",
+        "native_gemm_mmq_nvfp4_res",
+        &["-DUSE_RES"],
+    ),
     // IQ2_S / IQ3_S grid-codebook mmq (Qwen3.6-35B-A3B-UD-IQ3_S's expert pair: IQ2_S gate/up,
     // IQ3_S down). The grid LUT is staged into shared memory via native_grids.glsl's
     // grid_init() (see the shaders' doc comments + MOE_MMQ_DTYPES's EXCLUSIONS doc).
     ("native_gemm_mmq_iq2_s", "native_gemm_mmq_iq2_s", &[]),
+    (
+        "native_gemm_mmq_iq2_s",
+        "native_gemm_mmq_iq2_s_res",
+        &["-DUSE_RES"],
+    ),
     ("native_gemm_mmq_iq3_s", "native_gemm_mmq_iq3_s", &[]),
+    (
+        "native_gemm_mmq_iq3_s",
+        "native_gemm_mmq_iq3_s_res",
+        &["-DUSE_RES"],
+    ),
     // Q2_0 / PQ2_0 (Bonsai ternary): symmetric small-int — codes-1 = {-1,0,+1,+2} feed dp4a
     // directly (IQ4_NL's treatment minus the codebook; see the shader's doc comment).
     ("native_gemm_mmq_q2_0", "native_gemm_mmq_q2_0", &[]),
     (
         "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_q2_0_res",
+        &["-DUSE_RES"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
         "native_gemm_mmq_pq2_0",
         &["-DQ2_0_QK=128u"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_pq2_0_res",
+        &["-DQ2_0_QK=128u", "-DUSE_RES"],
     ),
     // Non-coopmat float-weight prefill GEMM ("fma-warp" tier, see native_gemm_fma.comp): the
     // shared-memory fma warptile for f16/bf16/f32 weights on devices without a usable f16
     // coopmat (the adapter's `nc_fma`). No subgroup ops, no f16 extensions — dispatchable on
     // any device the backend accepts.
     ("native_gemm_fma", "native_gemm_fma_f16", &["-DFMT_F16"]),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_f16_res",
+        &["-DFMT_F16", "-DUSE_RES"],
+    ),
     ("native_gemm_fma", "native_gemm_fma_bf16", &["-DFMT_BF16"]),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_bf16_res",
+        &["-DFMT_BF16", "-DUSE_RES"],
+    ),
     ("native_gemm_fma", "native_gemm_fma_f32", &["-DFMT_F32"]),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_f32_res",
+        &["-DFMT_F32", "-DUSE_RES"],
+    ),
     // Wide bank-conflict-free FMA prefill tile (128x64 and 128x128, double-buffered prefetch,
     // NW4/vec4 loads, split-K) for float weights when m > 64.
     (
@@ -97,8 +203,18 @@ pub(super) const MMQ: &[Entry] = &[
     ),
     (
         "native_gemm_fma",
+        "native_gemm_fma_wide_f16_t64_res",
+        &["-DWIDE", "-DFMT_F16", "-DBN=64", "-DUSE_RES"],
+    ),
+    (
+        "native_gemm_fma",
         "native_gemm_fma_wide_f16_t128",
         &["-DWIDE", "-DFMT_F16", "-DBN=128"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f16_t128_res",
+        &["-DWIDE", "-DFMT_F16", "-DBN=128", "-DUSE_RES"],
     ),
     (
         "native_gemm_fma",
@@ -107,8 +223,18 @@ pub(super) const MMQ: &[Entry] = &[
     ),
     (
         "native_gemm_fma",
+        "native_gemm_fma_wide_bf16_t64_res",
+        &["-DWIDE", "-DFMT_BF16", "-DBN=64", "-DUSE_RES"],
+    ),
+    (
+        "native_gemm_fma",
         "native_gemm_fma_wide_bf16_t128",
         &["-DWIDE", "-DFMT_BF16", "-DBN=128"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_bf16_t128_res",
+        &["-DWIDE", "-DFMT_BF16", "-DBN=128", "-DUSE_RES"],
     ),
     (
         "native_gemm_fma",
@@ -117,8 +243,18 @@ pub(super) const MMQ: &[Entry] = &[
     ),
     (
         "native_gemm_fma",
+        "native_gemm_fma_wide_f32_t64_res",
+        &["-DWIDE", "-DFMT_F32", "-DBN=64", "-DUSE_RES"],
+    ),
+    (
+        "native_gemm_fma",
         "native_gemm_fma_wide_f32_t128",
         &["-DWIDE", "-DFMT_F32", "-DBN=128"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f32_t128_res",
+        &["-DWIDE", "-DFMT_F32", "-DBN=128", "-DUSE_RES"],
     ),
 ];
 

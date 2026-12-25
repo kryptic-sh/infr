@@ -1036,6 +1036,6 @@ pub(super) fn mmv_mw_choice(
     }
     // SPIR-V existence gate: the rows=1 path dispatches exactly the build this lookup names (same
     // knobs, same residual flag), so `true` here can never reach a variant the recorder lacks —
-    // the residual builds exist only under `mmv_m4`, and not for every dtype.
+    // the residual twins cover the same layouts as the plain int8 mrow builds.
     crate::recorder::mmv_mrow_variant(vk, dt, 1, in_f, res, crate::recorder::MmvO4::of(t)).is_some()
 }

@@ -209,13 +209,14 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         self.matmul_mmq_quant_at(
-            dtype, Q8_PLAIN, qa, dact, sact, arena_addr, w_base, c, m, k, n,
+            dtype, Q8_PLAIN, qa, dact, sact, arena_addr, w_base, c, None, m, k, n,
         );
     }
 
     /// [`Self::matmul_mmq_at`] on codes the quantizer `quant` wrote, which its tag declares: the
     /// plain quantizer's, or one code of the two-code activations, which `gemm.mmq_lo`'s two-pass
-    /// arm reads one pass at a time.
+    /// arm reads one pass at a time. `residual`: fused `c = residual + qa·Wᵀ` through the dense
+    /// `-DUSE_RES` build, one residual row per output row (`[m, n]`).
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, what picks the kernel, and the \
@@ -231,6 +232,7 @@ impl<'a> Recorder<'a> {
         arena_addr: u64,
         w_base: usize,
         c: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
         m: usize,
         k: usize,
         n: usize,
@@ -238,12 +240,21 @@ impl<'a> Recorder<'a> {
         if !self.native_k_fits("matmul_mmq_at", k) {
             return;
         }
-        let (name, spv) = crate::kernels::native_gemm_mmq_dense_spv(dtype)
+        let (name, spv) = crate::kernels::native_gemm_mmq_dense_spv(dtype, residual.is_some())
             .expect("matmul_mmq_at: dtype gated by native_gemm_mmq_dense_spv");
         let needs_sact = infr_core::tensor::moe_mmq_needs_sact(dtype);
         self.label_gemm(name, m, k, n);
-        let nb = if needs_sact { 5 } else { 4 };
-        let kern = self.be.kernel(name, spv, nb, 24);
+        let mut bufs = vec![Self::vkb(qa), Self::vkb(dact)];
+        if needs_sact {
+            bufs.push(Self::vkb(sact));
+        }
+        // Weight slot takes a `qa` filler (the arena is read by address, never bound).
+        bufs.push(Self::vkb(qa));
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(c));
+        let kern = self.be.kernel(name, spv, bufs.len(), 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -253,11 +264,6 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let groups = nc_gemm_groups(m, n) as u32;
         self.tag_gemm_wide(crate::work::Family::Int8, m, k, n);
-        let mut bufs = vec![Self::vkb(qa), Self::vkb(dact)];
-        if needs_sact {
-            bufs.push(Self::vkb(sact));
-        }
-        bufs.extend_from_slice(&[Self::vkb(qa), Self::vkb(c)]);
         self.math(om::int8(quant));
         self.dispatch_wide(kern, &bufs, 1, &push, groups);
     }

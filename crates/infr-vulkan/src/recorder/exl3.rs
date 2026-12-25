@@ -61,13 +61,22 @@ fn exl3_mmv_res_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
 }
 
 /// The multi-row `exl3_mmv` build (`-DMROW`, up to [`EXL3_MROW_MAX`] rows) of `warps` strips per
-/// workgroup.
-fn exl3_mmv_mrow_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
-    Some(match warps {
-        1 => build_spv!("exl3_mmv_mrow_w1"),
-        2 => build_spv!("exl3_mmv_mrow_w2"),
-        4 => build_spv!("exl3_mmv_mrow_w4"),
-        _ => return None,
+/// workgroup, with (`res`) or without the fused residual epilogue.
+pub(super) fn exl3_mmv_mrow_spv(warps: usize, res: bool) -> Option<(&'static str, &'static [u32])> {
+    Some(if res {
+        match warps {
+            1 => build_spv!("exl3_mmv_mrow_w1_res"),
+            2 => build_spv!("exl3_mmv_mrow_w2_res"),
+            4 => build_spv!("exl3_mmv_mrow_w4_res"),
+            _ => return None,
+        }
+    } else {
+        match warps {
+            1 => build_spv!("exl3_mmv_mrow_w1"),
+            2 => build_spv!("exl3_mmv_mrow_w2"),
+            4 => build_spv!("exl3_mmv_mrow_w4"),
+            _ => return None,
+        }
     })
 }
 
@@ -448,7 +457,9 @@ impl Recorder<'_> {
     /// `y[r, 0..out_f] = x[r, 0..in_f] · W_hat` for `r in 0..rows`, `x` already in the rotated
     /// basis and `y` staying in the rotated basis. Decodes each trellis tile once per `(strip, kt)`
     /// and multiplies all `rows` activation rows in registers, bit for bit identical to calling
-    /// [`Self::exl3_mmv`] once per row. With `splits > 1` the k ranges write `splits` planes of
+    /// [`Self::exl3_mmv`] once per row. With `residual` the `-DUSE_RES` build adds
+    /// `res[r, 0..out_f]` in the final write (`splits == 1` only), bit for bit [`Self::exl3_mmv`]
+    /// followed by `add`. With `splits > 1` the k ranges write `splits` planes of
     /// `rows * out_f` f32 into `partials` (at least `splits * rows * out_f * 4` bytes), which
     /// `splitk_reduce` sums into `y`; with 1 `y` is written directly and `partials` is not
     /// touched. Takes `exl3_mmv.warps` strips per workgroup.
@@ -460,6 +471,7 @@ impl Recorder<'_> {
         &self,
         trellis: &dyn Buffer,
         x: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
         partials: &dyn Buffer,
         y: &dyn Buffer,
         rows: usize,
@@ -471,6 +483,7 @@ impl Recorder<'_> {
         self.exl3_mmv_mrow_warps(
             trellis,
             x,
+            residual,
             partials,
             y,
             rows,
@@ -485,12 +498,13 @@ impl Recorder<'_> {
     /// [`Self::exl3_mmv_mrow`] at an explicit `warps` (1, 2 or 4) strips per workgroup.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one argument per binding and push constant, and what picks the kernel"
+        reason = "one argument per binding and push constant"
     )]
     pub fn exl3_mmv_mrow_warps(
         &self,
         trellis: &dyn Buffer,
         x: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
         partials: &dyn Buffer,
         y: &dyn Buffer,
         rows: usize,
@@ -506,8 +520,13 @@ impl Recorder<'_> {
                 "{WHAT}: {rows} rows outside 1..={EXL3_MROW_MAX}"
             )));
         }
+        if residual.is_some() && splits != 1 {
+            return Err(be(format!(
+                "{WHAT}: fused residual requires splits == 1, got {splits}"
+            )));
+        }
         let (_, tn, w_addr) = check_mmv_args(WHAT, trellis, x, in_f, out_f, bits, splits)?;
-        let Some((name, spv)) = exl3_mmv_mrow_spv(warps) else {
+        let Some((name, spv)) = exl3_mmv_mrow_spv(warps, residual.is_some()) else {
             return Err(be(format!(
                 "{WHAT}: {warps} warps per workgroup is not one of {EXL3_MMV_WARPS:?}"
             )));
@@ -522,6 +541,9 @@ impl Recorder<'_> {
             .ok_or_else(|| be(format!("{WHAT}: [{rows}, {out_f}] y exceeds u32 indices")))?;
         need_bytes(WHAT, "x", x, x_elems * 4)?;
         need_bytes(WHAT, "y", y, y_elems * 4)?;
+        if let Some(r) = residual {
+            need_bytes(WHAT, "residual", r, y_elems * 4)?;
+        }
         if splits > 1 {
             let p_elems = splits
                 .checked_mul(y_elems)
@@ -537,7 +559,8 @@ impl Recorder<'_> {
         let Ok(groups) = u32::try_from(groups) else {
             return Err(be(format!("{WHAT}: {groups} workgroups exceed u32")));
         };
-        let k = self.be.kernel_sg(name, spv, 2, 28, 32);
+        let nbind = if residual.is_some() { 3 } else { 2 };
+        let k = self.be.kernel_sg(name, spv, nbind, 28, 32);
         let mut pc = Vec::with_capacity(28);
         for w in [
             in_f as u32,
@@ -552,8 +575,13 @@ impl Recorder<'_> {
         }
         let out = if splits == 1 { y } else { partials };
         self.read_by_address(trellis);
+        let mut bufs = vec![Self::vkb(x)];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(out));
         self.math(om::F32_LINEAR);
-        self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(out)], 1, &pc, groups);
+        self.dispatch_wide(k, &bufs, 1, &pc, groups);
         if splits > 1 {
             let rk = self
                 .be

@@ -168,7 +168,9 @@ native_gemm_f8cm_q8_0_prepack_n128
   4 type floate4m3_t
 
 native_gemm_fma_bf16
+native_gemm_fma_bf16_res
 native_gemm_fma_f32
+native_gemm_fma_f32_res
   1 const BK=32u
   1 const BM=64u
   1 const BN=64u
@@ -176,6 +178,7 @@ native_gemm_fma_f32
   1 const TN=4u
 
 native_gemm_fma_f16
+native_gemm_fma_f16_res
   1 call unpackHalf2x16
   1 const BK=32u
   1 const BM=64u
@@ -184,15 +187,21 @@ native_gemm_fma_f16
   1 const TN=4u
 
 native_gemm_fma_wide_bf16_t128
+native_gemm_fma_wide_bf16_t128_res
 native_gemm_fma_wide_bf16_t64
+native_gemm_fma_wide_bf16_t64_res
 native_gemm_fma_wide_f32_t128
+native_gemm_fma_wide_f32_t128_res
 native_gemm_fma_wide_f32_t64
+native_gemm_fma_wide_f32_t64_res
   1 const BK=32u
   1 const BM=128u
   1 const THREADS=256u
 
 native_gemm_fma_wide_f16_t128
+native_gemm_fma_wide_f16_t128_res
 native_gemm_fma_wide_f16_t64
+native_gemm_fma_wide_f16_t64_res
   1 call unpackHalf2x16
   1 const BK=32u
   1 const BM=128u
@@ -567,14 +576,22 @@ native_gemm_kq_fma_q6k_t64
   1 const THREADS=256u
 
 native_gemm_mmq_iq2_s
+native_gemm_mmq_iq2_s_res
 native_gemm_mmq_iq3_s
+native_gemm_mmq_iq3_s_res
 native_gemm_mmq_iq4_nl
+native_gemm_mmq_iq4_nl_res
 native_gemm_mmq_iq4_xs
+native_gemm_mmq_iq4_xs_res
 native_gemm_mmq_pq2_0
+native_gemm_mmq_pq2_0_res
 native_gemm_mmq_q2_0
+native_gemm_mmq_q2_0_res
 native_gemm_mmq_q4_0
+native_gemm_mmq_q4_0_res
 native_gemm_mmq_q6k
 native_gemm_mmq_q6k_lo
+native_gemm_mmq_q6k_res
 native_gemm_mmq_q6k_streamed
 native_gemm_mmq_q6k_xp_hi
   1 call unpackHalf2x16
@@ -586,7 +603,9 @@ native_gemm_mmq_q6k_xp_hi
   1 type float16_t
 
 native_gemm_mmq_mxfp4
+native_gemm_mmq_mxfp4_res
 native_gemm_mmq_nvfp4
+native_gemm_mmq_nvfp4_res
   1 const BLK=32u
   1 const BM=64u
   1 const BN=64u
@@ -595,7 +614,9 @@ native_gemm_mmq_nvfp4
   1 type float16_t
 
 native_gemm_mmq_q2_k
+native_gemm_mmq_q2_k_res
 native_gemm_mmq_q3_k
+native_gemm_mmq_q3_k_res
   1 call unpackHalf2x16
   1 const BLK=16u
   1 const BM=64u
@@ -606,14 +627,18 @@ native_gemm_mmq_q3_k
 
 native_gemm_mmq_q4_1
 native_gemm_mmq_q4_1_lo
+native_gemm_mmq_q4_1_res
 native_gemm_mmq_q4k
 native_gemm_mmq_q4k_lo
+native_gemm_mmq_q4k_res
 native_gemm_mmq_q4k_streamed
 native_gemm_mmq_q4k_xp_hi
 native_gemm_mmq_q5_1
 native_gemm_mmq_q5_1_lo
+native_gemm_mmq_q5_1_res
 native_gemm_mmq_q5k
 native_gemm_mmq_q5k_lo
+native_gemm_mmq_q5k_res
   1 call unpackHalf2x16
   1 const BLK=32u
   1 const BM=64u
@@ -651,8 +676,10 @@ native_gemm_mmq_q4k_xp32w_hi
 
 native_gemm_mmq_q5_0
 native_gemm_mmq_q5_0_lo
+native_gemm_mmq_q5_0_res
 native_gemm_mmq_q8_0
 native_gemm_mmq_q8_0_lo
+native_gemm_mmq_q8_0_res
   1 call unpackHalf2x16
   1 const BK_BLKS=4u
   1 const BLK=32u

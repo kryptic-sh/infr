@@ -60,11 +60,11 @@ impl<'a> Recorder<'a> {
     /// `-DSTREAMED` twin of [`Self::linear_mmv_mrow`] (slice A2 build-variant: see
     /// `crate::kernels::native_mmv_mrow_variant_spv`). Mirrors the resident dispatcher's
     /// o4/m4/m16 routing EXACTLY (same env escapes) so a parity test comparing the two at the same
-    /// shape lands on the same layout variant. `residual`: fused `y = residual + x·Wᵀ`, same
-    /// legality rule as the resident dispatcher (`rows == 1` only — asserted; never legal at the
-    /// `rows > 8` m16 tier). Binding count grows 5→6 when `Some`, same shape as
-    /// [`Self::linear_mmv_mrow`]'s res arm — the arena address still rides the FILLER'd binding 0,
-    /// residual inserted right before the trailing `y` write.
+    /// shape lands on the same layout variant. `residual`: fused `y = residual + x·Wᵀ` at any row
+    /// count (`1..=MMV_MROW_M16_ROWS`, one residual row per output row through the `-DUSE_RES`
+    /// build); the residual adds after the row's reduced sum. Binding count grows 5→6 when
+    /// `Some`, with the arena address still riding the FILLER'd binding 0 and the residual
+    /// inserted right before the trailing `y` write.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
@@ -156,7 +156,6 @@ impl<'a> Recorder<'a> {
             row0 == 0 || residual.is_none(),
             "a row range with a fused residual is not offset"
         );
-        assert_residual_rows("linear_mmv_mrow_at", residual.is_some(), rows);
         if !self.native_k_fits("linear_mmv_mrow_at", in_f) {
             return;
         }
@@ -449,8 +448,8 @@ impl<'a> Recorder<'a> {
     /// slice and is bit-identical whatever `rows` is — same threads, same sub-block
     /// striding, same accumulation order, same subgroupAdd width — which is exactly the guarantee
     /// `mmv_row1_bit_identical` proves and MTP token-identity needs. `residual`: fused
-    /// `y = residual + x·Wᵀ` (only legal at `rows == 1`, the decode Linear+Add fusion — asserted)
-    /// or `None` for the plain `y = x·Wᵀ` write used at every `rows`.
+    /// `y = residual + x·Wᵀ` (the decode Linear+Add fusion and the multi-row prefill/verify
+    /// epilogue, one residual row per output row) or `None` for the plain `y = x·Wᵀ` write.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
@@ -611,8 +610,8 @@ impl<'a> Recorder<'a> {
     /// resident build's weight SSBO) takes a small FILLER (`qa`) since the arena is never bound as a
     /// descriptor; `residual` is inserted right before the trailing `y` write (6 bindings total, vs
     /// the plain arm's 5), and `arena_lo`/`arena_hi` are appended LAST to the push block. Reached
-    /// through [`Self::linear_add_mmv`] for a resident weight; a streamed weight never takes the
-    /// fused Linear+Add yet (the adapter's `execute_static` unfuses it).
+    /// through [`Self::linear_add_mmv`] for a resident weight and through the adapter's fused
+    /// `Linear+Add` lowering for a streamed slot.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"

@@ -302,7 +302,7 @@ fn mrow_offset_invariant() {
                 out_f,
                 rows * out_f,
                 &|rec, addr, x, y| {
-                    rec.linear_native_mrow_at(dtype, addr, 0, x, y, rows, in_f, out_f)
+                    rec.linear_native_mrow_at(dtype, addr, 0, x, None, y, rows, in_f, out_f)
                 },
             );
             assert_offset_invariant(&c);
@@ -1229,7 +1229,7 @@ fn fma_gemm_matches_resident() {
             n,
             c_rows * n,
             &|rec, w, _x, y| rec.matmul_fma(dtype, a_buf.as_ref(), w, 0, y, m, k, n),
-            &|rec, addr, _x, y| rec.matmul_fma_at(dtype, a_buf.as_ref(), addr, 0, y, m, k, n),
+            &|rec, addr, _x, y| rec.matmul_fma_at(dtype, a_buf.as_ref(), addr, 0, y, None, m, k, n),
         );
         let real = m * n;
         let trimmed = Case {

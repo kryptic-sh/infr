@@ -92,7 +92,7 @@ pub(in crate::adapter) fn float_linear(
                 rec.linear_native_at(dt, w_addr, 0, xb, y, m, in_f, out_f);
             }
             F16NativeGemv::MultiRow => {
-                rec.linear_native_mrow_at(dt, w_addr, 0, xb, y, m, in_f, out_f);
+                rec.linear_native_mrow_at(dt, w_addr, 0, xb, None, y, m, in_f, out_f);
             }
         }
         return Ok(());
@@ -164,7 +164,8 @@ pub(in crate::adapter) fn float_linear(
             Ok(())
         })
     } else if let Some(kind) = nc {
-        nc_prefill_gemm(call, kind, pool, transient, mmv_memo)
+        nc_prefill_gemm(call, kind, None, pool, transient, mmv_memo)?;
+        Ok(())
     } else if !is_f16 {
         // Full-precision projection weight (gemma4 E2B per-layer inp_gate/proj, DeepSeek V4's
         // grouped output projection, an all-f32 checkpoint): the f16 GEMV would read the f32 bytes

@@ -41,9 +41,10 @@ pub struct LinearAddCfg<'a> {
     /// `false` disables this pass entirely — the backend's escape hatch, taken off ITS config
     /// (Vulkan `kernels.vulkan.fuse_add` / `INFR_FUSE_ADD`). A backend with no hatch passes `true`.
     pub enabled: bool,
-    /// Fuse prefill (`m > 1`) `Linear → Add` pairs as well as decode (`m == 1`). GPU backends
-    /// keep this `false` (their fused residual kernels are decode-only); the CPU backend sets it
-    /// `true`.
+    /// Fuse prefill (`m > 1`) `Linear → Add` pairs as well as decode (`m == 1`). Vulkan
+    /// enables it (the multi-row GEMVs and supported tiled prefill GEMMs carry a residual
+    /// epilogue, and any route without one keeps the pair unfused); the Metal backend keeps this
+    /// `false` (its fused residual kernels are decode-only); the CPU backend sets it `true`.
     pub allow_prefill: bool,
 }
 
@@ -812,5 +813,68 @@ mod tests {
             n: 8,
         });
         assert!(plan_moe(&g, true).moe_add.is_empty());
+    }
+
+    /// A prefill `Linear(m > 1) → Add` with the Linear's output as operand `a` records the
+    /// operand order, so a backend that requires exact IEEE order can keep it; and a residual
+    /// read by a later op before the dst is rewritten blocks the fold (live-range bound).
+    #[test]
+    fn linear_add_prefill_operand_order_and_live_range_rejection() {
+        let all: &dyn Fn(DType) -> bool = &|_| true;
+        let cfg = FusionCfg {
+            linear_add: Some(LinearAddCfg {
+                weight_ok: all,
+                enabled: true,
+                allow_prefill: true,
+            }),
+            kv_write: false,
+            add_rms_norm: false,
+            moe_add: false,
+        };
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![4, 8], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![6, 8], DType::F16));
+        let dst = g.internal(TensorDesc::new(vec![4, 6], DType::F32));
+        let res = g.input(TensorDesc::new(vec![4, 6], DType::F32));
+        let out = g.output(TensorDesc::new(vec![4, 6], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m: 4,
+            in_f: 8,
+            out_f: 6,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: dst,
+            b: res,
+            dst: out,
+            n: 24,
+        });
+        let plan = plan_fusions(&g, &cfg);
+        assert_eq!(plan.linear_add.get(&0), Some(&(res, out)));
+        assert!(plan.linear_add_dst_is_a.contains(&0));
+        assert!(plan.skip.contains(&1));
+
+        // A later op reading the Linear's scratch `dst` before it is rewritten makes the fold
+        // unsafe: the fused dispatch would never write the un-added projection there.
+        let mut live = g.clone();
+        let kept = live.output(TensorDesc::new(vec![4, 6], DType::F32));
+        live.push(Op::Add {
+            a: dst,
+            b: res,
+            dst: kept,
+            n: 24,
+        });
+        let plan = plan_fusions(&live, &cfg);
+        assert!(plan.linear_add.is_empty());
+        assert!(!plan.skip.contains(&1));
+
+        // A non-internal Linear dst is not scratch and never folds.
+        let mut external = g.clone();
+        external.tensors[dst.0 as usize].kind = TensorKind::Output;
+        let plan = plan_fusions(&external, &cfg);
+        assert!(plan.linear_add.is_empty());
     }
 }

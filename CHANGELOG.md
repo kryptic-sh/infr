@@ -51,6 +51,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   split-scan scratch now use `ScratchPool`. `VramInfo::held` now counts only the
   pool's empty device-local blocks, released by
   `VulkanShared::release_reclaimable`.
+- **Known-defect scoping sees integrated GPUs and device ids.**
+  `infr_llama::seam::ForcedLogits` gains `pub device_integrated: Option<bool>`
+  and `pub device_id: Option<u32>`, and
+  `infr_llama::tolerance::known_defects::RunEnv` and `DeviceScope::Targeted`
+  each gain `integrated` and `device_id`. Code that builds these by field, or
+  matches `Targeted` without `..`, needs the new fields.
 
 ### Added
 

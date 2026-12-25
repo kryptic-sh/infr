@@ -10,12 +10,13 @@ prompt 1 prefill tail of Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-0.8B. The
 `*-gpu-ub32-int8-prefill-mixed-*` entries in
 `crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the observed
 sets as bookkeeping, not a fix; the `gemma3-1b-*int8-decode-mixed-*` entries are
-filed under [`shadow-gate-findings`](shadow-gate-findings.md). The qwen entries'
-scopes are wider than the rows
-([`known-defect-device-id-scope`](known-defect-device-id-scope.md)). The int8
-build of the GEMV (`gemv.kq_warp_act = exp_int8`) clears the mix but is
-experimental: it fails gemma3's accuracy and buys no speed there
-(`docs/kernel-tuning.md`,
+filed under [`shadow-gate-findings`](shadow-gate-findings.md). Each entry's scope
+is its row's match: an integrated Xe1 under ANV, or the MX550's device id. A
+device that gains a float one-row GEMV (`gemv.kq_warp` or `gemv.kq_fma`) mixes as
+well and needs entries of its own; two int8 variants, such as one code and two
+(`gemm.mmq_lo`), count as one class and do not mix. The int8 build of the GEMV
+(`gemv.kq_warp_act = exp_int8`) clears the mix but is experimental: it fails
+gemma3's accuracy and buys no speed there (`docs/kernel-tuning.md`,
 [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md)).
 
 **Open:** accept the mix as known, or find another route that keeps `kq_warp`'s

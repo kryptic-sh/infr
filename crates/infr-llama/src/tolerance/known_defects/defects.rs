@@ -2,6 +2,9 @@
 
 use super::{DefectMatch, DeviceScope, KnownDefect};
 
+/// The NVIDIA MX550's PCI device id, which its rows of the Vulkan tuning table match.
+const MX550_ID: u32 = 0x1f9f;
+
 /// RDNA4 RADV (RX 9060 XT) with the shipped configuration: f16 coopmat and the packed int8 dot.
 const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
     coopmat: Some(true),
@@ -11,6 +14,8 @@ const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
     coopmat_fresh_acc: None,
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
+    integrated: None,
+    device_id: None,
 };
 
 /// RDNA4 RADV under the `gpu-float*` configurations, which turn `kernels.vulkan.i8_dot` off, so the
@@ -23,6 +28,8 @@ const RDNA4_RADV_FLOAT: DeviceScope = DeviceScope::Targeted {
     coopmat_fresh_acc: None,
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
+    integrated: None,
+    device_id: None,
 };
 
 /// [`RDNA4_RADV_FLOAT`] with the `radv-rdna4-coopmat-fresh-acc` tuning row overridden off
@@ -38,6 +45,8 @@ const RDNA4_RADV_FLOAT_NO_FRESH_ACC: DeviceScope = DeviceScope::Targeted {
     coopmat_fresh_acc: Some(false),
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
+    integrated: None,
+    device_id: None,
 };
 
 /// Every device with live f16 coopmat under `driver`, whatever its arch: one coopmat device class
@@ -51,6 +60,8 @@ const fn coopmat_driver(driver: &'static str) -> DeviceScope {
         coopmat_fresh_acc: None,
         arch: None,
         driver: Some(driver),
+        integrated: None,
+        device_id: None,
     }
 }
 
@@ -95,6 +106,8 @@ const fn amd_windows(arch: &'static str, coopmat: bool, i8_dot: bool) -> DeviceS
         coopmat_fresh_acc: None,
         arch: Some(arch),
         driver: Some("AMD_PROPRIETARY"),
+        integrated: None,
+        device_id: None,
     }
 }
 
@@ -111,6 +124,8 @@ const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
             coopmat_fresh_acc,
             arch,
             driver,
+            integrated,
+            device_id,
             ..
         } => DeviceScope::Targeted {
             coopmat,
@@ -120,6 +135,8 @@ const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
             coopmat_fresh_acc,
             arch,
             driver,
+            integrated,
+            device_id,
         },
         other => other,
     }
@@ -148,6 +165,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna2"),
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "prefill",
@@ -170,6 +189,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna2"),
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "prefill",
@@ -193,6 +214,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna3"),
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "decode",
@@ -243,6 +266,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna3"),
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -266,6 +291,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna3"),
             driver: Some("AMD_PROPRIETARY"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -304,6 +331,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -327,6 +356,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("AMD_OPEN_SOURCE"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -350,6 +381,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_NVK"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -426,6 +459,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -447,6 +482,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -468,6 +505,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -489,6 +528,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -510,6 +551,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -531,6 +574,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -552,6 +597,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -573,6 +620,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -708,6 +757,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: None,
             driver: None,
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
@@ -724,10 +775,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     // ── shadow-gate-findings P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
     //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12; the run is in
-    //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The Targeted
-    //    scope is the driver's Xe1 bucket, so every Xe1 ANV part is held to these ceilings; the
-    //    numbers are the RPL-U iGPU's. The MX550 half is the `NvidiaPreTuring` bucket, which is
-    //    every NVIDIA part without the cooperative-matrix extension, not just this card.
+    //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The mix is the work of the
+    //    `gemv.kq_warp` rows, so each scope is its row's match: every integrated Xe1 under ANV
+    //    (the ceilings are the RPL-U iGPU's numbers), and the MX550 by its device id. A discrete
+    //    Arc, or another NVIDIA part of the bucket, runs neither row and does not mix.
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-mixed-xe1",
         backlog: "shadow-gate-findings",
@@ -741,6 +792,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -762,6 +815,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "decode",
@@ -784,6 +839,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "decode",
@@ -806,6 +863,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -827,6 +886,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "decode",
@@ -849,6 +910,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::Numeric {
             phase: "decode",
@@ -874,6 +937,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -895,6 +960,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
             phase: "decode",
@@ -917,6 +984,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
             phase: "first",
@@ -939,6 +1008,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
             phase: "first",
@@ -961,6 +1032,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
             phase: "prefill",
@@ -983,6 +1056,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -1004,6 +1079,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
             phase: "decode",
@@ -1026,6 +1103,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
             phase: "first",
@@ -1048,6 +1127,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
             phase: "first",
@@ -1070,6 +1151,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
             phase: "prefill",
@@ -1093,6 +1176,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -1116,6 +1201,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -1139,6 +1226,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -1162,6 +1251,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
@@ -1186,6 +1277,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -1209,6 +1302,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -1232,6 +1327,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -1244,6 +1341,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                across the 32-row chunk and its tail chunk",
     },
     // ── mrow-tail-mixed-phase: ERNIE-0.3B gpu-ub32 prompt 1 prefill tail (3 rows), Xe1 ANV.
+    //    The F32 LM head comes from the shared `mmv_mrow.max_out_f` ceiling, so a discrete Arc
+    //    mixes as well, but the two-code part of this set comes from `gemm.mmq_lo`, which a row
+    //    turns on for integrated Xe1 only. The entry is held to the parts it was measured on; a
+    //    discrete Arc has no entry yet, as it has not been run.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1",
         backlog: "mrow-tail-mixed-phase",
@@ -1257,6 +1358,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
+            integrated: Some(true),
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -1283,6 +1386,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -1306,6 +1411,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -1329,6 +1436,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
@@ -1354,6 +1463,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
+            integrated: None,
+            device_id: None,
         },
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",

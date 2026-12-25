@@ -21,7 +21,7 @@ use std::io::{self, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -177,10 +177,19 @@ struct OwnedJob {
     eos_token: String,
     add_generation_prompt: bool,
     enable_thinking: bool,
+    #[serde(default)]
+    now_unix_secs: Option<i64>,
 }
 
 impl OwnedJob {
     fn render(self) -> Result<String, RenderError> {
+        let now = self
+            .now_unix_secs
+            .map(|secs| {
+                unix_secs_to_system_time(secs)
+                    .ok_or_else(|| failure(format!("the render timestamp {secs} is out of range")))
+            })
+            .transpose()?;
         Ok(render_here(RenderJob {
             template: &self.template,
             msgs: self.msgs,
@@ -189,7 +198,30 @@ impl OwnedJob {
             eos_token: &self.eos_token,
             add_generation_prompt: self.add_generation_prompt,
             enable_thinking: self.enable_thinking,
+            now,
         })?)
+    }
+}
+
+fn system_time_to_unix_secs(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => {
+            let before = before.duration();
+            i64::try_from(before.as_secs())
+                .ok()
+                .and_then(i64::checked_neg)
+                .and_then(|secs| secs.checked_sub(i64::from(before.subsec_nanos() > 0)))
+                .unwrap_or(i64::MIN)
+        }
+    }
+}
+
+fn unix_secs_to_system_time(secs: i64) -> Option<SystemTime> {
+    if secs >= 0 {
+        UNIX_EPOCH.checked_add(Duration::from_secs(secs as u64))
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs()))
     }
 }
 
@@ -202,6 +234,10 @@ fn write_job(job: RenderJob<'_>) -> Vec<u8> {
         ("eos_token", job.eos_token.into()),
         ("add_generation_prompt", job.add_generation_prompt.into()),
         ("enable_thinking", job.enable_thinking.into()),
+        (
+            "now_unix_secs",
+            job.now.map(system_time_to_unix_secs).into(),
+        ),
     ];
     let job: Value = job.into_iter().collect();
     job.to_string().into_bytes()
@@ -547,5 +583,44 @@ mod tests {
     fn a_program_that_did_not_ask_for_workers_has_none() {
         assert!(pool().is_none());
         assert_eq!(start(), Ok(()));
+    }
+
+    #[test]
+    fn a_fixed_clock_round_trips_through_the_worker_protocol() {
+        const SECS: i64 = 1_720_180_800; // 2024-07-05 12:00:00 UTC
+        let fixed = UNIX_EPOCH + Duration::from_secs(SECS as u64);
+        let bytes = write_job(RenderJob {
+            template: "{{ strftime_now('%d %b %Y') }}",
+            msgs: vec![],
+            tools: Value::Null,
+            bos_token: "",
+            eos_token: "",
+            add_generation_prompt: false,
+            enable_thinking: false,
+            now: Some(fixed),
+        });
+        let owned = read_job(&bytes).unwrap();
+        assert_eq!(owned.now_unix_secs, Some(SECS));
+        let expected = infr_plat::localtime::strftime_local("%d %b %Y", fixed).unwrap();
+        assert_eq!(owned.render().unwrap(), expected);
+
+        let live_bytes = write_job(RenderJob {
+            template: "ok",
+            msgs: vec![],
+            tools: Value::Null,
+            bos_token: "",
+            eos_token: "",
+            add_generation_prompt: false,
+            enable_thinking: false,
+            now: None,
+        });
+        let live_owned = read_job(&live_bytes).unwrap();
+        assert_eq!(live_owned.now_unix_secs, None);
+        assert_eq!(live_owned.render().unwrap(), "ok");
+
+        // Omitting `now_unix_secs` defaults to `None`.
+        let legacy = br#"{"template":"ok","msgs":[],"tools":null,"bos_token":"","eos_token":"","add_generation_prompt":false,"enable_thinking":false}"#;
+        let legacy_owned = read_job(legacy).unwrap();
+        assert_eq!(legacy_owned.now_unix_secs, None);
     }
 }

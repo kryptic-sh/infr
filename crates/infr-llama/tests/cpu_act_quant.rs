@@ -97,12 +97,17 @@ fn models_from_env() -> Vec<String> {
     std::env::var("INFR_AQ_MODELS").map_or_default(|v| v.split(',').map(str::to_string).collect())
 }
 
+/// Fixed timestamp (2026-11-19 12:00:00 UTC) for [`prompts`], so date-stamping templates
+/// (SmolLM3's `Today Date: {{ strftime_now("%d %B %Y") }}`) tokenize identically on every day.
+const PROMPT_TIME: std::time::Duration = std::time::Duration::from_secs(1_795_089_600);
+
 /// Every prompt's token ids: the three rendered through the chat template, then the first as
 /// raw text, so its position 0 is the tokenizer's own first token.
 fn prompts(model: &SeamModel) -> Vec<Vec<u32>> {
+    let now = std::time::UNIX_EPOCH + PROMPT_TIME;
     let mut texts: Vec<String> = PROMPTS
         .iter()
-        .map(|p| model.render_chat(p).expect("chat template"))
+        .map(|p| model.render_chat_at(p, Some(now)).expect("chat template"))
         .collect();
     texts.push(PROMPTS[0].to_string());
     texts

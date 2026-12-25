@@ -30,9 +30,10 @@ pub use reasoning::{split_channels, split_reasoning, split_think};
 pub use stream::{ChatStream, Delta, prompt_prefills_think};
 pub use template::{
     CHAT_TEMPLATE_BYTES_MAX, RenderError, TemplateError, TemplateFileError, load_template_file,
-    render_chat_jinja, render_chat_jinja_with, render_chat_oai, render_chat_oai_thinking,
-    render_chat_oai_thinking_with, render_chat_user, render_chat_user_with, render_template,
-    thinking_enabled,
+    render_chat_jinja, render_chat_jinja_at, render_chat_jinja_with, render_chat_jinja_with_at,
+    render_chat_oai, render_chat_oai_thinking, render_chat_oai_thinking_with, render_chat_user,
+    render_chat_user_at, render_chat_user_with, render_chat_user_with_at, render_template,
+    render_template_at, thinking_enabled,
 };
 pub use tool_schemas::{ParamTypes, ToolSchemas};
 pub use tools::{

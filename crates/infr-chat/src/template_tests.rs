@@ -19,6 +19,21 @@ fn render_template(
         eos_token,
         add_generation_prompt,
         enable_thinking,
+        now: None,
+    })
+}
+
+/// [`render_here`] with a caller-supplied clock for `strftime_now`.
+fn render_at(src: &str, now: Option<SystemTime>) -> Result<String, minijinja::Error> {
+    render_here(RenderJob {
+        template: src,
+        msgs: msgs(),
+        tools: Value::Null,
+        bos_token: "",
+        eos_token: "",
+        add_generation_prompt: true,
+        enable_thinking: true,
+        now,
     })
 }
 
@@ -159,6 +174,44 @@ fn strftime_now_reads_the_current_time() {
     let got = render(&format!("{{{{ strftime_now('{FORMAT}') }}}}")).unwrap();
     let after = now().unwrap();
     assert!(got == before || got == after, "{before} / {got} / {after}");
+}
+
+/// A fixed clock overrides `strftime_now` across repeated renders of a cached environment, switches
+/// cleanly to another instant, and `None` still reads the live clock.
+#[test]
+fn strftime_now_uses_a_fixed_clock_and_restores_the_live_clock() {
+    const SRC: &str = "{{ strftime_now('%d %b %Y') }}";
+    let first = std::time::UNIX_EPOCH + Duration::from_secs(1_720_180_800); // 2024-07-05 12:00 UTC
+    let second = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000); // 2023-11-14 22:13 UTC
+    let want_first = infr_plat::localtime::strftime_local("%d %b %Y", first).unwrap();
+    let want_second = infr_plat::localtime::strftime_local("%d %b %Y", second).unwrap();
+    assert_ne!(want_first, want_second);
+
+    assert_eq!(render_at(SRC, Some(first)).unwrap(), want_first);
+    // Second call hits ENV_CACHE and must still observe the thread-local clock.
+    assert_eq!(render_at(SRC, Some(first)).unwrap(), want_first);
+    assert_eq!(render_at(SRC, Some(second)).unwrap(), want_second);
+
+    const LIVE_FMT: &str = "%Y-%m-%d %H:%M";
+    let now = || infr_plat::localtime::strftime_local(LIVE_FMT, SystemTime::now()).unwrap();
+    let before = now();
+    let got = render_at(&format!("{{{{ strftime_now('{LIVE_FMT}') }}}}"), None).unwrap();
+    let after = now();
+    assert!(got == before || got == after, "{before} / {got} / {after}");
+}
+
+/// [`ClockGuard`] restores [`RENDER_NOW`] even when the render panics.
+#[test]
+fn clock_guard_restores_on_panic() {
+    let fixed = std::time::UNIX_EPOCH + Duration::from_secs(1_720_180_800);
+    assert_eq!(RENDER_NOW.with(Cell::get), None);
+    let panicked = std::panic::catch_unwind(|| {
+        let _guard = ClockGuard::enter(Some(fixed));
+        assert_eq!(RENDER_NOW.with(Cell::get), Some(fixed));
+        panic!("expected by the test");
+    });
+    assert!(panicked.is_err());
+    assert_eq!(RENDER_NOW.with(Cell::get), None);
 }
 
 /// The format `strftime_now` takes is bounded in length: every conversion in it is a C library

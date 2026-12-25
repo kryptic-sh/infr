@@ -188,9 +188,10 @@ impl CpuBackend {
             ref up_raw,
             ref up_corr,
         } = *acts;
+        let reference = self.cfg.kernels.cpu.reference;
         let acts_for = |k: ActsKind, b: usize| -> ExpertActs {
             let (_, p0, count) = buckets[b];
-            gate.bucket(k, p0, count, ne)
+            gate.bucket(k, p0, count, ne, reference)
         };
         let up_raw: &[f32] = up_raw.as_deref().unwrap_or(&gate.raw);
         let up_acts_for = |k: ActsKind, b: usize| -> ExpertActs {
@@ -200,6 +201,7 @@ impl CpuBackend {
                     ExpertActs::Raw {
                         x: &up_raw[p0 * ne..(p0 + count) * ne],
                         min_corr: emulation::corr_rows(up_corr, ne, p0, count),
+                        reference,
                     }
                 }
                 _ => acts_for(k, b),

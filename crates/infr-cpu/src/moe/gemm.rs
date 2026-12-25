@@ -559,8 +559,12 @@ pub fn expert_gemm_range<const CAPPED: bool>(
             }
             if blocked { held } else { ExpertRoute::Fixed }
         }
-        ExpertActs::Raw { x: xin, min_corr } => {
-            let dots = Dots::resolve::<CAPPED>();
+        ExpertActs::Raw {
+            x: xin,
+            min_corr,
+            reference,
+        } => {
+            let dots = Dots::resolve_with::<CAPPED>(*reference);
             // f32 dots against raw activation rows, each weight row read ONCE for all of them,
             // o-major placement. The quant arm is `dequant_dot_rows`: the bits of dotting the
             // dequantized row, without materializing it.

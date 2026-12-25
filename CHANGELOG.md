@@ -28,6 +28,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Native x86_64 AVX-512-BF16 and 16-wide AVX-512F F16/BF16 CPU dot kernels**:
+  added `dot_bf16_avx512bf16` (`vcvtne2ps2bf16` + `vdpbf16ps`, 4× unrolled
+  32-wide), `dot_bf16_avx512f` (16-wide fallback for AVX-512 CPUs without
+  `avx512bf16`), and `dot_f16_avx512f` (`vcvtph2ps` + `vfmadd231ps`, 4×
+  unrolled 16-wide) in `infr-cpu`, gated by runtime `avx512bf16`/`avx512`
+  checks and `kernels.cpu.max_tier`, and disabled in `CpuBackend::reference()`
+  so reference mode remains bit-exact with scalar.
 - **Vulkan `VK_EXT_external_memory_host` zero-copy weight import under
   `memory.placement=system`**: enables `VK_EXT_external_memory_host` in
   production builds, exposes `Backend::import_weight`, and attempts zero-copy

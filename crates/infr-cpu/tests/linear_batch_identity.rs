@@ -46,13 +46,26 @@ const FLOATS: &[DType] = &[DType::F32, DType::F16, DType::Bf16];
 enum Acts {
     /// f32 activations: the only error is the f32 dot's rounding.
     F32,
+    /// Native AVX-512-BF16 activations: f32 activations narrowed to bf16 (half-ULP = 2^-8) with
+    /// subnormals flushed to zero in `vdpbf16ps`.
+    Bf16,
     /// int8 activations, one scale per `n`-element block (`quantize_q8` at 256, `quantize_q8_32`
     /// at 32).
     Int8(usize),
 }
 
 fn acts(dt: DType, in_f: usize, reference: bool) -> Acts {
-    if reference || FLOATS.contains(&dt) {
+    if reference {
+        return Acts::F32;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if dt == DType::Bf16
+        && is_x86_feature_detected!("avx512f")
+        && is_x86_feature_detected!("avx512bf16")
+    {
+        return Acts::Bf16;
+    }
+    if FLOATS.contains(&dt) {
         return Acts::F32;
     }
     match dt {
@@ -250,6 +263,17 @@ fn reference(w: &[f32], x: &[f32], acts: Acts) -> (f64, f64) {
     let tiny = n as f64 * f32::from_bits(1) as f64;
     let bound = match acts {
         Acts::F32 => n as f64 * eps * mag + tiny,
+        Acts::Bf16 => {
+            // `vcvtne2ps2bf16` rounds each f32 activation to bf16 (≤ 2^-8 relative error) and
+            // `vdpbf16ps` flushes subnormal inputs/products to zero.
+            let ftz: f64 = w
+                .iter()
+                .zip(x)
+                .filter(|&(&a, &b)| a.is_subnormal() || b.is_subnormal() || (a * b).is_subnormal())
+                .map(|(&a, &b)| (a as f64 * b as f64).abs())
+                .sum();
+            (1.0 / 256.0 + n as f64 * eps) * mag + ftz + tiny
+        }
         Acts::Int8(blk) => {
             let wmax = w.iter().fold(0f64, |m, &v| m.max(v.abs() as f64));
             let mut quant = 0f64;

@@ -138,6 +138,14 @@ pub fn avxvnni<const CAPPED: bool>() -> bool {
     has && (!CAPPED || at_least(SimdTier::Avx2))
 }
 
+/// May this call run AVX-512-BF16 (`vdpbf16ps` / `vcvtne2ps2bf16`) code? It sits in the `Avx512`
+/// tier and additionally requires runtime `avx512bf16` support.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub fn avx512bf16<const CAPPED: bool>() -> bool {
+    avx512::<CAPPED>() && is_x86_feature_detected!("avx512bf16")
+}
+
 /// May this call run NEON code that uses the dot-product extension (`sdot`)? NEON itself is part
 /// of every aarch64 target. Uncapped, the `cfg!` makes it a constant on the targets that include
 /// `dotprod` (`aarch64-apple-darwin`; not iOS, whose target has only `neon`); elsewhere it is the
@@ -303,6 +311,20 @@ mod tests {
                 mask == 31,
                 "vnni mask {mask:#07b}"
             );
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx512bf16_obeys_avx512_tier_ceiling() {
+        let has_hw = SimdTier::Avx512.supported() && is_x86_feature_detected!("avx512bf16");
+        assert_eq!(avx512bf16::<false>(), has_hw);
+        for t in SimdTier::ALL.into_iter().filter(|t| t.supported()) {
+            let (allowed, took) = with_tier(t, avx512bf16::<true>);
+            let want = has_hw && t >= SimdTier::Avx512;
+            assert_eq!(allowed, want, "{t:?}");
+            let want_took = (t >= SimdTier::Avx512).then_some(SimdTier::Avx512);
+            assert_eq!(took, want_took, "{t:?}");
         }
     }
 }

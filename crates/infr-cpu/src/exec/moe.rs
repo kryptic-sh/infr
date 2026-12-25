@@ -96,13 +96,21 @@ struct PairActs {
 
 impl PairActs {
     /// One bucket's activations, `width` inputs a row.
-    fn bucket(&self, kind: ActsKind, p0: usize, count: usize, width: usize) -> ExpertActs<'_> {
+    fn bucket(
+        &self,
+        kind: ActsKind,
+        p0: usize,
+        count: usize,
+        width: usize,
+        reference: bool,
+    ) -> ExpertActs<'_> {
         match kind {
             ActsKind::Super => ExpertActs::Super(&self.q8[p0..p0 + count]),
             ActsKind::Blk32 => ExpertActs::Blk32(&self.q832[p0..p0 + count]),
             ActsKind::Raw => ExpertActs::Raw {
                 x: &self.raw[p0 * width..(p0 + count) * width],
                 min_corr: emulation::corr_rows(&self.corr, width, p0, count),
+                reference,
             },
         }
     }

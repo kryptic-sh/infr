@@ -173,17 +173,20 @@ fn bf16_dot_matches_reference() {
         .iter()
         .map(|&v| f32::from_bits((v.to_bits() >> 16) << 16))
         .collect();
-    // dot_bf16 has the same 8-accumulator chunked structure as `dot`, so on the same
-    // bf16-rounded weights it is bit-identical to `dot` — not merely close.
+    // In reference mode, dot_bf16 has the same 8-accumulator chunked structure as `dot`, so on
+    // the same bf16-rounded weights it is bit-identical to `dot` — not merely close.
     assert_eq!(
-        Dots::resolve::<false>().dot_bf16(&wbytes, &x).to_bits(),
+        Dots::resolve_with::<false>(true)
+            .dot_bf16(&wbytes, &x)
+            .to_bits(),
         dot_scalar(&wref, &x).to_bits(),
-        "dot_bf16 must match dot's 8-accumulator reduction bit-for-bit",
+        "reference dot_bf16 must match dot's 8-accumulator reduction bit-for-bit",
     );
 }
 
-// dot_bf16 must reproduce an explicit 8-accumulator reference, on a vector where that order and
-// a single serial accumulator give different bits, so that the match says which order ran.
+// Reference dot_bf16 must reproduce an explicit 8-accumulator reference, on a vector where that
+// order and a single serial accumulator give different bits, so that the match says which order
+// ran.
 #[test]
 fn bf16_dot_is_8_accumulator_reorder() {
     let n = 2050; // many chunks + a tail so lane grouping actually reorders the sum
@@ -219,13 +222,161 @@ fn bf16_dot_is_8_accumulator_reorder() {
     }
 
     assert_eq!(
-        Dots::resolve::<false>().dot_bf16(&wbytes, &x).to_bits(),
+        Dots::resolve_with::<false>(true)
+            .dot_bf16(&wbytes, &x)
+            .to_bits(),
         want.to_bits(),
-        "dot_bf16 must equal the 8-accumulator reference bit-for-bit",
+        "reference dot_bf16 must equal the 8-accumulator reference bit-for-bit",
     );
     assert_ne!(
         want.to_bits(),
         serial.to_bits(),
         "the vector must tell the 8-accumulator order from a serial chain",
     );
+}
+
+/// All tail lengths exercised by 16-wide AVX-512F and 32-wide AVX-512-BF16 dot kernels.
+const AVX512_TAIL_LENGTHS: [usize; 18] = [
+    0, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257,
+];
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn avx512f_f16_and_bf16_dots_cover_all_tail_lengths_and_edge_cases() {
+    if !crate::simd::avx512::<false>() {
+        return;
+    }
+    for n in AVX512_TAIL_LENGTHS {
+        let x = det_x(n, 21 + n as u64);
+        let wf = det_x(n, 31 + n as u64);
+        let f16_bytes: Vec<u8> = wf
+            .iter()
+            .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+            .collect();
+        let bf16_bytes: Vec<u8> = wf
+            .iter()
+            .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
+            .collect();
+        let f16_ref: f64 = wf
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| half::f16::from_f32(wv).to_f32() as f64 * xv as f64)
+            .sum();
+        let f16_mag: f64 = wf
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| (half::f16::from_f32(wv).to_f32() as f64 * xv as f64).abs())
+            .sum();
+        let bf16_ref: f64 = wf
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| half::bf16::from_f32(wv).to_f32() as f64 * xv as f64)
+            .sum();
+        let bf16_mag: f64 = wf
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| (half::bf16::from_f32(wv).to_f32() as f64 * xv as f64).abs())
+            .sum();
+        // SAFETY: guarded by `crate::simd::avx512::<false>()` above.
+        let got_f16 = unsafe { dot_f16_avx512f(&f16_bytes, &x) };
+        let got_bf16 = unsafe { dot_bf16_avx512f(&bf16_bytes, &x) };
+        let f16_bound = (n as f64 * f32::EPSILON as f64 * 2.0) * f16_mag + 1e-6;
+        let bf16_bound = (n as f64 * f32::EPSILON as f64 * 2.0) * bf16_mag + 1e-6;
+        assert!(
+            (got_f16 as f64 - f16_ref).abs() <= f16_bound,
+            "dot_f16_avx512f n={n}: {got_f16} vs {f16_ref} (bound {f16_bound})"
+        );
+        assert!(
+            (got_bf16 as f64 - bf16_ref).abs() <= bf16_bound,
+            "dot_bf16_avx512f n={n}: {got_bf16} vs {bf16_ref} (bound {bf16_bound})"
+        );
+    }
+
+    // Zeros and NaN propagation.
+    let zeros_x = vec![0.0f32; 73];
+    let zeros_w = vec![0u8; 73 * 2];
+    // SAFETY: guarded above.
+    unsafe {
+        assert_eq!(dot_f16_avx512f(&zeros_w, &zeros_x), 0.0);
+        assert_eq!(dot_bf16_avx512f(&zeros_w, &zeros_x), 0.0);
+    }
+    let mut nan_x = vec![1.0f32; 73];
+    nan_x[41] = f32::NAN;
+    let ones_f16: Vec<u8> = (0..73)
+        .flat_map(|_| half::f16::from_f32(1.0).to_le_bytes())
+        .collect();
+    let ones_bf16: Vec<u8> = (0..73)
+        .flat_map(|_| half::bf16::from_f32(1.0).to_le_bytes())
+        .collect();
+    // SAFETY: guarded above.
+    unsafe {
+        assert!(dot_f16_avx512f(&ones_f16, &nan_x).is_nan());
+        assert!(dot_bf16_avx512f(&ones_bf16, &nan_x).is_nan());
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn avx512bf16_dot_matches_scalar_within_bf16_tolerance_and_edge_cases() {
+    if !crate::simd::avx512bf16::<false>() {
+        return;
+    }
+    for n in AVX512_TAIL_LENGTHS {
+        let x = det_x(n, 41 + n as u64);
+        let wf = det_x(n, 51 + n as u64);
+        let bf16_bytes: Vec<u8> = wf
+            .iter()
+            .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
+            .collect();
+        let exact: f64 = wf
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| half::bf16::from_f32(wv).to_f32() as f64 * xv as f64)
+            .sum();
+        let mag: f64 = wf
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| (half::bf16::from_f32(wv).to_f32() as f64 * xv as f64).abs())
+            .sum();
+        // SAFETY: guarded by `crate::simd::avx512bf16::<false>()` above.
+        let got = unsafe { dot_bf16_avx512bf16(&bf16_bytes, &x) };
+        // `vcvtne2ps2bf16` rounds each f32 activation to bf16 (half-ULP = 2^-8); `vdpbf16ps`
+        // accumulates pair-wise in f32.
+        let bound = (1.0 / 256.0 + n as f64 * f32::EPSILON as f64) * mag + 1e-6;
+        assert!(
+            (got as f64 - exact).abs() <= bound,
+            "dot_bf16_avx512bf16 n={n}: {got} vs {exact} (bound {bound})"
+        );
+
+        // Verify reference mode remains bit-exact with scalar on the same inputs.
+        let scalar = dot_bf16_scalar(&bf16_bytes, &x);
+        let ref_got = Dots::resolve_with::<false>(true).dot_bf16(&bf16_bytes, &x);
+        assert_eq!(
+            ref_got.to_bits(),
+            scalar.to_bits(),
+            "reference dot_bf16 n={n} must stay bit-exact with scalar"
+        );
+    }
+
+    // Zeros, negative zeros, and NaN propagation across main loop + tail.
+    let zeros_x = vec![0.0f32; 165];
+    let zeros_w = vec![0u8; 165 * 2];
+    // SAFETY: guarded above.
+    unsafe {
+        assert_eq!(dot_bf16_avx512bf16(&zeros_w, &zeros_x), 0.0);
+    }
+    let ones_bf16: Vec<u8> = (0..165)
+        .flat_map(|_| half::bf16::from_f32(1.0).to_le_bytes())
+        .collect();
+    for pos in [0usize, 17, 64, 130, 150, 164] {
+        let mut nan_x = vec![1.0f32; 165];
+        nan_x[pos] = f32::NAN;
+        // SAFETY: guarded above.
+        unsafe {
+            assert!(
+                dot_bf16_avx512bf16(&ones_bf16, &nan_x).is_nan(),
+                "NaN at position {pos} must propagate"
+            );
+        }
+    }
 }

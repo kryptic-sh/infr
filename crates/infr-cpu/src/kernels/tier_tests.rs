@@ -882,25 +882,25 @@ fn float_dots<const CAPPED: bool>(n: usize, seed: usize) -> Vec<f32> {
     let bf16: Vec<u8> = (bs[1].iter())
         .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
         .collect();
-    let mut out = vec![Dots::resolve::<CAPPED>().dot(&a, &bs[0])];
-    out.extend(Dots::resolve::<CAPPED>().dot_n(&a, br));
+    let mut out = vec![Dots::resolve_with::<CAPPED>(true).dot(&a, &bs[0])];
+    out.extend(Dots::resolve_with::<CAPPED>(true).dot_n(&a, br));
     out.extend(
-        Dots::resolve::<CAPPED>()
+        Dots::resolve_with::<CAPPED>(true)
             .dot_mn([&a, &a2], br)
             .into_iter()
             .flatten(),
     );
-    out.push(Dots::resolve::<CAPPED>().dot_f16(&f16, &a));
-    out.push(Dots::resolve::<CAPPED>().dot_bf16(&bf16, &a));
+    out.push(Dots::resolve_with::<CAPPED>(true).dot_f16(&f16, &a));
+    out.push(Dots::resolve_with::<CAPPED>(true).dot_bf16(&bf16, &a));
     let mut o = a2.clone();
-    Dots::resolve::<CAPPED>().axpy(&mut o, &bs[2], X);
+    Dots::resolve_with::<CAPPED>(true).axpy(&mut o, &bs[2], X);
     out.extend(o);
     let mut o = a2.clone();
-    Dots::resolve::<CAPPED>().mul_add_into(&mut o, &bs[3], &a);
+    Dots::resolve_with::<CAPPED>(true).mul_add_into(&mut o, &bs[3], &a);
     out.extend(o);
     // The f16 KV write's narrowing, its bits carried as small f32 values.
     let mut h = vec![0u16; n];
-    Dots::resolve::<CAPPED>().f16_from_f32(&mut h, &bs[3]);
+    Dots::resolve_with::<CAPPED>(true).f16_from_f32(&mut h, &bs[3]);
     out.extend(h.iter().map(|&b| b as f32));
     out
 }
@@ -930,7 +930,7 @@ fn dequant_dots<const CAPPED: bool>(in_f: usize) -> Vec<f32> {
             let mut col = [0f32; 3];
             let mut accs = Vec::new();
             crate::dequant_row::dequant_dot_rows(
-                Dots::resolve::<CAPPED>(),
+                Dots::resolve_with::<CAPPED>(true),
                 row,
                 dt,
                 &x,
@@ -1075,16 +1075,16 @@ fn float_dots_are_fused_at_every_tier() {
         });
         check(&format!("dot_f16 n {n}"), &|cap| {
             vec![if cap {
-                Dots::resolve::<true>().dot_f16(&wf16, &b)
+                Dots::resolve_with::<true>(true).dot_f16(&wf16, &b)
             } else {
-                Dots::resolve::<false>().dot_f16(&wf16, &b)
+                Dots::resolve_with::<false>(true).dot_f16(&wf16, &b)
             }]
         });
         check(&format!("dot_bf16 n {n}"), &|cap| {
             vec![if cap {
-                Dots::resolve::<true>().dot_bf16(&wbf16, &b)
+                Dots::resolve_with::<true>(true).dot_bf16(&wbf16, &b)
             } else {
-                Dots::resolve::<false>().dot_bf16(&wbf16, &b)
+                Dots::resolve_with::<false>(true).dot_bf16(&wbf16, &b)
             }]
         });
     }
@@ -1145,6 +1145,123 @@ fn float_dots_are_fused_at_every_tier() {
         checked,
         host.len() * 2 * (2 * (1 + 2 + 6 + 1 + 1) + 19 + 19 + 1)
     );
+}
+
+/// Production (non-reference) `dot_f16` and `dot_bf16` at every supported tier and tail length:
+/// below AVX-512 they stay bit-identical to scalar; at AVX-512+ they dispatch to the wide
+/// AVX-512F / AVX-512-BF16 kernels and stay within analytical f32 / bf16 error bounds, while
+/// `Dots::resolve_with(true)` stays bit-identical to scalar at every tier.
+#[test]
+fn production_f16_and_bf16_dots_respect_tier_and_tolerance() {
+    let host: Vec<SimdTier> = SimdTier::ALL
+        .into_iter()
+        .filter(|t| t.supported())
+        .collect();
+    let lens = [
+        0usize, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257,
+    ];
+    for &n in &lens {
+        let x: Vec<f32> = (0..n)
+            .map(|i| ((i * 29 + n * 7) % 97) as f32 / 13.0 - 3.6875)
+            .collect();
+        let w: Vec<f32> = (0..n)
+            .map(|i| ((i * 37 + n * 11) % 89) as f32 / 17.0 - 2.5)
+            .collect();
+        let wf16: Vec<u8> = w
+            .iter()
+            .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+            .collect();
+        let wbf16: Vec<u8> = w
+            .iter()
+            .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
+            .collect();
+        let f16_ref: f64 = w
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| half::f16::from_f32(wv).to_f32() as f64 * xv as f64)
+            .sum();
+        let f16_mag: f64 = w
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| (half::f16::from_f32(wv).to_f32() as f64 * xv as f64).abs())
+            .sum();
+        let bf16_ref: f64 = w
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| half::bf16::from_f32(wv).to_f32() as f64 * xv as f64)
+            .sum();
+        let bf16_mag: f64 = w
+            .iter()
+            .zip(&x)
+            .map(|(&wv, &xv)| (half::bf16::from_f32(wv).to_f32() as f64 * xv as f64).abs())
+            .sum();
+        let scalar_f16 = dot_f16_scalar(&wf16, &x);
+        let scalar_bf16 = dot_bf16_scalar(&wbf16, &x);
+        let f32_eps = f32::EPSILON as f64;
+        // BF16 activation narrowing rounds to nearest even (≤ 2^-8 relative error per element),
+        // plus f32 accumulation rounding.
+        let bf16_bound = (1.0 / 256.0 + n as f64 * f32_eps) * bf16_mag + 1e-6;
+        let f16_bound = (n as f64 * f32_eps * 2.0) * f16_mag + 1e-6;
+
+        for &t in &host {
+            let ((got_f16, got_bf16), took) = with_tier(t, || {
+                let d = Dots::resolve::<true>();
+                (d.dot_f16(&wf16, &x), d.dot_bf16(&wbf16, &x))
+            });
+            let (ref_f16, ref_bf16) = with_tier(t, || {
+                let d = Dots::resolve_with::<true>(true);
+                (d.dot_f16(&wf16, &x), d.dot_bf16(&wbf16, &x))
+            })
+            .0;
+            assert_eq!(
+                ref_f16.to_bits(),
+                scalar_f16.to_bits(),
+                "reference dot_f16 n={n} at {}",
+                t.name()
+            );
+            assert_eq!(
+                ref_bf16.to_bits(),
+                scalar_bf16.to_bits(),
+                "reference dot_bf16 n={n} at {}",
+                t.name()
+            );
+            if cfg!(target_arch = "x86_64") && t >= Avx512 {
+                assert_eq!(took, Some(Avx512), "n={n} at {}", t.name());
+                assert!(
+                    (got_f16 as f64 - f16_ref).abs() <= f16_bound,
+                    "dot_f16 n={n} at {}: {got_f16} vs {f16_ref} (bound {f16_bound})",
+                    t.name()
+                );
+                assert!(
+                    (got_bf16 as f64 - bf16_ref).abs() <= bf16_bound,
+                    "dot_bf16 n={n} at {}: {got_bf16} vs {bf16_ref} (bound {bf16_bound})",
+                    t.name()
+                );
+            } else {
+                assert_eq!(
+                    got_f16.to_bits(),
+                    scalar_f16.to_bits(),
+                    "dot_f16 n={n} at {}",
+                    t.name()
+                );
+                assert_eq!(
+                    got_bf16.to_bits(),
+                    scalar_bf16.to_bits(),
+                    "dot_bf16 n={n} at {}",
+                    t.name()
+                );
+            }
+        }
+        let d_uncapped = Dots::resolve::<false>();
+        assert!(
+            (d_uncapped.dot_f16(&wf16, &x) as f64 - f16_ref).abs() <= f16_bound,
+            "uncapped dot_f16 n={n}"
+        );
+        assert!(
+            (d_uncapped.dot_bf16(&wbf16, &x) as f64 - bf16_ref).abs() <= bf16_bound,
+            "uncapped dot_bf16 n={n}"
+        );
+    }
 }
 
 /// Median ns per element of each f32 dot, single thread, interleaved rounds: its scalar definition

@@ -1391,9 +1391,39 @@ fn synthetic_deepseek4_bf16_router_matches_f32() {
         "deepseek4 bf16 vs f32 router: max|Δ| = {dv:e} (logit rms {:e})",
         rms(&a)
     );
+    // On x86_64 with AVX-512-BF16, production bf16 dots narrow activations to bf16 (`vdpbf16ps`),
+    // introducing ~1e-3 relative noise; below AVX-512-BF16 (and in reference mode below) the two
+    // encodings agree to f32 accumulation noise.
+    #[cfg(target_arch = "x86_64")]
+    let prod_tol = if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bf16")
+    {
+        5e-3
+    } else {
+        1e-4
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let prod_tol = 1e-4;
     assert!(
-        dv <= 1e-4 * rms(&a),
-        "a bf16 router holding the f32 router's values moved the logits by {dv:e}"
+        dv <= prod_tol * rms(&a),
+        "a bf16 router holding the f32 router's values moved the logits by {dv:e} (tol {:e})",
+        prod_tol * rms(&a)
+    );
+
+    // Reference mode must keep exact f32 accumulation on bf16 routers.
+    let mut ref_cfg = env_cfg();
+    ref_cfg.kernels.cpu.reference = true;
+    let tmp_f32 = TempGguf::write("ds4-router-f32-ref", &f32_router);
+    let tmp_bf16 = TempGguf::write("ds4-router-bf16-ref", &bf16_router);
+    let a_ref = load_with(&tmp_f32, ref_cfg.clone())
+        .prefill_logits_cpu(PROMPT)
+        .expect("cpu ref prefill");
+    let b_ref = load_with(&tmp_bf16, ref_cfg)
+        .prefill_logits_cpu(PROMPT)
+        .expect("cpu ref prefill");
+    let dv_ref = max_abs_diff(&a_ref, &b_ref);
+    assert!(
+        dv_ref <= 1e-4 * rms(&a_ref),
+        "reference mode: bf16 router moved logits by {dv_ref:e}"
     );
 }
 

@@ -133,9 +133,10 @@ impl CpuBackend {
         let n_pairs = st.pairs.pair_row.len();
         let pool = self.pool();
         let gemm_tasks = |out_f: usize| moe::gemm_tasks(counts, out_f, largest_first);
+        let reference = self.cfg.kernels.cpu.reference;
         let dacts_for = |b: usize| -> ExpertActs {
             let (_, p0, count) = buckets[b];
-            acts.bucket(d_kind, p0, count, nffx)
+            acts.bucket(d_kind, p0, count, nffx, reference)
         };
         let mut y_pairs = rc.for_overwrite(n_pairs * ne);
         {

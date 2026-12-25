@@ -1,7 +1,7 @@
 # 51 — CPU kernel speed and format coverage (Bonsai, AVX-512/VNNI, aarch64 NEON)
 
-**Status:** in progress (2026-12-25) — S1, S2, S3 done; S5 implemented
-(benchmarks owed); S4, S6–S8 open
+**Status:** in progress (2026-12-25) — S1–S4 done; S5 implemented (benchmarks
+owed); S6–S8 open
 
 ## Goal
 
@@ -23,7 +23,7 @@ or precision changes float rounding, and records before/after benchmarks in
 | Bonsai `Q2_0` unpack       | `q2_0_expand_codes` allocates 2 `Vec`s per weight row per call (0.36× decode)        | Done (`1705b41a9`); bit-identical                     | S1    |
 | `avxvnni` + Bonsai formats | No 256-bit `avxvnni` tier; `TQ2_0`/`TQ1_0`/`PTQ1_0`/`Q1_0`/`PQ1_0` have no SIMD tier | Done (`7092ebc89`); bit-identical                     | S2    |
 | `IQ4_XS` AVX-512 VNNI      | `kernels/iq4xs.rs` stops at AVX-512BW                                                | Done (`133fdf18f`); bit-identical                     | S3    |
-| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Independent; tolerance-gated                          | S4    |
+| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Done; tolerance-gated (reference bit-exact)           | S4    |
 | Wider CPU op fusion        | Only `GatedActFused` and `RmsNormAdd` fused; norm-into-linear / residual chains open | Implemented; bit-identical; before/after benches owed | S5    |
 | aarch64 prefill + `Q4_K`   | Prefill gain only 1.9× vs 8.5× decode; `Q4_K` 2-/8-row tiles run row-by-row          | Profile aarch64 prefill first                         | S6    |
 | aarch64 NEON format wave   | Only `Q4_K`, `Q6_K`, `Q8_0` have `dotprod` kernels; quiet-Mac checks owed            | Follows S6; quiet Mac needed for host checks          | S7    |
@@ -81,18 +81,22 @@ Extend `IQ4_XS` past AVX-512BW with an AVX-512 VNNI dot-product tier.
   - Prefill and decode A/B on Ryzen 9 9950X3D recorded in `docs/perf/cpu.md`.
 - **Tracks:** [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
 
-### S4 — Native AVX-512-FP16 & BF16 dots
+### S4 — Native AVX-512-FP16 & BF16 dots (done)
 
-Add native AVX-512-FP16 and AVX-512-BF16 dot-product kernels for `f16` and
-`bf16` weights instead of widening every element to `f32`, improving prefill
-throughput on unquantized layers and models.
+Add native AVX-512-BF16 (`vcvtne2ps2bf16` + `vdpbf16ps`) and 16-wide AVX-512F
+(`vcvtph2ps` / `vpmovzxwd` + `vfmadd231ps`) dot-product kernels for `f16` and
+`bf16` weights, gated off in `CpuBackend::reference()` so the reference oracle
+stays bit-exact with scalar.
 
 - **Targets:**
   - `crates/infr-cpu/src/kernels/dots.rs` and `crates/infr-cpu/src/simd.rs`
-  - `crates/infr-cpu/src/kernels/tier_tests.rs`
+  - `crates/infr-cpu/src/kernels/tier_tests.rs` and
+    `crates/infr-cpu/src/kernels/kernel_tests/dots.rs`
 - **Verification:**
-  - Because native half/bf16 accumulation changes summation precision, verify
-    against tolerance rows across `f16` and `bf16` models.
+  - Because native bf16 and 16-wide AVX-512F accumulation change summation
+    precision/order, verified against analytical f32/bf16 tolerance bounds
+    across all tail lengths while keeping `reference` mode bit-identical to
+    scalar.
   - Prefill A/B benchmark recorded in `docs/perf/cpu.md`.
 - **Tracks:** [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
 

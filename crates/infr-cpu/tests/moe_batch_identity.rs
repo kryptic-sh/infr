@@ -323,17 +323,23 @@ fn prefill_moe_matches_one_row_moe_bitwise(name: &str) {
                 blocked_tasks += be.moe_blocked_tasks();
             }
         }
-        // One row is on the int8 path exactly where the format has one: production and
-        // reference then differ, and elsewhere they are the same computation.
+        // One row is on the int8 path exactly where the format has one, and on x86_64 AVX-512+
+        // production F16/Bf16 dots use wide AVX-512F / AVX-512-BF16 reductions rather than the
+        // 8-lane reference order: production and reference differ there and match elsewhere.
         let same = alone[0] == alone[1];
         assert!(
             alone[0].iter().flatten().any(|v| *v != 0.0),
             "{}: the op wrote only zeros",
             bank.name
         );
+        #[cfg(target_arch = "x86_64")]
+        let avx512_float = matches!(bank.dt, DType::F16 | DType::Bf16)
+            && tier.unwrap_or_else(SimdTier::best) >= SimdTier::Avx512;
+        #[cfg(not(target_arch = "x86_64"))]
+        let avx512_float = false;
         assert_eq!(
             !same,
-            bank.int8,
+            bank.int8 || avx512_float,
             "{} at {tname}: one-row production {} one-row reference",
             bank.name,
             if same { "equals" } else { "differs from" }

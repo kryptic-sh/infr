@@ -67,9 +67,10 @@ impl CpuBackend {
             ));
         }
         bindings::check_bindings(g, bindings)?;
+        let reference = self.cfg.kernels.cpu.reference;
         // The f32 dots' compilation, chosen once for the whole graph and copied into every op's
-        // loops (`kernels::Dots`).
-        let dots = Dots::resolve::<CAPPED>();
+        // loops (`kernels::Dots`). Reference mode keeps 8-lane scalar/FMA order bit-exact.
+        let dots = Dots::resolve_with::<CAPPED>(reference);
 
         // The op loop runs on this thread, which takes a share of every pool job: give it the
         // pool's placement for the walk. A graph with a Linear is about to use the pool, so it is
@@ -122,7 +123,6 @@ impl CpuBackend {
         // bench that suppresses profiling around its untimed warmup keeps that forward out of the
         // table.
         let prof_ops = infr_core::prof::enabled(&self.cfg.prof);
-        let reference = self.cfg.kernels.cpu.reference;
         // The emulated reference's table, read at this graph's phase and id; a graph whose ops
         // the table does not file is refused here, before anything runs.
         let emu = match &self.emulation {

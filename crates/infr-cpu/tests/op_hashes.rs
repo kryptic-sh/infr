@@ -393,8 +393,15 @@ fn linear_cases() -> Vec<Case> {
             .filter(|d| !matches!(d, DType::Turbo2 | DType::Turbo3 | DType::Turbo4)),
     );
     for dt in dts {
+        // Production F16 and Bf16 dots use AVX-512F / AVX-512-BF16 reductions that intentionally
+        // differ from 8-lane scalar; pin their op-hash cases in reference mode so cross-tier and
+        // cross-OS bit-identity remains verified.
         for m in [1usize, 5, 19] {
-            v.push(linear(dt, m, 512, 20, false));
+            let mut c = linear(dt, m, 512, 20, false);
+            if matches!(dt, DType::F16 | DType::Bf16) {
+                c.reference = true;
+            }
+            v.push(c);
         }
     }
     // The native-32-block Q8_0 path (a width that is not a whole super-block).
@@ -1476,6 +1483,7 @@ fn recurrent_cases() -> Vec<Case> {
 fn moe(name: &str, dt: DType, rows: usize, gating: MoeGating, variant: u8) -> Case {
     let (ne, n_expert, n_used, nff) = (256usize, 8usize, 3usize, 256usize);
     let mut c = Case::new(format!("MoeFfn {name} {dt:?} rows {rows}"));
+    c.reference = matches!(dt, DType::F16 | DType::Bf16);
     let x = c.input_f32(vec![rows, ne], 120);
     let router = c.weight_f32(vec![n_expert, ne], 121);
     let gate = c.weight_q(dt, n_expert * nff, ne, 122);

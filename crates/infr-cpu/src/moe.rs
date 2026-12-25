@@ -25,9 +25,11 @@ pub enum ExpertActs<'a> {
     /// Row-major f32 `[count, in_f]`: f16/bf16/f32 weights, the dequant fallback, and every bank
     /// in reference mode (`int8_ok == false`). `min_corr`: an emulated reference's correction of
     /// each row's min term (`emulation::LinearEmu::min_corrections`), added to every output.
+    /// `reference`: disables non-bit-identical AVX-512 F16/BF16 dots when `true`.
     Raw {
         x: &'a [f32],
         min_corr: Option<&'a [f32]>,
+        reference: bool,
     },
 }
 

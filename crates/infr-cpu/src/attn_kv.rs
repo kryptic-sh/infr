@@ -105,7 +105,7 @@ impl<'a> KvRows<'a> {
     pub(crate) fn dot(self, dots: Dots, q: &[f32], at: usize, hd: usize) -> f32 {
         match self {
             Self::F32(v) => dots.dot(q, &v[at..at + hd]),
-            Self::F16(b) => dots.dot_f16(&b[2 * at..2 * (at + hd)], q),
+            Self::F16(b) => dots.dot_f16_exact(&b[2 * at..2 * (at + hd)], q),
         }
     }
 

@@ -56,6 +56,7 @@ pub fn router_logits_cached<const CAPPED: bool>(
         ActsKind::Raw => ExpertActs::Raw {
             x: rxs,
             min_corr: rmin_corr,
+            reference: !int8_ok,
         },
     };
     let mut lt = vec![0f32; n_expert * rows]; // o-major

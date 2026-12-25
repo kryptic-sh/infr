@@ -576,20 +576,21 @@ pub(super) fn plan_arena_with_fallback(
 
 /// Allocate `Internal` tensors and planned op-internal scratch packed into one activation arena.
 /// Falls back to `Internal`-only (with `ScratchPool::unplanned()`) if the combined arena exceeds
-/// `maxStorageBufferRange`, and to [`alloc_scratch`] if `Internal`-only also exceeds it.
+/// `maxStorageBufferRange`, and returns `Ok(None)` if `Internal`-only also exceeds it so the
+/// caller can fall back to [`alloc_scratch`] on the unsplit graph.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn alloc_arena_scratch(
     be_: &VulkanBackend,
     graph: &Graph,
     extra_plan: arena_scratch::ExtraScratchPlan,
-) -> Result<(ScratchSet, Option<ArenaRuntime>, ScratchPool)> {
+) -> Result<Option<(ScratchSet, Option<ArenaRuntime>, ScratchPool)>> {
     let (plan, planned_map) = match plan_arena_with_fallback(graph, &extra_plan.extra)? {
         ArenaPlanOutcome::Empty => {
             let scratch = (0..graph.tensors.len()).map(|_| None).collect();
-            return Ok((scratch, None, ScratchPool::unplanned()));
+            return Ok(Some((scratch, None, ScratchPool::unplanned())));
         }
         ArenaPlanOutcome::Separate => {
-            return Ok((alloc_scratch(be_, graph)?, None, ScratchPool::unplanned()));
+            return Ok(None);
         }
         ArenaPlanOutcome::InternalOnly(plan) => (plan, None),
         ArenaPlanOutcome::Combined(plan) => (plan, Some(extra_plan.planned)),
@@ -620,7 +621,7 @@ fn alloc_arena_scratch(
         }
         None => ScratchPool::unplanned(),
     };
-    Ok((scratch, Some(ArenaRuntime::new(plan)), pool))
+    Ok(Some((scratch, Some(ArenaRuntime::new(plan)), pool)))
 }
 
 /// Per-execute static recording: allocate `Internal` scratch fresh, record every op via `lower_op`,
@@ -643,25 +644,36 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         Some(&*aliases)
     };
 
-    let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
-    // Dense layer streaming: no streamed Linear keeps its residual Add fused.
-    let dense_paged = if let Some(sess) = be_
-        .dense_pager()
-        .lock()
-        .expect("dense pager poisoned")
-        .as_ref()
-    {
-        unfuse_streamed_adds(&mut plan, graph, bindings, |wid| sess.is_streamed(wid))?;
-        true
-    } else {
-        false
+    let plan_for = |g: &Graph| -> Result<(infr_core::fusion::FusionPlan, bool)> {
+        let mut plan = infr_core::fusion::plan_fusions(g, &fusion_cfg(be_));
+        // Dense layer streaming: no streamed Linear keeps its residual Add fused.
+        let dense_paged = if let Some(sess) = be_
+            .dense_pager()
+            .lock()
+            .expect("dense pager poisoned")
+            .as_ref()
+        {
+            unfuse_streamed_adds(&mut plan, g, bindings, |wid| sess.is_streamed(wid))?;
+            true
+        } else {
+            false
+        };
+        Ok((plan, dense_paged))
     };
-    let is_dynamic = graph_decode_refusal(graph).is_none();
 
-    let (scratch, mut arena_rt, mut pool) = if be_.tuning().memory_act_arena {
+    let (active_graph, mut plan, dense_paged, scratch, mut arena_rt, mut pool) = if be_
+        .tuning()
+        .memory_act_arena
+    {
+        // Split each cleanly-overwritten `Internal` tensor into a fresh SSA `TensorId` per def
+        // so `plan_arena_with_scratch` gives every layer and phase its own disjoint lifetime.
+        // `Input`, `Weight`, and `Output` IDs are untouched, so `bindings` stays valid.
+        let ssa = graph.ssa_split_internals();
+        let (plan, dense_paged) = plan_for(&ssa)?;
+        let is_dynamic = graph_decode_refusal(&ssa).is_none();
         let extra_plan = arena_scratch::collect_extra_scratch(
             be_,
-            graph,
+            &ssa,
             bindings,
             aliases,
             &plan.linear_add,
@@ -669,10 +681,36 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             is_dynamic,
             dense_paged,
         );
-        alloc_arena_scratch(be_, graph, extra_plan)?
+        match alloc_arena_scratch(be_, &ssa, extra_plan)? {
+            Some((scratch, arena_rt, pool)) => (ssa, plan, dense_paged, scratch, arena_rt, pool),
+            None => {
+                // Separate fallback: revert to the compact original graph so `alloc_scratch`
+                // does not allocate per-layer copies of every `Internal` tensor.
+                let (plan, dense_paged) = plan_for(graph)?;
+                let scratch = alloc_scratch(be_, graph)?;
+                (
+                    std::borrow::Cow::Borrowed(graph),
+                    plan,
+                    dense_paged,
+                    scratch,
+                    None,
+                    ScratchPool::unplanned(),
+                )
+            }
+        }
     } else {
-        (alloc_scratch(be_, graph)?, None, ScratchPool::unplanned())
+        let (plan, dense_paged) = plan_for(graph)?;
+        let scratch = alloc_scratch(be_, graph)?;
+        (
+            std::borrow::Cow::Borrowed(graph),
+            plan,
+            dense_paged,
+            scratch,
+            None,
+            ScratchPool::unplanned(),
+        )
     };
+    let graph: &Graph = &active_graph;
 
     let rope_pos = rope_positions(be_, graph, &scratch, bindings)?;
 

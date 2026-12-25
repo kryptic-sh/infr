@@ -65,9 +65,9 @@ pub fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64
 }
 
 /// [`dense_act_reserve_at`] for an explicit `act_arena` setting: when `false`, the separate-buffer
-/// baseline; when `true`, the analytical planned-arena peak (all whole-graph `Internal` tensors
-/// plus the runner's `x` buffer and the op-scoped `ExtraScratch` peak) plus un-arena'd transients
-/// (batched MoE routing/bucket buffers and DeltaNet split-scan scratch) scaled by
+/// baseline; when `true`, the analytical planned-arena peak (cross-layer live streams plus the
+/// peak over non-overlapping SSA per-layer phases and op-scoped `ExtraScratch`) plus un-arena'd
+/// transients (batched MoE routing/bucket buffers and DeltaNet split-scan scratch) scaled by
 /// [`ACT_ARENA_RESERVE_PAD`], plus the unpadded non-flash score tile and [`logits_row_bytes`],
 /// never exceeding the separate-buffer baseline.
 pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_arena: bool) -> u64 {
@@ -143,26 +143,45 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     let n_head = cfg.n_head as u64;
     let n_embd = cfg.n_embd as u64;
     let max_qrow = n_head.saturating_mul(max_hd);
-    let max_kvrow = (cfg.max_n_kv() as u64).saturating_mul(max_hd);
-    // All used `Internal` tensors have whole-graph lifetimes (the runner reuses one set of
-    // `TensorId`s across layers), so attention, dense-FFN, and arch-specific `Internal`s are
-    // simultaneously live in the arena alongside the runner's `x` input/output buffer (`4*n_embd`
-    // per row, allocated outside the arena).
-    let base_internals_per_row = 12u64
-        .saturating_mul(n_embd)
-        .saturating_add(8u64.saturating_mul(max_qrow))
-        .saturating_add(12u64.saturating_mul(max_kvrow));
-    let has_dense_ffn =
-        cfg.moe.is_none() || cfg.dual_moe() || (0..cfg.n_layer).any(|l| !cfg.is_moe_layer(l));
-    let dense_ffn_internals_per_row = if has_dense_ffn {
-        12u64
-            .saturating_mul(cfg.n_ff as u64)
-            .saturating_add(4u64.saturating_mul(n_embd))
-    } else {
-        0
-    };
-    let arch_internals_per_row = (deltanet as u64)
-        .saturating_add(shortconv as u64)
+    // Cross-layer live stream: `hidden` (`4*n_embd` per row, either an `Input` outside the arena
+    // or an `Internal` inside it), plus gemma4 E2B's `per_layer_inp` and DeepSeek V4's widened
+    // hyper-connection ping-pong stream (`hcr[0..2]`).
+    let cross_layer = rows.saturating_mul(
+        4u64.saturating_mul(n_embd)
+            .saturating_add(
+                4u64.saturating_mul(cfg.n_layer as u64)
+                    .saturating_mul(cfg.n_embd_per_layer as u64),
+            )
+            .saturating_add(
+                8u64.saturating_mul(cfg.hc_mult as u64)
+                    .saturating_mul(n_embd),
+            ),
+    );
+    // Op-internal `ExtraScratch` buffers are op-scoped (`first_op == last_op` or short memo
+    // chains), and `Graph::ssa_split_internals` gives every per-layer phase disjoint `Internal`
+    // lifetimes, so attention, dense FFN, MoE FFN, and recurrent mixers reuse the same arena
+    // space instead of stacking.
+    let attn_pv_extra = rows.saturating_mul(
+        32u64
+            .saturating_mul(n_head)
+            .saturating_mul(max_hd)
+            .saturating_add(64u64.saturating_mul(n_head)),
+    );
+    let attn_internals_per_row = 6u64
+        .saturating_mul(max_qrow)
+        // qwen35 keeps `qg` (`[rows, 2*max_qrow]`) live across `Op::Attention` for the
+        // post-attention sigmoid gate.
+        .saturating_add(if cfg.qwen35 {
+            8u64.saturating_mul(max_qrow)
+        } else {
+            0
+        })
+        // LFM3 keeps `hn` live across `Op::Attention` for the post-attention `head_gate`.
+        .saturating_add(if cfg.lfm3 {
+            4u64.saturating_mul(n_embd)
+        } else {
+            0
+        })
         .saturating_add(if cfg.deepseek2 {
             let mla_q = n_head.saturating_mul((cfg.head_k_mla + cfg.qk_rope_dim) as u64);
             let mla_kv = (cfg.kv_lora_rank + cfg.qk_rope_dim) as u64;
@@ -170,20 +189,22 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         } else {
             0
         });
-    let internals = rows.saturating_mul(
-        base_internals_per_row
-            .saturating_add(dense_ffn_internals_per_row)
-            .saturating_add(arch_internals_per_row),
-    );
-    // Op-internal `ExtraScratch` buffers are op-scoped (`first_op == last_op` or short memo
-    // chains), so attention partials and MoE expert scratch share arena space with each other
-    // while stacking on top of the live `Internal` tensors.
-    let attn_pv_extra = rows.saturating_mul(
-        32u64
-            .saturating_mul(n_head)
-            .saturating_mul(max_hd)
-            .saturating_add(64u64.saturating_mul(n_head)),
-    );
+    let attn_phase = rows
+        .saturating_mul(attn_internals_per_row)
+        .saturating_add(attn_pv_extra);
+    let has_dense_ffn =
+        cfg.moe.is_none() || cfg.dual_moe() || (0..cfg.n_layer).any(|l| !cfg.is_moe_layer(l));
+    let dense_ffn_phase = if has_dense_ffn {
+        let n_ff = cfg.n_ff as u64;
+        rows.saturating_mul(
+            12u64.saturating_mul(n_ff).max(
+                8u64.saturating_mul(n_ff)
+                    .saturating_add(6u64.saturating_mul(n_embd)),
+            ),
+        )
+    } else {
+        0
+    };
     let attn_s_total = if cfg.swa_window == 0 && cfg.max_head_dim() == 128 {
         0
     } else {
@@ -198,7 +219,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
             .saturating_mul(kv_pad)
             .min(NONFA_TILE_BIND_MAX_BYTES)
     };
-    let (moe_extra, moe_routing) = cfg.moe.as_ref().map_or((0, 0), |m| {
+    let (moe_phase, moe_routing) = cfg.moe.as_ref().map_or((0, 0), |m| {
         let n_used = m.n_used as u64;
         let n_ff_exp = m.n_ff_exp as u64;
         let npad = (rows.saturating_mul(n_used).saturating_add(63) & !63).saturating_add(64);
@@ -208,14 +229,34 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
                 .saturating_add(5u64.saturating_mul(n_embd))
                 .saturating_add(n_ff_exp.saturating_add(n_embd) / 4),
         );
+        // `hn` + `sub` (plus dual-MoE branch buffers when both dense and MoE run in one layer).
+        let moe_internals = rows.saturating_mul(if cfg.dual_moe() {
+            20u64.saturating_mul(n_embd)
+        } else {
+            8u64.saturating_mul(n_embd)
+        });
         let n_moe = (0..cfg.n_layer).filter(|&l| cfg.is_moe_layer(l)).count() as u64;
         let routing = n_moe.saturating_mul(4).saturating_mul(
             rows.saturating_mul(m.n_expert as u64)
                 .saturating_add(3u64.saturating_mul(m.n_expert as u64))
                 .saturating_add(5u64.saturating_mul(rows).saturating_mul(n_used)),
         );
-        (extra, routing)
+        (moe_internals.saturating_add(extra), routing)
     });
+    let dn_phase = if cfg.qwen35 {
+        // DeltaNet mixer internals (excluding `qg`, which belongs to `attn_phase`).
+        let dn_mixer = 4u64.saturating_mul(
+            (2 * cfg.q35_conv_channels()
+                + cfg.ssm_d_inner
+                + 2 * cfg.q35_num_k_heads() * cfg.q35_head_k_dim()
+                + 2 * cfg.q35_num_v_heads() * cfg.q35_head_v_dim()
+                + 2 * cfg.q35_num_v_heads()) as u64,
+        );
+        rows.saturating_mul(dn_mixer)
+    } else {
+        0
+    };
+    let sc_phase = rows.saturating_mul(shortconv as u64);
     let dn_transient = if cfg.qwen35 && rows > 1 {
         let n_dn = (0..cfg.n_layer)
             .filter(|&l| cfg.is_qwen35_delta_layer(l))
@@ -242,9 +283,13 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     } else {
         0
     };
-    let op_scratch_peak = attn_pv_extra.max(moe_extra);
-    let padded = internals
-        .saturating_add(op_scratch_peak)
+    let phase_peak = attn_phase
+        .max(dense_ffn_phase)
+        .max(moe_phase)
+        .max(dn_phase)
+        .max(sc_phase);
+    let padded = cross_layer
+        .saturating_add(phase_peak)
         .saturating_add(moe_routing)
         .saturating_add(dn_transient)
         .saturating_mul(ACT_ARENA_RESERVE_PAD.0)

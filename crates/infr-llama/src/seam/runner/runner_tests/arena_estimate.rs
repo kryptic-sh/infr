@@ -13,7 +13,9 @@ use crate::Config;
 use crate::sampling::Sampler;
 use crate::seam::{dense_act_reserve_at, dense_act_reserve_for, logits_row_bytes};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
-use infr_core::graph::{Activation, AttnMask, Graph, MoeGating, Op, TensorKind};
+use infr_core::graph::{
+    Activation, AttnMask, ExtraScratch, Graph, MoeGating, Op, TensorKind, plan_arena_with_scratch,
+};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
@@ -1242,12 +1244,52 @@ fn act_arena_reserve_covers_planned_arena_across_models() {
                 let want_ctx = (depth + batch).max(1);
                 let g = build_model_graph(&spec, batch, depth, want_ctx);
                 let est = estimate_graph(&g);
+                let extra: Vec<ExtraScratch> = est
+                    .op_scratch
+                    .per_op_ranges
+                    .iter()
+                    .enumerate()
+                    .map(|(id, r)| ExtraScratch {
+                        id: id as u32,
+                        size: r.bytes,
+                        first_op: r.start,
+                        last_op: r.end,
+                    })
+                    .collect();
+                let ssa = g.ssa_split_internals();
+                let ssa_plan =
+                    plan_arena_with_scratch(&ssa, ARENA_ALIGN, alloc_scratch_bytes, &extra);
+                assert_eq!(
+                    ssa_plan.verify_no_overlaps(),
+                    Ok(()),
+                    "{} batch={batch} depth={depth}: SSA ArenaPlan overlap",
+                    spec.name,
+                );
+                assert_eq!(
+                    ssa_plan.total_bytes, est.combined.greedy_bytes,
+                    "{} batch={batch} depth={depth}: SSA ArenaPlan ({}) != per-def optimum ({})",
+                    spec.name, ssa_plan.total_bytes, est.combined.greedy_bytes,
+                );
+                assert!(
+                    ssa_plan.total_bytes <= est.combined_whole_id.greedy_bytes,
+                    "{} batch={batch} depth={depth}: SSA ArenaPlan ({}) exceeded whole-ID ({})",
+                    spec.name,
+                    ssa_plan.total_bytes,
+                    est.combined_whole_id.greedy_bytes,
+                );
+                if batch > 1 {
+                    assert!(
+                        ssa_plan.total_bytes < est.combined_whole_id.greedy_bytes,
+                        "{} batch={batch} depth={depth}: SSA ArenaPlan ({}) did not shrink vs whole-ID ({})",
+                        spec.name,
+                        ssa_plan.total_bytes,
+                        est.combined_whole_id.greedy_bytes,
+                    );
+                }
                 let hidden_io = (batch * spec.cfg.n_embd * 4) as u64;
                 let outside = outside_arena_transients(&spec.cfg, batch);
-                let need = est.combined_whole_id.greedy_bytes as u64
-                    + hidden_io
-                    + outside
-                    + logits_row_bytes(&spec.cfg);
+                let need =
+                    ssa_plan.total_bytes as u64 + hidden_io + outside + logits_row_bytes(&spec.cfg);
                 let arena_reserve =
                     dense_act_reserve_for(&spec.cfg, want_ctx, DEFAULT_PREFILL_CHUNK, true);
                 let separate_reserve =
@@ -1255,25 +1297,17 @@ fn act_arena_reserve_covers_planned_arena_across_models() {
                 assert!(
                     arena_reserve >= need,
                     "{} batch={batch} depth={depth}: arena reserve {arena_reserve} < needed {need} \
-                     (whole_id_greedy={}, hidden_io={hidden_io}, outside={outside}, logits={})",
+                     (ssa_arena={}, hidden_io={hidden_io}, outside={outside}, logits={})",
                     spec.name,
-                    est.combined_whole_id.greedy_bytes,
+                    ssa_plan.total_bytes,
                     logits_row_bytes(&spec.cfg),
                 );
                 assert!(
-                    arena_reserve <= separate_reserve,
-                    "{} batch={batch} depth={depth}: arena reserve {arena_reserve} exceeded \
+                    arena_reserve < separate_reserve,
+                    "{} batch={batch} depth={depth}: arena reserve {arena_reserve} not below \
                      separate {separate_reserve}",
                     spec.name,
                 );
-                if !spec.cfg.qwen35 || depth > 0 {
-                    assert!(
-                        arena_reserve < separate_reserve,
-                        "{} batch={batch} depth={depth}: arena reserve {arena_reserve} not below \
-                         separate {separate_reserve}",
-                        spec.name,
-                    );
-                }
             }
         }
     }

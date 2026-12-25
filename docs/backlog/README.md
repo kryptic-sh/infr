@@ -356,7 +356,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Remove the activation recycler (`recycle.rs`)](remove-activation-recycler.md)
 - [A resident placement clamps the context below the request where streaming would hold it](resident-fit-clamps-context.md)
 - [Which prefill chunk a session with a spilled KV cache should use](spilled-kv-prefill-chunk.md)
-- [Per-layer `Internal` SSA `TensorId`s for the activation arena](ssa-per-layer-internal-tensors.md)
 - [A tensor larger than a tier's whole budget](stream-a-tensor-larger-than-the-arena.md)
 - [Stream every per-layer projection, not only the llama-shaped ones](stream-every-projection.md)
 - [Stream weights that are rewritten at load](stream-weights-rewritten-at-load.md)

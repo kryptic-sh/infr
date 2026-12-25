@@ -8,6 +8,7 @@
 
 use super::{Graph, Op, TensorKind};
 use crate::tensor::{TensorDesc, TensorId};
+use std::borrow::Cow;
 use std::cmp::Reverse;
 
 /// Placement of one used [`TensorKind::Internal`] tensor inside an [`ArenaPlan`].
@@ -447,6 +448,100 @@ fn is_clean_full_write(op: &Op, tid: TensorId, dst_numel: usize, reads: &[Tensor
         }
         Op::GatherRows { dst, .. } | Op::RmsNormAdd { dst, .. } if dst == tid => false,
         _ => true,
+    }
+}
+
+impl Graph {
+    /// Split each cleanly-overwritten [`TensorKind::Internal`] tensor into a fresh SSA
+    /// [`TensorId`] per definition so [`plan_arena`] and [`plan_arena_with_scratch`] assign
+    /// disjoint lifetimes to non-overlapping layers and phases instead of one whole-graph span.
+    ///
+    /// - The first touch of every `Internal` tensor keeps its original [`TensorId`]; subsequent
+    ///   clean full writes allocate a fresh `Internal` [`TensorId`] with the same [`TensorDesc`]
+    ///   and label.
+    /// - In-place read-modify-write ops (`dst == x`, `RmsNormAdd`, `GatherRows`, partial `Copy`,
+    ///   `WriteKv`, recurrent `state`, residual `Add`) keep their current [`TensorId`].
+    /// - `Input`, `Weight`, and `Output` [`TensorId`]s and op ordering are never changed, so
+    ///   caller bindings remain valid.
+    /// - Returns [`Cow::Borrowed`] without cloning if no `Internal` tensor is overwritten more
+    ///   than once.
+    #[cfg_attr(feature = "profile", infr_prof::instrument)]
+    pub fn ssa_split_internals(&self) -> Cow<'_, Self> {
+        let n = self.tensors.len();
+        let mut is_internal = vec![false; n];
+        for (i, decl) in self.tensors.iter().enumerate() {
+            if matches!(decl.kind, TensorKind::Internal) {
+                is_internal[i] = true;
+            }
+        }
+
+        // Fast-path check: see if any Internal tensor has a clean full write after an earlier
+        // touch. Single-def graphs return Cow::Borrowed with zero graph clone.
+        let mut seen = vec![false; n];
+        let mut needs_split = false;
+        'scan: for op in &self.ops {
+            let (reads, writes) = op.io();
+            for &tid in &writes {
+                let i = tid.0 as usize;
+                if is_internal[i]
+                    && seen[i]
+                    && is_clean_full_write(op, tid, self.tensors[i].desc.numel(), &reads)
+                {
+                    needs_split = true;
+                    break 'scan;
+                }
+            }
+            for &tid in reads.iter().chain(&writes) {
+                seen[tid.0 as usize] = true;
+            }
+        }
+        if !needs_split {
+            return Cow::Borrowed(self);
+        }
+
+        let mut out = self.clone();
+        let mut current: Vec<TensorId> = (0..n).map(|i| TensorId(i as u32)).collect();
+        let mut touched = vec![false; n];
+        let mut read_map = current.clone();
+
+        for op_idx in 0..out.ops.len() {
+            let (reads, writes) = out.ops[op_idx].io();
+            // Snapshot `current` for reads before updating any clean-full-write targets.
+            for &tid in &reads {
+                let i = tid.0 as usize;
+                read_map[i] = current[i];
+            }
+
+            let mut split_done: Vec<TensorId> = Vec::new();
+            for &tid in &writes {
+                let i = tid.0 as usize;
+                if is_internal[i]
+                    && touched[i]
+                    && !split_done.contains(&tid)
+                    && is_clean_full_write(
+                        &out.ops[op_idx],
+                        tid,
+                        self.tensors[i].desc.numel(),
+                        &reads,
+                    )
+                {
+                    let fresh = out.internal(self.tensors[i].desc.clone());
+                    out.tensors[fresh.0 as usize]
+                        .label
+                        .clone_from(&self.tensors[i].label);
+                    current[i] = fresh;
+                    split_done.push(tid);
+                }
+            }
+
+            out.ops[op_idx].remap_io(|id| read_map[id.0 as usize], |id| current[id.0 as usize]);
+
+            for &tid in reads.iter().chain(&writes) {
+                touched[tid.0 as usize] = true;
+            }
+        }
+
+        Cow::Owned(out)
     }
 }
 
@@ -1084,5 +1179,104 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ssa_split_internals_borrows_single_def_graph() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(64));
+        let t0 = g.internal(f32_desc(64));
+        let out = g.output(f32_desc(64));
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: t0,
+            n: 64,
+        });
+        g.push(Op::Add {
+            a: t0,
+            b: x,
+            dst: out,
+            n: 64,
+        });
+        let split = g.ssa_split_internals();
+        assert!(matches!(split, Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn ssa_split_internals_splits_reused_layer_temps_and_preserves_in_place() {
+        // Two layers reusing the same `a` (4 KiB) and `b` (8 KiB) Internal scratch tensors,
+        // plus an in-place residual `x` (2 KiB) updated across both layers.
+        let mut g = Graph::new();
+        let inp = g.input(f32_desc(512));
+        let w = g.weight(f32_desc(512));
+        let x = g.internal(f32_desc(512)); // 2 KiB, carried across layers via in-place Add
+        let a = g.internal(f32_desc(1024)); // 4 KiB, phase 1 (reused per layer)
+        let b = g.internal(f32_desc(2048)); // 8 KiB, phase 2 (reused per layer)
+        let out = g.output(f32_desc(512));
+
+        // Seed residual x
+        g.push(Op::Copy {
+            src: inp,
+            src_off: 0,
+            dst: x,
+            dst_off: 0,
+            n: 512,
+        });
+        for _ in 0..2 {
+            // Phase 1: write a, read a into x (in-place)
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst: a,
+                rows: 1,
+                dim: 512,
+                eps: 1e-5,
+            });
+            g.push(Op::Add {
+                a: x,
+                b: a,
+                dst: x,
+                n: 512,
+            });
+            // Phase 2: write b, read b into x (in-place)
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst: b,
+                rows: 1,
+                dim: 512,
+                eps: 1e-5,
+            });
+            g.push(Op::Add {
+                a: x,
+                b,
+                dst: x,
+                n: 512,
+            });
+        }
+        g.push(Op::Copy {
+            src: x,
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: 512,
+        });
+
+        // Without SSA split: x (2 KiB) + a (4 KiB) + b (8 KiB) are all live simultaneously = 14 KiB.
+        let before = plan_arena(&g, 256, dense_size);
+        assert_eq!(before.live_lower_bound, 14 * 1024);
+        assert_eq!(before.total_bytes, 14 * 1024);
+
+        // With SSA split: phase 1 (x + a = 6 KiB) and phase 2 (x + b = 10 KiB) do not overlap!
+        let split = g.ssa_split_internals();
+        assert!(matches!(split, Cow::Owned(_)));
+        let after = plan_arena(&split, 256, dense_size);
+        assert_eq!(after.verify_no_overlaps(), Ok(()));
+        assert_eq!(after.live_lower_bound, 10 * 1024);
+        assert_eq!(after.total_bytes, 10 * 1024);
+        // Residual `x` stays a single TensorId across both layers.
+        let sx = after.slot_of(x).expect("x placed");
+        assert_eq!((sx.first_op, sx.last_op), (0, split.ops.len() - 1));
     }
 }

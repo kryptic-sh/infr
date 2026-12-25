@@ -1730,6 +1730,427 @@ impl Op {
             } => (vec![moe, shexp, gate], vec![dst]),
         }
     }
+
+    /// Rewrite every [`TensorId`] operand of this op in place, applying `remap_read` to pure-read
+    /// fields first and `remap_write` to written fields (including read-modify-write fields such
+    /// as `RmsNormAdd::dst`, `WriteKv::cache`, `GatherRows::dst`, `Penalties::{x,state}`, and
+    /// recurrent `state` tensors). Kept exhaustive alongside [`Self::io`] so any new [`Op`]
+    /// variant forces a decision here.
+    pub fn remap_io(
+        &mut self,
+        remap_read: impl Fn(TensorId) -> TensorId,
+        remap_write: impl Fn(TensorId) -> TensorId,
+    ) {
+        let r = |id: &mut TensorId| *id = remap_read(*id);
+        let r_opt = |opt: &mut Option<TensorId>| {
+            if let Some(id) = opt {
+                *id = remap_read(*id);
+            }
+        };
+        let w = |id: &mut TensorId| *id = remap_write(*id);
+        let w_opt = |opt: &mut Option<TensorId>| {
+            if let Some(id) = opt {
+                *id = remap_write(*id);
+            }
+        };
+        match self {
+            Self::ActQuant { x, dst, .. } => {
+                r(x);
+                w(dst);
+            }
+            Self::RmsNorm { x, weight, dst, .. } => {
+                r(x);
+                r(weight);
+                w(dst);
+            }
+            Self::RmsNormAdd { x, weight, dst, .. } => {
+                r(x);
+                r(weight);
+                w(dst);
+            }
+            Self::LayerNorm {
+                x,
+                weight,
+                bias,
+                dst,
+                ..
+            } => {
+                r(x);
+                r(weight);
+                r(bias);
+                w(dst);
+            }
+            Self::Softmax {
+                x, dst, scale_buf, ..
+            } => {
+                r(x);
+                r_opt(scale_buf);
+                w(dst);
+            }
+            Self::Linear { x, weight, dst, .. } => {
+                r(x);
+                r(weight);
+                w(dst);
+            }
+            Self::QkNorm { x, weight, dst, .. } => {
+                r(x);
+                r_opt(weight);
+                w(dst);
+            }
+            Self::GatedRmsNorm {
+                x,
+                weight,
+                gate,
+                dst,
+                ..
+            } => {
+                r(x);
+                r(weight);
+                r(gate);
+                w(dst);
+            }
+            Self::Rope {
+                x,
+                positions,
+                dst,
+                freq_factors,
+                ..
+            } => {
+                r(x);
+                r(positions);
+                r_opt(freq_factors);
+                w(dst);
+            }
+            Self::QkNormRope {
+                x,
+                weight,
+                positions,
+                dst,
+                freq_factors,
+                ..
+            } => {
+                r(x);
+                r(weight);
+                r(positions);
+                r_opt(freq_factors);
+                w(dst);
+            }
+            Self::WriteKv { src, cache, .. } => {
+                r(src);
+                w(cache);
+            }
+            Self::Attention {
+                q,
+                k_cache,
+                v_cache,
+                dst,
+                sinks,
+                key_bias,
+                comp,
+                ..
+            } => {
+                r(q);
+                r(k_cache);
+                r(v_cache);
+                r_opt(sinks);
+                r_opt(key_bias);
+                if let Some(c) = comp {
+                    r(&mut c.cache);
+                    r_opt(&mut c.bias);
+                }
+                w(dst);
+            }
+            Self::Mla {
+                q,
+                k_cache,
+                wk_b,
+                wv_b,
+                dst,
+                freq_factors,
+                key_bias,
+                ..
+            } => {
+                r(q);
+                r(k_cache);
+                r(wk_b);
+                r(wv_b);
+                r_opt(freq_factors);
+                r_opt(key_bias);
+                w(dst);
+            }
+            Self::LightningIndexer {
+                q,
+                k_cache,
+                weights,
+                dst,
+                ..
+            } => {
+                r(q);
+                r(k_cache);
+                r(weights);
+                w(dst);
+            }
+            Self::TopkMask { idx, dst, .. } => {
+                r(idx);
+                w(dst);
+            }
+            Self::HyperConnectMix {
+                mixes,
+                scale,
+                base,
+                pre,
+                gates,
+                ..
+            } => {
+                r(mixes);
+                r(scale);
+                r(base);
+                w(pre);
+                if let Some(HyperGates { post, comb }) = gates {
+                    w(post);
+                    w(comb);
+                }
+            }
+            Self::HyperConnectPre {
+                x, weights, dst, ..
+            } => {
+                r(x);
+                r(weights);
+                w(dst);
+            }
+            Self::HyperConnectPost {
+                x,
+                residual,
+                post,
+                comb,
+                dst,
+                ..
+            } => {
+                r(x);
+                r(residual);
+                r(post);
+                r(comb);
+                w(dst);
+            }
+            Self::CompressPool {
+                values,
+                scores,
+                dst,
+                ..
+            } => {
+                r(values);
+                r(scores);
+                w(dst);
+            }
+            Self::GatedAct { gate, up, dst, .. } => {
+                r(gate);
+                r(up);
+                w(dst);
+            }
+            Self::GatedActFused { gu, dst, .. } => {
+                r(gu);
+                w(dst);
+            }
+            Self::Add { a, b, dst, .. } => {
+                r(a);
+                r(b);
+                w(dst);
+            }
+            Self::AddBias { x, bias, dst, .. } => {
+                r(x);
+                r(bias);
+                w(dst);
+            }
+            Self::Scale { x, dst, .. } => {
+                r(x);
+                w(dst);
+            }
+            Self::MulVec { x, vec: v, dst, .. } => {
+                r(x);
+                r(v);
+                w(dst);
+            }
+            Self::Hadamard { x, signs, dst, .. } => {
+                r(x);
+                r(signs);
+                w(dst);
+            }
+            Self::AttnTemp { x, dst, .. } => {
+                r(x);
+                w(dst);
+            }
+            Self::Softcap { x, dst, .. } => {
+                r(x);
+                w(dst);
+            }
+            Self::Argmax { x, dst, .. } => {
+                r(x);
+                w(dst);
+            }
+            Self::ArgmaxProb {
+                x,
+                dst_id,
+                dst_prob,
+                ..
+            } => {
+                r(x);
+                w(dst_id);
+                w(dst_prob);
+            }
+            Self::Penalties { x, hist, state, .. } => {
+                r(hist);
+                w(x);
+                w(state);
+            }
+            Self::Sample { x, u, dst, .. } => {
+                r(x);
+                r(u);
+                w(dst);
+            }
+            Self::EbSample {
+                x,
+                draws,
+                dst_argmax,
+                dst_entropy,
+                dst_sampled,
+                ..
+            } => {
+                r(x);
+                r(draws);
+                w(dst_argmax);
+                w(dst_entropy);
+                w(dst_sampled);
+            }
+            Self::EmbedGather {
+                ids, table, dst, ..
+            } => {
+                r(ids);
+                r(table);
+                w(dst);
+            }
+            Self::GatherI32 {
+                ids, table, dst, ..
+            } => {
+                r(ids);
+                r(table);
+                w(dst);
+            }
+            Self::GatherRows { src, idx, dst, .. } => {
+                r(src);
+                r(idx);
+                w(dst);
+            }
+            Self::Copy { src, dst, .. } => {
+                r(src);
+                w(dst);
+            }
+            Self::CopyStrided { src, dst, .. } => {
+                r(src);
+                w(dst);
+            }
+            Self::MoeFfn {
+                x,
+                router_x,
+                router,
+                gate_exps,
+                up_exps,
+                down_exps,
+                down_scale,
+                exp_probs_b,
+                expert_ids,
+                dst,
+                ..
+            } => {
+                r(x);
+                r(router_x);
+                r(router);
+                r(gate_exps);
+                r(up_exps);
+                r(down_exps);
+                r_opt(down_scale);
+                r_opt(exp_probs_b);
+                r_opt(expert_ids);
+                w(dst);
+            }
+            Self::MoeRoute {
+                router_x,
+                router,
+                exp_probs_b,
+                dst_ids,
+                dst_scores,
+                ..
+            } => {
+                r(router_x);
+                r(router);
+                r_opt(exp_probs_b);
+                w(dst_ids);
+                w_opt(dst_scores);
+            }
+            Self::Conv1dSilu {
+                x,
+                weight,
+                state,
+                dst,
+                ..
+            } => {
+                r(x);
+                r(weight);
+                w(state);
+                w(dst);
+            }
+            Self::ShortConv {
+                bcx,
+                weight,
+                state,
+                dst,
+                ..
+            } => {
+                r(bcx);
+                r(weight);
+                w(state);
+                w(dst);
+            }
+            Self::HeadGate { x, gate, dst, .. } => {
+                r(x);
+                r(gate);
+                w(dst);
+            }
+            Self::DeltaNet {
+                q,
+                k,
+                v,
+                b,
+                a,
+                a_coef,
+                dt_bias,
+                state,
+                dst,
+                ..
+            } => {
+                r(q);
+                r(k);
+                r(v);
+                r(b);
+                r(a);
+                r(a_coef);
+                r(dt_bias);
+                w(state);
+                w(dst);
+            }
+            Self::MoeSharedExpertAdd {
+                moe,
+                shexp,
+                gate,
+                dst,
+                ..
+            } => {
+                r(moe);
+                r(shexp);
+                r(gate);
+                w(dst);
+            }
+        }
+    }
 }
 
 /// The unnormalized Walsh-Hadamard butterfly of one power-of-two block, in place, in the stage

@@ -35,8 +35,8 @@ cfg_struct! {
         /// (`0` = wait forever, for debugging). `None` = the backend's default; the Vulkan backend
         /// refuses any other value under its minimum at creation.
         gpu_wait_timeout_ms: Option<u64> = None,
-        /// Worker threads. Sourced from the CLI's `-t`; still PUBLISHED as `RAYON_NUM_THREADS`
-        /// because rayon has no other input. Not an `INFR_*` knob.
+        /// Worker threads. Sourced from the CLI's `-t` or the config file; configures rayon's
+        /// global thread pool directly. Not an `INFR_*` knob.
         threads: Option<usize> = None,
     }
 }

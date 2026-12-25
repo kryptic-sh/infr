@@ -391,22 +391,24 @@ fn specified_by_the_layers(overrides: &ConfigOverrides) -> anyhow::Result<Partia
     Ok(layers)
 }
 
-/// `-t`/`--threads` → `RAYON_NUM_THREADS`.
+/// `-t`/`--threads` → rayon's global thread pool.
 ///
-/// PERMANENT, unlike the bridge below: rayon's global pool has no input other than the process
-/// environment, and `device.threads` is not an `INFR_*` knob — it only ever
-/// comes from the flag or the config file, so publishing it is the whole delivery mechanism, not a
-/// stand-in for one. Must run before any parallel work spins the pool up, hence: in `main`.
+/// PERMANENT, unlike the deleted transitional env bridge: `device.threads` is not an `INFR_*`
+/// knob — it only ever comes from the flag or the config file, and configures rayon's global pool
+/// directly via [`rayon::ThreadPoolBuilder::build_global`] instead of mutating the process
+/// environment (which would race C library reads of `TZ` in `infr-plat::localtime`). Must run
+/// before any parallel work spins the pool up, hence: in `main`.
 fn publish_thread_count(cfg: &Config) {
-    if let Some(t) = cfg.device.threads.or_else(default_thread_count) {
-        // SAFETY: `set_var` is only UB when it races another thread reading or writing the
-        // environment (glibc's `setenv` can reallocate `environ` out from under a concurrent
-        // `getenv`). This runs from `main`, in the single-threaded prologue, BEFORE rayon's
-        // global pool is built, before any backend spawns a worker, and before any tokio runtime
-        // exists — the same placement requirement the doc comment above already imposes for the
-        // value to be picked up at all. Do not move this call later to satisfy anything else; the
-        // correctness argument and the does-it-work-at-all argument are the same argument.
-        unsafe { std::env::set_var("RAYON_NUM_THREADS", t.to_string()) };
+    if let Some(t) = cfg.device.threads.or_else(default_thread_count)
+        && let Err(e) = rayon::ThreadPoolBuilder::new()
+            .num_threads(t)
+            .build_global()
+    {
+        tracing::warn!(
+            threads = t,
+            error = %e,
+            "could not configure rayon's global thread pool"
+        );
     }
 }
 

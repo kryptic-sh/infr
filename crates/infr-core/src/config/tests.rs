@@ -918,8 +918,8 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<(String, std::path::PathBuf)>) 
 ///   load, step, steady interval, notification window and over-budget reservation
 ///   (`infr-vulkan/src/wddm_probe.rs`): knobs of a test run by hand.
 ///
-/// `RAYON_NUM_THREADS` is not an `INFR_*` knob and is not in scope: `infr-cli` still PUBLISHES it,
-/// because rayon's global pool has no other input.
+/// `RAYON_NUM_THREADS` is not an `INFR_*` knob and is not in scope: `infr-cli` only reads it
+/// to leave an inherited value alone when `device.threads` is unset.
 #[test]
 fn no_infr_env_reads_outside_the_config_layer() {
     /// Keys any file may still read directly. `INFR_TEST_*` names are listed here and nowhere else:

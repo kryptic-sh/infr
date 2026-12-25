@@ -1171,6 +1171,7 @@ dependencies = [
  "infr-server",
  "infr-testkit",
  "infr-vulkan",
+ "rayon",
  "serde_json",
  "tokio",
  "tracing",

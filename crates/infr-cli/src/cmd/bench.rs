@@ -50,10 +50,10 @@ pub fn cmd_bench(
     workload: Option<String>,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
-    // `--dev`/`-u`/`-t` reached the engine before the model loads: `--dev` through this `cfg`
-    // (which `VulkanBackend::new_with` reads its device pick off), `-u` through
-    // INFR_UBATCH, `-t` through RAYON_NUM_THREADS. So `--dev metal`/`--dev cpu` route here exactly
-    // like a raw `INFR_DEV=metal`/`INFR_DEV=cpu` invocation.
+    // `--dev`/`-u`/`-t` reached the engine before the model loads: `--dev` and `-u` through this
+    // `cfg` (which `VulkanBackend::new_with` reads its device pick off), `-t` through rayon's
+    // global thread pool. So `--dev metal`/`--dev cpu` route here exactly like a raw
+    // `INFR_DEV=metal`/`INFR_DEV=cpu` invocation.
     // Bench also pins `sampling.ignore_eos` (see `cli_flag_layer`): benchmarks decode a FIXED token
     // count (llama-bench semantics) and never stop at EOS — a model that emits EOS instantly on the
     // dummy context would otherwise report fictional tok/s.

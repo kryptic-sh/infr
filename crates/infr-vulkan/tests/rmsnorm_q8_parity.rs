@@ -1,5 +1,5 @@
 //! GPU bit-identity parity for fused `rmsnorm_q8`, `rmsnorm_wide_q8`, `rmsnorm_gate_q8`,
-//! `hadamard_s128_q8` and `hadamard_q8` against separate producer + `quant_q8` dispatches across
+//! `hadamard_s128_q8`, `hadamard_s512_q8`, `hadamard_s1024_q8` and `hadamard_q8` against separate producer + `quant_q8` dispatches across
 //! single-row and multi-row shapes (`rows = 1, 2, 4, 8, 16, 64`).
 
 use std::sync::Arc;
@@ -337,7 +337,8 @@ fn check_hadamard_shape(
     let d_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
     let s_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
 
-    // Fused: `hadamard_q8` (dispatches `hadamard_s128_q8` or `hadamard_q8`).
+    // Fused: `hadamard_q8` (dispatches `hadamard_s128_q8`, `hadamard_s512_q8`, `hadamard_s1024_q8`
+    // or `hadamard_q8`).
     let y_got = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     if in_place {
         be.upload(y_got.as_ref(), bytemuck::cast_slice(&x)).unwrap();
@@ -355,6 +356,7 @@ fn check_hadamard_shape(
         n,
         block,
         inverse,
+        None,
     )
     .unwrap();
     rec.quant_q8(
@@ -380,6 +382,7 @@ fn check_hadamard_shape(
         n,
         block,
         inverse,
+        None,
     )
     .unwrap();
     rec.finish().unwrap();
@@ -437,6 +440,7 @@ fn hadamard_q8_matches_separate_hadamard_and_quant_q8_bit_for_bit() {
             (96usize, 32usize),
             (192, 64),
             (256, 128),
+            (512, 512),
             (1024, 1024),
             (2048, 2048),
             (4096, 4096),
@@ -449,7 +453,8 @@ fn hadamard_q8_matches_separate_hadamard_and_quant_q8_bit_for_bit() {
         }
     }
     eprintln!(
-        "hadamard_s128_q8 / hadamard_q8 bit-identical to hadamard + quant_q8 across rows 1, 2, 4, \
-         8, 16, 64 and (96,32), (192,64), (256,128), (1024,1024), (2048,2048), (4096,4096)"
+        "hadamard_s128_q8 / hadamard_s512_q8 / hadamard_s1024_q8 / hadamard_q8 bit-identical to \
+         hadamard + quant_q8 across rows 1, 2, 4, 8, 16, 64 and (96,32), (192,64), (256,128), \
+         (512,512), (1024,1024), (2048,2048), (4096,4096)"
     );
 }

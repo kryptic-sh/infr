@@ -27,7 +27,9 @@ exl3_reduce_had
 gelu_mul
 gelu_mul_fused
 hadamard
+hadamard_s1024
 hadamard_s128
+hadamard_s512
 head_gate
 moe_shared_expert_add
 mul_sigmoid
@@ -128,7 +130,9 @@ exl3_reduce_had_res
 gelu_mul_fused_q8
 gelu_mul_q8
 hadamard_q8
+hadamard_s1024_q8
 hadamard_s128_q8
+hadamard_s512_q8
 head_gate_q8
 mul_sigmoid_q8
 shortconv_par_q8

@@ -1249,9 +1249,107 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// Prism's block Walsh-Hadamard transform over `rows` rows of `n` (`Op::Hadamard`, whose
-    /// geometry `infr_core::graph::check_hadamard` has checked); in place allowed (`x` may equal
-    /// `y`). Refuses an element count past the shader's `uint` index rather than truncating it.
+    /// The `hadamard.comp` build serving `block` and `q8`: its stem, SPIR-V, chunk, and whether
+    /// it must be pinned to a 32-lane subgroup. Blocks 512/1024 take their shuffle builds when the
+    /// device admits the pin; otherwise they fall back to the wide shared-memory build.
+    pub(crate) fn hadamard_build(
+        be: &VulkanBackend,
+        block: usize,
+        q8: bool,
+    ) -> (&'static str, &'static [u32], usize, bool) {
+        if block <= HADAMARD_NARROW_BLOCK {
+            return if q8 {
+                (
+                    "hadamard_s128_q8",
+                    crate::kernels::hadamard_narrow_q8_spv(),
+                    HADAMARD_NARROW_BLOCK,
+                    true,
+                )
+            } else {
+                (
+                    "hadamard_s128",
+                    crate::kernels::hadamard_narrow_spv(),
+                    HADAMARD_NARROW_BLOCK,
+                    false,
+                )
+            };
+        }
+        // The 512/1024 shuffle builds' inner stages use `subgroupShuffleXor`, which needs the
+        // device's compute-stage subgroup shuffle operation. Short-circuit on the block first, and
+        // admit only the build that can actually serve it.
+        let shuffle = be.shared.subgroup_shuffle;
+        if shuffle && block == HADAMARD_S512_BLOCK {
+            let pinned = be.kernel_limits().admits(
+                if q8 {
+                    crate::kernels::hadamard_s512_q8_spv()
+                } else {
+                    crate::kernels::hadamard_s512_spv()
+                },
+                crate::spec::Shape::Pinned(32),
+                be.shared.wave64,
+            );
+            if pinned {
+                return if q8 {
+                    (
+                        "hadamard_s512_q8",
+                        crate::kernels::hadamard_s512_q8_spv(),
+                        HADAMARD_S512_BLOCK,
+                        true,
+                    )
+                } else {
+                    (
+                        "hadamard_s512",
+                        crate::kernels::hadamard_s512_spv(),
+                        HADAMARD_S512_BLOCK,
+                        true,
+                    )
+                };
+            }
+        }
+        if shuffle && block == HADAMARD_S1024_BLOCK {
+            let pinned = be.kernel_limits().admits(
+                if q8 {
+                    crate::kernels::hadamard_s1024_q8_spv()
+                } else {
+                    crate::kernels::hadamard_s1024_spv()
+                },
+                crate::spec::Shape::Pinned(32),
+                be.shared.wave64,
+            );
+            if pinned {
+                return if q8 {
+                    (
+                        "hadamard_s1024_q8",
+                        crate::kernels::hadamard_s1024_q8_spv(),
+                        HADAMARD_S1024_BLOCK,
+                        true,
+                    )
+                } else {
+                    (
+                        "hadamard_s1024",
+                        crate::kernels::hadamard_s1024_spv(),
+                        HADAMARD_S1024_BLOCK,
+                        true,
+                    )
+                };
+            }
+        }
+        if q8 {
+            (
+                "hadamard_q8",
+                crate::kernels::hadamard_q8_spv(),
+                block,
+                true,
+            )
+        } else {
+            ("hadamard", crate::kernels::hadamard_spv(), block, false)
+        }
+    }
+
+    /// Prism's block Walsh-Hadamard transform over `rows` rows of `n` (`Op::Hadamard` /
+    /// `Op::HadamardPerm`, whose geometry `infr_core::graph::check_hadamard` has checked); in place
+    /// allowed (`x` may equal `y` when `perm` is `None`). Refuses an element count past the
+    /// shader's `uint` index rather than truncating it.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -1265,6 +1363,7 @@ impl<'a> Recorder<'a> {
         n: usize,
         block: usize,
         inverse: bool,
+        perm: Option<infr_core::graph::HadamardPerm>,
     ) -> Result<()> {
         let max_block = infr_core::graph::HADAMARD_MAX_BLOCK as usize;
         if block > max_block {
@@ -1279,21 +1378,23 @@ impl<'a> Recorder<'a> {
             )));
         };
         let blocks = total / block as u32;
-        // The build is fixed by the block alone: the narrow one takes chunks of
-        // `HADAMARD_NARROW_BLOCK` elements, so it serves the blocks that fit it, several to a
-        // workgroup; the wide one takes a workgroup per block.
-        let (name, spv, chunk) = if block <= HADAMARD_NARROW_BLOCK {
-            (
-                "hadamard_s128",
-                crate::kernels::hadamard_narrow_spv(),
-                HADAMARD_NARROW_BLOCK,
-            )
+        let (name, spv, chunk, pinned) = Self::hadamard_build(self.be, block, false);
+        let k = if pinned {
+            self.be.kernel_sg(name, spv, 3, 28, 32)
         } else {
-            ("hadamard", crate::kernels::hadamard_spv(), block)
+            self.be.kernel(name, spv, 3, 28)
         };
-        let k = self.be.kernel(name, spv, 3, 16);
-        let mut pc = Vec::with_capacity(16);
-        for w in [n as u32, block as u32, u32::from(inverse), blocks] {
+        let (perm_hd, perm_nk, perm_rep) = perm.map_or((0u32, 0u32, 0u32), |p| (p.hd, p.nk, p.rep));
+        let mut pc = Vec::with_capacity(28);
+        for w in [
+            n as u32,
+            block as u32,
+            u32::from(inverse),
+            blocks,
+            perm_hd,
+            perm_nk,
+            perm_rep,
+        ] {
             pc.extend_from_slice(&w.to_ne_bytes());
         }
         self.neutral();
@@ -1309,8 +1410,8 @@ impl<'a> Recorder<'a> {
 
     /// Fused Walsh-Hadamard transform + `quant_q8` (`hadamard.comp`'s `-DQ8` builds): writes `y`
     /// and `(qa, dact, sact)` in one dispatch. Bit-identical to [`Self::hadamard`] followed by
-    /// [`Self::quant_q8`]. In-place allowed (`x` may equal `y`). Caller guarantees `block >= 32`
-    /// and `n % 32 == 0`.
+    /// [`Self::quant_q8`]. In-place allowed (`x` may equal `y` when `perm` is `None`). Caller
+    /// guarantees `block >= 32` and `n % 32 == 0`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -1327,6 +1428,7 @@ impl<'a> Recorder<'a> {
         n: usize,
         block: usize,
         inverse: bool,
+        perm: Option<infr_core::graph::HadamardPerm>,
     ) -> Result<()> {
         let max_block = infr_core::graph::HADAMARD_MAX_BLOCK as usize;
         if block < 32 || block > max_block || !n.is_multiple_of(32) {
@@ -1341,18 +1443,19 @@ impl<'a> Recorder<'a> {
             )));
         };
         let blocks = total / block as u32;
-        let (name, spv, chunk) = if block <= HADAMARD_NARROW_BLOCK {
-            (
-                "hadamard_s128_q8",
-                crate::kernels::hadamard_narrow_q8_spv(),
-                HADAMARD_NARROW_BLOCK,
-            )
-        } else {
-            ("hadamard_q8", crate::kernels::hadamard_q8_spv(), block)
-        };
-        let k = self.be.kernel_sg(name, spv, 6, 16, 32);
-        let mut pc = Vec::with_capacity(16);
-        for w in [n as u32, block as u32, u32::from(inverse), blocks] {
+        let (name, spv, chunk, _) = Self::hadamard_build(self.be, block, true);
+        let k = self.be.kernel_sg(name, spv, 6, 28, 32);
+        let (perm_hd, perm_nk, perm_rep) = perm.map_or((0u32, 0u32, 0u32), |p| (p.hd, p.nk, p.rep));
+        let mut pc = Vec::with_capacity(28);
+        for w in [
+            n as u32,
+            block as u32,
+            u32::from(inverse),
+            blocks,
+            perm_hd,
+            perm_nk,
+            perm_rep,
+        ] {
             pc.extend_from_slice(&w.to_ne_bytes());
         }
         self.rounds(Rounds::ActInt8(Q8_PLAIN));

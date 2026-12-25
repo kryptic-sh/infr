@@ -286,6 +286,7 @@ pub fn static_walk_live_positions(
             | Op::Scale { .. }
             | Op::MulVec { .. }
             | Op::Hadamard { .. }
+            | Op::HadamardPerm { .. }
             | Op::Softcap { .. }
             | Op::Argmax { .. }
             | Op::ArgmaxProb { .. }

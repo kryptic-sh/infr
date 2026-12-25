@@ -182,6 +182,7 @@ pub(super) fn lower_tp_graph(
             | Op::Scale { x, dst, .. }
             | Op::MulVec { x, dst, .. }
             | Op::Hadamard { x, dst, .. }
+            | Op::HadamardPerm { x, dst, .. }
             | Op::Softcap { x, dst, .. }
             | Op::Softmax { x, dst, .. }
             | Op::Copy { src: x, dst, .. }

@@ -108,6 +108,10 @@ impl Had {
     fn stem(self) -> &'static str {
         if self.block <= BLOCK {
             "hadamard_s128"
+        } else if self.block == crate::recorder::HADAMARD_S512_BLOCK {
+            "hadamard_s512"
+        } else if self.block == crate::recorder::HADAMARD_S1024_BLOCK {
+            "hadamard_s1024"
         } else {
             "hadamard"
         }
@@ -163,6 +167,7 @@ impl Had {
                 self.n,
                 self.block,
                 self.inverse,
+                None,
             )
             .map_err(|e| e.to_string())
         })?;

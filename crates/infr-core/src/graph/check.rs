@@ -125,31 +125,68 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
     Ok(())
 }
 
-/// The host-side geometry check every backend runs before an [`Op::Hadamard`]: f32 operands, a
-/// power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`] that divides `n`, `signs` holding `n`
-/// values, and `x` and `dst` holding `rows × n`.
+/// The host-side geometry check every backend runs before an [`Op::Hadamard`] or
+/// [`Op::HadamardPerm`]: f32 operands, a power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`]
+/// that divides `n`, `signs` holding `n` values, and `x` and `dst` holding `rows × n`. A permuted
+/// input must cover `hd * nk * rep == n` and cannot alias `dst` (the permutation moves elements
+/// between blocks).
 pub fn check_hadamard(g: &Graph, op: &Op) -> Result<(), String> {
-    let Op::Hadamard {
-        x,
-        signs,
-        dst,
-        rows,
-        n,
-        block,
-        ..
-    } = *op
-    else {
-        return Err(format!("check_hadamard: got {}", op.kind()));
+    let (x, signs, dst, rows, n, block, perm) = match *op {
+        Op::Hadamard {
+            x,
+            signs,
+            dst,
+            rows,
+            n,
+            block,
+            ..
+        } => (x, signs, dst, rows, n, block, None),
+        Op::HadamardPerm {
+            x,
+            signs,
+            dst,
+            rows,
+            n,
+            block,
+            hd,
+            nk,
+            rep,
+            ..
+        } => (x, signs, dst, rows, n, block, Some((hd, nk, rep))),
+        _ => return Err(format!("check_hadamard: got {}", op.kind())),
+    };
+    let op_name = if perm.is_some() {
+        "Op::HadamardPerm"
+    } else {
+        "Op::Hadamard"
     };
     if !block.is_power_of_two() || block > HADAMARD_MAX_BLOCK {
         return Err(format!(
-            "Op::Hadamard: block {block} is not a power of two of at most {HADAMARD_MAX_BLOCK}"
+            "{op_name}: block {block} is not a power of two of at most {HADAMARD_MAX_BLOCK}"
         ));
     }
     if n == 0 || !n.is_multiple_of(block) {
         return Err(format!(
-            "Op::Hadamard: block {block} does not divide the row width {n}"
+            "{op_name}: block {block} does not divide the row width {n}"
         ));
+    }
+    if let Some((hd, nk, rep)) = perm {
+        if hd == 0 || nk == 0 || rep == 0 {
+            return Err(format!(
+                "{op_name}: hd, nk and rep must be nonzero (got hd={hd}, nk={nk}, rep={rep})"
+            ));
+        }
+        let width = u128::from(hd) * u128::from(nk) * u128::from(rep);
+        if width != u128::from(n) {
+            return Err(format!(
+                "{op_name}: hd*nk*rep = {width} does not match the row width {n}"
+            ));
+        }
+        if x == dst {
+            return Err(format!(
+                "{op_name}: dst may not be x (the permutation moves across blocks)"
+            ));
+        }
     }
     let total = u64::from(rows) * u64::from(n);
     for (what, t, want) in [
@@ -159,14 +196,11 @@ pub fn check_hadamard(g: &Graph, op: &Op) -> Result<(), String> {
     ] {
         let d = g.desc(t);
         if d.dtype != crate::DType::F32 {
-            return Err(format!(
-                "Op::Hadamard: {what} must be F32, got {:?}",
-                d.dtype
-            ));
+            return Err(format!("{op_name}: {what} must be F32, got {:?}", d.dtype));
         }
         if (d.numel() as u64) < want {
             return Err(format!(
-                "Op::Hadamard: {what} holds {} values, short of {want}",
+                "{op_name}: {what} holds {} values, short of {want}",
                 d.numel()
             ));
         }

@@ -343,6 +343,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             block: _,
             inverse: _,
         } => vec![x, signs, dst],
+        Op::HadamardPerm { x, signs, dst, .. } => vec![x, signs, dst],
         Op::AttnTemp {
             x,
             dst,

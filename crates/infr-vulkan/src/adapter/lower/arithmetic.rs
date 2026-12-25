@@ -66,29 +66,50 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         mmv_memo,
         ..
     } = cx;
-    let Op::Hadamard {
-        x,
-        signs,
-        dst,
-        rows,
-        n,
-        block,
-        inverse,
-    } = op
-    else {
-        unreachable!("`lower_op` sends only `Op::Hadamard` here");
+    let (x, signs, dst, rows, n, block, inverse, perm) = match op {
+        Op::Hadamard {
+            x,
+            signs,
+            dst,
+            rows,
+            n,
+            block,
+            inverse,
+        } => (*x, *signs, *dst, *rows, *n, *block, *inverse, None),
+        Op::HadamardPerm {
+            x,
+            signs,
+            dst,
+            rows,
+            n,
+            block,
+            inverse,
+            hd,
+            nk,
+            rep,
+        } => (
+            *x,
+            *signs,
+            *dst,
+            *rows,
+            *n,
+            *block,
+            *inverse,
+            Some(infr_core::graph::HadamardPerm {
+                hd: *hd,
+                nk: *nk,
+                rep: *rep,
+            }),
+        ),
+        _ => unreachable!("`lower_op` sends only a hadamard op here"),
     };
     // The rotation of an EXL3 decode projection the fused GEMV applies itself.
     if matches!(folds.fold(op_idx), Some(exl3_linear::Fold::Skip)) {
         return Ok(());
     }
     infr_core::graph::check_hadamard(graph, op).map_err(|e| be(format!("vulkan {e}")))?;
-    let (rows_n, n_n, block_n) = (*rows as usize, *n as usize, *block as usize);
-    let q8_spv = if block_n <= crate::recorder::HADAMARD_NARROW_BLOCK {
-        crate::kernels::hadamard_narrow_q8_spv()
-    } else {
-        crate::kernels::hadamard_q8_spv()
-    };
+    let (rows_n, n_n, block_n) = (rows as usize, n as usize, block as usize);
+    let (_, q8_spv, _, _) = Recorder::hadamard_build(be_, block_n, true);
     if rows_n > 0
         && block_n >= 32
         && n_n > 0
@@ -99,28 +120,38 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         && be_
             .kernel_limits()
             .admits(q8_spv, crate::spec::Shape::Pinned(32), be_.shared.wave64)
-        && graph.desc(*x).dtype == infr_core::DType::F32
-        && graph.desc(*dst).dtype == infr_core::DType::F32
+        && graph.desc(x).dtype == infr_core::DType::F32
+        && graph.desc(dst).dtype == infr_core::DType::F32
         && let Some(consumer) =
-            next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_n, n_n)
+            next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, dst, rows_n, n_n)
     {
         let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, n_n, consumer.tags)?;
         rec.hadamard_q8(
-            r(*x)?,
-            r(*signs)?,
-            r(*dst)?,
+            r(x)?,
+            r(signs)?,
+            r(dst)?,
             pool[&q8.qa].as_ref(),
             pool[&q8.dact].as_ref(),
             pool[&q8.sact].as_ref(),
             rows_n,
             n_n,
             block_n,
-            *inverse,
+            inverse,
+            perm,
         )?;
-        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, n_n, consumer.memo_tag, &q8));
+        *mmv_memo = Some(MmvMemo::q8(dst, rows_n, n_n, consumer.memo_tag, &q8));
         return Ok(());
     }
-    rec.hadamard(r(*x)?, r(*signs)?, r(*dst)?, rows_n, n_n, block_n, *inverse)?;
+    rec.hadamard(
+        r(x)?,
+        r(signs)?,
+        r(dst)?,
+        rows_n,
+        n_n,
+        block_n,
+        inverse,
+        perm,
+    )?;
     Ok(())
 }
 

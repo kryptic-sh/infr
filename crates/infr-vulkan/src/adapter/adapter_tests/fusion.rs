@@ -250,6 +250,8 @@ fn scratch_env<'a>(
         add_rmsnorm_wide_q8_ok: true,
         hadamard_q8_ok: true,
         hadamard_narrow_q8_ok: true,
+        hadamard_s512_q8_ok: true,
+        hadamard_s1024_q8_ok: true,
     }
 }
 

@@ -38,6 +38,8 @@ pub(super) struct ArenaScratchEnv<'a> {
     pub(super) add_rmsnorm_wide_q8_ok: bool,
     pub(super) hadamard_q8_ok: bool,
     pub(super) hadamard_narrow_q8_ok: bool,
+    pub(super) hadamard_s512_q8_ok: bool,
+    pub(super) hadamard_s1024_q8_ok: bool,
 }
 
 impl<'a> ArenaScratchEnv<'a> {
@@ -86,6 +88,10 @@ impl<'a> ArenaScratchEnv<'a> {
                 pinned32,
                 wave64,
             ),
+            hadamard_s512_q8_ok: be_.shared.subgroup_shuffle
+                && limits.admits(crate::kernels::hadamard_s512_q8_spv(), pinned32, wave64),
+            hadamard_s1024_q8_ok: be_.shared.subgroup_shuffle
+                && limits.admits(crate::kernels::hadamard_s1024_q8_spv(), pinned32, wave64),
         }
     }
 
@@ -221,6 +227,7 @@ pub(super) fn collect_extra_scratch_with(
             | Op::GatedAct { .. }
             | Op::GatedActFused { .. }
             | Op::Hadamard { .. }
+            | Op::HadamardPerm { .. }
             | Op::HeadGate { .. }
             | Op::ShortConv { .. } => {
                 collect_q8_producer(
@@ -864,6 +871,14 @@ fn collect_q8_producer(
             n,
             block,
             ..
+        }
+        | Op::HadamardPerm {
+            x,
+            dst,
+            rows,
+            n,
+            block,
+            ..
         } => {
             if matches!(folds.fold(op_idx), Some(exl3_linear::Fold::Skip)) {
                 return;
@@ -871,6 +886,10 @@ fn collect_q8_producer(
             let (rows_n, n_n, block_n) = (*rows as usize, *n as usize, *block as usize);
             let spv_ok = if block_n <= crate::recorder::HADAMARD_NARROW_BLOCK {
                 env.hadamard_narrow_q8_ok
+            } else if (block_n == crate::recorder::HADAMARD_S512_BLOCK && env.hadamard_s512_q8_ok)
+                || (block_n == crate::recorder::HADAMARD_S1024_BLOCK && env.hadamard_s1024_q8_ok)
+            {
+                true
             } else {
                 env.hadamard_q8_ok
             };

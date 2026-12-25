@@ -76,21 +76,19 @@ impl HadamardOps {
         perm: GdnPerm,
     ) -> TensorId {
         let GdnPerm { hd, nk, rep } = perm;
-        for k in 0..nk {
-            for r in 0..rep {
-                g.push(Op::CopyStrided {
-                    src: x,
-                    src_off: ((r * nk + k) * hd) as u32,
-                    src_stride: width as u32,
-                    dst: self.out,
-                    dst_off: ((k * rep + r) * hd) as u32,
-                    dst_stride: width as u32,
-                    rows: rows as u32,
-                    n: hd as u32,
-                });
-            }
-        }
-        self.forward(g, self.out, rows, width)
+        g.push(Op::HadamardPerm {
+            x,
+            signs: self.signs(width),
+            dst: self.out,
+            rows: rows as u32,
+            n: width as u32,
+            block: self.block as u32,
+            inverse: false,
+            hd: hd as u32,
+            nk: nk as u32,
+            rep: rep as u32,
+        });
+        self.out
     }
 
     /// The inverse `D·(H·x)` of `rows` latent rows of `width`, into `dst` (which may be `x`).

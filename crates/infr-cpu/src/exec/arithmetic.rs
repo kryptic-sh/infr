@@ -269,7 +269,7 @@ impl CpuBackend {
     }
 
     // Prism's block Walsh-Hadamard transform — see the `Op::Hadamard` doc. Rows are
-    // independent; each is transformed in its own output row, so `dst` may be `x`.
+    // independent; each is transformed in its own output row, so `dst` may be `x` (unpermuted).
     pub(super) fn op_hadamard(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         let ExecCtx {
             g,
@@ -279,17 +279,38 @@ impl CpuBackend {
             ..
         } = cx;
         let weight = self.weight_reader(g, bindings);
-        let Op::Hadamard {
-            x,
-            signs,
-            dst,
-            rows,
-            n,
-            block,
-            inverse,
-        } = *op
-        else {
-            unreachable!("`exec_op` sends only `Op::Hadamard` here")
+        let (x, signs, dst, rows, n, block, inverse, perm) = match *op {
+            Op::Hadamard {
+                x,
+                signs,
+                dst,
+                rows,
+                n,
+                block,
+                inverse,
+            } => (x, signs, dst, rows, n, block, inverse, None),
+            Op::HadamardPerm {
+                x,
+                signs,
+                dst,
+                rows,
+                n,
+                block,
+                inverse,
+                hd,
+                nk,
+                rep,
+            } => (
+                x,
+                signs,
+                dst,
+                rows,
+                n,
+                block,
+                inverse,
+                Some((hd as usize, nk as usize, rep as usize)),
+            ),
+            _ => unreachable!("`exec_op` sends only a hadamard op here"),
         };
         infr_core::graph::check_hadamard(g, op)
             .map_err(|e| infr_core::error::Error::backend(format!("cpu backend: {e}")))?;
@@ -298,7 +319,17 @@ impl CpuBackend {
         let sv = weight(signs)?;
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
-            orow.copy_from_slice(&xs[r * n..(r + 1) * n]);
+            if let Some((hd, nk, rep)) = perm {
+                for (col, o) in orow.iter_mut().enumerate() {
+                    let head = col / hd;
+                    let lane = col % hd;
+                    let k = head / rep;
+                    let rr = head % rep;
+                    *o = xs[r * n + (rr * nk + k) * hd + lane];
+                }
+            } else {
+                orow.copy_from_slice(&xs[r * n..(r + 1) * n]);
+            }
             if !inverse {
                 orow.iter_mut().zip(&sv[..n]).for_each(|(o, s)| *o *= s);
             }
@@ -406,3 +437,7 @@ impl CpuBackend {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "arithmetic_tests.rs"]
+mod tests;

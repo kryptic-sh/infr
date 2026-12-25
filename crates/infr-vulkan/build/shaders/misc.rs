@@ -60,11 +60,33 @@ pub(super) const MISC: &[Entry] = &[
     ("add", "add", &[]),
     ("add_bias", "add_bias", &[]),
     ("mul_vec", "mul_vec", &[]),
-    // Prism's block Walsh-Hadamard transform (Op::Hadamard): `-DHAD_S` is the most elements one
-    // workgroup transforms; the narrow build serves blocks up to its width, several to a
-    // workgroup, and the wide one takes one block per workgroup (`-DHAD_ONE_BLOCK`).
+    // Prism's block Walsh-Hadamard transform (Op::Hadamard / Op::HadamardPerm): `-DHAD_S` is the
+    // most elements one workgroup transforms; the narrow build serves blocks up to its width,
+    // several to a workgroup; the 512/1024 builds take one block per workgroup with
+    // `subgroupShuffleXor` inner stages (`-DHAD_SHUFFLE`); the wide one takes one block per
+    // workgroup (`-DHAD_ONE_BLOCK`) and tiles blocks past its 1024-element LDS tile.
     ("hadamard", "hadamard_s128", &["-DHAD_S=128"]),
     ("hadamard", "hadamard_s128_q8", &["-DHAD_S=128", "-DQ8"]),
+    (
+        "hadamard",
+        "hadamard_s512",
+        &["-DHAD_S=512", "-DHAD_ONE_BLOCK", "-DHAD_SHUFFLE"],
+    ),
+    (
+        "hadamard",
+        "hadamard_s512_q8",
+        &["-DHAD_S=512", "-DHAD_ONE_BLOCK", "-DHAD_SHUFFLE", "-DQ8"],
+    ),
+    (
+        "hadamard",
+        "hadamard_s1024",
+        &["-DHAD_S=1024", "-DHAD_ONE_BLOCK", "-DHAD_SHUFFLE"],
+    ),
+    (
+        "hadamard",
+        "hadamard_s1024_q8",
+        &["-DHAD_S=1024", "-DHAD_ONE_BLOCK", "-DHAD_SHUFFLE", "-DQ8"],
+    ),
     ("hadamard", "hadamard", &["-DHAD_S=4096", "-DHAD_ONE_BLOCK"]),
     (
         "hadamard",

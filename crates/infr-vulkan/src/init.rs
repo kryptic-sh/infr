@@ -444,6 +444,7 @@ impl VulkanBackend {
                 ),
                 rte_f16: AtomicBool::new(false),
                 wave64,
+                subgroup_shuffle: sg_ops.contains(vk::SubgroupFeatureFlags::SHUFFLE),
                 slow_device,
                 i8cm_layout: OnceLock::new(),
                 push_descriptor,

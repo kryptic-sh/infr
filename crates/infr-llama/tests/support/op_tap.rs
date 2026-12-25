@@ -161,6 +161,7 @@ fn op_family(op: &Op) -> &'static str {
     match op {
         Op::Linear { .. } => "Linear",
         Op::Hadamard { .. } => "Hadamard",
+        Op::HadamardPerm { .. } => "HadamardPerm",
         Op::DeltaNet { .. } => "DeltaNet",
         Op::Conv1dSilu { .. } | Op::ShortConv { .. } => "convolution",
         Op::Attention { .. } => "attention",
@@ -260,6 +261,9 @@ fn trimmed(unit: &TappedUnit) -> TappedUnit {
                 ..
             } => vec![(x, m, in_f), (dst, m, out_f)],
             Op::Hadamard {
+                x, dst, rows, n, ..
+            } => vec![(x, rows, n), (dst, rows, n)],
+            Op::HadamardPerm {
                 x, dst, rows, n, ..
             } => vec![(x, rows, n), (dst, rows, n)],
             Op::CopyStrided {
@@ -527,6 +531,7 @@ pub fn row_width(graph: &Graph, end: usize, tensor: TensorId) -> usize {
         .map(|(i, op)| match *op {
             Op::Linear { out_f, .. } => out_f,
             Op::Hadamard { n, .. } => n,
+            Op::HadamardPerm { n, .. } => n,
             Op::CopyStrided { dst_stride, .. } => dst_stride,
             Op::Conv1dSilu { channels, .. } | Op::ShortConv { channels, .. } => channels,
             // A state row is one value head's `head_k x head_v` matrix.

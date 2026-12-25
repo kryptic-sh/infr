@@ -258,7 +258,7 @@ fn elementwise_ops_split_wide_grids() {
             "hadamard",
             vec![f(ROWS * HAD_N), f(HAD_N), f(ROWS * HAD_N)],
             Box::new(|r, b| {
-                r.hadamard(b[0], b[1], b[2], ROWS, HAD_N, HAD_BLOCK, true)
+                r.hadamard(b[0], b[1], b[2], ROWS, HAD_N, HAD_BLOCK, true, None)
                     .unwrap()
             }),
         ),

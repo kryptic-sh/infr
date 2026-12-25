@@ -882,7 +882,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::Add { .. } => lower::arithmetic::add(cx, op),
         Op::AddBias { .. } => lower::arithmetic::add_bias(cx, op),
         Op::MulVec { .. } => lower::arithmetic::mul_vec(cx, op),
-        Op::Hadamard { .. } => lower::arithmetic::hadamard(cx, op),
+        Op::Hadamard { .. } | Op::HadamardPerm { .. } => lower::arithmetic::hadamard(cx, op),
         Op::Scale { .. } => lower::arithmetic::scale(cx, op),
         Op::Copy { .. } => lower::copy::copy(cx, op),
         Op::CopyStrided { .. } => lower::copy::copy_strided(cx, op),

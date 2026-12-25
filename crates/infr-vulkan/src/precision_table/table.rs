@@ -1568,7 +1568,12 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("hadamard"), Stem::Exact("hadamard_s128")],
+        stems: &[
+            Stem::Exact("hadamard"),
+            Stem::Exact("hadamard_s128"),
+            Stem::Exact("hadamard_s512"),
+            Stem::Exact("hadamard_s1024"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1578,7 +1583,12 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[Stem::Exact("hadamard_q8"), Stem::Exact("hadamard_s128_q8")],
+        stems: &[
+            Stem::Exact("hadamard_q8"),
+            Stem::Exact("hadamard_s128_q8"),
+            Stem::Exact("hadamard_s512_q8"),
+            Stem::Exact("hadamard_s1024_q8"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Int8, Store::F16],
@@ -1586,7 +1596,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel harness case yet: the fused decode Hadamard + Q8 quantizers are held bit-for-bit to hadamard / hadamard_s128 + quant_q8 by their own GPU parity test (rmsnorm_q8_parity)",
+            "no per-kernel harness case yet: the fused decode Hadamard + Q8 quantizers are held bit-for-bit to hadamard / hadamard_s128 / hadamard_s512 / hadamard_s1024 + quant_q8 by their own GPU parity test (rmsnorm_q8_parity)",
         ),
     },
     Row {

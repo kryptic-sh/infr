@@ -110,20 +110,32 @@ impl MetalBackend {
     }
 
     // Prism's block Walsh-Hadamard transform: one 256-thread threadgroup per block (see
-    // `hadamard_f32`); `dst` may be `x`, the kernel reading each block before writing it.
+    // `hadamard_f32`); `dst` may be `x` (unpermuted), the kernel reading each block before writing.
     pub(super) fn hadamard(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { g, bindings, r, .. } = cx;
-        let Op::Hadamard {
-            x,
-            signs,
-            dst,
-            rows,
-            n,
-            block,
-            inverse,
-        } = *op
-        else {
-            unreachable!("`run_op` sends only `Op::Hadamard` here");
+        let (x, signs, dst, rows, n, block, inverse, perm) = match *op {
+            Op::Hadamard {
+                x,
+                signs,
+                dst,
+                rows,
+                n,
+                block,
+                inverse,
+            } => (x, signs, dst, rows, n, block, inverse, None),
+            Op::HadamardPerm {
+                x,
+                signs,
+                dst,
+                rows,
+                n,
+                block,
+                inverse,
+                hd,
+                nk,
+                rep,
+            } => (x, signs, dst, rows, n, block, inverse, Some((hd, nk, rep))),
+            _ => unreachable!("`run_op` sends only a hadamard op here"),
         };
         infr_core::graph::check_hadamard(g, op)
             .map_err(|e| Error::Unsupported(format!("metal {e}")))?;
@@ -148,8 +160,17 @@ impl MetalBackend {
                 pso.max_total_threads_per_threadgroup()
             )));
         }
-        let mut p = Vec::with_capacity(16);
-        for w in [n as u32, block as u32, u32::from(inverse), blocks_u32] {
+        let (perm_hd, perm_nk, perm_rep) = perm.unwrap_or((0, 0, 0));
+        let mut p = Vec::with_capacity(28);
+        for w in [
+            n as u32,
+            block as u32,
+            u32::from(inverse),
+            blocks_u32,
+            perm_hd,
+            perm_nk,
+            perm_rep,
+        ] {
             p.extend_from_slice(&w.to_ne_bytes());
         }
         self.encode_tg_w(

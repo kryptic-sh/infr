@@ -91,6 +91,9 @@ pub struct VulkanShared {
     /// forced onto it by `kernels.vulkan.force_wave64`. Every pipeline pins subgroup 64 and sets
     /// `shaders/wave64.glsl`'s `W64`, which gives the wave32 kernels 32-lane virtual subgroups.
     pub(crate) wave64: bool,
+    /// The compute stage reports subgroup shuffle operations (`VK_SUBGROUP_FEATURE_SHUFFLE_BIT`),
+    /// which `hadamard.comp`'s `-DHAD_SHUFFLE` builds (`subgroupShuffleXor`) need.
+    pub(crate) subgroup_shuffle: bool,
     /// No matrix units and no fast int8 dot: seeds the submit splitter even on a discrete GPU.
     #[cfg_attr(
         not(test),

@@ -156,27 +156,44 @@ fn embed_gather_refuses_a_row_its_kernels_cannot_read() {
     rec.finish().unwrap();
 }
 
-/// The host picks `hadamard.comp`'s build by `HADAMARD_NARROW_BLOCK` and
-/// `HADAMARD_MAX_BLOCK`, and a `-DHAD_S` narrower than the block it is handed would leave output
-/// unwritten: the build list (`build/shaders/misc.rs`) must compile the two builds with those
-/// exact limits, the wide one taking a block per workgroup (the host dispatches a workgroup per
-/// block for it). It checks only the build list's defines against the host constants, not the
-/// shader's thread count or the accessor list's stems.
+/// The host picks `hadamard.comp`'s build by `HADAMARD_NARROW_BLOCK`,
+/// `HADAMARD_S512_BLOCK`, `HADAMARD_S1024_BLOCK` and `HADAMARD_MAX_BLOCK`, and a `-DHAD_S`
+/// narrower than the block it is handed would leave output unwritten: the build list
+/// (`build/shaders/misc.rs`) must compile each build with those exact limits, the wide one taking
+/// a block per workgroup (the host dispatches a workgroup per block for it). It checks only the
+/// build list's defines against the host constants, not the shader's thread count or the
+/// accessor list's stems.
 #[test]
 fn hadamard_builds_hold_the_host_chunks() {
-    let build = include_str!("../../../build/shaders/misc.rs");
-    for (name, chunk, one_block) in [
+    let build: String = include_str!("../../../build/shaders/misc.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .replace(",)", ")")
+        .replace(",]", "]");
+    for (name, chunk, extra) in [
         ("hadamard_s128", HADAMARD_NARROW_BLOCK, ""),
+        (
+            "hadamard_s512",
+            HADAMARD_S512_BLOCK,
+            ",\"-DHAD_ONE_BLOCK\",\"-DHAD_SHUFFLE\"",
+        ),
+        (
+            "hadamard_s1024",
+            HADAMARD_S1024_BLOCK,
+            ",\"-DHAD_ONE_BLOCK\",\"-DHAD_SHUFFLE\"",
+        ),
         (
             "hadamard",
             infr_core::graph::HADAMARD_MAX_BLOCK as usize,
-            ", \"-DHAD_ONE_BLOCK\"",
+            ",\"-DHAD_ONE_BLOCK\"",
         ),
     ] {
-        let entry = format!("(\"hadamard\", \"{name}\", &[\"-DHAD_S={chunk}\"{one_block}])");
+        let entry = format!("(\"hadamard\",\"{name}\",&[\"-DHAD_S={chunk}\"{extra}])");
         assert!(
             build.contains(&entry),
-            "build/shaders/misc.rs no longer builds {name} with a {chunk}-element workgroup limit{one_block}"
+            "build/shaders/misc.rs no longer builds {name} with a {chunk}-element workgroup \
+             limit and defines [{extra}]"
         );
     }
 }

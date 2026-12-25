@@ -1,34 +1,47 @@
 #version 460
-// Prism's block Walsh-Hadamard transform (`Op::Hadamard`): a workgroup takes a chunk of the
-// `rows * n` input, whole blocks, in shared memory. Forward: dst = H±·(signs ⊙ x); inverse:
-// dst = signs ⊙ H±·x. The butterfly runs the stages and pairs in the order the op's doc fixes, so
-// the result is the CPU backend's bit for bit. A pair (i, i + len) with len < block never leaves
-// its block and blocks are aligned in the chunk, so the stages run over the chunk as a whole.
-// Each workgroup reads its chunk before any of it is written, so `dst` may be `x`.
+// Prism's block Walsh-Hadamard transform (`Op::Hadamard`, `Op::HadamardPerm`): a workgroup takes
+// a chunk of the `rows * n` input, whole blocks, in shared memory. Forward: dst = H±·(signs ⊙ x);
+// inverse: dst = signs ⊙ H±·x. The butterfly runs the stages and pairs in the order the op's doc
+// fixes, so the result is the CPU backend's bit for bit. A pair (i, i + len) with len < block
+// never leaves its block and blocks are aligned in the chunk, so the stages run over the chunk as
+// a whole. Each workgroup reads its chunk before any of it is written, so `dst` may be `x`.
 //
-// Two builds, picked by the host from the block. `HAD_S=128` (one thread per pair, for blocks up
-// to 128) takes a chunk of `HAD_S` elements, several blocks of a small one, which is what keeps
-// its workgroups full. `HAD_S=4096`, `infr_core::graph::HADAMARD_MAX_BLOCK` (the host refuses a
-// wider block), with `HAD_ONE_BLOCK` takes exactly one block per workgroup: a wide block already
-// fills a workgroup, and a row's few blocks run as parallel workgroups, not one after another in
-// one. Its shared array is capped at `HAD_TILE` (1024 floats, 4 KiB): blocks up to `HAD_TILE`
-// transform in one shared-memory pass, while wider blocks (2048, 4096) transform each
-// `HAD_TILE`-element tile in shared memory, save each thread's elements in registers, and run
-// the outer butterfly stages (stride >= `HAD_TILE`) in registers before storing.
+// Builds, picked by the host from the block. `HAD_S=128` (one thread per pair, blocks up to 128)
+// takes chunks of `HAD_S` elements, several blocks of a small one, which keeps its workgroups
+// full. `HAD_S=512` and `HAD_S=1024` with `HAD_ONE_BLOCK` take one block per workgroup (2/4 KiB
+// shared) and `HAD_SHUFFLE` runs the five inner stages (len 1..16) across a 32-lane subgroup with
+// `subgroupShuffleXor` in registers, leaving four or five barriers (initial + the outer stages)
+// instead of nine or ten. The wide `HAD_S=4096` build, `infr_core::graph::HADAMARD_MAX_BLOCK` (the
+// host refuses a wider block), takes blocks up to 4096: blocks up to `HAD_TILE` (1024 floats, 4
+// KiB) transform in one shared-memory pass, wider blocks transform each `HAD_TILE`-element tile
+// in shared memory, save each thread's elements in registers and run the outer stages (stride >=
+// `HAD_TILE`) in registers before storing.
 //
-// -DQ8 build (`hadamard_s128_q8` / `hadamard_q8`): fuses `quant_q8` into the output store so
-// decode writes `dst` AND `(qa, dact, sact)` in one dispatch. Host guarantees `block >= 32` (a
-// power of two) and `n % 32 == 0`, so every output loop iteration is uniform per 32-lane virtual
-// subgroup and each subgroup owns one contiguous 32-element Q8 block (`flat_blk = idx >> 5u`).
-// Requires requiredSubgroupSize=32 (`HAD_THREADS` is 64 or 256, both multiples of 64, compatible
-// with `wave64.glsl`'s `VW_HALVES`).
+// `Op::HadamardPerm` adds the `prism.hadamard.gdn_v_grouped` input head permutation: the push
+// constant `perm_hd`/`perm_nk`/`perm_rep` move destination head `k * rep + r` from source head
+// `r * nk + k` on load; signs and stores remain in destination order.
+//
+// -DQ8 build (`hadamard_s*_q8` / `hadamard_q8`): fuses `quant_q8` into the output store so decode
+// writes `dst` AND `(qa, dact, sact)` in one dispatch. Host guarantees `block >= 32` (a power of
+// two) and `n % 32 == 0`, so every output loop iteration is uniform per 32-lane virtual subgroup
+// and each subgroup owns one contiguous 32-element Q8 block (`flat_blk = idx >> 5u`). Requires
+// requiredSubgroupSize=32 (`HAD_THREADS` is 64 or 256, both multiples of 64, compatible with
+// `wave64.glsl`'s `VW_HALVES`).
 #ifdef Q8
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_8bit_storage : require
+#endif
+#ifdef HAD_SHUFFLE
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
+#if defined(Q8) || defined(HAD_SHUFFLE)
 #include "wave64.glsl"
+#endif
+#ifdef Q8
 #include "exact_div.glsl"
 #endif
 #ifndef HAD_S
@@ -53,7 +66,15 @@
 #endif
 layout(local_size_x = HAD_THREADS, local_size_y = 1, local_size_z = 1) in;
 
-layout(push_constant) uniform PC { uint n; uint block; uint inverse; uint blocks; } pc;
+layout(push_constant) uniform PC {
+    uint n;
+    uint block;
+    uint inverse;
+    uint blocks;
+    uint perm_hd;
+    uint perm_nk;
+    uint perm_rep;
+} pc;
 layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) readonly buffer SB { float signs[]; };
 layout(binding = 2) buffer DB { float dst[]; };
@@ -79,6 +100,20 @@ void store_q8(uint idx, float v) {
 
 #include "hadamard.glsl"
 
+// Flat source element for a destination flat index, applying the `gdn_v_grouped` head permutation
+// when `perm_hd` is nonzero (the host forbids aliasing `dst` to `x` then).
+uint hadamard_src(uint flat_idx) {
+    if (pc.perm_hd == 0u) {
+        return flat_idx;
+    }
+    uint col = flat_idx % pc.n;
+    uint head = col / pc.perm_hd;
+    uint lane = col - head * pc.perm_hd;
+    uint k = head / pc.perm_rep;
+    uint r = head - k * pc.perm_rep;
+    return (flat_idx - col) + (r * pc.perm_nk + k) * pc.perm_hd + lane;
+}
+
 shared float hadamard_s[HAD_TILE];
 
 void main() {
@@ -89,12 +124,50 @@ void main() {
     // A padding workgroup of that split: the whole group leaves before any barrier.
     if (wg >= pc.blocks) { return; }
     uint base = wg * pc.block;
+#ifdef HAD_SHUFFLE
+    uint count = pc.block;
+    float r[HAD_EPT];
+    [[unroll]] for (uint j = 0u; j < uint(HAD_EPT); j++) {
+        uint local_i = j * uint(HAD_THREADS) + tid;
+        uint flat_idx = base + local_i;
+        float v = x[hadamard_src(flat_idx)];
+        if (pc.inverse == 0u) {
+            v *= signs[flat_idx % pc.n];
+        }
+        // Stages len 1..16 stay within a 32-aligned element segment, one per virtual subgroup
+        // lane: `subgroupShuffleXor` exchanges registers without LDS or a barrier. Spelled out
+        // with literal masks so SPIR-V emits compile-time constants < 32 (verified by
+        // `subgroup_kernels_are_wave64_safe`).
+        { float o = subgroupShuffleXor(v, 1u); v = (tid & 1u) != 0u ? (o - v) : (v + o); }
+        { float o = subgroupShuffleXor(v, 2u); v = (tid & 2u) != 0u ? (o - v) : (v + o); }
+        { float o = subgroupShuffleXor(v, 4u); v = (tid & 4u) != 0u ? (o - v) : (v + o); }
+        { float o = subgroupShuffleXor(v, 8u); v = (tid & 8u) != 0u ? (o - v) : (v + o); }
+        { float o = subgroupShuffleXor(v, 16u); v = (tid & 16u) != 0u ? (o - v) : (v + o); }
+        r[j] = v;
+    }
+    [[unroll]] for (uint j = 0u; j < uint(HAD_EPT); j++) {
+        hadamard_s[j * uint(HAD_THREADS) + tid] = r[j];
+    }
+    barrier();
+    // Blocks 512/1024 are >= 2 * HAD_THREADS, so the last stage's final-write positions are the
+    // thread's own and need no closing barrier (`HAD_STAGES_NO_LAST_BARRIER`).
+    HAD_STAGES_NO_LAST_BARRIER(hadamard_s, count / 2u, count, tid, HAD_THREADS, 32u)
+    for (uint i = tid; i < count; i += HAD_THREADS) {
+        float v = hadamard_s[i];
+        v = pc.inverse != 0u ? v * signs[(base + i) % pc.n] : v;
+        dst[base + i] = v;
+#ifdef Q8
+        store_q8(base + i, v);
+#endif
+    }
+#else
     if (pc.block <= uint(HAD_TILE)) {
         uint count = pc.block;
         for (uint i = tid; i < count; i += HAD_THREADS) {
-            float v = x[base + i];
+            uint flat_idx = base + i;
+            float v = x[hadamard_src(flat_idx)];
             // The element's column in its row picks its sign.
-            hadamard_s[i] = pc.inverse != 0u ? v : v * signs[(base + i) % pc.n];
+            hadamard_s[i] = pc.inverse != 0u ? v : v * signs[flat_idx % pc.n];
         }
         barrier();
         HAD_STAGES(hadamard_s, count / 2u, pc.block, tid, HAD_THREADS)
@@ -113,10 +186,11 @@ void main() {
             uint tbase = base + c * uint(HAD_TILE);
             for (uint j = 0u; j < uint(HAD_EPT); j++) {
                 uint local_i = j * uint(HAD_THREADS) + tid;
-                float v = x[tbase + local_i];
+                uint flat_idx = tbase + local_i;
+                float v = x[hadamard_src(flat_idx)];
                 // The element's column in its row picks its sign.
                 hadamard_s[local_i] =
-                    pc.inverse != 0u ? v : v * signs[(tbase + local_i) % pc.n];
+                    pc.inverse != 0u ? v : v * signs[flat_idx % pc.n];
             }
             barrier();
             HAD_STAGES(hadamard_s, uint(HAD_TILE) / 2u, uint(HAD_TILE), tid, HAD_THREADS)
@@ -153,6 +227,7 @@ void main() {
             }
         }
     }
+#endif
 #else
     uint total = pc.blocks * pc.block;
     // The same guard, as a chunk count, since `wg * HAD_S` can wrap for a padding workgroup near
@@ -163,9 +238,10 @@ void main() {
     // The last chunk may hold fewer than HAD_S elements; a whole number of blocks.
     uint count = min(uint(HAD_S), total - base);
     for (uint i = tid; i < count; i += HAD_THREADS) {
-        float v = x[base + i];
+        uint flat_idx = base + i;
+        float v = x[hadamard_src(flat_idx)];
         // The element's column in its row picks its sign.
-        hadamard_s[i] = pc.inverse != 0u ? v : v * signs[(base + i) % pc.n];
+        hadamard_s[i] = pc.inverse != 0u ? v : v * signs[flat_idx % pc.n];
     }
     barrier();
     HAD_STAGES(hadamard_s, count / 2u, pc.block, tid, HAD_THREADS)

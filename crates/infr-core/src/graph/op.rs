@@ -126,6 +126,19 @@ pub struct CompSegment {
     pub bias: Option<TensorId>,
 }
 
+/// The input-permutation of [`Op::HadamardPerm`] (`prism.hadamard.gdn_v_grouped`): per row of
+/// `hd * nk * rep` elements, destination head `k * rep + r` reads source head `r * nk + k`, each a
+/// contiguous `hd`-element head. The signs and the butterfly run in destination order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HadamardPerm {
+    /// Elements per value head (`head_v`).
+    pub hd: u32,
+    /// Key/query heads (`n_khead`).
+    pub nk: u32,
+    /// Value heads per key head (`n_vhead / n_khead`).
+    pub rep: u32,
+}
+
 /// Semantic ops. Each names the handles it reads plus the `dst` it writes. Grow as models need.
 ///
 /// Dimensions that aren't derivable from the operand descs are carried inline (e.g. `n_head`,
@@ -918,6 +931,23 @@ pub enum Op {
         block: u32,
         inverse: bool,
     },
+    /// [`Op::Hadamard`] with the `prism.hadamard.gdn_v_grouped` value-head permutation folded into
+    /// its input read (see [`HadamardPerm`]). One dispatch where the graph previously permuted the
+    /// input through `nk * rep` strided copies and then transformed it. Geometry is checked by
+    /// [`check_hadamard`](super::check_hadamard); the permutation is applied before the signs and
+    /// butterfly, and `dst` may not be `x`.
+    HadamardPerm {
+        x: TensorId,
+        signs: TensorId,
+        dst: TensorId,
+        rows: u32,
+        n: u32,
+        block: u32,
+        inverse: bool,
+        hd: u32,
+        nk: u32,
+        rep: u32,
+    },
     /// Position-dependent attention temperature, llama.cpp's `llm_graph_input_attn_temp`: row `r`
     /// of `x` sits at absolute position `p = pos + r` and is multiplied by
     ///
@@ -1462,6 +1492,7 @@ impl Op {
             Self::Scale { .. } => "Scale",
             Self::MulVec { .. } => "MulVec",
             Self::Hadamard { .. } => "Hadamard",
+            Self::HadamardPerm { .. } => "HadamardPerm",
             Self::AttnTemp { .. } => "AttnTemp",
             Self::Softcap { .. } => "Softcap",
             Self::Argmax { .. } => "Argmax",
@@ -1725,7 +1756,7 @@ impl Op {
                 on_read(v);
                 on_write(dst);
             }
-            Self::Hadamard { x, signs, dst, .. } => {
+            Self::Hadamard { x, signs, dst, .. } | Self::HadamardPerm { x, signs, dst, .. } => {
                 on_read(x);
                 on_read(signs);
                 on_write(dst);
@@ -2178,7 +2209,7 @@ impl Op {
                 r(v);
                 w(dst);
             }
-            Self::Hadamard { x, signs, dst, .. } => {
+            Self::Hadamard { x, signs, dst, .. } | Self::HadamardPerm { x, signs, dst, .. } => {
                 r(x);
                 r(signs);
                 w(dst);

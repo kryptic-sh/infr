@@ -431,7 +431,7 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
             "hadamard",
             past("hadamard", "block", block),
             Box::new(|| {
-                rec.hadamard(a, a, b, 1, block, block, false).unwrap();
+                rec.hadamard(a, a, b, 1, block, block, false, None).unwrap();
             }),
         ),
     ];

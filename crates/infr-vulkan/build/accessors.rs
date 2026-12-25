@@ -411,6 +411,12 @@ const ACCESSORS: &[Accessor] = &[
     // `HADAMARD_NARROW_BLOCK` elements, and shared memory to match, plus its fused Q8 twin.
     profiled("hadamard_s128").named("hadamard_narrow_spv"),
     profiled("hadamard_s128_q8").named("hadamard_narrow_q8_spv"),
+    // The block-exact builds of `hadamard.comp` for blocks 512 and 1024: one block per workgroup,
+    // `subgroupShuffleXor` inner stages and its fused Q8 twins.
+    profiled("hadamard_s512"),
+    profiled("hadamard_s512_q8"),
+    profiled("hadamard_s1024"),
+    profiled("hadamard_s1024_q8"),
     // SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`).
     profiled("attn_temp"),
     // SPIR-V for the qwen35moe shared-expert combine (`dst[r,c] = moe[r,c] + sigmoid(gate[r]) *

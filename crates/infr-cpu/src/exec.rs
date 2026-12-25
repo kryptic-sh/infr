@@ -512,7 +512,7 @@ impl CpuBackend {
             Op::AddBias { .. } => self.op_add_bias(cx, op)?,
             Op::Scale { .. } => self.op_scale(cx, op)?,
             Op::MulVec { .. } => self.op_mul_vec(cx, op)?,
-            Op::Hadamard { .. } => self.op_hadamard(cx, op)?,
+            Op::Hadamard { .. } | Op::HadamardPerm { .. } => self.op_hadamard(cx, op)?,
             Op::Softcap { .. } => self.op_softcap(cx, op)?,
             Op::EmbedGather { .. } => self.op_embed_gather(cx, op)?,
             Op::GatherI32 { .. } => self.op_gather_i32(cx, op)?,

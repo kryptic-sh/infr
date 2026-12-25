@@ -100,6 +100,7 @@ mod tests {
         const DECORATION_SPEC_ID: u32 = 1;
         const DECORATION_BUILTIN: u32 = 11;
         const OP_ELECT: u32 = 333;
+        const OP_SHUFFLE_XOR: u32 = 346; // OpGroupNonUniformShuffleXor
         const OP_FADD: u32 = 350;
         const OP_UMIN: u32 = 354;
         const OP_ARITH_FIRST: u32 = 349; // OpGroupNonUniformIAdd
@@ -122,13 +123,17 @@ mod tests {
         // none of which assumes 32 lanes; `wave64_probe.comp` and `spec_probe.comp` read the real
         // subgroups on purpose;
         // `native_bf16_sgrot*` / `native_mrow_bf16_sgrot` reduce with a `subgroupRotate` butterfly
-        // over `gl_SubgroupSize` and walk `gl_NumSubgroups` partials (handling 8/16/32/64 natively).
+        // over `gl_SubgroupSize` and walk `gl_NumSubgroups` partials (handling 8/16/32/64 natively);
+        // `hadamard_s512` and `hadamard_s1024` only call `subgroupShuffleXor` with masks < 32
+        // (verified below), which stays inside each 32-lane half on both wave32 and wave64.
         const WIDTH_AGNOSTIC: &[&str] = &[
             "moe_topk",
             "spec_probe",
             "wave64_probe",
             "native_bf16_sgrot",
             "native_mrow_bf16_sgrot",
+            "hadamard_s512",
+            "hadamard_s1024",
         ];
 
         let (mut covered, mut agnostic, mut coopmat) = (0, 0, 0);
@@ -145,6 +150,7 @@ mod tests {
             // Per opcode: plain reductions, and cluster-size ids of the clustered ones.
             let mut plain: HashMap<u32, usize> = HashMap::new();
             let mut clustered: Vec<(u32, u32)> = Vec::new();
+            let mut shuffle_xor_masks: Vec<u32> = Vec::new();
             let mut at = 5usize;
             while at < spv.len() {
                 let wc = (spv[at] >> 16) as usize;
@@ -169,6 +175,10 @@ mod tests {
                     OP_ELECT => {
                         uses = true;
                         elects += 1;
+                    }
+                    OP_SHUFFLE_XOR => {
+                        uses = true;
+                        shuffle_xor_masks.push(ins[5]);
                     }
                     OP_ARITH_FIRST..=OP_ARITH_LAST => {
                         uses = true;
@@ -198,6 +208,16 @@ mod tests {
                 // because a coopmat fragment spans the whole 64-lane subgroup.
                 coopmat += 1;
                 continue;
+            }
+            // A shuffle XOR stays inside each 32-lane half of a 64-lane subgroup only when its
+            // mask constant is below 32; a wider mask crosses halves on the wave64 path.
+            for &id in &shuffle_xor_masks {
+                let mask = consts.get(&id).copied();
+                assert!(
+                    mask.is_some_and(|m| m < 32),
+                    "{name}: OpGroupNonUniformShuffleXor mask {mask:?} (id {id}) is not a \
+                     constant below 32 — on wave64 it spans both 32-lane halves"
+                );
             }
             if !w64 {
                 assert!(

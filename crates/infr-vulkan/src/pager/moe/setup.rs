@@ -43,7 +43,14 @@ impl MoePagerSession {
             ring_bytes(0, vk.cfg().paging.ring)
         };
         let ring_half_bytes = (ring_total / 2).max(max_slot);
-        let ring = vk.alloc_uninit(2 * ring_half_bytes, BufferUsage::Staging)?;
+        // BDA-addressed staging ring: the two halves double as whole-layer A/B ReBAR prefill
+        // buffers when the ring landed in device-local host-visible memory (see
+        // `layer_stream.rs`).
+        let ring = vk.alloc_staging_bda(2 * ring_half_bytes)?;
+        let ring_addr = ring
+            .device_addr()
+            .ok_or_else(|| be("moe pager: staging ring has no device address"))?;
+        let ring_device_local = crate::mapped_device_local(ring.as_ref()) == Some(true);
         // One graph's windows = paged layers x roles x n_expert words (Scout: 48 x 3 x 16 = 2.3k)
         // — 64k words (256 KiB) leaves an order of magnitude of headroom; `lut_window` hard-errors
         // on overflow rather than wrapping into a region an in-flight segment may still read.
@@ -54,6 +61,10 @@ impl MoePagerSession {
             regs: Registrations::new(layout.pools.len()),
             ring,
             ring_half_bytes,
+            ring_addr,
+            ring_device_local,
+            layer_stream_layers: 0,
+            lut_windows: 0,
             tape,
             tape_words,
             print_stats: vk.cfg().paging.stats,

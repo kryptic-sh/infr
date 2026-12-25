@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// How a batched expert GEMM names its per-expert byte stride: the resident wrappers carry the
+/// graph's element-space stride, converted with the dtype's GGUF block layout; the whole-layer A/B
+/// wrapper passes the registered per-expert byte stride directly.
+#[derive(Clone, Copy)]
+enum ExpertStride {
+    Elements(usize),
+    Bytes(u32),
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// ALL experts' mmq GEMMs in ONE dispatch (`gl_WorkGroupID.y` = expert): activation rows are
@@ -66,6 +75,59 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// [`Self::matmul_mmq_experts`]'s contiguous-BDA whole-layer twin: `arena_addr` is the 64-bit
+    /// base address of a contiguous expert bank and `stride_bytes` its per-expert byte stride, so
+    /// the STREAMED expert GEMM reads expert `e` at `arena_addr + e * stride_bytes` with NO LUT or
+    /// slot indirection. Used by the paged MoE whole-layer A/B prefill path, whose ring half holds
+    /// the layer's banks contiguously. Everything else (bindings, push constants, tile choice,
+    /// precision accounting) is [`Self::matmul_mmq_experts_with`]'s.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
+    pub fn matmul_mmq_experts_at(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: Option<&dyn Buffer>,
+        arena_addr: u64,
+        w_base: usize,
+        stride_bytes: u32,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        if !self.native_k_fits("matmul_mmq_experts", k) {
+            return;
+        }
+        self.matmul_mmq_experts_core(
+            dtype,
+            stage,
+            qa,
+            dact,
+            sact,
+            None,
+            arena_addr,
+            w_base,
+            ExpertStride::Bytes(stride_bytes),
+            counts,
+            offsets,
+            c,
+            rows,
+            k,
+            n,
+            n_expert,
+            n_used,
+        );
+    }
+
     /// [`Self::matmul_mmq_experts`], on activations from the outlier quantizer when `hres` is
     /// given ([`Self::quant_q8_gather_with`] / [`Self::quant_q8_with`]): each block whose scale
     /// carries the split mark adds its remainder times the weight element at its lane. Q4_K and
@@ -110,6 +172,54 @@ impl<'a> Recorder<'a> {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: matmul_mmq_experts requires a u64 BDA device address");
+        self.matmul_mmq_experts_core(
+            dtype,
+            stage,
+            qa,
+            dact,
+            sact,
+            hres,
+            arena_addr,
+            w_base,
+            ExpertStride::Elements(stride),
+            counts,
+            offsets,
+            c,
+            rows,
+            k,
+            n,
+            n_expert,
+            n_used,
+        );
+    }
+
+    /// The shared body of [`Self::matmul_mmq_experts_with`] and [`Self::matmul_mmq_experts_at`]:
+    /// both select the same STREAMED expert-GEMM kernel and differ only in how the bank's base
+    /// address and per-expert byte stride arrive.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
+    fn matmul_mmq_experts_core(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: Option<&dyn Buffer>,
+        hres: Option<&dyn Buffer>,
+        arena_addr: u64,
+        w_base: usize,
+        stride: ExpertStride,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
         let (small_tile, wide_bn) =
             moe_mmq_tile_choice(self.tuning(), dtype, rows, k, n, n_expert, n_used);
         let bm: usize = if small_tile { 32 } else { 64 };
@@ -152,8 +262,23 @@ impl<'a> Recorder<'a> {
         let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, bn) else {
             return;
         };
-        let Some(stride_bytes) = self.expert_stride(dtype, stride) else {
-            return;
+        let stride_bytes = match stride {
+            ExpertStride::Elements(elements) => {
+                let Some(bytes) = self.expert_stride(dtype, elements) else {
+                    return;
+                };
+                bytes
+            }
+            ExpertStride::Bytes(bytes) => {
+                if !bytes.is_multiple_of(4) {
+                    self.fail(be(format!(
+                        "matmul_mmq_experts_at: per-expert byte stride {bytes} is not a multiple \
+                         of 4"
+                    )));
+                    return;
+                }
+                bytes
+            }
         };
         self.label_next(stage);
         // INFR_PROF_OP_SHAPES: itemize the stage label by tile kernel and shape

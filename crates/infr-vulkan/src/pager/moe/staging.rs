@@ -239,6 +239,7 @@ impl MoePagerSession {
         }
         let w = *tape_cursor as u32;
         *tape_cursor += n_expert;
+        self.lut_windows += 1;
         Ok(w)
     }
 

@@ -181,6 +181,31 @@ impl VulkanBackend {
         Ok((Box::new(buf) as Box<dyn Buffer>, addr))
     }
 
+    /// Allocate the paged MoE session's staging ring: a persistently mapped host-visible staging
+    /// buffer that also carries a `VkDeviceAddress`, so a whole-layer `touch_all` prefill can
+    /// write a layer into one ring half and have the expert kernels read it directly by 64-bit
+    /// pointer (no per-expert LUT hop). Uses the staging-ring placement: on a ReBAR device the
+    /// memory is device-local host-visible VRAM; elsewhere it is host RAM and the ring is used
+    /// only for the per-expert copies.
+    pub(crate) fn alloc_staging_bda(&self, bytes: usize) -> Result<Box<dyn Buffer>> {
+        self.shared.live()?;
+        let buf = self.make_buf_class(
+            bytes,
+            BufferClass::StagingRing,
+            Location::CpuToGpu,
+            "pager-ring",
+            pool::PoolUse::Other,
+            true,
+        )?;
+        #[cfg(debug_assertions)]
+        self.fill_buf(&buf, 0xFF)?;
+        #[cfg(not(debug_assertions))]
+        if self.cfg.debug.poison_uninit {
+            self.fill_buf(&buf, 0xFF)?;
+        }
+        Ok(Box::new(buf))
+    }
+
     /// [`make_buf`](Self::make_buf) with an explicit dedicated-allocation override. Post-load
     /// memory hygiene: `force_dedicated` bypasses the pool's shared (sub-allocating)
     /// memory blocks entirely, so a TRANSIENT buffer frees its `VkDeviceMemory` fully on drop.

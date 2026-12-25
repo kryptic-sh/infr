@@ -65,8 +65,8 @@ pub use dense::{
 };
 pub use fill::{FILL_AHEAD_BYTES, StoppedFillReader};
 pub use moe::{
-    ExpertBytes, ExpertSource, MoePagerCell, MoePagerLayout, MoePagerSession, MoePoolSpec, Role,
-    WeightAliases,
+    ExpertBytes, ExpertSource, LayerRoles, MoePagerCell, MoePagerLayout, MoePagerSession,
+    MoePoolSpec, Role, RoleBank, RoleSlot, WeightAliases, WholeLayerBank, WholeLayerLayout,
 };
 
 use fill::*;

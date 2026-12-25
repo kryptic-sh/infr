@@ -24,10 +24,15 @@ fn pooled_usage(
 ///   - BATCHED chunks (`rows·n_used >= 3·n_expert`): the router readback is dropped entirely —
 ///     routing that wide touches every expert of the layer with overwhelming probability
 ///     (P(expert unrouted) < 1e-8 at the 3x bound), so all `n_expert` are staged up front and
-///     the GPU-side bucket count/scan/scatter pipeline needs no host decision at all. The whole
-///     chunk records into one submission; misses ride recorded ring→arena copies whose only
-///     backpressure is the fenced ring-half rotation (`rotate_stream` — CPU staging overlaps GPU
-///     execution instead of serializing with it).
+///     the GPU-side bucket count/scan/scatter pipeline needs no host decision at all. The
+///     per-expert path records the whole chunk into one submission; misses ride recorded
+///     ring→arena copies whose only backpressure is the fenced ring-half rotation (`rotate_stream`
+///     — CPU staging overlaps GPU execution instead of serializing with it). On a device whose
+///     staging ring landed in device-local host-visible memory (ReBAR/UMA), a `touch_all` layer
+///     that fits one ring half takes the whole-layer A/B path instead (`stage_whole_layer`): its
+///     banks are written directly into alternating halves and read by the non-LUT expert kernels
+///     via contiguous BDA addressing, skipping the per-expert ring copies and LUT windows; a layer
+///     that does not fit one half, or a non-ReBAR ring, keeps the per-expert ring/LUT path.
 ///   - Small-m (decode) layers whose full expert set is resident: `touch_all_hits` (recency
 ///     upkeep — one group touch per role, O(1), no residency/LUT mutation) + a frozen LUT window,
 ///     recorded inline — zero host syncs. The residency check is O(1) per role too
@@ -40,21 +45,26 @@ fn pooled_usage(
 ///     and admits what the reader has ready into free slots just before its sync, until every
 ///     layer is wholly resident and takes the arm above.
 ///
-/// Every path reads layer-LOCAL expert ids against a frozen per-(layer, role) LUT window in the
-/// session's tape (`lut[window + local_id]` — see `MoePagerSession::lut_window`), never the live
-/// pool LUT, which later layers' staging keeps mutating while earlier recorded work is still in
-/// flight. The arena itself is BDA-addressed (`48ad9c1`): the paged dispatches deref it by 64-bit
-/// pointer (`native_weight_addr.glsl`) and deliberately never bind it as a descriptor (binding 0
-/// takes a small `lut` filler instead), so the generic buffer hazard tracker (`Recorder::sync`)
-/// never sees the read and cannot order it against the ring→arena staging copies on its own.
-/// Ordering is instead explicit, mirroring the dense streamer's `arena_stream_barrier` (`36bcbf5`):
-/// one WAR `arena_stream_barrier()` before this op's staging begins (orders every prior arena read
-/// — this layer's or an earlier one's — before any copy that may overwrite a slot still being
-/// read) and one RAW `arena_stream_barrier()` after all of this op's staging completes and before
-/// the first dispatch that reads the arena (`matmul_mmq_experts_paged` batched /
-/// `linear_native_id_multi_paged` small-m). A rotation's `seed_barrier` additionally covers the
-/// cross-segment case (a miss that spills into a fresh ring half); the two `arena_stream_barrier`
-/// calls here cover the within-segment case a rotation never reaches.
+/// Every path runs layer-LOCAL expert ids; the per-expert paths read them against a frozen
+/// per-(layer, role) LUT window in the session's tape (`lut[window + local_id]` — see
+/// `MoePagerSession::lut_window`), never the live pool LUT, which later layers' staging keeps
+/// mutating while earlier recorded work is still in flight. The whole-layer A/B path needs no LUT
+/// at all — its non-LUT kernels address the expert bank contiguously from the ring half's 64-bit
+/// device address. The arena itself is BDA-addressed (`48ad9c1`): the paged dispatches deref it by
+/// 64-bit pointer (`native_weight_addr.glsl`) and deliberately never bind it as a descriptor
+/// (binding 0 takes a small `lut` filler instead), so the generic buffer hazard tracker
+/// (`Recorder::sync`) never sees the read and cannot order it against the ring→arena staging
+/// copies on its own. Ordering is instead explicit, mirroring the dense streamer's
+/// `arena_stream_barrier` (`36bcbf5`): one WAR `arena_stream_barrier()` before this op's staging
+/// begins (orders every prior arena read — this layer's or an earlier one's — before any copy that
+/// may overwrite a slot still being read) and one RAW `arena_stream_barrier()` after all of this
+/// op's staging completes and before the first dispatch that reads the arena (`matmul_mmq_experts_paged`
+/// batched / `linear_native_id_multi_paged` small-m). A rotation's `seed_barrier` additionally
+/// covers the cross-segment case (a miss that spills into a fresh ring half); the two
+/// `arena_stream_barrier` calls here cover the within-segment case a rotation never reaches. The
+/// whole-layer A/B path writes a ring half only after the recording that last read it completed
+/// and reads it only through dispatches recorded after the host write (the rotation also opens
+/// its fresh segment with `seed_barrier`), so it needs no arena barrier of its own.
 ///
 /// Only reached from `execute_static`'s loop, and only for a `MoeFfn` whose `gate_exps` buffer is
 /// registered in the backend's `MoePagerSession` (see `pager.rs`'s module doc for why that check —
@@ -238,7 +248,7 @@ pub(super) fn execute_paged_moe<'a>(
         ids_key,
         wts,
     };
-    let at = stage_paged_experts(&cx, pool, rec, ps)?;
+    let placement = stage_paged_experts(&cx, pool, rec, ps)?;
     let rc = rec.as_ref().expect("segment always Some between ops");
     // ── BATCHED arm (rows > threshold, Scout's chunked prefill): the same GPU-resident
     // bucket count/scan/scatter → dp4a mmq expert-GEMM pipeline as the resident batched arm
@@ -272,7 +282,7 @@ pub(super) fn execute_paged_moe<'a>(
             && paged_mmq_ok(ddt)
             && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
         {
-            return paged_batched_ffn(&cx, &at, pool, rc);
+            return paged_batched_ffn(&cx, &placement, pool, rc);
         }
     }
 
@@ -281,7 +291,7 @@ pub(super) fn execute_paged_moe<'a>(
     // exactly mirroring the non-paged small-m arm (including its fused-gate_up shape: one
     // double-width GEMV into a gate|up buffer, split by the fused activation kernel). Recorded
     // inline into the ambient segment like `paged_batched_ffn`.
-    paged_small_m_ffn(&cx, &at, pool, rc)
+    paged_small_m_ffn(&cx, &placement, pool, rc)
 }
 
 /// What the phases of one paged MoE FFN share: the op's operands and shape, and the pooled router
@@ -326,14 +336,27 @@ struct ExpertWindows {
     down_w: u32,
 }
 
+/// How the layer's expert banks were made resident for this layer's dispatches.
+enum ExpertPlacement {
+    /// Per-expert staging into the pager arena, read through frozen per-role LUT windows.
+    Luts(ExpertWindows),
+    /// Whole-layer A/B prefill: the layer's banks lie contiguously in one ring half and are read
+    /// directly by the non-LUT expert kernels from its device addresses.
+    WholeLayer(crate::pager::WholeLayerBank),
+}
+
 /// Make every expert the dispatches of this layer read resident, staging the absent ones into the
-/// stream, and freeze the per-role LUT windows (see [`execute_paged_moe`]).
+/// stream, and freeze the per-role LUT windows (see [`execute_paged_moe`]). A `touch_all` layer
+/// that fits one device-local ring half uses the whole-layer A/B path and returns its dispatch
+/// addresses instead (no per-expert copies, no LUT windows, and no arena LRU bookkeeping —
+/// `begin_batch`/`touch_staged`/`request_fills` are skipped because the kernels read only the
+/// staging ring).
 fn stage_paged_experts<'a>(
     cx: &PagedFfn<'a, '_>,
     pool: &ScratchPool,
     rec: &mut Option<Recorder<'a>>,
     ps: &mut PagedStream,
-) -> Result<ExpertWindows> {
+) -> Result<ExpertPlacement> {
     use crate::pager::buffer_identity;
     let &PagedFfn {
         be_,
@@ -374,6 +397,19 @@ fn stage_paged_experts<'a>(
         &[gate_id, up_id, down_id]
     };
     if touch_all {
+        // Whole-layer A/B ReBAR streaming: direct CPU writes into alternating ring halves, read
+        // without a per-expert LUT window. It returns before the per-expert arena LRU bookkeeping
+        // (`begin_batch`/`touch_staged`/`request_fills`), since the kernels read only the staging
+        // ring. `None` means the ring is not device-local host-visible or the layer does not fit
+        // one half, so it falls back to the per-expert path below.
+        let layer_roles = crate::pager::LayerRoles {
+            gate: gate_id,
+            up: if fused_gate_up { None } else { Some(up_id) },
+            down: down_id,
+        };
+        if let Some(bank) = stage_whole_layer(be_, rec, ps, layer_roles, n_expert)? {
+            return Ok(ExpertPlacement::WholeLayer(bank));
+        }
         stage_ids = (0..n_expert as u32).collect();
     } else {
         let inline_ok = {
@@ -454,14 +490,14 @@ fn stage_paged_experts<'a>(
     rec.as_ref()
         .expect("segment always Some between ops")
         .arena_stream_barrier();
-    Ok(ExpertWindows {
+    Ok(ExpertPlacement::Luts(ExpertWindows {
         gate_id,
         up_id,
         down_id,
         gate_w,
         up_w,
         down_w,
-    })
+    }))
 }
 
 /// The batched arm of [`execute_paged_moe`]: the expert ids bucketed on the GPU, then the int8
@@ -469,7 +505,7 @@ fn stage_paged_experts<'a>(
 /// when fused): [`execute_paged_moe`] gates on it.
 fn paged_batched_ffn(
     cx: &PagedFfn<'_, '_>,
-    at: &ExpertWindows,
+    placement: &ExpertPlacement,
     pool: &mut ScratchPool,
     rec: &Recorder<'_>,
 ) -> Result<()> {
@@ -499,14 +535,6 @@ fn paged_batched_ffn(
         residual,
         ..
     } = cx;
-    let &ExpertWindows {
-        gate_id,
-        up_id,
-        down_id,
-        gate_w,
-        up_w,
-        down_w,
-    } = at;
     let r = |id: TensorId| resolve(scratch, bindings, None, id);
     let n_pairs = n_slots;
     // The GEMM As stage reads up to 63 rows past a segment end — pad the packed row
@@ -569,56 +597,106 @@ fn paged_batched_ffn(
         n_pairs,
         ne,
     );
-    {
-        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
-        let sess = guard.as_ref().expect("paged execution requires a session");
-        // Same `MOE_MMQ_SACT_DTYPES` split as the resident arm (gate/up can each
-        // independently be any `paged_mmq_ok` member).
-        let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
-        rec.matmul_mmq_experts_paged(
-            gdt,
-            "expert_gateup",
-            pool[&qa].as_ref(),
-            pool[&qda].as_ref(),
-            gate_needs_sact.then(|| pool[&qsa].as_ref()),
-            sess.arena_addr(gate_id)?,
-            sess.slot_bytes(gate_id)? as u32,
-            sess.tape(),
-            gate_w as usize,
-            pool[&counts].as_ref(),
-            pool[&offsets].as_ref(),
-            pool[&ge].as_ref(),
-            rows,
-            ne,
-            gu_width,
-            n_expert,
-            n_used,
-        );
-        if let Some(ue) = &ue {
-            // The up GEMM reads the same quantized activations and writes its own buffer —
-            // disjoint from the gate GEMM, no barrier needed (resident arm's pattern).
-            rec.suppress_sync(true);
-            let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
-            rec.matmul_mmq_experts_paged(
-                udt,
+    // Same `MOE_MMQ_SACT_DTYPES` split as the resident arm (gate/up can each independently be
+    // any `paged_mmq_ok` member).
+    let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
+    match placement {
+        ExpertPlacement::WholeLayer(bank) => {
+            rec.matmul_mmq_experts_at(
+                gdt,
                 "expert_gateup",
                 pool[&qa].as_ref(),
                 pool[&qda].as_ref(),
-                up_needs_sact.then(|| pool[&qsa].as_ref()),
-                sess.arena_addr(up_id)?,
-                sess.slot_bytes(up_id)? as u32,
-                sess.tape(),
-                up_w as usize,
+                gate_needs_sact.then(|| pool[&qsa].as_ref()),
+                bank.gate.addr,
+                0,
+                bank.gate.stride_bytes,
                 pool[&counts].as_ref(),
                 pool[&offsets].as_ref(),
-                pool[ue].as_ref(),
+                pool[&ge].as_ref(),
                 rows,
                 ne,
-                nff,
+                gu_width,
                 n_expert,
                 n_used,
             );
-            rec.suppress_sync(false);
+            if let Some(ue) = &ue {
+                let up = bank.up.ok_or_else(|| {
+                    be("vulkan adapter: split paged MoeFfn has no whole-layer up role")
+                })?;
+                // The up GEMM reads the same quantized activations and writes its own buffer —
+                // disjoint from the gate GEMM, no barrier needed (resident arm's pattern).
+                rec.suppress_sync(true);
+                let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
+                rec.matmul_mmq_experts_at(
+                    udt,
+                    "expert_gateup",
+                    pool[&qa].as_ref(),
+                    pool[&qda].as_ref(),
+                    up_needs_sact.then(|| pool[&qsa].as_ref()),
+                    up.addr,
+                    0,
+                    up.stride_bytes,
+                    pool[&counts].as_ref(),
+                    pool[&offsets].as_ref(),
+                    pool[ue].as_ref(),
+                    rows,
+                    ne,
+                    nff,
+                    n_expert,
+                    n_used,
+                );
+                rec.suppress_sync(false);
+            }
+        }
+        ExpertPlacement::Luts(at) => {
+            let guard = be_.moe_pager().lock().expect("moe pager poisoned");
+            let sess = guard.as_ref().expect("paged execution requires a session");
+            rec.matmul_mmq_experts_paged(
+                gdt,
+                "expert_gateup",
+                pool[&qa].as_ref(),
+                pool[&qda].as_ref(),
+                gate_needs_sact.then(|| pool[&qsa].as_ref()),
+                sess.arena_addr(at.gate_id)?,
+                sess.slot_bytes(at.gate_id)? as u32,
+                sess.tape(),
+                at.gate_w as usize,
+                pool[&counts].as_ref(),
+                pool[&offsets].as_ref(),
+                pool[&ge].as_ref(),
+                rows,
+                ne,
+                gu_width,
+                n_expert,
+                n_used,
+            );
+            if let Some(ue) = &ue {
+                // The up GEMM reads the same quantized activations and writes its own buffer —
+                // disjoint from the gate GEMM, no barrier needed (resident arm's pattern).
+                rec.suppress_sync(true);
+                let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
+                rec.matmul_mmq_experts_paged(
+                    udt,
+                    "expert_gateup",
+                    pool[&qa].as_ref(),
+                    pool[&qda].as_ref(),
+                    up_needs_sact.then(|| pool[&qsa].as_ref()),
+                    sess.arena_addr(at.up_id)?,
+                    sess.slot_bytes(at.up_id)? as u32,
+                    sess.tape(),
+                    at.up_w as usize,
+                    pool[&counts].as_ref(),
+                    pool[&offsets].as_ref(),
+                    pool[ue].as_ref(),
+                    rows,
+                    ne,
+                    nff,
+                    n_expert,
+                    n_used,
+                );
+                rec.suppress_sync(false);
+            }
         }
     }
     if weight_before {
@@ -703,29 +781,51 @@ fn paged_batched_ffn(
             nff,
         );
     }
-    {
-        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
-        let sess = guard.as_ref().expect("paged execution requires a session");
-        let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
-        rec.matmul_mmq_experts_paged(
-            ddt,
-            "expert_down",
-            pool[&dqa].as_ref(),
-            pool[&dda].as_ref(),
-            down_needs_sact.then(|| pool[&dsa].as_ref()),
-            sess.arena_addr(down_id)?,
-            sess.slot_bytes(down_id)? as u32,
-            sess.tape(),
-            down_w as usize,
-            pool[&counts].as_ref(),
-            pool[&offsets].as_ref(),
-            pool[&ye].as_ref(),
-            rows,
-            nff,
-            ne,
-            n_expert,
-            n_used,
-        );
+    let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
+    match placement {
+        ExpertPlacement::WholeLayer(bank) => {
+            rec.matmul_mmq_experts_at(
+                ddt,
+                "expert_down",
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                down_needs_sact.then(|| pool[&dsa].as_ref()),
+                bank.down.addr,
+                0,
+                bank.down.stride_bytes,
+                pool[&counts].as_ref(),
+                pool[&offsets].as_ref(),
+                pool[&ye].as_ref(),
+                rows,
+                nff,
+                ne,
+                n_expert,
+                n_used,
+            );
+        }
+        ExpertPlacement::Luts(at) => {
+            let guard = be_.moe_pager().lock().expect("moe pager poisoned");
+            let sess = guard.as_ref().expect("paged execution requires a session");
+            rec.matmul_mmq_experts_paged(
+                ddt,
+                "expert_down",
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                down_needs_sact.then(|| pool[&dsa].as_ref()),
+                sess.arena_addr(at.down_id)?,
+                sess.slot_bytes(at.down_id)? as u32,
+                sess.tape(),
+                at.down_w as usize,
+                pool[&counts].as_ref(),
+                pool[&offsets].as_ref(),
+                pool[&ye].as_ref(),
+                rows,
+                nff,
+                ne,
+                n_expert,
+                n_used,
+            );
+        }
     }
     match residual {
         Some((res, dst_is_a)) => rec.moe_scatter_reduce_res(
@@ -758,7 +858,7 @@ fn paged_batched_ffn(
 /// down-projection and weighted accumulate.
 fn paged_small_m_ffn(
     cx: &PagedFfn<'_, '_>,
-    at: &ExpertWindows,
+    placement: &ExpertPlacement,
     pool: &mut ScratchPool,
     rec: &Recorder<'_>,
 ) -> Result<()> {
@@ -787,14 +887,6 @@ fn paged_small_m_ffn(
         residual,
         ..
     } = cx;
-    let &ExpertWindows {
-        gate_id,
-        up_id,
-        down_id,
-        gate_w,
-        up_w,
-        down_w,
-    } = at;
     let r = |id: TensorId| resolve(scratch, bindings, None, id);
     let gbuf = pooled(pool, be_, "moe_paged_g", n_slots * gu_width * 4)?;
     let ubuf = if fused_gate_up {
@@ -806,40 +898,75 @@ fn paged_small_m_ffn(
     let ybuf = pooled(pool, be_, "moe_paged_y", n_slots * ne * 4)?;
     let n_act = n_slots * nff;
     let xb = r(x)?;
-    {
-        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
-        let sess = guard.as_ref().expect("paged execution requires a session");
-        rec.linear_native_id_multi_paged(
-            gdt,
-            sess.arena_addr(gate_id)?,
-            sess.slot_bytes(gate_id)? as u32,
-            sess.tape(),
-            pool[&ids_key].as_ref(),
-            n_used,
-            gate_w as usize,
-            xb,
-            false,
-            pool[&gbuf].as_ref(),
-            ne,
-            gu_width,
-            rows,
-        );
-        if let Some(ubuf) = &ubuf {
+    match placement {
+        ExpertPlacement::WholeLayer(bank) => {
+            rec.linear_native_id_multi_at(
+                gdt,
+                bank.gate.addr,
+                bank.gate.stride_bytes,
+                pool[&ids_key].as_ref(),
+                n_used,
+                xb,
+                false,
+                pool[&gbuf].as_ref(),
+                ne,
+                gu_width,
+                rows,
+            );
+            if let Some(ubuf) = &ubuf {
+                let up = bank.up.ok_or_else(|| {
+                    be("vulkan adapter: split paged MoeFfn has no whole-layer up role")
+                })?;
+                rec.linear_native_id_multi_at(
+                    udt,
+                    up.addr,
+                    up.stride_bytes,
+                    pool[&ids_key].as_ref(),
+                    n_used,
+                    xb,
+                    false,
+                    pool[ubuf].as_ref(),
+                    ne,
+                    nff,
+                    rows,
+                );
+            }
+        }
+        ExpertPlacement::Luts(at) => {
+            let guard = be_.moe_pager().lock().expect("moe pager poisoned");
+            let sess = guard.as_ref().expect("paged execution requires a session");
             rec.linear_native_id_multi_paged(
-                udt,
-                sess.arena_addr(up_id)?,
-                sess.slot_bytes(up_id)? as u32,
+                gdt,
+                sess.arena_addr(at.gate_id)?,
+                sess.slot_bytes(at.gate_id)? as u32,
                 sess.tape(),
                 pool[&ids_key].as_ref(),
                 n_used,
-                up_w as usize,
+                at.gate_w as usize,
                 xb,
                 false,
-                pool[ubuf].as_ref(),
+                pool[&gbuf].as_ref(),
                 ne,
-                nff,
+                gu_width,
                 rows,
             );
+            if let Some(ubuf) = &ubuf {
+                rec.linear_native_id_multi_paged(
+                    udt,
+                    sess.arena_addr(at.up_id)?,
+                    sess.slot_bytes(at.up_id)? as u32,
+                    sess.tape(),
+                    pool[&ids_key].as_ref(),
+                    n_used,
+                    at.up_w as usize,
+                    xb,
+                    false,
+                    pool[ubuf].as_ref(),
+                    ne,
+                    nff,
+                    rows,
+                );
+            }
         }
     }
     if weight_before {
@@ -906,25 +1033,42 @@ fn paged_small_m_ffn(
             Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
         },
     }
-    {
-        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
-        let sess = guard.as_ref().expect("paged execution requires a session");
-        rec.op_part(Part::ExpertsDown);
-        rec.linear_native_id_multi_paged(
-            ddt,
-            sess.arena_addr(down_id)?,
-            sess.slot_bytes(down_id)? as u32,
-            sess.tape(),
-            pool[&ids_key].as_ref(),
-            n_used,
-            down_w as usize,
-            pool[&abuf].as_ref(),
-            true,
-            pool[&ybuf].as_ref(),
-            nff,
-            ne,
-            rows,
-        );
+    rec.op_part(Part::ExpertsDown);
+    match placement {
+        ExpertPlacement::WholeLayer(bank) => {
+            rec.linear_native_id_multi_at(
+                ddt,
+                bank.down.addr,
+                bank.down.stride_bytes,
+                pool[&ids_key].as_ref(),
+                n_used,
+                pool[&abuf].as_ref(),
+                true,
+                pool[&ybuf].as_ref(),
+                nff,
+                ne,
+                rows,
+            );
+        }
+        ExpertPlacement::Luts(at) => {
+            let guard = be_.moe_pager().lock().expect("moe pager poisoned");
+            let sess = guard.as_ref().expect("paged execution requires a session");
+            rec.linear_native_id_multi_paged(
+                ddt,
+                sess.arena_addr(at.down_id)?,
+                sess.slot_bytes(at.down_id)? as u32,
+                sess.tape(),
+                pool[&ids_key].as_ref(),
+                n_used,
+                at.down_w as usize,
+                pool[&abuf].as_ref(),
+                true,
+                pool[&ybuf].as_ref(),
+                nff,
+                ne,
+                rows,
+            );
+        }
     }
     let dstb = r(dst)?;
     match (down_scale, residual) {

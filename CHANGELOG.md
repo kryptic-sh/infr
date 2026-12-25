@@ -198,6 +198,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `in_f % 32 == 0` and the device can pin a subgroup width of 32 or 64, and
   every `native_gemv_bf16.comp` pipeline (F16 and BF16 builds alike) now pins
   ≥8-lane subgroups (`32` on native, `64` on wave64).
+- **Vulkan paged MoE whole-layer A/B ReBAR prefill streaming**: `touch_all`
+  prefills now stage one whole expert layer directly into alternating halves of
+  the host-visible paged staging ring when the layer fits one half and the ring
+  is device-local (ReBAR/UMA), overlapping CPU writes with the previous layer's
+  GPU execution and dispatching non-LUT expert kernels via contiguous BDA
+  addressing; `ExpertBytes::Mmap` and bounded-RAM `ExpertBytes::Host` sources
+  both work, and layers that do not fit or a non-ReBAR ring keep the existing
+  per-expert ring/LUT path.
 
 ### Fixed
 

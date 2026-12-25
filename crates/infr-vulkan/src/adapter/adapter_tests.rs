@@ -25,6 +25,8 @@ mod host_parity;
 mod linear_route;
 #[path = "adapter_tests/moe.rs"]
 mod moe;
+#[path = "adapter_tests/moe_paged_ab.rs"]
+mod moe_paged_ab;
 #[path = "adapter_tests/moe_paged_ep.rs"]
 mod moe_paged_ep;
 #[path = "adapter_tests/op_tap.rs"]

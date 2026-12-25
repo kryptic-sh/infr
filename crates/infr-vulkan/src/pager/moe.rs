@@ -3,11 +3,13 @@
 use super::*;
 
 mod fills;
+mod layer_stream;
 mod registry;
 mod setup;
 mod staging;
 mod stats;
 
+pub use layer_stream::{LayerRoles, RoleBank, RoleSlot, WholeLayerBank, WholeLayerLayout};
 pub use registry::WeightAliases;
 pub(super) use registry::{Registrations, commit_promotion};
 
@@ -131,6 +133,18 @@ pub struct MoePagerSession {
     /// [`MoePagerLayout::ring_bytes`].
     pub(super) ring: Box<dyn Buffer>,
     pub(super) ring_half_bytes: usize,
+    /// The ring's 64-bit `VkDeviceAddress`: a whole-layer A/B prefill reads a ring half directly
+    /// through it (see [`Self::stage_whole_layer`]).
+    pub(super) ring_addr: u64,
+    /// Whether the ring landed in device-local host-visible memory (ReBAR/UMA). That is what
+    /// enables whole-layer A/B prefill streaming; a host-RAM ring keeps the per-expert ring/LUT
+    /// path.
+    pub(super) ring_device_local: bool,
+    /// Whole-layer A/B prefill layers staged through the ring (tests/diagnostics).
+    layer_stream_layers: u64,
+    /// Frozen per-(layer, role) LUT windows written to `tape` by [`Self::lut_window`]; stays `0`
+    /// for a forward whose `touch_all` layers all took the non-LUT whole-layer A/B path.
+    lut_windows: u64,
     /// LUT tape: an append-only run of frozen per-(layer, role) LUT windows (`n_expert` u32 slot
     /// indices each, written by [`Self::lut_window`]). Dispatches read `tape[window + local_id]`
     /// instead of the live pool LUT, so host-side staging for LATER layers can keep mutating the

@@ -118,6 +118,57 @@ pub(super) fn stage_dense_linear<'a>(
     }
 }
 
+/// Stage one whole MoE layer's expert banks into the next ring half for a non-LUT prefill
+/// dispatch, returning its per-role dispatch addresses — or `None` when the layer cannot take the
+/// whole-layer A/B path (the ring is not device-local host-visible, or the layer's banks do not fit
+/// one half), leaving the caller on the per-expert ring/LUT path.
+///
+/// The layer is written directly into the mapped ReBAR half, read by the non-LUT kernels through
+/// its 64-bit device address, and `ExpertBytes::Host` layers read one expert at a time through the
+/// pool's host tier into the mapping, preserving the bounded-RAM host path. Rotation
+/// (`rotate_stream`) runs first only when the open segment has recorded work to submit: it submits
+/// that segment without waiting and switches halves, waiting only for the recording that last read
+/// the half being overwritten, so the GPU executes the previous layer while this one's bytes are
+/// written. With an empty recorder and an idle current half no rotation (and no empty submit) is
+/// needed; a pending reader of the current half is waited in place before overwriting it.
+pub(super) fn stage_whole_layer<'a>(
+    be_: &'a VulkanBackend,
+    rec: &mut Option<Recorder<'a>>,
+    ps: &mut PagedStream,
+    roles: crate::pager::LayerRoles,
+    n_expert: usize,
+) -> Result<Option<crate::pager::WholeLayerBank>> {
+    // Resolve the layer's layout and ring half size under the session lock, then release it:
+    // `rotate_stream` can relock the pager (on a submit failure) and must not run under the lock.
+    let (layout, half_bytes) = {
+        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
+        let sess = guard.as_ref().expect("paged execution requires a session");
+        let Some(layout) = sess.whole_layer_layout(roles, n_expert)? else {
+            return Ok(None);
+        };
+        (layout, sess.ring_half_bytes())
+    };
+    let rec_has_work = rec
+        .as_ref()
+        .expect("segment always Some between ops")
+        .total_dispatches()
+        > 0;
+    if rec_has_work {
+        rotate_stream(be_, rec, ps)?;
+    } else if let Some(prev) = ps.pending[ps.half].take() {
+        prev.wait()?;
+    }
+    let bank = {
+        let mut guard = be_.moe_pager().lock().expect("moe pager poisoned");
+        let sess = guard.as_mut().expect("paged execution requires a session");
+        sess.stage_whole_layer(ps.half, &layout)?
+    };
+    // The open segment's dispatches read this half directly, so a later per-expert staging in the
+    // same half must rotate first: `stage_role` treats the half as full and calls `rotate_stream`.
+    ps.cursor = half_bytes;
+    Ok(Some(bank))
+}
+
 /// Stage `ids` (layer-LOCAL) of `buf_id`'s role — recorded ring→arena copies for the misses,
 /// rotating the stream whenever the ring half fills (`MoePagerSession::stage_role` never splits
 /// one expert across a rotation, so progress per iteration is guaranteed) — then freeze the

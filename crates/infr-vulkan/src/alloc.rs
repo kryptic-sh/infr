@@ -162,7 +162,7 @@ impl VulkanBackend {
         self.shared.live()?;
         let buf = self.make_buf_class(
             bytes,
-            BufferClass::Weights,
+            BufferClass::PagerArena,
             Location::GpuOnly,
             "moe-arena",
             pool::PoolUse::Dedicated,
@@ -299,7 +299,7 @@ impl VulkanBackend {
             );
         }
 
-        let Some(types) = self
+        let Some(mut types) = self
             .shared
             .memory_plan
             .resolve_for(class, requirements.memory_type_bits)
@@ -312,6 +312,23 @@ impl VulkanBackend {
             ))
             .into());
         };
+
+        // Per-allocation capacity & live-budget gate for direct weight uploads: never call
+        // `vkAllocateMemory` past a heap's size (`VUID-vkAllocateMemory-pAllocateInfo-01713`),
+        // and fall back cleanly to the unmapped device-local type (staged upload) when the direct
+        // heap cannot hold this block.
+        if class == BufferClass::Weights
+            && self
+                .shared
+                .memory_plan
+                .placement(BufferClass::Weights)
+                .upload
+                == UploadMode::Direct
+            && let (direct_ty, Some(staged_ty)) = types
+            && !self.direct_weight_fits(direct_ty, &requirements)
+        {
+            types = (staged_ty, None);
+        }
 
         // Budget guard: fail fast, with a clear error, BEFORE committing device-local memory the
         // budget can't cover (host-visible staging/readback/host-weights are exempt — the guard
@@ -390,10 +407,32 @@ impl VulkanBackend {
                 .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
         });
 
-        // Read once here: a mapping on a type [`host_mappable`] rejects is not handed out.
-        let mapped = host_mappable(self.shared.pool.memory_flags(&allocation))
+        // Read once here: direct `Weights` blocks may use a host-visible type (with explicit
+        // flush/invalidate when non-coherent); staged `Weights` stay unmapped so uploads go
+        // through the staging ring; every other class requires `host_mappable` (HV|HC).
+        let alloc_flags = self.shared.pool.memory_flags(&allocation);
+        let is_direct_weight = class == BufferClass::Weights
+            && self
+                .shared
+                .memory_plan
+                .placement(BufferClass::Weights)
+                .upload
+                == UploadMode::Direct;
+        let allow_mapped = if class == BufferClass::Weights {
+            is_direct_weight && alloc_flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+        } else {
+            host_mappable(alloc_flags)
+        };
+        let mapped = allow_mapped
             .then(|| self.shared.pool.mapped_ptr(&allocation))
             .flatten();
+        let non_coherent = (mapped.is_some()
+            && !alloc_flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT))
+        .then(|| NonCoherentRange {
+            memory: self.shared.pool.memory(&allocation),
+            alloc_offset: allocation.offset(),
+            block_size: self.shared.pool.block_size(&allocation),
+        });
 
         Ok(VkBuffer {
             shared: Arc::clone(&self.shared),
@@ -405,7 +444,45 @@ impl VulkanBackend {
             sub_offset: 0,
             own_addr,
             act_bytes: 0,
+            non_coherent,
         })
+    }
+
+    /// Whether a direct-mapped weight block of `requirements` fits the Vulkan heap backing
+    /// `direct_ty`, checking `memory_type_bits`, static heap capacity (`heap_used + size <=
+    /// heap.size`), and live `VK_EXT_memory_budget` free space (trying `release_recycled()` once
+    /// if short).
+    fn direct_weight_fits(&self, direct_ty: u32, requirements: &vk::MemoryRequirements) -> bool {
+        if requirements.memory_type_bits & (1 << direct_ty) == 0 {
+            return false;
+        }
+        let Some(heap_idx) = self.shared.memory_plan.heap_of_type(direct_ty) else {
+            return false;
+        };
+        let Some(heap) = self.shared.memory_plan.heaps().get(heap_idx as usize) else {
+            return false;
+        };
+        let check = || {
+            let used = self.shared.memory_plan.heap_used(heap_idx as usize);
+            let live_free = self.shared.has_mem_budget.then(|| {
+                let (_, reading) = memory_reading(&self.shared);
+                reading
+                    .get(heap_idx as usize)
+                    .map_or(0, |&(budget, usage)| {
+                        heap_free(
+                            budget,
+                            usage,
+                            heap.size,
+                            heap_ceiling(&self.shared, heap_idx as usize),
+                        )
+                    })
+            });
+            memory_plan::direct_heap_fits(heap.size, used, live_free, requirements.size)
+        };
+        if check() {
+            return true;
+        }
+        self.release_recycled() > 0 && check()
     }
 
     /// UMA spill: the overflow memory type to put a buffer with `requirements` in because the
@@ -519,6 +596,7 @@ impl VulkanBackend {
             // SAFETY: `ptr` maps the buffer's `size` bytes for as long as `buf` lives. That no
             // other thread writes them meanwhile is the caller's.
             unsafe { std::ptr::write_bytes(ptr, byte, buf.size) };
+            buf.flush_if_non_coherent(0, buf.size)?;
         } else {
             let word = u32::from_ne_bytes([byte; 4]);
             let size = fill_span(buf.size); // round UP to a 4-byte multiple: cover the whole extent
@@ -560,6 +638,7 @@ impl VulkanBackend {
                 // SAFETY: `ptr` maps the buffer's `size` bytes, and `buf` was allocated here and is
                 // shared with nobody yet.
                 unsafe { std::ptr::write_bytes(ptr, 0u8, buf.size) };
+                buf.flush_if_non_coherent(0, buf.size)?;
             } else {
                 let size = fill_span(buf.size); // round UP to a 4-byte multiple: cover the whole extent
                 if size > 0 {

@@ -8,7 +8,10 @@ driver on an MX550 without Resizable BAR
 ([vulkan-uma-memory.md](../perf/vulkan-uma-memory.md)); what it leaves is
 [`uma-probe-left`](../backlog/uma-probe-left.md). S1 (correctness, no placement
 change but the `Readback` moves) is done ("S1, as built" below); what it leaves
-is [`memory-path-s1-left`](../backlog/memory-path-s1-left.md) in the backlog.
+is [`memory-path-s1-left`](../backlog/memory-path-s1-left.md) in the backlog. S2
+(`MemoryPlan`) and S3 (`memory.upload` = `auto`/`direct`/`staged`, ReBAR direct
+weight upload, per-allocation fallback, and system-RAM-only staging) are
+implemented.
 
 ## Why
 
@@ -94,8 +97,8 @@ backlog.
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
 | S0  | Probe: GPU read bandwidth and GEMV time per placement on the Raphael iGPU, upload throughput `direct` against `staged` on the RX 7900 XTX and the Raphael, data integrity in every arm, Resizable BAR detection                                  | AMD Windows, RADV, ANV (Intel Xe1) and NVIDIA (MX550) measured |
 | S1  | Correctness with no change of placement: host barriers before every host read, a barrier and drain rule for the staging ring, `Staging` outputs the host reads move to `Readback`, mapped non-coherent memory refused or flushed and invalidated | first, whatever S0 finds                                       |
-| S2  | `MemoryPlan`: one decision point, pinned memory types, heap accounting per heap (the double-count check on the AMD Windows driver), placements unchanged                                                                                         | shown unchanged by a placement dump on each device             |
-| S3  | Axis B: `upload` = `auto`/`direct`/`staged`, detection, per-allocation fallback, staging in system RAM only; the 40 MiB round trip as a test, red today on the Raphael                                                                           | fixes the iGPU upload corruption's trigger                     |
+| S2  | `MemoryPlan`: one decision point, pinned memory types, heap accounting per heap (the double-count check on the AMD Windows driver), placements unchanged                                                                                         | done                                                           |
+| S3  | Axis B: `upload` = `auto`/`direct`/`staged`, detection, per-allocation fallback, staging in system RAM only; the 40 MiB round trip as a test, red today on the Raphael                                                                           | done (fixes the iGPU upload corruption's trigger)              |
 | S4  | Axis A: `placement` = `device_local`/`system` on integrated GPUs, rows from S0, the spill folded in                                                                                                                                              |                                                                |
 | S5  | Import a file mapping under `system` (zero copy from the GGUF), with its fallbacks                                                                                                                                                               | after S4 measures the allocated `system` path                  |
 | S6  | The pager, dense streaming and the KV overflow through the plan: what each mode covers or skips; the dGPU KV overflow as `place(KvCache)` in system memory                                                                                       |                                                                |

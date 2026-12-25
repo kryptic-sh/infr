@@ -44,6 +44,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Cached prompt token counter and latency histograms on `GET /metrics`**:
   added `infr_prompt_tokens_cached_total` (counter) and Prometheus histograms
   `infr_time_to_first_token_seconds` and `infr_request_duration_seconds`.
+- **Vulkan `memory.upload` (`auto | direct | staged`) and ReBAR direct weight
+  upload**: `MemoryPlan` now routes resident weight uploads directly through a
+  full-VRAM Resizable BAR mapping under `auto` on discrete GPUs (never on small
+  BAR windows) with per-allocation capacity/budget fallback to staged uploads
+  and atom-aligned flush/invalidate for non-coherent direct types, while
+  pinning `Staging` and `StagingRing` to host-visible system RAM (never small
+  BAR windows) under `staged` and on non-ReBAR/iGPU devices.
 
 ### Changed
 

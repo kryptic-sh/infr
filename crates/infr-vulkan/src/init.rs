@@ -346,6 +346,7 @@ impl VulkanBackend {
             caps.unified_memory,
             storage_type_bits,
             bda_type_bits,
+            tuned.upload.into(),
         );
         if cfg.prof.vram {
             tracing::info!("{}", memory_plan.dump(&caps.name));
@@ -420,6 +421,7 @@ impl VulkanBackend {
                 max_mem_alloc_size,
                 kv_alloc_cost: OnceLock::new(),
                 max_memory_allocations: u64::from(props.limits.max_memory_allocation_count),
+                non_coherent_atom_size: props.limits.non_coherent_atom_size.max(1),
                 raw_memory_allocations: AtomicU64::new(0),
                 kernel_limits: crate::caps::KernelLimits::of(
                     &props.limits,

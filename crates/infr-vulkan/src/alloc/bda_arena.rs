@@ -93,6 +93,20 @@ pub struct BdaWeightArena {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
+    /// Effective byte alignment for resident-BDA weight sub-tensors: at least [`BDA_WEIGHT_ALIGN`],
+    /// raised to `non_coherent_atom_size` when direct weight memory lacks `HOST_COHERENT` so
+    /// flushing one sub-tensor never overlaps a neighbouring sub-tensor's atom.
+    pub(crate) fn bda_weight_align(&self) -> u64 {
+        let p = self.shared.memory_plan.placement(BufferClass::Weights);
+        if p.upload == UploadMode::Direct
+            && !p.flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+        {
+            BDA_WEIGHT_ALIGN.max(self.shared.non_coherent_atom_size)
+        } else {
+            BDA_WEIGHT_ALIGN
+        }
+    }
+
     /// Sub-allocate `size` bytes for a resident weight tensor from the BDA arena (see
     /// [`BdaWeightArena`]). Bump-allocates within the current block at [`BDA_WEIGHT_ALIGN`]; when the
     /// request doesn't fit the current block's remainder, opens a fresh dedicated block (never
@@ -118,7 +132,8 @@ impl VulkanBackend {
                  tensor this large needs a wider addressing scheme, not a bigger allocation"
             )));
         }
-        let want = (size as u64).max(1).next_multiple_of(BDA_WEIGHT_ALIGN);
+        let align = self.bda_weight_align();
+        let want = (size as u64).max(1).next_multiple_of(align);
         let mut guard = self
             .bda_weight_arena
             .lock()
@@ -131,7 +146,7 @@ impl VulkanBackend {
         // stranded per norm gamma, GiBs across a model's layers (caught live: Qwen3-30B-A3B
         // tripped the VRAM guard flag-on while fitting comfortably flag-off).
         for b in arena.blocks.iter_mut() {
-            let off = b.cursor.div_ceil(BDA_WEIGHT_ALIGN) * BDA_WEIGHT_ALIGN;
+            let off = b.cursor.div_ceil(align) * align;
             if off + want <= b.size {
                 b.cursor = off + want;
                 return Ok(VkBuffer {
@@ -146,6 +161,7 @@ impl VulkanBackend {
                     // `sub_offset` — no own address needed here.
                     own_addr: None,
                     act_bytes: 0,
+                    non_coherent: None,
                 });
             }
         }
@@ -196,6 +212,7 @@ impl VulkanBackend {
             sub_offset: 0,
             own_addr: None,
             act_bytes: 0,
+            non_coherent: None,
         })
     }
 

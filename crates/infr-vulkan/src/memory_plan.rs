@@ -22,8 +22,14 @@ const DL: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
 const HV: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::HOST_VISIBLE;
 const HC: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::HOST_COHERENT;
 const CA: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::HOST_CACHED;
+const AMD_BITS: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
+    vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD.as_raw()
+        | vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD.as_raw(),
+);
 const HOST_COHERENT: vk::MemoryPropertyFlags =
     vk::MemoryPropertyFlags::from_raw(HV.as_raw() | HC.as_raw());
+const DL_HOST_VISIBLE: vk::MemoryPropertyFlags =
+    vk::MemoryPropertyFlags::from_raw(DL.as_raw() | HV.as_raw());
 const DL_HOST_COHERENT: vk::MemoryPropertyFlags =
     vk::MemoryPropertyFlags::from_raw(DL.as_raw() | HV.as_raw() | HC.as_raw());
 
@@ -33,6 +39,8 @@ const DL_HOST_COHERENT: vk::MemoryPropertyFlags =
 pub enum BufferClass {
     /// Resident weight arena blocks (`BufferUsage::Weights`, `SHADER_DEVICE_ADDRESS`).
     Weights,
+    /// Pager and streaming arenas (`alloc_arena_bda`, `SHADER_DEVICE_ADDRESS`), always GPU-only.
+    PagerArena,
     /// Forward-pass activation and scratch buffers (`BufferUsage::Activations`).
     Activations,
     /// Device-local KV cache buffers (`BufferUsage::KvCache`, `SHADER_DEVICE_ADDRESS`).
@@ -53,8 +61,9 @@ pub enum BufferClass {
 
 impl BufferClass {
     /// Every [`BufferClass`] in deterministic display order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Weights,
+        Self::PagerArena,
         Self::Activations,
         Self::KvCache,
         Self::KvCacheHost,
@@ -69,14 +78,15 @@ impl BufferClass {
     const fn index(self) -> usize {
         match self {
             Self::Weights => 0,
-            Self::Activations => 1,
-            Self::KvCache => 2,
-            Self::KvCacheHost => 3,
-            Self::Staging => 4,
-            Self::StagingRing => 5,
-            Self::Readback => 6,
-            Self::HostWeights => 7,
-            Self::UmaSpill => 8,
+            Self::PagerArena => 1,
+            Self::Activations => 2,
+            Self::KvCache => 3,
+            Self::KvCacheHost => 4,
+            Self::Staging => 5,
+            Self::StagingRing => 6,
+            Self::Readback => 7,
+            Self::HostWeights => 8,
+            Self::UmaSpill => 9,
         }
     }
 
@@ -84,6 +94,7 @@ impl BufferClass {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Weights => "weights",
+            Self::PagerArena => "pager-arena",
             Self::Activations => "activations",
             Self::KvCache => "kv-cache",
             Self::KvCacheHost => "kv-cache-host",
@@ -105,10 +116,45 @@ impl BufferClass {
     }
 }
 
+/// Requested host-to-device weight upload mode (`memory.upload`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UploadSetting {
+    /// Direct mapped writes on a full-VRAM Resizable BAR heap, staged through system RAM
+    /// otherwise. Never enables direct writes on a small BAR window.
+    #[default]
+    Auto,
+    /// Direct mapped writes on any device-local host-visible heap (falling back per allocation
+    /// to staged when capacity or budget runs out).
+    Direct,
+    /// Always stage weight uploads through system RAM (when available) and copy with the GPU.
+    Staged,
+}
+
+impl UploadSetting {
+    /// Short lowercase label used in [`MemoryPlan::dump`].
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Direct => "direct",
+            Self::Staged => "staged",
+        }
+    }
+}
+
+impl From<crate::tuning::MemoryUpload> for UploadSetting {
+    fn from(value: crate::tuning::MemoryUpload) -> Self {
+        match value {
+            crate::tuning::MemoryUpload::Auto => Self::Auto,
+            crate::tuning::MemoryUpload::Direct => Self::Direct,
+            crate::tuning::MemoryUpload::Staged => Self::Staged,
+        }
+    }
+}
+
 /// How host bytes reach a buffer of a given [`BufferClass`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UploadMode {
-    /// Host writes straight through a persistent coherent mapping (`memcpy`).
+    /// Host writes straight through a persistent mapping (`memcpy`, plus flush if non-coherent).
     Direct,
     /// Host writes to a staging buffer and the GPU copies it (`vkCmdCopyBuffer`).
     Staged,
@@ -121,6 +167,22 @@ impl UploadMode {
             Self::Staged => "staged",
         }
     }
+}
+
+/// Pure capacity and live-budget check for a direct-mapped weight block on a device-local
+/// host-visible heap: returns `true` only when `heap_used + req_size <= heap_size` (never
+/// violating `VUID-vkAllocateMemory-pAllocateInfo-01713`) and, when a live budget reading is
+/// available, `live_free >= req_size`.
+pub fn direct_heap_fits(
+    heap_size: u64,
+    heap_used: u64,
+    live_free: Option<u64>,
+    req_size: u64,
+) -> bool {
+    heap_used
+        .checked_add(req_size)
+        .is_some_and(|total| total <= heap_size)
+        && live_free.is_none_or(|free| free >= req_size)
 }
 
 /// Static metadata for one Vulkan memory heap on the device.
@@ -136,11 +198,11 @@ pub struct HeapInfo {
     pub counted: bool,
     /// True when this is a separate small device-local host-visible BAR window (`device_local`,
     /// smaller than the largest device-local heap, and backed by at least one
-    /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory type).
+    /// `DEVICE_LOCAL | HOST_VISIBLE` memory type excluding AMD-private types).
     pub is_small_bar_window: bool,
     /// True when this device-local heap is a discrete Resizable BAR heap (`!unified_memory`,
     /// `device_local`, at least as large as the largest device-local heap, and backed by at least
-    /// one `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory type).
+    /// one `DEVICE_LOCAL | HOST_VISIBLE` memory type excluding AMD-private types).
     pub is_rebar_heap: bool,
 }
 
@@ -149,14 +211,16 @@ pub struct HeapInfo {
 pub struct ClassPlacement {
     /// Primary Vulkan memory type index, or `None` if this device has no compatible type.
     pub primary_type: Option<u32>,
-    /// Fallback Vulkan memory type index (for `Staging` / `StagingRing` when the primary heap
-    /// cannot hold the allocation), or `None` when no fallback applies.
+    /// Fallback Vulkan memory type index (for `Weights` under direct upload, or `Staging` /
+    /// `StagingRing` when the primary heap cannot hold the allocation), or `None` when no
+    /// fallback applies.
     pub fallback_type: Option<u32>,
     /// Heap index of `primary_type`, if resolved.
     pub heap_index: Option<u32>,
     /// Property flags of `primary_type` (empty if unresolved).
     pub flags: vk::MemoryPropertyFlags,
-    /// True when `primary_type` is persistently host-mapped (`HOST_VISIBLE | HOST_COHERENT`).
+    /// True when `primary_type` is persistently host-mapped (`HOST_VISIBLE | HOST_COHERENT`, or
+    /// `HOST_VISIBLE` with explicit flush/invalidate for direct `Weights`).
     pub mapped: bool,
     /// How host bytes reach a buffer of this class.
     pub upload: UploadMode,
@@ -182,6 +246,43 @@ fn make_placement(
     match primary_type.and_then(|ty| types.get(ty as usize).map(|t| (ty, t))) {
         Some((ty, t)) => {
             let mapped = host_mappable(t.property_flags);
+            ClassPlacement {
+                primary_type: Some(ty),
+                fallback_type,
+                heap_index: Some(t.heap_index),
+                flags: t.property_flags,
+                mapped,
+                upload: if mapped {
+                    UploadMode::Direct
+                } else {
+                    UploadMode::Staged
+                },
+            }
+        }
+        None => ClassPlacement {
+            primary_type: None,
+            fallback_type: None,
+            heap_index: None,
+            flags: vk::MemoryPropertyFlags::empty(),
+            mapped: false,
+            upload: UploadMode::Staged,
+        },
+    }
+}
+
+/// Build the [`BufferClass::Weights`] [`ClassPlacement`] with an explicit [`UploadMode`]:
+/// under `Direct`, any `HOST_VISIBLE` primary type is mapped (with flush/invalidate when
+/// non-coherent); under `Staged`, weights stay unmapped so uploads go through the staging ring.
+fn make_weight_placement(
+    props: &vk::PhysicalDeviceMemoryProperties,
+    primary_type: Option<u32>,
+    fallback_type: Option<u32>,
+    upload: UploadMode,
+) -> ClassPlacement {
+    let types = reported_types(props);
+    match primary_type.and_then(|ty| types.get(ty as usize).map(|t| (ty, t))) {
+        Some((ty, t)) => {
+            let mapped = upload == UploadMode::Direct && t.property_flags.contains(HV);
             ClassPlacement {
                 primary_type: Some(ty),
                 fallback_type,
@@ -252,19 +353,22 @@ fn fmt_opt_u32(v: Option<u32>) -> String {
 pub struct MemoryPlan {
     props: vk::PhysicalDeviceMemoryProperties,
     unified_memory: bool,
+    upload_setting: UploadSetting,
     heaps: Vec<HeapInfo>,
     placements: [ClassPlacement; BufferClass::ALL.len()],
     uma_overflow_type: Option<u32>,
     host_overflow_type: Option<u32>,
     system_staging_type: Option<u32>,
     rebar_type: Option<u32>,
+    forced_direct_type: Option<u32>,
     heap_used: Vec<AtomicU64>,
 }
 
 impl MemoryPlan {
     /// Resolve the placement plan for a device from its memory properties, unified-memory flag,
-    /// and the `memoryTypeBits` reported for plain storage buffers (`storage_type_bits`) and
-    /// device-address buffers (`bda_type_bits`).
+    /// the `memoryTypeBits` reported for plain storage buffers (`storage_type_bits`) and
+    /// device-address buffers (`bda_type_bits`), and the requested [`UploadSetting`]
+    /// (`memory.upload`).
     ///
     /// Pure function: makes no Vulkan calls and can be tested against synthetic layouts.
     pub fn resolve(
@@ -272,6 +376,7 @@ impl MemoryPlan {
         unified_memory: bool,
         storage_type_bits: u32,
         bda_type_bits: u32,
+        upload_setting: UploadSetting,
     ) -> Self {
         let reported_h = reported_heaps(props);
         let reported_t = reported_types(props);
@@ -283,10 +388,11 @@ impl MemoryPlan {
             .max()
             .unwrap_or(0);
 
-        let mut heap_has_dl_hv_hc = [false; vk::MAX_MEMORY_HEAPS];
+        let mut heap_has_dl_hv = [false; vk::MAX_MEMORY_HEAPS];
         for t in reported_t {
-            if t.property_flags.contains(DL_HOST_COHERENT)
-                && let Some(slot) = heap_has_dl_hv_hc.get_mut(t.heap_index as usize)
+            if t.property_flags.contains(DL_HOST_VISIBLE)
+                && !t.property_flags.intersects(AMD_BITS)
+                && let Some(slot) = heap_has_dl_hv.get_mut(t.heap_index as usize)
             {
                 *slot = true;
             }
@@ -297,10 +403,10 @@ impl MemoryPlan {
             .enumerate()
             .map(|(i, h)| {
                 let device_local = h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
-                let has_dl_hv_hc = heap_has_dl_hv_hc[i];
-                let is_small_bar_window = device_local && has_dl_hv_hc && h.size < largest_local;
+                let has_dl_hv = heap_has_dl_hv[i];
+                let is_small_bar_window = device_local && has_dl_hv && h.size < largest_local;
                 let is_rebar_heap =
-                    !unified_memory && device_local && has_dl_hv_hc && h.size >= largest_local;
+                    !unified_memory && device_local && has_dl_hv && h.size >= largest_local;
                 HeapInfo {
                     index: i as u32,
                     size: h.size,
@@ -317,25 +423,94 @@ impl MemoryPlan {
             .flatten();
         let host_overflow_type = probe_uma_overflow_type(props);
         let system_staging_type = system_ring_type(props, bda_type_bits);
-        let rebar_type = (!unified_memory)
-            .then(|| {
-                reported_t
-                    .iter()
-                    .enumerate()
-                    .find(|&(i, t)| {
-                        bda_type_bits & (1 << i) != 0
-                            && t.property_flags.contains(DL_HOST_COHERENT)
-                            && heaps
-                                .get(t.heap_index as usize)
-                                .is_some_and(|h| h.is_rebar_heap)
-                    })
-                    .map(|(i, _)| i as u32)
-            })
-            .flatten();
+        let system_storage_staging_type = system_ring_type(props, storage_type_bits);
 
-        let staging_primary = memory_type_for(props, Location::CpuToGpu, storage_type_bits);
-        let staging_fallback =
-            host_coherent_type(props, storage_type_bits).filter(|&fb| Some(fb) != staging_primary);
+        let find_dl_hv = |require_hc: bool, full_rebar_only: bool| -> Option<u32> {
+            let want = if require_hc {
+                DL_HOST_COHERENT
+            } else {
+                DL_HOST_VISIBLE
+            };
+            reported_t
+                .iter()
+                .enumerate()
+                .find(|&(i, t)| {
+                    bda_type_bits & (1 << i) != 0
+                        && t.property_flags.contains(want)
+                        && !t.property_flags.intersects(AMD_BITS)
+                        && heaps.get(t.heap_index as usize).is_some_and(|h| {
+                            if full_rebar_only {
+                                h.device_local && !h.is_small_bar_window && h.size >= largest_local
+                            } else {
+                                h.device_local
+                            }
+                        })
+                })
+                .map(|(i, _)| i as u32)
+        };
+
+        let rebar_type = (!unified_memory)
+            .then(|| find_dl_hv(true, true).or_else(|| find_dl_hv(false, true)))
+            .flatten();
+        let forced_direct_type = rebar_type
+            .or_else(|| find_dl_hv(true, false))
+            .or_else(|| find_dl_hv(false, false));
+
+        let weights_gpu_only = memory_type_for(props, Location::GpuOnly, bda_type_bits);
+        let weights_placement = match upload_setting {
+            UploadSetting::Auto => match rebar_type {
+                Some(ty) => make_weight_placement(
+                    props,
+                    Some(ty),
+                    weights_gpu_only.filter(|&fb| fb != ty),
+                    UploadMode::Direct,
+                ),
+                None => make_weight_placement(props, weights_gpu_only, None, UploadMode::Staged),
+            },
+            UploadSetting::Direct => match forced_direct_type {
+                Some(ty) => make_weight_placement(
+                    props,
+                    Some(ty),
+                    weights_gpu_only.filter(|&fb| fb != ty),
+                    UploadMode::Direct,
+                ),
+                None => make_weight_placement(props, weights_gpu_only, None, UploadMode::Staged),
+            },
+            UploadSetting::Staged => {
+                make_weight_placement(props, weights_gpu_only, None, UploadMode::Staged)
+            }
+        };
+
+        let is_small_bar_type = |ty: u32| -> bool {
+            reported_t
+                .get(ty as usize)
+                .and_then(|t| heaps.get(t.heap_index as usize))
+                .is_some_and(|h| h.is_small_bar_window)
+        };
+        let resolve_staging = |sys_ty: Option<u32>, type_bits: u32| -> (Option<u32>, Option<u32>) {
+            if weights_placement.upload == UploadMode::Staged {
+                if let Some(sys) = sys_ty {
+                    return (Some(sys), None);
+                }
+                let primary = memory_type_for(props, Location::CpuToGpu, type_bits);
+                let fallback =
+                    host_coherent_type(props, type_bits).filter(|&fb| Some(fb) != primary);
+                return (primary, fallback);
+            }
+            let cpu_to_gpu = memory_type_for(props, Location::CpuToGpu, type_bits);
+            if cpu_to_gpu.is_some_and(is_small_bar_type)
+                && let Some(sys) = sys_ty
+            {
+                return (Some(sys), None);
+            }
+            let fallback = host_coherent_type(props, type_bits)
+                .filter(|&fb| Some(fb) != cpu_to_gpu && !is_small_bar_type(fb));
+            (cpu_to_gpu, fallback)
+        };
+
+        let (staging_primary, staging_fallback) =
+            resolve_staging(system_storage_staging_type, storage_type_bits);
+        let (ring_primary, ring_fallback) = resolve_staging(system_staging_type, bda_type_bits);
 
         let mut placements = [ClassPlacement {
             primary_type: None,
@@ -346,7 +521,8 @@ impl MemoryPlan {
             upload: UploadMode::Staged,
         }; BufferClass::ALL.len()];
 
-        placements[BufferClass::Weights.index()] = make_placement(
+        placements[BufferClass::Weights.index()] = weights_placement;
+        placements[BufferClass::PagerArena.index()] = make_placement(
             props,
             memory_type_for(props, Location::GpuOnly, bda_type_bits),
             None,
@@ -369,7 +545,7 @@ impl MemoryPlan {
         placements[BufferClass::Staging.index()] =
             make_placement(props, staging_primary, staging_fallback);
         placements[BufferClass::StagingRing.index()] =
-            make_placement(props, staging_primary, staging_fallback);
+            make_placement(props, ring_primary, ring_fallback);
         placements[BufferClass::Readback.index()] = make_placement(
             props,
             memory_type_for(props, Location::GpuToCpu, storage_type_bits),
@@ -391,12 +567,14 @@ impl MemoryPlan {
         Self {
             props: *props,
             unified_memory,
+            upload_setting,
             heaps,
             placements,
             uma_overflow_type,
             host_overflow_type,
             system_staging_type,
             rebar_type,
+            forced_direct_type,
             heap_used,
         }
     }
@@ -409,6 +587,11 @@ impl MemoryPlan {
     /// True when the device is a unified-memory (integrated) GPU.
     pub const fn unified_memory(&self) -> bool {
         self.unified_memory
+    }
+
+    /// Configured weight upload setting (`memory.upload`).
+    pub const fn upload_setting(&self) -> UploadSetting {
+        self.upload_setting
     }
 
     /// Static metadata for every reported Vulkan memory heap, indexed by heap index.
@@ -436,9 +619,15 @@ impl MemoryPlan {
         self.system_staging_type
     }
 
-    /// Detected Resizable BAR memory type (discrete GPUs only).
+    /// Detected Resizable BAR memory type (discrete GPUs only, full-VRAM heap).
     pub const fn rebar_type(&self) -> Option<u32> {
         self.rebar_type
+    }
+
+    /// Direct-upload memory type used when `memory.upload = direct` is forced (falls back to any
+    /// `DEVICE_LOCAL | HOST_VISIBLE` type, including small BAR windows).
+    pub const fn forced_direct_type(&self) -> Option<u32> {
+        self.forced_direct_type
     }
 
     /// Vulkan heap index for `memory_type`, or `None` if out of range.
@@ -470,24 +659,40 @@ impl MemoryPlan {
         if let Some(primary) = pinned.primary_type
             && req_type_bits & (1 << primary) != 0
         {
-            let fallback = match class {
-                BufferClass::Staging | BufferClass::StagingRing => match pinned.fallback_type {
-                    Some(fb) if req_type_bits & (1 << fb) != 0 => Some(fb),
-                    _ => host_coherent_type(&self.props, req_type_bits).filter(|&fb| fb != primary),
-                },
-                _ => None,
-            };
+            let fallback = pinned
+                .fallback_type
+                .filter(|&fb| req_type_bits & (1 << fb) != 0);
             return Some((primary, fallback));
         }
 
+        let is_small_bar = |ty: u32| -> bool {
+            self.heap_of_type(ty)
+                .and_then(|h| self.heaps.get(h as usize))
+                .is_some_and(|h| h.is_small_bar_window)
+        };
+
         match class {
-            BufferClass::Weights | BufferClass::Activations | BufferClass::KvCache => {
+            BufferClass::Weights
+            | BufferClass::PagerArena
+            | BufferClass::Activations
+            | BufferClass::KvCache => {
                 memory_type_for(&self.props, Location::GpuOnly, req_type_bits).map(|t| (t, None))
             }
             BufferClass::Staging | BufferClass::StagingRing => {
+                let sys = system_ring_type(&self.props, req_type_bits);
+                if self.placement(BufferClass::Weights).upload == UploadMode::Staged
+                    && let Some(ty) = sys
+                {
+                    return Some((ty, None));
+                }
                 let primary = memory_type_for(&self.props, Location::CpuToGpu, req_type_bits)?;
-                let fallback =
-                    host_coherent_type(&self.props, req_type_bits).filter(|&fb| fb != primary);
+                if is_small_bar(primary)
+                    && let Some(ty) = sys
+                {
+                    return Some((ty, None));
+                }
+                let fallback = host_coherent_type(&self.props, req_type_bits)
+                    .filter(|&fb| fb != primary && !is_small_bar(fb));
                 Some((primary, fallback))
             }
             BufferClass::Readback | BufferClass::HostWeights => {
@@ -555,8 +760,9 @@ impl MemoryPlan {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "memory plan for {device_name} (unified_memory={}, heaps={}, types={})",
+            "memory plan for {device_name} (unified_memory={}, upload={}, heaps={}, types={})",
             self.unified_memory,
+            self.upload_setting.name(),
             self.heaps.len(),
             reported_types(&self.props).len(),
         );
@@ -592,11 +798,12 @@ impl MemoryPlan {
         }
         let _ = write!(
             out,
-            "  special: uma_overflow={} host_overflow={} system_staging={} rebar={}",
+            "  special: uma_overflow={} host_overflow={} system_staging={} rebar={} forced_direct={}",
             fmt_opt_u32(self.uma_overflow_type),
             fmt_opt_u32(self.host_overflow_type),
             fmt_opt_u32(self.system_staging_type),
             fmt_opt_u32(self.rebar_type),
+            fmt_opt_u32(self.forced_direct_type),
         );
         out
     }
@@ -798,7 +1005,7 @@ mod tests {
         for (name, props, uma) in all_synthetic_layouts() {
             let n = props.memory_type_count;
             let all_bits = (1u32 << n) - 1;
-            let plan = MemoryPlan::resolve(&props, uma, all_bits, all_bits);
+            let plan = MemoryPlan::resolve(&props, uma, all_bits, all_bits, UploadSetting::Auto);
 
             assert_eq!(
                 plan.uma_overflow_type(),
@@ -818,11 +1025,9 @@ mod tests {
 
             for mask in 0..(1u32 << n) {
                 for (class, loc) in [
-                    (BufferClass::Weights, Location::GpuOnly),
+                    (BufferClass::PagerArena, Location::GpuOnly),
                     (BufferClass::Activations, Location::GpuOnly),
                     (BufferClass::KvCache, Location::GpuOnly),
-                    (BufferClass::Staging, Location::CpuToGpu),
-                    (BufferClass::StagingRing, Location::CpuToGpu),
                     (BufferClass::Readback, Location::GpuToCpu),
                     (BufferClass::HostWeights, Location::GpuToCpu),
                 ] {
@@ -831,40 +1036,85 @@ mod tests {
                     assert_eq!(got, want, "{name} {class:?} mask={mask:#b}");
                 }
 
-                // Fallback on Staging / StagingRing matches host_coherent_type when distinct.
-                let staging = plan.resolve_for(BufferClass::Staging, mask);
-                let expected_primary = memory_type_for(&props, Location::CpuToGpu, mask);
-                let expected_fb =
-                    host_coherent_type(&props, mask).filter(|&fb| Some(fb) != expected_primary);
-                assert_eq!(
-                    staging,
-                    expected_primary.map(|p| (p, expected_fb)),
-                    "{name} staging fallback mask={mask:#b}"
-                );
+                // Staging never lands in a small BAR window when system RAM staging is available.
+                if let Some((stg_ty, _)) = plan.resolve_for(BufferClass::Staging, mask) {
+                    let heap = plan.heap_of_type(stg_ty).unwrap() as usize;
+                    if system_ring_type(&props, mask).is_some() {
+                        assert!(
+                            !plan.heaps()[heap].is_small_bar_window,
+                            "{name}: staging landed in small BAR window mask={mask:#b}"
+                        );
+                    }
+                }
             }
         }
     }
 
     #[test]
     fn heap_classification_and_rebar_detection_match_hardware_layouts() {
-        let rebar = MemoryPlan::resolve(&props_rebar_realistic(), false, 0b1111, 0b1111);
+        let rebar = MemoryPlan::resolve(
+            &props_rebar_realistic(),
+            false,
+            0b1111,
+            0b1111,
+            UploadSetting::Auto,
+        );
         assert_eq!(rebar.rebar_type(), Some(2));
+        assert_eq!(rebar.forced_direct_type(), Some(2));
         assert!(rebar.heaps()[0].is_rebar_heap);
         assert!(!rebar.heaps()[0].is_small_bar_window);
         assert!(rebar.heaps()[0].counted);
         assert!(!rebar.heaps()[1].counted);
+        assert_eq!(rebar.placement(BufferClass::Weights).primary_type, Some(2));
+        assert_eq!(rebar.placement(BufferClass::Weights).fallback_type, Some(0));
+        assert_eq!(
+            rebar.placement(BufferClass::Weights).upload,
+            UploadMode::Direct
+        );
+        assert!(rebar.placement(BufferClass::Weights).mapped);
+        assert_eq!(
+            rebar.placement(BufferClass::PagerArena).primary_type,
+            Some(0)
+        );
+        assert_eq!(
+            rebar.placement(BufferClass::PagerArena).upload,
+            UploadMode::Staged
+        );
 
-        let mx550 = MemoryPlan::resolve(&props_mx550_realistic(), false, 0b1111, 0b1111);
+        let mx550 = MemoryPlan::resolve(
+            &props_mx550_realistic(),
+            false,
+            0b1111,
+            0b1111,
+            UploadSetting::Auto,
+        );
         assert_eq!(mx550.rebar_type(), None);
+        assert_eq!(mx550.forced_direct_type(), Some(3));
         assert!(!mx550.heaps()[0].is_small_bar_window);
         assert!(!mx550.heaps()[0].is_rebar_heap);
         assert!(mx550.heaps()[2].is_small_bar_window);
         assert!(!mx550.heaps()[2].is_rebar_heap);
-        assert_eq!(mx550.placement(BufferClass::Staging).primary_type, Some(3));
-        assert_eq!(mx550.placement(BufferClass::Staging).fallback_type, Some(1));
+        assert_eq!(mx550.placement(BufferClass::Weights).primary_type, Some(0));
+        assert_eq!(
+            mx550.placement(BufferClass::Weights).upload,
+            UploadMode::Staged
+        );
+        assert_eq!(mx550.placement(BufferClass::Staging).primary_type, Some(1));
+        assert_eq!(mx550.placement(BufferClass::Staging).fallback_type, None);
+        assert_eq!(
+            mx550.placement(BufferClass::StagingRing).primary_type,
+            Some(1)
+        );
 
-        let raphael = MemoryPlan::resolve(&props_amd_windows_raphael(), true, 0b1111, 0b1111);
+        let raphael = MemoryPlan::resolve(
+            &props_amd_windows_raphael(),
+            true,
+            0b1111,
+            0b1111,
+            UploadSetting::Auto,
+        );
         assert_eq!(raphael.rebar_type(), None);
+        assert_eq!(raphael.forced_direct_type(), Some(2));
         assert_eq!(raphael.heaps().len(), 3);
         assert!(raphael.heaps()[0].device_local && raphael.heaps()[0].counted);
         assert!(!raphael.heaps()[0].is_small_bar_window);
@@ -875,12 +1125,231 @@ mod tests {
         assert_eq!(raphael.uma_overflow_type(), Some(1));
         assert_eq!(raphael.host_overflow_type(), Some(1));
         assert_eq!(raphael.system_staging_type(), Some(1));
+        assert_eq!(
+            raphael.placement(BufferClass::Weights).upload,
+            UploadMode::Staged
+        );
+        assert_eq!(
+            raphael.placement(BufferClass::Staging).primary_type,
+            Some(1)
+        );
+        assert_eq!(
+            raphael.placement(BufferClass::StagingRing).primary_type,
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn upload_settings_resolve_direct_and_staged_across_hardware_layouts() {
+        // ReBAR realistic: Auto/Direct use ReBAR direct; Staged pins weights to DL-only and
+        // staging to system RAM.
+        let rebar_props = props_rebar_realistic();
+        for setting in [UploadSetting::Auto, UploadSetting::Direct] {
+            let p = MemoryPlan::resolve(&rebar_props, false, 0b1111, 0b1111, setting);
+            let w = p.placement(BufferClass::Weights);
+            assert_eq!(w.primary_type, Some(2), "{setting:?}");
+            assert_eq!(w.fallback_type, Some(0), "{setting:?}");
+            assert_eq!(w.upload, UploadMode::Direct, "{setting:?}");
+            assert!(w.mapped, "{setting:?}");
+            assert_eq!(p.placement(BufferClass::Staging).primary_type, Some(2));
+            assert_eq!(p.placement(BufferClass::Staging).fallback_type, Some(1));
+            assert_eq!(p.placement(BufferClass::Activations).primary_type, Some(0));
+            assert_eq!(p.placement(BufferClass::KvCache).primary_type, Some(0));
+            assert_eq!(p.placement(BufferClass::PagerArena).primary_type, Some(0));
+        }
+        let rebar_staged =
+            MemoryPlan::resolve(&rebar_props, false, 0b1111, 0b1111, UploadSetting::Staged);
+        assert_eq!(
+            rebar_staged.placement(BufferClass::Weights).primary_type,
+            Some(0)
+        );
+        assert_eq!(
+            rebar_staged.placement(BufferClass::Weights).fallback_type,
+            None
+        );
+        assert_eq!(
+            rebar_staged.placement(BufferClass::Weights).upload,
+            UploadMode::Staged
+        );
+        assert!(!rebar_staged.placement(BufferClass::Weights).mapped);
+        assert_eq!(
+            rebar_staged.placement(BufferClass::Staging).primary_type,
+            Some(1)
+        );
+        assert_eq!(
+            rebar_staged.placement(BufferClass::Staging).fallback_type,
+            None
+        );
+        assert_eq!(
+            rebar_staged
+                .placement(BufferClass::StagingRing)
+                .primary_type,
+            Some(1)
+        );
+
+        // MX550 & AMD Windows Raphael: Auto MUST stay Staged (never direct on small BAR);
+        // Direct forces the small BAR with DL-only fallback, while Staging stays in system RAM.
+        for (name, props, uma, bar_ty, sys_ty) in [
+            ("mx550", props_mx550_realistic(), false, 3u32, 1u32),
+            ("raphael", props_amd_windows_raphael(), true, 2u32, 1u32),
+        ] {
+            for setting in [UploadSetting::Auto, UploadSetting::Staged] {
+                let p = MemoryPlan::resolve(&props, uma, 0b1111, 0b1111, setting);
+                assert_eq!(
+                    p.placement(BufferClass::Weights).upload,
+                    UploadMode::Staged,
+                    "{name} {setting:?}"
+                );
+                assert_eq!(
+                    p.placement(BufferClass::Weights).primary_type,
+                    Some(0),
+                    "{name} {setting:?}"
+                );
+                assert_eq!(
+                    p.placement(BufferClass::Staging).primary_type,
+                    Some(sys_ty),
+                    "{name} {setting:?}"
+                );
+                assert_eq!(
+                    p.placement(BufferClass::StagingRing).primary_type,
+                    Some(sys_ty),
+                    "{name} {setting:?}"
+                );
+            }
+            let direct = MemoryPlan::resolve(&props, uma, 0b1111, 0b1111, UploadSetting::Direct);
+            assert_eq!(
+                direct.placement(BufferClass::Weights).primary_type,
+                Some(bar_ty),
+                "{name} direct"
+            );
+            assert_eq!(
+                direct.placement(BufferClass::Weights).fallback_type,
+                Some(0),
+                "{name} direct fallback"
+            );
+            assert_eq!(
+                direct.placement(BufferClass::Weights).upload,
+                UploadMode::Direct,
+                "{name} direct"
+            );
+            // Staging NEVER lands in the small BAR window even under Direct.
+            assert_eq!(
+                direct.placement(BufferClass::Staging).primary_type,
+                Some(sys_ty),
+                "{name} direct staging"
+            );
+            assert_eq!(
+                direct.placement(BufferClass::StagingRing).primary_type,
+                Some(sys_ty),
+                "{name} direct staging ring"
+            );
+        }
+
+        // Layouts without any DL|HV type (no-bar-uncached, device-only, non-coherent-host):
+        // even Direct resolves Weights to Staged.
+        for (name, props) in [
+            (
+                "no-bar-uncached",
+                props_one_heap_per_type(&[(DL, true), (HV | HC, false), (HV, false)]),
+            ),
+            ("device-only", props_one_heap_per_type(&[(DL, true)])),
+            (
+                "non-coherent-host",
+                props_one_heap_per_type(&[(DL, true), (HV, false), (HV | CA, false)]),
+            ),
+        ] {
+            let mask = (1u32 << props.memory_type_count) - 1;
+            for setting in [
+                UploadSetting::Auto,
+                UploadSetting::Direct,
+                UploadSetting::Staged,
+            ] {
+                let p = MemoryPlan::resolve(&props, false, mask, mask, setting);
+                assert_eq!(
+                    p.placement(BufferClass::Weights).upload,
+                    UploadMode::Staged,
+                    "{name} {setting:?}"
+                );
+            }
+        }
+
+        // Non-coherent ReBAR discrete layout: Auto picks DL|HV (non-coherent) as Direct.
+        let nc_rebar = props_one_heap_per_type(&[(DL, true), (HV | HC, false), (DL | HV, true)]);
+        let p = MemoryPlan::resolve(&nc_rebar, false, 0b111, 0b111, UploadSetting::Auto);
+        assert_eq!(p.rebar_type(), Some(2));
+        let w = p.placement(BufferClass::Weights);
+        assert_eq!(w.primary_type, Some(2));
+        assert_eq!(w.fallback_type, Some(0));
+        assert_eq!(w.upload, UploadMode::Direct);
+        assert!(w.mapped);
+        assert!(!w.flags.contains(HC));
+
+        // Single-heap UMA (e.g. Intel Xe1 ANV: no system_staging_type): falls back to CpuToGpu
+        // for Staging, and Staged keeps Weights unmapped.
+        let single_uma = props_one_heap_per_type(&[(DL | HV | HC | CA, true)]);
+        let p = MemoryPlan::resolve(&single_uma, true, 0b1, 0b1, UploadSetting::Staged);
+        assert_eq!(p.system_staging_type(), None);
+        assert_eq!(p.placement(BufferClass::Staging).primary_type, Some(0));
+        assert_eq!(p.placement(BufferClass::Weights).upload, UploadMode::Staged);
+        assert!(!p.placement(BufferClass::Weights).mapped);
+    }
+
+    #[test]
+    fn direct_heap_fits_guards_capacity_and_live_budget() {
+        assert!(direct_heap_fits(256 * MIB, 0, None, 64 * MIB));
+        assert!(direct_heap_fits(256 * MIB, 192 * MIB, None, 64 * MIB));
+        assert!(!direct_heap_fits(256 * MIB, 193 * MIB, None, 64 * MIB));
+        assert!(!direct_heap_fits(256 * MIB, 0, None, 256 * MIB + 1));
+        assert!(direct_heap_fits(256 * MIB, 0, Some(64 * MIB), 64 * MIB));
+        assert!(!direct_heap_fits(
+            256 * MIB,
+            0,
+            Some(64 * MIB - 1),
+            64 * MIB
+        ));
+        // Overflow-safe check.
+        assert!(!direct_heap_fits(u64::MAX, u64::MAX, None, 1));
+    }
+
+    #[test]
+    fn non_coherent_flush_range_aligns_to_atom_and_clamps_to_block() {
+        use crate::buffer::aligned_non_coherent_range;
+        // Exact alignment.
+        assert_eq!(
+            aligned_non_coherent_range(0, 4096, 256, 512, 64),
+            Some((256, 512))
+        );
+        // Unaligned start & end expand outward to atom boundaries.
+        assert_eq!(
+            aligned_non_coherent_range(0, 4096, 100, 50, 64),
+            Some((64, 128))
+        );
+        // Clamps to block_size even when block_size is not an atom multiple (valid per Vulkan spec).
+        assert_eq!(
+            aligned_non_coherent_range(0, 300, 260, 40, 64),
+            Some((256, 44))
+        );
+        // Non-zero alloc_offset + BdaSub offset.
+        assert_eq!(
+            aligned_non_coherent_range(128, 1024, 30, 70, 64),
+            Some((128, 128))
+        );
+        // Zero length or past end returns None.
+        assert_eq!(aligned_non_coherent_range(0, 4096, 0, 0, 64), None);
+        assert_eq!(aligned_non_coherent_range(0, 4096, 4096, 64, 64), None);
+        assert_eq!(aligned_non_coherent_range(0, 0, 0, 64, 64), None);
     }
 
     #[test]
     fn per_heap_accounting_tracks_charges_releases_and_subsets() {
         // Discrete layout: heap 0 is device-local (counted), heap 1 is host (uncounted).
-        let discrete = MemoryPlan::resolve(&props_rebar_realistic(), false, 0b1111, 0b1111);
+        let discrete = MemoryPlan::resolve(
+            &props_rebar_realistic(),
+            false,
+            0b1111,
+            0b1111,
+            UploadSetting::Auto,
+        );
         discrete.charge(0, 100); // heap 0 (DL)
         discrete.charge(2, 50); // heap 0 (DL|HV|HC)
         discrete.charge(1, 200); // heap 1 (HV|HC)
@@ -901,7 +1370,13 @@ mod tests {
         assert_eq!(discrete.counted_used(), 0);
 
         // UMA layout: all heaps are counted, only device-local heaps are in device_local_used.
-        let raphael = MemoryPlan::resolve(&props_amd_windows_raphael(), true, 0b1111, 0b1111);
+        let raphael = MemoryPlan::resolve(
+            &props_amd_windows_raphael(),
+            true,
+            0b1111,
+            0b1111,
+            UploadSetting::Auto,
+        );
         raphael.charge(0, 1000); // heap 0 (DL)
         raphael.charge(1, 500); // heap 1 (host)
         raphael.charge(2, 250); // heap 2 (DL small window)
@@ -918,19 +1393,27 @@ mod tests {
 
     #[test]
     fn dump_is_deterministic_and_lists_heaps_classes_and_specials() {
-        let plan = MemoryPlan::resolve(&props_amd_windows_raphael(), true, 0b1111, 0b1111);
+        let plan = MemoryPlan::resolve(
+            &props_amd_windows_raphael(),
+            true,
+            0b1111,
+            0b1111,
+            UploadSetting::Auto,
+        );
         let a = plan.dump("Synthetic Raphael");
         let b = plan.dump("Synthetic Raphael");
         assert_eq!(a, b);
-        assert!(
-            a.contains("memory plan for Synthetic Raphael (unified_memory=true, heaps=3, types=4)")
-        );
+        assert!(a.contains(
+            "memory plan for Synthetic Raphael (unified_memory=true, upload=auto, heaps=3, types=4)"
+        ));
         assert!(a.contains("heap 2:"));
         assert!(a.contains("small_bar=true"));
         for class in BufferClass::ALL {
             assert!(a.contains(class.name()), "missing class {}", class.name());
         }
-        assert!(a.contains("special: uma_overflow=1 host_overflow=1 system_staging=1 rebar=-"));
+        assert!(a.contains(
+            "special: uma_overflow=1 host_overflow=1 system_staging=1 rebar=- forced_direct=2"
+        ));
     }
 
     #[test]
@@ -1053,13 +1536,34 @@ mod tests {
             );
         }
 
+        // PagerArena: stays in device-local unmapped GPU-only memory.
+        let (pager_arena, _) = be.alloc_arena_bda(4096).expect("pager arena");
+        let vk_pa = crate::as_vk_buf(pager_arena.as_ref()).expect("VkBuffer");
+        let (pa_ty, pa_heap) = actual_type_and_heap(vk_pa);
+        let expected_pa = plan.placement(BufferClass::PagerArena);
+        assert_eq!(Some(pa_ty), expected_pa.primary_type);
+        assert_eq!(Some(pa_heap), expected_pa.heap_index);
+        drop(pager_arena);
+        for h in 0..plan.heaps().len() {
+            assert_eq!(
+                plan.heap_used(h),
+                0,
+                "heap {h} should return to 0 after dropping pager arena"
+            );
+        }
+
         // Weights: sub-allocated from the BDA weight arena, whose block stays on `be` until drop.
         let w = be.alloc(4096, BufferUsage::Weights).expect("weights");
         let vk_w = crate::as_vk_buf(w.as_ref()).expect("VkBuffer");
         let (w_ty, w_heap) = actual_type_and_heap(vk_w);
         let expected_w = plan.placement(BufferClass::Weights);
-        assert_eq!(Some(w_ty), expected_w.primary_type);
-        assert_eq!(Some(w_heap), expected_w.heap_index);
+        assert!(
+            Some(w_ty) == expected_w.primary_type || Some(w_ty) == expected_w.fallback_type,
+            "weights landed in type {w_ty}, expected {:?} or {:?}",
+            expected_w.primary_type,
+            expected_w.fallback_type
+        );
+        assert_eq!(plan.heap_of_type(w_ty), Some(w_heap));
         assert!(plan.heap_used(w_heap as usize) > 0);
     }
 }

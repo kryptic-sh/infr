@@ -555,3 +555,77 @@ fn a_mapped_copy_writes_the_source_and_nothing_past_it() {
         assert_eq!(dst[src.len()..], [0xAA; 4], "{par_min}/{chunk}");
     }
 }
+
+/// 40 iterations of 40 MiB `Activations` staged upload + download with distinct payloads must
+/// produce 0/40 corruptions, `Staging` must not sit in a small BAR window, and 40 MiB `Weights`
+/// round-trips must be bit-identical under both `memory.upload = direct` and `staged`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn staged_40_mib_upload_round_trip_is_bit_identical() {
+    const MIB: usize = 1 << 20;
+    const SIZE: usize = 40 * MIB;
+    const ITERS: usize = 40;
+
+    let fill_payload = |buf: &mut [u8], iter: usize| {
+        // 4-byte pattern combining iteration index and word offset so any shifted 64 KiB / 2 MiB
+        // block is caught immediately.
+        let base = (iter as u32).wrapping_mul(0x9E37_79B9);
+        for (i, chunk) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = base ^ (i as u32).wrapping_mul(0x85EB_CA6B);
+            *chunk = v.to_le_bytes();
+        }
+    };
+
+    let Some(be) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(crate::test_config())))
+    else {
+        return;
+    };
+
+    // Verify Staging is never placed in a small BAR window when system RAM staging exists.
+    let plan = &be.shared.memory_plan;
+    if plan.system_staging_type().is_some() {
+        let stg_heap = plan
+            .placement(BufferClass::Staging)
+            .heap_index
+            .expect("staging heap") as usize;
+        assert!(
+            !plan.heaps()[stg_heap].is_small_bar_window,
+            "Staging must not sit in a small BAR window (heap {stg_heap})"
+        );
+    }
+
+    let mut src = vec![0u8; SIZE];
+    let mut dst_host = vec![0u8; SIZE];
+    let dev_buf = be.alloc_uninit(SIZE, BufferUsage::Activations).unwrap();
+
+    for iter in 0..ITERS {
+        fill_payload(&mut src, iter);
+        be.upload(dev_buf.as_ref(), &src).unwrap();
+        be.download(dev_buf.as_ref(), &mut dst_host).unwrap();
+        assert_eq!(
+            dst_host, src,
+            "Activations 40 MiB staged round-trip mismatch at iteration {iter}/{ITERS}"
+        );
+    }
+    drop(dev_buf);
+    drop(be);
+
+    // 40 MiB Weights round-trip under both `direct` and `staged`.
+    for mode in ["direct", "staged"] {
+        let mut cfg = crate::test_config();
+        cfg.kernels.vulkan.tune.pin("memory.upload", mode);
+        let be = VulkanBackend::new_with(Arc::new(cfg)).expect("backend");
+        let w = be.alloc_uninit(SIZE, BufferUsage::Weights).unwrap();
+        fill_payload(&mut src, if mode == "direct" { 100 } else { 200 });
+        {
+            let _scope = be.weight_progress(Some(SIZE as u64));
+            be.upload(w.as_ref(), &src).unwrap();
+        }
+        be.download(w.as_ref(), &mut dst_host).unwrap();
+        assert_eq!(
+            dst_host, src,
+            "Weights 40 MiB round-trip mismatch under memory.upload={mode}"
+        );
+    }
+}

@@ -124,6 +124,7 @@ impl VulkanBackend {
             sub_offset: 0,
             own_addr,
             act_bytes: 0,
+            non_coherent: None,
         })
     }
 

@@ -424,6 +424,7 @@ impl VulkanBackend {
             sub_offset: 0,
             own_addr: None,
             act_bytes: 0,
+            non_coherent: None,
         };
         // What a dispatch last rounded into this handle is not what the next one writes.
         self.shared.precision.forget(buf.precision_key());

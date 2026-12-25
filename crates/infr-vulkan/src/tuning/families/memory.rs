@@ -1,7 +1,7 @@
 //! The memory parameters: staging, pools and the shares of VRAM.
 
 use super::types::{Axis, Kind, Param, Ty, Value, uint};
-use crate::tuning::StagingRing;
+use crate::tuning::{MemoryUpload, StagingRing};
 
 pub(super) const PARAMS: &[Param] = &[
     Param {
@@ -91,6 +91,26 @@ pub(super) const PARAMS: &[Param] = &[
         get: |t, _| Value::Text(t.staging_ring.name().to_string()),
         set: |t, _, v| {
             t.staging_ring = StagingRing::from_name(v.text()).expect("validated as a staging ring");
+        },
+    },
+    Param {
+        family: "memory",
+        name: "upload",
+        kind: Kind::Host,
+        ty: Ty::Choice(MemoryUpload::NAMES),
+        axis: Axis::None,
+        doc: "how host weight bytes reach device-local memory. auto: direct mapped writes through \
+              a full-VRAM Resizable BAR heap on discrete GPUs, staged through system RAM \
+              otherwise (never enables direct writes on a small BAR window). direct: direct \
+              mapped writes through any device-local host-visible heap, falling back per \
+              allocation to staged when heap capacity or budget runs out. staged: always stage \
+              weight uploads through system RAM (when available) and copy with the GPU",
+        rule: "auto",
+        default: |_, _| Value::Text(MemoryUpload::Auto.name().to_string()),
+        get: |t, _| Value::Text(t.upload.name().to_string()),
+        set: |t, _, v| {
+            t.upload =
+                MemoryUpload::from_name(v.text()).expect("validated as a memory upload mode");
         },
     },
     Param {

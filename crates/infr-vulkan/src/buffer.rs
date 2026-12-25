@@ -224,6 +224,45 @@ pub enum Backing {
     External { memory: vk::DeviceMemory },
 }
 
+/// Backing memory slice for a mapped allocation whose memory type lacks `HOST_COHERENT`,
+/// used to issue atom-aligned `vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NonCoherentRange {
+    /// Underlying `VkDeviceMemory` handle of the block.
+    pub(crate) memory: vk::DeviceMemory,
+    /// Byte offset of this allocation within `memory`.
+    pub(crate) alloc_offset: u64,
+    /// Total byte size of the `VkDeviceMemory` block (clamping ceiling for
+    /// `vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges`).
+    pub(crate) block_size: u64,
+}
+
+/// Compute an atom-aligned `(offset, size)` for `vkFlushMappedMemoryRanges` or
+/// `vkInvalidateMappedMemoryRanges` covering `[alloc_offset + rel_offset, alloc_offset +
+/// rel_offset + len)`, clamped to `[0, block_size]`. Returns `None` when `len == 0` or
+/// `alloc_offset + rel_offset >= block_size`.
+pub fn aligned_non_coherent_range(
+    alloc_offset: u64,
+    block_size: u64,
+    rel_offset: u64,
+    len: u64,
+    atom: u64,
+) -> Option<(u64, u64)> {
+    if len == 0 || block_size == 0 {
+        return None;
+    }
+    let atom = atom.max(1);
+    let abs_start = alloc_offset.saturating_add(rel_offset);
+    if abs_start >= block_size {
+        return None;
+    }
+    let abs_end = abs_start.saturating_add(len).min(block_size);
+    let aligned_start = (abs_start / atom) * atom;
+    let aligned_end = abs_end.div_ceil(atom).saturating_mul(atom).min(block_size);
+    let size = aligned_end.saturating_sub(aligned_start);
+    (size > 0).then_some((aligned_start, size))
+}
+
 pub struct VkBuffer {
     pub(crate) shared: Arc<VulkanShared>,
     pub(crate) buffer: vk::Buffer,
@@ -254,6 +293,9 @@ pub struct VkBuffer {
     /// staging, readback), which the activation high-water mark deliberately does not count.
     /// Set by `make_alloc`, released by this buffer's `Drop`.
     pub(crate) act_bytes: u64,
+    /// Present only for a direct-mapped `Weights` allocation whose memory type lacks
+    /// `HOST_COHERENT`, so CPU writes flush and CPU reads invalidate atom-aligned ranges.
+    pub(crate) non_coherent: Option<NonCoherentRange>,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -290,6 +332,7 @@ impl VkBuffer {
             sub_offset: offset,
             own_addr: None,
             act_bytes: 0,
+            non_coherent: None,
         }
     }
 
@@ -344,6 +387,72 @@ impl VkBuffer {
             // copy path (device A owns the pages; device B aliases them over PCIe).
             Backing::External { .. } => None,
         }
+    }
+
+    /// Underlying non-coherent range and this buffer's byte offset within it, or `None` when
+    /// the backing memory is `HOST_COHERENT` (or unmapped).
+    fn non_coherent_range(&self) -> Option<(NonCoherentRange, u64)> {
+        if let Some(nc) = self.non_coherent {
+            return Some((nc, self.sub_offset as u64));
+        }
+        match &self.backing {
+            Backing::BdaSub(block) => block
+                .buf
+                .non_coherent
+                .map(|nc| (nc, self.sub_offset as u64)),
+            Backing::ActSub(arena) => arena.non_coherent.map(|nc| (nc, self.sub_offset as u64)),
+            _ => None,
+        }
+    }
+
+    /// Flush `[rel_offset, rel_offset + len)` to device visibility when this buffer's mapping is
+    /// non-coherent. No-op when `HOST_COHERENT` or unmapped.
+    pub(crate) fn flush_if_non_coherent(&self, rel_offset: usize, len: usize) -> Result<()> {
+        let Some((nc, base_sub)) = self.non_coherent_range() else {
+            return Ok(());
+        };
+        let Some((offset, size)) = aligned_non_coherent_range(
+            nc.alloc_offset,
+            nc.block_size,
+            base_sub.saturating_add(rel_offset as u64),
+            len as u64,
+            self.shared.non_coherent_atom_size,
+        ) else {
+            return Ok(());
+        };
+        let range = vk::MappedMemoryRange::default()
+            .memory(nc.memory)
+            .offset(offset)
+            .size(size);
+        // SAFETY: `nc.memory` is this buffer's live, persistently mapped `VkDeviceMemory` block,
+        // and `(offset, size)` is atom-aligned and clamped to `nc.block_size`.
+        unsafe { self.shared.device.flush_mapped_memory_ranges(&[range]) }
+            .map_err(|e| be(format!("flush_mapped_memory_ranges: {e}")))
+    }
+
+    /// Invalidate `[rel_offset, rel_offset + len)` before host reads when this buffer's mapping
+    /// is non-coherent. No-op when `HOST_COHERENT` or unmapped.
+    pub(crate) fn invalidate_if_non_coherent(&self, rel_offset: usize, len: usize) -> Result<()> {
+        let Some((nc, base_sub)) = self.non_coherent_range() else {
+            return Ok(());
+        };
+        let Some((offset, size)) = aligned_non_coherent_range(
+            nc.alloc_offset,
+            nc.block_size,
+            base_sub.saturating_add(rel_offset as u64),
+            len as u64,
+            self.shared.non_coherent_atom_size,
+        ) else {
+            return Ok(());
+        };
+        let range = vk::MappedMemoryRange::default()
+            .memory(nc.memory)
+            .offset(offset)
+            .size(size);
+        // SAFETY: `nc.memory` is this buffer's live, persistently mapped `VkDeviceMemory` block,
+        // and `(offset, size)` is atom-aligned and clamped to `nc.block_size`.
+        unsafe { self.shared.device.invalidate_mapped_memory_ranges(&[range]) }
+            .map_err(|e| be(format!("invalidate_mapped_memory_ranges: {e}")))
     }
 }
 

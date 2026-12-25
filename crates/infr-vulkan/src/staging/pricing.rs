@@ -237,16 +237,14 @@ impl VulkanBackend {
         if self.shared.caps.unified_memory {
             return staging_vram_cap_from(true, &[]);
         }
-        let mp = self.shared.memory_plan.props();
-        let mut types = [(vk::MemoryPropertyFlags::empty(), 0u64); vk::MAX_MEMORY_TYPES];
-        let n = reported_types(mp).len();
-        for (dst, t) in types[..n].iter_mut().zip(reported_types(mp)) {
-            *dst = (
-                t.property_flags,
-                mp.memory_heaps[t.heap_index as usize].size,
-            );
-        }
-        staging_vram_cap_from(false, &types[..n])
+        let plan = &self.shared.memory_plan;
+        let Some(heap_idx) = plan.placement(BufferClass::Staging).heap_index else {
+            return 0;
+        };
+        let Some(heap) = plan.heaps().get(heap_idx as usize) else {
+            return 0;
+        };
+        if heap.counted { heap.size } else { 0 }
     }
 
     /// Bytes of a `bytes`-sized `BufferUsage::Staging` allocation that count against
@@ -284,14 +282,25 @@ impl VulkanBackend {
     /// tensors' own bytes, as this backend can say before the load: how the resident-BDA arena
     /// places them (see [`WeightLoadCost`]) and the upload staging ring live while they are copied.
     pub fn weight_load_cost(&self) -> WeightLoadCost {
-        WeightLoadCost {
-            align: BDA_WEIGHT_ALIGN,
-            block_min: BDA_BLOCK_MIN.min(self.shared.max_mem_alloc_size),
-            staging: self.staging_ring_price(weight_ring_counted_bytes(
+        let staging = if self
+            .shared
+            .memory_plan
+            .placement(BufferClass::Weights)
+            .upload
+            == UploadMode::Direct
+        {
+            0
+        } else {
+            self.staging_ring_price(weight_ring_counted_bytes(
                 self.weight_ring_placement(),
                 self.staging_vram_cap(),
                 self.shared.caps.unified_memory,
-            )),
+            ))
+        };
+        WeightLoadCost {
+            align: self.bda_weight_align(),
+            block_min: BDA_BLOCK_MIN.min(self.shared.max_mem_alloc_size),
+            staging,
         }
     }
 
@@ -303,9 +312,16 @@ impl VulkanBackend {
         *self.shared.ring_placement.get_or_init(|| {
             let setting = self.shared.tuning.staging_ring;
             let auto = setting == tuning::StagingRing::Auto;
+            let weights_staged = self
+                .shared
+                .memory_plan
+                .placement(BufferClass::Weights)
+                .upload
+                == UploadMode::Staged;
             resolve_ring_placement(
                 setting,
-                auto && self.staging_ring_doubled() && self.staging_heap_lowers_budget(),
+                auto && (weights_staged
+                    || (self.staging_ring_doubled() && self.staging_heap_lowers_budget())),
                 auto && self.system_ring_memory_type().is_some(),
             )
         })

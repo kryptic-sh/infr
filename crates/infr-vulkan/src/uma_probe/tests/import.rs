@@ -426,6 +426,7 @@ impl<'b, H: HostBytes> Asked<'b, H> {
             sub_offset: 0,
             own_addr: Some(addr),
             act_bytes: 0,
+            non_coherent: None,
         };
         Ok(HostImport {
             be,

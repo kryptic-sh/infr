@@ -422,6 +422,45 @@ impl StagingRing {
     }
 }
 
+/// `memory.upload`: how host weight bytes reach device-local memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoryUpload {
+    /// Direct mapped writes through a full-VRAM Resizable BAR heap when available, staged
+    /// through system RAM otherwise. Never enables direct writes on a small BAR window.
+    #[default]
+    Auto,
+    /// Direct mapped writes through any device-local host-visible heap (including small BAR
+    /// windows), falling back per allocation to staged when capacity or budget runs out.
+    Direct,
+    /// Always stage weight uploads through system RAM (when available) and copy with the GPU.
+    Staged,
+}
+
+impl MemoryUpload {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub const ALL: [(&'static str, Self); 3] = [
+        ("auto", Self::Auto),
+        ("direct", Self::Direct),
+        ("staged", Self::Staged),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub const NAMES: &'static [&'static str] = &["auto", "direct", "staged"];
+
+    /// The tuning-key spelling of this value.
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    /// Parse a tuning-key spelling back into a [`MemoryUpload`].
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+}
+
 /// `attn_mrows.mode`: when static attention takes the rows-batched split-K tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AttnMrowsMode {
@@ -839,6 +878,8 @@ pub(crate) struct Tuning {
     /// `memory.staging_ring`: which memory the weight-load upload staging ring lives in
     /// (`VulkanBackend::weight_ring_placement`).
     pub staging_ring: StagingRing,
+    /// `memory.upload`: how host weight bytes reach device-local memory (`MemoryPlan`).
+    pub upload: MemoryUpload,
     /// `memory.block_min_mib`: the first shared block, in MiB, the pool opens in a memory type
     /// that is not host-visible (`pool::BlockSizing`).
     pub block_min_mib: u32,

@@ -1,30 +1,21 @@
 # Large staged uploads land wrong on one Raphael iGPU under AMD Windows
 
-2026-12-01.
+2026-12-01 (updated 2026-12-25).
 
-**Waiting on the owner** for the fix. Data corruption, cause not proven.
+**Verification owed on Windows.** Data corruption on small-BAR staging; trigger
+removed by plan 25 S3.
 
 On mxaddict-pc's Raphael iGPU under the AMD Windows driver, a 40 MiB
 `Backend::upload` came back wrong in 19 to 20 of 40 round trips: a 2 MiB block
 lands 64 KiB or 1.6 MiB further on. The stored data is wrong, not the readback.
-`attn_decode_parity` fails there when its GPU tests run in parallel. Weight
-loads use the same kind of staging; no corruption was shown there.
-
-It follows the staging memory: device-local host-visible memory from a separate
-256 MiB heap. Staging from system RAM gave 0 of 40. Not seen on the RX 7900 XTX,
-under RADV, or on the Raphael of the RX 9060 XT box, which has no such heap; and
-the placement probe did not reproduce it. All of this is in
+It followed staging placed in the separate 256 MiB device-local host-visible
+heap; staging from system RAM gave 0 of 40. All of this is in
 `docs/perf/vulkan-uma-memory.md`, "Raphael iGPU, AMD Windows driver".
 
-Options:
+Plan 25 S3 (`memory.upload = auto | direct | staged`) now pins `Staging` and
+`StagingRing` to host-visible system RAM whenever a non-device-local system
+staging type exists and never places staging in a `small_bar_window` heap.
 
-- (a) On integrated devices, stage uploads from system RAM, which is the same
-  DRAM. The 40 MiB round trip is the test, red today on that machine.
-- (b) Find the cause first, with a minimal reproduction for AMD. The placement
-  work in plan 25 may remove staging on this driver anyway.
-
-No recommendation is on record.
-
-**Owed whichever is chosen:** the same 40 iterations on that machine, before and
-after heapr (the closed plan 36 S2). heapr picks the same preferred memory type,
-so the defect is expected to remain; that is not measured.
+**Owed:** run `staged_40_mib_upload_round_trip_is_bit_identical` on
+mxaddict-pc's Raphael iGPU under the AMD Windows driver to confirm 0/40
+corruptions, then delete this item.

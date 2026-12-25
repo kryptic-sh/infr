@@ -66,6 +66,10 @@ pub struct VulkanShared {
     /// cache buffer is one, so a KV allocation that would pass it is refused by name
     /// ([`admit_memory_allocation`]) instead of failing inside the driver.
     pub(crate) max_memory_allocations: u64,
+    /// `VkPhysicalDeviceLimits::nonCoherentAtomSize` (floored at 1): alignment granularity for
+    /// `vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` on non-coherent direct
+    /// weight mappings.
+    pub(crate) non_coherent_atom_size: u64,
     /// Live `VkDeviceMemory` objects this backend allocated itself rather than through the pool:
     /// every [`Backing::External`] (a P2P export or import, `p2p.rs`, and the `uma_probe` test's
     /// host-pointer import), each counted where it is made and balanced in `VkBuffer::drop`. The

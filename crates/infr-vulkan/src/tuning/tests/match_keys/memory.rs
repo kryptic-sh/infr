@@ -122,6 +122,41 @@ fn staging_ring_takes_its_three_words_only() {
     }
 }
 
+/// `memory.upload` takes exactly `auto`, `direct` and `staged`: each parses to its value and
+/// prints back as itself, defaults to `auto` on every fixture device, and anything else is an
+/// error that names the setting and the three words.
+#[test]
+fn memory_upload_takes_its_three_words_only() {
+    use crate::tuning::MemoryUpload;
+
+    let facts = fixture("rx7900xtx-radv");
+    for (id, _) in fixtures() {
+        let r = resolve_fixture(&id, &Config::default());
+        assert_eq!(r.tuning.upload, MemoryUpload::Auto, "{id}");
+        assert_eq!(
+            value_of(&r, "memory.upload"),
+            ("auto".into(), "default".into())
+        );
+    }
+    for (word, value) in MemoryUpload::ALL {
+        let cfg = env_cfg(&[("INFR_TUNE", &format!("memory.upload={word}"))]);
+        let r = resolve_with(&facts, &cfg, &[], None).unwrap();
+        assert_eq!(r.tuning.upload, value, "{word}");
+        assert_eq!(value_of(&r, "memory.upload").0, word);
+        assert_eq!(value.name(), word);
+        assert_eq!(MemoryUpload::from_name(word), Some(value));
+    }
+    assert_eq!(MemoryUpload::from_name("rebar"), None);
+    for bad in ["true", "on", "rebar", "Auto", "DIRECT", "STAGED"] {
+        let cfg = env_cfg(&[("INFR_TUNE", &format!("memory.upload={bad}"))]);
+        let e = resolve_with(&facts, &cfg, &[], None).unwrap_err();
+        assert!(
+            e.contains("memory.upload") && e.contains("auto|direct|staged"),
+            "{bad}: {e}"
+        );
+    }
+}
+
 /// `memory.act_arena` defaults to `true` on every fixture device and honours `INFR_TUNE`
 /// overrides.
 #[test]

@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "cbbd3d8a"
+hash = "0d61d71d"
 rows = []
 
 [params]
@@ -142,6 +142,7 @@ rows = []
 "memory.post_kv_reserve_mib" = { value = "256", source = "default" }
 "memory.weight_overhead_bp" = { value = "200", source = "default" }
 "memory.staging_ring" = { value = "auto", source = "default" }
+"memory.upload" = { value = "auto", source = "default" }
 "memory.block_min_mib" = { value = "4", source = "default" }
 "memory.block_max_mib" = { value = "256", source = "default" }
 "memory.retain_mib" = { value = "0", source = "default" }

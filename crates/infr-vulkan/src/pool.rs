@@ -855,6 +855,11 @@ impl Pool {
         self.lock().heap.block(alloc).memory()
     }
 
+    /// Total byte size of the `VkDeviceMemory` block backing `alloc`.
+    pub(crate) fn block_size(&self, alloc: &Allocation) -> u64 {
+        self.lock().heap.block(alloc).size()
+    }
+
     /// Where `alloc` is in host memory, when its block is host-visible (every such block is
     /// mapped whole).
     pub(crate) fn mapped_ptr(&self, alloc: &Allocation) -> Option<*mut u8> {

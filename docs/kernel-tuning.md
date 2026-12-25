@@ -379,6 +379,19 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   resolved once per device, so the price a fit reads and the ring the load
   allocates agree. It does not move the pager's and the dense stream's rings,
   which have their own allocations.
+- `memory.upload` chooses how host weight bytes reach device-local memory:
+  `auto`, `direct`, or `staged`. `auto` (the default) uses direct mapped writes
+  through a full-VRAM Resizable BAR heap on discrete GPUs
+  (`DEVICE_LOCAL | HOST_VISIBLE` on a heap at least as large as the largest
+  device-local heap, never on a small BAR window), and staged uploads through
+  host-visible system RAM otherwise. `direct` forces direct mapped writes on any
+  device-local host-visible heap (including small BAR windows), falling back per
+  allocation to staged device-local memory when heap capacity or live budget
+  runs out, and issuing atom-aligned flushes/invalidates when the chosen type
+  lacks `HOST_COHERENT`. `staged` keeps weights in unmapped device-local memory
+  and pins staging buffers and the weight-upload ring to system RAM (when
+  available, never in a small BAR window). Pager arenas, activations, and KV
+  caches stay in unmapped device-local memory under all three modes.
 - `memory.block_min_mib` and `memory.block_max_mib` (1 to 4096 each) are the
   block schedule of the Vulkan pool (heapr) for a memory type that is not
   host-visible: a type's first shared block is the minimum, each further open

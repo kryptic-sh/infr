@@ -273,7 +273,7 @@ fn a_load_that_fails_or_panics_leaves_no_staging_ring() {
         let shared = Arc::downgrade(&be.shared);
         let load = || -> Result<()> {
             let _scope = be.weight_progress(Some(BYTES as u64));
-            let dst = be.alloc_uninit(BYTES, BufferUsage::Weights)?;
+            let dst = be.alloc_uninit(BYTES, BufferUsage::Activations)?;
             be.upload(dst.as_ref(), &vec![1u8; BYTES])?;
             assert!(crate::staging_ring_bytes(dst.as_ref()) > Some(0));
             assert!(!panics, "a load that panics");

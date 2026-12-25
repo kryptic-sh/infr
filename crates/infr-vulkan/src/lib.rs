@@ -95,7 +95,9 @@ pub use kv_spill::{
     kv_vram_bytes,
 };
 pub use llc::LlcFigure;
-pub use memory_plan::{BufferClass, ClassPlacement, HeapInfo, MemoryPlan, UploadMode};
+pub use memory_plan::{
+    BufferClass, ClassPlacement, HeapInfo, MemoryPlan, UploadMode, UploadSetting,
+};
 pub use p2p::{P2pExport, P2pHandleType};
 pub use pacing::SegmentCuts;
 pub use pipeline::{PipelineBackend, PipelineBuffer};
@@ -513,17 +515,18 @@ impl Backend for VulkanBackend {
         self.shared.precision.forget(vk_dst.precision_key());
 
         // ── Direct write: any PERSISTENTLY MAPPED destination ─────────────────────────────────
-        // Host-visible staging/readback buffers, AND a UMA overflow-spill buffer (`Backing::Vram`):
-        // the host writes straight through the mapped pointer. One pass over the bytes, no staging
-        // buffer, no `vkCmdCopyBuffer`, no queue stall. The memory is HOST_COHERENT (`mapped_ptr`
-        // hands out no other mapping) so no explicit flush is needed, and the host writes are
-        // made visible to the device by the implicit host-write domain operation that
-        // `vkQueueSubmit` performs.
+        // Host-visible staging/readback buffers, direct-mapped ReBAR weight blocks, and UMA
+        // overflow-spill buffers (`Backing::Vram`): the host writes straight through the mapped
+        // pointer. One pass over the bytes, no staging buffer, no `vkCmdCopyBuffer`, no queue
+        // stall. Coherent mappings need no explicit flush (`flush_if_non_coherent` is a no-op);
+        // non-coherent direct weight mappings flush their atom-aligned range before device use,
+        // and `vkQueueSubmit` performs the implicit host-write domain operation.
         if let Some(ptr) = vk_dst.mapped_ptr() {
             // SAFETY: `ptr` maps the `vk_dst.size` bytes of `dst`, which `src` fits (checked
             // above), for as long as `dst` lives. That no other thread and no submitted work
             // uses them meanwhile is `Backend::upload`'s caller's; nothing checks it.
             unsafe { copy_to_mapped(src, ptr, UPLOAD_PAR_MIN, UPLOAD_PAR_CHUNK) };
+            vk_dst.flush_if_non_coherent(0, src.len())?;
             return Ok(());
         }
 
@@ -609,7 +612,9 @@ impl Backend for VulkanBackend {
         }
 
         if let Some(ptr) = vk_src.mapped_ptr() {
-            // Host-visible (Readback or Staging): direct read from the persistently-mapped pointer.
+            vk_src.invalidate_if_non_coherent(0, dst.len())?;
+            // Host-visible (Readback, Staging, or direct-mapped Weights): direct read from the
+            // persistently-mapped pointer.
             // SAFETY: `ptr` maps the `vk_src.size` bytes of `src` for as long as `src` lives,
             // `dst.len()` fits them (`check_extent`), and `dst` is the caller's exclusive slice.
             unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, dst.as_mut_ptr(), dst.len()) };

@@ -36,6 +36,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Opt-in GPU-resident paged-MoE decode handoff
+  (`moe.paged_decode_handoff`, default `false`)**: a small-m paged layer
+  whose unrouted experts are not all resident records a GPU hit-check
+  (`moe_paged_hit`) over the router's routed ids against the layer's frozen
+  LUT tape window and gates its paged expert GEMVs through indirect
+  dispatch. A full hit skips the synchronous router-id readback; a miss
+  zeroes the GEMV workgroups, rolls the forward's written KV rows and
+  recurrent state back from a snapshot, and reruns the synchronous
+  `execute_static` path. Scope: dense F16/F32/BF16 `WriteKv` caches plus
+  recurrent state; a quantized KV cache declines the handoff.
 - **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
   added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
   (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply

@@ -190,6 +190,9 @@ pub struct VulkanShared {
     pub(crate) linear_tier_counts: [AtomicU64; 3],
     /// The adapter's `execute_static` calls ([`VulkanBackend::static_executes`]).
     pub(crate) static_executes: AtomicU64,
+    /// The opt-in paged-MoE decode handoff's attempts, outcomes and id-GEMV dispatch form
+    /// ([`VulkanBackend::paged_handoff_counts`]).
+    pub(crate) paged_handoff: [AtomicU64; 5],
     /// Arena barriers recorded around pager staging copies ([`VulkanBackend::arena_barriers`]).
     pub(crate) arena_barriers: AtomicU64,
     /// SUBMIT SPLITTER: the most dispatches `execute_static` will record into one command buffer

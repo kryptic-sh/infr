@@ -472,6 +472,7 @@ impl VulkanBackend {
                 i8cm_kq_counts: [const { AtomicU64::new(0) }; 3],
                 linear_tier_counts: [const { AtomicU64::new(0) }; 3],
                 static_executes: AtomicU64::new(0),
+                paged_handoff: [const { AtomicU64::new(0) }; 5],
                 arena_barriers: AtomicU64::new(0),
                 submit_dispatch_cap: AtomicUsize::new(submit_dispatch_cap),
                 split_prefill_only: AtomicBool::new(split_prefill_only),

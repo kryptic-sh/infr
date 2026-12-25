@@ -29,6 +29,8 @@ mod moe;
 mod moe_paged_ab;
 #[path = "adapter_tests/moe_paged_ep.rs"]
 mod moe_paged_ep;
+#[path = "adapter_tests/moe_paged_handoff.rs"]
+mod moe_paged_handoff;
 #[path = "adapter_tests/op_tap.rs"]
 mod op_tap;
 #[path = "adapter_tests/quant_blocks.rs"]

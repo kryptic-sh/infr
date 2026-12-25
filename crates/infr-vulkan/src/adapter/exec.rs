@@ -695,10 +695,35 @@ fn alloc_arena_scratch(
 /// could serve but is kept off (`replay = false`, a paged MoE model). The first two lower in
 /// Static mode (pos as a push constant read from `positions[0]`); the last in the replay's own
 /// Dynamic mode, its `params` written from that position.
+///
+/// With `moe.paged_decode_handoff` on and a paged MoE layer that is not wholly resident, this runs
+/// one speculative forward first ([`HandoffAttempt`]): the layer's GPU hit-check skips its router
+/// readback on a full hit, and a miss rolls the forward's persistent state back and reruns the
+/// synchronous path. Opt-in and off by default.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Result<()> {
     be_.note_static_execute();
+    let Some(mut attempt) = prepare(be_, graph, bindings)? else {
+        return execute_static_inner(be_, graph, bindings, None);
+    };
+    execute_static_inner(be_, graph, bindings, Some(&mut attempt))?;
+    if attempt.has_miss(be_)? {
+        be_.note_paged_handoff(PagedHandoffEvent::Miss);
+        attempt.restore(be_, bindings)?;
+        execute_static_inner(be_, graph, bindings, None)
+    } else {
+        be_.note_paged_handoff(PagedHandoffEvent::Hit);
+        Ok(())
+    }
+}
 
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn execute_static_inner(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    bindings: &Bindings,
+    mut handoff: Option<&mut HandoffAttempt>,
+) -> Result<()> {
     // Resident replacements for promoted paged expert banks (plan 14). The read lock is taken for
     // this whole forward, which is what keeps a promotion from landing between this snapshot and
     // the paged-or-resident decision below; with no aliases — every run that never promotes — the
@@ -801,6 +826,13 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         Some((_, params)) => RopeMode::Dynamic(params.as_ref()),
         None => RopeMode::Static(&rope_pos),
     };
+    if let Some(h) = handoff.as_deref_mut()
+        && let Err(e) =
+            h.record_snapshots(be_, graph, bindings, &first, live_pos.map(|p| p as usize))
+    {
+        return Err(abort_segment(be_, Some(first), e));
+    }
+    let handoff_ref: Option<&HandoffAttempt> = handoff.as_deref();
     let mut dyn_args: Vec<DynAttnCtx> = Vec::new();
     let mut mmv_memo: Option<MmvMemo> = None;
 
@@ -853,6 +885,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         dyn_args: &mut dyn_args,
         pool: &mut pool,
         mmv_memo: &mut mmv_memo,
+        handoff: handoff_ref,
     };
     // Graph order with the fused-away indices elided — the shared walk definition
     // (`infr_core::exec::live_ops`). Only the WALK is shared: everything between ops below (the
@@ -1156,6 +1189,7 @@ struct StaticLowering<'be, 'a> {
     dyn_args: &'a mut Vec<DynAttnCtx>,
     pool: &'a mut ScratchPool,
     mmv_memo: &'a mut Option<MmvMemo>,
+    handoff: Option<&'a HandoffAttempt>,
 }
 
 impl<'be> StaticLowering<'be, '_> {
@@ -1207,6 +1241,8 @@ impl<'be> StaticLowering<'be, '_> {
                 rec,
                 stream,
                 self.fused_moe_add.get(&op_idx).copied(),
+                self.handoff,
+                op_idx,
             )?;
             return Ok(Folded::Nothing);
         }

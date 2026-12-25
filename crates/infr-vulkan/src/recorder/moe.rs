@@ -103,6 +103,111 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
+    /// Paged-MoE decode handoff hit-check (`shaders/moe_paged_hit.comp`): check the `n_slots`
+    /// routed expert ids in `ids` against the layer's frozen LUT windows at `gate_w` / `up_w` /
+    /// `down_w` (word offsets into `tape`), write the expert id-GEMVs' 12-word indirect
+    /// dispatch arg block at `args[args_base..]` (zeroed on a miss) and the layer's miss flag at
+    /// `miss[miss_slot]`. Bound order is inputs first and the two writes trailing, matching the
+    /// shader's bindings and the registry's hazard tracking.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding, push constant and dispatch-grid pair"
+    )]
+    pub fn moe_paged_hit(
+        &self,
+        ids: &dyn Buffer,
+        tape: &dyn Buffer,
+        args: &dyn Buffer,
+        miss: &dyn Buffer,
+        n_slots: usize,
+        n_expert: usize,
+        gate_w: u32,
+        up_w: u32,
+        down_w: u32,
+        roles: u32,
+        args_base: u32,
+        miss_slot: u32,
+        gate_grid: [u32; 2],
+        up_grid: [u32; 2],
+        down_grid: [u32; 2],
+    ) {
+        // Validate every binding extent before recording anything: the shader indexes
+        // `ids[0..n_slots]`, `tape[w..w+n_expert]` for each active role window, the 12-word
+        // `args` block at `args_base`, and `miss[miss_slot]`.
+        let tape_end = |w: u32| {
+            u64::from(w)
+                .checked_add(n_expert as u64)
+                .and_then(|words| words.checked_mul(4))
+        };
+        let mut tape_need = tape_end(gate_w)
+            .zip(tape_end(down_w))
+            .map(|(g, d)| g.max(d));
+        if roles >= 3 {
+            tape_need = tape_need.zip(tape_end(up_w)).map(|(cur, u)| cur.max(u));
+        }
+        let ids_need = (n_slots as u64).checked_mul(4);
+        let args_need = u64::from(args_base)
+            .checked_add(12)
+            .and_then(|words| words.checked_mul(4));
+        let miss_need = u64::from(miss_slot)
+            .checked_add(1)
+            .and_then(|words| words.checked_mul(4));
+        let (Some(ids_need), Some(tape_need), Some(args_need), Some(miss_need)) =
+            (ids_need, tape_need, args_need, miss_need)
+        else {
+            self.fail(be(format!(
+                "moe_paged_hit: n_slots={n_slots}, n_expert={n_expert}, args_base={args_base}, \
+                 miss_slot={miss_slot} overflow the bindings' 64-bit byte extents"
+            )));
+            return;
+        };
+        for (what, have, need) in [
+            ("ids", ids.len_bytes(), ids_need),
+            ("tape", tape.len_bytes(), tape_need),
+            ("args", args.len_bytes(), args_need),
+            ("miss", miss.len_bytes(), miss_need),
+        ] {
+            if (have as u64) < need {
+                self.fail(be(format!(
+                    "moe_paged_hit: {what} holds {have} bytes, short of the {need} bytes its \
+                     windows reach"
+                )));
+                return;
+            }
+        }
+        let k = self
+            .be
+            .kernel("moe_paged_hit", crate::kernels::moe_paged_hit_spv(), 4, 56);
+        let mut push = [0u8; 56];
+        push[0..4].copy_from_slice(&(n_slots as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_expert as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&gate_w.to_ne_bytes());
+        push[12..16].copy_from_slice(&up_w.to_ne_bytes());
+        push[16..20].copy_from_slice(&down_w.to_ne_bytes());
+        push[20..24].copy_from_slice(&roles.to_ne_bytes());
+        push[24..28].copy_from_slice(&args_base.to_ne_bytes());
+        push[28..32].copy_from_slice(&miss_slot.to_ne_bytes());
+        push[32..36].copy_from_slice(&gate_grid[0].to_ne_bytes());
+        push[36..40].copy_from_slice(&gate_grid[1].to_ne_bytes());
+        push[40..44].copy_from_slice(&up_grid[0].to_ne_bytes());
+        push[44..48].copy_from_slice(&up_grid[1].to_ne_bytes());
+        push[48..52].copy_from_slice(&down_grid[0].to_ne_bytes());
+        push[52..56].copy_from_slice(&down_grid[1].to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            k,
+            &[
+                Self::vkb(ids),
+                Self::vkb(tape),
+                Self::vkb(args),
+                Self::vkb(miss),
+            ],
+            2,
+            &push,
+            1,
+        );
+    }
+
     /// Expert-parallel (multi-GPU EP) band remap: after the replicated router `moe_topk`, rewrite
     /// this rank's copy of the GLOBAL top-k `ids` into LOCAL expert-shard indices for the band
     /// `[lo, hi)` (`id-lo` in-band; `0` out-of-band) and zero the out-of-band `wts`, so THIS rank's

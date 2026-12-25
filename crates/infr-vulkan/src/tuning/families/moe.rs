@@ -52,6 +52,22 @@ pub(super) const PARAMS: &[Param] = &[
         set: |t, _, v| t.moe_coopvec = v.flag(),
     },
     Param {
+        family: "moe",
+        name: "paged_decode_handoff",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in GPU-resident paged-MoE decode handoff: a small-m paged layer whose unrouted \
+              experts are not all resident records a GPU hit-check over the routed ids against \
+              the frozen LUT tape window and gates its id-GEMVs through indirect dispatch, \
+              skipping the synchronous router-id readback when every routed expert hits; any \
+              miss rolls the forward's state back and reruns the synchronous path",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.moe_paged_decode_handoff),
+        set: |t, _, v| t.moe_paged_decode_handoff = v.flag(),
+    },
+    Param {
         family: "moe_mmq",
         name: "bm32_max_avg_rows",
         kind: Kind::Host,

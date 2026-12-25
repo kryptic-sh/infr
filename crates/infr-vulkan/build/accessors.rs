@@ -196,6 +196,9 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_accumulate_scaled_res"),
     // SPIR-V for the GPU MoE router top-k.
     profiled("moe_topk"),
+    // SPIR-V for the paged-MoE decode hit-check (routed-id LUT residency check + indirect GEMV
+    // dispatch args + per-layer miss flag).
+    profiled("moe_paged_hit"),
     // SPIR-V for the expert-parallel (multi-GPU EP) band remap — rewrite router-selected GLOBAL expert
     // ids into this rank's LOCAL expert-shard indices (out-of-band → id 0, weight 0). See
     // `Op::MoeFfn`'s `ep_band` and `moe_ep_band_remap.comp`.

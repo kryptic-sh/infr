@@ -155,6 +155,7 @@ fn defaults_are_the_pre_table_rules() {
         assert!(t.gemm_mmq, "{id}");
         assert!(t.mmv_mrow_enabled, "{id}");
         assert!(t.moe_int8_experts, "{id}");
+        assert!(!t.moe_paged_decode_handoff, "{id}");
         assert!(t.mmv_decode_enabled, "{id}");
         assert_eq!(t.canvas_chunks, 3, "{id}");
         assert_eq!((t.flash.splits, t.pv.splits), (0, 0));

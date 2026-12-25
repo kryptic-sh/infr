@@ -991,6 +991,10 @@ pub(super) const ROUTER: &[Entry] = &[
         &["-DUSE_RES"],
     ),
     ("moe_topk", "moe_topk", &[]),
+    // GPU-side residency hit-check for the opt-in paged-MoE decode handoff: reads the router's
+    // routed ids and the layer's frozen LUT tape windows, writes the role GEMVs' indirect
+    // dispatch args and the layer's miss flag.
+    ("moe_paged_hit", "moe_paged_hit", &[]),
 ];
 
 pub(super) const BUCKET: &[Entry] = &[

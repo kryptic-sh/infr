@@ -13,6 +13,9 @@ moe_scatter_reduce_res
 moe_topk
 moe_weight_scale
 
+moe_paged_hit
+  1 const NOT_RESIDENT=0xFFFFFFFFu
+
 native_gemm_mmq_iq2_s_xp
 native_gemm_mmq_iq2_s_xpg
 native_gemm_mmq_iq3_s_xp

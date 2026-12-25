@@ -203,6 +203,11 @@ pub const SPLITK_REDUCE_WG: usize = 64;
 /// MIRRORS the shader's `local_size_x`; `moe_ep_band_remap_wg_matches_shader` fails on a drift.
 pub const MOE_EP_BAND_REMAP_WG: usize = 64;
 
+/// Threads per `moe_paged_hit.comp` workgroup, the lanes that check the routed expert ids.
+/// MIRRORS the shader's `local_size_x`; `moe_paged_hit_consts_match_host` fails on a drift.
+#[cfg(test)]
+pub const MOE_PAGED_HIT_WG: usize = 64;
+
 /// 32-element blocks `quant_q8.comp` quantizes per workgroup, one subgroup each. MIRRORS the
 /// shader's `QUANT_Q8_BLOCKS_PER_WG`; `quant_q8_blocks_per_wg_matches_shader` fails on a drift.
 pub const QUANT_Q8_BLOCKS_PER_WG: usize = 8;

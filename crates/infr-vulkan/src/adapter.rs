@@ -26,6 +26,7 @@ mod exec;
 mod exl3_linear;
 mod linear_route;
 mod lower;
+mod paged_handoff;
 mod paged_moe;
 mod paged_stream;
 mod replay;
@@ -33,6 +34,7 @@ mod replay;
 #[path = "adapter/adapter_tests.rs"]
 mod tests;
 
+use crate::telemetry::PagedHandoffEvent;
 use choose::*;
 pub use choose::{
     ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK, ATTN_PARTIAL_MAX_CHUNK, ATTN_SPLIT, mrow_int8_prefill_dtypes,
@@ -50,6 +52,7 @@ use lower::attention_mla::{MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
 use lower::norm_rope::QK_NORM_ROPE_MAX_HD;
 #[cfg(test)]
 use lower::recurrent::{DN_MAX_KD, DN_PREP_KSTEP};
+use paged_handoff::*;
 use paged_moe::*;
 use paged_stream::*;
 use replay::*;

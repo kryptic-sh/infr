@@ -739,3 +739,186 @@ fn moe_mmq_tile_choice_respects_tuning_overrides() {
         (false, false)
     );
 }
+
+/// `moe_paged_hit` gates the layer's id-GEMV indirect args on every routed expert being resident
+/// in every role's frozen LUT window, and records the miss flag the host reads to decide a
+/// rollback. A full hit writes the exact grids the direct path would dispatch; one NOT_RESIDENT
+/// entry in either role zeroes every role's x group count and sets the layer's miss slot (leaving
+/// other layers' slots untouched).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn moe_paged_hit_gates_indirect_args_and_reports_misses() {
+    let be = be_with(|_| {});
+    let (n_slots, n_expert) = (2usize, 4usize);
+    let (gate_w, up_w, down_w) = (0u32, 4u32, 8u32);
+    let grid = |x: u32| -> [u32; 2] { [x, 2] };
+    let run = |roles: u32, tape_vals: &[u32], ids: &[u32]| -> (Vec<u32>, Vec<u32>) {
+        let ids_b = be.alloc(ids.len() * 4, BufferUsage::Staging).unwrap();
+        be.upload(ids_b.as_ref(), bytemuck::cast_slice(ids))
+            .unwrap();
+        let tape_b = be.alloc(tape_vals.len() * 4, BufferUsage::Staging).unwrap();
+        be.upload(tape_b.as_ref(), bytemuck::cast_slice(tape_vals))
+            .unwrap();
+        let args = be.alloc(2 * 12 * 4, BufferUsage::Activations).unwrap();
+        let miss = be.alloc(8, BufferUsage::Readback).unwrap();
+        be.upload(miss.as_ref(), &[0u8; 8]).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.moe_paged_hit(
+            ids_b.as_ref(),
+            tape_b.as_ref(),
+            args.as_ref(),
+            miss.as_ref(),
+            n_slots,
+            n_expert,
+            gate_w,
+            up_w,
+            down_w,
+            roles,
+            0,
+            0,
+            grid(4),
+            grid(5),
+            grid(6),
+        );
+        rec.finish().unwrap();
+        let mut ab = vec![0u32; 12];
+        be.download(args.as_ref(), bytemuck::cast_slice_mut(&mut ab))
+            .unwrap();
+        let mut mb = vec![0u32; 2];
+        be.download(miss.as_ref(), bytemuck::cast_slice_mut(&mut mb))
+            .unwrap();
+        (ab, mb)
+    };
+    let residents = {
+        let mut t = vec![0u32; 12];
+        for (i, v) in t.iter_mut().enumerate() {
+            *v = (i % n_expert) as u32;
+        }
+        t
+    };
+    let gz_pad = |args: &[u32]| {
+        for d in 0..3 {
+            assert_eq!(args[d * 4 + 2], 1, "role {d}'s gz word");
+            assert_eq!(args[d * 4 + 3], 0, "role {d}'s pad word");
+        }
+    };
+    let (args, miss) = run(3, &residents, &[1, 3]);
+    assert_eq!(miss, [0, 0], "a full hit must clear the miss flag");
+    assert_eq!(
+        &args[0..12],
+        &[4, 2, 1, 0, 5, 2, 1, 0, 6, 2, 1, 0],
+        "a full hit must publish each role's grid"
+    );
+    gz_pad(&args);
+
+    // Fused gate_up (roles = 2): the up args slot stays the unused [0, 1, 1, 0] grid even when
+    // its own grid was supplied.
+    let (args, miss) = run(2, &residents, &[1, 3]);
+    assert_eq!(miss, [0, 0], "a full hit must clear the miss flag");
+    assert_eq!(
+        &args[0..12],
+        &[4, 2, 1, 0, 0, 1, 1, 0, 6, 2, 1, 0],
+        "roles = 2 must leave the up args slot at its unused grid"
+    );
+    gz_pad(&args);
+
+    let mut missing = residents.clone();
+    missing[down_w as usize + 3] = infr_core::pager::NOT_RESIDENT;
+    let (args, miss) = run(3, &missing, &[1, 3]);
+    assert_eq!(miss, [1, 0], "a miss must set only its layer's slot");
+    for d in 0..3 {
+        assert_eq!(
+            args[d * 4],
+            0,
+            "role {d}'s x group count must be zeroed on a miss"
+        );
+    }
+    gz_pad(&args);
+
+    // An expert id past n_expert is a miss without reading past any tape window.
+    let (args, miss) = run(3, &residents, &[1, n_expert as u32]);
+    assert_eq!(
+        miss,
+        [1, 0],
+        "an out-of-range expert id must set only its layer's slot"
+    );
+    assert_eq!(
+        &args[0..12],
+        &[0, 2, 1, 0, 0, 1, 1, 0, 0, 2, 1, 0],
+        "an out-of-range expert id must zero every role's x grid"
+    );
+    gz_pad(&args);
+
+    let (args, miss) = run(2, &residents, &[n_expert as u32, 1]);
+    assert_eq!(miss, [1, 0], "a roles = 2 miss must set its layer's slot");
+    assert_eq!(
+        &args[0..12],
+        &[0, 2, 1, 0, 0, 1, 1, 0, 0, 2, 1, 0],
+        "a roles = 2 miss must zero the role grids it uses and keep up unused"
+    );
+    gz_pad(&args);
+}
+
+/// `moe_paged_hit` refuses any binding short of the window it indexes, before recording any
+/// dispatch, and only requires the up window when `roles >= 3`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn moe_paged_hit_refuses_bindings_short_of_their_windows() {
+    let be = be_with(|_| {});
+    let buf = |bytes: usize| be.alloc(bytes.max(4), BufferUsage::Activations).unwrap();
+    let call = |roles: u32,
+                gate_w: u32,
+                up_w: u32,
+                down_w: u32,
+                sizes: [usize; 4]|
+     -> std::result::Result<(), String> {
+        let ids_b = buf(sizes[0]);
+        let tape_b = buf(sizes[1]);
+        let args_b = buf(sizes[2]);
+        let miss_b = buf(sizes[3]);
+        let rec = be.recorder().unwrap();
+        rec.moe_paged_hit(
+            ids_b.as_ref(),
+            tape_b.as_ref(),
+            args_b.as_ref(),
+            miss_b.as_ref(),
+            2,
+            4,
+            gate_w,
+            up_w,
+            down_w,
+            roles,
+            0,
+            1,
+            [4, 2],
+            [5, 2],
+            [6, 2],
+        );
+        let result = rec.take_failure().map_err(|e| e.to_string());
+        rec.discard().unwrap();
+        result
+    };
+    // Extents: ids 8, tape covers gate 16 / up 32 / down 48 bytes, args 48, miss at slot 1 is 8.
+    assert!(
+        call(3, 0, 4, 8, [8, 48, 48, 8]).is_ok(),
+        "a call whose bindings cover every window must record cleanly"
+    );
+    assert!(
+        call(2, 0, 12, 4, [8, 48, 48, 8]).is_ok(),
+        "roles = 2 does not read the up window"
+    );
+    for (what, result) in [
+        ("ids", call(3, 0, 4, 8, [4, 48, 48, 8])),
+        ("tape", call(3, 12, 4, 0, [8, 48, 48, 8])),
+        ("tape", call(3, 0, 12, 4, [8, 48, 48, 8])),
+        ("tape", call(3, 0, 4, 12, [8, 48, 48, 8])),
+        ("args", call(3, 0, 4, 8, [8, 48, 44, 8])),
+        ("miss", call(3, 0, 4, 8, [8, 48, 48, 4])),
+    ] {
+        let why = result.expect_err("the short binding must fail the recording");
+        assert!(
+            why.contains(&format!("moe_paged_hit: {what} holds")),
+            "{what}: unexpected error {why}"
+        );
+    }
+}

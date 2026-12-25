@@ -105,7 +105,7 @@ pub use recorder::{FlashStage, RecordedCmd, Recorder, check_bda_chunk_cap};
 pub use staging::{
     WeightLoadCost, staging_ring_bytes, staging_ring_charge_from, staging_ring_price_from,
 };
-pub use telemetry::{I8cmKqCounts, LinearTierCounts, WeightProgress};
+pub use telemetry::{I8cmKqCounts, LinearTierCounts, PagedHandoffCounts, WeightProgress};
 pub use tp::{TensorParallelBackend, TpBuffer, TpRole};
 pub use tp_allreduce::{AllReduce, AllReduceMode};
 pub use tp_sem::{TpExportSemaphore, TpImportSemaphore};

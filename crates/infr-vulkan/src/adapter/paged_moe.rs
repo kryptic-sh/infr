@@ -90,6 +90,8 @@ pub(super) fn execute_paged_moe<'a>(
     rec: &mut Option<Recorder<'a>>,
     ps: &mut PagedStream,
     moe_add: Option<FusedMoeAdd>,
+    handoff: Option<&HandoffAttempt>,
+    op_idx: usize,
 ) -> Result<()> {
     let Op::MoeFfn {
         x,
@@ -220,6 +222,19 @@ pub(super) fn execute_paged_moe<'a>(
         )?;
     }
 
+    let batched_arm =
+        paged_batched_arm_ok(be_, gdt, udt, ddt, *act, *fused_gate_up, gu_width, ne, rows);
+    let spec_target = if batched_arm {
+        None
+    } else {
+        handoff.and_then(|h| {
+            h.slot(op_idx).map(|slot| SpecTarget {
+                slot,
+                args: h.args.as_ref(),
+                miss: h.miss.as_ref(),
+            })
+        })
+    };
     let cx = PagedFfn {
         be_,
         scratch,
@@ -248,7 +263,7 @@ pub(super) fn execute_paged_moe<'a>(
         ids_key,
         wts,
     };
-    let placement = stage_paged_experts(&cx, pool, rec, ps)?;
+    let (placement, spec_hit) = stage_paged_experts(&cx, pool, rec, ps, spec_target)?;
     let rc = rec.as_ref().expect("segment always Some between ops");
     // ── BATCHED arm (rows > threshold, Scout's chunked prefill): the same GPU-resident
     // bucket count/scan/scatter → dp4a mmq expert-GEMM pipeline as the resident batched arm
@@ -264,26 +279,40 @@ pub(super) fn execute_paged_moe<'a>(
     // (`infr_core::tensor::moe_expert_gemm_widths_ok`); anything else stays on the id-GEMV arm
     // (`paged_small_m_ffn`), which is shape-general (the seam caps such a model's prefill chunk,
     // as for the resident arm).
-    {
-        let paged_mmq_ok = infr_core::tensor::moe_paged_mmq_ok;
-        let act_ok = if *fused_gate_up {
-            // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma) or SwiGLU — same set the
-            // resident fused arm accepts.
-            matches!(act, Activation::Silu | Activation::Gelu)
-        } else {
-            matches!(act, Activation::Silu)
+    if batched_arm {
+        return paged_batched_ffn(&cx, &placement, pool, rc);
+    }
+
+    if let Some(hit) = spec_hit {
+        let target = spec_target.expect("a hit-check hit needs its speculative target");
+        let grid = |out_f: usize| {
+            let (gx, gy) =
+                Recorder::wide_grid((rows * n_used * out_f) as u32, Recorder::split_point_x());
+            [gx, gy]
         };
-        if rows > moe_small_m_threshold(be_)
-            && be_.caps().i8_dot
-            && be_.tuning().moe_int8_experts
-            && act_ok
-            && paged_mmq_ok(gdt)
-            && paged_mmq_ok(udt)
-            && paged_mmq_ok(ddt)
-            && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
-        {
-            return paged_batched_ffn(&cx, &placement, pool, rc);
-        }
+        let gate_grid = grid(gu_width);
+        let up_grid = if *fused_gate_up { [0, 1] } else { grid(nff) };
+        let down_grid = grid(ne);
+        let roles = if *fused_gate_up { 2u32 } else { 3u32 };
+        let guard = be_.moe_pager().lock().expect("moe pager poisoned");
+        let sess = guard.as_ref().expect("paged execution requires a session");
+        rc.moe_paged_hit(
+            pool[&ids_key].as_ref(),
+            sess.tape(),
+            target.args,
+            target.miss,
+            n_slots,
+            n_expert,
+            hit.gate_w,
+            hit.up_w,
+            hit.down_w,
+            roles,
+            spec_args_base(hit.slot),
+            hit.slot as u32,
+            gate_grid,
+            up_grid,
+            down_grid,
+        );
     }
 
     // ── Small-m id-GEMV arm: the paged expert GEMVs (arena + frozen tape window, LOCAL ids)
@@ -291,7 +320,43 @@ pub(super) fn execute_paged_moe<'a>(
     // exactly mirroring the non-paged small-m arm (including its fused-gate_up shape: one
     // double-width GEMV into a gate|up buffer, split by the fused activation kernel). Recorded
     // inline into the ambient segment like `paged_batched_ffn`.
-    paged_small_m_ffn(&cx, &placement, pool, rc)
+    paged_small_m_ffn(&cx, &placement, pool, rc, spec_target.zip(spec_hit))
+}
+
+/// Whether the batched paged expert GEMM arm serves this layer: the dtype/activation/shape gate
+/// in [`execute_paged_moe`]. Factored so the handoff's speculative path can omit its hit-check for
+/// layers that never take the small-m id-GEMV arm.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the layer's dtype, activation and shape facts the arm gate reads"
+)]
+fn paged_batched_arm_ok(
+    be_: &VulkanBackend,
+    gdt: infr_core::DType,
+    udt: infr_core::DType,
+    ddt: infr_core::DType,
+    act: Activation,
+    fused_gate_up: bool,
+    gu_width: usize,
+    ne: usize,
+    rows: usize,
+) -> bool {
+    let paged_mmq_ok = infr_core::tensor::moe_paged_mmq_ok;
+    let act_ok = if fused_gate_up {
+        // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma) or SwiGLU — same set the
+        // resident fused arm accepts.
+        matches!(act, Activation::Silu | Activation::Gelu)
+    } else {
+        matches!(act, Activation::Silu)
+    };
+    rows > moe_small_m_threshold(be_)
+        && be_.caps().i8_dot
+        && be_.tuning().moe_int8_experts
+        && act_ok
+        && paged_mmq_ok(gdt)
+        && paged_mmq_ok(udt)
+        && paged_mmq_ok(ddt)
+        && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
 }
 
 /// What the phases of one paged MoE FFN share: the op's operands and shape, and the pooled router
@@ -356,7 +421,8 @@ fn stage_paged_experts<'a>(
     pool: &ScratchPool,
     rec: &mut Option<Recorder<'a>>,
     ps: &mut PagedStream,
-) -> Result<ExpertPlacement> {
+    spec: Option<SpecTarget<'_>>,
+) -> Result<(ExpertPlacement, Option<SpecHit>)> {
     use crate::pager::buffer_identity;
     let &PagedFfn {
         be_,
@@ -391,6 +457,7 @@ fn stage_paged_experts<'a>(
     // Whether this layer fills its experts no token has routed to (see below), and its roles'
     // tensors (a fused gate_up bank has no Up source).
     let mut fill = false;
+    let mut spec_used = false;
     let roles: &[usize] = if fused_gate_up {
         &[gate_id, down_id]
     } else {
@@ -408,7 +475,7 @@ fn stage_paged_experts<'a>(
             down: down_id,
         };
         if let Some(bank) = stage_whole_layer(be_, rec, ps, layer_roles, n_expert)? {
-            return Ok(ExpertPlacement::WholeLayer(bank));
+            return Ok((ExpertPlacement::WholeLayer(bank), None));
         }
         stage_ids = (0..n_expert as u32).collect();
     } else {
@@ -432,6 +499,20 @@ fn stage_paged_experts<'a>(
                 sess.touch_all_hits(up_id, n_expert)?;
             }
             sess.touch_all_hits(down_id, n_expert)?;
+        } else if spec.is_some() {
+            // Opt-in GPU-resident decode handoff: leave the router's routed ids on the GPU. The
+            // caller's hit-check tests them against this layer's frozen LUT window below; no
+            // host readback and no routed-expert staging happen here. Fills still request and
+            // admit what the background reader has ready (arena state stays valid on a miss).
+            spec_used = true;
+            {
+                let mut guard = be_.moe_pager().lock().expect("moe pager poisoned");
+                let sess = guard.as_mut().expect("checked above");
+                fill = sess.fills_layer(roles);
+                if fill {
+                    sess.stage_ready_fills(rec.as_ref().expect("segment always Some between ops"))?;
+                }
+            }
         } else {
             // Fill the layer's other absent experts so that it becomes wholly resident and takes
             // the inline arm above — but only where every role's pool has a slot for every expert
@@ -490,14 +571,24 @@ fn stage_paged_experts<'a>(
     rec.as_ref()
         .expect("segment always Some between ops")
         .arena_stream_barrier();
-    Ok(ExpertPlacement::Luts(ExpertWindows {
+    let windows = ExpertWindows {
         gate_id,
         up_id,
         down_id,
         gate_w,
         up_w,
         down_w,
-    }))
+    };
+    let hit = spec_used.then(|| {
+        let target = spec.expect("speculative staging needs its target");
+        SpecHit {
+            slot: target.slot,
+            gate_w,
+            up_w,
+            down_w,
+        }
+    });
+    Ok((ExpertPlacement::Luts(windows), hit))
 }
 
 /// The batched arm of [`execute_paged_moe`]: the expert ids bucketed on the GPU, then the int8
@@ -879,6 +970,7 @@ fn paged_small_m_ffn(
     placement: &ExpertPlacement,
     pool: &mut ScratchPool,
     rec: &Recorder<'_>,
+    spec: Option<(SpecTarget<'_>, SpecHit)>,
 ) -> Result<()> {
     let &PagedFfn {
         be_,
@@ -916,6 +1008,7 @@ fn paged_small_m_ffn(
     let ybuf = pooled(pool, be_, "moe_paged_y", n_slots * ne * 4)?;
     let n_act = n_slots * nff;
     let xb = r(x)?;
+    let indirect = |dispatch: u32| spec.map(|(t, _)| (t.args, spec_args_off(t.slot, dispatch)));
     match placement {
         ExpertPlacement::WholeLayer(bank) => {
             rec.linear_native_id_multi_at(
@@ -953,7 +1046,8 @@ fn paged_small_m_ffn(
         ExpertPlacement::Luts(at) => {
             let guard = be_.moe_pager().lock().expect("moe pager poisoned");
             let sess = guard.as_ref().expect("paged execution requires a session");
-            rec.linear_native_id_multi_paged(
+            idm_multi_paged(
+                rec,
                 gdt,
                 sess.arena_addr(at.gate_id)?,
                 sess.slot_bytes(at.gate_id)? as u32,
@@ -967,9 +1061,11 @@ fn paged_small_m_ffn(
                 ne,
                 gu_width,
                 rows,
+                indirect(0),
             );
             if let Some(ubuf) = &ubuf {
-                rec.linear_native_id_multi_paged(
+                idm_multi_paged(
+                    rec,
                     udt,
                     sess.arena_addr(at.up_id)?,
                     sess.slot_bytes(at.up_id)? as u32,
@@ -983,6 +1079,7 @@ fn paged_small_m_ffn(
                     ne,
                     nff,
                     rows,
+                    indirect(1),
                 );
             }
         }
@@ -1071,7 +1168,8 @@ fn paged_small_m_ffn(
         ExpertPlacement::Luts(at) => {
             let guard = be_.moe_pager().lock().expect("moe pager poisoned");
             let sess = guard.as_ref().expect("paged execution requires a session");
-            rec.linear_native_id_multi_paged(
+            idm_multi_paged(
+                rec,
                 ddt,
                 sess.arena_addr(at.down_id)?,
                 sess.slot_bytes(at.down_id)? as u32,
@@ -1085,6 +1183,7 @@ fn paged_small_m_ffn(
                 nff,
                 ne,
                 rows,
+                indirect(2),
             );
         }
     }
@@ -1138,4 +1237,48 @@ fn paged_small_m_ffn(
         ),
     }
     Ok(()) // recorded inline — the ambient segment stays open
+}
+
+/// Record one paged id-GEMV through the direct recorder method or, for a speculative handoff
+/// layer, through the indirect twin reading the hit-check's args window (`indirect` is the args
+/// buffer and byte offset when the layer's ids are hit-check gated; `None` on the ordinary path).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards the paged id-GEMV operands unchanged to one of its two recorder forms"
+)]
+fn idm_multi_paged(
+    rec: &Recorder<'_>,
+    dtype: infr_core::DType,
+    arena_addr: u64,
+    slot_bytes: u32,
+    lut: &dyn Buffer,
+    ids: &dyn Buffer,
+    n_used: usize,
+    lut_base: usize,
+    x: &dyn Buffer,
+    x_per_slot: bool,
+    y: &dyn Buffer,
+    in_f: usize,
+    out_f: usize,
+    rows: usize,
+    indirect: Option<(&dyn Buffer, u64)>,
+) {
+    match indirect {
+        Some((args, args_off)) => {
+            // SAFETY: the layer's `moe_paged_hit` was recorded earlier in this same recording and
+            // wrote this layer slot's args triple (at the offset `spec_args_off` produced from
+            // the same slot/dispatch indices) with grid dimensions derived from this call's shape;
+            // the args buffer lives through the attempt's submissions.
+            unsafe {
+                rec.linear_native_id_multi_paged_indirect(
+                    dtype, arena_addr, slot_bytes, lut, ids, n_used, lut_base, x, x_per_slot, y,
+                    in_f, out_f, rows, args, args_off,
+                )
+            }
+        }
+        None => rec.linear_native_id_multi_paged(
+            dtype, arena_addr, slot_bytes, lut, ids, n_used, lut_base, x, x_per_slot, y, in_f,
+            out_f, rows,
+        ),
+    }
 }

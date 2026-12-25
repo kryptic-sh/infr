@@ -200,6 +200,19 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   65504 (an unnormalised down-projection input can get there) becomes inf.
   Unvalidated on hardware (compile-checked and `spirv-val`-validated;
   `moe_f16_coopvec_gemv_matches_host` is the parity test). Default: `false`.
+- `moe.paged_decode_handoff` turns on the opt-in GPU-resident paged-MoE decode
+  handoff. A small-m paged layer whose unrouted experts are not all resident
+  records `moe_paged_hit` over the router's routed ids and the layer's frozen
+  LUT tape window, then gates its paged id-GEMVs through
+  `linear_native_id_multi_paged_indirect`: a full hit skips the synchronous
+  router-id readback (`sync_stream` and the download), while any miss zeroes the
+  GEMV workgroups, rolls the forward's written KV rows and recurrent state back
+  from a snapshot, and reruns the synchronous `execute_static` path. Only graphs
+  whose persistent state is dense F16/F32/BF16 `WriteKv` rows plus whole-buffer
+  recurrent state are eligible; a quantized KV cache or another writer declines
+  the handoff. Unvalidated on hardware; parity test
+  `paged_moe_decode_handoff_full_hit_and_forced_miss_match_execute_static`.
+  Default: `false`.
 - `gemm_bf16cm.enabled` turns on the opt-in native bfloat16 cooperative-matrix
   prefill GEMM (`native_gemm_warp -DBF16CM`), gated on `caps.bf16_coopmat`.
   Default: `false`.

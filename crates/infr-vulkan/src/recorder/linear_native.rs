@@ -1071,6 +1071,102 @@ impl<'a> Recorder<'a> {
             );
         }
         self.math(om::F32_LINEAR);
+        self.be
+            .note_paged_handoff(crate::telemetry::PagedHandoffEvent::IdmDirect);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * n_used * out_f) as u32);
+    }
+
+    /// [`Self::linear_native_id_multi_paged`]'s indirect twin for the opt-in paged-MoE decode
+    /// handoff: identical kernel, bindings and push constants, but the workgroup count comes from
+    /// a GPU-written `[gx, gy, gz]` triple at `args[args_off..]` (the layer's hit-check writes
+    /// the real grid on a full hit and `[0, gy, 1]` on a miss, so a missed layer records no
+    /// paged-kernel work and never dereferences a `NOT_RESIDENT` slot). No work-model tag is
+    /// attached: an indirect grid is unknown on the host, and [`Self::dispatch_indirect`] refuses
+    /// one.
+    ///
+    /// # Safety
+    /// `args` must be a buffer of this backend holding at `args_off` a 4-byte-aligned
+    /// `[gx, gy, gz]` triple written by a dispatch recorded in the same recording ahead of this
+    /// one (a [`Self::moe_paged_hit`]), whose `gz`/grid dimensions are within the device's
+    /// `maxComputeWorkGroupCount`, and the buffer must live until the recording's submissions
+    /// complete.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, plus what picks the kernel and the indirect args"
+    )]
+    pub(crate) unsafe fn linear_native_id_multi_paged_indirect(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        slot_bytes: u32,
+        lut: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_used: usize,
+        lut_base: usize,
+        x: &dyn Buffer,
+        x_per_slot: bool,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        rows: usize,
+        args: &dyn Buffer,
+        args_off: u64,
+    ) {
+        if !self.native_k_fits("linear_native_id_multi_paged", in_f) {
+            return;
+        }
+        let [ids_need, x_need, y_need] =
+            expert_gemv_needs(rows, in_f, out_f, ExpertSlots::All { n_used, x_per_slot });
+        if !self.bindings_fit(
+            "linear_native_id_multi_paged",
+            [ids_need, x_need, y_need, expert_lut_need(lut_base)],
+            [ids, x, y, lut],
+        ) {
+            return;
+        }
+        let vk_args = Self::vk_of(args);
+        // The indirect command reads three u32 starting at `args_off`: require a 4-byte aligned
+        // window inside the buffer's logical extent (the GPU writes it as a `uint[]`).
+        if !args_off.is_multiple_of(4)
+            || args_off
+                .checked_add(12)
+                .is_none_or(|end| end > args.len_bytes() as u64)
+        {
+            self.fail(be(format!(
+                "linear_native_id_multi_paged_indirect: indirect args window at {args_off} does \
+                 not hold a 12-byte triple inside the {}-byte buffer",
+                args.len_bytes()
+            )));
+            return;
+        }
+        let mut push = [0u8; 36];
+        push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(lut_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(x_per_slot as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        push[32..36].copy_from_slice(&slot_bytes.to_ne_bytes());
+        let bufs = [
+            Self::vkb(lut),
+            Self::vkb(x),
+            Self::vkb(ids),
+            Self::vkb(lut),
+            Self::vkb(y),
+        ];
+        let name =
+            crate::linear::native_idm_paged_kernel_name(dtype).expect("native idm paged kernel");
+        let spv = crate::kernels::native_idm_paged_build_spv(dtype).expect("native idm paged spv");
+        let k = self.be.kernel(name, spv, 5, 36);
+        self.math(om::F32_LINEAR);
+        self.be
+            .note_paged_handoff(crate::telemetry::PagedHandoffEvent::IdmIndirect);
+        // SAFETY: the caller's contract holds `args`'s window at `args_off` written by a
+        // `moe_paged_hit` recorded earlier in this recording and the buffer alive through the
+        // submissions; the kernel, bindings and push constants match the direct twin above.
+        let at = vk_args.sub_offset as u64 + args_off;
+        unsafe { self.dispatch_indirect(k, &bufs, 1, &push, vk_args.buffer, at) };
     }
 }

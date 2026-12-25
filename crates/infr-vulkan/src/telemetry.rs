@@ -48,6 +48,34 @@ pub enum I8cmKqEvent {
     QuantPass,
 }
 
+/// [`VulkanBackend::paged_handoff_counts`]: totals since the backend was built.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PagedHandoffCounts {
+    /// Speculative full-forward attempts recorded by the opt-in paged-MoE decode handoff.
+    pub attempts: u64,
+    /// Attempts whose per-layer GPU hit-checks all reported a full hit (no fallback). If an alias
+    /// promotion lands between `prepare` and the forward's alias lock, that layer's slot skips
+    /// the hit-check and its zero-initialised miss flag stays clear, so the attempt still counts
+    /// here (correctness is unaffected by the missed check).
+    pub hits: u64,
+    /// Attempts with at least one miss: state was rolled back and the synchronous path reran.
+    pub misses: u64,
+    /// Direct paged id-GEMV dispatches recorded (`linear_native_id_multi_paged`).
+    pub idm_direct: u64,
+    /// Indirect paged id-GEMV dispatches recorded (`linear_native_id_multi_paged_indirect`).
+    pub idm_indirect: u64,
+}
+
+/// What [`VulkanBackend::note_paged_handoff`] counts.
+#[derive(Clone, Copy, Debug)]
+pub enum PagedHandoffEvent {
+    Attempt,
+    Hit,
+    Miss,
+    IdmDirect,
+    IdmIndirect,
+}
+
 /// [`VulkanBackend::linear_tier_counts`]: totals since the backend was built.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LinearTierCounts {
@@ -173,6 +201,33 @@ impl VulkanBackend {
 
     pub(crate) fn note_static_execute(&self) {
         self.shared.static_executes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many speculative paged-MoE decode handoff attempts this backend has made, how they
+    /// ended, and which paged id-GEMV dispatch form it recorded. The output alone cannot show
+    /// that a full-hit decode skipped the router readback or that a miss fell back, so tests read
+    /// this alongside the segment-cut counters.
+    pub fn paged_handoff_counts(&self) -> PagedHandoffCounts {
+        let c = |i: usize| self.shared.paged_handoff[i].load(Ordering::Relaxed);
+        PagedHandoffCounts {
+            attempts: c(0),
+            hits: c(1),
+            misses: c(2),
+            idm_direct: c(3),
+            idm_indirect: c(4),
+        }
+    }
+
+    /// Count one paged-MoE decode handoff event for [`Self::paged_handoff_counts`].
+    pub(crate) fn note_paged_handoff(&self, event: PagedHandoffEvent) {
+        let i = match event {
+            PagedHandoffEvent::Attempt => 0,
+            PagedHandoffEvent::Hit => 1,
+            PagedHandoffEvent::Miss => 2,
+            PagedHandoffEvent::IdmDirect => 3,
+            PagedHandoffEvent::IdmIndirect => 4,
+        };
+        self.shared.paged_handoff[i].fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many arena barriers (`Recorder::arena_stream_barrier`) this backend has recorded since

@@ -790,6 +790,12 @@ pub(crate) struct Tuning {
     /// `in_f % 32 == 0 && out_f % 16 == 0`, and a 64-byte aligned arena base and per-expert
     /// stride).
     pub moe_coopvec: bool,
+    /// `moe.paged_decode_handoff`: opt-in GPU-resident paged-MoE decode handoff. A small-m paged
+    /// layer whose unrouted experts are not all resident records a GPU hit-check over its routed
+    /// ids against the frozen LUT tape window and gates its id-GEMVs through indirect dispatch;
+    /// a full hit skips the synchronous router-id readback, a miss rolls state back and reruns
+    /// the synchronous path.
+    pub moe_paged_decode_handoff: bool,
     /// `moe_mmq.*`: batched MoE expert MMQ tile selection (`recorder::matmul_mmq_experts*`).
     pub moe_mmq_bm32_max_avg_rows: usize,
     pub moe_mmq_wide_bn_max_k: usize,

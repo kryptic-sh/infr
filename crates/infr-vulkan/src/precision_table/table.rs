@@ -1750,6 +1750,18 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Exact("moe_paged_hit")],
+        unit: None,
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: the paged-MoE decode hit-check only compares LUT slot indices and writes the indirect GEMV args and miss flag without rounding (docs/backlog/per-kernel-moe-recurrent-cases.md)",
+        ),
+    },
+    Row {
         stems: &[Stem::Exact("moe_topk")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],

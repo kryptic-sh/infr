@@ -103,6 +103,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("moe_bucket_scan", C5a),
     ("moe_bucket_scatter", C5a),
     ("moe_ep_band_remap", C5a),
+    ("moe_paged_hit", C5a),
     ("moe_scatter_reduce", C5a),
     ("moe_shared_expert_add", C5a),
     ("moe_topk", C1),

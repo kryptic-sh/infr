@@ -1,0 +1,85 @@
+#version 460
+// GPU-side residency hit-check for the opt-in paged-MoE decode handoff. One workgroup checks
+// every routed expert id the router (`moe_topk`) wrote into `ids` against the frozen per-role
+// LUT tape windows the layer's paged expert kernels read, and writes:
+//   - indirect dispatch args for the role GEMVs at `args[args_base + 4*role..]` (12 words:
+//     `gate [gx,gy,gz,pad]`, `up`, `down`), with zero workgroups on a miss so no paged kernel
+//     dereferences a NOT_RESIDENT slot; and
+//   - the layer's miss flag `miss[miss_slot]` (0 = every routed expert resident in every role,
+//     1 = a miss), read back by the host once the forward completes.
+// `roles` is 3 for a split gate/up/down layer and 2 for a fused gate_up bank (gate + down; the
+// up args slot stays an unused zero grid). The tape window is the same frozen run of slot
+// indices the dispatch passes as `lut_base`, so the check and the kernels see one placement.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint n_slots;   // rows * n_used routed ids
+    uint n_expert;
+    uint gate_w;    // word offsets of the layer's frozen LUT windows in `tape`
+    uint up_w;
+    uint down_w;
+    uint roles;     // 3 split, 2 fused gate_up
+    uint args_base; // word offset in `args` (12 words per layer)
+    uint miss_slot;
+    uint gate_gx;
+    uint gate_gy;
+    uint up_gx;
+    uint up_gy;
+    uint down_gx;
+    uint down_gy;
+} pc;
+
+layout(binding = 0) readonly buffer IDS { uint ids[]; };
+layout(binding = 1) readonly buffer TAPE { uint tape[]; };
+layout(binding = 2) writeonly buffer ARGS { uint args[]; };
+layout(binding = 3) writeonly buffer MISS { uint miss[]; };
+
+// Mirrors `infr_core::pager::NOT_RESIDENT`; `moe_paged_hit_consts_match_host` pins the pair.
+const uint NOT_RESIDENT = 0xFFFFFFFFu;
+
+shared uint s_bad[64];
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint bad = 0u;
+    for (uint s = t; s < pc.n_slots; s += 64u) {
+        uint e = ids[s];
+        if (e >= pc.n_expert) {
+            bad = 1u;
+            continue;
+        }
+        if (tape[pc.gate_w + e] == NOT_RESIDENT) {
+            bad = 1u;
+        }
+        if (pc.roles >= 3u && tape[pc.up_w + e] == NOT_RESIDENT) {
+            bad = 1u;
+        }
+        if (tape[pc.down_w + e] == NOT_RESIDENT) {
+            bad = 1u;
+        }
+    }
+    s_bad[t] = bad;
+    barrier();
+    if (t == 0u) {
+        uint any = 0u;
+        for (uint i = 0u; i < 64u; ++i) {
+            any |= s_bad[i];
+        }
+        bool hit = any == 0u;
+        uint a = pc.args_base;
+        args[a + 0u] = hit ? pc.gate_gx : 0u;
+        args[a + 1u] = pc.gate_gy;
+        args[a + 2u] = 1u;
+        args[a + 3u] = 0u;
+        bool up = hit && pc.roles >= 3u;
+        args[a + 4u] = up ? pc.up_gx : 0u;
+        args[a + 5u] = up ? pc.up_gy : 1u;
+        args[a + 6u] = 1u;
+        args[a + 7u] = 0u;
+        args[a + 8u] = hit ? pc.down_gx : 0u;
+        args[a + 9u] = pc.down_gy;
+        args[a + 10u] = 1u;
+        args[a + 11u] = 0u;
+        miss[pc.miss_slot] = hit ? 0u : 1u;
+    }
+}

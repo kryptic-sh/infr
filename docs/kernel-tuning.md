@@ -3013,9 +3013,13 @@ row where it wins:
 
 `moe.int8_experts` (default `true`) is the routed experts' batched and paged
 int8 expert GEMMs (`matmul_mmq_experts` and `matmul_mmq_experts_paged`) past
-`moe.small_m`, on a device with an accelerated int8 dot; off, every MoE prefill
-keeps the small-batch expert path at any row count. The seam reads it through
-`Backend::moe_experts_int8` and holds such a model's prefill chunk at
+`moe.small_m`, and also gates the resident small-batch `Q4_K` id-GEMV
+(`native_mmv_id_multi`) for `rows > 1` (decode `rows == 1` and the paged
+small-batch arm stay on the f32 id-GEMV), on a device with an accelerated int8
+dot; off, every MoE prefill keeps the small-batch f32 expert path at any row
+count. `native_mmv_id_multi`'s output rows per workgroup is fixed at
+`NATIVE_MMV_IDM_NR = 2` for now (not a tuning parameter). The seam reads it
+through `Backend::moe_experts_int8` and holds such a model's prefill chunk at
 `MOE_SMALL_M_CHUNK_MAX_ROWS`, the rows that path was measured at, exactly as it
 does for a device without the int8 dot (a full chunk through the path can hang
 the GPU). `moe_mmq.*` only picks a tile inside the arms.

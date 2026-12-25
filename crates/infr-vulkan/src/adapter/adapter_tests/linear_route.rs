@@ -673,9 +673,77 @@ fn a_routed_prefill_is_judged_by_its_token_rows_not_its_flat_width() {
     assert!(!prefill_is_f32_only(t, &routed_prefill_graph(512, 128)));
 }
 
+/// A `rows`-token `Op::MoeFfn` over Q4_K gate/up/down expert banks (`ne = nff = 256`).
+fn q4k_moe_graph(rows: usize) -> Graph {
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows * 256], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![4, 256, 256], DType::Q4K));
+    let y = g.output(TensorDesc::new(vec![rows * 256], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router: x,
+        gate_exps: w,
+        up_exps: w,
+        down_exps: w,
+        down_scale: None,
+        fused_gate_up: false,
+        dst: y,
+        ne: 256,
+        n_expert: 4,
+        n_used: 2,
+        n_ff_exp: 256,
+        scale: 1.0,
+        act: Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    g
+}
+
+/// A small-batch (`rows = 2..=moe.small_m`) `Op::MoeFfn` with a `Q4_K` expert bank takes the
+/// multi-row int8 `dp4a` id-GEMV when `caps.i8_dot && moe.int8_experts`, so `prefill_is_f32_only`
+/// must refuse the fp32 K-quant tile there, while decode (`rows == 1`) or `moe.int8_experts =
+/// false` stays f32-only; past `moe.small_m` the batched arm still runs its int8 expert GEMMs.
+#[test]
+fn a_small_m_q4k_moe_prefill_is_not_f32_only() {
+    let (caps, vk, tuning) = (
+        nc_caps(true),
+        infr_core::config::VulkanCfg::default(),
+        kq_tuning(),
+    );
+    let t = nc_tier(&caps, &vk, &tuning);
+    assert!(!prefill_is_f32_only(t, &q4k_moe_graph(4)));
+    assert!(prefill_is_f32_only(t, &q4k_moe_graph(1)));
+    // Past `moe.small_m` the batched arm still runs its int8 expert GEMMs.
+    assert!(!prefill_is_f32_only(t, &q4k_moe_graph(512)));
+    let no_dot = nc_caps(false);
+    assert!(prefill_is_f32_only(
+        nc_tier(&no_dot, &vk, &tuning),
+        &q4k_moe_graph(4)
+    ));
+    let experts_off = crate::tuning::Tuning {
+        moe_int8_experts: false,
+        ..kq_tuning()
+    };
+    assert!(prefill_is_f32_only(
+        nc_tier(&caps, &vk, &experts_off),
+        &q4k_moe_graph(4)
+    ));
+}
+
 /// A graph PART of a routed forward can hold the Linears and not the `MoeFfn` (a multi-GPU
-/// segment, a layer span), while the model's experts still run the batched int8 GEMM beside
-/// it: past `moe.small_m` such a part is not an f32-only prefill either.
+/// segment, a layer span), while the model's experts still run the int8 expert GEMMs beside
+/// it. A part carries no expert dtype, so past decode (`rows > 1`) it is refused whenever
+/// `caps.i8_dot && moe.int8_experts` are on, while decode (`rows == 1`) and
+/// `moe.int8_experts = false` keep the tile available.
 #[test]
 fn a_linear_part_of_a_routed_forward_is_judged_by_its_own_rows() {
     let (caps, vk, tuning) = (
@@ -692,10 +760,22 @@ fn a_linear_part_of_a_routed_forward_is_judged_by_its_own_rows() {
     let mut part = prefill_graph(&[(DType::Q4K, 512, 1152, 1000)]);
     part.part_of_routed = true;
     assert!(!prefill_is_f32_only(t, &part));
-    // At or below `moe.small_m` the same part is the small-batch (f32) path.
+    // At or below `moe.small_m`, a `rows > 1` part is refused too: its experts may be a Q4_K
+    // small-m int8 bank (`native_mmv_id_multi`).
     let mut small = prefill_graph(&[(DType::Q4K, 4, 1152, 1000)]);
     small.part_of_routed = true;
-    assert!(prefill_is_f32_only(t, &small));
+    assert!(!prefill_is_f32_only(t, &small));
+    // Decode rows (`rows == 1`) stay f32-only.
+    let mut decode = prefill_graph(&[(DType::Q4K, 1, 1152, 1000)]);
+    decode.part_of_routed = true;
+    assert!(prefill_is_f32_only(t, &decode));
+    // With `moe.int8_experts` off no int8 expert arm runs, so the part is f32-only again.
+    let experts_off = crate::tuning::Tuning {
+        moe_int8_experts: false,
+        ..kq_tuning()
+    };
+    let t_off = nc_tier(&caps, &vk, &experts_off);
+    assert!(prefill_is_f32_only(t_off, &small));
 }
 
 /// A multi-row `Linear` the routing sends to the f32 dequant GEMV (a weight under the int8

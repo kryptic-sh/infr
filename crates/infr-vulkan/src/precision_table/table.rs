@@ -1140,6 +1140,7 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Prefix("native_mmv_id_"),
+            Stem::Prefix("native_mmv_idm_"),
             Stem::Prefix("native_mmv_iq4xs"),
             Stem::Prefix("native_mmv_mrow_iq4nl"),
             Stem::Prefix("native_mmv_mrow_iq4xs"),

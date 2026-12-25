@@ -343,6 +343,17 @@ native_idm_tq2_0_paged
   1 call unpackHalf2x16
 
 native_mmv_id_q4k
+native_mmv_idm_q6k
+native_mmv_idm_q6k_sg16
+native_mmv_idm_q8_0
+native_mmv_idm_q8_0_sg16
   1 call unpackHalf2x16
+  2 type float16_t
+
+native_mmv_idm_q4k
+native_mmv_idm_q4k_sg16
+native_mmv_idm_q5k
+native_mmv_idm_q5k_sg16
+  2 call unpackHalf2x16
   2 type float16_t
 

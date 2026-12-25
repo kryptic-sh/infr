@@ -303,3 +303,38 @@ pub fn native_idm_sg_build_spv(
         _ => None,
     }
 }
+
+/// Consecutive output rows computed by one workgroup of `native_mmv_id_multi.comp`.
+pub const NATIVE_MMV_IDM_NR: usize = 2;
+
+/// Multi-row int8 `dp4a` id-indexed expert GEMV (`native_mmv_id_multi.comp`): kernel-cache name
+/// and SPIR-V for `(dtype, sg16)`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mmv_idm_build_spv(
+    dtype: infr_core::DType,
+    sg16: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, sg16) {
+        (Q4K, false) => v!("native_mmv_idm_q4k"),
+        (Q4K, true) => v!("native_mmv_idm_q4k_sg16"),
+        (Q5K, false) => v!("native_mmv_idm_q5k"),
+        (Q5K, true) => v!("native_mmv_idm_q5k_sg16"),
+        (Q6K, false) => v!("native_mmv_idm_q6k"),
+        (Q6K, true) => v!("native_mmv_idm_q6k_sg16"),
+        (Q8_0, false) => v!("native_mmv_idm_q8_0"),
+        (Q8_0, true) => v!("native_mmv_idm_q8_0_sg16"),
+        _ => None,
+    }
+}

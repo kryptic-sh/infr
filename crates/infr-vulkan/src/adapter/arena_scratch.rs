@@ -1509,5 +1509,24 @@ fn collect_moe_ffn(
         }
         b.add_op_local(op_idx, "moe_sm_a", n_slots * nff * 4);
         b.add_op_local(op_idx, "moe_sm_y", n_slots * ne * 4);
+        let (gu_int8, down_int8) = super::lower::moe::small_m_int8_roles(
+            rows,
+            env.caps,
+            env.tuning.moe_int8_experts,
+            *fused_gate_up,
+            gdt,
+            udt,
+            ddt,
+        );
+        if gu_int8 {
+            b.add_op_local(op_idx, "moe_sm_qa", rows * ne);
+            b.add_op_local(op_idx, "moe_sm_qda", rows * (ne / 32) * 2);
+            b.add_op_local(op_idx, "moe_sm_qsa", rows * (ne / 32) * 2);
+        }
+        if down_int8 {
+            b.add_op_local(op_idx, "moe_sm_dqa", n_slots * nff);
+            b.add_op_local(op_idx, "moe_sm_dda", n_slots * (nff / 32) * 2);
+            b.add_op_local(op_idx, "moe_sm_dsa", n_slots * (nff / 32) * 2);
+        }
     }
 }

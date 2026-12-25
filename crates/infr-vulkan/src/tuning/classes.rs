@@ -161,6 +161,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("native_gemv_rm_v2", C2),
     ("native_gemv_sg", C1),
     ("native_mmv", C5b),
+    ("native_mmv_id_multi", C1),
     ("native_mmv_id_q4_k", C5b),
     ("native_mmv_mrow", C2),
     ("native_mmv_mw", C1),

@@ -14,7 +14,11 @@
 //! backend trusts rather than a re-implementation living next to the shader.
 //!
 //! The affine and k-quant formats (`AFFINE_DTYPES`) run through the same kernels against the same
-//! host dequant, so no `dqblk` arm is compared only with another Vulkan build.
+//! host dequant, so no `dqblk` arm is compared only with another Vulkan build. The multi-row
+//! id-GEMV shapes have their own tests: `id_gemv_multi_sg_rows_match_host` for the subgroup f32
+//! `native_gemv_id_multi_sg` (Q6_K/Q5_K/IQ3_S), `id_mmv_multi_rows_match_host` for the int8
+//! `native_mmv_id_multi` (Q4_K/Q5_K/Q6_K/Q8_0), and `id_gemv_multi_rejects_sub_block_in_f` for
+//! the sub-block K refusal.
 //!
 //! Run: `cargo test -p infr-vulkan --test moe_id_gemv_new_formats_parity -- --ignored --nocapture`
 use infr_core::DType;
@@ -602,5 +606,148 @@ fn id_gemv_multi_sg_rows_match_host() {
             }
         }
         println!("{dt:?} out_f={out_f}: multi-row SG idm rows=1,2,4,8 OK");
+    }
+}
+
+/// Multi-row int8 `dp4a` id-GEMV (`native_mmv_id_multi.comp`) parity across `rows = 1, 2, 4, 8`
+/// and both `x_per_slot` modes for `Q4_K`, `Q5_K`, `Q6_K`, and `Q8_0` (plus an odd `out_f` tail
+/// on `Q4_K` exercising the `NR = 2` tail guard) against an `f64` host reference computed from
+/// the GPU's own Q8-quantized activations (`qa`/`dact` downloaded and dequantized).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn id_mmv_multi_rows_match_host() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    if !be.capabilities().i8_dot {
+        eprintln!("skip: no int8 dot product on this device");
+        return;
+    }
+    let (in_f, n_expert, n_used) = (256usize, 4usize, 3usize);
+
+    for (dt, out_f) in [
+        (DType::Q4K, 256usize),
+        (DType::Q4K, 257usize),
+        (DType::Q5K, 256usize),
+        (DType::Q6K, 256usize),
+        (DType::Q8_0, 256usize),
+    ] {
+        let stride = in_f * out_f;
+        let bank = synth_bank(dt, n_expert * stride, 0x4d1d ^ dt as u64 ^ out_f as u64);
+        let host_w = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+        let padded = pad_to_u32_align(&bank);
+        let wbuf = be.alloc(padded.len(), BufferUsage::Weights).unwrap();
+        be.upload(wbuf.as_ref(), &padded).unwrap();
+
+        for rows in [1usize, 2, 4, 8] {
+            let ids: Vec<u32> = (0..rows * n_used)
+                .map(|i| ((i * 3 + 1) % n_expert) as u32)
+                .collect();
+            let ids_buf = be.alloc(ids.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&ids))
+                .unwrap();
+
+            for x_per_slot in [false, true] {
+                let x_rows = if x_per_slot { rows * n_used } else { rows };
+                let x: Vec<f32> = (0..x_rows * in_f)
+                    .map(|i| (((i * 11 + 3) % 19) as f32 - 9.0) * 0.04)
+                    .collect();
+                let x_buf = be.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+                be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+
+                let qa = be
+                    .alloc((x_rows * in_f).max(4), BufferUsage::Readback)
+                    .unwrap();
+                let dact = be
+                    .alloc((x_rows * (in_f / 32) * 2).max(4), BufferUsage::Readback)
+                    .unwrap();
+                let sact = be
+                    .alloc((x_rows * (in_f / 32) * 2).max(4), BufferUsage::Activations)
+                    .unwrap();
+                let y_elems = rows * n_used * out_f;
+                let y_buf = be.alloc(y_elems * 4, BufferUsage::Readback).unwrap();
+
+                let rec = be.recorder().unwrap();
+                rec.quant_q8(
+                    x_buf.as_ref(),
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    sact.as_ref(),
+                    x_rows,
+                    in_f,
+                );
+                rec.linear_mmv_id_multi(
+                    dt,
+                    wbuf.as_ref(),
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    sact.as_ref(),
+                    ids_buf.as_ref(),
+                    n_used,
+                    stride,
+                    x_per_slot,
+                    y_buf.as_ref(),
+                    in_f,
+                    out_f,
+                    rows,
+                );
+                rec.finish().unwrap();
+
+                // Download the Q8 activations quant_q8 actually produced rather than recomputing
+                // them on the host: rounding ties at the per-block scale would diverge, and the
+                // dp4a result amplifies that by the weight magnitude.
+                let mut qa_bytes = vec![0u8; (x_rows * in_f).max(4)];
+                be.download(qa.as_ref(), &mut qa_bytes).unwrap();
+                let nsub = in_f / 32;
+                let mut dact_bytes = vec![0u8; (x_rows * nsub * 2).max(4)];
+                be.download(dact.as_ref(), &mut dact_bytes).unwrap();
+
+                let mut out = vec![0u8; y_elems * 4];
+                be.download(y_buf.as_ref(), &mut out).unwrap();
+                let got: &[f32] = bytemuck::cast_slice(&out);
+                for sg in 0..rows * n_used {
+                    let e = ids[sg] as usize;
+                    let x_row = if x_per_slot { sg } else { sg / n_used };
+                    let xq: Vec<f32> = (0..in_f)
+                        .map(|i| {
+                            let blk = i / 32;
+                            let q = i8::from_ne_bytes([qa_bytes[x_row * in_f + i]]) as f32;
+                            let d = half::f16::from_bits(u16::from_le_bytes([
+                                dact_bytes[2 * (x_row * nsub + blk)],
+                                dact_bytes[2 * (x_row * nsub + blk) + 1],
+                            ]))
+                            .to_f32();
+                            q * d
+                        })
+                        .collect();
+                    let want_q8: Vec<f64> = (0..out_f)
+                        .map(|o| {
+                            let w_row = &host_w[e * stride + o * in_f..e * stride + (o + 1) * in_f];
+                            w_row
+                                .iter()
+                                .zip(&xq)
+                                .map(|(&w, &xv)| f64::from(w) * f64::from(xv))
+                                .sum()
+                        })
+                        .collect();
+                    assert!(
+                        want_q8.iter().any(|v| v.abs() > 1e-3),
+                        "{dt:?} id_mmv_multi out_f={out_f} rows={rows} x_per_slot={x_per_slot} \
+                         sg={sg}: reference is ~zero — the fixture cannot tell a no-op dispatch apart"
+                    );
+                    for (o, &want) in want_q8.iter().enumerate() {
+                        let g = f64::from(got[sg * out_f + o]);
+                        let tol = 5e-3 + 1e-3 * want.abs();
+                        assert!(
+                            (g - want).abs() < tol,
+                            "{dt:?} id_mmv_multi out_f={out_f} rows={rows} \
+                             x_per_slot={x_per_slot} sg={sg} o={o}: got {g} want {want} (tol {tol})"
+                        );
+                    }
+                }
+            }
+        }
+        println!("{dt:?} out_f={out_f}: multi-row int8 idm rows=1,2,4,8 OK");
     }
 }

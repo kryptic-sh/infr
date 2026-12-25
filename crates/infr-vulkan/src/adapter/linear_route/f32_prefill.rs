@@ -8,18 +8,24 @@ use super::*;
 /// Whether a routed-expert FFN of `rows` rows can run its expert GEMMs on int8 activations: past
 /// the small-batch threshold (`moe.small_m`), on a device with the packed int8 dot and with
 /// `moe.int8_experts` on, the resident and paged batched arms dot int8-quantized activations
-/// against the raw weight blocks. At or below the threshold the small-batch path runs the
-/// dequantising f32 GEMVs. Conservative: the batched arms' own shape and activation gates only
-/// narrow where this says yes, so a graph they would decline keeps the fp32 tile off too — the
-/// safe side.
+/// against the raw weight blocks. At or below the threshold the resident small-batch arm runs
+/// the int8 Q4_K id-GEMV for `rows > 1` (`small_m_int8_roles`), while decode (`rows == 1`) and
+/// the paged small-batch arm itself stay on the f32 id-GEMV; [`prefill_is_f32_only`] still
+/// refuses every `rows > 1` Q4_K `Op::MoeFfn` even when a pager is present, because a layer
+/// promoted to resident (`is_paged_moe == false`) runs the resident int8 arm. Conservative: the
+/// batched arms' own shape and activation gates only narrow where this says yes, so a graph they
+/// would decline keeps the fp32 tile off too — the safe side.
 pub(in crate::adapter) fn moe_prefill_runs_int8(t: NcTier<'_>, rows: usize) -> bool {
     rows > t.tuning.moe_small_m && t.caps.i8_dot && t.tuning.moe_int8_experts
 }
 
 /// Whether every prefill computation in `graph` runs on a float arm with the fp32 K-quant tile
 /// available: no `Linear` of more than one row takes an int8-activation kernel ([`MrowArm::Int8`],
-/// or the dp4a `mmq` tile for a weight [`kq_fma_covers`] cannot serve), and no routed-expert FFN of
-/// more than one row runs its batched int8 expert GEMMs ([`moe_prefill_runs_int8`]).
+/// or the dp4a `mmq` tile for a weight [`kq_fma_covers`] cannot serve), and no routed-expert FFN
+/// runs int8 expert GEMMs or the small-batch int8 id-GEMV ([`moe_prefill_runs_int8`], or a
+/// `rows > 1` Q4_K expert bank with `caps.i8_dot && moe.int8_experts` on, refused even when a
+/// pager is present because the pager is backend-wide and a promoted layer runs the resident
+/// int8 arm).
 ///
 /// The fp32 K-quant tile is chosen only there. Mixing f32 prefill Linears with int8-activation ones
 /// in one phase measured further from the CPU reference than all-int8 (gemma-3-1b: prefill KL
@@ -29,8 +35,10 @@ pub(in crate::adapter) fn moe_prefill_runs_int8(t: NcTier<'_>, rows: usize) -> b
 /// not count.
 ///
 /// A PART of a routed forward (a multi-GPU segment, a layer span) can hold the Linears and not the
-/// `MoeFfn`; it is judged by [`Graph::has_routed_experts`] and its own token rows, so the model's
-/// int8 experts still refuse the tile there.
+/// `MoeFfn`; it is judged by [`Graph::has_routed_experts`] and its own token rows. A part carries
+/// no expert dtype, so any `rows > 1` part is refused whenever `caps.i8_dot && moe.int8_experts`:
+/// its experts may be a Q4_K small-m int8 bank (`native_mmv_id_multi`) or run the batched int8
+/// GEMMs.
 pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> bool {
     let flat = graph.ops.iter().all(|op| match op {
         Op::Linear {
@@ -120,9 +128,35 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
         // `x` is a flat `[batch * ne]` activation (the seam's `hn`), so the token rows are its
         // numel over `ne` — the same division the lowering makes below. `shape.first()` would read
         // `batch * ne` and call every real routed prefill an int8 one.
-        Op::MoeFfn { x, ne, .. } => {
+        Op::MoeFfn {
+            x,
+            gate_exps,
+            up_exps,
+            down_exps,
+            fused_gate_up,
+            ne,
+            ..
+        } => {
             let rows = graph.desc(*x).numel() / (*ne as usize).max(1);
-            !moe_prefill_runs_int8(t, rows)
+            let gdt = graph.desc(*gate_exps).dtype;
+            let udt = graph.desc(*up_exps).dtype;
+            let ddt = graph.desc(*down_exps).dtype;
+            let (gu_int8, down_int8) = super::super::lower::moe::small_m_int8_roles(
+                rows,
+                t.caps,
+                t.tuning.moe_int8_experts,
+                *fused_gate_up,
+                gdt,
+                udt,
+                ddt,
+            );
+            // The paged small-batch arm itself runs the f32 id-GEMV, but the refusal is
+            // unconditional (independent of whether a pager is attached): a layer promoted to
+            // resident (`is_paged_moe == false`) runs the resident int8 arm, and such a layer can
+            // live on a paged backend too — only `rows <= 1` or non-int8 banks may answer
+            // f32-only.
+            let small_m_int8 = gu_int8 || down_int8;
+            !moe_prefill_runs_int8(t, rows) && !small_m_int8
         }
         _ => true,
     });
@@ -130,15 +164,16 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
         return false;
     }
     // A PART of a routed forward can hold the Linears and not the `MoeFfn` (a multi-GPU segment, a
-    // layer span), yet the model's experts still run the batched int8 GEMM beside it. Such a graph
-    // carries `part_of_routed`, so judge it by its own token rows — every op of a part shares the
-    // batch — and refuse the tile there too.
+    // layer span), yet the model's experts still run the batched int8 GEMMs or the small-m Q4_K
+    // int8 id-GEMV beside it. Such a graph carries `part_of_routed` and no expert dtype, so judge
+    // it by its own token rows — every op of a part shares the batch — and conservatively refuse
+    // any `rows > 1` part whenever `caps.i8_dot && moe.int8_experts`; `rows == 1` stays f32-only.
     if graph.has_routed_experts() && !graph.ops.iter().any(|op| matches!(op, Op::MoeFfn { .. })) {
         let rows = graph.ops.iter().find_map(|op| match op {
             Op::Linear { m, .. } if *m > 1 => Some(*m as usize),
             _ => None,
         });
-        if rows.is_some_and(|rows| moe_prefill_runs_int8(t, rows)) {
+        if rows.is_some_and(|rows| rows > 1 && t.caps.i8_dot && t.tuning.moe_int8_experts) {
             return false;
         }
     }

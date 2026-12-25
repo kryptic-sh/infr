@@ -644,7 +644,7 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo(
 /// `gemm.mmq_lo`).
 #[expect(
     clippy::too_many_arguments,
-    reason = "device/config/tuning inputs plus the op's shape, residency, and fusion flag"
+    reason = "device/config/tuning inputs plus the op's shape, residency and fusion flags"
 )]
 pub(in crate::adapter) fn linear_q8_consumer_for(
     caps: &infr_core::backend::Capabilities,

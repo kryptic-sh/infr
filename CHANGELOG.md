@@ -94,6 +94,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unset/`f16`; formats llama.cpp cannot hold (`turbo*`) are refused. `infr`
   can still fall back to `f16` (Metal mixed caches, MLA), and the `--standard`
   provenance records each tool's actual KV formats.
+- **Vulkan int8 multi-row MoE id-GEMV (`native_mmv_id_multi`)**: added a
+  dp4a id-indexed expert GEMV for small-batch `Op::MoeFfn` (`rows > 1`, at or
+  below `moe.small_m`), quantizing the shared activation once across gate and
+  up. `native_mmv_id_multi.comp` builds for `Q4_K`, `Q5_K`, `Q6_K`, and
+  `Q8_0`; `Op::MoeFfn` currently wires `Q4_K` banks (`rows > 1`) when
+  `caps.i8_dot` and `moe.int8_experts` are on, while decode (`rows == 1`) and
+  the paged small-batch arm stay on the float id-GEMV.
 
 ### Changed
 

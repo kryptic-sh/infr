@@ -6,6 +6,7 @@ mod batched;
 mod small_m;
 use batched::batched_ffn;
 use small_m::small_m_ffn;
+pub(in crate::adapter) use small_m::small_m_int8_roles;
 
 pub(in crate::adapter) fn moe_shared_expert_add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();

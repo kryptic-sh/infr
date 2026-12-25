@@ -438,13 +438,28 @@ pub(super) fn expert_mmv_needs(
     in_f: usize,
     out_f: usize,
 ) -> [(&'static str, usize); 5] {
+    expert_mmv_multi_needs(1, n_used, in_f, out_f, false)
+}
+
+/// The bytes `native_mmv_id_multi.comp` reads or writes across `rows` tokens and `n_used` slots
+/// per token: int8 activation (`qa`, `dact`, `sact`, sized for `rows` or `rows * n_used` when
+/// `x_per_slot`), then `ids` and `y`.
+pub(super) fn expert_mmv_multi_needs(
+    rows: usize,
+    n_used: usize,
+    in_f: usize,
+    out_f: usize,
+    x_per_slot: bool,
+) -> [(&'static str, usize); 5] {
+    let n_slots = rows.saturating_mul(n_used);
+    let x_rows = if x_per_slot { n_slots } else { rows };
     let blocks = in_f / 32;
     [
-        ("qa", in_f),
-        ("dact", blocks.saturating_mul(2)),
-        ("sact", blocks.saturating_mul(2)),
-        ("ids", n_used.saturating_mul(4)),
-        ("y", n_used.saturating_mul(out_f).saturating_mul(4)),
+        ("qa", x_rows.saturating_mul(in_f)),
+        ("dact", x_rows.saturating_mul(blocks).saturating_mul(2)),
+        ("sact", x_rows.saturating_mul(blocks).saturating_mul(2)),
+        ("ids", n_slots.saturating_mul(4)),
+        ("y", n_slots.saturating_mul(out_f).saturating_mul(4)),
     ]
 }
 
@@ -485,7 +500,8 @@ impl Recorder<'_> {
 #[cfg(test)]
 mod expert_gemv_len_tests {
     use super::{
-        ExpertSlots, check_binding_lens, expert_gemv_needs, expert_lut_need, expert_mmv_needs,
+        ExpertSlots, check_binding_lens, expert_gemv_needs, expert_lut_need,
+        expert_mmv_multi_needs, expert_mmv_needs,
     };
 
     /// Exact lengths pass, and each binding one byte short is refused by name.
@@ -535,6 +551,26 @@ mod expert_gemv_len_tests {
                 ("sact", 16),
                 ("ids", 8),
                 ("y", 64),
+            ],
+        );
+        holds_each(
+            &expert_mmv_multi_needs(4, 2, 256, 8, false),
+            &[
+                ("qa", 1024),
+                ("dact", 64),
+                ("sact", 64),
+                ("ids", 32),
+                ("y", 256),
+            ],
+        );
+        holds_each(
+            &expert_mmv_multi_needs(4, 2, 256, 8, true),
+            &[
+                ("qa", 2048),
+                ("dact", 128),
+                ("sact", 128),
+                ("ids", 32),
+                ("y", 256),
             ],
         );
     }

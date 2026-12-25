@@ -3471,11 +3471,23 @@ row takes an int8-activation arm — the int8 multi-row GEMV (`mrow_arm`, the sa
 predicate the Linear routing now calls) or the dp4a `mmq` tile for a weight the
 tile cannot cover (Q5_0/Q8_0, a K-quant whose `in_f` is not a multiple of 256) —
 or when any `Op::MoeFfn` past `moe.small_m` can run the batched int8 expert
-GEMMs. Decode rows are not part of the phase and do not count. The GPU-free
-tests `the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill` and
-`an_int8_multi_row_gemv_is_an_int8_phase_the_fp32_tile_demotes` (plus
+GEMMs, or any `Op::MoeFfn` at `rows > 1` (up to `moe.small_m`) with a `Q4_K`
+expert bank can run the small-batch int8 id-GEMV (`native_mmv_id_multi`; the
+paged small-batch arm itself stays f32). The small-batch refusal is conservative
+about paging: `prefill_is_f32_only` sees no per-layer pager state, and a layer
+promoted to resident runs the resident int8 arm, so a backend with a pager is
+refused too. A linear-only part of a routed forward (a multi-GPU segment, a
+layer span) carries no expert dtype, so it conservatively refuses any `rows > 1`
+part whenever `caps.i8_dot && moe.int8_experts` (its experts may be a `Q4_K`
+small-m int8 bank), while decode (`rows == 1`) stays f32-only. Decode rows are
+not part of the phase and do not count. The GPU-free tests
+`the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill`,
+`an_int8_multi_row_gemv_is_an_int8_phase_the_fp32_tile_demotes`,
+`a_small_m_q4k_moe_prefill_is_not_f32_only` (plus
 `a_routed_expert_prefill_past_the_small_batch_threshold_is_not_f32_only`) assert
-the exact choices and were seen to fail on the pre-gate choice.
+the exact choices and were seen to fail on the pre-gate choice;
+`a_linear_part_of_a_routed_forward_is_judged_by_its_own_rows` holds the
+part-of-a-routed-forward rule.
 
 Measured 2026-12-03 under RADV (Mesa 26.3.1, RX 7900 XTX, `INFR_NO_COOPMAT=1` as
 the non-coopmat stand-in), gemma-3-1b Q4_K_M prompt 1, the harness's `gpu`
@@ -7002,7 +7014,8 @@ path, and all with the packed int8 dot set on over a table row):
 - `gpu`, `gpu-ub32`: shipped, int8 (the router float, as above).
 - `gpu-float`, `gpu-float-ub32`: every int8 kernel off (the Float class).
 - `gpu-ub32-moe-float`: the routed experts on their float per-row GEMVs at every
-  row (`moe.small_m` at the chunk height), every dense `Linear` on int8.
+  row (`moe.small_m` at the chunk height, `moe.int8_experts` off), every dense
+  `Linear` on int8.
 - `gpu-ub32-dense-float`: the dense `Linear`s off the int8 kernels their own
   switches name, `i8_dot` on, so the routed experts keep the int8 batched GEMM
   (and the integrated GPU its int8 dense prefill GEMM).
@@ -7358,9 +7371,11 @@ measured that way; turn it off with
   on, a stage whose expert GEMMs all have an `ACT_HI` build (gate and up for the
   gate/up input, down for the down input) quantizes on the HI build and passes
   `hres` on. Another expert format keeps the shipped quantizer for its stage.
-  The paged expert path (`execute_paged_moe`), the per-row decode and
-  small-batch experts (float GEMVs already) and every dense `Linear` are
-  unchanged.
+  The paged expert path (`execute_paged_moe`), decode (`rows == 1`) and the
+  paged small-batch arm stay on the float GEMVs; resident small-batch Q4_K
+  experts with `rows > 1` use the int8 `native_mmv_id_multi` id-GEMV (gated by
+  `moe.int8_experts`, fixed `NATIVE_MMV_IDM_NR = 2` for now) on the plain
+  quantizer; and every dense `Linear` is unchanged.
 
 **Which models and kernels see it.** Only a routed-expert model's batched
 prefill (a chunk taller than `moe.small_m` rows), with Q4_K or Q6_K expert banks

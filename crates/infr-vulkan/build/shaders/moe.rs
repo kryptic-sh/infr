@@ -537,6 +537,16 @@ pub(super) const MOE: &[Entry] = &[
     ("moe_accumulate", "moe_accumulate", &[]),
     ("moe_accumulate_scaled", "moe_accumulate_scaled", &[]),
     ("native_mmv_id_q4_k", "native_mmv_id_q4k", &[]),
+    // Multi-row int8 dp4a id-indexed GEMV (wave32/16, subgroupAdd, NR=2, zero shared reduce):
+    // shares one quant_q8 pass over `xb` across gate and up on small-batch MoE (`rows > 1`).
+    ("native_mmv_id_multi", "native_mmv_idm_q4k", &["-DFMT_Q4K"]),
+    ("native_mmv_id_multi", "native_mmv_idm_q5k", &["-DFMT_Q5K"]),
+    ("native_mmv_id_multi", "native_mmv_idm_q6k", &["-DFMT_Q6K"]),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q8_0",
+        &["-DFMT_Q8_0"],
+    ),
 ];
 
 pub(super) const EXPERT_MMQ: &[Entry] = &[

@@ -793,4 +793,122 @@ impl<'a> Recorder<'a> {
             (n_used * out_f) as u32,
         );
     }
+
+    /// Multi-slot, multi-row id-indexed int8 `dp4a` GEMV (`native_mmv_id_multi.comp`):
+    /// `y[slot_global, o] = x[x_row] · W[ids[slot_global], o]ᵀ` across `rows * n_used` routed
+    /// `(token, expert)` pairs against pre-quantized Q8 activations (`qa`/`dact`/`sact` from
+    /// [`Self::quant_q8`]). `x_per_slot == false` shares `rows` activation rows across all
+    /// `n_used` slots of each token (gate/up); `x_per_slot == true` reads per-slot activations
+    /// `[rows * n_used, in_f]` (down). Supports `Q4_K`, `Q5_K`, `Q6_K`, and `Q8_0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn linear_mmv_id_multi(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_used: usize,
+        stride: usize,
+        x_per_slot: bool,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        rows: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: linear_mmv_id_multi requires a u64 BDA device address");
+        let Some(stride_bytes) = self.expert_stride(dtype, stride) else {
+            return;
+        };
+        self.linear_mmv_id_multi_at(
+            dtype,
+            arena_addr,
+            stride_bytes,
+            qa,
+            dact,
+            sact,
+            ids,
+            n_used,
+            x_per_slot,
+            y,
+            in_f,
+            out_f,
+            rows,
+        );
+    }
+
+    /// Resident-BDA twin of [`Self::linear_mmv_id_multi`]. `stride_bytes` is the per-expert byte
+    /// stride applied on `arena_addr`; binding 0 takes `qa` as an unread filler so `y` stays last.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn linear_mmv_id_multi_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        stride_bytes: u32,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_used: usize,
+        x_per_slot: bool,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        rows: usize,
+    ) {
+        if !self.native_k_fits("linear_mmv_id_multi_at", in_f) {
+            return;
+        }
+        if !self.bindings_fit(
+            "linear_mmv_id_multi_at",
+            expert_mmv_multi_needs(rows, n_used, in_f, out_f, x_per_slot),
+            [qa, dact, sact, ids, y],
+        ) {
+            return;
+        }
+        let (name, spv) = crate::kernels::native_mmv_idm_build_spv(dtype, self.sg16())
+            .expect("native mmv idm spv");
+        let k = self.be.kernel_sg(name, spv, 6, 32, self.sgp());
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&stride_bytes.to_ne_bytes());
+        push[16..20].copy_from_slice(&(x_per_slot as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let groups = (rows * n_used * out_f.div_ceil(crate::kernels::NATIVE_MMV_IDM_NR)) as u32;
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::Gemv,
+                crate::work::gemm_flops(rows * n_used, in_f, out_f),
+                crate::work::Split::WideGrid,
+            );
+        }
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(qa),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(ids),
+                Self::vkb(y),
+            ],
+            1,
+            &push,
+            groups,
+        );
+    }
 }

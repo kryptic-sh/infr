@@ -1527,3 +1527,147 @@ fn act_arena_planted_scratch_overlap_is_caught_by_parity_and_junk_fill() {
         "junk-fill on dead ExtraScratch slot must poison overlapping live tensor with NaN"
     );
 }
+
+/// A small-m Q4_K `Op::MoeFfn` (`rows = 4`, split and fused gate/up, Q4_K down) has every
+/// `moe_sm_*` scratch buffer planned into the activation arena — the six base buffers plus the
+/// six int8 Q8 scratch buffers gate/up and down take — so `ScratchPool` serves every request from
+/// the arena with `fallback_len() == 0`.
+#[test]
+fn small_m_q4k_moe_scratch_serves_every_moe_sm_tag_from_the_planned_arena() {
+    const ROWS: usize = 4;
+    const NE: usize = 256;
+    const N_EXPERT: usize = 4;
+    const N_USED: usize = 2;
+    const NFF: usize = 256;
+    let n_slots = ROWS * N_USED;
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let tuning = crate::tuning::Tuning {
+        moe_small_m: 8,
+        moe_int8_experts: true,
+        ..Default::default()
+    };
+    let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+
+    fn fallback_alloc(n: usize) -> Result<Box<dyn Buffer>> {
+        panic!("planned arena must serve every moe_sm_* tag (asked for {n} bytes)")
+    }
+
+    for fused in [false, true] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![ROWS * NE], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![N_EXPERT, NE], DType::F32));
+        let down = g.weight(TensorDesc::new(vec![N_EXPERT, NE, NFF], DType::Q4K));
+        let (gate, up) = if fused {
+            let gu = g.weight(TensorDesc::new(vec![N_EXPERT, 2 * NFF, NE], DType::Q4K));
+            (gu, gu)
+        } else {
+            (
+                g.weight(TensorDesc::new(vec![N_EXPERT, NFF, NE], DType::Q4K)),
+                g.weight(TensorDesc::new(vec![N_EXPERT, NFF, NE], DType::Q4K)),
+            )
+        };
+        let dst = g.output(TensorDesc::new(vec![ROWS * NE], DType::F32));
+        g.push(Op::MoeFfn {
+            x,
+            router_x: x,
+            router,
+            gate_exps: gate,
+            up_exps: up,
+            down_exps: down,
+            down_scale: None,
+            fused_gate_up: fused,
+            dst,
+            ne: NE as u32,
+            n_expert: N_EXPERT as u32,
+            n_used: N_USED as u32,
+            n_ff_exp: NFF as u32,
+            scale: 1.0,
+            act: Activation::Silu,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        });
+
+        let mut expected = vec![
+            ("moe_sm_logits", ROWS * N_EXPERT * 4),
+            ("moe_sm_ids", n_slots * 4),
+            ("moe_sm_wts", n_slots * 4),
+        ];
+        if fused {
+            expected.push(("moe_sm_gu", n_slots * 2 * NFF * 4));
+        } else {
+            expected.push(("moe_sm_g", n_slots * NFF * 4));
+            expected.push(("moe_sm_u", n_slots * NFF * 4));
+        }
+        expected.extend([
+            ("moe_sm_a", n_slots * NFF * 4),
+            ("moe_sm_y", n_slots * NE * 4),
+            ("moe_sm_qa", ROWS * NE),
+            ("moe_sm_qda", ROWS * (NE / 32) * 2),
+            ("moe_sm_qsa", ROWS * (NE / 32) * 2),
+            ("moe_sm_dqa", n_slots * NFF),
+            ("moe_sm_dda", n_slots * (NFF / 32) * 2),
+            ("moe_sm_dsa", n_slots * (NFF / 32) * 2),
+        ]);
+
+        let extra_plan = arena_scratch::collect_extra_scratch_with(
+            env,
+            &g,
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(
+            extra_plan.extra.len(),
+            expected.len(),
+            "fused={fused}: unexpected planned scratch set"
+        );
+        for &(tag, bytes) in &expected {
+            let aligned = bytes.max(4).next_multiple_of(4);
+            assert!(
+                extra_plan.planned.contains_key(&(0, tag, aligned)),
+                "fused={fused}: {tag} ({aligned} bytes) was not planned"
+            );
+        }
+
+        let plan = infr_core::graph::plan_arena_with_scratch(
+            &g,
+            STORAGE_OFFSET_ALIGN,
+            |desc| alloc_scratch_bytes(desc).unwrap().next_multiple_of(4),
+            &extra_plan.extra,
+        );
+        assert_eq!(plan.verify_no_overlaps(), Ok(()));
+        assert_eq!(plan.scratch_slots.len(), expected.len());
+        let arena_bufs: Vec<Box<dyn Buffer>> = plan
+            .scratch_slots
+            .iter()
+            .map(|s| Box::new(DummyBuf(s.size)) as Box<dyn Buffer>)
+            .collect();
+        let mut pool = ScratchPool::with_arena(arena_bufs, extra_plan.planned.clone());
+        pool.set_op(0);
+        for &(tag, bytes) in &expected {
+            let key = pool
+                .get_or_alloc_with(tag, bytes, fallback_alloc)
+                .expect("scratch lookup");
+            assert!(
+                matches!(key, ScratchKey::Arena(_)),
+                "fused={fused}: {tag} ({bytes} bytes) fell back to {key:?}"
+            );
+        }
+        assert_eq!(pool.fallback_len(), 0, "fused={fused}: fallback entries");
+        assert_eq!(
+            pool.arena_hits(),
+            expected.len(),
+            "fused={fused}: arena hits must cover every moe_sm_* tag"
+        );
+    }
+}

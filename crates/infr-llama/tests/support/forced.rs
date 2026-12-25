@@ -554,15 +554,17 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
     // (`docs/testing/gpu-tolerance.md`, "MoE routing, int8 against float"). The router's own GEMV is
     // float in every configuration (no router dispatch of the Vulkan adapter reaches an int8
     // tier, whatever the router's dtype), so these split the int8 kernels upstream of it, at `SMALL_UBATCH` so every prefill chunk fits the small-batch MoE path. With
-    // `moe.small_m` at the chunk height the routed experts take the per-row float GEMVs at every
-    // row (decode already does) and every dense `Linear` keeps its int8 kernels, the decode rows'
-    // too (`mmv_mw.moe_float` off).
+    // `moe.small_m` at the chunk height and `moe.int8_experts` off (so a `rows > 1` Q4_K
+    // small-batch resident MoE keeps the float id-GEMV instead of `native_mmv_id_multi`), the
+    // routed experts take the per-row float GEMVs at every row (decode already does) and every
+    // dense `Linear` keeps its int8 kernels, the decode rows' too (`mmv_mw.moe_float` off).
     GpuConfig {
         name: "gpu-ub32-moe-float",
         edit: |c| {
             int8_on(c);
             c.device.ubatch = Some(SMALL_UBATCH);
             tune(c, "moe.small_m", &SMALL_UBATCH.to_string());
+            tune_off(c, "moe.int8_experts");
             tune_off(c, "mmv_mw.moe_float");
         },
         reference_kv: None,

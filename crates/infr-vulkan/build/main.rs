@@ -44,7 +44,12 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
     // derive from SG; subgroup ops are width-agnostic). The base builds take no -DSG: the shader
     // defaults SG to 32 and it only folds into constants, so they are the plain SG=32 kernels.
     // Selected at kernel-cache time by `caps.sg_pref == 16` (Intel); never created elsewhere.
-    const SG16_SOURCES: &[&str] = &["native_gemv_id_multi_sg", "native_mmv_mw", "quant_q8_row"];
+    const SG16_SOURCES: &[&str] = &[
+        "native_gemv_id_multi_sg",
+        "native_mmv_id_multi",
+        "native_mmv_mw",
+        "quant_q8_row",
+    ];
     builds
         .iter()
         .flat_map(|&(family, (src_stem, dst_stem, defines))| {

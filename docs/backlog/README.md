@@ -73,7 +73,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
 - [The order floor cannot cover the int8 GEMV's own valid lane layouts](int8-floor-lane-layouts.md)
 - [No int8 order is declared under AMD's Windows driver](int8-reading-amdwin.md)
-- [Known-defect scopes are wider than the tuning rows they describe](known-defect-device-id-scope.md)
 - [A numeric known defect excuses every prompt of its config](known-defect-prompt-scope.md)
 - [llama.cpp rotates every quantized KV cache; infr rotates none on main](kv-hadamard-rotation.md)
 - [Should a quantized KV cache take the per-row `kl_max` floor?](kv8-order-floor.md)

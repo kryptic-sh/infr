@@ -1213,10 +1213,16 @@ test verdict:
 beside it). `KNOWN_DEFECTS` lists observed shadow failures and `NotEmulated`
 gaps keyed by exact `TABLE` model name, exact `GPU_CONFIGS` configuration name,
 device/capability scope (`DeviceScope`: `Any`, `CoopmatOnly`, `NoCoopmatOnly`,
-or `Targeted` on capability/architecture/driver facts and the resolved
-`gemm.float_coopmat`, `gemm.quant_coopmat` and `gemm.coopmat_fresh_acc` tuning
-values from `RunEnv`), and a narrow `DefectMatch` predicate naming its open item
-in `docs/backlog/`:
+or `Targeted` on capability/architecture/driver facts, integrated or discrete,
+the PCI device id, and the resolved `gemm.float_coopmat`, `gemm.quant_coopmat`
+and `gemm.coopmat_fresh_acc` tuning values from `RunEnv`), and a narrow
+`DefectMatch` predicate naming its open item in `docs/backlog/`. An entry that a
+tuning row causes, or that was measured on that row's device only, takes the
+row's match as its scope, `integrated` and `device_id` included: a wider scope
+goes stale, and fails the gate, on every device of the architecture bucket that
+does not run the row
+(`the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on` holds the
+`gemv.kq_warp` entries to the table).
 
 - `DefectMatch::MixedPhase { phase, linear_math }` matches only when `phase`
   (`"prefill"` or `"decode"`) is mixed **and** its sorted canonical
@@ -2186,8 +2192,8 @@ New on these devices:
   capture. Those entries landed (`gemma3-1b-gpu-int8-decode-mixed-xe1` with its
   `kl-max`/`kl-mean` twins, the `gpu-ub32` set, and the twelve `mx550` entries
   after them; the two Int8 first `kl_max` `mx550` ones were pruned later, under
-  [`kv8-order-floor`](../backlog/kv8-order-floor.md)), scoped to the non-coopmat
-  Xe1/ANV and NVIDIA buckets.
+  [`kv8-order-floor`](../backlog/kv8-order-floor.md)), scoped to a non-coopmat
+  integrated Xe1 under ANV and to the MX550's device id.
 - **`NotEmulated` (71 on each):** the same device-independent family as above —
   qwen35's `GraphShape`/`gated_rmsnorm` mismatch (43), EXL3's dense-vs-native
   graph indices (23), and `ub32` conflicted tails (5) — none matched by an S8

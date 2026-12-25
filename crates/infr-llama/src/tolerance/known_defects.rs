@@ -43,6 +43,10 @@ pub struct RunEnv {
     pub arch: Option<&'static str>,
     /// Optional Vulkan driver id (`DeviceFacts::driver`, e.g. `"MESA_RADV"`, `"AMD_PROPRIETARY"`).
     pub driver: Option<String>,
+    /// Whether the GPU is integrated (`DeviceFacts::integrated`), where the backend says.
+    pub integrated: Option<bool>,
+    /// The PCI device id (`DeviceFacts::device_id`), where the backend says.
+    pub device_id: Option<u32>,
 }
 
 impl RunEnv {
@@ -56,6 +60,8 @@ impl RunEnv {
             has_i8_dot: true,
             arch: None,
             driver: None,
+            integrated: None,
+            device_id: None,
         }
     }
 
@@ -69,6 +75,8 @@ impl RunEnv {
             has_i8_dot: true,
             arch: None,
             driver: None,
+            integrated: None,
+            device_id: None,
         }
     }
 
@@ -82,6 +90,8 @@ impl RunEnv {
             has_i8_dot: g.i8_dot,
             arch: g.device_arch,
             driver: g.device_driver.clone(),
+            integrated: g.device_integrated,
+            device_id: g.device_id,
         }
     }
 }
@@ -116,6 +126,11 @@ pub enum DeviceScope {
         coopmat_fresh_acc: Option<bool>,
         arch: Option<&'static str>,
         driver: Option<&'static str>,
+        /// An integrated GPU, or a discrete one, for a defect of a tuning row whose match says
+        /// `integrated`: the rest of the architecture bucket does not run the row.
+        integrated: Option<bool>,
+        /// The PCI device id, for a defect of a tuning row that names one.
+        device_id: Option<u32>,
     },
 }
 
@@ -134,6 +149,8 @@ impl DeviceScope {
                 coopmat_fresh_acc,
                 arch,
                 driver,
+                integrated,
+                device_id,
             } => {
                 coopmat.is_none_or(|want| env.has_f16_coopmat == want)
                     && i8_dot.is_none_or(|want| env.has_i8_dot == want)
@@ -142,6 +159,8 @@ impl DeviceScope {
                     && coopmat_fresh_acc.is_none_or(|want| env.coopmat_fresh_acc == want)
                     && arch.is_none_or(|want| env.arch == Some(want))
                     && driver.is_none_or(|want| env.driver.as_deref() == Some(want))
+                    && integrated.is_none_or(|want| env.integrated == Some(want))
+                    && device_id.is_none_or(|want| env.device_id == Some(want))
             }
         }
     }

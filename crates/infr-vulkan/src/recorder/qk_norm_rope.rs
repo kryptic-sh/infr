@@ -26,9 +26,12 @@ impl<'a> Recorder<'a> {
         out_base: usize,
         eps: f32,
         freq_factors: Option<&dyn Buffer>,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
     ) {
         assert_shared_limit("qk_norm_rope_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
-        let mut push = [0u8; 44];
+        let mut push = [0u8; 56];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
@@ -38,15 +41,18 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         // [32..36] kcap: dyn-only, zero here.
-        push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
+        push[48..52].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[52..56].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
                 let k = self.be.kernel(
                     "qk_norm_rope_ff_bda",
                     crate::kernels::qk_norm_rope_ff_bda_spv(),
                     5,
-                    44,
+                    56,
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -68,7 +74,7 @@ impl<'a> Recorder<'a> {
                     "qk_norm_rope_bda",
                     crate::kernels::qk_norm_rope_bda_spv(),
                     4,
-                    44,
+                    56,
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -159,9 +165,12 @@ impl<'a> Recorder<'a> {
         eps: f32,
         cap_rows: usize,
         freq_factors: Option<&dyn Buffer>,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
     ) {
         assert_shared_limit("qk_norm_rope_q8_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
-        let mut push = [0u8; 44];
+        let mut push = [0u8; 56];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
@@ -171,15 +180,18 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
-        push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
+        push[48..52].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[52..56].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
                 let k = self.be.kernel_sg(
                     "qk_norm_rope_q8_ff_bda",
                     crate::kernels::qk_norm_rope_q8_ff_bda_spv(),
                     5,
-                    44,
+                    56,
                     32,
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
@@ -202,7 +214,7 @@ impl<'a> Recorder<'a> {
                     "qk_norm_rope_q8_bda",
                     crate::kernels::qk_norm_rope_q8_bda_spv(),
                     4,
-                    44,
+                    56,
                     32,
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
@@ -240,6 +252,9 @@ impl<'a> Recorder<'a> {
         out_base_mul: usize,
         eps: f32,
         cap_rows: usize,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
     ) {
         assert_shared_limit("qk_norm_rope_q8_dyn_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
         let k = match ff {
@@ -247,18 +262,18 @@ impl<'a> Recorder<'a> {
                 "qk_norm_rope_q8_dyn_ff_bda",
                 crate::kernels::qk_norm_rope_q8_dyn_ff_bda_spv(),
                 6,
-                44,
+                56,
                 32,
             ),
             None => self.be.kernel_sg(
                 "qk_norm_rope_q8_dyn_bda",
                 crate::kernels::qk_norm_rope_q8_dyn_bda_spv(),
                 5,
-                44,
+                56,
                 32,
             ),
         };
-        let mut push = [0u8; 44];
+        let mut push = [0u8; 56];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
@@ -267,8 +282,11 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
-        push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
+        push[48..52].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[52..56].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
         match ff {
             Some(f) => self.dispatch_wide(
@@ -324,6 +342,9 @@ impl<'a> Recorder<'a> {
         out_base_mul: usize,
         eps: f32,
         kcap: usize,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
     ) {
         assert_shared_limit("qk_norm_rope_dyn_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
         let k = match ff {
@@ -331,16 +352,16 @@ impl<'a> Recorder<'a> {
                 "qk_norm_rope_dyn_ff_bda",
                 crate::kernels::qk_norm_rope_dyn_ff_bda_spv(),
                 6,
-                44,
+                56,
             ),
             None => self.be.kernel(
                 "qk_norm_rope_dyn_bda",
                 crate::kernels::qk_norm_rope_dyn_bda_spv(),
                 5,
-                44,
+                56,
             ),
         };
-        let mut push = [0u8; 44];
+        let mut push = [0u8; 56];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
@@ -350,8 +371,11 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         push[32..36].copy_from_slice(&(kcap as u32).to_ne_bytes());
-        push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
+        push[48..52].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[52..56].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         self.rounds(Rounds::F16);
         match ff {
             Some(f) => self.dispatch_wide(
@@ -472,11 +496,14 @@ impl<'a> Recorder<'a> {
         // gemma4 full-attention layers: per-pair RoPE frequency divisors (`Some`); `None` = normal
         // RoPE (qwen3 / gemma3 / gemma4 SWA layers).
         freq_factors: Option<&dyn Buffer>,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
     ) {
         assert_shared_limit("qk_norm_rope", "hd", hd, QK_NORM_ROPE_MAX_HD);
-        // 36 bytes: the trailing `kcap` (ring row capacity) is dyn-only and stays 0 here — the
-        // STATIC fused-K cache write pre-mods its baked `out_base` row in the adapter instead.
-        let mut push = [0u8; 36];
+        // 48 bytes: `kcap` (ring row capacity) is dyn-only and stays 0 here — the STATIC fused-K
+        // cache write pre-mods its baked `out_base` row in the adapter instead.
+        let mut push = [0u8; 48];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
@@ -485,13 +512,17 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&(rope_pos as u32).to_ne_bytes());
         push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
+        // [32..36] kcap: dyn-only, zero here.
+        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
                 let k = self.be.kernel(
                     "qk_norm_rope_ff",
                     crate::kernels::qk_norm_rope_ff_spv(),
                     5,
-                    36,
+                    48,
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -511,7 +542,7 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = self
                     .be
-                    .kernel("qk_norm_rope", crate::kernels::qk_norm_rope_spv(), 4, 36);
+                    .kernel("qk_norm_rope", crate::kernels::qk_norm_rope_spv(), 4, 48);
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -662,6 +693,9 @@ impl<'a> Recorder<'a> {
         // Fused-K cache write only: the cache's ROW capacity — an SWA ring cache writes row
         // `pos % kcap` (identity on a full-context cache). 0 (no modulo) for the Q write.
         kcap: usize,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
     ) {
         assert_shared_limit("qk_norm_rope_dyn", "hd", hd, QK_NORM_ROPE_MAX_HD);
         // With freq_factors (gemma4 full-attention layers) `ff` binds at 4, after `freqs`, and the
@@ -671,16 +705,16 @@ impl<'a> Recorder<'a> {
                 "qk_norm_rope_dyn_ff",
                 crate::kernels::qk_norm_rope_dyn_ff_spv(),
                 6,
-                36,
+                48,
             ),
             None => self.be.kernel(
                 "qk_norm_rope_dyn",
                 crate::kernels::qk_norm_rope_dyn_spv(),
                 5,
-                36,
+                48,
             ),
         };
-        let mut push = [0u8; 36];
+        let mut push = [0u8; 48];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
@@ -690,6 +724,9 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         push[32..36].copy_from_slice(&(kcap as u32).to_ne_bytes());
+        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
         self.rounds(Rounds::F16);
         match ff {
             Some(f) => self.dispatch_wide(

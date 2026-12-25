@@ -24,6 +24,9 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 // as an inert descriptor for the store→read barrier (see Recorder::store_q8). Byte stores don't
 // vectorize (cold path); the hot f16 stores go through store_f16/qk_norm_rope.
 layout(push_constant) uniform PC { uint n; uint off; uint cap; uint src_off;
+#if defined(STRIDED) || defined(BIAS)
+    uint src_stride; uint row_width;
+#endif
     uint d_lo; uint d_hi;
 } pc;
 #ifdef SRC_F16
@@ -33,6 +36,13 @@ layout(binding = 0) readonly buffer SB { float src[]; };
 #endif
 #ifdef USE_PARAMS
 layout(binding = 1) readonly buffer PB { uint p_pos; uint p_kvlen; };
+#endif
+#ifdef BIAS
+#ifdef USE_PARAMS
+layout(binding = 2) readonly buffer BB { float bias[]; };
+#else
+layout(binding = 1) readonly buffer BB { float bias[]; };
+#endif
 #endif
 #define KV_STORE_BYTE
 #include "kv_addr.glsl"
@@ -57,7 +67,19 @@ void main() {
 #else
     uint off = pc.off;
 #endif
+#if defined(STRIDED) || defined(BIAS)
+    uint elem0 = blk * 32u + t;
+    uint stride = (pc.src_stride > 0u) ? pc.src_stride : pc.row_width;
+    uint col = elem0 % pc.row_width;
+    uint sidx = pc.src_off + (elem0 / pc.row_width) * stride + col;
+#ifdef BIAS
+    float v = float(src[sidx]) + bias[col];
+#else
+    float v = float(src[sidx]);
+#endif
+#else
     float v = float(src[pc.src_off + blk * 32u + t]);
+#endif
     float amax = subgroupMax(abs(v));
     float d = exact_div(amax, 127.0);
     float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;

@@ -192,6 +192,8 @@ impl Dsv4Rope {
             // (docs/models/deepseek-v4.md § "Where V4's indexer differs from V3.2's").
             neox: false,
             backward,
+            x_off: 0,
+            bias: None,
         });
         g.push(Op::CopyStrided {
             src: pack,
@@ -670,6 +672,9 @@ impl Dsv4Tier {
                 rows: cm.blocks,
                 row_stride: wd,
                 pos: cm.first_row,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
         }
 

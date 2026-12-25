@@ -559,6 +559,8 @@ fn rope_cases() -> Vec<Case> {
             x_stride: 0,
             neox,
             backward,
+            x_off: 0,
+            bias: None,
         }));
     }
     let mut c = Case::new("QkNormRope");
@@ -579,6 +581,8 @@ fn rope_cases() -> Vec<Case> {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     }));
     v
 }
@@ -669,6 +673,9 @@ fn kv_format_cases() -> Vec<Case> {
                 rows: rows as u32,
                 row_stride: w,
                 pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             })
             .push(Op::WriteKv {
                 src: vs,
@@ -676,6 +683,9 @@ fn kv_format_cases() -> Vec<Case> {
                 rows: rows as u32,
                 row_stride: w,
                 pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
         v.push(c.push(Op::Attention {
             q,
@@ -924,6 +934,9 @@ fn attention_cases() -> Vec<Case> {
             rows: rows as u32,
             row_stride: w as u32,
             pos: pos as u32,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         }));
     }
 

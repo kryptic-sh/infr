@@ -916,6 +916,8 @@ impl TransformerBlock {
             x_stride: 0,
             neox: true,
             backward: false,
+            x_off: 0,
+            bias: None,
         });
         g.push(Op::Add {
             a: x,

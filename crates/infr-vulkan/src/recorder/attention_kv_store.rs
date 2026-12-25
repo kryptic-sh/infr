@@ -407,4 +407,283 @@ impl<'a> Recorder<'a> {
             (n as u32).div_ceil(64),
         );
     }
+    /// Strided/bias-prologue f32→f16 store (bound), used by fused-QKV V direct writes and Qwen2 V.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn store_f16_addressed(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        n: usize,
+        off: usize,
+        src_off: usize,
+        src_stride: usize,
+        row_width: usize,
+    ) {
+        let name = if bias.is_some() {
+            "store_f16_bias"
+        } else {
+            "store_f16_strided"
+        };
+        let spv = if bias.is_some() {
+            crate::kernels::store_f16_bias_spv()
+        } else {
+            crate::kernels::store_f16_strided_spv()
+        };
+        let k = self
+            .be
+            .kernel(name, spv, 2 + usize::from(bias.is_some()), 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(src_off as u32).to_ne_bytes());
+        // [12..16] cap: dyn-only, zero here.
+        push[16..20].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(row_width as u32).to_ne_bytes());
+        let mut bind: Vec<&dyn Buffer> = vec![src];
+        if let Some(b) = bias {
+            bind.push(b);
+        }
+        bind.push(dst);
+        self.rounds(Rounds::F16);
+        self.dispatch_wide(
+            k,
+            &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// BDA variant of [`Self::store_f16_addressed`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn store_f16_addressed_at(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        dst_addr: u64,
+        bias: Option<&dyn Buffer>,
+        n: usize,
+        off: usize,
+        src_off: usize,
+        src_stride: usize,
+        row_width: usize,
+    ) {
+        let name = if bias.is_some() {
+            "store_f16_bias_bda"
+        } else {
+            "store_f16_strided_bda"
+        };
+        let spv = if bias.is_some() {
+            crate::kernels::store_f16_bias_bda_spv()
+        } else {
+            crate::kernels::store_f16_strided_bda_spv()
+        };
+        let k = self
+            .be
+            .kernel(name, spv, 2 + usize::from(bias.is_some()), 32);
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(src_off as u32).to_ne_bytes());
+        // [12..16] cap: dyn-only, zero here.
+        push[16..20].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(row_width as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        let mut bind: Vec<&dyn Buffer> = vec![src];
+        if let Some(b) = bias {
+            bind.push(b);
+        }
+        bind.push(dst);
+        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.dispatch_wide(
+            k,
+            &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Dynamic record-once strided/bias f32→f16 store (bound or BDA cache).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn store_f16_addressed_dyn(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        dst_addr: Option<u64>,
+        bias: Option<&dyn Buffer>,
+        n: usize,
+        cap_rows: usize,
+        src_off: usize,
+        src_stride: usize,
+        row_width: usize,
+    ) {
+        let (name, spv, size): (&'static str, &'static [u32], usize) =
+            match (bias.is_some(), dst_addr.is_some()) {
+                (true, true) => (
+                    "store_f16_dyn_bias_bda",
+                    crate::kernels::store_f16_dyn_bias_bda_spv(),
+                    32,
+                ),
+                (true, false) => (
+                    "store_f16_dyn_bias",
+                    crate::kernels::store_f16_dyn_bias_spv(),
+                    24,
+                ),
+                (false, true) => (
+                    "store_f16_dyn_strided_bda",
+                    crate::kernels::store_f16_dyn_strided_bda_spv(),
+                    32,
+                ),
+                (false, false) => (
+                    "store_f16_dyn_strided",
+                    crate::kernels::store_f16_dyn_strided_spv(),
+                    24,
+                ),
+            };
+        let k = self
+            .be
+            .kernel(name, spv, 3 + usize::from(bias.is_some()), size as u32);
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(src_off as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(row_width as u32).to_ne_bytes());
+        if let Some(a) = dst_addr {
+            push[24..28].copy_from_slice(&(a as u32).to_ne_bytes());
+            push[28..32].copy_from_slice(&((a >> 32) as u32).to_ne_bytes());
+        }
+        let mut bind: Vec<&dyn Buffer> = vec![src, params];
+        if let Some(b) = bias {
+            bind.push(b);
+        }
+        bind.push(dst);
+        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.dispatch_wide(
+            k,
+            &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
+            1,
+            &push[..size],
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Strided/bias-prologue planar-Q8 store from f32 source (static).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn store_q8_addressed(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        n: usize,
+        off: usize,
+        cap: usize,
+        src_off: usize,
+        src_stride: usize,
+        row_width: usize,
+    ) {
+        let dst_addr = dst
+            .device_addr()
+            .expect("store_q8_addressed: KV cache needs a device address");
+        let (name, spv) = if bias.is_some() {
+            ("store_q8_bias", crate::kernels::store_q8_bias_spv())
+        } else {
+            ("store_q8_strided", crate::kernels::store_q8_strided_spv())
+        };
+        let k = self
+            .be
+            .kernel_sg(name, spv, 2 + usize::from(bias.is_some()), 32, 32);
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(cap as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(src_off as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(row_width as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        let mut bind: Vec<&dyn Buffer> = vec![src];
+        if let Some(b) = bias {
+            bind.push(b);
+        }
+        bind.push(dst);
+        self.rounds(om::kv_store(false, infr_core::DType::Q8_0));
+        self.dispatch_wide(
+            k,
+            &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
+            1,
+            &push,
+            (n as u32) / 32,
+        );
+    }
+
+    /// Dynamic record-once strided/bias planar-Q8 store from f32 source.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn store_q8_addressed_dyn(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        n: usize,
+        cap: usize,
+        src_off: usize,
+        src_stride: usize,
+        row_width: usize,
+    ) {
+        let dst_addr = dst
+            .device_addr()
+            .expect("store_q8_addressed_dyn: KV cache needs a device address");
+        let (name, spv) = if bias.is_some() {
+            ("store_q8_dyn_bias", crate::kernels::store_q8_dyn_bias_spv())
+        } else {
+            (
+                "store_q8_dyn_strided",
+                crate::kernels::store_q8_dyn_strided_spv(),
+            )
+        };
+        let k = self
+            .be
+            .kernel_sg(name, spv, 3 + usize::from(bias.is_some()), 32, 32);
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(cap as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(src_off as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(row_width as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        let mut bind: Vec<&dyn Buffer> = vec![src, params];
+        if let Some(b) = bias {
+            bind.push(b);
+        }
+        bind.push(dst);
+        self.rounds(om::kv_store(false, infr_core::DType::Q8_0));
+        self.dispatch_wide(
+            k,
+            &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
+            1,
+            &push,
+            (n as u32) / 32,
+        );
+    }
 }

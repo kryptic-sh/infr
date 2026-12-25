@@ -106,6 +106,8 @@ fn promoting_every_paged_layer_drops_the_pager_and_restores_decode_replay() {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     for (dst, (gate_exps, up_exps, down_exps)) in [(y0i, (g0i, u0i, d0i)), (y1i, (g1i, u1i, d1i))] {
         g.push(Op::MoeFfn {

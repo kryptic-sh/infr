@@ -619,6 +619,9 @@ fn an_unbound_cache_to_write_is_refused() {
         rows: 1,
         row_stride: 4,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     refused_unbound(&g, cache);
 }
@@ -852,6 +855,9 @@ fn an_output_buffer_of_another_size_is_refused_before_the_walk() {
             rows: 1,
             row_stride: 4,
             pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         g.push(Op::Scale {
             x: src,

@@ -29,6 +29,8 @@ pub(super) struct LayerCtx<'a> {
     pub(super) act: Activation,
     pub(super) fuse_qkv: bool,
     pub(super) delta_strided_ok: bool,
+    pub(super) attn_strided_ok: bool,
+    pub(super) attn_bias_ok: bool,
     pub(super) fuse_gated_rmsnorm: bool,
     pub(super) out_scale: &'a [Option<f32>],
     pub(super) dec_out_scale: &'a [Option<f32>],
@@ -251,6 +253,8 @@ pub(super) fn emit_layer(
         hadamard,
         hfold: &hfold,
         lfm_scratch,
+        attn_strided_ok: lc.attn_strided_ok,
+        attn_bias_ok: lc.attn_bias_ok,
     };
     emit_mixer(g, lc, &cx, &layer, lw, lin);
     emit_ffn_input(g, lc, l, lw);

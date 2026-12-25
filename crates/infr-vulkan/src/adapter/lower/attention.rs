@@ -73,6 +73,9 @@ pub(in crate::adapter) fn write_kv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         rows,
         row_stride,
         pos,
+        src_off,
+        src_stride,
+        bias,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::WriteKv` here");
@@ -119,6 +122,89 @@ pub(in crate::adapter) fn write_kv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             "vulkan adapter: Op::WriteKv into a Q8_0 cache needs a row width that is a \
              multiple of the {q8_block}-element block, got {rs}"
         )));
+    }
+    let addressed = *src_off != 0 || *src_stride != 0 || bias.is_some();
+    if addressed {
+        let src_off_n = *src_off as usize;
+        let eff_stride = if *src_stride == 0 {
+            rs
+        } else {
+            *src_stride as usize
+        };
+        let bbuf = match bias {
+            Some(b) => Some(r(*b)?),
+            None => None,
+        };
+        if !matches!(graph.desc(*src).dtype, infr_core::DType::F32) {
+            return Err(be(
+                "vulkan adapter: addressed/bias WriteKv supports an f32 source only",
+            ));
+        }
+        if cache_q8 {
+            match mode {
+                RopeMode::Static(_) => {
+                    for &(sr, dr, nr) in segs.iter().filter(|&&(_, _, nr)| nr > 0) {
+                        rec.store_q8_addressed(
+                            s,
+                            c,
+                            bbuf,
+                            nr * rs,
+                            dr * rs,
+                            cap,
+                            src_off_n + sr * eff_stride,
+                            eff_stride,
+                            rs,
+                        );
+                    }
+                }
+                RopeMode::Dynamic(params) => {
+                    rec.store_q8_addressed_dyn(
+                        s, *params, c, bbuf, n, cap, src_off_n, eff_stride, rs,
+                    );
+                }
+            }
+            return Ok(());
+        }
+        if !matches!(cache_dt, infr_core::DType::F16) {
+            return Err(be(
+                "vulkan adapter: addressed/bias WriteKv supports F16/Q8_0 caches only",
+            ));
+        }
+        match mode {
+            RopeMode::Static(_) => {
+                for &(sr, dr, nr) in segs.iter().filter(|&&(_, _, nr)| nr > 0) {
+                    match c_addr {
+                        Some(a) => rec.store_f16_addressed_at(
+                            s,
+                            c,
+                            a,
+                            bbuf,
+                            nr * rs,
+                            dr * rs,
+                            src_off_n + sr * eff_stride,
+                            eff_stride,
+                            rs,
+                        ),
+                        None => rec.store_f16_addressed(
+                            s,
+                            c,
+                            bbuf,
+                            nr * rs,
+                            dr * rs,
+                            src_off_n + sr * eff_stride,
+                            eff_stride,
+                            rs,
+                        ),
+                    }
+                }
+            }
+            RopeMode::Dynamic(params) => {
+                rec.store_f16_addressed_dyn(
+                    s, *params, c, c_addr, bbuf, n, cap_rows, src_off_n, eff_stride, rs,
+                );
+            }
+        }
+        return Ok(());
     }
     match mode {
         RopeMode::Static(_) if cache_q8 => {

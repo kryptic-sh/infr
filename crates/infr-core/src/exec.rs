@@ -204,6 +204,9 @@ mod tests {
             rows: 1,
             row_stride: 8,
             pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         g.push(Op::Attention {
             q: scratch,

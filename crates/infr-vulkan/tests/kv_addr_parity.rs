@@ -1212,6 +1212,9 @@ fn qk_norm_rope_bda_matches_bound() {
             0,
             1e-6,
             None,
+            0,
+            0,
+            0,
         ),
         None => rec.qk_norm_rope(
             x.as_ref(),
@@ -1227,6 +1230,9 @@ fn qk_norm_rope_bda_matches_bound() {
             0,
             1e-6,
             None,
+            0,
+            0,
+            0,
         ),
     });
     assert_bytes("qk_norm_rope", &b, &a0, &ao);

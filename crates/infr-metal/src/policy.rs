@@ -364,8 +364,28 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
         Op::QkNorm { x_stride, .. } if x_stride != 0 => {
             "Metal QkNorm: x_stride is not supported (the runner emits packed rows)"
         }
-        Op::Rope { x_stride, .. } if x_stride != 0 => {
-            "Metal Rope: x_stride is not supported (the runner emits packed rows)"
+        Op::Rope {
+            x_stride,
+            x_off,
+            bias,
+            ..
+        } if x_stride != 0 || x_off != 0 || bias.is_some() => {
+            "Metal Rope: x_stride / x_off / bias is not supported (the runner emits packed rows)"
+        }
+        Op::QkNormRope {
+            x_off,
+            x_head_stride,
+            ..
+        } if x_off != 0 || x_head_stride != 0 => {
+            "Metal QkNormRope: x_off / x_head_stride is not supported (the runner emits the legacy q+g form)"
+        }
+        Op::WriteKv {
+            src_off,
+            src_stride,
+            bias,
+            ..
+        } if src_off != 0 || src_stride != 0 || bias.is_some() => {
+            "Metal WriteKv: strided source / bias prologue is not supported (the runner emits packed rows)"
         }
         Op::DeltaNet { src_stride, .. } if src_stride != 0 => {
             "Metal DeltaNet: src_stride is not supported (the runner emits packed q/k/v buffers)"

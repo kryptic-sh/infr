@@ -45,6 +45,8 @@ fn qwen35_attention_reads_the_kv_rows_its_own_graph_writes() {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     };
     g.push(qknr(qx, qw, qa, nh as u32));
     g.push(qknr(kx, kw, ka, nkv as u32)); // fused with the next WriteKv by the peephole
@@ -54,6 +56,9 @@ fn qwen35_attention_reads_the_kv_rows_its_own_graph_writes() {
         rows: rows as u32,
         row_stride: (nkv * hd) as u32,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::WriteKv {
         src: vx,
@@ -61,6 +66,9 @@ fn qwen35_attention_reads_the_kv_rows_its_own_graph_writes() {
         rows: rows as u32,
         row_stride: (nkv * hd) as u32,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::Attention {
         q: qa,
@@ -1116,6 +1124,9 @@ fn attention_alias_run(be: &dyn Backend, case: &AliasCase, mode: AliasMode) -> V
             rows: kv_len as u32,
             row_stride: hd as u32,
             pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
     }
     g.push(Op::Attention {

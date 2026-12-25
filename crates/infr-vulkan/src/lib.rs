@@ -383,6 +383,14 @@ impl VulkanBackend {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Backend for VulkanBackend {
+    fn attn_strided(&self) -> bool {
+        true
+    }
+
+    fn rope_kv_bias(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "vulkan"
     }

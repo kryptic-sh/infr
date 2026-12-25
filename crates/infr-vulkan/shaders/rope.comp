@@ -39,6 +39,9 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC {
     // `theta` is unused here: the frequencies come from the bound `rf` table.
     uint t; uint nheads; uint hd; uint rope_dim; float theta; uint pos_offset; uint out_base;
+#if defined(STRIDED) || defined(BIAS)
+    uint x_off; uint x_stride;
+#endif
 #ifdef POST_L2NORM
     // Unit-weight post-RoPE RMSNorm epsilon (Llama4 `Llama4TextL2Norm`).
     float eps;
@@ -65,6 +68,31 @@ layout(binding = 0) readonly buffer XB { float x[]; };
 // binds [x, (params,) rf, (ff,) y], so the output must come last for the store→read barrier.
 // Under KV_BDA y is never declared, but the recorder still binds the cache inert in that last
 // slot.
+#if defined(BIAS)
+#ifdef POST_L2NORM
+#error "BIAS builds do not compose with POST_L2NORM"
+#endif
+#ifdef FREQ_FACTORS
+#error "BIAS builds have no freq_factors variant"
+#endif
+#ifndef OUT_F16
+#error "BIAS builds require OUT_F16"
+#endif
+#ifdef USE_PARAMS
+layout(binding = 1) readonly buffer PB { uint p_pos; uint p_kvlen; };
+layout(binding = 2) readonly buffer BB { float bias[]; };
+layout(binding = 3) readonly buffer RF { float rf[]; };
+#ifndef KV_BDA
+layout(binding = 4) buffer YB { float16_t y[]; };
+#endif
+#else
+layout(binding = 1) readonly buffer BB { float bias[]; };
+layout(binding = 2) readonly buffer RF { float rf[]; };
+#ifndef KV_BDA
+layout(binding = 3) buffer YB { float16_t y[]; };
+#endif
+#endif
+#else
 #ifndef POST_L2NORM
 #ifdef USE_PARAMS
 layout(binding = 1) readonly buffer PB { uint p_pos; uint p_kvlen; };
@@ -119,6 +147,7 @@ layout(binding = 3) readonly buffer FB { float ff[]; };
 #endif
 #endif
 #endif
+#endif
 #include "rope_angle.glsl"
 #if defined(Q8_CACHE)
 #include "kv_q8_store.glsl"
@@ -156,6 +185,12 @@ vec2 rope_pair_sc(uint pos, uint i) {
     return sc;
 }
 
+#ifdef BIAS
+#define XVAL(i) (x[in_base + (i)] + bias[bias_base + (i)])
+#else
+#define XVAL(i) x[in_base + (i)]
+#endif
+
 void main() {
 #ifdef KV_BDA
     k_addr = kv_base(pc.d_lo, pc.d_hi);
@@ -180,6 +215,17 @@ void main() {
     uint out_base = pc.out_base;
 #endif
     uint base = idx * pc.hd;
+#if defined(STRIDED) || defined(BIAS)
+    uint xstride = (pc.x_stride > 0u) ? pc.x_stride : (pc.nheads * pc.hd);
+    uint in_base = pc.x_off + (idx / pc.nheads) * xstride + (idx % pc.nheads) * pc.hd;
+#else
+    uint in_base = base;
+#endif
+#ifdef BIAS
+    uint bias_base = (idx % pc.nheads) * pc.hd;
+#else
+    uint bias_base = 0u;
+#endif
     uint obase = out_base * pc.nheads * pc.hd + base;
 #ifdef POST_L2NORM
     // Stage the f16-rounded rotated values (what the unfused f16 rope scratch holds), then apply
@@ -190,15 +236,15 @@ void main() {
         float s = sc.x;
         float co = sc.y;
         uint i0 = 2u * i, i1 = i0 + 1u;
-        float a = x[base + i0];
-        float b = x[base + i1];
+        float a = XVAL(i0);
+        float b = XVAL(i1);
         precise float r0 = a * co - b * s;
         precise float r1 = a * s + b * co;
         ys[i0] = float16BitsToUint16(float16_t(r0));
         ys[i1] = float16BitsToUint16(float16_t(r1));
     }
     for (uint i = pc.rope_dim + t; i < pc.hd; i += NTHREAD) {
-        ys[i] = float16BitsToUint16(float16_t(x[base + i]));
+        ys[i] = float16BitsToUint16(float16_t(XVAL(i)));
     }
     barrier();
     float ss = 0.0;
@@ -243,15 +289,15 @@ void main() {
         float s = sc.x;
         float co = sc.y;
         uint i0 = 2u * i, i1 = i0 + 1u;
-        float a = x[base + i0];
-        float b = x[base + i1];
+        float a = XVAL(i0);
+        float b = XVAL(i1);
         precise float r0 = a * co - b * s;
         precise float r1 = a * s + b * co;
         ys[i0] = float16BitsToUint16(float16_t(r0));
         ys[i1] = float16BitsToUint16(float16_t(r1));
     }
     for (uint i = pc.rope_dim + t; i < pc.hd; i += NTHREAD) {
-        ys[i] = float16BitsToUint16(float16_t(x[base + i]));
+        ys[i] = float16BitsToUint16(float16_t(XVAL(i)));
     }
     barrier();
     uint cap = pc.kcap * pc.nheads * pc.hd;
@@ -268,9 +314,9 @@ void main() {
     // [0, rope_dim), so copying it here too just doubled the store traffic (into the KV cache
     // under KV_BDA). Final bytes are identical (as in qk_norm_rope.comp's partial-RoPE tail).
 #ifdef OUT_F16
-    for (uint i = pc.rope_dim + t; i < pc.hd; i += 64u) { KVWH(obase + i, x[base + i]); }
+    for (uint i = pc.rope_dim + t; i < pc.hd; i += 64u) { KVWH(obase + i, XVAL(i)); }
 #else
-    for (uint i = pc.rope_dim + t; i < pc.hd; i += 64u) { y[obase + i] = x[base + i]; }
+    for (uint i = pc.rope_dim + t; i < pc.hd; i += 64u) { y[obase + i] = XVAL(i); }
 #endif
     uint hf = pc.rope_dim / 2u;
     for (uint i = t; i < hf; i += 64u) {
@@ -286,8 +332,8 @@ void main() {
 #else
         uint i0 = 2u * i, i1 = i0 + 1u;
 #endif
-        float a = x[base + i0];
-        float b = x[base + i1];
+        float a = XVAL(i0);
+        float b = XVAL(i1);
 #ifdef OUT_F16
         // `precise` matches the fused KV-write builds (and the CPU reference): no FMA contraction
         // of the rotation, so both paths round the same binary32 before the f16 store.

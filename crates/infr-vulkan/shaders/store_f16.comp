@@ -11,22 +11,35 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // recorder keeps the cache BOUND at that write slot as an inert descriptor purely so the store→read
 // hazard barrier survives (see Recorder::store_f16_off_at).
 layout(push_constant) uniform PC { uint n; uint off; uint src_off; uint cap;
+#if defined(STRIDED) || defined(BIAS)
+    uint src_stride; uint row_width;
+#endif
 #ifdef KV_BDA
     uint d_lo; uint d_hi; // K/V cache dst base device address (uvec2-split)
 #endif
 } pc;
 layout(binding = 0) readonly buffer SB { float src[]; };
 #ifdef USE_PARAMS
-// Record-once decode: the write offset is row*n (one KV row at position pos), pos from a host-updated
-// params SSBO instead of the `pc.off` push constant. `dst` moves to binding 2 (params takes 1).
-// `cap` is the cache's ROW capacity: an SWA ring cache recycles rows the window mask already
-// excludes, so the row is pos % cap (identity on a full-context cache, where pos < cap always).
 layout(binding = 1) readonly buffer PB { uint p_pos; uint p_kvlen; };
+#ifdef BIAS
+layout(binding = 2) readonly buffer BB { float bias[]; };
+#ifndef KV_BDA
+layout(binding = 3) buffer DB { float16_t dst[]; };
+#endif
+#else
+#ifndef KV_BDA
+layout(binding = 2) buffer DB { float16_t dst[]; };
+#endif
+#endif
+#else
+#ifdef BIAS
+layout(binding = 1) readonly buffer BB { float bias[]; };
 #ifndef KV_BDA
 layout(binding = 2) buffer DB { float16_t dst[]; };
 #endif
 #elif !defined(KV_BDA)
 layout(binding = 1) buffer DB { float16_t dst[]; };
+#endif
 #endif
 #ifdef KV_BDA
 #include "kv_addr.glsl"
@@ -47,9 +60,21 @@ void main() {
 #else
     uint off = pc.off;
 #endif
-#ifdef KV_BDA
-    kv_store_half(k_addr, off + i, src[pc.src_off + i]);
+#if defined(STRIDED) || defined(BIAS)
+    uint stride = (pc.src_stride > 0u) ? pc.src_stride : pc.row_width;
+    uint col = i % pc.row_width;
+    uint sidx = pc.src_off + (i / pc.row_width) * stride + col;
+#ifdef BIAS
+    float v = src[sidx] + bias[col];
 #else
-    dst[off + i] = float16_t(src[pc.src_off + i]);
+    float v = src[sidx];
+#endif
+#else
+    float v = src[pc.src_off + i];
+#endif
+#ifdef KV_BDA
+    kv_store_half(k_addr, off + i, v);
+#else
+    dst[off + i] = float16_t(v);
 #endif
 }

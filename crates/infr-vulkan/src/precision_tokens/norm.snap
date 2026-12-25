@@ -42,7 +42,11 @@ rmsnorm_wide_q8
 qk_norm_rope
 qk_norm_rope_dyn
 rope_f16
+rope_f16_bias
 rope_f16_dyn
+rope_f16_dyn_bias
+rope_f16_dyn_strided
+rope_f16_strided
   1 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -55,7 +59,11 @@ rope_f16_dyn
 qk_norm_rope_bda
 qk_norm_rope_dyn_bda
 rope_f16_bda
+rope_f16_bias_bda
 rope_f16_dyn_bda
+rope_f16_dyn_bias_bda
+rope_f16_dyn_strided_bda
+rope_f16_strided_bda
   1 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -116,7 +124,11 @@ qk_norm_rope_interleaved_dyn_bda
 qk_norm_rope_q8_bda
 qk_norm_rope_q8_dyn_bda
 rope_f16_q8_bda
+rope_f16_q8_bias_bda
 rope_f16_q8_dyn_bda
+rope_f16_q8_dyn_bias_bda
+rope_f16_q8_dyn_strided_bda
+rope_f16_q8_strided_bda
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -151,12 +163,20 @@ rmsnorm_f16
 rmsnorm_kv_f16_bda
 rmsnorm_kv_f16_dyn_bda
 store_f16_bda
+store_f16_bias_bda
 store_f16_dyn_bda
+store_f16_dyn_bias_bda
+store_f16_dyn_strided_bda
+store_f16_strided_bda
   1 ctor float16_t
   2 type float16_t
 
 rmsnorm_kv_q8_bda
 rmsnorm_kv_q8_dyn_bda
+store_q8_bias
+store_q8_dyn_bias
+store_q8_dyn_strided
+store_q8_strided
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -251,4 +271,11 @@ rope_ff_neox
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
   19 qual precise
+
+store_f16_bias
+store_f16_dyn_bias
+store_f16_dyn_strided
+store_f16_strided
+  1 ctor float16_t
+  1 type float16_t
 

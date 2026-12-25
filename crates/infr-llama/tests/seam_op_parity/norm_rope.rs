@@ -77,6 +77,8 @@ fn qknormrope_parity_qwen35_dims() {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     let xi = synth(rows * nh * hd, 4);
     let wi = synth(hd, 5).iter().map(|v| v + 1.0).collect::<Vec<_>>();
@@ -150,6 +152,8 @@ fn attention_reads_the_f16_q_that_qk_norm_rope_writes() {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     g.push(Op::Attention {
         q: qa,
@@ -417,6 +421,8 @@ fn rope_freq_factors_match_ggml_at_long_positions() {
                     x_stride: 0,
                     neox: false,
                     backward: false,
+                    x_off: 0,
+                    bias: None,
                 });
                 let plan = be.compile(&g).unwrap();
                 let up = |data: &[u8]| {
@@ -576,6 +582,8 @@ fn rope_neox_and_norm_parity() {
             x_stride: 0,
             neox,
             backward: false,
+            x_off: 0,
+            bias: None,
         });
         // `run` uploads f32 for every bound input; the positions tensor is I32, so bind by hand.
         let runner = |be: &dyn Backend| -> Vec<f32> {
@@ -833,6 +841,8 @@ fn rope_back_inverts_rope_forward() {
                 x_stride: 0,
                 neox: false,
                 backward: false,
+                x_off: 0,
+                bias: None,
             });
             if backward {
                 g.push(Op::Rope {
@@ -848,6 +858,8 @@ fn rope_back_inverts_rope_forward() {
                     x_stride: 0,
                     neox: false,
                     backward: true,
+                    x_off: 0,
+                    bias: None,
                 });
             }
             (g, x, p, ff, dst)
@@ -872,6 +884,8 @@ fn rope_back_inverts_rope_forward() {
                 x_stride: 0,
                 neox: false,
                 backward: true,
+                x_off: 0,
+                bias: None,
             });
             (g, x, p, ff, dst)
         };

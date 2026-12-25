@@ -848,6 +848,8 @@ fn build_model_graph_with(
         gpu_embed,
         untied_lm: spec.untied_lm,
         delta_strided_ok: true,
+        attn_strided_ok: true,
+        attn_bias_ok: true,
         fuse_gated_rmsnorm: true,
         out_scale: &out_scale,
         dec_out_scale: &dec_out_scale,

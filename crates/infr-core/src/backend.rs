@@ -408,6 +408,22 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Whether this backend honours strided source addressing on [`crate::Op::QkNormRope`],
+    /// [`crate::Op::Rope`] (`x_off`/`x_stride`/`x_head_stride`), and [`crate::Op::WriteKv`]
+    /// (`src_off`/`src_stride`). The runner emits the strided fused-QKV form only where this is
+    /// true; a backend that ignored the fields would read the wrong elements. `false` unless a
+    /// backend says otherwise.
+    fn attn_strided(&self) -> bool {
+        false
+    }
+
+    /// Whether this backend honours the optional projection-bias prologue on [`crate::Op::Rope`]
+    /// and [`crate::Op::WriteKv`] (Qwen2/2.5 Q/K/V bias folded before rope/store). `false` unless
+    /// a backend says otherwise.
+    fn rope_kv_bias(&self) -> bool {
+        false
+    }
+
     /// How a runner rounds every KV cache's row capacity up ([`KvRowAlign`]). A backend whose
     /// prefill attention loads KV in fixed-size row blocks reads past the newest key to the next
     /// block boundary; padding the cache makes those rows exist (zeroed, as `alloc` guarantees)

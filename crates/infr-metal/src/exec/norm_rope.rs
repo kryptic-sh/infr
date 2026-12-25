@@ -474,6 +474,8 @@ impl MetalBackend {
             theta,
             freq_factors,
             x_stride: _,
+            x_off: _,
+            bias: _,
             neox,
             backward,
         } = *op
@@ -558,10 +560,13 @@ impl MetalBackend {
             eps,
             freq_factors,
             x_stride,
+            x_off: _,
+            x_head_stride: _,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::QkNormRope` here");
         };
+        policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
         let cache = fused_kv_cache(g, bindings, r, idx, fused_kv_write.get(&idx).copied(), rows)?;
         let bx = self.ensure_device(r, x)?;

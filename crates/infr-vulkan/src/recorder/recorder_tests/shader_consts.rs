@@ -314,13 +314,17 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
         (
             "qk_norm_rope",
             past("qk_norm_rope", "hd", qk_hd),
-            Box::new(|| rec.qk_norm_rope(a, a, b, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, None)),
+            Box::new(|| {
+                rec.qk_norm_rope(a, a, b, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, None, 0, 0, 0)
+            }),
         ),
         (
             "qk_norm_rope_at",
             past("qk_norm_rope_at", "hd", qk_hd),
             Box::new(|| {
-                rec.qk_norm_rope_at(a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, None)
+                rec.qk_norm_rope_at(
+                    a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, None, 0, 0, 0,
+                )
             }),
         ),
         (
@@ -342,13 +346,19 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
         (
             "qk_norm_rope_dyn",
             past("qk_norm_rope_dyn", "hd", qk_hd),
-            Box::new(|| rec.qk_norm_rope_dyn(a, a, a, None, b, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 0)),
+            Box::new(|| {
+                rec.qk_norm_rope_dyn(
+                    a, a, a, None, b, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 0, 0, 0, 0,
+                )
+            }),
         ),
         (
             "qk_norm_rope_dyn_at",
             past("qk_norm_rope_dyn_at", "hd", qk_hd),
             Box::new(|| {
-                rec.qk_norm_rope_dyn_at(a, a, a, None, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 0)
+                rec.qk_norm_rope_dyn_at(
+                    a, a, a, None, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 0, 0, 0, 0,
+                )
             }),
         ),
         (
@@ -362,7 +372,9 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
             "qk_norm_rope_q8_at",
             past("qk_norm_rope_q8_at", "hd", qk_hd),
             Box::new(|| {
-                rec.qk_norm_rope_q8_at(a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, 4, None)
+                rec.qk_norm_rope_q8_at(
+                    a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, 4, None, 0, 0, 0,
+                )
             }),
         ),
         (
@@ -370,7 +382,7 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
             past("qk_norm_rope_q8_dyn_at", "hd", qk_hd),
             Box::new(|| {
                 rec.qk_norm_rope_q8_dyn_at(
-                    a, a, a, None, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 4,
+                    a, a, a, None, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 4, 0, 0, 0,
                 )
             }),
         ),

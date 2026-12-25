@@ -267,6 +267,8 @@ fn emit_indexer(
                 x_stride: 0,
                 neox: true,
                 backward: false,
+                x_off: 0,
+                bias: None,
             });
             // The indexer's own KV cache — a SECOND per-token cache alongside the
             // 576-wide MLA one, carried on the V side this arch leaves unused (see
@@ -277,6 +279,9 @@ fn emit_indexer(
                 rows: batch as u32,
                 row_stride: ix_hd,
                 pos: start_pos as u32,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
             // indexer_q = indexer_attn_q_b · qr, same `[rope | nope]` head, same NEOX
             // rope. Not cached — queries never are.
@@ -302,6 +307,8 @@ fn emit_indexer(
                 x_stride: 0,
                 neox: true,
                 backward: false,
+                x_off: 0,
+                bias: None,
             });
             // The YaRN magnitude the reference's rope puts on this query and on the
             // cached key, applied to the query alone (`mla_q_rope_gain`).
@@ -451,6 +458,8 @@ fn emit_kv_row(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, kv_r
         // `LLAMA_ROPE_TYPE_NORM` from `llama_model_rope_type`.
         neox: false,
         backward: false,
+        x_off: 0,
+        bias: None,
     });
     // Copy roped k_pe back.
     g.push(Op::CopyStrided {
@@ -470,6 +479,9 @@ fn emit_kv_row(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, kv_r
         rows: batch as u32,
         row_stride: key_len,
         pos: start_pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
 }
 

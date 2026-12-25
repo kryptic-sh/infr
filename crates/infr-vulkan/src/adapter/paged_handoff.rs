@@ -420,6 +420,9 @@ mod tests {
             rows,
             row_stride: 4,
             pos,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         let state = g.input(f32d(8));
         let weight = g.weight(f32d(8));
@@ -485,6 +488,9 @@ mod tests {
             rows: 1,
             row_stride: 4,
             pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         assert!(state_plan(&g).is_none());
     }

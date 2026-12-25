@@ -304,6 +304,13 @@ pub enum Op {
         freq_factors: Option<TensorId>,
         /// Per-row stride in `x`. 0 = packed (stride = n_head * head_dim).
         x_stride: u32,
+        /// Element offset within each source row (0 = source starts at row offset 0). Element
+        /// `(row, head, d)` is read at `x + row * stride + x_off + head * head_dim + d`, where
+        /// `stride` is `x_stride` (or `n_head * head_dim` when packed).
+        x_off: u32,
+        /// Optional projection bias added to the pre-rope row (Qwen2/2.5 q/k bias). Length
+        /// `n_head * head_dim`; added before the rotation.
+        bias: Option<TensorId>,
         /// Which two elements a rotation pair is made of — llama.cpp's rope TYPE, and the one thing
         /// about RoPE that produces fluent nonsense rather than an error when it is wrong (the
         /// angles, the widths and the pass-through tail are all identical either way).
@@ -364,15 +371,32 @@ pub enum Op {
         freq_factors: Option<TensorId>,
         /// Per-row stride in `x`. 0 = packed (stride = n_head * head_dim).
         x_stride: u32,
+        /// Element offset within each source row.
+        x_off: u32,
+        /// Per-head stride in `x`. 0 = legacy: `x_stride / n_head` when `x_stride > 0`, else
+        /// `head_dim` (keeps the qwen35 interleaved q+g form working); an explicit value addresses
+        /// a packed head slice inside a wider row (fused-QKV prefill).
+        x_head_stride: u32,
     },
-    /// Append `src` (`rows × row_stride`) into the persistent KV `cache` starting at row `pos`,
-    /// casting to the cache dtype (typically f16). Stateful write — order matters.
+    /// Append `rows` rows (source row width `row_stride`, or `src_stride` apart when set, starting
+    /// at `src_off`) into the persistent KV `cache` starting at row `pos`, casting to the cache
+    /// dtype (typically f16). Optional `bias` is added before the cast. Stateful write — order
+    /// matters.
     WriteKv {
         src: TensorId,
         cache: TensorId,
         rows: u32,
+        /// Cache row width in elements (also the default source row width when `src_stride == 0`).
         row_stride: u32,
         pos: u32,
+        /// First source element read in each source row.
+        src_off: u32,
+        /// Source row stride in elements; 0 = packed (`row_stride`). Distinct from the cache row
+        /// width so a V/K row can be read directly out of a wide fused-QKV buffer.
+        src_stride: u32,
+        /// Optional per-row bias added before the cache store (Qwen2/2.5 V bias). Length
+        /// `row_stride`.
+        bias: Option<TensorId>,
     },
     /// Scaled-dot-product attention. `q` is `rows × n_head × head_dim`; `k_cache`/`v_cache` hold
     /// `kv_len` rows of `n_kv × head_dim`. GQA when `n_head > n_kv`. `dst` is `rows × n_head ×
@@ -1585,11 +1609,15 @@ impl Op {
                 positions,
                 dst,
                 freq_factors,
+                bias,
                 ..
             } => {
                 on_read(x);
                 on_read(positions);
                 if let Some(t) = freq_factors {
+                    on_read(t);
+                }
+                if let Some(t) = bias {
                     on_read(t);
                 }
                 on_write(dst);
@@ -1610,9 +1638,14 @@ impl Op {
                 }
                 on_write(dst);
             }
-            Self::WriteKv { src, cache, .. } => {
+            Self::WriteKv {
+                src, cache, bias, ..
+            } => {
                 on_read(src);
                 on_read(cache);
+                if let Some(t) = bias {
+                    on_read(t);
+                }
                 on_write(cache);
             }
             Self::Attention {
@@ -2053,11 +2086,13 @@ impl Op {
                 positions,
                 dst,
                 freq_factors,
+                bias,
                 ..
             } => {
                 r(x);
                 r(positions);
                 r_opt(freq_factors);
+                r_opt(bias);
                 w(dst);
             }
             Self::QkNormRope {
@@ -2074,8 +2109,11 @@ impl Op {
                 r_opt(freq_factors);
                 w(dst);
             }
-            Self::WriteKv { src, cache, .. } => {
+            Self::WriteKv {
+                src, cache, bias, ..
+            } => {
                 r(src);
+                r_opt(bias);
                 w(cache);
             }
             Self::Attention {

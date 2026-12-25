@@ -106,6 +106,8 @@ fn build_graph() -> (Graph, Ids) {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     g.push(Op::WriteKv {
         src: qk,
@@ -113,6 +115,9 @@ fn build_graph() -> (Graph, Ids) {
         rows: 1,
         row_stride: (NKV * HD) as u32,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::WriteKv {
         src: vx,
@@ -120,6 +125,9 @@ fn build_graph() -> (Graph, Ids) {
         rows: 1,
         row_stride: (NKV * HD) as u32,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::Attention {
         q: qk,

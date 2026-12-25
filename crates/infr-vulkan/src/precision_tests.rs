@@ -1163,6 +1163,9 @@ const NARROW: &[(&str, Narrow)] = &[
             "rope_f16_l2norm_dyn_at",
             "rope_f16_l2norm_q8_at",
             "rope_f16_l2norm_q8_dyn_at",
+            "rope_f16_addressed",
+            "rope_f16_addressed_at",
+            "rope_f16_addressed_dyn",
         ]),
     ),
     ("silu_mul", Narrow::Methods(&["gated_mul_q8"])),
@@ -1174,10 +1177,21 @@ const NARROW: &[(&str, Narrow)] = &[
             "store_f16_off_at",
             "store_f16_dyn",
             "store_f16_dyn_at",
+            "store_f16_addressed",
+            "store_f16_addressed_at",
+            "store_f16_addressed_dyn",
         ]),
     ),
     ("store_kv_dense", Narrow::Methods(&["store_kv_dense"])),
-    ("store_q8", Narrow::Methods(&["store_q8", "store_q8_dyn"])),
+    (
+        "store_q8",
+        Narrow::Methods(&[
+            "store_q8",
+            "store_q8_dyn",
+            "store_q8_addressed",
+            "store_q8_addressed_dyn",
+        ]),
+    ),
 ];
 
 /// `src` (a shader with its comments) writes something narrower than f32: a writable buffer

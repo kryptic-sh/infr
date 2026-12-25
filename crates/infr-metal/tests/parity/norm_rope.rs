@@ -292,6 +292,8 @@ fn rope_parity() {
         x_stride: 0,
         neox: false,
         backward: false,
+        x_off: 0,
+        bias: None,
     });
     let positions: Vec<i32> = (0..rows as i32).map(|i| i + 3).collect();
     let bound = vec![
@@ -324,6 +326,8 @@ fn rope_partial_with_freq_factors_parity() {
         x_stride: 0,
         neox: false,
         backward: false,
+        x_off: 0,
+        bias: None,
     });
     let positions: Vec<i32> = (0..rows as i32).map(|i| i * 2 + 1).collect();
     let ffv: Vec<f32> = (0..rd / 2).map(|i| 1.0 + i as f32 * 0.1).collect();
@@ -357,6 +361,8 @@ fn qknormrope_parity() {
         eps: 1e-6,
         x_stride: 0,
         freq_factors: None,
+        x_off: 0,
+        x_head_stride: 0,
     });
     let positions: Vec<i32> = (0..rows as i32).map(|i| i + 1).collect();
     let bound = vec![
@@ -395,6 +401,8 @@ fn qknormrope_hd256_partial_parity() {
         eps: 1e-6,
         x_stride: 0,
         freq_factors: None,
+        x_off: 0,
+        x_head_stride: 0,
     });
     let positions: Vec<i32> = (0..rows as i32).collect(); // 0,1,2,3,4,5 — includes pos >= 2
     let bound = vec![
@@ -476,6 +484,8 @@ fn rope_backward_parity() {
         x_stride: 0,
         neox: false,
         backward: true,
+        x_off: 0,
+        bias: None,
     });
     let bound = vec![
         (x, f32_bytes(&xi)),
@@ -505,6 +515,8 @@ fn rope_backward_parity() {
             x_stride: 0,
             neox: false,
             backward,
+            x_off: 0,
+            bias: None,
         });
     }
     let bound2 = vec![

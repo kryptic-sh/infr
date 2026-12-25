@@ -73,6 +73,72 @@ pub(super) const ROPE: &[Entry] = &[
     ("rope", "rope_back", &["-DBACKWARD"]),
     ("rope", "rope_ff_back", &["-DFREQ_FACTORS", "-DBACKWARD"]),
     ("rope", "rope_f16", &["-DOUT_F16"]),
+    ("rope", "rope_f16_strided", &["-DOUT_F16", "-DSTRIDED"]),
+    (
+        "rope",
+        "rope_f16_dyn_strided",
+        &["-DOUT_F16", "-DUSE_PARAMS", "-DSTRIDED"],
+    ),
+    (
+        "rope",
+        "rope_f16_strided_bda",
+        &["-DOUT_F16", "-DKV_BDA", "-DSTRIDED"],
+    ),
+    (
+        "rope",
+        "rope_f16_dyn_strided_bda",
+        &["-DOUT_F16", "-DUSE_PARAMS", "-DKV_BDA", "-DSTRIDED"],
+    ),
+    (
+        "rope",
+        "rope_f16_q8_strided_bda",
+        &["-DOUT_F16", "-DKV_BDA", "-DQ8_CACHE", "-DSTRIDED"],
+    ),
+    (
+        "rope",
+        "rope_f16_q8_dyn_strided_bda",
+        &[
+            "-DOUT_F16",
+            "-DUSE_PARAMS",
+            "-DKV_BDA",
+            "-DQ8_CACHE",
+            "-DSTRIDED",
+        ],
+    ),
+    // Bias-prologue builds: `-DBIAS` implies strided addressing in `rope.comp`
+    // (`#if defined(STRIDED) || defined(BIAS)`), so these cover strided+bias rows too.
+    ("rope", "rope_f16_bias", &["-DOUT_F16", "-DBIAS"]),
+    (
+        "rope",
+        "rope_f16_dyn_bias",
+        &["-DOUT_F16", "-DUSE_PARAMS", "-DBIAS"],
+    ),
+    (
+        "rope",
+        "rope_f16_bias_bda",
+        &["-DOUT_F16", "-DKV_BDA", "-DBIAS"],
+    ),
+    (
+        "rope",
+        "rope_f16_dyn_bias_bda",
+        &["-DOUT_F16", "-DUSE_PARAMS", "-DKV_BDA", "-DBIAS"],
+    ),
+    (
+        "rope",
+        "rope_f16_q8_bias_bda",
+        &["-DOUT_F16", "-DKV_BDA", "-DQ8_CACHE", "-DBIAS"],
+    ),
+    (
+        "rope",
+        "rope_f16_q8_dyn_bias_bda",
+        &[
+            "-DOUT_F16",
+            "-DUSE_PARAMS",
+            "-DKV_BDA",
+            "-DQ8_CACHE",
+            "-DBIAS",
+        ],
+    ),
     ("rope", "rope_f16_dyn", &["-DOUT_F16", "-DUSE_PARAMS"]),
     // The llama/llama4 q/k rope with the llama3 `rope_freqs.weight` divisors: the f16-out
     // and record-once forms above, each with the ff binding (see `Recorder::rope_f16`).
@@ -213,6 +279,42 @@ pub(super) const QK_NORM: &[Entry] = &[
         "store_f16_dyn_bda",
         &["-DUSE_PARAMS", "-DKV_BDA"],
     ),
+    ("store_f16", "store_f16_strided", &["-DSTRIDED"]),
+    (
+        "store_f16",
+        "store_f16_strided_bda",
+        &["-DKV_BDA", "-DSTRIDED"],
+    ),
+    (
+        "store_f16",
+        "store_f16_dyn_strided",
+        &["-DUSE_PARAMS", "-DSTRIDED"],
+    ),
+    (
+        "store_f16",
+        "store_f16_dyn_strided_bda",
+        &["-DUSE_PARAMS", "-DKV_BDA", "-DSTRIDED"],
+    ),
+    ("store_f16", "store_f16_bias", &["-DBIAS"]),
+    ("store_f16", "store_f16_bias_bda", &["-DKV_BDA", "-DBIAS"]),
+    (
+        "store_f16",
+        "store_f16_dyn_bias",
+        &["-DUSE_PARAMS", "-DBIAS"],
+    ),
+    (
+        "store_f16",
+        "store_f16_dyn_bias_bda",
+        &["-DUSE_PARAMS", "-DKV_BDA", "-DBIAS"],
+    ),
+    ("store_q8", "store_q8_strided", &["-DSTRIDED"]),
+    (
+        "store_q8",
+        "store_q8_dyn_strided",
+        &["-DUSE_PARAMS", "-DSTRIDED"],
+    ),
+    ("store_q8", "store_q8_bias", &["-DBIAS"]),
+    ("store_q8", "store_q8_dyn_bias", &["-DUSE_PARAMS", "-DBIAS"]),
     ("rope", "rope_f16_bda", &["-DOUT_F16", "-DKV_BDA"]),
     (
         "rope",

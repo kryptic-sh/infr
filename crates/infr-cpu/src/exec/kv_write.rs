@@ -20,22 +20,60 @@ impl CpuBackend {
             rows,
             row_stride,
             pos,
+            src_off,
+            src_stride,
+            bias,
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::WriteKv` here")
         };
         let (rows, rs, pos) = (rows as usize, row_stride as usize, pos as usize);
+        let src_off = src_off as usize;
+        let src_stride = if src_stride == 0 {
+            rs
+        } else {
+            src_stride as usize
+        };
         // The emulated reference stores the source as the GPU's store read it: the
         // f16 a fused RoPE wrote, say, rather than the f32 this graph holds.
         let kv_round = emu.map_or(
             infr_core::precision::Round::None,
             |(e, phase, id, forward)| e.kv_source(phase, id, forward, op_idx as u32),
         );
+        let weight = self.weight_reader(g, bindings);
+        let bias_vals = match bias {
+            Some(b) => Some(weight(b)?.to_vec()),
+            None => None,
+        };
+        let packed: Option<Vec<f32>> = if bias_vals.is_some() || src_stride != rs || src_off != 0 {
+            let src_vals = &vals[src.0 as usize];
+            let mut v = vec![0f32; rows * rs];
+            for r in 0..rows {
+                let sb = r * src_stride + src_off;
+                let db = r * rs;
+                for c in 0..rs {
+                    let base = src_vals[sb + c];
+                    v[db + c] = match &bias_vals {
+                        Some(b) => base + b[c],
+                        None => base,
+                    };
+                }
+            }
+            Some(v)
+        } else {
+            None
+        };
         let rounded: Vec<f32>;
         let s: &[f32] = match kv_round {
-            infr_core::precision::Round::None => &vals[src.0 as usize],
+            infr_core::precision::Round::None => match &packed {
+                Some(v) => v.as_slice(),
+                None => &vals[src.0 as usize],
+            },
             r => {
-                rounded = vals[src.0 as usize]
+                let base: &[f32] = packed
+                    .as_deref()
+                    .unwrap_or_else(|| vals[src.0 as usize].as_slice());
+                rounded = base
                     .iter()
                     .map(|&v| infr_core::emulate::round(r, v))
                     .collect();

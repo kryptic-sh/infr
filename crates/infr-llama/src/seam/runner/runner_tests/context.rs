@@ -374,6 +374,14 @@ impl infr_core::backend::Backend for CountKv<'_> {
     fn deltanet_strided(&self) -> bool {
         self.cpu.deltanet_strided()
     }
+
+    fn attn_strided(&self) -> bool {
+        self.cpu.attn_strided()
+    }
+
+    fn rope_kv_bias(&self) -> bool {
+        self.cpu.rope_kv_bias()
+    }
     fn capabilities(&self) -> infr_core::backend::Capabilities {
         self.cpu.capabilities()
     }

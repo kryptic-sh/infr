@@ -155,6 +155,9 @@ pub(super) fn emit_dsv4(
         rows: batch as u32,
         row_stride: hd4,
         pos: start_pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     // A compressed layer's compressors commit every block this graph completes BEFORE
     // the attention below, so the token that completes a block attends it.

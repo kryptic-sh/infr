@@ -362,6 +362,8 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         eps,
         freq_factors: None, // gemma4-only; qwen35 never sets this
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     g.push(Op::WriteKv {
         src: s.k16,
@@ -369,6 +371,9 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         rows: rows as u32,
         row_stride: kvrow as u32,
         pos: step.pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::WriteKv {
         src: s.v,
@@ -376,6 +381,9 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         rows: rows as u32,
         row_stride: kvrow as u32,
         pos: step.pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::QkNormRope {
         x: s.q,
@@ -390,6 +398,8 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         eps,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     g.push(Op::Attention {
         q: s.q16,

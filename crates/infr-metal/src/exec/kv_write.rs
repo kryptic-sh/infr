@@ -37,10 +37,14 @@ impl MetalBackend {
             rows,
             row_stride,
             pos,
+            src_off: _,
+            src_stride: _,
+            bias: _,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::WriteKv` here");
         };
+        policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         // Stateful cast-copy of `rows` rows into the persistent KV buffer, on the GPU so it
         // stays in the batch (a host write would force a per-layer flush). Metal's hazard
         // tracking orders this write before the Attention that reads the same cache buffer.

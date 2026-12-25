@@ -520,6 +520,8 @@ fn replay_base_graph() -> Graph {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     let k_cache = g.internal(TensorDesc::new(vec![8, 64], DType::F16));
     let v_cache = g.internal(TensorDesc::new(vec![8, 64], DType::F16));
@@ -710,6 +712,8 @@ fn unreplayable_decode_graph() -> (Graph, [TensorId; 8]) {
         x_stride: 0,
         neox: false,
         backward: false,
+        x_off: 0,
+        bias: None,
     });
     let bad_ids = unsupported.input(TensorDesc::new(vec![1], DType::I32));
     let bad_table = unsupported.weight(TensorDesc::new(vec![8, 64], DType::F16));
@@ -788,6 +792,8 @@ fn replayable_decode_graph(hd: usize) -> (Graph, DecodeTensors) {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
 
     let norm_weight = g.weight(TensorDesc::new(vec![hd], DType::F32));

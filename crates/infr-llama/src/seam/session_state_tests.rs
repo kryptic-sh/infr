@@ -50,6 +50,9 @@ fn write_rows(be: &dyn Backend, fmt: DType, cache: &dyn Buffer, src: &[f32], row
         rows: rows as u32,
         row_stride: ROW as u32,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     let plan = be.compile(&g).expect("compile WriteKv");
     let xb = be

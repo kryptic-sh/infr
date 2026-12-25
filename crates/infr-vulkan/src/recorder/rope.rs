@@ -855,4 +855,212 @@ impl<'a> Recorder<'a> {
             }
         }
     }
+    /// Strided (and/or bias-prologue) static f16 rope. `kernel` selects the prepared build.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rope_f16_addressed(
+        &self,
+        kernel: &'static str,
+        spv: fn() -> &'static [u32],
+        x: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        pos_offset: usize,
+        out_base: usize,
+        x_off: usize,
+        x_stride: usize,
+    ) {
+        let k = self
+            .be
+            .kernel(kernel, spv(), 3 + usize::from(bias.is_some()), 36);
+        let mut push = [0u8; 36];
+        push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        push[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[32..36].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        let mut bind: Vec<&dyn Buffer> = vec![x];
+        if let Some(b) = bias {
+            bind.push(b);
+        }
+        bind.push(freqs);
+        bind.push(y);
+        self.rounds(Rounds::F16);
+        self.dispatch_wide(
+            k,
+            &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
+            1,
+            &push,
+            (t * n_heads) as u32,
+        );
+    }
+
+    /// Strided/bias f16 rope writing `y_addr` by device address (KV cache write). `cap_rows > 0`
+    /// selects the planar-Q8 cache build (which takes the cache row capacity and the Q8 rounds).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rope_f16_addressed_at(
+        &self,
+        kernel: &'static str,
+        spv: fn() -> &'static [u32],
+        x: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        y_addr: u64,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        pos_offset: usize,
+        out_base: usize,
+        x_off: usize,
+        x_stride: usize,
+        cap_rows: usize,
+    ) {
+        let q8 = cap_rows != 0;
+        if q8 {
+            // `-DQ8_CACHE` pulls in `kv_q8_store.glsl` -> `wave64.glsl`: pin wave32 on wave64
+            // GPUs and bound the shared staging, like `rope_f16_q8_at`.
+            assert_shared_limit("rope_f16_addressed_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
+        }
+        let size: usize = if q8 { 48 } else { 44 };
+        let n_buf = 3 + usize::from(bias.is_some());
+        let k = if q8 {
+            self.be.kernel_sg(kernel, spv(), n_buf, size as u32, 32)
+        } else {
+            self.be.kernel(kernel, spv(), n_buf, size as u32)
+        };
+        let mut push = [0u8; 48];
+        push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        push[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[32..36].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        if q8 {
+            push[36..40].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        }
+        let aoff = size - 8;
+        push[aoff..aoff + 4].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[aoff + 4..aoff + 8].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        let mut bind: Vec<&dyn Buffer> = vec![x];
+        if let Some(b) = bias {
+            bind.push(b);
+        }
+        bind.push(freqs);
+        bind.push(y);
+        self.rounds(if q8 {
+            om::kv_store(true, infr_core::DType::Q8_0)
+        } else {
+            Rounds::F16
+        });
+        self.dispatch_wide(
+            k,
+            &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
+            1,
+            &push[..size],
+            (t * n_heads) as u32,
+        );
+    }
+
+    /// Record-once strided/bias f16 rope (bound output or KV address). Same build selection as
+    /// [`Self::rope_f16_addressed_at`] with `out_base_mul` and the params SSBO.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rope_f16_addressed_dyn(
+        &self,
+        kernel: &'static str,
+        spv: fn() -> &'static [u32],
+        x: &dyn Buffer,
+        params: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        y_addr: Option<u64>,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        out_base_mul: usize,
+        x_off: usize,
+        x_stride: usize,
+        cap_rows: usize,
+    ) {
+        let q8 = cap_rows != 0;
+        if q8 {
+            // `-DQ8_CACHE` pulls in `kv_q8_store.glsl` -> `wave64.glsl`: pin wave32 on wave64
+            // GPUs and bound the shared staging, like `rope_f16_q8_dyn_at`.
+            assert_shared_limit("rope_f16_addressed_dyn", "hd", hd, QK_NORM_ROPE_MAX_HD);
+        }
+        let size: usize = if q8 {
+            48
+        } else if y_addr.is_some() {
+            44
+        } else {
+            36
+        };
+        let n_buf = 4 + usize::from(bias.is_some());
+        let k = if q8 {
+            self.be.kernel_sg(kernel, spv(), n_buf, size as u32, 32)
+        } else {
+            self.be.kernel(kernel, spv(), n_buf, size as u32)
+        };
+        let mut push = [0u8; 48];
+        push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&(x_off as u32).to_ne_bytes());
+        push[32..36].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+        if q8 {
+            push[36..40].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        }
+        if let Some(a) = y_addr {
+            let aoff = size - 8;
+            push[aoff..aoff + 4].copy_from_slice(&(a as u32).to_ne_bytes());
+            push[aoff + 4..aoff + 8].copy_from_slice(&((a >> 32) as u32).to_ne_bytes());
+        }
+        let mut bind: Vec<&dyn Buffer> = vec![x, params];
+        if let Some(b) = bias {
+            bind.push(b);
+        }
+        bind.push(freqs);
+        bind.push(y);
+        self.rounds(if q8 {
+            om::kv_store(true, infr_core::DType::Q8_0)
+        } else {
+            Rounds::F16
+        });
+        self.dispatch_wide(
+            k,
+            &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
+            1,
+            &push[..size],
+            (t * n_heads) as u32,
+        );
+    }
 }

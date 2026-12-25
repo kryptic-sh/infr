@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Fused-QKV prefill consumers (`QkNormRope`, `Rope`, `WriteKv`) read their
+  strided slices directly, and Qwen2/2.5 Q/K/V biases fold into the
+  Rope/WriteKv prologues on CPU and Vulkan.
+
 ### Breaking
 
 - **`infr_server` builds on axum 0.8.** `build_router` returns an axum 0.8

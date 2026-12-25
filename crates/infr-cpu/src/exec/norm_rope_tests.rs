@@ -49,6 +49,8 @@ fn strided_head_op(rope: bool) -> (Graph, Vec<(TensorId, Vec<u8>)>, TensorId) {
             x_stride: stride as u32,
             neox: false,
             backward: false,
+            x_off: 0,
+            bias: None,
         });
     } else {
         g.push(Op::QkNorm {
@@ -74,11 +76,271 @@ fn strided_qk_norm_is_refused() {
     assert!(got.contains("strided x is not supported"), "{got}");
 }
 
+fn run_cpu_graph(
+    g: &Graph,
+    bound: &[(TensorId, Vec<u8>)],
+    outs: &[(TensorId, usize)],
+) -> Vec<Vec<u8>> {
+    let be = CpuBackend::new();
+    let mut bufs: Vec<(TensorId, Box<dyn infr_core::backend::Buffer>)> = Vec::new();
+    for (id, bytes) in bound {
+        let b = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+        be.upload(b.as_ref(), bytes).unwrap();
+        bufs.push((*id, b));
+    }
+    for &(id, nbytes) in outs {
+        if bufs.iter().any(|(tid, _)| *tid == id) {
+            continue;
+        }
+        let b = be.alloc(nbytes, BufferUsage::Activations).unwrap();
+        be.upload(b.as_ref(), &vec![0u8; nbytes]).unwrap();
+        bufs.push((id, b));
+    }
+    let mut binding = Bindings::new();
+    for (id, b) in &bufs {
+        binding.bind(*id, b.as_ref());
+    }
+    let plan = be.compile(g).unwrap();
+    be.execute(plan.as_ref(), &binding).unwrap();
+    outs.iter()
+        .map(|&(id, nbytes)| {
+            let b = bufs.iter().find(|(tid, _)| *tid == id).unwrap().1.as_ref();
+            let mut raw = vec![0u8; nbytes];
+            be.download(b, &mut raw).unwrap();
+            raw
+        })
+        .collect()
+}
+
+fn pattern(seed: usize, i: usize) -> f32 {
+    ((seed * 37 + i * 13 + i * i * 7) % 97) as f32 / 16.0 - 3.0
+}
+
 #[test]
-fn strided_rope_is_refused() {
-    let (g, bound, dst) = strided_head_op(true);
-    let got = refusal_of(&g, &bound, dst);
-    assert!(got.contains("strided x is not supported"), "{got}");
+fn strided_rope_matches_packed_rows() {
+    let (nh, hd, rows) = (2usize, 8usize, 2usize);
+    let stride = 3 * nh * hd;
+    let x_off = nh * hd;
+    let src: Vec<f32> = (0..rows * stride).map(|i| pattern(1, i)).collect();
+    let pos = vec![3.0f32, 7.0];
+    let mut packed = vec![0f32; rows * nh * hd];
+    for r in 0..rows {
+        for h in 0..nh {
+            for i in 0..hd {
+                packed[(r * nh + h) * hd + i] = src[r * stride + x_off + h * hd + i];
+            }
+        }
+    }
+    let run = |strided: bool, data: &[f32]| -> Vec<u8> {
+        let mut g = Graph::new();
+        let n = if strided {
+            rows * stride
+        } else {
+            rows * nh * hd
+        };
+        let x = g.input(TensorDesc::new(vec![n], DType::F32));
+        let p = g.input(TensorDesc::new(vec![rows], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows * nh * hd], DType::F32));
+        g.push(Op::Rope {
+            x,
+            positions: p,
+            dst,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride: if strided { stride as u32 } else { 0 },
+            x_off: if strided { x_off as u32 } else { 0 },
+            bias: None,
+            neox: false,
+            backward: false,
+        });
+        run_cpu_graph(
+            &g,
+            &[(x, f32_bytes(data)), (p, f32_bytes(&pos))],
+            &[(dst, rows * nh * hd * 4)],
+        )[0]
+        .clone()
+    };
+    assert_eq!(
+        run(true, &src),
+        run(false, &packed),
+        "strided Rope must equal packed rows bit-for-bit"
+    );
+}
+
+#[test]
+fn strided_qk_norm_rope_matches_packed_rows() {
+    let (nh, hd, rd, rows) = (2usize, 8usize, 8usize, 2usize);
+    let stride = 3 * nh * hd;
+    let x_off = nh * hd;
+    let src: Vec<f32> = (0..rows * stride).map(|i| pattern(2, i)).collect();
+    let weight: Vec<f32> = (0..hd).map(|i| 0.5 + pattern(3, i).abs() * 0.25).collect();
+    let pos = vec![3.0f32, 7.0];
+    let mut packed = vec![0f32; rows * nh * hd];
+    for r in 0..rows {
+        for h in 0..nh {
+            for i in 0..hd {
+                packed[(r * nh + h) * hd + i] = src[r * stride + x_off + h * hd + i];
+            }
+        }
+    }
+    let run = |strided: bool, data: &[f32]| -> Vec<u8> {
+        let mut g = Graph::new();
+        let n = if strided {
+            rows * stride
+        } else {
+            rows * nh * hd
+        };
+        let x = g.input(TensorDesc::new(vec![n], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
+        let p = g.input(TensorDesc::new(vec![rows], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows * nh * hd], DType::F32));
+        g.push(Op::QkNormRope {
+            x,
+            weight: w,
+            positions: p,
+            dst,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: rd as u32,
+            theta: 1e4,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: if strided { stride as u32 } else { 0 },
+            x_off: if strided { x_off as u32 } else { 0 },
+            x_head_stride: if strided { hd as u32 } else { 0 },
+        });
+        run_cpu_graph(
+            &g,
+            &[
+                (x, f32_bytes(data)),
+                (w, f32_bytes(&weight)),
+                (p, f32_bytes(&pos)),
+            ],
+            &[(dst, rows * nh * hd * 4)],
+        )[0]
+        .clone()
+    };
+    assert_eq!(
+        run(true, &src),
+        run(false, &packed),
+        "strided QkNormRope must equal packed rows bit-for-bit"
+    );
+}
+
+#[test]
+fn bias_prologue_rope_matches_unfused_add_then_rope() {
+    let (nh, hd, rows) = (2usize, 8usize, 2usize);
+    let stride = 3 * nh * hd;
+    let x_off = nh * hd;
+    let src: Vec<f32> = (0..rows * stride).map(|i| pattern(4, i)).collect();
+    let bias: Vec<f32> = (0..nh * hd).map(|i| pattern(5, i)).collect();
+    let pos = vec![3.0f32, 7.0];
+    let mut packed = vec![0f32; rows * nh * hd];
+    for r in 0..rows {
+        for h in 0..nh {
+            for i in 0..hd {
+                let v = src[r * stride + x_off + h * hd + i];
+                packed[(r * nh + h) * hd + i] = v + bias[h * hd + i];
+            }
+        }
+    }
+    let run = |with_bias: bool, data: &[f32]| -> Vec<u8> {
+        let mut g = Graph::new();
+        let n = if with_bias {
+            rows * stride
+        } else {
+            rows * nh * hd
+        };
+        let x = g.input(TensorDesc::new(vec![n], DType::F32));
+        let p = g.input(TensorDesc::new(vec![rows], DType::F32));
+        let b = with_bias.then(|| g.weight(TensorDesc::new(vec![nh * hd], DType::F32)));
+        let dst = g.output(TensorDesc::new(vec![rows * nh * hd], DType::F32));
+        g.push(Op::Rope {
+            x,
+            positions: p,
+            dst,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride: if with_bias { stride as u32 } else { 0 },
+            x_off: if with_bias { x_off as u32 } else { 0 },
+            bias: b,
+            neox: false,
+            backward: false,
+        });
+        let mut bound = vec![(x, f32_bytes(data)), (p, f32_bytes(&pos))];
+        if let Some(b) = b {
+            bound.push((b, f32_bytes(&bias)));
+        }
+        run_cpu_graph(&g, &bound, &[(dst, rows * nh * hd * 4)])[0].clone()
+    };
+    assert_eq!(
+        run(true, &src),
+        run(false, &packed),
+        "bias Rope must equal AddBias then Rope bit-for-bit"
+    );
+}
+
+#[test]
+fn strided_and_bias_write_kv_match_packed_cache_f16_and_q8() {
+    let (rows, rs, stride, src_off) = (2usize, 64usize, 128usize, 32usize);
+    let src: Vec<f32> = (0..rows * stride).map(|i| pattern(6, i)).collect();
+    let bias: Vec<f32> = (0..rs).map(|i| pattern(7, i)).collect();
+    let mut packed = vec![0f32; rows * rs];
+    let mut packed_b = vec![0f32; rows * rs];
+    for r in 0..rows {
+        for c in 0..rs {
+            let v = src[r * stride + src_off + c];
+            packed[r * rs + c] = v;
+            packed_b[r * rs + c] = v + bias[c];
+        }
+    }
+    for dt in [DType::F16, DType::Q8_0] {
+        let cache_bytes = match dt {
+            DType::F16 => rows * rs * 2,
+            _ => rows * rs + rows * rs / 32 * 2,
+        };
+        let run = |strided: bool, with_bias: bool, data: &[f32]| -> Vec<u8> {
+            let mut g = Graph::new();
+            let n = if strided { rows * stride } else { rows * rs };
+            let s = g.input(TensorDesc::new(vec![n], DType::F32));
+            let b = with_bias.then(|| g.weight(TensorDesc::new(vec![rs], DType::F32)));
+            let cache = g.input(TensorDesc::new(vec![rows * rs], dt));
+            g.push(Op::WriteKv {
+                src: s,
+                cache,
+                rows: rows as u32,
+                row_stride: rs as u32,
+                pos: 0,
+                src_off: if strided { src_off as u32 } else { 0 },
+                src_stride: if strided { stride as u32 } else { 0 },
+                bias: b,
+            });
+            let mut bound = vec![(s, f32_bytes(data)), (cache, vec![0u8; cache_bytes])];
+            if let Some(b) = b {
+                bound.push((b, f32_bytes(&bias)));
+            }
+            run_cpu_graph(&g, &bound, &[(cache, cache_bytes)])[0].clone()
+        };
+        assert_eq!(
+            run(true, false, &src),
+            run(false, false, &packed),
+            "strided WriteKv {dt:?} must match packed cache bytes"
+        );
+        assert_eq!(
+            run(true, true, &src),
+            run(false, false, &packed_b),
+            "bias WriteKv {dt:?} must match AddBias then store cache bytes"
+        );
+    }
 }
 
 /// `Op::RmsNormAdd` updates only rows `0..rows`, leaving trailing rows in `dst` untouched, and

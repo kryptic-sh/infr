@@ -744,6 +744,9 @@ fn elementwise_ops_split_wide_grids() {
                     0,
                     1e-6,
                     None,
+                    0,
+                    0,
+                    0,
                 )
             }),
         ),
@@ -792,6 +795,9 @@ fn elementwise_ops_split_wide_grids() {
                     0,
                     1e-6,
                     0,
+                    0,
+                    0,
+                    0,
                 )
             }),
         ),
@@ -815,6 +821,9 @@ fn elementwise_ops_split_wide_grids() {
                     0,
                     1e-6,
                     None,
+                    0,
+                    0,
+                    0,
                 )
             }),
         ),

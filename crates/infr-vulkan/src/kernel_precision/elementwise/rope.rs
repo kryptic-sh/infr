@@ -149,6 +149,8 @@ pub(super) fn run_rope(
         x_stride: 0,
         neox: kind.neox(),
         backward: kind.back(),
+        x_off: 0,
+        bias: None,
     });
     let positions: Vec<u8> = (0..ROPE_T as u32)
         .flat_map(|r| ((pos0 + r) as i32).to_le_bytes())

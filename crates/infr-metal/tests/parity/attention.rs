@@ -1282,6 +1282,8 @@ fn attention_reads_fused_kv_write_parity() {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     g.push(Op::WriteKv {
         src: k16,
@@ -1289,6 +1291,9 @@ fn attention_reads_fused_kv_write_parity() {
         rows: rows as u32,
         row_stride: (nkv * hd) as u32,
         pos: pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::WriteKv {
         src: vx,
@@ -1296,6 +1301,9 @@ fn attention_reads_fused_kv_write_parity() {
         rows: rows as u32,
         row_stride: (nkv * hd) as u32,
         pos: pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::Attention {
         q,

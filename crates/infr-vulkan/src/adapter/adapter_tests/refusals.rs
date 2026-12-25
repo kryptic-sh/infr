@@ -246,6 +246,8 @@ fn qk_norm_rope_unservable_shapes_are_refused() {
             eps: 1e-6,
             freq_factors: f,
             x_stride: x_stride as u32,
+            x_off: 0,
+            x_head_stride: 0,
         });
         run_zeroed(&be_, &g, &[])
     };
@@ -284,12 +286,14 @@ fn a_short_frequency_table_is_refused() {
         eps: 1e-6,
         freq_factors: Some(f),
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     refused(run_zeroed(&be_, &g, &[]), "its frequency table holds 31");
 }
 
-/// `Op::QkNorm` and `Op::Rope` have no strided build, so a strided `x` is refused by name where
-/// a dense one runs.
+/// `Op::QkNorm` has no strided build, and `Op::Rope` has only the f16 NORM forward strided build,
+/// so a strided `x` on those shapes is refused by name where a dense one runs.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_strided_x_is_refused_by_qk_norm_and_rope() {
@@ -316,6 +320,8 @@ fn a_strided_x_is_refused_by_qk_norm_and_rope() {
                 neox: false,
                 backward: false,
                 x_stride,
+                x_off: 0,
+                bias: None,
             });
         } else {
             let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
@@ -332,13 +338,13 @@ fn a_strided_x_is_refused_by_qk_norm_and_rope() {
         }
         run_zeroed(&be_, &g, &[])
     };
-    for (rope, name) in [
-        (false, "Op::QkNorm with x_stride"),
-        (true, "Op::Rope with x_stride"),
-    ] {
-        run(rope, 0).expect("a dense x must run");
-        refused(run(rope, (nh * hd) as u32), name);
-    }
+    run(false, 0).expect("a dense QkNorm must run");
+    refused(run(false, (nh * hd) as u32), "Op::QkNorm with x_stride");
+    run(true, 0).expect("a dense f32 Rope must run");
+    refused(
+        run(true, (nh * hd) as u32),
+        "strided/bias Rope supports the f16 NORM forward form only",
+    );
 }
 
 /// The record-once `_dyn` rope kernels without a ring row mapping (`rope_f16_dyn`, the
@@ -379,6 +385,8 @@ fn record_once_rope_into_a_ring_cache_is_refused() {
                 eps: 1e-6,
                 freq_factors: None,
                 x_stride: (2 * nkv * hd) as u32,
+                x_off: 0,
+                x_head_stride: 0,
             });
         } else {
             let kx = g.input(f32d(nkv * hd));
@@ -395,6 +403,8 @@ fn record_once_rope_into_a_ring_cache_is_refused() {
                 x_stride: 0,
                 neox: false,
                 backward: false,
+                x_off: 0,
+                bias: None,
             });
         }
         g.push(Op::WriteKv {
@@ -403,6 +413,9 @@ fn record_once_rope_into_a_ring_cache_is_refused() {
             rows: 1,
             row_stride: (nkv * hd) as u32,
             pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         g.push(Op::Rope {
             x: q,
@@ -417,6 +430,8 @@ fn record_once_rope_into_a_ring_cache_is_refused() {
             x_stride: 0,
             neox: false,
             backward: false,
+            x_off: 0,
+            bias: None,
         });
         g.push(Op::Attention {
             q: q16,
@@ -556,6 +571,9 @@ fn op_limits_are_refused_by_name() {
             rows: 1,
             row_stride: rs as u32,
             pos: 1,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         run_zeroed(&be_, &g, &[(cache, BufferUsage::KvCache)])
     };

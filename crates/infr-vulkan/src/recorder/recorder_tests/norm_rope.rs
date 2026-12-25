@@ -386,6 +386,9 @@ fn run_qk_norm_rope(
         out_base,
         1e-6,
         if with_ff { Some(bff.as_ref()) } else { None },
+        0,
+        0,
+        0,
     );
     rec.finish().unwrap();
     let mut bytes = vec![0u8; y_len * 2];

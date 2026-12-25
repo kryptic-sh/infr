@@ -289,6 +289,9 @@ fn op_hash_run(path: &std::path::Path, w0: f32) {
         rows: 1,
         row_stride: out_f as u32,
         pos: 1,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     let mut cfg = Config::default();
     cfg.debug.cpu_op_hash = Some(path.to_path_buf());

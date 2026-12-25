@@ -372,6 +372,8 @@ fn qk_norm_rope_graph_matches_host() {
         eps,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     let xb = be_.alloc(nh * hd * 4, BufferUsage::Activations).unwrap();
     let wb = be_.alloc(hd * 4, BufferUsage::Weights).unwrap();

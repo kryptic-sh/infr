@@ -39,6 +39,21 @@ pub(super) struct AttnLayer {
 pub(super) type Lin<'a> =
     dyn Fn(&mut Graph, TensorId, TensorId, TensorId, usize, usize, usize) + 'a;
 
+/// Whether the Q projection bias folds into the fused Rope prologue instead of a standalone
+/// `AddBias`.
+fn q_bias_folded(cx: &MixerCtx<'_>, layer: &AttnLayer, aw: &AttnW) -> bool {
+    cx.attn_bias_ok && aw.q_norm.is_none() && !layer.nope && layer.layer_ff.is_none()
+}
+
+/// Whether the K projection bias folds into the fused Rope/WriteKv prologue.
+fn k_bias_folded(cx: &MixerCtx<'_>, layer: &AttnLayer, aw: &AttnW) -> bool {
+    cx.attn_bias_ok
+        && aw.k_norm.is_none()
+        && !layer.nope
+        && layer.layer_ff.is_none()
+        && layer.l2norm.is_none()
+}
+
 /// Emit a plain attention layer's mixer (`MixerW::Attn`): the projections, rope, the KV writes,
 /// the attention and the output projection into `sub`.
 pub(super) fn emit_attention(
@@ -59,8 +74,34 @@ pub(super) fn emit_attention(
     emit_output(g, cx, scratch, layer, lw, aw, lin);
 }
 
+/// Whether the fused-QKV prefill buffer can feed all three consumers directly (strided Q/K/V reads,
+/// with bias folded into Rope/WriteKv when the file has q/k/v biases).
+fn qkv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &AttnW) -> bool {
+    let AttnScratch { qkvbuf, v_ones, .. } = *scratch;
+    let AttnLayer {
+        nope,
+        own_kv,
+        layer_ff,
+        l2norm,
+        ..
+    } = *layer;
+    let has_bias = aw.qb.is_some() || aw.kb.is_some() || aw.vb.is_some();
+    qkvbuf.is_some()
+        && cx.attn_strided_ok
+        && own_kv
+        && !cx.c.attn_out_gate
+        && !nope
+        && v_ones.is_none()
+        && layer_ff.is_none()
+        && (!has_bias
+            || (cx.attn_bias_ok
+                && aw.q_norm.is_none()
+                && aw.k_norm.is_none()
+                && (aw.kb.is_none() || l2norm.is_none())))
+}
+
 /// The query projection, and with fused QKV the K and V projections too (into scratch), plus
-/// Qwen2's query bias.
+/// Qwen2's query bias when the consumer cannot fold it.
 fn emit_projections(
     g: &mut Graph,
     cx: &MixerCtx<'_>,
@@ -86,9 +127,8 @@ fn emit_projections(
         ..
     } = *scratch;
     let AttnLayer { qrow, kvrow, .. } = *layer;
+    let direct = qkv_direct(cx, scratch, layer, aw);
     if let Some(qkv) = qkvbuf {
-        // Fused QKV (prefill): ONE wide GEMM over the concatenated weight — the separate
-        // q/k/v GEMMs are narrow-n and underfill the GPU — then split rows into q/k/v.
         let stride = (qrow + 2 * kvrow) as u32;
         g.push(Op::Linear {
             x: mix_x,
@@ -99,25 +139,25 @@ fn emit_projections(
             out_f: stride,
             w_off: 0,
         });
-        for (dst, off, n) in [
-            (q, 0u32, qrow as u32),
-            (k, qrow as u32, kvrow as u32),
-            (v, (qrow + kvrow) as u32, kvrow as u32),
-        ] {
-            g.push(Op::CopyStrided {
-                src: qkv,
-                src_off: off,
-                src_stride: stride,
-                dst,
-                dst_off: 0,
-                dst_stride: n,
-                rows: batch as u32,
-                n,
-            });
+        if !direct {
+            for (dst, off, n) in [
+                (q, 0u32, qrow as u32),
+                (k, qrow as u32, kvrow as u32),
+                (v, (qrow + kvrow) as u32, kvrow as u32),
+            ] {
+                g.push(Op::CopyStrided {
+                    src: qkv,
+                    src_off: off,
+                    src_stride: stride,
+                    dst,
+                    dst_off: 0,
+                    dst_stride: n,
+                    rows: batch as u32,
+                    n,
+                });
+            }
         }
     } else if fuse_qkv {
-        // Fused QKV (decode): three offset GEMVs into the concatenated weight — the same
-        // dispatch count as the split form, no staging copies.
         for (dst, off, n) in [
             (q, 0usize, qrow),
             (k, qrow * ne, kvrow),
@@ -134,11 +174,6 @@ fn emit_projections(
             });
         }
     } else if c.attn_out_gate {
-        // qwen35 attention layers pack q + a SIGMOID output gate INTERLEAVED per head in
-        // `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous
-        // blocks — see docs/models/qwen35.md). Project into `qg` (width 2*qrow); the query's
-        // `QkNormRope` and the out-gate's `GatedAct(Sigmoid)` each read their half of every
-        // head there, with a stride, so nothing is split or copied.
         g.push(Op::Linear {
             x: mix_x,
             weight: aw.wq,
@@ -151,9 +186,9 @@ fn emit_projections(
     } else {
         lin(g, mix_x, aw.wq, q, batch, ne, qrow);
     }
-    // Qwen2 q-bias: `q += qb` after the projection (all three projection paths converge on
-    // `q` here), before RoPE. `Wx + b`.
-    if let Some(qb) = aw.qb {
+    if let Some(qb) = aw.qb
+        && !q_bias_folded(cx, layer, aw)
+    {
         g.push(Op::AddBias {
             x: q,
             bias: qb,
@@ -188,6 +223,7 @@ fn emit_kv_write(
         ..
     } = *cx;
     let AttnScratch {
+        qkvbuf,
         k,
         v,
         k16,
@@ -196,6 +232,7 @@ fn emit_kv_write(
         ..
     } = *scratch;
     let AttnLayer {
+        qrow,
         kvrow,
         hd,
         nkv,
@@ -205,6 +242,7 @@ fn emit_kv_write(
         l2norm,
         ..
     } = *layer;
+    let direct = qkv_direct(cx, scratch, layer, aw);
     if !fuse_qkv {
         lin(
             g,
@@ -216,8 +254,6 @@ fn emit_kv_write(
             ne,
             kvrow,
         );
-        // V projection, or (gemma4 full layers) V = the raw K projection, copied BEFORE
-        // K is QK-normed + RoPE'd.
         match aw.wv {
             Some(wv) => lin(g, mix_x, wv, v, batch, ne, kvrow),
             None => g.push(Op::Copy {
@@ -229,11 +265,9 @@ fn emit_kv_write(
             }),
         }
     }
-    // Qwen2 k/v-bias: `k += kb`, `v += vb` after the projections (here q/k/v are all
-    // materialized in every path — fused prefill/decode projected k/v above, the split
-    // form just did), BEFORE the K RoPE and the V-norm/WriteKv. Emitted before the K
-    // QkNormRope so that op stays adjacent to its WriteKv (see below).
-    if let Some(kb) = aw.kb {
+    if let Some(kb) = aw.kb
+        && !k_bias_folded(cx, layer, aw)
+    {
         g.push(Op::AddBias {
             x: k,
             bias: kb,
@@ -242,7 +276,10 @@ fn emit_kv_write(
             n: kvrow as u32,
         });
     }
-    if let Some(vb) = aw.vb {
+    let v_bias_folded = cx.attn_bias_ok && v_ones.is_none();
+    if let Some(vb) = aw.vb
+        && !v_bias_folded
+    {
         g.push(Op::AddBias {
             x: v,
             bias: vb,
@@ -275,13 +312,24 @@ fn emit_kv_write(
             rows: batch as u32,
             row_stride: kvrow as u32,
             pos: start_pos as u32,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
     }
-    // K: fused QkNorm+RoPE (qwen3/gemma) or RoPE alone (llama), either into the f16 `k16`.
+    let stride = (qrow + 2 * kvrow) as u32;
+    let k_src = if direct {
+        qkvbuf.expect("direct QKV needs qkvbuf")
+    } else {
+        k
+    };
+    let k_x_off = if direct { qrow as u32 } else { 0 };
+    let k_x_stride = if direct { stride } else { 0 };
+    let k_x_head = if direct { hd as u32 } else { 0 };
     let k_write = match aw.k_norm {
         Some(kn) => {
             g.push(Op::QkNormRope {
-                x: k,
+                x: k_src,
                 weight: kn,
                 positions,
                 dst: k16,
@@ -292,18 +340,13 @@ fn emit_kv_write(
                 theta,
                 eps,
                 freq_factors: layer_ff,
-                x_stride: 0,
+                x_stride: k_x_stride,
+                x_off: k_x_off,
+                x_head_stride: k_x_head,
             });
             k16
         }
         None if nope => {
-            // NoPE layer (llama4 global, smollm3): NO rope, NO L2-norm — the
-            // reference caches the RAW K projection. `Op::Copy` is a
-            // value-preserving cast here (CPU stores every buffer as f32
-            // regardless of declared dtype, so this is a no-op there; Vulkan's
-            // WriteKv/attention kernels require the f16 scratch, and the adapter's
-            // `Op::Copy` lowering casts f32→f16 instead of a raw byte copy when
-            // src/dst dtypes differ).
             g.push(Op::Copy {
                 src: k,
                 src_off: 0,
@@ -314,11 +357,8 @@ fn emit_kv_write(
             k16
         }
         None => {
-            // llama (no k-norm): interleaved RoPE straight to the f16 scratch — the
-            // same fused shape as the qk-norm path, so the Vulkan peephole redirects
-            // the write into the KV cache and the decode replays via rope_f16_dyn.
             g.push(Op::Rope {
-                x: k,
+                x: k_src,
                 positions,
                 dst: k16,
                 rows: batch as u32,
@@ -327,13 +367,16 @@ fn emit_kv_write(
                 rope_dim: rope_dim as u32,
                 theta,
                 freq_factors: layer_ff,
-                x_stride: 0,
-                // llama-family NORM (interleaved) rope. `Config::permute_qk_neox`
-                // is what makes this reproduce NEOX for a rotate-half GGUF.
+                x_stride: k_x_stride,
+                x_off: k_x_off,
+                bias: if k_bias_folded(cx, layer, aw) {
+                    aw.kb
+                } else {
+                    None
+                },
                 neox: false,
                 backward: false,
             });
-            // llama4 rope layer: weightless per-head L2-norm on the roped K.
             if let Some(ones) = l2norm {
                 g.push(Op::QkNorm {
                     x: k16,
@@ -355,14 +398,29 @@ fn emit_kv_write(
         rows: batch as u32,
         row_stride: kvrow as u32,
         pos: start_pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     if v_ones.is_none() {
+        let (v_src, v_off, v_stride) = if direct {
+            (
+                qkvbuf.expect("direct QKV needs qkvbuf"),
+                (qrow + kvrow) as u32,
+                stride,
+            )
+        } else {
+            (v, 0, 0)
+        };
         g.push(Op::WriteKv {
-            src: v,
+            src: v_src,
             cache: v_cache[l],
             rows: batch as u32,
             row_stride: kvrow as u32,
             pos: start_pos as u32,
+            src_off: v_off,
+            src_stride: v_stride,
+            bias: if v_bias_folded { aw.vb } else { None },
         });
     }
 }
@@ -386,9 +444,14 @@ fn emit_query_rope(
         ..
     } = *cx;
     let AttnScratch {
-        qg, q_positions, ..
+        qkvbuf,
+        qg,
+        q_positions,
+        ..
     } = *scratch;
     let AttnLayer {
+        qrow,
+        kvrow,
         hd,
         nope,
         rope_dim,
@@ -396,15 +459,22 @@ fn emit_query_rope(
         l2norm,
         ..
     } = *layer;
-    // Q: fused QkNorm+RoPE (qwen3/gemma) or RoPE alone (llama), either into the f16 `q16`.
+    let direct = qkv_direct(cx, scratch, layer, aw);
+    let stride = (qrow + 2 * kvrow) as u32;
+    let (q_src, q_off, q_stride, q_head) = if direct {
+        (
+            qkvbuf.expect("direct QKV needs qkvbuf"),
+            0u32,
+            stride,
+            hd as u32,
+        )
+    } else if c.attn_out_gate && aw.q_norm.is_some() {
+        (qg, 0, (nh * 2 * hd) as u32, 0)
+    } else {
+        (q, 0, 0, 0)
+    };
     match aw.q_norm {
         Some(qn) => {
-            // Interleaved q+g buffer: skip CopyStrided, QkNormRope reads from qg with stride.
-            let (q_src, q_stride) = if c.attn_out_gate {
-                (qg, (nh * 2 * hd) as u32)
-            } else {
-                (q, 0)
-            };
             g.push(Op::QkNormRope {
                 x: q_src,
                 weight: qn,
@@ -418,6 +488,8 @@ fn emit_query_rope(
                 eps,
                 freq_factors: layer_ff,
                 x_stride: q_stride,
+                x_off: q_off,
+                x_head_stride: q_head,
             });
             q16
         }
@@ -438,9 +510,8 @@ fn emit_query_rope(
             q16
         }
         None => {
-            // llama: Q roped to the f16 scratch (the attention kernels read f16 q).
             g.push(Op::Rope {
-                x: q,
+                x: q_src,
                 positions: q_positions,
                 dst: q16,
                 rows: batch as u32,
@@ -449,11 +520,16 @@ fn emit_query_rope(
                 rope_dim: rope_dim as u32,
                 theta,
                 freq_factors: layer_ff,
-                x_stride: 0,
+                x_stride: q_stride,
+                x_off: q_off,
+                bias: if q_bias_folded(cx, layer, aw) {
+                    aw.qb
+                } else {
+                    None
+                },
                 neox: false,
                 backward: false,
             });
-            // llama4 rope layer: weightless per-head L2-norm on the roped Q.
             if let Some(ones) = l2norm {
                 g.push(Op::QkNorm {
                     x: q16,

@@ -1694,6 +1694,10 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("rope_f16_bda"),
             Stem::Exact("rope_f16_ff_bda"),
+            Stem::Exact("rope_f16_strided"),
+            Stem::Exact("rope_f16_strided_bda"),
+            Stem::Exact("rope_f16_bias"),
+            Stem::Exact("rope_f16_bias_bda"),
             Stem::Prefix("rope_f16_dyn"),
         ],
         unit: Some(ComputeUnit::Scalar),
@@ -1703,7 +1707,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the record-once and device-address builds of the f16 rope, the same rotation as rope_f16 (docs/backlog/per-kernel-elementwise-cases.md)",
+            "no per-kernel case yet: the record-once, device-address, strided and bias-prologue builds of the f16 rope, the same rotation as rope_f16 (docs/backlog/per-kernel-elementwise-cases.md)",
         ),
     },
     Row {

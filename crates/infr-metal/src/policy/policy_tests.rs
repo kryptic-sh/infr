@@ -377,6 +377,8 @@ mod static_walk {
                 x_stride: 0,
                 neox: false,
                 backward: false,
+                x_off: 0,
+                bias: None,
             });
         }
         g.push(Op::WriteKv {
@@ -385,6 +387,9 @@ mod static_walk {
             rows: 1,
             row_stride: HD as u32,
             pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         g.push(Op::Attention {
             q,
@@ -644,6 +649,8 @@ mod implemented_fields {
             x_stride,
             neox: false,
             backward: false,
+            x_off: 0,
+            bias: None,
         }
     }
 

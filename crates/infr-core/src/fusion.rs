@@ -366,11 +366,17 @@ fn plan_kv_write(
                 n_head,
                 head_dim,
                 x_stride,
+                x_off,
+                x_head_stride,
                 ..
-            } => plan_rope_write(
-                graph, liveness, plan, i, *kxx, *rows, *n_head, *head_dim, *x_stride, q8_block,
-                full,
-            ),
+            } => {
+                if !full && (*x_stride != 0 || *x_off != 0 || *x_head_stride != 0) {
+                    continue;
+                }
+                plan_rope_write(
+                    graph, liveness, plan, i, *kxx, *rows, *n_head, *head_dim, q8_block, full,
+                );
+            }
             Op::Rope {
                 dst: kxx,
                 rows,
@@ -379,11 +385,16 @@ fn plan_kv_write(
                 neox,
                 backward,
                 x_stride,
+                x_off,
+                bias,
                 ..
             } => {
-                // Llama4's rope layer emits Rope → in-place QkNorm → WriteKv; collapse all three
-                // when that chain matches.
+                if !full && (*x_stride != 0 || *x_off != 0 || bias.is_some()) {
+                    continue;
+                }
                 if full
+                    && bias.is_none()
+                    && *x_off == 0
                     && plan_rope_l2norm(
                         graph, liveness, plan, i, *kxx, *rows, *n_head, *head_dim, *neox,
                         *backward, *x_stride, q8_block,
@@ -393,8 +404,7 @@ fn plan_kv_write(
                 }
                 if !*neox && !*backward {
                     plan_rope_write(
-                        graph, liveness, plan, i, *kxx, *rows, *n_head, *head_dim, *x_stride,
-                        q8_block, full,
+                        graph, liveness, plan, i, *kxx, *rows, *n_head, *head_dim, q8_block, full,
                     );
                 }
             }
@@ -462,7 +472,6 @@ fn plan_rope_write(
     rows: u32,
     n_head: u32,
     head_dim: u32,
-    x_stride: u32,
     q8_block: u32,
     allow_q8: bool,
 ) {
@@ -478,6 +487,9 @@ fn plan_rope_write(
         pos,
         rows: wrows,
         row_stride,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     }) = graph.ops.get(i + 1)
     else {
         return;
@@ -493,8 +505,7 @@ fn plan_rope_write(
     if !matches!(cache_dt, DType::F16 | DType::Q8_0) {
         return;
     }
-    if q8 && (!allow_q8 || x_stride != 0 || !q8_write_ok(*row_stride, head_dim, q8_block)) {
-        // The Q8 builds read a dense x and quantize per head block.
+    if q8 && (!allow_q8 || !q8_write_ok(*row_stride, head_dim, q8_block)) {
         return;
     }
     let Some(pos_r) = kv_ring_row(graph, *cache, *pos, *wrows, *row_stride) else {
@@ -571,6 +582,9 @@ fn plan_rope_l2norm(
         pos,
         rows: wrows,
         row_stride,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     }) = graph.ops.get(i + 2)
     else {
         return false;
@@ -648,6 +662,9 @@ fn plan_norm_write(
         pos,
         rows: wrows,
         row_stride,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     }) = graph.ops.get(i + 1)
     else {
         return;
@@ -1478,6 +1495,8 @@ mod tests {
                 neox: false,
                 backward: false,
                 x_stride: 0,
+                x_off: 0,
+                bias: None,
             });
         } else {
             g.push(Op::QkNormRope {
@@ -1493,6 +1512,8 @@ mod tests {
                 eps: 1e-6,
                 freq_factors: None,
                 x_stride: 0,
+                x_off: 0,
+                x_head_stride: 0,
             });
         }
         g.push(Op::WriteKv {
@@ -1501,6 +1522,9 @@ mod tests {
             rows,
             row_stride: stride,
             pos,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         (g, k16, cache)
     }
@@ -1606,6 +1630,9 @@ mod tests {
                 rows,
                 row_stride: n_head * head_dim,
                 pos: 1,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
             if extra_reader {
                 let out = g.output(TensorDesc::new(vec![n], DType::F32));
@@ -1678,6 +1705,9 @@ mod tests {
                 rows: 2,
                 row_stride: 128,
                 pos: 1,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
             let extra = g.output(TensorDesc::new(vec![n], DType::F32));
             g.push(Op::Copy {
@@ -1730,6 +1760,9 @@ mod tests {
                 rows,
                 row_stride: n_head * head_dim,
                 pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
             g
         };
@@ -1792,6 +1825,9 @@ mod tests {
             rows,
             row_stride: n_head * head_dim,
             pos: 1,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         let p = plan_kv(&g);
         assert_eq!(
@@ -1842,6 +1878,9 @@ mod tests {
             rows,
             row_stride: stride,
             pos,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         (g, cache)
     }
@@ -1879,6 +1918,8 @@ mod tests {
             neox: false,
             backward: false,
             x_stride: 0,
+            x_off: 0,
+            bias: None,
         });
         g.push(Op::QkNorm {
             x: k16,
@@ -1896,6 +1937,9 @@ mod tests {
             rows,
             row_stride: stride,
             pos,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
         });
         (g, cache)
     }
@@ -1977,6 +2021,8 @@ mod tests {
                 neox: false,
                 backward: false,
                 x_stride: 0,
+                x_off: 0,
+                bias: None,
             });
             g.push(Op::QkNorm {
                 x: k16,
@@ -1994,6 +2040,9 @@ mod tests {
                 rows,
                 row_stride: n_head * head_dim,
                 pos: 1,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
             (g, cache)
         };
@@ -2021,5 +2070,249 @@ mod tests {
             n: 128,
         });
         assert!(plan_kv(&g).kv_write.is_empty());
+    }
+
+    #[test]
+    fn strided_and_bias_kv_write_fusions_are_planned_only_where_supported() {
+        use crate::graph::{Graph, Op};
+        use crate::tensor::{DType, TensorDesc};
+        let cfg = |mode| crate::fusion::FusionCfg {
+            linear_add: None,
+            kv_write: Some(mode),
+            add_rms_norm: false,
+            moe_add: false,
+        };
+        let plan = |g: &Graph, mode| crate::fusion::plan_fusions(g, &cfg(mode));
+        let rope_graph = |x_stride: u32,
+                          x_off: u32,
+                          rope_bias: bool,
+                          wk_src_off: u32,
+                          wk_src_stride: u32,
+                          wk_bias: bool| {
+            let mut g = Graph::new();
+            let (rows, nh, hd) = (1u32, 2u32, 32u32);
+            let row = (nh * hd) as usize;
+            let x = g.input(TensorDesc::new(vec![rows as usize * 3 * row], DType::F32));
+            let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+            let dst = g.internal(TensorDesc::new(vec![rows as usize * row], DType::F16));
+            let cache = g.input(TensorDesc::new(vec![4 * row], DType::F16));
+            let rb = rope_bias.then(|| g.weight(TensorDesc::new(vec![row], DType::F32)));
+            g.push(Op::Rope {
+                x,
+                positions: pos,
+                dst,
+                rows,
+                n_head: nh,
+                head_dim: hd,
+                rope_dim: hd,
+                theta: 1e4,
+                freq_factors: None,
+                x_stride,
+                x_off,
+                bias: rb,
+                neox: false,
+                backward: false,
+            });
+            let wb = wk_bias.then(|| g.weight(TensorDesc::new(vec![row], DType::F32)));
+            g.push(Op::WriteKv {
+                src: dst,
+                cache,
+                rows,
+                row_stride: nh * hd,
+                pos: 0,
+                src_off: wk_src_off,
+                src_stride: wk_src_stride,
+                bias: wb,
+            });
+            g
+        };
+        let full = crate::fusion::KvWriteMode::Full;
+        let rf = crate::fusion::KvWriteMode::RopeF16;
+
+        let g0 = rope_graph(0, 0, false, 0, 0, false);
+        let p0 = plan(&g0, full);
+        assert!(p0.kv_write.contains_key(&0) && p0.skip.contains(&1));
+        assert!(plan(&g0, rf).kv_write.contains_key(&0));
+
+        // Strided Rope (fused-QKV prefill) folds into the f16 cache write on Vulkan only.
+        let g1 = rope_graph(192, 64, false, 0, 0, false);
+        let p1 = plan(&g1, full);
+        assert!(p1.kv_write.contains_key(&0) && p1.skip.contains(&1));
+        assert!(
+            plan(&g1, rf).kv_write.is_empty(),
+            "Metal refuses strided Rope"
+        );
+
+        // Rope's own bias folds into the fused write, but only on Full backends.
+        let g2 = rope_graph(192, 64, true, 0, 0, false);
+        let p2 = plan(&g2, full);
+        assert!(p2.kv_write.contains_key(&0) && p2.skip.contains(&1));
+        assert!(plan(&g2, rf).kv_write.is_empty(), "Metal refuses bias Rope");
+
+        // A WriteKv carrying its own bias, source offset, or source stride is never absorbed.
+        for gx in [
+            rope_graph(0, 0, false, 0, 0, true),
+            rope_graph(0, 0, false, 4, 0, false),
+            rope_graph(0, 0, false, 0, 128, false),
+        ] {
+            assert!(
+                plan(&gx, full).kv_write.is_empty(),
+                "WriteKv with bias/stride/off must not be silently fused away"
+            );
+        }
+
+        // QkNormRope into a Q8_0 cache with x_stride is fused on Full (the shader supports it).
+        let qkn = |x_stride: u32| {
+            let mut g = Graph::new();
+            let (rows, nh, hd) = (1u32, 2u32, 32u32);
+            let row = (nh * hd) as usize;
+            let x = g.input(TensorDesc::new(vec![rows as usize * 3 * row], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+            let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+            let dst = g.internal(TensorDesc::new(vec![rows as usize * row], DType::F16));
+            let cache = g.input(TensorDesc::new(vec![4 * row], DType::Q8_0));
+            g.push(Op::QkNormRope {
+                x,
+                weight: w,
+                positions: pos,
+                dst,
+                rows,
+                n_head: nh,
+                head_dim: hd,
+                rope_dim: hd,
+                theta: 1e4,
+                eps: 1e-6,
+                freq_factors: None,
+                x_stride,
+                x_off: 0,
+                x_head_stride: hd,
+            });
+            g.push(Op::WriteKv {
+                src: dst,
+                cache,
+                rows,
+                row_stride: nh * hd,
+                pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g
+        };
+        for x_stride in [0, 192] {
+            let gq = qkn(x_stride);
+            assert!(
+                plan(&gq, full).kv_write.contains_key(&0),
+                "Q8 QkNormRope x_stride={x_stride} must fuse on Full"
+            );
+            assert!(
+                plan(&gq, rf).kv_write.is_empty(),
+                "Q8 QkNormRope must not fuse on RopeF16"
+            );
+        }
+
+        // Strided/offset QkNormRope into an f16 cache must not fuse on RopeF16 (Metal reads x
+        // densely there); Full (Vulkan) still fuses it.
+        let qkn_f16 = |x_stride: u32, x_off: u32, x_head_stride: u32| {
+            let mut g = Graph::new();
+            let (rows, nh, hd) = (1u32, 2u32, 32u32);
+            let row = (nh * hd) as usize;
+            let x = g.input(TensorDesc::new(vec![rows as usize * 3 * row], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+            let pos = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+            let dst = g.internal(TensorDesc::new(vec![rows as usize * row], DType::F16));
+            let cache = g.input(TensorDesc::new(vec![4 * row], DType::F16));
+            g.push(Op::QkNormRope {
+                x,
+                weight: w,
+                positions: pos,
+                dst,
+                rows,
+                n_head: nh,
+                head_dim: hd,
+                rope_dim: hd,
+                theta: 1e4,
+                eps: 1e-6,
+                freq_factors: None,
+                x_stride,
+                x_off,
+                x_head_stride,
+            });
+            g.push(Op::WriteKv {
+                src: dst,
+                cache,
+                rows,
+                row_stride: nh * hd,
+                pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g
+        };
+        for (x_stride, x_off, x_head_stride) in [(192, 0, 32), (0, 64, 0), (0, 0, 64)] {
+            let gf = qkn_f16(x_stride, x_off, x_head_stride);
+            assert!(
+                plan(&gf, full).kv_write.contains_key(&0),
+                "QkNormRope x_stride={x_stride} x_off={x_off} x_head_stride={x_head_stride} \
+                 must fuse on Full"
+            );
+            assert!(
+                plan(&gf, rf).kv_write.is_empty(),
+                "QkNormRope x_stride={x_stride} x_off={x_off} x_head_stride={x_head_stride} \
+                 must not fuse on RopeF16"
+            );
+        }
+
+        // A biased Rope must not fold into the post-RoPE L2-norm + blob write chain.
+        let mut g3 = Graph::new();
+        let (rows, nh, hd) = (1u32, 2u32, 32u32);
+        let row = (nh * hd) as usize;
+        let x = g3.input(TensorDesc::new(vec![rows as usize * row], DType::F32));
+        let pos = g3.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let k16 = g3.internal(TensorDesc::new(vec![rows as usize * row], DType::F16));
+        let cache = g3.input(TensorDesc::new(vec![4 * row], DType::F16));
+        let rb = g3.weight(TensorDesc::new(vec![row], DType::F32));
+        let nw = g3.weight(TensorDesc::new(vec![hd as usize], DType::F32));
+        g3.push(Op::Rope {
+            x,
+            positions: pos,
+            dst: k16,
+            rows,
+            n_head: nh,
+            head_dim: hd,
+            rope_dim: hd,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            bias: Some(rb),
+            neox: false,
+            backward: false,
+        });
+        g3.push(Op::QkNorm {
+            x: k16,
+            weight: Some(nw),
+            dst: k16,
+            rows,
+            n_head: nh,
+            head_dim: hd,
+            eps: 1e-6,
+            x_stride: 0,
+        });
+        g3.push(Op::WriteKv {
+            src: k16,
+            cache,
+            rows,
+            row_stride: nh * hd,
+            pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        assert!(
+            plan(&g3, full).kv_write.is_empty(),
+            "Rope bias must not enter the L2-norm KV-write chain"
+        );
     }
 }

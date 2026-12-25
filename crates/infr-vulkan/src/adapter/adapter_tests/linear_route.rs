@@ -1468,6 +1468,8 @@ fn non_add_bias_ops_invalidate_mmv_memo() {
             x_stride: 0,
             neox: true,
             backward: false,
+            x_off: 0,
+            bias: None,
         },
         Op::GatedAct {
             gate: q,

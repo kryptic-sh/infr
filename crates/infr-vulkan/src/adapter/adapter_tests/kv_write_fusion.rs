@@ -100,6 +100,9 @@ fn fused_q8_k_writes_are_bit_identical_to_producer_plus_store_q8() {
                         0,
                         eps,
                         ff_buf,
+                        0,
+                        0,
+                        0,
                     );
                 } else {
                     rec.rope_f16_at(
@@ -147,6 +150,9 @@ fn fused_q8_k_writes_are_bit_identical_to_producer_plus_store_q8() {
                         eps,
                         cap_rows,
                         ff_buf,
+                        0,
+                        0,
+                        0,
                     );
                 } else {
                     rec.rope_f16_q8_at(
@@ -195,6 +201,9 @@ fn fused_q8_k_writes_are_bit_identical_to_producer_plus_store_q8() {
                         0,
                         eps,
                         0,
+                        0,
+                        0,
+                        0,
                     );
                 } else {
                     rec.rope_f16_dyn_at(
@@ -241,6 +250,9 @@ fn fused_q8_k_writes_are_bit_identical_to_producer_plus_store_q8() {
                         1,
                         eps,
                         cap_rows,
+                        0,
+                        0,
+                        0,
                     );
                 } else {
                     rec.rope_f16_q8_dyn_at(
@@ -705,6 +717,9 @@ fn gemma4_copy_fold_v_norm_graph_matches_unfused_cache() {
                 rows: 1,
                 row_stride: stride as u32,
                 pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
             g.push(Op::QkNormRope {
                 x: xq_i,
@@ -719,6 +734,8 @@ fn gemma4_copy_fold_v_norm_graph_matches_unfused_cache() {
                 eps,
                 freq_factors: None,
                 x_stride: 0,
+                x_off: 0,
+                x_head_stride: 0,
             });
             g.push(Op::Attention {
                 q: q16,
@@ -867,6 +884,8 @@ fn llama4_chain_graph_matches_unfused_cache() {
                 neox: false,
                 backward: false,
                 x_stride: 0,
+                x_off: 0,
+                bias: None,
             });
             g.push(Op::QkNorm {
                 x: k16,
@@ -884,6 +903,9 @@ fn llama4_chain_graph_matches_unfused_cache() {
                 rows: 1,
                 row_stride: stride as u32,
                 pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
             g.push(Op::Rope {
                 x: xq_i,
@@ -898,6 +920,8 @@ fn llama4_chain_graph_matches_unfused_cache() {
                 neox: false,
                 backward: false,
                 x_stride: 0,
+                x_off: 0,
+                bias: None,
             });
             g.push(Op::WriteKv {
                 src: vproj_i,
@@ -905,6 +929,9 @@ fn llama4_chain_graph_matches_unfused_cache() {
                 rows: 1,
                 row_stride: stride as u32,
                 pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
             });
             g.push(Op::Attention {
                 q: q16,

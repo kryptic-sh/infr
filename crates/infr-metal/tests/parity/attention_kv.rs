@@ -18,6 +18,9 @@ fn writekv_f16_parity() {
         rows: rows as u32,
         row_stride: row_stride as u32,
         pos: pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     let bound = vec![
         (src, f32_bytes(&rand_f32(rows * row_stride, 40))),
@@ -70,6 +73,8 @@ fn kv_write_fusion_case(qk_norm: bool, rows: usize, pos: usize, seed: u64) {
             eps: 1e-6,
             freq_factors: None,
             x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
         });
     } else {
         g.push(Op::Rope {
@@ -85,6 +90,8 @@ fn kv_write_fusion_case(qk_norm: bool, rows: usize, pos: usize, seed: u64) {
             x_stride: 0,
             neox: false,
             backward: false,
+            x_off: 0,
+            bias: None,
         });
     }
     g.push(Op::WriteKv {
@@ -93,6 +100,9 @@ fn kv_write_fusion_case(qk_norm: bool, rows: usize, pos: usize, seed: u64) {
         rows: rows as u32,
         row_stride: row_stride as u32,
         pos: pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     let posv: Vec<i32> = (0..rows as i32).map(|i| pos as i32 + i).collect();
     let mut bound = vec![
@@ -163,6 +173,9 @@ fn writekv_q8_parity() {
         rows: rows as u32,
         row_stride: row_stride as u32,
         pos: pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     let bound = vec![
         (src, f32_bytes(&rand_f32(rows * row_stride, 44))),
@@ -197,6 +210,9 @@ fn q8_attention_test(rows: usize, kv_len: usize, hd: usize, pos: usize, tol: f32
         rows: kv_len as u32,
         row_stride: row,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::WriteKv {
         src: vsrc,
@@ -204,6 +220,9 @@ fn q8_attention_test(rows: usize, kv_len: usize, hd: usize, pos: usize, tol: f32
         rows: kv_len as u32,
         row_stride: row,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::Attention {
         q,
@@ -314,6 +333,9 @@ fn kvquant_attention_graph(
         rows: cache_rows as u32,
         row_stride: row,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::WriteKv {
         src: vsrc,
@@ -321,6 +343,9 @@ fn kvquant_attention_graph(
         rows: cache_rows as u32,
         row_stride: row,
         pos: 0,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
     });
     g.push(Op::Attention {
         q,

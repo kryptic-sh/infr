@@ -470,6 +470,10 @@ pub fn generate_dense_backend_bound(
     // every gate (backend support, row alignment, Metal's coupled clamp, the MLA rule), and the
     // placement estimates price through the same ladder, so the cache they reserve is this one.
     let (mut k_fmt, mut v_fmt) = crate::seam::kv_session_fmts(c, ec, be.name())?;
+    let kv_fused_attn_ok =
+        matches!(k_fmt, DType::F16 | DType::Q8_0) && matches!(v_fmt, DType::F16 | DType::Q8_0);
+    let attn_strided_ok = be.attn_strided() && kv_fused_attn_ok;
+    let attn_bias_ok = be.rope_kv_bias() && kv_fused_attn_ok;
 
     // SWA ring KV: window layers allocate `min(want_ctx, window + ubatch)` rows and the backend
     // writes/reads position p at row `p % rows` (see `crate::seam::kv_rows_at` for the sizing and
@@ -664,6 +668,8 @@ pub fn generate_dense_backend_bound(
         gpu_embed,
         untied_lm,
         delta_strided_ok,
+        attn_strided_ok,
+        attn_bias_ok,
         fuse_gated_rmsnorm,
         out_scale,
         dec_out_scale,
@@ -805,6 +811,8 @@ struct MixerCtx<'a> {
     hadamard: &'a Option<crate::hadamard::HadamardOps>,
     hfold: &'a dyn Fn(Site) -> bool,
     lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
+    pub(super) attn_strided_ok: bool,
+    pub(super) attn_bias_ok: bool,
 }
 
 /// How a generation that ended on an EMPTY constrained step ended, as `(natural_stop,

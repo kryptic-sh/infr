@@ -23,6 +23,9 @@ layout(push_constant) uniform PC {
     // row (the adapter pre-mods the baked out_base row instead); the Q8 cache build also takes
     // `cap = kcap * nheads * hd` from it for the planar scales-region base.
     uint kcap;
+    // General per-row / per-head source addressing (fused-QKV prefill and qwen35 q+g).
+    // x_head_stride 0 = legacy: x_stride/nheads when x_stride > 0 else hd.
+    uint x_off; uint x_stride; uint x_head_stride;
 #ifdef KV_BDA
     // -DKV_BDA (#74 slice 3): the fused-K cache write `y` goes to a 64-bit device address (kv_addr.glsl
     // `k_addr`, from d_lo/d_hi) instead of the bound `y` SSBO — the `y` binding disappears, and the
@@ -103,7 +106,10 @@ void main() {
     if (unit >= pc.rows * pc.nheads) { return; }
     uint h = unit % pc.nheads;
     uint r = unit / pc.nheads;
-    uint in_base = (r * pc.nheads + h) * pc.hd;
+    uint xrow_stride = (pc.x_stride > 0u) ? pc.x_stride : (pc.nheads * pc.hd);
+    uint xhead_stride = (pc.x_head_stride > 0u) ? pc.x_head_stride
+        : ((pc.x_stride > 0u) ? (pc.x_stride / pc.nheads) : pc.hd);
+    uint in_base = pc.x_off + r * xrow_stride + h * xhead_stride;
 
     float pss = 0.0;
     for (uint i = t; i < pc.hd; i += 64u) { float v = x[in_base + i]; xs[i] = v; pss += v * v; }

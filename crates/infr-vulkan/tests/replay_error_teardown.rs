@@ -56,6 +56,8 @@ fn failed_replay_recording_frees_its_segment() {
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     g.push(Op::Attention {
         q: qa,

@@ -69,6 +69,8 @@ pub(super) fn rope_attention(nh: usize, nkv: usize, hd: usize, kv_rows: usize) -
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     g.push(Op::Attention {
         q: qa,
@@ -248,6 +250,8 @@ fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_ban
         eps: 1e-6,
         freq_factors: None,
         x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
     });
     // Two layers of one shape: same prologue and scratch, still one decision each.
     for dst in [d1, d2] {

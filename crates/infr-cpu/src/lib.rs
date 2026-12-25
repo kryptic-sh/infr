@@ -560,6 +560,14 @@ fn copy_error(what: &str) -> infr_core::error::Error {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Backend for CpuBackend {
+    fn attn_strided(&self) -> bool {
+        true
+    }
+
+    fn rope_kv_bias(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "cpu"
     }

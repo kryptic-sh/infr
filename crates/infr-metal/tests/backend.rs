@@ -77,6 +77,8 @@ fn a_short_frequency_table_is_refused_at_compile() {
         neox: false,
         backward: false,
         x_stride: 0,
+        x_off: 0,
+        bias: None,
     });
     let err = match be.compile(&g) {
         Ok(_) => panic!("a 3-element table for 4 pairs compiled"),

@@ -24,12 +24,12 @@
 // workgroups) and the per-head V/Q/K norms (rows=n_head, small dim) keep the 256-thread build.
 // Mutually exclusive with GATE/ADD/F16IO.
 //
-// -DQ8 build (`rmsnorm_q8`, and `-DWIDE -DQ8` for `rmsnorm_wide_q8`): fuses `quant_q8` into
-// pass 2 so decode RMSNorm writes `y` AND `(qa, dact, sact)` in one dispatch. Host gates
-// `dim % 32 == 0`; each wave32 subgroup owns one contiguous 32-element block per iteration
-// (`blk = i >> 5u`) and runs the exact `quant_q8` rounding (`exact_div`, `roundEven`,
-// `subgroupMax`, `subgroupAdd`), giving bit-identical `y`, `qa`, `dact` and `sact`.
-// Mutually exclusive with GATE/ADD/F16IO/NO_WEIGHT.
+// -DQ8 build (`rmsnorm_q8`, `-DWIDE -DQ8` for `rmsnorm_wide_q8`, and `-DGATE -DQ8` for
+// `rmsnorm_gate_q8`): fuses `quant_q8` into pass 2 so decode RMSNorm writes `y` AND
+// `(qa, dact, sact)` in one dispatch. Host gates `dim % 32 == 0`; each wave32 subgroup owns one
+// contiguous 32-element block per iteration (`blk = i >> 5u`) and runs the exact `quant_q8`
+// rounding (`exact_div`, `roundEven`, `subgroupMax`, `subgroupAdd`), giving bit-identical `y`,
+// `qa`, `dact` and `sact`. Mutually exclusive with ADD/F16IO/NO_WEIGHT (and WIDE with GATE).
 // Requires requiredSubgroupSize=32 (wave32 → 8 subgroups, or 32 under WIDE).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -38,8 +38,11 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #endif
 #ifdef Q8
-#if defined(GATE) || defined(ADD) || defined(F16IO) || defined(NO_WEIGHT)
-#error "Q8 is mutually exclusive with GATE, ADD, F16IO and NO_WEIGHT"
+#if defined(ADD) || defined(F16IO) || defined(NO_WEIGHT)
+#error "Q8 is mutually exclusive with ADD, F16IO and NO_WEIGHT"
+#endif
+#if defined(WIDE) && defined(GATE)
+#error "WIDE and GATE are mutually exclusive"
 #endif
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -90,6 +93,11 @@ layout(binding = 1) readonly buffer WB { float w[]; };
 #ifdef GATE
 layout(binding = 2) readonly buffer ZB { float z[]; };
 layout(binding = 3) buffer YB { float y[]; };
+#ifdef Q8
+layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 6) writeonly buffer SBuf { float16_t sact[]; };
+#endif
 #elif defined(ADD)
 layout(binding = 2) buffer DB { float dst[]; };
 #elif defined(F16IO)
@@ -145,9 +153,9 @@ void main() {
     float scale = inversesqrt(tot / float(pc.dim) + pc.eps);
 
 #ifdef Q8
-    // Pass 2: normalize and quantize to Q8 in one pass. Each wave32 subgroup owns one contiguous
-    // 32-element block per iteration (host gates dim % 32 == 0, so the loop condition is uniform
-    // across every 32-lane subgroup).
+    // Pass 2: normalize (with optional SiLU z-gate) and quantize to Q8 in one pass. Each wave32
+    // subgroup owns one contiguous 32-element block per iteration (host gates dim % 32 == 0, so
+    // the loop condition is uniform across every 32-lane subgroup).
 #ifdef WIDE
     uint base = r * pc.dim;
 #endif
@@ -158,7 +166,13 @@ void main() {
 #else
         float xv = x[base + i];
 #endif
+#ifdef GATE
+        float zv = z[base + i];
+        float gate = zv / (1.0 + exp(-zv));
+        float v = xv * scale * w[i] * gate;
+#else
         float v = xv * scale * w[i];
+#endif
         y[base + i] = v;
         float amax = subgroupMax(abs(v));
         float d = exact_div(amax, 127.0);

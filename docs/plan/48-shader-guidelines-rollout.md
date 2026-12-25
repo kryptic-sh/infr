@@ -2,13 +2,15 @@
 
 **Status:** in progress (2026-12-25): S1 (`088a1540`), S2 (`30fb72b0`;
 `wave64.glsl` sweep confirmed clean), S3 (`bc5e27a2`), S4
-`silu_mul`/`attn_combine` (`4d9416aa`, `c227d836`), S5 (`111d976c`), S6
-(`91d6edcf` `rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16.comp`
-intentionally stays on `float16_t`), S7 Part A (`Q4_K`/`Q5_K` packed metadata),
-S7 Part B `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part C `q4_0` / `q4_1`
-/ `q5_1` / `q5_k` MMQ wide loads, S9 Part A (F16 `MR=16` band), S10 `mla.comp`
-`kread2` (`38291e127`, PR #158; hardware A/B perf owed), and S12 Part A 4-wide
-vectorization (`5779afacb`, PR #156) done; next: S7 remaining (`NVFP4` `dqblk`).
+`silu_mul`/`attn_combine`/`rmsnorm_gate_q8` (`4d9416aa`, `c227d836`,
+`rmsnorm_gate_q8`; `rmsnorm_add` skipped), S5 (`111d976c`), S6 (`91d6edcf`
+`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16.comp` intentionally
+stays on `float16_t`), S7 Part A (`Q4_K`/`Q5_K` packed metadata), S7 Part B
+`q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part C `q4_0` / `q4_1` / `q5_1`
+/ `q5_k` MMQ wide loads, S9 Part A (F16 `MR=16` band), S10 `mla.comp` `kread2`
+(`38291e127`, PR #158; hardware A/B perf owed), and S12 Vulkan work
+(`5779afacb`, PR #156; `exact_div.glsl` on `layernorm`/`softcap` dropped per
+`docs/internals/math.md`) done; next: S7 remaining (`NVFP4` `dqblk`).
 
 ## Goal
 
@@ -53,9 +55,9 @@ existing tolerance rows on every model it touches) and records shallow plus
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------- |
 | Biased-QKV memoization     | `lower_op` clears `mmv_memo` before `Op::AddBias` (done in `088a1540`)                                             | S1 (done) |
 | Subgroup width portability | `mmv_mrow` pinned (`30fb72b0`); `moe_topk`, `native_mmv`, `native_gemm_fma`, `native_gemm_i8cm_kq` confirmed clean | S2 (done) |
-| Producer + Q8 fusion       | Missing `-DQ8` on `rmsnorm_add`/`gate`, `hadamard`, `m > 1` (`silu_mul`/`attn_combine` done)                       | S4        |
+| Producer + Q8 fusion       | Missing `-DQ8` on `hadamard` and `m > 1` (`silu_mul`/`attn_combine`/`rmsnorm_gate_q8` done; `rmsnorm_add` skipped) | S4        |
 | Hadamard LDS               | `hadamard.comp` LDS footprint can be reduced for higher occupancy                                                  | S10       |
-| Elementwise & MoE cleanup  | `vec4` done (`5779afacb`); `exact_div.glsl` on `layernorm`/`softcap` and Metal follow-ups remain                   | S12       |
+| Elementwise & MoE cleanup  | Vulkan work done (`vec4` in `5779afacb`; `exact_div.glsl` on `layernorm`/`softcap` dropped); Metal follow-ups left | S12       |
 
 ## Ordered slices
 
@@ -93,15 +95,17 @@ fallback so 32 KB-LDS devices never fail pipeline creation.
 
 - **Done (`bc5e27a2`, PR #150):** closed `flash-stage-tile-32k`.
 
-### S4 — Producer + Q8 fusion (`-DQ8`) across remaining producers (`silu_mul` / `attn_combine` done: `4d9416aa`, `c227d836`)
+### S4 — Producer + Q8 fusion (`-DQ8`) across remaining producers (`silu_mul` / `attn_combine` / `rmsnorm_gate_q8` done)
 
 Extend fused `-DQ8` output to `silu_mul`, `silu_mul_fused`, `rmsnorm_add` /
 `rmsnorm_gate`, `attn_combine_live` and `hadamard`, and extend `-DQ8` to
 multi-row `m > 1` where measured beneficial.
 
-- **Partly done (`4d9416aa`, `c227d836`):** `silu_mul_q8` / `silu_mul_fused_q8`
-  / `gelu_mul_fused_q8` and `attn_combine_q8` / `attn_combine_live_q8` landed;
-  `rmsnorm_add` / `rmsnorm_gate`, `hadamard`, and `m > 1` remain.
+- **Partly done (`4d9416aa`, `c227d836`, `rmsnorm_gate_q8`):** `silu_mul_q8` /
+  `silu_mul_fused_q8` / `gelu_mul_fused_q8`, `attn_combine_q8` /
+  `attn_combine_live_q8`, and `rmsnorm_gate_q8` landed. `rmsnorm_add` is skipped
+  because Gemma post-norm feeds the next norm, never a `Linear`. `hadamard` and
+  `m > 1` remain.
 - **Advances:** [`int8-quantize-fusion`](../backlog/int8-quantize-fusion.md),
   [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md).
 
@@ -190,13 +194,15 @@ prefill trellis GEMM.
 - **Tracks:** [`exl3-native-speed`](../backlog/exl3-native-speed.md),
   [`exl3-vulkan-left`](../backlog/exl3-vulkan-left.md).
 
-### S12 — Elementwise `vec4` + `exact_div.glsl` cleanup and Metal follow-ups (Part A `vec4` done: `5779afacb`)
+### S12 — Elementwise `vec4` + `exact_div.glsl` cleanup and Metal follow-ups (Vulkan work done: `5779afacb`)
 
 Vectorize `layernorm`, `add`, `softcap` and `moe_accumulate*` with `vec4` loads
-and `exact_div.glsl`, and track the corresponding Metal parity follow-ups.
+and track the corresponding Metal parity follow-ups.
 
-- **Part A done (`5779afacb`, PR #156):** 4-wide vectorization of `add`,
+- **Vulkan work done (`5779afacb`, PR #156):** 4-wide vectorization of `add`,
   `softcap`, `layernorm`, `moe_accumulate`, and `moe_accumulate_scaled` landed;
-  `exact_div.glsl` on `layernorm`/`softcap` and Metal follow-ups remain.
+  `exact_div.glsl` on `layernorm`/`softcap` was dropped per
+  [`docs/internals/math.md`](../internals/math.md) (only bit-exact quantizers
+  and RoPE's `ff` divide use `exact_div.glsl`). Metal follow-ups remain.
 - **Tracks:** [`metal-kv-quant-prepass`](../backlog/metal-kv-quant-prepass.md),
   [`metal-prefill-levers`](../backlog/metal-prefill-levers.md).

@@ -12,9 +12,9 @@ Vulkan shader under `crates/infr-vulkan/shaders/`.
   across subgroups through a tiny `shared` staging array (`part[NSGMAX]`), or
   use a zero-barrier single-warp workgroup when one subgroup covers the work.
   Avoid full-workgroup tree reductions in shared memory.
-- Include `wave64.glsl` so every subgroup-using kernel compiles and runs
-  cleanly across subgroup widths 8, 16, 32 and 64 without hardcoding wave32
-  assumptions (`NSGMAX`, lane/subgroup indexing and cross-subgroup merges).
+- Include `wave64.glsl` so every subgroup-using kernel compiles and runs cleanly
+  across subgroup widths 8, 16, 32 and 64 without hardcoding wave32 assumptions
+  (`NSGMAX`, lane/subgroup indexing and cross-subgroup merges).
 - Pin the pipeline's required subgroup width whenever two builds of a shader
   must agree bit for bit (for example decode and multi-row verify twins): an
   unpinned floating-point `subgroupAdd` can compile at different widths and
@@ -46,8 +46,8 @@ Vulkan shader under `crates/infr-vulkan/shaders/`.
   and index via `BufferRef(w_addr + uint64_t(byte_off)).v[0..3]` (or the shared
   `native_weight_addr.glsl` helpers). Keeping the base in scalar registers
   avoids per-lane 64-bit VGPR carry-add pairs in the inner loop.
-- Keep descriptor bindings ordered consistently across shaders: read-only
-  inputs first, outputs last.
+- Keep descriptor bindings ordered consistently across shaders: read-only inputs
+  first, outputs last.
 
 ## 4. Dispatch and barrier amortization
 
@@ -65,16 +65,16 @@ Vulkan shader under `crates/infr-vulkan/shaders/`.
   re-recording command buffers.
 - Flatten 1-D grids that can exceed `maxComputeWorkGroupCount[0]` into 2-D
   dispatches (`dispatch_wide`).
-- Place every uniform early-return before any `barrier()` or subgroup
-  operation so control flow stays uniform across the workgroup and subgroup.
+- Place every uniform early-return before any `barrier()` or subgroup operation
+  so control flow stays uniform across the workgroup and subgroup.
 
 ## 5. Occupancy protection and compile-time specialization
 
-- Specialize hot dimensions and modes at compile time so the compiler can
-  unroll inner loops and hold accumulators in registers. Examples:
-  `attn_decode.comp` specialization dropped register pressure from 120 to 96
-  VGPRs and LDS from 4.75 to 2.75 KB for +6–9% bit-identical speed;
-  `attn_flash_own.comp` keeps `O` in registers instead of shared memory.
+- Specialize hot dimensions and modes at compile time so the compiler can unroll
+  inner loops and hold accumulators in registers. Examples: `attn_decode.comp`
+  specialization dropped register pressure from 120 to 96 VGPRs and LDS from
+  4.75 to 2.75 KB for +6–9% bit-identical speed; `attn_flash_own.comp` keeps `O`
+  in registers instead of shared memory.
 - Guard `shared` arrays with `#ifdef` so builds that do not use them pay zero
   LDS.
 - Keep lookup tables compact (4 bytes per entry or smaller packed tables).
@@ -87,8 +87,11 @@ Vulkan shader under `crates/infr-vulkan/shaders/`.
 
 ## 6. Deterministic math
 
-- Use the shared deterministic includes (`exact_div.glsl`, `rope_angle.glsl`,
-  `safe_tanh.glsl`) instead of ad-hoc inline formulas.
+- Use the shared deterministic includes (`rope_angle.glsl`, `safe_tanh.glsl`)
+  instead of ad-hoc inline formulas. Use `exact_div.glsl` only for bit-exact
+  quantizers (and currently RoPE's `ff` divide), not for general norm or
+  elementwise divisions — those intentionally use native `/` per
+  [`docs/internals/math.md`](math.md).
 - Use `roundEven` for quantization rounding to match CPU tie-to-even behavior.
 - Mark accumulators `precise` and use explicit `fma` where decode and verify
   twins must agree bit for bit, so the driver cannot contract multiply-adds
@@ -117,8 +120,8 @@ Vulkan shader under `crates/infr-vulkan/shaders/`.
 - Guard mutually exclusive or required defines with `#error` so misconfigured
   builds fail at compile time.
 - Keep shared-memory and workgroup limits in sync with `shared_limits.glsl`.
-- Keep push-constant layouts identical across interchangeable builds of a
-  kernel family so dispatch code does not silently mismatch byte offsets.
+- Keep push-constant layouts identical across interchangeable builds of a kernel
+  family so dispatch code does not silently mismatch byte offsets.
 - Update `crates/infr-vulkan/src/precision_table.rs` and
   `crates/infr-vulkan/src/precision_tokens/*.snap` whenever adding or changing a
   kernel build so precision-tag verification stays in sync.

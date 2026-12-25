@@ -329,8 +329,10 @@ const ACCESSORS: &[Accessor] = &[
     profiled("rmsnorm_q8"),
     profiled("rmsnorm_wide_q8"),
     // SPIR-V for the fused per-head RMSNorm + SiLU gate multiply (`rmsnorm.comp`'s -DGATE build,
-    // `Op::GatedRmsNorm`) — the qwen35 DeltaNet z-gate, one dispatch instead of `rmsnorm`+`silu_mul`.
+    // `Op::GatedRmsNorm`) — the qwen35 DeltaNet z-gate, one dispatch instead of `rmsnorm`+`silu_mul`,
+    // and its fused decode Q8 activation quantize twin (`-DGATE -DQ8`).
     profiled("rmsnorm_gate"),
+    profiled("rmsnorm_gate_q8"),
     // SPIR-V for fused RMSNorm + in-place add (`rmsnorm.comp`'s -DADD build, `Op::RmsNormAdd`).
     profiled("rmsnorm_add"),
     // SPIR-V for f16-in/f16-out RMSNorm (`rmsnorm.comp`'s -DF16IO build) — llama4's post-rope

@@ -67,6 +67,7 @@ store_f16_dyn_bda
   1 ctor float16_t
   2 type float16_t
 
+rmsnorm_gate_q8
 rmsnorm_q8
 rmsnorm_wide_q8
   3 call exact_div

@@ -1293,7 +1293,11 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[Stem::Exact("rmsnorm_q8"), Stem::Exact("rmsnorm_wide_q8")],
+        stems: &[
+            Stem::Exact("rmsnorm_gate_q8"),
+            Stem::Exact("rmsnorm_q8"),
+            Stem::Exact("rmsnorm_wide_q8"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Int8, Store::F16],
@@ -1301,7 +1305,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel harness case yet: the fused decode RMSNorm + Q8 quantizer is held bit-for-bit to rmsnorm + quant_q8 by its own GPU parity test (rmsnorm_q8_parity)",
+            "no per-kernel harness case yet: the fused decode RMSNorm + Q8 quantizers are held bit-for-bit to rmsnorm / rmsnorm_gate + quant_q8 by their own GPU parity test (rmsnorm_q8_parity)",
         ),
     },
     Row {

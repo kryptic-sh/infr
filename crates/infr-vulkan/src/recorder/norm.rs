@@ -287,6 +287,59 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Fused per-head decode RMSNorm + SiLU gate multiply + `quant_q8`: writes both `y` (f32) and
+    /// the int8 activation blocks `(qa, dact, sact)` in one dispatch (`rmsnorm.comp`'s
+    /// `-DGATE -DQ8` build). Bit-identical to [`Self::rmsnorm_gate`] followed by
+    /// [`Self::quant_q8`] on the flattened `[1, rows * dim]` buffer.
+    /// Caller guarantees `dim > 0 && dim % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rmsnorm_gate_q8(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        z: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) {
+        let k = self.be.kernel_sg(
+            "rmsnorm_gate_q8",
+            crate::kernels::rmsnorm_gate_q8_spv(),
+            7,
+            12,
+            32,
+        );
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        // Binding order MUST be x, w, z, y, qa, dact, sact (matches the shader's -DGATE -DQ8
+        // layout) so the hazard tracker's `n_out=4` marks the four outputs as written.
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(w),
+                Self::vkb(z),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
+            &push,
+            rows as u32,
+        );
+    }
+
     /// Row-wise softmax: `y[r,:] = softmax(x[r,:] * scale)` over `dim` columns, one workgroup per
     /// row (diffusion-gemma's in-graph self-conditioning — see docs/models/diffusion-gemma.md's Phase-B
     /// and the reference's `dg_canvas_embed`). Same 256-thread subgroup-reduction shape as

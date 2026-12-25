@@ -8,8 +8,9 @@ use infr_core::backend::{Backend, BufferUsage};
 use infr_core::config::Config;
 use infr_vulkan::VulkanBackend;
 
-fn make_inputs(rows: usize, dim: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let mut state: u64 = 0x9e37_79b9_7f4a_7c15 ^ ((rows as u64) << 32) ^ (dim as u64);
+fn make_inputs(rows: usize, dim: usize, seed: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let mut state: u64 =
+        0x9e37_79b9_7f4a_7c15 ^ ((rows as u64) << 32) ^ (dim as u64) ^ (seed << 16);
     let mut next_u32 = || -> u32 {
         state = state
             .wrapping_mul(6364136223846793005)
@@ -51,11 +52,19 @@ fn download_bytes(be: &VulkanBackend, buf: &dyn infr_core::backend::Buffer) -> V
 }
 
 /// `alias`: 0 out-of-place residual, 1 residual == `a`, 2 residual == `b`.
-fn check_shape(be: &VulkanBackend, rows: usize, dim: usize, alias: u8, q8: bool, wide_build: bool) {
+fn check_shape(
+    be: &VulkanBackend,
+    rows: usize,
+    dim: usize,
+    alias: u8,
+    q8: bool,
+    wide_build: bool,
+    seed: u64,
+) {
     let total = rows * dim;
     let nblk = total / 32;
     let eps = 1e-6f32;
-    let (a, b, w) = make_inputs(rows, dim);
+    let (a, b, w) = make_inputs(rows, dim, seed);
 
     // A sharded wide Q8 launch (dim > 1024) falls back to the non-wide build when the residual
     // aliases an input, so its reference is the narrow build, forced here with two rows.
@@ -214,7 +223,7 @@ fn add_rmsnorm_matches_add_then_rmsnorm_bit_for_bit() {
     for rows in [1usize, 2, 4, 8, 64] {
         for dim in [1024usize, 1536, 2048, 4096, 8192] {
             for alias in [0u8, 1, 2] {
-                check_shape(&be_narrow, rows, dim, alias, false, false);
+                check_shape(&be_narrow, rows, dim, alias, false, false, 0);
             }
         }
     }
@@ -228,7 +237,7 @@ fn add_rmsnorm_matches_add_then_rmsnorm_bit_for_bit() {
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
     for dim in [1024usize, 1536, 2048, 4096, 8192] {
         for alias in [0u8, 1, 2] {
-            check_shape(&be_wide, 1, dim, alias, false, true);
+            check_shape(&be_wide, 1, dim, alias, false, true, 0);
         }
     }
     eprintln!(
@@ -250,7 +259,7 @@ fn add_rmsnorm_q8_matches_add_then_rmsnorm_q8_bit_for_bit() {
     for rows in [1usize, 2, 4, 8, 64] {
         for dim in [1024usize, 1536, 2048, 4096, 8192] {
             for alias in [0u8, 1, 2] {
-                check_shape(&be_narrow, rows, dim, alias, true, false);
+                check_shape(&be_narrow, rows, dim, alias, true, false, 0);
             }
         }
     }
@@ -262,13 +271,18 @@ fn add_rmsnorm_q8_matches_add_then_rmsnorm_q8_bit_for_bit() {
         .tune
         .pin("rmsnorm.wide_min_dim", "1024");
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
-    for dim in [1024usize, 1536, 2048, 4096, 8192] {
-        for alias in [0u8, 1, 2] {
-            check_shape(&be_wide, 1, dim, alias, true, true);
+    for dim in [
+        288usize, 640, 768, 896, 1024, 1152, 1280, 1536, 2048, 3584, 4096, 5120, 8192,
+    ] {
+        for seed in 0..8u64 {
+            for alias in [0u8, 1, 2] {
+                check_shape(&be_wide, 1, dim, alias, true, true, seed);
+            }
         }
     }
     eprintln!(
-        "add_rmsnorm_q8 (narrow rows 1,2,4,8,64; wide rows 1) bit-identical to add + \
-         rmsnorm_q8, residual aliases out-of-place/a/b, across 1024, 1536, 2048, 4096, 8192"
+        "add_rmsnorm_q8 (narrow rows 1,2,4,8,64; wide rows 1, 8 seeds) bit-identical to add + \
+         rmsnorm_q8, residual aliases out-of-place/a/b, across 288, 640, 768, 896, 1024, 1152, \
+         1280, 1536, 2048, 3584, 4096, 5120, 8192"
     );
 }

@@ -42,9 +42,10 @@ pub mod tier;
 
 mod size;
 pub use backend::{
-    Backend, Bindings, Buffer, BufferUsage, COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities,
-    DeviceMemory, Exl3Weights, GraphPlan, KvAllocCost, KvRowAlign, Plan, SUBMIT_BUDGET_NS,
-    SUBMIT_DANGER_NS, initial_submit_dispatch_cap, integrated_ubatch_rows,
+    Backend, BenchReport, BenchSegments, Bindings, Buffer, BufferUsage, COOPMAT_TILE_8,
+    COOPMAT_TILE_16, Capabilities, DeviceMemory, Exl3Weights, GraphPlan, InFlight, KvAllocCost,
+    KvRowAlign, MAX_INFLIGHT, Plan, SUBMIT_BUDGET_NS, SUBMIT_DANGER_NS, SegmentCut, SegmentLimits,
+    initial_submit_dispatch_cap, integrated_ubatch_rows, run_segmented, segment_cut,
     submit_cap_from_measurement,
 };
 pub use error::{Error, Result};

@@ -16,12 +16,16 @@ use crate::error::{Error, Result};
 use crate::graph::Graph;
 use crate::tensor::TensorId;
 
+mod bench;
+pub use bench::{BenchReport, BenchSegments, run_segmented};
 mod capabilities;
 pub use capabilities::{COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities, Exl3Weights};
 mod kv;
 pub use kv::{KvAllocCost, KvRowAlign};
 mod memory;
 pub use memory::{DeviceMemory, PagedMoeLayer};
+mod segment;
+pub use segment::{InFlight, MAX_INFLIGHT, SegmentCut, SegmentLimits, segment_cut};
 mod submit;
 pub use submit::{
     SUBMIT_BUDGET_NS, SUBMIT_DANGER_NS, initial_submit_dispatch_cap, integrated_ubatch_rows,

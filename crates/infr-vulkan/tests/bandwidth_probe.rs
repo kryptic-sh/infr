@@ -71,10 +71,6 @@ fn mmap_source(min_bytes: usize) -> Mmap {
     m
 }
 
-fn gbs(bytes: usize, secs: f64) -> f64 {
-    (bytes as f64 / secs) / 1e9
-}
-
 /// Times `iters` back-to-back calls of `f` (each moving `bytes`), discarding the first call as
 /// warmup, and returns the achieved GB/s over the remaining `iters - 1`.
 fn bench(iters: usize, bytes: usize, mut f: impl FnMut()) -> f64 {
@@ -83,7 +79,7 @@ fn bench(iters: usize, bytes: usize, mut f: impl FnMut()) -> f64 {
     for _ in 0..iters {
         f();
     }
-    gbs(bytes * iters, t0.elapsed().as_secs_f64())
+    infr_testkit::bench::gbps(bytes * iters, t0.elapsed())
 }
 
 #[test]

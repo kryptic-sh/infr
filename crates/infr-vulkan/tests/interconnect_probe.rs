@@ -27,10 +27,6 @@ const MIB: usize = 1024 * 1024;
 /// a mixed pair stops being recognised and fails on the `any_ok` assert below.
 const CROSS_DRIVER_REFUSAL: &str = "refused unless both report the same driver";
 
-fn gbs(bytes: usize, secs: f64) -> f64 {
-    (bytes as f64 / secs) / 1e9
-}
-
 /// (discrete index, integrated index) if the box has both — else `None` (test self-skips).
 fn dgpu_igpu(devs: &[DeviceInfo]) -> Option<(usize, usize)> {
     let dgpu = devs.iter().find(|d| d.device_type == "discrete")?;
@@ -148,7 +144,7 @@ fn interconnect_probe() {
         dgpu.download(d_buf.as_ref(), &mut host).expect("d->host");
     }
     dgpu.sync().expect("sync");
-    let d2h = gbs(block * iters, t.elapsed().as_secs_f64());
+    let d2h = infr_testkit::bench::gbps(block * iters, t.elapsed());
 
     // Phase B: host → iGPU
     let t = Instant::now();
@@ -156,7 +152,7 @@ fn interconnect_probe() {
         igpu.upload(i_buf.as_ref(), &host).expect("host->i");
     }
     igpu.sync().expect("sync");
-    let h2i = gbs(block * iters, t.elapsed().as_secs_f64());
+    let h2i = infr_testkit::bench::gbps(block * iters, t.elapsed());
 
     // Combined: full dGPU → host → iGPU cross-device copy (the real cost of moving a tensor).
     let t = Instant::now();
@@ -165,7 +161,7 @@ fn interconnect_probe() {
         igpu.upload(i_buf.as_ref(), &host).expect("host->i");
     }
     igpu.sync().expect("sync");
-    let combined = gbs(block * iters, t.elapsed().as_secs_f64());
+    let combined = infr_testkit::bench::gbps(block * iters, t.elapsed());
 
     // Verify the bytes actually crossed (correctness of the host-bounce path).
     let mut check = vec![0u8; block];
@@ -294,7 +290,7 @@ fn p2p_move(
     consumer
         .sync()
         .map_err(|e| format!("{label}: bw sync failed: {e}"))?;
-    let bw = gbs(block * iters, t.elapsed().as_secs_f64());
+    let bw = infr_testkit::bench::gbps(block * iters, t.elapsed());
 
     // ── single-hop latency: a small shared buffer, one consumer pull ─────────────────────────
     let small = 4096usize;

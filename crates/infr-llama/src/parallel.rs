@@ -415,6 +415,12 @@ impl ParallelSeam {
         &self.vk
     }
 
+    /// This engine's placement pins, for tests that price reserves and splits as it does.
+    #[cfg(test)]
+    pub(crate) fn pins(&self) -> &Arc<crate::seam::PlacementPins> {
+        &self.pins
+    }
+
     /// A fresh per-sequence context wired to this engine's baton — one per request.
     pub fn request_ctx(&self, sampling: crate::sampling::RequestSampling) -> RequestCtx {
         match &self.gate {

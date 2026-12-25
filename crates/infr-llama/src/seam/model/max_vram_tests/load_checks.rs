@@ -140,6 +140,7 @@ fn auto_run(path: &std::path::Path, room_mib: u64) -> AutoEnd {
         };
     }
     let (_, kv) = slot(&sess);
+    let _scope = crate::seam::PlacementScope::enter(sess.pins().clone());
     let align = KvAlign::of(&sess.be);
     let cost = |ctx: usize| {
         kv_bytes_estimate_fmt(

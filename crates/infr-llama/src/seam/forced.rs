@@ -390,6 +390,53 @@ impl std::fmt::Display for EmulationRefused {
 
 impl std::error::Error for EmulationRefused {}
 
+/// Wait for driver-reported VRAM usage on `vk` to settle before placement reads `vram()`, so
+/// async BO frees from an earlier forced/greedy run or probe backend finish first.
+fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
+    const PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
+    const STEADY: usize = 4;
+    const SLACK_BYTES: u64 = 1 << 20;
+    const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    let first = vk.vram();
+    if !first.live {
+        return;
+    }
+    let used = |v: infr_vulkan::VramInfo| v.total.saturating_sub(v.available);
+    let first_used = used(first);
+    let start = std::time::Instant::now();
+    let mut window = vec![first_used];
+    loop {
+        let (lo, hi) = window
+            .iter()
+            .fold((u64::MAX, 0), |(lo, hi), &u| (lo.min(u), hi.max(u)));
+        if window.len() >= STEADY && hi.saturating_sub(lo) <= SLACK_BYTES {
+            let settled = *window.last().expect("a reading");
+            tracing::debug!(
+                first_used,
+                settled,
+                elapsed_ms = start.elapsed().as_millis(),
+                "VRAM usage settled before forced run"
+            );
+            return;
+        }
+        if start.elapsed() >= MAX_WAIT {
+            tracing::debug!(
+                first_used,
+                last_readings = ?window,
+                elapsed_ms = start.elapsed().as_millis(),
+                "VRAM usage did not settle before forced run timeout"
+            );
+            return;
+        }
+        std::thread::sleep(PERIOD);
+        window.push(used(vk.vram()));
+        if window.len() > STEADY {
+            window.remove(0);
+        }
+    }
+}
+
 /// [`forced_run`] on a fresh Vulkan backend for `ec`'s device.
 #[expect(
     clippy::too_many_arguments,
@@ -409,6 +456,7 @@ pub fn forced_run_vulkan(
 ) -> AResult<ForcedLogits> {
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    settle_vram(&vk);
     vk.record_precision();
     let _scope = enter_model_scope(&vk, cfg);
     let bind = vulkan_upload_bind(&vk, g, cfg);
@@ -461,6 +509,7 @@ pub fn forced_ctx_vulkan(
 ) -> AResult<usize> {
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    settle_vram(&vk);
     let _scope = enter_model_scope(&vk, cfg);
     let bind = vulkan_upload_bind(&vk, g, cfg);
     let mut state = None;
@@ -562,6 +611,7 @@ pub fn greedy_tail_vulkan(
 ) -> AResult<GreedyTail> {
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    settle_vram(&vk);
     vk.record_precision();
     // One scope over the generation and the step after it, which reuses its session.
     let _scope = enter_model_scope(&vk, cfg);

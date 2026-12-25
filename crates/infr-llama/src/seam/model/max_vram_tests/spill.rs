@@ -390,6 +390,8 @@ fn spilled_run(
         streamed: sess.be.dense_pager_totals().is_some(),
     };
     let vram = sess.vram();
+    let after_room = vram.alloc_room();
+    let _scope = crate::seam::PlacementScope::enter(sess.pins().clone());
     let reserve = kv_spill_reserve(
         &model.cfg,
         &model.ecfg,
@@ -402,11 +404,11 @@ fn spilled_run(
         .room_after_weights
         .zip(kv.kv_committed)
         .filter(|_| vram.live && !vram.uma);
-    if let Some((room, committed)) = measured {
+    if let Some((before, committed)) = measured {
         // The room the placement allocated from, as the runner read it after the release:
         // the guard's, plus what the backend still reports reclaimable. The cache's
         // commitment is a difference of two readings of the same figure.
-        let room = room + kv.reclaimable_after_weights.unwrap_or(0);
+        let room = before + kv.reclaimable_after_weights.unwrap_or(0);
         let align = KvAlign::of(&sess.be);
         let split = kv_spill_split(
             &model.cfg,
@@ -430,8 +432,10 @@ fn spilled_run(
             .unwrap_or(0);
         let left = room.saturating_sub(committed);
         eprintln!(
-            "room after the weights {room}, cache committed {committed}, left {left}, \
-             reserve {reserve}; priced split {split:?}"
+            "room after the weights {room} (alloc_room {before}), cache committed {committed}, \
+             left {left}, after_room {after_room} (held {}), reserve {reserve}; priced split \
+             {split:?}",
+            vram.held
         );
         // What the cache itself may not take: a buffer placed in device memory leaves the
         // reserve free. Where the weights already left less than the reserve, the whole cache
@@ -451,8 +455,10 @@ fn spilled_run(
             run.counts.vram_bytes.abs_diff(split.vram) <= largest,
             || {
                 format!(
-                    "the backend placed {} bytes in device memory, the split priced {}",
-                    run.counts.vram_bytes, split.vram
+                    "the backend placed {} bytes in device memory, the split priced {} \
+                     (room before: {room} [alloc_room {before}], after: {after_room} \
+                     [left {left}, held {}], committed {committed}, reserve {reserve})",
+                    run.counts.vram_bytes, split.vram, vram.held
                 )
             },
         )?;
@@ -942,7 +948,16 @@ fn room_for_need(
     let model =
         SeamModel::load_with(path, None, overflow_cfg(limit, Some(want), kv)).expect("model load");
     let vk = open_backend(None, model.ecfg.clone()).expect("backend");
-    let _scope = crate::seam::enter_backend_scope(&vk);
+    let pins = Arc::new(
+        crate::seam::PlacementPins::for_model(
+            &vk.capabilities(),
+            &model.cfg,
+            crate::seam::moe_experts_run_int8(&vk),
+        )
+        .with_decode_logits_of(&vk)
+        .with_act_arena(vk.act_arena()),
+    );
+    let _scope = crate::seam::PlacementScope::enter(pins);
     let (held, staging) =
         crate::seam::resident_load_held(&vk, &model.gguf, &model.cfg, &model.ecfg);
     let need = need(&model, &vk, held, staging);
@@ -1029,6 +1044,7 @@ fn overflow_spills_a_second_slot_past_the_reserve() {
                 .map_err(|e| format!("the two-slot engine did not open: {e}"))?;
         let be = engine.backend();
         let placed = be.kv_spill_counts();
+        let _scope = crate::seam::PlacementScope::enter(engine.pins().clone());
         let reserve = kv_spill_reserve(
             &cfg,
             &ecfg,

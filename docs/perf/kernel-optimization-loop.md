@@ -73,6 +73,12 @@ Implement and land each slice sequentially:
     (`cargo nextest run -p <crate> --locked` or `cargo test -p <crate>`)
   - Shader token snapshots: refresh with `INFR_TEST_TOKENS_UPDATE=1` and verify
     snapshot parity whenever shader tokens change.
+- **Targeted perf check before flipping defaults:** for a direct performance
+  change (a new kernel, fusion, or tuning parameter whose default is being
+  enabled or raised), run a short targeted ABBA check on its affected shape(s)
+  before setting it as default, even while the full-matrix sweep is deferred to
+  Step 4. This keeps defaults backed by measurement without blocking on a full
+  sweep.
 
 ## Step 4 — End-of-plan full gate, GPU parity, ABBA benchmarks & per-device doc update
 

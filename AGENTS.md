@@ -805,6 +805,12 @@ session that learns another sends it to the orchestrator, which adds it here.
   device. Remove now-redundant opt-in rows from `table.toml` and keep explicit
   overrides only for hardware where the parameter was measured to lose or must
   stay off.
+- Run a targeted perf check on direct perf changes before setting them as
+  default. Even when a full-matrix sweep is deferred to the end of a wave, any
+  direct performance change (a new kernel, fusion, or tuning parameter whose
+  default is being raised or enabled) may run a short targeted ABBA check on its
+  affected shape(s) before flipping the default, so defaults are always backed
+  by measurement rather than left unverified or deferred indefinitely.
 - Only hardware-accelerated compute and math features belong in `Capabilities`.
   Mark a Vulkan compute or math feature (`i8_dot`, `f16`, `bf16`, `f8`,
   cooperative matrix, etc.) as available in `Capabilities` only when the driver

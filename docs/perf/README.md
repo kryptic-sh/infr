@@ -113,20 +113,29 @@ A field the repo's own records do not state is "not recorded"; it is never
 guessed. A figure measured before a field changed (a driver update, a memory
 swap) names the value it was measured on in its own entry.
 
-**Summary table and `Runs` list.** Immediately after the header table, a device
-page holds one current summary table covering every model tested on that card,
-with the latest figure only per (model, quant, shape), comparing `infr` against
-`llama.cpp`, the Bonsai fork, or any other compared inference engine. It uses
+**Summary tables and `Runs` list.** Immediately after the header table, a device
+page holds **two disjoint current summary tables** covering every tested
+`(Model, Quant, Shape)` with **no duplicates**: every cell appears in exactly
+one table, with its latest figure only per cell, comparing `infr` against
+`llama.cpp`, the Bonsai fork, or any other compared inference engine. Both use
 plan 40's canonical shape names and columns
 (`Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` — or the
 compared engine's column when comparing against another engine) plus a final
-`Run` column keyed to a short `Runs` provenance list under the table containing
-**only** the runs referenced by that current table. A `Runs` entry gives the
-date, the `infr` sha, the compared engine's `build_commit` (and fork or engine
-name, when not upstream `llama.cpp`) and build type, the driver, the exact
-command, the arm order, the reps, the load or `gatr perf` window, and each
-tool's ubatch. Per-cell spread and load go in `infr compare --standard`'s detail
-table under the `Runs` entry.
+`Run` column keyed to a short `Runs` provenance list:
+
+- **Top table — Lagging (`infr/oracle < 1.0`)**: cells where `infr` is slower
+  than the compared engine.
+- **Bottom table — Winning (`infr/oracle >= 1.0`)**: cells where `infr` matches
+  or beats the compared engine.
+
+Under the two tables, `### Runs` is a concise **bullet-only** provenance list
+containing **only** the runs referenced by the two tables. A `Runs` entry gives
+the date, the `infr` sha, the compared engine's `build_commit` (and fork or
+engine name, when not upstream `llama.cpp`) and build type, the driver, the
+exact command, the arm order, the reps, the load range or `gatr perf` window
+(start–end), and each tool's ubatch. Per-run per-cell spread/load sub-tables are
+explicitly not kept; the load range (min–max / start–end) is folded into the
+run's bullet.
 
 The required models and shapes come first, in the order of the canonical shapes
 in `docs/perf/benchmarking.md` (until moved into `docs/perf/benchmarking.md`,
@@ -142,9 +151,9 @@ from the tools' unrounded t/s, and those t/s go in the entry; a three-decimal
 ratio is never recomputed from rounded integer t/s.
 
 **Perf data only — latest state, no history.** A device page holds **only** the
-latest information: the device specs/details header table, the single current
-summary table, and the `Runs` provenance list for the runs referenced by that
-table (each entry may carry its run's detail table) — nothing else.
+latest information: the device specs/details header table, the two disjoint
+current summary tables, and the bullet-only `Runs` provenance list for the runs
+referenced by those tables — nothing else.
 
 - **No history of old perf and no dated A/B sections.** `git log -p -- <page>`
   is the history.
@@ -158,7 +167,7 @@ table (each entry may carry its run's detail table) — nothing else.
 **Freshness.** The page is kept current, not accumulated.
 
 - When a newer figure supersedes a summary row, replace it in place and delete
-  any `Runs` entry no longer referenced by the summary table.
+  any `Runs` entry no longer referenced by the summary tables.
 - Never keep older snapshots, "Earlier point measurements" sections, or dated
   A/B sections on a device page.
 - If something still cites an older entry being removed (a `table.toml` evidence

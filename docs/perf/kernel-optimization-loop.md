@@ -97,10 +97,11 @@ measurement pass once for the whole wave:
    (shallow and at depth).
 4. **Update per-device and topic docs:**
    - Update the per-device page under `docs/perf/devices/<card>.md` (edited only
-     by the machine that owns the card) with the latest summary table and its
-     `Runs` provenance list, replacing superseded rows in place. Device pages
-     hold only the latest state — no old perf history and no dated A/B sections
-     (see [README.md](README.md)).
+     by the machine that owns the card) with the latest summary tables (lagging
+     cells above, winning cells below) and its bullet-only `Runs` provenance
+     list, replacing superseded rows in place. Device pages hold only the latest
+     state — no old perf history and no dated A/B sections (see
+     [README.md](README.md)).
    - Record tuning evidence, parameter behavior, and technical findings in the
      owning topic doc (such as [kernel-tuning.md](../kernel-tuning.md) or
      `docs/perf/vulkan-*.md`).

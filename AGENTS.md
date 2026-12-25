@@ -372,20 +372,28 @@ infr's own, beside the organisation's "Backlog and plans" rules:
 - **Read `docs/perf/README.md` before editing anything under `docs/perf/`:** it
   holds the full layout and the recording rules.
 - A page under `docs/perf/devices/` holds **only** the latest information for
-  that card: the device specs/details header table, one current summary table
-  covering every tested model and its comparisons against `llama.cpp`, the
-  Bonsai fork, or any other compared inference engine (latest figure per model,
-  quant and shape, with a `Run` column), and the `Runs` provenance list for the
-  runs referenced by that table (date, sha, oracle build and fork/engine,
-  driver, command, arm order, reps, load and each tool's ubatch).
+  that card: the device specs/details header table, **two disjoint current
+  summary tables** covering every tested `(Model, Quant, Shape)` with **no
+  duplicates** (every cell appears in exactly one table, with a `Run` column),
+  and a concise bullet-only `### Runs` provenance list at the bottom for the run
+  numbers referenced in those tables (date, sha, oracle build and fork/engine,
+  driver, command, arm order, reps, load range and each tool's ubatch). The two
+  tables compare `infr` against `llama.cpp`, the Bonsai fork, or any other
+  compared inference engine, latest figure per cell:
+  - **Top table — Lagging (`infr/oracle < 1.0`)**: cells where infr is slower
+    than the compared engine.
+  - **Bottom table — Winning (`infr/oracle >= 1.0`)**: cells where infr matches
+    or beats the compared engine. Per-run per-cell spread/load sub-tables are
+    explicitly not kept; a run's load range (min–max / start–end) belongs folded
+    into its `Runs` bullet.
 - **No history and no dated A/B sections.** Old performance figures and dated
   A/B sections do not live on a device page — `git log` is the history. No prose
   either: analysis, diagnosis, profiles, lever A/Bs, history and methodology go
   to the owning topic doc (such as `docs/kernel-tuning.md` or
   `docs/perf/vulkan-*.md`), linked in one line.
 - Freshness: when a newer figure supersedes an entry, replace or delete the old
-  entry and prune any `Runs` entry no longer referenced by the summary table. If
-  something cites an entry being removed, repoint the citation to `<path>` at
+  entry and prune any `Runs` entry no longer referenced by the summary tables.
+  If something cites an entry being removed, repoint the citation to `<path>` at
   `<sha>` first. `git log` is the history.
 
 ## Common commands
@@ -1096,8 +1104,8 @@ missed in a pull request we then had to correct by hand:
   at a time, but stacked changes interact across models, depths, and memory
   tiers. Once 3–5 perf changes have landed on a device, run a fresh full
   hardware sweep (`infr compare --standard`, which carries the 16k/32k deep
-  cells) and update the device's summary table in `docs/perf/devices/`, deleting
-  what it supersedes, and `docs/perf/results.md`.
+  cells) and update the device's summary tables in `docs/perf/devices/`,
+  deleting what it supersedes, and `docs/perf/results.md`.
 
 ## Reviewing outside pull requests
 

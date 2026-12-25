@@ -163,11 +163,12 @@ impl VulkanBackend {
                 self.shared.max_mem_alloc_size
             )));
         }
-        let block_buf = self.make_buf_ex(
+        let block_buf = self.make_buf_class(
             block_bytes as usize,
+            BufferClass::Weights,
             Location::GpuOnly,
             "resident-bda",
-            true,
+            pool::PoolUse::Dedicated,
             true,
         )?;
         let buffer = block_buf.buffer;

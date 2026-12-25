@@ -687,13 +687,78 @@ impl Pool {
     /// one lands in it. It is asked again for each further plan the allocation makes: a `CpuToGpu`
     /// request that falls back to host memory, and a request whose block the guard refused, which
     /// is planned again with a block sized to the request ([`allocate_fitted`]).
+    #[cfg(test)]
     pub(crate) fn allocate(
         &self,
         requirements: vk::MemoryRequirements,
         location: Location,
         dedicated: Option<DedicatedBuffer>,
         live: bool,
+        admit: impl FnMut(Commit) -> Result<()>,
+    ) -> std::result::Result<Allocation, Failed> {
+        self.allocate_with(
+            requirements,
+            location,
+            dedicated,
+            live,
+            admit,
+            |heap, reqs, dedicated, admit| allocate(heap, location, reqs, dedicated, admit),
+        )
+    }
+
+    /// Allocate `requirements` in the pinned `(primary, fallback)` memory types chosen by
+    /// [`crate::MemoryPlan`], retrying once in `fallback` if `primary` fails with a backend error
+    /// (such as [`VkErr::HeapTooSmall`] on a small BAR window). `location` is only for the
+    /// `prof.vram` breakdown's [`MemKind`].
+    pub(crate) fn allocate_pinned(
+        &self,
+        requirements: vk::MemoryRequirements,
+        types: (u32, Option<u32>),
+        location: Location,
+        dedicated: Option<DedicatedBuffer>,
+        live: bool,
+        admit: impl FnMut(Commit) -> Result<()>,
+    ) -> std::result::Result<Allocation, Failed> {
+        let (primary, fallback) = types;
+        self.allocate_with(
+            requirements,
+            location,
+            dedicated,
+            live,
+            admit,
+            |heap, reqs, dedicated, admit| {
+                let first = allocate(
+                    heap,
+                    MemoryTypeSel::Explicit(primary),
+                    reqs,
+                    dedicated,
+                    &mut *admit,
+                );
+                match (first, fallback) {
+                    (Err(HeapErr::Backend(_)), Some(fb)) => {
+                        allocate(heap, MemoryTypeSel::Explicit(fb), reqs, dedicated, admit)
+                    }
+                    (outcome, _) => outcome,
+                }
+            },
+        )
+    }
+
+    /// Shared body of [`Pool::allocate`] and [`Pool::allocate_pinned`].
+    fn allocate_with(
+        &self,
+        requirements: vk::MemoryRequirements,
+        location: Location,
+        dedicated: Option<DedicatedBuffer>,
+        live: bool,
         mut admit: impl FnMut(Commit) -> Result<()>,
+        mut place: impl FnMut(
+            &mut Heap<VkBackend, BlockPolicy>,
+            vk::MemoryRequirements,
+            Option<DedicatedBuffer>,
+            &mut dyn FnMut(&heapr::Commit) -> Result<()>,
+        )
+            -> std::result::Result<heapr_vulkan::Placed, HeapErr<VkErr, Error>>,
     ) -> std::result::Result<Allocation, Failed> {
         let size = requirements.size;
         let mut inner = self.lock();
@@ -704,7 +769,7 @@ impl Pool {
                 live,
                 saw,
                 &mut admit,
-                |heap, admit| allocate(heap, location, requirements, dedicated, admit),
+                |heap, admit| place(heap, requirements, dedicated, admit),
             )
         });
         let allocation = placed?.allocation;

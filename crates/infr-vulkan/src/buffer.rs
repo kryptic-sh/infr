@@ -349,12 +349,16 @@ impl Drop for VkBuffer {
                 // staging ring on unified memory) is charged to `device_used` at allocation, so
                 // balance that same charge here. The heap unmaps and frees the block.
                 Backing::Vram { alloc, spilled, .. } => {
+                    let alloc = ManuallyDrop::take(alloc);
+                    self.shared
+                        .memory_plan
+                        .release(alloc.memory_type(), alloc.size());
                     if !*spilled {
                         self.shared
                             .device_used
                             .fetch_sub(self.mem_size, Ordering::Relaxed);
                     }
-                    self.shared.pool.free(ManuallyDrop::take(alloc));
+                    self.shared.pool.free(alloc);
                 }
                 // Shares the block's `vk::Buffer` handle byte-for-byte with every other sub-tensor
                 // and the block's own keepalive copy — this handle owns NEITHER the buffer object

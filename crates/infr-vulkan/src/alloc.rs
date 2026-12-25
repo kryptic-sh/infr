@@ -72,20 +72,14 @@ impl VulkanBackend {
         self.shared.max_memory_allocations
     }
 
-    /// First device-local memory type compatible with `type_bits` (from a buffer's requirements).
+    /// First memory type compatible with `type_bits` (from a buffer's requirements) and `props`.
     pub(crate) fn find_memory_type(
         &self,
         type_bits: u32,
         props: vk::MemoryPropertyFlags,
     ) -> Option<u32> {
-        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-        // destroyed.
-        let mp = unsafe {
-            self.shared
-                .instance
-                .get_physical_device_memory_properties(self.shared.physical_device)
-        };
-        (0..reported_types(&mp).len() as u32).find(|&i| {
+        let mp = self.shared.memory_plan.props();
+        (0..reported_types(mp).len() as u32).find(|&i| {
             (type_bits & (1 << i)) != 0
                 && mp.memory_types[i as usize].property_flags.contains(props)
         })
@@ -166,8 +160,15 @@ impl VulkanBackend {
     pub fn alloc_arena_bda(&self, bytes: usize) -> Result<(Box<dyn Buffer>, u64)> {
         // A poisoned backend allocates nothing (see `gpu_wait`).
         self.shared.live()?;
-        let buf = self.make_buf_ex(bytes, Location::GpuOnly, "moe-arena", true, true)?;
-        // `make_buf_ex(device_address=true)` already queried + stored this handle's address in
+        let buf = self.make_buf_class(
+            bytes,
+            BufferClass::Weights,
+            Location::GpuOnly,
+            "moe-arena",
+            pool::PoolUse::Dedicated,
+            true,
+        )?;
+        // `make_buf_class(device_address=true)` already queried + stored this handle's address in
         // `own_addr` — reuse it rather than issuing a second identical `get_buffer_device_address`.
         let addr = buf
             .own_addr
@@ -204,22 +205,28 @@ impl VulkanBackend {
         } else {
             pool::PoolUse::Other
         };
-        self.make_buf_for(size, location, label, pool_use, device_address)
+        self.make_buf_class(
+            size,
+            BufferClass::from_location(location),
+            location,
+            label,
+            pool_use,
+            device_address,
+        )
     }
 
-    /// [`make_buf_ex`](Self::make_buf_ex) for a buffer used as `pool_use`, which decides the size
-    /// from which it gets a dedicated block ([`pool::dedicates`]): `make_alloc` passes
-    /// [`pool::PoolUse::Activations`] for an activation buffer.
-    fn make_buf_for(
+    /// [`make_buf_ex`](Self::make_buf_ex) for an explicit [`BufferClass`] and [`pool::PoolUse`].
+    pub(crate) fn make_buf_class(
         &self,
         size: usize,
+        class: BufferClass,
         location: Location,
         label: &str,
         pool_use: pool::PoolUse,
         device_address: bool,
     ) -> Result<VkBuffer> {
         pool::try_after_release(
-            || self.make_buf_ex_once(size, location, label, pool_use, device_address),
+            || self.make_buf_ex_once(size, class, location, label, pool_use, device_address),
             || {
                 if location == Location::GpuOnly {
                     self.release_recycled()
@@ -230,11 +237,12 @@ impl VulkanBackend {
         )
     }
 
-    /// One attempt at [`make_buf_ex`](Self::make_buf_ex). A request bigger than the heap its
+    /// One attempt at [`make_buf_class`](Self::make_buf_class). A request bigger than the heap its
     /// memory type is in fails as [`pool::Failed`] that a retry cannot cure.
     fn make_buf_ex_once(
         &self,
         size: usize,
+        class: BufferClass,
         location: Location,
         label: &str,
         pool_use: pool::PoolUse,
@@ -291,10 +299,24 @@ impl VulkanBackend {
             );
         }
 
+        let Some(types) = self
+            .shared
+            .memory_plan
+            .resolve_for(class, requirements.memory_type_bits)
+        else {
+            // SAFETY: `buffer` was made above, is bound to nothing and is held by nothing else.
+            unsafe { self.shared.device.destroy_buffer(buffer, None) };
+            return Err(be(format!(
+                "memory plan: no compatible memory type for {label} ({class:?}, type_bits={:#x})",
+                requirements.memory_type_bits
+            ))
+            .into());
+        };
+
         // Budget guard: fail fast, with a clear error, BEFORE committing device-local memory the
         // budget can't cover (host-visible staging/readback/host-weights are exempt — the guard
-        // protects VRAM only). `pool.allocate` runs it under its lock, charged what the buffer
-        // commits: nothing inside a block already open, the whole block when it opens one.
+        // protects VRAM only). `pool.allocate_pinned` runs it under its lock, charged what the
+        // buffer commits: nothing inside a block already open, the whole block when it opens one.
         let admit = |commit| match location {
             Location::GpuOnly => self.check_vram_commit(commit),
             _ => Ok(()),
@@ -302,8 +324,9 @@ impl VulkanBackend {
         let allocation = self
             .shared
             .pool
-            .allocate(
+            .allocate_pinned(
                 requirements,
+                types,
                 location,
                 dedicated,
                 self.shared.has_mem_budget,
@@ -344,7 +367,11 @@ impl VulkanBackend {
             return Err(be(format!("bind_buffer_memory: {e}")).into());
         }
 
-        // Charge the budget guard's fallback accounting (balanced by `VkBuffer::drop`).
+        // Charge per-heap accounting and the budget guard's fallback tally (balanced in
+        // `VkBuffer::drop` / `VulkanShared::free_pooled`).
+        self.shared
+            .memory_plan
+            .charge(allocation.memory_type(), allocation.size());
         if location == Location::GpuOnly {
             self.shared
                 .device_used
@@ -397,7 +424,7 @@ impl VulkanBackend {
         location: Location,
         requirements: &vk::MemoryRequirements,
     ) -> Option<(u32, u64)> {
-        match (location, self.shared.uma_overflow_type) {
+        match (location, self.shared.memory_plan.uma_overflow_type()) {
             (Location::GpuOnly, Some(ty)) => {
                 // Leave the device-local heap a little slack rather than filling it to the last
                 // byte: the driver makes its own internal allocations there (descriptor pools,
@@ -634,8 +661,14 @@ impl VulkanBackend {
                 // (`kv_stays_in_vram`/`check_vram_budget`), which keeps protecting weights +
                 // activations against true VRAM.
                 if self.kv_stays_in_vram(bytes as u64)
-                    && let Ok(buf) =
-                        self.make_buf_ex(bytes, Location::GpuOnly, "kv-cache", true, true)
+                    && let Ok(buf) = self.make_buf_class(
+                        bytes,
+                        BufferClass::KvCache,
+                        Location::GpuOnly,
+                        "kv-cache",
+                        pool::PoolUse::Dedicated,
+                        true,
+                    )
                 {
                     self.shared.kv_spill.record_vram(bytes as u64);
                     return Ok(buf);
@@ -644,17 +677,28 @@ impl VulkanBackend {
                 self.shared.kv_spill.record_host(bytes as u64);
                 return Ok(buf);
             }
-            return self.make_buf_ex(bytes, Location::GpuOnly, "kv-cache", true, true);
+            return self.make_buf_class(
+                bytes,
+                BufferClass::KvCache,
+                Location::GpuOnly,
+                "kv-cache",
+                pool::PoolUse::Dedicated,
+                true,
+            );
         }
-        let (location, label) = match usage {
+        let (class, location, label) = match usage {
             BufferUsage::Weights => unreachable!("Weights routed to bda_weight_alloc above"),
-            BufferUsage::KvCache => unreachable!("KvCache routed to make_buf_ex above"),
-            BufferUsage::Activations => (Location::GpuOnly, "activations"),
-            BufferUsage::Staging => (Location::CpuToGpu, "staging"),
-            BufferUsage::Readback => (Location::GpuToCpu, "readback"),
+            BufferUsage::KvCache => unreachable!("KvCache routed to make_buf_class above"),
+            BufferUsage::Activations => {
+                (BufferClass::Activations, Location::GpuOnly, "activations")
+            }
+            BufferUsage::Staging => (BufferClass::Staging, Location::CpuToGpu, "staging"),
+            BufferUsage::Readback => (BufferClass::Readback, Location::GpuToCpu, "readback"),
             // GpuToCpu = HOST_VISIBLE|HOST_CACHED system RAM — the point of the class is NOT
             // living in VRAM.
-            BufferUsage::HostWeights => (Location::GpuToCpu, "host-weights"),
+            BufferUsage::HostWeights => {
+                (BufferClass::HostWeights, Location::GpuToCpu, "host-weights")
+            }
         };
         // A forward's transient buffers come back from the cache of the last one's, when it has
         // one of this size (`recycle.rs`).
@@ -665,10 +709,17 @@ impl VulkanBackend {
         };
         let mut buf = match recycled {
             Some(buf) => buf,
-            None if usage == BufferUsage::Activations => {
-                self.make_buf_for(bytes, location, label, pool::PoolUse::Activations, false)?
+            None if usage == BufferUsage::Activations => self.make_buf_class(
+                bytes,
+                class,
+                location,
+                label,
+                pool::PoolUse::Activations,
+                false,
+            )?,
+            None => {
+                self.make_buf_class(bytes, class, location, label, pool::PoolUse::Other, false)?
             }
-            None => self.make_buf(bytes, location, label)?,
         };
         // Advance the weight-load progress bar for host-weights too (the single funnel every
         // weight upload passes through, so no loader can forget to account for a tensor).

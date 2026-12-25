@@ -1,0 +1,1060 @@
+//! Per-device memory placement plan and per-heap accounting.
+//!
+//! [`MemoryPlan`] is resolved once when a Vulkan device opens, from its
+//! `VkPhysicalDeviceMemoryProperties`, whether it is unified memory, and the `memoryTypeBits`
+//! reported for storage and device-address buffers. Every allocation queries this plan for its
+//! pinned memory type (and optional fallback) instead of letting each call site re-derive a
+//! `Location` or re-query memory properties from the driver, and charges/releases its live bytes
+//! against the Vulkan heap it actually landed in.
+
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ash::vk;
+use heapr_vulkan::{Location, memory_type_for};
+
+use crate::{
+    fmt_bytes, heap_counted, host_mappable, probe_uma_overflow_type, reported_heaps,
+    reported_types, system_ring_type,
+};
+
+const DL: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+const HV: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::HOST_VISIBLE;
+const HC: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::HOST_COHERENT;
+const CA: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::HOST_CACHED;
+const HOST_COHERENT: vk::MemoryPropertyFlags =
+    vk::MemoryPropertyFlags::from_raw(HV.as_raw() | HC.as_raw());
+const DL_HOST_COHERENT: vk::MemoryPropertyFlags =
+    vk::MemoryPropertyFlags::from_raw(DL.as_raw() | HV.as_raw() | HC.as_raw());
+
+/// Logical allocation class for a Vulkan buffer, deciding its pinned memory type, host-mapping
+/// contract, and upload mode in [`MemoryPlan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BufferClass {
+    /// Resident weight arena blocks (`BufferUsage::Weights`, `SHADER_DEVICE_ADDRESS`).
+    Weights,
+    /// Forward-pass activation and scratch buffers (`BufferUsage::Activations`).
+    Activations,
+    /// Device-local KV cache buffers (`BufferUsage::KvCache`, `SHADER_DEVICE_ADDRESS`).
+    KvCache,
+    /// Host-spilled KV cache buffers (`kv.overflow` in system RAM, `SHADER_DEVICE_ADDRESS`).
+    KvCacheHost,
+    /// General host-to-device staging buffers (`BufferUsage::Staging`).
+    Staging,
+    /// Weight-upload staging ring slots (`StagingRing`).
+    StagingRing,
+    /// Device-to-host readback buffers (`BufferUsage::Readback`).
+    Readback,
+    /// Host-resident weight buffers (`BufferUsage::HostWeights`).
+    HostWeights,
+    /// Unified-memory overflow spill buffers (non-device-local host-visible heap).
+    UmaSpill,
+}
+
+impl BufferClass {
+    /// Every [`BufferClass`] in deterministic display order.
+    pub const ALL: [Self; 9] = [
+        Self::Weights,
+        Self::Activations,
+        Self::KvCache,
+        Self::KvCacheHost,
+        Self::Staging,
+        Self::StagingRing,
+        Self::Readback,
+        Self::HostWeights,
+        Self::UmaSpill,
+    ];
+
+    /// Stable slot index into [`MemoryPlan`]'s placement array.
+    const fn index(self) -> usize {
+        match self {
+            Self::Weights => 0,
+            Self::Activations => 1,
+            Self::KvCache => 2,
+            Self::KvCacheHost => 3,
+            Self::Staging => 4,
+            Self::StagingRing => 5,
+            Self::Readback => 6,
+            Self::HostWeights => 7,
+            Self::UmaSpill => 8,
+        }
+    }
+
+    /// Short kebab-case label used in [`MemoryPlan::dump`].
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Weights => "weights",
+            Self::Activations => "activations",
+            Self::KvCache => "kv-cache",
+            Self::KvCacheHost => "kv-cache-host",
+            Self::Staging => "staging",
+            Self::StagingRing => "staging-ring",
+            Self::Readback => "readback",
+            Self::HostWeights => "host-weights",
+            Self::UmaSpill => "uma-spill",
+        }
+    }
+
+    /// Default [`BufferClass`] for a legacy [`Location`] call site (`make_buf` / `make_buf_ex`).
+    pub const fn from_location(location: Location) -> Self {
+        match location {
+            Location::GpuOnly => Self::Activations,
+            Location::CpuToGpu => Self::Staging,
+            Location::GpuToCpu => Self::Readback,
+        }
+    }
+}
+
+/// How host bytes reach a buffer of a given [`BufferClass`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadMode {
+    /// Host writes straight through a persistent coherent mapping (`memcpy`).
+    Direct,
+    /// Host writes to a staging buffer and the GPU copies it (`vkCmdCopyBuffer`).
+    Staged,
+}
+
+impl UploadMode {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Staged => "staged",
+        }
+    }
+}
+
+/// Static metadata for one Vulkan memory heap on the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeapInfo {
+    /// Vulkan heap index (`0..memory_heap_count`).
+    pub index: u32,
+    /// Heap capacity in bytes (`VkMemoryHeap::size`).
+    pub size: u64,
+    /// True when `VK_MEMORY_HEAP_DEVICE_LOCAL_BIT` is set.
+    pub device_local: bool,
+    /// True when the VRAM budget guard counts this heap (`unified_memory || device_local`).
+    pub counted: bool,
+    /// True when this is a separate small device-local host-visible BAR window (`device_local`,
+    /// smaller than the largest device-local heap, and backed by at least one
+    /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory type).
+    pub is_small_bar_window: bool,
+    /// True when this device-local heap is a discrete Resizable BAR heap (`!unified_memory`,
+    /// `device_local`, at least as large as the largest device-local heap, and backed by at least
+    /// one `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory type).
+    pub is_rebar_heap: bool,
+}
+
+/// Resolved placement for one [`BufferClass`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassPlacement {
+    /// Primary Vulkan memory type index, or `None` if this device has no compatible type.
+    pub primary_type: Option<u32>,
+    /// Fallback Vulkan memory type index (for `Staging` / `StagingRing` when the primary heap
+    /// cannot hold the allocation), or `None` when no fallback applies.
+    pub fallback_type: Option<u32>,
+    /// Heap index of `primary_type`, if resolved.
+    pub heap_index: Option<u32>,
+    /// Property flags of `primary_type` (empty if unresolved).
+    pub flags: vk::MemoryPropertyFlags,
+    /// True when `primary_type` is persistently host-mapped (`HOST_VISIBLE | HOST_COHERENT`).
+    pub mapped: bool,
+    /// How host bytes reach a buffer of this class.
+    pub upload: UploadMode,
+}
+
+/// First memory type in `props` that `type_bits` allows and that carries
+/// `HOST_VISIBLE | HOST_COHERENT` (the `Location::CpuToGpu` retry fallback).
+fn host_coherent_type(props: &vk::PhysicalDeviceMemoryProperties, type_bits: u32) -> Option<u32> {
+    reported_types(props)
+        .iter()
+        .enumerate()
+        .find(|&(i, t)| type_bits & (1 << i) != 0 && t.property_flags.contains(HOST_COHERENT))
+        .map(|(i, _)| i as u32)
+}
+
+/// Build a [`ClassPlacement`] from its resolved `primary_type` and `fallback_type`.
+fn make_placement(
+    props: &vk::PhysicalDeviceMemoryProperties,
+    primary_type: Option<u32>,
+    fallback_type: Option<u32>,
+) -> ClassPlacement {
+    let types = reported_types(props);
+    match primary_type.and_then(|ty| types.get(ty as usize).map(|t| (ty, t))) {
+        Some((ty, t)) => {
+            let mapped = host_mappable(t.property_flags);
+            ClassPlacement {
+                primary_type: Some(ty),
+                fallback_type,
+                heap_index: Some(t.heap_index),
+                flags: t.property_flags,
+                mapped,
+                upload: if mapped {
+                    UploadMode::Direct
+                } else {
+                    UploadMode::Staged
+                },
+            }
+        }
+        None => ClassPlacement {
+            primary_type: None,
+            fallback_type: None,
+            heap_index: None,
+            flags: vk::MemoryPropertyFlags::empty(),
+            mapped: false,
+            upload: UploadMode::Staged,
+        },
+    }
+}
+
+/// Compact deterministic formatting of `vk::MemoryPropertyFlags`.
+fn fmt_mem_flags(flags: vk::MemoryPropertyFlags) -> String {
+    let mut parts = Vec::new();
+    if flags.contains(DL) {
+        parts.push("DL");
+    }
+    if flags.contains(HV) {
+        parts.push("HV");
+    }
+    if flags.contains(HC) {
+        parts.push("HC");
+    }
+    if flags.contains(CA) {
+        parts.push("CA");
+    }
+    if flags.contains(vk::MemoryPropertyFlags::LAZILY_ALLOCATED) {
+        parts.push("LAZY");
+    }
+    if flags.contains(vk::MemoryPropertyFlags::PROTECTED) {
+        parts.push("PROT");
+    }
+    if flags.contains(vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD) {
+        parts.push("AMD_COH");
+    }
+    if flags.contains(vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD) {
+        parts.push("AMD_UNC");
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join("|")
+    }
+}
+
+/// Format an optional memory type or heap index for [`MemoryPlan::dump`].
+fn fmt_opt_u32(v: Option<u32>) -> String {
+    match v {
+        Some(n) => n.to_string(),
+        None => "-".to_string(),
+    }
+}
+
+/// Per-device memory placement plan and live per-heap byte accounting.
+pub struct MemoryPlan {
+    props: vk::PhysicalDeviceMemoryProperties,
+    unified_memory: bool,
+    heaps: Vec<HeapInfo>,
+    placements: [ClassPlacement; BufferClass::ALL.len()],
+    uma_overflow_type: Option<u32>,
+    host_overflow_type: Option<u32>,
+    system_staging_type: Option<u32>,
+    rebar_type: Option<u32>,
+    heap_used: Vec<AtomicU64>,
+}
+
+impl MemoryPlan {
+    /// Resolve the placement plan for a device from its memory properties, unified-memory flag,
+    /// and the `memoryTypeBits` reported for plain storage buffers (`storage_type_bits`) and
+    /// device-address buffers (`bda_type_bits`).
+    ///
+    /// Pure function: makes no Vulkan calls and can be tested against synthetic layouts.
+    pub fn resolve(
+        props: &vk::PhysicalDeviceMemoryProperties,
+        unified_memory: bool,
+        storage_type_bits: u32,
+        bda_type_bits: u32,
+    ) -> Self {
+        let reported_h = reported_heaps(props);
+        let reported_t = reported_types(props);
+
+        let largest_local = reported_h
+            .iter()
+            .filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|h| h.size)
+            .max()
+            .unwrap_or(0);
+
+        let mut heap_has_dl_hv_hc = [false; vk::MAX_MEMORY_HEAPS];
+        for t in reported_t {
+            if t.property_flags.contains(DL_HOST_COHERENT)
+                && let Some(slot) = heap_has_dl_hv_hc.get_mut(t.heap_index as usize)
+            {
+                *slot = true;
+            }
+        }
+
+        let heaps: Vec<HeapInfo> = reported_h
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let device_local = h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
+                let has_dl_hv_hc = heap_has_dl_hv_hc[i];
+                let is_small_bar_window = device_local && has_dl_hv_hc && h.size < largest_local;
+                let is_rebar_heap =
+                    !unified_memory && device_local && has_dl_hv_hc && h.size >= largest_local;
+                HeapInfo {
+                    index: i as u32,
+                    size: h.size,
+                    device_local,
+                    counted: heap_counted(unified_memory, device_local),
+                    is_small_bar_window,
+                    is_rebar_heap,
+                }
+            })
+            .collect();
+
+        let uma_overflow_type = unified_memory
+            .then(|| probe_uma_overflow_type(props))
+            .flatten();
+        let host_overflow_type = probe_uma_overflow_type(props);
+        let system_staging_type = system_ring_type(props, bda_type_bits);
+        let rebar_type = (!unified_memory)
+            .then(|| {
+                reported_t
+                    .iter()
+                    .enumerate()
+                    .find(|&(i, t)| {
+                        bda_type_bits & (1 << i) != 0
+                            && t.property_flags.contains(DL_HOST_COHERENT)
+                            && heaps
+                                .get(t.heap_index as usize)
+                                .is_some_and(|h| h.is_rebar_heap)
+                    })
+                    .map(|(i, _)| i as u32)
+            })
+            .flatten();
+
+        let staging_primary = memory_type_for(props, Location::CpuToGpu, storage_type_bits);
+        let staging_fallback =
+            host_coherent_type(props, storage_type_bits).filter(|&fb| Some(fb) != staging_primary);
+
+        let mut placements = [ClassPlacement {
+            primary_type: None,
+            fallback_type: None,
+            heap_index: None,
+            flags: vk::MemoryPropertyFlags::empty(),
+            mapped: false,
+            upload: UploadMode::Staged,
+        }; BufferClass::ALL.len()];
+
+        placements[BufferClass::Weights.index()] = make_placement(
+            props,
+            memory_type_for(props, Location::GpuOnly, bda_type_bits),
+            None,
+        );
+        placements[BufferClass::Activations.index()] = make_placement(
+            props,
+            memory_type_for(props, Location::GpuOnly, storage_type_bits),
+            None,
+        );
+        placements[BufferClass::KvCache.index()] = make_placement(
+            props,
+            memory_type_for(props, Location::GpuOnly, bda_type_bits),
+            None,
+        );
+        placements[BufferClass::KvCacheHost.index()] = make_placement(
+            props,
+            host_overflow_type.filter(|&ty| bda_type_bits & (1 << ty) != 0),
+            None,
+        );
+        placements[BufferClass::Staging.index()] =
+            make_placement(props, staging_primary, staging_fallback);
+        placements[BufferClass::StagingRing.index()] =
+            make_placement(props, staging_primary, staging_fallback);
+        placements[BufferClass::Readback.index()] = make_placement(
+            props,
+            memory_type_for(props, Location::GpuToCpu, storage_type_bits),
+            None,
+        );
+        placements[BufferClass::HostWeights.index()] = make_placement(
+            props,
+            memory_type_for(props, Location::GpuToCpu, storage_type_bits),
+            None,
+        );
+        placements[BufferClass::UmaSpill.index()] = make_placement(
+            props,
+            uma_overflow_type.filter(|&ty| storage_type_bits & (1 << ty) != 0),
+            None,
+        );
+
+        let heap_used = (0..heaps.len()).map(|_| AtomicU64::new(0)).collect();
+
+        Self {
+            props: *props,
+            unified_memory,
+            heaps,
+            placements,
+            uma_overflow_type,
+            host_overflow_type,
+            system_staging_type,
+            rebar_type,
+            heap_used,
+        }
+    }
+
+    /// Physical device memory properties captured when the plan was resolved.
+    pub const fn props(&self) -> &vk::PhysicalDeviceMemoryProperties {
+        &self.props
+    }
+
+    /// True when the device is a unified-memory (integrated) GPU.
+    pub const fn unified_memory(&self) -> bool {
+        self.unified_memory
+    }
+
+    /// Static metadata for every reported Vulkan memory heap, indexed by heap index.
+    pub fn heaps(&self) -> &[HeapInfo] {
+        &self.heaps
+    }
+
+    /// Pinned placement for `class`.
+    pub const fn placement(&self, class: BufferClass) -> ClassPlacement {
+        self.placements[class.index()]
+    }
+
+    /// Unified-memory overflow type (`None` on discrete GPUs).
+    pub const fn uma_overflow_type(&self) -> Option<u32> {
+        self.uma_overflow_type
+    }
+
+    /// Host-visible non-device-local overflow type (for `kv.overflow`).
+    pub const fn host_overflow_type(&self) -> Option<u32> {
+        self.host_overflow_type
+    }
+
+    /// System-RAM staging ring memory type (`memory.staging_ring = system`).
+    pub const fn system_staging_type(&self) -> Option<u32> {
+        self.system_staging_type
+    }
+
+    /// Detected Resizable BAR memory type (discrete GPUs only).
+    pub const fn rebar_type(&self) -> Option<u32> {
+        self.rebar_type
+    }
+
+    /// Vulkan heap index for `memory_type`, or `None` if out of range.
+    pub fn heap_of_type(&self, memory_type: u32) -> Option<u32> {
+        reported_types(&self.props)
+            .get(memory_type as usize)
+            .map(|t| t.heap_index)
+    }
+
+    /// Property flags of `memory_type` (empty if out of range).
+    pub fn type_flags(&self, memory_type: u32) -> vk::MemoryPropertyFlags {
+        reported_types(&self.props)
+            .get(memory_type as usize)
+            .map_or(vk::MemoryPropertyFlags::empty(), |t| t.property_flags)
+    }
+
+    /// Resolve `(primary, fallback)` memory types for one allocation of `class` whose buffer
+    /// requirements permit `req_type_bits`.
+    ///
+    /// Fast path: returns the pinned primary (and fallback, if permitted) when `req_type_bits`
+    /// allows the pinned primary type. Otherwise re-applies the class's flag rule against
+    /// `req_type_bits`.
+    pub fn resolve_for(
+        &self,
+        class: BufferClass,
+        req_type_bits: u32,
+    ) -> Option<(u32, Option<u32>)> {
+        let pinned = self.placement(class);
+        if let Some(primary) = pinned.primary_type
+            && req_type_bits & (1 << primary) != 0
+        {
+            let fallback = match class {
+                BufferClass::Staging | BufferClass::StagingRing => match pinned.fallback_type {
+                    Some(fb) if req_type_bits & (1 << fb) != 0 => Some(fb),
+                    _ => host_coherent_type(&self.props, req_type_bits).filter(|&fb| fb != primary),
+                },
+                _ => None,
+            };
+            return Some((primary, fallback));
+        }
+
+        match class {
+            BufferClass::Weights | BufferClass::Activations | BufferClass::KvCache => {
+                memory_type_for(&self.props, Location::GpuOnly, req_type_bits).map(|t| (t, None))
+            }
+            BufferClass::Staging | BufferClass::StagingRing => {
+                let primary = memory_type_for(&self.props, Location::CpuToGpu, req_type_bits)?;
+                let fallback =
+                    host_coherent_type(&self.props, req_type_bits).filter(|&fb| fb != primary);
+                Some((primary, fallback))
+            }
+            BufferClass::Readback | BufferClass::HostWeights => {
+                memory_type_for(&self.props, Location::GpuToCpu, req_type_bits).map(|t| (t, None))
+            }
+            BufferClass::KvCacheHost => self
+                .host_overflow_type
+                .filter(|&ty| req_type_bits & (1 << ty) != 0)
+                .map(|t| (t, None)),
+            BufferClass::UmaSpill => self
+                .uma_overflow_type
+                .filter(|&ty| req_type_bits & (1 << ty) != 0)
+                .map(|t| (t, None)),
+        }
+    }
+
+    /// Record `bytes` allocated in `memory_type` against its backing Vulkan heap.
+    pub fn charge(&self, memory_type: u32, bytes: u64) {
+        if let Some(heap) = self.heap_of_type(memory_type)
+            && let Some(counter) = self.heap_used.get(heap as usize)
+        {
+            counter.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Release `bytes` freed from `memory_type` against its backing Vulkan heap.
+    pub fn release(&self, memory_type: u32, bytes: u64) {
+        if let Some(heap) = self.heap_of_type(memory_type)
+            && let Some(counter) = self.heap_used.get(heap as usize)
+        {
+            counter.fetch_sub(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Live bytes currently charged to `heap` (`0` if `heap` is out of range).
+    pub fn heap_used(&self, heap: usize) -> u64 {
+        self.heap_used
+            .get(heap)
+            .map_or(0, |a| a.load(Ordering::Relaxed))
+    }
+
+    /// Live bytes currently charged across all device-local heaps.
+    pub fn device_local_used(&self) -> u64 {
+        self.heaps
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.device_local)
+            .map(|(i, _)| self.heap_used[i].load(Ordering::Relaxed))
+            .sum()
+    }
+
+    /// Live bytes currently charged across all heaps counted by the VRAM budget guard.
+    pub fn counted_used(&self) -> u64 {
+        self.heaps
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.counted)
+            .map(|(i, _)| self.heap_used[i].load(Ordering::Relaxed))
+            .sum()
+    }
+
+    /// Deterministic multi-line summary of the device's heaps, per-class placements, and special
+    /// memory types.
+    pub fn dump(&self, device_name: &str) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "memory plan for {device_name} (unified_memory={}, heaps={}, types={})",
+            self.unified_memory,
+            self.heaps.len(),
+            reported_types(&self.props).len(),
+        );
+        for h in &self.heaps {
+            let _ = writeln!(
+                out,
+                "  heap {}: {} ({}) counted={} small_bar={} rebar={}",
+                h.index,
+                fmt_bytes(h.size),
+                if h.device_local {
+                    "DEVICE_LOCAL"
+                } else {
+                    "HOST"
+                },
+                h.counted,
+                h.is_small_bar_window,
+                h.is_rebar_heap,
+            );
+        }
+        for class in BufferClass::ALL {
+            let p = self.placement(class);
+            let _ = writeln!(
+                out,
+                "  class {:<13} type={} fallback={} heap={} mapped={} upload={} flags={}",
+                class.name(),
+                fmt_opt_u32(p.primary_type),
+                fmt_opt_u32(p.fallback_type),
+                fmt_opt_u32(p.heap_index),
+                p.mapped,
+                p.upload.name(),
+                fmt_mem_flags(p.flags),
+            );
+        }
+        let _ = write!(
+            out,
+            "  special: uma_overflow={} host_overflow={} system_staging={} rebar={}",
+            fmt_opt_u32(self.uma_overflow_type),
+            fmt_opt_u32(self.host_overflow_type),
+            fmt_opt_u32(self.system_staging_type),
+            fmt_opt_u32(self.rebar_type),
+        );
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+
+    /// Build synthetic `VkPhysicalDeviceMemoryProperties` where each type has its own 1 GiB heap,
+    /// matching `pool::type_tests`.
+    fn props_one_heap_per_type(
+        types: &[(vk::MemoryPropertyFlags, bool)],
+    ) -> vk::PhysicalDeviceMemoryProperties {
+        let mut p = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: types.len() as u32,
+            memory_heap_count: types.len() as u32,
+            ..Default::default()
+        };
+        for (i, &(flags, device_local)) in types.iter().enumerate() {
+            p.memory_types[i].property_flags = flags;
+            p.memory_types[i].heap_index = i as u32;
+            p.memory_heaps[i].size = GIB;
+            if device_local {
+                p.memory_heaps[i].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+            }
+        }
+        p
+    }
+
+    /// Realistic discrete ReBAR layout (24 GiB VRAM heap 0 with DL and DL|HV|HC; 64 GiB host heap 1).
+    fn props_rebar_realistic() -> vk::PhysicalDeviceMemoryProperties {
+        let mut p = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 4,
+            memory_heap_count: 2,
+            ..Default::default()
+        };
+        p.memory_heaps[0] = vk::MemoryHeap {
+            size: 24 * GIB,
+            flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+        };
+        p.memory_heaps[1] = vk::MemoryHeap {
+            size: 64 * GIB,
+            flags: vk::MemoryHeapFlags::empty(),
+        };
+        p.memory_types[0] = vk::MemoryType {
+            property_flags: DL,
+            heap_index: 0,
+        };
+        p.memory_types[1] = vk::MemoryType {
+            property_flags: HV | HC,
+            heap_index: 1,
+        };
+        p.memory_types[2] = vk::MemoryType {
+            property_flags: DL | HV | HC,
+            heap_index: 0,
+        };
+        p.memory_types[3] = vk::MemoryType {
+            property_flags: HV | HC | CA,
+            heap_index: 1,
+        };
+        p
+    }
+
+    /// Realistic non-ReBAR MX550 layout (2 GiB VRAM heap 0, 16 GiB host heap 1, 246 MiB BAR heap 2).
+    fn props_mx550_realistic() -> vk::PhysicalDeviceMemoryProperties {
+        let mut p = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 4,
+            memory_heap_count: 3,
+            ..Default::default()
+        };
+        p.memory_heaps[0] = vk::MemoryHeap {
+            size: 2 * GIB,
+            flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+        };
+        p.memory_heaps[1] = vk::MemoryHeap {
+            size: 16 * GIB,
+            flags: vk::MemoryHeapFlags::empty(),
+        };
+        p.memory_heaps[2] = vk::MemoryHeap {
+            size: 246 * MIB,
+            flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+        };
+        p.memory_types[0] = vk::MemoryType {
+            property_flags: DL,
+            heap_index: 0,
+        };
+        p.memory_types[1] = vk::MemoryType {
+            property_flags: HV | HC,
+            heap_index: 1,
+        };
+        p.memory_types[2] = vk::MemoryType {
+            property_flags: HV | HC | CA,
+            heap_index: 1,
+        };
+        p.memory_types[3] = vk::MemoryType {
+            property_flags: DL | HV | HC,
+            heap_index: 2,
+        };
+        p
+    }
+
+    /// AMD Windows Raphael iGPU 3-heap layout:
+    /// - Heap 0: 31.56 GiB DEVICE_LOCAL (type 0: DL)
+    /// - Heap 1: 31.56 GiB host (type 1: HV|HC, type 3: HV|HC|CA)
+    /// - Heap 2: 256 MiB DEVICE_LOCAL window (type 2: DL|HV|HC)
+    fn props_amd_windows_raphael() -> vk::PhysicalDeviceMemoryProperties {
+        let mut p = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 4,
+            memory_heap_count: 3,
+            ..Default::default()
+        };
+        p.memory_heaps[0] = vk::MemoryHeap {
+            size: 32_320 * MIB,
+            flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+        };
+        p.memory_heaps[1] = vk::MemoryHeap {
+            size: 32_320 * MIB,
+            flags: vk::MemoryHeapFlags::empty(),
+        };
+        p.memory_heaps[2] = vk::MemoryHeap {
+            size: 256 * MIB,
+            flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+        };
+        p.memory_types[0] = vk::MemoryType {
+            property_flags: DL,
+            heap_index: 0,
+        };
+        p.memory_types[1] = vk::MemoryType {
+            property_flags: HV | HC,
+            heap_index: 1,
+        };
+        p.memory_types[2] = vk::MemoryType {
+            property_flags: DL | HV | HC,
+            heap_index: 2,
+        };
+        p.memory_types[3] = vk::MemoryType {
+            property_flags: HV | HC | CA,
+            heap_index: 1,
+        };
+        p
+    }
+
+    fn all_synthetic_layouts() -> Vec<(&'static str, vk::PhysicalDeviceMemoryProperties, bool)> {
+        vec![
+            (
+                "rebar",
+                props_one_heap_per_type(&[
+                    (DL, true),
+                    (HV | HC, false),
+                    (DL | HV | HC, true),
+                    (HV | HC | CA, false),
+                ]),
+                false,
+            ),
+            (
+                "mx550",
+                props_one_heap_per_type(&[
+                    (DL, true),
+                    (HV | HC, false),
+                    (HV | HC | CA, false),
+                    (DL | HV | HC, true),
+                ]),
+                false,
+            ),
+            (
+                "uma",
+                props_one_heap_per_type(&[
+                    (DL, true),
+                    (DL | HV | HC, true),
+                    (DL | HV | HC | CA, true),
+                    (HV | HC, false),
+                    (HV | HC | CA, false),
+                ]),
+                true,
+            ),
+            (
+                "no-bar-uncached",
+                props_one_heap_per_type(&[(DL, true), (HV | HC, false), (HV, false)]),
+                false,
+            ),
+            ("device-only", props_one_heap_per_type(&[(DL, true)]), false),
+            (
+                "non-coherent-host",
+                props_one_heap_per_type(&[(DL, true), (HV, false), (HV | CA, false)]),
+                false,
+            ),
+            ("amd-windows-raphael", props_amd_windows_raphael(), true),
+            ("rebar-realistic", props_rebar_realistic(), false),
+            ("mx550-realistic", props_mx550_realistic(), false),
+        ]
+    }
+
+    #[test]
+    fn resolved_types_match_heapr_and_probes_for_every_layout_and_mask() {
+        for (name, props, uma) in all_synthetic_layouts() {
+            let n = props.memory_type_count;
+            let all_bits = (1u32 << n) - 1;
+            let plan = MemoryPlan::resolve(&props, uma, all_bits, all_bits);
+
+            assert_eq!(
+                plan.uma_overflow_type(),
+                uma.then(|| probe_uma_overflow_type(&props)).flatten(),
+                "{name}: uma_overflow_type"
+            );
+            assert_eq!(
+                plan.host_overflow_type(),
+                probe_uma_overflow_type(&props),
+                "{name}: host_overflow_type"
+            );
+            assert_eq!(
+                plan.system_staging_type(),
+                system_ring_type(&props, all_bits),
+                "{name}: system_staging_type"
+            );
+
+            for mask in 0..(1u32 << n) {
+                for (class, loc) in [
+                    (BufferClass::Weights, Location::GpuOnly),
+                    (BufferClass::Activations, Location::GpuOnly),
+                    (BufferClass::KvCache, Location::GpuOnly),
+                    (BufferClass::Staging, Location::CpuToGpu),
+                    (BufferClass::StagingRing, Location::CpuToGpu),
+                    (BufferClass::Readback, Location::GpuToCpu),
+                    (BufferClass::HostWeights, Location::GpuToCpu),
+                ] {
+                    let got = plan.resolve_for(class, mask).map(|(primary, _)| primary);
+                    let want = memory_type_for(&props, loc, mask);
+                    assert_eq!(got, want, "{name} {class:?} mask={mask:#b}");
+                }
+
+                // Fallback on Staging / StagingRing matches host_coherent_type when distinct.
+                let staging = plan.resolve_for(BufferClass::Staging, mask);
+                let expected_primary = memory_type_for(&props, Location::CpuToGpu, mask);
+                let expected_fb =
+                    host_coherent_type(&props, mask).filter(|&fb| Some(fb) != expected_primary);
+                assert_eq!(
+                    staging,
+                    expected_primary.map(|p| (p, expected_fb)),
+                    "{name} staging fallback mask={mask:#b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn heap_classification_and_rebar_detection_match_hardware_layouts() {
+        let rebar = MemoryPlan::resolve(&props_rebar_realistic(), false, 0b1111, 0b1111);
+        assert_eq!(rebar.rebar_type(), Some(2));
+        assert!(rebar.heaps()[0].is_rebar_heap);
+        assert!(!rebar.heaps()[0].is_small_bar_window);
+        assert!(rebar.heaps()[0].counted);
+        assert!(!rebar.heaps()[1].counted);
+
+        let mx550 = MemoryPlan::resolve(&props_mx550_realistic(), false, 0b1111, 0b1111);
+        assert_eq!(mx550.rebar_type(), None);
+        assert!(!mx550.heaps()[0].is_small_bar_window);
+        assert!(!mx550.heaps()[0].is_rebar_heap);
+        assert!(mx550.heaps()[2].is_small_bar_window);
+        assert!(!mx550.heaps()[2].is_rebar_heap);
+        assert_eq!(mx550.placement(BufferClass::Staging).primary_type, Some(3));
+        assert_eq!(mx550.placement(BufferClass::Staging).fallback_type, Some(1));
+
+        let raphael = MemoryPlan::resolve(&props_amd_windows_raphael(), true, 0b1111, 0b1111);
+        assert_eq!(raphael.rebar_type(), None);
+        assert_eq!(raphael.heaps().len(), 3);
+        assert!(raphael.heaps()[0].device_local && raphael.heaps()[0].counted);
+        assert!(!raphael.heaps()[0].is_small_bar_window);
+        assert!(!raphael.heaps()[1].device_local && raphael.heaps()[1].counted);
+        assert!(raphael.heaps()[2].device_local && raphael.heaps()[2].counted);
+        assert!(raphael.heaps()[2].is_small_bar_window);
+        assert!(!raphael.heaps()[2].is_rebar_heap);
+        assert_eq!(raphael.uma_overflow_type(), Some(1));
+        assert_eq!(raphael.host_overflow_type(), Some(1));
+        assert_eq!(raphael.system_staging_type(), Some(1));
+    }
+
+    #[test]
+    fn per_heap_accounting_tracks_charges_releases_and_subsets() {
+        // Discrete layout: heap 0 is device-local (counted), heap 1 is host (uncounted).
+        let discrete = MemoryPlan::resolve(&props_rebar_realistic(), false, 0b1111, 0b1111);
+        discrete.charge(0, 100); // heap 0 (DL)
+        discrete.charge(2, 50); // heap 0 (DL|HV|HC)
+        discrete.charge(1, 200); // heap 1 (HV|HC)
+        discrete.charge(99, 999); // out-of-range memory type ignored safely
+        assert_eq!(discrete.heap_used(0), 150);
+        assert_eq!(discrete.heap_used(1), 200);
+        assert_eq!(discrete.heap_used(9), 0);
+        assert_eq!(discrete.device_local_used(), 150);
+        assert_eq!(discrete.counted_used(), 150);
+
+        discrete.release(0, 100);
+        discrete.release(2, 50);
+        discrete.release(1, 200);
+        discrete.release(99, 999);
+        assert_eq!(discrete.heap_used(0), 0);
+        assert_eq!(discrete.heap_used(1), 0);
+        assert_eq!(discrete.device_local_used(), 0);
+        assert_eq!(discrete.counted_used(), 0);
+
+        // UMA layout: all heaps are counted, only device-local heaps are in device_local_used.
+        let raphael = MemoryPlan::resolve(&props_amd_windows_raphael(), true, 0b1111, 0b1111);
+        raphael.charge(0, 1000); // heap 0 (DL)
+        raphael.charge(1, 500); // heap 1 (host)
+        raphael.charge(2, 250); // heap 2 (DL small window)
+        assert_eq!(raphael.heap_used(0), 1000);
+        assert_eq!(raphael.heap_used(1), 500);
+        assert_eq!(raphael.heap_used(2), 250);
+        assert_eq!(raphael.device_local_used(), 1250);
+        assert_eq!(raphael.counted_used(), 1750);
+        raphael.release(0, 1000);
+        raphael.release(1, 500);
+        raphael.release(2, 250);
+        assert_eq!(raphael.counted_used(), 0);
+    }
+
+    #[test]
+    fn dump_is_deterministic_and_lists_heaps_classes_and_specials() {
+        let plan = MemoryPlan::resolve(&props_amd_windows_raphael(), true, 0b1111, 0b1111);
+        let a = plan.dump("Synthetic Raphael");
+        let b = plan.dump("Synthetic Raphael");
+        assert_eq!(a, b);
+        assert!(
+            a.contains("memory plan for Synthetic Raphael (unified_memory=true, heaps=3, types=4)")
+        );
+        assert!(a.contains("heap 2:"));
+        assert!(a.contains("small_bar=true"));
+        for class in BufferClass::ALL {
+            assert!(a.contains(class.name()), "missing class {}", class.name());
+        }
+        assert!(a.contains("special: uma_overflow=1 host_overflow=1 system_staging=1 rebar=-"));
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn memory_plan_matches_actual_placements() {
+        use infr_core::{Backend, backend::BufferUsage};
+        use std::sync::Arc;
+
+        let be = crate::VulkanBackend::new_with(Arc::new(crate::test_config())).expect("backend");
+        let plan = &be.shared.memory_plan;
+        eprintln!("{}", be.memory_plan_dump());
+
+        for h in 0..plan.heaps().len() {
+            assert_eq!(plan.heap_used(h), 0, "heap {h} should start at 0");
+        }
+
+        let actual_type_and_heap = |buf: &crate::VkBuffer| -> (u32, u32) {
+            let ty = match &buf.backing {
+                crate::Backing::Pooled(a, _) => a.memory_type(),
+                crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
+                crate::Backing::BdaSub(block) => match &block.buf.backing {
+                    crate::Backing::Pooled(a, _) => a.memory_type(),
+                    crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
+                    _ => panic!("unexpected BdaSub block backing"),
+                },
+                crate::Backing::External { .. } => panic!("unexpected External backing"),
+            };
+            let heap = plan.heap_of_type(ty).expect("valid heap index");
+            (ty, heap)
+        };
+
+        // Non-arena classes: allocate, verify placement and per-heap charge, then drop and verify
+        // per-heap accounting returns to 0.
+        for (usage, class) in [
+            (BufferUsage::Activations, BufferClass::Activations),
+            (BufferUsage::KvCache, BufferClass::KvCache),
+            (BufferUsage::Staging, BufferClass::Staging),
+            (BufferUsage::Readback, BufferClass::Readback),
+            (BufferUsage::HostWeights, BufferClass::HostWeights),
+        ] {
+            let buf = be.alloc(4096, usage).expect("alloc");
+            let vk_buf = crate::as_vk_buf(buf.as_ref()).expect("VkBuffer");
+            let (ty, heap) = actual_type_and_heap(vk_buf);
+            let expected = plan.placement(class);
+            assert_eq!(
+                Some(ty),
+                expected.primary_type,
+                "{usage:?}: actual memory type {ty} != plan {:?}",
+                expected.primary_type
+            );
+            assert_eq!(
+                Some(heap),
+                expected.heap_index,
+                "{usage:?}: actual heap {heap} != plan {:?}",
+                expected.heap_index
+            );
+            assert!(
+                plan.heap_used(heap as usize) > 0,
+                "{usage:?}: heap {heap} should be charged"
+            );
+            drop(buf);
+            for h in 0..plan.heaps().len() {
+                assert_eq!(
+                    plan.heap_used(h),
+                    0,
+                    "heap {h} should return to 0 after dropping {usage:?}"
+                );
+            }
+        }
+
+        // Staging ring slot: verify against the device's resolved ring placement.
+        let ring_slot = match be.weight_ring_placement() {
+            crate::RingPlacement::Bar => be
+                .make_buf_class(
+                    crate::RING_SLOT_BYTES,
+                    BufferClass::StagingRing,
+                    Location::CpuToGpu,
+                    "staging-ring-verify",
+                    crate::pool::PoolUse::Other,
+                    false,
+                )
+                .expect("bar staging slot"),
+            crate::RingPlacement::System => {
+                let ty = plan
+                    .system_staging_type()
+                    .expect("system ring placement requires system_staging_type");
+                be.alloc_host_mapped(crate::RING_SLOT_BYTES, ty, plan.unified_memory())
+                    .expect("system staging slot")
+            }
+        };
+        let (ring_ty, ring_heap) = actual_type_and_heap(&ring_slot);
+        match be.weight_ring_placement() {
+            crate::RingPlacement::Bar => {
+                let expected = plan.placement(BufferClass::StagingRing);
+                assert!(
+                    Some(ring_ty) == expected.primary_type
+                        || Some(ring_ty) == expected.fallback_type,
+                    "staging ring slot landed in type {ring_ty}, expected {:?} or {:?}",
+                    expected.primary_type,
+                    expected.fallback_type
+                );
+                assert_eq!(plan.heap_of_type(ring_ty), Some(ring_heap));
+            }
+            crate::RingPlacement::System => {
+                assert_eq!(Some(ring_ty), plan.system_staging_type());
+            }
+        }
+        assert!(plan.heap_used(ring_heap as usize) >= crate::RING_SLOT_BYTES as u64);
+        drop(ring_slot);
+        for h in 0..plan.heaps().len() {
+            assert_eq!(
+                plan.heap_used(h),
+                0,
+                "heap {h} should return to 0 after dropping staging ring slot"
+            );
+        }
+
+        // Weights: sub-allocated from the BDA weight arena, whose block stays on `be` until drop.
+        let w = be.alloc(4096, BufferUsage::Weights).expect("weights");
+        let vk_w = crate::as_vk_buf(w.as_ref()).expect("VkBuffer");
+        let (w_ty, w_heap) = actual_type_and_heap(vk_w);
+        let expected_w = plan.placement(BufferClass::Weights);
+        assert_eq!(Some(w_ty), expected_w.primary_type);
+        assert_eq!(Some(w_heap), expected_w.heap_index);
+        assert!(plan.heap_used(w_heap as usize) > 0);
+    }
+}

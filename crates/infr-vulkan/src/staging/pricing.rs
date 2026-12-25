@@ -237,16 +237,10 @@ impl VulkanBackend {
         if self.shared.caps.unified_memory {
             return staging_vram_cap_from(true, &[]);
         }
-        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-        // destroyed.
-        let mp = unsafe {
-            self.shared
-                .instance
-                .get_physical_device_memory_properties(self.shared.physical_device)
-        };
+        let mp = self.shared.memory_plan.props();
         let mut types = [(vk::MemoryPropertyFlags::empty(), 0u64); vk::MAX_MEMORY_TYPES];
-        let n = reported_types(&mp).len();
-        for (dst, t) in types[..n].iter_mut().zip(reported_types(&mp)) {
+        let n = reported_types(mp).len();
+        for (dst, t) in types[..n].iter_mut().zip(reported_types(mp)) {
             *dst = (
                 t.property_flags,
                 mp.memory_heaps[t.heap_index as usize].size,
@@ -305,7 +299,7 @@ impl VulkanBackend {
     /// resolved by [`resolve_ring_placement`], once. [`weight_load_cost`](Self::weight_load_cost)
     /// prices the ring at this placement and [`make_staging_ring`](Self::make_staging_ring)
     /// allocates it there.
-    pub(super) fn weight_ring_placement(&self) -> RingPlacement {
+    pub(crate) fn weight_ring_placement(&self) -> RingPlacement {
         *self.shared.ring_placement.get_or_init(|| {
             let setting = self.shared.tuning.staging_ring;
             let auto = setting == tuning::StagingRing::Auto;
@@ -324,32 +318,9 @@ impl VulkanBackend {
     }
 
     /// The memory type of the system-placed ring ([`system_ring_type`]) on this device, if it has
-    /// one.
+    /// one — resolved once at device open in [`MemoryPlan`].
     pub(crate) fn system_ring_memory_type(&self) -> Option<u32> {
-        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-        // destroyed.
-        let mp = unsafe {
-            self.shared
-                .instance
-                .get_physical_device_memory_properties(self.shared.physical_device)
-        };
-        let ci = vk::BufferCreateInfo::default()
-            .size(4096)
-            .usage(BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        // SAFETY: `ci` is a local, and the buffer is destroyed as soon as its requirements are
-        // read, never bound.
-        let bits = unsafe {
-            let b = self.shared.device.create_buffer(&ci, None).ok()?;
-            let bits = self
-                .shared
-                .device
-                .get_buffer_memory_requirements(b)
-                .memory_type_bits;
-            self.shared.device.destroy_buffer(b, None);
-            bits
-        };
-        system_ring_type(&mp, bits)
+        self.shared.memory_plan.system_staging_type()
     }
 
     /// `memory.weight_overhead_bp` as this backend resolved it, in parts per ten thousand: the

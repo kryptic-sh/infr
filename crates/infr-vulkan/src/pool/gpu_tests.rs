@@ -898,7 +898,7 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
     let size = MIB as usize;
     // The spill's memory type: the unified-memory overflow type, else any host-mappable type
     // a device-addressed buffer takes, so the path runs on a discrete card too.
-    let spill_type = s.uma_overflow_type.or_else(|| {
+    let spill_type = s.memory_plan.uma_overflow_type().or_else(|| {
         // SAFETY: a query on the test backend's own physical device.
         let mp = unsafe {
             s.instance
@@ -939,7 +939,8 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
     let cases: [(&str, Option<(u32, Make)>); 3] = [
         (
             "a host KV buffer",
-            s.host_overflow_type
+            s.memory_plan
+                .host_overflow_type()
                 .map(|ty| (ty, Box::new(|| be.alloc_kv_host(size)) as Make)),
         ),
         (
@@ -2291,7 +2292,7 @@ fn a_kv_buffer_takes_vram_kept_by_empty_blocks() {
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_uma_buffer_takes_device_local_room_kept_by_empty_blocks() {
     let be = VulkanBackend::new_with(Arc::new(retaining_config(0, 1024))).expect("backend");
-    if be.shared.uma_overflow_type.is_none() {
+    if be.shared.memory_plan.uma_overflow_type().is_none() {
         eprintln!("skip: not a unified-memory device with an overflow heap");
         return;
     }

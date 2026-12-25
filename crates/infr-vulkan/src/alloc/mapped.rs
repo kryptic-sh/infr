@@ -46,16 +46,9 @@ impl VulkanBackend {
             self.check_vram_budget(requirements.size)?;
         }
         // The host writes and reads this memory through `ptr` with no flush or invalidate.
-        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-        // destroyed.
-        let mp = unsafe {
-            self.shared
-                .instance
-                .get_physical_device_memory_properties(self.shared.physical_device)
-        };
         check_host_mappable(
             &format!("a mapped allocation in memory type {ty}"),
-            mp.memory_types[ty as usize].property_flags,
+            self.shared.memory_plan.type_flags(ty),
         )?;
 
         // SAFETY: the caller hands over `buffer` unbound, with its own requirements (this
@@ -92,8 +85,12 @@ impl VulkanBackend {
             return Err(be(format!("bind_buffer_memory (mapped, type {ty}): {e}")));
         }
 
-        // Charge the device-local budget tally — UNLESS this is a UMA/host spill, which lives off
-        // the device-local heap and must not count against it (balanced in `VkBuffer::drop`).
+        // Charge per-heap accounting for every mapped allocation, and the device-local budget
+        // tally UNLESS this is a UMA/host spill, which lives off the device-local heap and must
+        // not count against it (balanced in `VkBuffer::drop`).
+        self.shared
+            .memory_plan
+            .charge(alloc.memory_type(), alloc.size());
         if !spilled {
             self.shared
                 .device_used
@@ -144,8 +141,11 @@ impl VulkanBackend {
     /// `host_overflow_type` (present on RDNA3 = the GTT host-visible type); the caller has already
     /// checked the flag, so a missing type here is a hard error rather than a silent VRAM fallback.
     pub(crate) fn alloc_kv_host(&self, size: usize) -> Result<VkBuffer> {
-        let ty =
-            self.shared.host_overflow_type.ok_or_else(|| {
+        let ty = self
+            .shared
+            .memory_plan
+            .host_overflow_type()
+            .ok_or_else(|| {
                 be("INFR_KV_OVERFLOW set but this device exposes no host-visible non-device-local \
                 memory type to place the KV cache in — unset it to run in VRAM".to_string())
             })?;

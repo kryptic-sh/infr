@@ -254,18 +254,10 @@ pub struct VulkanShared {
     /// kept measurement, or a sweep run then. Unset until something reads it, so an open costs
     /// nothing for a figure no decision reads yet.
     pub(crate) llc: OnceLock<llc::LlcFigure>,
-    /// UNIFIED-MEMORY parts only (`None` on every discrete GPU): the host-visible memory type on
-    /// the non-device-local heap that `GpuOnly` allocations SPILL into once the device-local heap
-    /// is full. See [`probe_uma_overflow_type`] for why counting that heap in the budget is not
-    /// enough on its own — the bytes have to be able to land there too.
-    pub(crate) uma_overflow_type: Option<u32>,
-    /// The host-visible memory type on a NON-device-local heap, probed on EVERY device (unlike
-    /// `uma_overflow_type`, which is UMA-only). On a discrete card this heap is system RAM across
-    /// PCIe. `None` if the device exposes no such type. Used ONLY by the opt-in
-    /// `INFR_KV_OVERFLOW` path to place the KV cache in system RAM (read by attention over PCIe
-    /// via its device address — the KV read seam is 100% `bufferDeviceAddress`, so the bytes may
-    /// live off-device with no shader change). See [`Self::alloc_kv_host`].
-    pub(crate) host_overflow_type: Option<u32>,
+    /// Per-device memory placement plan and per-heap byte accounting, resolved once at device open
+    /// ([`memory_plan::MemoryPlan`]). Replaces the separate `uma_overflow_type` /
+    /// `host_overflow_type` fields and ad-hoc memory-property re-queries.
+    pub(crate) memory_plan: memory_plan::MemoryPlan,
     /// VRAM-first KV-overflow placement tally (`INFR_KV_OVERFLOW`): how many `BufferUsage::KvCache`
     /// buffers landed in device-local VRAM vs spilled to system RAM, and their byte totals. Purely
     /// for the one-shot placement banner (`kv_overflow_report`) so the user sees the resident/spilled
@@ -333,8 +325,9 @@ impl VulkanShared {
     }
 
     /// Free an allocation of a buffer in `location`, and balance what `make_buf_ex` charged for
-    /// it: the budget guard's fallback tally.
+    /// it: per-heap accounting in [`MemoryPlan`] and the budget guard's fallback tally.
     pub(crate) fn free_pooled(&self, alloc: Allocation, location: Location) {
+        self.memory_plan.release(alloc.memory_type(), alloc.size());
         if location == Location::GpuOnly {
             self.device_used.fetch_sub(alloc.size(), Ordering::Relaxed);
         }

@@ -28,6 +28,27 @@ use post_open::*;
 use properties::*;
 use select::*;
 
+/// Query `memory_type_bits` for a throwaway buffer with `usage` on `device`, used once at device
+/// open to resolve [`memory_plan::MemoryPlan`].
+fn probe_buffer_type_bits(device: &ash::Device, usage: vk::BufferUsageFlags) -> Result<u32> {
+    let ci = vk::BufferCreateInfo::default()
+        .size(4096)
+        .usage(usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE);
+    // SAFETY: `ci` is a local with a non-zero size; the buffer is destroyed immediately after
+    // reading its requirements and never bound or submitted.
+    unsafe {
+        let buffer = device
+            .create_buffer(&ci, None)
+            .map_err(|e| be(format!("probe buffer create_buffer: {e}")))?;
+        let bits = device
+            .get_buffer_memory_requirements(buffer)
+            .memory_type_bits;
+        device.destroy_buffer(buffer, None);
+        Ok(bits)
+    }
+}
+
 /// Device features the kernels rely on with no fallback: `shaderInt8` for the int8 arithmetic in
 /// the quantized kernels, and `computeFullSubgroups` for the `REQUIRE_FULL_SUBGROUPS` flag every
 /// subgroup-pinned pipeline is created with (`ops::try_make_compute_kernel`). A device without one
@@ -315,15 +336,22 @@ impl VulkanBackend {
         // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
         // destroyed.
         let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
-        // Probed for UMA parts ONLY — on a discrete card the non-device-local heap is host RAM
-        // across PCIe and must never receive a GpuOnly buffer (see `probe_uma_overflow_type`).
-        let uma_overflow_type = caps
-            .unified_memory
-            .then(|| probe_uma_overflow_type(&mem_props))
-            .flatten();
-        // Same probe, but WITHOUT the UMA gate — on a discrete card this resolves to the GTT
-        // host-visible type (system RAM over PCIe). Only the opt-in KV-overflow path uses it.
-        let host_overflow_type = probe_uma_overflow_type(&mem_props);
+        let storage_type_bits = probe_buffer_type_bits(&device, BUFFER_USAGE)?;
+        let bda_type_bits = probe_buffer_type_bits(
+            &device,
+            BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+        )?;
+        let memory_plan = memory_plan::MemoryPlan::resolve(
+            &mem_props,
+            caps.unified_memory,
+            storage_type_bits,
+            bda_type_bits,
+        );
+        if cfg.prof.vram {
+            tracing::info!("{}", memory_plan.dump(&caps.name));
+        } else {
+            tracing::debug!("{}", memory_plan.dump(&caps.name));
+        }
 
         let gpu_wait = gpu_wait::GpuWait::new(
             &device,
@@ -447,8 +475,7 @@ impl VulkanBackend {
                 work_split_ranges: AtomicU64::new(0),
                 last_forward_dispatches: AtomicU64::new(0),
                 work_estimated_ns: AtomicU64::new(0),
-                uma_overflow_type,
-                host_overflow_type,
+                memory_plan,
                 kv_spill: SpillTally::default(),
                 kv_spill_reserve: AtomicU64::new(0),
                 staging_ring: Mutex::new(None),

@@ -385,7 +385,14 @@ impl VulkanBackend {
     fn make_staging_ring(&self) -> Result<StagingRing> {
         match self.weight_ring_placement() {
             RingPlacement::Bar => self.staging_ring_with(|| {
-                self.make_buf(RING_SLOT_BYTES, Location::CpuToGpu, "upload_staging")
+                self.make_buf_class(
+                    RING_SLOT_BYTES,
+                    BufferClass::StagingRing,
+                    Location::CpuToGpu,
+                    "upload_staging",
+                    pool::PoolUse::Other,
+                    false,
+                )
             }),
             RingPlacement::System => {
                 let ty = self.system_ring_memory_type().ok_or_else(|| {

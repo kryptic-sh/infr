@@ -41,6 +41,7 @@ pub mod linear;
 mod llc;
 mod matmul;
 mod memory;
+mod memory_plan;
 mod multi;
 pub mod op_tap;
 mod ops;
@@ -94,6 +95,7 @@ pub use kv_spill::{
     kv_vram_bytes,
 };
 pub use llc::LlcFigure;
+pub use memory_plan::{BufferClass, ClassPlacement, HeapInfo, MemoryPlan, UploadMode};
 pub use p2p::{P2pExport, P2pHandleType};
 pub use pacing::SegmentCuts;
 pub use pipeline::{PipelineBackend, PipelineBuffer};
@@ -355,6 +357,12 @@ impl VulkanBackend {
     /// show` prints. Its [`tuning::TuningReport::hash`] is in the device banner.
     pub fn tuning_report(&self) -> &tuning::TuningReport {
         &self.shared.tuning_report
+    }
+
+    /// Deterministic summary of this device's resolved [`MemoryPlan`]: heaps, per-class pinned
+    /// memory types, fallback types, mapping, upload mode, and special types.
+    pub fn memory_plan_dump(&self) -> String {
+        self.shared.memory_plan.dump(&self.shared.caps.name)
     }
 
     /// Borrowed engine configuration — every knob this backend (and the seam code holding it)

@@ -343,6 +343,10 @@ impl VulkanShared {
             return (freed, 0);
         }
         // Held buffers are `GpuOnly`, which the pool's own frees are charged for.
+        for held in &all {
+            self.memory_plan
+                .release(held.alloc.memory_type(), held.alloc.size());
+        }
         self.device_used.fetch_sub(freed, Ordering::Relaxed);
         let (buffers, allocs): (Vec<vk::Buffer>, Vec<Allocation>) = all
             .into_iter()

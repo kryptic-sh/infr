@@ -169,7 +169,7 @@ pub fn native_gemm_fma_wide_spv(
 /// the grid's row tiles are counted in it.
 pub const KQ_FMA_BM: usize = 128;
 /// k elements that GEMM stages per pass (its `BK`).
-pub(super) const KQ_FMA_BK: usize = 32;
+pub const KQ_FMA_BK: usize = 32;
 /// That GEMM's tile widths (its `-DBN` builds), narrowest first.
 pub const KQ_FMA_BN: [usize; 2] = [64, 128];
 
@@ -204,16 +204,37 @@ pub fn native_gemm_kq_fma_spv(
         (Q4K, 128) => spv!("native_gemm_kq_fma_q4k_t128"),
         (Q6K, 64) => spv!("native_gemm_kq_fma_q6k_t64"),
         (Q6K, 128) => spv!("native_gemm_kq_fma_q6k_t128"),
+        (Q5_0, 64) => spv!("native_gemm_kq_fma_q5_0_t64"),
+        (Q5_0, 128) => spv!("native_gemm_kq_fma_q5_0_t128"),
+        (Q8_0, 64) => spv!("native_gemm_kq_fma_q8_0_t64"),
+        (Q8_0, 128) => spv!("native_gemm_kq_fma_q8_0_t128"),
+        (Q4_1, 64) => spv!("native_gemm_kq_fma_q4_1_t64"),
+        (Q4_1, 128) => spv!("native_gemm_kq_fma_q4_1_t128"),
+        (Q5_1, 64) => spv!("native_gemm_kq_fma_q5_1_t64"),
+        (Q5_1, 128) => spv!("native_gemm_kq_fma_q5_1_t128"),
+        (Iq4Nl, 64) => spv!("native_gemm_kq_fma_iq4_nl_t64"),
+        (Iq4Nl, 128) => spv!("native_gemm_kq_fma_iq4_nl_t128"),
         _ => return None,
     })
 }
 /// Whether `native_gemm_kq_fma` has a build for `dtype` at every tile width; linear.rs's
 /// `kernel_name_gate_matches_spv_source` holds it to [`native_gemm_kq_fma_spv`].
+#[cfg(test)]
 pub fn native_gemm_kq_fma_supported(dtype: infr_core::DType) -> bool {
-    matches!(
-        dtype,
-        infr_core::DType::Q4_0 | infr_core::DType::Q4K | infr_core::DType::Q6K
-    )
+    native_gemm_kq_fma_block(dtype).is_some()
+}
+
+/// The k elements a `native_gemm_kq_fma` weight block spans along a row, for a `dtype` it has a
+/// build for: what the tile's `in_f`, weight offset and each split-K slice must be multiples of.
+/// The 32-element formats' block is the kernel's staging depth ([`KQ_FMA_BK`]), so their slices
+/// need no larger alignment.
+pub fn native_gemm_kq_fma_block(dtype: infr_core::DType) -> Option<usize> {
+    use infr_core::DType::*;
+    match dtype {
+        Q4K | Q6K => Some(256),
+        Q4_0 | Q5_0 | Q8_0 | Q4_1 | Q5_1 | Iq4Nl => Some(KQ_FMA_BK),
+        _ => None,
+    }
 }
 /// SPIR-V for the non-coopmat float-weight prefill GEMM (the "fma-warp" tier, see
 /// `native_gemm_fma.comp`): shared-memory fma warptile for f16/bf16/f32 weights on devices

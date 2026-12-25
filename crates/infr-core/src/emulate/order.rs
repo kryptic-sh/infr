@@ -69,11 +69,16 @@ pub enum Order {
     /// The odd-offset loop of `native_gemv_bf16.comp`, one row or several: the lanes of
     /// [`Order::Dot8`], one chunk a step (`acc += dot(chunk)`), each chunk in its order.
     Dot8Odd,
-    /// One f32 FMA accumulator per K slice in element order (`native_gemm_kq_fma.comp`), with the
-    /// `splits` slice partials then added in f32 first to last (`splitk_reduce.comp`). `splits = 1`
-    /// is the direct tile. Needs the operands, not pre-rounded products, so it is summed by
-    /// [`dot_in_order`].
+    /// One f32 FMA accumulator per K slice in element order (`native_gemm_fma.comp -DWIDE`), with
+    /// the `splits` slice partials then added in f32 first to last. `splits = 1` is the direct
+    /// tile. Needs the operands, not pre-rounded products, so it is summed by [`dot_in_order`].
     SequentialFma { splits: usize },
+    /// `native_gemm_kq_fma.comp`: in each of the `splits` K slices, every [`BLOCK`]-element run is
+    /// summed with FMAs in element order from zero and the run sums are added to the slice's sum
+    /// in f32 first to last; the slice sums are then added in f32 first to last
+    /// (`splitk_reduce.comp`). `splits = 1` is the direct tile. Needs the operands, not
+    /// pre-rounded products, so it is summed by [`dot_in_order`].
+    BlockedFma { splits: usize },
     /// RDNA3's WMMA accumulate over f16 operands, [`coopmat_rdna3_dot`]: K cut into `splits`
     /// ranges as the split-K tile cuts it (1 for a tile without split-K), each accumulated from
     /// zero, then the partials added in f32 first to last. It needs the operands, not the
@@ -208,6 +213,7 @@ pub fn sum_in_order(order: Order, terms: &[f32]) -> f32 {
         }),
         Order::LaneBlocks { fused: true, .. }
         | Order::SequentialFma { .. }
+        | Order::BlockedFma { .. }
         | Order::CoopmatRdna3 { .. }
         | Order::CoopmatRdna4 { .. } => {
             panic!("this accumulate reads the operands, not the products: use dot_in_order")
@@ -249,6 +255,30 @@ pub fn dot_in_order(order: Order, x: &[f32], w: &[f32]) -> f32 {
                         .zip(ws)
                         .fold(0.0f32, |acc, (&a, &b)| a.mul_add(b, acc));
                     total + partial
+                })
+        }
+        Order::BlockedFma { splits } => {
+            assert_eq!(x.len(), w.len());
+            assert!(splits >= 1, "a dot product has at least one K range");
+            assert!(
+                x.len().is_multiple_of(splits),
+                "K ({}) must divide evenly across {splits} slices",
+                x.len()
+            );
+            let chunk = x.len() / splits;
+            x.chunks(chunk)
+                .zip(w.chunks(chunk))
+                .fold(0.0f32, |total, (xs, ws)| {
+                    let slice =
+                        xs.chunks(BLOCK)
+                            .zip(ws.chunks(BLOCK))
+                            .fold(0.0f32, |sum, (xb, wb)| {
+                                sum + xb
+                                    .iter()
+                                    .zip(wb)
+                                    .fold(0.0f32, |acc, (&a, &b)| a.mul_add(b, acc))
+                            });
+                    total + slice
                 })
         }
         Order::LaneBlocks { lanes, fused: true } => {

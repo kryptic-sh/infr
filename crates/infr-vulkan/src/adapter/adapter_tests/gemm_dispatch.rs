@@ -82,7 +82,7 @@ fn kq_fma_grid_past_the_limit_takes_the_other_arms() {
     let cu = probe.caps().compute_units.max(1) as usize;
     let shared = probe.caps().max_shared_memory_bytes;
     let real_x = probe.kernel_limits().workgroup_count[0];
-    let fill = KqFmaFill::of(probe.tuning());
+    let fill = KqFmaFill::of(probe.tuning(), infr_core::DType::Q4K);
     let narrow = crate::caps::KernelLimits {
         workgroup_count: [7, u32::MAX, u32::MAX],
         ..probe.shared.kernel_limits
@@ -414,7 +414,7 @@ fn kq_fma_split_k_linear_matches_host() {
         be_.caps().compute_units.max(1) as usize,
         be_.caps().max_shared_memory_bytes,
         be_.kernel_limits().workgroup_count[0],
-        KqFmaFill::of(be_.tuning()),
+        KqFmaFill::of(be_.tuning(), infr_core::DType::Q4K),
     );
     let Some((_, splits)) = plan else {
         eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
@@ -470,7 +470,7 @@ fn kq_fma_split_k_off_runs_one_slice() {
         be_.caps().compute_units.max(1) as usize,
         be_.caps().max_shared_memory_bytes,
         be_.kernel_limits().workgroup_count[0],
-        KqFmaFill::of(be_.tuning()),
+        KqFmaFill::of(be_.tuning(), infr_core::DType::Q4K),
     );
     let Some((_, splits)) = plan else {
         eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");

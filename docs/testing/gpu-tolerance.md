@@ -232,9 +232,10 @@ What it says:
   accelerated; its choice does not look at cooperative matrices), the Q4_K/Q6_K
   decode Linears take f32 activations instead (the fp32 K-quant GEMVs); where
   `gemm.kq_fma` is set as well on a device without cooperative matrices, so do
-  the Q4_0/Q4_K/Q6_K prefill Linears (the fp32 K-quant prefill GEMM). The rest
-  stay int8: see "Mixing f32 and int8 prefill Linears" below. A device with no
-  packed int8 dot (or with `INFR_I8_DOT=0`) takes no int8 arm outside the
+  the prefill Linears `native_gemm_kq_fma` covers (the fp32 quantized-weight
+  prefill GEMM: Q4_K/Q6_K, and Q4_0/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL). The rest stay
+  int8: see "Mixing f32 and int8 prefill Linears" below. A device with no packed
+  int8 dot (or with `INFR_I8_DOT=0`) takes no int8 arm outside the
   cooperative-matrix tier. Its shipped run is still not the Float run kernel for
   kernel: the Float configuration also sets `mrow = false`, which turns off the
   f32 dequant multi-row GEMV (`native_mrow_*`, 2 to 8 rows) along with the int8
@@ -3461,9 +3462,40 @@ all-int8 is not established. That is why `gemm.kq_fma` is off by default
 wherever int8 arms can run — and since 2026-12-03 the choice enforces it: the
 tile is selected only into a prefill that is f32 throughout (the adapter's
 `prefill_is_f32_only`), so the mix this table measures can no longer be built.
-On this device, with the gate in place, `gemm.kq_fma=true` builds no
-`native_gemm_kq_fma` kernel for gemma-3 and reproduces the default's numbers to
-the digit.
+On this device, when the gate landed, `gemm.kq_fma=true` built no
+`native_gemm_kq_fma` kernel for gemma-3 and reproduced the default's numbers to
+the digit. The tile has since taken Q5_0 and Q8_0, which hold gemma-3's
+1152-wide weights, so with the parameter on its prefill is now f32 throughout
+and takes the tile.
+
+Measured 2026-12-22 under RADV (Raphael iGPU), gemma-3-1b Q4_K_M, the harness's
+`gpu-float-nocoopmat` configuration, against the CPU f32 reference, KL worst /
+mean on prompt 1 (the row is 1.8e-3 / 1.2e-4). The first two rows with the
+parameter on were taken with the tile's earlier order, one running f32 sum over
+`k` in each split-K slice; the last is the tile as it is now, each 32-element
+run summed with FMAs from zero and the run sums added in order, for which only
+the worst KL was recorded:
+
+| `gemm.kq_fma`                                      | prefill             | decode              |
+| -------------------------------------------------- | ------------------- | ------------------- |
+| off                                                | 6.3730e-4 / 3.13e-5 | 3.6194e-4 / 2.30e-5 |
+| on, Q4_K and Q6_K tiles, one running sum           | 4.0108e-3 / 1.81e-4 | 2.4338e-3 / 1.37e-4 |
+| on, with Q5_0 and Q8_0 in, one running sum         | 3.0716e-3 / 1.48e-4 | 2.2785e-3 / 1.25e-4 |
+| on, with Q5_0 and Q8_0 in, sums of 32-element runs | 6.8732e-4 (worst)   | 3.8060e-4 (worst)   |
+
+**With one running sum the configuration missed its rows with the parameter
+on**, with or without the new formats; the second row is the previous format
+gate, restored for one run. With the 32-element runs the worst KL of prompt 1 is
+inside the row's limit in both phases. The full gate run with the parameter on
+had not finished when these figures were taken, so they say nothing about the
+other prompts, the mean KL or the other models. With one running sum the new
+formats also moved prompt 2's `first` phase: mean KL 2.64e-6 off, 2.34e-6 with
+the Q4_K and Q6_K tiles, 1.50e-5 with all of them, which put it over the shadow
+gate's 1e-5 (report-only) in every configuration; which of Q5_0 and Q8_0 moved
+it was not isolated. The emulated reference sums in its own orders (`SumOrder`),
+none of which is the tile's: `Blocked32` has the same 32-element blocks but
+rounds each product before adding it, where the tile uses `fma()`, and has no
+split-K slices. The per-kernel harness does model it (`Order::BlockedFma`).
 
 Recorded 2026-12-03, when the int8 mix was gated out of the prefill:
 
@@ -3555,6 +3587,14 @@ here against `2.56e-3` below) is not reconciled here.
 
 ### Why: one f32 running sum over the whole `k` range
 
+This subsection and the 2026-12-11 update below are about the tile as it was
+before 2026-12-22. Since then every build of `native_gemm_kq_fma.comp` sums each
+32-element run with FMAs from zero and adds the run sums in order
+(`Order::BlockedFma`), without compensation; the figures here that are labelled
+plain tile or `SequentialFma` were taken with the single running sum over `k`.
+The later figures for the current order are in "Mixing f32 and int8 prefill
+Linears".
+
 **Per Linear, against an f64 host reference.** A probe (a throwaway test, since
 deleted) ran gemma-3-1b Q4_K_M's prompt 1 on the CPU reference with the Linear
 tap (`infr_cpu::linear_tap`), kept 11 of its 33 activation rows for every
@@ -3639,10 +3679,10 @@ against an f64 reference and its own reduction order
 (`kernel_precision::kq_fma_gemm_matches_its_emulation`), the Kahan compensation
 (`kahanStep` + second accumulator set `part[8][TNV]` in
 `native_gemm_kq_fma.comp`) and `splitk_reduce_kahan`
-(`splitk_reduce.comp -DKAHAN`) were removed. `native_gemm_kq_fma.comp` now
-accumulates directly into `acc[8][TNV]` with `fma(...)` and its split-K path
-uses plain `splitk_reduce` (measuring RMS `1.000×` its
-`Order::SequentialFma { splits }` floor on RADV).
+(`splitk_reduce.comp -DKAHAN`) were removed. From then until 2026-12-22
+`native_gemm_kq_fma.comp` accumulated directly into `acc[8][TNV]` with
+`fma(...)`, and its split-K path has used plain `splitk_reduce` since (measured
+then at RMS `1.000×` its `Order::SequentialFma { splits }` floor on RADV).
 `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
 `nc_kq_fma_splitk_is_as_accurate_as_the_gemv` in `tests/nc_gemm_parity.rs` were
 replaced by `kernel_precision::kq_fma_gemm_matches_its_emulation` (across Q4_0,

@@ -18,8 +18,8 @@ const W_SCALE_DECADES: f32 = 2.0;
 /// The byte offsets of the f16 scales (and the minimum's) in a block of `dtype`.
 fn scale_offsets(dtype: DType) -> &'static [usize] {
     match dtype {
-        DType::Q8_0 | DType::Q4_0 | DType::Q5_0 | DType::Q2_0 | DType::Pq2_0 => &[0],
-        DType::Q4K => &[0, 2],
+        DType::Q8_0 | DType::Q4_0 | DType::Q5_0 | DType::Q2_0 | DType::Pq2_0 | DType::Iq4Nl => &[0],
+        DType::Q4K | DType::Q4_1 | DType::Q5_1 => &[0, 2],
         DType::Q6K => &[208],
         other => panic!("no int8 case over {other:?} weights"),
     }

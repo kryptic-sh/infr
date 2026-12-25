@@ -19,7 +19,8 @@ pub(in crate::adapter) enum NcGemm {
         bn: usize,
         splits: usize,
     },
-    /// The fp32 K-quant tile (`native_gemm_kq_fma.comp`): Q4_0/Q4_K/Q6_K weights dequantized
+    /// The fp32 K-quant tile (`native_gemm_kq_fma.comp`): the formats of
+    /// [`native_gemm_kq_fma_block`](crate::kernels::native_gemm_kq_fma_block) dequantized
     /// in-shader, for parts without fast int8 dot (GCN) where the dp4a mmq emulation is slow. It
     /// carries the plan [`kq_fma_plan`] checked against the device: tile width and k slices.
     ///
@@ -148,16 +149,16 @@ pub(in crate::adapter) fn nc_gemm_choice(
     if !gemm_ok || t.caps.f16_coopmat() || !t.vk.mmq_fallback {
         return None;
     }
-    // A K-quant tile needs whole superblocks along k and an aligned weight base, and a plan this
-    // device can build and dispatch; anything else falls through to the arms below. A weight past
-    // the BDA addressing cap is declined too: the tiled GEMMs cannot read it, and the caller's
-    // kernel choice for it must be the one it makes with the parameter off. The whole prefill must
-    // be f32 first: an int8-activation Linear beside an f32 one is a mixed phase, and the tile is
-    // not chosen into one (see `prefill_is_f32_only`). The int8 multi-row GEMV does not count
-    // against it, because `kq_f32_prefill` has `quant_linear` take it off every Linear of such a
-    // graph.
+    // The fp32 tile needs whole weight blocks of its format along k and a weight base aligned to
+    // them, and a plan this device can build and dispatch; anything else falls through to the arms
+    // below. A weight past the BDA addressing cap is declined too: the tiled GEMMs cannot read it,
+    // and the caller's kernel choice for it must be the one it makes with the parameter off. The
+    // whole prefill must be f32 first: an int8-activation Linear beside an f32 one is a mixed
+    // phase, and the tile is not chosen into one (see `prefill_is_f32_only`). The int8 multi-row
+    // GEMV does not count against it, because `kq_f32_prefill` has `quant_linear` take it off every
+    // Linear of such a graph.
     let kq_fma = if kq_fma_covers(t, dt, m, in_f, out_f, w_off) && kq_f32_prefill(t, graph) {
-        kq_fma_plan_for(t, m, in_f, out_f)
+        kq_fma_plan_for(t, dt, m, in_f, out_f)
     } else {
         None
     };

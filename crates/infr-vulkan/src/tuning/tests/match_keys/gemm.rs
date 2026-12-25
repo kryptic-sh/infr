@@ -2,9 +2,8 @@ use super::*;
 
 /// `gemm.kq_fma` is off by default on every device. Where int8 arms run, a prefill with only its
 /// Q4_0/Q4_K/Q6_K Linears on f32 measured further from the CPU reference than all-int8 (gemma-3,
-/// outside its Int8 row); where none run, the plain tile passes the whole-model shadow gate
-/// but still reopens gemma-3's FloatNoCoopmat TABLE row, so
-/// the default waits for that tier's prefill to be f32 throughout.
+/// outside its Int8 row); where none run, the default waits for that tier's
+/// prefill to be f32 throughout and for the tile's full-gate verdict.
 /// `INFR_TUNE` turns it on, on any device; whether the device can then take the kernel (shared
 /// memory, grid width) is `kq_fma_plan`'s check.
 #[test]

@@ -58,9 +58,8 @@ pub(super) fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     };
     match stem {
         "native_gemm_fma_f32" | "native_gemm_fma_f16" | "native_gemm_fma_bf16" => Order::Sequential,
-        s if s.starts_with("native_gemm_fma_wide_") || s.starts_with("native_gemm_kq_fma_") => {
-            Order::SequentialFma { splits }
-        }
+        s if s.starts_with("native_gemm_fma_wide_") => Order::SequentialFma { splits },
+        s if s.starts_with("native_gemm_kq_fma_") => Order::BlockedFma { splits },
         "native_gemm_f16" | "native_gemm_warp_bf16_n128" => coopmat(1),
         "native_gemm_warp_f16_sk" => coopmat(splits),
         "native_gemv_f16_anyk" => lane_tree(64, 1, false),

@@ -12,7 +12,8 @@ pub(super) const PROJ: &[Entry] = &[
 ];
 
 pub(super) const KQ_FMA: &[Entry] = &[
-    // fp32 K-quant prefill GEMM for GPUs without fast int8 dot, see native_gemm_kq_fma.comp.
+    // fp32 quantized-weight prefill GEMM for GPUs without fast int8 dot, see
+    // native_gemm_kq_fma.comp.
     (
         "native_gemm_kq_fma",
         "native_gemm_kq_fma_q4_0_t64",
@@ -42,6 +43,56 @@ pub(super) const KQ_FMA: &[Entry] = &[
         "native_gemm_kq_fma",
         "native_gemm_kq_fma_q6k_t128",
         &["-DFMT_Q6K", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_0_t64",
+        &["-DFMT_Q5_0", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_0_t128",
+        &["-DFMT_Q5_0", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q8_0_t64",
+        &["-DFMT_Q8_0", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q8_0_t128",
+        &["-DFMT_Q8_0", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_1_t64",
+        &["-DFMT_Q4_1", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_1_t128",
+        &["-DFMT_Q4_1", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_1_t64",
+        &["-DFMT_Q5_1", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_1_t128",
+        &["-DFMT_Q5_1", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_nl_t64",
+        &["-DFMT_IQ4NL", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_nl_t128",
+        &["-DFMT_IQ4NL", "-DBN=128"],
     ),
 ];
 

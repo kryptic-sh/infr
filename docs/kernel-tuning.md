@@ -224,14 +224,19 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   (`native_gemm_f8cm_cm2_q8_0`, `native_gemm_f8cm_cm2_q8_0_n128`, built from
   `native_gemm_f8cm_q8_0.comp -DUSE_CM2`), gated on
   `caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled`. Default: `false`.
-- `gemm.kq_fma` turns on the fp32 K-quant prefill GEMM (`native_gemm_kq_fma`:
-  Q4_0/Q4_K/Q6_K weights dequantized in-shader, f32 activations) on a device
-  without cooperative matrices, in place of the int8 GEMMs where the int8 dot is
-  live and of the per-row f32 GEMV where it is not. Default: off on every
-  device. Where int8 arms run, only those Linears move to f32, and gemma-3
-  measured further from the CPU reference with that mix than all-int8; where
-  none run, the plain tile passes the whole-model shadow gate but still reopens
-  gemma-3's `FloatNoCoopmat` `TABLE` row; the per-row GEMV meets that row
+- `gemm.kq_fma` turns on the fp32 quantized-weight prefill GEMM
+  (`native_gemm_kq_fma`: Q4_K/Q6_K weights whose `in_f` is a multiple of 256,
+  and Q4_0/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL weights whose `in_f` is a multiple of 32,
+  dequantized in-shader, f32 activations; each 32-element run of `k` summed with
+  FMAs from zero and the run sums added in order) on a device without
+  cooperative matrices, in place of the int8 GEMMs where the int8 dot is live
+  and of the per-row f32 GEMV where it is not. Default: off on every device.
+  Where int8 arms run, only those Linears move to f32, and gemma-3 measured
+  further from the CPU reference with that mix than all-int8; where none run,
+  the tile passed the whole-model shadow gate but reopened gemma-3's
+  `FloatNoCoopmat` `TABLE` row, both measured with its earlier single running
+  sum over `k`; the full gate has not been recorded for the current order; the
+  per-row GEMV meets that row
   ([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Mixing f32 and int8
   prefill Linears" and "The fp32 K-quant prefill GEMM in the float runs"). Set,
   it still leaves a shape to the kernels it ran without it when the device's
@@ -242,21 +247,24 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   reports. When it is chosen for a prefill, no row of that prefill runs int8:
   the int8 multi-row GEMV (`mmv_mrow.enabled`, rows 2 to 16 of a weight past
   `mmv_mrow.min_elems`) gives up its int8 arm for every Linear of the graph, of
-  any format (Q5_0 and the other non-K-quants lose it at rows 2 to 8 too), so
-  rows 2 to 8 take the f32 dequantizing multi-row GEMV and rows 9 and up the
+  any format (the formats the tile has no build for lose it at rows 2 to 8 too),
+  so rows 2 to 8 take the f32 dequantizing multi-row GEMV and rows 9 and up the
   tile. The decision is the graph's: if any Linear would still run an int8 arm
   after that, the whole graph keeps its int8 routes, as without the parameter.
   That covers a weight the tile cannot cover that goes to the `mmq` tile and
   int8 routed experts. An MTP verify batch is never demoted, since its int8
   multi-row GEMV must match the m = 1 decode's.
 - `gemm.kq_fma_split_k` lets that GEMM split its k range across workgroups when
-  its tiles alone would leave compute units idle; `splitk_reduce` sums the
-  slices. Off, every shape runs one slice, which changes the last bits. Default:
-  on for every device. On the NVIDIA MX550 one slice measured faster, but no row
-  sets it there, since `gemm.kq_fma` has no row on that card either
+  its tiles alone would leave compute units idle, each slice a whole number of
+  the format's blocks (256 elements for Q4_K/Q6_K, 32 for the rest);
+  `splitk_reduce` sums the slices. Off, every shape runs one slice, which
+  changes the last bits. Default: on for every device. On the NVIDIA MX550 one
+  slice measured faster, but no row sets it there, since `gemm.kq_fma` has no
+  row on that card either
   ([`mx550-float-forward`](backlog/mx550-float-forward.md)). The MX550 run used
-  Qwen3-0.6B Q4_K_M with `gemm.kq_fma` on, three alternated rounds of
-  `infr bench -r 3` under `agent-lock perf`:
+  Qwen3-0.6B Q4_K_M with `gemm.kq_fma` on (the tile then kept one running sum
+  over `k` per slice), three alternated rounds of `infr bench -r 3` under
+  `agent-lock perf`:
   - **pp512:** 1415.7, 1385.2 and 1373.5 t/s with one slice, against 1308.0,
     1275.4 and 1267.6 split.
   - **pp2048:** 1081.7 to 1093.8 t/s with one slice. Split, every round hit the
@@ -277,8 +285,8 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `out_f` is a multiple of 128 (`0`: whenever those hold). And
   `gemm_kq_fma.split_k_per_cu` (`0..=64`, default `8`) is the workgroups per
   compute unit its split-K aims at (a power of two capped by the kernel, each
-  slice whole 256-element blocks; one slice when the grid already reaches the
-  aim, and always at `0`).
+  slice whole blocks of the weight's format; one slice when the grid already
+  reaches the aim, and always at `0`).
 - `gemv_kq_fma.rows` (`auto`, `4` or `8`) pins the output rows per workgroup of
   `native_gemv_kq_fma` and its MTP verify twin. `auto` (the default) takes 8
   only where that fills the last pass of k-items at least 10% better than 4 and
@@ -1207,8 +1215,10 @@ coopmat K-quant GEMMs), OFF (`gemm.quant_coopmat=false`: the int8 dp4a mmq
 GEMMs) and KQ (`gemm.quant_coopmat=false,gemm.kq_fma=true`: the fp32 K-quant
 tile). Speed is `infr bench` on a release build, ABBA (`ON OFF KQ KQ OFF ON`)
 inside one `gatr perf` call, `-r 3` at depth 0 and `-r 2` at depth, the warm-up
-rep kept, 1-minute load 0.05 to 0.94. Prefill t/s, the mean of the two runs of
-each arm, ratio to ON:
+rep kept, 1-minute load 0.05 to 0.94. The KQ arm's speed and accuracy figures,
+here and in the full account below, were taken with the tile's single running
+sum over `k`, not its current sums of 32-element runs. Prefill t/s, the mean of
+the two runs of each arm, ratio to ON:
 
 | Model, cell             | ON t/s  | OFF t/s | OFF / ON | KQ t/s  | KQ / ON |
 | ----------------------- | ------- | ------- | -------- | ------- | ------- |

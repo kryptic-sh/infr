@@ -154,16 +154,8 @@ impl Recorder<'_> {
     /// [`check_kq_fma_gemm_align`] while recording: `false` fails the recording, and the caller
     /// records no dispatch.
     #[must_use]
-    pub(super) fn kq_fma_gemm_align_fits(
-        &self,
-        kernel: &str,
-        k: usize,
-        n: usize,
-        bn: usize,
-        w_base: usize,
-        splits: usize,
-    ) -> bool {
-        check_kq_fma_gemm_align(kernel, k, n, bn, w_base, splits)
+    pub(super) fn kq_fma_gemm_align_fits(&self, kernel: &str, align: KqFmaAlign) -> bool {
+        check_kq_fma_gemm_align(kernel, align)
             .map_err(|e| self.fail(e))
             .is_ok()
     }
@@ -230,42 +222,55 @@ pub(super) fn check_f32_mo_align(kernel: &str, in_f: usize, arena_addr: u64) -> 
     Ok(())
 }
 
-/// Refuses a `native_gemm_kq_fma` dispatch whose tile width, superblock grid or split-K stride
-/// is off-grid.
+/// The shape, weight offset, tile width, split count and format block of a `native_gemm_kq_fma`
+/// dispatch whose grid alignment [`check_kq_fma_gemm_align`] holds.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct KqFmaAlign {
+    pub(super) k: usize,
+    pub(super) n: usize,
+    pub(super) bn: usize,
+    pub(super) w_base: usize,
+    pub(super) splits: usize,
+    pub(super) block: usize,
+}
+
+/// Refuses a `native_gemm_kq_fma` dispatch whose tile width, block grid or split-K stride is
+/// off-grid.
 ///
-/// The shader steps `n` in whole `bn`-wide column tiles and `k` / `w_base` in whole 256-element
-/// K-quant superblocks, split evenly across `splits` k-slices; an off-grid shape silently drops
-/// output columns or K tail blocks in release builds.
-pub(super) fn check_kq_fma_gemm_align(
-    kernel: &str,
-    k: usize,
-    n: usize,
-    bn: usize,
-    w_base: usize,
-    splits: usize,
-) -> Result<()> {
+/// The shader steps `n` in whole `bn`-wide column tiles and `k` / `w_base` in whole
+/// block-element weight blocks, split evenly across `splits` k-slices; an off-grid shape silently
+/// drops output columns or K tail blocks in release builds.
+pub(super) fn check_kq_fma_gemm_align(kernel: &str, align: KqFmaAlign) -> Result<()> {
+    let KqFmaAlign {
+        k,
+        n,
+        bn,
+        w_base,
+        splits,
+        block,
+    } = align;
     if bn == 0 || n == 0 || !n.is_multiple_of(bn) {
         return Err(be(format!(
             "{kernel}: n must be a nonzero multiple of bn (got n={n}, bn={bn})"
         )));
     }
-    if k == 0 || !k.is_multiple_of(256) {
+    if k == 0 || !k.is_multiple_of(block) {
         return Err(be(format!(
-            "{kernel}: k must be a nonzero multiple of 256 (got k={k})"
+            "{kernel}: k must be a nonzero multiple of {block} (got k={k})"
         )));
     }
-    if !w_base.is_multiple_of(256) {
+    if !w_base.is_multiple_of(block) {
         return Err(be(format!(
-            "{kernel}: w_base must be a multiple of 256 (got w_base={w_base})"
+            "{kernel}: w_base must be a multiple of {block} (got w_base={w_base})"
         )));
     }
     if splits == 0
-        || !256usize
+        || !block
             .checked_mul(splits)
             .is_some_and(|step| k.is_multiple_of(step))
     {
         return Err(be(format!(
-            "{kernel}: k must be a multiple of 256 * splits with splits >= 1 \
+            "{kernel}: k must be a multiple of {block} * splits with splits >= 1 \
              (got k={k}, splits={splits})"
         )));
     }
@@ -698,29 +703,54 @@ mod tests {
 
     #[test]
     fn kq_fma_gemm_alignment_takes_aligned_and_refuses_off_grid() {
-        for (k, n, bn, w_base, splits) in [
-            (256, 64, 64, 0, 1),
-            (512, 128, 64, 256, 2),
-            (1024, 32, 32, 512, 4),
+        for (k, n, bn, w_base, splits, block) in [
+            (256, 64, 64, 0, 1, 256),
+            (512, 128, 64, 256, 2, 256),
+            (1024, 32, 32, 512, 4, 256),
+            (896, 64, 64, 32, 4, 32),
+            (1152, 128, 64, 0, 4, 32),
         ] {
-            check_kq_fma_gemm_align("kq_fma_gemm", k, n, bn, w_base, splits)
-                .expect("aligned kq_fma_gemm shape should pass");
+            check_kq_fma_gemm_align(
+                "kq_fma_gemm",
+                KqFmaAlign {
+                    k,
+                    n,
+                    bn,
+                    w_base,
+                    splits,
+                    block,
+                },
+            )
+            .expect("aligned kq_fma_gemm shape should pass");
         }
-        for (k, n, bn, w_base, splits, needle) in [
-            (256, 64, 0, 0, 1, "bn=0"),
-            (256, 0, 64, 0, 1, "n=0"),
-            (256, 96, 64, 0, 1, "n=96"),
-            (0, 64, 64, 0, 1, "k=0"),
-            (128, 64, 64, 0, 1, "k=128"),
-            (256, 64, 64, 128, 1, "w_base=128"),
-            (256, 64, 64, 0, 0, "splits=0"),
-            (256, 64, 64, 0, 2, "splits=2"),
-            (768, 64, 64, 0, 2, "splits=2"),
-            (256, 64, 64, 0, usize::MAX, "splits="),
+        for (k, n, bn, w_base, splits, block, needle) in [
+            (256, 64, 0, 0, 1, 256, "bn=0"),
+            (256, 0, 64, 0, 1, 256, "n=0"),
+            (256, 96, 64, 0, 1, 256, "n=96"),
+            (0, 64, 64, 0, 1, 256, "k=0"),
+            (128, 64, 64, 0, 1, 256, "k=128"),
+            (896, 64, 64, 0, 1, 256, "k=896"),
+            (896, 64, 64, 16, 1, 32, "w_base=16"),
+            (256, 64, 64, 128, 1, 256, "w_base=128"),
+            (256, 64, 64, 0, 0, 256, "splits=0"),
+            (256, 64, 64, 0, 2, 256, "splits=2"),
+            (768, 64, 64, 0, 2, 256, "splits=2"),
+            (896, 64, 64, 0, 8, 32, "splits=8"),
+            (256, 64, 64, 0, usize::MAX, 256, "splits="),
         ] {
-            let err = check_kq_fma_gemm_align("kq_fma_gemm", k, n, bn, w_base, splits)
-                .expect_err("off-grid kq_fma_gemm shape must be refused")
-                .to_string();
+            let err = check_kq_fma_gemm_align(
+                "kq_fma_gemm",
+                KqFmaAlign {
+                    k,
+                    n,
+                    bn,
+                    w_base,
+                    splits,
+                    block,
+                },
+            )
+            .expect_err("off-grid kq_fma_gemm shape must be refused")
+            .to_string();
             assert!(err.contains("kq_fma_gemm") && err.contains(needle), "{err}");
         }
     }

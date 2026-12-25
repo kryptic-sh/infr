@@ -170,7 +170,7 @@ pub(in crate::adapter) fn quant_linear(
     // the Linears it covers, and only under `gemm.cm8`.
     // Three arms (`nc_gemm_choice`), same padded-dst convention as `is_gemm`:
     //  • `NcGemm::KqFma`: the tuning parameter `gemm.kq_fma` (off unless set; see its rule)
-    //    and a Q4_0/Q4_K/Q6_K weight whose plan fits the device (`kq_fma_plan`) → the fp32
+    //    and a weight it covers (`kq_fma_covers`, `native_gemm_kq_fma_block`'s formats) → the fp32
     //    K-quant tile (`matmul_kq_fma_at`, native_gemm_kq_fma.comp — f32 activations, no int8
     //    prepass).
     //    A shape it declines takes the arms below.

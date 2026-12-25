@@ -167,8 +167,8 @@ fn float_gemm_coopmat_matches_its_emulation() {
 // ─── fp32 K-quant prefill GEMM (`native_gemm_kq_fma` + `splitk_reduce`) ───────────────────────
 
 /// Per-kernel precision check for `native_gemm_kq_fma` (and `splitk_reduce` on the
-/// split-K cases): plain f32 FMA accumulation over Q4_0, Q4_K and Q6_K weights, held to its exact
-/// f64 reference and its [`Order::SequentialFma`] host f32 FMA floor on every GPU.
+/// split-K cases): every format it has a build for, held to its exact f64 reference and its
+/// [`Order::BlockedFma`] host floor on every GPU.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kq_fma_gemm_matches_its_emulation() {
@@ -1147,7 +1147,7 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
     for case in kq_fma_cases() {
         assert_eq!(
             order_of(case.stem(), CoopmatUnit::Unmodelled, case.splits),
-            Order::SequentialFma {
+            Order::BlockedFma {
                 splits: case.splits
             }
         );
@@ -1192,13 +1192,30 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
                     );
                 }
             }
-            let fma_order = Order::SequentialFma { splits };
+            let fma_order = Order::BlockedFma { splits };
             assert_eq!(
                 dot_in_order(fma_order, &ints, &ones),
                 exact,
                 "{fma_order:?} k={k}"
             );
         }
+        // The kq_fma tile's order is one fused lane over 32-element blocks, not one running sum.
+        let big: Vec<f32> = (0..k)
+            .map(|i| {
+                if i == 0 {
+                    1.0e7
+                } else {
+                    1.0 + (i % 13) as f32 * 3e-2
+                }
+            })
+            .collect();
+        let blocked = dot_in_order(Order::BlockedFma { splits: 1 }, &big, &ones);
+        let one_lane = Order::LaneBlocks {
+            lanes: 1,
+            fused: true,
+        };
+        assert_eq!(blocked, dot_in_order(one_lane, &big, &ones));
+        assert_ne!(blocked, sum_in_order(Order::Sequential, &big), "k={k}");
         // A big term in the first lane and small ones after it: the orders round differently.
         let mut hard: Vec<f32> = (0..k).map(|i| 1.0 + (i % 13) as f32 * 1e-3).collect();
         hard[0] = 1.0e7;

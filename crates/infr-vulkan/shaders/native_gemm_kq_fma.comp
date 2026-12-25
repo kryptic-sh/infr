@@ -1,9 +1,12 @@
 #version 460
-// fp32 K-quant prefill GEMM (C = A·Wᵀ, BMxBN tile) for GPUs without fast int8 dot or coopmat,
-// where the dp4a mmq tile would emulate the int8 dot in ALU.
-// -DFMT_Q4K|-DFMT_Q6K|-DFMT_Q4_0, -DBN (build/shaders/gemm.rs); requires n%BN, k%256, w_base%256; no
-// subgroup ops. The shared arrays below are what the host's shared-memory gate counts
-// (kernels/gemm.rs native_gemm_kq_fma_shared_bytes).
+// fp32 quantized-weight prefill GEMM (C = A·Wᵀ, BMxBN tile) for GPUs without fast int8 dot or
+// coopmat, where the dp4a mmq tile would emulate the int8 dot in ALU.
+// -DFMT_Q4K|-DFMT_Q6K|-DFMT_Q4_0|-DFMT_Q5_0|-DFMT_Q8_0|-DFMT_Q4_1|-DFMT_Q5_1|-DFMT_IQ4NL, -DBN
+// (build.rs); requires n%BN, and k and w_base multiples of the format's weight block: 256 for
+// Q4_K/Q6_K, 32 for the rest (kernels/gemm.rs native_gemm_kq_fma_block). No subgroup ops, so the
+// workgroup does not depend on the subgroup width. The shared arrays below are
+// what the host's shared-memory gate counts (kernels/gemm.rs
+// native_gemm_kq_fma_shared_bytes).
 // The same build serves the direct tile and split-K: the k range is cut into pc.splits slices, and
 // `splits = 1` is the plain tile writing c4 at offset 0. For splits > 1 every workgroup carries its
 // slice in the top of gl_WorkGroupID.x, so one dispatch keeps the whole grid resident: groups are
@@ -30,6 +33,43 @@ layout(binding = 2) writeonly buffer CB { vec4 c4[]; };
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 #include "native_decode.glsl"
+
+// The 32-element formats whose arm stages one qs word-run per thread: NIB_BLOCK for the two-nibble
+// ones (element j in the low nibble of qs byte j, element j + 16 in its high nibble), else Q8_0's
+// one byte per element. BPB is the block's bytes, QS the offset of its qs, QW the qs words a thread
+// stages (QB bytes), and QS_ALIGNED marks the layouts whose thread runs always start on a word.
+#if defined(FMT_Q5_0) || defined(FMT_Q4_1) || defined(FMT_Q5_1) || defined(FMT_IQ4NL)
+#define NIB_BLOCK
+#define QW (BN / 64)
+#elif defined(FMT_Q8_0)
+#define QW (BN / 32)
+#endif
+#if defined(NIB_BLOCK) || defined(FMT_Q8_0)
+#define THREAD_BLOCK
+const uint QB = uint(QW) * 4u;
+#if defined(FMT_Q5_0)
+const uint BPB = 22u;
+const uint QS = 6u;
+#elif defined(FMT_Q4_1)
+#define QS_ALIGNED
+const uint BPB = 20u;
+const uint QS = 4u;
+#elif defined(FMT_Q5_1)
+#define QS_ALIGNED
+const uint BPB = 24u;
+const uint QS = 8u;
+#elif defined(FMT_IQ4NL)
+const uint BPB = 18u;
+const uint QS = 2u;
+#else
+const uint BPB = 34u;
+const uint QS = 2u;
+#endif
+#endif
+#if defined(FMT_Q5_0) || defined(FMT_Q5_1)
+// Bit i of the low 4 bits of `n` into bit 0 of byte i: the fifth bits of four elements.
+uint bits4(uint n) { return ((n & 0xFu) * 0x00204081u) & 0x01010101u; }
+#endif
 
 shared vec4 As[BK][BM / 4u];
 shared vec4 Ws[BK][uint(BN) / 4u];
@@ -58,6 +98,11 @@ uint wd;
 // k0, part*EPT in {0,8,16,24}/{0,16}), so one d + EPT/2 qs bytes per thread.
 uint wq[EPT / 4u + 1u];
 uint wd;
+#elif defined(THREAD_BLOCK)
+// The thread's qs words (the last is the run's covering tail word) and the block header: d, or
+// d|dmin, then qh where the format has one.
+uint wq[QW + 1];
+uvec2 wh;
 #endif
 
 // Unaligned-safe word funnel: sh in {0,8,16,24}; (hi<<1)<<(31-sh) is 0 when sh==0.
@@ -117,6 +162,29 @@ void loadRaw(uint k0) {
     uvec2 x = NW2(qw); wq[0] = x.x; wq[1] = x.y; wq[2] = NW(qw + 2u);
 #endif
     wd = NW(bd >> 2u);
+#elif defined(THREAD_BLOCK)
+    // Block index is exact, as for Q4_0. A thread takes QB consecutive qs bytes: in a two-nibble
+    // block those are QB low and QB high elements, so each qs byte is read once.
+    uint bd = (elem >> 5u) * BPB;
+    uint qoff = bd + QS + part * QB;
+    uint qw = qoff >> 2u;
+#if QW == 4
+    uvec4 x = NW4(qw); wq[0] = x.x; wq[1] = x.y; wq[2] = x.z; wq[3] = x.w;
+#elif QW == 2
+    uvec2 x = NW2(qw); wq[0] = x.x; wq[1] = x.y;
+#else
+    wq[0] = NW(qw);
+#endif
+#ifndef QS_ALIGNED
+    // The last word the run touches: its own last one again when the run is aligned, so no load
+    // ever leaves the run.
+    wq[QW] = NW((qoff + QB - 1u) >> 2u);
+#endif
+#if defined(FMT_Q5_0) || defined(FMT_Q5_1)
+    wh = NW2(bd >> 2u);
+#else
+    wh.x = NW(bd >> 2u);
+#endif
 #endif
 }
 
@@ -180,6 +248,60 @@ void storeTile(uint k0) {
                 d * (float((q >> (8u * b)) & 0xFFu) - 8.0);
         }
     }
+#elif defined(THREAD_BLOCK)
+    uint bd = (elem >> 5u) * BPB;
+#ifndef QS_ALIGNED
+    uint sh = ((bd + QS + part * QB) & 3u) << 3u;
+#endif
+#if defined(FMT_Q4_1) || defined(FMT_Q5_1)
+    vec2 dm = unpackHalf2x16(wh.x);
+#elif defined(FMT_Q5_0)
+    uint hsh = (bd & 2u) << 3u;
+    float d = unpackHalf2x16(wh.x >> hsh).x;
+#else
+    float d = unpackHalf2x16(wh.x >> ((bd & 3u) << 3u)).x;
+#endif
+#if defined(FMT_Q5_0)
+    uint qh = hsh == 0u ? (wh.x >> 16u) | (wh.y << 16u) : wh.y;
+#elif defined(FMT_Q5_1)
+    uint qh = wh.y;
+#endif
+    [[unroll]] for (uint w = 0u; w < uint(QW); w++) {
+#ifdef QS_ALIGNED
+        uint q = wq[w];
+#else
+        uint q = fun(wq[w], wq[w + 1u], sh);
+#endif
+        uint e = part * QB + w * 4u;
+#ifdef NIB_BLOCK
+        uint lo = q & 0x0F0F0F0Fu;
+        uint hi = (q >> 4u) & 0x0F0F0F0Fu;
+#if defined(FMT_Q5_0) || defined(FMT_Q5_1)
+        lo |= bits4(qh >> e) << 4u;
+        hi |= bits4(qh >> (16u + e)) << 4u;
+#endif
+        [[unroll]] for (uint b = 0u; b < 4u; b++) {
+            uint a = (lo >> (8u * b)) & 0xFFu;
+            uint c = (hi >> (8u * b)) & 0xFFu;
+#if defined(FMT_Q4_1) || defined(FMT_Q5_1)
+            float va = dm.x * float(a) + dm.y;
+            float vc = dm.x * float(c) + dm.y;
+#elif defined(FMT_Q5_0)
+            float va = d * (float(a) - 16.0);
+            float vc = d * (float(c) - 16.0);
+#else
+            float va = d * float(kv_iq4nl(a));
+            float vc = d * float(kv_iq4nl(c));
+#endif
+            Ws[e + b][col >> 2u][col & 3u] = va;
+            Ws[16u + e + b][col >> 2u][col & 3u] = vc;
+        }
+#else
+        [[unroll]] for (uint b = 0u; b < 4u; b++) {
+            Ws[e + b][col >> 2u][col & 3u] = d * float(bitfieldExtract(int(q), int(8u * b), 8));
+        }
+#endif
+    }
 #endif
 }
 
@@ -208,22 +330,29 @@ void main() {
     for (uint k0 = k0b; k0 < k0e; k0 += BK) {
         bool more = k0 + BK < k0e;
         if (more) loadRaw(k0 + BK);
+        // This K tile's products, summed from zero and only then added to the running sum: one
+        // running sum over the whole K range sits further from the exact dot on long K.
+        vec4 part[8][TNV];
+        [[unroll]] for (uint i = 0u; i < 8u; i++)
+            [[unroll]] for (uint j = 0u; j < TNV; j++) part[i][j] = vec4(0.0);
         [[unroll]] for (uint kk = 0u; kk < BK; kk++) {
             vec4 a0 = As[kk][tr];
             vec4 a1 = As[kk][16u + tr];
             vec4 b[TNV];
             [[unroll]] for (uint j = 0u; j < TNV; j++) b[j] = Ws[kk][j * 16u + tc];
             [[unroll]] for (uint j = 0u; j < TNV; j++) {
-                acc[0][j] = fma(vec4(a0.x), b[j], acc[0][j]);
-                acc[1][j] = fma(vec4(a0.y), b[j], acc[1][j]);
-                acc[2][j] = fma(vec4(a0.z), b[j], acc[2][j]);
-                acc[3][j] = fma(vec4(a0.w), b[j], acc[3][j]);
-                acc[4][j] = fma(vec4(a1.x), b[j], acc[4][j]);
-                acc[5][j] = fma(vec4(a1.y), b[j], acc[5][j]);
-                acc[6][j] = fma(vec4(a1.z), b[j], acc[6][j]);
-                acc[7][j] = fma(vec4(a1.w), b[j], acc[7][j]);
+                part[0][j] = fma(vec4(a0.x), b[j], part[0][j]);
+                part[1][j] = fma(vec4(a0.y), b[j], part[1][j]);
+                part[2][j] = fma(vec4(a0.z), b[j], part[2][j]);
+                part[3][j] = fma(vec4(a0.w), b[j], part[3][j]);
+                part[4][j] = fma(vec4(a1.x), b[j], part[4][j]);
+                part[5][j] = fma(vec4(a1.y), b[j], part[5][j]);
+                part[6][j] = fma(vec4(a1.z), b[j], part[6][j]);
+                part[7][j] = fma(vec4(a1.w), b[j], part[7][j]);
             }
         }
+        [[unroll]] for (uint i = 0u; i < 8u; i++)
+            [[unroll]] for (uint j = 0u; j < TNV; j++) acc[i][j] += part[i][j];
         barrier();
         if (more) {
             storeTile(k0 + BK);

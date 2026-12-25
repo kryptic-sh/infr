@@ -2,9 +2,10 @@
 
 use super::*;
 
-/// One fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`) case: `dtype` in {Q4_0, Q4K, Q6K},
-/// tile width `bn` in {64, 128}, `m` activation rows, `k` inner dimension, `n` output columns,
-/// `w_off` element base (0 or 256, exercising Q6_K's 2-mod-4 byte alignment), and `splits` k
+/// One fp32 quantized-weight prefill GEMM (`native_gemm_kq_fma.comp`) case: `dtype` one of the
+/// formats it has a build for, tile width `bn` in {64, 128}, `m` activation rows, `k` inner
+/// dimension, `n` output columns, `w_off` element base (0 or one k block of the format, which
+/// for the 2-aligned block layouts flips the parity of every block's byte offset), and `splits` k
 /// slices (1 for the direct tile, > 1 for split-K summed by `splitk_reduce`).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct KqFmaCase {
@@ -19,22 +20,22 @@ pub(super) struct KqFmaCase {
 
 impl KqFmaCase {
     pub(super) fn stem(&self) -> &'static str {
-        match (self.dtype, self.bn) {
-            (DType::Q4_0, 64) => "native_gemm_kq_fma_q4_0_t64",
-            (DType::Q4_0, 128) => "native_gemm_kq_fma_q4_0_t128",
-            (DType::Q4K, 64) => "native_gemm_kq_fma_q4k_t64",
-            (DType::Q4K, 128) => "native_gemm_kq_fma_q4k_t128",
-            (DType::Q6K, 64) => "native_gemm_kq_fma_q6k_t64",
-            (DType::Q6K, 128) => "native_gemm_kq_fma_q6k_t128",
-            (dt, bn) => panic!("no native_gemm_kq_fma build for ({dt:?}, t{bn})"),
-        }
+        crate::kernels::native_gemm_kq_fma_spv(self.dtype, self.bn)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no native_gemm_kq_fma build for ({:?}, t{})",
+                    self.dtype, self.bn
+                )
+            })
+            .0
     }
 
     /// Tuning parameters that force the adapter onto this exact tile width and split-K mode on
     /// every device regardless of compute-unit count: `wide_fill_per_cu = 64` keeps `n = 128` on
     /// `t64` (`m.div_ceil(128) <= 2 < cu * 64`); `0` takes `t128`; `split_k_per_cu = 64` fills
     /// `splits` up to the kernel's power-of-two cap (`KQ_FMA_MAX_SPLITS = 8`, bounded by the
-    /// largest power of two dividing `k / 256`).
+    /// largest power of two dividing `k` in the format's blocks,
+    /// [`crate::kernels::native_gemm_kq_fma_block`]).
     pub(super) fn tune(&self) -> &'static [(&'static str, &'static str)] {
         const DIRECT_T64: &[(&str, &str)] = &[
             ("gemm.kq_fma", "true"),
@@ -81,13 +82,17 @@ impl KqFmaCase {
     }
 }
 
-/// Every case of the `kq_fma_gemm` family: all three quantized formats across both tile widths,
-/// direct (short, ragged `m > BM` with non-zero `w_off`, `LONG_K`, and gemma-3's `k = 6912`
-/// odd-superblock `ffn_down` across two `t128` column tiles) and split-K (`2`, `4`, and `8`
-/// slices summed by `splitk_reduce`).
+/// Every case of the `kq_fma_gemm` family over each format across both tile widths. Q4_K and
+/// Q6_K (256-element blocks): direct (short, ragged `m > BM` with non-zero `w_off`, `LONG_K`,
+/// and gemma-3's `k = 6912` odd-superblock `ffn_down` across two `t128` column tiles) and split-K
+/// (`2`, `4`, and `8` slices). The 32-element formats: the widths only they cover (`k` no multiple
+/// of 256, Qwen2.5's 896 and gemma-3's 1152 among them), `LONG_K` run direct, ragged and partial
+/// row tiles, a `w_off` of one block, two `t128` column tiles and split-K at `2`, `4` and `8`
+/// slices.
 pub(super) fn kq_fma_cases() -> Vec<KqFmaCase> {
     let mut out = Vec::new();
-    let shapes = [
+    // (bn, m, k, n, w_off, splits)
+    let superblocks = [
         (64, 64, 512, N, 0, 1),
         (128, 130, 512, N, 256, 1),
         (128, 64, LONG_K, N, 0, 1),
@@ -102,17 +107,49 @@ pub(super) fn kq_fma_cases() -> Vec<KqFmaCase> {
         (64, 12, 512, N, 0, 1),
         (128, 12, 1536, N, 0, 2),
     ];
-    for dtype in [DType::Q4_0, DType::Q4K, DType::Q6K] {
-        for (bn, m, k, n, w_off, splits) in shapes {
-            out.push(KqFmaCase {
-                dtype,
-                bn,
-                m,
-                k,
-                n,
-                w_off,
-                splits,
-            });
+    let blocks32 = [
+        (64, 64, 896, N, 0, 1),
+        (64, 12, 1152, N, 32, 1),
+        (128, 130, 896, N, 32, 1),
+        (128, 20, 1152, 256, 32, 1),
+        (128, 12, 96, N, 32, 1),
+        (128, 64, LONG_K, N, 0, 1),
+        // 1600 = 50 blocks of 32: two slices; 896 = 28 and 1152 = 36: four; 4096 = 128: eight.
+        (64, 70, 1600, N, 0, 2),
+        (64, 64, 896, N, 32, 4),
+        (128, 64, 1152, N, 0, 4),
+        (128, 64, LONG_K, N, 32, 8),
+    ];
+    // gemma-3-1b's 1152-wide Linears at the tolerance prompts' row counts, one nibble format and
+    // Q8_0.
+    let real = [(128, 33, 1152, 256, 0, 1), (128, 180, 1152, 256, 0, 1)];
+    for (dtypes, shapes) in [
+        (&[DType::Q4K, DType::Q6K][..], &superblocks[..]),
+        (
+            &[
+                DType::Q4_0,
+                DType::Q5_0,
+                DType::Q8_0,
+                DType::Q4_1,
+                DType::Q5_1,
+                DType::Iq4Nl,
+            ][..],
+            &blocks32[..],
+        ),
+        (&[DType::Q5_0, DType::Q8_0][..], &real[..]),
+    ] {
+        for &dtype in dtypes {
+            for &(bn, m, k, n, w_off, splits) in shapes {
+                out.push(KqFmaCase {
+                    dtype,
+                    bn,
+                    m,
+                    k,
+                    n,
+                    w_off,
+                    splits,
+                });
+            }
         }
     }
     out
@@ -146,7 +183,7 @@ pub(super) fn kq_fma_inputs(case: &KqFmaCase) -> Inputs {
 
 /// Score one `KqFmaCase` run: verify the exact dispatched stem, exact GEMM grid width
 /// (`tiles * splits`), `splitk_reduce` presence matching `splits > 1`, and the f64 bound +
-/// [`Order::SequentialFma`] host floor.
+/// [`Order::BlockedFma`] host floor.
 pub(super) fn score_kq_fma_run(
     case: &KqFmaCase,
     r: &Run,

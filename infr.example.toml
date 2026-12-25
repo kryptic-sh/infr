@@ -471,8 +471,8 @@ replay = true # false records no decode replay tape
 # ANV sets true via intel-xe-lp-anv-integrated-mmq-lo and disables @q2_0/@pq2_0
 # via intel-xe-lp-anv-integrated-mmq-lo-q2-off).
 # "gemm.mmq_lo@q2_0" = false
-# fp32 K-quant prefill GEMM (gemm.kq_fma) grid fill, in workgroups per compute
-# unit: the wide BN=128 tile's floor and the split-K aim. Defaults: 1, 8.
+# fp32 quantized-weight prefill GEMM (gemm.kq_fma) grid fill, in workgroups per
+# compute unit: the wide BN=128 tile's floor and the split-K aim. Defaults: 1, 8.
 # "gemm_kq_fma.wide_fill_per_cu" = 1
 # "gemm_kq_fma.split_k_per_cu" = 8
 # Fewest rows that take the 8-warp f16 projection GEMM (native_gemm_warp_f16).

@@ -838,7 +838,7 @@ fn dp4a_kq_tile_matches_build() {
 /// [`native_gemm_kq_fma_shared_bytes`] is what decides whether a device can take the fp32
 /// K-quant prefill GEMM at a tile width; the shader declares the arrays. Its tile constants,
 /// its shared declarations (and no others), and the `-DBN` of each build must be the ones the
-/// Rust side counts.
+/// Rust side counts, and each build listed for a dtype must be compiled with its `-DFMT_*`.
 #[test]
 fn kq_fma_shared_matches_shader() {
     let src = include_str!("../../shaders/native_gemm_kq_fma.comp");
@@ -861,20 +861,36 @@ fn kq_fma_shared_matches_shader() {
         shared, 2,
         "native_gemm_kq_fma.comp declares other shared memory"
     );
+    // The order model sums the kernel's K tiles in runs of this many elements.
+    assert_eq!(KQ_FMA_BK, infr_core::emulate::BLOCK);
     let build = include_str!("../../build/shaders/gemm.rs");
-    for dtype in [
-        infr_core::DType::Q4_0,
-        infr_core::DType::Q4K,
-        infr_core::DType::Q6K,
+    use infr_core::DType::*;
+    for (dtype, fmt) in [
+        (Q4_0, "Q4_0"),
+        (Q4K, "Q4K"),
+        (Q6K, "Q6K"),
+        (Q5_0, "Q5_0"),
+        (Q8_0, "Q8_0"),
+        (Q4_1, "Q4_1"),
+        (Q5_1, "Q5_1"),
+        (Iq4Nl, "IQ4NL"),
     ] {
+        assert!(native_gemm_kq_fma_block(dtype).is_some(), "{dtype:?}");
+        assert!(
+            native_gemm_kq_fma_block(dtype)
+                .unwrap()
+                .is_multiple_of(KQ_FMA_BK),
+            "{dtype:?}: a split slice would cut the staging depth"
+        );
         for bn in KQ_FMA_BN {
             let (name, _) = native_gemm_kq_fma_spv(dtype, bn).expect("kq_fma build");
             let at = build
                 .find(&format!("\"{name}\""))
                 .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));
             let entry = &build[at..at + build[at..].find(')').expect("entry end")];
-            let want = format!("\"-DBN={bn}\"");
-            assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+            for want in [format!("\"-DFMT_{fmt}\""), format!("\"-DBN={bn}\"")] {
+                assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+            }
         }
     }
 }

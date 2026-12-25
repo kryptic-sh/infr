@@ -1,6 +1,7 @@
 //! The `Recorder`'s fp32 fma GEMMs, for the float weights and the K-quants, and their split-K
 //! form.
 
+use super::checks::KqFmaAlign;
 use super::*;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -31,7 +32,19 @@ impl<'a> Recorder<'a> {
     ) -> bool {
         let (name, spv) = crate::kernels::native_gemm_kq_fma_spv(dtype, bn)
             .expect("kq_fma_slices_at: dtype/tile gated by native_gemm_kq_fma_spv");
-        if !self.kq_fma_gemm_align_fits(name, k, n, bn, w_base, splits) {
+        let block = crate::kernels::native_gemm_kq_fma_block(dtype)
+            .expect("kq_fma_slices_at: dtype gated by native_gemm_kq_fma_block");
+        if !self.kq_fma_gemm_align_fits(
+            name,
+            KqFmaAlign {
+                k,
+                n,
+                bn,
+                w_base,
+                splits,
+                block,
+            },
+        ) {
             return false;
         }
         let max_x = self.be.kernel_limits().workgroup_count[0];
@@ -95,7 +108,8 @@ impl<'a> Recorder<'a> {
     /// slices into `partials`, then one `splitk_reduce` pass summing the planes in order. All
     /// slices ride one dispatch (the slice index is the top of the workgroup id), so they stay
     /// co-resident and overlap; a grid that underfills the device therefore still fills it.
-    /// Requires `k % (256*splits)` so every slice stays K-block aligned, and `splits > 1`.
+    /// Requires `k` to be a multiple of `splits` times the format's weight block
+    /// (`kernels::native_gemm_kq_fma_block`) so every slice stays block aligned, and `splits > 1`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
@@ -223,8 +237,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// fp32 K-quant prefill GEMM for GPUs without fast int8 dot (`native_gemm_kq_fma.comp`):
-    /// `c = a·W[w_base]ᵀ`, Q4_K/Q6_K/Q4_0 weights dequantized in-shader, `c` padded to
-    /// `ceil(m/64)*64` rows. Requires `n % bn == 0` and `k % 256 == 0`.
+    /// `c = a·W[w_base]ᵀ`, the weights dequantized in-shader, `c` padded to `ceil(m/64)*64`
+    /// rows. Requires `n % bn == 0`, and `k` and `w_base` multiples of the format's
+    /// `kernels::native_gemm_kq_fma_block`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"

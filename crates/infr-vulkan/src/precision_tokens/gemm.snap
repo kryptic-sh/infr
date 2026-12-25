@@ -652,6 +652,15 @@ native_gemm_i8cm_q8_0_m_res_gfx12
   2 coopmat int8_t
   2 type float16_t
 
+native_gemm_kq_fma_iq4_nl_t128
+native_gemm_kq_fma_iq4_nl_t64
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=128u
+  1 const BPB=18u
+  1 const QS=2u
+  1 const THREADS=256u
+
 native_gemm_kq_fma_q4_0_t128
 native_gemm_kq_fma_q4_0_t64
 native_gemm_kq_fma_q4k_t128
@@ -661,6 +670,42 @@ native_gemm_kq_fma_q6k_t64
   2 call unpackHalf2x16
   1 const BK=32u
   1 const BM=128u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_q4_1_t128
+native_gemm_kq_fma_q4_1_t64
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=128u
+  1 const BPB=20u
+  1 const QS=4u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_q5_0_t128
+native_gemm_kq_fma_q5_0_t64
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=128u
+  1 const BPB=22u
+  1 const QS=6u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_q5_1_t128
+native_gemm_kq_fma_q5_1_t64
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=128u
+  1 const BPB=24u
+  1 const QS=8u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_q8_0_t128
+native_gemm_kq_fma_q8_0_t64
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=128u
+  1 const BPB=34u
+  1 const QS=2u
   1 const THREADS=256u
 
 native_gemm_mmq_iq2_s

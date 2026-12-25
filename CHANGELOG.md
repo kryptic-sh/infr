@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`gemm.kq_fma`'s tile sums differently.** `native_gemm_kq_fma` sums each
+  32-element run from zero and adds the run sums in order, where one running sum
+  went over `k` in each split-K slice. This reaches the existing Q4_0, Q4_K and
+  Q6_K tiles too, so their last bits change with the parameter on.
 - Fused-QKV prefill consumers (`QkNormRope`, `Rope`, `WriteKv`) read their
   strided slices directly, and Qwen2/2.5 Q/K/V biases fold into the
   Rope/WriteKv prologues on CPU and Vulkan.
@@ -46,6 +50,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`gemm.kq_fma` takes five more weight formats.** The fp32 quantized-weight
+  prefill GEMM (`native_gemm_kq_fma`) has tiles for Q5_0, Q8_0, Q4_1, Q5_1 and
+  IQ4_NL, and takes an `in_f` (and weight offset) that is a multiple of 32 for
+  them and for Q4_0, so gemma-3's 1152 and Qwen2.5's 896 fit. Q4_K and Q6_K keep
+  the multiple-of-256 rule. Split-K slices of the 32-element formats are whole
+  32-element blocks, so with the parameter set a Q4_0 Linear can split into more
+  slices than before. The parameter stays off by default.
 - **Opt-in GPU-resident paged-MoE decode handoff
   (`moe.paged_decode_handoff`, default `false`)**: a small-m paged layer
   whose unrouted experts are not all resident records a GPU hit-check

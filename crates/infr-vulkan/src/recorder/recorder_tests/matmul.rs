@@ -1109,3 +1109,121 @@ fn matmul_fma_wide_matches_fma_and_cpu() {
     }
     assert!(ran > 0, "no wide FMA build fit device shared memory");
 }
+
+/// The fp32 quantized-weight prefill GEMM reads its weight by 64-bit address alone, so a weight
+/// staged into an arena slot (the streamed route) writes exactly the bytes the resident one does,
+/// and so does the same dispatch recorded again: every format, both tile widths, the direct tile
+/// and split-K, at a row count with a partial last tile and padding rows. The split-K output is
+/// not compared with the direct one: its slices sum in another order, which the precision cases
+/// bound instead.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn kq_fma_gemm_streamed_matches_resident_and_repeats() {
+    use infr_core::DType::*;
+    // 130 rows: one full 128-row tile and a 2-row one, the output padded to 192 rows.
+    const M: usize = 130;
+    const N: usize = 128;
+    // The arena slot's offset in bytes: a multiple of the streaming ring's alignment.
+    const SLOT: usize = 3 * 256;
+    let be = be_with(|_| {});
+    let shared = be.caps().max_shared_memory_bytes;
+    let download = |b: &dyn Buffer, bytes: usize| {
+        let mut v = vec![0u8; bytes];
+        be.download(b, &mut v).unwrap();
+        v
+    };
+    let mut ran = 0;
+    for (dt, block) in [
+        (Q4K, 256),
+        (Q6K, 256),
+        (Q4_0, 32),
+        (Q5_0, 32),
+        (Q8_0, 32),
+        (Q4_1, 32),
+        (Q5_1, 32),
+        (Iq4Nl, 32),
+    ] {
+        // 1536 = 6 superblocks (two slices); 896 and 1152 are what the 32-element rule is for.
+        let shapes: &[(usize, usize)] = if block == 256 {
+            &[(1536, 2)]
+        } else {
+            &[(896, 4), (1152, 4)]
+        };
+        for &(k, splits) in shapes {
+            let w_base = block;
+            let mut w = infr_testkit::synth_weight(dt, w_base + N * k, 17);
+            // Whole words plus the tail a kernel's wide loads may round up into.
+            w.resize(w.len().next_multiple_of(4) + 16, 0);
+            let resident = be.alloc(w.len(), BufferUsage::Weights).unwrap();
+            be.upload(resident.as_ref(), &w).unwrap();
+            let arena = be.alloc(SLOT + w.len(), BufferUsage::Weights).unwrap();
+            let mut staged = vec![0xA5u8; SLOT];
+            staged.extend_from_slice(&w);
+            be.upload(arena.as_ref(), &staged).unwrap();
+            let x = infr_testkit::gen_f32(M * k, 5);
+            let a = be.alloc(M * k * 4, BufferUsage::Activations).unwrap();
+            be.upload(a.as_ref(), &infr_testkit::f32_bytes(&x)).unwrap();
+            let mpad = M.div_ceil(64) * 64;
+            for bn in crate::kernels::KQ_FMA_BN {
+                if crate::kernels::native_gemm_kq_fma_shared_bytes(bn) > shared {
+                    eprintln!("skip {dt:?} t{bn}: shared memory too small");
+                    continue;
+                }
+                for s in [1, splits] {
+                    let run = |addr: u64| {
+                        let c = be.alloc(mpad * N * 4, BufferUsage::Activations).unwrap();
+                        let part = be
+                            .alloc(s * mpad * N * 4, BufferUsage::Activations)
+                            .unwrap();
+                        let rec = be.recorder().unwrap();
+                        if s == 1 {
+                            rec.matmul_kq_fma_at(
+                                dt,
+                                bn,
+                                a.as_ref(),
+                                addr,
+                                w_base,
+                                c.as_ref(),
+                                M,
+                                k,
+                                N,
+                            );
+                        } else {
+                            rec.matmul_kq_fma_splitk_at(
+                                dt,
+                                bn,
+                                a.as_ref(),
+                                addr,
+                                w_base,
+                                part.as_ref(),
+                                c.as_ref(),
+                                M,
+                                k,
+                                N,
+                                s,
+                            );
+                        }
+                        rec.finish().unwrap();
+                        download(c.as_ref(), M * N * 4)
+                    };
+                    let what = format!("{dt:?} t{bn} k={k} s={s}");
+                    let first = run(resident.device_addr().unwrap());
+                    assert!(
+                        first.iter().any(|&b| b != 0),
+                        "{what}: the GEMM left its output zero"
+                    );
+                    assert!(
+                        first == run(resident.device_addr().unwrap()),
+                        "{what}: two runs differ"
+                    );
+                    assert!(
+                        first == run(arena.device_addr().unwrap() + SLOT as u64),
+                        "{what}: the streamed weight's output differs from the resident one's"
+                    );
+                    ran += 1;
+                }
+            }
+        }
+    }
+    assert!(ran > 0, "no GEMM ran");
+}

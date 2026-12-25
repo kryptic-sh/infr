@@ -283,17 +283,17 @@ fn split_k_plan_matches_inline_formula() {
 #[test]
 fn kq_fma_split_plan_fills_the_grid_and_keeps_k_block_aligned() {
     // A grid that already fills the device takes no slices; a tiny one takes the maximum.
-    assert_eq!(kq_fma_split_plan(4096, 4096, 8192, 64, 36, 8), 1);
-    assert_eq!(kq_fma_split_plan(2, 4096, 256, 64, 36, 8), 8);
+    assert_eq!(kq_fma_split_plan(4096, 4096, 8192, 64, 36, 8, 256), 1);
+    assert_eq!(kq_fma_split_plan(2, 4096, 256, 64, 36, 8, 256), 8);
     // k must stay a whole number of 256-element blocks per slice: 768 is three blocks, which
     // cannot halve, so the plan backs all the way off to the direct tile.
-    assert_eq!(kq_fma_split_plan(2, 768, 256, 64, 36, 8), 1);
-    assert_eq!(kq_fma_split_plan(2, 1024, 256, 64, 36, 8), 4);
+    assert_eq!(kq_fma_split_plan(2, 768, 256, 64, 36, 8, 256), 1);
+    assert_eq!(kq_fma_split_plan(2, 1024, 256, 64, 36, 8, 256), 4);
     // Below one full slice there is nothing to split.
-    assert_eq!(kq_fma_split_plan(2, 256, 256, 64, 36, 8), 1);
+    assert_eq!(kq_fma_split_plan(2, 256, 256, 64, 36, 8, 256), 1);
     // The wide tile halves the grid, so it needs more slices to fill the same device.
-    assert_eq!(kq_fma_split_plan(2, 4096, 512, 64, 1, 8), 1);
-    assert_eq!(kq_fma_split_plan(2, 4096, 512, 128, 1, 8), 2);
+    assert_eq!(kq_fma_split_plan(2, 4096, 512, 64, 1, 8, 256), 1);
+    assert_eq!(kq_fma_split_plan(2, 4096, 512, 128, 1, 8, 256), 2);
 }
 
 /// The fp32 K-quant tile is planned against the device, so the tier never picks a build it
@@ -304,7 +304,7 @@ fn kq_fma_split_plan_fills_the_grid_and_keeps_k_block_aligned() {
 fn kq_fma_plan_fits_the_device() {
     use crate::kernels::native_gemm_kq_fma_shared_bytes as need;
     let def = crate::tuning::tests::fixture_tuning("unknown");
-    let fill = KqFmaFill::of(&def);
+    let fill = KqFmaFill::of(&def, infr_core::DType::Q4K);
     let spec_min = Recorder::MAX_GROUP_COUNT_X;
     let big = 64 * 1024;
     // A tall prefill of a wide output: the wide tile fills the device at one slice
@@ -351,10 +351,10 @@ fn kq_fma_plan_fits_the_device() {
     // `gemm_kq_fma.wide_fill_per_cu` raises the wide tile's grid floor (its 128 groups no
     // longer give 16 CUs 17 each), and `gemm_kq_fma.split_k_per_cu` lowers the split aim.
     let tuned = |tune: &str| {
-        KqFmaFill::of(&crate::tuning::tests::fixture_tuning_env(
-            "unknown",
-            &[("INFR_TUNE", tune)],
-        ))
+        KqFmaFill::of(
+            &crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", tune)]),
+            infr_core::DType::Q4K,
+        )
     };
     let wide17 = tuned("gemm_kq_fma.wide_fill_per_cu=17");
     assert_eq!(

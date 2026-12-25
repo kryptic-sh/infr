@@ -480,7 +480,7 @@ impl VulkanBackend {
             self.caps().compute_units.max(1) as usize,
             self.caps().max_shared_memory_bytes,
             self.kernel_limits().workgroup_count[0],
-            super::linear_route::KqFmaFill::of(self.tuning()),
+            super::linear_route::KqFmaFill::fma_wide(self.tuning()),
         )
         .map(|(bn, splits)| {
             let splits = if self.tuning().gemm_kq_fma_split_k {

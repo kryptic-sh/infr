@@ -150,18 +150,20 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "the fp32 K-quant prefill GEMM for devices without an accelerated int8 dot: \
-              Q4_0/Q4_K/Q6_K weights dequantized in-shader (native_gemm_kq_fma), where the \
+        doc: "the fp32 quantized-weight prefill GEMM for devices without an accelerated int8 dot: \
+              Q4_0/Q4_K/Q6_K/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL weights dequantized in-shader \
+              (native_gemm_kq_fma), where the \
               dp4a mmq tile emulates the int8 dot in ALU. Where it is chosen for a prefill the \
               int8 multi-row GEMV gives up its int8 arm for every Linear of that graph, \
               whatever the format (rows 3 to 8 take the f32 dequantizing multi-row GEMV, \
               rows 9 and up the tile); a graph where any Linear stays on an int8 arm after \
               that, or that is an MTP verify batch, keeps today's routes whole",
-        rule: "false: where int8 arms run, a prefill with only its Q4_0/Q4_K/Q6_K Linears on \
-               f32 measured further from the CPU reference than all-int8 (gemma-3, outside \
-               its Int8 row); where none run, the plain tile passes the whole-model shadow \
-               gate but still reopens gemma-3's FloatNoCoopmat TABLE row, so the default waits \
-               for that tier's prefill to be f32 throughout",
+        rule: "false: where int8 arms run, only those Linears move to f32, and gemma-3 measured \
+               further from the CPU reference with that mix than all-int8, both with the tile's \
+               earlier single running sum over k; where none run, the tile passed the \
+               whole-model shadow gate but reopened gemma-3's FloatNoCoopmat TABLE row, measured \
+               with that earlier sum (the full gate has not been recorded for the current \
+               order), while the per-row GEMV meets that row",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_kq_fma),
         set: |t, _, v| t.gemm_kq_fma = v.flag(),
@@ -172,7 +174,7 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "whether the fp32 K-quant prefill GEMM (gemm.kq_fma) may split its k range across \
+        doc: "whether the fp32 quantized-weight prefill GEMM (gemm.kq_fma) may split its k range across \
               workgroups to fill the compute units, the slices summed by splitk_reduce; \
               off, every shape runs one slice",
         rule: "true on every device: the split fills a device whose tiles alone leave compute \
@@ -233,8 +235,9 @@ pub(super) const PARAMS: &[Param] = &[
         ty: uint(0, 64),
         axis: Axis::None,
         doc: "workgroups per compute unit the fp32 K-quant prefill GEMM's split-K aims its grid \
-              at (k slices are a power of two, capped by the kernel, each whole 256-element \
-              blocks; one slice when the grid already reaches it, and always at 0)",
+              at (k slices are a power of two, capped by the kernel, each a whole number of the \
+              weight format's blocks, 256 elements for Q4_K/Q6_K and 32 for the rest; one slice \
+              when the grid already reaches it, and always at 0)",
         rule: "8",
         default: |_, _| Value::Uint(8),
         get: |t, _| Value::Uint(t.gemm_kq_fma_split_k_per_cu as u64),

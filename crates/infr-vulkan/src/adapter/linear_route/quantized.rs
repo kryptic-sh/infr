@@ -3,10 +3,22 @@
 use super::coopmat_gemm::coopmat_gemm;
 use super::f32_prefill::mrow_tier_of;
 use super::mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
-use super::nc_gemm::nc_prefill_gemm;
-use super::nc_tier::{NcTier, gemm_route_caps, nc_gemm_choice};
-use super::q8::{Q8_TAGS_DECODE, Q8_TAGS_VERIFY, Q8Act, quant_q8_pooled};
+use super::nc_gemm::{dp4a_kq_ok, nc_prefill_gemm};
+use super::nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
+use super::q8::{Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, quant_q8_pooled};
 use super::*;
+
+/// The int8 activation scratch layout an `Op::Linear` consumer expects from `mmv_memo`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::adapter) struct Q8Consumer {
+    /// Pool tags `(qa, dact, sact)` for [`ScratchPool`] allocation.
+    pub(in crate::adapter) tags: (&'static str, &'static str, &'static str),
+    /// [`MmvMemo::tag`] distinguishing disjoint pools and padded layouts.
+    pub(in crate::adapter) memo_tag: &'static str,
+    /// Row count allocated in the pool (`m` for unpadded consumers, `m.div_ceil(64) * 64` for
+    /// 64-row-padded MMQ consumers).
+    pub(in crate::adapter) alloc_rows: usize,
+}
 
 /// A quantised `Op::Linear` weight: where its bytes start, and the buffer holding them when it
 /// is resident.
@@ -603,9 +615,7 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo_for(
 
 /// Whether an `Op::Linear` at decode (`m == 1`) with weight dtype `dt` (resident or fused-add
 /// when `is_fused_add` is true) consumes the `Q8_TAGS_DECODE` (`"mmv"`) int8 activation memo
-/// (`mmv_memo`). Shared with `lower::norm_rope` and `lower::gated_act` so fused Q8 producers run
-/// only when the immediately-following `Linear` will reuse the quantized activations instead of
-/// running a float/F16/EXL3/fused-quant path.
+/// (`mmv_memo`).
 pub(in crate::adapter) fn decode_linear_uses_q8_memo(
     be_: &VulkanBackend,
     graph: &Graph,
@@ -624,6 +634,324 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo(
         in_f,
         out_f,
         w_off,
+        is_fused_add,
+    )
+}
+
+/// Pure prediction of the [`Q8Consumer`] scratch layout an `Op::Linear` consumes from `mmv_memo`,
+/// or `None` when the route does not consume plain single-code `quant_q8` activations from
+/// `mmv_memo` (for example float/F16/EXL3, fused-quant decode, `i8cm_q8` unmemoized, or two-code
+/// `gemm.mmq_lo`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "device/config/tuning inputs plus the op's shape, residency, and fusion flag"
+)]
+pub(in crate::adapter) fn linear_q8_consumer_for(
+    caps: &infr_core::backend::Capabilities,
+    vk: &infr_core::config::VulkanCfg,
+    tuning: &crate::tuning::Tuning,
+    max_x: u32,
+    i8_coopmat_ready: bool,
+    i8cm_kq_ready: bool,
+    graph: &Graph,
+    dt: infr_core::DType,
+    resident_buf: bool,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_off: usize,
+    is_fused_add: bool,
+) -> Option<Q8Consumer> {
+    if m == 0
+        || dt == infr_core::DType::Exl3
+        || matches!(dt, infr_core::DType::F16 | infr_core::DType::F32)
+        || !native_dense_supported(dt)
+    {
+        return None;
+    }
+    if is_fused_add {
+        if m != 1 || !resident_buf || w_off != 0 {
+            return None;
+        }
+        return decode_linear_uses_q8_memo_for(
+            caps, vk, tuning, graph, dt, in_f, out_f, w_off, true,
+        )
+        .then_some(Q8Consumer {
+            tags: Q8_TAGS_DECODE,
+            memo_tag: "mmv",
+            alloc_rows: 1,
+        });
+    }
+    if m == 1 {
+        return decode_linear_uses_q8_memo_for(
+            caps, vk, tuning, graph, dt, in_f, out_f, w_off, false,
+        )
+        .then_some(Q8Consumer {
+            tags: Q8_TAGS_DECODE,
+            memo_tag: "mmv",
+            alloc_rows: 1,
+        });
+    }
+
+    let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, vk);
+    let moe_float = tuning.mmv_mw_moe_float && graph.has_routed_experts();
+
+    // 1. K-quant GEMVs (`kq_gemv_route`).
+    let kq_act = kq_warp_act_for(caps, vk, tuning, dt, moe_float);
+    if let Some(mode) = kq_warp_choice(
+        tuning.gemv_kq_warp,
+        tuning.gemv_kq_warp_rows,
+        kq_act,
+        dt,
+        m,
+        in_f,
+        w_off,
+        graph.mtp_verify,
+        breaches,
+    ) {
+        if kq_act == crate::kernels::KqWarpAct::ExpInt8 {
+            return Some(if mode == KqFma::Decode {
+                Q8Consumer {
+                    tags: Q8_TAGS_DECODE,
+                    memo_tag: "mmv",
+                    alloc_rows: 1,
+                }
+            } else {
+                Q8Consumer {
+                    tags: Q8_TAGS_VERIFY,
+                    memo_tag: "mmvr",
+                    alloc_rows: m,
+                }
+            });
+        }
+        return None;
+    }
+    if kq_fma_choice(
+        tuning.gemv_kq_fma,
+        dt,
+        m,
+        in_f,
+        w_off,
+        graph.mtp_verify,
+        breaches,
+    )
+    .is_some()
+    {
+        return None;
+    }
+
+    // 2. Q2 warp GEMVs (`q2_warp_route`).
+    if let Some(q2) = q2_warp_choice(
+        caps,
+        vk,
+        tuning,
+        dt,
+        m,
+        in_f,
+        out_f,
+        w_off,
+        graph.mtp_verify,
+        moe_float,
+        breaches,
+    ) {
+        return Some(match q2 {
+            Q2Warp::Decode(_) => Q8Consumer {
+                tags: Q8_TAGS_DECODE,
+                memo_tag: "mmv",
+                alloc_rows: 1,
+            },
+            Q2Warp::Verify(_) => Q8Consumer {
+                tags: Q8_TAGS_VERIFY,
+                memo_tag: "mmvr",
+                alloc_rows: m,
+            },
+        });
+    }
+
+    // 3. Multi-row GEMVs (`mrow_route`).
+    let route_caps = gemm_route_caps(
+        caps,
+        dt,
+        tuning.gemm_float_coopmat,
+        tuning.gemm_quant_coopmat,
+        true,
+    );
+    let nc_tier = NcTier {
+        caps: route_caps.as_ref().unwrap_or(caps),
+        vk,
+        tuning,
+        max_x,
+        demote_int8_mrow: false,
+    };
+    let mrow_tier = mrow_tier_of(nc_tier, graph, m);
+    if let Some(arm) = mrow_arm(mrow_tier, graph, dt, m, in_f, out_f) {
+        return (arm == MrowArm::Int8).then_some(Q8Consumer {
+            tags: Q8_TAGS_VERIFY,
+            memo_tag: "mmvr",
+            alloc_rows: m,
+        });
+    }
+    if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() {
+        return Some(Q8Consumer {
+            tags: Q8_TAGS_VERIFY,
+            memo_tag: "mmvr",
+            alloc_rows: m,
+        });
+    }
+
+    // 4. Tiled prefill GEMM eligibility.
+    let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+    let cm8_ok = gemm_ok
+        && resident_buf
+        && caps.f16_coopmat_8x8()
+        && out_f.is_multiple_of(128)
+        && in_f.is_multiple_of(64)
+        && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some();
+    let is_gemm = cm8_ok
+        || (gemm_ok && route_caps.is_none() && caps.f16_coopmat() && native_dense_supported(dt));
+    let nc = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
+    if (is_gemm || nc.is_some()) && breaches {
+        return None;
+    }
+
+    // 5. Coopmat tiled GEMM (`coopmat_gemm`).
+    if is_gemm {
+        if resident_buf && cm8_ok {
+            return None;
+        }
+        let f8_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
+        let f8_narrow = !f8_wide && out_f.is_multiple_of(128) && in_f.is_multiple_of(64);
+        let f8cm_ok = matches!(dt, infr_core::DType::Q8_0)
+            && caps.f8_coopmat()
+            && (f8_wide || f8_narrow)
+            && tuning.gemm_f8cm_enabled;
+        if resident_buf && f8cm_ok {
+            return None;
+        }
+        let i8cm_ok = matches!(dt, infr_core::DType::Q8_0) && i8_coopmat_ready;
+        if resident_buf && i8cm_ok {
+            return None;
+        }
+        let bf16cm_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
+        let bf16cm_narrow = !bf16cm_wide && out_f.is_multiple_of(128) && in_f.is_multiple_of(64);
+        let bf16cm_ok = matches!(dt, infr_core::DType::Bf16)
+            && caps.bf16_coopmat()
+            && (bf16cm_wide || bf16cm_narrow)
+            && tuning.gemm_bf16cm_enabled;
+        if resident_buf && bf16cm_ok {
+            return None;
+        }
+        let i8cm_kq_tile = if i8cm_kq_ready {
+            i8cm_kq_choice(
+                dt,
+                m,
+                in_f,
+                out_f,
+                w_off,
+                caps.compute_units,
+                tuning.i8cm_kq_l_fill_per_cu,
+            )
+        } else {
+            None
+        };
+        if i8cm_kq_tile.is_some() {
+            return Some(Q8Consumer {
+                tags: Q8_TAGS_MMQ,
+                memo_tag: "mmq",
+                alloc_rows: m,
+            });
+        }
+        let warp_ok = out_f.is_multiple_of(128)
+            && crate::kernels::native_gemm_warp_kernel_name(dt).is_some()
+            && vk.gemm_warp;
+        if matches!(dt, infr_core::DType::Q4K) && !warp_ok && caps.i8_dot && tuning.gemm_mmq {
+            return Some(Q8Consumer {
+                tags: Q8_TAGS_MMQ,
+                memo_tag: "mmq_nc",
+                alloc_rows: m.div_ceil(64) * 64,
+            });
+        }
+        return None;
+    }
+
+    // 6. Non-coopmat tiled GEMM (`nc_prefill_gemm`).
+    if let Some(NcGemm::Mmq) = nc {
+        let kq = dp4a_kq_ok(tuning, dt, m, in_f, out_f, w_off);
+        let kq_lo = kq
+            && crate::kernels::native_gemm_dp4a_kq_lo_spv(dt).is_some()
+            && crate::kernels::dp4a_kq_lo_shared_bytes(dt) <= caps.max_shared_memory_bytes as usize;
+        let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
+        let lo = tuning.gemm_mmq_lo(dt)
+            && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
+        if !lo {
+            return Some(Q8Consumer {
+                tags: Q8_TAGS_MMQ,
+                memo_tag: "mmq_nc",
+                alloc_rows: m.div_ceil(64) * 64,
+            });
+        }
+    }
+
+    None
+}
+
+/// Whether the op immediately following a producer op at `op_idx` is an `Op::Linear` that reads
+/// `dst` (of shape `[rows, dim]`) via an `mmv_memo`-backed int8 activation path, and if so the
+/// exact [`Q8Consumer`] scratch layout it expects.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "backend, bindings, graph, fusion map, and producer op identity/shape"
+)]
+pub(in crate::adapter) fn next_linear_q8_consumer(
+    be_: &VulkanBackend,
+    bindings: &Bindings,
+    graph: &Graph,
+    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    op_idx: usize,
+    dst: TensorId,
+    rows: usize,
+    dim: usize,
+) -> Option<Q8Consumer> {
+    let next_idx = op_idx + 1;
+    let Op::Linear {
+        x,
+        weight,
+        m,
+        in_f,
+        out_f,
+        w_off,
+        ..
+    } = graph.ops.get(next_idx)?
+    else {
+        return None;
+    };
+    if *x != dst || *m as usize != rows || *in_f as usize != dim {
+        return None;
+    }
+    let is_fused_add = fused_add.contains_key(&next_idx);
+    let streamed = be_.dense_paged()
+        && bindings.get(*weight).is_some_and(|w| {
+            let wid = crate::pager::buffer_identity(w);
+            be_.dense_pager()
+                .lock()
+                .expect("dense pager poisoned")
+                .as_ref()
+                .is_some_and(|s| s.is_streamed(wid))
+        });
+    linear_q8_consumer_for(
+        be_.caps(),
+        &be_.cfg().kernels.vulkan,
+        be_.tuning(),
+        NcTier::of(be_).max_x,
+        be_.i8_coopmat_ready(),
+        be_.i8cm_kq_ready(),
+        graph,
+        graph.desc(*weight).dtype,
+        !streamed,
+        rows,
+        dim,
+        *out_f as usize,
+        *w_off as usize,
         is_fused_add,
     )
 }

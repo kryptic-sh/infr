@@ -1,5 +1,6 @@
-//! GPU bit-identity parity for fused decode `rmsnorm_q8`, `rmsnorm_wide_q8`, `rmsnorm_gate_q8`,
-//! `hadamard_s128_q8` and `hadamard_q8` against separate producer + `quant_q8` dispatches.
+//! GPU bit-identity parity for fused `rmsnorm_q8`, `rmsnorm_wide_q8`, `rmsnorm_gate_q8`,
+//! `hadamard_s128_q8` and `hadamard_q8` against separate producer + `quant_q8` dispatches across
+//! single-row and multi-row shapes (`rows = 1, 2, 4, 8, 16, 64`).
 
 use std::sync::Arc;
 
@@ -7,12 +8,12 @@ use infr_core::backend::{Backend, BufferUsage};
 use infr_core::config::Config;
 use infr_vulkan::VulkanBackend;
 
-/// Deterministic input row covering zeros (including an all-zero 32-element block), negatives,
-/// half-way rounding ties, small values and outliers.
-fn make_inputs(dim: usize) -> (Vec<f32>, Vec<f32>) {
-    let mut x = Vec::with_capacity(dim);
+/// Deterministic input rows and weight covering zeros (including an all-zero 32-element block),
+/// negatives, half-way rounding ties, small values and outliers across `rows` distinct rows.
+fn make_inputs(rows: usize, dim: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut x = Vec::with_capacity(rows * dim);
     let mut w = Vec::with_capacity(dim);
-    let mut state: u64 = 0x9e37_79b9_7f4a_7c15 ^ (dim as u64);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15 ^ ((rows as u64) << 32) ^ (dim as u64);
     let mut next_u32 = || -> u32 {
         state = state
             .wrapping_mul(6364136223846793005)
@@ -21,29 +22,6 @@ fn make_inputs(dim: usize) -> (Vec<f32>, Vec<f32>) {
     };
     for i in 0..dim {
         let blk = i / 32;
-        let lane = i % 32;
-        let xv = match blk {
-            // All-zero block: amax == 0, inv == 0, d == 0, s == 0.
-            0 => 0.0,
-            // Exact ties and alternating signs.
-            1 => {
-                let s = if lane % 2 == 0 { 1.0 } else { -1.0 };
-                s * ((lane as f32) + 0.5)
-            }
-            // Block with a large outlier alongside small values.
-            2 => {
-                if lane == 17 {
-                    -127.0 * 3.5
-                } else {
-                    (lane as f32 - 15.5) * 0.01
-                }
-            }
-            // Mixed pseudo-random magnitudes across signs.
-            _ => {
-                let u = (next_u32() as f64) / (u32::MAX as f64) * 2.0 - 1.0;
-                (u * 4.0) as f32
-            }
-        };
         let wv = match blk {
             1 => 1.0,
             _ => {
@@ -51,32 +29,60 @@ fn make_inputs(dim: usize) -> (Vec<f32>, Vec<f32>) {
                 (u * 1.5 + 0.25) as f32
             }
         };
-        x.push(xv);
         w.push(wv);
+    }
+    for r in 0..rows {
+        for i in 0..dim {
+            let blk = i / 32;
+            let lane = i % 32;
+            let xv = match (r, blk) {
+                // All-zero block on row 0: amax == 0, inv == 0, d == 0, s == 0.
+                (0, 0) => 0.0,
+                // Exact ties and alternating signs.
+                (_, 1) if r % 2 == 0 => {
+                    let s = if lane % 2 == 0 { 1.0 } else { -1.0 };
+                    s * ((lane as f32) + 0.5)
+                }
+                // Block with a large outlier alongside small values.
+                (_, 2) => {
+                    if lane == (17 + r) % 32 {
+                        -127.0 * 3.5 * if r % 2 == 0 { 1.0 } else { -1.0 }
+                    } else {
+                        (lane as f32 - 15.5) * 0.01
+                    }
+                }
+                // Mixed pseudo-random magnitudes across signs.
+                _ => {
+                    let u = (next_u32() as f64) / (u32::MAX as f64) * 2.0 - 1.0;
+                    (u * 4.0) as f32
+                }
+            };
+            x.push(xv);
+        }
     }
     (x, w)
 }
 
-fn check_dim(be: &VulkanBackend, dim: usize, label: &str) {
-    let rows = 1usize;
-    let nblk = dim / 32;
+fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, label: &str) {
+    let total = rows * dim;
+    let nblk = total / 32;
     let eps = 1e-6f32;
-    let (x, w) = make_inputs(dim);
+    let (x, w) = make_inputs(rows, dim);
 
-    let xbuf = be.alloc(dim * 4, BufferUsage::Activations).unwrap();
+    let xbuf = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     let wbuf = be.alloc(dim * 4, BufferUsage::Activations).unwrap();
     be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
     be.upload(wbuf.as_ref(), bytemuck::cast_slice(&w)).unwrap();
 
     // Reference: separate `rmsnorm` + `quant_q8`.
-    let y_ref = be.alloc(dim * 4, BufferUsage::Activations).unwrap();
-    let qa_ref = be.alloc(dim, BufferUsage::Activations).unwrap();
+    let y_ref = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+    let qa_ref = be.alloc(total, BufferUsage::Activations).unwrap();
     let d_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
     let s_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
 
     // Fused: `rmsnorm_q8` (dispatches `rmsnorm_q8` or `rmsnorm_wide_q8`).
-    let y_got = be.alloc(dim * 4, BufferUsage::Activations).unwrap();
-    let qa_got = be.alloc(dim, BufferUsage::Activations).unwrap();
+    let y_got = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+    let qa_got = be.alloc(total, BufferUsage::Activations).unwrap();
     let d_got = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
     let s_got = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
 
@@ -103,10 +109,10 @@ fn check_dim(be: &VulkanBackend, dim: usize, label: &str) {
     );
     rec.finish().unwrap();
 
-    let mut y_ref_b = vec![0u8; dim * 4];
-    let mut y_got_b = vec![0u8; dim * 4];
-    let mut qa_ref_b = vec![0u8; dim];
-    let mut qa_got_b = vec![0u8; dim];
+    let mut y_ref_b = vec![0u8; total * 4];
+    let mut y_got_b = vec![0u8; total * 4];
+    let mut qa_ref_b = vec![0u8; total];
+    let mut qa_got_b = vec![0u8; total];
     let mut d_ref_b = vec![0u8; nblk * 2];
     let mut d_got_b = vec![0u8; nblk * 2];
     let mut s_ref_b = vec![0u8; nblk * 2];
@@ -121,10 +127,22 @@ fn check_dim(be: &VulkanBackend, dim: usize, label: &str) {
     be.download(s_ref.as_ref(), &mut s_ref_b).unwrap();
     be.download(s_got.as_ref(), &mut s_got_b).unwrap();
 
-    assert_eq!(y_got_b, y_ref_b, "{label} dim={dim}: y bits differ");
-    assert_eq!(qa_got_b, qa_ref_b, "{label} dim={dim}: qa bits differ");
-    assert_eq!(d_got_b, d_ref_b, "{label} dim={dim}: dact bits differ");
-    assert_eq!(s_got_b, s_ref_b, "{label} dim={dim}: sact bits differ");
+    assert_eq!(
+        y_got_b, y_ref_b,
+        "{label} rows={rows} dim={dim}: y bits differ"
+    );
+    assert_eq!(
+        qa_got_b, qa_ref_b,
+        "{label} rows={rows} dim={dim}: qa bits differ"
+    );
+    assert_eq!(
+        d_got_b, d_ref_b,
+        "{label} rows={rows} dim={dim}: dact bits differ"
+    );
+    assert_eq!(
+        s_got_b, s_ref_b,
+        "{label} rows={rows} dim={dim}: sact bits differ"
+    );
 }
 
 #[test]
@@ -137,8 +155,10 @@ fn rmsnorm_q8_matches_separate_rmsnorm_and_quant_q8_bit_for_bit() {
         eprintln!("skip: no Vulkan device");
         return;
     };
-    for dim in [1024usize, 2048, 4096] {
-        check_dim(&be_narrow, dim, "rmsnorm_q8");
+    for rows in [1usize, 2, 4, 8, 16, 64] {
+        for dim in [1024usize, 2048, 4096] {
+            check_dim(&be_narrow, rows, dim, "rmsnorm_q8");
+        }
     }
 
     let mut cfg_wide = Config::default();
@@ -150,39 +170,49 @@ fn rmsnorm_q8_matches_separate_rmsnorm_and_quant_q8_bit_for_bit() {
         .pin("rmsnorm.wide_min_dim", "1024");
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
     for dim in [1024usize, 2048, 4096] {
-        check_dim(&be_wide, dim, "rmsnorm_wide_q8");
+        check_dim(&be_wide, 1, dim, "rmsnorm_wide_q8");
     }
     eprintln!(
-        "rmsnorm_q8 / rmsnorm_wide_q8 bit-identical to rmsnorm + quant_q8 across 1024, 2048, 4096"
+        "rmsnorm_q8 (rows 1, 2, 4, 8, 16, 64) / rmsnorm_wide_q8 (rows 1) bit-identical to \
+         rmsnorm + quant_q8 across 1024, 2048, 4096"
     );
 }
 
-fn check_gate_shape(be: &VulkanBackend, n_head: usize, head_dim: usize, in_place: bool) {
+fn check_gate_shape(
+    be: &VulkanBackend,
+    rows: usize,
+    n_head: usize,
+    head_dim: usize,
+    in_place: bool,
+) {
     let flat_dim = n_head * head_dim;
-    let nblk = flat_dim / 32;
+    let total = rows * flat_dim;
+    let nblk = total / 32;
     let eps = 1e-6f32;
-    let (x, z) = make_inputs(flat_dim);
-    let (_, w) = make_inputs(head_dim);
+    let (x, _) = make_inputs(rows, flat_dim);
+    let (z, _) = make_inputs(rows, flat_dim);
+    let (_, w) = make_inputs(1, head_dim);
 
-    let xbuf = be.alloc(flat_dim * 4, BufferUsage::Activations).unwrap();
+    let xbuf = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     let wbuf = be.alloc(head_dim * 4, BufferUsage::Activations).unwrap();
-    let zbuf = be.alloc(flat_dim * 4, BufferUsage::Activations).unwrap();
+    let zbuf = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
     be.upload(wbuf.as_ref(), bytemuck::cast_slice(&w)).unwrap();
     be.upload(zbuf.as_ref(), bytemuck::cast_slice(&z)).unwrap();
 
-    // Reference: separate `rmsnorm_gate` (n_head rows of head_dim) + `quant_q8` (1 row of flat_dim).
-    let y_ref = be.alloc(flat_dim * 4, BufferUsage::Activations).unwrap();
-    let qa_ref = be.alloc(flat_dim, BufferUsage::Activations).unwrap();
+    // Reference: separate `rmsnorm_gate` (`rows * n_head` rows of `head_dim`) + `quant_q8`
+    // (`rows` rows of `flat_dim`).
+    let y_ref = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+    let qa_ref = be.alloc(total, BufferUsage::Activations).unwrap();
     let d_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
     let s_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
 
     // Fused: `rmsnorm_gate_q8` (either out-of-place or in-place x == y, matching DeltaNet).
-    let y_got = be.alloc(flat_dim * 4, BufferUsage::Activations).unwrap();
+    let y_got = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     if in_place {
         be.upload(y_got.as_ref(), bytemuck::cast_slice(&x)).unwrap();
     }
-    let qa_got = be.alloc(flat_dim, BufferUsage::Activations).unwrap();
+    let qa_got = be.alloc(total, BufferUsage::Activations).unwrap();
     let d_got = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
     let s_got = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
 
@@ -192,7 +222,7 @@ fn check_gate_shape(be: &VulkanBackend, n_head: usize, head_dim: usize, in_place
         wbuf.as_ref(),
         zbuf.as_ref(),
         y_ref.as_ref(),
-        n_head,
+        rows * n_head,
         head_dim,
         eps,
     );
@@ -201,7 +231,7 @@ fn check_gate_shape(be: &VulkanBackend, n_head: usize, head_dim: usize, in_place
         qa_ref.as_ref(),
         d_ref.as_ref(),
         s_ref.as_ref(),
-        1,
+        rows,
         flat_dim,
     );
     rec.rmsnorm_gate_q8(
@@ -216,16 +246,16 @@ fn check_gate_shape(be: &VulkanBackend, n_head: usize, head_dim: usize, in_place
         qa_got.as_ref(),
         d_got.as_ref(),
         s_got.as_ref(),
-        n_head,
+        rows * n_head,
         head_dim,
         eps,
     );
     rec.finish().unwrap();
 
-    let mut y_ref_b = vec![0u8; flat_dim * 4];
-    let mut y_got_b = vec![0u8; flat_dim * 4];
-    let mut qa_ref_b = vec![0u8; flat_dim];
-    let mut qa_got_b = vec![0u8; flat_dim];
+    let mut y_ref_b = vec![0u8; total * 4];
+    let mut y_got_b = vec![0u8; total * 4];
+    let mut qa_ref_b = vec![0u8; total];
+    let mut qa_got_b = vec![0u8; total];
     let mut d_ref_b = vec![0u8; nblk * 2];
     let mut d_got_b = vec![0u8; nblk * 2];
     let mut s_ref_b = vec![0u8; nblk * 2];
@@ -243,19 +273,19 @@ fn check_gate_shape(be: &VulkanBackend, n_head: usize, head_dim: usize, in_place
     let mode = if in_place { "in-place" } else { "out-of-place" };
     assert_eq!(
         y_got_b, y_ref_b,
-        "rmsnorm_gate_q8 ({mode}) n_head={n_head} head_dim={head_dim}: y bits differ"
+        "rmsnorm_gate_q8 ({mode}) rows={rows} n_head={n_head} head_dim={head_dim}: y bits differ"
     );
     assert_eq!(
         qa_got_b, qa_ref_b,
-        "rmsnorm_gate_q8 ({mode}) n_head={n_head} head_dim={head_dim}: qa bits differ"
+        "rmsnorm_gate_q8 ({mode}) rows={rows} n_head={n_head} head_dim={head_dim}: qa bits differ"
     );
     assert_eq!(
         d_got_b, d_ref_b,
-        "rmsnorm_gate_q8 ({mode}) n_head={n_head} head_dim={head_dim}: dact bits differ"
+        "rmsnorm_gate_q8 ({mode}) rows={rows} n_head={n_head} head_dim={head_dim}: dact bits differ"
     );
     assert_eq!(
         s_got_b, s_ref_b,
-        "rmsnorm_gate_q8 ({mode}) n_head={n_head} head_dim={head_dim}: sact bits differ"
+        "rmsnorm_gate_q8 ({mode}) rows={rows} n_head={n_head} head_dim={head_dim}: sact bits differ"
     );
 }
 
@@ -267,41 +297,52 @@ fn rmsnorm_gate_q8_matches_separate_rmsnorm_gate_and_quant_q8_bit_for_bit() {
         eprintln!("skip: no Vulkan device");
         return;
     };
-    for (n_head, head_dim) in [(8usize, 64usize), (16, 128), (32, 128), (8, 512)] {
-        check_gate_shape(&be, n_head, head_dim, false);
-        check_gate_shape(&be, n_head, head_dim, true);
+    for rows in [1usize, 2, 4, 8, 16, 64] {
+        for (n_head, head_dim) in [(8usize, 64usize), (16, 128), (32, 128), (8, 512)] {
+            check_gate_shape(&be, rows, n_head, head_dim, false);
+            check_gate_shape(&be, rows, n_head, head_dim, true);
+        }
     }
     eprintln!(
-        "rmsnorm_gate_q8 bit-identical to rmsnorm_gate + quant_q8 across (8,64), (16,128), (32,128), (8,512)"
+        "rmsnorm_gate_q8 bit-identical to rmsnorm_gate + quant_q8 across rows 1, 2, 4, 8, 16, 64 \
+         and (8,64), (16,128), (32,128), (8,512)"
     );
 }
 
-fn check_hadamard_shape(be: &VulkanBackend, n: usize, block: usize, inverse: bool, in_place: bool) {
-    let nblk = n / 32;
-    let (x, w) = make_inputs(n);
+fn check_hadamard_shape(
+    be: &VulkanBackend,
+    rows: usize,
+    n: usize,
+    block: usize,
+    inverse: bool,
+    in_place: bool,
+) {
+    let total = rows * n;
+    let nblk = total / 32;
+    let (x, w) = make_inputs(rows, n);
     let signs: Vec<f32> = w
         .iter()
         .map(|&v| if v >= 0.0 { 1.0 } else { -1.0 })
         .collect();
 
-    let xbuf = be.alloc(n * 4, BufferUsage::Activations).unwrap();
+    let xbuf = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     let sbuf = be.alloc(n * 4, BufferUsage::Activations).unwrap();
     be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
     be.upload(sbuf.as_ref(), bytemuck::cast_slice(&signs))
         .unwrap();
 
     // Reference: separate `hadamard` + `quant_q8`.
-    let y_ref = be.alloc(n * 4, BufferUsage::Activations).unwrap();
-    let qa_ref = be.alloc(n, BufferUsage::Activations).unwrap();
+    let y_ref = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+    let qa_ref = be.alloc(total, BufferUsage::Activations).unwrap();
     let d_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
     let s_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
 
     // Fused: `hadamard_q8` (dispatches `hadamard_s128_q8` or `hadamard_q8`).
-    let y_got = be.alloc(n * 4, BufferUsage::Activations).unwrap();
+    let y_got = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     if in_place {
         be.upload(y_got.as_ref(), bytemuck::cast_slice(&x)).unwrap();
     }
-    let qa_got = be.alloc(n, BufferUsage::Activations).unwrap();
+    let qa_got = be.alloc(total, BufferUsage::Activations).unwrap();
     let d_got = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
     let s_got = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
 
@@ -310,7 +351,7 @@ fn check_hadamard_shape(be: &VulkanBackend, n: usize, block: usize, inverse: boo
         xbuf.as_ref(),
         sbuf.as_ref(),
         y_ref.as_ref(),
-        1,
+        rows,
         n,
         block,
         inverse,
@@ -321,7 +362,7 @@ fn check_hadamard_shape(be: &VulkanBackend, n: usize, block: usize, inverse: boo
         qa_ref.as_ref(),
         d_ref.as_ref(),
         s_ref.as_ref(),
-        1,
+        rows,
         n,
     );
     rec.hadamard_q8(
@@ -335,7 +376,7 @@ fn check_hadamard_shape(be: &VulkanBackend, n: usize, block: usize, inverse: boo
         qa_got.as_ref(),
         d_got.as_ref(),
         s_got.as_ref(),
-        1,
+        rows,
         n,
         block,
         inverse,
@@ -343,10 +384,10 @@ fn check_hadamard_shape(be: &VulkanBackend, n: usize, block: usize, inverse: boo
     .unwrap();
     rec.finish().unwrap();
 
-    let mut y_ref_b = vec![0u8; n * 4];
-    let mut y_got_b = vec![0u8; n * 4];
-    let mut qa_ref_b = vec![0u8; n];
-    let mut qa_got_b = vec![0u8; n];
+    let mut y_ref_b = vec![0u8; total * 4];
+    let mut y_got_b = vec![0u8; total * 4];
+    let mut qa_ref_b = vec![0u8; total];
+    let mut qa_got_b = vec![0u8; total];
     let mut d_ref_b = vec![0u8; nblk * 2];
     let mut d_got_b = vec![0u8; nblk * 2];
     let mut s_ref_b = vec![0u8; nblk * 2];
@@ -365,19 +406,19 @@ fn check_hadamard_shape(be: &VulkanBackend, n: usize, block: usize, inverse: boo
     let mode = if in_place { "in-place" } else { "out-of-place" };
     assert_eq!(
         y_got_b, y_ref_b,
-        "hadamard_q8 ({dir}, {mode}) n={n} block={block}: y bits differ"
+        "hadamard_q8 ({dir}, {mode}) rows={rows} n={n} block={block}: y bits differ"
     );
     assert_eq!(
         qa_got_b, qa_ref_b,
-        "hadamard_q8 ({dir}, {mode}) n={n} block={block}: qa bits differ"
+        "hadamard_q8 ({dir}, {mode}) rows={rows} n={n} block={block}: qa bits differ"
     );
     assert_eq!(
         d_got_b, d_ref_b,
-        "hadamard_q8 ({dir}, {mode}) n={n} block={block}: dact bits differ"
+        "hadamard_q8 ({dir}, {mode}) rows={rows} n={n} block={block}: dact bits differ"
     );
     assert_eq!(
         s_got_b, s_ref_b,
-        "hadamard_q8 ({dir}, {mode}) n={n} block={block}: sact bits differ"
+        "hadamard_q8 ({dir}, {mode}) rows={rows} n={n} block={block}: sact bits differ"
     );
 }
 
@@ -391,21 +432,24 @@ fn hadamard_q8_matches_separate_hadamard_and_quant_q8_bit_for_bit() {
     };
     // Narrow build (`hadamard_s128_q8`, including tail chunks < 128) + wide single-tile
     // (`block=1024`) + wide multi-tile (`block=2048`, `block=4096`).
-    for (n, block) in [
-        (96usize, 32usize),
-        (192, 64),
-        (256, 128),
-        (1024, 1024),
-        (2048, 2048),
-        (4096, 4096),
-    ] {
-        for inverse in [false, true] {
-            for in_place in [false, true] {
-                check_hadamard_shape(&be, n, block, inverse, in_place);
+    for rows in [1usize, 2, 4, 8, 16, 64] {
+        for (n, block) in [
+            (96usize, 32usize),
+            (192, 64),
+            (256, 128),
+            (1024, 1024),
+            (2048, 2048),
+            (4096, 4096),
+        ] {
+            for inverse in [false, true] {
+                for in_place in [false, true] {
+                    check_hadamard_shape(&be, rows, n, block, inverse, in_place);
+                }
             }
         }
     }
     eprintln!(
-        "hadamard_s128_q8 / hadamard_q8 bit-identical to hadamard + quant_q8 across (96,32), (192,64), (256,128), (1024,1024), (2048,2048), (4096,4096)"
+        "hadamard_s128_q8 / hadamard_q8 bit-identical to hadamard + quant_q8 across rows 1, 2, 4, \
+         8, 16, 64 and (96,32), (192,64), (256,128), (1024,1024), (2048,2048), (4096,4096)"
     );
 }

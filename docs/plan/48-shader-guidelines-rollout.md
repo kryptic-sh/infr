@@ -3,7 +3,8 @@
 **Status:** in progress (2026-12-25): S1 (`088a1540`), S2 (`30fb72b0`;
 `wave64.glsl` sweep confirmed clean), S3 (`bc5e27a2`), S4
 `silu_mul`/`attn_combine`/`rmsnorm_gate_q8`/`hadamard_q8` (`4d9416aa`,
-`c227d836`, `rmsnorm_gate_q8`, `hadamard_q8`; `rmsnorm_add` skipped), S5
+`c227d836`, `rmsnorm_gate_q8`, `hadamard_q8`; `rmsnorm_add` skipped; `m > 1`
+`-DQ8` fusion implemented, pending GPU parity + ABBA benchmarks), S5
 (`111d976c`), S6 (`91d6edcf` `rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`;
 `store_f16.comp` intentionally stays on `float16_t`), S7 Part A (`Q4_K`/`Q5_K`
 packed metadata), S7 Part B `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part
@@ -60,7 +61,7 @@ existing tolerance rows on every model it touches) and records shallow plus
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------- |
 | Biased-QKV memoization     | `lower_op` clears `mmv_memo` before `Op::AddBias` (done in `088a1540`)                                             | S1 (done)  |
 | Subgroup width portability | `mmv_mrow` pinned (`30fb72b0`); `moe_topk`, `native_mmv`, `native_gemm_fma`, `native_gemm_i8cm_kq` confirmed clean | S2 (done)  |
-| Producer + Q8 fusion       | Missing `-DQ8` for `m > 1` (`silu_mul`/`attn_combine`/`rmsnorm_gate_q8`/`hadamard_q8` done; `rmsnorm_add` skipped) | S4         |
+| Producer + Q8 fusion       | `m > 1` `-DQ8` implemented (pending GPU parity + ABBA benchmarks); `rmsnorm_add` skipped                           | S4         |
 | Hadamard LDS               | `hadamard.comp` LDS footprint reduced (`d85631f65`)                                                                | S10 (done) |
 | Elementwise & MoE cleanup  | Vulkan work done (`vec4` in `5779afacb`; `exact_div.glsl` on `layernorm`/`softcap` dropped); Metal follow-ups left | S12        |
 
@@ -100,17 +101,22 @@ fallback so 32 KB-LDS devices never fail pipeline creation.
 
 - **Done (`bc5e27a2`, PR #150):** closed `flash-stage-tile-32k`.
 
-### S4 — Producer + Q8 fusion (`-DQ8`) across remaining producers (`silu_mul` / `attn_combine` / `rmsnorm_gate_q8` / `hadamard_q8` done)
+### S4 — Producer + Q8 fusion (`-DQ8`) across remaining producers (implemented; GPU parity + ABBA benchmarks pending)
 
 Extend fused `-DQ8` output to `silu_mul`, `silu_mul_fused`, `rmsnorm_add` /
 `rmsnorm_gate`, `attn_combine_live` and `hadamard`, and extend `-DQ8` to
 multi-row `m > 1` where measured beneficial.
 
-- **Partly done (`4d9416aa`, `c227d836`, `rmsnorm_gate_q8`, `hadamard_q8`):**
-  `silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8`, `attn_combine_q8` /
-  `attn_combine_live_q8`, `rmsnorm_gate_q8`, and `hadamard_s128_q8` /
-  `hadamard_q8` landed. `rmsnorm_add` is skipped because Gemma post-norm feeds
-  the next norm, never a `Linear`. Multi-row `m > 1` remains.
+- **Implemented (`4d9416aa`, `c227d836`, `rmsnorm_gate_q8`, `hadamard_q8`,
+  `m > 1` fusion):** `silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8`,
+  `attn_combine_q8` / `attn_combine_live_q8` (decode-only `m == 1`),
+  `rmsnorm_q8` / `rmsnorm_wide_q8` (`rmsnorm_wide_q8` decode-only),
+  `rmsnorm_gate_q8`, and `hadamard_s128_q8` / `hadamard_q8` now fuse `-DQ8`
+  across both decode (`m == 1`) and multi-row (`m > 1`) int8 `Linear` consumers
+  (`mrow`, `q2_warp`, `kq_warp` `ExpInt8`, `untiled_int8_chunk`, `i8cm_kq`,
+  `mmq_q4k`, and plain `!gemm_mmq_lo` `NcGemm::Mmq`). `rmsnorm_add` is skipped
+  because Gemma post-norm feeds the next norm, never a `Linear`. GPU parity and
+  ABBA benchmarks for `m > 1` remain.
 - **Advances:** [`int8-quantize-fusion`](../backlog/int8-quantize-fusion.md),
   [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md).
 

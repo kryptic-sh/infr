@@ -2,49 +2,6 @@
 
 use super::*;
 
-/// Whether the op immediately following a gated FFN activation at `op_idx` is a decode
-/// `Op::Linear` (resident or fused-add) that reads `dst` via the `Q8_TAGS_DECODE` (`"mmv"`) memo
-/// path.
-fn next_linear_uses_decode_q8(
-    be_: &VulkanBackend,
-    graph: &Graph,
-    fused_add: &HashMap<usize, (TensorId, TensorId)>,
-    op_idx: usize,
-    dst: TensorId,
-    nff: usize,
-) -> bool {
-    let next_idx = op_idx + 1;
-    let Some(Op::Linear {
-        x,
-        weight,
-        m,
-        in_f,
-        out_f,
-        w_off,
-        ..
-    }) = graph.ops.get(next_idx)
-    else {
-        return false;
-    };
-    if *x != dst || *m != 1 || *in_f as usize != nff {
-        return false;
-    }
-    let is_fused_add = fused_add.contains_key(&next_idx);
-    if is_fused_add && *w_off != 0 {
-        return false;
-    }
-    let dt = graph.desc(*weight).dtype;
-    decode_linear_uses_q8_memo(
-        be_,
-        graph,
-        dt,
-        *in_f as usize,
-        *out_f as usize,
-        *w_off as usize,
-        is_fused_add,
-    )
-}
-
 /// Gated FFN activation: `act(gate) * up[+up_off]`. up_off (E2B per-layer slice) only
 /// arises with Gelu (gemma); silu/sigmoid are always up_off==0. up_stride enables per-row
 /// strided reads from a wider buffer (eliminates the CopyStrided dispatch per layer).
@@ -53,6 +10,7 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     let LowerCtx {
         be_,
         graph,
+        bindings,
         op_idx,
         rec,
         fused_add,
@@ -96,15 +54,20 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 ));
             }
             let (rows_n, nff_n) = (*rows as usize, *nff as usize);
-            let fuse_q8 = rows_n == 1
+            if rows_n > 0
                 && nff_n > 0
                 && nff_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(nff_n)
+                    .is_some_and(|total| u32::try_from(total).is_ok())
                 && graph.desc(*gate).dtype == infr_core::DType::F32
                 && graph.desc(*up).dtype == infr_core::DType::F32
                 && graph.desc(*dst).dtype == infr_core::DType::F32
-                && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, nff_n);
-            if fuse_q8 {
-                let q8 = alloc_q8_pooled(pool, be_, 1, nff_n, Q8_TAGS_DECODE)?;
+                && let Some(consumer) = next_linear_q8_consumer(
+                    be_, bindings, graph, fused_add, op_idx, *dst, rows_n, nff_n,
+                )
+            {
+                let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
                 rec.silu_mul_q8(
                     g_,
                     u_,
@@ -115,7 +78,7 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                     n,
                     *swiglu_clamp,
                 );
-                *mmv_memo = Some(MmvMemo::q8(*dst, 1, nff_n, "mmv", &q8));
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
             } else {
                 rec.silu_mul(g_, u_, y, n, *swiglu_clamp);
             }
@@ -192,6 +155,7 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
     let LowerCtx {
         be_,
         graph,
+        bindings,
         op_idx,
         rec,
         fused_add,
@@ -212,16 +176,23 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
     };
     let (rows, nff) = (*rows as usize, *nff as usize);
     let (gu_, y) = (r(*gu)?, r(*dst)?);
-    let fuse_q8 = matches!(act, Activation::Silu | Activation::Gelu)
-        && rows == 1
+    let q8_consumer = if matches!(act, Activation::Silu | Activation::Gelu)
+        && rows > 0
         && nff > 0
         && nff.is_multiple_of(32)
+        && rows
+            .checked_mul(nff)
+            .is_some_and(|total| u32::try_from(total).is_ok())
         && graph.desc(*gu).dtype == infr_core::DType::F32
         && graph.desc(*dst).dtype == infr_core::DType::F32
-        && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, nff);
-    match act {
-        Activation::Silu if fuse_q8 => {
-            let q8 = alloc_q8_pooled(pool, be_, 1, nff, Q8_TAGS_DECODE)?;
+    {
+        next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows, nff)
+    } else {
+        None
+    };
+    match (act, q8_consumer) {
+        (Activation::Silu, Some(consumer)) => {
+            let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
             rec.silu_mul_fused_q8(
                 gu_,
                 y,
@@ -232,10 +203,10 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
                 nff,
                 *swiglu_clamp,
             );
-            *mmv_memo = Some(MmvMemo::q8(*dst, 1, nff, "mmv", &q8));
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
         }
-        Activation::Gelu if fuse_q8 => {
-            let q8 = alloc_q8_pooled(pool, be_, 1, nff, Q8_TAGS_DECODE)?;
+        (Activation::Gelu, Some(consumer)) => {
+            let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
             rec.gelu_mul_fused_q8(
                 gu_,
                 y,
@@ -246,12 +217,14 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
                 nff,
                 *swiglu_clamp,
             );
-            *mmv_memo = Some(MmvMemo::q8(*dst, 1, nff, "mmv", &q8));
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
         }
-        Activation::Silu => rec.silu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
-        Activation::Gelu => rec.gelu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
-        Activation::Sigmoid => return Err(be("vulkan adapter: GatedActFused Sigmoid unsupported")),
-        Activation::ReluSquared => {
+        (Activation::Silu, None) => rec.silu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
+        (Activation::Gelu, None) => rec.gelu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
+        (Activation::Sigmoid, _) => {
+            return Err(be("vulkan adapter: GatedActFused Sigmoid unsupported"));
+        }
+        (Activation::ReluSquared, _) => {
             if swiglu_clamp.is_some() {
                 return Err(be(
                     "vulkan adapter: GatedActFused ReluSquared swiglu_clamp unsupported",

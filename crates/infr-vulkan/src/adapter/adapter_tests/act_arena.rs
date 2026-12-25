@@ -75,6 +75,7 @@ fn cpu_q8_env<'a>(
         max_x: 65535,
         i8_coopmat_ready: false,
         i8cm_kq_ready: false,
+        rmsnorm_q8_ok: true,
         rmsnorm_wide_q8_ok: true,
         rmsnorm_gate_q8_ok: true,
         hadamard_q8_ok: true,
@@ -204,6 +205,399 @@ fn mmv_memo_chain_spans_producer_to_last_consumer_across_add_bias() {
     );
     assert_eq!(arena.verify_no_overlaps(), Ok(()));
     assert_eq!(arena.scratch_slots.len(), 3);
+}
+
+/// Multi-row (`m > 1`) Q8 producers (`RmsNorm`, `GatedRmsNorm`, `GatedAct`, `GatedActFused`,
+/// `Hadamard`) match the exact pool tags, memo tag, and padded row count of their `Linear`
+/// consumers (`mmvr` for `mrow`, `mmq` for `i8cm_kq`, padded `mmq_nc` for plain `NcGemm::Mmq`),
+/// resolve identical `ScratchKey`s with 0 `ScratchPool` fallback misses, and skip fusion when
+/// `gemm.mmq_lo` is active.
+#[test]
+fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
+    const DIM: usize = 256;
+    const OUT_F: usize = 256;
+    const N_HEAD: usize = 4;
+    const HEAD_DIM: usize = 64;
+
+    let run_pool_check = |extra_plan: &arena_scratch::ExtraScratchPlan,
+                          op_pairs: &[(usize, usize)],
+                          tags: (&'static str, &'static str, &'static str),
+                          alloc_rows: usize,
+                          m: usize,
+                          memo_tag: &'static str| {
+        let nblk = DIM / 32;
+        let sizes = [
+            (tags.0, (alloc_rows * DIM).max(4).next_multiple_of(4)),
+            (tags.1, (alloc_rows * nblk * 2).max(4).next_multiple_of(4)),
+            (tags.2, (alloc_rows * nblk * 2).max(4).next_multiple_of(4)),
+        ];
+        let arena_bufs: Vec<Box<dyn Buffer>> = extra_plan
+            .extra
+            .iter()
+            .map(|e| Box::new(DummyBuf(e.size)) as Box<dyn Buffer>)
+            .collect();
+        let mut pool = ScratchPool::with_arena(arena_bufs, extra_plan.planned.clone());
+        let alloc = |n: usize| -> Result<Box<dyn Buffer>> { Ok(Box::new(DummyBuf(n))) };
+
+        for &(prod_op, cons_op) in op_pairs {
+            pool.set_op(prod_op);
+            let prod_act = Q8Act {
+                qa: pool
+                    .get_or_alloc_with(sizes[0].0, sizes[0].1, alloc)
+                    .unwrap(),
+                dact: pool
+                    .get_or_alloc_with(sizes[1].0, sizes[1].1, alloc)
+                    .unwrap(),
+                sact: pool
+                    .get_or_alloc_with(sizes[2].0, sizes[2].1, alloc)
+                    .unwrap(),
+            };
+            let prod_memo = MmvMemo::q8(TensorId(prod_op as u32), m, DIM, memo_tag, &prod_act);
+
+            pool.set_op(cons_op);
+            let cons_act = Q8Act {
+                qa: pool
+                    .get_or_alloc_with(sizes[0].0, sizes[0].1, alloc)
+                    .unwrap(),
+                dact: pool
+                    .get_or_alloc_with(sizes[1].0, sizes[1].1, alloc)
+                    .unwrap(),
+                sact: pool
+                    .get_or_alloc_with(sizes[2].0, sizes[2].1, alloc)
+                    .unwrap(),
+            };
+            let cons_memo = MmvMemo::q8(TensorId(prod_op as u32), m, DIM, memo_tag, &cons_act);
+
+            assert!(
+                MmvMemo::can_reuse(Some(prod_memo), cons_memo),
+                "consumer op {cons_op} must reuse producer op {prod_op}'s {memo_tag} ScratchKeys"
+            );
+        }
+        assert_eq!(
+            pool.fallback_len(),
+            0,
+            "expected 0 ScratchPool fallback misses for {memo_tag}"
+        );
+    };
+
+    // 1. `m = 4` `mrow` (`"mmvr"`, unpadded) across all 5 producers.
+    {
+        const M: usize = 4;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![M, DIM], DType::F32));
+        let gu = g.input(TensorDesc::new(vec![M, 2 * DIM], DType::F32));
+        let w_norm = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+        let w_hnorm = g.weight(TensorDesc::new(vec![HEAD_DIM], DType::F32));
+        let signs = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+        let w_q = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+        let b_q = g.weight(TensorDesc::new(vec![OUT_F], DType::F32));
+
+        let n0 = g.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+        let y0 = g.internal(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        let y1 = g.internal(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        let g1 = g.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+        let y2 = g.internal(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        let g2 = g.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+        let y3 = g.internal(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        let g3 = g.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+        let y4 = g.internal(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        let h0 = g.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+        let out = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+
+        // ops 0..=3: RmsNorm -> Linear -> AddBias -> Linear
+        g.push(Op::RmsNorm {
+            x,
+            weight: w_norm,
+            dst: n0,
+            rows: M as u32,
+            dim: DIM as u32,
+            eps: 1e-5,
+        });
+        g.push(Op::Linear {
+            x: n0,
+            weight: w_q,
+            dst: y0,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        g.push(Op::AddBias {
+            x: y0,
+            bias: b_q,
+            dst: y0,
+            rows: M as u32,
+            n: OUT_F as u32,
+        });
+        g.push(Op::Linear {
+            x: n0,
+            weight: w_q,
+            dst: y1,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        // ops 4..=5: GatedRmsNorm -> Linear
+        g.push(Op::GatedRmsNorm {
+            x: y0,
+            weight: w_hnorm,
+            gate: y1,
+            dst: g1,
+            rows: M as u32,
+            n_head: N_HEAD as u32,
+            head_dim: HEAD_DIM as u32,
+            eps: 1e-5,
+        });
+        g.push(Op::Linear {
+            x: g1,
+            weight: w_q,
+            dst: y2,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        // ops 6..=7: GatedAct(Silu) -> Linear
+        g.push(Op::GatedAct {
+            gate: y1,
+            up: y2,
+            dst: g2,
+            rows: M as u32,
+            nff: DIM as u32,
+            act: Activation::Silu,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        });
+        g.push(Op::Linear {
+            x: g2,
+            weight: w_q,
+            dst: y3,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        // ops 8..=9: GatedActFused(Gelu) -> Linear
+        g.push(Op::GatedActFused {
+            gu,
+            dst: g3,
+            rows: M as u32,
+            nff: DIM as u32,
+            act: Activation::Gelu,
+            swiglu_clamp: None,
+        });
+        g.push(Op::Linear {
+            x: g3,
+            weight: w_q,
+            dst: y4,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        // ops 10..=11: Hadamard -> Linear
+        g.push(Op::Hadamard {
+            x: y4,
+            signs,
+            dst: h0,
+            rows: M as u32,
+            n: DIM as u32,
+            block: 128,
+            inverse: false,
+        });
+        g.push(Op::Linear {
+            x: h0,
+            weight: w_q,
+            dst: out,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+
+        let caps = nc_caps(true);
+        let cfg = crate::test_config();
+        let tuning = crate::tuning::Tuning {
+            mmv_mrow_enabled: true,
+            mmv_mrow_prefill_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+            mmv_mrow_min_m: 2,
+            mmv_mrow_narrow_max_m: 8,
+            mmv_mrow_max_m: 16,
+            mmv_mrow_max_out_f: 65536,
+            mmv_mrow_wide_out_f_max: 65536,
+            mmv_mrow_m16_wide_out_f_max: 65536,
+            rmsnorm_fuse_q8: true,
+            ..Default::default()
+        };
+        let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+        let extra_plan = arena_scratch::collect_extra_scratch_with(
+            env,
+            &g,
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        );
+
+        // 5 producer chains * 3 buffers each = 15 ExtraScratch intervals.
+        assert_eq!(extra_plan.extra.len(), 15);
+        run_pool_check(
+            &extra_plan,
+            &[(0, 1), (0, 3), (4, 5), (6, 7), (8, 9), (10, 11)],
+            Q8_TAGS_VERIFY,
+            M,
+            M,
+            "mmvr",
+        );
+    }
+
+    // 2. `m = 32` `i8cm_kq` (`"mmq"`, unpadded) on a coopmat device.
+    {
+        const M: usize = 32;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![M, DIM], DType::F32));
+        let w_norm = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+        let w_q = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+        let norm = g.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+        let out = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+
+        g.push(Op::RmsNorm {
+            x,
+            weight: w_norm,
+            dst: norm,
+            rows: M as u32,
+            dim: DIM as u32,
+            eps: 1e-5,
+        });
+        g.push(Op::Linear {
+            x: norm,
+            weight: w_q,
+            dst: out,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+
+        let mut caps = nc_caps(true);
+        caps.coopmat_f16 = Some((16, 16, 16));
+        caps.coopmat_i8 = Some((16, 16, 16));
+        let cfg = crate::test_config();
+        let tuning = crate::tuning::Tuning {
+            rmsnorm_fuse_q8: true,
+            gemm_quant_coopmat: true,
+            ..Default::default()
+        };
+        let mut env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+        env.i8cm_kq_ready = true;
+        let extra_plan = arena_scratch::collect_extra_scratch_with(
+            env,
+            &g,
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        );
+
+        assert_eq!(extra_plan.extra.len(), 3);
+        for e in &extra_plan.extra {
+            assert_eq!((e.first_op, e.last_op), (0, 1));
+        }
+        run_pool_check(&extra_plan, &[(0, 1)], Q8_TAGS_MMQ, M, M, "mmq");
+    }
+
+    // 3. `m = 32` `NcGemm::Mmq`: plain (`!gemm_mmq_lo`) fuses with `mpad = 64` `"mmq_nc"`;
+    //    `gemm_mmq_lo` active does NOT fuse (producer allocates nothing, consumer owns `"mmq_nc_lo"`).
+    {
+        const M: usize = 32;
+        const MPAD: usize = 64;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![M, DIM], DType::F32));
+        let w_norm = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+        let w_q = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+        let norm = g.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+        let out = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+
+        g.push(Op::RmsNorm {
+            x,
+            weight: w_norm,
+            dst: norm,
+            rows: M as u32,
+            dim: DIM as u32,
+            eps: 1e-5,
+        });
+        g.push(Op::Linear {
+            x: norm,
+            weight: w_q,
+            dst: out,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+
+        let caps = nc_caps(true);
+        let cfg = crate::test_config();
+
+        // Plain NcGemm::Mmq -> fused with mpad = 64.
+        let tuning_plain = crate::tuning::Tuning {
+            rmsnorm_fuse_q8: true,
+            gemm_mmq: true,
+            gemm_mmq_lo: [false; crate::tuning::MMQ_DTYPES.len()],
+            ..Default::default()
+        };
+        let env_plain = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning_plain);
+        let plan_plain = arena_scratch::collect_extra_scratch_with(
+            env_plain,
+            &g,
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(plan_plain.extra.len(), 3);
+        for e in &plan_plain.extra {
+            assert_eq!((e.first_op, e.last_op), (0, 1));
+        }
+        run_pool_check(&plan_plain, &[(0, 1)], Q8_TAGS_MMQ, MPAD, M, "mmq_nc");
+
+        // Two-code gemm_mmq_lo active -> producer must NOT fuse (op 0 has no planned scratch).
+        let tuning_lo = crate::tuning::Tuning {
+            rmsnorm_fuse_q8: true,
+            gemm_mmq: true,
+            gemm_mmq_lo: [true; crate::tuning::MMQ_DTYPES.len()],
+            ..Default::default()
+        };
+        let env_lo = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning_lo);
+        let plan_lo = arena_scratch::collect_extra_scratch_with(
+            env_lo,
+            &g,
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        );
+        assert!(
+            plan_lo.planned.keys().all(|&(op_idx, _, _)| op_idx != 0),
+            "producer op 0 must not fuse Q8 when consumer runs two-code gemm.mmq_lo"
+        );
+        assert_eq!(
+            plan_lo.extra.len(),
+            5,
+            "consumer op 1 allocates its own 5-buffer mmq_nc_lo scratch"
+        );
+        for e in &plan_lo.extra {
+            assert_eq!((e.first_op, e.last_op), (1, 1));
+        }
+    }
 }
 
 /// When `Internal + ExtraScratch` exceeds `maxStorageBufferRange` while `Internal`-only fits,

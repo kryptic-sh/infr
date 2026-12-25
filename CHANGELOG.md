@@ -113,6 +113,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   placement's `dense_act_reserve_at` sizes the activation reserve from the
   planned arena peak. Bit-identical across all tested model families while
   cutting the activation reserve by ~55% on Qwen3-8B and ~64% on Qwen3-30B-A3B.
+- **Vulkan decode and multi-row (`m > 1`) producer + Q8 quantize fusion**
+  (`rmsnorm_q8`, `rmsnorm_wide_q8`, `rmsnorm_gate_q8`, `silu_mul_q8`,
+  `silu_mul_fused_q8`, `gelu_mul_fused_q8`, `hadamard_s128_q8`, `hadamard_q8`):
+  extended fused `-DQ8` lowering, `act_arena` scratch planning, and `mmv_memo`
+  reuse to multi-row (`m > 1`) int8 `Op::Linear` consumers (`mrow`, `q2_warp`,
+  `kq_warp` `ExpInt8`, `untiled_int8_chunk`, `i8cm_kq`, `mmq_q4k`, and plain
+  `!gemm.mmq_lo` `NcGemm::Mmq`, allocating 64-row-padded `mmq_*` scratch where
+  required and skipping fusion under two-code `gemm.mmq_lo`). `rmsnorm_wide_q8`
+  and `attn_combine_q8` stay decode-only (`m == 1`). Bit-identical to separate
+  producer + `quant_q8`.
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,
   `rmsnorm_wide_q8`): decode `Op::RmsNorm` (`m == 1`, `dim % 32 == 0`,
   `dim <= rmsnorm.fuse_q8_max_dim`, default `1024`) now fuses `quant_q8` when

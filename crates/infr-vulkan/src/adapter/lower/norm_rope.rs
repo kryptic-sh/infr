@@ -44,48 +44,6 @@ fn hyper_check_hc(hc: u32, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether the op immediately following a producer op at `op_idx` is a decode `Op::Linear`
-/// (resident or fused-add) that reads `dst` via the `Q8_TAGS_DECODE` (`"mmv"`) memo path.
-pub(super) fn next_linear_uses_decode_q8(
-    be_: &VulkanBackend,
-    graph: &Graph,
-    fused_add: &HashMap<usize, (TensorId, TensorId)>,
-    op_idx: usize,
-    dst: TensorId,
-    dim: usize,
-) -> bool {
-    let next_idx = op_idx + 1;
-    let Some(Op::Linear {
-        x,
-        weight,
-        m,
-        in_f,
-        out_f,
-        w_off,
-        ..
-    }) = graph.ops.get(next_idx)
-    else {
-        return false;
-    };
-    if *x != dst || *m != 1 || *in_f as usize != dim {
-        return false;
-    }
-    let is_fused_add = fused_add.contains_key(&next_idx);
-    if is_fused_add && *w_off != 0 {
-        return false;
-    }
-    let dt = graph.desc(*weight).dtype;
-    decode_linear_uses_q8_memo(
-        be_,
-        graph,
-        dt,
-        *in_f as usize,
-        *out_f as usize,
-        *w_off as usize,
-        is_fused_add,
-    )
-}
-
 pub(in crate::adapter) fn act_quant(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx { rec, .. } = cx;
@@ -101,6 +59,7 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let LowerCtx {
         be_,
         graph,
+        bindings,
         op_idx,
         rec,
         fused_add,
@@ -120,24 +79,33 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         unreachable!("`lower_op` sends only `Op::RmsNorm` here");
     };
     let (rows_n, dim_n) = (*rows as usize, *dim as usize);
-    let single_pass_wg = dim_n <= 256
-        || (be_.tuning().rmsnorm_wide
-            && be_.kernel_limits().admits(
-                crate::kernels::rmsnorm_wide_q8_spv(),
-                crate::spec::Shape::Pinned(32),
-                be_.shared.wave64,
-            ));
-    let fuse_q8 = rows_n == 1
+    let width_ok = if rows_n == 1 {
+        let single_pass_wg = dim_n <= 256
+            || (be_.tuning().rmsnorm_wide
+                && be_.kernel_limits().admits(
+                    crate::kernels::rmsnorm_wide_q8_spv(),
+                    crate::spec::Shape::Pinned(32),
+                    be_.shared.wave64,
+                ));
+        dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim && single_pass_wg
+    } else {
+        be_.kernel_limits().admits(
+            crate::kernels::rmsnorm_q8_spv(),
+            crate::spec::Shape::Pinned(32),
+            be_.shared.wave64,
+        )
+    };
+    if rows_n > 0
         && dim_n > 0
         && dim_n.is_multiple_of(32)
         && be_.tuning().rmsnorm_fuse_q8
-        && dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim
-        && single_pass_wg
+        && width_ok
         && graph.desc(*x).dtype == infr_core::DType::F32
         && graph.desc(*dst).dtype == infr_core::DType::F32
-        && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, dim_n);
-    if fuse_q8 {
-        let q8 = alloc_q8_pooled(pool, be_, 1, dim_n, Q8_TAGS_DECODE)?;
+        && let Some(consumer) =
+            next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim_n)
+    {
+        let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
         rec.rmsnorm_q8(
             r(*x)?,
             r(*weight)?,
@@ -149,7 +117,7 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             dim_n,
             *eps,
         );
-        *mmv_memo = Some(MmvMemo::q8(*dst, 1, dim_n, "mmv", &q8));
+        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
         return Ok(());
     }
     rec.rmsnorm(r(*x)?, r(*weight)?, r(*dst)?, rows_n, dim_n, *eps);
@@ -684,14 +652,15 @@ pub(in crate::adapter) fn qk_norm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
 
 /// Fused per-head RMSNorm + SiLU gate multiply (qwen35 DeltaNet z-gate) — one dispatch
 /// instead of QkNorm→GatedAct's two, removing the read-after-write barrier between them.
-/// At decode (`rows == 1`), when the immediately following op is a decode `Op::Linear` reading
-/// `dst` via the `Q8_TAGS_DECODE` (`"mmv"`) memo path, fuses `quant_q8` into the same dispatch
-/// (`rmsnorm_gate_q8`) and populates `mmv_memo`.
+/// When the immediately following op is an `Op::Linear` reading `dst` via an `mmv_memo`-backed
+/// int8 activation path, fuses `quant_q8` into the same dispatch (`rmsnorm_gate_q8`) and
+/// populates `mmv_memo`.
 pub(in crate::adapter) fn gated_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx {
         be_,
         graph,
+        bindings,
         op_idx,
         rec,
         fused_add,
@@ -714,11 +683,15 @@ pub(in crate::adapter) fn gated_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result
     };
     let (rows_n, n_head_n, head_dim_n) = (*rows as usize, *n_head as usize, *head_dim as usize);
     let flat_dim = n_head_n * head_dim_n;
-    let fuse_q8 = rows_n == 1
+    if rows_n > 0
+        && n_head_n > 0
         && head_dim_n > 0
         && head_dim_n.is_multiple_of(32)
+        && rows_n
+            .checked_mul(n_head_n)
+            .is_some_and(|r| u32::try_from(r).is_ok())
         && be_.tuning().rmsnorm_fuse_q8
-        && head_dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim
+        && (rows_n > 1 || head_dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim)
         && be_.kernel_limits().admits(
             crate::kernels::rmsnorm_gate_q8_spv(),
             crate::spec::Shape::Pinned(32),
@@ -727,9 +700,11 @@ pub(in crate::adapter) fn gated_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result
         && graph.desc(*x).dtype == infr_core::DType::F32
         && graph.desc(*gate).dtype == infr_core::DType::F32
         && graph.desc(*dst).dtype == infr_core::DType::F32
-        && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, flat_dim);
-    if fuse_q8 {
-        let q8 = alloc_q8_pooled(pool, be_, 1, flat_dim, Q8_TAGS_DECODE)?;
+        && let Some(consumer) = next_linear_q8_consumer(
+            be_, bindings, graph, fused_add, op_idx, *dst, rows_n, flat_dim,
+        )
+    {
+        let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, flat_dim, consumer.tags)?;
         rec.rmsnorm_gate_q8(
             r(*x)?,
             r(*weight)?,
@@ -738,11 +713,11 @@ pub(in crate::adapter) fn gated_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result
             pool[&q8.qa].as_ref(),
             pool[&q8.dact].as_ref(),
             pool[&q8.sact].as_ref(),
-            n_head_n,
+            rows_n * n_head_n,
             head_dim_n,
             *eps,
         );
-        *mmv_memo = Some(MmvMemo::q8(*dst, 1, flat_dim, "mmv", &q8));
+        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, flat_dim, consumer.memo_tag, &q8));
         return Ok(());
     }
     rec.rmsnorm_gate(

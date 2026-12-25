@@ -134,7 +134,7 @@ pub(super) fn coopmat_gemm(
             && be_.caps().i8_dot
             && be_.tuning().gemm_mmq
         {
-            mmq_q4k_gemm(c, out, pool)?;
+            mmq_q4k_gemm(c, out, pool, mmv_memo)?;
         } else {
             // A_GLOBAL f16-A cast / narrow-n split-K / direct tile (`native_warp_gemm`),
             // reading the weight by address. Occupancy note: dropping the As stage shrinks
@@ -324,17 +324,24 @@ fn i8cm_kq_gemm(
 }
 
 /// `quant_linear`'s dp4a mmq GEMM for a `Q4_K` shape no warp tile covers.
-fn mmq_q4k_gemm(c: QuantCall<'_, '_>, out: &dyn Buffer, pool: &mut ScratchPool) -> Result<()> {
+fn mmq_q4k_gemm(
+    c: QuantCall<'_, '_>,
+    out: &dyn Buffer,
+    pool: &mut ScratchPool,
+    mmv_memo: &mut Option<MmvMemo>,
+) -> Result<()> {
     let QuantCall {
         be_,
         dt,
         w,
         w_off,
+        x,
         xb,
         m,
         in_f,
         out_f,
         rec,
+        memo_prev,
         ..
     } = c;
     // mmq (dp4a int8): quantize activations once, integer matmul on raw blocks.
@@ -346,14 +353,18 @@ fn mmq_q4k_gemm(c: QuantCall<'_, '_>, out: &dyn Buffer, pool: &mut ScratchPool) 
     let qa = pooled(pool, be_, "mmq_qa", mpad * in_f)?;
     let dact = pooled(pool, be_, "mmq_dact", mpad * nblk * 2)?;
     let sact = pooled(pool, be_, "mmq_sact", mpad * nblk * 2)?;
-    rec.quant_q8(
-        xb,
-        pool[&qa].as_ref(),
-        pool[&dact].as_ref(),
-        pool[&sact].as_ref(),
-        m,
-        in_f,
-    );
+    let memo_cur = MmvMemo::mmq(*x, m, in_f, "mmq_nc", qa, dact, sact, None);
+    if !MmvMemo::can_reuse(memo_prev, memo_cur) {
+        rec.quant_q8(
+            xb,
+            pool[&qa].as_ref(),
+            pool[&dact].as_ref(),
+            pool[&sact].as_ref(),
+            m,
+            in_f,
+        );
+    }
+    *mmv_memo = Some(memo_cur);
     // A streamed slot reads through the arena-addressed build of the same shader.
     match w.buffer {
         Some(wb) => rec.matmul_mmq_q4k(

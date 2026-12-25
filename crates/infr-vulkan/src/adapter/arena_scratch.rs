@@ -31,6 +31,7 @@ pub(super) struct ArenaScratchEnv<'a> {
     pub(super) max_x: u32,
     pub(super) i8_coopmat_ready: bool,
     pub(super) i8cm_kq_ready: bool,
+    pub(super) rmsnorm_q8_ok: bool,
     pub(super) rmsnorm_wide_q8_ok: bool,
     pub(super) rmsnorm_gate_q8_ok: bool,
     pub(super) hadamard_q8_ok: bool,
@@ -56,6 +57,7 @@ impl<'a> ArenaScratchEnv<'a> {
             max_x,
             i8_coopmat_ready: be_.i8_coopmat_ready(),
             i8cm_kq_ready: be_.i8cm_kq_ready(),
+            rmsnorm_q8_ok: limits.admits(crate::kernels::rmsnorm_q8_spv(), pinned32, wave64),
             rmsnorm_wide_q8_ok: limits.admits(
                 crate::kernels::rmsnorm_wide_q8_spv(),
                 pinned32,
@@ -196,7 +198,15 @@ pub(super) fn collect_extra_scratch_with(
             | Op::GatedAct { .. }
             | Op::GatedActFused { .. }
             | Op::Hadamard { .. } => {
-                collect_q8_producer(&mut b, env, graph, fused_add, op_idx, op);
+                collect_q8_producer(
+                    &mut b,
+                    env,
+                    graph,
+                    fused_add,
+                    op_idx,
+                    op,
+                    &is_streamed_linear,
+                );
             }
             Op::Linear { .. } => {
                 collect_linear(
@@ -385,6 +395,24 @@ impl ScratchBuilder {
         ];
         self.use_memo(op_idx, memo_prev, (tid, m, in_f, memo_tag), &specs);
     }
+
+    fn use_q8_consumer_memo(
+        &mut self,
+        op_idx: usize,
+        tid: TensorId,
+        m: usize,
+        in_f: usize,
+        consumer: Q8Consumer,
+    ) {
+        let nblk = in_f / 32;
+        let r = consumer.alloc_rows;
+        let specs = [
+            (consumer.tags.0, r * in_f),
+            (consumer.tags.1, r * nblk * 2),
+            (consumer.tags.2, r * nblk * 2),
+        ];
+        self.use_memo(op_idx, None, (tid, m, in_f, consumer.memo_tag), &specs);
+    }
 }
 
 fn folds_e2b_gate(
@@ -457,6 +485,55 @@ fn next_linear_uses_decode_q8(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "environment, graph, fusion map, producer op identity/shape, and residency predicate"
+)]
+fn next_linear_q8_consumer(
+    env: ArenaScratchEnv<'_>,
+    graph: &Graph,
+    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    op_idx: usize,
+    dst: TensorId,
+    rows: usize,
+    dim: usize,
+    is_streamed_linear: &impl Fn(TensorId) -> bool,
+) -> Option<Q8Consumer> {
+    let next_idx = op_idx + 1;
+    let Op::Linear {
+        x,
+        weight,
+        m,
+        in_f,
+        out_f,
+        w_off,
+        ..
+    } = graph.ops.get(next_idx)?
+    else {
+        return None;
+    };
+    if *x != dst || *m as usize != rows || *in_f as usize != dim {
+        return None;
+    }
+    let is_fused_add = fused_add.contains_key(&next_idx);
+    linear_q8_consumer_for(
+        env.caps,
+        env.vk,
+        env.tuning,
+        env.max_x,
+        env.i8_coopmat_ready,
+        env.i8cm_kq_ready,
+        graph,
+        graph.desc(*weight).dtype,
+        !is_streamed_linear(*weight),
+        rows,
+        dim,
+        *out_f as usize,
+        *w_off as usize,
+        is_fused_add,
+    )
+}
+
 fn collect_q8_producer(
     b: &mut ScratchBuilder,
     env: ArenaScratchEnv<'_>,
@@ -464,25 +541,39 @@ fn collect_q8_producer(
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     op_idx: usize,
     op: &Op,
+    is_streamed_linear: &impl Fn(TensorId) -> bool,
 ) {
     match op {
         Op::RmsNorm {
             x, dst, rows, dim, ..
         } => {
             let (rows_n, dim_n) = (*rows as usize, *dim as usize);
-            let single_pass_wg =
-                dim_n <= 256 || (env.tuning.rmsnorm_wide && env.rmsnorm_wide_q8_ok);
-            let fuse_q8 = rows_n == 1
+            let width_ok = if rows_n == 1 {
+                let single_pass_wg =
+                    dim_n <= 256 || (env.tuning.rmsnorm_wide && env.rmsnorm_wide_q8_ok);
+                dim_n <= env.tuning.rmsnorm_fuse_q8_max_dim && single_pass_wg
+            } else {
+                env.rmsnorm_q8_ok
+            };
+            if rows_n > 0
                 && dim_n > 0
                 && dim_n.is_multiple_of(32)
                 && env.tuning.rmsnorm_fuse_q8
-                && dim_n <= env.tuning.rmsnorm_fuse_q8_max_dim
-                && single_pass_wg
+                && width_ok
                 && graph.desc(*x).dtype == infr_core::DType::F32
                 && graph.desc(*dst).dtype == infr_core::DType::F32
-                && next_linear_uses_decode_q8(env, graph, fused_add, op_idx, *dst, dim_n);
-            if fuse_q8 {
-                b.use_q8_memo(op_idx, None, *dst, 1, dim_n, Q8_TAGS_DECODE, "mmv");
+                && let Some(consumer) = next_linear_q8_consumer(
+                    env,
+                    graph,
+                    fused_add,
+                    op_idx,
+                    *dst,
+                    rows_n,
+                    dim_n,
+                    is_streamed_linear,
+                )
+            {
+                b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim_n, consumer);
             }
         }
         Op::GatedRmsNorm {
@@ -497,18 +588,31 @@ fn collect_q8_producer(
             let (rows_n, n_head_n, head_dim_n) =
                 (*rows as usize, *n_head as usize, *head_dim as usize);
             let flat_dim = n_head_n * head_dim_n;
-            let fuse_q8 = rows_n == 1
+            if rows_n > 0
+                && n_head_n > 0
                 && head_dim_n > 0
                 && head_dim_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(n_head_n)
+                    .is_some_and(|r| u32::try_from(r).is_ok())
                 && env.tuning.rmsnorm_fuse_q8
-                && head_dim_n <= env.tuning.rmsnorm_fuse_q8_max_dim
+                && (rows_n > 1 || head_dim_n <= env.tuning.rmsnorm_fuse_q8_max_dim)
                 && env.rmsnorm_gate_q8_ok
                 && graph.desc(*x).dtype == infr_core::DType::F32
                 && graph.desc(*gate).dtype == infr_core::DType::F32
                 && graph.desc(*dst).dtype == infr_core::DType::F32
-                && next_linear_uses_decode_q8(env, graph, fused_add, op_idx, *dst, flat_dim);
-            if fuse_q8 {
-                b.use_q8_memo(op_idx, None, *dst, 1, flat_dim, Q8_TAGS_DECODE, "mmv");
+                && let Some(consumer) = next_linear_q8_consumer(
+                    env,
+                    graph,
+                    fused_add,
+                    op_idx,
+                    *dst,
+                    rows_n,
+                    flat_dim,
+                    is_streamed_linear,
+                )
+            {
+                b.use_q8_consumer_memo(op_idx, *dst, rows_n, flat_dim, consumer);
             }
         }
         Op::GatedAct {
@@ -525,20 +629,32 @@ fn collect_q8_producer(
             ..
         } => {
             let (rows_n, nff_n) = (*rows as usize, *nff as usize);
-            let fuse_q8 = *act == Activation::Silu
+            if *act == Activation::Silu
                 && *up_off == 0
                 && *up_stride == 0
                 && *gate_stride == 0
                 && *gate_block_width == 0
-                && rows_n == 1
+                && rows_n > 0
                 && nff_n > 0
                 && nff_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(nff_n)
+                    .is_some_and(|n| u32::try_from(n).is_ok())
                 && graph.desc(*gate).dtype == infr_core::DType::F32
                 && graph.desc(*up).dtype == infr_core::DType::F32
                 && graph.desc(*dst).dtype == infr_core::DType::F32
-                && next_linear_uses_decode_q8(env, graph, fused_add, op_idx, *dst, nff_n);
-            if fuse_q8 {
-                b.use_q8_memo(op_idx, None, *dst, 1, nff_n, Q8_TAGS_DECODE, "mmv");
+                && let Some(consumer) = next_linear_q8_consumer(
+                    env,
+                    graph,
+                    fused_add,
+                    op_idx,
+                    *dst,
+                    rows_n,
+                    nff_n,
+                    is_streamed_linear,
+                )
+            {
+                b.use_q8_consumer_memo(op_idx, *dst, rows_n, nff_n, consumer);
             }
         }
         Op::GatedActFused {
@@ -550,15 +666,27 @@ fn collect_q8_producer(
             ..
         } => {
             let (rows_n, nff_n) = (*rows as usize, *nff as usize);
-            let fuse_q8 = matches!(act, Activation::Silu | Activation::Gelu)
-                && rows_n == 1
+            if matches!(act, Activation::Silu | Activation::Gelu)
+                && rows_n > 0
                 && nff_n > 0
                 && nff_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(nff_n)
+                    .is_some_and(|n| u32::try_from(n).is_ok())
                 && graph.desc(*gu).dtype == infr_core::DType::F32
                 && graph.desc(*dst).dtype == infr_core::DType::F32
-                && next_linear_uses_decode_q8(env, graph, fused_add, op_idx, *dst, nff_n);
-            if fuse_q8 {
-                b.use_q8_memo(op_idx, None, *dst, 1, nff_n, Q8_TAGS_DECODE, "mmv");
+                && let Some(consumer) = next_linear_q8_consumer(
+                    env,
+                    graph,
+                    fused_add,
+                    op_idx,
+                    *dst,
+                    rows_n,
+                    nff_n,
+                    is_streamed_linear,
+                )
+            {
+                b.use_q8_consumer_memo(op_idx, *dst, rows_n, nff_n, consumer);
             }
         }
         Op::Hadamard {
@@ -581,16 +709,28 @@ fn collect_q8_producer(
             } else {
                 env.hadamard_q8_ok
             };
-            let fuse_q8 = rows_n == 1
+            if rows_n > 0
                 && block_n >= 32
                 && n_n > 0
                 && n_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(n_n)
+                    .is_some_and(|t| u32::try_from(t).is_ok())
                 && spv_ok
                 && graph.desc(*x).dtype == infr_core::DType::F32
                 && graph.desc(*dst).dtype == infr_core::DType::F32
-                && next_linear_uses_decode_q8(env, graph, fused_add, op_idx, *dst, n_n);
-            if fuse_q8 {
-                b.use_q8_memo(op_idx, None, *dst, 1, n_n, Q8_TAGS_DECODE, "mmv");
+                && let Some(consumer) = next_linear_q8_consumer(
+                    env,
+                    graph,
+                    fused_add,
+                    op_idx,
+                    *dst,
+                    rows_n,
+                    n_n,
+                    is_streamed_linear,
+                )
+            {
+                b.use_q8_consumer_memo(op_idx, *dst, rows_n, n_n, consumer);
             }
         }
         _ => {}
@@ -1000,8 +1140,14 @@ fn collect_coopmat_gemm(
         return;
     }
     if matches!(dt, infr_core::DType::Q4K) && !warp_ok && env.caps.i8_dot && env.tuning.gemm_mmq {
+        let nblk = in_f / 32;
         let mpad = m.div_ceil(64) * 64;
-        b.add_q8_unmemoized(op_idx, mpad, in_f, Q8_TAGS_MMQ);
+        let specs = [
+            ("mmq_qa", mpad * in_f),
+            ("mmq_dact", mpad * nblk * 2),
+            ("mmq_sact", mpad * nblk * 2),
+        ];
+        b.use_memo(op_idx, memo_prev, (x, m, in_f, "mmq_nc"), &specs);
         return;
     }
 

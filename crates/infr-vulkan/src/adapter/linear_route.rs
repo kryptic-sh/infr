@@ -83,7 +83,8 @@ pub(super) use q8::{
     Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, alloc_q8_pooled, quant_q8_pooled,
 };
 pub(super) use quantized::{
-    QuantWeight, decode_linear_uses_q8_memo, decode_linear_uses_q8_memo_for, quant_linear,
+    Q8Consumer, QuantWeight, decode_linear_uses_q8_memo, decode_linear_uses_q8_memo_for,
+    linear_q8_consumer_for, next_linear_q8_consumer, quant_linear,
 };
 pub(super) use recurrent::{DeltaNetRoute, deltanet_route};
 

@@ -52,6 +52,7 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
     let LowerCtx {
         be_,
         graph,
+        bindings,
         op_idx,
         rec,
         fused_add,
@@ -85,18 +86,22 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
     } else {
         crate::kernels::hadamard_q8_spv()
     };
-    let fuse_q8 = rows_n == 1
+    if rows_n > 0
         && block_n >= 32
         && n_n > 0
         && n_n.is_multiple_of(32)
+        && rows_n
+            .checked_mul(n_n)
+            .is_some_and(|t| u32::try_from(t).is_ok())
         && be_
             .kernel_limits()
             .admits(q8_spv, crate::spec::Shape::Pinned(32), be_.shared.wave64)
         && graph.desc(*x).dtype == infr_core::DType::F32
         && graph.desc(*dst).dtype == infr_core::DType::F32
-        && norm_rope::next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, n_n);
-    if fuse_q8 {
-        let q8 = alloc_q8_pooled(pool, be_, 1, n_n, Q8_TAGS_DECODE)?;
+        && let Some(consumer) =
+            next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_n, n_n)
+    {
+        let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, n_n, consumer.tags)?;
         rec.hadamard_q8(
             r(*x)?,
             r(*signs)?,
@@ -109,7 +114,7 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             block_n,
             *inverse,
         )?;
-        *mmv_memo = Some(MmvMemo::q8(*dst, 1, n_n, "mmv", &q8));
+        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, n_n, consumer.memo_tag, &q8));
         return Ok(());
     }
     rec.hadamard(r(*x)?, r(*signs)?, r(*dst)?, rows_n, n_n, block_n, *inverse)?;

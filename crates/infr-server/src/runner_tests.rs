@@ -1127,7 +1127,7 @@ impl ChatGenerator for MaskErrorOnceGen {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
         _cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),

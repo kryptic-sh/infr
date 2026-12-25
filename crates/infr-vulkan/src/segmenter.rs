@@ -19,7 +19,9 @@
 //! - the bench runner (`crate::bench`) opens a segment at the first op recorded into it and seeds
 //!   the first one too: it shares the limits and the window.
 
-pub use infr_core::{InFlight, MAX_INFLIGHT, SegmentCut, SegmentLimits, segment_cut};
+#[cfg(test)]
+pub use infr_core::segment_cut;
+pub use infr_core::{InFlight, SegmentCut, SegmentLimits};
 
 use crate::VulkanBackend;
 

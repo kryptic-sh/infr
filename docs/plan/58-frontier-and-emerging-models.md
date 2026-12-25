@@ -1,0 +1,453 @@
+# 58 — Frontier and emerging model families
+
+**Status:** not started (2026-12-26); waits on the Plan 52 primitives whose
+architecture lands first ([Plan 52](52-hot-model-families.md): `glm-dsa`,
+`kimi-linear`, `kimi-k2` pre-tokenizer, `minimax-m3`) and on
+[Plan 09](09-deepseek-v4-compressed.md) for the DeepSeek V4 base.
+
+## Goal
+
+Bring the hottest open-weight model families on the market in late 2026 that no
+open plan covers onto infr's unified runner, following
+[the architecture recipe](../models/adding-an-architecture.md): CPU reference
+first, logit parity against upstream llama.cpp, CPU golden, then GPU seam
+parity.
+
+Scoped on 2026-12-26 from upstream llama.cpp's `src/models/` for each family
+listed below, comparing each builder against infr's `crates/infr-llama/src/` and
+`crates/infr-core/src/graph/op.rs` today. No GGUF of any of these families has
+been dumped locally yet; recipe step 0 (dump the file and diff its header
+against the keys listed here) comes first in each slice and may refine the
+estimate or change a tokenizer pre-type.
+
+**Already tracked elsewhere:** `mistral4`, `mistral3`, `minimax-m2`
+(Alias/GQA+QK-norm), `glm-dsa` (GLM-5 / GLM-5.2), `minimax-m3` and `kimi-linear`
+are [Plan 52](52-hot-model-families.md); `deepseek4` is
+[Plan 09](09-deepseek-v4-compressed.md); `mistral-large4` is
+[Plan 07](07-mistral-large4.md); Qwen3.8 (`qwen35`, `qwen35moe`, `qwen4exp`) is
+[Plan 33](33-qwen38-support.md). The GLM-4.5-family (`glm4moe`) is already
+listed as considered and declined in
+[adding-an-architecture.md](../models/adding-an-architecture.md#families-considered-and-declined)
+(superseded by `glm-dsa` and `glm5-next`), so S3 does not re-open it: the shared
+post-norm MoE skeleton lands with `glm5-next` in S9.
+
+## Slice overview
+
+Ordered from lowest-effort and most locally runnable to the largest
+architectures:
+
+| Slice | Family / models                        | upstream arch (`src/models/`)                                                                                       | Lines | Core delta over infr today                                                                                                      |
+| ----- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------- |
+| S1    | ByteDance Seed-OSS-36B                 | `seed_oss` (`seed-oss.cpp`)                                                                                         | 140   | Dense GQA + `llama` skeleton + post-attention RMSNorm and SiLU FFN                                                              |
+| S2    | OpenAI gpt-oss-20b / 120b              | `gpt-oss` (`openai-moe.cpp`)                                                                                        | 161   | Alternating SWA (every 2 layers) with its own rope base, attention sinks, SWIGLU_OAI_MOE, biased routed MoE                     |
+| S3    | — (`glm4moe` declined; folded into S9) | — (declined, see [adding-an-architecture.md](../models/adding-an-architecture.md#families-considered-and-declined)) | —     | Post-norm MoE skeleton shared with `glm5-next` (S9); no standalone `glm4moe` slice                                              |
+| S4    | Xiaomi MiMo-V2-Flash                   | `mimo2` (`mimo2.cpp`)                                                                                               | 375   | Per-layer SWA pattern + SWA rope base, optional attention sinks, attention value scale, sigmoid MoE + weights norm              |
+| S5    | StepFun Step-3.5-Flash                 | `step35` (`step35.cpp`)                                                                                             | 532   | SWA pattern, per-layer partial RoPE, head-wise attention gate, SwiGLU clamps, sigmoid MoE + shared expert                       |
+| S6    | Qwen3-Next-80B-A3B                     | `qwen3next` (`qwen3next.cpp`)                                                                                       | 792   | Gated-DeltaNet hybrid with Qwen3-Next's broadcast layout, Q-gate on full attention, gated shared expert                         |
+| S7    | NVIDIA Nemotron-H / Nemotron-3         | `nemotron_h` (`nemotron-h.cpp`), `nemotron_h_moe` (153)                                                             | 492   | Mamba2 SSM layers interleaved with attention and ReLU² FFN/MoE; latent MoE and shared expert                                    |
+| S8    | Moonshot Kimi-K3 / Kimi-K3.1 Pro       | `kimi-k3` (`kimi-k3.cpp`), `kimi-k31` (691)                                                                         | 1263  | KDA + no-RoPE MLA hybrid, cross-layer residual attention, latent MoE, `situ` activation, MLA output gate; K3.1 adds DSA indexer |
+| S9    | Z.ai GLM-5.3-Flash / GLM-5.4           | `glm5-next` (`glm5-next.cpp`)                                                                                       | 1075  | KDA + MLA hybrid, hyper-connections, pooled-key indexer (`kpool`), SwiGLU clamps, shared expert                                 |
+| S10   | DeepSeek-V4.1 / V4.1-Flash             | `deepseek41` (`deepseek41.cpp`)                                                                                     | 932   | Delta over `deepseek4`: source-layer KV/indexer sharing, candidate block selection, Engram PLE n-gram heads, single-pass mHC    |
+
+## Shared preconditions
+
+- **Attention sinks** already exist in `Op::Attention` (`sinks`) and `Op::Mla`,
+  proven by `deepseek4`; S2, S4 and S10 only wire `attn_sinks` weights and
+  config.
+- **SwiGLU clamps** already exist on `Op::GatedAct`, `Op::GatedActFused` and
+  `Op::MoeFfn` (`swiglu_clamp`), proven by `deepseek4`; S5, S9 and S10 set the
+  clamp vectors from their GGUF keys.
+- **Hyper-connections** exist (`Op::HyperConnectMix`, `Op::HyperConnectPre`,
+  `Op::HyperConnectPost`) from `deepseek4`; S9 and S10 reuse them (the backlog
+  item `dsv4-hyperconnect-ops` covers their generalisation).
+- **DSA lightning indexer and top-k mask** exist (`Op::LightningIndexer`,
+  `Op::TopkMask`) from `deepseek32` / Plan 52's `glm-dsa`; S8b and S9 reuse
+  them.
+- **KDA (Kimi Delta Attention)** comes from Plan 52 S6b (`kimi-linear`); S8 and
+  S9 build on it rather than introducing a second linear-attention path.
+- **MTP/NextN tensors** appear in several builders (S4–S9). They load and are
+  ignored at inference while MTP is parked ([`mtp.md`](../models/mtp.md)), as
+  Plan 52 already states; only the standard trunk is verified.
+
+## Ordered slices
+
+### S1 — `seed_oss` (ByteDance Seed-OSS-36B)
+
+Smallest delta in this plan: a standard dense `llama`-style GQA transformer in
+upstream llama.cpp's `seed-oss.cpp` (140 lines).
+
+- **GGUF keys:** only `{arch}.attention.layer_norm_rms_epsilon` beyond the
+  common hparams; `output.weight` is optional and falls back to
+  `token_embd.weight`.
+- **Delta over infr today:** `llama` skeleton with NORM/interleaved rope,
+  `attn_norm` pre-norm, residual, then `attn_post_norm` RMSNorm applied to the
+  residual before a SiLU SwiGLU FFN (no new activation, no MoE). Optional
+  `attn_q_norm` / `attn_k_norm` are not read by this builder. No new `Op`s —
+  reuse `Op::RmsNorm`, `Op::Rope`, `Op::Attention`, `Op::GatedAct`.
+- **Tokenizer:** check `tokenizer.ggml.pre` on a real GGUF header in step 0
+  (Seed-OSS uses a Llama-3-family BPE; verify it is `llama3`/`llama-bpe`, both
+  already in `BPE_PRE_TYPES`, rather than `seed-coder`, which is not).
+- **Work:** register `seed_oss` in `arch.rs` (`TRANSFORMER`, `ALL`,
+  `ffn_activation`) and `config/parse.rs`; add the post-attention-norm flag to
+  the transformer graph builder; verify the tied-embedding fallback and EOG
+  markers against upstream.
+- **Verification:** CPU logit parity vs upstream llama.cpp, CPU golden, GPU seam
+  parity, tokenizer parity, and `infr compare` on a local quant.
+
+### S2 — `gpt-oss` (OpenAI gpt-oss-20b / gpt-oss-120b)
+
+Upstream llama.cpp's `openai-moe.cpp` (161 lines): an MXFP4-quantised MoE (24
+layers / 20b, 36 layers / 120b) with 32 experts, top-4 routing.
+
+- **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
+  `{arch}.expert_feed_forward_length` (per-layer array),
+  `{arch}.attention.sliding_window`, `{arch}.rope.freq_base_swa`,
+  `{arch}.expert_gating_func` (softmax-weight softmax gating in this builder),
+  `{arch}.expert_weights_scale`, plus standard rope/attention/context keys.
+- **Delta over infr today:**
+  - Alternating sliding-window pattern with period 2 (`load_swa_pattern(ml, 2)`:
+    every second layer is full attention), using `rope.freq_base_swa` for the
+    SWA layers — infr's `swa_pattern`/`swa_rope_theta` support this, but
+    `set_swa_pattern(2)` semantics and the SWA rope base must be verified
+    against the reference.
+  - Per-layer attention sinks (`attn_sinks`, width `n_head`), already supported
+    by `Op::Attention`.
+  - `LLM_FFN_SWIGLU_OAI_MOE` activation: SwiGLU with the gpt-oss `alpha`/`beta`
+    clamp and softmax-after-top-k weight normalisation applied over the selected
+    experts, on biased expert projections (`ffn_gate_inp.bias`,
+    `ffn_gate_exps.bias`, `ffn_up_exps.bias`, `ffn_down_exps.bias`,
+    `attn_output.bias`). New `Op` or an extension of `Op::MoeFfn`'s
+    activation/clamp field is needed for SWIGLU_OAI_MOE; attention-output bias
+    can use `Op::AddBias`.
+  - No dense layers, post-attention RMSNorm (`attn_post_norm`) before the MoE
+    branch.
+- **Tokenizer:** gpt-oss uses the o200k-harmony vocabulary; verify the
+  `tokenizer.ggml.pre` string (`gpt-4o` / `LLAMA4_PRE_RE` is the likely mapping
+  in upstream llama.cpp) against the real header and add a row if it differs.
+  EOG tokens and the harmony chat markers need checking against upstream's
+  tokenizer handling.
+- **Work:** register `gpt-oss` in `arch.rs` and `config/parse.rs`; parse the SWA
+  pattern and `rope.freq_base_swa`; load all MoE/attention biases; add the
+  SWIGLU_OAI_MOE activation path (shared CPU/Vulkan/Metal op, `Op::io()`
+  completeness and `seam_op_parity` cases); wire the graph.
+- **Verification:** CPU logit parity vs upstream llama.cpp on a real gpt-oss
+  GGUF (MXFP4 dequant path or an F16 synthetic fixture), CPU golden, loose MoE
+  GPU seam test, tokenizer parity on ASCII/Unicode/code/chat prompts, and
+  `infr compare`.
+
+### S3 — `glm4moe`: declined, folded into `glm5-next` (S9)
+
+`glm4moe` (GLM-4.5 / 4.6 / 4.7 MoE) was previously noted in
+[adding-an-architecture.md](../models/adding-an-architecture.md#families-considered-and-declined)
+as superseded by `glm-dsa` and `glm5-next`, and that decision stands: this slice
+is not built. The post-attention norm, dense lead, sigmoid-routed MoE with
+router bias and plain summed shared expert that GLM-4.5 uses are carried by the
+`glm5-next` slice (S9) as the shared post-norm MoE skeleton; no `glm4moe` arch
+is registered. Do not start S3 without an owner decision reversing the decline.
+
+### S4 — `mimo2` (Xiaomi MiMo-V2-Flash)
+
+Upstream llama.cpp's `mimo2.cpp` (375 lines): a 48-layer MoE with alternating
+SWA/full attention, optional fused QKV, and an MTP head.
+
+- **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
+  `{arch}.expert_feed_forward_length` (array),
+  `{arch}.attention.sliding_window`, `{arch}.rope.freq_base_swa`,
+  `{arch}.attention.sliding_window_pattern`, `{arch}.attention.value_scale`,
+  plus standard rope/attention keys.
+- **Delta over infr today:** per-layer SWA bool array
+  (`attention.sliding_window_pattern`, already expressible through
+  `Config::swa_layers` for LFM3), dual rope bases for SWA and full layers,
+  optional `attn_sinks`, and an attention-output value scale
+  (`f_attn_value_scale`, applied as a plain scale on the attention output;
+  `Op::Scale` exists). Routed MoE is sigmoid-gated with weights norm plus an
+  optional selection bias; dense layers and an appended NextN block are loaded
+  and the MTP graph is parked. Check which `Op`s need a shared `HeadGate`-style
+  path (none new expected beyond the existing `Op::Scale` and `Op::MoeFfn`).
+- **Tokenizer:** verify `tokenizer.ggml.pre` on the real header (MiMo-V2-Flash
+  is expected to map to an existing regex such as `qwen2` or `llama4`; add a row
+  if upstream has a custom one). Verify EOG.
+- **Work:** register `mimo2`, parse the SWA pattern/value scale/sinks keys,
+  support the fused `wqkv` tensor layout alongside split Q/K/V, wire the graph
+  including the SWA/full hybrid cache, ignore NextN tensors.
+- **Verification:** CPU logit parity vs upstream llama.cpp, CPU golden, GPU seam
+  parity on both an SWA and an attention layer, tokenizer parity.
+
+### S5 — `step35` (StepFun Step-3.5-Flash)
+
+Upstream llama.cpp's `step35.cpp` (532 lines): 45-layer MoE with SWA/full
+interleaving, per-layer partial RoPE, head-wise attention gates and SwiGLU
+clamps.
+
+- **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
+  `{arch}.expert_feed_forward_length` (array),
+  `{arch}.expert_shared_feed_forward_length`, `{arch}.expert_gating_func`
+  (defaults to sigmoid), `{arch}.expert_weights_scale`,
+  `{arch}.expert_weights_norm`, `{arch}.attention.sliding_window`,
+  `{arch}.rope.freq_base_swa`, `{arch}.attention.sliding_window_pattern`,
+  `{arch}.swiglu_clamp_exp`, `{arch}.swiglu_clamp_shexp`.
+- **Delta over infr today:**
+  - Per-layer partial RoPE: the builder halves `n_rot_full` and reads optional
+    per-layer LongRoPE `rope_factors_long`/`rope_factors_short` or `rope_freqs`
+    tensors; verify against infr's `yarn.rs` and per-layer rope support.
+  - Optional Q/K per-head RMSNorm (`attn_q_norm`, `attn_k_norm`).
+  - Head-wise output gate (`attn_gate`, g_proj `[n_embd, n_head]`): the
+    attention output is multiplied per head by `sigmoid(g_proj(x))`, which is
+    infr's existing `Op::HeadGate`.
+  - Routed MoE with sigmoid gating, weights norm/scale, selection bias
+    (`ffn_exp_probs_b`) and an always-summed shared expert.
+  - Per-layer SwiGLU clamp vectors (`swiglu_clamp_exp`/`swiglu_clamp_shexp`,
+    wildcard per layer) pass straight into `Op::MoeFfn`/`Op::GatedAct`.
+- **Tokenizer:** verify `tokenizer.ggml.pre` on the real Step-3.5-Flash header;
+  if upstream uses a custom pre-type not in `BPE_PRE_TYPES`, add the row and
+  tokenizer parity tests.
+- **Work:** register `step35`, parse partial RoPE/clamp/SWA keys, support the
+  gated attention output and dense-lead/shared-expert MoE; ignore NextN blocks.
+- **Verification:** CPU logit parity vs upstream llama.cpp, CPU golden, GPU seam
+  parity (partial RoPE + head gate + clamped SwiGLU), tokenizer parity.
+
+### S6 — `qwen3next` (Qwen3-Next-80B-A3B)
+
+Upstream llama.cpp's `qwen3next.cpp` (792 lines). NOTE: `arch.rs`'s `QWEN35` doc
+already calls out that a `qwen3next` GGUF run through infr's qwen35 path
+produces silently wrong output, because the DeltaNet V-head broadcast layout
+differs (`qwen3next` blocks `[k0_v0, k0_v1, k1_v2, k1_v3]` while qwen35
+interleaves). The arch gate refusing it is load-bearing.
+
+- **GGUF keys:** `{arch}.expert_feed_forward_length` (array),
+  `{arch}.expert_shared_feed_forward_length`,
+  `{arch}.attention.layer_norm_rms_epsilon`, `{arch}.ssm.conv_kernel`,
+  `{arch}.ssm.inner_size`, `{arch}.ssm.state_size`, `{arch}.ssm.time_step_rank`,
+  `{arch}.ssm.group_count`, `{arch}.attention.recurrent_layers` (or
+  `{arch}.full_attention_interval`).
+- **Delta over infr today:**
+  - The gated-DeltaNet recurrent path exists (`Op::DeltaNet` for qwen35), but it
+    must implement qwen3next's repeat-interleave broadcast of K/Q heads to V
+    heads (a flag on `Op::DeltaNet` or the layout `qwen35` does not use).
+  - Full-attention layers project one `2 * head_dim` Q tensor and split it into
+    query and per-dim sigmoid output gate (`Qcur_full` → Q · sigmoid(gate));
+    this is an elementwise gate on the attention output, expressible with
+    `Op::Scale`/`Op::MulVec` or a new gate field on
+    `Op::Attention`/`Op::HeadGate` (verify against the op's layout).
+  - Routed softmax MoE with weights norm PLUS a gated shared expert
+    (`ffn_gate_inp_shexp` scalar sigmoid — infr's `Op::MoeSharedExpertAdd`
+    already implements this Qwen2-MoE-style gate).
+  - Post-attention RMSNorm applied before the FFN, with the FFN residual added
+    back to the pre-norm stream (same sandwich structure as Qwen35-MoE).
+- **Tokenizer:** likely `qwen2` pre-type (already in `BPE_PRE_TYPES`); verify
+  `tokenizer.ggml.pre` and EOG on the real header.
+- **Work:** register `qwen3next` with its own arch constant and graph mapping
+  (do not reuse qwen35's naming or gating gate); extend `Op::DeltaNet` for the
+  broadcast layout; wire the Q-gate and gated shared expert; check every refusal
+  message still rejects a `qwen3next` GGUF through the qwen35 gate.
+- **Verification:** synthetic and real-file CPU logit parity vs upstream
+  llama.cpp, CPU golden, GPU seam parity on a recurrent and a full-attention
+  layer, tokenizer parity, `infr compare`.
+
+### S7 — `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3)
+
+Two upstream llama.cpp builders: `nemotron-h.cpp` (339 lines) and
+`nemotron-h-moe.cpp` (153 lines). Hybrid Mamba2 SSM + Transformer attention,
+with per-layer dense or MoE FFNs and an appended MTP block in the MoE variant.
+
+- **GGUF keys:** `{arch}.ssm.conv_kernel`, `{arch}.ssm.inner_size`,
+  `{arch}.ssm.state_size`, `{arch}.ssm.time_step_rank`,
+  `{arch}.ssm.group_count`, `{arch}.attention.layer_norm_epsilon` and
+  `{arch}.attention.layer_norm_rms_epsilon`, `{arch}.expert_feed_forward_length`
+  (array), `{arch}.expert_shared_feed_forward_length`,
+  `{arch}.expert_shared_count`, `{arch}.expert_weights_norm`,
+  `{arch}.expert_weights_scale`, `{arch}.moe_latent_size`, plus standard
+  block/embedding/rope keys.
+- **Delta over infr today:**
+  - Layer roles are decoded from the same hparams: recurrent (Mamba2) iff
+    `n_head_kv == 0 && n_ff == 0`; attention iff `n_ff == 0 && n_head_kv != 0`;
+    FFN layer otherwise.
+  - **Mamba2 SSM is a new primitive**: conv1d over the fused `ssm_in` projection
+    (`d_in_proj = 2*d_inner + 2*n_group*d_state + n_ssm_head`), selective scan
+    with `ssm_a`/`ssm_d` per head, `ssm_dt` bias, grouped RMSNorm `ssm_norm`,
+    and `ssm_out`. Infr has `Op::Conv1dSilu` and `Op::DeltaNet` but no Mamba2
+    scan — a new `Op::Mamba2` (with state buffers in the recurrent state slots,
+    like DeltaNet) is required on CPU, Vulkan and Metal.
+  - Attention layers use optional `attn_output.bias` and GQA; FFN layers are
+    `ReluSquared` (already an `Activation` for `bitnet-b1.58`) dense MLPs or MoE
+    with sigmoid gating, an optional latent projection
+    (`ffn_latent_down`/`ffn_latent_up`, `moe_latent_size`) and a shared expert
+    (`ffn_up_shexp`/`ffn_down_shexp`, ReLU²), summed.
+  - MTP head in `nemotron_h_moe` is one dense-attention + MoE block; parked.
+- **Tokenizer:** verify `tokenizer.ggml.pre` on a real Nemotron-H header (if it
+  is `nemotron-3.5-embed`, the backlog note says it has Tekken's regex plus a
+  ZWNJ strip infr cannot do yet; port that pre-type with the slice). EOG markers
+  are unverified.
+- **Work:** register both arch strings; add `Op::Mamba2` (CPU reference plus
+  Vulkan/Metal seam parity and `Op::io()` completeness), the `is_recr` layer
+  role decoder, latent/shared MoE plumbing and ReLU² FFN path; synthetic state
+  tests for the Mamba2 scan against upstream llama.cpp; check the backlog
+  "Nemotron's llama.cpp Mamba-hybrid oracle is weak" note — use per-op reference
+  comparisons as the primary oracle where the full model's logits are
+  unreliable.
+- **Verification:** per-op Mamba2 parity against upstream CPU (and a reference
+  implementation of the same recurrence), synthetic/real-file CPU logit parity
+  vs upstream llama.cpp, CPU golden, GPU seam parity, tokenizer parity.
+
+### S8 — `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / Kimi-K3.1 Pro)
+
+Two upstream llama.cpp builders: `kimi-k3.cpp` (572 lines) and `kimi-k31.cpp`
+(691 lines). Both are 93-layer hybrids of KDA linear layers and no-RoPE MLA
+full-attention layers, with cross-layer residual attention, latent MoE and the
+`situ` activation. K3.1 adds a DSA lightning indexer on full-attention layers.
+
+- **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
+  `{arch}.attention.key_length_mla`, `{arch}.attention.value_length_mla`,
+  `{arch}.attention.q_lora_rank` (optional), `{arch}.attention.kv_lora_rank`,
+  `{arch}.ssm.conv_kernel`, `{arch}.kda.head_dim`,
+  `{arch}.kda.gate_lower_bound`, `{arch}.expert_feed_forward_length`,
+  `{arch}.expert_shared_count`, `{arch}.leading_dense_block_count`,
+  `{arch}.expert_weights_scale`, `{arch}.expert_weights_norm`,
+  `{arch}.expert_gating_func`, `{arch}.expert_latent_length`,
+  `{arch}.attn_res.block_size`, `{arch}.activation.situ_beta`,
+  `{arch}.activation.situ_linear_beta`; K3.1 adds
+  `{arch}.attention.layer_norm_epsilon`, `{arch}.attention.indexer.head_count`,
+  `{arch}.attention.indexer.key_length`, `{arch}.attention.indexer.top_k`,
+  `{arch}.attention.indexer.types` (per-layer full/shared).
+- **Delta over infr today:**
+  - KDA layers are Plan 52 S6b's `kimi-linear` KDA variant plus K3's plain 1-D
+    `ssm_a` and single full-rank output gate `ssm_g` (instead of the
+    `ssm_g_a`/`ssm_g_b` pair), with `gate_lower_bound` selecting the
+    `lower_bound * sigmoid(-ssm_a * (...))` decay form.
+  - MLA layers are nope-only (no RoPE, `n_rot == 0` when converted nope) with an
+    optional sigmoid output gate `attn_gate` applied to the attention output
+    before `wo` (per-element gate, reusing `Op::GatedAct` or an output-gate
+    field on `Op::Mla`).
+  - Cross-layer residual attention (`attn_res.block_size`): RMS-norm-score each
+    banked checkpoint (stack append-only), softmax over the checkpoint scores
+    plus current stream, weighted sum via the existing `HyperConnectPre`-style
+    preconditioner, plus the unnormalised raw sum. New `Op` for the
+    cross-checkpoint score/softmax/mix unless it composes cleanly from
+    `RmsNorm`/`Linear`/`Softmax`/`HyperConnectPre`; verify the exact score
+    denominator in upstream before deciding.
+  - Latent MoE: `ffn_routed_down`/`ffn_routed_up`/`ffn_routed_norm` around
+    routed experts in the latent width, router logits computed from the full
+    input, `situ` activation
+    (`beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb)`) replacing SwiGLU
+    everywhere including shared experts. **New activation/`Op` for `situ`** (or
+    an extension of `Op::GatedAct` carrying `beta`/`linear_beta`).
+  - K3.1 DSA: MLA q latent feeds `indexer_attn_q_b`, indexer keys built from the
+    layer input via `indexer_attn_k` + `indexer_k_norm` (with bias), a per-token
+    indexer key cache sharing the attention cells, `indexer_proj` weights
+    pre-scaled by `1/sqrt(key_length * head_count)`, top-k cells → `TopkMask`,
+    attention over selected cells; reuse `LightningIndexer` and `TopkMask` from
+    `deepseek32`/`glm-dsa`, but the indexer cache sharing the MLA cell layout is
+    a new memory/cache pairing to verify carefully.
+- **Tokenizer:** both are expected to use `tokenizer.ggml.pre = "kimi-k2"` (Plan
+  52 S3 adds the regex); check `tokenizer.ggml.pre` and EOG on the real header.
+  Blocked on Plan 52 S3's pre-tokenizer row and S6b's KDA ops.
+- **Work:** split into S8a `kimi-k3` then S8b `kimi-k31`; read both builders in
+  full and land `situ`, cross-layer residual attention and latent MoE as shared
+  building blocks; then wire K3.1's indexer.
+- **Verification:** synthetic CPU logit parity vs upstream llama.cpp for both
+  arches (full 93-layer models are too large for one consumer GPU), CPU golden,
+  GPU seam parity per new op (KDA output gate, residual attention, latent MoE,
+  `situ`, indexer), tokenizer parity.
+
+### S9 — `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4)
+
+Upstream llama.cpp's `glm5-next.cpp` (1075 lines): 45-layer hybrid of KDA
+recurrent layers and MLA full-attention layers, hyper-connections, a pooled-key
+DSA indexer (`kpool`), clamped SwiGLU and shared-expert MoE.
+
+- **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
+  `{arch}.attention.layer_norm_epsilon`, `{arch}.attention.key_length_mla`,
+  `{arch}.attention.value_length_mla`, `{arch}.attention.q_lora_rank`,
+  `{arch}.attention.kv_lora_rank`, `{arch}.ssm.conv_kernel`,
+  `{arch}.kda.head_dim`, `{arch}.kda.gate_lower_bound`,
+  `{arch}.expert_feed_forward_length`, `{arch}.expert_shared_count`,
+  `{arch}.leading_dense_block_count`, `{arch}.expert_weights_scale`,
+  `{arch}.expert_weights_norm`, `{arch}.expert_gating_func`,
+  `{arch}.swiglu_clamp_exp` / `{arch}.swiglu_clamp_shexp`,
+  `{arch}.attention.indexer.head_count/key_length/top_k/kpool/kpool_select_tail/types`,
+  `{arch}.hyper_connection.count/sinkhorn_iterations/epsilon`, plus NextN keys.
+- **Delta over infr today:**
+  - KDA layer with `ssm_f_a`/`ssm_f_b`/`ssm_beta`/`ssm_a`, optional
+    `kda.gate_lower_bound`, and the `ssm_g_a`/`ssm_g_b` factored output gate
+    (the plain `kimi-linear` form from Plan 52 S6b).
+  - MLA layer is nope-only, absorbed-K style (`wq_a`/`wq_b`, `wkv_a_mqa`,
+    `wk_b`/`wv_b`, cache holds the latent), with no RoPE.
+  - Hyper-connections (`hc_attn_*`, `hc_ffn_*`, Sinkhorn iterations) over the
+    residual stream, matching `deepseek4`'s ops; `build_hc_mean` collapses the
+    streams at the head. mHC (`hc_mult == 4`) while `hc_attn_fn`/`hc_ffn_fn`
+    weights are shaped `[hc*embd, (2+hc)*hc]`.
+  - **Pooled-key indexer (`kpool`)**: the indexer caches per-token
+    key/gate/pooled rows, pools `kpool` consecutive tokens with a softmax gate
+    plus absolute-position embedding `indexer_kpool_ape`, scores pools with
+    `LightningIndexer`, selects `top_k / kpool` pools, expands to the cells of
+    the selected pools plus an optional incomplete tail, and produces the
+    selection mask. The tail/live/dead-cell masking used in `build_kpool_select`
+    is non-trivial. A new `Op` (or a `kpool` variant of the indexer/top-k) plus
+    host-side pool state is required; verify the exact pool-mask and tail
+    semantics against upstream before designing the op.
+  - Routed MoE with sigmoid gating, selection bias, SwiGLU clamps and a shared
+    expert; dense lead layers; MTP head loaded and parked.
+  - SwiGLU clamps (`swiglu_clamp_exp`, `swiglu_clamp_shexp`) reuse the existing
+    clamp fields.
+- **Tokenizer:** `tokenizer.ggml.pre = "glm5"` → llama-3 regex with
+  `ignore_merges = true`, already in `BPE_PRE_TYPES`; verify EOG.
+- **Work:** read `glm5-next.cpp` in full; land the KDA output-gate factor form
+  and `kpool` indexer as shared ops with tests; wire hyper-connections through
+  the existing `HyperConnect*` ops (confirm `dsv4-hyperconnect-ops` covers the
+  `hc_fn` weight shapes); support the no-RoPE absorbed MLA.
+- **Verification:** synthetic CPU logit parity vs upstream llama.cpp (a 45-layer
+  320B-A18B model is not locally runnable in full), CPU golden, GPU seam parity
+  per new op (KDA, kpool selection, hyper-connection stack), tokenizer parity.
+
+### S10 — `deepseek41` (DeepSeek-V4.1 / V4.1-Flash)
+
+Upstream llama.cpp's `deepseek41.cpp` (932 lines): a delta over `deepseek4`
+(Plan 09) rather than a new skeleton.
+
+- **GGUF keys:** the `deepseek4` keys, plus `{arch}.attention.kv_source_layers`,
+  `{arch}.attention.indexer.source_layers`,
+  `{arch}.attention.indexer.candidate_source_layer`,
+  `{arch}.attention.indexer.candidate_top_k_blocks`,
+  `{arch}.attention.indexer.candidate_block_size`, `{arch}.ple.ngram_size`,
+  `{arch}.ple.heads_per_ngram`, `{arch}.ple.layers`,
+  `{arch}.ple.layer_multipliers`, `{arch}.ple.head_offsets`,
+  `{arch}.ple.head_vocab_sizes`, `{arch}.engram.pad_token_id`,
+  `{arch}.engram.token_map`, plus `{arch}.embedding_length_per_layer_input` for
+  the Engram table width, and `{arch}.attention.layer_norm_epsilon` (indexer key
+  norm).
+- **Delta over infr today:**
+  - No `hc_head`: the final residual is collapsed with the last FFN pre-mix
+    (single-pass mHC, `build_hc_head` omitted). Uses the existing
+    `HyperConnect*` ops.
+  - Shared KV/indexer source layers: compressed layers read KV and top-k from
+    the latest source layer at or before them (`kv_source_layers`,
+    `indexer.source_layers`) with matching compress ratios; this generalises the
+    per-layer compressors infr's `deepseek4` already runs and needs a
+    source-layer map in config and cache planning.
+  - Optional candidate-block selection from an earlier indexer source layer
+    (`candidate_source_layer`, `candidate_top_k_blocks`,
+    `candidate_block_size`): pool scores into blocks, keep the top blocks, then
+    score inside them. Composes from existing top-k/pool ops in the reference;
+    may need a small mask op if host planning cannot express it.
+  - **Engram PLE n-gram heads**: hash the previous `ngram_size - 1` tokens with
+    per-layer multipliers into `ple.n_heads` buckets, gather rows from a lazily
+    read `per_layer_token_embd` table, project through `engram_kv`, gate each
+    residual stream by a `sigmoid(copysign(sqrt(max(|dot|,1e-6)), dot))` score
+    with `engram_gate`, and add the gated values. Needs a new n-gram hash/gather
+    op (or host-side id computation + existing `EmbedGather`/`GatherRows` plus a
+    gate op) and a table loader; verify the hash `rolling ^= tok[o]*mult[o]` and
+    `% prime + offset` semantics exactly against upstream.
+  - Compressor `attn_comp_wkv`/`attn_comp_wgate`/`indexer_attn_k`/indexer key
+    norm per layer, and the sparse vs dense attention path
+    (`LLAMA_DSV41_SPARSE`); follow the `deepseek4` design for these.
+- **Tokenizer:** DeepSeek-V4.1 uses the `joyai-llm` / `deepseek-v3` splits
+  already in `BPE_PRE_TYPES` (same as V4); verify `tokenizer.ggml.pre` and EOG
+  on the real header.
+- **Work:** read `deepseek41.cpp` in full against `deepseek4.cpp` (and Plan 09's
+  status) before writing code; classify the new ops (Engram hash/gate,
+  candidate-block selection) across CPU/Vulkan/Metal with `Op::io()`
+  completeness; register `deepseek41` and its config/loader/cache plan.
+- **Verification:** synthetic CPU logit parity vs upstream llama.cpp, CPU
+  golden, GPU seam parity per new op (Engram gather/gate, candidate block
+  selection), tokenizer parity; a full real-file run only where a suitable small
+  quant or disk-streamed path exists.

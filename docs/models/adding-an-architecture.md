@@ -141,6 +141,32 @@ In this order:
 4. **End to end** — `infr run <ref> "…"` produces coherent text, and
    `infr compare` puts a tok/s row next to llama.cpp.
 
+## Performance checklist (minimum viable perf target)
+
+A new architecture lands at production quality, not just correct: these are the
+regressions earlier families shipped once and later paid to fix, so check every
+one before the slice closes.
+
+- **Host work stays `O(N)` and allocation-free per forward.** Use the zero-alloc
+  `Op::visit_io` visitor rather than `op.io()` vectors, scope per-layer passes
+  to that layer's own op span rather than the whole graph, and keep no `O(N^2)`
+  liveness, placement, binding or fusion pass (Plan 56, Track A, is the
+  reference for the shapes).
+- **Emit fused ops from day 1**, not as a follow-up: `RmsNormAdd` for residual
+  plus norm, `Silu`/`Gelu` + `Mul` as the gated activation, `QkNorm`/`Rope` +
+  `WriteKv` in one chain, `-DUSE_RES` for `Linear` + residual add, strided QKV
+  written without a `CopyStrided`, and fused `-DQ8` activation quantize
+  producers for the Q8 path.
+- **Check dispatch counts on Vulkan before landing.** Run with `INFR_PROF_OPS=1`
+  and confirm each fused producer fires (and that no standalone `quant_q8`
+  dispatch count grew); a fusion wired up but never selected shows up here and
+  nowhere else.
+- **Minimum viable perf target.** Before closing the architecture slice, run an
+  ABBA `infr compare` spot-check (shallow `pp512`/`tg128` plus a depth cell)
+  against `llama.cpp` on a local quant where one fits. Any shape lagging more
+  than 10% is logged in `docs/backlog/` (or the owning topic doc) before the
+  slice closes, with device, driver, command and both tools' `t/s`.
+
 ## 8. Land it
 
 `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all`, `cargo test` on
@@ -197,14 +223,21 @@ shared-expert MoE), `minimax-m3` (MiniMax Sparse Attention + per-head QK-norm +
 (Kimi-Linear-48B-A3B — KDA linear-attention + MLA hybrid, stepping stone toward
 `kimi-k3` / `kimi-k31`).
 
-**Still without a phase:**
+**Planned in [Plan 57](../plan/57-tencent-hunyuan-and-hy4-flash.md) (not
+started):** `hunyuan-dense`, `hunyuan-moe`, `hy_v3` (Tencent Hunyuan-Dense /
+Hunyuan-MoE / Hunyuan-TurboS, Track 1), `hy_v4`, `hy_v4_flash` (Tencent Hy4 /
+Hy4-Flash / Hy4.1-Flash, Track 2) and `hunyuan_vl` (Track 3).
 
-- **Nemotron-Nano / Nemotron-H** (`nemotron_h`, Mamba2-Transformer hybrid MoE):
-  adds a Mamba2 SSM, extending the existing `Conv1dSilu` and `DeltaNet`
-  linear-attention machinery. Medium-high effort and a weaker oracle
-  (llama.cpp's Mamba-hybrid GGUF path is weak), which is the reason to do it
-  after the MLA families (below). Step 0 of the recipe (dump the file, diff it)
-  comes before believing any estimate.
+**Planned in [Plan 58](../plan/58-frontier-and-emerging-models.md) (not
+started):** `seed_oss` (ByteDance Seed-OSS-36B), `gpt-oss` (OpenAI gpt-oss-20b /
+120b), `mimo2` (Xiaomi MiMo-V2-Flash), `step35` (StepFun Step-3.5-Flash),
+`qwen3next` (Qwen3-Next-80B-A3B), `nemotron_h` and `nemotron_h_moe` (NVIDIA
+Nemotron-H / Nemotron-3), `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / K3.1
+Pro), `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4) and `deepseek41` (DeepSeek-V4.1
+/ V4.1-Flash).
+
+**Still without a phase:** none — every family read so far is planned or
+declined above.
 
 **The MLA + indexer families** (from phase 04, closed 2026-12-15). **Why:** the
 newest large models in the reference share one skeleton, and infr already has
@@ -227,9 +260,9 @@ Where each stands: `deepseek4` is
 [plan 09](../plan/09-deepseek-v4-compressed.md); `mistral-large4` was read in
 full on 2026-11-13 and is plan 07 (the guess in the table held for the tensors
 it named and missed the removals: no query LoRA, no router bias, no YaRN boost
-on the score). `deepseek4` already has the hyper-connection ops that
-`glm5-next`, `deepseek41` and `qwen4exp` need; generalising them first is in
-[`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md). Then one of
-`glm5-next`, `kimi-k31`, `deepseek41` and `qwen4exp`, chosen by which has a file
-that can be run here and which the user wants most; each gets its own phase file
-then, and none is scoped yet.
+on the score); `glm5-next`, `deepseek41` and `kimi-k31` are
+[plan 58](../plan/58-frontier-and-emerging-models.md) (S9, S10 and S8);
+`qwen4exp` is [plan 33](../plan/33-qwen38-support.md). `deepseek4` already has
+the hyper-connection ops that `glm5-next`, `deepseek41` and `qwen4exp` need;
+generalising them is in
+[`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md).

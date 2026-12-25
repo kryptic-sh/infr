@@ -342,6 +342,10 @@ are organized" section states the rules; read it before moving or adding a doc.
   formats, or architecture support, update `README.md` and every other relevant
   doc in that same commit — never defer `README.md` or doc updates to a later
   pass.
+- **Project webpage (`kryptic.sh/projects/infr`):** lives in
+  `https://github.com/kryptic-sh/kryptic-sh.github.io` at `content/infr.html`.
+  Update it after major feature/model additions or end-of-wave benchmark
+  refreshes.
 - A page under `docs/perf/devices/` is edited only by the machine it describes.
 - **Never cite a file that is not in the repo** reaches further here: it covers
   docs, code comments, tuning rows and commit messages, and any directory on one

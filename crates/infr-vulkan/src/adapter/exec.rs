@@ -373,7 +373,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
 
     let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
     // Dense layer streaming: no streamed Linear keeps its residual Add fused.
-    if let Some(sess) = be_
+    let dense_paged = if let Some(sess) = be_
         .dense_pager()
         .lock()
         .expect("dense pager poisoned")
@@ -382,7 +382,10 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         unfuse_streamed_adds(&mut plan, graph, &scratch, bindings, |wid| {
             sess.is_streamed(wid)
         })?;
-    }
+        true
+    } else {
+        false
+    };
     let fused_kv_write = plan.kv_write;
     let fused_add = plan.linear_add;
     let skip_op = plan.skip;
@@ -427,7 +430,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // (`ForwardSegments::cut_if_due`), so its segments are pipelined, windowed and timed exactly
     // like the watchdog's, and `crate::segment_cut` checks the watchdog cap first, so it only ever
     // adds cuts.
-    let early = EarlySubmit::new(if be_.moe_paged() || be_.dense_paged() {
+    let early = EarlySubmit::new(if be_.moe_paged() || dense_paged {
         be_.cfg().paging.early_submit_dispatches
     } else {
         0
@@ -444,6 +447,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         scratch: &scratch,
         bindings,
         aliases,
+        dense_paged,
         fused_kv_write: &fused_kv_write,
         fused_add: &fused_add,
         mode: &mode,
@@ -712,6 +716,7 @@ struct StaticLowering<'be, 'a> {
     scratch: &'a [Option<Box<dyn Buffer>>],
     bindings: &'a Bindings<'a>,
     aliases: Option<&'a crate::pager::WeightAliases>,
+    dense_paged: bool,
     fused_kv_write: &'a HashMap<usize, (TensorId, usize)>,
     fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
     mode: &'a RopeMode<'a>,
@@ -777,7 +782,7 @@ impl<'be> StaticLowering<'be, '_> {
         // Linear arm with the pool arena + slot element base substituted for the placeholder
         // (see `LowerCtx::wsub`). No readbacks anywhere: layer order is deterministic,
         // so every miss is known the moment the op is reached.
-        if be_.dense_paged()
+        if self.dense_paged
             && let Some(wid) = self.streamed_weight(op)?
         {
             if let Some(t) = &self.tap {
@@ -810,6 +815,9 @@ impl<'be> StaticLowering<'be, '_> {
     /// The pager identity of `op`'s weight when `op` is a `Linear` whose weight the dense pager
     /// streams.
     fn streamed_weight(&self, op: &Op) -> Result<Option<usize>> {
+        if !self.dense_paged {
+            return Ok(None);
+        }
         let Op::Linear { weight, .. } = op else {
             return Ok(None);
         };

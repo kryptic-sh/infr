@@ -64,9 +64,9 @@ pub const KV_SMALL_STEP_UNMEASURED: u64 = 64 * 1024;
 pub const KV_LARGE_STEP_UNMEASURED: u64 = KV_LARGE_FROM;
 
 /// What the driver commits for a dedicated allocation of `buffer`'s memory requirements `req`,
-/// measured as the process heap usage it adds, made in the first device-local type the buffer
-/// accepts (the one the pool picks for a `Location::GpuOnly` request) with the flags a KV
-/// buffer's memory carries.
+/// measured as the process heap usage it adds, made in the [`BufferClass::KvCache`] memory type
+/// [`MemoryPlan::resolve_for`] selects for `req.memory_type_bits` with the flags a KV buffer's
+/// memory carries.
 ///
 /// Measured beside a warm-up allocation of the same size and type, held for the whole
 /// measurement: a driver can set memory up for the first allocation a heap holds and release it
@@ -85,18 +85,9 @@ fn dedicated_commit(
     buffer: vk::Buffer,
     req: &vk::MemoryRequirements,
 ) -> Option<u64> {
-    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-    // destroyed.
-    let mp = unsafe {
-        s.instance
-            .get_physical_device_memory_properties(s.physical_device)
-    };
-    let ty = (0..reported_types(&mp).len() as u32).find(|&i| {
-        req.memory_type_bits & (1 << i) != 0
-            && mp.memory_types[i as usize]
-                .property_flags
-                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
-    })?;
+    let (ty, _) = s
+        .memory_plan
+        .resolve_for(BufferClass::KvCache, req.memory_type_bits)?;
     let allocate = |dedicated_to: Option<vk::Buffer>| {
         let mut flags =
             vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);

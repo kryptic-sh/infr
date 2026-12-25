@@ -111,18 +111,13 @@ pub fn probe_budget_ceiling(s: &VulkanShared) -> Option<Vec<u64>> {
     if !s.has_mem_budget {
         return None;
     }
-    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-    // destroyed.
-    let mp = unsafe {
-        s.instance
-            .get_physical_device_memory_properties(s.physical_device)
-    };
-    let ty = (0..reported_types(&mp).len() as u32).find(|&i| {
+    let mp = s.memory_plan.props();
+    let ty = (0..reported_types(mp).len() as u32).find(|&i| {
         mp.memory_types[i as usize]
             .property_flags
             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
     })?;
-    let heap = mp.memory_types[ty as usize].heap_index as usize;
+    let heap = s.memory_plan.heap_of_type(ty)? as usize;
     let allocate = || {
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(BUDGET_PROBE_BYTES)
@@ -194,17 +189,11 @@ pub fn wddm_discrete_budget_ceiling(s: &VulkanShared, pct: u32) -> Option<Vec<u6
     if !s.has_mem_budget {
         return None;
     }
-    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-    // destroyed.
-    let mp = unsafe {
-        s.instance
-            .get_physical_device_memory_properties(s.physical_device)
-    };
-    let heaps: Vec<(u64, bool)> = (0..reported_heaps(&mp).len())
-        .map(|i| {
-            let h = mp.memory_heaps[i];
-            (h.size, h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
-        })
+    let heaps: Vec<(u64, bool)> = s
+        .memory_plan
+        .heaps()
+        .iter()
+        .map(|h| (h.size, h.device_local))
         .collect();
     let ceiling = wddm_discrete_heap_ceilings(&heaps, pct);
     tracing::debug!(

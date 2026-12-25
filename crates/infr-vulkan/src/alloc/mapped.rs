@@ -138,18 +138,11 @@ impl VulkanBackend {
     ///
     /// This is SYSTEM RAM, not VRAM, so it does NOT go through the device-local budget guard
     /// (`budget_check == false`) and is NOT charged to `device_used` (`spilled == true`) — leaving
-    /// the VRAM guard to protect only the weights + activations that live on-device. Requires
-    /// `host_overflow_type` (present on RDNA3 = the GTT host-visible type); the caller has already
-    /// checked the flag, so a missing type here is a hard error rather than a silent VRAM fallback.
+    /// the VRAM guard to protect only the weights + activations that live on-device. Resolves its
+    /// memory type via [`MemoryPlan::resolve_for`] for [`BufferClass::KvCacheHost`] (discrete GPUs
+    /// only, `None` on UMA); the caller has already checked `kv.overflow`, so a missing type here
+    /// is a hard error rather than a silent VRAM fallback.
     pub(crate) fn alloc_kv_host(&self, size: usize) -> Result<VkBuffer> {
-        let ty = self
-            .shared
-            .memory_plan
-            .host_overflow_type()
-            .ok_or_else(|| {
-                be("INFR_KV_OVERFLOW set but this device exposes no host-visible non-device-local \
-                memory type to place the KV cache in — unset it to run in VRAM".to_string())
-            })?;
         // KV buffers are addressed by device address (issue #74), so this buffer needs the
         // SHADER_DEVICE_ADDRESS usage exactly like the VRAM KV path (`make_buf_ex(.., true)`).
         let usage = vk::BufferUsageFlags::from_raw(
@@ -166,15 +159,20 @@ impl VulkanBackend {
             .map_err(|e| be(format!("create_buffer(kv-host): {e}")))?;
         // SAFETY: `buffer` was just created on this device.
         let requirements = unsafe { self.shared.device.get_buffer_memory_requirements(buffer) };
-        if requirements.memory_type_bits & (1 << ty) == 0 {
+        let kv_host_class = self.shared.memory_plan.kv_class(true);
+        let Some((ty, _)) = self
+            .shared
+            .memory_plan
+            .resolve_for(kv_host_class, requirements.memory_type_bits)
+        else {
             // SAFETY: `buffer` is bound to nothing and held by nothing else.
             unsafe { self.shared.device.destroy_buffer(buffer, None) };
             return Err(be(
-                "INFR_KV_OVERFLOW: the host-visible overflow memory type is not compatible with a \
-                 KV storage buffer on this device"
+                "INFR_KV_OVERFLOW set but this device exposes no host-visible non-device-local \
+                 memory type compatible with a KV storage buffer — unset it to run in VRAM"
                     .to_string(),
             ));
-        }
+        };
         // MappedUse::Spill (NOT charged to device_used), device_address=true,
         // budget_check=false (this is system RAM). On Err, `alloc_vram_mapped` leaves the buffer
         // to us.

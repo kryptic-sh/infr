@@ -506,44 +506,52 @@ impl VulkanBackend {
     /// UMA spill: the overflow memory type to put a buffer with `requirements` in because the
     /// device-local heap is full, with the room that heap has left; `None` to stay on the pool.
     ///
-    /// UNIFIED-MEMORY PARTS ONLY (`uma_overflow_type` is `None` on every discrete GPU, so a dGPU
-    /// never even evaluates this — it falls straight through to the pool exactly as
+    /// UNIFIED-MEMORY PARTS ONLY (`BufferClass::UmaSpill` resolves to `None` on every discrete GPU,
+    /// so a dGPU never even evaluates this — it falls straight through to the pool exactly as
     /// before). Once the synthetic device-local heap is full, the pool would keep resolving
     /// GpuOnly to it and RADV would keep saying yes, right up until the kernel can't validate
     /// the buffer list and the SUBMIT dies. Place the overflow on the non-device-local heap
     /// instead: the same DDR on an APU, though not read as fast under every driver (see
-    /// `probe_uma_overflow_type`). Decided before the guard, which charges a spilled buffer the
+    /// [`MemoryPlan::resolve_for`]). Decided before the guard, which charges a spilled buffer the
     /// memory of its own it takes.
     fn uma_spill_target(
         &self,
         location: Location,
         requirements: &vk::MemoryRequirements,
     ) -> Option<(u32, u64)> {
-        match (location, self.shared.memory_plan.uma_overflow_type()) {
-            (Location::GpuOnly, Some(ty)) => {
-                // Leave the device-local heap a little slack rather than filling it to the last
-                // byte: the driver makes its own internal allocations there (descriptor pools,
-                // pipeline/shader memory, the command buffers themselves), and a heap with zero
-                // room is how the "not enough memory for command submission" failure starts.
-                const UMA_SPILL_MARGIN: u64 = 256 * 1024 * 1024;
-                let need = requirements.size.saturating_add(UMA_SPILL_MARGIN);
-                let mut dl_avail = device_local_room(&self.shared);
-                // Held activation buffers and empty pool blocks may be room this buffer can use
-                // rather than spill (`VulkanShared::reclaimable`), but a block is returned to the
-                // device only once all of it is free, so they are given back first and the
-                // decision is made on what the device then reports.
-                if dl_avail < need
-                    && dl_avail.saturating_add(self.shared.reclaimable()) >= need
-                    && self.release_recycled() > 0
-                {
-                    dl_avail = device_local_room(&self.shared);
-                }
-                let fits_device_local = dl_avail >= need;
-                (!fits_device_local && requirements.memory_type_bits & (1 << ty) != 0)
-                    .then_some((ty, dl_avail))
-            }
-            _ => None,
+        if location != Location::GpuOnly {
+            return None;
         }
+        let ty = self
+            .shared
+            .memory_plan
+            .unified_memory()
+            .then(|| {
+                self.shared
+                    .memory_plan
+                    .resolve_for(BufferClass::UmaSpill, requirements.memory_type_bits)
+                    .map(|(ty, _)| ty)
+            })
+            .flatten()?;
+        // Leave the device-local heap a little slack rather than filling it to the last
+        // byte: the driver makes its own internal allocations there (descriptor pools,
+        // pipeline/shader memory, the command buffers themselves), and a heap with zero
+        // room is how the "not enough memory for command submission" failure starts.
+        const UMA_SPILL_MARGIN: u64 = 256 * 1024 * 1024;
+        let need = requirements.size.saturating_add(UMA_SPILL_MARGIN);
+        let mut dl_avail = device_local_room(&self.shared);
+        // Held activation buffers and empty pool blocks may be room this buffer can use
+        // rather than spill (`VulkanShared::reclaimable`), but a block is returned to the
+        // device only once all of it is free, so they are given back first and the
+        // decision is made on what the device then reports.
+        if dl_avail < need
+            && dl_avail.saturating_add(self.shared.reclaimable()) >= need
+            && self.release_recycled() > 0
+        {
+            dl_avail = device_local_room(&self.shared);
+        }
+        let fits_device_local = dl_avail >= need;
+        (!fits_device_local).then_some((ty, dl_avail))
     }
 
     /// Put `buffer` on the overflow heap [`Self::uma_spill_target`] chose, destroying it if that
@@ -760,7 +768,7 @@ impl VulkanBackend {
                 if self.kv_stays_in_vram(bytes as u64)
                     && let Ok(buf) = self.make_buf_class(
                         bytes,
-                        BufferClass::KvCache,
+                        self.shared.memory_plan.kv_class(false),
                         Location::GpuOnly,
                         "kv-cache",
                         pool::PoolUse::Dedicated,
@@ -776,7 +784,7 @@ impl VulkanBackend {
             }
             return self.make_buf_class(
                 bytes,
-                BufferClass::KvCache,
+                self.shared.memory_plan.kv_class(false),
                 Location::GpuOnly,
                 "kv-cache",
                 pool::PoolUse::Dedicated,

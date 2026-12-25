@@ -132,61 +132,38 @@ pub fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u6
     (cap / slot_bytes).min(slots).saturating_mul(slot_bytes)
 }
 
-/// Whether the budget the guard reads ([`heap_budget`]) for a separate small device-local staging
-/// heap is below that heap's own size, from the device's memory properties, one
-/// `VK_EXT_memory_budget` reading and the ceilings the guard holds its readings at (`ceiling` is
-/// [`heap_ceiling`]).
+/// Whether the budget the guard reads ([`heap_budget`]) for a separate small device-local BAR
+/// window (`HeapInfo::is_small_bar_window` in [`MemoryPlan::heaps`]) is below that heap's own
+/// size, from the plan's heaps, one `VK_EXT_memory_budget` reading, and the ceilings the guard
+/// holds its readings at (`ceiling` is [`heap_ceiling`]).
 ///
-/// The heap is the one the first `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` memory type is in:
-/// the type the pool places a `CpuToGpu` staging allocation on, the same one
-/// [`staging_vram_cap_from`] sizes. `false` when the device has no such type, when that heap is
-/// the card's own main VRAM heap (`size >= largest_local`, i.e. ReBAR — desktop VRAM usage always
-/// puts `heapBudget < heap.size` there without double-charging the ring), or when the reading has
-/// no heap for it (a device without the extension).
+/// `false` when the device has no small BAR window (including ReBAR discrete cards whose main
+/// VRAM heap is not marked `is_small_bar_window` — desktop VRAM usage always puts
+/// `heapBudget < heap.size` there without double-charging the ring), or when the reading has no
+/// heap for it (a device without the extension).
 pub fn staging_heap_budget_below_size_from(
-    mp: &vk::PhysicalDeviceMemoryProperties,
+    plan: &MemoryPlan,
     reading: &[(u64, u64)],
     ceiling: impl Fn(usize) -> Option<u64>,
 ) -> bool {
-    let staging = vk::MemoryPropertyFlags::HOST_VISIBLE
-        | vk::MemoryPropertyFlags::HOST_COHERENT
-        | vk::MemoryPropertyFlags::DEVICE_LOCAL;
-    let Some(ty) = (0..reported_types(mp).len())
-        .find(|&i| mp.memory_types[i].property_flags.contains(staging))
-    else {
-        return false;
-    };
-    let heap = mp.memory_types[ty].heap_index as usize;
-    let largest_local = (0..reported_heaps(mp).len())
-        .filter(|&h| {
-            mp.memory_heaps[h]
-                .flags
-                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-        })
-        .map(|h| mp.memory_heaps[h].size)
-        .max()
-        .unwrap_or(0);
-    if mp.memory_heaps[heap].size >= largest_local {
-        return false;
-    }
-    reading
-        .get(heap)
-        .is_some_and(|&(budget, _)| heap_budget(budget, ceiling(heap)) < mp.memory_heaps[heap].size)
+    plan.heaps().iter().any(|h| {
+        let heap = h.index as usize;
+        h.is_small_bar_window
+            && reading
+                .get(heap)
+                .is_some_and(|&(budget, _)| heap_budget(budget, ceiling(heap)) < h.size)
+    })
 }
 
 /// Whether the driver itself lowers the budget of a small staging heap, which is what the
 /// MX550's driver (620.85.02) does and what `memory.staging_ring = auto` moves the ring for:
-/// the heap the first `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` type is in is a heap of its
-/// own, smaller than the largest device-local heap (a BAR window, not the card's memory), and the
-/// driver's RAW `heapBudget` for it, with no ceiling applied, is below its size. The ceilings the
-/// guard holds its readings at (`memory.wddm_budget_pct` on Windows) are left out on purpose: under
-/// WDDM they put every device-local heap's budget below its size whatever the driver does, which
-/// says nothing about the ring. A staging type in the card's own heap (ReBAR) is never this case.
-pub fn staging_heap_lowers_budget_from(
-    mp: &vk::PhysicalDeviceMemoryProperties,
-    reading: &[(u64, u64)],
-) -> bool {
-    staging_heap_budget_below_size_from(mp, reading, |_| None)
+/// a separate small BAR window (`HeapInfo::is_small_bar_window`) whose driver-reported RAW
+/// `heapBudget`, with no ceiling applied, is below its size. The ceilings the guard holds its
+/// readings at (`memory.wddm_budget_pct` on Windows) are left out on purpose: under WDDM they put
+/// every device-local heap's budget below its size whatever the driver does, which says nothing
+/// about the ring. A staging type in the card's own heap (ReBAR) is never this case.
+pub fn staging_heap_lowers_budget_from(plan: &MemoryPlan, reading: &[(u64, u64)]) -> bool {
+    staging_heap_budget_below_size_from(plan, reading, |_| None)
 }
 
 /// The device memory the upload staging a load copies through costs the room the guard reports:
@@ -329,8 +306,8 @@ impl VulkanBackend {
 
     /// [`staging_heap_lowers_budget_from`] on this device's live reading.
     fn staging_heap_lowers_budget(&self) -> bool {
-        let (mp, reading) = memory_reading(&self.shared);
-        staging_heap_lowers_budget_from(&mp, &reading)
+        let (_, reading) = memory_reading(&self.shared);
+        staging_heap_lowers_budget_from(&self.shared.memory_plan, &reading)
     }
 
     /// The memory type of the system-placed ring ([`system_ring_type`]) on this device, if it has
@@ -351,7 +328,9 @@ impl VulkanBackend {
     /// figure the guard reads falls by twice what is placed in it
     /// ([`staging_ring_price_from`]).
     fn staging_heap_budget_below_size(&self) -> bool {
-        let (mp, reading) = memory_reading(&self.shared);
-        staging_heap_budget_below_size_from(&mp, &reading, |heap| heap_ceiling(&self.shared, heap))
+        let (_, reading) = memory_reading(&self.shared);
+        staging_heap_budget_below_size_from(&self.shared.memory_plan, &reading, |heap| {
+            heap_ceiling(&self.shared, heap)
+        })
     }
 }

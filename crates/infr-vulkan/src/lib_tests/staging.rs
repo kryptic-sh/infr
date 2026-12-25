@@ -304,19 +304,28 @@ fn auto_moves_the_ring_only_where_the_driver_lowers_the_small_bar_budget() {
         };
         mp
     };
-    let resolved =
-        |mp: &vk::PhysicalDeviceMemoryProperties, reading: &[(u64, u64)], ceiling: Option<u64>| {
-            let price_doubles = staging_heap_budget_below_size_from(mp, reading, |_| ceiling);
-            resolve_ring_placement(
-                Auto,
-                price_doubles && staging_heap_lowers_budget_from(mp, reading),
-                true,
-            )
-        };
+    let plan_of = |mp: &vk::PhysicalDeviceMemoryProperties| {
+        MemoryPlan::resolve(
+            mp,
+            false,
+            0b11,
+            0b11,
+            UploadSetting::Auto,
+            PlacementSetting::Auto,
+        )
+    };
+    let resolved = |plan: &MemoryPlan, reading: &[(u64, u64)], ceiling: Option<u64>| {
+        let price_doubles = staging_heap_budget_below_size_from(plan, reading, |_| ceiling);
+        resolve_ring_placement(
+            Auto,
+            price_doubles && staging_heap_lowers_budget_from(plan, reading),
+            true,
+        )
+    };
     // Readings by heap: the card's, system, the BAR window's `(budget, usage)`.
     let idle = |bar_budget: u64| [(2000 * MIB, 0), (8 << 30, 0), (bar_budget, 0)];
 
-    let mx550 = layout(2);
+    let mx550 = plan_of(&layout(2));
     assert_eq!(
         resolved(&mx550, &idle(246 * MIB - 12 * MIB), None),
         RingPlacement::System,
@@ -338,7 +347,7 @@ fn auto_moves_the_ring_only_where_the_driver_lowers_the_small_bar_budget() {
     // ReBAR: the staging type is in the card's own main VRAM heap, whose budget desktop usage
     // always puts below its size (under a ceiling or not): never a separate small BAR window,
     // so neither double-charged nor moved to system RAM.
-    let rebar = layout(0);
+    let rebar = plan_of(&layout(0));
     assert!(!staging_heap_budget_below_size_from(
         &rebar,
         &idle(246 * MIB),
@@ -499,16 +508,27 @@ fn the_staging_ring_price_follows_the_budget_the_guard_reads() {
         heap_index: 1,
     };
     let counted = 128 * MIB;
-    let price = |reading: &[(u64, u64)], ceiling: Option<u64>| {
-        staging_ring_price_from(
-            counted,
-            staging_heap_budget_below_size_from(&mp, reading, |_| ceiling),
+    let plan_of = |mp: &vk::PhysicalDeviceMemoryProperties| {
+        MemoryPlan::resolve(
+            mp,
+            false,
+            0b11,
+            0b11,
+            UploadSetting::Auto,
+            PlacementSetting::Auto,
         )
     };
+    let price =
+        |mp: &vk::PhysicalDeviceMemoryProperties, reading: &[(u64, u64)], ceiling: Option<u64>| {
+            staging_ring_price_from(
+                counted,
+                staging_heap_budget_below_size_from(&plan_of(mp), reading, |_| ceiling),
+            )
+        };
     // The budget is the whole heap and the guard holds no ceiling: the ring costs its bytes.
-    assert_eq!(price(&[(heap, 0)], None), counted);
+    assert_eq!(price(&mp, &[(heap, 0)], None), counted);
     // The budget is below the heap's size: the driver lowers it by what is allocated there.
-    assert_eq!(price(&[(heap - 64 * MIB, 0)], None), 2 * counted);
+    assert_eq!(price(&mp, &[(heap - 64 * MIB, 0)], None), 2 * counted);
     // The ceiling binds below the heap's size (the WDDM cap): the budget the guard reads is
     // the ceiling, so the ring is priced at twice its bytes — the conservative direction.
     let wddm = heap * 85 / 100;
@@ -518,17 +538,17 @@ fn the_staging_ring_price_follows_the_budget_the_guard_reads() {
         wddm,
         "the ceiling, not the heap, is the guard's budget here"
     );
-    assert_eq!(price(&[(heap, 0)], Some(wddm)), 2 * counted);
+    assert_eq!(price(&mp, &[(heap, 0)], Some(wddm)), 2 * counted);
     // A reading with no figure for the heap (a device without VK_EXT_memory_budget) says
     // nothing about the budget, and a budget above the heap's size is not below it.
-    assert_eq!(price(&[], None), counted);
-    assert_eq!(price(&[(heap + MIB, 0)], None), counted);
+    assert_eq!(price(&mp, &[], None), counted);
+    assert_eq!(price(&mp, &[(heap + MIB, 0)], None), counted);
     // ReBAR: when the staging type lives in the main VRAM heap (`size >= largest_local`),
     // desktop VRAM usage puts `heapBudget < heap.size` without double-charging the ring.
     mp.memory_types[0].heap_index = 2;
     assert!(
         !staging_heap_budget_below_size_from(
-            &mp,
+            &plan_of(&mp),
             &[(heap, 0), (16 << 30, 0), (1900 * MIB, 0)],
             |_| None
         ),
@@ -538,7 +558,7 @@ fn the_staging_ring_price_follows_the_budget_the_guard_reads() {
     mp.memory_types[0].heap_index = 0;
     mp.memory_types[0].property_flags = F::DEVICE_LOCAL;
     assert!(
-        !staging_heap_budget_below_size_from(&mp, &[(MIB, 0)], |_| None),
+        !staging_heap_budget_below_size_from(&plan_of(&mp), &[(MIB, 0)], |_| None),
         "a device with no counted staging heap has no budget to read"
     );
 }

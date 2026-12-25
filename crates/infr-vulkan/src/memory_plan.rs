@@ -14,8 +14,7 @@ use ash::vk;
 use heapr_vulkan::{Location, memory_type_for};
 
 use crate::{
-    fmt_bytes, heap_counted, host_mappable, probe_uma_overflow_type, reported_heaps,
-    reported_types, system_ring_type,
+    fmt_bytes, heap_counted, host_mappable, reported_heaps, reported_types, system_ring_type,
 };
 
 const DL: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
@@ -293,6 +292,25 @@ fn host_coherent_type(props: &vk::PhysicalDeviceMemoryProperties, type_bits: u32
         .map(|(i, _)| i as u32)
 }
 
+/// First non-device-local `HOST_VISIBLE | HOST_COHERENT` memory type in `props` that `type_bits`
+/// permits (excluding AMD-private memory types that require `deviceCoherentMemory`).
+fn non_dl_host_coherent_type(
+    props: &vk::PhysicalDeviceMemoryProperties,
+    type_bits: u32,
+) -> Option<u32> {
+    reported_types(props)
+        .iter()
+        .enumerate()
+        .find(|&(i, t)| {
+            let heap = props.memory_heaps[t.heap_index as usize];
+            type_bits & (1 << i) != 0
+                && host_mappable(t.property_flags)
+                && !t.property_flags.intersects(DL | AMD_BITS)
+                && !heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+        })
+        .map(|(i, _)| i as u32)
+}
+
 /// Build a [`ClassPlacement`] from its resolved `primary_type` and `fallback_type`.
 fn make_placement(
     props: &vk::PhysicalDeviceMemoryProperties,
@@ -415,8 +433,6 @@ pub struct MemoryPlan {
     placement_mode: PlacementMode,
     heaps: Vec<HeapInfo>,
     placements: [ClassPlacement; BufferClass::ALL.len()],
-    uma_overflow_type: Option<u32>,
-    host_overflow_type: Option<u32>,
     system_staging_type: Option<u32>,
     rebar_type: Option<u32>,
     forced_direct_type: Option<u32>,
@@ -478,10 +494,6 @@ impl MemoryPlan {
             })
             .collect();
 
-        let uma_overflow_type = unified_memory
-            .then(|| probe_uma_overflow_type(props))
-            .flatten();
-        let host_overflow_type = probe_uma_overflow_type(props);
         let system_staging_type = system_ring_type(props, bda_type_bits);
         let system_storage_staging_type = system_ring_type(props, storage_type_bits);
 
@@ -529,8 +541,15 @@ impl MemoryPlan {
         let pager_gpu_only = memory_type_for(props, Location::GpuOnly, bda_type_bits);
         let act_gpu_only = memory_type_for(props, Location::GpuOnly, storage_type_bits);
         let kv_gpu_only = memory_type_for(props, Location::GpuOnly, bda_type_bits);
-        let uma_bda_fb = uma_overflow_type.filter(|&ty| bda_type_bits & (1 << ty) != 0);
-        let uma_storage_fb = uma_overflow_type.filter(|&ty| storage_type_bits & (1 << ty) != 0);
+        let uma_bda_fb = unified_memory
+            .then(|| non_dl_host_coherent_type(props, bda_type_bits))
+            .flatten();
+        let uma_storage_fb = unified_memory
+            .then(|| non_dl_host_coherent_type(props, storage_type_bits))
+            .flatten();
+        let host_kv_primary = (!unified_memory)
+            .then(|| non_dl_host_coherent_type(props, bda_type_bits))
+            .flatten();
 
         let weights_placement = if placement_mode == PlacementMode::System {
             make_weight_placement(
@@ -662,11 +681,7 @@ impl MemoryPlan {
                 uma_bda_fb.filter(|&fb| Some(fb) != kv_gpu_only),
             );
         }
-        placements[BufferClass::KvCacheHost.index()] = make_placement(
-            props,
-            host_overflow_type.filter(|&ty| bda_type_bits & (1 << ty) != 0),
-            None,
-        );
+        placements[BufferClass::KvCacheHost.index()] = make_placement(props, host_kv_primary, None);
         placements[BufferClass::Staging.index()] =
             make_placement(props, staging_primary, staging_fallback);
         placements[BufferClass::StagingRing.index()] =
@@ -681,11 +696,7 @@ impl MemoryPlan {
             memory_type_for(props, Location::GpuToCpu, storage_type_bits),
             None,
         );
-        placements[BufferClass::UmaSpill.index()] = make_placement(
-            props,
-            uma_overflow_type.filter(|&ty| storage_type_bits & (1 << ty) != 0),
-            None,
-        );
+        placements[BufferClass::UmaSpill.index()] = make_placement(props, uma_storage_fb, None);
 
         let heap_used = (0..heaps.len()).map(|_| AtomicU64::new(0)).collect();
 
@@ -697,8 +708,6 @@ impl MemoryPlan {
             placement_mode,
             heaps,
             placements,
-            uma_overflow_type,
-            host_overflow_type,
             system_staging_type,
             rebar_type,
             forced_direct_type,
@@ -741,14 +750,14 @@ impl MemoryPlan {
         self.placements[class.index()]
     }
 
-    /// Unified-memory overflow type (`None` on discrete GPUs).
-    pub const fn uma_overflow_type(&self) -> Option<u32> {
-        self.uma_overflow_type
-    }
-
-    /// Host-visible non-device-local overflow type (for `kv.overflow`).
-    pub const fn host_overflow_type(&self) -> Option<u32> {
-        self.host_overflow_type
+    /// Logical [`BufferClass`] for a KV-cache buffer (`KvCacheHost` when spilled to system RAM,
+    /// else `KvCache`).
+    pub const fn kv_class(&self, spill_to_host: bool) -> BufferClass {
+        if spill_to_host {
+            BufferClass::KvCacheHost
+        } else {
+            BufferClass::KvCache
+        }
     }
 
     /// System-RAM staging ring memory type (`memory.staging_ring = system`).
@@ -821,8 +830,10 @@ impl MemoryPlan {
                 }
                 let primary = dl?;
                 let fallback = self
-                    .uma_overflow_type
-                    .filter(|&ty| req_type_bits & (1 << ty) != 0 && ty != primary);
+                    .unified_memory
+                    .then(|| non_dl_host_coherent_type(&self.props, req_type_bits))
+                    .flatten()
+                    .filter(|&ty| ty != primary);
                 Some((primary, fallback))
             }
             BufferClass::Staging | BufferClass::StagingRing => {
@@ -852,13 +863,14 @@ impl MemoryPlan {
             BufferClass::Readback | BufferClass::HostWeights => {
                 memory_type_for(&self.props, Location::GpuToCpu, req_type_bits).map(|t| (t, None))
             }
-            BufferClass::KvCacheHost => self
-                .host_overflow_type
-                .filter(|&ty| req_type_bits & (1 << ty) != 0)
+            BufferClass::KvCacheHost => (!self.unified_memory)
+                .then(|| non_dl_host_coherent_type(&self.props, req_type_bits))
+                .flatten()
                 .map(|t| (t, None)),
             BufferClass::UmaSpill => self
-                .uma_overflow_type
-                .filter(|&ty| req_type_bits & (1 << ty) != 0)
+                .unified_memory
+                .then(|| non_dl_host_coherent_type(&self.props, req_type_bits))
+                .flatten()
                 .map(|t| (t, None)),
         }
     }
@@ -954,9 +966,7 @@ impl MemoryPlan {
         }
         let _ = write!(
             out,
-            "  special: uma_overflow={} host_overflow={} system_staging={} rebar={} forced_direct={}",
-            fmt_opt_u32(self.uma_overflow_type),
-            fmt_opt_u32(self.host_overflow_type),
+            "  special: system_staging={} rebar={} forced_direct={}",
             fmt_opt_u32(self.system_staging_type),
             fmt_opt_u32(self.rebar_type),
             fmt_opt_u32(self.forced_direct_type),
@@ -1215,16 +1225,56 @@ mod tests {
                 PlacementSetting::Auto,
             );
 
-            assert_eq!(
-                plan.uma_overflow_type(),
-                uma.then(|| probe_uma_overflow_type(&props)).flatten(),
-                "{name}: uma_overflow_type"
-            );
-            assert_eq!(
-                plan.host_overflow_type(),
-                probe_uma_overflow_type(&props),
-                "{name}: host_overflow_type"
-            );
+            assert_eq!(plan.kv_class(false), BufferClass::KvCache, "{name}");
+            assert_eq!(plan.kv_class(true), BufferClass::KvCacheHost, "{name}");
+            if uma {
+                assert_eq!(
+                    plan.placement(BufferClass::KvCacheHost).primary_type,
+                    None,
+                    "{name}: KvCacheHost must be None on UMA"
+                );
+                assert_eq!(
+                    plan.placement(BufferClass::KvCacheHost).fallback_type,
+                    None,
+                    "{name}: KvCacheHost fallback"
+                );
+                assert_eq!(
+                    plan.placement(BufferClass::UmaSpill).primary_type,
+                    non_dl_host_coherent_type(&props, all_bits),
+                    "{name}: UmaSpill on UMA"
+                );
+                assert_eq!(
+                    plan.placement(BufferClass::UmaSpill).fallback_type,
+                    None,
+                    "{name}: UmaSpill fallback"
+                );
+            } else {
+                assert_eq!(
+                    plan.placement(BufferClass::UmaSpill).primary_type,
+                    None,
+                    "{name}: UmaSpill must be None on dGPU"
+                );
+                assert_eq!(
+                    plan.placement(BufferClass::UmaSpill).fallback_type,
+                    None,
+                    "{name}: UmaSpill fallback"
+                );
+                assert_eq!(
+                    plan.placement(BufferClass::KvCacheHost).primary_type,
+                    non_dl_host_coherent_type(&props, all_bits),
+                    "{name}: KvCacheHost on dGPU"
+                );
+                assert_eq!(
+                    plan.placement(BufferClass::KvCacheHost).fallback_type,
+                    None,
+                    "{name}: KvCacheHost fallback"
+                );
+                assert_eq!(
+                    plan.placement(BufferClass::KvCache).fallback_type,
+                    None,
+                    "{name}: KvCache must not fall back silently on dGPU"
+                );
+            }
             assert_eq!(
                 plan.system_staging_type(),
                 system_ring_type(&props, all_bits),
@@ -1242,6 +1292,53 @@ mod tests {
                     let got = plan.resolve_for(class, mask).map(|(primary, _)| primary);
                     let want = memory_type_for(&props, loc, mask);
                     assert_eq!(got, want, "{name} {class:?} mask={mask:#b}");
+                }
+
+                if !uma {
+                    assert_eq!(
+                        plan.resolve_for(BufferClass::KvCache, mask)
+                            .and_then(|(_, fb)| fb),
+                        None,
+                        "{name}: KvCache fallback on dGPU mask={mask:#b}"
+                    );
+                }
+
+                let want_kvh = (!uma)
+                    .then(|| non_dl_host_coherent_type(&props, mask))
+                    .flatten()
+                    .map(|t| (t, None));
+                let got_kvh = plan.resolve_for(BufferClass::KvCacheHost, mask);
+                assert_eq!(got_kvh, want_kvh, "{name} KvCacheHost mask={mask:#b}");
+                if let Some((ty, fb)) = got_kvh {
+                    assert_eq!(fb, None);
+                    assert_ne!(mask & (1 << ty), 0);
+                    let t = props.memory_types[ty as usize];
+                    assert!(t.property_flags.contains(HOST_COHERENT));
+                    assert!(!t.property_flags.contains(DL));
+                    assert!(
+                        !props.memory_heaps[t.heap_index as usize]
+                            .flags
+                            .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+                    );
+                }
+
+                let want_uma = uma
+                    .then(|| non_dl_host_coherent_type(&props, mask))
+                    .flatten()
+                    .map(|t| (t, None));
+                let got_uma = plan.resolve_for(BufferClass::UmaSpill, mask);
+                assert_eq!(got_uma, want_uma, "{name} UmaSpill mask={mask:#b}");
+                if let Some((ty, fb)) = got_uma {
+                    assert_eq!(fb, None);
+                    assert_ne!(mask & (1 << ty), 0);
+                    let t = props.memory_types[ty as usize];
+                    assert!(t.property_flags.contains(HOST_COHERENT));
+                    assert!(!t.property_flags.contains(DL));
+                    assert!(
+                        !props.memory_heaps[t.heap_index as usize]
+                            .flags
+                            .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+                    );
                 }
 
                 // Staging never lands in a small BAR window when system RAM staging is available.
@@ -1290,6 +1387,17 @@ mod tests {
             UploadMode::Staged
         );
 
+        assert_eq!(rebar.placement(BufferClass::KvCache).fallback_type, None);
+        assert_eq!(
+            rebar.placement(BufferClass::KvCacheHost).primary_type,
+            Some(1)
+        );
+        assert_eq!(
+            rebar.placement(BufferClass::KvCacheHost).heap_index,
+            Some(1)
+        );
+        assert_eq!(rebar.placement(BufferClass::UmaSpill).primary_type, None);
+
         let mx550 = MemoryPlan::resolve(
             &props_mx550_realistic(),
             false,
@@ -1315,6 +1423,12 @@ mod tests {
             mx550.placement(BufferClass::StagingRing).primary_type,
             Some(1)
         );
+        assert_eq!(mx550.placement(BufferClass::KvCache).fallback_type, None);
+        assert_eq!(
+            mx550.placement(BufferClass::KvCacheHost).primary_type,
+            Some(1)
+        );
+        assert_eq!(mx550.placement(BufferClass::UmaSpill).primary_type, None);
 
         let raphael = MemoryPlan::resolve(
             &props_amd_windows_raphael(),
@@ -1333,8 +1447,14 @@ mod tests {
         assert!(raphael.heaps()[2].device_local && raphael.heaps()[2].counted);
         assert!(raphael.heaps()[2].is_small_bar_window);
         assert!(!raphael.heaps()[2].is_rebar_heap);
-        assert_eq!(raphael.uma_overflow_type(), Some(1));
-        assert_eq!(raphael.host_overflow_type(), Some(1));
+        assert_eq!(
+            raphael.placement(BufferClass::UmaSpill).primary_type,
+            Some(1)
+        );
+        assert_eq!(
+            raphael.placement(BufferClass::KvCacheHost).primary_type,
+            None
+        );
         assert_eq!(raphael.system_staging_type(), Some(1));
         assert_eq!(
             raphael.placement(BufferClass::Weights).upload,
@@ -1806,9 +1926,11 @@ mod tests {
         for class in BufferClass::ALL {
             assert!(a.contains(class.name()), "missing class {}", class.name());
         }
-        assert!(a.contains(
-            "special: uma_overflow=1 host_overflow=1 system_staging=1 rebar=- forced_direct=2"
-        ));
+        assert!(a.contains("special: system_staging=1 rebar=- forced_direct=2"));
+        assert!(!a.contains("uma_overflow="));
+        assert!(!a.contains("host_overflow="));
+        assert!(a.contains("class kv-cache-host type=-"));
+        assert!(a.contains("class uma-spill     type=1"));
 
         let sys_plan = MemoryPlan::resolve(
             &props_radv_raphael(),
@@ -1824,6 +1946,56 @@ mod tests {
         assert!(s1.contains(
             "memory plan for Synthetic RADV Raphael (unified_memory=true, placement=system (system), upload=auto, heaps=2, types=6)"
         ));
+    }
+
+    #[test]
+    fn kv_cache_host_and_uma_spill_resolve_across_masked_type_bits() {
+        // ReBAR dGPU: type 1 = HV|HC, type 3 = HV|HC|CA (both on non-DL heap 1).
+        let rebar = MemoryPlan::resolve(
+            &props_rebar_realistic(),
+            false,
+            0b1111,
+            0b1111,
+            UploadSetting::Auto,
+            PlacementSetting::Auto,
+        );
+        assert_eq!(rebar.kv_class(false), BufferClass::KvCache);
+        assert_eq!(rebar.kv_class(true), BufferClass::KvCacheHost);
+        assert_eq!(rebar.placement(BufferClass::KvCache).fallback_type, None);
+        assert_eq!(
+            rebar.resolve_for(BufferClass::KvCacheHost, 0b1111),
+            Some((1, None))
+        );
+        // Masking out uncached type 1 falls back to cached non-DL host-coherent type 3.
+        assert_eq!(
+            rebar.resolve_for(BufferClass::KvCacheHost, 0b1001),
+            Some((3, None))
+        );
+        // Masking out all non-DL host-coherent types returns None.
+        assert_eq!(rebar.resolve_for(BufferClass::KvCacheHost, 0b0101), None);
+        assert_eq!(rebar.resolve_for(BufferClass::UmaSpill, 0b1111), None);
+
+        // UMA (RADV Raphael): type 2 = HV|HC, type 5 = HV|HC|CA (both on non-DL heap 0).
+        let radv = MemoryPlan::resolve(
+            &props_radv_raphael(),
+            true,
+            0b111111,
+            0b111111,
+            UploadSetting::Auto,
+            PlacementSetting::DeviceLocal,
+        );
+        assert_eq!(radv.resolve_for(BufferClass::KvCacheHost, 0b111111), None);
+        assert_eq!(
+            radv.resolve_for(BufferClass::UmaSpill, 0b111111),
+            Some((2, None))
+        );
+        // Masking out type 2 falls back to cached non-DL host-coherent type 5.
+        assert_eq!(
+            radv.resolve_for(BufferClass::UmaSpill, 0b100001),
+            Some((5, None))
+        );
+        // Masking out all non-DL host-coherent types returns None.
+        assert_eq!(radv.resolve_for(BufferClass::UmaSpill, 0b011011), None);
     }
 
     #[test]
@@ -1986,6 +2158,43 @@ mod tests {
                     0,
                     "{placement_override:?}: heap {h} should return to 0 after dropping pager arena"
                 );
+            }
+
+            // KvCacheHost: non-DL host-coherent BDA placement on discrete GPUs (`None` on UMA).
+            let expected_kvh = plan.placement(plan.kv_class(true));
+            if plan.unified_memory() {
+                assert_eq!(
+                    expected_kvh.primary_type, None,
+                    "{placement_override:?}: KvCacheHost must be None on UMA"
+                );
+                assert!(
+                    be.alloc_kv_host(4096).is_err(),
+                    "{placement_override:?}: alloc_kv_host must fail on UMA"
+                );
+            } else if let Some(kvh_ty) = expected_kvh.primary_type {
+                let kvh_heap = expected_kvh.heap_index.expect("KvCacheHost heap index");
+                let dev_used_before = be.shared.device_used.load(Ordering::Relaxed);
+                let kv_host = be.alloc_kv_host(4096).expect("alloc_kv_host");
+                let (actual_ty, actual_heap) = actual_type_and_heap(&kv_host);
+                assert_eq!(actual_ty, kvh_ty);
+                assert_eq!(actual_heap, kvh_heap);
+                assert_eq!(
+                    be.shared.device_used.load(Ordering::Relaxed),
+                    dev_used_before,
+                    "{placement_override:?}: alloc_kv_host must leave device_used unchanged"
+                );
+                assert!(
+                    plan.heap_used(kvh_heap as usize) > 0,
+                    "{placement_override:?}: host heap {kvh_heap} should be charged"
+                );
+                drop(kv_host);
+                for h in 0..plan.heaps().len() {
+                    assert_eq!(
+                        plan.heap_used(h),
+                        0,
+                        "{placement_override:?}: heap {h} should return to 0 after dropping KvCacheHost"
+                    );
+                }
             }
 
             // Weights: sub-allocated from the BDA weight arena, whose block stays on `be` until

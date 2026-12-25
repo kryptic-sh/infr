@@ -896,31 +896,31 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
     };
     let dedicated = || s.pool.inspect(|heap| heap.backend().live_total().dedicated);
     let size = MIB as usize;
-    // The spill's memory type: the unified-memory overflow type, else any host-mappable type
-    // a device-addressed buffer takes, so the path runs on a discrete card too.
-    let spill_type = s.memory_plan.uma_overflow_type().or_else(|| {
-        // SAFETY: a query on the test backend's own physical device.
-        let mp = unsafe {
-            s.instance
-                .get_physical_device_memory_properties(s.physical_device)
-        };
-        let ci = vk::BufferCreateInfo::default()
-            .size(size as u64)
-            .usage(crate::BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        // SAFETY: a test's own buffer on its live device, made from a local create info, never
-        // bound or submitted.
-        let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
-        // SAFETY: a test's own buffer on its live device, made from a local create info, never
-        // bound or submitted.
-        let bits = unsafe { s.device.get_buffer_memory_requirements(buffer) }.memory_type_bits;
-        // SAFETY: a test's own buffer on its live device, made from a local create info, never
-        // bound or submitted.
-        unsafe { s.device.destroy_buffer(buffer, None) };
-        (0..mp.memory_type_count).find(|&t| {
-            bits & (1 << t) != 0 && host_mappable(mp.memory_types[t as usize].property_flags)
-        })
-    });
+    // The spill's memory type: `BufferClass::UmaSpill` on UMA, else any host-mappable type a
+    // device-addressed buffer takes, so the path runs on a discrete card too.
+    let spill_type = s
+        .memory_plan
+        .placement(crate::BufferClass::UmaSpill)
+        .primary_type
+        .or_else(|| {
+            let ci = vk::BufferCreateInfo::default()
+                .size(size as u64)
+                .usage(crate::BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            // SAFETY: a test's own buffer on its live device, made from a local create info, never
+            // bound or submitted.
+            let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+            // SAFETY: a test's own buffer on its live device, made from a local create info, never
+            // bound or submitted.
+            let bits = unsafe { s.device.get_buffer_memory_requirements(buffer) }.memory_type_bits;
+            // SAFETY: a test's own buffer on its live device, made from a local create info, never
+            // bound or submitted.
+            unsafe { s.device.destroy_buffer(buffer, None) };
+            be.find_memory_type(
+                bits,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )
+        });
     let spill = |ty: u32| {
         let ci = vk::BufferCreateInfo::default()
             .size(size as u64)
@@ -940,7 +940,8 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
         (
             "a host KV buffer",
             s.memory_plan
-                .host_overflow_type()
+                .placement(crate::BufferClass::KvCacheHost)
+                .primary_type
                 .map(|ty| (ty, Box::new(|| be.alloc_kv_host(size)) as Make)),
         ),
         (
@@ -1579,14 +1580,20 @@ fn a_budget_of_zero_frees_a_dropped_buffer() {
     assert_eq!(device_used(&be), used0, "freed, not held");
 }
 
-/// The tests' configuration with the activation cache at `recycle_mib` MiB and
-/// `memory.retain_mib` at `retain_mib`.
+/// The tests' configuration with the activation cache at `recycle_mib` MiB,
+/// `memory.retain_mib` at `retain_mib`, and `memory.placement` pinned to `device_local` so the
+/// empty-block and UMA-spill tests exercise device-local blocks even on integrated GPUs where
+/// `system` is the default.
 fn retaining_config(recycle_mib: u64, retain_mib: u32) -> Config {
     let mut cfg = recycling_config(recycle_mib);
     cfg.kernels
         .vulkan
         .tune
         .pin("memory.retain_mib", &retain_mib.to_string());
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("memory.placement", "device_local");
     cfg
 }
 
@@ -2292,7 +2299,13 @@ fn a_kv_buffer_takes_vram_kept_by_empty_blocks() {
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_uma_buffer_takes_device_local_room_kept_by_empty_blocks() {
     let be = VulkanBackend::new_with(Arc::new(retaining_config(0, 1024))).expect("backend");
-    if be.shared.memory_plan.uma_overflow_type().is_none() {
+    if be
+        .shared
+        .memory_plan
+        .placement(crate::BufferClass::UmaSpill)
+        .primary_type
+        .is_none()
+    {
         eprintln!("skip: not a unified-memory device with an overflow heap");
         return;
     }

@@ -45,6 +45,7 @@ pub fn reported_heaps(mp: &vk::PhysicalDeviceMemoryProperties) -> &[vk::MemoryHe
 /// slower there (`docs/perf/vulkan-uma-memory.md`); RADV's read bandwidth per heap is not measured.
 /// It is only on a DISCRETE card that the non-device-local heap means "across PCIe", which is why
 /// this is probed for UMA parts alone.
+#[cfg(test)]
 pub fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Option<u32> {
     (0..reported_types(mp).len() as u32).find(|&i| {
         let t = mp.memory_types[i as usize];

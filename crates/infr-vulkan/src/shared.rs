@@ -265,8 +265,7 @@ pub struct VulkanShared {
     /// nothing for a figure no decision reads yet.
     pub(crate) llc: OnceLock<llc::LlcFigure>,
     /// Per-device memory placement plan and per-heap byte accounting, resolved once at device open
-    /// ([`memory_plan::MemoryPlan`]). Replaces the separate `uma_overflow_type` /
-    /// `host_overflow_type` fields and ad-hoc memory-property re-queries.
+    /// ([`memory_plan::MemoryPlan`]).
     pub(crate) memory_plan: memory_plan::MemoryPlan,
     /// VRAM-first KV-overflow placement tally (`INFR_KV_OVERFLOW`): how many `BufferUsage::KvCache`
     /// buffers landed in device-local VRAM vs spilled to system RAM, and their byte totals. Purely

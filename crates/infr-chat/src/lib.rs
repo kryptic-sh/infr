@@ -40,6 +40,9 @@ pub use tools::{ToolCall, parse_any_tool_calls, parse_hermes_tool_calls, parse_t
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    /// The assistant's prior reasoning (OpenAI `message.reasoning_content`), replayed into the
+    /// prompt on later turns so thinking models see their own reasoning trace.
+    pub reasoning_content: Option<String>,
     /// The assistant's OUTGOING tool calls (OpenAI `message.tool_calls`), replayed into the prompt on
     /// the next turn so the model sees its own prior calls. Empty/None for non-assistant messages.
     pub tool_calls: Option<Vec<ToolCall>>,

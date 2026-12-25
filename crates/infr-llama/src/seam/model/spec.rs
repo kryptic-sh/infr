@@ -132,8 +132,7 @@ impl SeamModel {
                 break;
             }
             // Commit the token the target already chose (initial sample or verify bonus).
-            let is_eos =
-                !ignore_eos && (self.cfg.eos_ids.contains(&t_next) || t_next == self.cfg.eos);
+            let is_eos = !ignore_eos && self.cfg.is_eos(t_next);
             out.push(t_next);
             if !is_eos {
                 reply.push(t_next);
@@ -219,7 +218,7 @@ impl SeamModel {
                 .collect();
             let (accepted, next_tok) = spec_accept(&cand, &varg);
             for &c in &cand[..accepted] {
-                let is_eos = !ignore_eos && (self.cfg.eos_ids.contains(&c) || c == self.cfg.eos);
+                let is_eos = !ignore_eos && self.cfg.is_eos(c);
                 out.push(c);
                 if !is_eos {
                     reply.push(c);

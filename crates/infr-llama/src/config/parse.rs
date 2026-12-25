@@ -15,7 +15,7 @@ use super::refusals::{
 use super::rope::rope_dimension_count;
 use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig};
 use crate::yarn::Yarn;
-use crate::{check_per_layer_len, meta_f64, meta_u32, meta_u64, meta_value_kind};
+use crate::{check_per_layer_len, meta_f64, meta_u64, meta_value_kind};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
 use infr_core::config::RopeCfg;
@@ -815,7 +815,7 @@ impl Config {
         cx.check_indexer_width(indexer_head_size, rope_dim, &compress_ratios)?;
         cx.check_head_rows(n_head, head_dim, head_dim_swa)?;
         let (final_softcap, n_embd_per_layer, n_layer_kv_from_start) = cx.gemma4_keys(n_layer)?;
-        let eos = meta_u32(g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
+        let eos = crate::eos_token_id(g.metadata())?;
         let vocab = token_embd_vocab(g)?;
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
         let rope_sections: [u32; 4] = if qwen35 {
@@ -874,7 +874,10 @@ impl Config {
             rms_eps,
             vocab,
             eos,
-            eos_ids: vec![eos],
+            eos_ids: eos
+                .filter(|&id| (id as usize) < vocab)
+                .into_iter()
+                .collect(),
             qk_norm,
             qkv_bias,
             permute_qk_neox,

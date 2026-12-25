@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`infr_llama::Config::eos` is now `Option<u32>`**, and
+  `infr_chat::render_chat_jinja`, `render_chat_oai`, `render_chat_oai_thinking`
+  and `render_chat_user` now take `eos: Option<u32>`. Added
+  `infr_llama::Config::is_eos` for checking whether a token id ends generation.
+- **`infr_chat::ChatMessage` gained `pub reasoning_content: Option<String>`**
+  (already `Default`).
+
 ### Changed
 
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,
@@ -22,6 +31,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `in_f % 32 == 0` and the device can pin a subgroup width of 32 or 64, and
   every `native_gemv_bf16.comp` pipeline (F16 and BF16 builds alike) now pins
   ≥8-lane subgroups (`32` on native, `64` on wave64).
+
+### Fixed
+
+- **Replayed `reasoning_content` in `/v1/chat/completions`**: `ChatMessageDto`
+  now accepts `reasoning_content` and forwards it through `ChatMessage` and
+  `infr-chat` to the model's chat template (omitting the key when `None`), so
+  thinking-model multi-turn tool loops (e.g. Qwen3) preserve prior `<think>`
+  traces.
+- **Per-model EOS fallback when `tokenizer.ggml.eos_token_id` is absent**:
+  `Config::from_gguf` and `OaiRenderer::open_with_tokenizer` now default a
+  missing EOS id by `tokenizer.ggml.model` (`2` for `llama`/`plamo2`/`plamo3`,
+  `11` for `gpt2`/`hybriddna`/`whitespace`, `1` for `t5`, `None` otherwise)
+  instead of hardcoding `2`, which is an ordinary token (e.g. `#`) in byte-level
+  BPE vocabularies.
 
 ## [0.10.0] - 2026-12-24
 

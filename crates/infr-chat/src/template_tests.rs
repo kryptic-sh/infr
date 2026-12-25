@@ -607,6 +607,75 @@ fn replayed_tool_call_ids_reach_the_template() {
     assert_eq!(out, "call[a1B2c3D4e]=get_weather result[a1B2c3D4e]");
 }
 
+/// A replayed assistant turn's `reasoning_content` reaches the chat template so thinking models
+/// like Qwen3 render it inside `<think>` on multi-step tool loops, while `None` omits the key.
+#[test]
+fn replayed_reasoning_content_reaches_the_template() {
+    const QWEN3: &str = include_str!("../tests/fixtures/qwen3_chat_template.jinja");
+    let history = [
+        ChatMessage {
+            role: "user".into(),
+            content: "What is the weather in Paris?".into(),
+            ..Default::default()
+        },
+        ChatMessage {
+            role: "assistant".into(),
+            reasoning_content: Some("Need to call get_weather for Paris.".into()),
+            tool_calls: Some(vec![crate::ToolCall {
+                name: "get_weather".into(),
+                arguments: serde_json::json!({"city": "Paris"}),
+                id: Some("a1B2c3D4e".into()),
+            }]),
+            ..Default::default()
+        },
+        ChatMessage {
+            role: "tool".into(),
+            content: "sunny, 22C".into(),
+            tool_call_id: Some("a1B2c3D4e".into()),
+            ..Default::default()
+        },
+    ];
+
+    let msgs: Vec<Value> = history.iter().map(message_to_json).collect();
+    assert!(
+        !msgs[0]
+            .as_object()
+            .unwrap()
+            .contains_key("reasoning_content"),
+        "None reasoning_content must omit the key"
+    );
+    assert_eq!(
+        msgs[1]["reasoning_content"],
+        "Need to call get_weather for Paris."
+    );
+
+    let out = render_template(QWEN3, msgs, Value::Null, "", "", true, true).unwrap();
+    assert!(
+        out.contains(
+            "<|im_start|>assistant\n<think>\nNeed to call get_weather for Paris.\n</think>\n\n\
+             <tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n\
+             </tool_call><|im_end|>\n"
+        ),
+        "unexpected Qwen3 render:\n{out}"
+    );
+
+    // Without reasoning_content, the assistant turn renders without a `<think>` block.
+    let mut no_reasoning = history;
+    no_reasoning[1].reasoning_content = None;
+    let msgs: Vec<Value> = no_reasoning.iter().map(message_to_json).collect();
+    assert!(
+        !msgs[1]
+            .as_object()
+            .unwrap()
+            .contains_key("reasoning_content")
+    );
+    let out = render_template(QWEN3, msgs, Value::Null, "", "", true, true).unwrap();
+    assert!(
+        !out.contains("<think>"),
+        "omitted reasoning_content should not emit <think>:\n{out}"
+    );
+}
+
 #[test]
 fn cache_is_keyed_by_source() {
     // A distinct template source must not collide with a previously-cached one.
@@ -762,7 +831,7 @@ fn overflowing_bos_token_id_does_not_wrap_to_token_zero() {
     let ok_file = write_gguf(0);
     let ok_gguf = Gguf::open(&ok_file.0).expect("open valid gguf");
     assert_eq!(
-        render_chat_jinja(&ok_gguf, &tok, 1, &[("user", "hi")], true, &cfg).unwrap(),
+        render_chat_jinja(&ok_gguf, &tok, Some(1), &[("user", "hi")], true, &cfg).unwrap(),
         "<bos>hi"
     );
 
@@ -770,7 +839,7 @@ fn overflowing_bos_token_id_does_not_wrap_to_token_zero() {
     let over_file = write_gguf(u64::from(u32::MAX) + 1);
     let over_gguf = Gguf::open(&over_file.0).expect("open overflowing gguf");
     assert_eq!(
-        render_chat_jinja(&over_gguf, &tok, 1, &[("user", "hi")], true, &cfg).unwrap(),
+        render_chat_jinja(&over_gguf, &tok, Some(1), &[("user", "hi")], true, &cfg).unwrap(),
         "hi"
     );
 }

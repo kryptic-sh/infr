@@ -8,6 +8,10 @@ pub struct ChatMessageDto {
     pub role: String,
     #[serde(default)]
     pub content: Option<serde_json::Value>,
+    /// Assistant's prior reasoning (`reasoning_content`), replayed on the next turn so thinking
+    /// models see their own reasoning trace.
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
     /// Assistant's prior tool calls (OpenAI `[{id,type,function:{name,arguments}}]`), replayed on the
     /// next turn so the model sees its own calls.
     #[serde(default)]
@@ -277,6 +281,7 @@ pub fn dto_to_engine(dto: &ChatMessageDto) -> Result<ChatMessage, ParamError> {
     Ok(ChatMessage {
         role: dto.role.clone(),
         content: flatten_content(&dto.role, &dto.content)?,
+        reasoning_content: dto.reasoning_content.clone(),
         tool_calls: match dto.tool_calls.as_ref() {
             None | Some(serde_json::Value::Null) => None,
             Some(v) => parse_oai_tool_calls(v)?,

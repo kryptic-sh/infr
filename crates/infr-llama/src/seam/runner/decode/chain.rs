@@ -191,7 +191,7 @@ pub(super) fn chain_step<F: FnMut(u32)>(
                 st.decode_n += 1;
                 st.chained_n += 1;
                 fed += 1;
-                let is_eos = !ignore_eos && (c.eos_ids.contains(&id) || id == c.eos);
+                let is_eos = !ignore_eos && c.is_eos(id);
                 if is_eos {
                     stop = true;
                     st.natural_stop = true;

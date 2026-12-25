@@ -379,7 +379,7 @@ fn a_decode_feed_replaces_the_sampled_tokens() {
 fn a_fed_decode_does_not_stop_at_eos() {
     let (g, cfg) = open_synthetic("decode-feed-eos", &llama_gguf("llama", None));
     let prompt = [3u32, 1, 4, 1, 5];
-    let eos = cfg.eos;
+    let eos = cfg.eos.expect("llama_gguf declares eos_token_id");
     let eos_always = || crate::sampling::RequestSampling {
         temp: Some(0.0),
         logit_bias: vec![(eos, 100.0)],

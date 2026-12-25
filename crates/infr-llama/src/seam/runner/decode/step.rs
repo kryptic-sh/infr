@@ -339,9 +339,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
             }
             // A fed decode's length is the feed's, not the model's: its sampled ids are only
             // read, never fed, so an EOS among them ends nothing.
-            let is_eos = !ignore_eos
-                && decode_feed.is_none()
-                && (c.eos_ids.contains(&next) || next == c.eos);
+            let is_eos = !ignore_eos && decode_feed.is_none() && c.is_eos(next);
             st.out.push(next);
             st.decode_t += ran.step_t0.elapsed();
             st.decode_n += 1;

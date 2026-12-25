@@ -496,7 +496,7 @@ impl TemplateError {
 pub fn render_chat_jinja(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
-    eos: u32,
+    eos: Option<u32>,
     messages: &[(&str, &str)],
     add_generation_prompt: bool,
     cfg: &Config,
@@ -531,7 +531,7 @@ pub fn render_chat_jinja(
 pub fn render_chat_oai(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
-    eos: u32,
+    eos: Option<u32>,
     messages: &[ChatMessage],
     tools: Option<&Value>,
     add_generation_prompt: bool,
@@ -559,7 +559,7 @@ pub fn render_chat_oai(
 pub fn render_chat_oai_thinking(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
-    eos: u32,
+    eos: Option<u32>,
     messages: &[ChatMessage],
     tools: Option<&Value>,
     add_generation_prompt: bool,
@@ -580,12 +580,15 @@ pub fn render_chat_oai_thinking(
     )
 }
 
-/// Build the template's per-message dict, preserving the tool round-trip fields the HF chat templates
-/// read (`tool_calls`, `tool_call_id`, `name`).
+/// Build the template's per-message dict, preserving the reasoning and tool round-trip fields the
+/// HF chat templates read (`reasoning_content`, `tool_calls`, `tool_call_id`, `name`).
 fn message_to_json(m: &ChatMessage) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("role".into(), m.role.clone().into());
     obj.insert("content".into(), m.content.clone().into());
+    if let Some(rc) = &m.reasoning_content {
+        obj.insert("reasoning_content".into(), rc.clone().into());
+    }
     if let Some(calls) = &m.tool_calls {
         let arr: Vec<Value> = calls
             .iter()
@@ -620,7 +623,7 @@ fn message_to_json(m: &ChatMessage) -> Value {
 fn render_core(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
-    eos: u32,
+    eos: Option<u32>,
     msgs: Vec<Value>,
     tools: Value,
     add_generation_prompt: bool,
@@ -641,7 +644,9 @@ fn render_core(
         .and_then(|id| u32::try_from(id).ok())
         .and_then(|id| tokenizer.id_to_token(id))
         .unwrap_or_default();
-    let eos_s = tokenizer.id_to_token(eos).unwrap_or_default();
+    let eos_s = eos
+        .and_then(|id| tokenizer.id_to_token(id))
+        .unwrap_or_default();
     // Thinking is ON by default for every model whose template supports it — the key is simply
     // ignored by non-thinking templates, and thinking-capable models (Qwen3, Qwen3.5)
     // then behave the same under `infr run`/`serve` regardless of what their template's own
@@ -773,7 +778,7 @@ fn render_compiled(
 pub fn render_chat_user(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
-    eos: u32,
+    eos: Option<u32>,
     user: &str,
     cfg: &Config,
 ) -> Result<String, TemplateError> {

@@ -146,12 +146,19 @@ struct FfnStage<'a> {
 }
 
 impl CpuBackend {
-    // qwen35moe shared-expert combine: `moe` (routed-MoE output) + sigmoid(`gate[r]`) *
-    // `shexp` (the shared expert's own dense FFN output), row-broadcast — see the
-    // `Op::MoeSharedExpertAdd` doc. Rows independent — spin-pool over rows, mirrors
-    // `Op::MulVec` in `exec/arithmetic.rs`.
+    // Shared-expert combine: `moe` (routed-MoE output) plus either `sigmoid(gate[r]) * shexp`
+    // (qwen35moe) or plain `shexp` (llama4), row-broadcast — see the
+    // `Op::MoeSharedExpertAdd` doc. When fused with a following residual `Add`, the epilogue
+    // adds the residual in the absorbed Add's operand order via `add_ordered`. Rows
+    // independent — spin-pool over rows, mirrors `Op::MulVec` in `exec/arithmetic.rs`.
     pub(super) fn op_moe_shared_expert_add(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
-        let ExecCtx { vals, rc, .. } = cx;
+        let ExecCtx {
+            vals,
+            rc,
+            fusion,
+            op_idx,
+            ..
+        } = cx;
         let Op::MoeSharedExpertAdd {
             moe,
             shexp,
@@ -166,15 +173,27 @@ impl CpuBackend {
         let (rows, n) = (rows as usize, n as usize);
         let mv = &vals[moe.0 as usize];
         let sv = &vals[shexp.0 as usize];
-        let gv = &vals[gate.0 as usize]; // [rows] raw pre-sigmoid logits
+        let gv = gate.map(|g| &vals[g.0 as usize]); // [rows] raw pre-sigmoid logits
+        let fused = fusion.and_then(|f| f.shared_expert_add.get(&op_idx).copied());
+        let rv = fused.map(|fa| &vals[fa.residual.0 as usize]);
         let mut out = rc.zeroed(rows * n);
         self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
-            let g = math::sigmoid(gv[r]);
+            let g = gv.map(|gv| math::sigmoid(gv[r]));
             for (c, o) in orow.iter_mut().enumerate() {
-                *o = mv[r * n + c] + g * sv[r * n + c];
+                let inner = match g {
+                    Some(g) => mv[r * n + c] + g * sv[r * n + c],
+                    None => mv[r * n + c] + sv[r * n + c],
+                };
+                *o = match (fused, rv) {
+                    (Some(fa), Some(rv)) => {
+                        super::fusion::add_ordered(inner, rv[r * n + c], fa.dst_is_a)
+                    }
+                    _ => inner,
+                };
             }
         });
-        rc.set(vals, dst.0 as usize, out);
+        let out_dst = fused.map_or(dst, |fa| fa.dst);
+        rc.set(vals, out_dst.0 as usize, out);
         Ok(())
     }
 }

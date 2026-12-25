@@ -790,7 +790,7 @@ fn paged_batched_ffn(
             }
         }
     }
-    if weight_before {
+    if weight_before && act != Activation::Silu {
         rec.moe_weight_scale(
             pool[&ge].as_ref(),
             pool[&bucket_wts].as_ref(),
@@ -804,6 +804,18 @@ fn paged_batched_ffn(
     match &ue {
         // Split: gate and up are separate [n_pairs, nff] buffers.
         Some(ue) if fuse_act_q8 => match act {
+            Activation::Silu if weight_before => rec.silu_mul_q8_weight_before(
+                pool[&ge].as_ref(),
+                pool[ue].as_ref(),
+                pool[&bucket_wts].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+                nff,
+                swiglu_clamp,
+            ),
             Activation::Silu => rec.silu_mul_q8(
                 pool[&ge].as_ref(),
                 pool[ue].as_ref(),
@@ -831,6 +843,15 @@ fn paged_batched_ffn(
             ),
             _ => unreachable!("fuses_act_q8 excludes non-SiLU/GELU activations"),
         },
+        Some(ue) if weight_before && act == Activation::Silu => rec.silu_mul_weight_before(
+            pool[&ge].as_ref(),
+            pool[ue].as_ref(),
+            pool[&bucket_wts].as_ref(),
+            pool[&ae].as_ref(),
+            n_pairs * nff,
+            nff,
+            swiglu_clamp,
+        ),
         Some(ue) => rec.silu_mul(
             pool[&ge].as_ref(),
             pool[ue].as_ref(),
@@ -841,6 +862,18 @@ fn paged_batched_ffn(
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second per
         // row) from the single wide GEMM above — the resident batched fused arm's shape.
         None => match act {
+            Activation::Silu if weight_before && fuse_act_q8 => rec
+                .silu_mul_fused_q8_weight_before(
+                    pool[&ge].as_ref(),
+                    pool[&bucket_wts].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs,
+                    nff,
+                    swiglu_clamp,
+                ),
             Activation::Silu if fuse_act_q8 => rec.silu_mul_fused_q8(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -857,6 +890,14 @@ fn paged_batched_ffn(
                 pool[&dqa].as_ref(),
                 pool[&dda].as_ref(),
                 pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp,
+            ),
+            Activation::Silu if weight_before => rec.silu_mul_fused_weight_before(
+                pool[&ge].as_ref(),
+                pool[&bucket_wts].as_ref(),
+                pool[&ae].as_ref(),
                 n_pairs,
                 nff,
                 swiglu_clamp,
@@ -1084,7 +1125,7 @@ fn paged_small_m_ffn(
             }
         }
     }
-    if weight_before {
+    if weight_before && act != Activation::Silu {
         rec.moe_weight_scale(pool[&gbuf].as_ref(), pool[&wts].as_ref(), n_slots, gu_width);
         if let Some(ubuf) = &ubuf {
             rec.moe_weight_scale(pool[ubuf].as_ref(), pool[&wts].as_ref(), n_slots, nff);
@@ -1092,6 +1133,15 @@ fn paged_small_m_ffn(
     }
     match &ubuf {
         Some(ubuf) => match act {
+            Activation::Silu if weight_before => rec.silu_mul_weight_before(
+                pool[&gbuf].as_ref(),
+                pool[ubuf].as_ref(),
+                pool[&wts].as_ref(),
+                pool[&abuf].as_ref(),
+                n_act,
+                nff,
+                swiglu_clamp,
+            ),
             Activation::Silu => rec.silu_mul(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
@@ -1126,6 +1176,14 @@ fn paged_small_m_ffn(
         // (gate half first, up half second per row — `Op::GatedActFused`'s convention), exactly
         // like the resident small-m fused arm.
         None => match act {
+            Activation::Silu if weight_before => rec.silu_mul_fused_weight_before(
+                pool[&gbuf].as_ref(),
+                pool[&wts].as_ref(),
+                pool[&abuf].as_ref(),
+                n_slots,
+                nff,
+                swiglu_clamp,
+            ),
             Activation::Silu => rec.silu_mul_fused(
                 pool[&gbuf].as_ref(),
                 pool[&abuf].as_ref(),

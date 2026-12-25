@@ -39,8 +39,13 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(y)], 1, &push, rows as u32);
     }
 
-    /// Fused RMSNorm + in-place add: `dst[r*..] += rmsnorm(x)[r*..] * w`. One workgroup per row.
-    /// Replaces the RmsNorm + Add dispatch pair (E2B per-layer projection tail).
+    /// Fused RMSNorm + in-place add: `dst[r*..] = (dst[r*..] + rmsnorm(x)[r*..] * w) * scale`.
+    /// One workgroup per row. Replaces the RmsNorm + Add dispatch pair (E2B per-layer
+    /// projection tail) and absorbs an end-of-layer scalar `scale` into the same dispatch.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn rmsnorm_add(
         &self,
         x: &dyn Buffer,
@@ -49,14 +54,16 @@ impl<'a> Recorder<'a> {
         rows: usize,
         dim: usize,
         eps: f32,
+        scale: f32,
     ) {
         let k = self
             .be
-            .kernel_sg("rmsnorm_add", crate::kernels::rmsnorm_add_spv(), 3, 12, 32);
-        let mut push = [0u8; 12];
+            .kernel_sg("rmsnorm_add", crate::kernels::rmsnorm_add_spv(), 3, 16, 32);
+        let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        push[12..16].copy_from_slice(&scale.to_ne_bytes());
         self.neutral();
         self.dispatch_wide(
             k,
@@ -256,6 +263,60 @@ impl<'a> Recorder<'a> {
             1,
             &push,
             rows as u32, // one workgroup per row (cooperative reduction)
+        );
+    }
+
+    /// Fused RMSNorm + in-place `ActQuant`: writes `y = x * scale * w` into `dst` and then the
+    /// per-row 8-bit absmax rounding `exact_div(clamp(roundEven(y * qscale), -128, 127), qscale)`
+    /// in the same dispatch (`rmsnorm.comp`'s -DACT_QUANT and -DWIDE -DACT_QUANT builds),
+    /// bit-identical to [`Self::rmsnorm`] followed by [`Self::act_quant`]. `x` may alias `dst`.
+    pub fn rmsnorm_act_quant(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) {
+        let sg = 32;
+        let wide = rows == 1
+            && self.be.tuning().rmsnorm_wide
+            && dim >= self.be.tuning().rmsnorm_wide_min_dim
+            && dim.is_multiple_of(4)
+            && self.be.kernel_limits().admits(
+                crate::kernels::rmsnorm_act_quant_wide_spv(),
+                crate::spec::Shape::Pinned(sg),
+                self.be.shared.wave64,
+            );
+        let k = if wide {
+            self.be.kernel_sg(
+                "rmsnorm_act_quant_wide",
+                crate::kernels::rmsnorm_act_quant_wide_spv(),
+                3,
+                12,
+                sg,
+            )
+        } else {
+            self.be.kernel_sg(
+                "rmsnorm_act_quant",
+                crate::kernels::rmsnorm_act_quant_spv(),
+                3,
+                12,
+                sg,
+            )
+        };
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(w), Self::vkb(dst)],
+            1,
+            &push,
+            rows as u32,
         );
     }
 

@@ -57,6 +57,8 @@ fn arena_overlap_unfuses_add_rms_norm() {
                 kv_write: None,
                 add_rms_norm: true,
                 moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
             },
         )
     };
@@ -160,6 +162,8 @@ fn arena_overlap_unfuses_moe_add_and_zero_fill_blocks() {
                 kv_write: None,
                 add_rms_norm: false,
                 moe_add: true,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
             },
         )
     };
@@ -202,6 +206,8 @@ fn arena_overlap_unfuses_moe_add_and_zero_fill_blocks() {
                 kv_write: None,
                 add_rms_norm: false,
                 moe_add: true,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
             },
         )
     };

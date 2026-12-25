@@ -202,6 +202,31 @@ impl Uploader<'_> {
         }
     }
 
+    /// Upload `blk.{l}.{name}` as f32 with every element multiplied by `scale`: a load-time
+    /// pre-scale for a per-element weight folded into a following norm (DiffusionGemma's
+    /// `ffn_gate_inp.scale`, pre-scaled by `1/sqrt(ne)`). The tensor is dequantized to f32
+    /// before the multiply and uploaded as an owned f32 vector.
+    pub(super) fn wload_scaled_f32_layer(
+        &mut self,
+        l: usize,
+        name: &str,
+        scale: f32,
+    ) -> AResult<()> {
+        let full = super::blk(l, name);
+        let i = self.info(&full)?;
+        let tb = self
+            .cx
+            .g
+            .tensor_bytes_arc(&full)
+            .map_err(|e| anyhow!("{e}"))?;
+        let scaled: Vec<f32> = crate::dequant_block(i.dtype, &tb)
+            .map_err(|e| anyhow!("{e}"))?
+            .iter()
+            .map(|&x| x * scale)
+            .collect();
+        self.vector(&scaled)
+    }
+
     /// A fused group (qkv, gate+up). Its components are handed over as VIEWS, not as a
     /// concatenated buffer: a binder that pages or streams the group registers their file ranges
     /// and never wants the bytes, and materializing here would build — and fault in — a multi-MB

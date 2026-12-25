@@ -42,6 +42,8 @@ shortconv_par
 shortconv_shift
 silu_mul
 silu_mul_fused
+silu_mul_fused_weight_before
+silu_mul_weight_before
 softcap
 splitk_reduce
 wave64_probe
@@ -138,7 +140,9 @@ mul_sigmoid_q8
 shortconv_par_q8
 shortconv_q8
 silu_mul_fused_q8
+silu_mul_fused_q8_weight_before
 silu_mul_q8
+silu_mul_q8_weight_before
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u

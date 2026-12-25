@@ -946,6 +946,236 @@ fn permute_neox_rows_rejects_invalid_rope_dim_and_size() {
     assert!(err.contains("source buffer"), "{err}");
 }
 
+/// Shared-expert gate/up on a MoE layer: the fused decision concatenates
+/// `ffn_gate_shexp.weight` + `ffn_up_shexp.weight` into one `[2*sff, ne]` upload read by a single
+/// wide `Op::Linear` + `Op::GatedActFused`; the split form keeps two narrow uploads/Linears +
+/// `Op::GatedAct`. The fused and split graphs produce the same logits, and a gate/up dtype
+/// mismatch refuses the fusion.
+#[test]
+fn shared_expert_gate_up_fuses_into_one_weight_and_linear() {
+    use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
+    use infr_core::graph::{Graph, Op};
+    use infr_core::tensor::DType;
+
+    struct Spy {
+        inner: infr_cpu::CpuBackend,
+        combined_gu: bool,
+        graphs: std::sync::Mutex<Vec<Graph>>,
+    }
+    impl Backend for Spy {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn capabilities(&self) -> Capabilities {
+            let mut caps = self.inner.capabilities();
+            caps.combined_gu = self.combined_gu;
+            caps
+        }
+        fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+            None
+        }
+        fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
+            self.inner.alloc(bytes, usage)
+        }
+        fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
+            self.inner.upload(dst, src)
+        }
+        fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
+            self.inner.download(src, dst)
+        }
+        fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
+            self.graphs.lock().unwrap().push(graph.clone());
+            self.inner.compile(graph)
+        }
+        fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+            self.inner.execute(plan, bindings)
+        }
+        fn sync(&self) -> infr_core::Result<()> {
+            self.inner.sync()
+        }
+    }
+
+    const SFF: usize = 48;
+    let model = || {
+        let mut m = llama_gguf("llama4", None);
+        for (k, v) in &mut m.meta {
+            match k.as_str() {
+                "llama4.interleave_moe_layer_step" => *v = Meta::U32(1),
+                "llama4.expert_feed_forward_length" | "llama4.feed_forward_length" => {
+                    *v = Meta::U32(SFF as u32)
+                }
+                _ => {}
+            }
+        }
+        m.tensors.retain(|t| {
+            !matches!(
+                t.name.as_str(),
+                "blk.0.ffn_gate.weight" | "blk.0.ffn_up.weight" | "blk.0.ffn_down.weight"
+            )
+        });
+        let t = |name: &str, shape: Vec<usize>, amp: f32| {
+            TensorSpec::new(format!("blk.0.{name}"), shape, Fill::Rand(amp))
+        };
+        m.tensors.extend([
+            t("ffn_gate_inp.weight", vec![Q35_NE, 4], 0.3),
+            t("ffn_gate_exps.weight", vec![Q35_NE, SFF, 4], 0.2),
+            t("ffn_up_exps.weight", vec![Q35_NE, SFF, 4], 0.2),
+            t("ffn_down_exps.weight", vec![SFF, Q35_NE, 4], 0.1),
+            t("ffn_gate_shexp.weight", vec![Q35_NE, SFF], 0.2),
+            t("ffn_up_shexp.weight", vec![Q35_NE, SFF], 0.2),
+            t("ffn_down_shexp.weight", vec![SFF, Q35_NE], 0.1),
+        ]);
+        m
+    };
+
+    let mut mismatch = model();
+    for t in &mut mismatch.tensors {
+        if t.name == "blk.0.ffn_up_shexp.weight" {
+            t.fill = Fill::Quant(DType::Q8_0);
+        }
+    }
+    let (gm, cfgm) = open_synthetic("shexp-wgu-mismatch", &mismatch);
+    assert!(cfgm.shexp_ff > 0);
+    assert!(
+        !super::shexp_wgu_decision(true, &gm, &cfgm),
+        "gate/up dtype mismatch must refuse the fused upload"
+    );
+
+    let mut logits_by_case = Vec::new();
+    for combined_gu in [false, true] {
+        let (g, cfg) = open_synthetic(&format!("shexp-wgu-{combined_gu}"), &model());
+        assert_eq!(cfg.shexp_ff, SFF);
+        assert_eq!(cfg.n_ff, SFF);
+        assert!(cfg.moe.is_some() && cfg.is_moe_layer(0));
+        assert!(!super::fuse_gu_decision(true, &g, &cfg));
+        assert_eq!(
+            super::shexp_wgu_decision(combined_gu, &g, &cfg),
+            combined_gu
+        );
+        assert!(!super::shexp_wgu_decision(false, &g, &cfg));
+
+        let spy = Spy {
+            inner: infr_cpu::CpuBackend::new(),
+            combined_gu,
+            graphs: std::sync::Mutex::new(Vec::new()),
+        };
+        let seen = std::sync::Mutex::new(Vec::new());
+        let inner_bind = crate::seam::cpu_upload_bind(&spy.inner);
+        let bind = |name: &str, tb: crate::seam::WBytes, dt: DType, numel: usize| {
+            seen.lock().unwrap().push((name.to_string(), dt, numel));
+            inner_bind(name, tb, dt, numel)
+        };
+        let ec = EngineConfig::default();
+        let embd = std::sync::OnceLock::new();
+        let mut state = None;
+        let mut logits = Vec::new();
+        super::generate_dense_backend_bound(
+            &spy,
+            &bind,
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &[1, 2],
+            1,
+            |_| {},
+            &mut state,
+            64,
+            super::ForwardJob {
+                logits_out: Some(&mut logits),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("combined_gu={combined_gu}: {e:#}"));
+        logits_by_case.push(logits);
+
+        let seen = seen.lock().unwrap();
+        let call = |n: &str| {
+            seen.iter()
+                .find(|(name, _, _)| name == n)
+                .map(|(_, dt, numel)| (*dt, *numel))
+        };
+        let gate = call("blk.0.ffn_gate_shexp.weight");
+        let up = call("blk.0.ffn_up_shexp.weight");
+        let down = call("blk.0.ffn_down_shexp.weight");
+        if combined_gu {
+            assert_eq!(gate, Some((DType::F32, 2 * SFF * Q35_NE)));
+            assert_eq!(up, None, "up is part of the fused wgu upload");
+        } else {
+            assert_eq!(gate, Some((DType::F32, SFF * Q35_NE)));
+            assert_eq!(up, Some((DType::F32, SFF * Q35_NE)));
+        }
+        assert_eq!(down, Some((DType::F32, SFF * Q35_NE)));
+
+        let graphs = spy.graphs.lock().unwrap();
+        assert!(
+            !graphs.is_empty(),
+            "combined_gu={combined_gu}: no graph built"
+        );
+        for graph in graphs.iter() {
+            let gated_fused = graph
+                .ops
+                .iter()
+                .filter(|op| matches!(op, Op::GatedActFused { nff, .. } if *nff == SFF as u32))
+                .count();
+            let gated = graph
+                .ops
+                .iter()
+                .filter(|op| matches!(op, Op::GatedAct { nff, .. } if *nff == SFF as u32))
+                .count();
+            if combined_gu {
+                let wide: Vec<_> = graph
+                    .ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        Op::Linear {
+                            in_f, out_f, dst, ..
+                        } if *in_f == Q35_NE as u32 && *out_f == (2 * SFF) as u32 => Some(*dst),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(wide.len(), 1, "one wide shared-expert Linear per graph");
+                assert_eq!(gated_fused, 1, "one GatedActFused per graph");
+                assert_eq!(gated, 0, "no split GatedAct for the fused shared expert");
+                assert!(
+                    graph.ops.iter().any(|op| matches!(
+                        op,
+                        Op::GatedActFused { gu, nff, .. }
+                            if *gu == wide[0] && *nff == SFF as u32
+                    )),
+                    "GatedActFused must read the wide Linear's buffer"
+                );
+            } else {
+                let narrow = graph
+                    .ops
+                    .iter()
+                    .filter(|op| {
+                        matches!(
+                            op,
+                            Op::Linear { in_f, out_f, .. }
+                                if *in_f == Q35_NE as u32 && *out_f == SFF as u32
+                        )
+                    })
+                    .count();
+                assert_eq!(narrow, 2, "split shared expert keeps two narrow Linears");
+                assert_eq!(gated_fused, 0);
+                assert_eq!(gated, 1);
+            }
+        }
+    }
+    assert_eq!(logits_by_case[0].len(), logits_by_case[1].len());
+    let diff = logits_by_case[0]
+        .iter()
+        .zip(&logits_by_case[1])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        diff < 1e-5,
+        "fused shared expert moved the logits by {diff}"
+    );
+}
+
 /// Real MoE graph emission across architectures (`qwen3moe`, `ernie4_5-moe`,
 /// `llama4`) emits `Op::MoeFfn` and (under a `RouteTap`) `Op::MoeRoute` for every routed
 /// layer's `ffn_gate_inp.weight`, classifies `Op::MoeRoute` as `OpRole::Router` and
@@ -1207,6 +1437,7 @@ fn declare_no_layers(uploaded: usize) {
         has_k_norm: &[],
         fuse_qkv: false,
         fuse_gu: false,
+        shexp_wgu: false,
         gpu_embed: false,
         untied_lm: false,
         gpu_ple: false,

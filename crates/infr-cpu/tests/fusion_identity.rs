@@ -569,6 +569,34 @@ fn signed_zero_linear_add_case(dst_is_a: bool) -> Case {
     c
 }
 
+fn moe_shared_expert_add_case(rows: usize, n: usize, gate: bool, dst_is_a: bool) -> Case {
+    let mut c = Case::new(format!(
+        "moe_shared_expert_add_r{rows}_n{n}_gate{gate}_a{dst_is_a}"
+    ));
+    let moe = c.input_f32(vec![rows, n], vals(41, rows * n));
+    let shexp = c.input_f32(vec![rows, n], vals(43, rows * n));
+    let gate_id = gate.then(|| c.input_f32(vec![rows], vals(47, rows)));
+    let res = c.input_f32(vec![rows, n], vals(53, rows * n));
+    let sub = c.g.internal(TensorDesc::new(vec![rows, n], DType::F32));
+    let out = c.output(vec![rows, n]);
+    c.g.push(Op::MoeSharedExpertAdd {
+        moe,
+        shexp,
+        gate: gate_id,
+        dst: sub,
+        rows: rows as u32,
+        n: n as u32,
+    });
+    let (a, b) = if dst_is_a { (sub, res) } else { (res, sub) };
+    c.g.push(Op::Add {
+        a,
+        b,
+        dst: out,
+        n: (rows * n) as u32,
+    });
+    c
+}
+
 #[test]
 fn fused_matches_unfused_bit_identically_across_tiers_and_threads() {
     let mut cases: Vec<Case> = Vec::new();
@@ -613,6 +641,16 @@ fn fused_matches_unfused_bit_identically_across_tiers_and_threads() {
     for &m in &[1, 5] {
         cases.push(moe_ffn_add_case(m, DType::Q4K, false, true));
         cases.push(moe_ffn_add_case(m, DType::F16, true, false));
+    }
+    // Shared-expert combine + residual Add, gated (qwen35moe) and plain (llama4).
+    for rows in [1usize, 4] {
+        for n in [64usize, 128] {
+            for gate in [true, false] {
+                for dst_is_a in [true, false] {
+                    cases.push(moe_shared_expert_add_case(rows, n, gate, dst_is_a));
+                }
+            }
+        }
     }
 
     // 7. Live-range guard, NaN propagation, and signed-zero preservation.

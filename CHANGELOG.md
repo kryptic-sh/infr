@@ -18,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`Op::RmsNormAdd` gained `scale: f32`** (`dst = (dst + rmsnorm(x) *
+  weight) * scale`); `scale == 1.0` leaves the arithmetic unchanged.
+- **`Op::MoeSharedExpertAdd::gate` is now `Option<TensorId>`**: `Some` is
+  qwen35moe's sigmoid gate and `None` is Llama4's plain `moe + shexp` sum.
 - **`infr_server` builds on axum 0.8.** `build_router` returns an axum 0.8
   `Router`, so an embedder that mounts it must take axum 0.8 as well. axum 0.8
   drops `axum-core`'s `async-trait` dependency and adds a generic `Listener` for
@@ -50,6 +54,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Model-family graph and kernel fusions**: DiffusionGemma's router input
+  pre-scales `ffn_gate_inp.scale` by `1/sqrt(ne)` at load so `RmsNorm ->
+  Scale -> MulVec` collapses to one `Op::RmsNorm` (two dispatches saved per
+  layer). Gemma4 folds its `post_ffw` norm, residual add and end-of-layer
+  `Op::Scale` into `Op::RmsNormAdd` (one or two dispatches saved per layer).
+  Shared-expert MoE (`qwen35moe`, `llama4`) merges `ffn_gate_shexp` /
+  `ffn_up_shexp` into one `wgu` projection (`Linear` + `GatedActFused`) when
+  combined gate+up is available, and folds the shared-expert combine plus
+  its residual `Op::Add` into one `MoeSharedExpertAdd` dispatch. Llama4's
+  `weight_before` routing scale folds into `silu_mul` / `silu_mul_q8` and
+  the fused activation kernels for the SiLU path, removing the
+  `moe_weight_scale` dispatches (a non-SiLU `weight_before` keeps the
+  standalone kernel). BitNet's per-layer `RmsNorm -> ActQuant` pairs fuse on
+  Vulkan (`rmsnorm_act_quant`; the `-DWIDE` build is decode-only, the
+  narrow build serves decode and prefill) and on CPU, bit-identical; Metal
+  keeps the pair split.
 - **`gemm.kq_fma` takes five more weight formats.** The fp32 quantized-weight
   prefill GEMM (`native_gemm_kq_fma`) has tiles for Q5_0, Q8_0, Q4_1, Q5_1 and
   IQ4_NL, and takes an `in_f` (and weight offset) that is a multiple of 32 for

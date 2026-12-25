@@ -305,9 +305,11 @@ fn record_decode_replay(
     let streamed = recorded_streamed_weights(be_, graph, bindings, slots.as_ref());
     let plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
     let fused_moe_add = fused_moe_add_map(&plan);
+    let fused_shared_expert_add = fused_shared_expert_add_map(&plan);
     let fused_kv_write = plan.kv_write;
     let fused_add = plan.linear_add;
     let fused_add_rms_norm = plan.add_rms_norm;
+    let fused_rmsnorm_act_quant = plan.rmsnorm_act_quant;
     let mut skip_op = plan.skip;
     let folds = exl3_linear::Exl3Folds::plan(
         graph,
@@ -426,7 +428,9 @@ fn record_decode_replay(
                         &fused_kv_write,
                         &fused_add,
                         &fused_add_rms_norm,
+                        &fused_rmsnorm_act_quant,
                         &fused_moe_add,
+                        &fused_shared_expert_add,
                     ),
                     buffer,
                 )?;
@@ -443,7 +447,9 @@ fn record_decode_replay(
                     fused_kv_write: &fused_kv_write,
                     fused_add: &fused_add,
                     fused_add_rms_norm: &fused_add_rms_norm,
+                    fused_rmsnorm_act_quant: &fused_rmsnorm_act_quant,
                     fused_moe_add: &fused_moe_add,
+                    fused_shared_expert_add: &fused_shared_expert_add,
                     mode: &mode,
                     live_kv_len: record_kv_len,
                     transient: &mut transient,

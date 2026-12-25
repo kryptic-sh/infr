@@ -540,24 +540,41 @@ fn small_m_gate_up(
                 rows,
             );
         }
-        // llama4 weight-before-FFN: scale the fused gate|up GEMV output by the per-slot
-        // routing weight (`wts`, one weight per (token,slot) = one row of `gubuf`) BEFORE
-        // the activation — see `moe_weight_scale`'s doc. `moe_accumulate` in `small_m_ffn` is told
-        // `prescaled` so it doesn't apply the weight a second time.
-        if weight_before {
+        // llama4 weight-before-FFN: fold the fused gate|up GEMV output's per-slot routing
+        // weight (`wts`, one weight per (token,slot) = one row of `gubuf`) into the SiLU
+        // activation dispatch itself (`silu_mul*_weight_before`); a non-Silu weight_before keeps
+        // the standalone `moe_weight_scale` pre-pass (see its doc). `moe_accumulate` in
+        // `small_m_ffn` is told `prescaled` so it doesn't apply the weight a second time.
+        if weight_before && act != Activation::Silu {
             rec.moe_weight_scale(gubuf.get(pool), wts.get(pool), n_slots, 2 * nff);
         }
         match (act, down_q8) {
-            (Activation::Silu, Some((dqa, dda, dsa))) => rec.silu_mul_fused_q8(
-                gubuf.get(pool),
-                abuf.get(pool),
-                dqa,
-                dda,
-                dsa,
-                n_slots,
-                nff,
-                swiglu_clamp,
-            ),
+            (Activation::Silu, Some((dqa, dda, dsa))) => {
+                if weight_before {
+                    rec.silu_mul_fused_q8_weight_before(
+                        gubuf.get(pool),
+                        wts.get(pool),
+                        abuf.get(pool),
+                        dqa,
+                        dda,
+                        dsa,
+                        n_slots,
+                        nff,
+                        swiglu_clamp,
+                    )
+                } else {
+                    rec.silu_mul_fused_q8(
+                        gubuf.get(pool),
+                        abuf.get(pool),
+                        dqa,
+                        dda,
+                        dsa,
+                        n_slots,
+                        nff,
+                        swiglu_clamp,
+                    )
+                }
+            }
             (Activation::Gelu, Some((dqa, dda, dsa))) => rec.gelu_mul_fused_q8(
                 gubuf.get(pool),
                 abuf.get(pool),
@@ -569,7 +586,18 @@ fn small_m_gate_up(
                 swiglu_clamp,
             ),
             (Activation::Silu, None) => {
-                rec.silu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
+                if weight_before {
+                    rec.silu_mul_fused_weight_before(
+                        gubuf.get(pool),
+                        wts.get(pool),
+                        abuf.get(pool),
+                        n_slots,
+                        nff,
+                        swiglu_clamp,
+                    )
+                } else {
+                    rec.silu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
+                }
             }
             (Activation::Gelu, None) => {
                 rec.gelu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
@@ -655,21 +683,40 @@ fn small_m_gate_up(
                 rows,
             );
         }
-        if weight_before {
+        // The SiLU weight_before path folds the per-slot routing weight into the activation
+        // dispatch; a non-Silu weight_before keeps the standalone pre-pass.
+        if weight_before && act != Activation::Silu {
             rec.moe_weight_scale(gbuf.get(pool), wts.get(pool), n_slots, nff);
             rec.moe_weight_scale(ubuf.get(pool), wts.get(pool), n_slots, nff);
         }
         match (act, down_q8) {
-            (Activation::Silu, Some((dqa, dda, dsa))) => rec.silu_mul_q8(
-                gbuf.get(pool),
-                ubuf.get(pool),
-                abuf.get(pool),
-                dqa,
-                dda,
-                dsa,
-                n_act,
-                swiglu_clamp,
-            ),
+            (Activation::Silu, Some((dqa, dda, dsa))) => {
+                if weight_before {
+                    rec.silu_mul_q8_weight_before(
+                        gbuf.get(pool),
+                        ubuf.get(pool),
+                        wts.get(pool),
+                        abuf.get(pool),
+                        dqa,
+                        dda,
+                        dsa,
+                        n_act,
+                        nff,
+                        swiglu_clamp,
+                    )
+                } else {
+                    rec.silu_mul_q8(
+                        gbuf.get(pool),
+                        ubuf.get(pool),
+                        abuf.get(pool),
+                        dqa,
+                        dda,
+                        dsa,
+                        n_act,
+                        swiglu_clamp,
+                    )
+                }
+            }
             (Activation::Gelu, Some((dqa, dda, dsa))) => rec.gelu_mul_q8(
                 gbuf.get(pool),
                 ubuf.get(pool),
@@ -685,13 +732,27 @@ fn small_m_gate_up(
                 dsa,
                 n_act,
             ),
-            (Activation::Silu, None) => rec.silu_mul(
-                gbuf.get(pool),
-                ubuf.get(pool),
-                abuf.get(pool),
-                n_act,
-                swiglu_clamp,
-            ),
+            (Activation::Silu, None) => {
+                if weight_before {
+                    rec.silu_mul_weight_before(
+                        gbuf.get(pool),
+                        ubuf.get(pool),
+                        wts.get(pool),
+                        abuf.get(pool),
+                        n_act,
+                        nff,
+                        swiglu_clamp,
+                    )
+                } else {
+                    rec.silu_mul(
+                        gbuf.get(pool),
+                        ubuf.get(pool),
+                        abuf.get(pool),
+                        n_act,
+                        swiglu_clamp,
+                    )
+                }
+            }
             (Activation::Sigmoid, None) => rec.mul_sigmoid(
                 gbuf.get(pool),
                 ubuf.get(pool),

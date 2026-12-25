@@ -712,6 +712,7 @@ struct ModelSpec {
     cfg: Config,
     untied_lm: bool,
     fuse_gu: bool,
+    shexp_wgu: bool,
     rope_freqs_len: Option<usize>,
 }
 
@@ -748,6 +749,12 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
         count += 1; // ffn_norm
         if c.moe.is_some() && c.is_moe_layer(l) {
             count += 4; // router + gate/up/down exps
+            if c.shexp_ff > 0 {
+                if c.shexp_gated {
+                    count += 1; // shared-expert gate_inp
+                }
+                count += if spec.shexp_wgu { 2 } else { 3 }; // wgu+wdown, or gate+up+down
+            }
         } else if spec.fuse_gu {
             count += 2; // wgu + wdown
         } else {
@@ -845,6 +852,7 @@ fn build_model_graph_with(
         has_k_norm: &has_k_norm,
         fuse_qkv: false,
         fuse_gu: spec.fuse_gu,
+        shexp_wgu: spec.shexp_wgu,
         gpu_embed,
         untied_lm: spec.untied_lm,
         delta_strided_ok: true,
@@ -906,6 +914,7 @@ fn qwen3_8b_spec() -> ModelSpec {
         },
         untied_lm: true,
         fuse_gu: true,
+        shexp_wgu: false,
         rope_freqs_len: None,
     }
 }
@@ -949,6 +958,7 @@ fn qwen3_30b_a3b_spec() -> ModelSpec {
         },
         untied_lm: true,
         fuse_gu: false,
+        shexp_wgu: false,
         rope_freqs_len: None,
     }
 }
@@ -985,6 +995,7 @@ fn gemma3_12b_spec() -> ModelSpec {
         },
         untied_lm: false,
         fuse_gu: true,
+        shexp_wgu: false,
         rope_freqs_len: None,
     }
 }
@@ -1026,6 +1037,7 @@ fn qwen35_4b_spec() -> ModelSpec {
         },
         untied_lm: false,
         fuse_gu: true,
+        shexp_wgu: false,
         rope_freqs_len: None,
     }
 }
@@ -1073,6 +1085,7 @@ fn lfm3_17b_spec() -> ModelSpec {
         },
         untied_lm: false,
         fuse_gu: true,
+        shexp_wgu: false,
         rope_freqs_len: Some(64),
     }
 }
@@ -1163,6 +1176,7 @@ fn zero_fill_detector_flags_read_before_write_and_partial_write() {
         rows: 1,
         dim: 64,
         eps: 1e-6,
+        scale: 1.0,
     });
     // `partial` receives only half its elements via Copy, then is read -> flagged.
     g.push(Op::Copy {

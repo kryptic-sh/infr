@@ -379,14 +379,40 @@ impl<'a> Recorder<'a> {
         clamp: Option<f32>,
     ) {
         let spv = crate::kernels::silu_mul_fused_spv();
-        self.gated_mul_fused("silu_mul_fused", spv, gu, y, rows, nff, clamp);
+        self.gated_mul_fused("silu_mul_fused", spv, gu, None, y, rows, nff, clamp);
+    }
+
+    /// Fused SwiGLU with llama4's per-row routing weight folded into the activation
+    /// (`silu_mul_fused.comp`'s `-DWEIGHT_BEFORE` build):
+    /// `y[r,i] = silu(w[r]·gu[r,i])·(w[r]·gu[r,nff+i])`, bit-identical to [`Self::moe_weight_scale`]
+    /// over `gu` followed by [`Self::silu_mul_fused`]. `weights` holds one f32 per row.
+    pub fn silu_mul_fused_weight_before(
+        &self,
+        gu: &dyn Buffer,
+        weights: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        clamp: Option<f32>,
+    ) {
+        let spv = crate::kernels::silu_mul_fused_weight_before_spv();
+        self.gated_mul_fused(
+            "silu_mul_fused_weight_before",
+            spv,
+            gu,
+            Some(weights),
+            y,
+            rows,
+            nff,
+            clamp,
+        );
     }
 
     /// Fused gated squared ReLU over a combined `gu` `[rows, 2*nff]` → `y` `[rows, nff]`. Same
     /// layout/dispatch as [`Self::silu_mul_fused`]; BitNet b1.58 uses it, and no arch clamps it.
     pub fn relu2_mul_fused(&self, gu: &dyn Buffer, y: &dyn Buffer, rows: usize, nff: usize) {
         let spv = crate::kernels::relu2_mul_fused_spv();
-        self.gated_mul_fused("relu2_mul_fused", spv, gu, y, rows, nff, None);
+        self.gated_mul_fused("relu2_mul_fused", spv, gu, None, y, rows, nff, None);
     }
 
     /// The dispatch of a `silu_mul_fused.comp` build `name`.
@@ -399,26 +425,30 @@ impl<'a> Recorder<'a> {
         name: &'static str,
         spv: &[u32],
         gu: &dyn Buffer,
+        weights: Option<&dyn Buffer>,
         y: &dyn Buffer,
         rows: usize,
         nff: usize,
         clamp: Option<f32>,
     ) {
-        let k = self.be.kernel(name, spv, 2, 16);
+        let k = self
+            .be
+            .kernel(name, spv, 2 + usize::from(weights.is_some()), 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[12..16].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
         // Thread-per-element kernel (local_size 64) — dispatch element-count/64 workgroups.
+        let groups = ((rows * nff) as u32).div_ceil(64);
+        let mut binds = Vec::with_capacity(3);
+        binds.push(Self::vkb(gu));
+        if let Some(weights) = weights {
+            binds.push(Self::vkb(weights));
+        }
+        binds.push(Self::vkb(y));
         self.neutral();
-        self.dispatch_wide(
-            k,
-            &[Self::vkb(gu), Self::vkb(y)],
-            1,
-            &push,
-            ((rows * nff) as u32).div_ceil(64),
-        );
+        self.dispatch_wide(k, &binds, 1, &push, groups);
     }
 
     /// Fused GeGLU (GELU tanh-approx gate) over a combined `gu` `[rows, 2*nff]` → `y` `[rows, nff]`.
@@ -477,6 +507,43 @@ impl<'a> Recorder<'a> {
             "silu_mul_fused_q8",
             spv,
             gu,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            rows,
+            nff,
+            clamp,
+        );
+    }
+
+    /// Fused SwiGLU + `quant_q8` with llama4's per-row routing weight folded into the activation
+    /// (`silu_mul_fused.comp`'s `-DWEIGHT_BEFORE -DQ8` build). Bit-identical to
+    /// [`Self::moe_weight_scale`] over `gu` followed by [`Self::silu_mul_fused_q8`]. Caller
+    /// guarantees `nff > 0 && nff % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn silu_mul_fused_q8_weight_before(
+        &self,
+        gu: &dyn Buffer,
+        weights: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        clamp: Option<f32>,
+    ) {
+        let spv = crate::kernels::silu_mul_fused_q8_weight_before_spv();
+        self.gated_mul_fused_q8(
+            "silu_mul_fused_q8_weight_before",
+            spv,
+            gu,
+            Some(weights),
             y,
             qa,
             dact,
@@ -511,6 +578,7 @@ impl<'a> Recorder<'a> {
             "gelu_mul_fused_q8",
             spv,
             gu,
+            None,
             y,
             qa,
             dact,
@@ -531,6 +599,7 @@ impl<'a> Recorder<'a> {
         name: &'static str,
         spv: &[u32],
         gu: &dyn Buffer,
+        weights: Option<&dyn Buffer>,
         y: &dyn Buffer,
         qa: &dyn Buffer,
         dact: &dyn Buffer,
@@ -539,26 +608,28 @@ impl<'a> Recorder<'a> {
         nff: usize,
         clamp: Option<f32>,
     ) {
-        let k = self.be.kernel_sg(name, spv, 5, 16, 32);
+        let k = self
+            .be
+            .kernel_sg(name, spv, 5 + usize::from(weights.is_some()), 16, 32);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[12..16].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
+        let groups = ((rows * nff) as u32).div_ceil(64);
+        let mut binds = Vec::with_capacity(6);
+        binds.push(Self::vkb(gu));
+        if let Some(weights) = weights {
+            binds.push(Self::vkb(weights));
+        }
+        binds.extend([
+            Self::vkb(y),
+            Self::vkb(qa),
+            Self::vkb(dact),
+            Self::vkb(sact),
+        ]);
         self.rounds(Rounds::ActInt8(Q8_PLAIN));
-        self.dispatch_wide(
-            k,
-            &[
-                Self::vkb(gu),
-                Self::vkb(y),
-                Self::vkb(qa),
-                Self::vkb(dact),
-                Self::vkb(sact),
-            ],
-            4,
-            &push,
-            ((rows * nff) as u32).div_ceil(64),
-        );
+        self.dispatch_wide(k, &binds, 4, &push, groups);
     }
 
     /// SwiGLU over separate contiguous `gate`/`up` buffers. `clamp` is DeepSeek V4's per-layer
@@ -572,14 +643,47 @@ impl<'a> Recorder<'a> {
         clamp: Option<f32>,
     ) {
         let spv = crate::kernels::silu_mul_spv();
-        self.gated_mul("silu_mul", spv, gate, up, y, n, clamp);
+        self.gated_mul("silu_mul", spv, gate, up, None, y, n, 0, clamp);
+    }
+
+    /// SwiGLU over separate contiguous `gate`/`up` buffers with llama4's per-row routing weight
+    /// folded into the activation (`silu_mul.comp`'s `-DWEIGHT_BEFORE` build):
+    /// `y = silu(w·gate)·(w·up)`, bit-identical to [`Self::moe_weight_scale`] on each buffer
+    /// followed by [`Self::silu_mul`]. `row_width` (`nff`) elements per routing weight; `weights`
+    /// holds one f32 per row.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn silu_mul_weight_before(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        weights: &dyn Buffer,
+        y: &dyn Buffer,
+        n: usize,
+        row_width: usize,
+        clamp: Option<f32>,
+    ) {
+        let spv = crate::kernels::silu_mul_weight_before_spv();
+        self.gated_mul(
+            "silu_mul_weight_before",
+            spv,
+            gate,
+            up,
+            Some(weights),
+            y,
+            n,
+            row_width,
+            clamp,
+        );
     }
 
     /// Gated squared ReLU over separate contiguous `gate`/`up` buffers (BitNet b1.58; no arch
     /// clamps it).
     pub fn relu2_mul(&self, gate: &dyn Buffer, up: &dyn Buffer, y: &dyn Buffer, n: usize) {
         let spv = crate::kernels::relu2_mul_spv();
-        self.gated_mul("relu2_mul", spv, gate, up, y, n, None);
+        self.gated_mul("relu2_mul", spv, gate, up, None, y, n, 0, None);
     }
 
     /// The dispatch of a contiguous `silu_mul.comp` build `name`.
@@ -593,23 +697,30 @@ impl<'a> Recorder<'a> {
         spv: &[u32],
         gate: &dyn Buffer,
         up: &dyn Buffer,
+        weights: Option<&dyn Buffer>,
         y: &dyn Buffer,
         n: usize,
+        row_width: usize,
         clamp: Option<f32>,
     ) {
-        let k = self.be.kernel(name, spv, 3, 36);
+        let k = self
+            .be
+            .kernel(name, spv, 3 + usize::from(weights.is_some()), 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(row_width as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[32..36].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
+        let groups = (n as u32).div_ceil(64);
+        let mut binds = Vec::with_capacity(4);
+        binds.push(Self::vkb(gate));
+        binds.push(Self::vkb(up));
+        if let Some(weights) = weights {
+            binds.push(Self::vkb(weights));
+        }
+        binds.push(Self::vkb(y));
         self.neutral();
-        self.dispatch_wide(
-            k,
-            &[Self::vkb(gate), Self::vkb(up), Self::vkb(y)],
-            1,
-            &push,
-            (n as u32).div_ceil(64),
-        );
+        self.dispatch_wide(k, &binds, 1, &push, groups);
     }
 
     /// SwiGLU + `quant_q8` over separate contiguous `gate`/`up` buffers → `y` and
@@ -636,6 +747,7 @@ impl<'a> Recorder<'a> {
             crate::kernels::silu_mul_q8_spv(),
             gate,
             up,
+            None,
             y,
             qa,
             dact,
@@ -644,6 +756,48 @@ impl<'a> Recorder<'a> {
             0,
             0,
             0,
+            0,
+            0,
+            0,
+            clamp,
+        );
+    }
+
+    /// SwiGLU + `quant_q8` over separate `gate`/`up` buffers with llama4's per-row routing weight
+    /// folded into the activation (`silu_mul.comp`'s `-DWEIGHT_BEFORE -DQ8` build). Bit-identical
+    /// to [`Self::moe_weight_scale`] on each buffer followed by [`Self::silu_mul_q8`]. `row_width`
+    /// (`nff`) elements per routing weight; caller guarantees `n > 0 && n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn silu_mul_q8_weight_before(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        weights: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+        row_width: usize,
+        clamp: Option<f32>,
+    ) {
+        self.gated_mul_q8(
+            "silu_mul_q8_weight_before",
+            crate::kernels::silu_mul_q8_weight_before_spv(),
+            gate,
+            up,
+            Some(weights),
+            y,
+            qa,
+            dact,
+            sact,
+            n,
+            0,
+            0,
+            row_width,
             0,
             0,
             0,
@@ -680,6 +834,7 @@ impl<'a> Recorder<'a> {
             crate::kernels::gelu_mul_q8_spv(),
             gate,
             up,
+            None,
             y,
             qa,
             dact,
@@ -706,6 +861,7 @@ impl<'a> Recorder<'a> {
         spv: &[u32],
         gate: &dyn Buffer,
         up: &dyn Buffer,
+        weights: Option<&dyn Buffer>,
         y: &dyn Buffer,
         qa: &dyn Buffer,
         dact: &dyn Buffer,
@@ -719,7 +875,9 @@ impl<'a> Recorder<'a> {
         gate_block_width: usize,
         clamp: Option<f32>,
     ) {
-        let k = self.be.kernel_sg(name, spv, 6, 36, 32);
+        let k = self
+            .be
+            .kernel_sg(name, spv, 6 + usize::from(weights.is_some()), 36, 32);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(up_off as u32).to_ne_bytes());
@@ -730,21 +888,21 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(gate_block_width as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[32..36].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
+        let groups = (n as u32).div_ceil(64);
+        let mut binds = Vec::with_capacity(7);
+        binds.push(Self::vkb(gate));
+        binds.push(Self::vkb(up));
+        if let Some(weights) = weights {
+            binds.push(Self::vkb(weights));
+        }
+        binds.extend([
+            Self::vkb(y),
+            Self::vkb(qa),
+            Self::vkb(dact),
+            Self::vkb(sact),
+        ]);
         self.rounds(Rounds::ActInt8(Q8_PLAIN));
-        self.dispatch_wide(
-            k,
-            &[
-                Self::vkb(gate),
-                Self::vkb(up),
-                Self::vkb(y),
-                Self::vkb(qa),
-                Self::vkb(dact),
-                Self::vkb(sact),
-            ],
-            4,
-            &push,
-            (n as u32).div_ceil(64),
-        );
+        self.dispatch_wide(k, &binds, 4, &push, groups);
     }
 
     /// Batched strided row copy in ONE dispatch (word granularity): `rows` slices of `nw` u32

@@ -1104,6 +1104,7 @@ fn act_arena_transformer_block_is_bit_identical_with_and_without_junk_fill() {
         rows: 4,
         dim: 128,
         eps: 1e-5,
+        scale: 1.0,
     });
     zg.push(Op::Add {
         a: zacc,
@@ -2213,6 +2214,8 @@ fn unfuse_arena_aliasing_adds_drops_overlapping_and_zero_fill_folds() {
         kv_write: None,
         add_rms_norm: false,
         moe_add: false,
+        shared_expert_add: false,
+        rmsnorm_act_quant: false,
     };
     let slot = |tid, offset, first_op, needs_zero_fill| ArenaSlot {
         tid,

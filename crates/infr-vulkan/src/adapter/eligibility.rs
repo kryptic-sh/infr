@@ -118,6 +118,8 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             kv_write: Some(infr_core::fusion::KvWriteMode::Full),
             add_rms_norm: false,
             moe_add: false,
+            shared_expert_add: false,
+            rmsnorm_act_quant: false,
         },
     );
     graph_decode_refusal_with_kv(graph, &kv_fused.skip)

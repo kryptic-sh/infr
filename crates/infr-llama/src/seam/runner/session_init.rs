@@ -1,7 +1,9 @@
 //! One-time session init: what is derived from the model once, and the cold init of a slot's
 //! weights, KV cache and per-step IO.
 use super::weight_order::{LoadCtx, Loaded, load_weights};
-use super::{fuse_gu_decision, fuse_qkv_decision, refuse_rope_past_angle_limit};
+use super::{
+    fuse_gu_decision, fuse_qkv_decision, refuse_rope_past_angle_limit, shexp_wgu_decision,
+};
 use crate::seam::BindWeight;
 use crate::seam::weights::{BoundWeights, SeamKv, SeamWeights, SessionStable};
 use crate::{Config, EngineConfig};
@@ -271,6 +273,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_wk = &stable.has_wk;
     let has_k_norm = &stable.has_k_norm;
     let fuse_gu = stable.fuse_gu;
+    let shexp_wgu = stable.shexp_wgu;
     let fuse_qkv = stable.fuse_qkv;
     // Weight-load progress: opened HERE — the single weight-upload funnel every runner path
     // (CPU/Vulkan/Metal × one-shot/session/bench/serve) goes through — so no entry point can
@@ -298,6 +301,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_k_norm,
             fuse_qkv,
             fuse_gu,
+            shexp_wgu,
             gpu_embed,
             untied_lm,
             gpu_ple,
@@ -720,6 +724,9 @@ pub(super) fn session_stable(
     // weight upload.
     let native_exl3 = caps.exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
     let fuse_gu = fuse_gu_decision(caps.combined_gu, g, c) && !native_exl3;
+    // Combined shared-expert gate+up (qwen35moe/llama4/... MoE with a shared expert): same
+    // backend opt-in and native-EXL3 exclusion as the dense `fuse_gu` above.
+    let shexp_wgu = shexp_wgu_decision(caps.combined_gu, g, c) && !native_exl3;
     // Combined QKV: one [qrow+2·kvrow, ne] weight → prefill runs ONE wide GEMM (the separate
     // q/k/v GEMMs are narrow-n and underfill a big GPU — the pp512 sweep's dominant cost), and
     // decode keeps three offset GEMVs into the same buffer (`Op::Linear.w_off`), so its dispatch
@@ -771,6 +778,7 @@ pub(super) fn session_stable(
         rope_freqs,
         yarn_ff,
         fuse_gu,
+        shexp_wgu,
         fuse_qkv,
         moe_batched_ok,
     })

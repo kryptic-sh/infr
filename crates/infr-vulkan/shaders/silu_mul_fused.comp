@@ -10,6 +10,13 @@
 // `nff % 32 == 0` (so `rows * nff` is a multiple of 32 and the early return is uniform per
 // 32-lane virtual subgroup). Requires requiredSubgroupSize=32 (local_size_x=64 = 2 wave32s =
 // 1 wave64, compatible with `wave64.glsl`'s `VW_HALVES`). Mutually exclusive with RELU2.
+// -DWEIGHT_BEFORE build (`silu_mul_fused_weight_before`, `silu_mul_fused_q8_weight_before`): folds
+// llama4's per-row routing weight into the activation — `weights[idx / nff]` multiplies gate and
+// up BEFORE the clamp/activation, bit-identical to `moe_weight_scale` over `gu` followed by this
+// kernel. `weights` is an INPUT binding before the outputs. SiLU only.
+#if defined(WEIGHT_BEFORE) && (defined(GELU) || defined(RELU2))
+#error "WEIGHT_BEFORE is SiLU-only"
+#endif
 #ifdef Q8
 #if defined(RELU2)
 #error "Q8 is mutually exclusive with RELU2"
@@ -26,11 +33,22 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint rows; uint nff; uint do_clamp; float limit; } pc;
 layout(binding = 0) readonly buffer GU { float gu[]; };
+#ifdef WEIGHT_BEFORE
+layout(binding = 1) readonly buffer WB { float weights[]; };
+layout(binding = 2) buffer YB { float y[]; };
+#else
 layout(binding = 1) buffer YB { float y[]; };
+#endif
 #ifdef Q8
+#ifdef WEIGHT_BEFORE
+layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+#else
 layout(binding = 2) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 3) writeonly buffer DBuf { float16_t dact[]; };
 layout(binding = 4) writeonly buffer SBuf { float16_t sact[]; };
+#endif
 #endif
 
 #include "safe_tanh.glsl"
@@ -45,6 +63,10 @@ void main() {
     uint i = idx % pc.nff;
     uint base = r * 2u * pc.nff;
     float g = gu[base + i];
+#ifdef WEIGHT_BEFORE
+    float w = weights[r];
+    g *= w;
+#endif
     if (pc.do_clamp != 0u) { g = min(g, pc.limit); }
 #ifdef GELU
     // gelu_pytorch_tanh: 0.5*g*(1+tanh(sqrt(2/pi)*(g+0.044715*g^3)))
@@ -56,6 +78,9 @@ void main() {
     float a = g / (1.0 + exp(-g));
 #endif
     float u = gu[base + pc.nff + i];
+#ifdef WEIGHT_BEFORE
+    u *= w;
+#endif
     if (pc.do_clamp != 0u) { u = clamp(u, -pc.limit, pc.limit); }
     float v = a * u;
     y[idx] = v;

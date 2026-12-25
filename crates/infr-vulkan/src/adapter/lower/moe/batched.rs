@@ -445,17 +445,30 @@ fn run_bucketed_experts(
             n_used,
         );
         rec.suppress_sync(false);
-        // llama4 weight-before-FFN: scale the gate/up GEMM outputs by the packed
-        // per-pair routing weight (`bucket_wts`, indexed the same way `ge`/`ue` are
-        // packed) BEFORE the activation — exact-equivalent to the CPU's input-side
-        // fold (see `moe_weight_scale`'s doc). `moe_scatter_reduce` below is told
-        // `prescaled` so it doesn't apply the weight a second time.
-        if weight_before {
+        // llama4 weight-before-FFN: fold the gate/up GEMM outputs' packed per-pair routing weight
+        // (`bucket_wts`, indexed the same way `ge`/`ue` are packed) into the SiLU activation
+        // dispatch itself; a non-Silu weight_before keeps the standalone `moe_weight_scale`
+        // pre-pass (exact-equivalent to the CPU's input-side fold — see its doc).
+        // `moe_scatter_reduce` below is told `prescaled` so it doesn't apply the weight a second
+        // time.
+        if weight_before && act != Activation::Silu {
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, nff);
             rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts, n_pairs, nff);
         }
         if fuse_act_q8 {
             match act {
+                Activation::Silu if weight_before => rec.silu_mul_q8_weight_before(
+                    pool[&ge].as_ref(),
+                    pool[&ue].as_ref(),
+                    bucket_wts,
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs * nff,
+                    nff,
+                    swiglu_clamp,
+                ),
                 Activation::Silu => rec.silu_mul_q8(
                     pool[&ge].as_ref(),
                     pool[&ue].as_ref(),
@@ -483,6 +496,16 @@ fn run_bucketed_experts(
                 ),
                 _ => unreachable!("fuses_act_q8 excludes non-SiLU/GELU activations"),
             }
+        } else if weight_before && act == Activation::Silu {
+            rec.silu_mul_weight_before(
+                pool[&ge].as_ref(),
+                pool[&ue].as_ref(),
+                bucket_wts,
+                pool[&ae].as_ref(),
+                n_pairs * nff,
+                nff,
+                swiglu_clamp,
+            );
         } else {
             rec.silu_mul(
                 pool[&ge].as_ref(),
@@ -494,11 +517,25 @@ fn run_bucketed_experts(
         }
     } else {
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second
-        // per row) from the single wide GEMM above.
-        if weight_before {
+        // per row) from the single wide GEMM above. The SiLU weight_before path folds the
+        // per-row routing weight into the activation dispatch; a non-Silu weight_before keeps
+        // the standalone `moe_weight_scale` pre-pass.
+        if weight_before && act != Activation::Silu {
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, gu_width);
         }
         match act {
+            Activation::Silu if weight_before && fuse_act_q8 => rec
+                .silu_mul_fused_q8_weight_before(
+                    pool[&ge].as_ref(),
+                    bucket_wts,
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs,
+                    nff,
+                    swiglu_clamp,
+                ),
             Activation::Silu if fuse_act_q8 => rec.silu_mul_fused_q8(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -515,6 +552,14 @@ fn run_bucketed_experts(
                 pool[&dqa].as_ref(),
                 pool[&dda].as_ref(),
                 pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp,
+            ),
+            Activation::Silu if weight_before => rec.silu_mul_fused_weight_before(
+                pool[&ge].as_ref(),
+                bucket_wts,
+                pool[&ae].as_ref(),
                 n_pairs,
                 nff,
                 swiglu_clamp,

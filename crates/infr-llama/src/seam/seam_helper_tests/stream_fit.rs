@@ -826,6 +826,7 @@ fn upload_units_price_native_exl3_as_it_is_uploaded() {
         &tensors,
         false,
         false,
+        false,
         infr_core::Exl3Weights::Native,
         |_| true,
     );
@@ -848,6 +849,7 @@ fn upload_units_price_native_exl3_as_it_is_uploaded() {
         &tensors,
         false,
         true,
+        false,
         infr_core::Exl3Weights::DenseF16,
         |_| true,
     );
@@ -856,6 +858,7 @@ fn upload_units_price_native_exl3_as_it_is_uploaded() {
     // Only the kept tensors count, the scratch included.
     let only_head = super::upload_units_of_tensors(
         &tensors,
+        false,
         false,
         false,
         infr_core::Exl3Weights::Native,

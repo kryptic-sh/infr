@@ -199,12 +199,13 @@ kernel void rmsnorm_f32(device const float* x   [[buffer(0)]],
     for (uint i = lane; i < p.dim; i += 32u) dst[base + i] = x[base + i] * s * w[i];
 }
 
-// Fused residual add + RMSNorm (Op::RmsNormAdd): dst += rmsnorm(x, w), dst in/out. Same 32-lane
-// per-row shape and reduction as rmsnorm_f32; dst may alias x.
+// Fused residual add + RMSNorm (Op::RmsNormAdd): dst = (dst + rmsnorm(x, w)) * scale, dst
+// in/out. Same 32-lane per-row shape and reduction as rmsnorm_f32; dst may alias x.
+struct RmsAddParams { uint rows; uint dim; float eps; float scale; };
 kernel void rmsnorm_add_f32(device const float* x   [[buffer(0)]],
                             device const float* w   [[buffer(1)]],
                             device float*       dst [[buffer(2)]],
-                            constant RmsParams& p   [[buffer(3)]],
+                            constant RmsAddParams& p [[buffer(3)]],
                             uint gid  [[thread_position_in_grid]],
                             uint lane [[thread_index_in_simdgroup]]) {
     uint row = gid / 32u;
@@ -214,7 +215,10 @@ kernel void rmsnorm_add_f32(device const float* x   [[buffer(0)]],
     for (uint i = lane; i < p.dim; i += 32u) { float v = x[base + i]; ss += v * v; }
     ss = simd_sum(ss) / (float)p.dim;
     float s = 1.0f / sqrt(ss + p.eps);
-    for (uint i = lane; i < p.dim; i += 32u) dst[base + i] += x[base + i] * s * w[i];
+    for (uint i = lane; i < p.dim; i += 32u) {
+        float v = dst[base + i] + x[base + i] * s * w[i];
+        dst[base + i] = (p.scale == 1.0f) ? v : v * p.scale;
+    }
 }
 
 // Wide RMSNorm for DECODE (rows == 1): 8 simdgroups (256 threads) cooperate on the one row.

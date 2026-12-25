@@ -128,6 +128,7 @@ enum Refuse {
 struct FailingCpu {
     cpu: infr_cpu::CpuBackend,
     refuse: Mutex<Option<Refuse>>,
+    graphs: Mutex<Vec<Graph>>,
 }
 
 impl FailingCpu {
@@ -167,6 +168,7 @@ impl Backend for FailingCpu {
         self.cpu.download(src, dst)
     }
     fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
+        self.graphs.lock().unwrap().push(graph.clone());
         self.cpu.compile(graph)
     }
     fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
@@ -192,6 +194,7 @@ impl<'m> Slot<'m> {
             be: FailingCpu {
                 cpu: infr_cpu::CpuBackend::new(),
                 refuse: Mutex::new(None),
+                graphs: Mutex::new(Vec::new()),
             },
             g,
             cfg,
@@ -281,4 +284,40 @@ fn a_failed_temp_inv_allocation_leaves_the_denoise_slot_as_it_was() {
 #[test]
 fn a_failed_seed_upload_leaves_the_denoise_slot_as_it_was() {
     the_next_step_is_unharmed_by_a_refused(Refuse::SeedUpload, "denoise-seed");
+}
+
+/// DiffusionGemma's router input is one pre-scaled `RmsNorm` (no `Scale` + `MulVec`), and its
+/// per-layer output scale is folded into the gemma `post_ffw` `RmsNormAdd`.
+#[test]
+fn diffusion_router_norm_and_layer_scale_are_folded() {
+    use infr_core::graph::Op;
+    let (g, cfg) = open_synthetic("diffusion-router-prescale", &diffusion_gguf());
+    let mut slot = Slot::new(&g, &cfg);
+    slot.self_conditioned_step().expect("denoise step");
+    let graphs = slot.be.graphs.lock().unwrap();
+    assert!(!graphs.is_empty());
+    let mut saw_scaled_rmsnorm_add = false;
+    for graph in graphs.iter() {
+        for op in &graph.ops {
+            assert!(
+                !matches!(op, Op::MulVec { .. }),
+                "diffusion router must not emit Op::MulVec after pre-scaling"
+            );
+            if let Op::RmsNormAdd { scale, .. } = op
+                && (*scale - 0.5).abs() < 1e-6
+            {
+                saw_scaled_rmsnorm_add = true;
+            }
+            if let Op::Scale { s, .. } = op {
+                assert!(
+                    (*s - 0.5).abs() > 1e-6,
+                    "standalone end-of-layer Op::Scale(0.5) must fold into RmsNormAdd"
+                );
+            }
+        }
+    }
+    assert!(
+        saw_scaled_rmsnorm_add,
+        "gemma4 layer_output_scale must fold into an Op::RmsNormAdd"
+    );
 }

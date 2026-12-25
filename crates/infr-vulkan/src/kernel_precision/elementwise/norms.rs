@@ -187,6 +187,7 @@ pub(super) fn run_norm(be: &VulkanBackend, c: &NormCase, inp: &NormInputs, eps: 
                 rows: rows as u32,
                 dim: dim as u32,
                 eps,
+                scale: 1.0,
             });
             g.push(copy(acc, out));
             let bound = [(x, bytes(&inp.x)), (d0, bytes(&inp.d0)), (w, bytes(&inp.w))];

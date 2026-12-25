@@ -70,6 +70,17 @@ pub fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
     }
 }
 
+/// `ActQuant`'s per-row absmax scale: `127.0 / max(1e-5, max_i |row[i]|)`.
+fn act_quant_scale(row: &[f32]) -> f32 {
+    let amax = row.iter().fold(1e-5_f32, |m, &v| m.max(v.abs()));
+    127.0_f32 / amax
+}
+
+/// One `ActQuant` value: `clamp(roundEven(v * scale), -128.0, 127.0) / scale`.
+fn act_quant_round(v: f32, scale: f32) -> f32 {
+    (v * scale).round_ties_even().clamp(-128.0, 127.0) / scale
+}
+
 impl CpuBackend {
     pub(super) fn op_act_quant(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         let ExecCtx { vals, rc, .. } = cx;
@@ -81,10 +92,9 @@ impl CpuBackend {
         let mut out = rc.for_overwrite(rows * dim);
         self.pool().for_chunks_mut(&mut out, dim, 4, &|r, orow| {
             let xrow = &xs[r * dim..r * dim + dim];
-            let amax = xrow.iter().fold(1e-5_f32, |m, &v| m.max(v.abs()));
-            let scale = 127.0_f32 / amax;
+            let scale = act_quant_scale(xrow);
             for i in 0..dim {
-                orow[i] = (xrow[i] * scale).round_ties_even().clamp(-128.0, 127.0) / scale;
+                orow[i] = act_quant_round(xrow[i], scale);
             }
         });
         rc.set(vals, dst.0 as usize, out);
@@ -119,6 +129,9 @@ impl CpuBackend {
         let (rows, dim) = (rows as usize, dim as usize);
         let xs = &vals[x.0 as usize];
         let ws = weight(w)?;
+        // `RmsNorm -> in-place ActQuant`: compute each normalized row, then round it with the
+        // exact `op_act_quant` formula; the absorbed `ActQuant` is skipped by the walk.
+        let fused_act_quant = fusion.is_some_and(|f| f.rmsnorm_act_quant.contains_key(&op_idx));
         let compute_row = |r: usize, orow: &mut [f32]| {
             let xrow = &xs[r * dim..r * dim + dim];
             let ss: f32 = (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
@@ -126,8 +139,25 @@ impl CpuBackend {
             for i in 0..dim {
                 orow[i] = xrow[i] * s * ws[i];
             }
+            if fused_act_quant {
+                let scale = act_quant_scale(orow);
+                for v in orow.iter_mut() {
+                    *v = act_quant_round(*v, scale);
+                }
+            }
         };
         if !reference && let Some(&emit) = fusion.and_then(|f| f.quant_emit.get(&op_idx)) {
+            // With a fused `RmsNorm -> ActQuant`, the `ActQuant` op is skipped and `dst` itself
+            // must hold the act-quantized f32 row its consumers read, so a `quant_only` emitter
+            // still has to write the f32 output.
+            let emit = if fused_act_quant {
+                fusion::QuantEmit {
+                    quant_only: false,
+                    ..emit
+                }
+            } else {
+                emit
+            };
             let mut out = (!emit.quant_only).then(|| rc.for_overwrite(rows * dim));
             fusion::run_with_quant_emit(
                 self.pool(),
@@ -395,6 +425,7 @@ impl CpuBackend {
             rows,
             dim,
             eps,
+            scale,
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::RmsNormAdd` here")
@@ -433,7 +464,8 @@ impl CpuBackend {
                     let ss: f32 = (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
                     let s = 1.0 / (ss + eps).sqrt();
                     for i in 0..dim {
-                        drow[i] += xrow[i] * s * ws[i];
+                        let v = drow[i] + xrow[i] * s * ws[i];
+                        drow[i] = if scale == 1.0 { v } else { v * scale };
                     }
                 });
         }

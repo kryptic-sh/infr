@@ -76,6 +76,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             rows: _,
             dim: _,
             eps: _,
+            scale: _,
         } => vec![x, weight, dst],
         Op::LayerNorm {
             x,
@@ -563,7 +564,12 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             dst,
             rows: _,
             n: _,
-        } => vec![moe, shexp, gate, dst],
+        } => {
+            let mut v = vec![moe, shexp];
+            v.extend(gate);
+            v.push(dst);
+            v
+        }
     }
 }
 
@@ -597,6 +603,7 @@ fn every_op() -> Vec<Op> {
             rows: 0,
             dim: 0,
             eps: 0.0,
+            scale: 1.0,
         },
         Op::LayerNorm {
             x: t(),
@@ -1038,7 +1045,7 @@ fn every_op() -> Vec<Op> {
         Op::MoeSharedExpertAdd {
             moe: t(),
             shexp: t(),
-            gate: t(),
+            gate: Some(t()),
             dst: t(),
             rows: 0,
             n: 0,

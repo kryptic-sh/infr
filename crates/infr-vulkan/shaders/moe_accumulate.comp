@@ -5,8 +5,9 @@
 // Four elements per thread (256 elements per workgroup along `ne`).
 //
 // `prescaled` (llama4's weight-before-FFN): the routing weight was already folded into the
-// gate/up activations upstream (`moe_weight_scale`, before the down projection) — accumulate here
-// just sums the down outputs unweighted (weight effectively 1) instead of multiplying by `wts`
+// gate/up activations upstream (into the `silu_mul*_weight_before` activation itself, before the
+// down projection — or the separate `moe_weight_scale` fallback for a non-Silu act) — accumulate
+// here just sums the down outputs unweighted (weight effectively 1) instead of multiplying by `wts`
 // again. `wts` stays bound either way so the pipeline layout/call site don't need two shaders.
 //
 // Without `-DUSE_RES` the kernel OVERWRITES `dst` with the sum (the caller no longer zeroes it

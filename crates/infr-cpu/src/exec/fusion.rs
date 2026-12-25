@@ -51,10 +51,14 @@ pub struct CpuFusionPlan {
     pub(super) linear_add: HashMap<usize, FusedAdd>,
     /// `MoeFfn` op idx → absorbed `Add` at `idx + 1`.
     pub(super) moe_add: HashMap<usize, FusedAdd>,
+    /// `MoeSharedExpertAdd` op idx → absorbed `Add` at `idx + 1`.
+    pub(super) shared_expert_add: HashMap<usize, FusedAdd>,
     /// `RmsNorm` op idx → absorbed `Add` at `idx + 1`.
     pub(super) rms_norm_add: HashMap<usize, FusedAdd>,
     /// `Add` op idx → absorbed `RmsNorm` op idx (`idx + 1`).
     pub(super) add_rms_norm: HashMap<usize, usize>,
+    /// `RmsNorm` op idx → absorbed in-place `ActQuant` op idx (`idx + 1`).
+    pub(super) rmsnorm_act_quant: HashMap<usize, usize>,
     /// Producer op idx (`RmsNorm`, `GatedAct`, `GatedActFused`, or the `Add` of an `add_rms_norm`
     /// pair) → quantized emission mode for its normalized/activated output.
     pub(super) quant_emit: HashMap<usize, QuantEmit>,
@@ -201,11 +205,27 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
             kv_write: None,
             add_rms_norm: false,
             moe_add: false,
+            shared_expert_add: true,
+            rmsnorm_act_quant: true,
         },
     );
     for (i, (residual, dst)) in shared.linear_add {
         let dst_is_a = shared.linear_add_dst_is_a.contains(&i);
         plan.linear_add.insert(
+            i,
+            FusedAdd {
+                residual,
+                dst,
+                dst_is_a,
+            },
+        );
+    }
+    for (i, aq) in shared.rmsnorm_act_quant {
+        plan.rmsnorm_act_quant.insert(i, aq);
+    }
+    for (i, (residual, dst)) in shared.shared_expert_add {
+        let dst_is_a = shared.shared_expert_add_dst_is_a.contains(&i);
+        plan.shared_expert_add.insert(
             i,
             FusedAdd {
                 residual,
@@ -301,6 +321,7 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
         if plan.skip.contains(&i)
             || plan.skip.contains(&(i + 1))
             || plan.rms_norm_add.contains_key(&(i + 1))
+            || plan.rmsnorm_act_quant.contains_key(&(i + 1))
         {
             continue;
         }

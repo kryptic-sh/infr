@@ -339,6 +339,10 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the 1024-thread vec4 RMSNorm (`rmsnorm.comp`'s -DWIDE build) — the decode-shaped
     // twin of [`rmsnorm_spv`], picked by the recorder when `rows==1 && dim>=2048 && dim%4==0`.
     profiled("rmsnorm_wide"),
+    // SPIR-V for fused RMSNorm + in-place ActQuant (`rmsnorm.comp`'s -DACT_QUANT builds),
+    // bit-identical to `rmsnorm`/`rmsnorm_wide` followed by `act_quant`/`act_quant_wide`.
+    profiled("rmsnorm_act_quant"),
+    profiled("rmsnorm_act_quant_wide"),
     // SPIR-V for fused decode RMSNorm + Q8 activation quantize (`rmsnorm.comp`'s -DQ8 and
     // -DWIDE -DQ8 builds).
     profiled("rmsnorm_q8"),
@@ -543,6 +547,10 @@ const ACCESSORS: &[Accessor] = &[
     // twin (`silu_mul.comp`'s -DQ8 build).
     profiled("silu_mul"),
     profiled("silu_mul_q8"),
+    // SPIR-V for llama4's weight-before-FFN folded into the SiLU activation (`silu_mul.comp`'s
+    // -DWEIGHT_BEFORE builds): the per-row routing weight multiplies gate/up before activation.
+    profiled("silu_mul_weight_before"),
+    profiled("silu_mul_q8_weight_before"),
     // SPIR-V for the gated-DeltaNet recurrence step (qwen35/Qwen3.5 SSM).
     profiled("deltanet"),
     // SPIR-V for DeltaNet reading q/k/v from a single strided source buffer (env-gated).
@@ -610,6 +618,10 @@ const ACCESSORS: &[Accessor] = &[
     // (`silu_mul_fused.comp`'s -DQ8 build).
     profiled("silu_mul_fused"),
     profiled("silu_mul_fused_q8"),
+    // SPIR-V for the weight-before-FFN folded into the fused SwiGLU (`silu_mul_fused.comp`'s
+    // -DWEIGHT_BEFORE builds).
+    profiled("silu_mul_fused_weight_before"),
+    profiled("silu_mul_fused_q8_weight_before"),
     // SPIR-V for the fused GeGLU (GELU tanh-approx gate) over a combined gate||up buffer (gemma),
     // and its fused Q8 twin (`silu_mul_fused.comp`'s -DGELU -DQ8 build).
     profiled("gelu_mul_fused"),

@@ -41,6 +41,8 @@ pub struct SessionStable {
     pub(super) yarn_ff: Option<Vec<f32>>,
     /// Combined gate+up FFN upload decision.
     pub(super) fuse_gu: bool,
+    /// Combined shared-expert gate+up upload decision (`shexp_wgu_decision`).
+    pub(super) shexp_wgu: bool,
     /// Combined QKV upload decision.
     pub(super) fuse_qkv: bool,
     /// Whether the MoE expert banks all have a dp4a-mmq kernel (batched-prefill eligibility).

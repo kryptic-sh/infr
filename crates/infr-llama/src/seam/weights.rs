@@ -86,14 +86,24 @@ pub(super) enum FfnW {
 /// sigmoid on `gate_inp`'s (scalar) output. `Copy` (all `TensorId` fields) so `FfnW::Moe` stays
 /// matchable-by-value through a `&LayerW`, exactly like every other all-`TensorId` `FfnW` variant.
 #[derive(Clone, Copy)]
-pub(super) struct MoeSharedW {
-    /// `ffn_gate_inp_shexp.weight` `[ne]`: projects the FFN input to ONE raw (pre-sigmoid) gate
-    /// logit per token (`Op::Linear` with `out_f=1`). `Some` for the sigmoid-gated qwen35moe
-    /// shared expert; `None` for llama4 (its shared expert is summed in plain — no gate tensor).
-    pub(super) gate_inp: Option<TensorId>,
-    pub(super) wgate: TensorId,
-    pub(super) wup: TensorId,
-    pub(super) wdown: TensorId,
+pub(super) enum MoeSharedW {
+    /// Combined gate+up weight `[2*sff, ne]` (one GEMV/GEMM + `GatedActFused`); see
+    /// `shexp_wgu_decision`.
+    Fused {
+        /// `ffn_gate_inp_shexp.weight` `[ne]`: projects the FFN input to ONE raw (pre-sigmoid) gate
+        /// logit per token (`Op::Linear` with `out_f=1`). `Some` for the sigmoid-gated qwen35moe
+        /// shared expert; `None` for llama4 (its shared expert is summed in plain — no gate tensor).
+        gate_inp: Option<TensorId>,
+        wgu: TensorId,
+        wdown: TensorId,
+    },
+    /// Separate gate and up weights (the split form a backend without `combined_gu` uses).
+    Split {
+        gate_inp: Option<TensorId>,
+        wgate: TensorId,
+        wup: TensorId,
+        wdown: TensorId,
+    },
 }
 
 /// Attention-mixer weights (the classic transformer token mixer: QKV projections + output;

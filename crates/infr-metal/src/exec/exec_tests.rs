@@ -617,6 +617,7 @@ fn replay_refuses_graphs_with_host_computed_ops() {
         rows: 1,
         dim: 64,
         eps: 1e-6,
+        scale: 1.0,
     });
     assert!(replay_shape(&g, &b, m), "RmsNormAdd runs on the GPU");
 

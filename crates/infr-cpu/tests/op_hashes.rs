@@ -462,6 +462,7 @@ fn norm_cases() -> Vec<Case> {
         rows: rows as u32,
         dim: dim as u32,
         eps: 1e-5,
+        scale: 1.0,
     }));
 
     let mut c = Case::new("LayerNorm");
@@ -1269,7 +1270,7 @@ fn elementwise_cases() -> Vec<Case> {
     v.push(c.push(Op::MoeSharedExpertAdd {
         moe,
         shexp: t,
-        gate: sgate,
+        gate: Some(sgate),
         dst,
         rows: rows as u32,
         n: 64,

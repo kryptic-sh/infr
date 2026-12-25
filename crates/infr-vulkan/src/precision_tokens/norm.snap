@@ -1,4 +1,5 @@
 act_quant
+rmsnorm_act_quant
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -7,6 +8,7 @@ act_quant
   5 qual precise
 
 act_quant_wide
+rmsnorm_act_quant_wide
   6 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u

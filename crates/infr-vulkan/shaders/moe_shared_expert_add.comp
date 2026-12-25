@@ -1,15 +1,17 @@
 #version 460
-// qwen35moe Qwen2-MoE-style shared-expert combine: dst[r,c] = moe[r,c] + sigmoid(gate[r]) *
-// shexp[r,c] — see `Op::MoeSharedExpertAdd`'s doc. One thread per (row, col) element
-// (`total = rows*n`); `gate` (one raw pre-sigmoid logit per row) broadcasts across each row's `n`
-// columns — the ROW-broadcast twin of `mul_vec`'s COLUMN broadcast.
+// Shared-expert combine: dst[r,c] = moe[r,c] + gate_val * shexp[r,c] with optional per-row
+// sigmoid gate and optional residual add — see `Op::MoeSharedExpertAdd`'s doc. One thread per
+// (row, col) element (`total = rows*n`); `gate` (one raw pre-sigmoid logit per row) broadcasts
+// across each row's `n` columns — the ROW-broadcast twin of `mul_vec`'s COLUMN broadcast.
+// Push flags: bit0 has_gate, bit1 has_residual, bit2 dst_is_a.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-layout(push_constant) uniform PC { uint n; uint total; } pc;
+layout(push_constant) uniform PC { uint n; uint total; uint flags; } pc;
 layout(binding = 0) readonly buffer MB { float moe_[]; };
 layout(binding = 1) readonly buffer SB { float shexp_[]; };
 layout(binding = 2) readonly buffer GB { float gate_[]; };
-layout(binding = 3) buffer DB { float dst[]; };
+layout(binding = 3) readonly buffer RB { float residual_[]; };
+layout(binding = 4) buffer DB { float dst[]; };
 
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -19,7 +21,17 @@ void main() {
     if (i >= pc.total) {
         return;
     }
-    uint r = i / pc.n;
-    float g = 1.0 / (1.0 + exp(-gate_[r]));
-    dst[i] = moe_[i] + g * shexp_[i];
+    float inner;
+    if ((pc.flags & 1u) != 0u) {
+        uint r = i / pc.n;
+        float g = 1.0 / (1.0 + exp(-gate_[r]));
+        inner = moe_[i] + g * shexp_[i];
+    } else {
+        inner = moe_[i] + shexp_[i];
+    }
+    if ((pc.flags & 2u) != 0u) {
+        dst[i] = ((pc.flags & 4u) != 0u) ? inner + residual_[i] : residual_[i] + inner;
+    } else {
+        dst[i] = inner;
+    }
 }

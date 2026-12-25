@@ -45,6 +45,7 @@ pub(super) struct LoadCtx<'a> {
     pub(super) has_k_norm: &'a [bool],
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
+    pub(super) shexp_wgu: bool,
     pub(super) gpu_embed: bool,
     pub(super) untied_lm: bool,
     pub(super) gpu_ple: bool,
@@ -63,6 +64,7 @@ pub(super) struct DeclareCtx<'a> {
     pub(super) has_k_norm: &'a [bool],
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
+    pub(super) shexp_wgu: bool,
     pub(super) gpu_embed: bool,
     pub(super) untied_lm: bool,
     pub(super) gpu_ple: bool,
@@ -501,12 +503,20 @@ fn declare_dense_ffn(d: &mut Declarer<'_>) -> FfnW {
 /// scale), summed — see docs/models/diffusion-gemma.md's FFN wiring. Shared by diffusion-gemma
 /// and the autoregressive gemma4 MoE (26B-A4B); identical tensors.
 fn upload_dual_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
     upload_dense_ffn(up, l)?;
     for name in [
         "post_ffw_norm_1.weight",
         "pre_ffw_norm_2.weight",
         "ffn_gate_inp.weight",
-        "ffn_gate_inp.scale",
+    ] {
+        up.wload_layer(l, name)?;
+    }
+    // Pre-scale the router input scale by `1/sqrt(ne)` at load so the graph's router
+    // input is one `Op::RmsNorm` with `router_scale` as its weight.
+    let ne = c.n_embd as f32;
+    up.wload_scaled_f32_layer(l, "ffn_gate_inp.scale", 1.0 / ne.sqrt())?;
+    for name in [
         "ffn_gate_up_exps.weight",
         "ffn_down_exps.weight",
         "ffn_down_exps.scale",
@@ -577,8 +587,15 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         if c.shexp_gated {
             up.wload_layer(l, "ffn_gate_inp_shexp.weight")?;
         }
-        up.wload_layer(l, "ffn_gate_shexp.weight")?;
-        up.wload_layer(l, "ffn_up_shexp.weight")?;
+        if up.cx.shexp_wgu {
+            up.wload(&[
+                &blk(l, "ffn_gate_shexp.weight"),
+                &blk(l, "ffn_up_shexp.weight"),
+            ])?;
+        } else {
+            up.wload_layer(l, "ffn_gate_shexp.weight")?;
+            up.wload_layer(l, "ffn_up_shexp.weight")?;
+        }
         up.wload_layer(l, "ffn_down_shexp.weight")?;
     }
     Ok(())
@@ -601,11 +618,19 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
         // (`gate_inp = None`).
         shexp: (c.shexp_ff > 0).then(|| {
             let gate_inp = c.shexp_gated.then(|| d.wpush());
-            MoeSharedW {
-                gate_inp,
-                wgate: d.wpush(),
-                wup: d.wpush(),
-                wdown: d.wpush(),
+            if cx.shexp_wgu {
+                MoeSharedW::Fused {
+                    gate_inp,
+                    wgu: d.wpush(),
+                    wdown: d.wpush(),
+                }
+            } else {
+                MoeSharedW::Split {
+                    gate_inp,
+                    wgate: d.wpush(),
+                    wup: d.wpush(),
+                    wdown: d.wpush(),
+                }
             }
         }),
     }

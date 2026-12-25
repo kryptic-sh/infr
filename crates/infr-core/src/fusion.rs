@@ -21,6 +21,12 @@
 //!    into its accumulate/scatter epilogue (`dst = residual + moe`), eliding the standalone `Add`.
 //! 4. **`Add(a, b) → RmsNorm(add_dst)`** ([`FusionCfg::add_rms_norm`]) — the pre-norm residual add
 //!    fused into one `add_rmsnorm` kernel (`norm_dst = rmsnorm(a+b)`, residual `add_dst` kept).
+//! 5. **`RmsNorm(dst) → ActQuant(in-place on dst)`** ([`FusionCfg::rmsnorm_act_quant`]) — fold the
+//!    per-token 8-bit absmax activation rounding into the RMSNorm kernel, eliding the standalone
+//!    `ActQuant` (BitNet's per-layer norm + activation-quant pairs).
+//! 6. **`MoeSharedExpertAdd → Add(residual)`** ([`FusionCfg::shared_expert_add`]) — fold the
+//!    shared-expert combine's following residual add into its epilogue (`dst = residual +
+//!    combine`), eliding the standalone `Add` (qwen35moe / llama4).
 //!
 //! ## Live-range bounding (a correctness fix, applied to ALL backends)
 //!
@@ -71,6 +77,10 @@ pub struct FusionCfg<'a> {
     pub add_rms_norm: bool,
     /// `MoeFfn → Add(residual)` routed-FFN residual epilogue fusion.
     pub moe_add: bool,
+    /// `MoeSharedExpertAdd → Add(residual)` shared-expert residual epilogue fusion.
+    pub shared_expert_add: bool,
+    /// `RmsNorm(dst) → ActQuant(in-place on dst)` fusion.
+    pub rmsnorm_act_quant: bool,
 }
 
 /// Widest head the fused KV-write kernels stage in shared memory (matching the Vulkan
@@ -146,7 +156,15 @@ pub struct FusionPlan {
     /// `MoeFfn` op indices in [`Self::moe_add`] whose absorbed `Add` had the `MoeFfn`'s `dst` as
     /// operand `a` (`moe_out + residual`); absent means operand `b` (`residual + moe_out`).
     pub moe_add_dst_is_a: HashSet<usize>,
-    /// Op indices the executor elides (absorbed `Add`s, `WriteKv`s and `RmsNorm`s).
+    /// `MoeSharedExpertAdd` op idx → (residual operand, final `Add` dst). The absorbed `Add` is
+    /// at `idx + 1`.
+    pub shared_expert_add: HashMap<usize, (TensorId, TensorId)>,
+    /// `MoeSharedExpertAdd` op indices in [`Self::shared_expert_add`] whose absorbed `Add` had
+    /// the op's `dst` as operand `a`; absent means operand `b`.
+    pub shared_expert_add_dst_is_a: HashSet<usize>,
+    /// `RmsNorm` op idx → absorbed `ActQuant` op idx. The absorbed `ActQuant` is at `idx + 1`.
+    pub rmsnorm_act_quant: HashMap<usize, usize>,
+    /// Op indices the executor elides (absorbed `Add`s, `WriteKv`s, `RmsNorm`s and `ActQuant`s).
     pub skip: HashSet<usize>,
 }
 
@@ -166,8 +184,14 @@ pub fn plan_fusions(graph: &Graph, cfg: &FusionCfg) -> FusionPlan {
     if cfg.moe_add {
         plan_moe_add(graph, &liveness, &mut plan);
     }
+    if cfg.shared_expert_add {
+        plan_shared_expert_add(graph, &liveness, &mut plan);
+    }
     if cfg.add_rms_norm {
         plan_add_rms_norm(graph, &mut plan);
+    }
+    if cfg.rmsnorm_act_quant {
+        plan_rmsnorm_act_quant(graph, &mut plan);
     }
     plan
 }
@@ -281,6 +305,71 @@ fn plan_moe_add(graph: &Graph, liveness: &LivenessIndex, plan: &mut FusionPlan) 
     }
 }
 
+/// `MoeSharedExpertAdd(Internal dst) → Add(residual)`: fold the residual add into the
+/// shared-expert combine's epilogue (`dst = residual + combine`). The combine's `dst` must be
+/// consumed only by this `Add` before its next rewrite, since the fused kernel writes the final
+/// dst directly.
+fn plan_shared_expert_add(graph: &Graph, liveness: &LivenessIndex, plan: &mut FusionPlan) {
+    for (i, op) in graph.ops.iter().enumerate() {
+        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
+            continue;
+        }
+        let Op::MoeSharedExpertAdd {
+            moe,
+            shexp,
+            gate,
+            dst,
+            rows,
+            n: moe_n,
+        } = op
+        else {
+            continue;
+        };
+        if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) {
+            continue;
+        }
+        let Some(Op::Add {
+            a,
+            b,
+            dst: add_dst,
+            n,
+        }) = graph.ops.get(i + 1)
+        else {
+            continue;
+        };
+        if *n == 0 || *n as usize != graph.desc(*dst).numel() {
+            continue;
+        }
+        let Some((residual, dst_is_a)) = match_add_operands(*a, *b, *dst) else {
+            continue;
+        };
+        // The fused kernel reads `gate` while writing `add_dst`, and indexes `rows * moe_n`
+        // elements; refuse a gate aliasing the output and a shape mismatch with the Add.
+        if *gate == Some(*add_dst)
+            || (*rows as usize).checked_mul(*moe_n as usize) != Some(*n as usize)
+        {
+            continue;
+        }
+        if graph.desc(*moe).dtype != DType::F32
+            || graph.desc(*shexp).dtype != DType::F32
+            || graph.desc(*dst).dtype != DType::F32
+            || graph.desc(*add_dst).dtype != DType::F32
+            || graph.desc(residual).dtype != DType::F32
+            || gate.is_some_and(|g| graph.desc(g).dtype != DType::F32)
+        {
+            continue;
+        }
+        if !liveness.dst_only_read_by_next(i + 2, *dst) {
+            continue;
+        }
+        plan.shared_expert_add.insert(i, (residual, *add_dst));
+        if dst_is_a {
+            plan.shared_expert_add_dst_is_a.insert(i);
+        }
+        plan.skip.insert(i + 1);
+    }
+}
+
 /// `Add(a, b -> add_dst) → RmsNorm(x = add_dst, w -> norm_dst)`: fuse the pre-norm residual add
 /// into one `add_rmsnorm` kernel that writes both the residual `add_dst` and the normalized
 /// `norm_dst`. The aliasing rules mirror the CPU fusion: the norm must read the add's dst, and
@@ -326,6 +415,58 @@ fn plan_add_rms_norm(graph: &Graph, plan: &mut FusionPlan) {
             continue;
         }
         plan.add_rms_norm.insert(i, i + 1);
+        plan.skip.insert(i + 1);
+    }
+}
+
+/// `RmsNorm(x, w -> dst) → ActQuant(x = dst, dst = dst)`: fold the per-token 8-bit absmax
+/// activation rounding into the RMSNorm kernel, writing the quantized row in place. Only the
+/// IMMEDIATELY following in-place `ActQuant` with the same shape on an `Internal` f32 scratch
+/// fuses; `x` may alias `dst` (the in-place sub-norm shape).
+fn plan_rmsnorm_act_quant(graph: &Graph, plan: &mut FusionPlan) {
+    for (i, op) in graph.ops.iter().enumerate() {
+        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
+            continue;
+        }
+        let Op::RmsNorm {
+            x,
+            weight,
+            dst,
+            rows,
+            dim,
+            ..
+        } = op
+        else {
+            continue;
+        };
+        let Some(Op::ActQuant {
+            x: aq_x,
+            dst: aq_dst,
+            rows: aq_rows,
+            dim: aq_dim,
+        }) = graph.ops.get(i + 1)
+        else {
+            continue;
+        };
+        if *aq_x != *dst
+            || *aq_dst != *aq_x
+            || *aq_rows != *rows
+            || *aq_dim != *dim
+            || *rows == 0
+            || *dim == 0
+        {
+            continue;
+        }
+        if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) {
+            continue;
+        }
+        if graph.desc(*x).dtype != DType::F32
+            || graph.desc(*weight).dtype != DType::F32
+            || graph.desc(*dst).dtype != DType::F32
+        {
+            continue;
+        }
+        plan.rmsnorm_act_quant.insert(i, i + 1);
         plan.skip.insert(i + 1);
     }
 }
@@ -867,6 +1008,8 @@ mod tests {
                     kv_write: None,
                     add_rms_norm: false,
                     moe_add: false,
+                    shared_expert_add: false,
+                    rmsnorm_act_quant: false,
                 },
             )
         };
@@ -933,6 +1076,8 @@ mod tests {
                 kv_write: None,
                 add_rms_norm: false,
                 moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
             },
         );
         assert!(no_prefill.linear_add.is_empty());
@@ -948,6 +1093,8 @@ mod tests {
                 kv_write: None,
                 add_rms_norm: false,
                 moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
             },
         );
         assert_eq!(with_prefill.linear_add.get(&0), Some(&(res, out)));
@@ -1079,6 +1226,8 @@ mod tests {
                 kv_write: None,
                 add_rms_norm: enabled,
                 moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
             },
         )
     }
@@ -1226,6 +1375,208 @@ mod tests {
         assert!(plan_add_rms(&g, true).add_rms_norm.is_empty());
     }
 
+    fn rmsnorm_act_quant_graph(
+        rows: u32,
+        dim: u32,
+        in_place: bool,
+    ) -> (Graph, TensorId, TensorId, TensorId) {
+        let mut g = Graph::new();
+        let src = g.input(TensorDesc::new(vec![(rows * dim) as usize], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![(rows * dim) as usize], DType::F32));
+        let x = if in_place { dst } else { src };
+        let w = g.weight(TensorDesc::new(vec![dim as usize], DType::F32));
+        g.push(Op::RmsNorm {
+            x,
+            weight: w,
+            dst,
+            rows,
+            dim,
+            eps: 1e-6,
+        });
+        g.push(Op::ActQuant {
+            x: dst,
+            dst,
+            rows,
+            dim,
+        });
+        (g, x, w, dst)
+    }
+
+    fn plan_rmsnorm_act(g: &Graph, enabled: bool) -> FusionPlan {
+        plan_fusions(
+            g,
+            &FusionCfg {
+                linear_add: None,
+                kv_write: None,
+                add_rms_norm: false,
+                moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: enabled,
+            },
+        )
+    }
+
+    #[test]
+    fn rmsnorm_act_quant_fuses_adjacent_in_place_pair_and_skips_act_quant() {
+        for in_place in [false, true] {
+            for (rows, dim) in [(1u32, 64u32), (4, 128)] {
+                let (g, _, _, _) = rmsnorm_act_quant_graph(rows, dim, in_place);
+                let on = plan_rmsnorm_act(&g, true);
+                assert_eq!(
+                    on.rmsnorm_act_quant.get(&0),
+                    Some(&1),
+                    "in_place={in_place}"
+                );
+                assert!(on.skip.contains(&1), "the absorbed ActQuant is skipped");
+                assert!(!on.skip.contains(&0), "the RmsNorm stays as the fused op");
+                let off = plan_rmsnorm_act(&g, false);
+                assert!(off.rmsnorm_act_quant.is_empty());
+                assert!(off.skip.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn rmsnorm_act_quant_rejects_non_adjacent_out_of_place_mismatched_and_non_f32() {
+        // Non-adjacent: a Copy sits between the norm and its activation quant.
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![64], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![64], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![64], DType::F32));
+        let other = g.internal(TensorDesc::new(vec![64], DType::F32));
+        g.push(Op::RmsNorm {
+            x,
+            weight: w,
+            dst,
+            rows: 1,
+            dim: 64,
+            eps: 1e-6,
+        });
+        g.push(Op::Copy {
+            src: dst,
+            src_off: 0,
+            dst: other,
+            dst_off: 0,
+            n: 64,
+        });
+        g.push(Op::ActQuant {
+            x: dst,
+            dst,
+            rows: 1,
+            dim: 64,
+        });
+        assert!(plan_rmsnorm_act(&g, true).rmsnorm_act_quant.is_empty());
+
+        // Out of place: ActQuant reads or writes a tensor other than the norm's dst.
+        for out_of_place_read in [false, true] {
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![64], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![64], DType::F32));
+            let dst = g.internal(TensorDesc::new(vec![64], DType::F32));
+            let other = g.internal(TensorDesc::new(vec![64], DType::F32));
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst,
+                rows: 1,
+                dim: 64,
+                eps: 1e-6,
+            });
+            let aq_x = if out_of_place_read { other } else { dst };
+            g.push(Op::ActQuant {
+                x: aq_x,
+                dst: other,
+                rows: 1,
+                dim: 64,
+            });
+            assert!(
+                plan_rmsnorm_act(&g, true).rmsnorm_act_quant.is_empty(),
+                "out-of-place ActQuant must not fuse"
+            );
+        }
+
+        // Mismatched rows or dim.
+        for (aq_rows, aq_dim) in [(2u32, 64u32), (1, 32)] {
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![64], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![64], DType::F32));
+            let dst = g.internal(TensorDesc::new(vec![64], DType::F32));
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst,
+                rows: 1,
+                dim: 64,
+                eps: 1e-6,
+            });
+            g.push(Op::ActQuant {
+                x: dst,
+                dst,
+                rows: aq_rows,
+                dim: aq_dim,
+            });
+            assert!(plan_rmsnorm_act(&g, true).rmsnorm_act_quant.is_empty());
+        }
+
+        // Zero rows or dim.
+        for (rows, dim) in [(0u32, 64u32), (1, 0)] {
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![64], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![64], DType::F32));
+            let dst = g.internal(TensorDesc::new(vec![64], DType::F32));
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst,
+                rows,
+                dim,
+                eps: 1e-6,
+            });
+            g.push(Op::ActQuant {
+                x: dst,
+                dst,
+                rows,
+                dim,
+            });
+            assert!(plan_rmsnorm_act(&g, true).rmsnorm_act_quant.is_empty());
+        }
+
+        // Every involved tensor must be f32; either of x, weight or dst being f16 refuses.
+        for (x_dt, w_dt, dst_dt) in [
+            (DType::F16, DType::F32, DType::F32),
+            (DType::F32, DType::F16, DType::F32),
+            (DType::F32, DType::F32, DType::F16),
+        ] {
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![64], x_dt));
+            let w = g.weight(TensorDesc::new(vec![64], w_dt));
+            let dst = g.internal(TensorDesc::new(vec![64], dst_dt));
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst,
+                rows: 1,
+                dim: 64,
+                eps: 1e-6,
+            });
+            g.push(Op::ActQuant {
+                x: dst,
+                dst,
+                rows: 1,
+                dim: 64,
+            });
+            assert!(
+                plan_rmsnorm_act(&g, true).rmsnorm_act_quant.is_empty(),
+                "non-f32 operands must not fuse"
+            );
+        }
+
+        // A non-Internal dst is not scratch and never fuses.
+        let (mut g, _, _, dst) = rmsnorm_act_quant_graph(1, 64, false);
+        g.tensors[dst.0 as usize].kind = TensorKind::Output;
+        assert!(plan_rmsnorm_act(&g, true).rmsnorm_act_quant.is_empty());
+    }
+
     fn moe_graph() -> (Graph, TensorId, TensorId, TensorId) {
         let mut g = Graph::new();
         let x = g.input(TensorDesc::new(vec![1, 8], DType::F32));
@@ -1272,6 +1623,8 @@ mod tests {
                 kv_write: None,
                 add_rms_norm: false,
                 moe_add: enabled,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
             },
         )
     }
@@ -1401,6 +1754,8 @@ mod tests {
             kv_write: None,
             add_rms_norm: false,
             moe_add: false,
+            shared_expert_add: false,
+            rmsnorm_act_quant: false,
         };
         let mut g = Graph::new();
         let x = g.input(TensorDesc::new(vec![4, 8], DType::F32));
@@ -1457,6 +1812,8 @@ mod tests {
                 kv_write: Some(KvWriteMode::Full),
                 add_rms_norm: false,
                 moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
             },
         )
     }
@@ -2081,6 +2438,8 @@ mod tests {
             kv_write: Some(mode),
             add_rms_norm: false,
             moe_add: false,
+            shared_expert_add: false,
+            rmsnorm_act_quant: false,
         };
         let plan = |g: &Graph, mode| crate::fusion::plan_fusions(g, &cfg(mode));
         let rope_graph = |x_stride: u32,
@@ -2314,5 +2673,142 @@ mod tests {
             plan(&g3, full).kv_write.is_empty(),
             "Rope bias must not enter the L2-norm KV-write chain"
         );
+    }
+
+    fn shared_expert_add_graph(
+        rows: u32,
+        n: u32,
+        gate: bool,
+        unfused: bool,
+    ) -> (Graph, TensorId, TensorId, TensorId) {
+        let mut g = Graph::new();
+        let moe = g.input(TensorDesc::new(vec![(rows * n) as usize], DType::F32));
+        let shexp = g.input(TensorDesc::new(vec![(rows * n) as usize], DType::F32));
+        let gate_id = gate.then(|| g.input(TensorDesc::new(vec![rows as usize], DType::F32)));
+        let residual = g.input(TensorDesc::new(vec![(rows * n) as usize], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![(rows * n) as usize], DType::F32));
+        g.push(Op::MoeSharedExpertAdd {
+            moe,
+            shexp,
+            gate: gate_id,
+            dst,
+            rows,
+            n,
+        });
+        let out = g.output(TensorDesc::new(vec![(rows * n) as usize], DType::F32));
+        let add_in = if unfused {
+            let tmp = g.internal(TensorDesc::new(vec![(rows * n) as usize], DType::F32));
+            g.push(Op::Copy {
+                src: dst,
+                src_off: 0,
+                dst: tmp,
+                dst_off: 0,
+                n: rows * n,
+            });
+            tmp
+        } else {
+            dst
+        };
+        g.push(Op::Add {
+            a: residual,
+            b: add_in,
+            dst: out,
+            n: rows * n,
+        });
+        (g, dst, residual, out)
+    }
+
+    fn plan_shared_expert(g: &Graph, enabled: bool) -> FusionPlan {
+        plan_fusions(
+            g,
+            &FusionCfg {
+                linear_add: None,
+                kv_write: None,
+                add_rms_norm: false,
+                moe_add: false,
+                shared_expert_add: enabled,
+                rmsnorm_act_quant: false,
+            },
+        )
+    }
+
+    #[test]
+    fn shared_expert_add_tracks_gate_operand_order_and_rejects_bad_live_range() {
+        for gate in [false, true] {
+            // `a = residual`, `b = dst`: dst_is_a = false.
+            let (g, _dst, residual, out) = shared_expert_add_graph(2, 8, gate, false);
+            let on = plan_shared_expert(&g, true);
+            assert_eq!(on.shared_expert_add.get(&0), Some(&(residual, out)));
+            assert!(!on.shared_expert_add_dst_is_a.contains(&0));
+            assert!(on.skip.contains(&1));
+            assert!(plan_shared_expert(&g, false).shared_expert_add.is_empty());
+
+            // `a = dst`, `b = residual`: dst_is_a = true.
+            let (mut g, dst, residual, out) = shared_expert_add_graph(2, 8, gate, false);
+            g.ops[1] = Op::Add {
+                a: dst,
+                b: residual,
+                dst: out,
+                n: 16,
+            };
+            let on = plan_shared_expert(&g, true);
+            assert_eq!(on.shared_expert_add.get(&0), Some(&(residual, out)));
+            assert!(on.shared_expert_add_dst_is_a.contains(&0));
+
+            // A Copy between the op and Add blocks the fold.
+            let (g, _, _, _) = shared_expert_add_graph(2, 8, gate, true);
+            assert!(plan_shared_expert(&g, true).shared_expert_add.is_empty());
+
+            // A later reader of the shared-expert scratch blocks the fold.
+            let (mut g, dst, residual, _out) = shared_expert_add_graph(2, 8, gate, false);
+            let out2 = g.output(TensorDesc::new(vec![16], DType::F32));
+            g.push(Op::Add {
+                a: dst,
+                b: residual,
+                dst: out2,
+                n: 16,
+            });
+            assert!(plan_shared_expert(&g, true).shared_expert_add.is_empty());
+        }
+        // Both Add operands are the shared-expert dst: no residual to name.
+        let (mut g, dst, _, out) = shared_expert_add_graph(2, 8, false, false);
+        g.ops[1] = Op::Add {
+            a: dst,
+            b: dst,
+            dst: out,
+            n: 16,
+        };
+        assert!(plan_shared_expert(&g, true).shared_expert_add.is_empty());
+
+        // A non-Internal shared-expert dst is never folded.
+        let (mut g, dst, _, _) = shared_expert_add_graph(2, 8, false, false);
+        g.tensors[dst.0 as usize].kind = TensorKind::Output;
+        assert!(plan_shared_expert(&g, true).shared_expert_add.is_empty());
+
+        // A gate aliasing the Add destination blocks the fold.
+        let (mut g, _, _, out) = shared_expert_add_graph(2, 8, true, false);
+        if let Op::MoeSharedExpertAdd { gate, .. } = &mut g.ops[0] {
+            *gate = Some(out);
+        } else {
+            panic!("expected MoeSharedExpertAdd");
+        }
+        assert!(plan_shared_expert(&g, true).shared_expert_add.is_empty());
+
+        // A `rows * n` that does not match the Add shape blocks the fold, including overflow.
+        let (mut g, _, _, _) = shared_expert_add_graph(2, 8, false, false);
+        if let Op::MoeSharedExpertAdd { n, .. } = &mut g.ops[0] {
+            *n = 7;
+        } else {
+            panic!("expected MoeSharedExpertAdd");
+        }
+        assert!(plan_shared_expert(&g, true).shared_expert_add.is_empty());
+        let (mut g, _, _, _) = shared_expert_add_graph(2, 8, false, false);
+        if let Op::MoeSharedExpertAdd { rows, n, .. } = &mut g.ops[0] {
+            *rows = u32::MAX;
+            *n = 2;
+        } else {
+            panic!("expected MoeSharedExpertAdd");
+        }
+        assert!(plan_shared_expert(&g, true).shared_expert_add.is_empty());
     }
 }

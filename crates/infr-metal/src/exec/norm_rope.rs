@@ -194,6 +194,7 @@ impl MetalBackend {
             rows,
             dim,
             eps,
+            scale,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::RmsNormAdd` here");
@@ -238,6 +239,7 @@ impl MetalBackend {
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(dim as u32).to_ne_bytes());
         p.extend_from_slice(&eps.to_ne_bytes());
+        p.extend_from_slice(&scale.to_ne_bytes());
         self.encode_tg_w(
             r,
             &pso,

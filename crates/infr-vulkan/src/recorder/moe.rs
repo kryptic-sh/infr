@@ -244,11 +244,13 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// llama4 weight-before-FFN: in-place per-row scale `y[row*width+i] *= w[row]` — applied to the
-    /// gate/up projection OUTPUT (before the activation), exact-equivalent to the CPU's
-    /// input-side fold since gate/up are linear (see `Op::MoeFfn`'s `weight_before` doc and the
-    /// shader comment). `n_rows`/`w` are at whatever granularity `y` is packed at (small-m: n_slots
-    /// = rows*n_used; batched: n_pairs bucket-sorted assignments).
+    /// llama4 weight-before-FFN fallback: in-place per-row scale `y[row*width+i] *= w[row]` —
+    /// applied to the gate/up projection OUTPUT (before the activation), exact-equivalent to the
+    /// CPU's input-side fold since gate/up are linear (see `Op::MoeFfn`'s `weight_before` doc and
+    /// the shader comment). The Silu `weight_before` lowering skips this dispatch and folds the
+    /// same multiply into `silu_mul*_weight_before`; this remains for any non-Silu act. `n_rows`/`w`
+    /// are at whatever granularity `y` is packed at (small-m: n_slots = rows*n_used; batched:
+    /// n_pairs bucket-sorted assignments).
     pub fn moe_weight_scale(&self, y: &dyn Buffer, w: &dyn Buffer, n_rows: usize, width: usize) {
         let k = self.be.kernel(
             "moe_weight_scale",
@@ -732,41 +734,62 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// qwen35moe shared-expert combine: `dst[r,c] = moe[r,c] + sigmoid(gate[r]) * shexp[r,c]` over
-    /// `total = rows*n` elements — `gate` is a length-`rows` buffer (one raw pre-sigmoid logit per
-    /// row), broadcast across each row's `n` columns (the row-broadcast twin of `mul_vec`'s
-    /// column broadcast). See `Op::MoeSharedExpertAdd`'s doc.
+    /// Shared-expert combine: `dst[r,c] = moe[r,c] + (gate ? sigmoid(gate[r]) : 1) * shexp[r,c]`
+    /// over `total = rows*n` elements — `gate` is a length-`rows` buffer (one raw pre-sigmoid logit
+    /// per row), broadcast across each row's `n` columns. An optional residual add folds the
+    /// following `Add` into the epilogue in the absorbed Add's operand order (`dst_is_a`). See
+    /// `Op::MoeSharedExpertAdd`'s doc.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
     pub fn moe_shared_expert_add(
         &self,
         moe: &dyn Buffer,
         shexp: &dyn Buffer,
-        gate: &dyn Buffer,
+        gate: Option<&dyn Buffer>,
+        residual: Option<(&dyn Buffer, bool)>,
         dst: &dyn Buffer,
         rows: usize,
         n: usize,
-    ) {
+    ) -> Result<()> {
         let total = (rows * n) as u32;
+        let gate_buf = match gate {
+            Some(g) => g,
+            None => self.be.unused_binding()?,
+        };
+        let (res_buf, dst_is_a) = match residual {
+            Some((r, is_a)) => (r, is_a),
+            None => (self.be.unused_binding()?, false),
+        };
+        let flags = u32::from(gate.is_some())
+            | (u32::from(residual.is_some()) << 1)
+            | (u32::from(dst_is_a) << 2);
         let k = self.be.kernel(
             "moe_shared_expert_add",
             crate::kernels::moe_shared_expert_add_spv(),
-            4,
-            8,
+            5,
+            12,
         );
-        let mut pc = (n as u32).to_ne_bytes().to_vec();
-        pc.extend_from_slice(&total.to_ne_bytes());
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&total.to_ne_bytes());
+        push[8..12].copy_from_slice(&flags.to_ne_bytes());
         self.neutral();
         self.dispatch_wide(
             k,
             &[
                 Self::vkb(moe),
                 Self::vkb(shexp),
-                Self::vkb(gate),
+                Self::vkb(gate_buf),
+                Self::vkb(res_buf),
                 Self::vkb(dst),
             ],
             1,
-            &pc,
+            &push,
             total.div_ceil(64),
         );
+        Ok(())
     }
 
     /// Like [`Self::moe_accumulate`], but scales each selected expert's down output by a per-expert

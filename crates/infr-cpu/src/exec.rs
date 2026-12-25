@@ -227,6 +227,7 @@ impl CpuBackend {
                     Some(&g.ops[norm_idx])
                 } else if f.linear_add.contains_key(&op_idx)
                     || f.moe_add.contains_key(&op_idx)
+                    || f.shared_expert_add.contains_key(&op_idx)
                     || f.rms_norm_add.contains_key(&op_idx)
                 {
                     g.ops.get(op_idx + 1)

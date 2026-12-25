@@ -638,6 +638,8 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
         kv_write: Some(infr_core::fusion::KvWriteMode::Full),
         add_rms_norm: true,
         moe_add: true,
+        shared_expert_add: true,
+        rmsnorm_act_quant: true,
     }
 }
 
@@ -728,7 +730,7 @@ impl MmvMemo {
     }
 }
 
-/// Residual addition absorbed into a routed `Op::MoeFfn`'s epilogue (`dst = residual + moe`).
+/// Residual addition absorbed into a producer's epilogue (`dst = residual + value`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::adapter) struct FusedMoeAdd {
     pub(in crate::adapter) residual: TensorId,
@@ -739,11 +741,12 @@ pub(in crate::adapter) struct FusedMoeAdd {
     pub(in crate::adapter) dst_is_a: bool,
 }
 
-/// Build the adapter's [`FusedMoeAdd`] map from the shared plan's `moe_add` fields.
-pub(in crate::adapter) fn fused_moe_add_map(
-    plan: &infr_core::fusion::FusionPlan,
+/// Build a [`FusedMoeAdd`] map from a shared plan's `(residual, dst)` entries and operand order.
+fn fused_add_map(
+    entries: &HashMap<usize, (TensorId, TensorId)>,
+    dst_is_a: &std::collections::HashSet<usize>,
 ) -> HashMap<usize, FusedMoeAdd> {
-    plan.moe_add
+    entries
         .iter()
         .map(|(&i, &(residual, dst))| {
             (
@@ -751,11 +754,25 @@ pub(in crate::adapter) fn fused_moe_add_map(
                 FusedMoeAdd {
                     residual,
                     dst,
-                    dst_is_a: plan.moe_add_dst_is_a.contains(&i),
+                    dst_is_a: dst_is_a.contains(&i),
                 },
             )
         })
         .collect()
+}
+
+/// Build the adapter's [`FusedMoeAdd`] map from the shared plan's `moe_add` fields.
+pub(in crate::adapter) fn fused_moe_add_map(
+    plan: &infr_core::fusion::FusionPlan,
+) -> HashMap<usize, FusedMoeAdd> {
+    fused_add_map(&plan.moe_add, &plan.moe_add_dst_is_a)
+}
+
+/// Build the adapter's [`FusedMoeAdd`] map from the shared plan's `shared_expert_add` fields.
+pub(in crate::adapter) fn fused_shared_expert_add_map(
+    plan: &infr_core::fusion::FusionPlan,
+) -> HashMap<usize, FusedMoeAdd> {
+    fused_add_map(&plan.shared_expert_add, &plan.shared_expert_add_dst_is_a)
 }
 
 /// Whether `op_idx` is the absorbing op of a planned pair, and whether the first op's output
@@ -765,13 +782,16 @@ pub(in crate::adapter) fn op_tap_folded(
     fused_kv_write: &HashMap<usize, infr_core::fusion::KvWrite>,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     fused_add_rms_norm: &HashMap<usize, usize>,
+    fused_rmsnorm_act_quant: &HashMap<usize, usize>,
     fused_moe_add: &HashMap<usize, FusedMoeAdd>,
+    fused_shared_expert_add: &HashMap<usize, FusedMoeAdd>,
 ) -> Option<bool> {
-    if fused_add_rms_norm.contains_key(&op_idx) {
+    if fused_add_rms_norm.contains_key(&op_idx) || fused_rmsnorm_act_quant.contains_key(&op_idx) {
         Some(true)
     } else if fused_kv_write.contains_key(&op_idx)
         || fused_add.contains_key(&op_idx)
         || fused_moe_add.contains_key(&op_idx)
+        || fused_shared_expert_add.contains_key(&op_idx)
     {
         Some(false)
     } else {
@@ -793,8 +813,12 @@ struct LowerCtx<'a, 'r> {
     fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
     /// `Add` op indices fused with their following `RmsNorm` (`Op::Add + Op::RmsNorm`).
     fused_add_rms_norm: &'a HashMap<usize, usize>,
+    /// `RmsNorm` op indices fused with their following in-place `ActQuant`.
+    fused_rmsnorm_act_quant: &'a HashMap<usize, usize>,
     /// `MoeFfn` op indices fused with their following residual `Add`.
     fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
+    /// `MoeSharedExpertAdd` op indices fused with their following residual `Add`.
+    fused_shared_expert_add: &'a HashMap<usize, FusedMoeAdd>,
     mode: &'a RopeMode<'a>,
     /// The forward's live depth, for a ladder-valued `attn_split.decode_gqa_heads` on the replay
     /// lowering (`RopeMode::Dynamic`); the static attention arm reads its own from the op.

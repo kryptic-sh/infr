@@ -10,7 +10,12 @@ pub(in crate::adapter) use small_m::small_m_int8_roles;
 
 pub(in crate::adapter) fn moe_shared_expert_add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { rec, .. } = cx;
+    let op_idx = cx.op_idx;
+    let LowerCtx {
+        rec,
+        fused_shared_expert_add,
+        ..
+    } = cx;
     let Op::MoeSharedExpertAdd {
         moe,
         shexp,
@@ -22,14 +27,21 @@ pub(in crate::adapter) fn moe_shared_expert_add(cx: LowerCtx<'_, '_>, op: &Op) -
     else {
         unreachable!("`lower_op` sends only `Op::MoeSharedExpertAdd` here");
     };
+    let fused = fused_shared_expert_add.get(&op_idx).copied();
+    let gate = gate.as_ref().map(|g| r(*g)).transpose()?;
+    let (dst, residual) = match fused {
+        Some(f) => (r(f.dst)?, Some((r(f.residual)?, f.dst_is_a))),
+        None => (r(*dst)?, None),
+    };
     rec.moe_shared_expert_add(
         r(*moe)?,
         r(*shexp)?,
-        r(*gate)?,
-        r(*dst)?,
+        gate,
+        residual,
+        dst,
         *rows as usize,
         *n as usize,
-    );
+    )?;
     Ok(())
 }
 

@@ -776,11 +776,11 @@ fn moe_ffn_fused_scaled_matches_host() {
 }
 
 /// llama4's exact routing shape on the SMALL-m path: sigmoid gating, NO top-k renorm, top-1
-/// (n_used=1), and weight-before-FFN (the routing weight scales the expert INPUT — folded
-/// here into the gate/up GEMV outputs via `moe_weight_scale`, BEFORE the activation; see its
-/// doc). Host reference mirrors the CPU `Op::MoeFfn` interpreter's llama4 arm bit-for-bit
-/// (sigmoid prob, no renorm, weight applied to gate/up pre-activation, not re-applied at the
-/// output). Runs rows=1 (decode) and rows=4 (small prefill chunk) — both
+/// (n_used=1), and weight-before-FFN (the routing weight scales the expert INPUT — folded into
+/// the `silu_mul*_weight_before` activation dispatch, with no separate `moe_weight_scale`
+/// dispatch; see its doc). Host reference mirrors the CPU `Op::MoeFfn` interpreter's llama4 arm
+/// bit-for-bit (sigmoid prob, no renorm, weight applied to gate/up pre-activation, not
+/// re-applied at the output). Runs rows=1 (decode) and rows=4 (small prefill chunk) — both
 /// ≤ `moe_small_m_threshold()`, so this exercises ONLY the small-m fast path; the batched-path
 /// counterpart is `moe_ffn_llama4_batched_matches_host`.
 #[test]
@@ -888,6 +888,21 @@ fn moe_ffn_llama4_small_m_matches_host() {
         let mut got = vec![0f32; rows * ne];
         be_.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
             .unwrap();
+        let built = be_.built_kernel_names();
+        assert!(
+            !built.contains(&"moe_weight_scale"),
+            "llama4 small-m MoE still dispatched moe_weight_scale: {built:?}"
+        );
+        assert!(
+            built.contains(&"silu_mul_weight_before"),
+            "llama4 small-m MoE did not fold weight_before into silu_mul_weight_before: {built:?}"
+        );
+        assert!(
+            !built
+                .iter()
+                .any(|k| *k == "silu_mul" || *k == "silu_mul_q8"),
+            "llama4 small-m MoE still built the unweighted SiLU activation: {built:?}"
+        );
         for i in 0..rows * ne {
             assert!(
                 (got[i] - want[i]).abs() < 3e-3,
@@ -1108,7 +1123,8 @@ fn moe_ffn_small_m_q4k_int8_id_gemv_matches_host() {
 /// llama4's exact routing shape on the BATCHED path (large `rows`, id-native mmq experts):
 /// sigmoid gating, no renorm, top-1, weight-before-FFN. Twin of
 /// `moe_ffn_llama4_small_m_matches_host` — same math, but exercises the packed
-/// bucket-scatter → `moe_weight_scale` (post-GEMM, pre-activation) →
+/// bucket-scatter → `silu_mul*_weight_before` (post-GEMM, pre-activation, folded into the
+/// activation with no separate `moe_weight_scale` dispatch) →
 /// `moe_scatter_reduce(prescaled)` sequence the batched path uses instead of the small-m
 /// path's per-slot GEMV + `moe_accumulate(prescaled)`. No shipped llama4 GGUF reaches this
 /// path today (Scout's Q2_K expert banks have no dp4a-mmq kernel — see the `llama4` arch
@@ -1228,6 +1244,25 @@ fn moe_ffn_llama4_batched_matches_host() {
         let mut got = vec![0f32; rows * ne];
         be_.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
             .unwrap();
+        let built = be_.built_kernel_names();
+        assert!(
+            !built.contains(&"moe_weight_scale"),
+            "llama4 batched MoE still dispatched moe_weight_scale: {built:?}"
+        );
+        assert!(
+            built
+                .iter()
+                .any(|k| k.starts_with("silu_mul") && k.ends_with("_weight_before")),
+            "llama4 batched MoE did not fold weight_before into a silu_mul*_weight_before build: \
+             {built:?}"
+        );
+        assert!(
+            !built.iter().any(|k| matches!(
+                *k,
+                "silu_mul" | "silu_mul_q8" | "silu_mul_fused" | "silu_mul_fused_q8"
+            )),
+            "llama4 batched MoE still built an unweighted SiLU activation: {built:?}"
+        );
         for i in 0..rows * ne {
             assert!(
                 (got[i] - want[i]).abs() < 2e-2,

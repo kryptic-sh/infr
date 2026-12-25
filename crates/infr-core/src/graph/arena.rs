@@ -921,6 +921,7 @@ mod tests {
             rows: 1,
             dim: 64,
             eps: 1e-5,
+            scale: 1.0,
         });
 
         // 2. RmsNormAdd onto an unwritten Internal -> needs zero fill.
@@ -932,6 +933,7 @@ mod tests {
             rows: 1,
             dim: 64,
             eps: 1e-5,
+            scale: 1.0,
         });
 
         // 3. GatherRows onto an unwritten Internal -> needs zero fill.

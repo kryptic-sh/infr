@@ -6,7 +6,7 @@ use super::{
     check_decode_feed, empty_step_outcome, fuse_gu_decision, fuse_qkv_decision,
     generate_dense_backend, generate_dense_backend_bound, is_norm_weight, permute_neox_rows,
     refuse_rope_past_angle_limit, replay_plan_covers_every_step, reply_room, resident_after_gen,
-    seed_step_uniform, validate_token_ids,
+    seed_step_uniform, shexp_wgu_decision, validate_token_ids,
 };
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.

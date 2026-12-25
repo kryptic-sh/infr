@@ -1,7 +1,7 @@
 #version 460
 // RMSNorm: y[i] = x[i] * inversesqrt(mean(x²) + eps) * w[i], one workgroup per row.
 // -DGATE build (`rmsnorm_gate`): fuses in the qwen35 DeltaNet z-gate multiply
-// -DADD build (`rmsnorm_add`): fuses in an in-place add to dst: dst[i] += norm_result[i]
+// -DADD build (`rmsnorm_add`): fuses in an in-place add to dst: dst[i] = (dst[i] + norm_result[i]) * out_scale
 // -DF16IO build (`rmsnorm_f16`): x/y are f16 instead of f32 (llama4's post-rope weightless Q/K
 // L2-norm, `Op::QkNorm` on the f16 rope scratch — `w` stays f32 either way). Mutually exclusive
 // with GATE/ADD (no in-tree caller needs the combination).
@@ -10,6 +10,12 @@
 // to binding 1, so the recorder's trailing-binding-is-the-write convention still holds. f32 only:
 // the adapter refuses a weightless f16 QkNorm rather than build a variant nothing dispatches.
 // Mutually exclusive with GATE/ADD/F16IO/WIDE.
+// -DACT_QUANT build (`rmsnorm_act_quant`, `-DWIDE -DACT_QUANT` for `rmsnorm_act_quant_wide`):
+// fuses `Op::ActQuant` into the norm — pass 2 writes `y = x*scale*w` into `dst` while
+// accumulating `max(|y|)` in `act_quant`'s loop order, then pass 3 writes
+// `exact_div(clamp(roundEven(y*qscale), -128.0, 127.0), qscale)` in place, bit-identical to
+// `rmsnorm`/`rmsnorm_wide` followed by `act_quant`/`act_quant_wide`. `x` may alias `dst`.
+// Mutually exclusive with GATE/ADD/F16IO/NO_WEIGHT/KV_WRITE/Q8.
 //
 // -DWIDE build (`rmsnorm_wide`): the DECODE norm. This kernel is one-workgroup-per-row, so at
 // decode (rows==1) the whole dispatch is a SINGLE 256-thread workgroup — one WGP of 48 — and the
@@ -48,6 +54,11 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_8bit_storage : require
 #endif
+#ifdef ACT_QUANT
+#if defined(GATE) || defined(ADD) || defined(F16IO) || defined(NO_WEIGHT) || defined(KV_WRITE) || defined(Q8)
+#error "ACT_QUANT is mutually exclusive with GATE, ADD, F16IO, NO_WEIGHT, KV_WRITE and Q8"
+#endif
+#endif
 #ifdef KV_WRITE
 #if defined(GATE) || defined(ADD) || defined(F16IO) || defined(NO_WEIGHT) || defined(Q8) || defined(WIDE)
 #error "KV_WRITE is mutually exclusive with GATE, ADD, F16IO, NO_WEIGHT, Q8 and WIDE"
@@ -56,7 +67,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #endif
 #include "wave64.glsl"
-#ifdef Q8
+#if defined(Q8) || defined(ACT_QUANT)
 #include "exact_div.glsl"
 #endif
 
@@ -71,6 +82,9 @@
 layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint rows; uint dim; float eps;
+#ifdef ADD
+    float out_scale;
+#endif
 #ifdef KV_WRITE
     // Per-head norm + cache write: `rows` is batch*n_head, `nheads` maps row → cache row/head.
     // Static mode writes from `out_base`; dynamic mode reads `p_pos` and wraps it by `kcap`
@@ -139,6 +153,11 @@ layout(binding = 2) buffer YB { float y[]; };
 #endif
 
 shared float part[NSGMAX];
+#ifdef ACT_QUANT
+// Pass 2 writes the absmax here while slower subgroups may still be reading `part` for the
+// norm scale, so it needs its own array (reusing `part` would be a WAR race without a barrier).
+shared float part_mx[NSGMAX];
+#endif
 
 void main() {
     // Flat row index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -181,7 +200,49 @@ void main() {
     for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
     float scale = inversesqrt(tot / float(pc.dim) + pc.eps);
 
-#ifdef Q8
+#ifdef ACT_QUANT
+    // Pass 2: normalize into dst (in place when x aliases dst), accumulating max(|y|) in
+    // act_quant's loop order; pass 3 rounds dst in place with exact_div.
+    float mx = 0.0;
+#ifdef WIDE
+    for (uint i = t; i < n4; i += NTHREAD) {
+        vec4 yv = x4[base4 + i] * scale * w4[i];
+        y4[base4 + i] = yv;
+        vec4 av = abs(yv);
+        mx = max(mx, max(max(av.x, av.y), max(av.z, av.w)));
+    }
+#else
+    for (uint i = t; i < pc.dim; i += NTHREAD) {
+        float yv = x[base + i] * scale * w[i];
+        y[base + i] = yv;
+        mx = max(mx, abs(yv));
+    }
+#endif
+    mx = subgroupMax(mx);
+    if (subgroupElect()) { part_mx[gl_SubgroupID] = mx; }
+    barrier();
+    float amax = 1e-5;
+    for (uint s = 0u; s < nsg; s++) {
+        amax = max(amax, part_mx[s]);
+    }
+    float qscale = exact_div(127.0, amax);
+#ifdef WIDE
+    for (uint i = t; i < n4; i += NTHREAD) {
+        vec4 q = clamp(roundEven(y4[base4 + i] * qscale), vec4(-128.0), vec4(127.0));
+        y4[base4 + i] = vec4(
+            exact_div(q.x, qscale),
+            exact_div(q.y, qscale),
+            exact_div(q.z, qscale),
+            exact_div(q.w, qscale)
+        );
+    }
+#else
+    for (uint i = t; i < pc.dim; i += NTHREAD) {
+        float q = clamp(roundEven(y[base + i] * qscale), -128.0, 127.0);
+        y[base + i] = exact_div(q, qscale);
+    }
+#endif
+#elif defined(Q8)
     // Pass 2: normalize (with optional SiLU z-gate) and quantize to Q8 in one pass. Each wave32
     // subgroup owns one contiguous 32-element block per iteration (host gates dim % 32 == 0, so
     // the loop condition is uniform across every 32-lane subgroup).
@@ -250,7 +311,10 @@ void main() {
     }
 #endif
 #elif defined(ADD)
-    for (uint i = t; i < pc.dim; i += NTHREAD) { dst[base + i] += x[base + i] * scale * w[i]; }
+    for (uint i = t; i < pc.dim; i += NTHREAD) {
+        float v = dst[base + i] + x[base + i] * scale * w[i];
+        dst[base + i] = (pc.out_scale == 1.0) ? v : v * pc.out_scale;
+    }
 #elif defined(F16IO)
     for (uint i = t; i < pc.dim; i += NTHREAD) {
         y[base + i] = float16_t(float(x[base + i]) * scale * w[i]);

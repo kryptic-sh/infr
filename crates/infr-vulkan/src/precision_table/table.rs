@@ -1481,6 +1481,21 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Exact("rmsnorm_act_quant"),
+            Stem::Exact("rmsnorm_act_quant_wide"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused RMSNorm + in-place ActQuant builds are held bit-for-bit to rmsnorm / rmsnorm_wide + act_quant / act_quant_wide by their own GPU parity test (rmsnorm_act_quant_parity)",
+        ),
+    },
+    Row {
+        stems: &[
             Stem::Exact("layernorm"),
             Stem::Exact("rmsnorm"),
             Stem::Exact("rmsnorm_add"),
@@ -1502,7 +1517,9 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("gelu_mul_q8"),
             Stem::Exact("mul_sigmoid_q8"),
             Stem::Exact("silu_mul_fused_q8"),
+            Stem::Exact("silu_mul_fused_q8_weight_before"),
             Stem::Exact("silu_mul_q8"),
+            Stem::Exact("silu_mul_q8_weight_before"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -1511,7 +1528,22 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel harness case yet: the fused SwiGLU/GeGLU/sigmoid-gate + Q8 quantizers are held bit-for-bit to silu_mul*/gelu_mul*/mul_sigmoid + quant_q8 by their own GPU parity tests (silu_mul_q8_parity, gelu_mul_q8_parity, mul_sigmoid_q8_parity)",
+            "no per-kernel harness case yet: the fused SwiGLU/GeGLU/sigmoid-gate + Q8 quantizers are held bit-for-bit to silu_mul*/gelu_mul*/mul_sigmoid + quant_q8 by their own GPU parity tests (silu_mul_q8_parity, gelu_mul_q8_parity, mul_sigmoid_q8_parity), and the weight-before SiLU Q8 builds to moe_weight_scale + silu_mul* + quant_q8 by weight_before_silu_parity",
+        ),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("silu_mul_fused_weight_before"),
+            Stem::Exact("silu_mul_weight_before"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: llama4's weight-before SiLU activations are held bit-for-bit to moe_weight_scale + silu_mul / silu_mul_fused by their own GPU parity test (weight_before_silu_parity)",
         ),
     },
     Row {

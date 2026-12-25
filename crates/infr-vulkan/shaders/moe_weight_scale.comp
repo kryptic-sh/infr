@@ -1,8 +1,10 @@
 #version 460
 // In-place per-row scale: y[row*width + i] *= w[row]. llama4's weight-before-FFN (the routing
-// weight scales the expert INPUT, before the gate/up projections and activation) is folded in
-// HERE instead — applied to the gate/up GEMM/GEMV OUTPUT, right after it and before the
-// activation. Exact: gate/up are linear, so `gate(w·x) == w·gate(x)`, and
+// weight scales the expert INPUT, before the gate/up projections and activation) now folds into
+// the SiLU activation builds (`silu_mul*_weight_before`, which multiply gate/up by the per-row
+// weight before the activation); this standalone kernel remains the fallback for a non-Silu
+// `weight_before` combination, applied to the gate/up GEMM/GEMV OUTPUT right after it and before
+// the activation. Exact: gate/up are linear, so `gate(w·x) == w·gate(x)`, and
 // `silu(w·gate(x))·(w·up(x))` (the CPU's fold point) equals scaling the gate/up outputs by `w`
 // then activating — the two fold points are mathematically identical.
 //

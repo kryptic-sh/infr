@@ -63,6 +63,7 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         op_idx,
         rec,
         fused_add,
+        fused_rmsnorm_act_quant,
         pool,
         mmv_memo,
         ..
@@ -79,6 +80,14 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         unreachable!("`lower_op` sends only `Op::RmsNorm` here");
     };
     let (rows_n, dim_n) = (*rows as usize, *dim as usize);
+    if fused_rmsnorm_act_quant.contains_key(&op_idx)
+        && graph.desc(*x).dtype == infr_core::DType::F32
+        && graph.desc(*weight).dtype == infr_core::DType::F32
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+    {
+        rec.rmsnorm_act_quant(r(*x)?, r(*weight)?, r(*dst)?, rows_n, dim_n, *eps);
+        return Ok(());
+    }
     let width_ok = if rows_n == 1 {
         let single_pass_wg = dim_n <= 256
             || (be_.tuning().rmsnorm_wide
@@ -242,6 +251,7 @@ pub(in crate::adapter) fn rmsnorm_add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         rows,
         dim,
         eps,
+        scale,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::RmsNormAdd` here");
@@ -253,6 +263,7 @@ pub(in crate::adapter) fn rmsnorm_add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         *rows as usize,
         *dim as usize,
         *eps,
+        *scale,
     );
     Ok(())
 }

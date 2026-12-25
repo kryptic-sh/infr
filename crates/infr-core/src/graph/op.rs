@@ -173,8 +173,10 @@ pub enum Op {
         dim: u32,
         eps: f32,
     },
-    /// `dst += rmsnorm(x) * weight`: normalize `x` per row, then add to `dst` in-place.
-    /// Eliminates the separate RmsNorm + Add dispatch pair (E2B per-layer projection tail).
+    /// `dst = (dst + rmsnorm(x) * weight) * scale`: normalize `x` per row, add to `dst`
+    /// in-place, then scale the sum. Eliminates the separate RmsNorm + Add dispatch pair
+    /// (E2B per-layer projection tail) and lets a following end-of-layer `Op::Scale` fold into
+    /// the same dispatch; `scale == 1.0` leaves the arithmetic unchanged.
     RmsNormAdd {
         x: TensorId,
         weight: TensorId,
@@ -182,6 +184,7 @@ pub enum Op {
         rows: u32,
         dim: u32,
         eps: f32,
+        scale: f32,
     },
     /// `dst = ((x - mean) / sqrt(var + eps)) * weight + bias`, normalizing over the last `dim` of
     /// each of `rows` rows — the MEAN-CENTRED LayerNorm, llama.cpp's `LLM_NORM` (`ggml_norm` then
@@ -1271,7 +1274,7 @@ pub enum Op {
         /// The router's own input row — usually the SAME tensor as `x` (qwen3moe: the router reads
         /// whatever normed input feeds the experts). diffusion-gemma's router reads a DIFFERENTLY
         /// normalized/scaled row of the same residual (`rmsnorm_noscale(attn_out)/√ne ·
-        /// ffn_gate_inp.scale`, built with `Op::RmsNorm` + `Op::Scale` + `Op::MulVec` upstream), so
+        /// ffn_gate_inp.scale`, pre-scaled by `1/sqrt(ne)` at load and passed as the `Op::RmsNorm` weight), so
         /// it's a separate handle rather than reusing `x`.
         router_x: TensorId,
         router: TensorId,
@@ -1315,6 +1318,8 @@ pub enum Op {
         /// and activation) rather than to the expert OUTPUT. `true` only for llama4 (its
         /// `weight_before_ffn`); the two differ through the SiLU nonlinearity. Folded into the
         /// gate/up activations on CPU (`silu(w·gate)·(w·up)`), exact since gate/up are linear.
+        /// Vulkan likewise folds it into the Silu activation dispatch (`silu_mul*_weight_before`);
+        /// a non-Silu `weight_before` falls back to the separate `moe_weight_scale` pre-pass.
         weight_before: bool,
         /// Expert-parallel (multi-GPU EP) band: `Some((base, n_local))` means the bound expert banks
         /// (`gate_exps`/`up_exps`/`down_exps`) hold ONLY this rank's contiguous expert shard
@@ -1467,17 +1472,18 @@ pub enum Op {
         /// Eliminates 3 CopyStrided dispatches per DeltaNet layer (qwen35).
         src_stride: u32,
     },
-    /// qwen35moe Qwen2-MoE-style shared-expert combine: `dst[r,c] = moe[r,c] + sigmoid(gate[r]) *
-    /// shexp[r,c]` for `rows` rows of `n` elements. `moe` is the routed-MoE branch's output
-    /// (`Op::MoeFfn`'s `dst`); `shexp` is the shared expert's own dense SwiGLU FFN output (a
-    /// plain `Linear`→`GatedAct`→`Linear` on the SAME input, run alongside the routed branch);
-    /// `gate` holds ONE raw (pre-sigmoid) logit per row — the output of a `Linear` with
-    /// `out_f=1` against `ffn_gate_inp_shexp`. Fuses the per-token sigmoid gate + broadcast
-    /// multiply + residual add into one op (the shared-expert twin of `GatedActFused`).
+    /// Shared-expert combine: `rows` rows of `n` elements. `moe` is the routed-MoE branch's
+    /// output (`Op::MoeFfn`'s `dst`), `shexp` the shared expert's own dense SwiGLU FFN output (a
+    /// plain `Linear`→`GatedAct`→`Linear` on the SAME input, run alongside the routed branch).
+    /// With `gate = Some(g)`, `dst[r,c] = moe[r,c] + sigmoid(g[r]) * shexp[r,c]` (qwen35moe;
+    /// `g` holds ONE raw pre-sigmoid logit per row, the output of a `Linear` with `out_f=1`
+    /// against `ffn_gate_inp_shexp`, fusing the per-token sigmoid gate + broadcast multiply +
+    /// residual add — the shared-expert twin of `GatedActFused`). With `gate = None`,
+    /// `dst[r,c] = moe[r,c] + shexp[r,c]` (llama4's plain shared-expert sum).
     MoeSharedExpertAdd {
         moe: TensorId,
         shexp: TensorId,
-        gate: TensorId,
+        gate: Option<TensorId>,
         dst: TensorId,
         rows: u32,
         n: u32,
@@ -1982,7 +1988,9 @@ impl Op {
             } => {
                 on_read(moe);
                 on_read(shexp);
-                on_read(gate);
+                if let Some(gate) = gate.as_ref() {
+                    on_read(*gate);
+                }
                 on_write(dst);
             }
         }
@@ -2423,7 +2431,7 @@ impl Op {
             } => {
                 r(moe);
                 r(shexp);
-                r(gate);
+                r_opt(gate);
                 w(dst);
             }
         }

@@ -78,6 +78,8 @@ fn fusion_cfg() -> infr_core::fusion::FusionCfg<'static> {
         kv_write: Some(infr_core::fusion::KvWriteMode::RopeF16),
         add_rms_norm: false,
         moe_add: false,
+        shared_expert_add: false,
+        rmsnorm_act_quant: false,
     }
 }
 

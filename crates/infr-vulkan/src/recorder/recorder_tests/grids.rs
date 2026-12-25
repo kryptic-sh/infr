@@ -202,6 +202,11 @@ fn elementwise_ops_split_wide_grids() {
     const NQ8: usize = 32 * 11;
     // `quant_q8`: QUANT_Q8_BLOCKS_PER_WG blocks per workgroup, the last workgroup ragged.
     const NQ8B: usize = 32 * (QUANT_Q8_BLOCKS_PER_WG * 4 + 3);
+    // Weight-before Q8 SiLU grid cases: `rows * nff` elements with nff a multiple of the Q8
+    // kernel's 32-element block, wide enough that the split grid exceeds `SPLIT_AT`.
+    const WB_ROWS: usize = 5;
+    const WB_W: usize = 64;
+    const NQWB: usize = WB_ROWS * WB_W;
     // Workgroup-per-unit kernels (rope, attn_kv, qk_norm_rope, native_gemv_bf16_anyk).
     const HD: usize = 64;
     const UNITS: usize = 5;
@@ -269,8 +274,11 @@ fn elementwise_ops_split_wide_grids() {
         ),
         (
             "moe_shared_expert_add",
-            vec![f(N), f(N), f(ROWS), f(N)],
-            Box::new(|r, b| r.moe_shared_expert_add(b[0], b[1], b[2], b[3], ROWS, W)),
+            vec![f(N), f(N), f(ROWS), f(N), f(N)],
+            Box::new(|r, b| {
+                r.moe_shared_expert_add(b[0], b[1], Some(b[2]), Some((b[3], true)), b[4], ROWS, W)
+                    .unwrap()
+            }),
         ),
         (
             "add_scaled_id",
@@ -283,6 +291,28 @@ fn elementwise_ops_split_wide_grids() {
             Box::new(|r, b| r.silu_mul(b[0], b[1], b[2], N, None)),
         ),
         (
+            "silu_mul_weight_before",
+            vec![f(N), f(N), f(ROWS), f(N)],
+            Box::new(|r, b| r.silu_mul_weight_before(b[0], b[1], b[2], b[3], N, W, None)),
+        ),
+        (
+            "silu_mul_q8_weight_before",
+            vec![
+                f(NQWB),
+                f(NQWB),
+                f(WB_ROWS),
+                f(NQWB),
+                f(NQWB),
+                f(NQWB),
+                f(NQWB),
+            ],
+            Box::new(|r, b| {
+                r.silu_mul_q8_weight_before(
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], NQWB, WB_W, None,
+                )
+            }),
+        ),
+        (
             "gelu_mul_off",
             vec![f(N), f(N), f(N)],
             Box::new(|r, b| r.gelu_mul_off(b[0], b[1], 0, 0, N, 0, 0, 0, b[2], N)),
@@ -291,6 +321,20 @@ fn elementwise_ops_split_wide_grids() {
             "silu_mul_fused",
             vec![f(2 * N), f(N)],
             Box::new(|r, b| r.silu_mul_fused(b[0], b[1], ROWS, W, None)),
+        ),
+        (
+            "silu_mul_fused_weight_before",
+            vec![f(2 * N), f(ROWS), f(N)],
+            Box::new(|r, b| r.silu_mul_fused_weight_before(b[0], b[1], b[2], ROWS, W, None)),
+        ),
+        (
+            "silu_mul_fused_q8_weight_before",
+            vec![f(2 * NQWB), f(WB_ROWS), f(NQWB), f(NQWB), f(NQWB), f(NQWB)],
+            Box::new(|r, b| {
+                r.silu_mul_fused_q8_weight_before(
+                    b[0], b[1], b[2], b[3], b[4], b[5], WB_ROWS, WB_W, None,
+                )
+            }),
         ),
         (
             "gelu_mul_fused",
@@ -894,7 +938,12 @@ fn elementwise_ops_split_wide_grids() {
         (
             "rmsnorm_add",
             vec![f(N), f(W), f(N)],
-            Box::new(|r, b| r.rmsnorm_add(b[0], b[1], b[2], ROWS, W, 1e-6)),
+            Box::new(|r, b| r.rmsnorm_add(b[0], b[1], b[2], ROWS, W, 1e-6, 1.0)),
+        ),
+        (
+            "rmsnorm_act_quant",
+            vec![f(N), f(W), f(N)],
+            Box::new(|r, b| r.rmsnorm_act_quant(b[0], b[1], b[2], ROWS, W, 1e-6)),
         ),
     ];
     // Pinned to two PV splits so the non-flash prefill attention reaches `attn_pv_reduce`.

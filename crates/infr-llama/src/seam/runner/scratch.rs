@@ -81,6 +81,7 @@ pub(super) fn declare_scratch(
         mla_key_len,
         fuse_qkv,
         fuse_gu,
+        shexp_wgu,
         ..
     } = *cx;
     // scratch (sized to the per-layer max × batch; ops reallocate dst, so these are upper bounds)
@@ -133,13 +134,23 @@ pub(super) fn declare_scratch(
     } else {
         None
     };
-    // Separate gate/up scratch, or one combined [batch, 2*nff] gu buffer when fused — declare
-    // only the shape in use (Internal buffers are allocated by the backend even if never read).
+    // Separate gate/up scratch, or one combined gu buffer when either dense gate/up or the MoE
+    // shared expert's gate+up is fused — declare only the shape in use (Internal buffers are
+    // allocated by the backend even if never read). The fused shared expert writes its
+    // [batch, 2*shexp_ff] gate|up into `gbuf`, so `gbuf` must be at least that wide even when the
+    // dense FFN is split (qwen35moe's `n_ff` equals `shexp_ff`).
+    let gu_w = if fuse_gu {
+        2 * nff.max(if shexp_wgu { c.shexp_ff } else { 0 })
+    } else if shexp_wgu {
+        nff.max(2 * c.shexp_ff)
+    } else {
+        nff
+    };
     let (gbuf, ubuf, gubuf) = if fuse_gu {
-        let gu = g.internal(f32_2d(batch, 2 * nff));
+        let gu = g.internal(f32_2d(batch, gu_w));
         (gu, gu, gu)
     } else {
-        let gb = g.internal(f32_2d(batch, nff));
+        let gb = g.internal(f32_2d(batch, gu_w));
         let ub = g.internal(f32_2d(batch, nff));
         (gb, ub, gb)
     };

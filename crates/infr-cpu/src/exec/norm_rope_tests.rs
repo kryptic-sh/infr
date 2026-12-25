@@ -368,6 +368,7 @@ fn rmsnorm_add_updates_only_requested_rows_and_preserves_trailing_rows() {
         rows: active_rows as u32,
         dim: dim as u32,
         eps,
+        scale: 1.0,
     });
     g.push(Op::Copy {
         src: dst,
@@ -434,6 +435,7 @@ fn rmsnorm_add_updates_only_requested_rows_and_preserves_trailing_rows() {
         rows: 2,
         dim: dim as u32,
         eps,
+        scale: 1.0,
     });
     let ds_buf = upload(&dst_init[..dim]);
     let mut bind_s = Bindings::new();
@@ -442,4 +444,181 @@ fn rmsnorm_add_updates_only_requested_rows_and_preserves_trailing_rows() {
     bind_s.bind(ds, ds_buf.as_ref());
     let plan_s = be.compile(&g_short).unwrap();
     assert!(be.execute(plan_s.as_ref(), &bind_s).is_err());
+}
+
+/// `Op::RmsNormAdd::scale` applies `(dst + rmsnorm(x)*w) * scale`, matching a following `Op::Scale`.
+#[test]
+fn rmsnorm_add_scale_matches_norm_add_then_scale() {
+    let be = CpuBackend::new();
+    let (rows, dim) = (2usize, 8usize);
+    let x_data: Vec<f32> = (0..rows * dim).map(|i| (i as f32 + 1.0) * 0.25).collect();
+    let w_data: Vec<f32> = (0..dim).map(|i| 0.5 + i as f32 * 0.1).collect();
+    let dst_init: Vec<f32> = (0..rows * dim).map(|i| 1.0 - i as f32 * 0.125).collect();
+    let eps = 1e-6f32;
+    let scale = 0.5f32;
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, dim], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![dim], DType::F32));
+    let dst = g.input(TensorDesc::new(vec![rows, dim], DType::F32));
+    let out = g.output(TensorDesc::new(vec![rows, dim], DType::F32));
+    g.push(Op::RmsNormAdd {
+        x,
+        weight: w,
+        dst,
+        rows: rows as u32,
+        dim: dim as u32,
+        eps,
+        scale,
+    });
+    g.push(Op::Copy {
+        src: dst,
+        src_off: 0,
+        dst: out,
+        dst_off: 0,
+        n: (rows * dim) as u32,
+    });
+    let upload = |v: &[f32]| {
+        let b = be
+            .alloc(std::mem::size_of_val(v), BufferUsage::Activations)
+            .unwrap();
+        be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
+        b
+    };
+    let (xb, wb, db, ob) = (
+        upload(&x_data),
+        upload(&w_data),
+        upload(&dst_init),
+        be.alloc(rows * dim * 4, BufferUsage::Activations).unwrap(),
+    );
+    let mut bind = Bindings::new();
+    bind.bind(x, xb.as_ref());
+    bind.bind(w, wb.as_ref());
+    bind.bind(dst, db.as_ref());
+    bind.bind(out, ob.as_ref());
+    let plan = be.compile(&g).unwrap();
+    be.execute(plan.as_ref(), &bind).unwrap();
+    let mut raw = vec![0u8; rows * dim * 4];
+    be.download(ob.as_ref(), &mut raw).unwrap();
+    let got: Vec<f32> = bytemuck::cast_slice(&raw).to_vec();
+    for r in 0..rows {
+        let xrow = &x_data[r * dim..(r + 1) * dim];
+        let ss: f32 = xrow.iter().map(|v| v * v).sum::<f32>() / dim as f32;
+        let s = 1.0 / (ss + eps).sqrt();
+        for i in 0..dim {
+            let v = dst_init[r * dim + i] + xrow[i] * s * w_data[i];
+            let want = v * scale;
+            assert_eq!(
+                got[r * dim + i].to_bits(),
+                want.to_bits(),
+                "row {r} col {i}"
+            );
+        }
+    }
+}
+
+/// Fused `RmsNorm` + in-place `ActQuant` is bit-identical to the unfused pair, for decode and
+/// prefill and for in-place (`x == dst`) and out-of-place norms.
+#[test]
+fn fused_rmsnorm_act_quant_matches_unfused_bit_for_bit() {
+    use std::sync::Arc;
+    let fused_be = CpuBackend::new_with(Arc::new(infr_core::config::Config::default()));
+    let mut cfg_unfused = infr_core::config::Config::default();
+    cfg_unfused.kernels.cpu.fuse = false;
+    let unfused_be = CpuBackend::new_with(Arc::new(cfg_unfused));
+    let eps = 1e-6f32;
+    let w_all: Vec<f32> = (0..256)
+        .map(|i| ((i as f32) * 0.013).sin() * 1.3 + 0.2)
+        .collect();
+    for (rows, dim) in [(1usize, 64usize), (1, 256), (4, 128), (8, 256)] {
+        for in_place in [false, true] {
+            let x_data: Vec<f32> = (0..rows * dim)
+                .map(|i| ((i as f32) * 0.017 + 0.05).sin() * 3.0)
+                .collect();
+            let w_data = &w_all[..dim];
+            let build = || {
+                let mut g = Graph::new();
+                let src = g.input(TensorDesc::new(vec![rows * dim], DType::F32));
+                let dst = g.internal(TensorDesc::new(vec![rows * dim], DType::F32));
+                let x = if in_place {
+                    g.push(Op::Copy {
+                        src,
+                        src_off: 0,
+                        dst,
+                        dst_off: 0,
+                        n: (rows * dim) as u32,
+                    });
+                    dst
+                } else {
+                    src
+                };
+                let w = g.weight(TensorDesc::new(vec![dim], DType::F32));
+                let out = g.output(TensorDesc::new(vec![rows * dim], DType::F32));
+                g.push(Op::RmsNorm {
+                    x,
+                    weight: w,
+                    dst,
+                    rows: rows as u32,
+                    dim: dim as u32,
+                    eps,
+                });
+                g.push(Op::ActQuant {
+                    x: dst,
+                    dst,
+                    rows: rows as u32,
+                    dim: dim as u32,
+                });
+                g.push(Op::Copy {
+                    src: dst,
+                    src_off: 0,
+                    dst: out,
+                    dst_off: 0,
+                    n: (rows * dim) as u32,
+                });
+                (g, src, w, out)
+            };
+            let run = |be: &CpuBackend,
+                       g: Graph,
+                       src: TensorId,
+                       w: TensorId,
+                       out: TensorId|
+             -> Vec<f32> {
+                let xb = be
+                    .alloc(x_data.len() * 4, BufferUsage::Activations)
+                    .unwrap();
+                be.upload(xb.as_ref(), bytemuck::cast_slice(&x_data))
+                    .unwrap();
+                let wb = be
+                    .alloc(w_data.len() * 4, BufferUsage::Activations)
+                    .unwrap();
+                be.upload(wb.as_ref(), bytemuck::cast_slice(w_data))
+                    .unwrap();
+                let ob = be.alloc(rows * dim * 4, BufferUsage::Activations).unwrap();
+                let mut b = Bindings::new();
+                b.bind(src, xb.as_ref());
+                b.bind(w, wb.as_ref());
+                b.bind(out, ob.as_ref());
+                let plan = be.compile(&g).unwrap();
+                be.execute(plan.as_ref(), &b).unwrap();
+                let mut raw = vec![0u8; rows * dim * 4];
+                be.download(ob.as_ref(), &mut raw).unwrap();
+                bytemuck::cast_slice::<u8, f32>(&raw).to_vec()
+            };
+            let (gf, sf, wf, of) = build();
+            let norm_idx = usize::from(in_place);
+            let fp = plan_cpu_fusions(&gf);
+            assert_eq!(
+                fp.rmsnorm_act_quant.get(&norm_idx),
+                Some(&(norm_idx + 1)),
+                "pair not planned for rows={rows} dim={dim} in_place={in_place}"
+            );
+            assert!(fp.skip.contains(&(norm_idx + 1)));
+            let got = run(&fused_be, gf, sf, wf, of);
+            let (gu, su, wu, ou) = build();
+            let want = run(&unfused_be, gu, su, wu, ou);
+            assert_eq!(
+                got, want,
+                "fused rmsnorm+act_quant differs from unfused rows={rows} dim={dim} in_place={in_place}"
+            );
+        }
+    }
 }

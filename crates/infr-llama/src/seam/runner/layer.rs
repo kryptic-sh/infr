@@ -52,7 +52,6 @@ pub(super) struct LayerCtx<'a> {
     pub(super) q_positions: TensorId,
     pub(super) per_layer_inp: Option<TensorId>,
     pub(super) v_ones: Option<TensorId>,
-    pub(super) router_ones: Option<TensorId>,
     pub(super) qk_ones: Option<TensorId>,
     pub(super) hc_ones: Option<TensorId>,
     pub(super) mla_q_gain: Option<TensorId>,
@@ -158,7 +157,6 @@ pub(super) fn emit_layer(
         tok_ids,
         k_cache,
         v_cache,
-        router_ones,
         hadamard,
         ..
     } = *lc;
@@ -272,25 +270,46 @@ pub(super) fn emit_layer(
         moe_in,
         moe_out,
         shexp_gate,
-        router_ones,
         tok_ids,
         route_ask,
         clamp_exp,
         clamp_shexp,
     };
     emit_ffn(g, &cx, &ffn, lin, route_h);
-    emit_ffn_residual(g, lc, lw);
-    emit_per_layer_mix(g, lc, l, lw);
     // gemma4: scale the whole layer output by the per-layer scalar before the next layer.
     // DiffusionGemma denoise reads the DECODER scalar (`layer_output_scale`) instead of
     // the encoder one baked into `out_scale` for every other diffusion-gemma phase (the
-    // causal prompt prefill) — see docs/models/diffusion-gemma.md.
+    // causal prompt prefill) - see docs/models/diffusion-gemma.md.
     let layer_scale = if denoise {
         dec_out_scale[l]
     } else {
         out_scale[l]
     };
-    if let Some(s) = layer_scale {
+    // A per-layer input mix or a per-layer scalar sits between the post-FFN RmsNorm and the
+    // next layer's norm, which blocks the shared `Add + RmsNorm` fusion. In that case fuse the
+    // gemma `post_ffw` norm and the FFN residual `Add` into one `Op::RmsNormAdd` instead, and
+    // let the last `RmsNormAdd` of the layer absorb `layer_scale` (otherwise the split
+    // RmsNorm + Add is kept so the shared fusion still folds the Add into the next norm).
+    let mixes_per_layer = per_layer_mix_active(lc, lw);
+    let post_ffw_scale =
+        (lw.post_ffw.is_some() && lw.hc.is_none() && (mixes_per_layer || layer_scale.is_some()))
+            .then(|| {
+                if mixes_per_layer {
+                    1.0
+                } else {
+                    layer_scale.unwrap_or(1.0)
+                }
+            });
+    emit_ffn_residual(g, lc, lw, post_ffw_scale);
+    let mut remaining_scale = layer_scale;
+    if post_ffw_scale.is_some() && !mixes_per_layer {
+        remaining_scale = None;
+    }
+    let fold_per_layer = remaining_scale.filter(|_| mixes_per_layer);
+    if emit_per_layer_mix(g, lc, l, lw, fold_per_layer.unwrap_or(1.0)) && fold_per_layer.is_some() {
+        remaining_scale = None;
+    }
+    if let Some(s) = remaining_scale {
         g.push(Op::Scale {
             x: hidden,
             dst: hidden,
@@ -298,6 +317,15 @@ pub(super) fn emit_layer(
             n: (batch * ne) as u32,
         });
     }
+}
+
+/// Whether layer `l` of `lc` carries gemma4 E2B's per-layer input mix (all its weights present and
+/// the prologue's `per_layer_inp` built).
+fn per_layer_mix_active(lc: &LayerCtx<'_>, lw: &LayerW) -> bool {
+    lw.pl_inp_gate.is_some()
+        && lw.pl_proj.is_some()
+        && lw.pl_post_norm.is_some()
+        && lc.per_layer_inp.is_some()
 }
 
 /// What layer `l`'s attention is built with: its widths, rope and KV source, and its mask.
@@ -474,7 +502,7 @@ fn emit_ffn_input(
 
 /// After the FFN: gemma's post-FFN norm and the second residual add (for DeepSeek V4 the POST
 /// that closes the FFN's wrap).
-fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW) {
+fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW, post_ffw_scale: Option<f32>) {
     let LayerCtx {
         c,
         ne,
@@ -491,6 +519,19 @@ fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW) {
         ..
     } = lc.s.hc;
     if let Some(pf) = lw.post_ffw {
+        if let Some(scale) = post_ffw_scale {
+            // fused post_ffw norm + FFN residual Add: hidden = (hidden + rmsnorm(sub) * pf) * scale
+            g.push(Op::RmsNormAdd {
+                x: sub,
+                weight: pf,
+                dst: hidden,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps,
+                scale,
+            });
+            return;
+        }
         g.push(Op::RmsNorm {
             x: sub,
             weight: pf,
@@ -526,7 +567,7 @@ fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW) {
 /// gemma4 E2B per-layer input embedding (gemma3n): mix layer `l`'s input vector into `hidden`
 /// after the FFN residual. `g = gelu(inp_gate·hidden) * inp_per_layer[l]`,
 /// `p = post_norm(proj·g)`, `hidden += p`.
-fn emit_per_layer_mix(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
+fn emit_per_layer_mix(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW, scale: f32) -> bool {
     let LayerCtx {
         c,
         ne,
@@ -574,7 +615,7 @@ fn emit_per_layer_mix(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
             out_f: ne as u32,
             w_off: 0,
         });
-        // fused RMSNorm + Add: hidden += rmsnorm(plp, post_norm)
+        // fused RMSNorm + Add: hidden = (hidden + rmsnorm(plp, post_norm)) * scale
         g.push(Op::RmsNormAdd {
             x: plp,
             weight: post_norm,
@@ -582,8 +623,11 @@ fn emit_per_layer_mix(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
             rows: batch as u32,
             dim: ne as u32,
             eps,
+            scale,
         });
+        return true;
     }
+    false
 }
 
 /// The layer's mixer by kind, into `sub`, and gemma's post-attention norm on it.

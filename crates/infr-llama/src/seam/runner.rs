@@ -110,6 +110,28 @@ pub fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
         })
 }
 
+/// Combined shared-expert gate+up upload decision (one `[2*sff, ne]` weight read by one
+/// `Op::Linear` + `Op::GatedActFused`, instead of two Linears + `Op::GatedAct`). Mirrors
+/// [`fuse_gu_decision`] for the MoE shared expert's `ffn_{gate,up}_shexp.weight`, which
+/// pure-MoE archs (qwen35moe, llama4) carry instead of a dense `ffn_gate.weight`. Requires the
+/// backend's `combined_gu`, `Config::shexp_ff > 0`, and every MoE layer's shared-expert gate and
+/// up to exist in one dtype (each layer's concat is one tensor). Requires at least one MoE layer
+/// so an empty scan cannot pass vacuously.
+pub fn shexp_wgu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
+    let moe_layers = || (0..c.n_layer).filter(|&l| c.is_moe_layer(l));
+    combined_gu
+        && c.shexp_ff > 0
+        && moe_layers().next().is_some()
+        && moe_layers().all(|l| {
+            let dt = |s: &str| {
+                let name = format!("blk.{l}.{s}");
+                g.tensors().iter().find(|t| t.name == name).map(|t| t.dtype)
+            };
+            let gate = dt("ffn_gate_shexp.weight");
+            gate.is_some() && gate == dt("ffn_up_shexp.weight")
+        })
+}
+
 /// Combined QKV upload decision (one wide prefill GEMM; decode keeps three offset GEMVs via
 /// `Op::Linear.w_off`). Needs every layer to own all three projections in ONE native-supported
 /// dtype, uniform dims, and a backend that opted into combined weights — mixed-precision GGUFs
@@ -445,6 +467,7 @@ pub fn generate_dense_backend_bound(
     let fuse_gu = stable.fuse_gu;
     let fuse_qkv = stable.fuse_qkv;
     let moe_batched_ok = stable.moe_batched_ok;
+    let shexp_wgu = stable.shexp_wgu;
 
     // qwen35 DeltaNet silu-gated RMSNorm fusion (decode op fusion): QkNorm's per-head
     // rmsnorm write is immediately read-after-write by the z-gate GatedAct — a real barrier on
@@ -665,6 +688,7 @@ pub fn generate_dense_backend_bound(
         has_k_norm,
         fuse_qkv,
         fuse_gu,
+        shexp_wgu,
         gpu_embed,
         untied_lm,
         delta_strided_ok,

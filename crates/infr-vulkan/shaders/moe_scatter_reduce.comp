@@ -5,9 +5,11 @@
 // passes, no per-set dst copies). One thread per output element. With `-DUSE_RES` it adds the
 // residual in the graph's `Op::Add` operand order: `dst = (dst_is_a ? acc + res : res + acc)`.
 //
-// `prescaled` (llama4's weight-before-FFN): `moe_weight_scale` already folded `bucket_wts` into the
-// packed gate/up activations before the down GEMM, so `y_all` here is already weighted — sum it
-// unweighted (weight effectively 1) instead of multiplying by `bucket_wts` again.
+// `prescaled` (llama4's weight-before-FFN): the routing weight was already folded into the packed
+// gate/up activations upstream (in the `silu_mul*_weight_before` activation itself — or the
+// separate `moe_weight_scale` fallback for a non-Silu act) before the down GEMM, so `y_all` here
+// is already weighted — sum it unweighted (weight effectively 1) instead of multiplying by
+// `bucket_wts` again.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {

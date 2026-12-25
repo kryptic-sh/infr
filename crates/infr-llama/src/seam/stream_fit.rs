@@ -560,7 +560,8 @@ pub fn weight_upload_units_of(
     // The runner uploads native EXL3 linears unfused (each has its own rotation signs).
     let native = exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
     let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg) && !native;
-    upload_units_of_tensors(g.tensors(), fuse_qkv, fuse_gu, exl3, keep)
+    let shexp_wgu = runner::shexp_wgu_decision(combined_gu, g, cfg) && !native;
+    upload_units_of_tensors(g.tensors(), fuse_qkv, fuse_gu, shexp_wgu, exl3, keep)
 }
 
 /// [`weight_upload_units_of`] over `tensors`, given the fusion decisions: the pricing itself, with
@@ -569,21 +570,23 @@ pub(super) fn upload_units_of_tensors(
     tensors: &[infr_core::TensorInfo],
     fuse_qkv: bool,
     fuse_gu: bool,
+    shexp_wgu: bool,
     exl3: infr_core::Exl3Weights,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<u64> {
     // The fused unit a tensor belongs to, keyed by its layer and which concatenation it joins.
-    let fused_unit = |name: &str| -> Option<(usize, bool)> {
+    let fused_unit = |name: &str| -> Option<(usize, u8)> {
         let (layer, tensor) = name.strip_prefix("blk.")?.split_once('.')?;
         let layer = layer.parse().ok()?;
         match tensor {
-            "attn_q.weight" | "attn_k.weight" | "attn_v.weight" if fuse_qkv => Some((layer, false)),
-            "ffn_gate.weight" | "ffn_up.weight" if fuse_gu => Some((layer, true)),
+            "attn_q.weight" | "attn_k.weight" | "attn_v.weight" if fuse_qkv => Some((layer, 0)),
+            "ffn_gate.weight" | "ffn_up.weight" if fuse_gu => Some((layer, 1)),
+            "ffn_gate_shexp.weight" | "ffn_up_shexp.weight" if shexp_wgu => Some((layer, 2)),
             _ => None,
         }
     };
     let mut units = Vec::new();
-    let mut fused: std::collections::BTreeMap<(usize, bool), u64> = Default::default();
+    let mut fused: std::collections::BTreeMap<(usize, u8), u64> = Default::default();
     for t in tensors.iter().filter(|t| keep(&t.name)) {
         let uploads = crate::weights::upload_units(t, exl3);
         match fused_unit(&t.name) {

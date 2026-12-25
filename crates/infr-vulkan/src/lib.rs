@@ -379,6 +379,19 @@ impl VulkanBackend {
     }
 }
 
+/// Whether some attention route of a device reporting `caps` under `cfg` holds scratch that grows
+/// with the context depth. The score tile is the non-FA coopmat tier's, which needs the 16x16x16
+/// f16 tile. Without it `attn_nc_fa` holds none, but with that tier off a long prefill can take
+/// split-K, and a KV cache requested in another format than f16 is expanded whole into an f16
+/// scratch: both keep the tile's price as their allowance.
+fn attn_scratch_grows_with_depth(caps: &Capabilities, cfg: &Config) -> bool {
+    let kv_prepass = [cfg.kv.type_k, cfg.kv.type_v]
+        .into_iter()
+        .flatten()
+        .any(|dt| dt != infr_core::DType::F16);
+    caps.f16_coopmat() || !cfg.kernels.vulkan.nc_fa || kv_prepass
+}
+
 // ── Backend impl ──────────────────────────────────────────────────────────────
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -411,6 +424,10 @@ impl Backend for VulkanBackend {
 
     fn act_arena(&self) -> bool {
         self.tuning().memory_act_arena
+    }
+
+    fn attn_score_tile(&self) -> bool {
+        attn_scratch_grows_with_depth(&self.shared.caps, &self.cfg)
     }
 
     fn kv_alloc_cost(&self) -> KvAllocCost {

@@ -481,7 +481,8 @@ fn a_paged_default_context_just_above_the_minimum_generates() {
             crate::seam::moe_experts_run_int8(reader),
         )
         .with_decode_logits_of(reader)
-        .with_act_arena(reader.act_arena()),
+        .with_act_arena(reader.act_arena())
+        .with_score_tile(reader.attn_score_tile()),
     );
     let scope = crate::seam::PlacementScope::enter(pins);
     let (k_fmt, v_fmt) = crate::seam::kv_fit_fmts(&cfg, &ec);

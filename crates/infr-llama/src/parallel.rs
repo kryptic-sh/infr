@@ -254,7 +254,8 @@ impl ParallelSeam {
         let pins = Arc::new(
             crate::seam::PlacementPins::for_caps(&infr_core::backend::Backend::capabilities(&vk))
                 .with_decode_logits_of(&vk)
-                .with_act_arena(infr_core::backend::Backend::act_arena(&vk)),
+                .with_act_arena(infr_core::backend::Backend::act_arena(&vk))
+                .with_score_tile(infr_core::backend::Backend::attn_score_tile(&vk)),
         );
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let max_ctx = model.vulkan_slot_ctx(&vk, n_slots, want_ctx)?;

@@ -196,6 +196,14 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Whether a session on this backend can allocate attention scratch that grows with the
+    /// context depth as the non-flash score tile does, so placement prices that tile. Defaults to
+    /// `true`, which only over-reserves: the CPU and Metal backends and multi-device wrappers keep
+    /// it. The Vulkan backend answers `false` where no route of it can take such scratch.
+    fn attn_score_tile(&self) -> bool {
+        true
+    }
+
     /// The device memory this backend manages ([`DeviceMemory`]): `Some` for a backend with a room
     /// of its own, which only the Vulkan backend has. `None` leaves every caller on its estimate.
     /// A wrapper over several devices answers `None`: it must neither forward one rank's memory

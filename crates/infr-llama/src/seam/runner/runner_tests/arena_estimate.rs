@@ -11,12 +11,15 @@ use super::super::build::{BuildArgs, BuildCx, build_graph};
 use super::super::setup::model_dims;
 use crate::Config;
 use crate::sampling::Sampler;
-use crate::seam::{dense_act_reserve_at, dense_act_reserve_for, logits_row_bytes};
+use crate::seam::{
+    PlacementPins, PlacementScope, dense_act_reserve_at, dense_act_reserve_for, logits_row_bytes,
+};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::{
     Activation, AttnMask, ExtraScratch, Graph, MoeGating, Op, TensorKind, plan_arena_with_scratch,
 };
 use infr_core::tensor::{DType, TensorDesc, TensorId};
+use infr_core::tier::{AttnSplitCfg, ChunkRounding, adaptive_chunk, cap_chunk_count};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 
@@ -37,6 +40,91 @@ const NONFA_KV_TILE: usize = 256;
 
 /// Maximum single storage buffer binding for non-flash score tiles.
 const NONFA_TILE_BIND_MAX_BYTES: usize = u32::MAX as usize;
+
+/// Attention split-K constants mirrored from `infr_vulkan::adapter` (`ATTN_MROWS_CHUNK`,
+/// `ATTN_PARTIAL_MAX_CHUNK`, `ATTN_MAX_CHUNKS`, `ATTN_SPLIT`).
+const ATTN_MROWS_CHUNK: usize = 256;
+const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
+const ATTN_MAX_CHUNKS: usize = 1024;
+const ATTN_SPLIT: AttnSplitCfg = AttnSplitCfg {
+    target_chunks: 32,
+    min_chunk: 64,
+    max_chunk: ATTN_PARTIAL_MAX_CHUNK,
+    rounding: ChunkRounding::Down,
+};
+
+/// The router's attention row floors on a device without the 16x16x16 f16 coopmat tile, as the
+/// shipped tuning rows set them (`attn_flash.min_kv_deep`, `attn_nc_fa.min_head_rows`,
+/// `attn_mrows.*`; `tuning/families/attention.rs` and `table.toml`'s class/device rows).
+#[derive(Clone, Copy, Debug)]
+struct NoTileFloors {
+    name: &'static str,
+    flash_min_rows: usize,
+    flash_min_head_rows: usize,
+    flash_min_kv_deep: usize,
+    nc_fa_min_head_rows: usize,
+    mrows_min_rows: usize,
+    mrows_min_kv: usize,
+    decode_min_chunk: usize,
+    canvas_chunks: usize,
+}
+
+/// The shipped floor sets that move an attention gate on a device with no score tile.
+const NO_TILE_FLOORS: [NoTileFloors; 4] = [
+    NoTileFloors {
+        name: "defaults",
+        flash_min_rows: 8,
+        flash_min_head_rows: 64,
+        flash_min_kv_deep: 8192,
+        nc_fa_min_head_rows: 24,
+        mrows_min_rows: 12,
+        mrows_min_kv: 8192,
+        decode_min_chunk: 64,
+        canvas_chunks: 3,
+    },
+    NoTileFloors {
+        name: "intel-xe-lp-anv-integrated-attn-depth-short",
+        flash_min_rows: 8,
+        flash_min_head_rows: 64,
+        flash_min_kv_deep: 1024,
+        nc_fa_min_head_rows: 16,
+        mrows_min_rows: 2,
+        mrows_min_kv: 2048,
+        decode_min_chunk: 64,
+        canvas_chunks: 3,
+    },
+    NoTileFloors {
+        name: "amd-proprietary-rdna2-integrated-attn-depth-short",
+        flash_min_rows: 8,
+        flash_min_head_rows: 64,
+        flash_min_kv_deep: 1024,
+        nc_fa_min_head_rows: 24,
+        mrows_min_rows: 4,
+        mrows_min_kv: 2048,
+        decode_min_chunk: 64,
+        canvas_chunks: 3,
+    },
+    NoTileFloors {
+        name: "nvidia-mx550-attn-depth-short",
+        flash_min_rows: 8,
+        flash_min_head_rows: 64,
+        flash_min_kv_deep: 8192,
+        nc_fa_min_head_rows: 28,
+        mrows_min_rows: 2,
+        mrows_min_kv: 1024,
+        decode_min_chunk: 64,
+        canvas_chunks: 3,
+    },
+];
+
+/// Which attention scratch the op-scratch model attributes. `TilePriced` is the tile-price model
+/// the default-pin coverage test uses; `NoTile` routes each attention op the way the adapter does
+/// on a device with no f16 coopmat tile (`route.rs`'s `static_route_with` ladder).
+#[derive(Clone, Copy, Debug)]
+enum AttentionScratchModel {
+    TilePriced,
+    NoTile(NoTileFloors),
+}
 
 /// Exact mirror of `infr_vulkan::adapter::alloc_scratch`'s per-tensor padded byte size.
 fn alloc_scratch_bytes(desc: &TensorDesc) -> usize {
@@ -363,7 +451,7 @@ struct OpScratchAnalysis {
     per_op_ranges: Vec<LiveRange>,
 }
 
-fn analyze_op_scratch(graph: &Graph) -> OpScratchAnalysis {
+fn analyze_op_scratch(graph: &Graph, attn: AttentionScratchModel) -> OpScratchAnalysis {
     let mut pool_keys: HashSet<(&'static str, usize)> = HashSet::new();
     let mut per_op_ranges: Vec<LiveRange> = Vec::new();
     let mut peak_single_op_bytes = 0usize;
@@ -451,91 +539,121 @@ fn analyze_op_scratch(graph: &Graph) -> OpScratchAnalysis {
                 head_dim,
                 mask,
                 ..
-            } => {
-                let r = *rows as usize;
-                let kv = *kv_len as usize;
-                let nh = *n_head as usize;
-                let hd = *head_dim as usize;
-                if r > 1 {
-                    let mpad = r.div_ceil(64) * 64;
-                    if hd == 128 && matches!(mask, AttnMask::Causal) {
-                        add(
-                            op_idx,
-                            "flash_po",
-                            ATTN_PREFILL_MAX_SPLITS * mpad * nh * hd * 4,
-                            &mut op_sum,
-                            &mut pool_keys,
-                            &mut per_op_ranges,
-                        );
-                        add(
-                            op_idx,
-                            "flash_pm",
-                            ATTN_PREFILL_MAX_SPLITS * mpad * nh * 4,
-                            &mut op_sum,
-                            &mut pool_keys,
-                            &mut per_op_ranges,
-                        );
-                        add(
-                            op_idx,
-                            "flash_pl",
-                            ATTN_PREFILL_MAX_SPLITS * mpad * nh * 4,
-                            &mut op_sum,
-                            &mut pool_keys,
-                            &mut per_op_ranges,
-                        );
+            } => match attn {
+                AttentionScratchModel::TilePriced => {
+                    let r = *rows as usize;
+                    let kv = *kv_len as usize;
+                    let nh = *n_head as usize;
+                    let hd = *head_dim as usize;
+                    if r > 1 {
+                        let mpad = r.div_ceil(64) * 64;
+                        if hd == 128 && matches!(mask, AttnMask::Causal) {
+                            add(
+                                op_idx,
+                                "flash_po",
+                                ATTN_PREFILL_MAX_SPLITS * mpad * nh * hd * 4,
+                                &mut op_sum,
+                                &mut pool_keys,
+                                &mut per_op_ranges,
+                            );
+                            add(
+                                op_idx,
+                                "flash_pm",
+                                ATTN_PREFILL_MAX_SPLITS * mpad * nh * 4,
+                                &mut op_sum,
+                                &mut pool_keys,
+                                &mut per_op_ranges,
+                            );
+                            add(
+                                op_idx,
+                                "flash_pl",
+                                ATTN_PREFILL_MAX_SPLITS * mpad * nh * 4,
+                                &mut op_sum,
+                                &mut pool_keys,
+                                &mut per_op_ranges,
+                            );
+                        } else {
+                            let kv_span = match mask {
+                                AttnMask::SlidingWindow(w) => kv.min(*w + r),
+                                _ => kv,
+                            };
+                            let kv_pad = kv_span.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
+                            let s_bytes = (nh * mpad * kv_pad * 4).min(NONFA_TILE_BIND_MAX_BYTES);
+                            let pv_bytes = ATTN_PREFILL_MAX_SPLITS * mpad * nh * hd * 4;
+                            add(
+                                op_idx,
+                                "nonfa_s",
+                                s_bytes,
+                                &mut op_sum,
+                                &mut pool_keys,
+                                &mut per_op_ranges,
+                            );
+                            add(
+                                op_idx,
+                                "nonfa_pv",
+                                pv_bytes,
+                                &mut op_sum,
+                                &mut pool_keys,
+                                &mut per_op_ranges,
+                            );
+                        }
                     } else {
-                        let kv_span = match mask {
-                            AttnMask::SlidingWindow(w) => kv.min(*w + r),
-                            _ => kv,
-                        };
-                        let kv_pad = kv_span.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
-                        let s_bytes = (nh * mpad * kv_pad * 4).min(NONFA_TILE_BIND_MAX_BYTES);
-                        let pv_bytes = ATTN_PREFILL_MAX_SPLITS * mpad * nh * hd * 4;
+                        let n_chunks = kv.div_ceil(256).clamp(1, 32);
                         add(
                             op_idx,
-                            "nonfa_s",
-                            s_bytes,
+                            "split_pm",
+                            nh * n_chunks * 4,
                             &mut op_sum,
                             &mut pool_keys,
                             &mut per_op_ranges,
                         );
                         add(
                             op_idx,
-                            "nonfa_pv",
-                            pv_bytes,
+                            "split_pl",
+                            nh * n_chunks * 4,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                        add(
+                            op_idx,
+                            "split_pacc",
+                            nh * n_chunks * hd * 4,
                             &mut op_sum,
                             &mut pool_keys,
                             &mut per_op_ranges,
                         );
                     }
-                } else {
-                    let n_chunks = kv.div_ceil(256).clamp(1, 32);
-                    add(
-                        op_idx,
-                        "split_pm",
-                        nh * n_chunks * 4,
-                        &mut op_sum,
-                        &mut pool_keys,
-                        &mut per_op_ranges,
-                    );
-                    add(
-                        op_idx,
-                        "split_pl",
-                        nh * n_chunks * 4,
-                        &mut op_sum,
-                        &mut pool_keys,
-                        &mut per_op_ranges,
-                    );
-                    add(
-                        op_idx,
-                        "split_pacc",
-                        nh * n_chunks * hd * 4,
-                        &mut op_sum,
-                        &mut pool_keys,
-                        &mut per_op_ranges,
-                    );
                 }
-            }
+                AttentionScratchModel::NoTile(floors) => {
+                    if let Some((pm, pl, pacc)) = no_tile_attention_scratch(graph, op, floors) {
+                        add(
+                            op_idx,
+                            "split_pm",
+                            pm,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                        add(
+                            op_idx,
+                            "split_pl",
+                            pl,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                        add(
+                            op_idx,
+                            "split_pacc",
+                            pacc,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                    }
+                }
+            },
             Op::MoeFfn {
                 x,
                 ne,
@@ -667,6 +785,174 @@ fn analyze_op_scratch(graph: &Graph) -> OpScratchAnalysis {
     }
 }
 
+/// The split-K scratch one attention op allocates on a device with no f16 coopmat tile, as
+/// `(split_pm, split_pl, split_pacc)` bytes, or `None` when the router picks a tier that holds no
+/// op-scoped scratch (`attn_nc_fa`) or no split-K. Mirrors `route.rs`'s `static_route_with` ladder
+/// for `caps.f16_coopmat == false` under the default `nc_fa` and `attn_mrows.mode = auto` settings.
+fn no_tile_attention_scratch(
+    graph: &Graph,
+    op: &Op,
+    floors: NoTileFloors,
+) -> Option<(usize, usize, usize)> {
+    let Op::Attention {
+        k_cache,
+        v_cache,
+        rows,
+        kv_len,
+        n_head,
+        n_kv,
+        head_dim,
+        mask,
+        pos,
+        ..
+    } = op
+    else {
+        return None;
+    };
+    let (rows, kv_len, nh, nkv, hd, pos) = (
+        *rows as usize,
+        *kv_len as usize,
+        *n_head as usize,
+        *n_kv as usize,
+        *head_dim as usize,
+        *pos as usize,
+    );
+    let kd = &graph.tensors[k_cache.0 as usize].desc;
+    let vd = &graph.tensors[v_cache.0 as usize].desc;
+    let kv_q8 = kd.dtype == DType::Q8_0 || vd.dtype == DType::Q8_0;
+    let att_cap_rows = kd.numel() / (nkv * hd).max(1);
+    let canvas = matches!(mask, AttnMask::Canvas { .. });
+    let swa_window = match mask {
+        AttnMask::SlidingWindow(w) => *w,
+        _ => 0,
+    };
+    let batched_attn =
+        batched_attn_no_tile(rows, nkv, hd, kv_len, att_cap_rows, canvas, kv_q8, floors);
+    let swa_base = if swa_window > 0 && !batched_attn && !canvas {
+        (pos + 1).saturating_sub(swa_window)
+    } else {
+        0
+    };
+    let span = kv_len.saturating_sub(swa_base);
+    if !canvas
+        && hd.is_multiple_of(4)
+        && hd <= 512
+        && !kv_q8
+        && small_m_deep_no_tile(rows, nkv, kv_len, floors.nc_fa_min_head_rows, floors)
+    {
+        return None;
+    }
+    let ring_past = swa_window > 0 && kv_len > att_cap_rows;
+    let nonfa_read_rows = kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
+    let cap_short = nonfa_read_rows > att_cap_rows;
+    let chunk = split_chunk_no_tile(
+        rows,
+        kv_len,
+        canvas,
+        batched_attn,
+        span,
+        ring_past,
+        cap_short,
+        floors,
+    );
+    let chunk_max = if batched_attn {
+        ATTN_MROWS_CHUNK
+    } else {
+        ATTN_PARTIAL_MAX_CHUNK
+    };
+    let forced = rows < 64 || canvas || ring_past || cap_short;
+    let split_ok = forced
+        && chunk <= chunk_max
+        && span > chunk
+        && hd.is_multiple_of(4)
+        && hd <= 512
+        && (rows == 1 || !kv_q8);
+    if !split_ok {
+        return None;
+    }
+    let n_chunks = span.div_ceil(chunk.max(1));
+    Some((
+        rows * nh * n_chunks * 4,
+        rows * nh * n_chunks * 4,
+        rows * nh * n_chunks * hd * 4,
+    ))
+}
+
+/// `choose.rs`'s `batched_attn_ok` with `attn_mrows.mode = auto` and no MTP verify batch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of this routing decision"
+)]
+fn batched_attn_no_tile(
+    rows: usize,
+    nkv: usize,
+    hd: usize,
+    kv_len: usize,
+    att_cap_rows: usize,
+    canvas: bool,
+    kv_q8: bool,
+    floors: NoTileFloors,
+) -> bool {
+    rows >= 2
+        && hd <= 128
+        && kv_len <= att_cap_rows
+        && kv_len <= ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS
+        && !canvas
+        && !kv_q8
+        && kv_len >= floors.mrows_min_kv
+        && (rows >= floors.mrows_min_rows
+            || (rows >= 8 && hd == 128 && rows.saturating_mul(nkv) < floors.flash_min_head_rows))
+}
+
+/// `choose.rs`'s `small_m_deep_covers`: 64 rows always, fewer from `flash_min_rows` at
+/// `flash_min_kv_deep` keys once `rows * nkv` reaches `min_head_rows`.
+fn small_m_deep_no_tile(
+    rows: usize,
+    nkv: usize,
+    kv_len: usize,
+    min_head_rows: usize,
+    floors: NoTileFloors,
+) -> bool {
+    rows >= 64
+        || (rows >= floors.flash_min_rows
+            && kv_len >= floors.flash_min_kv_deep
+            && rows.saturating_mul(nkv) >= min_head_rows)
+}
+
+/// `route.rs`'s `split_chunk` for a device with no coopmat tiers (`nonfa_too_big` false, MTP
+/// verify false).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the routing decision"
+)]
+fn split_chunk_no_tile(
+    rows: usize,
+    kv_len: usize,
+    canvas: bool,
+    batched_attn: bool,
+    span: usize,
+    ring_past: bool,
+    cap_short: bool,
+    floors: NoTileFloors,
+) -> usize {
+    let chunk = if canvas && kv_len >= 2 {
+        let n = floors.canvas_chunks.max(1);
+        kv_len
+            .div_ceil(n)
+            .min(kv_len - 1)
+            .clamp(1, ATTN_PARTIAL_MAX_CHUNK)
+    } else if batched_attn {
+        ATTN_MROWS_CHUNK
+    } else if (ring_past || cap_short) && rows >= 64 {
+        512
+    } else if rows == 1 {
+        (span / 32).clamp(floors.decode_min_chunk.max(1), 512)
+    } else {
+        adaptive_chunk(span, &ATTN_SPLIT)
+    };
+    cap_chunk_count(span, chunk, ATTN_MAX_CHUNKS)
+}
+
 /// Complete estimate for one `(model, pass, depth)` graph.
 struct GraphEstimate {
     internals: InternalAnalysis,
@@ -678,6 +964,10 @@ struct GraphEstimate {
 }
 
 fn estimate_graph(graph: &Graph) -> GraphEstimate {
+    estimate_graph_with(graph, AttentionScratchModel::TilePriced)
+}
+
+fn estimate_graph_with(graph: &Graph, attn: AttentionScratchModel) -> GraphEstimate {
     let internals = analyze_internals(graph);
     let (whole_id, whole_placed) = plan_stats(&internals.whole_id_ranges);
     assert_placements_valid(&whole_placed, ARENA_ALIGN);
@@ -685,7 +975,7 @@ fn estimate_graph(graph: &Graph) -> GraphEstimate {
     let (per_def, per_def_placed) = plan_stats(&internals.per_def_ranges);
     assert_placements_valid(&per_def_placed, ARENA_ALIGN);
 
-    let op_scratch = analyze_op_scratch(graph);
+    let op_scratch = analyze_op_scratch(graph, attn);
     let mut combined_ranges = internals.per_def_ranges.clone();
     combined_ranges.extend(op_scratch.per_op_ranges.iter().cloned());
     let (combined, combined_placed) = plan_stats(&combined_ranges);
@@ -786,12 +1076,7 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
 }
 
 fn build_model_graph(spec: &ModelSpec, batch: usize, start_pos: usize, max_ctx: usize) -> Graph {
-    let span = if batch > 1 {
-        Some(0..spec.cfg.n_layer)
-    } else {
-        None
-    };
-    build_model_graph_with(spec, batch, start_pos, max_ctx, span).0
+    build_model_graph_for(spec, batch, start_pos, max_ctx, false)
 }
 
 fn build_model_graph_with(
@@ -800,6 +1085,32 @@ fn build_model_graph_with(
     start_pos: usize,
     max_ctx: usize,
     span: Option<std::ops::Range<usize>>,
+) -> (Graph, super::super::DecodeHandles) {
+    build_model_graph_for_span(spec, batch, start_pos, max_ctx, span, false)
+}
+
+fn build_model_graph_for(
+    spec: &ModelSpec,
+    batch: usize,
+    start_pos: usize,
+    max_ctx: usize,
+    denoise: bool,
+) -> Graph {
+    let span = if batch > 1 {
+        Some(0..spec.cfg.n_layer)
+    } else {
+        None
+    };
+    build_model_graph_for_span(spec, batch, start_pos, max_ctx, span, denoise).0
+}
+
+fn build_model_graph_for_span(
+    spec: &ModelSpec,
+    batch: usize,
+    start_pos: usize,
+    max_ctx: usize,
+    span: Option<std::ops::Range<usize>>,
+    denoise: bool,
 ) -> (Graph, super::super::DecodeHandles) {
     let cpu = infr_cpu::CpuBackend::new();
     let dims = model_dims(&spec.cfg);
@@ -870,16 +1181,22 @@ fn build_model_graph_with(
     let args = BuildArgs {
         batch,
         start_pos,
-        logits_rows: if is_prefill { 0 } else { 1 },
-        denoise: false,
+        logits_rows: if denoise {
+            batch
+        } else if is_prefill {
+            0
+        } else {
+            1
+        },
+        denoise,
         gpu_sc: None,
         dyn_sc_scale: false,
         h_tap: false,
-        gpu_argmax: !is_prefill,
+        gpu_argmax: !denoise && !is_prefill,
         gpu_sample: false,
         gpu_penalties: false,
         copy_logits_to_host: false,
-        use_ids: gpu_embed,
+        use_ids: gpu_embed && !denoise,
         mtp_verify: false,
         span,
     };
@@ -1087,6 +1404,68 @@ fn lfm3_17b_spec() -> ModelSpec {
         fuse_gu: true,
         shexp_wgu: false,
         rope_freqs_len: Some(64),
+    }
+}
+
+/// gemma-3-1b's shape: one KV head over 4 query heads of 256, sliding window 512. Its one KV head
+/// puts a 23-row turn on the low side of the shipped `attn_nc_fa.min_head_rows` floors.
+fn gemma3_1b_spec() -> ModelSpec {
+    let n_layer = 26;
+    ModelSpec {
+        name: "gemma-3-1b",
+        cfg: Config {
+            n_layer,
+            n_head: 4,
+            n_kv: 1,
+            n_kv_swa: 1,
+            n_embd: 1152,
+            n_ff: 6912,
+            n_ff_layers: vec![6912; n_layer],
+            head_dim: 256,
+            head_dim_swa: 256,
+            rope_dim: 256,
+            rope_dim_swa: 256,
+            swa_window: 512,
+            swa_pattern: 6,
+            n_ctx_train: 32_768,
+            ..gemma3_12b_spec().cfg
+        },
+        untied_lm: false,
+        fuse_gu: true,
+        shexp_wgu: false,
+        rope_freqs_len: None,
+    }
+}
+
+/// DiffusionGemma's shape (`docs/models/diffusion-gemma.md`): 30 layers, 16 query heads, full
+/// layers 512 wide over 2 KV heads, SWA layers 256 wide over 8, and a 256-row canvas pass.
+fn diffusion_gemma_spec() -> ModelSpec {
+    let n_layer = 30;
+    ModelSpec {
+        name: "DiffusionGemma",
+        cfg: Config {
+            n_layer,
+            n_head: 16,
+            n_kv: 2,
+            n_kv_swa: 8,
+            n_embd: 2816,
+            n_ff: 2112,
+            n_ff_layers: vec![2112; n_layer],
+            n_layer_kv_from_start: n_layer,
+            head_dim: 512,
+            head_dim_swa: 256,
+            rope_dim: 512,
+            rope_dim_swa: 256,
+            swa_window: 1024,
+            swa_pattern: 6,
+            canvas_length: 256,
+            n_ctx_train: 65_536,
+            ..gemma3_12b_spec().cfg
+        },
+        untied_lm: false,
+        fuse_gu: true,
+        shexp_wgu: false,
+        rope_freqs_len: None,
     }
 }
 
@@ -1353,6 +1732,221 @@ fn act_arena_reserve_covers_planned_arena_across_models() {
             }
         }
     }
+}
+
+/// Compare the no-score-tile activation reserve against the planned arena plus the router's
+/// split-K partials for one graph. Returns whether any attention op in the graph routed to
+/// split-K.
+fn assert_no_tile_reserve_covers(
+    spec: &ModelSpec,
+    graph: &Graph,
+    batch: usize,
+    want_ctx: usize,
+    ubatch: usize,
+    floors: NoTileFloors,
+) -> bool {
+    let split_seen = graph.ops.iter().any(|op| {
+        matches!(op, Op::Attention { .. }) && no_tile_attention_scratch(graph, op, floors).is_some()
+    });
+    let est = estimate_graph_with(graph, AttentionScratchModel::NoTile(floors));
+    let extra: Vec<ExtraScratch> = est
+        .op_scratch
+        .per_op_ranges
+        .iter()
+        .enumerate()
+        .map(|(id, r)| ExtraScratch {
+            id: id as u32,
+            size: r.bytes,
+            first_op: r.start,
+            last_op: r.end,
+        })
+        .collect();
+    let ssa = graph.ssa_split_internals();
+    let ssa_plan = plan_arena_with_scratch(&ssa, ARENA_ALIGN, alloc_scratch_bytes, &extra);
+    assert_eq!(
+        ssa_plan.verify_no_overlaps(),
+        Ok(()),
+        "{} {} batch={batch}: SSA ArenaPlan overlap",
+        spec.name,
+        floors.name,
+    );
+    let hidden_io = (batch * spec.cfg.n_embd * 4) as u64;
+    let outside = outside_arena_transients(&spec.cfg, batch);
+    let need = ssa_plan.total_bytes as u64 + hidden_io + outside + logits_row_bytes(&spec.cfg);
+    let _scope = PlacementScope::enter(std::sync::Arc::new(
+        PlacementPins::default()
+            .with_score_tile(false)
+            .with_act_arena(true),
+    ));
+    let reserve = dense_act_reserve_for(&spec.cfg, want_ctx, ubatch, true);
+    assert!(
+        reserve >= need,
+        "{} {} batch={batch} want_ctx={want_ctx} ubatch={ubatch}: no-tile arena reserve {reserve} < needed \
+         {need} (ssa_arena={}, hidden_io={hidden_io}, outside={outside}, logits={})",
+        spec.name,
+        floors.name,
+        ssa_plan.total_bytes,
+        logits_row_bytes(&spec.cfg),
+    );
+    split_seen
+}
+
+/// On a device without the score tile, the reserve covers the router's split-K scratch for short
+/// turns (rows 1, 7, 23 and 63 below and above the 8192-key depth gate) at the 128- and 1024-row
+/// placement rungs under every shipped floor set, and for a 256-row canvas pass — the blocker case
+/// the tile keeps its price for. The one-row arm models the static split-K chunk, not record-once
+/// decode replay (whose chunk count comes from the cache capacity; at these rungs no shortfall was
+/// found), and it does not model the slow class's 16-key decode floor. The gemma-3-1b shape's one
+/// KV head makes `attn_nc_fa.min_head_rows` decisive at 23 rows.
+#[test]
+fn act_arena_reserve_covers_router_split_scratch_without_score_tile() {
+    let mut short_models = all_model_specs();
+    short_models.push(gemma3_1b_spec());
+    for floors in NO_TILE_FLOORS {
+        let mut short_split_seen = false;
+        for spec in &short_models {
+            for depth in [4096usize, 16_384] {
+                for rows in [1usize, 7, 23, 63] {
+                    let want_ctx = (depth + rows).max(1);
+                    let g = build_model_graph_for(spec, rows, depth, want_ctx, false);
+                    for ubatch in [128usize, DEFAULT_PREFILL_CHUNK] {
+                        short_split_seen |=
+                            assert_no_tile_reserve_covers(spec, &g, rows, want_ctx, ubatch, floors);
+                    }
+                }
+            }
+        }
+        assert!(
+            short_split_seen,
+            "{}: no short turn routed to split-K, so the arm tested nothing",
+            floors.name
+        );
+        let canvas = diffusion_gemma_spec();
+        for depth in [4096usize, 32_768, 65_536] {
+            let rows = canvas.cfg.canvas_length;
+            let want_ctx = depth + rows;
+            let g = build_model_graph_for(&canvas, rows, depth, want_ctx, true);
+            assert!(
+                assert_no_tile_reserve_covers(&canvas, &g, rows, want_ctx, rows, floors),
+                "{}: the canvas pass did not route to split-K",
+                floors.name
+            );
+        }
+    }
+}
+
+/// The placement price never falls as the context or the chunk height grows, on every shape in the
+/// model list, with and without the score tile, for both reserve paths.
+#[test]
+fn reserve_price_never_falls_as_ctx_or_ubatch_grows() {
+    const CTX: [usize; 8] = [64, 128, 192, 193, 256, 257, 512, 4096];
+    const UBATCH: [usize; 4] = [128, 256, 512, 1024];
+    let mut failures = Vec::new();
+    for spec in all_model_specs() {
+        for &(score_tile, arena) in &[(false, false), (false, true), (true, false), (true, true)] {
+            let reserve = |ctx, ub| {
+                let _scope = PlacementScope::enter(std::sync::Arc::new(
+                    PlacementPins::default()
+                        .with_score_tile(score_tile)
+                        .with_act_arena(arena),
+                ));
+                dense_act_reserve_for(&spec.cfg, ctx, ub, arena)
+            };
+            for &ub in &UBATCH {
+                let mut prev: Option<(usize, u64)> = None;
+                for &ctx in &CTX {
+                    let p = reserve(ctx, ub);
+                    if let Some((pc, pp)) = prev
+                        && p < pp
+                    {
+                        failures.push(format!(
+                            "{} tile={score_tile} arena={arena} ubatch={ub}: ctx {pc}->{ctx} price {pp}->{p}",
+                            spec.name
+                        ));
+                    }
+                    prev = Some((ctx, p));
+                }
+            }
+            for &ctx in &CTX {
+                let mut prev: Option<(usize, u64)> = None;
+                for &ub in &UBATCH {
+                    let p = reserve(ctx, ub);
+                    if let Some((pu, pp)) = prev
+                        && p < pp
+                    {
+                        failures.push(format!(
+                            "{} tile={score_tile} arena={arena} ctx={ctx}: ubatch {pu}->{ub} price {pp}->{p}",
+                            spec.name
+                        ));
+                    }
+                    prev = Some((ub, p));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "reserve price fell as ctx or ubatch grew:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// A device without the score tile is never priced below one with it on a head-128 no-window
+/// shape: every such shape in the model list, and that shape with one and with two KV heads, at
+/// both reserve paths over contexts and chunk heights.
+#[test]
+fn no_tile_price_is_never_below_tile_price_for_head128_no_window() {
+    const CTX: [usize; 8] = [64, 128, 192, 193, 256, 257, 4096, 32_768];
+    const UBATCH: [usize; 6] = [1, 23, 128, 256, 512, 1024];
+    let mut shapes: Vec<(String, Config)> = all_model_specs()
+        .into_iter()
+        .filter(|s| s.cfg.max_head_dim() == 128 && s.cfg.swa_window == 0)
+        .map(|s| (s.name.to_string(), s.cfg))
+        .collect();
+    assert!(
+        shapes.len() >= 2,
+        "expected the head-128 no-window shapes in all_model_specs"
+    );
+    let base = qwen3_8b_spec().cfg;
+    for n_kv in [1usize, 2] {
+        shapes.push((
+            format!("Qwen3-8B shape with {n_kv} KV heads"),
+            Config {
+                n_kv,
+                n_kv_swa: n_kv,
+                ..base.clone()
+            },
+        ));
+    }
+    let mut failures = Vec::new();
+    for (name, cfg) in &shapes {
+        for &arena in &[false, true] {
+            let price = |score_tile: bool, ctx: usize, ub: usize| {
+                let _scope = PlacementScope::enter(std::sync::Arc::new(
+                    PlacementPins::default()
+                        .with_score_tile(score_tile)
+                        .with_act_arena(arena),
+                ));
+                dense_act_reserve_for(cfg, ctx, ub, arena)
+            };
+            for &ctx in &CTX {
+                for &ub in &UBATCH {
+                    let with_tile = price(true, ctx, ub);
+                    let no_tile = price(false, ctx, ub);
+                    if no_tile < with_tile {
+                        failures.push(format!(
+                            "{name} arena={arena} ctx={ctx} ubatch={ub}: no-tile {no_tile} < tile {with_tile}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "no-tile reserve price fell below tile price:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]

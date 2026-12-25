@@ -49,6 +49,10 @@ at that point:
      term. The measured table on `ACT_RESERVE_PAD` predates the 4-byte scores,
      so re-measure it when the reserve is next fitted. The integrated Raphael,
      at prefill_chunk 128, stayed inside it (64 of 72 MiB).
+   - On a device without the 16x16x16 f16 coopmat tile the reserve drops the
+     score tile but still charges the `nonfa_pv` partials such a device never
+     allocates. Dropping them needs the split-K partials of short turns priced on
+     their own first, which today share that room.
 2. **The chunk rung is still chosen pre-load, against the light weight
    estimate.** The re-clamp can LOWER it (`repin_ubatch_lower`) when that buys
    context, but placement's resident-vs-stream decision itself is unchanged and

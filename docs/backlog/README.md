@@ -328,6 +328,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What the explicit `--ctx N` fit ladder still does not cover](explicit-ctx-ladder-gaps.md)
 - [The first weight opens a whole BDA block](first-weight-bda-block.md)
 - [What float dense streaming left](float-dense-streaming-left.md)
+- [Head-128 models without a window can hold more split-K scratch than the reserve charges](head128-no-window-reserve-gaps.md)
 - [Model downloads: what is unmeasured and untested](hub-download-left.md)
 - [`infr tune check`: untested on Windows, and plan 10 section 3.5 naming](hub-file-name-without-fetch.md)
 - [Never run: the cache tripwire on NFS, cgroup headroom in a container](kernel-cache-and-cgroup-unverified.md)
@@ -371,6 +372,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Build, CI and tests
 
+- [The arena-estimate test mirrors the attention router instead of calling it](arena-estimate-router-mirror.md)
 - [Assertions weaker than the tests' names](assertions-weaker-than-names.md)
 - [Write a hub doc for the Vulkan and CPU backends](backend-doc-hubs.md)
 - [The Actions cache is over its limit](ci-cache-over-limit.md)

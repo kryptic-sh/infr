@@ -878,3 +878,282 @@ fn act_arena_reserve_scales_without_padding_32k_score_tile() {
         super::NONFA_TILE_BIND_MAX_BYTES - (1024u64 * 4 * cfg.n_head as u64 * 32_768)
     );
 }
+
+/// The reserve of `cfg` at `ctx` and `ubatch` in a scope that prices the score tile or not, with
+/// the activation arena on or off.
+fn reserve_pricing_tile(
+    cfg: &Config,
+    ctx: usize,
+    ubatch: usize,
+    score_tile: bool,
+    act_arena: bool,
+) -> u64 {
+    let _scope = PlacementScope::enter(std::sync::Arc::new(
+        PlacementPins::default().with_score_tile(score_tile),
+    ));
+    super::dense_act_reserve_for(cfg, ctx, ubatch, act_arena)
+}
+
+/// A backend with no use for the score tile is charged a short turn's split-K partials in its
+/// place: 63 rows, one chunk per 512 keys and at least 64 of them.
+#[test]
+fn a_device_without_the_score_tile_is_not_charged_for_it() {
+    let cfg = gemma3_12b();
+    let (ctx, ubatch) = (32_768usize, 1024usize);
+    let tile = 1024u64 * 4 * 16 * 32_768;
+    let split = 63u64 * 16 * 64 * (256 + 2) * 4;
+    assert_eq!(
+        reserve_pricing_tile(&cfg, ctx, ubatch, true, true)
+            - reserve_pricing_tile(&cfg, ctx, ubatch, false, true),
+        tile - split
+    );
+    assert_eq!(
+        reserve_pricing_tile(&cfg, ctx, ubatch, true, false)
+            - reserve_pricing_tile(&cfg, ctx, ubatch, false, false),
+        tile * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1 - split
+    );
+}
+
+/// A head-128 no-window model is charged the part of a short turn's split-K partials (63 rows
+/// over the adaptive grid's 33 chunks) beyond its `nonfa_pv` room below the 256-row rung; at 256
+/// rows and up the price does not change, and at 40960 keys the 128-row price stays no larger than
+/// the 256-row one.
+#[test]
+fn a_head128_model_without_a_window_prices_short_turn_split_below_256_rows() {
+    let cfg = qwen3_14b();
+    let ctx = 4096usize;
+    let rows = 128u64;
+    let split = 63u64 * 40 * 33 * (128 + 2) * 4;
+    let pv_extra = rows * 40 * (32 * 128 + 64);
+    let shortfall = split - pv_extra;
+    for arena in [false, true] {
+        assert_eq!(
+            reserve_pricing_tile(&cfg, ctx, 128, false, arena)
+                - reserve_pricing_tile(&cfg, ctx, 128, true, arena),
+            shortfall,
+            "arena {arena}: short turn below 256 rows"
+        );
+        assert_eq!(
+            reserve_pricing_tile(&cfg, ctx, 256, false, arena),
+            reserve_pricing_tile(&cfg, ctx, 256, true, arena),
+            "arena {arena}: 256-row rung must be unchanged"
+        );
+        assert!(
+            reserve_pricing_tile(&cfg, 40_960, 128, false, arena)
+                <= reserve_pricing_tile(&cfg, 40_960, 256, false, arena),
+            "arena {arena}: the 128-row price must not exceed the 256-row price at 40960 keys"
+        );
+    }
+}
+
+/// A head-128 model with a sliding window is charged the part of the adaptive grid's 63-row,
+/// 33-chunk bound beyond its `nonfa_pv` room below the 256-row rung, floored by the chunked
+/// short-turn partials clamped to the tile-shaped size; the 256-row rung is unchanged.
+#[test]
+fn a_head128_model_with_a_window_prices_the_33_chunk_bound_below_256_rows() {
+    let cfg = Config {
+        n_head: 16,
+        n_kv: 4,
+        head_dim: 128,
+        head_dim_swa: 128,
+        swa_window: 256,
+        swa_pattern: 6,
+        ..qwen3_14b()
+    };
+    let ctx = 4096usize;
+    let rows = 128u64;
+    let natural = 63u64 * 16 * 33 * (128 + 2) * 4;
+    let pv_extra = rows * 16 * (32 * 128 + 64);
+    let split = natural - pv_extra;
+    let tile_rows = rows * 4 * 16 * 512;
+    let padded_tile = tile_rows * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1;
+    assert!(
+        split > tile_rows,
+        "the natural shortfall is above the tile-shaped clamp"
+    );
+    assert_eq!(
+        reserve_pricing_tile(&cfg, ctx, 128, false, true)
+            - reserve_pricing_tile(&cfg, ctx, 128, true, true),
+        split - tile_rows,
+        "arena: the shortfall replaces the clamped tile term"
+    );
+    assert_eq!(
+        reserve_pricing_tile(&cfg, ctx, 128, false, false)
+            - reserve_pricing_tile(&cfg, ctx, 128, true, false),
+        split - padded_tile,
+        "separate: the shortfall replaces the padded tile term"
+    );
+    assert_eq!(
+        reserve_pricing_tile(&cfg, ctx, 256, false, true),
+        reserve_pricing_tile(&cfg, ctx, 256, true, true),
+        "arena: 256-row rung unchanged"
+    );
+    assert!(
+        reserve_pricing_tile(&cfg, 40_960, 128, false, true)
+            <= reserve_pricing_tile(&cfg, 40_960, 256, false, true),
+        "the 128-row price stays no larger than the 256-row price at 40960 keys"
+    );
+}
+
+/// Outside the head-128 rung below 256 rows, a wide-head model's stand-in never exceeds the tile:
+/// a 512-wide head keeps the split term above the tile at 64 tokens, so removing the clamp fails.
+#[test]
+fn a_wide_head_without_the_score_tile_is_never_charged_more() {
+    let cfg = Config {
+        n_head: 16,
+        head_dim: 512,
+        head_dim_swa: 512,
+        swa_window: 0,
+        swa_pattern: 0,
+        ..gemma3_12b()
+    };
+    for ctx in [1usize, 64, 256, 4096] {
+        for arena in [false, true] {
+            assert!(
+                reserve_pricing_tile(&cfg, ctx, 1024, false, arena)
+                    <= reserve_pricing_tile(&cfg, ctx, 1024, true, arena),
+                "ctx {ctx}, arena {arena}"
+            );
+        }
+    }
+}
+
+/// A head 128 wide or less prices the rows-batched grid's 256-key chunks (and the full context,
+/// not an SWA ring's window + chunk), so a raised flash row floor cannot outgrow the split term.
+#[test]
+fn a_head_of_128_or_less_prices_the_rows_batched_256_key_chunks() {
+    let cfg = Config {
+        n_layer: 32,
+        n_head: 32,
+        n_kv: 8,
+        head_dim: 128,
+        head_dim_swa: 128,
+        swa_window: 1024,
+        swa_pattern: 6,
+        ..gemma3_12b()
+    };
+    let (ctx, ubatch) = (32_768usize, 1024usize);
+    let tile = 1024u64 * 4 * 32 * (1024 + 1024);
+    let split = 63u64 * 32 * 128 * (128 + 2) * 4;
+    assert_eq!(
+        reserve_pricing_tile(&cfg, ctx, ubatch, true, true)
+            - reserve_pricing_tile(&cfg, ctx, ubatch, false, true),
+        tile - split
+    );
+    assert_eq!(
+        reserve_pricing_tile(&cfg, ctx, ubatch, true, false)
+            - reserve_pricing_tile(&cfg, ctx, ubatch, false, false),
+        tile * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1 - split
+    );
+}
+
+/// A scope made for a backend that can use the tile is charged exactly as default pins are, which
+/// the CPU backend's are too; one made for a backend that cannot is charged less.
+#[test]
+fn a_scope_prices_the_score_tile_as_its_backend_says() {
+    let cfg = gemma3_12b();
+    let (ctx, ubatch) = (32_768usize, 1024usize);
+    let unscoped = super::dense_act_reserve_at(&cfg, ctx, ubatch);
+    assert_eq!(
+        unscoped,
+        reserve_pricing_tile(&cfg, ctx, ubatch, true, false)
+    );
+    for be in [
+        Box::new(infr_cpu::CpuBackend::new()) as Box<dyn infr_core::backend::Backend>,
+        Box::new(RoomOnly::vulkan(1 << 30)),
+    ] {
+        let _scope = super::enter_backend_scope(be.as_ref()).expect("no scope was active");
+        assert_eq!(super::dense_act_reserve_at(&cfg, ctx, ubatch), unscoped);
+    }
+    let without = RoomOnly::vulkan(1 << 30).without_score_tile();
+    let _scope = super::enter_backend_scope(&without).expect("no scope was active");
+    super::debug_assert_pins_for(&without);
+    assert!(super::dense_act_reserve_at(&cfg, ctx, ubatch) < unscoped);
+}
+
+/// The lightning indexer's score buffer grows with the depth on every device, so a model that has
+/// one keeps the tile's price.
+#[test]
+fn a_model_with_a_lightning_indexer_keeps_the_score_tile_price() {
+    let cfg = Config {
+        indexer_top_k: 2048,
+        ..gemma3_12b()
+    };
+    for arena in [false, true] {
+        assert_eq!(
+            reserve_pricing_tile(&cfg, 32_768, 1024, false, arena),
+            reserve_pricing_tile(&cfg, 32_768, 1024, true, arena)
+        );
+    }
+}
+
+/// A canvas pass always takes split-K over its canvas rows on every device, so a model with one
+/// keeps the tile's price.
+#[test]
+fn a_model_with_a_canvas_pass_keeps_the_score_tile_price() {
+    let cfg = Config {
+        n_layer: 30,
+        n_head: 16,
+        n_kv: 2,
+        head_dim: 512,
+        head_dim_swa: 256,
+        swa_window: 1024,
+        swa_pattern: 6,
+        canvas_length: 256,
+        ..gemma3_12b()
+    };
+    for arena in [false, true] {
+        assert_eq!(
+            reserve_pricing_tile(&cfg, 65_536, 256, false, arena),
+            reserve_pricing_tile(&cfg, 65_536, 256, true, arena)
+        );
+    }
+}
+
+/// On a Qwen3.5-0.8B-like shape at its 262144 default context, a 7 GiB budget for KV and
+/// activations holds the 1024-row chunk without the score tile and only the 256-row one with it.
+#[test]
+fn a_hybrid_model_keeps_the_full_chunk_without_the_score_tile() {
+    let cfg = Config {
+        n_layer: 24,
+        n_embd: 1024,
+        n_ff: 3584,
+        n_head: 8,
+        n_kv: 2,
+        head_dim: 256,
+        head_dim_swa: 256,
+        qwen35: true,
+        full_attn_interval: 4,
+        ssm_d_conv: 4,
+        ssm_d_inner: 2048,
+        ssm_d_state: 128,
+        ssm_n_group: 8,
+        ssm_dt_rank: 64,
+        n_ctx_train: 262_144,
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let ctx = 262_144;
+    let chunk = |score_tile: bool| {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(
+            PlacementPins::default()
+                .with_act_arena(true)
+                .with_score_tile(score_tile),
+        ));
+        super::ubatch_candidates(&ec).into_iter().find(|&ub| {
+            let ring = super::placement_ring(&cfg, &ec, DType::F16, DType::F16);
+            let kv = super::kv_bytes_estimate_fmt(
+                &cfg,
+                ctx,
+                ring,
+                ub,
+                super::KvAlign::NONE,
+                DType::F16,
+                DType::F16,
+            );
+            kv + super::dense_act_reserve_at(&cfg, ctx, ub) <= 7 << 30
+        })
+    };
+    assert_eq!(chunk(false), Some(1024));
+    assert_eq!(chunk(true), Some(256));
+}

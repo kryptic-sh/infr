@@ -1111,6 +1111,20 @@ missed in a pull request we then had to correct by hand:
   hardware sweep (`infr compare --standard`, which carries the 16k/32k deep
   cells) and update the device's summary tables in `docs/perf/devices/`,
   deleting what it supersedes, and `docs/perf/results.md`.
+- **Diff every sweep cell-by-cell against the prior recorded run.** Do not judge
+  a sweep by `infr/oracle >= 1.0` alone: compare early cells (`pp2`–`pp16`,
+  `tg128`, `pp512`) against the previous run's `infr t/s` on
+  `docs/perf/devices/<card>.md`, and stop to bisect immediately if any shape
+  regresses by more than ~3% before burning a full multi-model sweep. A uniform
+  drop confined to short non-replayed shapes (`pp2`–`pp16`) while `tg128` and
+  `pp512+` stay flat signals constant per-forward host overhead in
+  `execute_static` (such as `O(N^2)` `op.io()` allocations in `plan_fusions`).
+- **Check fused producers with `INFR_PROF_OPS=1` after widening any fusion.**
+  Whenever a change adds or widens a fusion (e.g. prefill `Linear+Add` or
+  `Add+RmsNorm`), check `linear_q8_consumer_for` and verify with
+  `INFR_PROF_OPS=1` that fused `-DQ8` activation producers (`silu_mul_fused_q8`,
+  `rmsnorm_q8`, etc.) still fire and `quant_q8` dispatch counts did not
+  increase.
 
 ## Reviewing outside pull requests
 

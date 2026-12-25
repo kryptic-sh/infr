@@ -187,7 +187,7 @@ pub(super) fn run_step(
         if let Some(bufs) = &dec_route {
             bufs.bind(&mut b, &h.route);
         }
-        bind_layer_io(&mut b, &h, c.n_layer, &bufs, &step_bufs[..]);
+        bind_layer_io(&mut b, &h, 0..c.n_layer, &bufs, &step_bufs[..]);
         b.bind(
             h.logits.expect("decode build has logits"),
             host_logits.target(),

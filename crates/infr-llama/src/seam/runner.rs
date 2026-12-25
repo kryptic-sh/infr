@@ -24,7 +24,7 @@ use build::BuildCx;
 use decode::{Drive, drive};
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use handles::DecodeHandles;
-use handles::{SessionBufs, bind_layer_io, upload_step_i32};
+use handles::{LayerSlice, SessionBufs, bind_layer_io, upload_step_i32};
 use infr_core::WeightSource;
 use infr_core::backend::Backend;
 use infr_core::graph::AttnMask;
@@ -572,6 +572,7 @@ pub fn generate_dense_backend_bound(
         rf_buf,
         yff_buf,
         layer_has_epb,
+        layout,
     } = weights.as_ref();
     let max_ctx = *max_ctx;
     let bufs = SessionBufs {
@@ -653,6 +654,7 @@ pub fn generate_dense_backend_bound(
         yff_buf,
         gpu_ple,
         wspecs,
+        layout,
         layer_has_epb,
         has_wv,
         has_wk,
@@ -794,8 +796,8 @@ struct MixerCtx<'a> {
     attn: TensorId,
     positions: TensorId,
     yarn_ff: Option<TensorId>,
-    k_cache: &'a [TensorId],
-    v_cache: &'a [TensorId],
+    k_cache: &'a LayerSlice<TensorId>,
+    v_cache: &'a LayerSlice<TensorId>,
     l: usize,
     mix_x: TensorId,
     theta: f32,

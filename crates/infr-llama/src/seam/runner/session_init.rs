@@ -129,6 +129,7 @@ pub(super) fn init_session(
             wbufs,
             wspecs,
             layer_has_epb,
+            layout,
         }) => {
             let rf_buf = match &stable.rope_freqs {
                 Some(rf) => {
@@ -158,6 +159,7 @@ pub(super) fn init_session(
                 rf_buf,
                 yff_buf,
                 layer_has_epb,
+                layout,
             })
         }
         None => std::sync::Arc::clone(

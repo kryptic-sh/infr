@@ -134,7 +134,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     let mut vb = Bindings::new();
     vb.bind(vh.hidden, vf_hidden_buf.as_ref());
     vb.bind(vh.positions, vf_pos_buf.as_ref());
-    bind_layer_io(&mut vb, &vh, c.n_layer, &bufs, &step_bufs[..]);
+    bind_layer_io(&mut vb, &vh, 0..c.n_layer, &bufs, &step_bufs[..]);
     vb.bind(
         vh.logits.expect("verify build has logits"),
         vf_logits.target(),

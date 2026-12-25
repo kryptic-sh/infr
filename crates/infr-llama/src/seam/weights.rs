@@ -317,6 +317,18 @@ pub(super) struct LayerW {
     pub(super) pl_post_norm: Option<TensorId>,
 }
 
+/// Where each layer's weight specs and the native EXL3 rotation sign vectors sit in a model's
+/// weight list, so a graph holding one layer span can declare only the slots it owns.
+#[derive(Clone, Debug, Default)]
+pub struct WeightLayout {
+    /// Per-layer range of the uploaded weights, in layer order.
+    pub(super) layers: Vec<std::ops::Range<usize>>,
+    /// First weight-list slot of the native EXL3 rotation sign vectors (after every weight).
+    pub(super) exl3_sign_start: usize,
+    /// Weight-list slot of each native EXL3 weight, in sign-vector order.
+    pub(super) exl3_weights: Vec<usize>,
+}
+
 /// The upload-once half of a [`SeamKv`]: weight buffers + their declared (dtype, numel) specs and
 /// the rope_freqs constant. Shared across conversation slots via `Arc`.
 pub struct SeamWeights {
@@ -327,6 +339,8 @@ pub struct SeamWeights {
     pub(super) yff_buf: Option<(Box<dyn Buffer>, usize)>,
     /// Per-layer: whether `ffn_exp_probs_b.weight` was loaded (DeepSeek V3+ router bias).
     pub(super) layer_has_epb: Vec<bool>,
+    /// Where each layer's weights and the EXL3 signs live in `wspecs`.
+    pub(super) layout: WeightLayout,
 }
 
 /// What a cold init bound for one backend and derived from the model: the weights and the

@@ -41,6 +41,14 @@ pub(super) struct PrefillCtx<'a, 'r> {
     pub(super) build: &'a BuildCx<'a>,
 }
 
+/// Whether this model's layer stack can be split into per-layer spans (`layer_major_prefill`):
+/// no prologue-built per-layer inputs (gemma4-E2B), and every layer owns its KV cache (a gemma4
+/// shared-KV layer past `n_layer_kv_from_start` reads an earlier layer's cache, which a span
+/// that starts past layer 0 does not declare or bind).
+pub(super) fn layer_stack_spannable(c: &Config, e2b: bool) -> bool {
+    !e2b && c.n_layer_kv_from_start == c.n_layer
+}
+
 /// Prefill the un-cached suffix, all but its last token, in chunks, and return the position the
 /// per-token loop starts at: `start` itself where this call takes no batched prefill.
 pub(super) fn batched_prefill(mut cx: PrefillCtx<'_, '_>) -> AResult<usize> {
@@ -267,9 +275,10 @@ fn work_list(cx: &PrefillCtx<'_, '_>) -> WorkList {
     let shared = req.is_some_and(crate::sampling::RequestCtx::shares_gpu);
     let host_stream = crate::seam::host_layer_major(c, first_rows, shared)
         && be.host_streams(&mut wbufs.iter().map(|b| b.as_ref()));
+    let spannable = layer_stack_spannable(c, e2b);
     let layer_major = crate::seam::layer_major_this_prompt(
         ec,
-        crate::seam::layer_major_prefill(ec, caps, be.dense_paged() || host_stream, !e2b),
+        crate::seam::layer_major_prefill(ec, caps, be.dense_paged() || host_stream, spannable),
         chunks.len(),
         // A streaming host arena cannot hold every block by `host_streams`' own definition.
         !host_stream && be.dense_holds_every_block(),
@@ -566,7 +575,7 @@ fn dispatch(
     // gemma4's proportional-RoPE divisors + the K/V caches + the weights
     // (`bind_layer_io`): without the `rope_freqs` bind the batched graph has a live
     // unbound Input and panics.
-    bind_layer_io(&mut pf_b, &pf_h, c.n_layer, &bufs, &step_bufs[..]);
+    bind_layer_io(&mut pf_b, &pf_h, span.clone(), &bufs, &step_bufs[..]);
     debug_assert_eq!(
         pf_h.logits.is_some(),
         head_rows > 0,

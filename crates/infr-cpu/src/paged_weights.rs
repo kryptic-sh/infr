@@ -17,6 +17,8 @@ impl CpuBackend {
         id: paged::PagedId,
         nbytes: usize,
     ) -> Box<dyn Buffer> {
+        self.paged_weights
+            .store(true, std::sync::atomic::Ordering::Release);
         Box::new(CpuBuffer {
             uid: next_buffer_uid(),
             store: CpuStore::Paged { store, id, nbytes },
@@ -32,6 +34,8 @@ impl CpuBackend {
         bank: paged::PagedExperts,
         nbytes: usize,
     ) -> Box<dyn Buffer> {
+        self.paged_weights
+            .store(true, std::sync::atomic::Ordering::Release);
         Box::new(CpuBuffer {
             uid: next_buffer_uid(),
             store: CpuStore::PagedExperts {
@@ -40,6 +44,12 @@ impl CpuBackend {
                 nbytes,
             },
         })
+    }
+
+    /// Whether any weight buffer built for this backend reads through the host pager.
+    pub(crate) fn has_paged_weights(&self) -> bool {
+        self.paged_weights
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Pin every paged weight `op` READS, returning guards that keep them resident until dropped.
@@ -59,6 +69,11 @@ impl CpuBackend {
         g: &Graph,
         bindings: &'b Bindings<'b>,
     ) -> Result<Vec<infr_core::hostpager::Pin<'b>>> {
+        // Every paged buffer comes from `paged_weight` / `paged_experts_weight`; when neither
+        // has run, no operand can be paged, so skip the timing, `op.io()` and binding lookups.
+        if !self.has_paged_weights() {
+            return Ok(Vec::new());
+        }
         let mut pins = Vec::new();
         let t0 = std::time::Instant::now();
         let mut waited_on: Option<&paged::PagedWeights> = None;

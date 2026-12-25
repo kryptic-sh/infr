@@ -151,7 +151,7 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
     if let Some(bufs) = &dec_route {
         bufs.bind(&mut b, &h.route);
     }
-    bind_layer_io(&mut b, &h, c.n_layer, &bufs, &[]);
+    bind_layer_io(&mut b, &h, 0..c.n_layer, &bufs, &[]);
     b.bind(
         h.logits.expect("decode build has logits"),
         host_logits.target(),

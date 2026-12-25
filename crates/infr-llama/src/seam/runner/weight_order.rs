@@ -55,6 +55,8 @@ pub(super) struct LoadCtx<'a> {
 pub(super) struct DeclareCtx<'a> {
     pub(super) c: &'a Config,
     pub(super) wspecs: &'a [(DType, usize)],
+    /// Where each layer's weights and the EXL3 signs sit in `wspecs`.
+    pub(super) layout: &'a crate::seam::weights::WeightLayout,
     pub(super) layer_has_epb: &'a [bool],
     pub(super) has_wv: &'a [bool],
     pub(super) has_wk: &'a [bool],
@@ -70,7 +72,11 @@ pub(super) struct DeclareCtx<'a> {
 
 /// The weight handles of one graph (`declare_weights`).
 pub(super) struct Declared {
+    /// The handles declared, in declaration order.
     pub(super) weights: Vec<TensorId>,
+    /// The `wspecs`/`wbufs` slot each handle in `weights` declares.
+    pub(super) weight_bufs: Vec<usize>,
+    /// Per-layer handles for the graph's layer span, in layer order.
     pub(super) lw: Vec<LayerW>,
     pub(super) w_out_norm: TensorId,
     pub(super) w_lm: TensorId,
@@ -123,6 +129,8 @@ pub(super) struct Loaded {
     pub(super) wbufs: Vec<Box<dyn Buffer>>,
     /// Each buffer's (dtype, numel).
     pub(super) wspecs: Vec<(DType, usize)>,
+    /// Where each layer's weights and the EXL3 signs sit in `wspecs`.
+    pub(super) layout: crate::seam::weights::WeightLayout,
     /// Which layers carry a router bias.
     pub(super) layer_has_epb: Vec<bool>,
 }
@@ -141,6 +149,8 @@ struct Uploader<'a> {
     /// The EXL3 linears kept as packed trellis, in upload order: each gets its two rotation
     /// sign vectors after every other weight (`declare_weights` declares them in the same order).
     native_names: Vec<String>,
+    /// The `wspecs` slot of each native EXL3 weight, in `native_names` order.
+    exl3_weights: Vec<usize>,
 }
 
 impl<'a> Uploader<'a> {
@@ -154,6 +164,7 @@ impl<'a> Uploader<'a> {
             wspecs: Vec::new(),
             layer_has_epb: vec![false; cx.c.n_layer],
             native_names: Vec::new(),
+            exl3_weights: Vec::new(),
         })
     }
 
@@ -168,8 +179,12 @@ impl<'a> Uploader<'a> {
         // float weights to f16), so the graph declares the handle to match what the backend will
         // read.
         let (buf, eff_dt) = (self.cx.bind_weight)(names[0], bytes, dt, numel)?;
+        let slot = self.wspecs.len();
         self.wbufs.push(buf);
         self.wspecs.push((eff_dt, numel));
+        if eff_dt == DType::Exl3 {
+            self.exl3_weights.push(slot);
+        }
         Ok(())
     }
 
@@ -195,29 +210,43 @@ impl<'a> Uploader<'a> {
     }
 }
 
-/// The declare walk over one graph: it hands out a handle for each upload, in upload order, with
-/// the dtype and element count the upload recorded (the backend dequants on read).
+/// The declare walk over one graph: it hands out a handle for each upload it walks, with the dtype
+/// and element count the upload recorded (the backend dequants on read).
 struct Declarer<'a> {
     g: &'a mut Graph,
     cx: &'a DeclareCtx<'a>,
     /// Every handle declared, in order, for binding.
     weights: Vec<TensorId>,
-    /// The entry of `wspecs` the next handle takes.
+    /// The `wspecs`/`wbufs` slot of each handle in `weights`.
+    weight_bufs: Vec<usize>,
+    /// The entry of `wspecs` the next sequential handle takes.
     next: usize,
 }
 
 impl Declarer<'_> {
+    /// Declare the handle for upload slot `slot` and record where its buffer lives.
+    fn push_slot(&mut self, slot: usize) -> TensorId {
+        let uploaded = self.cx.wspecs.len();
+        assert!(
+            slot < uploaded,
+            "declare_weights: the walk takes more than the {uploaded} weights uploaded"
+        );
+        let (dt, n) = self.cx.wspecs[slot];
+        let id = self.g.weight(TensorDesc::new(vec![n], dt));
+        self.weights.push(id);
+        self.weight_bufs.push(slot);
+        id
+    }
+
     fn wpush(&mut self) -> TensorId {
         let uploaded = self.cx.wspecs.len();
         assert!(
             self.next < uploaded,
             "declare_weights: the walk takes more than the {uploaded} weights uploaded"
         );
-        let (dt, n) = self.cx.wspecs[self.next];
+        let slot = self.next;
         self.next += 1;
-        let id = self.g.weight(TensorDesc::new(vec![n], dt));
-        self.weights.push(id);
-        id
+        self.push_slot(slot)
     }
 }
 
@@ -229,8 +258,11 @@ fn blk(l: usize, name: &str) -> String {
 /// Upload every weight the forward reads, in the order [`declare_weights`] declares them.
 pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     let mut up = Uploader::new(cx)?;
+    let mut layer_slots = Vec::with_capacity(cx.c.n_layer);
     for l in 0..cx.c.n_layer {
+        let start = up.wspecs.len();
         upload_layer(&mut up, l)?;
+        layer_slots.push(start..up.wspecs.len());
     }
     upload_head(&mut up)?;
     upload_gather_tables(&mut up)?;
@@ -239,29 +271,61 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     upload_ones(&mut up)?;
     upload_rope_gain(&mut up)?;
     upload_hadamard(&mut up)?;
+    let exl3_sign_start = up.wspecs.len();
     upload_exl3_signs(&mut up)?;
     Ok(Loaded {
         wbufs: up.wbufs,
         wspecs: up.wspecs,
+        layout: crate::seam::weights::WeightLayout {
+            layers: layer_slots,
+            exl3_sign_start,
+            exl3_weights: up.exl3_weights,
+        },
         layer_has_epb: up.layer_has_epb,
     })
 }
 
-/// Declare the weight handles of one graph, in the order [`load_weights`] uploaded them.
+/// Declare the weight handles of one graph over the layers in `layers`, in upload order.
+///
+/// The model-wide weights are declared on every graph (the head's handles are unread on a headless
+/// span, but a span that ends the stack may carry the LM head); each layer reads its slots from the
+/// uploaded layout, so a layer-span graph declares only its own layers' handles and buffers.
 ///
 /// # Panics
 ///
-/// When the walk takes more or fewer handles than `cx.wspecs` holds.
-pub(super) fn declare_weights(g: &mut Graph, cx: &DeclareCtx<'_>) -> Declared {
+/// When the walk takes more or fewer handles than the uploaded weights hold, or a layer's walk
+/// does not cover that layer's uploaded slots.
+pub(super) fn declare_weights(
+    g: &mut Graph,
+    cx: &DeclareCtx<'_>,
+    layers: std::ops::Range<usize>,
+) -> Declared {
     let mut d = Declarer {
         g,
         cx,
         weights: Vec::new(),
+        weight_bufs: Vec::new(),
         next: 0,
     };
-    let lw = (0..cx.c.n_layer)
-        .map(|l| declare_layer(&mut d, l))
-        .collect();
+    let mut lw = Vec::with_capacity(layers.len());
+    for l in layers.clone() {
+        let slots =
+            cx.layout.layers.get(l).unwrap_or_else(|| {
+                panic!("declare_weights: layer {l} has no uploaded weight slots")
+            });
+        d.next = slots.start;
+        let layer = declare_layer(&mut d, l);
+        assert_eq!(
+            d.next,
+            slots.end,
+            "declare_weights: layer {l}'s walk took {} slots, uploaded {}",
+            d.next - slots.start,
+            slots.end - slots.start
+        );
+        lw.push(layer);
+    }
+    // The model-wide weights are uploaded after every layer's.
+    d.next = cx.layout.layers.last().map_or(0, |slots| slots.end);
     let (w_out_norm, w_lm, hc_head) = declare_head(&mut d);
     let (w_embd, w_ple) = declare_gather_tables(&mut d, w_lm);
     let self_cond = declare_self_cond(&mut d);
@@ -271,13 +335,25 @@ pub(super) fn declare_weights(g: &mut Graph, cx: &DeclareCtx<'_>) -> Declared {
     let hadamard = declare_hadamard(&mut d);
     let exl3_signs = declare_exl3_signs(&mut d);
     let uploaded = cx.wspecs.len();
-    assert!(
-        d.next == uploaded,
-        "declare_weights: declared {} weight handles, {uploaded} uploaded",
-        d.next
-    );
+    let sign_slots = 2 * cx.layout.exl3_weights.len();
+    if layers.start == 0 && layers.end == cx.c.n_layer {
+        let declared = d.weights.len();
+        assert_eq!(
+            declared, uploaded,
+            "declare_weights: declared {declared} weight handles, {uploaded} uploaded"
+        );
+    } else {
+        assert_eq!(
+            d.next + sign_slots,
+            uploaded,
+            "declare_weights: the walk covered {} weight slots, {uploaded} uploaded \
+             ({sign_slots} EXL3 sign slots)",
+            d.next
+        );
+    }
     Declared {
         weights: d.weights,
+        weight_bufs: d.weight_bufs,
         lw,
         w_out_norm,
         w_lm,

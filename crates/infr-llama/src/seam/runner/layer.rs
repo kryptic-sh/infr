@@ -1,6 +1,5 @@
 //! One layer of the stack: its input norm and mixer, the residual and FFN around it, and
 //! gemma4-E2B's per-layer input.
-use super::MixerCtx;
 use super::attention::{AttnLayer, AttnScratch, Lin, emit_attention};
 use super::deltanet::emit_deltanet;
 use super::dsv4::emit_dsv4;
@@ -8,6 +7,7 @@ use super::ffn::{FfnCtx, emit_ffn};
 use super::mla::{MlaScratch, emit_mla};
 use super::scratch::{HcScratch, Scratch};
 use super::shortconv::emit_shortconv;
+use super::{LayerSlice, MixerCtx};
 use crate::Config;
 use crate::hadamard::{HadamardOps, Site};
 use crate::seam::dsv4_emit::Dsv4Tiers;
@@ -43,9 +43,9 @@ pub(super) struct LayerCtx<'a> {
     pub(super) rope_freqs: Option<TensorId>,
     pub(super) yarn_ff: Option<TensorId>,
     pub(super) tok_ids: Option<TensorId>,
-    pub(super) k_cache: &'a [TensorId],
-    pub(super) v_cache: &'a [TensorId],
-    pub(super) comp: &'a [Vec<TensorId>],
+    pub(super) k_cache: &'a LayerSlice<TensorId>,
+    pub(super) v_cache: &'a LayerSlice<TensorId>,
+    pub(super) comp: &'a LayerSlice<Vec<TensorId>>,
     pub(super) dsv4_tiers: &'a Option<Dsv4Tiers>,
     pub(super) q_positions: TensorId,
     pub(super) per_layer_inp: Option<TensorId>,

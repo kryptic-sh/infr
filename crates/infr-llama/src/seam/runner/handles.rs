@@ -4,6 +4,40 @@ use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::tensor::TensorId;
 
+/// Per-layer handles covering `first..first + items.len()`, indexed by absolute layer number. A
+/// whole-model graph holds every layer; a layer-span graph holds only its own, so declaration and
+/// binding scale with the span rather than the model depth.
+#[derive(Clone, Debug)]
+pub(super) struct LayerSlice<T> {
+    first: usize,
+    items: Vec<T>,
+}
+
+impl<T> LayerSlice<T> {
+    pub(super) fn new(first: usize, items: Vec<T>) -> Self {
+        Self { first, items }
+    }
+
+    /// The absolute layer range this slice covers.
+    pub(super) fn range(&self) -> std::ops::Range<usize> {
+        self.first..self.first + self.items.len()
+    }
+}
+
+impl<T> std::ops::Index<usize> for LayerSlice<T> {
+    type Output = T;
+
+    fn index(&self, l: usize) -> &T {
+        assert!(
+            l >= self.first && l < self.first + self.items.len(),
+            "layer {l} is outside the graph's span {}..{}",
+            self.first,
+            self.first + self.items.len()
+        );
+        &self.items[l - self.first]
+    }
+}
+
 /// The slot's buffers an execution binds: the KV caches, the weights and rope divisors, and the
 /// per-step IO. Every field is a shared borrow of the slot (`SeamKv`), taken once per call.
 #[derive(Clone, Copy)]
@@ -21,16 +55,17 @@ pub(super) struct SessionBufs<'a> {
 }
 
 /// Bind the per-layer IO + weights shared by EVERY decode/prefill/verify/denoise execution: the
-/// `rope_freqs` Input (when present), each layer's K/V cache pair and V4 compressed-tier buffers,
-/// the graph's per-step i32 inputs (`step_bufs`, from [`upload_step_i32`]), and the flat weight
-/// list (declaration == upload order). Extracted so the bind sites (denoise, verify, record-once,
-/// per-token, prefill chunks) can never drift — a forgotten bind here (e.g. `rope_freqs`) is a live
-/// unbound-Input panic at execute. The caller still binds the per-site pieces (hidden/tok_ids,
-/// positions, logits, sampling/h-tap/ipl/SC handles).
+/// `rope_freqs` Input (when present), each layer's K/V cache pair and V4 compressed-tier buffers
+/// across `layers` (a whole-model graph's `0..n_layer`, or a layer-span graph's own span), the
+/// graph's per-step i32 inputs (`step_bufs`, from [`upload_step_i32`]), and each declared weight
+/// handle to the slot of its uploaded buffer (`weight_bufs`). Extracted so the bind sites
+/// (denoise, verify, record-once, per-token, prefill chunks) can never drift — a forgotten bind
+/// here (e.g. `rope_freqs`) is a live unbound-Input panic at execute. The caller still binds the
+/// per-site pieces (hidden/tok_ids, positions, logits, sampling/h-tap/ipl/SC handles).
 pub(super) fn bind_layer_io<'a>(
     b: &mut Bindings<'a>,
     h: &DecodeHandles,
-    n_layer: usize,
+    layers: std::ops::Range<usize>,
     bufs: &SessionBufs<'a>,
     step_bufs: &'a [Box<dyn Buffer>],
 ) {
@@ -49,7 +84,10 @@ pub(super) fn bind_layer_io<'a>(
     if let (Some(yid), Some((yb, _))) = (h.yarn_ff, yff_buf) {
         b.bind(yid, yb.as_ref());
     }
-    for l in 0..n_layer {
+    debug_assert_eq!(h.k_cache.range(), layers);
+    debug_assert_eq!(h.v_cache.range(), layers);
+    debug_assert_eq!(h.comp.range(), layers);
+    for l in layers {
         b.bind(h.k_cache[l], kbufs[l].as_ref());
         // A layer whose V handle IS its K cache (deepseek4) has no V tensor to bind; binding the
         // placeholder there would rebind the K cache to it.
@@ -63,8 +101,8 @@ pub(super) fn bind_layer_io<'a>(
     for ((id, _), buf) in h.step_i32.iter().zip(step_bufs) {
         b.bind(*id, buf.as_ref());
     }
-    for (i, wid) in h.weights.iter().enumerate() {
-        b.bind(*wid, wbufs[i].as_ref());
+    for (wid, &slot) in h.weights.iter().zip(&h.weight_bufs) {
+        b.bind(*wid, wbufs[slot].as_ref());
     }
 }
 
@@ -125,11 +163,11 @@ pub struct DecodeHandles {
     // of the `[vocab]` logits. `None` when the build didn't append the op (sampling temp > 0, a
     // grammar constraint, or a multi-row logits build).
     pub(super) tok_id: Option<TensorId>,
-    pub(super) k_cache: Vec<TensorId>,
-    pub(super) v_cache: Vec<TensorId>,
+    pub(super) k_cache: LayerSlice<TensorId>,
+    pub(super) v_cache: LayerSlice<TensorId>,
     // DeepSeek V4: each layer's compressed-tier buffer Inputs, bound to `SeamKv::cbufs[l]` in
     // `crate::seam::dsv4_comp_bufs` order; empty for every other layer.
-    pub(super) comp: Vec<Vec<TensorId>>,
+    pub(super) comp: LayerSlice<Vec<TensorId>>,
     // DeepSeek V4 built as a PARTIAL layer span (a layer-major prefill): the `[batch, hc_mult *
     // n_embd]` widened residual stream, carried between spans in a caller-owned buffer the ops
     // advance in place. `None` for every whole-model build, where it is graph scratch.
@@ -141,7 +179,10 @@ pub struct DecodeHandles {
     // The teacher-forced harness's routing handles (`RouteTap`), one per router-selected layer
     // the graph holds, in layer order. Empty on every other build.
     pub(super) route: Vec<RouteHandles>,
-    pub(super) weights: Vec<TensorId>, // flat, in declaration == upload order
+    /// The declared weight handles, in declaration order.
+    pub(super) weights: Vec<TensorId>,
+    /// The `wbufs` slot each handle in `weights` binds.
+    pub(super) weight_bufs: Vec<usize>,
 }
 
 /// Upload each of `h.step_i32`'s values into a buffer of its own, in the same order, for

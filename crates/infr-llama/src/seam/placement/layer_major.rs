@@ -61,13 +61,16 @@ pub fn layer_major_prefill(
 ) -> bool {
     let want = ec.paging.layer_major.unwrap_or(streaming);
     if want && !spannable {
-        // gemma4-E2B: its layer stack reads `per_layer_inp`, which the graph PROLOGUE builds, so a
-        // span starting past layer 0 would read an unbound tensor. This is the gate, and the
-        // matching `assert!` in `layer_span` is an internal invariant. (DeepSeek V4's wider
-        // residual is carried by the spans themselves: `DecodeHandles::hc_resid`.)
+        // gemma4-E2B's layer stack reads `per_layer_inp`, which the graph PROLOGUE builds, so a
+        // span starting past layer 0 would read an unbound tensor; a gemma4 model with shared KV
+        // layers reads an earlier layer's cache that a span starting past layer 0 lacks. This is
+        // the gate, and the matching `assert!` in `layer_span` is an internal invariant.
+        // (DeepSeek V4's wider residual is carried by the spans themselves:
+        // `DecodeHandles::hc_resid`.)
         tracing::warn!(
-            "layer-major prefill cannot split this architecture's layer stack (gemma4-E2B's \
-             per-layer inputs are built by the graph prologue) — prefilling chunk-major"
+            "layer-major prefill cannot split this architecture's layer stack (gemma4-E2B \
+             builds per-layer inputs in the graph prologue; shared-KV layers read an earlier \
+             layer's cache) — prefilling chunk-major"
         );
         return false;
     }

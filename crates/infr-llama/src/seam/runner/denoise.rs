@@ -128,7 +128,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, 
     let mut db = Bindings::new();
     db.bind(dcache.dh.hidden, dcache.hidden_buf.as_ref());
     db.bind(dcache.dh.positions, dcache.pos_buf.as_ref());
-    bind_layer_io(&mut db, &dcache.dh, c.n_layer, &bufs, &step_bufs[..]);
+    bind_layer_io(&mut db, &dcache.dh, 0..c.n_layer, &bufs, &step_bufs[..]);
     if plan_sc {
         if dyn_sc {
             // Vulkan perf: the SC input is the OTHER ping slot (this call's write target is

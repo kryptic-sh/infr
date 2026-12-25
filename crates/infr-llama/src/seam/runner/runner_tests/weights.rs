@@ -1195,9 +1195,12 @@ fn moe_graph_emission_classifies_router_ops_across_architectures() {
 fn declare_no_layers(uploaded: usize) {
     let c = Config::default();
     let wspecs = vec![(infr_core::tensor::DType::F32, 1); uploaded];
+    let layout = crate::seam::weights::WeightLayout::default();
+    let layers = 0..c.n_layer;
     let cx = super::super::weight_order::DeclareCtx {
         c: &c,
         wspecs: &wspecs,
+        layout: &layout,
         layer_has_epb: &[],
         has_wv: &[],
         has_wk: &[],
@@ -1210,7 +1213,7 @@ fn declare_no_layers(uploaded: usize) {
         gpu_sc: None,
         batch: 1,
     };
-    super::super::weight_order::declare_weights(&mut infr_core::graph::Graph::new(), &cx);
+    super::super::weight_order::declare_weights(&mut infr_core::graph::Graph::new(), &cx, layers);
 }
 
 #[test]

@@ -187,25 +187,33 @@ impl Rotations {
     }
 }
 
-/// The sign-vector handles of every native trellis weight: `weights` are the handles declared so
-/// far and `wspecs` the dtype and size each was uploaded as, in the same order, and `declare`
-/// declares the next uploaded weight. The loader uploads `suh` then `svh` for each trellis weight
-/// in that same order after all others, so the pairing is by position and a reordering of either
-/// side pairs a weight with another's signs.
+/// The sign-vector handles of the native trellis weights a graph declares: `weights` pairs each
+/// declared weight handle with the upload slot it binds, and `wspecs` is the `(dtype, numel)` of
+/// every uploaded weight in slot order. A weight whose slot holds `DType::Exl3` gets the `(suh,
+/// svh)` pair the uploader placed at `exl3_sign_start + 2 * rank` and `+ 1`, where `rank` is
+/// that slot's position in `exl3_weights` — the ascending slots of every native trellis weight
+/// in upload order (`Uploader::exl3_weights`). The loader uploads every trellis weight's `suh`
+/// then `svh` after all other weights, so a partial layer span declares the pairs of the slots
+/// it holds and skips those of the slots outside the span.
 pub(super) fn pair_signs(
-    weights: &[TensorId],
+    weights: &[(TensorId, usize)],
     wspecs: &[(DType, usize)],
-    mut declare: impl FnMut() -> TensorId,
+    exl3_weights: &[usize],
+    exl3_sign_start: usize,
+    mut declare: impl FnMut(usize) -> TensorId,
 ) -> HashMap<TensorId, (TensorId, TensorId)> {
-    weights
-        .iter()
-        .zip(wspecs)
-        .filter(|(_, (dt, _))| *dt == DType::Exl3)
-        .map(|(&w, _)| {
-            let suh = declare();
-            (w, (suh, declare()))
-        })
-        .collect()
+    let mut pairs = HashMap::new();
+    for &(w, slot) in weights {
+        if !wspecs.get(slot).is_some_and(|(dt, _)| *dt == DType::Exl3) {
+            continue;
+        }
+        let rank = exl3_weights
+            .binary_search(&slot)
+            .expect("pair_signs: EXL3 weight slot missing from the layout");
+        let suh = declare(exl3_sign_start + 2 * rank);
+        pairs.insert(w, (suh, declare(exl3_sign_start + 2 * rank + 1)));
+    }
+    pairs
 }
 
 /// The scale vectors of a native linear, as the f32 vectors of its two rotations: `suh` (the
@@ -650,7 +658,7 @@ mod tests {
     /// trellises interleaved with other weights, in an order that is no size order.
     #[test]
     fn signs_are_paired_with_their_trellis_weight_by_upload_order() {
-        let ids: Vec<TensorId> = (0..5).map(TensorId).collect();
+        let ids: Vec<(TensorId, usize)> = (0..5).map(|i| (TensorId(i), i as usize)).collect();
         let wspecs = [
             (DType::F32, 8),
             (DType::Exl3, 100),
@@ -658,17 +666,29 @@ mod tests {
             (DType::Exl3, 200),
             (DType::Exl3, 100),
         ];
-        let mut next = 10;
-        let pairs = pair_signs(&ids, &wspecs, || {
-            next += 1;
-            TensorId(next - 1)
+        let exl3_weights = [1usize, 3, 4];
+        let pairs = pair_signs(&ids, &wspecs, &exl3_weights, 10, |slot| {
+            TensorId(slot as u32)
         });
         let want = HashMap::from([
-            (ids[1], (TensorId(10), TensorId(11))),
-            (ids[3], (TensorId(12), TensorId(13))),
-            (ids[4], (TensorId(14), TensorId(15))),
+            (ids[1].0, (TensorId(10), TensorId(11))),
+            (ids[3].0, (TensorId(12), TensorId(13))),
+            (ids[4].0, (TensorId(14), TensorId(15))),
         ]);
         assert_eq!(pairs, want);
+        // A partial layer span declares only its own slots: slot 1 keeps its rank (0), slot 4
+        // keeps its rank among all uploads (2) and pairs with the (14, 15) uploaded for it, and
+        // the absent slot 3 gets no pair.
+        let partial: Vec<(TensorId, usize)> = vec![(TensorId(1), 1), (TensorId(4), 4)];
+        let pairs = pair_signs(&partial, &wspecs, &exl3_weights, 10, |slot| {
+            TensorId(slot as u32)
+        });
+        let want = HashMap::from([
+            (TensorId(1), (TensorId(10), TensorId(11))),
+            (TensorId(4), (TensorId(14), TensorId(15))),
+        ]);
+        assert_eq!(pairs, want);
+        assert!(!pairs.contains_key(&TensorId(3)));
     }
 
     /// Three projections of one input (q, k, v: one `in_f`, three outputs) with signs of their

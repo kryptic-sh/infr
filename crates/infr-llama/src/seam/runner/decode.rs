@@ -673,7 +673,12 @@ fn check_act_reserve(cx: &DecodeCx<'_, '_>, caps: &Capabilities, max_ctx: usize,
         // reserve prices one.
         let reserved = crate::seam::dense_act_reserve_at(c, max_ctx, rows)
             .saturating_add(
-                if crate::seam::layer_major_prefill(ec, caps, be.dense_paged(), !e2b) {
+                if crate::seam::layer_major_prefill(
+                    ec,
+                    caps,
+                    be.dense_paged(),
+                    super::prefill::layer_stack_spannable(c, e2b),
+                ) {
                     crate::seam::layer_major_act_bytes(c, max_ctx, rows)
                 } else {
                     0

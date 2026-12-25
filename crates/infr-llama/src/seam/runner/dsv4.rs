@@ -1,5 +1,5 @@
 //! The DeepSeek V4 attention's emit (`MixerW::Dsv4`).
-use super::MixerCtx;
+use super::{LayerSlice, MixerCtx};
 use crate::seam::weights::Dsv4W;
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::TensorId;
@@ -23,7 +23,7 @@ pub(super) fn emit_dsv4(
     scratch: &Dsv4Scratch,
     mw: &Dsv4W,
     dsv4_tiers: &Option<crate::seam::dsv4_emit::Dsv4Tiers>,
-    comp: &[Vec<TensorId>],
+    comp: &LayerSlice<Vec<TensorId>>,
 ) {
     let MixerCtx {
         c,

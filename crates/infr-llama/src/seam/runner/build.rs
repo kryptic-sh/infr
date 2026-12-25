@@ -5,7 +5,7 @@ use super::scratch::declare_scratch;
 use super::setup::DevicePenalties;
 use super::tail::{TailCtx, emit_hc_head, emit_lm_head};
 use super::weight_order::{DeclareCtx, Declared, Ones, declare_weights};
-use super::{DecodeHandles, f32_2d, f32d};
+use super::{DecodeHandles, LayerSlice, f32_2d, f32d};
 use crate::Config;
 use crate::seam::routing::{RouteAsk, RouteHandles};
 use infr_core::backend::{Backend, Buffer};
@@ -70,6 +70,7 @@ pub(super) struct BuildCx<'a> {
     pub(super) yff_buf: &'a Option<(Box<dyn Buffer>, usize)>,
     pub(super) gpu_ple: bool,
     pub(super) wspecs: &'a [(DType, usize)],
+    pub(super) layout: &'a crate::seam::weights::WeightLayout,
     pub(super) layer_has_epb: &'a [bool],
     pub(super) has_wv: &'a [bool],
     pub(super) has_wk: &'a [bool],
@@ -180,7 +181,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         sc_logits_in,
         temp_inv_id,
     } = declare_inputs(&mut g, bx, &args, l_first..l_end);
-    let (k_cache, v_cache, comp) = declare_kv(&mut g, bx);
+    let (k_cache, v_cache, comp) = declare_kv(&mut g, bx, l_first..l_end);
     // The compressor plan of this graph's positions, per tier, with the per-step inputs it
     // declares (`crate::seam::dsv4_emit::Dsv4Tiers`).
     let mut step_i32: Vec<(TensorId, Vec<i32>)> = Vec::new();
@@ -207,6 +208,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     let cx = DeclareCtx {
         c,
         wspecs,
+        layout: bx.layout,
         layer_has_epb,
         has_wv,
         has_wk,
@@ -221,6 +223,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     };
     let Declared {
         weights,
+        weight_bufs,
         lw,
         w_out_norm,
         w_lm,
@@ -241,7 +244,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         ix_q_gain,
         hadamard,
         exl3_signs,
-    } = declare_weights(&mut g, &cx);
+    } = declare_weights(&mut g, &cx, l_first..l_end);
     // `logits_rows == 0`: a HEADLESS graph — the chunked batched-prefill path,
     // whose per-chunk logits nothing ever consumes (the sampler reads the decode loop's own
     // fresh logits for the LAST prompt token; earlier rows' logits were always discarded).
@@ -338,7 +341,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         ix_q_gain,
         hadamard: &hadamard,
     };
-    for (l, lw) in lw.iter().enumerate().take(l_end).skip(l_first) {
+    for (l, lw) in (l_first..l_end).zip(&lw) {
         emit_layer(&mut g, &lc, l, lw, &lin, &mut route_h);
     }
     let tail = TailCtx {
@@ -393,6 +396,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             step_i32,
             route: route_h,
             weights,
+            weight_bufs,
         },
     )
 }
@@ -429,13 +433,17 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
         !copy_logits_to_host || logits_rows > 0,
         "cannot copy logits to host on a headless build (logits_rows={logits_rows})"
     );
-    // gemma4-E2B's layer loop reads `per_layer_inp`, which the PROLOGUE computes — a span that
-    // skips the prologue has no way to hand it over (it is a whole `[batch, n_layer*npl]`
-    // tensor, not part of the residual stream). E2B prefills token-by-token today and never
-    // asks for a span; reject it here rather than emit a graph with an unbound read.
+    // A span past layer 0 needs a stack that can be entered at any layer
+    // (`prefill::layer_stack_spannable`): gemma4-E2B's layer loop reads `per_layer_inp`, which
+    // the PROLOGUE computes as a whole `[batch, n_layer*npl]` tensor, and a gemma4 shared-KV
+    // layer past `n_layer_kv_from_start` reads an earlier layer's cache, which a span starting
+    // past layer 0 does not declare or bind. Layer-major prefill never asks for either; reject
+    // it here rather than emit a graph with an unbound or missing handle.
     assert!(
-        l_first == 0 || !e2b,
-        "gemma4-E2B cannot start a layer span past layer 0 (per_layer_inp is prologue-built)"
+        l_first == 0 || super::prefill::layer_stack_spannable(c, e2b),
+        "cannot start a layer span past layer 0: this layer stack is not spannable \
+         (gemma4-E2B per-layer inputs are prologue-built; shared-KV layers read an earlier \
+         layer's cache)"
     );
     // DeepSeek V4's residual is the widened `[batch, hc_mult, n_embd]` stream, which only the
     // model head collapses back to `[batch, n_embd]`; `hidden` is just the embedding it is
@@ -582,11 +590,16 @@ fn declare_inputs(
     }
 }
 
-/// Every layer's K/V cache Inputs (or recurrent state) and V4's compressed-tier Inputs.
+/// The K/V cache Inputs (or recurrent state) and V4's compressed-tier Inputs for `layers`.
 fn declare_kv(
     g: &mut Graph,
     cx: &BuildCx<'_>,
-) -> (Vec<TensorId>, Vec<TensorId>, Vec<Vec<TensorId>>) {
+    layers: std::ops::Range<usize>,
+) -> (
+    LayerSlice<TensorId>,
+    LayerSlice<TensorId>,
+    LayerSlice<Vec<TensorId>>,
+) {
     let BuildCx {
         c,
         max_ctx,
@@ -610,7 +623,7 @@ fn declare_kv(
     // `MixerW::DeltaNet` / `MixerW::ShortConv` emits in `layer`).
     let mut k_cache = Vec::new();
     let mut v_cache = Vec::new();
-    for l in 0..c.n_layer {
+    for l in layers.clone() {
         if let Some((k_elems, v_elems)) = c.recurrent_state_elems(l) {
             k_cache.push(g.input(f32d(k_elems)));
             v_cache.push(g.input(f32d(v_elems)));
@@ -635,7 +648,8 @@ fn declare_kv(
     }
     // DeepSeek V4 compressed layers' block caches and state rings, declared at the geometry
     // the session allocated them with (`crate::seam::dsv4_comp_bufs`).
-    let comp: Vec<Vec<TensorId>> = (0..c.n_layer)
+    let comp: Vec<Vec<TensorId>> = layers
+        .clone()
         .map(|l| {
             crate::seam::dsv4_comp_bufs(c, l, max_ctx, k_fmt)
                 .iter()
@@ -644,5 +658,9 @@ fn declare_kv(
         })
         .collect();
 
-    (k_cache, v_cache, comp)
+    (
+        LayerSlice::new(layers.start, k_cache),
+        LayerSlice::new(layers.start, v_cache),
+        LayerSlice::new(layers.start, comp),
+    )
 }

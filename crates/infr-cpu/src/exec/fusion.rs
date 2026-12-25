@@ -186,6 +186,7 @@ pub(super) fn run_with_quant_emit(
 /// Plan all strictly bit-identical CPU fusions for `graph`.
 pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
     let mut plan = CpuFusionPlan::default();
+    let liveness = LivenessIndex::new(graph);
 
     // 1. `Linear(m >= 1) + Add(residual)` via the shared IR fusion pass.
     let all_dtypes: &dyn Fn(DType) -> bool = &|_| true;
@@ -241,7 +242,7 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
         let Some((residual, dst_is_a)) = match_add_operands(*a, *b, *dst) else {
             continue;
         };
-        if !dst_only_read_by_next(graph, i + 2, *dst) {
+        if !liveness.dst_only_read_by_next(i + 2, *dst) {
             continue;
         }
         plan.moe_add.insert(
@@ -281,7 +282,7 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
         let Some((residual, dst_is_a)) = match_add_operands(*a, *b, *dst) else {
             continue;
         };
-        if !dst_only_read_by_next(graph, i + 2, *dst) {
+        if !liveness.dst_only_read_by_next(i + 2, *dst) {
             continue;
         }
         plan.rms_norm_add.insert(
@@ -353,7 +354,8 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
             }
         };
         if let Some((dst, rows, dim, scan_start)) = producer
-            && let Some(emit) = classify_quant_consumers(graph, scan_start, dst, rows, dim)
+            && let Some(emit) =
+                classify_quant_consumers(graph, &liveness, scan_start, dst, rows, dim)
         {
             plan.quant_emit.insert(i, emit);
         }
@@ -367,10 +369,10 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
             continue;
         }
         for (src, rows, dim, need_q8, need_q8_32) in quant_reads_of(graph, op) {
-            if need_q8 && has_later_quant_read(graph, i + 1, src, rows, dim, true) {
+            if need_q8 && has_later_quant_read(graph, &liveness, i + 1, src, rows, dim, true) {
                 plan.cache_q8_on_read.insert(i);
             }
-            if need_q8_32 && has_later_quant_read(graph, i + 1, src, rows, dim, false) {
+            if need_q8_32 && has_later_quant_read(graph, &liveness, i + 1, src, rows, dim, false) {
                 plan.cache_q8_32_on_read.insert(i);
             }
         }
@@ -389,18 +391,116 @@ fn match_add_operands(a: TensorId, b: TensorId, dst: TensorId) -> Option<(Tensor
     }
 }
 
-/// Live-range check: from `start`, is `dst` never read before it is next written (or graph end)?
-fn dst_only_read_by_next(graph: &Graph, start: usize, dst: TensorId) -> bool {
-    for op in graph.ops.iter().skip(start) {
-        let (ins, outs) = op.io();
-        if ins.contains(&dst) {
-            return false;
+/// Per-tensor read/write op indices, built in one pass over the graph (`op.io()` called once per
+/// op instead of per live-range query) so the live-range, quant-consumer and quant-read queries do
+/// not rescan the op tail for every query.
+struct LivenessIndex {
+    /// Op indices reading each tensor, ascending, in the slice `reads[read_start[t]..]`.
+    reads: Vec<u32>,
+    read_start: Vec<u32>,
+    /// Op indices writing each tensor, ascending, in the slice `writes[write_start[t]..]`.
+    writes: Vec<u32>,
+    write_start: Vec<u32>,
+}
+
+impl LivenessIndex {
+    fn new(graph: &Graph) -> Self {
+        let mut read_events: Vec<(u32, u32)> = Vec::new();
+        let mut write_events: Vec<(u32, u32)> = Vec::new();
+        for (idx, op) in graph.ops.iter().enumerate() {
+            let (ins, outs) = op.io();
+            let op_idx = idx as u32;
+            read_events.extend(ins.iter().map(|t| (t.0, op_idx)));
+            write_events.extend(outs.iter().map(|t| (t.0, op_idx)));
         }
-        if outs.contains(&dst) {
-            break;
+        let n_tensors = graph.tensors.len().max(
+            read_events
+                .iter()
+                .chain(write_events.iter())
+                .map(|&(t, _)| t as usize + 1)
+                .max()
+                .unwrap_or(0),
+        );
+        let (read_start, reads) = group_by_tensor(&read_events, n_tensors);
+        let (write_start, writes) = group_by_tensor(&write_events, n_tensors);
+        Self {
+            reads,
+            read_start,
+            writes,
+            write_start,
         }
     }
-    true
+
+    fn reads_of(&self, tensor: TensorId) -> &[u32] {
+        let t = tensor.0 as usize;
+        let (Some(&lo), Some(&hi)) = (self.read_start.get(t), self.read_start.get(t + 1)) else {
+            return &[];
+        };
+        &self.reads[lo as usize..hi as usize]
+    }
+
+    fn writes_of(&self, tensor: TensorId) -> &[u32] {
+        let t = tensor.0 as usize;
+        let (Some(&lo), Some(&hi)) = (self.write_start.get(t), self.write_start.get(t + 1)) else {
+            return &[];
+        };
+        &self.writes[lo as usize..hi as usize]
+    }
+
+    /// First op at or after `start` that writes `tensor`, if any.
+    fn next_write(&self, start: usize, tensor: TensorId) -> Option<u32> {
+        let start = start.min(u32::MAX as usize) as u32;
+        let writes = self.writes_of(tensor);
+        writes
+            .get(writes.partition_point(|&op| op < start))
+            .copied()
+    }
+
+    /// Op indices reading `tensor` at or after `start`, up to and including the first write at or
+    /// after `start`. An in-place op reads before it writes, so its read is inside the range.
+    fn consumer_reads(&self, start: usize, tensor: TensorId) -> &[u32] {
+        let start = start.min(u32::MAX as usize) as u32;
+        let reads = self.reads_of(tensor);
+        let lo = reads.partition_point(|&op| op < start);
+        let Some(last) = self.next_write(start as usize, tensor) else {
+            return &reads[lo..];
+        };
+        let hi = reads.partition_point(|&op| op <= last);
+        if hi > lo { &reads[lo..hi] } else { &[] }
+    }
+
+    /// Live-range check: from `start`, is `dst` never read before it is next written (or graph end)?
+    fn dst_only_read_by_next(&self, start: usize, dst: TensorId) -> bool {
+        let start = start.min(u32::MAX as usize) as u32;
+        let reads = self.reads_of(dst);
+        let Some(&first_read) = reads.get(reads.partition_point(|&op| op < start)) else {
+            return true;
+        };
+        match self.next_write(start as usize, dst) {
+            Some(w) => w < first_read,
+            None => false,
+        }
+    }
+}
+
+/// Group `(tensor, op)` events, pushed in ascending op order, into per-tensor ascending op slices
+/// (`(starts, ops)`).
+fn group_by_tensor(events: &[(u32, u32)], n_tensors: usize) -> (Vec<u32>, Vec<u32>) {
+    let mut starts = vec![0u32; n_tensors + 1];
+    for &(t, _) in events {
+        starts[t as usize + 1] += 1;
+    }
+    for i in 1..=n_tensors {
+        starts[i] += starts[i - 1];
+    }
+    let mut cursor = starts[..n_tensors].to_vec();
+    let mut ops = vec![0u32; events.len()];
+    for &(t, op) in events {
+        let ti = t as usize;
+        ops[cursor[ti] as usize] = op;
+        cursor[ti] += 1;
+    }
+    (starts, ops)
 }
 
 /// Classify all consumers of `dst` from `start` until `dst` is overwritten or the graph ends.
@@ -408,6 +508,7 @@ fn dst_only_read_by_next(graph: &Graph, start: usize, dst: TensorId) -> bool {
 /// raw-`f32` reader is ever missed.
 fn classify_quant_consumers(
     graph: &Graph,
+    liveness: &LivenessIndex,
     start: usize,
     dst: TensorId,
     rows: usize,
@@ -421,23 +522,17 @@ fn classify_quant_consumers(
     let mut need_q8_32 = false;
     let mut need_f32 = false;
 
-    for op in graph.ops.iter().skip(start) {
-        let (ins, outs) = op.io();
-        if ins.contains(&dst) {
-            classify_op_read(
-                graph,
-                op,
-                dst,
-                rows,
-                dim,
-                &mut need_q8,
-                &mut need_q8_32,
-                &mut need_f32,
-            );
-        }
-        if outs.contains(&dst) {
-            break;
-        }
+    for &op_idx in liveness.consumer_reads(start, dst) {
+        classify_op_read(
+            graph,
+            &graph.ops[op_idx as usize],
+            dst,
+            rows,
+            dim,
+            &mut need_q8,
+            &mut need_q8_32,
+            &mut need_f32,
+        );
     }
 
     if !need_q8 && !need_q8_32 {
@@ -638,24 +733,228 @@ fn quant_reads_of(graph: &Graph, op: &Op) -> Vec<(TensorId, usize, usize, bool, 
 /// `src` is overwritten?
 fn has_later_quant_read(
     graph: &Graph,
+    liveness: &LivenessIndex,
     start: usize,
     src: TensorId,
     rows: usize,
     dim: usize,
     want_q8: bool,
 ) -> bool {
-    for op in graph.ops.iter().skip(start) {
-        let (ins, outs) = op.io();
-        if ins.contains(&src) {
-            for (t, r, d, q8, q8_32) in quant_reads_of(graph, op) {
-                if t == src && r == rows && d == dim && if want_q8 { q8 } else { q8_32 } {
-                    return true;
-                }
+    for &op_idx in liveness.consumer_reads(start, src) {
+        for (t, r, d, q8, q8_32) in quant_reads_of(graph, &graph.ops[op_idx as usize]) {
+            if t == src && r == rows && d == dim && if want_q8 { q8 } else { q8_32 } {
+                return true;
             }
-        }
-        if outs.contains(&src) {
-            break;
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infr_core::tensor::TensorDesc;
+
+    fn fusion_graph() -> (Graph, Vec<TensorId>) {
+        let mut g = Graph::new();
+        // Q4_K weights are 256-element blocks, so the activations (`rows * dim`) and the weight
+        // (`in_f * out_f`) are sized at the block-aligned `dim` `takes_q8` actually serves.
+        let (rows, dim, out_f) = (2, 256, 4);
+        let src = g.input(TensorDesc::new(vec![rows * dim], DType::F32));
+        let t0 = g.internal(TensorDesc::new(vec![rows * out_f], DType::F32));
+        let t1 = g.internal(TensorDesc::new(vec![rows * dim], DType::F32));
+        let t2 = g.internal(TensorDesc::new(vec![rows * dim], DType::F32));
+        let out = g.output(TensorDesc::new(vec![rows * out_f], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![dim * out_f], DType::Q4K));
+        // 0: write t1; 1: Q8 Linear reads t1 -> t0; 2: in-place Add reads+writes t1;
+        // 3: Copy reads t1 -> t2; 4: Q8 Linear reads t1 -> out; 5: rewrite t0 from t2;
+        // 6: in-place Add reads+writes t0.
+        g.push(Op::Copy {
+            src,
+            src_off: 0,
+            dst: t1,
+            dst_off: 0,
+            n: (rows * dim) as u32,
+        });
+        g.push(Op::Linear {
+            x: t1,
+            weight: w,
+            dst: t0,
+            m: rows as u32,
+            in_f: dim as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: t1,
+            b: src,
+            dst: t1,
+            n: (rows * dim) as u32,
+        });
+        g.push(Op::Copy {
+            src: t1,
+            src_off: 0,
+            dst: t2,
+            dst_off: 0,
+            n: (rows * dim) as u32,
+        });
+        g.push(Op::Linear {
+            x: t1,
+            weight: w,
+            dst: out,
+            m: rows as u32,
+            in_f: dim as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        g.push(Op::Copy {
+            src: t2,
+            src_off: 0,
+            dst: t0,
+            dst_off: 0,
+            n: (rows * out_f) as u32,
+        });
+        g.push(Op::Add {
+            a: t0,
+            b: t1,
+            dst: t0,
+            n: (rows * out_f) as u32,
+        });
+        (g, vec![src, t0, t1, t2, out, w])
+    }
+
+    fn naive_dst_only_read_by_next(g: &Graph, start: usize, dst: TensorId) -> bool {
+        for op in g.ops.iter().skip(start) {
+            let (ins, outs) = op.io();
+            if ins.contains(&dst) {
+                return false;
+            }
+            if outs.contains(&dst) {
+                break;
+            }
+        }
+        true
+    }
+
+    fn naive_classify(
+        g: &Graph,
+        start: usize,
+        dst: TensorId,
+        rows: usize,
+        dim: usize,
+    ) -> Option<QuantEmit> {
+        if !matches!(g.tensors[dst.0 as usize].kind, TensorKind::Internal) || rows == 0 || dim == 0
+        {
+            return None;
+        }
+        let mut need_q8 = false;
+        let mut need_q8_32 = false;
+        let mut need_f32 = false;
+        for op in g.ops.iter().skip(start) {
+            let (ins, outs) = op.io();
+            if ins.contains(&dst) {
+                classify_op_read(
+                    g,
+                    op,
+                    dst,
+                    rows,
+                    dim,
+                    &mut need_q8,
+                    &mut need_q8_32,
+                    &mut need_f32,
+                );
+            }
+            if outs.contains(&dst) {
+                break;
+            }
+        }
+        if !need_q8 && !need_q8_32 {
+            return None;
+        }
+        Some(QuantEmit {
+            need_q8,
+            need_q8_32,
+            quant_only: !need_f32,
+        })
+    }
+
+    fn naive_has_later_quant_read(
+        g: &Graph,
+        start: usize,
+        src: TensorId,
+        rows: usize,
+        dim: usize,
+        want_q8: bool,
+    ) -> bool {
+        for op in g.ops.iter().skip(start) {
+            let (ins, outs) = op.io();
+            if ins.contains(&src) {
+                for (t, r, d, q8, q8_32) in quant_reads_of(g, op) {
+                    if t == src && r == rows && d == dim && if want_q8 { q8 } else { q8_32 } {
+                        return true;
+                    }
+                }
+            }
+            if outs.contains(&src) {
+                break;
+            }
+        }
+        false
+    }
+
+    /// The precomputed liveness index agrees with the op-scanning rules it replaces for every
+    /// start and tensor: single-write, multi-write (a rewrite before a later read), and in-place
+    /// read+write ops. Quant-consumer classification and later quant-read lookups agree too.
+    #[test]
+    fn liveness_index_matches_op_scan_for_rewrites_and_in_place_ops() {
+        let (g, tensors) = fusion_graph();
+        assert!(linear::takes_q8(DType::Q4K, 256));
+        assert!(!linear::takes_q8_32(DType::Q4K, 256));
+        let liveness = LivenessIndex::new(&g);
+        for start in 0..=g.ops.len() {
+            for &dst in &tensors {
+                assert_eq!(
+                    liveness.dst_only_read_by_next(start, dst),
+                    naive_dst_only_read_by_next(&g, start, dst),
+                    "dst_only_read_by_next(start={start}, dst={dst:?})"
+                );
+                for (rows, dim) in [(2, 256), (1, 256), (2, 4), (2, 8)] {
+                    assert_eq!(
+                        classify_quant_consumers(&g, &liveness, start, dst, rows, dim),
+                        naive_classify(&g, start, dst, rows, dim),
+                        "classify_quant_consumers(start={start}, dst={dst:?}, rows={rows}, dim={dim})"
+                    );
+                    for want_q8 in [true, false] {
+                        assert_eq!(
+                            has_later_quant_read(&g, &liveness, start, dst, rows, dim, want_q8),
+                            naive_has_later_quant_read(&g, start, dst, rows, dim, want_q8),
+                            "has_later_quant_read(start={start}, dst={dst:?}, rows={rows}, dim={dim}, want_q8={want_q8})"
+                        );
+                    }
+                }
+            }
+        }
+        // The in-place Add at op 2 both reads and rewrites t1: from op 1 the Q8 Linear at op 1
+        // needs q8, the in-place Add adds a raw read, and the later Linear at op 4 is past the
+        // rewrite; from op 3 the Copy at op 3 and Linear at op 4 are both seen.
+        let t1 = tensors[2];
+        assert_eq!(
+            classify_quant_consumers(&g, &liveness, 1, t1, 2, 256),
+            Some(QuantEmit {
+                need_q8: true,
+                need_q8_32: false,
+                quant_only: false,
+            })
+        );
+        assert_eq!(
+            classify_quant_consumers(&g, &liveness, 3, t1, 2, 256),
+            Some(QuantEmit {
+                need_q8: true,
+                need_q8_32: false,
+                quant_only: false,
+            })
+        );
+        assert!(has_later_quant_read(&g, &liveness, 1, t1, 2, 256, true));
+        assert!(!has_later_quant_read(&g, &liveness, 5, t1, 2, 256, true));
+    }
 }

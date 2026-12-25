@@ -267,9 +267,21 @@ pub(super) fn upload_exl3_signs(up: &mut Uploader<'_>) -> AResult<()> {
 /// Native EXL3 (`exl3::Rotations`): the two sign vectors of every trellis weight, declared after
 /// all else in upload order.
 pub(super) fn declare_exl3_signs(d: &mut Declarer<'_>) -> HashMap<TensorId, (TensorId, TensorId)> {
-    let declared = d.weights.clone();
+    let declared: Vec<(TensorId, usize)> = d
+        .weights
+        .iter()
+        .copied()
+        .zip(d.weight_bufs.iter().copied())
+        .collect();
     let wspecs = d.cx.wspecs;
-    crate::seam::exl3::pair_signs(&declared, wspecs, || d.wpush())
+    let layout = d.cx.layout;
+    crate::seam::exl3::pair_signs(
+        &declared,
+        wspecs,
+        &layout.exl3_weights,
+        layout.exl3_sign_start,
+        |slot| d.push_slot(slot),
+    )
 }
 
 /// The gain a DeepSeek MLA model's query rotary columns take for its YaRN magnitude `m`

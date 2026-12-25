@@ -146,7 +146,7 @@ pub fn build_router(state: AppState) -> Router {
 // Server entry point
 // ---------------------------------------------------------------------------
 
-/// Start the OpenAI-compatible server bound to `addr`, serving `engine` under `model_id` with
+/// Start the OpenAI-compatible server bound to `addr`, serving `generator` under `model_id` with
 /// `n_parallel` concurrent generation slots (`--parallel N`).
 ///
 /// # Errors
@@ -161,6 +161,30 @@ pub async fn serve(
     cfg: Arc<Config>,
 ) -> anyhow::Result<()> {
     serve_state(AppState::new(generator, model_id, n_parallel, cfg), addr).await
+}
+
+/// Start the OpenAI-compatible server on an already-bound `listener`, serving `generator` under
+/// `model_id` with `n_parallel` concurrent generation slots (`--parallel N`).
+///
+/// Use this when the caller needs to bind an ephemeral port (`127.0.0.1:0`) and inspect
+/// [`tokio::net::TcpListener::local_addr`] without dropping and rebinding the socket.
+///
+/// # Errors
+///
+/// A `serve.*` setting that cannot be honoured, an unqueryable listener address, or a failure
+/// of the accept loop.
+pub async fn serve_listener(
+    generator: Arc<dyn ChatGenerator>,
+    model_id: String,
+    listener: tokio::net::TcpListener,
+    n_parallel: usize,
+    cfg: Arc<Config>,
+) -> anyhow::Result<()> {
+    serve_state_listener(
+        AppState::new(generator, model_id, n_parallel, cfg),
+        listener,
+    )
+    .await
 }
 
 /// Start the server hosting SEVERAL models at once, each routed by its `model_id` and admitted with
@@ -186,16 +210,32 @@ pub async fn serve_multi(
     serve_state(AppState::multi(entries, cfg), addr).await
 }
 
-/// Bind + run the axum server over a fully-built [`AppState`] (single- or multi-model). The one
-/// place the listener, the graceful-shutdown latch, and `axum::serve` live.
-async fn serve_state(mut state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
-    host::check_allowed_hosts(&state.cfg)?;
-    check_prefix_cache_partition(&state.cfg)?;
-    let n_models = state.models.len();
+/// Validate startup config before binding or accepting.
+fn check_serve_config(cfg: &Config) -> anyhow::Result<()> {
+    host::check_allowed_hosts(cfg)?;
+    check_prefix_cache_partition(cfg)?;
+    Ok(())
+}
+
+/// Bind `addr` and run the axum server over a fully-built [`AppState`] (single- or multi-model).
+async fn serve_state(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
+    check_serve_config(&state.cfg)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    serve_state_listener(state, listener).await
+}
+
+/// Run the axum server over a fully-built [`AppState`] on an already-bound `listener`. The one
+/// place the listener, the graceful-shutdown latch, and `axum::serve` live.
+async fn serve_state_listener(
+    mut state: AppState,
+    listener: tokio::net::TcpListener,
+) -> anyhow::Result<()> {
+    check_serve_config(&state.cfg)?;
+    let n_models = state.models.len();
     // The bound address, not the requested one: with port 0 only the listener knows the port a
     // client's `Host` will name.
-    state.bind = Some(listener.local_addr()?);
+    let addr = listener.local_addr()?;
+    state.bind = Some(addr);
     // The periodic throughput reporter, unless `serve.stats_interval_secs` is 0. It reads the
     // SAME shutdown latch the drain path does, and it is aborted here as well: whichever way the
     // server ends, no task is left ticking.

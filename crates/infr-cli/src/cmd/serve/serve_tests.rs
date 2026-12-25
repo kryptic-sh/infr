@@ -1512,8 +1512,8 @@ fn cached_model(repo: &str, file: &str) -> Option<PathBuf> {
     infr_testkit::required_model(found, &format!("{repo}/{file}"))
 }
 
-/// `gguf` served on the CPU backend, one slot, on a free local port, once it accepts
-/// connections: the port and the server's task (abort it when done).
+/// `gguf` served on the CPU backend, one slot, on a free local port: the port and the server's
+/// task (abort it when done).
 async fn serve_on_cpu(
     gguf: &Path,
     cfg: &Arc<Config>,
@@ -1521,27 +1521,17 @@ async fn serve_on_cpu(
     let served = build_chat_model(gguf, None, false, cfg).expect("load");
     let generator: Arc<dyn infr_server::ChatGenerator> =
         Arc::new(SeamGenerator::new(gguf, None, served, "cpu", cfg.clone()).expect("generator"));
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("a free port")
-        .port();
-    let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
-    let server = tokio::spawn(infr_server::serve(
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free port");
+    let port = listener.local_addr().expect("a local addr").port();
+    let server = tokio::spawn(infr_server::serve_listener(
         generator,
         "qwen3".into(),
-        addr,
+        listener,
         1,
         cfg.clone(),
     ));
-    let mut ready = false;
-    for _ in 0..200 {
-        if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            ready = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    assert!(ready, "the server never accepted a connection");
     (port, server)
 }
 

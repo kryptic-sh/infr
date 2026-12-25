@@ -843,6 +843,78 @@ async fn serving_with_a_partitioned_cache_and_no_key_fails_before_binding() {
     assert!(e.contains("serve.api_keys"), "{e}");
 }
 
+/// `serve_listener` serves on an already-bound listener without rebinding, populates the bound
+/// address for the `Host` check, and enforces the same startup config checks as [`serve`].
+#[tokio::test]
+async fn serve_listener_serves_on_an_already_bound_listener() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve_listener(
+        Arc::new(EchoGen("probe")),
+        "probe-model".into(),
+        listener,
+        1,
+        Arc::new(Config::default()),
+    ));
+
+    let get = |path: &'static str, host: String| async move {
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        conn.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = String::new();
+        conn.read_to_string(&mut raw).await.unwrap();
+        let (head, body) = raw.split_once("\r\n\r\n").expect("an HTTP response");
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .expect("a status line");
+        (status, body.to_owned())
+    };
+
+    let (health_status, _) =
+        tokio::time::timeout(Duration::from_secs(5), get("/health", addr.to_string()))
+            .await
+            .expect("timed out waiting for /health");
+    assert_eq!(health_status, 200);
+
+    let (models_status, models_body) =
+        tokio::time::timeout(Duration::from_secs(5), get("/v1/models", addr.to_string()))
+            .await
+            .expect("timed out waiting for /v1/models");
+    assert_eq!(models_status, 200, "{models_body}");
+    let json: serde_json::Value = serde_json::from_str(&models_body).unwrap();
+    assert_eq!(json["data"][0]["id"], "probe-model");
+
+    let (rebinding_status, rebinding_body) = tokio::time::timeout(
+        Duration::from_secs(5),
+        get("/v1/models", "evil.example".to_owned()),
+    )
+    .await
+    .expect("timed out waiting for refused /v1/models");
+    assert_eq!(rebinding_status, 403, "{rebinding_body}");
+
+    server.abort();
+    let _ = server.await;
+
+    let mut cfg = Config::default();
+    cfg.serve.prefix_cache_per_key = true;
+    let bad_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let e = serve_listener(
+        Arc::new(EchoGen("probe")),
+        "probe-model".into(),
+        bad_listener,
+        1,
+        Arc::new(cfg),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("serve.api_keys"), "{e}");
+}
+
 /// The SSE frames of a streamed response, `data:` payloads in order.
 pub async fn sse_frames(resp: Response) -> Vec<String> {
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();

@@ -78,6 +78,10 @@ pub fn cmd_serve(
     cfg: &Arc<Config>,
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
+    // Fail fast on a missing/unreadable/malformed template file before downloading or loading weights.
+    if let Some(path) = cfg.chat.template_file.as_deref() {
+        infr_chat::load_template_file(path)?;
+    }
     let (gguf, tok) = resolve(model, cfg)?;
     let model_id = model_id_of(model, &gguf);
     let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;

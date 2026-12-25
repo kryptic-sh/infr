@@ -187,13 +187,22 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
     let mut layer = PartialConfig::default();
     match cmd {
         Cmd::Run {
-            device, sampling, ..
+            device,
+            sampling,
+            chat_template_file,
+            ..
         }
         | Cmd::Serve {
-            device, sampling, ..
+            device,
+            sampling,
+            chat_template_file,
+            ..
         } => {
             device.overrides(&mut layer)?;
             sampling.overrides(&mut layer);
+            if let Some(path) = chat_template_file {
+                layer.chat.template_file = Some(Some(path.clone()));
+            }
         }
         Cmd::Bench { device, .. } => {
             device.overrides(&mut layer)?;

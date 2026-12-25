@@ -29,8 +29,10 @@ pub use logprob::{TokenLogprob, TokenLogprobAlt};
 pub use reasoning::{split_channels, split_reasoning, split_think};
 pub use stream::{ChatStream, Delta, prompt_prefills_think};
 pub use template::{
-    RenderError, TemplateError, render_chat_jinja, render_chat_oai, render_chat_oai_thinking,
-    render_chat_user, render_template, thinking_enabled,
+    CHAT_TEMPLATE_BYTES_MAX, RenderError, TemplateError, TemplateFileError, load_template_file,
+    render_chat_jinja, render_chat_jinja_with, render_chat_oai, render_chat_oai_thinking,
+    render_chat_oai_thinking_with, render_chat_user, render_chat_user_with, render_template,
+    thinking_enabled,
 };
 pub use tool_schemas::{ParamTypes, ToolSchemas};
 pub use tools::{ToolCall, parse_any_tool_calls, parse_hermes_tool_calls, parse_tool_calls};

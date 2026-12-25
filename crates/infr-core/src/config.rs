@@ -28,12 +28,13 @@
 //! - `suggest` — the did-you-mean for a mistyped path.
 //! - `tune` — the kernel tuning entries each layer parser collects.
 //! - One module per group of settings: `device`, `sampling`, `kv`, `paging`, `kernels`, `spec`,
-//!   `diagnostics` (profiling and debug), `hub`, `serve`, `rope`.
+//!   `diagnostics` (profiling and debug), `hub`, `serve`, `rope`, `chat`.
 //!
 //! Invariants: no global `Config` — `Config::load` returns a VALUE; the layer parsers fill in no
 //! defaults, so a layer specifies only what it was given; field names are POSITIVE, and so are
 //! their variables.
 
+mod chat;
 pub mod cli;
 mod device;
 mod diagnostics;
@@ -57,6 +58,7 @@ pub mod tune;
 #[cfg(test)]
 mod tests;
 
+pub use chat::{ChatCfg, PartialChatCfg};
 pub use cli::ConfigOverrides;
 pub use device::{
     DeviceCfg, MultiCfg, PartialDeviceCfg, PartialMultiCfg, parse_device_spec, vulkan_dev_spec,
@@ -111,6 +113,8 @@ cfg_struct! {
             hub: HubCfg => PartialHubCfg,
             /// Run-time rope scaling for a model whose file declares none.
             rope: RopeCfg => PartialRopeCfg,
+            /// Chat prompt rendering.
+            chat: ChatCfg => PartialChatCfg,
             /// Debug switches.
             debug: DebugCfg => PartialDebugCfg,
         }

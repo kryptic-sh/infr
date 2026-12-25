@@ -32,6 +32,8 @@ pub struct OaiRenderer {
     /// `sampling.think` / `debug.chat` off it. Held as the `Arc` the caller resolved in
     /// `main()`, borrowed at the render site.
     ecfg: std::sync::Arc<crate::EngineConfig>,
+    /// Override chat template loaded once at open from `ecfg.chat.template_file`, if set.
+    chat_template: Option<String>,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -48,6 +50,12 @@ impl OaiRenderer {
         tokenizer_path: Option<&std::path::Path>,
         ecfg: std::sync::Arc<crate::EngineConfig>,
     ) -> Result<Self> {
+        let chat_template = ecfg
+            .chat
+            .template_file
+            .as_deref()
+            .map(infr_chat::load_template_file)
+            .transpose()?;
         let gguf = infr_gguf::Gguf::open(path).context("open gguf")?;
         let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;
         // Raw metadata (NOT Config::from_gguf — that parser is dense-only and rejects qwen35).
@@ -96,6 +104,7 @@ impl OaiRenderer {
             add_bos,
             tools: crate::grammar::ToolConstrainer::default(),
             ecfg,
+            chat_template,
         })
     }
 
@@ -151,17 +160,18 @@ impl OaiRenderer {
         tools: Option<&serde_json::Value>,
         enable_thinking: bool,
     ) -> Result<String> {
-        infr_chat::render_chat_oai_thinking(
+        infr_chat::render_chat_oai_thinking_with(
             &self.gguf,
             &self.tokenizer,
             self.eos,
+            self.chat_template.as_deref(),
             messages,
             tools,
             true,
             &self.ecfg,
             enable_thinking,
         )
-        .map_err(template_err)
+        .map_err(|e| template_err(e, self.ecfg.chat.template_file.as_deref()))
     }
 
     /// Build the FORCED tool-call grammar constraint for this model's tokenizer (see
@@ -745,5 +755,96 @@ mod tests {
         assert_eq!(llama_r.eos, Some(2));
         assert_eq!(llama_r.eos_ids, vec![2]);
         assert_eq!(llama_r.render(&[], None).unwrap(), "eos=</s>");
+    }
+
+    #[test]
+    fn chat_template_file_overrides_embedded_and_handles_missing_or_invalid_files() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct TempTemplate(std::path::PathBuf);
+        impl Drop for TempTemplate {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let write_tpl = |tag: &str, body: &str| {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "infr-oai-tpl-{tag}-{}-{n}.jinja",
+                std::process::id()
+            ));
+            std::fs::write(&path, body).expect("write template");
+            TempTemplate(path)
+        };
+
+        let make_gguf = |tag: &str, embedded: Option<&str>| {
+            let mut meta = vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    Meta::StrArr(vec!["<unk>".into(), "<eos>".into(), "hi".into()]),
+                ),
+                (
+                    "tokenizer.ggml.token_type".into(),
+                    Meta::I32Arr(vec![1, 3, 1]),
+                ),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                ("tokenizer.ggml.eos_token_id".into(), Meta::U32(1)),
+            ];
+            if let Some(tpl) = embedded {
+                meta.push(("tokenizer.chat_template".into(), Meta::Str(tpl.into())));
+            }
+            TempGguf::write(
+                tag,
+                &SyntheticModel {
+                    meta,
+                    tensors: Vec::new(),
+                },
+            )
+        };
+
+        let msg = [infr_chat::ChatMessage {
+            role: "user".into(),
+            content: "hi".into(),
+            ..Default::default()
+        }];
+
+        let custom = write_tpl("custom", "FILE:{{ messages[0].content }}");
+        let mut cfg = crate::EngineConfig::default();
+        cfg.chat.template_file = Some(custom.0.clone());
+        let ecfg = std::sync::Arc::new(cfg);
+
+        // 1. Overrides an existing embedded template.
+        let with_embedded = make_gguf("oai-tpl-override", Some("GGUF:{{ messages[0].content }}"));
+        let r = OaiRenderer::open(with_embedded.path(), ecfg.clone()).expect("open with override");
+        assert_eq!(r.render(&msg, None).unwrap(), "FILE:hi");
+
+        // 2. Supplies a template for a GGUF that has no embedded `tokenizer.chat_template`.
+        let without_embedded = make_gguf("oai-tpl-none", None);
+        let r = OaiRenderer::open(without_embedded.path(), ecfg).expect("open templateless");
+        assert_eq!(r.render(&msg, None).unwrap(), "FILE:hi");
+
+        // 3. Missing file fails at open naming the path.
+        let missing =
+            std::env::temp_dir().join(format!("infr-oai-tpl-missing-{}.jinja", std::process::id()));
+        let mut bad_cfg = crate::EngineConfig::default();
+        bad_cfg.chat.template_file = Some(missing.clone());
+        let err = OaiRenderer::open(with_embedded.path(), std::sync::Arc::new(bad_cfg))
+            .err()
+            .expect("missing template file must fail")
+            .to_string();
+        assert!(err.contains(&missing.display().to_string()), "{err}");
+
+        // 4. Invalid Jinja syntax fails at open naming the path.
+        let broken = write_tpl("broken", "{% for m in messages %}unclosed");
+        let mut syntax_cfg = crate::EngineConfig::default();
+        syntax_cfg.chat.template_file = Some(broken.0.clone());
+        let err = OaiRenderer::open(with_embedded.path(), std::sync::Arc::new(syntax_cfg))
+            .err()
+            .expect("broken template syntax must fail")
+            .to_string();
+        assert!(err.contains(&broken.0.display().to_string()), "{err}");
     }
 }

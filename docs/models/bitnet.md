@@ -103,9 +103,10 @@ real-model run on Metal was made.
 
 - **Chat answers beside the question.** The file's chat template ends the prompt
   with `<|end_of_text|>`, so `infr run` and `/v1/chat/completions` reply without
-  regard to it, as transformers does with the same token ids (
-  [`chat-template-file`](../backlog/chat-template-file.md)). The way around it
-  is `/v1/completions` with a prompt of the form
+  regard to it, as transformers does with the same token ids. Pass
+  `--chat-template-file <PATH>` (or set `chat.template_file` /
+  `INFR_CHAT_TEMPLATE_FILE`) with the template from Microsoft's original
+  repository, or use `/v1/completions` with a prompt of the form
   `User: ...<|eot_id|>Assistant: `.
 - **The file names no `tokenizer.ggml.pre`,** so infr warns, and splits blank
   lines and long numbers differently from the published tokenizer. The remedy is

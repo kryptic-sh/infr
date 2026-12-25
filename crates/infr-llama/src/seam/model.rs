@@ -4,7 +4,7 @@
 //! points, `spec` speculative decoding.
 use crate::*;
 use anyhow::{Context, Result, anyhow};
-use infr_chat::{render_chat_jinja, render_chat_user};
+use infr_chat::{render_chat_jinja_with, render_chat_user_with};
 use infr_core::DType;
 use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
@@ -105,6 +105,8 @@ pub struct SeamModel {
     token_embd: std::sync::OnceLock<Vec<f32>>,
     per_layer_embd: Option<PerLayerEmbd>,
     tokenizer: Tokenizer,
+    /// Override chat template loaded once at load from `ecfg.chat.template_file`, if set.
+    chat_template: Option<String>,
     /// The CPU backend and the weights bound for it, kept between CPU generations (see
     /// [`crate::seam::CpuResident`] and [`SeamModel::with_cpu`]).
     cpu: std::sync::Mutex<CpuSlot>,
@@ -412,6 +414,12 @@ impl SeamModel {
         tokenizer_path: Option<&Path>,
         ecfg: std::sync::Arc<crate::EngineConfig>,
     ) -> Result<Self> {
+        let chat_template = ecfg
+            .chat
+            .template_file
+            .as_deref()
+            .map(infr_chat::load_template_file)
+            .transpose()?;
         let g = Gguf::open(gguf_path).context("open gguf")?;
         let mut cfg = Config::from_gguf_with_rope(&g, &ecfg.rope)?;
         let tokenizer = crate::tokenizer::load_tokenizer(&g, tokenizer_path)?;
@@ -428,6 +436,7 @@ impl SeamModel {
             token_embd: std::sync::OnceLock::new(),
             per_layer_embd,
             tokenizer,
+            chat_template,
             cpu: std::sync::Mutex::new(CpuSlot::default()),
         })
     }
@@ -545,31 +554,40 @@ impl SeamModel {
         Ok(BenchWorkload::Text { label, ids })
     }
 
-    /// Render a user turn with the model's OWN embedded chat template (so an instruct model —
-    /// Gemma, Qwen, … — answers coherently). Errors if the GGUF has no `tokenizer.chat_template` or
-    /// it fails to render — infr only supports models that ship one (no fabricated-ChatML
-    /// fallback).
+    /// Render a user turn with the model's embedded chat template, or the override from
+    /// `chat.template_file` when configured (so an instruct model — Gemma, Qwen, … — answers
+    /// coherently). Errors if no template is available or it fails to render — infr never
+    /// fabricates a default ChatML prompt.
     pub fn render_chat(&self, user: &str) -> Result<String> {
         let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
-        render_chat_user(&self.gguf, &self.tokenizer, self.cfg.eos, user, &self.ecfg)
-            .map_err(template_err)
-    }
-
-    /// Render a multi-turn conversation `(role, content)` through the model's OWN embedded chat
-    /// template — the [`crate::chat::ChatModel::render`] primitive for the CPU dense/MoE path, so
-    /// the shared [`crate::chat::Chat`] can drive a history-based REPL. Same template + error
-    /// contract as [`render_chat`](Self::render_chat), generalized past a single user turn.
-    pub fn render_chat_messages(&self, messages: &[(&str, &str)]) -> Result<String> {
-        let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
-        render_chat_jinja(
+        render_chat_user_with(
             &self.gguf,
             &self.tokenizer,
             self.cfg.eos,
+            self.chat_template.as_deref(),
+            user,
+            &self.ecfg,
+        )
+        .map_err(|e| template_err(e, self.ecfg.chat.template_file.as_deref()))
+    }
+
+    /// Render a multi-turn conversation `(role, content)` through the model's embedded chat
+    /// template (or `chat.template_file` when configured) — the [`crate::chat::ChatModel::render`]
+    /// primitive for the CPU dense/MoE path, so the shared [`crate::chat::Chat`] can drive a
+    /// history-based REPL. Same template + error contract as [`render_chat`](Self::render_chat),
+    /// generalized past a single user turn.
+    pub fn render_chat_messages(&self, messages: &[(&str, &str)]) -> Result<String> {
+        let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
+        render_chat_jinja_with(
+            &self.gguf,
+            &self.tokenizer,
+            self.cfg.eos,
+            self.chat_template.as_deref(),
             messages,
             true,
             &self.ecfg,
         )
-        .map_err(template_err)
+        .map_err(|e| template_err(e, self.ecfg.chat.template_file.as_deref()))
     }
 }
 

@@ -287,6 +287,9 @@ knobs! {
     "INFR_ROPE_SCALING"       => "rope.scaling",       Text,  Error, "yarn";
     "INFR_ROPE_SCALE"         => "rope.scale",         Float, Error, "4";
     "INFR_ROPE_YARN_ORIG_CTX" => "rope.yarn_orig_ctx", Int,   Error, "8192";
+
+    // ── chat ─────────────────────────────────────────────────────────────────
+    "INFR_CHAT_TEMPLATE_FILE" => "chat.template_file", Path, Ignored, "chat.jinja";
 }
 
 /// `INFR_*` keys that exist in `crates/*/src`, `crates/*/tests` (or a build script) and

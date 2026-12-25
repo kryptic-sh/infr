@@ -162,18 +162,19 @@ infr run "$M" "hi" --set kv.type_k=q8_0 --set kv.type_v=q8_0
 `--config` and `--set` are global. The rest are on `run` / `serve` (device flags
 also on `bench`); `infr <cmd> --help` is the authority.
 
-| Flag                     | Config path        | Env            |
-| ------------------------ | ------------------ | -------------- |
-| `--dev`                  | `device.dev`       | `INFR_DEV`     |
-| `--ctx`                  | `device.ctx`       | `INFR_CTX`     |
-| `-u` / `--ubatch`        | `device.ubatch`    | `INFR_UBATCH`  |
-| `-t` / `--threads`       | `device.threads`   | —              |
-| `--temp`                 | `sampling.temp`    | `INFR_TEMP`    |
-| `--top-k`                | `sampling.top_k`   | `INFR_TOP_K`   |
-| `--top-p`                | `sampling.top_p`   | `INFR_TOP_P`   |
-| `--seed`                 | `sampling.seed`    | `INFR_SEED`    |
-| `--max-new`              | `sampling.max_new` | `INFR_MAX_NEW` |
-| `--no-think` / `--think` | `sampling.think`   | `INFR_THINK`   |
+| Flag                     | Config path          | Env                       |
+| ------------------------ | -------------------- | ------------------------- |
+| `--dev`                  | `device.dev`         | `INFR_DEV`                |
+| `--ctx`                  | `device.ctx`         | `INFR_CTX`                |
+| `-u` / `--ubatch`        | `device.ubatch`      | `INFR_UBATCH`             |
+| `-t` / `--threads`       | `device.threads`     | —                         |
+| `--temp`                 | `sampling.temp`      | `INFR_TEMP`               |
+| `--top-k`                | `sampling.top_k`     | `INFR_TOP_K`              |
+| `--top-p`                | `sampling.top_p`     | `INFR_TOP_P`              |
+| `--seed`                 | `sampling.seed`      | `INFR_SEED`               |
+| `--max-new`              | `sampling.max_new`   | `INFR_MAX_NEW`            |
+| `--no-think` / `--think` | `sampling.think`     | `INFR_THINK`              |
+| `--chat-template-file`   | `chat.template_file` | `INFR_CHAT_TEMPLATE_FILE` |
 
 `device.threads` has no `INFR_*` twin — it is published as `RAYON_NUM_THREADS`,
 because rayon's global pool has no other input.
@@ -957,6 +958,16 @@ naming the arch and the key, type or factor:
 deepseek2 / deepseek32 now take their factor where llama.cpp does
 (`rope.scaling.factor`, else `rope.scale_linear`, zero as none), so the refusal
 and the parse read the same value.
+
+**`[chat]`** — chat prompt rendering (`infr run`, `infr serve`). One knob:
+`template_file` (`INFR_CHAT_TEMPLATE_FILE`, `--chat-template-file <PATH>`,
+default unset) — path to a Jinja2 chat-template file that replaces the model's
+embedded `tokenizer.chat_template` and lets a model without one run. A relative
+path inside a config file resolves against that config file's directory;
+`INFR_CHAT_TEMPLATE_FILE`, `--chat-template-file` and `--set` stay relative to
+the working directory. Read and syntax-checked once at startup (held to the 256
+KiB template limit, UTF-8 required), failing with an error naming the file if it
+cannot be read or parsed.
 
 **`[debug]`** — poison/barrier/dump switches: `coopmat` (print the enumerated
 and chosen coopmat shapes — useful on Intel Arc), `bda_chunk`, `wide_dispatch`,

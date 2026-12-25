@@ -843,3 +843,178 @@ fn overflowing_bos_token_id_does_not_wrap_to_token_zero() {
         "hi"
     );
 }
+
+#[test]
+fn load_template_file_reads_valid_file_and_names_path_on_errors() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempFile(std::path::PathBuf);
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let next_path = |tag: &str| {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "infr-chat-tpl-{tag}-{}-{n}.jinja",
+            std::process::id()
+        ))
+    };
+
+    // Valid file compiles and returns its contents verbatim.
+    let ok_path = TempFile(next_path("ok"));
+    let src = "{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}";
+    std::fs::write(&ok_path.0, src).unwrap();
+    assert_eq!(load_template_file(&ok_path.0).unwrap(), src);
+
+    // Missing file errors naming the path.
+    let missing = next_path("missing");
+    let err = load_template_file(&missing).unwrap_err();
+    assert!(matches!(err, TemplateFileError::Io { .. }), "{err:?}");
+    assert!(
+        err.to_string().contains(&missing.display().to_string()),
+        "{err}"
+    );
+
+    // Invalid UTF-8 errors naming the path.
+    let bad_utf8 = TempFile(next_path("utf8"));
+    std::fs::write(&bad_utf8.0, [0xff, 0xfe, 0xfd]).unwrap();
+    let err = load_template_file(&bad_utf8.0).unwrap_err();
+    assert!(matches!(err, TemplateFileError::Utf8 { .. }), "{err:?}");
+    assert!(
+        err.to_string().contains(&bad_utf8.0.display().to_string()),
+        "{err}"
+    );
+
+    // Invalid Jinja syntax errors naming the path.
+    let bad_syntax = TempFile(next_path("syntax"));
+    std::fs::write(&bad_syntax.0, "{% if messages %}unclosed").unwrap();
+    let err = load_template_file(&bad_syntax.0).unwrap_err();
+    assert!(matches!(err, TemplateFileError::Parse { .. }), "{err:?}");
+    assert!(
+        err.to_string()
+            .contains(&bad_syntax.0.display().to_string()),
+        "{err}"
+    );
+
+    // Oversized file errors naming the path.
+    let huge = TempFile(next_path("huge"));
+    std::fs::write(&huge.0, vec![b'a'; CHAT_TEMPLATE_BYTES_MAX + 1]).unwrap();
+    let err = load_template_file(&huge.0).unwrap_err();
+    assert!(matches!(err, TemplateFileError::TooLarge { .. }), "{err:?}");
+    assert!(
+        err.to_string().contains(&huge.0.display().to_string()),
+        "{err}"
+    );
+}
+
+#[test]
+fn template_override_replaces_embedded_template_and_allows_templateless_gguf() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use tokenizers::models::bpe::BPE;
+
+    struct TempFile(std::path::PathBuf);
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let write_gguf = |embedded: Option<&str>| -> TempFile {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let mut b = Vec::new();
+        let push_str = |b: &mut Vec<u8>, s: &str| {
+            b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        };
+        b.extend_from_slice(&0x4655_4747u32.to_le_bytes()); // "GGUF"
+        b.extend_from_slice(&3u32.to_le_bytes()); // version 3
+        b.extend_from_slice(&0u64.to_le_bytes()); // n_tensors
+        let n_kv = u64::from(embedded.is_some());
+        b.extend_from_slice(&n_kv.to_le_bytes());
+        if let Some(tpl) = embedded {
+            push_str(&mut b, "tokenizer.chat_template");
+            b.extend_from_slice(&8u32.to_le_bytes()); // STRING
+            push_str(&mut b, tpl);
+        }
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "infr-chat-override-{}-{n}.gguf",
+            std::process::id()
+        ));
+        std::fs::write(&path, b).expect("write temp gguf");
+        TempFile(path)
+    };
+
+    let vocab = [("hi".to_string(), 0u32)].into_iter().collect();
+    let tok = Tokenizer::new(
+        BPE::builder()
+            .vocab_and_merges(vocab, vec![])
+            .build()
+            .unwrap(),
+    );
+    let cfg = Config::default();
+    let custom = "CUSTOM:{{ messages[0].content }}";
+
+    // Overrides an existing embedded template.
+    let with_tpl = write_gguf(Some("EMBEDDED:{{ messages[0].content }}"));
+    let gguf_with = Gguf::open(&with_tpl.0).unwrap();
+    assert_eq!(
+        render_chat_jinja_with(
+            &gguf_with,
+            &tok,
+            Some(0),
+            None,
+            &[("user", "hi")],
+            true,
+            &cfg
+        )
+        .unwrap(),
+        "EMBEDDED:hi"
+    );
+    assert_eq!(
+        render_chat_jinja_with(
+            &gguf_with,
+            &tok,
+            Some(0),
+            Some(custom),
+            &[("user", "hi")],
+            true,
+            &cfg
+        )
+        .unwrap(),
+        "CUSTOM:hi"
+    );
+
+    // Supplies a template for a GGUF that has no `tokenizer.chat_template`.
+    let without_tpl = write_gguf(None);
+    let gguf_without = Gguf::open(&without_tpl.0).unwrap();
+    assert!(matches!(
+        render_chat_jinja_with(
+            &gguf_without,
+            &tok,
+            Some(0),
+            None,
+            &[("user", "hi")],
+            true,
+            &cfg
+        ),
+        Err(TemplateError::NoTemplate)
+    ));
+    assert_eq!(
+        render_chat_jinja_with(
+            &gguf_without,
+            &tok,
+            Some(0),
+            Some(custom),
+            &[("user", "hi")],
+            true,
+            &cfg
+        )
+        .unwrap(),
+        "CUSTOM:hi"
+    );
+}

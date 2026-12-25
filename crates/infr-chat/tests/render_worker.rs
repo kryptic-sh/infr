@@ -5,7 +5,7 @@
 mod harness;
 
 use infr_chat::worker::{WORKER_MEMORY_MAX_BYTES, init};
-use infr_chat::{RenderError, render_template};
+use infr_chat::{RenderError, render_template, render_template_at};
 use serde_json::{Value, json};
 
 const CASES: &[(&str, fn())] = &[
@@ -56,6 +56,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "renders_at_the_same_time_get_their_own_answers",
         renders_at_the_same_time_get_their_own_answers,
+    ),
+    (
+        "a_fixed_clock_reaches_the_worker",
+        a_fixed_clock_reaches_the_worker,
     ),
 ];
 
@@ -320,4 +324,21 @@ fn renders_at_the_same_time_get_their_own_answers() {
             });
         }
     });
+}
+
+fn a_fixed_clock_reaches_the_worker() {
+    let fixed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_720_180_800);
+    let want = infr_plat::localtime::strftime_local("%d %b %Y", fixed).unwrap();
+    let got = render_template_at(
+        "{{ strftime_now('%d %b %Y') }}",
+        vec![],
+        Value::Null,
+        "",
+        "",
+        false,
+        false,
+        Some(fixed),
+    )
+    .unwrap();
+    assert_eq!(got, want);
 }

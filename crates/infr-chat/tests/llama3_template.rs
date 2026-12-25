@@ -5,7 +5,7 @@
 //! (`messages[1:]`), and the ipython/tool role branch. A render failure here is exactly the
 //! serve-side 500 on `/v1/chat/completions` with `tools`.
 
-use infr_chat::{RenderError, render_template};
+use infr_chat::{RenderError, render_template, render_template_at};
 use serde_json::{Value, json};
 
 const LLAMA3_TEMPLATE: &str = include_str!("fixtures/llama3_chat_template.jinja");
@@ -145,6 +145,51 @@ fn llama3_date_string_uses_strftime_now() {
     assert!(day.len() == 2 && day.parse::<u8>().is_ok(), "{after}");
     assert!(month.len() == 3 && month.is_ascii(), "{after}");
     assert!(year.len() == 4 && year.parse::<u16>().is_ok(), "{after}");
+}
+
+/// [`render_template_at`] pins Llama-3.x's `Today Date:` line to a caller-supplied timestamp,
+/// even when the template is already cached from another render.
+#[test]
+fn llama3_date_string_uses_a_fixed_clock() {
+    let msgs = || vec![json!({ "role": "user", "content": "Hi" })];
+    let first = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_720_180_800);
+    let second = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let want_first = infr_plat::localtime::strftime_local("%d %b %Y", first).unwrap();
+    let want_second = infr_plat::localtime::strftime_local("%d %b %Y", second).unwrap();
+    assert_ne!(want_first, want_second);
+
+    let out_first = render_template_at(
+        LLAMA3_TEMPLATE,
+        msgs(),
+        Value::Null,
+        "<|begin_of_text|>",
+        "<|eot_id|>",
+        true,
+        true,
+        Some(first),
+    )
+    .expect("fixed-clock render");
+    assert!(
+        out_first.contains(&format!("Today Date: {want_first}\n")),
+        "expected {want_first:?} in render: {out_first}"
+    );
+    assert!(!out_first.contains("26 Jul 2024"), "fallback date used");
+
+    let out_second = render_template_at(
+        LLAMA3_TEMPLATE,
+        msgs(),
+        Value::Null,
+        "<|begin_of_text|>",
+        "<|eot_id|>",
+        true,
+        true,
+        Some(second),
+    )
+    .expect("second fixed-clock render");
+    assert!(
+        out_second.contains(&format!("Today Date: {want_second}\n")),
+        "expected {want_second:?} in render: {out_second}"
+    );
 }
 
 /// `tojson` WITHOUT `indent` writes Python's `json.dumps` separators, as llama.cpp does — the form

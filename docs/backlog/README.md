@@ -301,7 +301,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Chat and tokenizer
 
 - [Chat template and tokenizer: what the 2026-12-21 read left](chat-template-and-tokenizer-fixes.md)
-- [Chat templates cannot be given a fixed date](chat-template-clock.md)
+- [Check whether gemma-4-E2B's chat template calls `strftime_now`](chat-template-clock.md)
 - [Chat templates: gaps against Python that could be closed](chat-template-python-gaps.md)
 - [DeepSeek: chat-template end tokens and two tokenizer names, unchecked](deepseek-tokenizer-checks.md)
 - [Match llama.cpp's sampler order: top-p before temperature](sampler-top-p-before-temperature.md)

@@ -242,6 +242,7 @@ mod tests {
             eos_token: "",
             add_generation_prompt: false,
             enable_thinking: true,
+            now: None,
         })
     }
 

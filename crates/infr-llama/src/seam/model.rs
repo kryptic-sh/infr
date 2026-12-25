@@ -4,7 +4,7 @@
 //! points, `spec` speculative decoding.
 use crate::*;
 use anyhow::{Context, Result, anyhow};
-use infr_chat::{render_chat_jinja_with, render_chat_user_with};
+use infr_chat::{render_chat_jinja_with, render_chat_user_with_at};
 use infr_core::DType;
 use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
@@ -559,14 +559,27 @@ impl SeamModel {
     /// coherently). Errors if no template is available or it fails to render — infr never
     /// fabricates a default ChatML prompt.
     pub fn render_chat(&self, user: &str) -> Result<String> {
+        self.render_chat_at(user, None)
+    }
+
+    /// [`render_chat`](Self::render_chat) with a caller-supplied instant for `strftime_now`
+    /// (`None` reads [`std::time::SystemTime::now`]), so templates that stamp a date into their
+    /// system block tokenize identically on every day.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the GGUF has no `tokenizer.chat_template`, its `bos_token_id` metadata
+    /// is invalid, or the template fails to render.
+    pub fn render_chat_at(&self, user: &str, now: Option<std::time::SystemTime>) -> Result<String> {
         let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
-        render_chat_user_with(
+        render_chat_user_with_at(
             &self.gguf,
             &self.tokenizer,
             self.cfg.eos,
             self.chat_template.as_deref(),
             user,
             &self.ecfg,
+            now,
         )
         .map_err(|e| template_err(e, self.ecfg.chat.template_file.as_deref()))
     }

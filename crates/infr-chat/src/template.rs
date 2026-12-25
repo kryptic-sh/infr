@@ -2,11 +2,13 @@
 //! embedded `tokenizer.chat_template` (a Jinja2 string). The single source of truth — every prompt
 //! path funnels through [`render_chat_jinja`].
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Read;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::time::SystemTime;
 
 use infr_core::WeightSource; // brings `Gguf::metadata()` into scope
 use infr_core::config::Config;
@@ -32,6 +34,28 @@ struct CacheSlot {
     env: OnceLock<SharedEnv>,
     /// Held while the template compiles.
     compiling: Mutex<()>,
+}
+
+thread_local! {
+    /// Per-render clock override for `strftime_now`, scoped to one [`render_compiled`] call by
+    /// [`ClockGuard`]. `None` reads [`SystemTime::now`].
+    static RENDER_NOW: Cell<Option<SystemTime>> = const { Cell::new(None) };
+}
+
+/// Restores [`RENDER_NOW`] to its prior value on drop (including unwinds) so a fixed-clock render
+/// never leaks its timestamp to a later render on the same thread.
+struct ClockGuard(Option<SystemTime>);
+
+impl ClockGuard {
+    fn enter(now: Option<SystemTime>) -> Self {
+        Self(RENDER_NOW.with(|cell| cell.replace(now)))
+    }
+}
+
+impl Drop for ClockGuard {
+    fn drop(&mut self) {
+        RENDER_NOW.with(|cell| cell.set(self.0));
+    }
 }
 
 /// Instruction budget for ONE render ([`minijinja::Environment::set_fuel`], per-render, not
@@ -166,14 +190,13 @@ fn build_env(template: &str) -> Result<minijinja::Environment<'static>, minijinj
         "strftime_now",
         |fmt: String| -> Result<String, minijinja::Error> {
             check_width("strftime_now format length", fmt.len())?;
-            infr_plat::localtime::strftime_local(&fmt, std::time::SystemTime::now()).map_err(
-                |err| {
-                    minijinja::Error::new(
-                        minijinja::ErrorKind::InvalidOperation,
-                        format!("strftime_now: invalid format string {fmt:?}: {err}"),
-                    )
-                },
-            )
+            let now = RENDER_NOW.with(Cell::get).unwrap_or_else(SystemTime::now);
+            infr_plat::localtime::strftime_local(&fmt, now).map_err(|err| {
+                minijinja::Error::new(
+                    minijinja::ErrorKind::InvalidOperation,
+                    format!("strftime_now: invalid format string {fmt:?}: {err}"),
+                )
+            })
         },
     );
     // `tojson` as the reference writes it (Python's `json.dumps` separators, no HTML escaping),
@@ -635,7 +658,7 @@ pub fn render_chat_jinja(
     add_generation_prompt: bool,
     cfg: &Config,
 ) -> Result<String, TemplateError> {
-    render_chat_jinja_with(
+    render_chat_jinja_with_at(
         gguf,
         tokenizer,
         eos,
@@ -643,6 +666,7 @@ pub fn render_chat_jinja(
         messages,
         add_generation_prompt,
         cfg,
+        None,
     )
 }
 
@@ -663,6 +687,69 @@ pub fn render_chat_jinja_with(
     add_generation_prompt: bool,
     cfg: &Config,
 ) -> Result<String, TemplateError> {
+    render_chat_jinja_with_at(
+        gguf,
+        tokenizer,
+        eos,
+        template_override,
+        messages,
+        add_generation_prompt,
+        cfg,
+        None,
+    )
+}
+
+/// [`render_chat_jinja`] with a caller-supplied instant for `strftime_now` (`None` reads
+/// [`SystemTime::now`]), so templates that stamp a date into their system block render
+/// identically on every day.
+///
+/// # Errors
+///
+/// Returns [`TemplateError::NoTemplate`] if the GGUF has no `tokenizer.chat_template`, or
+/// [`TemplateError::Render`] if rendering fails.
+pub fn render_chat_jinja_at(
+    gguf: &Gguf,
+    tokenizer: &Tokenizer,
+    eos: Option<u32>,
+    messages: &[(&str, &str)],
+    add_generation_prompt: bool,
+    cfg: &Config,
+    now: Option<SystemTime>,
+) -> Result<String, TemplateError> {
+    render_chat_jinja_with_at(
+        gguf,
+        tokenizer,
+        eos,
+        None,
+        messages,
+        add_generation_prompt,
+        cfg,
+        now,
+    )
+}
+
+/// [`render_chat_jinja`] with both an optional `template_override` and a caller-supplied instant
+/// for `strftime_now`.
+///
+/// # Errors
+///
+/// Returns [`TemplateError::NoTemplate`] when `template_override` is `None` and the GGUF has no
+/// `tokenizer.chat_template`, or [`TemplateError::Render`] when the template fails to compile or
+/// render.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a public entry point; each argument is a separate input of one render"
+)]
+pub fn render_chat_jinja_with_at(
+    gguf: &Gguf,
+    tokenizer: &Tokenizer,
+    eos: Option<u32>,
+    template_override: Option<&str>,
+    messages: &[(&str, &str)],
+    add_generation_prompt: bool,
+    cfg: &Config,
+    now: Option<SystemTime>,
+) -> Result<String, TemplateError> {
     let msgs: Vec<Value> = messages
         .iter()
         .map(|(r, c)| serde_json::json!({ "role": r, "content": c }))
@@ -677,6 +764,7 @@ pub fn render_chat_jinja_with(
         add_generation_prompt,
         cfg,
         thinking_enabled(cfg),
+        now,
     )
 }
 
@@ -777,6 +865,7 @@ pub fn render_chat_oai_thinking_with(
         add_generation_prompt,
         cfg,
         enable_thinking,
+        None,
     )
 }
 
@@ -830,6 +919,7 @@ fn render_core(
     add_generation_prompt: bool,
     cfg: &Config,
     think: bool,
+    now: Option<SystemTime>,
 ) -> Result<String, TemplateError> {
     let template = match template_override {
         Some(t) => t,
@@ -856,7 +946,7 @@ fn render_core(
     // then behave the same under `infr run`/`serve` regardless of what their template's own
     // default is (Qwen3.5 defaults itself OFF via `enable_thinking is defined and is true`).
     // `think` is that default (`thinking_enabled`) unless the caller overrides it for one render.
-    match render_template(
+    match render_template_at(
         template,
         msgs,
         tools,
@@ -864,6 +954,7 @@ fn render_core(
         &eos_s,
         add_generation_prompt,
         think,
+        now,
     ) {
         Ok(s) => {
             if cfg.debug.chat {
@@ -914,12 +1005,46 @@ fn map_developer_role(template: &str, msgs: &mut [Value]) {
 /// `main`, which gives every render a process of its own.
 pub fn render_template(
     template: &str,
+    msgs: Vec<Value>,
+    tools: Value,
+    bos_token: &str,
+    eos_token: &str,
+    add_generation_prompt: bool,
+    enable_thinking: bool,
+) -> Result<String, RenderError> {
+    render_template_at(
+        template,
+        msgs,
+        tools,
+        bos_token,
+        eos_token,
+        add_generation_prompt,
+        enable_thinking,
+        None,
+    )
+}
+
+/// [`render_template`] with a caller-supplied instant for `strftime_now` (`None` reads
+/// [`SystemTime::now`]), so templates that stamp a date (Llama-3.x, SmolLM3) render identically
+/// on every day.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] if the template fails to compile or render, or if the worker process
+/// fails or times out.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a public entry point; each argument is a separate input of one render"
+)]
+pub fn render_template_at(
+    template: &str,
     mut msgs: Vec<Value>,
     tools: Value,
     bos_token: &str,
     eos_token: &str,
     add_generation_prompt: bool,
     enable_thinking: bool,
+    now: Option<SystemTime>,
 ) -> Result<String, RenderError> {
     map_developer_role(template, &mut msgs);
     let job = RenderJob {
@@ -930,6 +1055,7 @@ pub fn render_template(
         eos_token,
         add_generation_prompt,
         enable_thinking,
+        now,
     };
     match crate::worker::pool() {
         Some(pool) => pool.render(job),
@@ -946,6 +1072,8 @@ pub struct RenderJob<'a> {
     pub eos_token: &'a str,
     pub add_generation_prompt: bool,
     pub enable_thinking: bool,
+    /// Fixed instant for `strftime_now`; `None` reads [`SystemTime::now`].
+    pub now: Option<SystemTime>,
 }
 
 /// Compile and render in this process, on a thread with the stack for it.
@@ -977,6 +1105,7 @@ fn render_compiled(
     env: &minijinja::Environment<'static>,
     job: RenderJob<'_>,
 ) -> Result<String, minijinja::Error> {
+    let _clock = ClockGuard::enter(job.now);
     let tmpl = env
         .get_template("chat")
         .expect("template was just added under this name");
@@ -1003,7 +1132,7 @@ pub fn render_chat_user(
     user: &str,
     cfg: &Config,
 ) -> Result<String, TemplateError> {
-    render_chat_user_with(gguf, tokenizer, eos, None, user, cfg)
+    render_chat_user_with_at(gguf, tokenizer, eos, None, user, cfg, None)
 }
 
 /// [`render_chat_user`] with an optional caller-supplied `template_override` that replaces the
@@ -1022,7 +1151,45 @@ pub fn render_chat_user_with(
     user: &str,
     cfg: &Config,
 ) -> Result<String, TemplateError> {
-    render_chat_jinja_with(
+    render_chat_user_with_at(gguf, tokenizer, eos, template_override, user, cfg, None)
+}
+
+/// Single user turn through [`render_chat_jinja_at`] (`add_generation_prompt=true`) with a
+/// caller-supplied instant for `strftime_now` (`None` reads [`SystemTime::now`]).
+///
+/// # Errors
+///
+/// Returns [`TemplateError::NoTemplate`] if the GGUF has no `tokenizer.chat_template`, or
+/// [`TemplateError::Render`] if rendering fails.
+pub fn render_chat_user_at(
+    gguf: &Gguf,
+    tokenizer: &Tokenizer,
+    eos: Option<u32>,
+    user: &str,
+    cfg: &Config,
+    now: Option<SystemTime>,
+) -> Result<String, TemplateError> {
+    render_chat_user_with_at(gguf, tokenizer, eos, None, user, cfg, now)
+}
+
+/// [`render_chat_user`] with both an optional `template_override` and a caller-supplied instant
+/// for `strftime_now`.
+///
+/// # Errors
+///
+/// Returns [`TemplateError::NoTemplate`] when `template_override` is `None` and the GGUF has no
+/// `tokenizer.chat_template`, or [`TemplateError::Render`] when the template fails to compile or
+/// render.
+pub fn render_chat_user_with_at(
+    gguf: &Gguf,
+    tokenizer: &Tokenizer,
+    eos: Option<u32>,
+    template_override: Option<&str>,
+    user: &str,
+    cfg: &Config,
+    now: Option<SystemTime>,
+) -> Result<String, TemplateError> {
+    render_chat_jinja_with_at(
         gguf,
         tokenizer,
         eos,
@@ -1030,6 +1197,7 @@ pub fn render_chat_user_with(
         &[("user", user)],
         true,
         cfg,
+        now,
     )
 }
 

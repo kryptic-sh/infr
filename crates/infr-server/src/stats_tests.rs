@@ -392,12 +392,12 @@ fn arrival_log_emits_prompt_tokens_only_when_known() {
 
     let recorded = events.lock().unwrap();
     assert_eq!(recorded.len(), 2, "{recorded:?}");
-    let find = |fields: &Fields, name: &str| {
+    fn find<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
         fields
             .iter()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
-    };
+    }
     assert_eq!(find(&recorded[0], "prompt_tokens"), Some("42"));
     assert_eq!(find(&recorded[1], "prompt_tokens"), None);
 }

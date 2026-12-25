@@ -378,6 +378,7 @@ pub(super) fn capabilities(tiers: &Tiers, support: &DeviceSupport, has_int8: boo
         combined_gu: true,
         embed_gather: true,
         gpu_sample: true,
+        gpu_sample_full_vocab: true,
         argmax_rows: true,
         argmax_prob: true,
         // Fused per-head RMSNorm + SiLU gate multiply (qwen35 DeltaNet z-gate) — the

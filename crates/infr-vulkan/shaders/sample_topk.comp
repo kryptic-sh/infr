@@ -8,10 +8,16 @@
 //   stage 1 (no define): 256 workgroups; each radix-selects the top-k of its contiguous slice and
 //     writes k (val, idx) candidate pairs — vals at cand[w*k+j], u32 index bit-patterns at
 //     cand[256*k + w*k+j]; short/empty slices pad with -1e30. The union of per-slice top-k
-//     provably contains the global top-k.
+//     provably contains the global top-k. When `pc.top_k == 0u` (full-vocabulary mode, `k = KMAX`),
+//     each workgroup also reduces its slice's online (max, sum_exp) and writes the pair past the
+//     candidate grid at `cand[2*256*k + w]` and `cand[2*256*k + 256 + w]`.
 //   stage 2 (-DPASS2): one workgroup radix-selects the global top-k among the 256*k candidates,
 //     then sorts, raw-prob nucleus cutoff, softmax(temp), inverse-CDF with `u` — `u` is read from a
 //     1-float BUFFER (not a push constant) so a record-once replayed plan can vary it per token.
+//     When `pc.top_k == 0u`, stage 2 merges the 256 workgroup (max, sum_exp) pairs for the true
+//     full-vocabulary denominator; if the top-KMAX candidates do not reach `top_p` (or full mass
+//     for `top_p >= 1.0`), it writes the sentinel `0xFFFFFFFFu` to `out_id[0]` so the host falls
+//     back to full-vocab sampling.
 //     -DCHAIN (stage 2 only, implies PASS2): the chained-decode variant — `u_buf` is a 64-slot
 //     ring (mirrors `id_log.comp`'s ring) and the draw is `u_buf[params[0] & 63]` instead of
 //     `u_buf[0]`, keyed by the SAME self-advancing `params[0]` the id-log ring uses. This lets ONE
@@ -55,6 +61,8 @@ shared uint geqcnt;
 shared uint tflag[BLOCK];
 shared float gval[KMAX];
 shared uint gidx[KMAX];
+shared float wg_sval[BLOCK];
+shared float wg_ssum[BLOCK];
 
 // Order-preserving float→uint: larger float ⇒ larger uint (ggml f2ui).
 uint f2ui(float x) {
@@ -97,7 +105,7 @@ void sort_gathered(uint m) {
 
 void main() {
     uint tid = gl_LocalInvocationID.x;
-    uint k = pc.top_k;
+    uint k = (pc.top_k == 0u) ? KMAX : pc.top_k;
 #ifdef PASS2
     uint lo = 0u;
     uint hi = pc.n;
@@ -159,15 +167,37 @@ void main() {
     bool ties_fit = bucket[sh_sel] <= need;
     if (tid == 0u) { gcnt = 0u; geqcnt = 0u; }
     barrier();
+#ifndef PASS2
+    float th_best = uintBitsToFloat(0xFF800000u);
+    float th_sum = 0.0;
+    bool th_seen = false;
+#endif
     for (uint i = lo + tid; i < hi; i += BLOCK) {
-        uint key = f2ui(VAL(i));
+        float v = VAL(i);
+#ifndef PASS2
+        if (pc.top_k == 0u) {
+            if (!th_seen) {
+                th_best = v;
+                th_sum = 1.0;
+                th_seen = true;
+            } else if (v > th_best) {
+                th_sum = th_sum * exp(th_best - v) + 1.0;
+                th_best = v;
+            } else if (v == th_best) {
+                th_sum += 1.0;
+            } else {
+                th_sum += exp(v - th_best);
+            }
+        }
+#endif
+        uint key = f2ui(v);
         uint slot = KMAX;
         if (all_fit || key > thresh) {
             slot = atomicAdd(gcnt, 1u);
         } else if (key == thresh && ties_fit) {
             slot = ngt + atomicAdd(geqcnt, 1u);
         }
-        if (slot < k) { gval[slot] = VAL(i); gidx[slot] = IDX(i); }
+        if (slot < k) { gval[slot] = v; gidx[slot] = IDX(i); }
     }
     barrier();
     if (!all_fit && !ties_fit) {
@@ -192,6 +222,35 @@ void main() {
     uint m = all_fit ? min(gcnt, k) : ngt + geqcnt;
 
 #ifdef PASS2
+    if (pc.top_k == 0u) {
+        wg_sval[tid] = cand[2u * pc.n + tid];
+        wg_ssum[tid] = cand[2u * pc.n + 256u + tid];
+        barrier();
+        for (uint s = BLOCK >> 1u; s > 0u; s >>= 1u) {
+            if (tid < s) {
+                float bv = wg_sval[tid];
+                float bs = wg_ssum[tid];
+                float ov = wg_sval[tid + s];
+                float os = wg_ssum[tid + s];
+                if (os == 0.0) {
+                    // keep (bv, bs)
+                } else if (bs == 0.0) {
+                    bv = ov;
+                    bs = os;
+                } else if (ov > bv) {
+                    bs = bs * exp(bv - ov) + os;
+                    bv = ov;
+                } else if (ov == bv) {
+                    bs += os;
+                } else {
+                    bs += os * exp(ov - bv);
+                }
+                wg_sval[tid] = bv;
+                wg_ssum[tid] = bs;
+            }
+            barrier();
+        }
+    }
     // Phase C (single lane): sort the ≤k candidates descending, raw-prob nucleus cutoff,
     // softmax(temp) over the kept prefix, inverse-CDF sample with the buffered uniform — the same
     // order of operations and ranking as the host `sample_logits` (exact ties rank lowest index
@@ -200,7 +259,42 @@ void main() {
         sort_gathered(m);
         float maxl = gval[0];
         uint cutoff = m;
-        if (pc.top_p < 1.0) {
+        if (pc.top_k == 0u) {
+            float sum_raw = (wg_sval[0] == maxl)
+                ? wg_ssum[0]
+                : wg_ssum[0] * exp(wg_sval[0] - maxl);
+            if (pc.top_p < 1.0) {
+                float cum = 0.0;
+                bool reached = false;
+                for (uint j = 0u; j < m; j++) {
+                    cum += exp(gval[j] - maxl) / sum_raw;
+                    if (cum >= pc.top_p) {
+                        cutoff = j + 1u;
+                        reached = true;
+                        break;
+                    }
+                }
+                if (!reached) {
+                    out_id[0] = 0xFFFFFFFFu;
+                    return;
+                }
+            } else {
+                // For `top_p >= 1.0`, `sum_k` measures raw (temp == 1.0) mass inside the top
+                // `KMAX` candidates. When `pc.temp > 1.0` and all `KMAX` slots hold real logits
+                // (`gval[m - 1u] > -1e29`, not `-1e30` padding), temperature flattening can give
+                // tail tokens outside `KMAX` non-negligible mass, so fall back to the host.
+                float sum_k = 0.0;
+                for (uint j = 0u; j < m; j++) {
+                    sum_k += exp(gval[j] - maxl);
+                }
+                bool reached = (pc.temp <= 1.0 || gval[m - 1u] <= -1e29)
+                    && (sum_k >= sum_raw * (1.0 - 1e-6));
+                if (!reached) {
+                    out_id[0] = 0xFFFFFFFFu;
+                    return;
+                }
+            }
+        } else if (pc.top_p < 1.0) {
             float sum_raw = 0.0;
             for (uint j = 0u; j < m; j++) {
                 sum_raw += exp(gval[j] - maxl);
@@ -232,6 +326,35 @@ void main() {
         out_id[0] = tok;
     }
 #else
+    if (pc.top_k == 0u) {
+        wg_sval[tid] = th_best;
+        wg_ssum[tid] = th_sum;
+        barrier();
+        for (uint s = BLOCK >> 1u; s > 0u; s >>= 1u) {
+            if (tid < s) {
+                float bv = wg_sval[tid];
+                float bs = wg_ssum[tid];
+                float ov = wg_sval[tid + s];
+                float os = wg_ssum[tid + s];
+                if (os == 0.0) {
+                    // keep (bv, bs)
+                } else if (bs == 0.0) {
+                    bv = ov;
+                    bs = os;
+                } else if (ov > bv) {
+                    bs = bs * exp(bv - ov) + os;
+                    bv = ov;
+                } else if (ov == bv) {
+                    bs += os;
+                } else {
+                    bs += os * exp(ov - bv);
+                }
+                wg_sval[tid] = bv;
+                wg_ssum[tid] = bs;
+            }
+            barrier();
+        }
+    }
     // Stage-1 epilogue (single lane): write this slice's ≤k candidates in rank order, padding to
     // exactly k so stage 2 reads a dense [256*k] grid. -1e30 pads rank below every real logit.
     // The order matters to stage 2's tie walk: slices are ascending index ranges, so with each
@@ -243,6 +366,10 @@ void main() {
         for (uint j = 0u; j < k; j++) {
             cand[base + j] = (j < m) ? gval[j] : -1e30;
             cand[ncand + base + j] = uintBitsToFloat((j < m) ? gidx[j] : 0u);
+        }
+        if (pc.top_k == 0u) {
+            cand[2u * 256u * k + gl_WorkGroupID.x] = wg_sval[0];
+            cand[2u * 256u * k + 256u + gl_WorkGroupID.x] = wg_ssum[0];
         }
     }
 #endif

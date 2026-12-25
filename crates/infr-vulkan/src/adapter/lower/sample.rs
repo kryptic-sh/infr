@@ -24,15 +24,22 @@ pub(in crate::adapter) fn sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         unreachable!("`lower_op` sends only `Op::Sample` here");
     };
     // `sample_topk.comp` gathers candidates into `shared float gval[KMAX]`; a top_k of 1
-    // is greedy and belongs to `Op::Argmax`.
-    if !(2..=crate::kernels::SAMPLE_KMAX).contains(&(*top_k as usize)) {
+    // is greedy and belongs to `Op::Argmax`. `top_k == 0` runs full-vocabulary mode using
+    // `SAMPLE_KMAX` candidates plus 512 f32 for per-workgroup (max, sum_exp) pairs.
+    let k = *top_k as usize;
+    if k != 0 && !(2..=crate::kernels::SAMPLE_KMAX).contains(&k) {
         return Err(be(format!(
             "vulkan adapter: Op::Sample top_k {top_k} is outside the GPU sampler's \
-             2..={} range",
+             0 or 2..={} range",
             crate::kernels::SAMPLE_KMAX
         )));
     }
-    let cand = pooled(pool, be_, "sample_cand", 2 * 256 * *top_k as usize * 4)?;
+    let cand_bytes = if k == 0 {
+        (2 * 256 * crate::kernels::SAMPLE_KMAX + 512) * 4
+    } else {
+        2 * 256 * k * 4
+    };
+    let cand = pooled(pool, be_, "sample_cand", cand_bytes)?;
     match mode {
         // Record-once/self-advancing path (single-shot `execute` OR chained
         // `execute_chain` — the same recording serves both): `u` is a 64-slot ring keyed

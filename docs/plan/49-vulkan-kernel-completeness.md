@@ -1,6 +1,6 @@
 # 49 — Vulkan kernel completeness (BitNet, sampling, MoE tails, RDNA4 matrix units)
 
-**Status:** not started (2026-12-25)
+**Status:** in progress (S2, S3a done; 2026-12-25)
 
 ## Goal
 
@@ -91,7 +91,7 @@ the GPU sampling path (`Op::Sample`) so they can stay chained instead of paying
 a submit, a full-vocabulary logits download, and a host softmax per token.
 Depends on S2.
 
-#### S3a — Full-vocabulary `top_p` in `Op::Sample` and host allocation cleanup
+#### S3a — Full-vocabulary `top_p` in `Op::Sample` and host allocation cleanup (done)
 
 - **Targets:**
   - `crates/infr-vulkan/shaders/sample_topk.comp` (stage 1 emits each
@@ -110,6 +110,7 @@ Depends on S2.
     cases, and fallback triggers.
   - Speed A/B: `infr run --temp 0.6 --top-p 0.9 --top-k 0` vs `--top-k 40` on a
     0.6B and an 8B model (closing the ~5–10% decode gap).
+- **Status:** done.
 
 #### S3b — On-device penalties and `min_p` over a device history buffer
 

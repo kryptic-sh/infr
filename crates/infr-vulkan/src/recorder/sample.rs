@@ -114,7 +114,9 @@ impl<'a> Recorder<'a> {
     /// Vocab-scale GPU stochastic sampling (`Op::Sample`): temperature + top-k + top-p over `n`
     /// logits → token id in `out_id[0]`, with the uniform draw read from the 1-float `u` BUFFER
     /// (record-once replayable — the host rewrites 4 bytes per token). Two-stage (see
-    /// sample_topk.comp); `cand` = 2*256*top_k f32 scratch. Requires `2 <= top_k <= SAMPLE_KMAX`.
+    /// sample_topk.comp); `cand` = `2*256*top_k` f32 scratch for `2 <= top_k <= SAMPLE_KMAX`, or
+    /// `2*256*SAMPLE_KMAX + 512` f32 scratch when `top_k == 0` (full-vocabulary mode, writing
+    /// `u32::MAX` to `out_id[0]` if the nucleus overflows `SAMPLE_KMAX`).
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -130,8 +132,9 @@ impl<'a> Recorder<'a> {
         temp: f32,
         top_p: f32,
     ) {
-        debug_assert!(top_k >= 2);
+        debug_assert!(top_k == 0 || top_k >= 2);
         assert_shared_limit("sample_topk", "top_k", top_k, SAMPLE_KMAX);
+        let k_cand = if top_k == 0 { SAMPLE_KMAX } else { top_k };
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(top_k as u32).to_ne_bytes());
@@ -146,7 +149,7 @@ impl<'a> Recorder<'a> {
         self.neutral();
         self.dispatch(k1, &[Self::vkb(logits), Self::vkb(cand)], 1, &push, 256);
         let mut push2 = [0u8; 16];
-        push2[0..4].copy_from_slice(&(256u32 * top_k as u32).to_ne_bytes());
+        push2[0..4].copy_from_slice(&(256u32 * k_cand as u32).to_ne_bytes());
         push2[4..16].copy_from_slice(&push[4..16]);
         let k2 = self
             .be
@@ -183,8 +186,9 @@ impl<'a> Recorder<'a> {
         temp: f32,
         top_p: f32,
     ) {
-        debug_assert!(top_k >= 2);
+        debug_assert!(top_k == 0 || top_k >= 2);
         assert_shared_limit("sample_topk_chain", "top_k", top_k, SAMPLE_KMAX);
+        let k_cand = if top_k == 0 { SAMPLE_KMAX } else { top_k };
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(top_k as u32).to_ne_bytes());
@@ -199,7 +203,7 @@ impl<'a> Recorder<'a> {
         self.neutral();
         self.dispatch(k1, &[Self::vkb(logits), Self::vkb(cand)], 1, &push, 256);
         let mut push2 = [0u8; 16];
-        push2[0..4].copy_from_slice(&(256u32 * top_k as u32).to_ne_bytes());
+        push2[0..4].copy_from_slice(&(256u32 * k_cand as u32).to_ne_bytes());
         push2[4..16].copy_from_slice(&push[4..16]);
         // Binding order matches sample_topk.comp's CHAIN layout: cand(0), u_buf(1), params(2),
         // out_id(3) — `params` is a READ so it sits before the write (`dispatch`'s hazard tracker

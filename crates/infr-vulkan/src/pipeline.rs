@@ -527,6 +527,7 @@ impl Backend for PipelineBackend {
         c.decode_replay = false;
         c.embed_gather = false;
         c.gpu_sample = false;
+        c.gpu_sample_full_vocab = false;
         c.argmax_rows = false;
         c.argmax_prob = false;
         // The residual stream crosses devices between stages, so the caller's buffer is not what

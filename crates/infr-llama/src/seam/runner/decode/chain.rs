@@ -7,9 +7,46 @@ use crate::seam::routing::RouteAsk;
 use crate::seam::weights::MtpDeltaCkpt;
 use anyhow::{Result as AResult, anyhow};
 
+/// Pure gate behind [`can_chain`], factored out so unit tests can exercise every guard directly.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent chaining precondition"
+)]
+pub(in super::super) fn can_chain_gate(
+    has_recurrent_state: bool,
+    gpu_embed: bool,
+    gpu_argmax: bool,
+    gpu_sample: bool,
+    sampler_top_k: usize,
+    route_ask_none: bool,
+    planned: bool,
+    chain_n: usize,
+    ipl_none: bool,
+    decode_feed_none: bool,
+    gpu_pos: bool,
+) -> bool {
+    gpu_embed
+        && (gpu_argmax || gpu_sample)
+        // A chain feeds each step's sampled id on the device, with no host step between them to
+        // upload a selection or read one back.
+        && route_ask_none
+        && planned
+        && chain_n >= 2
+        && ipl_none
+        // A chain feeds each step the id the device sampled; a decode feed replaces that id.
+        && decode_feed_none
+        && gpu_pos
+        // A full-vocab (`top_k == 0`) chain can overflow `SAMPLE_KMAX` mid-chunk, leaving later
+        // steps in the same submission already executed on the device. Stateless KV caches
+        // overwrite those rows on rewind, whereas recurrent state (DeltaNet / ShortConv) cannot
+        // be rewound to a mid-chain step.
+        && !(has_recurrent_state && gpu_sample && sampler_top_k == 0)
+}
+
 /// Whether this call's steps may run in chained chunks. `planned`: there is a record-once plan.
 pub(super) fn can_chain(cx: &DecodeCx<'_, '_>, route_ask: Option<RouteAsk>, planned: bool) -> bool {
     let DecodeCx {
+        c,
         ec,
         bufs,
         gpu_embed,
@@ -17,6 +54,7 @@ pub(super) fn can_chain(cx: &DecodeCx<'_, '_>, route_ask: Option<RouteAsk>, plan
         gpu_sample,
         chain_n,
         decode_feed,
+        sampler,
         ..
     } = *cx;
     // Chained decode (Vulkan): run N decode iterations in ONE submission — the sampled id feeds
@@ -34,17 +72,19 @@ pub(super) fn can_chain(cx: &DecodeCx<'_, '_>, route_ask: Option<RouteAsk>, plan
     // positions and declines every chunk (`Backend::execute_chain`), so not attempting one saves
     // its uploads. Metal never reads the key, so turning it off there gives up chains Metal could
     // have run.
-    gpu_embed
-        && (gpu_argmax || gpu_sample)
-        // A chain feeds each step's sampled id on the device, with no host step between them to
-        // upload a selection or read one back.
-        && route_ask.is_none()
-        && planned
-        && chain_n >= 2
-        && bufs.ipl_buf.is_none()
-        // A chain feeds each step the id the device sampled; a decode feed replaces that id.
-        && decode_feed.is_none()
-        && ec.kernels.vulkan.gpu_pos
+    can_chain_gate(
+        c.has_recurrent_state(),
+        gpu_embed,
+        gpu_argmax,
+        gpu_sample,
+        sampler.top_k,
+        route_ask.is_none(),
+        planned,
+        chain_n,
+        bufs.ipl_buf.is_none(),
+        decode_feed.is_none(),
+        ec.kernels.vulkan.gpu_pos,
+    )
 }
 
 /// Snapshot the recurrent state before a chain can run past the turn's stop.
@@ -103,6 +143,9 @@ pub(super) enum Chain {
     Stopped,
     /// This many positions were fed.
     Advanced(usize),
+    /// `fed` positions before the overflow succeeded; position `pos + fed` overflowed
+    /// `Op::Sample`'s candidate capacity and must be re-run on the host.
+    Overflow(usize),
 }
 
 /// Run one chunk of chained steps from `pos`, the frontier.
@@ -177,16 +220,14 @@ pub(super) fn chain_step<F: FnMut(u32)>(
             .execute_chain(plan.as_ref(), b, n)
             .map_err(|e| anyhow!("{e}"))?
         {
-            // Each step that ran used one draw, in order, so the stream moves past those
-            // alone: a chain cut short leaves it where a per-token run would be.
-            if gpu_sample {
-                for _ in &ids {
-                    crate::sampling::next_uniform(&mut st.rng);
-                }
-            }
             let mut stop = false;
+            let mut overflowed = false;
             let mut fed = 0usize;
             for &id in &ids {
+                if gpu_sample && id == u32::MAX {
+                    overflowed = true;
+                    break;
+                }
                 st.out.push(id);
                 st.decode_n += 1;
                 st.chained_n += 1;
@@ -210,6 +251,15 @@ pub(super) fn chain_step<F: FnMut(u32)>(
                     break;
                 }
             }
+            // Each step that completed (or ran without overflowing) used one draw, in order.
+            // If step `fed` overflowed, advance `st.rng` by `fed` draws only so the host
+            // fallback for `pos + fed` consumes the exact draw that step `fed` used on the GPU.
+            if gpu_sample {
+                let draws = if overflowed { fed } else { ids.len() };
+                for _ in 0..draws {
+                    crate::sampling::next_uniform(&mut st.rng);
+                }
+            }
             st.decode_t += step_t0.elapsed();
             // The chain fed positions `pos..pos+fed-1` with kept tokens (`cur[pos]` then each
             // accepted sampled id); the final sampled id was pushed but never fed, so its row isn't
@@ -219,6 +269,8 @@ pub(super) fn chain_step<F: FnMut(u32)>(
             }
             return Ok(if stop {
                 Chain::Stopped
+            } else if overflowed {
+                Chain::Overflow(fed)
             } else {
                 Chain::Advanced(fed)
             });

@@ -229,8 +229,15 @@ pub(super) fn collect_extra_scratch_with(
                 }
             }
             Op::Sample { top_k, .. } => {
-                if (2..=crate::kernels::SAMPLE_KMAX).contains(&(*top_k as usize)) {
-                    b.add_op_local(op_idx, "sample_cand", 2 * 256 * (*top_k as usize) * 4);
+                let k = *top_k as usize;
+                if k == 0 {
+                    b.add_op_local(
+                        op_idx,
+                        "sample_cand",
+                        (2 * 256 * crate::kernels::SAMPLE_KMAX + 512) * 4,
+                    );
+                } else if (2..=crate::kernels::SAMPLE_KMAX).contains(&k) {
+                    b.add_op_local(op_idx, "sample_cand", 2 * 256 * k * 4);
                 }
             }
             Op::Argmax { .. } => {

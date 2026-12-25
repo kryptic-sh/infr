@@ -339,12 +339,20 @@ pub fn execute_chain(
     let mut rbytes = vec![0u8; 64 * 4];
     be_.download(ring.as_ref(), &mut rbytes)?;
     let ring_u32: &[u32] = bytemuck::cast_slice(&rbytes);
-    let ids = (1..=n as u32)
+    let mut ids: Vec<u32> = (1..=n as u32)
         // `p0` can be the `-1i32 as u32` sentinel from `read_pos0` (no prior decode yet); the `&
         // 63` mask below is applied AFTER the add, so wrapping is the arithmetically correct sum
         // — only the non-wrapping `+` panics in debug on the sentinel.
         .map(|i| ring_u32[(p0.wrapping_add(i) & 63) as usize])
         .collect();
+    if let Some(ov) = ids.iter().position(|&id| id == u32::MAX) {
+        ids.truncate(ov + 1);
+        // The chain ran all `n` replays on the device, advancing `replay.params` to `p0 + n`,
+        // while the caller will rewind to `p0 + 1 + ov` to re-run the overflowed step on the
+        // host. Drop the cached recording so the next replay call re-reads `pos_buf` and re-syncs
+        // `replay.params`.
+        *guard = None;
+    }
     Ok(Some(ids))
 }
 

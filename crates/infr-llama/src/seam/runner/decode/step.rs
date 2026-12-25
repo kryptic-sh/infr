@@ -17,6 +17,7 @@ pub(super) struct Ran {
     at_frontier: bool,
     h_tap_buf: Option<Box<dyn Buffer>>,
     step_copied_logits: bool,
+    force_host_sample: bool,
 }
 
 /// Upload the step's inputs and execute it, on the record-once plan or a graph built for `pos`.
@@ -26,6 +27,7 @@ pub(super) fn run_step(
     ro: &GatedPlan<'_, Replay<'_>>,
     route: Option<&mut RouteTap<'_>>,
     pos: usize,
+    force_host_sample: bool,
 ) -> AResult<Ran> {
     let DecodeCx {
         be,
@@ -101,10 +103,14 @@ pub(super) fn run_step(
 
     // Only sample once we're past the prompt (decode position = last prompt token onward).
     let is_decode = pos + 1 >= prompt.len();
+    let use_gpu_sample = gpu_sample && !force_host_sample;
     // GPU stochastic sampling: draw this step's uniform from the SAME xorshift stream the
     // host sampler would consume, into both slots a sampler may read (`seed_step_uniform`).
-    // Only frontier rows sample, matching the host path's rng consumption exactly.
-    if gpu_sample && is_decode && pos + 1 == st.cur.len() {
+    // Only frontier rows sample, matching the host path's rng consumption exactly. Save `rng`
+    // beforehand so a full-vocab `Op::Sample` overflow (`u32::MAX`) can rewind it and re-sample
+    // on the host with the same draw.
+    if use_gpu_sample && is_decode && pos + 1 == st.cur.len() {
+        st.step_rng_prev = st.rng;
         seed_step_uniform(
             &mut st.u_ring_host,
             pos,
@@ -146,7 +152,7 @@ pub(super) fn run_step(
         let copy_logits_to_host = host_logits.host_copy_target().is_some()
             && is_decode
             && at_frontier
-            && !(gpu_argmax || gpu_sample);
+            && !(gpu_argmax || use_gpu_sample);
         let (g, h) = build_graph(
             build,
             BuildArgs {
@@ -158,7 +164,7 @@ pub(super) fn run_step(
                 dyn_sc_scale: false,
                 h_tap: want_h,
                 gpu_argmax,
-                gpu_sample,
+                gpu_sample: use_gpu_sample,
                 copy_logits_to_host,
                 use_ids: gpu_embed,
                 mtp_verify: false, // ordinary per-token decode, not MTP verify
@@ -224,6 +230,7 @@ pub(super) fn run_step(
         at_frontier,
         h_tap_buf,
         step_copied_logits,
+        force_host_sample,
     })
 }
 
@@ -252,10 +259,12 @@ pub(super) fn take_token<F: FnMut(u32)>(
     } = *cx;
     let SessionBufs { host_logits, .. } = bufs;
     if ran.is_decode && ran.at_frontier {
+        let use_gpu_sample = gpu_sample && !ran.force_host_sample;
         // GPU-sampled paths (argmax or stochastic): skip the [vocab] logits download
         // entirely — the sampled id is read below (4 bytes). The one-time `logits_out` hook
         // still wants the full row.
-        if !(gpu_argmax || gpu_sample) || st.logits_out.is_some() {
+        let logits_downloaded = !(gpu_argmax || use_gpu_sample) || st.logits_out.is_some();
+        if logits_downloaded {
             if ran.step_copied_logits {
                 host_logits.read_copied(be, &mut st.logits)?;
             } else {
@@ -320,11 +329,23 @@ pub(super) fn take_token<F: FnMut(u32)>(
                 return Ok(true);
             }
         } else {
-            let next = if gpu_argmax || gpu_sample {
+            let next = if gpu_argmax || use_gpu_sample {
                 // Device-side sampling (Op::Argmax / Op::Sample): read back the 4-byte id.
                 let mut idb = [0u8; 4];
                 be.download(id_out, &mut idb).map_err(|e| anyhow!("{e}"))?;
-                u32::from_le_bytes(idb)
+                let id = u32::from_le_bytes(idb);
+                if use_gpu_sample && id == u32::MAX {
+                    // Full-vocabulary `Op::Sample` overflowed `SAMPLE_KMAX`: download the
+                    // already-computed `[vocab]` logits, rewind `rng` to before this step's draw,
+                    // and sample on the host.
+                    if !logits_downloaded {
+                        host_logits.read(be, &mut st.logits)?;
+                    }
+                    st.rng = st.step_rng_prev;
+                    crate::sampling::sample_logits(&st.logits, sampler, &mut st.rng)
+                } else {
+                    id
+                }
             } else {
                 // Serve-only: logit_bias and repetition penalties patch the row in place (no-op
                 // allocation-wise — `penalties` is `None` on every other path, so this is one

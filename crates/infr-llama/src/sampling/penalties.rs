@@ -19,6 +19,9 @@ pub struct Penalties {
     /// The last `last_n` ids in order (llama.cpp's `repeat_penalty` window, seeded from the
     /// prompt and extended with each generated token).
     recent: std::collections::VecDeque<u32>,
+    /// Multiplicity of each token id currently inside `recent`, so [`Self::apply`] iterates
+    /// distinct ids in the window with zero per-token allocation.
+    repeat_counts: std::collections::HashMap<u32, u32>,
 }
 
 impl Penalties {
@@ -35,7 +38,25 @@ impl Penalties {
             last_n: r.repeat_last_n,
             counts: std::collections::HashMap::new(),
             recent: std::collections::VecDeque::new(),
+            repeat_counts: std::collections::HashMap::new(),
         })
+    }
+
+    fn push_repeat(&mut self, t: u32) {
+        self.recent.push_back(t);
+        *self.repeat_counts.entry(t).or_insert(0) += 1;
+        while self.recent.len() > self.last_n {
+            if let Some(old) = self.recent.pop_front()
+                && let std::collections::hash_map::Entry::Occupied(mut e) =
+                    self.repeat_counts.entry(old)
+            {
+                if *e.get() <= 1 {
+                    e.remove();
+                } else {
+                    *e.get_mut() -= 1;
+                }
+            }
+        }
     }
 
     /// Seed the `repeat_penalty` window with the trailing `last_n` tokens of `prompt`, matching
@@ -48,9 +69,8 @@ impl Penalties {
             return;
         }
         let start = prompt.len().saturating_sub(self.last_n);
-        self.recent.extend(&prompt[start..]);
-        while self.recent.len() > self.last_n {
-            self.recent.pop_front();
+        for &t in &prompt[start..] {
+            self.push_repeat(t);
         }
     }
 
@@ -87,13 +107,10 @@ impl Penalties {
         }
         if self.repeat != 1.0 && self.last_n > 0 {
             // llama.cpp's `penalties` sampler scales each DISTINCT id in the window ONCE — a token
-            // repeated K times must be divided by `repeat`, not `repeat^K`. The raw `recent` deque
-            // holds duplicates, so dedup it: penalize a given id the first time it is seen only.
-            let mut seen = std::collections::HashSet::with_capacity(self.recent.len());
-            for &t in &self.recent {
-                if !seen.insert(t) {
-                    continue;
-                }
+            // repeated K times must be divided by `repeat`, not `repeat^K`. `repeat_counts` tracks
+            // exact multiplicities in `recent`, so iterating its keys visits each distinct id once
+            // without allocating a per-token `HashSet`.
+            for &t in self.repeat_counts.keys() {
                 let Some(l) = logits.get_mut(t as usize) else {
                     continue; // id past the end of this row — unsamplable here, so nothing to bias
                 };
@@ -134,10 +151,7 @@ impl Penalties {
             *self.counts.entry(t).or_insert(0) += 1;
         }
         if self.repeat != 1.0 && self.last_n > 0 {
-            self.recent.push_back(t);
-            while self.recent.len() > self.last_n {
-                self.recent.pop_front();
-            }
+            self.push_repeat(t);
         }
     }
 }

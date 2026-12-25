@@ -1851,3 +1851,93 @@ fn sample_logits_picks_and_draws_as_the_reference_does() {
     }
     assert!(compared > 10_000, "only {compared} cases compared");
 }
+
+/// Duplicate tokens in the `repeat_penalty` window stay penalized (once) until their LAST copy
+/// rolls out of `repeat_last_n`: popping an earlier copy while another remains in the window must
+/// not drop the token from `repeat_counts`.
+#[test]
+fn repeat_penalty_duplicate_tokens_stay_penalized_until_last_copy_rolls_out() {
+    let ctx = RequestCtx::new(RequestSampling {
+        repeat_penalty: 2.0,
+        repeat_last_n: 3,
+        ..Default::default()
+    });
+    let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+    // Prompt window of 3 holds [1, 2, 1]: token 1 has multiplicity 2, token 2 has multiplicity 1.
+    p.seed_prompt(&[0, 1, 2, 1]);
+
+    // Step 0: tokens 1 and 2 penalized once each; token 0 and 3 untouched.
+    let mut logits = vec![4.0; 4];
+    p.apply(&mut logits);
+    assert_eq!(logits, [4.0, 2.0, 2.0, 4.0]);
+
+    // Observing token 3 pops the FIRST copy of token 1 -> window is [2, 1, 3].
+    // Token 1 still has a second copy in the window and must remain penalized once.
+    p.observe(3);
+    let mut logits = vec![4.0; 4];
+    p.apply(&mut logits);
+    assert_eq!(logits, [4.0, 2.0, 2.0, 2.0]);
+
+    // Observing token 0 pops token 2 -> window is [1, 3, 0].
+    // Token 2 is now out; token 1 is still in.
+    p.observe(0);
+    let mut logits = vec![4.0; 4];
+    p.apply(&mut logits);
+    assert_eq!(logits, [2.0, 2.0, 4.0, 2.0]);
+
+    // Observing token 0 again pops the LAST copy of token 1 -> window is [3, 0, 0].
+    // Token 1 is now out; token 0 has two copies and stays penalized once.
+    p.observe(0);
+    let mut logits = vec![4.0; 4];
+    p.apply(&mut logits);
+    assert_eq!(logits, [2.0, 4.0, 4.0, 2.0]);
+}
+
+/// Reusing thread-local scratch in `truncated_softmax`'s full-vocab (`k >= n`) arm across
+/// shrinking and growing vocabulary lengths must never leak stale indices or values from an
+/// earlier larger call.
+#[test]
+fn full_vocab_scratch_reuse_across_shrinking_and_growing_n() {
+    let make_logits = |n: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                if i == n - 1 {
+                    8.0
+                } else if i == n / 2 {
+                    7.5
+                } else {
+                    -2.0 + (i % 7) as f32 * 0.1
+                }
+            })
+            .collect()
+    };
+
+    for top_p in [0.9f32, 1.0f32] {
+        // Warm up with a large n (2048 > NUCLEUS_PROBE_K), shrink to 5, then grow to 4096.
+        for n in [2048usize, 5, 4096, 3, 128] {
+            let logits = make_logits(n);
+            let (idx, probs) = truncated_softmax(&logits, 0.7, 0, top_p, 0.0);
+            assert!(!idx.is_empty());
+            assert_eq!(idx.len(), probs.len());
+            for (&i, &p) in idx.iter().zip(&probs) {
+                assert!(i < n, "stale index {i} >= {n} leaked from scratch");
+                assert!(p.is_finite() && p >= 0.0);
+            }
+            if top_p < 1.0 {
+                assert_eq!(idx[0], n - 1, "top token mismatch at n={n}");
+                assert_eq!(idx[1], n / 2, "second token mismatch at n={n}");
+            } else {
+                assert!(idx.contains(&(n - 1)));
+                assert!(idx.contains(&(n / 2)));
+            }
+        }
+    }
+
+    // Non-finite sum arm (`top_p >= 1.0`, all `-inf`) after a larger call must not leak indices.
+    let big = make_logits(2048);
+    let _ = truncated_softmax(&big, 1.0, 0, 1.0, 0.0);
+    let all_neg_inf = vec![f32::NEG_INFINITY; 4];
+    let (idx, probs) = truncated_softmax(&all_neg_inf, 1.0, 0, 1.0, 0.0);
+    assert_eq!(idx, [0, 1, 2, 3]);
+    assert_eq!(probs.len(), 4);
+}

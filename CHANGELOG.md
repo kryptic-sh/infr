@@ -54,6 +54,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Full-vocabulary GPU `top_p` sampling (`top_k = 0`) and host sampling
+  allocation cleanup**: Vulkan `Op::Sample` (`sample_topk.comp`) now supports
+  `top_k = 0` with `top_p < 1.0` on-device (including chained decode for
+  stateless KV models), reducing per-workgroup `(max, sum_exp)` pairs for the
+  full-vocabulary denominator and falling back to host sampling only when the
+  nucleus overflows `SAMPLE_KMAX`; on the host path, `Penalties::apply` now
+  tracks repeat-window multiplicities without a per-token `HashSet` allocation
+  and full-vocabulary `truncated_softmax` reuses thread-local scratch buffers.
 - **Vulkan planned activation arena enabled by default (`memory.act_arena`)**:
   static Vulkan forwards now pack used `Internal` activation tensors and
   op-internal `ScratchPool` scratch into one lifetime-planned arena buffer

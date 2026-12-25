@@ -8,6 +8,8 @@ use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteAsk, RouteBufs, RouteTap};
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{Result as AResult, anyhow};
+#[cfg(test)]
+pub(super) use chain::can_chain_gate;
 use chain::{Chain, can_chain, chain_step, snapshot_at_boundary};
 use infr_core::backend::{Backend, Buffer, BufferUsage, Capabilities};
 use infr_core::tensor::DType;
@@ -112,6 +114,10 @@ struct DecodeState<'a> {
     cur: Vec<u32>,
     logits: Vec<f32>,
     rng: u64,
+    /// `rng` saved right before `seed_step_uniform` consumes a draw for a single GPU-sampled step,
+    /// so an `Op::Sample` overflow (`u32::MAX`) can rewind `rng` and sample on the host with the
+    /// exact same draw.
+    step_rng_prev: u64,
     penalties: Option<crate::sampling::Penalties>,
     constraint: Option<&'a mut crate::grammar::Constraint>,
     logits_out: Option<&'a mut Vec<f32>>,
@@ -342,6 +348,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         cur: prompt.to_vec(),
         logits: vec![0f32; c.vocab],
         rng,
+        step_rng_prev: rng,
         penalties,
         constraint,
         logits_out,
@@ -502,9 +509,18 @@ fn decode_loop<F: FnMut(u32)>(
                     pos += fed;
                     continue;
                 }
+                Chain::Overflow(fed) => {
+                    pos += fed;
+                    let ran = run_step(cx, st, ro, route.as_deref_mut(), pos, true)?;
+                    if take_token(cx, st, &ran, on_token)? {
+                        break;
+                    }
+                    pos += 1;
+                    continue;
+                }
             }
         }
-        let ran = run_step(cx, st, ro, route.as_deref_mut(), pos)?;
+        let ran = run_step(cx, st, ro, route.as_deref_mut(), pos, false)?;
         if take_token(cx, st, &ran, on_token)? {
             break;
         }

@@ -985,8 +985,11 @@ pub enum Op {
     /// (top-k select desc, ties to the lower index → raw-prob nucleus cutoff → softmax(temp) →
     /// CDF walk), so a sampled request draws from the same distribution; a backend's `exp` is not
     /// the host's `math::exp`, so a `u` near a CDF boundary may pick a neighbouring token and a
-    /// seed need not reproduce the host's tokens. `top_k` must be `2..=64` (backend kernel bound);
-    /// the runner gates.
+    /// seed need not reproduce the host's tokens. `top_k` is either `2..=64` (bounded top-k) or
+    /// `0` (full-vocabulary mode when [`crate::backend::Capabilities::gpu_sample_full_vocab`] is
+    /// set: the backend computes the full-vocabulary raw softmax denominator and writes the
+    /// `u32::MAX` overflow sentinel to `dst[0]` if the nucleus does not fit within its candidate
+    /// capacity, signaling the runner to fall back to host sampling).
     Sample {
         x: TensorId,
         u: TensorId,

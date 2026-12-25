@@ -1149,3 +1149,257 @@ fn grammar_constrained_decode_emits_logprobs() {
         assert_eq!(lp.top[0].logprob, 0.0);
     }
 }
+
+/// `settle_sampling` enables `gpu_sample` for full-vocabulary `top_k == 0` with `top_p < 1.0`
+/// when `caps.gpu_sample_full_vocab` is set, and keeps `top_p == 1.0` (or backends without
+/// `gpu_sample_full_vocab`) on the host path.
+#[test]
+fn settle_sampling_gates_full_vocab_gpu_sample() {
+    let (_g, cfg) = open_synthetic("settle-full-vocab", &llama_gguf("llama", None));
+    let ec = EngineConfig::default();
+    let caps_full = infr_core::backend::Capabilities {
+        gpu_sample: true,
+        gpu_sample_full_vocab: true,
+        ..Default::default()
+    };
+    let caps_bounded_only = infr_core::backend::Capabilities {
+        gpu_sample: true,
+        gpu_sample_full_vocab: false,
+        ..Default::default()
+    };
+    let req_top_p = |top_k, top_p| {
+        crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+            temp: Some(0.6),
+            top_k: Some(top_k),
+            top_p: Some(top_p),
+            ..Default::default()
+        })
+    };
+
+    let req_09 = req_top_p(0, 0.9);
+    let full_09 =
+        super::super::setup::settle_sampling(&cfg, &ec, &caps_full, Some(&req_09), &[1], 8, false)
+            .expect("settle");
+    assert!(
+        full_09.gpu_sample,
+        "top_k=0 top_p=0.9 with gpu_sample_full_vocab must enable gpu_sample"
+    );
+
+    let req_10 = req_top_p(0, 1.0);
+    let full_10 =
+        super::super::setup::settle_sampling(&cfg, &ec, &caps_full, Some(&req_10), &[1], 8, false)
+            .expect("settle");
+    assert!(
+        !full_10.gpu_sample,
+        "top_k=0 top_p=1.0 must stay on the host path"
+    );
+
+    let no_cap = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_bounded_only,
+        Some(&req_09),
+        &[1],
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(
+        !no_cap.gpu_sample,
+        "top_k=0 without gpu_sample_full_vocab must stay on the host path"
+    );
+
+    let req_20 = req_top_p(20, 0.9);
+    let bounded = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_bounded_only,
+        Some(&req_20),
+        &[1],
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(
+        bounded.gpu_sample,
+        "bounded top_k=20 needs only caps.gpu_sample"
+    );
+}
+
+/// `can_chain_gate` allows chaining for stateless KV models with `top_k == 0`, blocks chaining
+/// for recurrent-state models (`DeltaNet` / `ShortConv`) when `gpu_sample && top_k == 0`, and
+/// still allows recurrent-state models to chain under bounded `top_k` or greedy `gpu_argmax`.
+#[test]
+fn can_chain_blocks_recurrent_models_under_full_vocab_gpu_sample() {
+    let gate = super::super::decode::can_chain_gate;
+    // Stateless KV model + full-vocab GPU sample: allowed.
+    assert!(gate(
+        false, true, false, true, 0, true, true, 8, true, true, true
+    ));
+    // Recurrent-state model + full-vocab GPU sample: blocked.
+    assert!(!gate(
+        true, true, false, true, 0, true, true, 8, true, true, true
+    ));
+    // Recurrent-state model + bounded top_k GPU sample: allowed.
+    assert!(gate(
+        true, true, false, true, 20, true, true, 8, true, true, true
+    ));
+    // Recurrent-state model + greedy GPU argmax (even if sampler.top_k == 0): allowed.
+    assert!(gate(
+        true, true, true, false, 0, true, true, 8, true, true, true
+    ));
+}
+
+/// Chained Vulkan decode with `top_k = 0, top_p = 0.9` chains on the device and matches
+/// single-step decode token-for-token under the same seed.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn chained_full_vocab_top_p_matches_single_step_vulkan() {
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let make_ec = |decode_chain: usize| {
+        let mut ec = EngineConfig::default();
+        ec.sampling.temp = 0.8;
+        ec.sampling.top_k = 0;
+        ec.sampling.top_p = 0.9;
+        ec.sampling.seed = Some(CHAIN_DRAW_SEED);
+        ec.sampling.ignore_eos = true;
+        ec.spec.decode_chain = decode_chain;
+        ec
+    };
+    let mut model = llama_gguf("llama", None);
+    let embd = model
+        .tensors
+        .iter_mut()
+        .find(|t| t.name == "token_embd.weight")
+        .expect("the embedding table");
+    embd.fill = Fill::ExactF16(embd.values());
+
+    let mut want = Vec::new();
+    with_vulkan_run(
+        &vk,
+        "llama-full-vocab-single",
+        &model,
+        make_ec(1),
+        CHAIN_DRAW_CTX,
+        |_| {},
+        |vk, run| {
+            let (out, stats) = run(vk, &Q35_FIRST, CHAIN_DRAW_TOKENS, &mut None, None, None);
+            assert_eq!(stats.n_chained, 0);
+            assert_eq!(out.len(), CHAIN_DRAW_TOKENS);
+            want = out;
+        },
+    );
+
+    with_vulkan_run(
+        &vk,
+        "llama-full-vocab-chain",
+        &model,
+        make_ec(8),
+        CHAIN_DRAW_CTX,
+        |_| {},
+        |vk, run| {
+            let (got, stats) = run(vk, &Q35_FIRST, CHAIN_DRAW_TOKENS, &mut None, None, None);
+            if infr_core::backend::Backend::max_decode_chain(vk) >= 2 {
+                assert!(
+                    stats.n_chained > 0,
+                    "top_k=0 top_p=0.9 decode did not chain"
+                );
+            }
+            assert_eq!(
+                got, want,
+                "chained top_k=0 top_p=0.9 diverged from single-step"
+            );
+        },
+    );
+}
+
+/// Forced GPU `Op::Sample` overflow parity (single-step and chained): a synthetic llama with
+/// `vocab = 128 > SAMPLE_KMAX` and all-zero `output.weight` produces a flat logits row at every
+/// step, so `top_k = 0, top_p = 0.9` overflows `SAMPLE_KMAX` on the GPU and falls back to host
+/// sampling. Both single-step (`decode_chain = 1`) and chained (`decode_chain = 8`) must match
+/// the pure host path (`gpu_sample = false`) token-for-token under the same seed.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn forced_full_vocab_overflow_matches_host_single_step_and_chained_vulkan() {
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let vocab = 128usize;
+    let mut model = llama_gguf("llama", None);
+    for t in &mut model.tensors {
+        if t.name == "token_embd.weight" {
+            t.shape = vec![super::harness::Q35_NE, vocab];
+            let vals: Vec<f32> = (0..super::harness::Q35_NE * vocab)
+                .map(|i| ((i % 29) as f32 - 14.0) * 0.02)
+                .collect();
+            t.fill = Fill::ExactF16(vals);
+        } else if t.name == "output.weight" {
+            t.shape = vec![super::harness::Q35_NE, vocab];
+            t.fill = Fill::Exact(vec![0.0f32; super::harness::Q35_NE * vocab]);
+        }
+    }
+
+    let make_ec = |gpu_sample: bool, decode_chain: usize| {
+        let mut ec = EngineConfig::default();
+        ec.sampling.temp = 0.8;
+        ec.sampling.top_k = 0;
+        ec.sampling.top_p = 0.9;
+        ec.sampling.seed = Some(CHAIN_DRAW_SEED);
+        ec.sampling.ignore_eos = true;
+        ec.spec.gpu_sample = gpu_sample;
+        ec.spec.decode_chain = decode_chain;
+        ec
+    };
+
+    let n_tokens = 12usize;
+    let mut host_out = Vec::new();
+    with_vulkan_run(
+        &vk,
+        "llama-overflow-host",
+        &model,
+        make_ec(false, 1),
+        CHAIN_DRAW_CTX,
+        |cfg| assert_eq!(cfg.vocab, vocab),
+        |vk, run| {
+            let (out, stats) = run(vk, &Q35_FIRST, n_tokens, &mut None, None, None);
+            assert_eq!(stats.n_chained, 0);
+            host_out = out;
+        },
+    );
+    assert_eq!(host_out.len(), n_tokens);
+
+    with_vulkan_run(
+        &vk,
+        "llama-overflow-single",
+        &model,
+        make_ec(true, 1),
+        CHAIN_DRAW_CTX,
+        |_| {},
+        |vk, run| {
+            let (out, stats) = run(vk, &Q35_FIRST, n_tokens, &mut None, None, None);
+            assert_eq!(stats.n_chained, 0);
+            assert_eq!(
+                out, host_out,
+                "single-step GPU overflow fallback diverged from host"
+            );
+        },
+    );
+
+    with_vulkan_run(
+        &vk,
+        "llama-overflow-chained",
+        &model,
+        make_ec(true, 8),
+        CHAIN_DRAW_CTX,
+        |_| {},
+        |vk, run| {
+            let (out, _stats) = run(vk, &Q35_FIRST, n_tokens, &mut None, None, None);
+            assert_eq!(
+                out, host_out,
+                "chained GPU overflow fallback diverged from host"
+            );
+        },
+    );
+}

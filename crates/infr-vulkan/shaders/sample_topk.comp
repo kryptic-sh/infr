@@ -10,7 +10,7 @@
 //     cand[256*k + w*k+j]; short/empty slices pad with -1e30. The union of per-slice top-k
 //     provably contains the global top-k.
 //   stage 2 (-DPASS2): one workgroup radix-selects the global top-k among the 256*k candidates,
-//     then sorts, softmax(temp), nucleus cutoff, inverse-CDF with `u` — `u` is read from a
+//     then sorts, raw-prob nucleus cutoff, softmax(temp), inverse-CDF with `u` — `u` is read from a
 //     1-float BUFFER (not a push constant) so a record-once replayed plan can vary it per token.
 //     -DCHAIN (stage 2 only, implies PASS2): the chained-decode variant — `u_buf` is a 64-slot
 //     ring (mirrors `id_log.comp`'s ring) and the draw is `u_buf[params[0] & 63]` instead of
@@ -192,28 +192,31 @@ void main() {
     uint m = all_fit ? min(gcnt, k) : ngt + geqcnt;
 
 #ifdef PASS2
-    // Phase C (single lane): sort the ≤k candidates descending, softmax+temp, nucleus cutoff,
-    // inverse-CDF sample with the buffered uniform — the same order of operations and ranking as
-    // the host `sample_logits` (exact ties rank lowest index first, as the host's index tie-break
-    // does), up to the `exp` difference noted in the header.
+    // Phase C (single lane): sort the ≤k candidates descending, raw-prob nucleus cutoff,
+    // softmax(temp) over the kept prefix, inverse-CDF sample with the buffered uniform — the same
+    // order of operations and ranking as the host `sample_logits` (exact ties rank lowest index
+    // first, as the host's index tie-break does), up to the `exp` difference noted in the header.
     if (tid == 0u) {
         sort_gathered(m);
         float maxl = gval[0];
-        float sum = 0.0;
-        for (uint j = 0u; j < m; j++) {
-            float p = exp((gval[j] - maxl) / pc.temp);
-            gval[j] = p; // reuse gval to hold probabilities
-            sum += p;
-        }
-        for (uint j = 0u; j < m; j++) { gval[j] /= sum; }
-        float cum = 0.0;
         uint cutoff = m;
-        for (uint j = 0u; j < m; j++) {
-            cum += gval[j];
-            if (cum >= pc.top_p) { cutoff = j + 1u; break; }
+        if (pc.top_p < 1.0) {
+            float sum_raw = 0.0;
+            for (uint j = 0u; j < m; j++) {
+                sum_raw += exp(gval[j] - maxl);
+            }
+            float cum = 0.0;
+            for (uint j = 0u; j < m; j++) {
+                cum += exp(gval[j] - maxl) / sum_raw;
+                if (cum >= pc.top_p) { cutoff = j + 1u; break; }
+            }
         }
         float total = 0.0;
-        for (uint j = 0u; j < cutoff; j++) { total += gval[j]; }
+        for (uint j = 0u; j < cutoff; j++) {
+            float p = exp((gval[j] - maxl) / pc.temp);
+            gval[j] = p; // reuse gval to hold tempered weights
+            total += p;
+        }
 #ifdef CHAIN
         float u = u_buf[params[0] & 63u];
 #else

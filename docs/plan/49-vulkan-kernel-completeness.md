@@ -53,7 +53,7 @@ difference on float inputs.
   - Decode and prefill speed A/B on BitNet to confirm rounding overhead.
 - **Tracks:** [`bitnet-input-rounding`](../backlog/bitnet-input-rounding.md).
 
-### S2 — Sampler order: `top_p` before `temperature`
+### S2 — Sampler order: `top_p` before `temperature` (done)
 
 Switch nucleus sampling so `top_p` cuts on raw probabilities and `temperature`
 is applied last, matching llama.cpp (owner decision). Today `truncated_softmax`,
@@ -82,8 +82,7 @@ S3** so full-vocabulary GPU sampling builds directly on the final order.
     token 0 is drawn with probability `0.933`).
   - Updated `reference_full_sort` and GPU parity suites pass; decode speed
     checked for regressions.
-- **Tracks:**
-  [`sampler-top-p-before-temperature`](../backlog/sampler-top-p-before-temperature.md).
+- **Status:** done (closed `sampler-top-p-before-temperature`).
 
 ### S3 — GPU full-vocab sampling (`top_k = 0`, penalties, `min_p`)
 

@@ -209,6 +209,28 @@ fn sample_f32_vocab_split_matches_cpu() {
 
 #[test]
 #[ignore = "requires a Metal GPU"]
+fn sample_f32_cuts_top_p_before_temperature() {
+    let xs = [2.0f32, 0.0, 0.0];
+    for uu in [0.5f32, 0.95, 0.98] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![3], DType::F32));
+        let u = g.input(TensorDesc::new(vec![1], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![1], DType::F32));
+        g.push(Op::Sample {
+            x,
+            u,
+            dst,
+            n: 3,
+            top_k: 3,
+            temp: 0.6,
+            top_p: 0.9,
+        });
+        assert_id_parity(&g, &[(x, f32_bytes(&xs)), (u, f32_bytes(&[uu]))], dst, 1);
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
 fn sample_f32_vocab_split_clamps_large_top_k() {
     let n = 151_936usize;
     let xs: Vec<f32> = rand_f32(n, 126).iter().map(|v| v * 8.0).collect();

@@ -172,9 +172,9 @@ const NUCLEUS_WIDEN: usize = 8;
 const LOGPROB_FLOOR: f32 = f32::MIN;
 
 /// Build the truncated, normalized sampling support shared by [`sample_logits`] and
-/// [`truncated_dist`]: top-k select, temperature softmax, normalize, then the top-p (nucleus)
-/// cutoff. Returns `(idx, probs)` — parallel, ALREADY truncated to the nucleus, with `probs`
-/// normalized over the selected support (so it sums to ≤1, the nucleus mass). The pairs are
+/// [`truncated_dist`]: top-k select, top-p (nucleus) cutoff on raw probabilities, then temperature
+/// softmax normalized over the kept support. Returns `(idx, probs)` — parallel, ALREADY truncated
+/// to the nucleus (and `min_p` when active, which can leave `probs` summing to ≤1). The pairs are
 /// descending by logit, except with `top_k == 0` and `top_p >= 1`: that support is every token with
 /// nonzero probability, in ascending index order, and no consumer may take `idx[0]` as the most
 /// likely token.
@@ -221,47 +221,15 @@ fn truncated_softmax(
         // wants `temp <= 0 || top_k == 1`), so every Llama decode with default sampling lands
         // here, once per token, on the host. It is worth the care.
         //
-        // The two O(n) passes below are LOAD-BEARING and stay: `maxl` for the exp shift, and `sum`
-        // as the TRUE full-vocab softmax denominator. Restricting `sum` to the selected candidates
-        // would renormalize over a subset and silently change every probability (and hence the
-        // sampled token, and `truncated_dist`'s MTP accept ratios). Note the index-order summation
-        // is also what makes this arm bit-identical to what shipped before.
+        // The two O(n) passes below are LOAD-BEARING and stay: `maxl` for the exp shift, and the
+        // full-vocab sum (`sum_raw` when `top_p < 1`, tempered `sum` when `top_p >= 1`) as the TRUE
+        // full-vocab softmax denominator. Restricting the raw denominator to the selected
+        // candidates would renormalize over a subset and silently change the nucleus cutoff (and
+        // hence the sampled token, and `truncated_dist`'s MTP accept ratios). Note the index-order
+        // summation is also what makes this arm deterministic and consistent across widening
+        // passes.
         let maxl = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        // Every token's `exp((l - maxl) / temp)`, once: the sum and every probability below
-        // read the same values.
-        let mut e: Vec<f32> = logits.iter().map(|&l| (l - maxl) / temp).collect();
-        math::exp_slice(&mut e);
-        let sum: f32 = e.iter().sum();
         let min_logit = min_logit(maxl);
-
-        // `top_p >= 1` with no top-k cut (`top_k` 0, or at least `n`) keeps every token that has
-        // any mass, so no order is needed and none is built: one O(n) pass in index order, where
-        // the widening below would end in a sort of the whole vocab (llama.cpp's top-p returns at
-        // once for `p >= 1` as well). Each kept probability is the same expression over the same
-        // `maxl` and `sum` the widening loop computes, so the distribution is unchanged; only the
-        // ORDER differs, and with it the token a given uniform lands on. Zero-probability tokens
-        // (masked `-inf`, or underflowed) are left out, which the sorted loop gets for free by
-        // putting them last: in index order one in front would take a draw of exactly 0. The
-        // sorted loop can also stop a hair early, once the rounded cumulative sum reaches 1.0;
-        // this pass never drops a token with mass.
-        // A row whose `sum` is not finite (a NaN or `+inf` logit, or every logit `-inf`) has no
-        // distribution to keep and stays on the sorted path, which handles it as before.
-        if top_p >= 1.0 && sum.is_finite() {
-            let mut idx = Vec::with_capacity(n);
-            let mut probs = Vec::with_capacity(n);
-            for (i, &l) in logits.iter().enumerate() {
-                let p = e[i] / sum;
-                if p > 0.0 && min_logit.is_none_or(|m| l >= m) {
-                    idx.push(i);
-                    probs.push(p);
-                }
-            }
-            return (idx, probs);
-        }
-
-        // An order over the whole vocab is not needed, so this is one bounded partial selection
-        // rather than a heap of every entry allocated per token.
-        //
         // Ordering is descending by logit with ties broken by ASCENDING INDEX. `total_cmp` gives a
         // total order over floats (so `-inf` masked logits sort last, never into the nucleus), and
         // the index tiebreak makes the result fully DETERMINISTIC: `select_nth_unstable_by` and
@@ -269,6 +237,55 @@ fn truncated_softmax(
         // swap places between runs or rustc versions. Tied entries carry identical probabilities,
         // so this only pins WHICH of two indistinguishable ids comes back.
         let cmp = |a: &usize, b: &usize| logits[*b].total_cmp(&logits[*a]).then_with(|| a.cmp(b));
+
+        // `top_p >= 1` with no top-k cut (`top_k` 0, or at least `n`) keeps every token that has
+        // any mass, so no order is needed and none is built: one O(n) pass in index order, where
+        // the widening below would end in a sort of the whole vocab (llama.cpp's top-p returns at
+        // once for `p >= 1` as well). Zero-probability tokens (masked `-inf`, or underflowed) are
+        // left out, which the sorted loop gets for free by putting them last: in index order one in
+        // front would take a draw of exactly 0. A row whose `sum` is not finite (a NaN or `+inf`
+        // logit, or every logit `-inf`) has no distribution to keep and stays on the sorted path,
+        // which handles it as before.
+        if top_p >= 1.0 {
+            let mut e: Vec<f32> = logits.iter().map(|&l| (l - maxl) / temp).collect();
+            math::exp_slice(&mut e);
+            let sum: f32 = e.iter().sum();
+            if sum.is_finite() {
+                let mut idx = Vec::with_capacity(n);
+                let mut probs = Vec::with_capacity(n);
+                for (i, &l) in logits.iter().enumerate() {
+                    let p = e[i] / sum;
+                    if p > 0.0 && min_logit.is_none_or(|m| l >= m) {
+                        idx.push(i);
+                        probs.push(p);
+                    }
+                }
+                return (idx, probs);
+            }
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_unstable_by(cmp);
+            #[cfg(test)]
+            tests::NUCLEUS_SORTED.with(|s| s.set(s.get() + n));
+            let mut kept = 0usize;
+            for &i in &order {
+                if min_logit.is_some_and(|m| logits[i] < m) && kept > 0 {
+                    break;
+                }
+                kept += 1;
+            }
+            let idx = order[..kept].to_vec();
+            let probs = idx.iter().map(|&i| e[i] / sum).collect();
+            return (idx, probs);
+        }
+
+        // `top_p < 1.0`: compute raw probabilities over the full vocab to place the nucleus cutoff,
+        // then compute tempered probabilities normalized over the kept prefix (matching llama.cpp).
+        let mut raw_e: Vec<f32> = logits.iter().map(|&l| l - maxl).collect();
+        math::exp_slice(&mut raw_e);
+        let sum_raw: f32 = raw_e.iter().sum();
+
+        // An order over the whole vocab is not needed, so this is one bounded partial selection
+        // rather than a heap of every entry allocated per token.
         let mut order: Vec<usize> = (0..n).collect();
         let mut k = NUCLEUS_PROBE_K.min(n); // clamp: n may be smaller than the probe
         loop {
@@ -278,31 +295,34 @@ fn truncated_softmax(
             #[cfg(test)]
             tests::NUCLEUS_SORTED.with(|s| s.set(s.get() + k));
             order[..k].sort_unstable_by(cmp); // descending by logit, ties by index
-            let mut probs: Vec<f32> = Vec::with_capacity(k);
+            let mut kept = 0usize;
             let mut cum = 0.0f32;
             let mut reached = false;
             for &i in &order[..k] {
                 // `order` is descending, so the first token under the min-p floor ends the
                 // support exactly as reaching `top_p` does — and spares the widening pass.
-                if min_logit.is_some_and(|m| logits[i] < m) && !probs.is_empty() {
+                if min_logit.is_some_and(|m| logits[i] < m) && kept > 0 {
                     reached = true;
                     break;
                 }
-                let p = e[i] / sum;
-                probs.push(p);
-                cum += p;
+                kept += 1;
+                cum += raw_e[i] / sum_raw;
                 if cum >= top_p {
                     reached = true;
                     break;
                 }
             }
             if reached || k == n {
-                // `reached`: `probs` already stops at the cutoff. `k == n`: the nucleus is the
-                // whole vocab (a flat enough row, or a `top_p >= 1` row the early return above
-                // left here because its `sum` is not finite) and `probs` holds all of it —
-                // which is exactly what the heap returned when it popped itself empty. Never
-                // truncate the nucleus short of `top_p`; that would drop mass the draw expects.
-                let idx = order[..probs.len()].to_vec();
+                // `reached`: `order[..kept]` already stops at the cutoff. `k == n`: the nucleus
+                // is the whole vocab (a flat enough row) — never truncate short of `top_p`; that
+                // would drop mass the draw expects.
+                let idx = order[..kept].to_vec();
+                let mut probs: Vec<f32> = idx.iter().map(|&i| (logits[i] - maxl) / temp).collect();
+                math::exp_slice(&mut probs);
+                let sum: f32 = probs.iter().sum();
+                for p in probs.iter_mut() {
+                    *p /= sum;
+                }
                 return (idx, probs);
             }
             // Widen. Snapping to `n` once the next step would land past the halfway mark avoids a

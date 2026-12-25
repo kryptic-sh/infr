@@ -1,9 +1,8 @@
 use super::*;
 
-/// The bounded sampler as the CPU backend's `sample_token` wrote it before it called this module,
-/// kept word for word as the reference. The host sampler's bounded arm and the Vulkan test's
-/// `host_sample` did the same operations.
-fn old_sample(logits: &[f32], uu: f32, top_k: usize, temp: f32, top_p: f32) -> u32 {
+/// Reference bounded sampler: top-k select (ties by ascending index), top-p cutoff on raw
+/// probabilities, then temperature softmax and inverse-CDF draw over the kept prefix.
+fn reference_sample(logits: &[f32], uu: f32, top_k: usize, temp: f32, top_p: f32) -> u32 {
     let k = if top_k == 0 {
         logits.len()
     } else {
@@ -17,27 +16,33 @@ fn old_sample(logits: &[f32], uu: f32, top_k: usize, temp: f32, top_p: f32) -> u
     }
     idx.sort_unstable_by(cmp);
     let maxl = logits[idx[0]];
+    if top_p < 1.0 {
+        let mut raw: Vec<f32> = idx.iter().map(|&i| logits[i] - maxl).collect();
+        math::exp_slice(&mut raw);
+        let sum_raw: f32 = raw.iter().sum();
+        let mut cum = 0.0;
+        let mut cutoff = idx.len();
+        for (j, &r) in raw.iter().enumerate() {
+            cum += r / sum_raw;
+            if cum >= top_p {
+                cutoff = j + 1;
+                break;
+            }
+        }
+        idx.truncate(cutoff);
+    }
     let mut probs: Vec<f32> = idx.iter().map(|&i| (logits[i] - maxl) / temp).collect();
     math::exp_slice(&mut probs);
     let sum: f32 = probs.iter().sum();
     for p in probs.iter_mut() {
         *p /= sum;
     }
-    let mut cum = 0.0;
-    let mut cutoff = probs.len();
-    for (j, &p) in probs.iter().enumerate() {
-        cum += p;
-        if cum >= top_p {
-            cutoff = j + 1;
-            break;
-        }
-    }
-    let total: f32 = probs[..cutoff].iter().sum();
+    let total: f32 = probs.iter().sum();
     let r = uu * total;
-    let mut tok = idx[cutoff - 1] as u32;
+    let mut tok = idx[idx.len() - 1] as u32;
     let mut acc = 0.0;
-    for j in 0..cutoff {
-        acc += probs[j];
+    for (j, &p) in probs.iter().enumerate() {
+        acc += p;
         if r <= acc {
             tok = idx[j] as u32;
             break;
@@ -78,7 +83,7 @@ fn rows(rng: &mut rngr::XorShift64) -> Vec<Vec<f32>> {
 }
 
 #[test]
-fn the_shared_core_picks_the_token_the_old_sampler_picked() {
+fn the_shared_core_matches_the_reference_sampler() {
     let mut rng = rngr::XorShift64::new(0x2545_F491_4F6C_DD1D);
     let mut compared = 0;
     for logits in rows(&mut rng) {
@@ -92,7 +97,7 @@ fn the_shared_core_picks_the_token_the_old_sampler_picked() {
                         let (idx, probs) = top_k_support(&logits, k, temp, top_p);
                         assert_eq!(idx.len(), probs.len());
                         let got = idx[draw(&probs, u).0] as u32;
-                        let want = old_sample(&logits, u, top_k, temp, top_p);
+                        let want = reference_sample(&logits, u, top_k, temp, top_p);
                         assert_eq!(got, want, "n={n} k={top_k} t={temp} p={top_p} u={u}");
                         compared += 1;
                     }
@@ -101,6 +106,26 @@ fn the_shared_core_picks_the_token_the_old_sampler_picked() {
         }
     }
     assert!(compared > 10_000, "only {compared} cases compared");
+}
+
+/// Owner spec test: `top_p` cuts on raw probabilities before `temperature` scales the logits.
+/// On `[2.0, 0.0, 0.0]` with `temp = 0.6` and `top_p = 0.9`, raw probabilities are ~0.787,
+/// 0.107, 0.107 so all three tokens stay in support, and token 0 has probability ~0.933.
+#[test]
+fn top_p_cuts_raw_probabilities_before_temperature() {
+    let logits = [2.0f32, 0.0, 0.0];
+    let (idx, probs) = top_k_support(&logits, logits.len(), 0.6, 0.9);
+    assert_eq!(idx, [0, 1, 2]);
+    let e0 = math::exp(2.0 / 0.6);
+    let want0 = e0 / (e0 + 2.0);
+    assert!(
+        (probs[0] - want0).abs() < 1e-6,
+        "got {}, want {want0}",
+        probs[0]
+    );
+    assert!((probs[0] - 0.933_403_5).abs() < 1e-5, "got {}", probs[0]);
+    let sum: f32 = probs.iter().sum();
+    assert!((sum - 1.0).abs() < 1e-6, "probs sum {sum}");
 }
 
 /// One row of the entropy-bound sample, checked against hand-computed values: the lowest of two

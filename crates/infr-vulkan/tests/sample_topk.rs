@@ -121,3 +121,16 @@ fn sample_topk_breaks_exact_ties_by_lowest_index() {
         assert_eq!(gpu_sample(&be, &logits, 4, 1.0, 1.0, u), j as u32, "u={u}");
     }
 }
+
+/// `top_p` cuts on raw probabilities before `temperature`: on `[2.0, 0.0, 0.0]` with `temp = 0.6`
+/// and `top_p = 0.9`, all three tokens stay in support (token 0 is ~0.9334 after temperature), so
+/// draws above `0.9334` pick tokens 1 and 2 rather than collapsing onto token 0.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn sample_topk_cuts_top_p_before_temperature() {
+    let be = VulkanBackend::new().unwrap();
+    let logits = [2.0f32, 0.0, 0.0];
+    assert_eq!(gpu_sample(&be, &logits, 3, 0.6, 0.9, 0.5), 0);
+    assert_eq!(gpu_sample(&be, &logits, 3, 0.6, 0.9, 0.95), 1);
+    assert_eq!(gpu_sample(&be, &logits, 3, 0.6, 0.9, 0.98), 2);
+}

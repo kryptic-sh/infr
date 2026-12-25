@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`top_p` nucleus cutoff now runs on raw probabilities before `temperature`**
+  across CPU, Vulkan, and Metal, matching `llama.cpp` instead of Hugging Face
+  `transformers` (where `temperature` was applied first, keeping fewer tokens
+  below `temperature = 1.0`). Note that `arch_sampling` defaults come from
+  Hugging Face `generation_config.json` files.
 - **`infr_llama::Config::eos` is now `Option<u32>`**, and
   `infr_chat::render_chat_jinja`, `render_chat_oai`, `render_chat_oai_thinking`
   and `render_chat_user` now take `eos: Option<u32>`. Added

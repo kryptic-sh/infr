@@ -1107,7 +1107,8 @@ fn top_k_path_matches_reference_full_sort() {
     }
 }
 
-/// The pre-refactor `sample_logits` body, verbatim — the oracle the refactor is pinned against.
+/// Full-sort oracle matching llama.cpp's order: top-k select, top-p cutoff on raw probabilities,
+/// then temperature softmax and inverse-CDF draw over the kept prefix.
 fn reference_full_sort(logits: &[f32], s: Sampler, rng: &mut u64) -> u32 {
     if s.temp <= 0.0 || s.top_k == 1 {
         return argmax(logits) as u32;
@@ -1126,6 +1127,20 @@ fn reference_full_sort(logits: &[f32], s: Sampler, rng: &mut u64) -> u32 {
     }
     idx.sort_unstable_by(cmp);
     let maxl = logits[idx[0]];
+    if s.top_p < 1.0 {
+        let raw: Vec<f32> = idx.iter().map(|&i| math::exp(logits[i] - maxl)).collect();
+        let sum_raw: f32 = raw.iter().sum();
+        let mut cum = 0.0;
+        let mut cutoff = idx.len();
+        for (j, &r) in raw.iter().enumerate() {
+            cum += r / sum_raw;
+            if cum >= s.top_p {
+                cutoff = j + 1;
+                break;
+            }
+        }
+        idx.truncate(cutoff);
+    }
     let mut probs: Vec<f32> = idx
         .iter()
         .map(|&i| math::exp((logits[i] - maxl) / s.temp))
@@ -1134,25 +1149,16 @@ fn reference_full_sort(logits: &[f32], s: Sampler, rng: &mut u64) -> u32 {
     for p in probs.iter_mut() {
         *p /= sum;
     }
-    let mut cum = 0.0;
-    let mut cutoff = probs.len();
-    for (j, &p) in probs.iter().enumerate() {
-        cum += p;
-        if cum >= s.top_p {
-            cutoff = j + 1;
-            break;
-        }
-    }
-    let total: f32 = probs[..cutoff].iter().sum();
+    let total: f32 = probs.iter().sum();
     let r = next_uniform(rng) * total;
     let mut acc = 0.0;
-    for j in 0..cutoff {
-        acc += probs[j];
+    for (j, &p) in probs.iter().enumerate() {
+        acc += p;
         if r <= acc {
             return idx[j] as u32;
         }
     }
-    idx[cutoff - 1] as u32
+    idx[idx.len() - 1] as u32
 }
 
 /// Deterministic pseudo-random logits, generated from `seed` with the file's OWN xorshift step
@@ -1302,22 +1308,43 @@ fn randomized_differential_against_reference_full_sort() {
 
 /// The support oracle for the widening path: full sort, no bounded probe, no widening — but
 /// otherwise arithmetically IDENTICAL to `truncated_softmax`'s `top_k == 0` arm (same
-/// index-order `sum`, same descending-with-index-tiebreak order, same accumulation), so the
-/// comparison below can be an exact `assert_eq!` on both `idx` AND `probs`, not a tolerance.
+/// index-order raw sum for `top_p < 1`, same descending-with-index-tiebreak order, same tempered
+/// normalization over the kept prefix), so the comparison below can be an exact `assert_eq!` on
+/// both `idx` AND `probs`, not a tolerance.
 fn reference_support(logits: &[f32], temp: f32, top_p: f32) -> (Vec<usize>, Vec<f32>) {
     let maxl = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let sum: f32 = logits.iter().map(|&l| math::exp((l - maxl) / temp)).sum();
     let mut order: Vec<usize> = (0..logits.len()).collect();
     order.sort_by(|a, b| logits[*b].total_cmp(&logits[*a]).then_with(|| a.cmp(b)));
-    let (mut idx, mut probs, mut cum) = (Vec::new(), Vec::new(), 0.0f32);
+    if top_p >= 1.0 {
+        let sum: f32 = logits.iter().map(|&l| math::exp((l - maxl) / temp)).sum();
+        let (mut idx, mut probs, mut cum) = (Vec::new(), Vec::new(), 0.0f32);
+        for &i in &order {
+            let p = math::exp((logits[i] - maxl) / temp) / sum;
+            idx.push(i);
+            probs.push(p);
+            cum += p;
+            if cum >= top_p {
+                break;
+            }
+        }
+        return (idx, probs);
+    }
+    let sum_raw: f32 = logits.iter().map(|&l| math::exp(l - maxl)).sum();
+    let (mut idx, mut cum) = (Vec::new(), 0.0f32);
     for &i in &order {
-        let p = math::exp((logits[i] - maxl) / temp) / sum;
         idx.push(i);
-        probs.push(p);
-        cum += p;
+        cum += math::exp(logits[i] - maxl) / sum_raw;
         if cum >= top_p {
             break;
         }
+    }
+    let mut probs: Vec<f32> = idx
+        .iter()
+        .map(|&i| math::exp((logits[i] - maxl) / temp))
+        .collect();
+    let sum: f32 = probs.iter().sum();
+    for p in probs.iter_mut() {
+        *p /= sum;
     }
     (idx, probs)
 }
@@ -1645,9 +1672,10 @@ fn step_gate_is_mutually_exclusive_and_fifo() {
     assert_eq!(order.lock().unwrap().len(), 100);
 }
 
-/// The reference for a bounded `top_k`: the `k` highest logits, ties by ascending index, their
-/// softmax at `temp`, cut at the `top_p` mass and then at the `min_p` floor (which keeps at least
-/// one). Written apart from `infr_core::sampling`, which the sampler calls.
+/// The reference for a bounded `top_k`: the `k` highest logits, ties by ascending index, cut at
+/// the `top_p` mass on raw probabilities, tempered softmax normalized over the kept prefix, and
+/// then truncated at the `min_p` floor (which keeps at least one). Written apart from
+/// `infr_core::sampling`, which the sampler calls.
 fn reference_bounded_support(
     logits: &[f32],
     temp: f32,
@@ -1663,31 +1691,74 @@ fn reference_bounded_support(
     idx.truncate(k);
     idx.sort_unstable_by(cmp);
     let maxl = logits[idx[0]];
+    if top_p < 1.0 {
+        let mut raw: Vec<f32> = idx.iter().map(|&i| logits[i] - maxl).collect();
+        math::exp_slice(&mut raw);
+        let sum_raw: f32 = raw.iter().sum();
+        let mut cum = 0.0;
+        let mut cutoff = idx.len();
+        for (j, &r) in raw.iter().enumerate() {
+            cum += r / sum_raw;
+            if cum >= top_p {
+                cutoff = j + 1;
+                break;
+            }
+        }
+        idx.truncate(cutoff);
+    }
     let mut probs: Vec<f32> = idx.iter().map(|&i| (logits[i] - maxl) / temp).collect();
     math::exp_slice(&mut probs);
     let sum: f32 = probs.iter().sum();
     for p in probs.iter_mut() {
         *p /= sum;
     }
-    let mut cum = 0.0;
-    let mut cutoff = probs.len();
-    for (j, &p) in probs.iter().enumerate() {
-        cum += p;
-        if cum >= top_p {
-            cutoff = j + 1;
-            break;
-        }
-    }
     if let Some(m) = min_logit(maxl) {
-        let kept = idx[..cutoff]
-            .iter()
-            .take_while(|&&i| logits[i] >= m)
-            .count();
-        cutoff = kept.max(1);
+        let kept = idx.iter().take_while(|&&i| logits[i] >= m).count().max(1);
+        idx.truncate(kept);
+        probs.truncate(kept);
     }
-    idx.truncate(cutoff);
-    probs.truncate(cutoff);
     (idx, probs)
+}
+
+/// Owner spec test: on `[2.0, 0.0, 0.0]` with `temp = 0.6` and `top_p = 0.9`, raw probabilities
+/// are ~0.787, 0.107, 0.107, so both the full-vocab arm (`top_k = 0`) and the bounded arm
+/// (`top_k < n`) keep all three tokens in support and give token 0 probability ~0.933.
+#[test]
+fn top_p_cuts_raw_probabilities_before_temperature_in_both_arms() {
+    let e0 = math::exp(2.0 / 0.6);
+    let want0 = e0 / (e0 + 2.0);
+    for (logits, top_k) in [
+        (vec![2.0f32, 0.0, 0.0], 0usize),
+        (vec![2.0f32, 0.0, 0.0, f32::NEG_INFINITY], 3usize),
+    ] {
+        let (idx, probs) = truncated_softmax(&logits, 0.6, top_k, 0.9, 0.0);
+        assert_eq!(idx, [0, 1, 2], "top_k={top_k}");
+        assert!(
+            (probs[0] - want0).abs() < 1e-6,
+            "top_k={top_k}: got {}, want {want0}",
+            probs[0]
+        );
+        assert!(
+            (probs[0] - 0.933_403_5).abs() < 1e-5,
+            "top_k={top_k}: got {}",
+            probs[0]
+        );
+        let dist = truncated_dist(
+            &logits,
+            Sampler {
+                temp: 0.6,
+                top_k,
+                top_p: 0.9,
+                min_p: 0.0,
+            },
+        );
+        assert_eq!(dist.len(), 3, "top_k={top_k}");
+        assert!(
+            (dist[0].1 - want0).abs() < 1e-6,
+            "top_k={top_k}: dist[0]={}, want {want0}",
+            dist[0].1
+        );
+    }
 }
 
 /// The reference draw: the first token whose running mass reaches a uniform share of the total,

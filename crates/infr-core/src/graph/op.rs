@@ -982,11 +982,11 @@ pub enum Op {
     /// slot) via temperature + top-k + top-p, inverse-CDF'd with the uniform draw read from the
     /// 1-float `u` Input — the host draws u (4 bytes/token) and reads back only the id, the
     /// `[vocab]` logits never leave the device. Same order of operations as the host sampler
-    /// (top-k select desc, ties to the lower index → softmax(temp) → nucleus cutoff → CDF walk), so
-    /// a sampled request draws from the same distribution; a backend's `exp` is not the host's
-    /// `math::exp`, so a `u` near a CDF boundary may pick a neighbouring token and a seed need not
-    /// reproduce the host's tokens. `top_k` must be `2..=64` (backend kernel bound); the runner
-    /// gates.
+    /// (top-k select desc, ties to the lower index → raw-prob nucleus cutoff → softmax(temp) →
+    /// CDF walk), so a sampled request draws from the same distribution; a backend's `exp` is not
+    /// the host's `math::exp`, so a `u` near a CDF boundary may pick a neighbouring token and a
+    /// seed need not reproduce the host's tokens. `top_k` must be `2..=64` (backend kernel bound);
+    /// the runner gates.
     Sample {
         x: TensorId,
         u: TensorId,

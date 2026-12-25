@@ -75,6 +75,17 @@ fn sample_top_k_truncates() {
     assert_eq!(tok, 1);
 }
 
+// `top_p` cuts on raw probabilities before `temperature`: on `[2.0, 0.0, 0.0]` with `temp = 0.6`
+// and `top_p = 0.9`, all three tokens survive the raw nucleus cut (token 0 is ~0.9334 after
+// temperature), so `u = 0.95` picks token 1 rather than clamping to token 0.
+#[test]
+fn sample_token_cuts_top_p_before_temperature() {
+    let logits = [2.0f32, 0.0, 0.0];
+    assert_eq!(sample_token(&logits, 0.95, 0, 0.6, 0.9), 1);
+    assert_eq!(sample_token(&logits, 0.95, 3, 0.6, 0.9), 1);
+    assert_eq!(sample_token(&logits, 0.98, 3, 0.6, 0.9), 2);
+}
+
 /// The reference: DiffusionGemma's reduction of one canvas row written out on the host, giving
 /// the row's argmax, its entropy and the token drawn at `u`.
 fn host_eb_reduce(row: &[f32], temp_inv: f32, u: f32) -> (u32, f32, u32) {

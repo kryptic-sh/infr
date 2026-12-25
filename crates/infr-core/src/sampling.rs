@@ -6,9 +6,9 @@
 
 use crate::math;
 
-/// The `k` largest of `logits` under a temperature softmax, cut to the top-p (nucleus) prefix.
-/// Returns `(idx, probs)`, parallel and descending by logit, ties by ascending index, with `probs`
-/// normalized over the `k` selected (so it sums to the nucleus mass, at most about 1).
+/// The `k` largest of `logits`, cut to the `top_p` (nucleus) prefix on raw probabilities, then
+/// normalized under a temperature softmax over the kept prefix. Returns `(idx, probs)`, parallel
+/// and descending by logit, ties by ascending index, with `probs` summing to about 1.
 ///
 /// `k` must be in `1..=logits.len()`; the whole vocabulary is sorted when it equals the length.
 /// `temp` is used as given, so a caller that can receive a non-positive one clamps it first.
@@ -36,24 +36,28 @@ pub fn top_k_support(logits: &[f32], k: usize, temp: f32, top_p: f32) -> (Vec<us
     }
     idx.sort_unstable_by(cmp); // descending by logit
     let maxl = logits[idx[0]];
+    // Nucleus cutoff on raw probabilities before applying temperature (matching llama.cpp).
+    if top_p < 1.0 {
+        let mut raw: Vec<f32> = idx.iter().map(|&i| logits[i] - maxl).collect();
+        math::exp_slice(&mut raw);
+        let sum_raw: f32 = raw.iter().sum();
+        let mut cum = 0.0;
+        let mut cutoff = idx.len();
+        for (j, &r) in raw.iter().enumerate() {
+            cum += r / sum_raw;
+            if cum >= top_p {
+                cutoff = j + 1;
+                break;
+            }
+        }
+        idx.truncate(cutoff);
+    }
     let mut probs: Vec<f32> = idx.iter().map(|&i| (logits[i] - maxl) / temp).collect();
     math::exp_slice(&mut probs);
     let sum: f32 = probs.iter().sum();
     for p in probs.iter_mut() {
         *p /= sum;
     }
-    // nucleus: smallest prefix whose cumulative prob reaches top_p
-    let mut cum = 0.0;
-    let mut cutoff = probs.len();
-    for (j, &p) in probs.iter().enumerate() {
-        cum += p;
-        if cum >= top_p {
-            cutoff = j + 1;
-            break;
-        }
-    }
-    idx.truncate(cutoff);
-    probs.truncate(cutoff);
     (idx, probs)
 }
 

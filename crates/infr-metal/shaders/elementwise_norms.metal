@@ -442,7 +442,8 @@ kernel void argmax_f32_stage2(device const float* values [[buffer(0)]],
 // earlier rounds — descending order falls out for free since round `j` finds the (j+1)-th largest.
 // This re-scans the `n` logits `top_k` times instead of Vulkan's one-pass radix select; fine for a
 // per-token decode op where correctness, not throughput, is the bar. Phase 2 (single lane) mirrors
-// the host: softmax(temp) over the selected set, nucleus (top-p) cutoff, inverse-CDF walk with `u`.
+// the host: raw-prob nucleus (top-p) cutoff over the selected set, softmax(temp) over the kept
+// prefix, inverse-CDF walk with `u`.
 #define SAMPLE_KMAX 64u
 struct SampleParams { uint n; uint top_k; float temp; float top_p; };
 inline void sample_f32_finish(float uniform,
@@ -452,21 +453,24 @@ inline void sample_f32_finish(float uniform,
                               threadgroup float* gval,
                               threadgroup uint* gidx) {
     float maxl = gval[0];
-    float sum = 0.0f;
-    for (uint j = 0u; j < k; j++) {
-        float pr = exp((gval[j] - maxl) / p.temp);
-        gval[j] = pr;
-        sum += pr;
-    }
-    for (uint j = 0u; j < k; j++) { gval[j] /= sum; }
-    float cum = 0.0f;
     uint cutoff = k;
-    for (uint j = 0u; j < k; j++) {
-        cum += gval[j];
-        if (cum >= p.top_p) { cutoff = j + 1u; break; }
+    if (p.top_p < 1.0f) {
+        float sum_raw = 0.0f;
+        for (uint j = 0u; j < k; j++) {
+            sum_raw += exp(gval[j] - maxl);
+        }
+        float cum = 0.0f;
+        for (uint j = 0u; j < k; j++) {
+            cum += exp(gval[j] - maxl) / sum_raw;
+            if (cum >= p.top_p) { cutoff = j + 1u; break; }
+        }
     }
     float total = 0.0f;
-    for (uint j = 0u; j < cutoff; j++) { total += gval[j]; }
+    for (uint j = 0u; j < cutoff; j++) {
+        float pr = exp((gval[j] - maxl) / p.temp);
+        gval[j] = pr;
+        total += pr;
+    }
     float r = uniform * total;
     uint tok = gidx[cutoff - 1u];
     float acc = 0.0f;
@@ -520,7 +524,7 @@ inline void sample_f32_impl(device const float* logits,
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    // Phase 2 (single lane): softmax(temp), nucleus cutoff, inverse-CDF sample.
+    // Phase 2 (single lane): raw-prob nucleus cutoff, softmax(temp), inverse-CDF sample.
     if (t == 0u) {
         sample_f32_finish(uniform, out_id, p, k, gval, gidx);
     }

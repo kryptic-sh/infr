@@ -97,6 +97,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The reference cache overflows its cap, and a bound edit empties it](reference-cache-cap.md)
 - [What the CPU-reference cache does not cover yet](reference-cache-uncovered.md)
 - [What the CPU reference still reads from infr-vulkan](reference-cache-vulkan-residue.md)
+- [The wide Q8 rmsnorm fusion changes `y` bits below `rmsnorm.wide_min_dim`](rmsnorm-q8-wide-sum-order.md)
 - [The shader scan cannot tell an f32 kernel from data movement](shader-scan-fma-blind.md)
 - [Shadow-gate findings: the entries and runs still owed](shadow-gate-findings.md)
 - [Make UNEXPECTED shadow verdicts binding in `forced::settle`](shadow-gate-switch-over.md)

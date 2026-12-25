@@ -1099,3 +1099,111 @@ async fn a_failure_is_logged_with_its_causes_and_answered_without_them() {
         );
     }
 }
+
+/// Fails mid-generation with a non-`ParamError` error (like a mask-time grammar failure) once,
+/// then answers normally on subsequent requests.
+struct MaskErrorOnceGen {
+    fail_next: AtomicBool,
+}
+
+impl MaskErrorOnceGen {
+    fn new() -> Self {
+        Self {
+            fail_next: AtomicBool::new(true),
+        }
+    }
+}
+
+impl ChatGenerator for MaskErrorOnceGen {
+    fn status(&self) -> GeneratorStatus {
+        cpu_status()
+    }
+
+    fn vocab_size(&self) -> usize {
+        TEST_VOCAB
+    }
+
+    fn chat(
+        &self,
+        _messages: &[ChatMessage],
+        _tools: Option<&serde_json::Value>,
+        _tool_choice: Option<&str>,
+        _params: &GenParams,
+        _cancel: &Arc<AtomicBool>,
+        on_delta: &mut dyn FnMut(Delta),
+    ) -> anyhow::Result<ChatOutcome> {
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            on_delta(Delta::Content(r#"{"partial":"#.into()));
+            anyhow::bail!("grammar mask failed: stuck");
+        }
+        on_delta(Delta::Content(r#"{"ok":true}"#.into()));
+        Ok(ChatOutcome {
+            finish: Finish::Stop,
+            prompt_tokens: 3,
+            completion_tokens: 2,
+            cached_tokens: 0,
+        })
+    }
+}
+
+/// A mask-time grammar error mid-generation yields HTTP 500 on non-streaming and a
+/// `server_error` SSE frame after 200 on streaming, and releases its slot so the next request
+/// on the same router still succeeds with 200.
+#[tokio::test]
+async fn a_mask_time_grammar_error_fails_without_poisoning_the_session() {
+    let unary_body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_object"}}"#;
+    let stream_body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_object"},"stream":true}"#;
+
+    // Non-streaming: 500 with `server_error`, then 200 on the next request.
+    let router = router_for(Arc::new(MaskErrorOnceGen::new()));
+    let resp = post_chat(router.clone(), unary_body).await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let err = body_json(resp).await;
+    assert_eq!(err["error"]["type"], "server_error");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("grammar mask failed")),
+        "{err}"
+    );
+    let next = post_chat(router, unary_body).await;
+    assert_eq!(next.status(), StatusCode::OK);
+    let ok = body_json(next).await;
+    assert_eq!(ok["choices"][0]["message"]["content"], r#"{"ok":true}"#);
+    assert_eq!(ok["choices"][0]["finish_reason"], "stop");
+
+    // Streaming: 200 headers followed by a `server_error` frame and `[DONE]`, then 200 on the
+    // next request.
+    let router = router_for(Arc::new(MaskErrorOnceGen::new()));
+    let resp = post_chat(router.clone(), stream_body).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let frames = sse_frames(resp).await;
+    assert_eq!(
+        frames.last().map(String::as_str),
+        Some("[DONE]"),
+        "{frames:?}"
+    );
+    let err_frame = frames
+        .iter()
+        .filter_map(|f| serde_json::from_str::<serde_json::Value>(f).ok())
+        .find(|v| v.get("error").is_some())
+        .unwrap_or_else(|| panic!("missing error frame: {frames:?}"));
+    assert_eq!(err_frame["error"]["type"], "server_error");
+    assert!(
+        err_frame["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("grammar mask failed")),
+        "{err_frame}"
+    );
+    assert!(
+        !frames
+            .iter()
+            .any(|f| f.contains(r#""finish_reason":"stop""#)),
+        "a mid-stream error must not emit a clean stop: {frames:?}"
+    );
+
+    let next = post_chat(router, unary_body).await;
+    assert_eq!(next.status(), StatusCode::OK);
+    let ok = body_json(next).await;
+    assert_eq!(ok["choices"][0]["message"]["content"], r#"{"ok":true}"#);
+}

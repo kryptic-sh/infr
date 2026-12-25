@@ -145,9 +145,25 @@ impl ConstraintEnv {
     /// A caller's thread — a tokio blocking thread, 2 MiB — is far too small for that. This
     /// stack is the margin; the bound is the shape check this crate runs on the exact JSON it
     /// compiles (pinned dialects, plain local `#/…` references to walked subschemas only, two
-    /// depth bounds, `$ref` and value counts), which keeps the compile inside it. A grammar built
-    /// outside this crate gets the stack, not that check.
+    /// depth bounds, `$ref` and value counts), which keeps the compile inside it. Every
+    /// `json_schema` entry in `grammar.grammars` passes that check here before llguidance sees it.
     pub fn constraint(&self, grammar: TopLevelGrammar) -> Result<Constraint> {
+        for entry in &grammar.grammars {
+            if let Some(schema) = &entry.json_schema {
+                shape::check_shape(schema)?;
+            }
+        }
+        self.compile(grammar)
+    }
+
+    /// Compile `grammar` on the compile thread without running [`shape::check_shape`]. Used only
+    /// by tests that probe llguidance's raw keyword table or compile-stack margin directly.
+    #[cfg(test)]
+    fn constraint_unchecked(&self, grammar: TopLevelGrammar) -> Result<Constraint> {
+        self.compile(grammar)
+    }
+
+    fn compile(&self, grammar: TopLevelGrammar) -> Result<Constraint> {
         let compiled = std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("grammar-compile".into())

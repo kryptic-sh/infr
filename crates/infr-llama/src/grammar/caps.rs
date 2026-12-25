@@ -614,7 +614,7 @@ mod tests {
         let vocab = tok.get_vocab_size(true);
         let env = crate::grammar::ConstraintEnv::new(&tok, vocab, &[0]).expect("env");
         let compiles = |schema: Value| {
-            env.constraint(llguidance::api::TopLevelGrammar::from_json_schema(
+            env.constraint_unchecked(llguidance::api::TopLevelGrammar::from_json_schema(
                 schema.clone(),
             ))
             .map(drop)

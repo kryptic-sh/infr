@@ -16,18 +16,14 @@ unless marked. The decisions and what JSON mode does are in `docs/server.md`,
   intersection-heavy chains were not re-measured in release, where frames are
   smaller. `the_keyword_lists_match_the_installed_llguidance` notices an
   llguidance upgrade that refuses or implements a listed keyword, not one that
-  starts implementing a keyword infr treats as an annotation. A grammar built
-  through the public `Constraint::new` gets the compile stack but not the shape
-  check.
-- **A mask-time grammar error** is a 500, or a `server_error` frame after the
-  200 on a stream; the session stays usable (read, not run).
+  starts implementing a keyword infr treats as an annotation.
 - **The prompt is still tokenized twice** — once to count it, once inside the
   backend, which takes text. Removing that needs a token-input path on every
   backend. The render and the grammar compile happen once.
-- **CPU and MTP sessions report no context limit before generation**, so an
-  over-long prompt there is still refused by the runner, as a typed error frame
-  on a stream.
+- **MTP sessions report no context limit before generation**, so an over-long
+  prompt there is still refused by the runner, as a typed error frame on a
+  stream.
 - **Not compiled or run here:** the macOS-only `supports_constraint` and
   `max_prompt_tokens` overrides in `chat/metal.rs`; JSON mode on Metal; the
   DiffusionGemma reply trim on a real model (its sizing is tested as a pure
-  function); the arrival log line's `prompt_tokens`, checked by eye only.
+  function).

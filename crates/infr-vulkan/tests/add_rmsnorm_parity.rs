@@ -51,14 +51,21 @@ fn download_bytes(be: &VulkanBackend, buf: &dyn infr_core::backend::Buffer) -> V
 }
 
 /// `alias`: 0 out-of-place residual, 1 residual == `a`, 2 residual == `b`.
-fn check_shape(be: &VulkanBackend, rows: usize, dim: usize, alias: u8, q8: bool) {
+fn check_shape(be: &VulkanBackend, rows: usize, dim: usize, alias: u8, q8: bool, wide_build: bool) {
     let total = rows * dim;
     let nblk = total / 32;
     let eps = 1e-6f32;
     let (a, b, w) = make_inputs(rows, dim);
 
-    let a_ref = be.alloc(total * 4, BufferUsage::Activations).unwrap();
-    let b_ref = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+    // A sharded wide Q8 launch (dim > 1024) falls back to the non-wide build when the residual
+    // aliases an input, so its reference is the narrow build, forced here with two rows.
+    let narrow_ref = q8 && wide_build && dim > 1024 && alias != 0;
+    let ref_rows = if narrow_ref { 2 } else { rows };
+    let ref_total = ref_rows * dim;
+    let ref_nblk = ref_total / 32;
+
+    let a_ref = be.alloc(ref_total * 4, BufferUsage::Activations).unwrap();
+    let b_ref = be.alloc(ref_total * 4, BufferUsage::Activations).unwrap();
     be.upload(a_ref.as_ref(), &f32_bytes(&a)).unwrap();
     be.upload(b_ref.as_ref(), &f32_bytes(&b)).unwrap();
     let a_got = be.alloc(total * 4, BufferUsage::Activations).unwrap();
@@ -68,15 +75,15 @@ fn check_shape(be: &VulkanBackend, rows: usize, dim: usize, alias: u8, q8: bool)
     let wbuf = be.alloc(dim * 4, BufferUsage::Activations).unwrap();
     be.upload(wbuf.as_ref(), &f32_bytes(&w)).unwrap();
 
-    let res_ref = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+    let res_ref = be.alloc(ref_total * 4, BufferUsage::Activations).unwrap();
     let res_got = be.alloc(total * 4, BufferUsage::Activations).unwrap();
-    let y_ref = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+    let y_ref = be.alloc(ref_total * 4, BufferUsage::Activations).unwrap();
     let y_got = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     let (qa_ref, d_ref, s_ref, qa_got, d_got, s_got) = if q8 {
         (
-            Some(be.alloc(total, BufferUsage::Activations).unwrap()),
-            Some(be.alloc(nblk * 2, BufferUsage::Activations).unwrap()),
-            Some(be.alloc(nblk * 2, BufferUsage::Activations).unwrap()),
+            Some(be.alloc(ref_total, BufferUsage::Activations).unwrap()),
+            Some(be.alloc(ref_nblk * 2, BufferUsage::Activations).unwrap()),
+            Some(be.alloc(ref_nblk * 2, BufferUsage::Activations).unwrap()),
             Some(be.alloc(total, BufferUsage::Activations).unwrap()),
             Some(be.alloc(nblk * 2, BufferUsage::Activations).unwrap()),
             Some(be.alloc(nblk * 2, BufferUsage::Activations).unwrap()),
@@ -121,7 +128,7 @@ fn check_shape(be: &VulkanBackend, rows: usize, dim: usize, alias: u8, q8: bool)
             qa_ref.as_ref().unwrap().as_ref(),
             d_ref.as_ref().unwrap().as_ref(),
             s_ref.as_ref().unwrap().as_ref(),
-            rows,
+            ref_rows,
             dim,
             eps,
         );
@@ -154,44 +161,42 @@ fn check_shape(be: &VulkanBackend, rows: usize, dim: usize, alias: u8, q8: bool)
     rec.finish().unwrap();
 
     let mode = ["out-of-place", "residual==a", "residual==b"][alias as usize];
+    let tag = format!("add_rmsnorm (q8={q8}, {mode}) rows={rows} dim={dim}");
     assert_eq!(
-        download_u32(be, y_got.as_ref()),
-        download_u32(be, y_ref.as_ref()),
-        "add_rmsnorm (q8={q8}, {mode}) rows={rows} dim={dim}: y bits differ"
+        download_bytes(be, y_got.as_ref())[..],
+        download_bytes(be, y_ref.as_ref())[..total * 4],
+        "{tag}: y bits differ"
     );
     let (ref_res_bits, got_res_bits) = match alias {
         0 => (
-            download_u32(be, res_ref.as_ref()),
-            download_u32(be, res_got.as_ref()),
+            download_u32(be, res_ref.as_ref())[..total].to_vec(),
+            download_u32(be, res_got.as_ref())[..total].to_vec(),
         ),
         1 => (
-            download_u32(be, a_ref.as_ref()),
-            download_u32(be, a_got.as_ref()),
+            download_u32(be, a_ref.as_ref())[..total].to_vec(),
+            download_u32(be, a_got.as_ref())[..total].to_vec(),
         ),
         _ => (
-            download_u32(be, b_ref.as_ref()),
-            download_u32(be, b_got.as_ref()),
+            download_u32(be, b_ref.as_ref())[..total].to_vec(),
+            download_u32(be, b_got.as_ref())[..total].to_vec(),
         ),
     };
-    assert_eq!(
-        got_res_bits, ref_res_bits,
-        "add_rmsnorm (q8={q8}, {mode}) rows={rows} dim={dim}: residual bits differ"
-    );
+    assert_eq!(got_res_bits, ref_res_bits, "{tag}: residual bits differ");
     if q8 {
         assert_eq!(
-            download_bytes(be, qa_got.as_ref().unwrap().as_ref()),
-            download_bytes(be, qa_ref.as_ref().unwrap().as_ref()),
-            "add_rmsnorm_q8 ({mode}) rows={rows} dim={dim}: qa bits differ"
+            download_bytes(be, qa_got.as_ref().unwrap().as_ref())[..],
+            download_bytes(be, qa_ref.as_ref().unwrap().as_ref())[..total],
+            "{tag}: qa bits differ"
         );
         assert_eq!(
-            download_bytes(be, d_got.as_ref().unwrap().as_ref()),
-            download_bytes(be, d_ref.as_ref().unwrap().as_ref()),
-            "add_rmsnorm_q8 ({mode}) rows={rows} dim={dim}: dact bits differ"
+            download_bytes(be, d_got.as_ref().unwrap().as_ref())[..],
+            download_bytes(be, d_ref.as_ref().unwrap().as_ref())[..nblk * 2],
+            "{tag}: dact bits differ"
         );
         assert_eq!(
-            download_bytes(be, s_got.as_ref().unwrap().as_ref()),
-            download_bytes(be, s_ref.as_ref().unwrap().as_ref()),
-            "add_rmsnorm_q8 ({mode}) rows={rows} dim={dim}: sact bits differ"
+            download_bytes(be, s_got.as_ref().unwrap().as_ref())[..],
+            download_bytes(be, s_ref.as_ref().unwrap().as_ref())[..nblk * 2],
+            "{tag}: sact bits differ"
         );
     }
 }
@@ -207,9 +212,9 @@ fn add_rmsnorm_matches_add_then_rmsnorm_bit_for_bit() {
         return;
     };
     for rows in [1usize, 2, 4, 8, 64] {
-        for dim in [1024usize, 2048, 4096] {
+        for dim in [1024usize, 1536, 2048, 4096, 8192] {
             for alias in [0u8, 1, 2] {
-                check_shape(&be_narrow, rows, dim, alias, false);
+                check_shape(&be_narrow, rows, dim, alias, false, false);
             }
         }
     }
@@ -221,14 +226,14 @@ fn add_rmsnorm_matches_add_then_rmsnorm_bit_for_bit() {
         .tune
         .pin("rmsnorm.wide_min_dim", "1024");
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
-    for dim in [1024usize, 2048, 4096] {
+    for dim in [1024usize, 1536, 2048, 4096, 8192] {
         for alias in [0u8, 1, 2] {
-            check_shape(&be_wide, 1, dim, alias, false);
+            check_shape(&be_wide, 1, dim, alias, false, true);
         }
     }
     eprintln!(
         "add_rmsnorm (narrow rows 1,2,4,8,64; wide rows 1) bit-identical to add + rmsnorm, \
-         residual aliases out-of-place/a/b, across 1024, 2048, 4096"
+         residual aliases out-of-place/a/b, across 1024, 1536, 2048, 4096, 8192"
     );
 }
 
@@ -243,9 +248,9 @@ fn add_rmsnorm_q8_matches_add_then_rmsnorm_q8_bit_for_bit() {
         return;
     };
     for rows in [1usize, 2, 4, 8, 64] {
-        for dim in [1024usize, 2048, 4096] {
+        for dim in [1024usize, 1536, 2048, 4096, 8192] {
             for alias in [0u8, 1, 2] {
-                check_shape(&be_narrow, rows, dim, alias, true);
+                check_shape(&be_narrow, rows, dim, alias, true, false);
             }
         }
     }
@@ -257,13 +262,13 @@ fn add_rmsnorm_q8_matches_add_then_rmsnorm_q8_bit_for_bit() {
         .tune
         .pin("rmsnorm.wide_min_dim", "1024");
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
-    for dim in [1024usize, 2048, 4096] {
+    for dim in [1024usize, 1536, 2048, 4096, 8192] {
         for alias in [0u8, 1, 2] {
-            check_shape(&be_wide, 1, dim, alias, true);
+            check_shape(&be_wide, 1, dim, alias, true, true);
         }
     }
     eprintln!(
         "add_rmsnorm_q8 (narrow rows 1,2,4,8,64; wide rows 1) bit-identical to add + \
-         rmsnorm_q8, residual aliases out-of-place/a/b, across 1024, 2048, 4096"
+         rmsnorm_q8, residual aliases out-of-place/a/b, across 1024, 1536, 2048, 4096, 8192"
     );
 }

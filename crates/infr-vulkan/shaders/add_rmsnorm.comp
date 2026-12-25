@@ -9,11 +9,16 @@
 //
 // `-DWIDE` build (`add_rmsnorm_wide`): the decode shape, 1024 threads with vec4 loads in pass 1.
 // `-DQ8` build (`add_rmsnorm_q8`, and `-DWIDE -DQ8` for `add_rmsnorm_wide_q8`): fuses
-// `quant_q8` into pass 2 — each wave32 subgroup owns one contiguous 32-element block per
-// iteration and runs the exact `quant_q8` rounding (`exact_div`, `roundEven`, `subgroupMax`,
-// `subgroupAdd`), giving bit-identical `y`, `qa`, `dact` and `sact`. Every `-DQ8` build reads
-// `a` and `b` scalar per element in both passes so an in-place `res` alias of `a`/`b` has no
-// vec4-vs-scalar data race. Host gates `dim % 32 == 0`; requires requiredSubgroupSize=32.
+// `quant_q8` into pass 2 — each wave32 subgroup owns one contiguous 32-element block and runs
+// the exact `quant_q8` rounding (`exact_div`, `roundEven`, `subgroupMax`, `subgroupAdd`),
+// giving bit-identical `y`, `qa`, `dact` and `sact`. The `-DWIDE -DQ8` decode build splits pass
+// 2 across workgroups, one per 1024-element shard, so every subgroup runs `exact_div` once
+// regardless of `dim` while every shard recomputes the identical full-row pass 1; this sharded
+// launch is sound only when `res`/`y` do not overlap `a`/`b` past `dim = 1024` (at
+// `dim <= 1024`, `split == 1`, so the wide build stays safe; the host takes the non-wide build
+// otherwise). Every `-DQ8` build reads `a` and `b` scalar per element in both passes so an
+// in-place `res` alias of `a`/`b` has no vec4-vs-scalar data race. Host gates `dim % 32 == 0`;
+// requires requiredSubgroupSize=32.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #ifdef Q8
@@ -66,19 +71,48 @@ shared float part[NSGMAX];
 void main() {
     // Flat row index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
     // `maxComputeWorkGroupCount[0]`; equal to `gl_WorkGroupID.x` when unsplit.
-    uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (pc.rows == 0u || pc.dim == 0u) { return; }
+    uint wg_flat = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+#if defined(Q8) && defined(WIDE)
+    // Wide Q8 decode dispatches `rows * split` workgroups, `split` one per 1024-element shard of
+    // pass 2 (`ceil(dim / 1024)`, matching the host grid); the shader recovers it from `pc.dim`
+    // so the push-constant layout stays the family's 12 bytes and the decomposition is exact for
+    // any 2-D padding. Pass 1 reduces the full row in every shard (same threads, same order), so
+    // the scale is bit-identical to the one-workgroup build.
+    uint split = (pc.dim + 1023u) >> 10u;
+    uint r = wg_flat / split;
+    uint shard = wg_flat % split;
     if (r >= pc.rows) { return; }
+#else
+    uint r = wg_flat;
+    if (r >= pc.rows) { return; }
+#endif
     uint t = gl_LocalInvocationIndex;
 
 #ifdef Q8
     uint base = r * pc.dim;
 
     // Pass 1: sum of squares of a + b, scalar so an in-place `res` alias of `a`/`b` is race-free.
+    // Under WIDE the elements are grouped into the same vec4 chunks as `rmsnorm_wide`'s pass 1 and
+    // reduced with `dot(h, h)`, so the scale stays bit-identical to the wide reference while the
+    // loads stay scalar per element.
+#ifdef WIDE
+    uint n4 = pc.dim >> 2u;
+    uint base4 = r * n4;
+    float ss = 0.0;
+    for (uint i = t; i < n4; i += NTHREAD) {
+        uint j = (base4 + i) << 2u;
+        vec4 h = vec4(a[j] + b[j], a[j + 1u] + b[j + 1u],
+                      a[j + 2u] + b[j + 2u], a[j + 3u] + b[j + 3u]);
+        ss += dot(h, h);
+    }
+#else
     float ss = 0.0;
     for (uint i = t; i < pc.dim; i += NTHREAD) {
         float h = a[base + i] + b[base + i];
         ss += h * h;
     }
+#endif
 #elif defined(WIDE)
     uint n4 = pc.dim >> 2u;      // dim % 4 == 0 (host-gated)
     uint base4 = r * n4;
@@ -111,6 +145,26 @@ void main() {
 #ifdef Q8
     // Pass 2: write the residual `a + b`, normalize and quantize to Q8 in one pass.
     uint nblk = pc.dim >> 5u;
+#ifdef WIDE
+    uint blk = shard * 32u + gl_SubgroupID;
+    if (blk < nblk) {
+        uint i = blk * 32u + gl_SubgroupInvocationID;
+        float h = a[base + i] + b[base + i];
+        res[base + i] = h;
+        float v = h * scale * w[i];
+        y[base + i] = v;
+        float amax = subgroupMax(abs(v));
+        float d = exact_div(amax, 127.0);
+        float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
+        int q = clamp(int(roundEven(v * inv)), -127, 127);
+        qa[base + i] = int8_t(q);
+        float s = subgroupAdd(d * float(q));
+        if (gl_SubgroupInvocationID == 0u) {
+            dact[r * nblk + blk] = float16_t(d);
+            sact[r * nblk + blk] = float16_t(s);
+        }
+    }
+#else
     for (uint i = t; i < pc.dim; i += NTHREAD) {
         float h = a[base + i] + b[base + i];
         res[base + i] = h;
@@ -128,6 +182,7 @@ void main() {
             sact[r * nblk + blk] = float16_t(s);
         }
     }
+#endif
 #elif defined(WIDE)
     // Pass 2: recompute a + b, store the residual and the normalized row.
     for (uint i = t; i < n4; i += NTHREAD) {

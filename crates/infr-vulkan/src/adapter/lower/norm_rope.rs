@@ -88,6 +88,14 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         rec.rmsnorm_act_quant(r(*x)?, r(*weight)?, r(*dst)?, rows_n, dim_n, *eps);
         return Ok(());
     }
+    // An aliased `x == y` past the 1024-element shard width falls back to the non-wide
+    // single-workgroup kernel, which is race-free for an in-place norm; keep it unfused so the
+    // separate wide rmsnorm runs. `rows > 1` always uses the unsharded 256-thread kernel.
+    let shard_ok = crate::adapter::arena_scratch::q8_shard_ok(
+        rows_n,
+        dim_n,
+        crate::buffer::buffers_overlap(r(*x)?, r(*dst)?),
+    );
     let width_ok = if rows_n == 1 {
         let single_pass_wg = dim_n <= 256
             || (be_.tuning().rmsnorm_wide
@@ -109,6 +117,7 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         && dim_n.is_multiple_of(32)
         && be_.tuning().rmsnorm_fuse_q8
         && width_ok
+        && shard_ok
         && graph.desc(*x).dtype == infr_core::DType::F32
         && graph.desc(*dst).dtype == infr_core::DType::F32
         && let Some(consumer) =
@@ -174,6 +183,18 @@ pub(in crate::adapter) fn add_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         unreachable!("`add_rms_norm` plans only an `Op::Add` followed by `Op::RmsNorm`");
     };
     let (rows_n, dim_n) = (*rows as usize, *dim as usize);
+    // In-place residual add (`residual`/`dst` aliasing `a` or `b`) past the 1024-element shard
+    // width takes the non-wide single-workgroup kernel, which is race-free for an in-place add;
+    // keep it unfused so the separate wide add+rmsnorm runs. `rows > 1` always uses the
+    // unsharded 256-thread kernel.
+    let shard_ok = crate::adapter::arena_scratch::q8_shard_ok(
+        rows_n,
+        dim_n,
+        crate::buffer::buffers_overlap(r(*a)?, r(*residual)?)
+            || crate::buffer::buffers_overlap(r(*b)?, r(*residual)?)
+            || crate::buffer::buffers_overlap(r(*a)?, r(*dst)?)
+            || crate::buffer::buffers_overlap(r(*b)?, r(*dst)?),
+    );
     let q8_ok = be_.kernel_limits().admits(
         crate::kernels::add_rmsnorm_q8_spv(),
         crate::spec::Shape::Pinned(32),
@@ -195,6 +216,7 @@ pub(in crate::adapter) fn add_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         && dim_n.is_multiple_of(32)
         && be_.tuning().rmsnorm_fuse_q8
         && width_ok
+        && shard_ok
         && graph.desc(*a).dtype == infr_core::DType::F32
         && graph.desc(*b).dtype == infr_core::DType::F32
         && graph.desc(*weight).dtype == infr_core::DType::F32

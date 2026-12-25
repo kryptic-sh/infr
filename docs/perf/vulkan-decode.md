@@ -981,17 +981,27 @@ ABBA throughput (means of the two arms in t/s):
 | Vulkan0 (XTX) | Qwen3-1.7B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 2 iters) |  435.07 | 418.36 |  −3.8% |
 | Vulkan0 (XTX) | Qwen3-8B   | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 4 iters) |  145.84 | 139.92 |  −4.1% |
 
-**Why `rmsnorm.fuse_q8_max_dim` defaults to `1024`:** `rmsnorm` runs as a single
-workgroup (one WGP). Each pass-2 iteration runs two software `exact_div` calls
-per subgroup (~1.2 µs of serial ALU latency). At `dim <= 1024`,
-`rmsnorm_wide_q8` (1024 threads) finishes in one iteration, so eliminating the
-barrier and `quant_q8` dispatch launch wins +2.1% (+14.0 t/s) on Qwen3-0.6B.
-Past `dim = 1024` (or in a 256-thread workgroup at `dim = 1024`), one workgroup
-must loop `exact_div` 2–4 times serially and loses to standalone `quant_q8`
-spreading 8–16 workgroups across WGPs in parallel (1.6 µs on Qwen3-8B vs 4.9 µs
-added inside `rmsnorm_wide_q8`). `rmsnorm.fuse_q8` (default `true`) and
-`rmsnorm.fuse_q8_max_dim` (default `1024`) keep the win on `dim <= 1024` with
-zero regression on wider models.
+**`rmsnorm.fuse_q8_max_dim` stays `1024` until `Vulkan1` is measured
+(2026-12-26):** with the original single-workgroup pass 2, each iteration ran
+two software `exact_div` calls per subgroup (~1.2 µs of serial ALU latency), so
+past `dim = 1024` the loop lost to standalone `quant_q8` spreading 8–16
+workgroups across WGPs in parallel (1.6 µs on Qwen3-8B vs 4.9 µs added inside
+`rmsnorm_wide_q8`), which is why the default was `1024`. Only the `-DWIDE -DQ8`
+builds now shard pass 2 across one workgroup per 1024-element shard, for
+non-aliased inputs, so each subgroup runs `exact_div` once at any width while
+every shard recomputes the identical full-row pass 1 for a bit-identical scale;
+at `dim <= 1024`, `split == 1`, so the wide build stays safe; past `dim = 1024`,
+aliased decode inputs stay unfused in the adapter (direct `Recorder` callers
+fall back to the non-wide single-workgroup build, and non-wide builds always run
+single-workgroup). Vulkan0 bit-identity parity passed (`rmsnorm_q8_parity` 3/3,
+`add_rmsnorm_parity` 2/2 across 1024, 1536, 2048, 4096, 8192), and a targeted
+Vulkan0 ABBA run on RADV Mesa 26.3.3 at base `1a62b739c`
+(`INFR_DEV=Vulkan0 INFR_TUNE=rmsnorm.fuse_q8_max_dim={1024,8192} infr bench <model> -p 0 -n 128 -r 3`,
+`tg128@d0`, 3 reps, ABBA) measured Qwen3-8B Q4_K_M 148.85 -> 149.15 t/s (+0.2%,
+eliminating the earlier -4.1% regression) and Qwen3-30B-A3B Q4_K_M 217.75 ->
+218.00 t/s (+0.1%, eliminating the earlier -3.8% regression). The default stays
+`1024` until `Vulkan1` (iGPU) parity and ABBA are measured; see
+[`docs/backlog/int8-quantize-fusion.md`](../backlog/int8-quantize-fusion.md).
 
 ## Producer-Q8 fusion and 64-lane RoPE on RX 7900 XTX (2026-12-25)
 

@@ -63,7 +63,7 @@ fn make_inputs(rows: usize, dim: usize) -> (Vec<f32>, Vec<f32>) {
     (x, w)
 }
 
-fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, label: &str) {
+fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, in_place: bool, wide_build: bool) {
     let total = rows * dim;
     let nblk = total / 32;
     let eps = 1e-6f32;
@@ -74,20 +74,39 @@ fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, label: &str) {
     be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
     be.upload(wbuf.as_ref(), bytemuck::cast_slice(&w)).unwrap();
 
+    // A sharded wide launch (dim > 1024) falls back to the non-wide build when `x` and `y`
+    // overlap, so its reference is the narrow build, forced here with two rows.
+    let narrow_ref = in_place && wide_build && rows == 1 && dim > 1024;
+    let ref_rows = if narrow_ref { 2 } else { rows };
+    let ref_total = ref_rows * dim;
+    let ref_nblk = ref_total / 32;
+    let x_ref = be.alloc(ref_total * 4, BufferUsage::Activations).unwrap();
+    be.upload(x_ref.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+
     // Reference: separate `rmsnorm` + `quant_q8`.
-    let y_ref = be.alloc(total * 4, BufferUsage::Activations).unwrap();
-    let qa_ref = be.alloc(total, BufferUsage::Activations).unwrap();
-    let d_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
-    let s_ref = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+    let y_ref = be.alloc(ref_total * 4, BufferUsage::Activations).unwrap();
+    let qa_ref = be.alloc(ref_total, BufferUsage::Activations).unwrap();
+    let d_ref = be.alloc(ref_nblk * 2, BufferUsage::Activations).unwrap();
+    let s_ref = be.alloc(ref_nblk * 2, BufferUsage::Activations).unwrap();
 
     // Fused: `rmsnorm_q8` (dispatches `rmsnorm_q8` or `rmsnorm_wide_q8`).
     let y_got = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+    if in_place {
+        be.upload(y_got.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+    }
     let qa_got = be.alloc(total, BufferUsage::Activations).unwrap();
     let d_got = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
     let s_got = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
 
     let rec = be.recorder().unwrap();
-    rec.rmsnorm(xbuf.as_ref(), wbuf.as_ref(), y_ref.as_ref(), rows, dim, eps);
+    rec.rmsnorm(
+        x_ref.as_ref(),
+        wbuf.as_ref(),
+        y_ref.as_ref(),
+        ref_rows,
+        dim,
+        eps,
+    );
     rec.quant_q8(
         y_ref.as_ref(),
         qa_ref.as_ref(),
@@ -97,7 +116,11 @@ fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, label: &str) {
         dim,
     );
     rec.rmsnorm_q8(
-        xbuf.as_ref(),
+        if in_place {
+            y_got.as_ref()
+        } else {
+            xbuf.as_ref()
+        },
         wbuf.as_ref(),
         y_got.as_ref(),
         qa_got.as_ref(),
@@ -109,13 +132,13 @@ fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, label: &str) {
     );
     rec.finish().unwrap();
 
-    let mut y_ref_b = vec![0u8; total * 4];
+    let mut y_ref_b = vec![0u8; ref_total * 4];
     let mut y_got_b = vec![0u8; total * 4];
-    let mut qa_ref_b = vec![0u8; total];
+    let mut qa_ref_b = vec![0u8; ref_total];
     let mut qa_got_b = vec![0u8; total];
-    let mut d_ref_b = vec![0u8; nblk * 2];
+    let mut d_ref_b = vec![0u8; ref_nblk * 2];
     let mut d_got_b = vec![0u8; nblk * 2];
-    let mut s_ref_b = vec![0u8; nblk * 2];
+    let mut s_ref_b = vec![0u8; ref_nblk * 2];
     let mut s_got_b = vec![0u8; nblk * 2];
 
     be.download(y_ref.as_ref(), &mut y_ref_b).unwrap();
@@ -127,22 +150,12 @@ fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, label: &str) {
     be.download(s_ref.as_ref(), &mut s_ref_b).unwrap();
     be.download(s_got.as_ref(), &mut s_got_b).unwrap();
 
-    assert_eq!(
-        y_got_b, y_ref_b,
-        "{label} rows={rows} dim={dim}: y bits differ"
-    );
-    assert_eq!(
-        qa_got_b, qa_ref_b,
-        "{label} rows={rows} dim={dim}: qa bits differ"
-    );
-    assert_eq!(
-        d_got_b, d_ref_b,
-        "{label} rows={rows} dim={dim}: dact bits differ"
-    );
-    assert_eq!(
-        s_got_b, s_ref_b,
-        "{label} rows={rows} dim={dim}: sact bits differ"
-    );
+    let mode = if in_place { "in-place" } else { "out-of-place" };
+    let tag = format!("rmsnorm_q8 ({mode}) rows={rows} dim={dim}");
+    assert_eq!(y_got_b, y_ref_b[..total * 4], "{tag}: y bits differ");
+    assert_eq!(qa_got_b, qa_ref_b[..total], "{tag}: qa bits differ");
+    assert_eq!(d_got_b, d_ref_b[..nblk * 2], "{tag}: dact bits differ");
+    assert_eq!(s_got_b, s_ref_b[..nblk * 2], "{tag}: sact bits differ");
 }
 
 #[test]
@@ -156,8 +169,9 @@ fn rmsnorm_q8_matches_separate_rmsnorm_and_quant_q8_bit_for_bit() {
         return;
     };
     for rows in [1usize, 2, 4, 8, 16, 64] {
-        for dim in [1024usize, 2048, 4096] {
-            check_dim(&be_narrow, rows, dim, "rmsnorm_q8");
+        for dim in [1024usize, 1536, 2048, 4096, 8192] {
+            check_dim(&be_narrow, rows, dim, false, false);
+            check_dim(&be_narrow, rows, dim, true, false);
         }
     }
 
@@ -169,12 +183,14 @@ fn rmsnorm_q8_matches_separate_rmsnorm_and_quant_q8_bit_for_bit() {
         .tune
         .pin("rmsnorm.wide_min_dim", "1024");
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
-    for dim in [1024usize, 2048, 4096] {
-        check_dim(&be_wide, 1, dim, "rmsnorm_wide_q8");
+    for dim in [1024usize, 1536, 2048, 4096, 8192] {
+        check_dim(&be_wide, 1, dim, false, true);
+        check_dim(&be_wide, 1, dim, true, true);
     }
     eprintln!(
-        "rmsnorm_q8 (rows 1, 2, 4, 8, 16, 64) / rmsnorm_wide_q8 (rows 1) bit-identical to \
-         rmsnorm + quant_q8 across 1024, 2048, 4096"
+        "rmsnorm_q8 (rows 1, 2, 4, 8, 16, 64, out-of-place and in-place) / rmsnorm_wide_q8 \
+         (rows 1, out-of-place and in-place) bit-identical to rmsnorm + quant_q8 across \
+         1024, 1536, 2048, 4096, 8192"
     );
 }
 

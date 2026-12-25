@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Workgroups for a fused Q8 norm launch: the WIDE decode build splits pass 2 into one workgroup
+/// per 1024-element shard (`rmsnorm.comp`/`add_rmsnorm.comp` derive `ceil(dim / 1024)` from
+/// `pc.dim`), so each subgroup runs `exact_div` once for any `dim`; the 256-thread multi-row
+/// build keeps one workgroup per row. Saturating on the product so an oversized launch cannot
+/// wrap to a smaller grid.
+fn q8_grid(rows: usize, dim: usize, wide: bool) -> u32 {
+    if wide {
+        (rows as u32).saturating_mul(dim.div_ceil(1024) as u32)
+    } else {
+        rows as u32
+    }
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// Per-token 8-bit absmax activation rounding (`act_quant.comp`, `Op::ActQuant`):
@@ -135,8 +148,11 @@ impl<'a> Recorder<'a> {
 
     /// Fused pre-norm residual add + RMSNorm + `quant_q8`: writes the residual `a + b`, f32 `y`
     /// and the int8 activation blocks `(qa, dact, sact)` in one dispatch (`add_rmsnorm.comp`'s
-    /// `-DQ8` and `-DWIDE -DQ8` builds), bit-identical to `add` + `rmsnorm` + `quant_q8`.
-    /// Caller guarantees `dim > 0 && dim % 32 == 0`.
+    /// `-DQ8` and `-DWIDE -DQ8` builds), bit-identical to `add` + `rmsnorm` + `quant_q8`. The
+    /// WIDE decode build shards pass 2 across workgroups past 1024 elements via [`q8_grid`], but
+    /// only when `residual` and `y` are disjoint from `a`/`b`; an aliased launch past `dim = 1024`
+    /// uses the non-wide single-workgroup build instead (at `dim <= 1024`, `split == 1`, so the
+    /// wide build stays safe). Caller guarantees `dim > 0 && dim % 32 == 0`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -156,10 +172,18 @@ impl<'a> Recorder<'a> {
         eps: f32,
     ) {
         let sg = 32;
+        // Sharded pass 2 (dim > 1024) reads the full row in every shard while other shards write
+        // `residual`/`y`, so aliasing any of them against `a`/`b` races; fall back to the non-wide
+        // single-workgroup build there. At dim <= 1024 `split == 1`, so the wide build is safe.
+        let non_aliased = !(crate::buffer::buffers_overlap(a, residual)
+            || crate::buffer::buffers_overlap(b, residual)
+            || crate::buffer::buffers_overlap(a, y)
+            || crate::buffer::buffers_overlap(b, y));
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
             && dim > 256
             && dim.is_multiple_of(4)
+            && (dim <= 1024 || non_aliased)
             && self.be.kernel_limits().admits(
                 crate::kernels::add_rmsnorm_wide_q8_spv(),
                 crate::spec::Shape::Pinned(sg),
@@ -201,7 +225,7 @@ impl<'a> Recorder<'a> {
             ],
             5,
             &push,
-            rows as u32,
+            q8_grid(rows, dim, wide),
         );
     }
 
@@ -323,8 +347,11 @@ impl<'a> Recorder<'a> {
     /// Fused decode RMSNorm + `quant_q8`: writes both `y` (f32) and the int8 activation blocks
     /// `(qa, dact, sact)` in one dispatch (`rmsnorm.comp`'s `-DQ8` and `-DWIDE -DQ8` builds).
     /// Bit-identical to the matching-width `rmsnorm` / `rmsnorm_wide` followed by
-    /// [`Self::quant_q8`], and `(qa, dact, sact)` is always bit-identical to `quant_q8(y)`.
-    /// Caller guarantees `dim > 0 && dim % 32 == 0`.
+    /// [`Self::quant_q8`], and `(qa, dact, sact)` is always bit-identical to `quant_q8(y)`. The
+    /// WIDE decode build shards pass 2 across workgroups past 1024 elements via [`q8_grid`], but
+    /// only when `y` does not overlap `x`; an aliased launch past `dim = 1024` uses the non-wide
+    /// single-workgroup build instead (at `dim <= 1024`, `split == 1`, so the wide build stays
+    /// safe). Caller guarantees `dim > 0 && dim % 32 == 0`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -344,10 +371,14 @@ impl<'a> Recorder<'a> {
         let sg = 32;
         // Prefer the 1024-thread build for any decode width past 256 so each wave32 subgroup
         // runs `exact_div` once per block instead of looping 4x in a 256-thread workgroup.
+        // Sharded pass 2 (dim > 1024) reads the full row in every shard while other shards write
+        // `y`, so an aliased `y`/`x` falls back to the non-wide single-workgroup build. At
+        // dim <= 1024 `split == 1`, so the wide build is safe.
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
             && dim > 256
             && dim.is_multiple_of(4)
+            && (dim <= 1024 || !crate::buffer::buffers_overlap(x, y))
             && self.be.kernel_limits().admits(
                 crate::kernels::rmsnorm_wide_q8_spv(),
                 crate::spec::Shape::Pinned(sg),
@@ -382,7 +413,7 @@ impl<'a> Recorder<'a> {
             ],
             4,
             &push,
-            rows as u32,
+            q8_grid(rows, dim, wide),
         );
     }
 

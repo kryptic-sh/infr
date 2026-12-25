@@ -351,6 +351,145 @@ fn add_rms_norm_q8_scratch_spans_the_fused_pair_and_its_linear_consumer() {
     }
 }
 
+/// `shard_ok` in the Q8-producer planner gates aliasing only at `rows == 1`: the sharded wide
+/// decode build is unsafe when an output aliases an input past `dim = 1024`, while `rows > 1`
+/// always runs the unsharded single-workgroup 256-thread kernel, which is race-free in place.
+#[test]
+fn q8_producer_aliasing_gate_applies_only_at_rows_one() {
+    const DIM: usize = 4096;
+    const OUT_F: usize = 256;
+
+    let tuning = crate::tuning::Tuning {
+        mmv_mw_decode_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mw_min_elems: 0,
+        mmv_mrow_enabled: true,
+        mmv_mrow_prefill_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mrow_min_m: 2,
+        mmv_mrow_narrow_max_m: 8,
+        mmv_mrow_max_m: 16,
+        mmv_mrow_max_out_f: 65536,
+        mmv_mrow_wide_out_f_max: 65536,
+        mmv_mrow_m16_wide_out_f_max: 65536,
+        rmsnorm_wide: true,
+        rmsnorm_fuse_q8: true,
+        rmsnorm_fuse_q8_max_dim: 4096,
+        ..Default::default()
+    };
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let env = scratch_env(&caps, &cfg.kernels.vulkan, &tuning);
+    let collect = |g: &Graph,
+                   fused_add_rms_norm: &HashMap<usize, usize>,
+                   skip: &std::collections::HashSet<usize>| {
+        arena_scratch::collect_extra_scratch_with(
+            env,
+            g,
+            &exl3_linear::Exl3Folds::plan(g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+            &HashMap::new(),
+            fused_add_rms_norm,
+            skip,
+            false,
+            |_| false,
+            |_| false,
+        )
+    };
+    let producer_planned = |plan: &arena_scratch::ExtraScratchPlan, op: usize| {
+        plan.planned
+            .keys()
+            .any(|&(op_idx, tag, _)| op_idx == op && tag.starts_with("mmv"))
+    };
+
+    for rows in [1usize, 2] {
+        for in_place in [true, false] {
+            let mut g = Graph::new();
+            let x = g.internal(TensorDesc::new(vec![rows, DIM], DType::F32));
+            let dst = if in_place {
+                x
+            } else {
+                g.internal(TensorDesc::new(vec![rows, DIM], DType::F32))
+            };
+            let w = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+            let wq = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+            let out = g.output(TensorDesc::new(vec![rows, OUT_F], DType::F32));
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst,
+                rows: rows as u32,
+                dim: DIM as u32,
+                eps: 1e-6,
+            });
+            g.push(Op::Linear {
+                x: dst,
+                weight: wq,
+                dst: out,
+                m: rows as u32,
+                in_f: DIM as u32,
+                out_f: OUT_F as u32,
+                w_off: 0,
+            });
+            let plan = collect(&g, &HashMap::new(), &std::collections::HashSet::new());
+            let fused = producer_planned(&plan, 0);
+            let tag = format!("RmsNorm rows={rows} in_place={in_place}");
+            assert_eq!(
+                fused,
+                rows > 1 || !in_place,
+                "{tag}: Q8 producer fused {fused}"
+            );
+        }
+    }
+
+    for rows in [1usize, 2] {
+        for in_place in [true, false] {
+            let mut g = Graph::new();
+            let a = g.internal(TensorDesc::new(vec![rows, DIM], DType::F32));
+            let b = g.input(TensorDesc::new(vec![rows, DIM], DType::F32));
+            let res = if in_place {
+                a
+            } else {
+                g.internal(TensorDesc::new(vec![rows, DIM], DType::F32))
+            };
+            let w = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+            let norm = g.internal(TensorDesc::new(vec![rows, DIM], DType::F32));
+            let wq = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+            let out = g.output(TensorDesc::new(vec![rows, OUT_F], DType::F32));
+            g.push(Op::Add {
+                a,
+                b,
+                dst: res,
+                n: (rows * DIM) as u32,
+            });
+            g.push(Op::RmsNorm {
+                x: res,
+                weight: w,
+                dst: norm,
+                rows: rows as u32,
+                dim: DIM as u32,
+                eps: 1e-6,
+            });
+            g.push(Op::Linear {
+                x: norm,
+                weight: wq,
+                dst: out,
+                m: rows as u32,
+                in_f: DIM as u32,
+                out_f: OUT_F as u32,
+                w_off: 0,
+            });
+            let fused_map = HashMap::from([(0usize, 1usize)]);
+            let skip = std::collections::HashSet::from([1usize]);
+            let plan = collect(&g, &fused_map, &skip);
+            let fused = producer_planned(&plan, 0);
+            let tag = format!("Add+RmsNorm rows={rows} in_place={in_place}");
+            assert_eq!(
+                fused,
+                rows > 1 || !in_place,
+                "{tag}: Q8 producer fused {fused}"
+            );
+        }
+    }
+}
+
 // ─── GPU parity ────────────────────────────────────────────────────────────────────────────────
 
 fn f32_bytes(v: &[f32]) -> Vec<u8> {

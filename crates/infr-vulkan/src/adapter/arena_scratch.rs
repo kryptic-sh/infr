@@ -116,6 +116,14 @@ impl<'a> ArenaScratchEnv<'a> {
     }
 }
 
+/// Whether a fused Q8 norm launch may take the sharded `-DWIDE -DQ8` build: pass 2 is split into
+/// one workgroup per 1024-element shard and every shard recomputes pass 1 while writing its own
+/// shard, so an output aliasing an input races past `dim = 1024` at `rows == 1`. `rows > 1` always
+/// takes the unsharded 256-thread kernel, and `dim <= 1024` has `split == 1`.
+pub(in crate::adapter) fn q8_shard_ok(rows: usize, dim: usize, aliased: bool) -> bool {
+    rows > 1 || dim <= 1024 || !aliased
+}
+
 /// Collect op-internal scratch intervals for `graph` under `be_`'s active configuration, fusion
 /// plan, and pager state.
 #[expect(
@@ -684,6 +692,11 @@ fn collect_q8_producer(
                 return;
             };
             let (rows_n, dim_n) = (*rows as usize, *dim as usize);
+            let shard_ok = q8_shard_ok(
+                rows_n,
+                dim_n,
+                *residual == *a || *residual == *b_in || *dst == *a || *dst == *b_in,
+            );
             let width_ok = if rows_n == 1 {
                 let single_pass_wg = (dim_n <= 256 && env.add_rmsnorm_q8_ok)
                     || (env.tuning.rmsnorm_wide && env.add_rmsnorm_wide_q8_ok);
@@ -696,6 +709,7 @@ fn collect_q8_producer(
                 && dim_n.is_multiple_of(32)
                 && env.tuning.rmsnorm_fuse_q8
                 && width_ok
+                && shard_ok
                 && graph.desc(*a).dtype == infr_core::DType::F32
                 && graph.desc(*b_in).dtype == infr_core::DType::F32
                 && graph.desc(*weight).dtype == infr_core::DType::F32
@@ -719,6 +733,7 @@ fn collect_q8_producer(
             x, dst, rows, dim, ..
         } => {
             let (rows_n, dim_n) = (*rows as usize, *dim as usize);
+            let shard_ok = q8_shard_ok(rows_n, dim_n, *x == *dst);
             let width_ok = if rows_n == 1 {
                 let single_pass_wg =
                     dim_n <= 256 || (env.tuning.rmsnorm_wide && env.rmsnorm_wide_q8_ok);
@@ -731,6 +746,7 @@ fn collect_q8_producer(
                 && dim_n.is_multiple_of(32)
                 && env.tuning.rmsnorm_fuse_q8
                 && width_ok
+                && shard_ok
                 && graph.desc(*x).dtype == infr_core::DType::F32
                 && graph.desc(*dst).dtype == infr_core::DType::F32
                 && let Some(consumer) = next_linear_q8_consumer(

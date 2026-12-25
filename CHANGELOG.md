@@ -260,12 +260,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `attn_combine_q8` stay decode-only (`m == 1`). Bit-identical to separate
   producer + `quant_q8`.
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,
-  `rmsnorm_wide_q8`): decode `Op::RmsNorm` (`m == 1`, `dim % 32 == 0`,
-  `dim <= rmsnorm.fuse_q8_max_dim`, default `1024`) now fuses `quant_q8` when
-  the immediately following `Op::Linear` consumes int8 decode activations,
-  controlled by `rmsnorm.fuse_q8` (default `true`) and
-  `rmsnorm.fuse_q8_max_dim` (default `1024`). Bit-identical to separate
-  `rmsnorm` + `quant_q8`.
+  `rmsnorm_wide_q8`, `add_rmsnorm_q8`, `add_rmsnorm_wide_q8`): decode
+  `Op::RmsNorm` / fused `Op::Add + Op::RmsNorm` (`m == 1`, `dim % 32 == 0`,
+  `dim <= rmsnorm.fuse_q8_max_dim`, default `1024`) fuses `quant_q8` when the
+  next `Op::Linear` consumes int8 decode activations, via `rmsnorm.fuse_q8`
+  (default `true`) and `rmsnorm.fuse_q8_max_dim` (default `1024`). The
+  `-DWIDE -DQ8` builds shard pass 2 across one workgroup per 1024-element
+  shard for non-aliased inputs past `dim = 1024`; through the adapter, aliased
+  decode norms past `dim = 1024` stay unfused rather than taking the non-wide
+  build, while direct `Recorder` callers fall back to the non-wide single-WG
+  build. Bit-identical to separate `rmsnorm` / `add` + `rmsnorm` + `quant_q8`.
 - **Vulkan F16 decode and small multi-row GEMV (`m=1..=16`)** now route to the
   coalesced `native_gemv_bf16.comp` F16 builds (`native_f16*` and
   `native_mrow_f16*` for `m<=8`, widths from `gemv.f16_rows`, default `1`;

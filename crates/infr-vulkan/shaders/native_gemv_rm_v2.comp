@@ -68,11 +68,11 @@ float dqsub_dbuf(uint gstart, uint xoff, inout float next_v[32], inout uint next
 #endif
 
 #ifdef VARIANT_REG
-// One slot per subgroup: THREADS/minSubgroupSize upper-bounds gl_NumSubgroups (WG128 → 8, WG64 → 4).
-// The former [2] overflowed under -DVARIANT_WG128 (4 wave32 subgroups wrote idx 2,3 OOB).
-shared float reg_part[THREADS / 16u];
+// One slot per subgroup. The pipeline pins no subgroup size, so the driver may pick one as narrow as
+// 8 lanes (Intel): THREADS/8 bounds gl_NumSubgroups (WG128 → 16, WG64 → 8).
+shared float reg_part[THREADS / 8u];
 #elif defined(VARIANT_SG)
-shared float red[8]; // up to 8 subgroups with 256-thread WG
+shared float red[8]; // 64 threads / 8 lanes
 #elif !defined(VARIANT_SG) && !defined(VARIANT_REG)
 shared float red[THREADS];
 #endif

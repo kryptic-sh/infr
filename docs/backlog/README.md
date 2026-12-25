@@ -53,6 +53,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Read the WDDM video-memory budget from DXGI](wddm-video-memory-budget.md)
 - [Final end-of-wave perf sweep](final-perf-sweep.md)
 - [Update the kryptic.sh infr project page](kryptic-sh-infr-page.md)
+- [Shorten and modernize `README.md` layout](readme-modern-layout.md)
 
 ## Tolerance and accuracy
 

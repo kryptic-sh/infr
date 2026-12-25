@@ -326,3 +326,78 @@ async fn a_failed_request_is_counted_as_a_failure() {
         "an interval of failures is not an idle one"
     );
 }
+
+/// The arrival log line emits `prompt_tokens` when the generator reported a count and omits the
+/// field altogether when it did not.
+#[test]
+fn arrival_log_emits_prompt_tokens_only_when_known() {
+    type Fields = Vec<(String, String)>;
+    struct FieldCapture(Arc<std::sync::Mutex<Vec<Fields>>>);
+
+    impl tracing::Subscriber for FieldCapture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Collector(Fields);
+            impl tracing::field::Visit for Collector {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push((field.name().to_owned(), format!("{value:?}")));
+                }
+            }
+            let mut collector = Collector(Vec::new());
+            event.record(&mut collector);
+            self.0.lock().unwrap().push(collector.0);
+        }
+    }
+
+    let events: Arc<std::sync::Mutex<Vec<Fields>>> = Arc::default();
+    tracing::subscriber::with_default(FieldCapture(events.clone()), || {
+        log_request_start(
+            1,
+            RequestStart {
+                route: "/v1/chat/completions",
+                model: "m",
+                messages: 1,
+                prompt_chars: 12,
+                prompt_tokens: Some(42),
+                max_tokens: Some(64),
+                stream: false,
+            },
+        );
+        log_request_start(
+            2,
+            RequestStart {
+                route: "/v1/chat/completions",
+                model: "m",
+                messages: 1,
+                prompt_chars: 12,
+                prompt_tokens: None,
+                max_tokens: None,
+                stream: true,
+            },
+        );
+    });
+
+    let recorded = events.lock().unwrap();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    fn find<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
+        fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+    assert_eq!(find(&recorded[0], "prompt_tokens"), Some("42"));
+    assert_eq!(find(&recorded[1], "prompt_tokens"), None);
+}

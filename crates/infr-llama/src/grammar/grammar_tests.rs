@@ -1841,7 +1841,7 @@ fn run_depth_case(case: &str) {
                 // No guard: llguidance alone, on the compile thread, four times the limit.
                 "margin_unguarded" => ConstraintEnv::new(&tok, vocab, &[0])
                     .and_then(|env| {
-                        env.constraint(TopLevelGrammar::from_json_schema(ref_chain(
+                        env.constraint_unchecked(TopLevelGrammar::from_json_schema(ref_chain(
                             4 * shape::MAX_SCHEMA_DEPTH,
                         )))
                     })
@@ -1850,12 +1850,14 @@ fn run_depth_case(case: &str) {
                 "refs_meet_unguarded" => ConstraintEnv::new(&tok, vocab, &[0])
                     .and_then(|env| {
                         let any = serde_json::json!({"$ref": "#/$defs/a"});
-                        env.constraint(TopLevelGrammar::from_json_schema(serde_json::json!({
-                            "$defs": {"a": {"anyOf": [{"type": "string"},
-                                {"type": "object", "additionalProperties": any}]}},
-                            "allOf": [{"type": "object", "additionalProperties": any},
-                                      {"type": "object", "additionalProperties": any}]
-                        })))
+                        env.constraint_unchecked(TopLevelGrammar::from_json_schema(
+                            serde_json::json!({
+                                "$defs": {"a": {"anyOf": [{"type": "string"},
+                                    {"type": "object", "additionalProperties": any}]}},
+                                "allOf": [{"type": "object", "additionalProperties": any},
+                                          {"type": "object", "additionalProperties": any}]
+                            }),
+                        ))
                     })
                     .map(drop),
                 c if c.starts_with("stacked_") => {
@@ -1866,7 +1868,7 @@ fn run_depth_case(case: &str) {
                     if parts.get(3) == Some(&"raw") {
                         ConstraintEnv::new(&tok, vocab, &[0])
                             .and_then(|env| {
-                                env.constraint(TopLevelGrammar::from_json_schema(schema))
+                                env.constraint_unchecked(TopLevelGrammar::from_json_schema(schema))
                             })
                             .map(drop)
                     } else {
@@ -1901,7 +1903,9 @@ fn run_depth_case(case: &str) {
                     // Unguarded: the path bound would refuse it long before this one.
                     let schema = serde_json::json!({"$ref": "#/$defs/A0", "$defs": defs});
                     ConstraintEnv::new(&tok, vocab, &[0])
-                        .and_then(|env| env.constraint(TopLevelGrammar::from_json_schema(schema)))
+                        .and_then(|env| {
+                            env.constraint_unchecked(TopLevelGrammar::from_json_schema(schema))
+                        })
                         .map(drop)
                 }
                 c if c.starts_with("malformed_") => {
@@ -2095,4 +2099,50 @@ fn build_tok_env_rejects_out_of_range_eos_id() {
     let env = build_tok_env(&tok, vocab, &[1, 2, 1]).expect("valid duplicate EOS ids");
     let eos_set = env.tok_trie().eos_tokens();
     assert!(eos_set.contains(&1) && eos_set.contains(&2), "{eos_set:?}");
+}
+
+/// `Constraint::new` runs [`shape::check_shape`] on every `json_schema` entry inside
+/// [`TopLevelGrammar::grammars`], rejecting schemas past `MAX_SCHEMA_DEPTH` or
+/// `MAX_COMPILE_LEVELS` cleanly with [`GrammarRejected`] instead of overflowing the compile stack.
+#[test]
+fn constraint_new_rejects_oversized_and_too_deep_json_schemas() {
+    let tok = byte_tokenizer();
+    let vocab = tok.get_vocab_size(true);
+    let env = build_tok_env(&tok, vocab, &[0]).expect("tok env");
+
+    // Exceeds `MAX_SCHEMA_DEPTH` without exceeding `MAX_REFS`.
+    let deep_chain = TopLevelGrammar::from_json_schema(ref_chain(shape::MAX_SCHEMA_DEPTH + 16));
+    let Err(err) = Constraint::new(env.clone(), deep_chain) else {
+        panic!("deep ref chain must be rejected");
+    };
+    let rejected = err
+        .downcast_ref::<GrammarRejected>()
+        .unwrap_or_else(|| panic!("expected GrammarRejected, got: {err:#}"));
+    assert!(!rejected.in_tools, "{rejected:?}");
+    assert!(
+        rejected.message.contains("deeper than"),
+        "expected depth rejection, got: {}",
+        rejected.message
+    );
+
+    // Exceeds `MAX_COMPILE_LEVELS` across distinct definitions without exceeding `MAX_SCHEMA_DEPTH`.
+    let defs: serde_json::Map<String, Value> = (0..30)
+        .map(|i| (format!("D{i}"), nested_props(40, serde_json::json!({}))))
+        .collect();
+    let any: Vec<Value> = (0..30)
+        .map(|i| serde_json::json!({"$ref": format!("#/$defs/D{i}")}))
+        .collect();
+    let wide = TopLevelGrammar::from_json_schema(serde_json::json!({"anyOf": any, "$defs": defs}));
+    let Err(err) = Constraint::new(env, wide) else {
+        panic!("wide schema exceeding MAX_COMPILE_LEVELS must be rejected");
+    };
+    let rejected = err
+        .downcast_ref::<GrammarRejected>()
+        .unwrap_or_else(|| panic!("expected GrammarRejected, got: {err:#}"));
+    assert!(!rejected.in_tools, "{rejected:?}");
+    assert!(
+        rejected.message.contains("together nest deeper"),
+        "expected compile-level rejection, got: {}",
+        rejected.message
+    );
 }

@@ -505,6 +505,56 @@ impl MemoryPlacement {
     }
 }
 
+/// `attn_decode.short_pipeline`: the head dims whose split-K pass takes its `-DQK_SHORT` twin,
+/// bit-identical with half the keys in registers. Head dims are switched apart because the two
+/// loops differ: at 128 the short one still has two keys in flight, at 256 only one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ShortPipeline {
+    /// No head dim.
+    #[default]
+    Off,
+    /// Head dim 128 alone.
+    Hd128,
+    /// Head dim 256 alone.
+    Hd256,
+    /// Both.
+    All,
+}
+
+impl ShortPipeline {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, Self); 4] = [
+        ("off", Self::Off),
+        ("hd128", Self::Hd128),
+        ("hd256", Self::Hd256),
+        ("all", Self::All),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] = &["off", "hd128", "hd256", "all"];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    pub(crate) fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+
+    /// Whether heads of `hd` dims take the short twin, where their kernel has one.
+    pub(crate) fn covers(self, hd: usize) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Hd128 => hd == 128,
+            Self::Hd256 => hd == 256,
+            Self::All => matches!(hd, 128 | 256),
+        }
+    }
+}
+
 /// `attn_mrows.mode`: when static attention takes the rows-batched split-K tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AttnMrowsMode {
@@ -755,6 +805,9 @@ pub(crate) struct Tuning {
     /// `attn_decode.enabled`: the decode-only split-K pass 1 (`attn_decode.comp`) where a build
     /// serves the shape, else the general `attn_partial` builds.
     pub attn_decode_enabled: bool,
+    /// `attn_decode.short_pipeline`: the head dims whose `attn_decode` builds take their
+    /// `-DQK_SHORT` twin (`crate::kernels::attn_decode_kernel`).
+    pub attn_decode_short_pipeline: ShortPipeline,
     /// `attn_split.decode_gqa_heads`: the query heads of one kv group a decode split-K workgroup
     /// takes (1, 2 or 4; `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K/V bytes
     /// against `device.llc_bytes`, narrowed per layer by `crate::kernels::attn_decode_gqa_heads`).

@@ -1,7 +1,9 @@
 device = "Intel(R) Arc(tm) A770 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a0 cu=32 subgroup=8-32 driver_version=0x0"
-hash = "2acd1175"
-rows = []
+hash = "8a302abd"
+rows = [
+  "intel-xe1-discrete-decode-short-pipeline [class row, contributor] sets attn_decode.short_pipeline",
+]
 
 [params]
 "device.sg_pref" = { value = "16", source = "default" }
@@ -125,6 +127,7 @@ rows = []
 "attn_split.rows_x" = { value = "false", source = "default" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
 "attn_decode.enabled" = { value = "true", source = "default" }
+"attn_decode.short_pipeline" = { value = "hd128", source = "row intel-xe1-discrete-decode-short-pipeline" }
 "attn_decode.dsw" = { value = "32", source = "fixed" }
 "attn_decode.wg" = { value = "64", source = "fixed" }
 "attn_mrows.mode" = { value = "auto", source = "default" }

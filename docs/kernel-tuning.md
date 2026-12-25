@@ -2391,6 +2391,77 @@ single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin
 `mla.sg_width`; off, it takes the scalar two-pass builds. The two are not
 bit-identical (the tier's online softmax sums in another order).
 
+`attn_decode.short_pipeline` (`off`, `hd128`, `hd256` or `all`; default `off`,
+`hd128` on a discrete Intel Xe1 under Mesa's ANV, measured on an Arc A750 only)
+names the head dims whose decode split-K attention holds half as many keys in
+registers at a time in its Q·K loop: two instead of four at head dim 128 with 2
+query heads a workgroup, one instead of two at head dim 256 (the
+`attn_decode_*_short` builds). Other shapes have no such build and keep theirs.
+It is for a GPU whose threads have few registers: at the 32 lanes these kernels
+pin, ANV gives an Intel Xe1 thread 128 of them. The output is bit-identical
+(`attn_decode_short_pipeline_is_bit_identical`, shown on an Arc A750 under ANV).
+At head dim 256 the short loop still advances by pairs of keys, because the tail
+loop that takes an odd last key keeps the driver from fusing its two dots and
+the main loop does not.
+
+Where a build spills decides whether this helps, not how much. Compiled by
+Mesa 26.3.3 ANV (`INTEL_DEBUG=cs` on an Arc A750), the two-head build at head
+dim 128 spills inside its Q·K loop (32 spills and 156 fills in all, 55 fills in
+that loop), and the short one nowhere. The head-dim-256 builds that decode
+replays spill 4:5 (4:6 with a window), none of it in the Q·K loop: the short
+loop has nothing to remove there and is 8 to 13% more instructions per key
+(ANV's listing of the loop, `sync` left out, over the keys one trip scores; 8%
+without a window, 13% with one), and gemma-3 decodes at 0.93 to 0.96 of its
+speed. A per-kernel profile at depth 4096 (commit `8c92028a`, 2026-12-26, 32
+tokens, `INFR_PROF_OPS=1` with `INFR_SEAM_REPLAY=0`, order off, short, short,
+off, one repetition each; the 1-minute load was 2.75 at the start, above the
+limit of 1) puts gemma-3-1b's loss in the windowed layers: 58.7 and 58.2 us a
+dispatch off against 85.2 and 85.2 us short (1.46 times slower), and 123.1 and
+124.0 us off against 126.1 and 124.9 us short for the global ones (1.02 times
+slower). Qwen3-0.6B's attention goes from 145.9 and 145.3 us to 93.9 and 93.7
+us. All kernels other than `attn_decode` together take less in the short arm,
+5.8 of 152 ms on Qwen3-0.6B and 5.5 of 218 ms on gemma-3-1b, spread over many
+kernels, unexplained. Code size does not explain the loss in the windowed
+layers. The likely reason, not tested, is that the short loop has the loads of
+one key in flight instead of two, which a dispatch over few keys cannot hide
+behind other threads. The one-head head-dim-128 build does not
+spill. With 4 heads a workgroup half the keys were not enough (147:568 to
+69:244), so there is no short build of it; `attn_split.decode_gqa_heads` is 2 by
+default, so a model with 4 query heads to a kv head, such as Qwen3-8B, runs the
+two-head build unless 4 is asked for.
+
+Decode on that A750 (`tg64`, 2026-12-26, commit `8c92028a` on the branch
+`measured/decode-short-pipeline`; order off, short, short, off after a discarded
+warm-up of both, 6 repetitions (4 from depth 16384), the first dropped for both
+tools; mean of two alternated runs an arm):
+
+| Model                | Head dim | Depth | Full loop t/s | Short loop t/s | short/full |
+| -------------------- | -------- | ----- | ------------- | -------------- | ---------- |
+| Qwen3-0.6B Q4_K_M    | 128      | 0     | 210.08        | 242.69         | 1.155      |
+| Qwen3-0.6B Q4_K_M    | 128      | 4096  | 128.59        | 158.05         | 1.229      |
+| Qwen3-0.6B Q4_K_M    | 128      | 16384 | 59.26         | 79.53          | 1.342      |
+| Qwen3-0.6B Q4_K_M    | 128      | 32768 | 33.33         | 44.90          | 1.347      |
+| Qwen3-1.7B Q4_K_M    | 128      | 0     | 120.81        | 132.22         | 1.094      |
+| Qwen3-1.7B Q4_K_M    | 128      | 4096  | 88.83         | 103.40         | 1.164      |
+| Qwen3-1.7B Q4_K_M    | 128      | 16384 | 48.75         | 62.29          | 1.278      |
+| Qwen3-1.7B Q4_K_M    | 128      | 32768 | 30.10         | 39.14          | 1.300      |
+| Qwen3-8B Q4_K_M      | 128      | 0     | 44.99         | 47.73          | 1.061      |
+| Qwen3-8B Q4_K_M      | 128      | 4096  | 33.13         | 37.09          | 1.120      |
+| Qwen3-8B Q4_K_M      | 128      | 16384 | 19.16         | 23.73          | 1.238      |
+| gemma-3-1b-it Q4_K_M | 256      | 0     | 155.17        | 148.63         | 0.958      |
+| gemma-3-1b-it Q4_K_M | 256      | 4096  | 130.69        | 121.01         | 0.926      |
+| gemma-3-1b-it Q4_K_M | 256      | 16384 | 111.85        | 103.79         | 0.928      |
+| gemma-3-1b-it Q4_K_M | 256      | 32768 | 105.54        | 98.23          | 0.931      |
+
+Qwen3-8B: at d16384 the runs of both arms kept 0.54 GiB of the 2.29 GiB f16 KV
+cache in system memory, since it does not fit beside the weights in 8 GB;
+d32768 was not run (memory). The row
+`intel-xe1-discrete-decode-short-pipeline` turns `hd128` on for the class, not
+only for that card: the output is the same bits, and the spill comes from the
+128 registers and the compiler the class shares. An integrated Xe1 has the same
+128 registers a thread and may gain as well, but it has not been timed, so its
+default stays off; no other device has been timed either.
+
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention
 (`attn_decode`) takes. At 1 each workgroup takes one head and one chunk of keys,

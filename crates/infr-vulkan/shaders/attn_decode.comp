@@ -44,6 +44,12 @@
 //                       trees), only interleaved, so the output is bit-identical to GQA_G = 1.
 //                       The grid shrinks to nh/GQA_G workgroups per chunk; the host narrows
 //                       GQA_G to a divisor of nh/nkv (`kernels::attn_gqa_heads`).
+//   * `-DQK_SHORT`      (GQA_G = 2, or hd=256; `attn_decode.short_pipeline`) the QK loop holds half
+//                       the keys at a time, for a device whose threads have too few registers for
+//                       the full pipeline: 32 lanes of the default loop need more than the 128
+//                       registers Mesa's ANV gives an Intel Xe1 thread, and spill inside it. Every
+//                       key's score is the same statement over the same operands, and at hd=256 the
+//                       same keys are left to the tail loop, so the output is bit-identical.
 //
 // SPECIALIZED HARD in every build (the host gate in `Recorder::attn_kv_split_impl` /
 // `attn_kv_split_dynac_impl` falls back to `attn_partial` for anything else):
@@ -79,6 +85,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #endif
 #if GQA_G != 1 && (DHD4 != 32 || defined(SWA))
 #error "GQA_G > 1 is built for hd=128 without a window only"
+#endif
+#if defined(QK_SHORT) && !(DHD4 == 64 || (DHD4 == 32 && GQA_G == 2))
+#error "QK_SHORT is built for hd=256, and for hd=128 with GQA_G = 2"
 #endif
 
 // EXACTLY `attn_partial.comp`'s `-DKV_BDA` push block (15 words = 60 B) so the recorder's existing
@@ -234,6 +243,24 @@ void main() {
     // hd=128 fast path: one vec4/lane per key → software-pipeline 4 keys per iteration. Issue all 4
     // independent loads before the dependent subgroupAdds → 4 loads in flight per wave.
     uint kb = pc.nkv * 32u;
+#ifdef QK_SHORT
+    // Two keys at a time. The tail below computes a key exactly as this loop does, so which of the
+    // two takes a leftover key does not matter here (at hd=256 it does).
+    for (; j + nsg < j1; j += 2u * nsg) {
+        vec4 a0 = attn_kread4(RROW(j) * kb + kvh * 32u + lane);
+        vec4 a1 = attn_kread4(RROW(j + nsg) * kb + kvh * 32u + lane);
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            float d0 = subgroupAdd(dot(qreg[i], a0)) * scale;
+            float d1 = subgroupAdd(dot(qreg[i], a1)) * scale;
+            uint si = i * SC_MAX;
+            if (lane == 0u) {
+                sc[si + j - j0] = d0;
+                sc[si + j + nsg - j0] = d1;
+            }
+            lmax[i] = max(max(lmax[i], d0), d1);
+        }
+    }
+#else
     for (; j + 3u * nsg < j1; j += 4u * nsg) {
         vec4 a0 = attn_kread4(RROW(j) * kb + kvh * 32u + lane);
         vec4 a1 = attn_kread4(RROW(j + nsg) * kb + kvh * 32u + lane);
@@ -254,10 +281,30 @@ void main() {
             lmax[i] = max(max(max(max(lmax[i], d0), d1), d2), d3);
         }
     }
+#endif
 #elif DHD4 == 64
     // hd=256: 2 vec4/lane per key, software-pipeline 2 keys → 4 loads in flight per lane.
     uint kb = pc.nkv * 64u;
     uint kh = kvh * 64u + lane;
+#ifdef QK_SHORT
+    // One key at a time, still advancing by pairs: a subgroup's odd last key must reach the tail
+    // below, whose two dots the driver may not fuse as it may here (see the comment there), or its
+    // score could move by a bit. The running maximum takes the scores in another order than the
+    // default loop, which matters only for NaN and for the sign of a zero, and neither changes the
+    // output: the maximum is only subtracted inside an `exp`, where both zeros give the same value,
+    // and a NaN score makes the output NaN whatever the maximum is.
+    for (; j + nsg < j1; j += 2u * nsg) {
+        [[dont_unroll]] for (uint p = 0u; p < 2u; p++) {
+            uint jp = j + p * nsg;
+            uint jr = RROW(jp) * kb;
+            vec4 a0 = attn_kread4(jr + kh);
+            vec4 a1 = attn_kread4(jr + kh + 32u);
+            float d = subgroupAdd(dot(qreg[0], a0) + dot(qreg[1], a1)) * scale;
+            if (lane == 0u) { sc[jp - j0] = d; }
+            lmax[0] = max(lmax[0], d);
+        }
+    }
+#else
     for (; j + nsg < j1; j += 2u * nsg) {
         uint jr0 = RROW(j) * kb;
         uint jr1 = RROW(j + nsg) * kb;
@@ -273,6 +320,7 @@ void main() {
         }
         lmax[0] = max(lmax[0], max(d0, d1));
     }
+#endif
 #else
     // hd=512: 4 vec4/lane per key, software-pipeline 2 keys → 8 loads in flight per lane.
     uint kb = pc.nkv * 128u;

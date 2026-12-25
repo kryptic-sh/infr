@@ -35,6 +35,10 @@
 //! [`attn_decode_gqa_heads_are_bit_identical`] runs every hd-128 causal shape with 2 and 4 heads
 //! per workgroup and asserts on raw bits, through both call paths, that each grouped build ran.
 //!
+//! The `attn_decode.short_pipeline` builds (`-DQK_SHORT`, half the keys in registers) are held to
+//! the same standard against the build each replaces:
+//! [`attn_decode_short_pipeline_is_bit_identical`].
+//!
 //! Run: `cargo test --release -p infr-vulkan --test attn_decode_parity`
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
@@ -603,9 +607,9 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
 
 /// A backend whose config differs from the default in nothing but the fast-path knob, so the two
 /// legs go through the production selector rather than a test-only entry point. The device is
-/// still the one `INFR_DEV` names. One head per workgroup is pinned, so the fast leg runs the
-/// one-head family on a device whose table row groups heads; the grouped builds have their own
-/// test against it.
+/// still the one `INFR_DEV` names. One head per workgroup and the full Q·K loop are pinned, so the
+/// fast leg runs the one-head default family on a device whose table row groups heads or takes the
+/// short loop; those builds have their own tests against it.
 fn backend(attn_decode: bool) -> Option<VulkanBackend> {
     let mut cfg = infr_testkit::env_device_config();
     cfg.kernels.vulkan.tune.pin(
@@ -616,6 +620,10 @@ fn backend(attn_decode: bool) -> Option<VulkanBackend> {
         .vulkan
         .tune
         .pin("attn_split.decode_gqa_heads", "1");
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("attn_decode.short_pipeline", "off");
     infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))
 }
 
@@ -650,13 +658,27 @@ fn run_gqa(want: usize) -> Option<(Vec<Legs>, Vec<&'static str>)> {
 /// [`run_gqa`] over `shapes` alone, so the kernels the backend built are the ones those shapes
 /// dispatched.
 fn run_gqa_on(want: usize, shapes: Vec<&'static Shape>) -> Option<(Vec<Legs>, Vec<&'static str>)> {
+    run_pipeline_on(want, false, &shapes)
+}
+
+/// `shapes` with `attn_split.decode_gqa_heads` = `want` and `attn_decode.short_pipeline` = `short`,
+/// and the kernels the backend built for them.
+fn run_pipeline_on(
+    want: usize,
+    short: bool,
+    shapes: &[&'static Shape],
+) -> Option<(Vec<Legs>, Vec<&'static str>)> {
     let mut cfg = infr_testkit::env_device_config();
     cfg.kernels
         .vulkan
         .tune
         .pin("attn_split.decode_gqa_heads", &want.to_string());
+    cfg.kernels.vulkan.tune.pin(
+        "attn_decode.short_pipeline",
+        if short { "all" } else { "off" },
+    );
     let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))?;
-    let out = shapes.into_iter().map(|s| run_shape(&be, s)).collect();
+    let out = shapes.iter().map(|s| run_shape(&be, s)).collect();
     Some((out, be.built_kernel_names()))
 }
 
@@ -897,5 +919,105 @@ fn attn_decode_gqa_heads_are_bit_identical() {
     eprintln!(
         "attn_decode_g2/_g4 == attn_decode bit-for-bit across {} shapes x 2 call paths",
         shapes.len()
+    );
+}
+
+/// Shapes for the short pipeline beside [`SHAPES`]: every count of keys a subgroup can have left
+/// over when its paired loop ends, in chunks from one key up, causal and windowed over a ring. At
+/// hd 256 the leftover key is the one the tail loop has to compute, not the main loop.
+fn leftover_shapes() -> Vec<Shape> {
+    let mut out = Vec::new();
+    for kv_len in 65..=74usize {
+        // 33 to 37 keys: a full chunk, then one to five more.
+        let window = 33 + kv_len % 5;
+        for (hd, window, ring_rows) in [(128, 0, 0), (256, 0, 0), (256, window, 48)] {
+            out.push(Shape {
+                kv_len,
+                nh: 8,
+                nkv: 2,
+                hd,
+                chunk: 32,
+                scale: 0.0,
+                window,
+                ring_rows,
+                cap_elems: false,
+                label: "leftover keys",
+            });
+        }
+    }
+    out
+}
+
+/// `attn_decode.short_pipeline` holds half the keys in registers and changes nothing else: every
+/// shape that has a `-DQK_SHORT` twin gives the same raw bits through both call paths, at one and
+/// two heads per workgroup, and the twins really ran.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_decode_short_pipeline_is_bit_identical() {
+    let leftovers: &'static [Shape] = Box::leak(leftover_shapes().into_boxed_slice());
+    let mut twins_seen = BTreeSet::new();
+    let mut compared = 0;
+    for want in [1usize, 2] {
+        let shapes: Vec<&'static Shape> = SHAPES
+            .iter()
+            .chain(leftovers)
+            .filter(|s| s.hd == 256 || (s.hd == 128 && s.window == 0 && narrowed(want, s) == 2))
+            .collect();
+        let Some((full, full_kernels)) = run_pipeline_on(want, false, &shapes) else {
+            eprintln!("skip: no Vulkan device");
+            return;
+        };
+        let (short, short_kernels) = run_pipeline_on(want, true, &shapes).expect("second backend");
+        assert!(
+            full_kernels.iter().all(|k| !k.ends_with("_short")),
+            "the default leg ran a short build: {full_kernels:?}"
+        );
+        let decode = |k: &&&str| k.starts_with("attn_decode") || k.starts_with("attn_partial");
+        let fell_back: Vec<_> = short_kernels
+            .iter()
+            .filter(decode)
+            .filter(|k| !k.ends_with("_short"))
+            .collect();
+        assert!(
+            fell_back.is_empty(),
+            "decode_gqa_heads={want}: a shape was compared with itself: {fell_back:?}"
+        );
+        twins_seen.extend(
+            short_kernels
+                .iter()
+                .copied()
+                .filter(|k| k.ends_with("_short")),
+        );
+        for (i, s) in shapes.iter().enumerate() {
+            let what = format!(
+                "{} hd{} kv{} window {} [decode_gqa_heads={want}]",
+                s.label, s.hd, s.kv_len, s.window
+            );
+            for (path, a, b) in [
+                ("static", &full[i].stat, &short[i].stat),
+                ("replay", &full[i].replay, &short[i].replay),
+            ] {
+                assert_real_signal(a, &what);
+                compare_kernels(a, b, s.hd, &format!("{what} [{path}]"), "full", "short");
+                compared += 1;
+            }
+        }
+    }
+    let twins: Vec<_> = twins_seen.iter().copied().collect();
+    assert_eq!(
+        twins,
+        [
+            "attn_decode_g2_dynac_short",
+            "attn_decode_g2_short",
+            "attn_decode_hd256_dynac_short",
+            "attn_decode_hd256_short",
+            "attn_decode_hd256_swa_dynac_short",
+            "attn_decode_hd256_swa_short",
+        ]
+    );
+    eprintln!(
+        "attn_decode _short builds == the default ones bit-for-bit in {compared} comparisons \
+         ({} kernels exercised)",
+        twins.len()
     );
 }

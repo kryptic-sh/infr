@@ -264,7 +264,9 @@ impl<'a> Recorder<'a> {
         } else {
             64
         };
-        debug_assert!(in_f.is_multiple_of(align) && w_base.is_multiple_of(align));
+        if !self.block_align_fits(name, in_f, w_base, align) {
+            return;
+        }
         self.label_gemv(name, 1, in_f, out_f);
         // Pin `sg_pref` so decode and its multi-row MTP-verify twin always compile at the same
         // subgroup width and execute the exact same reduction tree (bit-identical row for row).
@@ -341,7 +343,9 @@ impl<'a> Recorder<'a> {
         } else {
             64
         };
-        debug_assert!(in_f.is_multiple_of(align) && w_base.is_multiple_of(align));
+        if !self.block_align_fits(name, in_f, w_base, align) {
+            return;
+        }
         self.label_gemv(name, rows, in_f, out_f);
         if rows > 1 {
             self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);

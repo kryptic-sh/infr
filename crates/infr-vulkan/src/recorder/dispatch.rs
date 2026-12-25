@@ -86,7 +86,7 @@ impl<'a> Recorder<'a> {
                 );
             }
             #[cfg(test)]
-            tests::WIDE_SPLITS.with(|c| c.set(c.get() + 1));
+            super::tests::WIDE_SPLITS.with(|c| c.set(c.get() + 1));
             self.dispatch3(k, buffers, n_out, push, max_x, gy, 1);
         }
     }
@@ -109,7 +109,7 @@ impl<'a> Recorder<'a> {
     /// index recovery would otherwise run.
     pub(crate) fn split_point_x() -> u32 {
         #[cfg(test)]
-        if let Some(x) = tests::WIDE_SPLIT_AT.with(std::cell::Cell::get) {
+        if let Some(x) = super::tests::WIDE_SPLIT_AT.with(std::cell::Cell::get) {
             return x;
         }
         Self::MAX_GROUP_COUNT_X
@@ -142,16 +142,15 @@ impl<'a> Recorder<'a> {
             self.skip_dispatch(be(why));
             return;
         }
+        if let Err(e) = take_no_indirect_work_tag(&self.work_next, k.name) {
+            self.skip_dispatch(e);
+            return;
+        }
         // Auto-label (INFR_PROF_OPS): every dispatch stamps a timestamp tagged with its kernel name
         // — the chokepoint knows the kernel, so no op method needs a manual stamp call. Placed
         // before `sync` so a barrier's cost lands in the op it fences (same as the old
         // stamp-at-op-start convention). One `prof_ops` branch when profiling is off.
         self.stamp(k.name, buffers, n_out);
-        let stale = self.work_next.take();
-        debug_assert!(
-            stale.is_none(),
-            "an indirect dispatch was tagged for the work bound"
-        );
         let n = buffers.len();
         let split = n - n_out;
         // Stack scratch (no per-dispatch `Vec`): reads get `args` appended (the indirect-command
@@ -263,5 +262,52 @@ impl<'a> Recorder<'a> {
         #[cfg(test)]
         note_test_grid(k.name, [gx, gy, gz]);
         self.record_dispatch(k, buffers, push, [gx, gy, gz]);
+    }
+}
+
+/// Takes any pending work tag from `slot` and refuses it: indirect dispatches have GPU-written
+/// grids, so the host work model cannot estimate or split them, and a stale tag left over from an
+/// earlier op must fail the recording in release builds rather than being dropped silently.
+pub(super) fn take_no_indirect_work_tag(
+    slot: &std::cell::Cell<Option<crate::work::WorkTag>>,
+    kernel: &str,
+) -> Result<()> {
+    if let Some(tag) = slot.take() {
+        return Err(be(format!(
+            "vulkan recorder: indirect dispatch {kernel} found a stale work tag \
+             (family={:?}, flops={}) — indirect grids cannot be estimated or split by the \
+             work model",
+            tag.family, tag.flops
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::take_no_indirect_work_tag;
+    use crate::work::{Family, Split, WorkTag};
+
+    #[test]
+    fn an_indirect_dispatch_refuses_and_clears_a_stale_work_tag() {
+        let slot = Cell::new(None);
+        take_no_indirect_work_tag(&slot, "moe_indirect").expect("untagged indirect dispatch");
+        assert_eq!(slot.get(), None);
+
+        let tag = WorkTag {
+            family: Family::Int8,
+            flops: 12_345,
+            split: Split::Flat,
+        };
+        slot.set(Some(tag));
+        let err = take_no_indirect_work_tag(&slot, "moe_indirect")
+            .expect_err("stale work tag must be refused")
+            .to_string();
+        assert_eq!(slot.get(), None, "stale tag must be cleared on refusal");
+        assert!(err.contains("moe_indirect"), "{err}");
+        assert!(err.contains("Int8"), "{err}");
+        assert!(err.contains("12345"), "{err}");
     }
 }

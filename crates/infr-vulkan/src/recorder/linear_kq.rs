@@ -104,7 +104,9 @@ impl<'a> Recorder<'a> {
     ) {
         let (name, spv) = crate::kernels::native_gemv_kq_fma_spv(dtype, residual.is_some(), nr)
             .expect("linear_kq_fma: dtype/nr gated by native_gemv_kq_fma_spv");
-        debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
+        if !self.block_align_fits(name, in_f, w_base, 256) {
+            return;
+        }
         self.label_gemv(name, 1, in_f, out_f);
         // Pin `sg_pref` (16 on Intel, 32 elsewhere; wave64 overrides to 64/VW_HALVES) so the
         // decode kernel and its multi-row verify twin always compile at the same subgroup width
@@ -212,7 +214,9 @@ impl<'a> Recorder<'a> {
     ) {
         let (name, spv) = crate::kernels::native_gemv_kq_fma_mrow_spv(dtype, nr)
             .expect("linear_kq_fma_mrow: dtype/nr gated by native_gemv_kq_fma_mrow_spv");
-        debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
+        if !self.block_align_fits(name, in_f, w_base, 256) {
+            return;
+        }
         self.label_gemv(name, rows, in_f, out_f);
         // Match `linear_kq_fma_nr`'s subgroup pin so verify and decode always share the same
         // subgroup width and reduction tree.
@@ -436,7 +440,9 @@ impl<'a> Recorder<'a> {
         let (name, spv) =
             crate::kernels::native_gemv_kq_warp_spv(dtype, act, residual.is_some(), nr)
                 .expect("linear_kq_warp: dtype/act/nr gated by native_gemv_kq_warp_spv");
-        debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
+        if !self.block_align_fits(name, in_f, w_base, 256) {
+            return;
+        }
         self.label_gemv(name, 1, in_f, out_f);
         // Pin `sg_pref` (16 on Intel, 32 elsewhere; wave64 overrides to 64/VW_WHOLE) so the
         // decode kernel and its multi-row verify twin always compile at the same subgroup width
@@ -606,7 +612,9 @@ impl<'a> Recorder<'a> {
     ) {
         let (name, spv) = crate::kernels::native_gemv_kq_warp_mrow_spv(dtype, act, nr)
             .expect("linear_kq_warp_mrow: dtype/act/nr gated by native_gemv_kq_warp_mrow_spv");
-        debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
+        if !self.block_align_fits(name, in_f, w_base, 256) {
+            return;
+        }
         self.label_gemv(name, rows, in_f, out_f);
         // Match `kq_warp_decode`'s subgroup pin so verify and decode always share the same
         // subgroup width and reduction tree.

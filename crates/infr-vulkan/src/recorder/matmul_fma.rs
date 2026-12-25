@@ -31,8 +31,9 @@ impl<'a> Recorder<'a> {
     ) -> bool {
         let (name, spv) = crate::kernels::native_gemm_kq_fma_spv(dtype, bn)
             .expect("kq_fma_slices_at: dtype/tile gated by native_gemm_kq_fma_spv");
-        debug_assert!(n.is_multiple_of(bn) && k.is_multiple_of(256) && w_base.is_multiple_of(256));
-        debug_assert!(splits >= 1 && k.is_multiple_of(256 * splits));
+        if !self.kq_fma_gemm_align_fits(name, k, n, bn, w_base, splits) {
+            return false;
+        }
         let max_x = self.be.kernel_limits().workgroup_count[0];
         let groups = match kq_fma_grid_x(m, n, bn, splits, max_x) {
             Ok(gx) => gx,

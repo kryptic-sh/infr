@@ -126,6 +126,133 @@ impl Recorder<'_> {
             .map_err(|e| self.fail(e))
             .is_ok()
     }
+
+    /// [`check_block_align`] while recording: `false` fails the recording, and the caller records
+    /// no dispatch.
+    #[must_use]
+    pub(super) fn block_align_fits(
+        &self,
+        kernel: &str,
+        in_f: usize,
+        w_base: usize,
+        align: usize,
+    ) -> bool {
+        check_block_align(kernel, in_f, w_base, align)
+            .map_err(|e| self.fail(e))
+            .is_ok()
+    }
+
+    /// [`check_f32_mo_align`] while recording: `false` fails the recording, and the caller records
+    /// no dispatch.
+    #[must_use]
+    pub(super) fn f32_mo_align_fits(&self, kernel: &str, in_f: usize, arena_addr: u64) -> bool {
+        check_f32_mo_align(kernel, in_f, arena_addr)
+            .map_err(|e| self.fail(e))
+            .is_ok()
+    }
+
+    /// [`check_kq_fma_gemm_align`] while recording: `false` fails the recording, and the caller
+    /// records no dispatch.
+    #[must_use]
+    pub(super) fn kq_fma_gemm_align_fits(
+        &self,
+        kernel: &str,
+        k: usize,
+        n: usize,
+        bn: usize,
+        w_base: usize,
+        splits: usize,
+    ) -> bool {
+        check_kq_fma_gemm_align(kernel, k, n, bn, w_base, splits)
+            .map_err(|e| self.fail(e))
+            .is_ok()
+    }
+}
+
+/// Refuses a block-quantized GEMV whose `in_f` or `w_base` is off the kernel's `align`-element
+/// block grid (`64` for `Q2_0`, `128` for `PQ2_0`, `256` for K-quants).
+///
+/// The shaders step `in_f` and `w_base` in whole blocks without a masked tail, so an off-grid
+/// call silently drops the end of a row or reads the wrong blocks in release builds.
+pub(super) fn check_block_align(
+    kernel: &str,
+    in_f: usize,
+    w_base: usize,
+    align: usize,
+) -> Result<()> {
+    if in_f == 0 || !in_f.is_multiple_of(align) {
+        return Err(be(format!(
+            "{kernel}: in_f must be a nonzero multiple of {align} (got in_f={in_f})"
+        )));
+    }
+    if !w_base.is_multiple_of(align) {
+        return Err(be(format!(
+            "{kernel}: w_base must be a multiple of {align} (got w_base={w_base})"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a `native_gemv_f32_mo` dispatch whose `in_f` is off its vec4 grid or whose weight
+/// address is not 16-byte aligned.
+///
+/// The shader reads weights as aligned `vec4`s (`in_f / 4` iterations), so an off-grid `in_f`
+/// silently drops the tail and an unaligned `arena_addr` breaks buffer-reference alignment in
+/// release builds.
+pub(super) fn check_f32_mo_align(kernel: &str, in_f: usize, arena_addr: u64) -> Result<()> {
+    if in_f == 0 || !in_f.is_multiple_of(4) {
+        return Err(be(format!(
+            "{kernel}: in_f must be a nonzero multiple of 4 (got in_f={in_f})"
+        )));
+    }
+    if !arena_addr.is_multiple_of(16) {
+        return Err(be(format!(
+            "{kernel}: arena_addr must be 16-byte aligned (got arena_addr={arena_addr:#x})"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a `native_gemm_kq_fma` dispatch whose tile width, superblock grid or split-K stride
+/// is off-grid.
+///
+/// The shader steps `n` in whole `bn`-wide column tiles and `k` / `w_base` in whole 256-element
+/// K-quant superblocks, split evenly across `splits` k-slices; an off-grid shape silently drops
+/// output columns or K tail blocks in release builds.
+pub(super) fn check_kq_fma_gemm_align(
+    kernel: &str,
+    k: usize,
+    n: usize,
+    bn: usize,
+    w_base: usize,
+    splits: usize,
+) -> Result<()> {
+    if bn == 0 || n == 0 || !n.is_multiple_of(bn) {
+        return Err(be(format!(
+            "{kernel}: n must be a nonzero multiple of bn (got n={n}, bn={bn})"
+        )));
+    }
+    if k == 0 || !k.is_multiple_of(256) {
+        return Err(be(format!(
+            "{kernel}: k must be a nonzero multiple of 256 (got k={k})"
+        )));
+    }
+    if !w_base.is_multiple_of(256) {
+        return Err(be(format!(
+            "{kernel}: w_base must be a multiple of 256 (got w_base={w_base})"
+        )));
+    }
+    if splits == 0
+        || !256usize
+            .checked_mul(splits)
+            .is_some_and(|step| k.is_multiple_of(step))
+    {
+        return Err(be(format!(
+            "{kernel}: k must be a multiple of 256 * splits with splits >= 1 \
+             (got k={k}, splits={splits})"
+        )));
+    }
+    Ok(())
 }
 
 /// The flat workgroup grid of the dense tiled GEMMs without matrix units
@@ -403,6 +530,86 @@ mod tests {
         let refused =
             std::panic::catch_unwind(|| assert_residual_rows("linear_mmv_mrow_at", true, 2));
         assert!(refused.is_err(), "two rows took one row's residual");
+    }
+
+    #[test]
+    fn block_alignment_takes_aligned_and_refuses_off_grid() {
+        for (in_f, w_base, align) in [
+            (64, 0, 64),
+            (128, 64, 64),
+            (128, 128, 128),
+            (256, 0, 256),
+            (512, 256, 256),
+        ] {
+            check_block_align("test_kernel", in_f, w_base, align)
+                .expect("aligned block shape should pass");
+        }
+        for (in_f, w_base, align, needle) in [
+            (0, 0, 64, "in_f=0"),
+            (96, 0, 64, "in_f=96"),
+            (192, 0, 128, "in_f=192"),
+            (128, 0, 256, "in_f=128"),
+            (64, 32, 64, "w_base=32"),
+            (128, 64, 128, "w_base=64"),
+            (256, 128, 256, "w_base=128"),
+        ] {
+            let err = check_block_align("test_kernel", in_f, w_base, align)
+                .expect_err("off-grid block shape must be refused")
+                .to_string();
+            assert!(err.contains("test_kernel") && err.contains(needle), "{err}");
+        }
+    }
+
+    #[test]
+    fn f32_mo_alignment_takes_aligned_and_refuses_off_grid() {
+        for (in_f, addr) in [(4, 0), (256, 16), (12, 0x1000)] {
+            check_f32_mo_align("linear_f32_mo_at", in_f, addr)
+                .expect("aligned f32_mo shape should pass");
+        }
+        for (in_f, addr, needle) in [
+            (0, 16, "in_f=0"),
+            (3, 0, "in_f=3"),
+            (6, 16, "in_f=6"),
+            (4, 4, "arena_addr=0x4"),
+            (256, 0x1008, "arena_addr=0x1008"),
+        ] {
+            let err = check_f32_mo_align("linear_f32_mo_at", in_f, addr)
+                .expect_err("off-grid f32_mo shape must be refused")
+                .to_string();
+            assert!(
+                err.contains("linear_f32_mo_at") && err.contains(needle),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn kq_fma_gemm_alignment_takes_aligned_and_refuses_off_grid() {
+        for (k, n, bn, w_base, splits) in [
+            (256, 64, 64, 0, 1),
+            (512, 128, 64, 256, 2),
+            (1024, 32, 32, 512, 4),
+        ] {
+            check_kq_fma_gemm_align("kq_fma_gemm", k, n, bn, w_base, splits)
+                .expect("aligned kq_fma_gemm shape should pass");
+        }
+        for (k, n, bn, w_base, splits, needle) in [
+            (256, 64, 0, 0, 1, "bn=0"),
+            (256, 0, 64, 0, 1, "n=0"),
+            (256, 96, 64, 0, 1, "n=96"),
+            (0, 64, 64, 0, 1, "k=0"),
+            (128, 64, 64, 0, 1, "k=128"),
+            (256, 64, 64, 128, 1, "w_base=128"),
+            (256, 64, 64, 0, 0, "splits=0"),
+            (256, 64, 64, 0, 2, "splits=2"),
+            (768, 64, 64, 0, 2, "splits=2"),
+            (256, 64, 64, 0, usize::MAX, "splits="),
+        ] {
+            let err = check_kq_fma_gemm_align("kq_fma_gemm", k, n, bn, w_base, splits)
+                .expect_err("off-grid kq_fma_gemm shape must be refused")
+                .to_string();
+            assert!(err.contains("kq_fma_gemm") && err.contains(needle), "{err}");
+        }
     }
 
     /// The limits bound the kernels only while the shaders size their arrays by them.

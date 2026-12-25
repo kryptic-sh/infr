@@ -242,18 +242,21 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   `[package.metadata.cargo-machete]` in its manifest with the reason.
 - **`ci-verdict` is the run's one verdict.** It needs every check job of
   `ci.yml` (`linux`, `windows`, `macos` and `dist`'s legs are in), runs
-  `if: always()` and calls `kryptic-sh/actions/ci-verdict`: a needed job that
-  failed, was cancelled or was skipped fails it. `dist` (skipped on pull
-  requests) and `linux-arm-check` (skipped on tags) are in its `allow-skipped`;
-  every other skip is a failure. The publish jobs are not in it, and a new check
-  job is added to its `needs`.
-- **What a newer run cancels.** In `ci.yml` a pull request has one concurrency
-  group and the pushes to a branch share another, so a newer push cancels the
-  older run. A tag push and a manual run get a group per ref and sha and are
-  never cancelled. A push to `main` therefore cancels the bump commit's run when
-  it lands before the tag: push nothing to `main` between the two. `cron.yml`
-  never cancels, and `metal.yml`, which only runs by hand, gives each run a
-  group of its own.
+  `if: always()` (except on a pull request's `closed` event, where every check
+  job and `ci-verdict` itself are skipped) and calls
+  `kryptic-sh/actions/ci-verdict`: a needed job that failed, was cancelled or
+  was skipped fails it. `dist` (skipped on pull requests) and `linux-arm-check`
+  (skipped on tags) are in its `allow-skipped`; every other skip is a failure.
+  The publish jobs are not in it, and a new check job is added to its `needs`.
+- **What a newer run cancels.** In `ci.yml` each pull request has one
+  concurrency group with `cancel-in-progress: true`, and `pull_request` listens
+  to `[opened, synchronize, reopened, closed]`. A newer push to a PR cancels its
+  older queued or running run, and merging or closing the PR cancels any
+  still-running or queued run while skipping every job (no runner allocated).
+  Pushes to `main` or `v*` tags and manual `workflow_dispatch` runs each get a
+  group per ref and sha with `cancel-in-progress: false` and are never
+  cancelled. `cron.yml` never cancels, and `metal.yml`, which only runs by hand,
+  gives each run a group of its own.
 - **Runner cost.** Windows and macOS bill at higher multipliers than Linux. If a
   job ever needs trimming, Windows and macOS are the expensive ones; the
   Linux-only checks are cheap to keep.

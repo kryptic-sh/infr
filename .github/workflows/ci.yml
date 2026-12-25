@@ -5,24 +5,25 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    # `closed` is included so merging or closing a PR enters the PR's
+    # concurrency group and cancels any in-progress or queued CI run for it;
+    # every job skips when `github.event.action == 'closed'`, so no runner is
+    # allocated.
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch: {}
 
-# A superseded run is cancelled only where that is safe. Each pull request has
-# one group and the pushes to a branch share another, so a newer push cancels
-# the older queued or running run. That includes a push to `main` while the bump
-# commit of a release is still being checked: push nothing to `main` between a
-# bump commit and its tag. A tag push is the release and must finish, and a
-# `workflow_dispatch` is started by hand, so both get their own group per ref
-# and sha and are never cancelled.
+# A superseded run is cancelled only on pull requests. Each pull request has
+# one group with `cancel-in-progress: true`, so a newer push (`synchronize`),
+# a reopen, or closing/merging the PR cancels any older queued or running run
+# for that PR. Pushes to `main` or `v*` tags and manual `workflow_dispatch`
+# runs each get their own group per ref and sha with
+# `cancel-in-progress: false` and are never cancelled.
 concurrency:
   group: >-
     ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
-    github.event.pull_request.number || (github.event_name == 'push' &&
-    github.ref_type == 'branch' && github.ref) || format('{0}-{1}',
-    github.ref, github.sha) }}
-  cancel-in-progress: >-
-    ${{ github.event_name == 'pull_request' || (github.event_name == 'push' &&
-    github.ref_type == 'branch') }}
+    github.event.pull_request.number || format('{0}-{1}', github.ref,
+    github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -89,6 +90,7 @@ jobs:
   # every platform.
   linux:
     name: Linux (fmt, clippy, docs, audit, machete, tests)
+    if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,6 +127,7 @@ jobs:
   # macOS is the `macos` job.
   windows:
     name: Windows (clippy, tests, CPU goldens)
+    if: github.event.action != 'closed'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -238,6 +241,7 @@ jobs:
   #                                          July's cause, this job will say.
   cpu-goldens:
     name: cargo test (CPU goldens, real models)
+    if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -325,6 +329,7 @@ jobs:
 
   build:
     name: cargo build --release
+    if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -350,6 +355,7 @@ jobs:
   # them. Those are covered natively by the `macos` job.
   metal-check:
     name: cargo clippy (Apple target)
+    if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -391,7 +397,7 @@ jobs:
   # new entry per run (its key carries the run id).
   linux-arm-check:
     name: cargo check (aarch64 Linux target)
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.event.action != 'closed' }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -459,6 +465,7 @@ jobs:
   # packaged binary and builds nothing.
   macos:
     name: macOS (clippy, tests, Metal, packaging dry run)
+    if: github.event.action != 'closed'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -665,6 +672,7 @@ jobs:
   # live in `cpu-goldens`, which is pinned to one CPU for reproducibility.
   windows-smoke:
     name: infr run (Windows, end to end)
+    if: github.event.action != 'closed'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -827,12 +835,15 @@ jobs:
           upload: "true"
 
   # One verdict over every check job, so a run has a single check that stands
-  # for all of them instead of one per job and leg. It runs `if: always()`, and
-  # the action fails on a needed job that failed, was cancelled, or was skipped
-  # without being allowed to be. Two are skipped by design: `dist` on pull
-  # requests (its dry run is for pushes and manual runs) and `linux-arm-check`
-  # on tags (`dist` covers that target there). The publish jobs are not in
-  # `needs`: they are gated on the checks themselves and run on tags only.
+  # for all of them instead of one per job and leg. It runs `if: always()`
+  # except on a pull request's `closed` event (where every check job and
+  # `ci-verdict` itself are skipped so the run only cancels any older
+  # in-progress run for that PR), and the action fails on a needed job that
+  # failed, was cancelled, or was skipped without being allowed to be. Two are
+  # skipped by design: `dist` on pull requests (its dry run is for pushes and
+  # manual runs) and `linux-arm-check` on tags (`dist` covers that target
+  # there). The publish jobs are not in `needs`: they are gated on the checks
+  # themselves and run on tags only.
   ci-verdict:
     name: CI verdict
     needs:
@@ -847,7 +858,7 @@ jobs:
         windows-smoke,
         dist,
       ]
-    if: always()
+    if: ${{ always() && github.event.action != 'closed' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

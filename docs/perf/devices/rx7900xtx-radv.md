@@ -1,14 +1,14 @@
 # RX 7900 XTX (RDNA3, 24 GB) — Vulkan / RADV
 
-| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Device memory        | 24 GB VRAM; device-local heap size under RADV not recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Driver               | Mesa RADV 26.3.3 (`vulkaninfo --summary`; earlier runs 1–4 on Mesa 26.3.1, runs 5–6 on Mesa 26.3.2)                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| OS                   | Linux (Arch); kernel `7.3.10-arch1-1` (2026-12-25; runs 5–6 on `7.3.9-arch1-1`, run 4 on `7.3.8-arch1-1`, runs 1–3 not recorded)                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Owner                | the 9950X3D PC, Linux                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Last full sweep      | 2026-12-25 at `f65ba697` (`--standard` for `ERNIE-4.5-0.3B-PT F16` and `Qwen3-8B Q4_K_M` against llama.cpp `89a6a470`, and for `Bonsai-1.7B Q1_0` and `Ternary-Bonsai-2-2B PTQ1_0` against Bonsai fork `ba8becb`); Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 at `6101a09f` (Bonsai fork `ba8becb`, `--standard`); Qwen3-0.6B/1.7B `Q4_K_M` 2026-12-21 at `f8907437` (llama.cpp `89a6a470`, `--standard`); Qwen3-8B `Q6_K` and Qwen3-30B-A3B 2026-12-12 at `c3367895` (`89a6a470`) and 2026-12-17 at `d05d32ad` (`1579b02545`, `-ngl 99 -fa 1`) |
+| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Device memory        | 24 GB VRAM; device-local heap size under RADV not recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Driver               | Mesa RADV 26.3.3 (`vulkaninfo --summary`; earlier runs 1–4 on Mesa 26.3.1, runs 5–6 on Mesa 26.3.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| OS                   | Linux (Arch); kernel `7.3.10-arch1-1` (2026-12-25; runs 5–6 on `7.3.9-arch1-1`, run 4 on `7.3.8-arch1-1`, runs 1–3 not recorded)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Owner                | the 9950X3D PC, Linux                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Last full sweep      | 2026-12-25 at `5721c1df` (`--standard` for `Qwen3-8B Q4_K_M` and `Qwen3-30B-A3B Q4_K_M` against llama.cpp `7b923e60af`, build 13368), and at `f65ba697` (`--standard` for `ERNIE-4.5-0.3B-PT F16` against llama.cpp `89a6a470`, and for `Bonsai-1.7B Q1_0` and `Ternary-Bonsai-2-2B PTQ1_0` against Bonsai fork `ba8becb`); Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 at `6101a09f` (Bonsai fork `ba8becb`, `--standard`); Qwen3-0.6B/1.7B `Q4_K_M` 2026-12-21 at `f8907437` (llama.cpp `89a6a470`, `--standard`); Qwen3-8B `Q6_K` 2026-12-12 at `c3367895` (`89a6a470`); Qwen3-0.6B `tg128@d16k`/`tg128@d32k` 2026-12-17 at `d05d32ad` (`1579b02545`, `-ngl 99 -fa 1`) |
 
 ## Summary table
 
@@ -74,33 +74,33 @@
 | Qwen3-1.7B          | Q4_K_M   | tg256@d32k      |              154 |              135 |      1.138 | 5   |
 | Qwen3-1.7B          | Q4_K_M   | pg2048,256@d32k |            1,008 |              824 |      1.223 | 5   |
 | Qwen3-1.7B          | Q4_K_M   | pg8192,512@d32k |            1,289 |            1,112 |       1.16 | 2   |
-| Qwen3-8B            | Q4_K_M   | pp512@d0        |            3,971 |            3,182 |      1.248 | 7   |
-| Qwen3-8B            | Q4_K_M   | tg128@d0        |              148 |              143 |      1.035 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp2@d0          |              220 |              230 |      0.955 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp4@d0          |              419 |              410 |      1.022 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp8@d0          |              709 |              687 |      1.033 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp16@d0         |              966 |              657 |      1.471 | 7   |
-| Qwen3-8B            | Q4_K_M   | tg64@d4k        |              135 |              127 |      1.058 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp4@d4k         |              336 |              254 |      1.321 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp8k@d0         |            3,231 |            2,727 |      1.185 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp16k@d0        |            2,656 |            2,295 |      1.157 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp32k@d0        |            1,932 |            1,734 |      1.114 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp512@d16k      |            2,010 |            1,508 |      1.333 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp4k@d16k       |            1,825 |            1,601 |      1.140 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp2@d16k        |              127 |              129 |      0.982 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp4@d16k        |              194 |              216 |      0.897 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp8@d16k        |              447 |              339 |      1.316 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp16@d16k       |              615 |              324 |      1.898 | 7   |
-| Qwen3-8B            | Q4_K_M   | tg256@d16k      |              103 |              101 |      1.013 | 7   |
-| Qwen3-8B            | Q4_K_M   | pg2048,256@d16k |              632 |              590 |      1.071 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp512@d32k      |            1,291 |            1,043 |      1.238 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp4k@d32k       |            1,195 |            1,099 |      1.087 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp2@d32k        |             88.5 |              108 |      0.822 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp4@d32k        |              110 |              191 |      0.575 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp8@d32k        |              375 |              280 |      1.338 | 7   |
-| Qwen3-8B            | Q4_K_M   | pp16@d32k       |              484 |              269 |      1.800 | 7   |
-| Qwen3-8B            | Q4_K_M   | tg256@d32k      |             66.3 |             78.9 |      0.841 | 7   |
-| Qwen3-8B            | Q4_K_M   | pg2048,256@d32k |              366 |              444 |      0.824 | 7   |
+| Qwen3-8B            | Q4_K_M   | pp512@d0        |            3,979 |            3,174 |      1.253 | 9   |
+| Qwen3-8B            | Q4_K_M   | tg128@d0        |              149 |              145 |      1.028 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp2@d0          |              201 |              218 |      0.922 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp4@d0          |              379 |              367 |      1.033 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp8@d0          |              664 |              632 |      1.050 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp16@d0         |              995 |              564 |      1.765 | 9   |
+| Qwen3-8B            | Q4_K_M   | tg64@d4k        |              136 |              131 |      1.034 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp4@d4k         |              314 |              266 |      1.183 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp8k@d0         |            3,244 |            2,730 |      1.188 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp16k@d0        |            2,669 |            2,300 |      1.160 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp32k@d0        |            1,937 |            1,739 |      1.114 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp512@d16k      |            2,021 |            1,531 |      1.320 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp4k@d16k       |            1,832 |            1,620 |      1.131 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp2@d16k        |              127 |              133 |      0.950 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp4@d16k        |              258 |              224 |      1.152 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp8@d16k        |              436 |              336 |      1.297 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp16@d16k       |              631 |              321 |      1.963 | 9   |
+| Qwen3-8B            | Q4_K_M   | tg256@d16k      |              105 |              104 |      1.007 | 9   |
+| Qwen3-8B            | Q4_K_M   | pg2048,256@d16k |              637 |              602 |      1.057 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp512@d32k      |            1,278 |            1,064 |      1.201 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp4k@d32k       |            1,199 |            1,113 |      1.078 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp2@d32k        |             87.6 |              111 |      0.786 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp4@d32k        |              217 |              193 |      1.123 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp8@d32k        |              366 |              288 |      1.273 | 9   |
+| Qwen3-8B            | Q4_K_M   | pp16@d32k       |              487 |              274 |      1.776 | 9   |
+| Qwen3-8B            | Q4_K_M   | tg256@d32k      |             66.4 |             80.2 |      0.828 | 9   |
+| Qwen3-8B            | Q4_K_M   | pg2048,256@d32k |              367 |              452 |      0.812 | 9   |
 | ERNIE-4.5-0.3B-PT   | F16      | pp512@d0        |           25,140 |           38,703 |      0.650 | 7   |
 | ERNIE-4.5-0.3B-PT   | F16      | tg128@d0        |              812 |              710 |      1.143 | 7   |
 | ERNIE-4.5-0.3B-PT   | F16      | pp2@d0          |              944 |              943 |      1.002 | 7   |
@@ -128,33 +128,36 @@
 | ERNIE-4.5-0.3B-PT   | F16      | pp16@d32k       |              912 |            1,241 |      0.735 | 7   |
 | ERNIE-4.5-0.3B-PT   | F16      | tg256@d32k      |              382 |              390 |      0.980 | 7   |
 | ERNIE-4.5-0.3B-PT   | F16      | pg2048,256@d32k |            2,329 |            2,155 |      1.081 | 7   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512@d0        |            3,883 |            4,149 |       0.94 | 1   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg128@d0        |              214 |              242 |       0.88 | 1   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp2@d0          |              224 |              284 |       0.79 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d0          |              277 |              440 |       0.63 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp8@d0          |              435 |              548 |       0.79 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp16@d0         |              480 |              433 |       1.11 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg64@d4k        |              182 |              200 |       0.91 | 1   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d4k         |              269 |              260 |       1.03 | 1   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp16k@d0        |            2,294 |            2,494 |       0.92 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp32k@d0        |            1,517 |            1,728 |       0.88 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512@d16k      |            1,767 |            1,643 |       1.08 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512@d32k      |            1,090 |            1,020 |       1.07 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp2@d16k        |              131 |              156 |       0.84 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d16k        |              159 |              208 |       0.76 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp8@d16k        |              213 |              283 |       0.75 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp16@d16k       |              258 |              287 |       0.90 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp2@d32k        |               84 |              131 |       0.65 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d32k        |              103 |              169 |       0.61 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp8@d32k        |              135 |              244 |       0.55 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp16@d32k       |              177 |              246 |       0.72 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512@d0        |            4,053 |            4,034 |      1.005 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg128@d0        |              214 |              245 |      0.873 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp2@d0          |              197 |              259 |      0.762 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d0          |              322 |              375 |      0.859 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp8@d0          |              444 |              474 |      0.936 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp16@d0         |              456 |              416 |      1.095 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg64@d4k        |              183 |              212 |      0.863 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d4k         |              275 |              268 |      1.026 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp8k@d0         |            3,339 |            3,182 |      1.049 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp16k@d0        |            2,725 |            2,498 |      1.091 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp32k@d0        |            1,812 |            1,741 |      1.041 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512@d16k      |            1,766 |            1,541 |      1.146 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4k@d16k       |            1,700 |            1,592 |      1.068 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp2@d16k        |              115 |              149 |      0.772 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d16k        |              224 |              215 |      1.041 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp8@d16k        |              311 |              291 |      1.067 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp16@d16k       |              371 |              296 |      1.252 | 9   |
 | Qwen3-30B-A3B (MoE) | Q4_K_M   | tg128@d16k      |              120 |              151 |       0.80 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg128@d32k      |               83 |              117 |       0.71 | 4   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg256@d16k      |              120 |              153 |       0.78 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg256@d32k      |               79 |              119 |       0.67 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pg2048,256@d16k |              637 |              774 |       0.82 | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pg2048,256@d32k |              411 |              536 |       0.77 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg256@d16k      |              115 |              163 |      0.706 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pg2048,256@d16k |              687 |              794 |      0.865 | 9   |
 | Qwen3-30B-A3B (MoE) | Q4_K_M   | pg8192,512@d16k |              783 |              928 |       0.84 | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512@d32k      |            1,097 |              984 |      1.115 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4k@d32k       |            1,020 |            1,015 |      1.005 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp2@d32k        |             81.6 |              124 |      0.657 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d32k        |              184 |              176 |      1.047 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp8@d32k        |              275 |              233 |      1.181 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp16@d32k       |              311 |              251 |      1.241 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg128@d32k      |               83 |              117 |       0.71 | 4   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg256@d32k      |             80.1 |              124 |      0.648 | 9   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pg2048,256@d32k |              432 |              557 |      0.776 | 9   |
 | Qwen3-30B-A3B (MoE) | Q4_K_M   | pg8192,512@d32k |              469 |              653 |       0.72 | 2   |
 | Qwen3-8B            | Q6_K     | pp512@d0        |            3,251 |            3,092 |       1.05 | 1   |
 | Qwen3-8B            | Q6_K     | tg128@d0        |              121 |              118 |       1.02 | 1   |
@@ -387,7 +390,9 @@ The ratio is the one `infr compare` printed (two decimals).
    | 8B Q6_K     |                        0.37 |                        0.89 |          0.32 |
    | 30B-A3B MoE |                        0.68 |                        2.17 |          0.27 |
 
-4. **2026-12-17, deep-cell ABBA sweep, Qwen3-0.6B and Qwen3-30B-A3B.**
+4. **2026-12-17, deep-cell ABBA sweep, Qwen3-0.6B and Qwen3-30B-A3B
+   (`tg128@d16k` and `tg128@d32k` only; its `pp512@d16k`, `pp512@d32k` and
+   `pp8@d32k` rows were superseded by Run 9).**
    - infr: release at `d05d32ad`.
    - llama.cpp: `1579b02545`, `/usr/bin/llama-bench` (Arch system Vulkan build,
      `-ngl 99 -fa 1`).
@@ -408,19 +413,14 @@ The ratio is the one `infr compare` printed (two decimals).
 
    | Cell                     | infr rounds (t/s) | llama.cpp rounds (t/s) | ratio |
    | ------------------------ | ----------------- | ---------------------- | ----: |
-   | Qwen3-0.6B pp512@d16k    | 9054.08 / 8970.40 | 4896.04 / 4868.84      | 1.846 |
    | Qwen3-0.6B tg128@d16k    | 281.52 / 281.30   | 275.94 / 277.01        | 1.018 |
-   | Qwen3-0.6B pp512@d32k    | 4639.72 / 4610.06 | 2791.66 / 2799.91      | 1.654 |
    | Qwen3-0.6B tg128@d32k    | 177.17 / 177.11   | 173.74 / 173.72        | 1.020 |
-   | Qwen3-30B-A3B pp512@d16k | 1768.89 / 1765.17 | 1643.46 / 1641.70      | 1.076 |
    | Qwen3-30B-A3B tg128@d16k | 120.53 / 120.41   | 151.01 / 151.38        | 0.797 |
-   | Qwen3-30B-A3B pp512@d32k | 1090.04 / 1089.89 | 1019.61 / 1019.69      | 1.069 |
    | Qwen3-30B-A3B tg128@d32k | 82.60 / 82.62     | 116.93 / 117.29        | 0.705 |
-   | Qwen3-30B-A3B pp8@d32k   | 134.85 / 135.84   | 245.71 / 242.81        | 0.554 |
 
 5. **2026-12-21, `--standard` sweep, Qwen3-0.6B and Qwen3-1.7B (`Q4_K_M`;
-   `Qwen3-8B Q4_K_M` and `ERNIE-4.5-0.3B-PT F16` from this sweep were superseded
-   by Run 7).**
+   `Qwen3-8B Q4_K_M` from this sweep was superseded by Run 9, and
+   `ERNIE-4.5-0.3B-PT F16` by Run 7).**
    - infr: release at `f8907437`.
    - llama.cpp: build `89a6a470` (number 3138),
      `ref/llama.cpp/build-vulkan/bin/llama-bench`
@@ -630,16 +630,15 @@ The ratio is the one `infr compare` printed (two decimals).
    | Ternary-Bonsai-8B         | tg256@d32k      |           82.9-83.0 |                  103-104 |       0.87 |
    | Ternary-Bonsai-8B         | pg2048,256@d32k |             368-369 |                  487-488 |       0.23 |
 
-7. **2026-12-25, `--standard` sweep, `ERNIE-4.5-0.3B-PT F16` and
-   `Qwen3-8B Q4_K_M`.**
+7. **2026-12-25, `--standard` sweep, `ERNIE-4.5-0.3B-PT F16` (`Qwen3-8B Q4_K_M`
+   from this sweep was superseded by Run 9).**
    - infr: release at `f65ba697`, ubatch 1024.
    - llama.cpp: build `89a6a470`, `ref/llama.cpp/build-vulkan/bin/llama-bench`
      (Vulkan), ubatch 512.
-   - Models: `unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16` and `unsloth/Qwen3-8B-GGUF`
-     (`Q4_K_M`); KV `f16/f16`.
+   - Models: `unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16`; KV `f16/f16`.
    - Driver: Mesa RADV 26.3.3, `--dev Vulkan0`; kernel `7.3.10-arch1-1`.
    - Command:
-     `infr compare --dev Vulkan0 --llama-bench ref/llama.cpp/build-vulkan/bin/llama-bench --standard unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16 unsloth/Qwen3-8B-GGUF`.
+     `infr compare --dev Vulkan0 --llama-bench ref/llama.cpp/build-vulkan/bin/llama-bench --standard unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16`.
    - Arm order: ABBA, 2 rounds per cell. Reps: `-r 3` after each tool's warm-up.
    - Load: 1-minute load 0.13 to 4.29.
 8. **2026-12-25, `--standard` sweep of `Bonsai-1.7B Q1_0` and
@@ -657,6 +656,81 @@ The ratio is the one `infr compare` printed (two decimals).
      `infr compare --dev Vulkan0 --llama-bench ref/llama.cpp-bonsai/build/bin/llama-bench --standard prism-ml/Bonsai-1.7B-gguf prism-ml/Ternary-Bonsai-2-2B-gguf`.
    - Arm order: ABBA, 2 rounds per cell. Reps: `-r 3` after each tool's warm-up.
    - Load: 1-minute load 0.11 to 1.89.
+9. **2026-12-25, `--standard` sweep, `Qwen3-8B Q4_K_M` and
+   `Qwen3-30B-A3B Q4_K_M`.**
+   - infr: release at `5721c1df`, ubatch 1024.
+   - llama.cpp: `llama-bench` on `PATH` (`/usr/sbin/llama-bench`), build commit
+     `7b923e60af`, build 13368 (`llama-bench` does not report its build type),
+     ubatch 512.
+   - Models: `unsloth/Qwen3-8B-GGUF:Q4_K_M` and
+     `unsloth/Qwen3-30B-A3B-GGUF:Q4_K_M`; KV f16, `-fa auto`.
+   - Driver: Mesa RADV 26.3.3, `--dev Vulkan0`; kernel `7.3.10-arch1-1` (Arch
+     Linux).
+   - Command:
+     `gatr perf -- target/release/infr compare --dev Vulkan0 -r 3 --standard unsloth/Qwen3-8B-GGUF:Q4_K_M unsloth/Qwen3-30B-A3B-GGUF:Q4_K_M`.
+   - Arm order: ABBA, 2 rounds per cell. Reps: `-r 3`.
+   - Load: 1-minute load 0.44–7.28 on `Qwen3-8B` and 0.33–6.98 on
+     `Qwen3-30B-A3B`; several early cells started while the 1-minute load was
+     above 1 (residual from the prior build and concurrent agents).
+   - Ratios are computed from the unrounded tool means. Per-rep spread and the
+     1-minute load at each cell's start, verbatim from its output:
+
+   | Model         | Shape           | infr reps (min-max) | llama.cpp reps (min-max) | 1-min load |
+   | ------------- | --------------- | ------------------: | -----------------------: | ---------: |
+   | Qwen3-8B      | pp512@d0        |           3881-4116 |                3083-3269 |       6.29 |
+   | Qwen3-8B      | tg128@d0        |             149-150 |                  145-146 |       7.28 |
+   | Qwen3-8B      | pp2@d0          |             191-211 |                  195-251 |       5.95 |
+   | Qwen3-8B      | pp4@d0          |             365-391 |                  304-429 |       5.64 |
+   | Qwen3-8B      | pp8@d0          |             636-684 |                  537-712 |       5.27 |
+   | Qwen3-8B      | pp16@d0         |            921-1063 |                  413-679 |       5.00 |
+   | Qwen3-8B      | tg64@d4k        |             135-136 |                  130-132 |       4.92 |
+   | Qwen3-8B      | pp4@d4k         |             302-321 |                  248-276 |       4.05 |
+   | Qwen3-8B      | pp8k@d0         |           3233-3251 |                2728-2732 |       3.57 |
+   | Qwen3-8B      | pp16k@d0        |           2660-2675 |                2298-2301 |       3.05 |
+   | Qwen3-8B      | pp32k@d0        |           1930-1946 |                1717-1745 |       1.36 |
+   | Qwen3-8B      | pp512@d16k      |           2001-2050 |                1514-1551 |       0.68 |
+   | Qwen3-8B      | pp4k@d16k       |           1830-1835 |                1617-1623 |       1.07 |
+   | Qwen3-8B      | pp2@d16k        |             118-132 |                  126-140 |       0.61 |
+   | Qwen3-8B      | pp4@d16k        |             247-269 |                  212-237 |       0.44 |
+   | Qwen3-8B      | pp8@d16k        |             419-456 |                  299-362 |       1.79 |
+   | Qwen3-8B      | pp16@d16k       |             617-641 |                  271-348 |       2.83 |
+   | Qwen3-8B      | tg256@d16k      |             104-105 |                  104-104 |       1.88 |
+   | Qwen3-8B      | pg2048,256@d16k |             635-638 |                  601-603 |       1.90 |
+   | Qwen3-8B      | pp512@d32k      |           1266-1285 |                1049-1070 |       1.40 |
+   | Qwen3-8B      | pp4k@d32k       |           1196-1203 |                1109-1115 |       1.04 |
+   | Qwen3-8B      | pp2@d32k        |           83.7-90.4 |                  104-116 |       0.64 |
+   | Qwen3-8B      | pp4@d32k        |             206-225 |                  183-204 |       0.47 |
+   | Qwen3-8B      | pp8@d32k        |             351-377 |                  273-299 |       0.87 |
+   | Qwen3-8B      | pp16@d32k       |             476-495 |                  257-283 |       1.38 |
+   | Qwen3-8B      | tg256@d32k      |           66.2-66.6 |                80.0-80.4 |       2.72 |
+   | Qwen3-8B      | pg2048,256@d32k |             366-368 |                  451-453 |       1.02 |
+   | Qwen3-30B-A3B | pp512@d0        |           3954-4113 |                3846-4221 |       2.30 |
+   | Qwen3-30B-A3B | tg128@d0        |             212-215 |                  241-247 |       6.03 |
+   | Qwen3-30B-A3B | pp2@d0          |             184-212 |                  234-285 |       5.72 |
+   | Qwen3-30B-A3B | pp4@d0          |             316-331 |                  294-456 |       5.08 |
+   | Qwen3-30B-A3B | pp8@d0          |             415-471 |                  395-549 |       4.75 |
+   | Qwen3-30B-A3B | pp16@d0         |             393-492 |                  330-462 |       6.98 |
+   | Qwen3-30B-A3B | tg64@d4k        |             182-184 |                  209-216 |       6.50 |
+   | Qwen3-30B-A3B | pp4@d4k         |             265-280 |                  233-286 |       4.73 |
+   | Qwen3-30B-A3B | pp8k@d0         |           3126-3550 |                3177-3189 |       4.00 |
+   | Qwen3-30B-A3B | pp16k@d0        |           2723-2727 |                2493-2503 |       2.38 |
+   | Qwen3-30B-A3B | pp32k@d0        |           1811-1814 |                1738-1745 |       1.91 |
+   | Qwen3-30B-A3B | pp512@d16k      |           1746-1776 |                1523-1561 |       0.74 |
+   | Qwen3-30B-A3B | pp4k@d16k       |           1696-1703 |                1586-1598 |       1.80 |
+   | Qwen3-30B-A3B | pp2@d16k        |             111-122 |                  127-161 |       1.36 |
+   | Qwen3-30B-A3B | pp4@d16k        |             193-242 |                  192-230 |       1.20 |
+   | Qwen3-30B-A3B | pp8@d16k        |             276-337 |                  266-305 |       4.49 |
+   | Qwen3-30B-A3B | pp16@d16k       |             330-393 |                  275-310 |       5.40 |
+   | Qwen3-30B-A3B | tg256@d16k      |             107-122 |                  163-164 |       3.45 |
+   | Qwen3-30B-A3B | pg2048,256@d16k |             681-692 |                  793-795 |       1.83 |
+   | Qwen3-30B-A3B | pp512@d32k      |           1095-1099 |                  976-991 |       2.85 |
+   | Qwen3-30B-A3B | pp4k@d32k       |           1018-1022 |                1012-1016 |       0.94 |
+   | Qwen3-30B-A3B | pp2@d32k        |           78.0-84.0 |                  114-130 |       0.33 |
+   | Qwen3-30B-A3B | pp4@d32k        |             174-193 |                  158-186 |       0.45 |
+   | Qwen3-30B-A3B | pp8@d32k        |             268-280 |                  203-247 |       0.55 |
+   | Qwen3-30B-A3B | pp16@d32k       |             297-318 |                  239-260 |       0.65 |
+   | Qwen3-30B-A3B | tg256@d32k      |           79.9-80.2 |                  123-124 |       2.70 |
+   | Qwen3-30B-A3B | pg2048,256@d32k |             427-438 |                  554-558 |       0.97 |
 
 Analysis, profiles, and lever A/Bs live in
 [`../vulkan-long-context.md`](../vulkan-long-context.md),

@@ -48,6 +48,11 @@ pub enum RangedError {
     /// The object is not the one this partial belongs to (a re-upload, or a resize). The caller
     /// must DISCARD the partial and start over — continuing it is the splice.
     Changed(String),
+    /// The on-disk partial's length disagrees with its plan (longer than the plan up front, or
+    /// shorter with every cell marked done). The caller must DISCARD the partial and start over:
+    /// keeping it would fail the same way on every rerun, and truncating it to fit is unsafe for
+    /// a digestless file.
+    WrongLength(String),
     /// The server will not serve ranges after all. The caller must discard the partial — it has
     /// holes in it and no single-stream resume can use one — and fall back to a single stream.
     NoRanges(String),
@@ -83,6 +88,7 @@ pub fn run(
     // Both failures below leave the partial for the CALLER to discard: `Changed` can also come out
     // of a worker mid-download, and one owner of "throw these bytes away" is one place to get it
     // right rather than two places to get it inconsistent.
+    let resuming = existing.is_some();
     let plan = reconcile(existing, probe, obj.oid).map_err(RangedError::Changed)?;
     // The temp file first, then the sidecar that describes it — never a plan pointing at a file
     // that does not exist, which the next run would have to reason about.
@@ -92,6 +98,19 @@ pub fn run(
         .write(true)
         .open(tmp)
         .map_err(|e| RangedError::Fatal(Error::from(e)))?;
+    // A valid partial can be shorter than the plan before the last chunk lands, never longer.
+    if resuming {
+        let got = file
+            .metadata()
+            .map_err(|e| RangedError::Fatal(Error::from(e)))?
+            .len();
+        if got > plan.size {
+            return Err(RangedError::WrongLength(format!(
+                "the partial is {got} bytes, longer than the plan's {}",
+                plan.size
+            )));
+        }
+    }
     // The workers write chunks in whatever order they finish. Not fatal when refused: the chunks
     // still land, a late one first just waits for the filesystem to fill the gap below it.
     if let Err(e) = infr_plat::fileio::allow_out_of_order_writes(&file) {
@@ -138,7 +157,12 @@ pub fn run(
     let job = &job;
     std::thread::scope(|scope| {
         for permit in permits {
-            spawn_worker(scope, job, budget, permit);
+            if let Err(e) = spawn_worker(scope, job, budget, permit) {
+                job.pb.suspend(|| {
+                    warn!("{label}: could not spawn chunk worker ({e}); continuing with fewer")
+                });
+                break;
+            }
         }
         worker(scope, job, budget);
     });
@@ -165,10 +189,10 @@ pub fn run(
         .map(|m| m.len())
         .map_err(|e| RangedError::Fatal(Error::from(e)))?;
     if got != plan.size {
-        return Err(RangedError::Fatal(Error::Other(format!(
-            "{label}: assembled {got} bytes but the plan says {}",
+        return Err(RangedError::WrongLength(format!(
+            "assembled {got} bytes but the plan says {}",
             plan.size
-        ))));
+        )));
     }
     Ok(())
 }
@@ -277,14 +301,18 @@ fn spawn_worker<'s, 'e>(
     job: &'s Job<'s>,
     budget: &'s ConnBudget,
     permit: Permit<'s>,
-) {
+) -> std::io::Result<()> {
     // Counted before the thread exists, so no worker ever sees itself alone while another is
     // being started.
     job.workers.fetch_add(1, Ordering::AcqRel);
-    scope.spawn(move || {
+    if let Err(e) = std::thread::Builder::new().spawn_scoped(scope, move || {
         let _permit = permit;
         worker(scope, job, budget);
-    });
+    }) {
+        job.workers.fetch_sub(1, Ordering::AcqRel);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Start one more worker if the budget will give this download another connection and the grid
@@ -299,8 +327,10 @@ fn spawn_worker<'s, 'e>(
 fn grow<'s>(scope: &'s std::thread::Scope<'s, '_>, job: &'s Job<'s>, budget: &'s ConnBudget) {
     if job.cursor.load(Ordering::Relaxed) < job.chunks
         && let Some(permit) = budget.try_grow()
+        && let Err(e) = spawn_worker(scope, job, budget, permit)
     {
-        spawn_worker(scope, job, budget, permit);
+        job.pb
+            .suspend(|| debug!("{}: could not grow chunk workers ({e})", job.label));
     }
 }
 

@@ -293,3 +293,48 @@ fn no_partial_plans_from_the_probe() {
     assert_eq!(p.validator.as_deref(), Some("\"v9\""));
     assert_eq!(p.completed_bytes(), 0);
 }
+
+/// A partial longer than its plan (whether partially or wholly marked done), or shorter than its
+/// plan with every cell marked done, returns `RangedError::WrongLength` rather than `Fatal` so
+/// the caller can discard it instead of failing the same way on every rerun.
+#[test]
+fn a_wrong_length_partial_returns_wrong_length() {
+    let chunk = parts::chunk_bytes();
+    let size = chunk * 2 + 123;
+    let sha = "a".repeat(64);
+    let probe = probe_of(size, "\"v1\"");
+    let obj = Object {
+        url: "http://127.0.0.1:0/unused",
+        label: "m.gguf",
+        oid: Some(&sha),
+        size: Some(size),
+    };
+    let pb = ProgressBar::hidden();
+
+    for (case, file_len, done_cells) in [
+        ("longer, all done", (size + 10) as usize, &[0, 1, 2][..]),
+        ("longer, partially done", (size + 10) as usize, &[0][..]),
+        ("shorter, all done", (size - 10) as usize, &[0, 1, 2][..]),
+    ] {
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let tmp = dir.path().join(".dlr-test");
+        fs::write(&tmp, vec![0x55; file_len]).unwrap();
+        let mut plan = Plan::fresh(size, chunk, Some(sha.clone()), Some("\"v1\"".to_string()));
+        for &cell in done_cells {
+            plan.mark_done(cell);
+        }
+        let budget = ConnBudget::new(2);
+        let mut claim = budget.claim();
+        match run(&obj, &tmp, Some(plan), &probe, &mut claim, &pb) {
+            Err(RangedError::WrongLength(_)) => {}
+            Ok(()) => panic!("{case}: expected WrongLength, got Ok"),
+            Err(RangedError::Changed(why)) => {
+                panic!("{case}: expected WrongLength, got Changed({why})")
+            }
+            Err(RangedError::NoRanges(why)) => {
+                panic!("{case}: expected WrongLength, got NoRanges({why})")
+            }
+            Err(RangedError::Fatal(e)) => panic!("{case}: expected WrongLength, got Fatal({e})"),
+        }
+    }
+}

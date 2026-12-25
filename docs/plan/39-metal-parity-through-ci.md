@@ -1,8 +1,11 @@
-# 39 — Metal parity through CI
+# 39 — Metal and macOS: parity, op fusions, and kernel speed
 
-**Status:** approved by the owner 2026-12-13; S0 and S1 done (the dispatch
-workflow and runner's device facts are in `docs/backends/metal.md`), S4 done
-but for its test; S2 and S3 next.
+**Status:** unified Mac/Metal plan (2026-12-26; folds in former Plan 50 and
+Metal op-fusion parity). Part 1 (CI parity): approved 2026-12-13; S0 and S1 done
+(`docs/backends/metal.md`), S4 done but for its test; S2 and S3 next. Parts 2
+(op fusions) and 3 (Apple Silicon kernel speed & segmented benchmarks): not
+started (Part 3 bench-runner prep is CI-verifiable; kernel speed slices wait on
+real Apple Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -423,9 +426,113 @@ then CI covers their fallbacks only.
    may need only S1 and a Metal write and read; its whole-model check would need
    S2, and the shadow gate S8. Decide, then plan 38 can say so.
 
+## Part 2 — Metal op-fusion parity with Vulkan
+
+Fusions already wired in `infr-core::fusion` and Vulkan that `crates/infr-metal`
+does not yet implement (currently Metal enables only decode `linear_add` for a
+subset of dtypes and `kv_write: Some(KvWriteMode::RopeF16)`):
+
+### F1 — `Add + RmsNorm`, `MoeFfn + Add`, `Iq4Nl` `Linear + Add`, and `deltanet_strided`
+
+- Enable `add_rms_norm: true` (`add_rmsnorm` MSL kernel), `moe_add: true`
+  (`moe_reduce` residual epilogue), `Iq4Nl` in `linear_add_weight_ok`, and
+  `Backend::deltanet_strided()` in `crates/infr-metal` (1–3 dispatches saved per
+  layer; CI-verifiable via `.github/workflows/metal.yml`).
+
+### F2 — Prefill `Linear(m > 1) + Add` and `KvWriteMode::Full`
+
+- Add residual epilogues to Metal multi-row/tiled GEMMs (`allow_prefill: true`,
+  2 dispatches saved per layer in prefill) and `KvWriteMode::Full` (`Q8_0`
+  K-cache, Gemma4 V-norm + `Copy` fold, Llama4 `Rope → QkNorm → WriteKv`, 1–3
+  dispatches saved per layer).
+
+## Part 3 — Apple Silicon kernel speed, KV parity, and segmented benchmarks
+
+Folded from former Plan 50. Brings `crates/infr-metal` onto the shared segmented
+benchmark seam, establishes fresh Apple Silicon performance numbers against
+llama.cpp's Metal backend (including 16k and 32k depth), and works through the
+measured prefill and quantized-KV speed levers in priority order.
+
+| Area                   | Open gap                                                                              | Hardware / dependency                                  | Slice |
+| ---------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----- |
+| Segmented bench runner | Metal benches run on host clock without GPU-time segmentation or bypass guard         | None — CI-verifiable via `.github/workflows/metal.yml` | K0    |
+| Perf sweep & timeouts  | Only July 2026 M3 Pro table exists; no device page, no `results.md` row, no Mac probe | Real Apple Silicon Mac; **must precede K2–K5**         | K1    |
+| Prefill GEMM tile      | Prefill ran at 0.80–0.92× llama.cpp (~53% of f16 `simdgroup_matrix` peak)             | Depends on K1 + Xcode shader profiler                  | K2    |
+| Quantized KV prefill   | `Q4_1`, `Q5_0`, `Q5_1` take f16 prepass (~3× slower in decode; prefill unmeasured)    | Depends on K1; measure d16k/d32k first                 | K3    |
+| Int8 activation path   | `i8_dot: false`, `coopmat_i8: None`; all quantized GEMV/GEMM run float                | Depends on K1; audit hardware + llama.cpp first        | K4    |
+| Metal 4 tensor ops     | `has tensor = false` on M3; M5+ hardware capability path not wired                    | M5+ Apple Silicon hardware                             | K5    |
+
+### K0 — Pre-Mac bench-runner prep (CI-verifiable)
+
+Unify bandwidth-reporting helpers and move GPU-time segmentation onto the shared
+seam so Metal benches get the same watchdog-safe runner and bypass guard as
+Vulkan, verifiable on CI before a Mac is available.
+
+- **Targets:**
+  `crates/infr-vulkan/tests/{bandwidth_probe,interconnect_probe}.rs`
+  (`infr_testkit::bench::gbps`), move `segment_cut` from
+  `crates/infr-vulkan/src/bench.rs` to `crates/infr-core`, wire the segmented
+  GPU-time runner into
+  `crates/infr-metal/tests/{gemv_bw,moe_bw,deltanet_bw,dispatch_overhead}.rs`,
+  add a Metal bypass guard test mirroring
+  `crates/infr-vulkan/tests/bench_seam.rs`, and verify via
+  `.github/workflows/metal.yml`.
+- **Tracks:** [`metal-bench-runner`](../backlog/metal-bench-runner.md).
+
+### K1 — Fresh Apple Silicon perf sweep & timeout calibration
+
+Establish an authoritative, reproducible Apple Silicon baseline and measure real
+macOS compute timeout limits before tuning any Metal kernel. **Must precede
+K2–K5.**
+
+- **Targets:** new device page `docs/perf/devices/<mac>.md` (following
+  `docs/perf/README.md` and Plan 40/44 provenance rules), `docs/perf/results.md`
+  Metal rows, drop the stale 2026-07-05 table in `docs/backends/metal.md`, and a
+  Metal equivalent of `crates/infr-vulkan/tests/dispatch_budget_probe.rs`.
+- **Verification:** `infr compare --sweep --dev MTL0` plus the Plan 40 / Plan 44
+  standard set against llama.cpp Metal, including 16k and 32k depth cells.
+- **Tracks:** [`metal-perf-sweep`](../backlog/metal-perf-sweep.md),
+  [`dispatch-seam-unknowns`](../backlog/dispatch-seam-unknowns.md).
+
+### K2 — Metal prefill GEMM tile (`linear_*_cmm` / `_hmm`)
+
+Close the prefill gap against llama.cpp's Metal `mul_mm` kernels (historically
+0.80–0.92× at ~53% of f16 `simdgroup_matrix` peak). Profile `linear_*_cmm` and
+`_hmm` with Xcode's per-line shader profiler side-by-side against
+`ref/llama.cpp/ggml/src/ggml-metal` `mul_mm` before editing; verify tolerance
+parity and before/after prefill A/B (`pp512`, `pp2048`, and depth turns).
+
+- **Tracks:** [`metal-prefill-levers`](../backlog/metal-prefill-levers.md).
+
+### K3 — In-kernel quantized KV prefill (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`)
+
+Evaluate in-kernel dequantization in Metal's `attnflash2` prefill path against
+the current f16 prepass at `d16384` and `d32768` (Turbo KV formats out of
+scope). Keep only if measurements beat the prepass; do not build an in-kernel
+decode path unless a separate measurement beats the prepass.
+
+- **Tracks:** [`metal-kv-quant-prepass`](../backlog/metal-kv-quant-prepass.md).
+
+### K4 — Metal int8 activation path evaluation
+
+Audit Apple Silicon instruction support and `ref/llama.cpp/ggml/src/ggml-metal`
+to determine whether quantized int8 activations beat Metal's float dequant path;
+if float wins, record the declined result in `docs/backends/metal.md` and close
+without adding dead kernels.
+
+- **Tracks:** [`metal-prefill-levers`](../backlog/metal-prefill-levers.md).
+
+### K5 — Metal 4 tensor operations (M5+)
+
+Add a capability-gated Metal 4 tensor-operations GEMM path for M5+ Apple Silicon
+while keeping `simdgroup_matrix` as the fallback for earlier chips and CI
+paravirtual Metal.
+
+- **Tracks:** [`metal-prefill-levers`](../backlog/metal-prefill-levers.md).
+
 ## When it ships
 
 Each slice deletes its backlog entries as it lands. Leftovers go to
-`docs/backlog/`; this file is deleted when S18 and the open questions are done,
-and what it established moves to `docs/backends/metal.md` and
-`docs/testing/gpu-tolerance.md`.
+`docs/backlog/`; this file is deleted when S18, F1–F2, K0–K5, and the open
+questions are done, and what it established moves to `docs/backends/metal.md`
+and `docs/testing/gpu-tolerance.md`.

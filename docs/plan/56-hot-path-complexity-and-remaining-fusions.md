@@ -2,8 +2,7 @@
 
 Created 2026-12-26 after the post-Plan-54/55 codebase audit. Tracks the
 uncovered host `O(N^2)` / per-forward allocation bottlenecks and remaining
-unfused kernel dispatch opportunities across Vulkan, CPU, Metal, and the shared
-runner.
+unfused kernel dispatch opportunities across Vulkan, CPU, and the shared runner.
 
 Already tracked elsewhere (not repeated here):
 
@@ -11,11 +10,10 @@ Already tracked elsewhere (not repeated here):
   fusion: `docs/backlog/int8-quantize-fusion.md`
 - Bonsai `gdn_v_grouped` head-permutation fold and `Q1_0`/`PTQ1_0` GPU prefill
   speed: `docs/backlog/bonsai-gpu-speed.md`
-- Metal int8 activation quantization / `-DQ8` fusion:
-  `docs/plan/50-metal-kernel-speed.md`
+- All Metal / macOS parity, op fusions, and kernel speed work:
+  `docs/plan/39-metal-parity-through-ci.md`
 - Immediate Plan 55 S3/S4 fix (`fusion.rs` CSR `LivenessIndex` +
-  `linear_q8_consumer_for` prefill `is_fused_add`): landing before Plan 54/55
-  retirement.
+  `linear_q8_consumer_for` prefill `is_fused_add`): landed at `e3ac7e514`.
 
 ## Track A — Host Hot-Path Complexity and Allocations
 
@@ -100,22 +98,6 @@ Already tracked elsewhere (not repeated here):
 - Fuse DeepSeek V3.2 Indexer `LayerNorm → Rope → WriteKv`, `Rope → MulVec`, and
   `LightningIndexer → TopkMask` (4 dispatches saved per layer).
 
-## Track C — Metal Fusion Parity
-
-### S8 — Metal `Add + RmsNorm`, `MoeFfn + Add`, `Iq4Nl` `Linear + Add`, and `deltanet_strided`
-
-- Enable `add_rms_norm: true` (`add_rmsnorm` MSL kernel), `moe_add: true`
-  (`moe_reduce` residual epilogue), `Iq4Nl` in `linear_add_weight_ok`, and
-  `Backend::deltanet_strided()` in `crates/infr-metal` (1–3 dispatches saved per
-  layer; verified via `aarch64-apple-darwin` cross-clippy and macOS CI).
-
-### S9 — Metal prefill `Linear(m > 1) + Add` and `KvWriteMode::Full`
-
-- Add residual epilogues to Metal multi-row/tiled GEMMs (`allow_prefill: true`,
-  2 dispatches saved per layer in prefill) and `KvWriteMode::Full` (`Q8_0`
-  K-cache, Gemma4 V-norm + `Copy` fold, Llama4 `Rope → QkNorm → WriteKv`, 1–3
-  dispatches saved per layer).
-
 ## Verification
 
 - Track A slices: unit tests proving bit-identical outputs/plans +
@@ -123,6 +105,3 @@ Already tracked elsewhere (not repeated here):
   CPU bench for S3).
 - Track B slices: GPU bit-identity / tolerance parity tests on `Vulkan0` +
   `INFR_PROF_OPS=1` verifying dispatch reduction and zero lost `-DQ8` producers.
-- Track C slices:
-  `cargo clippy --target aarch64-apple-darwin -p infr-metal --all-targets -- -D warnings`
-  and green macOS CI job.

@@ -1211,7 +1211,7 @@ async fn a_mask_time_grammar_error_fails_without_poisoning_the_session() {
 /// A unary job that finishes before the deadline fires claims `DEADLINE_FINISHED` and is never
 /// relabelled `Finish::Length` even if the deadline elapses before the handler polls the join
 /// handle again.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn finished_unary_job_is_not_relabelled_after_deadline() {
     let entry = deadline_entry(Arc::new(EchoGen("alpha")));
     let ctx = test_ctx(Some(Duration::from_millis(50)), false);
@@ -1227,7 +1227,7 @@ async fn finished_unary_job_is_not_relabelled_after_deadline() {
                 std::thread::yield_now();
             }
             assert_eq!(entry.slots.available_permits(), 1);
-            tokio::time::advance(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
             fut.await.expect("unary job succeeded")
         }
     };

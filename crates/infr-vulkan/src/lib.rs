@@ -469,6 +469,13 @@ impl Backend for VulkanBackend {
         Ok(Box::new(buf))
     }
 
+    fn import_weight(
+        &self,
+        bytes: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>,
+    ) -> Result<Option<Box<dyn Buffer>>> {
+        self.import_weight_impl(bytes)
+    }
+
     /// Device-side prefix copy (`vkCmdCopyBuffer` region `[0, bytes)`) — no host bounce.
     fn copy_buffer(&self, src: &dyn Buffer, dst: &dyn Buffer, bytes: usize) -> Result<()> {
         // A poisoned backend touches no device memory (see `gpu_wait`).

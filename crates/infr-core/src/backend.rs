@@ -218,6 +218,19 @@ pub trait Backend: Send + Sync {
     fn alloc_uninit(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>> {
         self.alloc(bytes, usage)
     }
+    /// Attempt to import a read-only host weight mapping directly as a zero-copy device buffer
+    /// (for example via `VK_EXT_external_memory_host` under Vulkan `memory.placement=system`).
+    ///
+    /// Returns `Ok(Some(buf))` when the backend imported `bytes` in place (retaining the `Arc`
+    /// for the buffer's lifetime), or `Ok(None)` when the backend, driver, alignment, or memory
+    /// limits do not permit importing this mapping and the caller should fall back to allocating
+    /// and uploading normally. Default returns `Ok(None)`.
+    fn import_weight(
+        &self,
+        _bytes: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>,
+    ) -> Result<Option<Box<dyn Buffer>>> {
+        Ok(None)
+    }
     fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> Result<()>;
     fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> Result<()>;
     /// Emit the one-shot KV-cache placement summary for a VRAM-first spill backend (the Vulkan

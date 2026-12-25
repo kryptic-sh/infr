@@ -72,8 +72,10 @@ pub struct VulkanShared {
     pub(crate) non_coherent_atom_size: u64,
     /// Live `VkDeviceMemory` objects this backend allocated itself rather than through the pool:
     /// every [`Backing::External`] (a P2P export or import, `p2p.rs`, and the `uma_probe` test's
-    /// host-pointer import), each counted where it is made and balanced in `VkBuffer::drop`. The
-    /// backend's mapped placements (`alloc_vram_mapped`) are heap blocks, so they are not here.
+    /// host-pointer import) and every [`Backing::Imported`] (zero-copy host weight import under
+    /// `memory.placement=system`, `alloc/import.rs`), each counted where it is made and balanced
+    /// in `VkBuffer::drop`. The backend's mapped placements (`alloc_vram_mapped`) are heap blocks,
+    /// so they are not here.
     pub(crate) raw_memory_allocations: AtomicU64,
     /// `maxPushConstantsSize` and the compute workgroup limits — every kernel's push block and
     /// `LocalSize` are checked against THESE rather than against the floors Vulkan merely
@@ -116,10 +118,14 @@ pub struct VulkanShared {
     /// True when this device enabled `VK_EXT_external_memory_dma_buf`, so the P2P export/import may
     /// use the dma-buf handle type (the cross-GPU-portable one on Linux) in addition to opaque-fd.
     pub(crate) has_dma_buf: bool,
-    /// True when this device enabled `VK_EXT_external_memory_host`, which only a test build asks
-    /// for (the host-pointer import `uma_probe.rs` measures).
-    #[cfg(test)]
+    /// True when this device enabled `VK_EXT_external_memory_host` (used by `alloc/import.rs`
+    /// under `memory.placement=system` and by `uma_probe.rs`).
     pub(crate) external_memory_host: bool,
+    /// Cached result of the one-time throwaway-backend safety check for importing a read-only
+    /// host mapping via `VK_EXT_external_memory_host` (guards against drivers such as Mesa ANV
+    /// that accept `vkAllocateMemory` and lose the device on the next submit). Unset until a
+    /// host pointer first passes `vkGetMemoryHostPointerPropertiesEXT`.
+    pub(crate) read_only_import_ok: OnceLock<bool>,
     /// The device's `VkPhysicalDeviceDriverProperties::driverID`, `None` when the device does not
     /// report one. A P2P import is refused unless both devices report the same driver
     /// (`p2p::import_same_driver`).
@@ -303,10 +309,10 @@ impl VulkanShared {
     /// Live `VkDeviceMemory` objects: every block the pool's heap holds (shared, personal and
     /// dedicated, the backend's mapped placements from `alloc_vram_mapped` among them) plus those
     /// this backend allocated itself, which are a P2P export or import (`p2p.rs`,
-    /// `Backing::External`) and the UMA probe's imported host memory. Takes the
-    /// pool's lock to sum the adapter's per-type counters, so it is for `prof.vram`, tests and the
-    /// KV allocation-count check (`admit_memory_allocation`, once per KV buffer), not for every
-    /// allocation. [`VulkanBackend::device_memory_allocations`] is this count.
+    /// `Backing::External`) and host-pointer imports (`Backing::Imported` and the UMA probe).
+    /// Takes the pool's lock to sum the adapter's per-type counters, so it is for `prof.vram`,
+    /// tests and the KV allocation-count check (`admit_memory_allocation`, once per KV buffer),
+    /// not for every allocation. [`VulkanBackend::device_memory_allocations`] is this count.
     pub(crate) fn memory_objects(&self) -> u64 {
         self.pool.blocks() + self.raw_memory_allocations.load(Ordering::Relaxed)
     }

@@ -4,10 +4,15 @@ use super::*;
 
 mod bda_arena;
 mod guard;
+mod import;
 mod mapped;
 
 pub use bda_arena::*;
 pub use guard::*;
+#[cfg(all(test, windows))]
+pub use import::max_buffer_size;
+#[cfg(test)]
+pub use import::{AMD_BITS, ImportHandle, import_alignment};
 
 /// The generic default of the two `memory.*` VRAM reserves (`memory.guard_headroom_mib` and
 /// `memory.post_kv_reserve_mib`), in bytes: what [`VramInfo::default`] carries and what each of

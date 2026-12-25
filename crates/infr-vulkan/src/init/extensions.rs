@@ -3,8 +3,7 @@
 use super::*;
 
 /// Which of the extensions init may enable are there to use, one flag per extension the device
-/// lists; `has_push_descriptor` also needs `kernels.vulkan.push_desc`, and `has_ext_mem_host` a
-/// test build.
+/// lists; `has_push_descriptor` also needs `kernels.vulkan.push_desc`.
 #[derive(Clone, Copy)]
 pub(super) struct ExtPresence {
     pub(super) has_16bit_storage_ext: bool,
@@ -98,9 +97,9 @@ pub(super) fn probe_extensions(
     // and no P2P handle type is offered.
     let has_ext_mem_fd = has_ext(c"VK_KHR_external_memory_fd");
     let has_ext_mem_dma_buf = has_ext(c"VK_EXT_external_memory_dma_buf");
-    // Host-pointer import, for the unified-memory placement probe (`uma_probe.rs`) alone: no
-    // production path imports host memory, so only a test build enables it.
-    let has_ext_mem_host = cfg!(test) && has_ext(c"VK_EXT_external_memory_host");
+    // Host-pointer import (`VK_EXT_external_memory_host`), used for zero-copy weight import under
+    // `memory.placement=system` (see `alloc/import.rs`) and the unified-memory probe.
+    let has_ext_mem_host = has_ext(c"VK_EXT_external_memory_host");
     // External SEMAPHORE fd — the tensor-parallel all-reduce orders a peer's cross-device read
     // after this device's GPU-side signal with NO host round-trip: export a timeline semaphore as
     // an fd here, import it on the peer, signal a value on this device's submit and wait it on the

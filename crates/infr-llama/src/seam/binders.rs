@@ -297,6 +297,13 @@ pub fn vulkan_upload_bind<'a>(
         if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
             check_bda_dense_chunk_cap(name, dt, in_f, out_f, &vk.cfg().kernels.vulkan)?;
         }
+        if let WBytes::Mmap(ref tb_mmap) = tb
+            && let Some(buf) = vk
+                .import_weight(std::sync::Arc::new(tb_mmap.clone()))
+                .map_err(|e| anyhow!("{e}"))?
+        {
+            return Ok((buf, dt));
+        }
         let bytes = tb.materialize();
         let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
         let buf = vk

@@ -250,6 +250,13 @@ impl MoeBinder<'_> {
                 check_bda_dense_chunk_cap(name, dt, in_f, out_f, &vk.cfg().kernels.vulkan)?;
             }
         }
+        if let WBytes::Mmap(ref tb_mmap) = tb
+            && let Some(buf) = vk
+                .import_weight(std::sync::Arc::new(tb_mmap.clone()))
+                .map_err(|e| anyhow!("{e}"))?
+        {
+            return Ok((buf, dt));
+        }
         let bytes = tb.materialize();
         let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
         // alloc_uninit: the `upload` right below writes the buffer's FULL extent (it is sized to

@@ -1,9 +1,7 @@
 //! Host memory imported as a device buffer through `VK_EXT_external_memory_host`.
 
-use super::{AMD_BITS, buffer_type_bits};
-use crate::uma_probe::max_buffer_size;
-use crate::{BUFFER_USAGE, Backing, VkBuffer, VulkanBackend, VulkanShared, be as err};
-use ash::vk;
+use crate::alloc::{ImportHandle, import_alignment};
+use crate::{Backing, VkBuffer, VulkanBackend};
 use heapr_vulkan::Location;
 use infr_core::backend::{Backend, BufferUsage};
 use std::alloc::Layout;
@@ -11,6 +9,10 @@ use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+
+pub(super) use crate::alloc::{
+    ImportHandle as ProbeImportHandle, import_alignment as probe_import_alignment,
+};
 
 /// Host bytes a device buffer may alias.
 ///
@@ -124,152 +126,19 @@ impl<H: HostBytes> Drop for HostImport<'_, H> {
     }
 }
 
-/// The usage of every buffer host memory is imported as.
-fn import_usage() -> vk::BufferUsageFlags {
-    BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-}
-
-/// `minImportedHostPointerAlignment`, or `None` when the device did not enable the
-/// extension (a test build enables it wherever the device offers it).
-pub(super) fn import_alignment(sh: &VulkanShared) -> Option<usize> {
-    if !sh.external_memory_host {
-        return None;
-    }
-    let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
-    let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut host);
-    // SAFETY: the physical device was enumerated from this live instance, and `p2` with the
-    // struct chained to it outlives the call.
-    unsafe {
-        sh.instance
-            .get_physical_device_properties2(sh.physical_device, &mut p2)
-    };
-    Some(host.min_imported_host_pointer_alignment as usize)
-}
-
-/// A host pointer handle type that one backend's device imports memory with for a buffer of
-/// [`import_usage`], with the limits an import is held to. Only [`ImportHandle::query`] makes
-/// one, so holding it means that device enabled `VK_EXT_external_memory_host`; all of it is
-/// read there, so that an import asks the driver for none of it.
-///
-/// UNENFORCED INVARIANT: with `HOST_MAPPED_FOREIGN_MEMORY_EXT`, Vulkan wants the pointer to
-/// be host-mapped foreign memory, and the probe passes an ordinary file mapping. Nothing
-/// establishes that condition; the attempt is made to record what the driver does with it.
-#[derive(Clone, Copy)]
-pub(super) struct ImportHandle<'b> {
-    be: &'b VulkanBackend,
-    flags: vk::ExternalMemoryHandleTypeFlags,
-    align: usize,
-    max_buffer: u64,
-    /// The memory types a device-addressed storage buffer accepts.
-    buffer_types: u32,
-    mp: vk::PhysicalDeviceMemoryProperties,
-}
-
-impl<'b> ImportHandle<'b> {
-    /// `flags` on `be`'s device; the reason when that device does not import it for such a
-    /// buffer without requiring a dedicated allocation.
-    pub(super) fn query(
-        be: &'b VulkanBackend,
-        flags: vk::ExternalMemoryHandleTypeFlags,
-    ) -> std::result::Result<Self, &'static str> {
-        let sh = &be.shared;
-        let Some(align) = import_alignment(sh) else {
-            return Err("VK_EXT_external_memory_host is not enabled");
-        };
-        if flags != vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT
-            && flags != vk::ExternalMemoryHandleTypeFlags::HOST_MAPPED_FOREIGN_MEMORY_EXT
-        {
-            return Err("not a host pointer's handle type");
-        }
-        let info = vk::PhysicalDeviceExternalBufferInfo::default()
-            .usage(import_usage())
-            .handle_type(flags);
-        let mut props = vk::ExternalBufferProperties::default();
-        // SAFETY: the physical device was enumerated from this live instance, the extension
-        // that defines the host handle types is enabled (checked above), and `info` and
-        // `props` outlive the call.
-        unsafe {
-            sh.instance.get_physical_device_external_buffer_properties(
-                sh.physical_device,
-                &info,
-                &mut props,
-            )
-        };
-        let memory = props.external_memory_properties;
-        let features = memory.external_memory_features;
-        if !features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {
-            return Err("not importable for a storage buffer");
-        }
-        if features.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY) {
-            return Err("importable for a storage buffer only with a dedicated allocation");
-        }
-        if !memory.compatible_handle_types.contains(flags) {
-            return Err("not listed as compatible with itself for a storage buffer");
-        }
-        // SAFETY: the physical device was enumerated from this live instance.
-        let mp = unsafe {
-            sh.instance
-                .get_physical_device_memory_properties(sh.physical_device)
-        };
-        Ok(Self {
-            be,
-            flags,
-            align,
-            max_buffer: max_buffer_size(sh),
-            buffer_types: buffer_type_bits(sh),
-            mp,
-        })
-    }
-
-    pub(super) fn flags(self) -> vk::ExternalMemoryHandleTypeFlags {
-        self.flags
-    }
-
-    pub(super) fn align(self) -> usize {
-        self.align
-    }
-
-    /// Ask the driver which memory types it takes the pointer of `host` in: one driver call.
-    /// On failure the bytes come back with the reason.
-    pub(super) fn ask<H: HostBytes>(
-        self,
-        host: H,
-    ) -> std::result::Result<Asked<'b, H>, (H, String)> {
-        let sh = &self.be.shared;
-        let ptr = host.as_ptr();
-        if !(ptr as usize).is_multiple_of(self.align) {
-            let why = format!(
-                "{ptr:?} is not aligned to the import's {} bytes",
-                self.align
-            );
-            return Err((host, why));
-        }
-        let ext = ash::ext::external_memory_host::Device::new(sh.instance, &sh.device);
-        let mut hp = vk::MemoryHostPointerPropertiesEXT::default();
-        // SAFETY: the device is live and enabled the extension, and `flags` is a host
-        // pointer's handle type (`ImportHandle::query`), `ptr` is a multiple of the alignment
-        // (checked above) and mapped (`HostBytes`), and `hp` outlives the call. For the
-        // foreign handle type, see the condition `ImportHandle` names as not established.
-        let asked = unsafe {
-            (ext.fp().get_memory_host_pointer_properties_ext)(
-                sh.device.handle(),
-                self.flags,
-                ptr.cast(),
-                &mut hp,
-            )
-        }
-        .result();
-        if let Err(e) = asked {
-            let why = format!("vkGetMemoryHostPointerPropertiesEXT({:?}): {e}", self.flags);
-            // As the backend's error, whose prefix the probe's printed lines for this refusal
-            // carry, so they compare with earlier runs'.
-            return Err((host, err(why).to_string()));
-        }
-        Ok(Asked {
-            handle: self,
+/// Ask `handle` which memory types its device accepts `host`'s pointer in.
+pub(super) fn ask<'b, H: HostBytes>(
+    handle: ImportHandle<'b>,
+    host: H,
+) -> std::result::Result<Asked<'b, H>, (H, String)> {
+    // SAFETY: `host` stays live and mapped for the duration of the query (`HostBytes`).
+    match unsafe { handle.query_host_pointer_types(host.as_ptr()) } {
+        Ok(types) => Ok(Asked {
+            handle,
             host,
-            types: hp.memory_type_bits & self.buffer_types,
-        })
+            types,
+        }),
+        Err(why) => Err((host, why)),
     }
 }
 
@@ -301,116 +170,22 @@ impl<'b, H: HostBytes> Asked<'b, H> {
             host,
             types,
         } = self;
-        let ImportHandle {
-            be,
-            flags: handle_type,
-            align,
-            max_buffer,
-            mp,
-            ..
-        } = handle;
-        let sh = &be.shared;
+        let mp = handle.mp();
         if ty >= mp.memory_type_count || types & (1 << ty) == 0 {
             return Err((
                 host,
                 format!("type {ty} is not one the driver takes this pointer in ({types:#b})"),
             ));
         }
-        let memory_type = mp.memory_types[ty as usize];
-        // Such a type needs the `deviceCoherentMemory` feature, which is not enabled.
-        if memory_type.property_flags.intersects(AMD_BITS) {
-            return Err((host, format!("type {ty} is AMD-only")));
-        }
         let (ptr, len) = (host.as_ptr(), host.len());
-        if len == 0 || !len.is_multiple_of(align) {
-            return Err((
-                host,
-                format!("{len} bytes are not a multiple of the import's {align}"),
-            ));
-        }
-        if len as u64 > max_buffer {
-            return Err((
-                host,
-                format!("{len} bytes are over the device's maxBufferSize {max_buffer}"),
-            ));
-        }
-        // Vulkan allows no allocation larger than the heap of its type.
-        let heap = mp.memory_heaps[memory_type.heap_index as usize].size;
-        if len as u64 > heap {
-            return Err((
-                host,
-                format!("{len} bytes are over type {ty}'s heap of {heap}"),
-            ));
-        }
-        let mut ext_ci = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle_type);
-        let ci = vk::BufferCreateInfo::default()
-            .size(len as u64)
-            .usage(import_usage())
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .push_next(&mut ext_ci);
-        // SAFETY: the device is live and `ci` with its chain outlives the call. The size is
-        // above 0 and within `maxBufferSize` (both checked above), and the driver reported the
-        // handle type importable for this usage (`ImportHandle`).
-        let buffer = match unsafe { sh.device.create_buffer(&ci, None) } {
-            Ok(b) => b,
-            Err(e) => return Err((host, format!("create_buffer: {e}"))),
+        // SAFETY: `host` is owned by the returned `HostImport` (which drops `buf` before `host`,
+        // or leaks both on poison), `ptr` was checked by `ask`, and `ty` is in `types`.
+        let (buffer, memory, addr) = match unsafe { handle.import_raw(ptr, len, ty) } {
+            Ok(imported) => imported,
+            Err(why) => return Err((host, why)),
         };
-        // SAFETY: `buffer` was just created on this device.
-        let req = unsafe { sh.device.get_buffer_memory_requirements(buffer) };
-        let fail = |host: H, why: String| {
-            // SAFETY: no submission has used `buffer`, and every caller returns after this, so
-            // it is destroyed once.
-            unsafe { sh.device.destroy_buffer(buffer, None) };
-            (host, why)
-        };
-        if req.memory_type_bits & (1 << ty) == 0 || req.size > len as u64 {
-            return Err(fail(
-                host,
-                format!("type {ty} or {} bytes refused", req.size),
-            ));
-        }
-        // The pointer is only read by the device: every kernel the probe runs binds or
-        // addresses it read-only.
-        let mut imp = vk::ImportMemoryHostPointerInfoEXT::default()
-            .handle_type(handle_type)
-            .host_pointer(ptr.cast_mut().cast());
-        let mut flags =
-            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-        let ai = vk::MemoryAllocateInfo::default()
-            .allocation_size(len as u64)
-            .memory_type_index(ty)
-            .push_next(&mut imp)
-            .push_next(&mut flags);
-        // SAFETY: the device is live and `ai` with its chain outlives the call. The pointer and
-        // `len` are multiples of the import's alignment (checked by `ask` and above), `len`
-        // fits the type's heap (checked above), the bytes stay mapped while the memory lives
-        // (`HostBytes`, and `HostImport` owns both), and `ty` is one of the driver's answer for
-        // this pointer on this device that is not AMD-only (checked above). For the foreign
-        // handle type, see the condition `ImportHandle` names as not established.
-        let memory = match unsafe { sh.device.allocate_memory(&ai, None) } {
-            Ok(m) => m,
-            Err(e) => {
-                return Err(fail(
-                    host,
-                    format!("allocate_memory(import, type {ty}): {e}"),
-                ));
-            }
-        };
-        // SAFETY: `buffer` has no memory yet, and `memory` is of a type its requirements accept
-        // (`ty`, checked above) and at least as large as they ask (`len`, checked above).
-        if let Err(e) = unsafe { sh.device.bind_buffer_memory(buffer, memory, 0) } {
-            // SAFETY: nothing uses `memory`, which is freed once, here.
-            unsafe { sh.device.free_memory(memory, None) };
-            return Err(fail(host, format!("bind_buffer_memory: {e}")));
-        }
-        // SAFETY: `buffer` is bound, was created with `SHADER_DEVICE_ADDRESS` in memory
-        // allocated with `DEVICE_ADDRESS`, and the backend requires `bufferDeviceAddress`.
-        let addr = unsafe {
-            sh.device
-                .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
-        };
-        // Counted as the memory the backend owns outside the pool (balanced in
-        // `VkBuffer::drop`).
+        let be = handle.backend();
+        // Counted as the memory the backend owns outside the pool (balanced in `VkBuffer::drop`).
         be.shared
             .raw_memory_allocations
             .fetch_add(1, Ordering::Relaxed);
@@ -449,6 +224,7 @@ pub(super) fn read_only_import_reads(
     handle: ImportHandle<'_>,
     ty: u32,
 ) -> std::result::Result<(), String> {
+    let _ = import_alignment(&handle.backend().shared);
     // A lost device leaves the disk pipeline cache marked as seeded by a run that died, and
     // the next run then discards the whole cache, so the trial never opens it.
     let mut cfg = infr_testkit::env_device_config();
@@ -463,7 +239,7 @@ pub(super) fn read_only_import_reads(
     let Ok(handle) = ImportHandle::query(&trial, handle.flags()) else {
         return Ok(());
     };
-    let Ok(asked) = handle.ask(map) else {
+    let Ok(asked) = ask(handle, map) else {
         return Ok(());
     };
     let Ok(imp) = asked.import(ty) else {

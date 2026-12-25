@@ -1880,6 +1880,7 @@ mod tests {
                         _ => panic!("unexpected ActSub arena backing"),
                     },
                     crate::Backing::External { .. } => panic!("unexpected External backing"),
+                    crate::Backing::Imported { mem_type, .. } => *mem_type,
                 };
                 let heap = plan.heap_of_type(ty).expect("valid heap index");
                 (ty, heap)

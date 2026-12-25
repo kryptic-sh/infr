@@ -525,3 +525,211 @@ fn a_zero_sized_buffer_is_allocated_and_exported() {
     let export = be.p2p_export(0, handle).expect("a zero-sized export");
     assert_eq!(export.buffer().len_bytes(), 0);
 }
+
+/// Page-aligned heap buffer for testing `Backend::import_weight` without relying on a driver's
+/// read-only file-mapping policy.
+struct AlignedTestBuf {
+    ptr: std::ptr::NonNull<u8>,
+    layout: std::alloc::Layout,
+}
+
+impl AlignedTestBuf {
+    fn from_pattern(len: usize, align: usize) -> Self {
+        let layout = std::alloc::Layout::from_size_align(len, align).expect("valid layout");
+        // SAFETY: `len` is non-zero in all test callers.
+        let raw = unsafe { std::alloc::alloc_zeroed(layout) };
+        let ptr =
+            std::ptr::NonNull::new(raw).unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
+        // SAFETY: `ptr` owns `len` initialized bytes.
+        let slice = unsafe { std::slice::from_raw_parts_mut(ptr.as_ptr(), len) };
+        for (i, b) in slice.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(37).wrapping_add(13)) as u8;
+        }
+        Self { ptr, layout }
+    }
+}
+
+impl AsRef<[u8]> for AlignedTestBuf {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: owned for the lifetime of `self`.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.layout.size()) }
+    }
+}
+
+impl Drop for AlignedTestBuf {
+    fn drop(&mut self) {
+        // SAFETY: allocated with `self.layout` in `from_pattern`.
+        unsafe { std::alloc::dealloc(self.ptr.as_ptr(), self.layout) };
+    }
+}
+
+// SAFETY: `ptr` owns a heap allocation not aliased by any other handle.
+unsafe impl Send for AlignedTestBuf {}
+// SAFETY: only shared immutable access is exposed via `AsRef<[u8]>`.
+unsafe impl Sync for AlignedTestBuf {}
+
+/// `Backend::import_weight` returns `Ok(None)` unconditionally under `memory.placement=device_local`
+/// and for unaligned slices; under `memory.placement=system` it imports a page-aligned host mapping
+/// when the driver permits it (with `device_addr()`, no writable `mapped_ptr()`, round-trip data
+/// integrity, and balanced allocation/heap counts on drop) or falls back cleanly with `Ok(None)`.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn host_import_weight_under_system_placement_imports_or_falls_back_cleanly() {
+    use std::io::Write as _;
+
+    // 1. `device_local` placement must unconditionally return `Ok(None)`.
+    let mut dl_cfg = infr_testkit::env_device_config();
+    dl_cfg
+        .kernels
+        .vulkan
+        .tune
+        .pin("memory.placement", "device_local");
+    let Some(be_dl) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(dl_cfg)))
+    else {
+        return;
+    };
+    assert!(!be_dl.system_placement());
+    let aligned_dl: Arc<dyn AsRef<[u8]> + Send + Sync> =
+        Arc::new(AlignedTestBuf::from_pattern(4096, 4096));
+    assert!(
+        be_dl
+            .import_weight(aligned_dl)
+            .expect("import_weight under device_local")
+            .is_none(),
+        "device_local placement must never import host weights"
+    );
+    drop(be_dl);
+
+    // 2. `system` placement: test read-only file mapping, unaligned slice, and aligned host bytes.
+    let mut sys_cfg = infr_testkit::env_device_config();
+    sys_cfg
+        .kernels
+        .vulkan
+        .tune
+        .pin("memory.placement", "system");
+    let Some(be_sys) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(sys_cfg)))
+    else {
+        return;
+    };
+
+    // Temp file mapped read-only (mirrors GGUF `TensorBytes`).
+    let path =
+        std::env::temp_dir().join(format!("infr-host-import-test-{}.bin", std::process::id()));
+    let file_pattern: Vec<u8> = (0..8192usize)
+        .map(|i| (i.wrapping_mul(29).wrapping_add(7)) as u8)
+        .collect();
+    {
+        let mut f = std::fs::File::create(&path).expect("create temp weight file");
+        f.write_all(&file_pattern).expect("write temp weight file");
+    }
+    let file = std::fs::File::open(&path).expect("open temp weight file");
+    // SAFETY: the temp file is private to this test process and never modified while mapped.
+    let mmap = unsafe { memmap2::MmapOptions::new().len(8192).map(&file) }.expect("mmap");
+    let mmap_arc: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(mmap);
+
+    let allocs_before = be_sys.device_memory_allocations();
+    let ro_res = be_sys
+        .import_weight(Arc::clone(&mmap_arc))
+        .expect("import_weight on read-only mmap");
+    if !be_sys.system_placement() {
+        assert!(
+            ro_res.is_none(),
+            "non-system device must return Ok(None) from import_weight"
+        );
+    } else if let Some(buf) = ro_res {
+        assert_eq!(buf.len_bytes(), 8192);
+        assert!(buf.device_addr().is_some(), "imported weight has BDA");
+        let vkb = as_vk_buf(buf.as_ref()).expect("VkBuffer");
+        assert!(
+            vkb.mapped_ptr().is_none(),
+            "imported weight must not expose a writable pointer"
+        );
+        assert_eq!(be_sys.device_memory_allocations(), allocs_before + 1);
+        let mut got = vec![0u8; 8192];
+        be_sys
+            .download(buf.as_ref(), &mut got)
+            .expect("download from imported mmap");
+        assert_eq!(got, file_pattern);
+        drop(buf);
+        assert_eq!(be_sys.device_memory_allocations(), allocs_before);
+    } else {
+        assert_eq!(
+            be_sys.device_memory_allocations(),
+            allocs_before,
+            "fallback must not leak raw_memory_allocations"
+        );
+    }
+    drop(mmap_arc);
+    drop(file);
+    let _ = std::fs::remove_file(&path);
+
+    // Unaligned length (4097 bytes) must always fall back cleanly.
+    let unaligned: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(vec![0xABu8; 4097]);
+    assert!(
+        be_sys
+            .import_weight(unaligned)
+            .expect("unaligned import_weight")
+            .is_none(),
+        "unaligned length must return Ok(None)"
+    );
+
+    // 4096-aligned anonymous buffer exercises the live `Backing::Imported` path on RADV iGPUs.
+    if be_sys.system_placement() {
+        let aligned = Arc::new(AlignedTestBuf::from_pattern(4096, 4096));
+        let expected = aligned.as_ref().as_ref().to_vec();
+        let before = be_sys.device_memory_allocations();
+        let imported = be_sys
+            .import_weight(aligned.clone())
+            .expect("import_weight on aligned host buffer");
+        if let Some(buf) = imported {
+            assert_eq!(buf.len_bytes(), 4096);
+            assert!(buf.device_addr().is_some());
+            assert!(
+                as_vk_buf(buf.as_ref())
+                    .expect("VkBuffer")
+                    .mapped_ptr()
+                    .is_none()
+            );
+            assert_eq!(be_sys.device_memory_allocations(), before + 1);
+            assert_eq!(Arc::strong_count(&aligned), 2);
+            let mut got = vec![0u8; 4096];
+            be_sys
+                .download(buf.as_ref(), &mut got)
+                .expect("download from imported host buffer");
+            assert_eq!(got, expected);
+            drop(buf);
+            assert_eq!(be_sys.device_memory_allocations(), before);
+            assert_eq!(Arc::strong_count(&aligned), 1);
+        }
+    }
+}
+
+/// Dropping a `Backing::Imported` buffer after the backend is poisoned must leak the host mapping
+/// handle (`ManuallyDrop`) rather than unmapping pages that in-flight GPU work may still read.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn poisoned_backend_leaks_imported_host_mapping() {
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.kernels.vulkan.pipeline_cache_disk = false;
+    cfg.kernels.vulkan.tune.pin("memory.placement", "system");
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg))) else {
+        return;
+    };
+    if !be.system_placement() {
+        eprintln!("skip: device does not resolve memory.placement=system");
+        return;
+    }
+    let aligned = Arc::new(AlignedTestBuf::from_pattern(4096, 4096));
+    let Some(buf) = be.import_weight(aligned.clone()).expect("import_weight") else {
+        eprintln!("skip: driver refused host-pointer import");
+        return;
+    };
+    assert_eq!(Arc::strong_count(&aligned), 2);
+    let _poisoned = be.shared.work_dropped("a planted loss");
+    drop(buf);
+    assert_eq!(
+        Arc::strong_count(&aligned),
+        2,
+        "poisoned backend must leak the imported host mapping handle"
+    );
+}

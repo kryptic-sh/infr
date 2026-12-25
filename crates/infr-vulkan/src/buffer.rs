@@ -222,6 +222,23 @@ pub enum Backing {
     /// It is still a live `VkDeviceMemory`, so it counts in `raw_memory_allocations` from the moment
     /// it is made to its drop.
     External { memory: vk::DeviceMemory },
+    /// Host memory imported via `VK_EXT_external_memory_host` (`alloc/import.rs`).
+    ///
+    /// `host` keeps the underlying host mapping alive for as long as the device memory aliases it.
+    /// On a clean drop, `self.buffer` is destroyed first, `memory` is freed second,
+    /// `raw_memory_allocations` and `memory_plan` are released, and `host` is dropped last. On a
+    /// poisoned backend, `Drop` returns early so `ManuallyDrop` leaks `host` rather than unmapping
+    /// pages under in-flight GPU work.
+    ///
+    /// Never exposes a writable host pointer (`mapped_ptr` returns `None`). Counted in
+    /// `raw_memory_allocations` and `memory_plan`, and excluded from `device_used` because
+    /// imported file pages alias the OS page cache rather than committing a new device-local
+    /// allocation.
+    Imported {
+        memory: vk::DeviceMemory,
+        mem_type: u32,
+        host: ManuallyDrop<Arc<dyn AsRef<[u8]> + Send + Sync>>,
+    },
 }
 
 /// Backing memory slice for a mapped allocation whose memory type lacks `HOST_COHERENT`,
@@ -383,9 +400,9 @@ impl VkBuffer {
             Backing::ActSub(arena) => arena
                 .mapped_ptr()
                 .map(|p| unsafe { p.add(self.sub_offset) }),
-            // External P2P memory is never host-mapped — reads/writes route through the staging
-            // copy path (device A owns the pages; device B aliases them over PCIe).
-            Backing::External { .. } => None,
+            // External P2P memory and imported host mappings are never exposed as writable host
+            // pointers.
+            Backing::External { .. } | Backing::Imported { .. } => None,
         }
     }
 
@@ -533,12 +550,32 @@ impl Drop for VkBuffer {
                         .raw_memory_allocations
                         .fetch_sub(1, Ordering::Relaxed);
                 }
+                // Host-pointer import (`VK_EXT_external_memory_host`): destroy the buffer FIRST,
+                // free the device memory SECOND, release allocation/heap accounting, and drop the
+                // host mapping handle LAST so the pages stay mapped until the device alias is gone.
+                Backing::Imported {
+                    memory,
+                    mem_type,
+                    host,
+                } => {
+                    self.shared.device.destroy_buffer(self.buffer, None);
+                    self.shared.device.free_memory(*memory, None);
+                    self.shared
+                        .raw_memory_allocations
+                        .fetch_sub(1, Ordering::Relaxed);
+                    self.shared.memory_plan.release(*mem_type, self.mem_size);
+                    ManuallyDrop::drop(host);
+                }
             }
             // Every OTHER variant owns `self.buffer` outright and must destroy it here. A `BdaSub`
-            // handle's `buffer` is an alias of the block's — destroying it here would destroy the
-            // block out from under every other sub-tensor still referencing it (and double-free when
-            // the block's own `VkBuffer` later drops), so it is the one variant that skips this.
-            if !matches!(self.backing, Backing::BdaSub(_) | Backing::ActSub(_)) {
+            // or `ActSub` handle's `buffer` is an alias of its arena's — destroying it here would
+            // destroy the arena out from under every other sub-view still referencing it — and
+            // `Imported` already destroyed its buffer above before freeing the imported memory and
+            // dropping the host mapping.
+            if !matches!(
+                self.backing,
+                Backing::BdaSub(_) | Backing::ActSub(_) | Backing::Imported { .. }
+            ) {
                 self.shared.device.destroy_buffer(self.buffer, None);
             }
         }
@@ -615,7 +652,10 @@ pub fn mapped_device_local(buf: &dyn Buffer) -> Option<bool> {
             .memory_flags(a)
             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL),
         Backing::Vram { spilled, .. } => !spilled,
-        Backing::BdaSub(_) | Backing::ActSub(_) | Backing::External { .. } => false,
+        Backing::BdaSub(_)
+        | Backing::ActSub(_)
+        | Backing::External { .. }
+        | Backing::Imported { .. } => false,
     };
     Some(device_local && vk_buf.mapped_ptr().is_some())
 }

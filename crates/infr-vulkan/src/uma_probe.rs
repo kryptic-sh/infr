@@ -39,45 +39,9 @@
 //!
 //!   INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib uma_probe -- --ignored --nocapture
 
-/// The AMD-only property bits: allocating such a type needs the `deviceCoherentMemory`
-/// feature, which the backend does not enable, so neither memory probe may land on one.
-pub const AMD_BITS: ash::vk::MemoryPropertyFlags = ash::vk::MemoryPropertyFlags::from_raw(
-    ash::vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD.as_raw()
-        | ash::vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD.as_raw(),
-);
-
-/// The largest buffer `sh`'s device creates (`maxBufferSize`), for the sizes the memory probes
-/// take from the environment; `u64::MAX` where the device reports no such limit, being below
-/// Vulkan 1.3 and without `VK_KHR_maintenance4`.
-pub fn max_buffer_size(sh: &crate::VulkanShared) -> u64 {
-    // SAFETY: the physical device was enumerated from this live instance.
-    let api = unsafe {
-        sh.instance
-            .get_physical_device_properties(sh.physical_device)
-    }
-    .api_version;
-    // SAFETY: as above.
-    let exts = unsafe {
-        sh.instance
-            .enumerate_device_extension_properties(sh.physical_device)
-    }
-    .expect("enumerate device extensions");
-    let has_ext = exts
-        .iter()
-        .any(|e| e.extension_name_as_c_str() == Ok(ash::khr::maintenance4::NAME));
-    if !crate::caps::feature_exposed(api, ash::vk::API_VERSION_1_3, has_ext) {
-        return u64::MAX;
-    }
-    let mut limits = ash::vk::PhysicalDeviceMaintenance4Properties::default();
-    let mut p2 = ash::vk::PhysicalDeviceProperties2::default().push_next(&mut limits);
-    // SAFETY: the physical device was enumerated from this live instance and exposes the
-    // chained struct (checked above), and `p2` with it outlives the call.
-    unsafe {
-        sh.instance
-            .get_physical_device_properties2(sh.physical_device, &mut p2)
-    };
-    limits.max_buffer_size
-}
+pub use crate::alloc::AMD_BITS;
+#[cfg(windows)]
+pub use crate::alloc::max_buffer_size;
 
 // `lib.rs` declares this file under `#[cfg(test)]`, so the bare-print guard
 // (`infr-core/tests/no_bare_print.rs`) reads its output, and its submodules', as test output.
@@ -95,7 +59,10 @@ mod tests {
     use arms::{Arm, Store, content, weights_flags};
     use ash::vk;
     use heapr_vulkan::{Location, memory_type_for};
-    use import::{AlignedBytes, ImportHandle, import_alignment, read_only_import_reads};
+    use import::{
+        AlignedBytes, ProbeImportHandle as ImportHandle, ask,
+        probe_import_alignment as import_alignment, read_only_import_reads,
+    };
     use infr_core::DType;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_core::error::Result;
@@ -261,7 +228,7 @@ mod tests {
         };
         let align = handle.align();
         let probe = AlignedBytes::zeroed(align, align);
-        let Ok(asked) = handle.ask(&probe) else {
+        let Ok(asked) = ask(handle, &probe) else {
             eprintln!("skip: no memory type takes a host allocation import");
             return;
         };
@@ -277,7 +244,7 @@ mod tests {
             .filter(|t| types & (1 << t) != 0)
             .find_map(|ty| {
                 let host = AlignedBytes::zeroed(align, align);
-                handle.ask(host).ok()?.import(ty).ok()
+                ask(handle, host).ok()?.import(ty).ok()
             });
         let Some(imported) = imported else {
             eprintln!("skip: the driver refused every import");
@@ -576,7 +543,7 @@ mod tests {
             }
         };
         let probe = AlignedBytes::zeroed(align, align);
-        let types = match handle.ask(&probe) {
+        let types = match ask(handle, &probe) {
             Ok(asked) => asked.types(),
             Err((_, e)) => {
                 skipped.push(format!("import_anon: {e}"));
@@ -598,7 +565,7 @@ mod tests {
             host.as_mut_slice().copy_from_slice(src);
             let fill = t.elapsed().as_secs_f64();
             // Asked of this pointer, between the two timed parts.
-            let asked = match handle.ask(host) {
+            let asked = match ask(handle, host) {
                 Ok(asked) => asked,
                 Err((_, e)) => {
                     skipped.push(format!("import_anon type {ty}: {e}"));
@@ -717,7 +684,7 @@ mod tests {
                     continue;
                 }
             };
-            let types = match handle.ask(ro) {
+            let types = match ask(handle, ro) {
                 Ok(asked) => asked.types(),
                 Err((_, e)) => {
                     why.push(format!("read-only map, {hname}: {e}"));
@@ -739,7 +706,7 @@ mod tests {
             let fresh = unsafe { memmap2::MmapOptions::new().len(len).map(file) }.expect("map");
             // Asked of this pointer inside the timer, as in the copy-on-write arm: both file
             // arms' figures include the one driver query.
-            let asked = match handle.ask(fresh) {
+            let asked = match ask(handle, fresh) {
                 Ok(asked) => asked,
                 Err((_, e)) => {
                     why.push(format!("read-only map, {hname}: {e}"));
@@ -784,7 +751,7 @@ mod tests {
         let t = Instant::now();
         // SAFETY: as for the caller's mapping of the same file; writes to this one stay private.
         let cow = unsafe { memmap2::MmapOptions::new().len(len).map_copy(file) }.expect("map_copy");
-        let asked = match handle.ask(cow) {
+        let asked = match ask(handle, cow) {
             Ok(asked) => asked,
             Err((_, e)) => {
                 why.push(format!("copy-on-write map: {e}"));

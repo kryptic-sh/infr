@@ -28,6 +28,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `VK_EXT_external_memory_host` zero-copy weight import under
+  `memory.placement=system`**: enables `VK_EXT_external_memory_host` in
+  production builds, exposes `Backend::import_weight`, and attempts zero-copy
+  host mapping import for `WBytes::Mmap` weights in `MoeBinder::upload_resident`
+  and `vulkan_upload_bind` under `memory.placement=system` (with a cached
+  one-time throwaway-backend read-only safety check and per-allocation fallback
+  to allocated system memory plus upload when the driver, alignment, or memory
+  limits refuse).
 - **Strictly bit-identical CPU op fusion (`kernels.cpu.fuse` /
   `INFR_CPU_FUSE`, default `true`)**: `CpuBackend::compile` now returns a
   `CpuPlan` that plans per-tensor `Q8`/`Q8x32` activation caching, fused

@@ -452,8 +452,8 @@ impl VulkanBackend {
                 push_descriptor,
                 external_memory_fd,
                 has_dma_buf: has_ext_mem_dma_buf,
-                #[cfg(test)]
                 external_memory_host: present.has_ext_mem_host,
+                read_only_import_ok: OnceLock::new(),
                 driver_id: device_probe
                     .driver_id_reported
                     .then_some(device_probe.driver_id),

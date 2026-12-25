@@ -36,7 +36,7 @@ pub const BDA_BLOCK_MIN: u64 = ARENA_OVERFLOW_BLOCK;
 /// GiB truncates into a coherent-but-wrong pointer. This is also `maxStorageBufferRange` on RADV,
 /// the cap on the sub-range a `vkb` descriptor can bind. Enforced today by model reality; a single
 /// >4 GiB tensor would need a wider addressing scheme, not just a bigger allocation.
-const BDA_ADDRESSING_UNIT_MAX: u64 = 1 << 32;
+pub(super) const BDA_ADDRESSING_UNIT_MAX: u64 = 1 << 32;
 
 /// Keepalive + addressing info for one [`BdaWeightArena`] block: a single dedicated
 /// `bufferDeviceAddress` buffer (exactly what [`VulkanBackend::alloc_arena_bda`] builds) that

@@ -13,7 +13,9 @@ is [`memory-path-s1-left`](../backlog/memory-path-s1-left.md) in the backlog. S2
 weight upload, per-allocation fallback, and system-RAM-only staging), and S4
 (`memory.placement` = `auto`/`device_local`/`system` on integrated GPUs, RADV
 RDNA2 `system` row, UMA spill folded into `MemoryPlan`, and
-paging/streaming/host tier disabled under `system`) are implemented.
+paging/streaming/host tier disabled under `system`), and S5
+(`VK_EXT_external_memory_host` file-mapping import under
+`memory.placement=system` with per-allocation fallback) are implemented.
 
 ## Why
 
@@ -102,7 +104,7 @@ backlog.
 | S2  | `MemoryPlan`: one decision point, pinned memory types, heap accounting per heap (the double-count check on the AMD Windows driver), placements unchanged                                                                                         | done                                                           |
 | S3  | Axis B: `upload` = `auto`/`direct`/`staged`, detection, per-allocation fallback, staging in system RAM only; the 40 MiB round trip as a test, red today on the Raphael                                                                           | done (fixes the iGPU upload corruption's trigger)              |
 | S4  | Axis A: `placement` = `device_local`/`system` on integrated GPUs, rows from S0, the spill folded in                                                                                                                                              | done                                                           |
-| S5  | Import a file mapping under `system` (zero copy from the GGUF), with its fallbacks                                                                                                                                                               | after S4 measures the allocated `system` path                  |
+| S5  | Import a file mapping under `system` (zero copy from the GGUF), with its fallbacks                                                                                                                                                               | done                                                           |
 | S6  | The pager, dense streaming and the KV overflow through the plan: what each mode covers or skips; the dGPU KV overflow as `place(KvCache)` in system memory                                                                                       |                                                                |
 
 Each slice states, per device it ran on, which placement and upload mode every

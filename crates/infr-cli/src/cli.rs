@@ -43,6 +43,11 @@ pub struct Cli {
     /// Print the man page (troff) to stdout and exit (packaging helper).
     #[arg(long, hide = true)]
     pub(super) man: bool,
+
+    /// Write the root man page and one page per subcommand (troff) into DIR and exit (packaging
+    /// helper).
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub(super) man_dir: Option<PathBuf>,
 }
 
 /// Shells `--completions` can generate for: clap_complete's own shells plus nushell

@@ -31,6 +31,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   name the path. `infr-chat` adds `load_template_file`, `TemplateFileError`,
   `CHAT_TEMPLATE_BYTES_MAX`, and `render_chat_{jinja,user,oai_thinking}_with`.
 
+### Added
+
+- **One man page per subcommand (`--man-dir <DIR>`):** writes `infr.1` and
+  `infr-<sub>[-<sub>].1` for every visible subcommand via
+  `clap_mangen::generate_to`, before reading config, initializing logs, or
+  touching the GPU (`--man` still prints the root page to stdout). Packaging
+  metadata (`man = "dir"`) and the GitHub Release completions/man archive now
+  ship the full directory.
+
 ### Changed
 
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,

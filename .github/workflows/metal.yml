@@ -92,7 +92,7 @@ jobs:
       # `infr-metal`-only run does not need it.
       - if: ${{ inputs.whole_model || inputs.clippy }}
         uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           components: clippy
           cache: false

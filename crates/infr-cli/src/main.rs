@@ -110,7 +110,37 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(exit_status(&e))
 }
 
+/// Write `infr.1` and `infr-<sub>[-<sub>].1` for every visible subcommand into `dir`, creating
+/// `dir` when absent.
+fn write_man_pages(dir: &Path) -> anyhow::Result<()> {
+    use clap::CommandFactory;
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating man page directory {}", dir.display()))?;
+    clap_mangen::generate_to(Cli::command(), dir)
+        .with_context(|| format!("writing man pages to {}", dir.display()))?;
+    Ok(())
+}
+
 fn run() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+
+    // Packaging helpers (hidden): emit completions or man pages and exit before logs, signal
+    // handlers, config, or the GPU are touched.
+    if let Some(shell) = cli.completions {
+        use clap::CommandFactory;
+        shell.generate(&mut Cli::command());
+        return Ok(());
+    }
+    if cli.man {
+        use clap::CommandFactory;
+        clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
+        return Ok(());
+    }
+    if let Some(dir) = cli.man_dir {
+        write_man_pages(&dir)?;
+        return Ok(());
+    }
+
     // DIAGNOSTICS GO TO STDERR, never stdout. `tracing_subscriber::fmt()` defaults to stdout, and
     // once `refactor: route library diagnostics through tracing` (a6e9131) moved the device-probe
     // and placement lines off `eprintln!` onto `tracing`, that default interleaved them with
@@ -127,21 +157,6 @@ fn run() -> anyhow::Result<()> {
         )
         .init();
     install_signal_handlers();
-
-    let cli = Cli::parse();
-
-    // Packaging helpers (hidden): emit completions / man page and exit. The man page is rendered
-    // from the root clap command: its flags and the list of subcommands, not theirs.
-    if let Some(shell) = cli.completions {
-        use clap::CommandFactory;
-        shell.generate(&mut Cli::command());
-        return Ok(());
-    }
-    if cli.man {
-        use clap::CommandFactory;
-        clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
-        return Ok(());
-    }
 
     let Some(cmd) = cli.cmd else {
         // arg_required_else_help covers the bare invocation; a flag-only call lands here.

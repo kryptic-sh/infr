@@ -52,7 +52,7 @@ jobs:
       # not a version pinned here, so it changes when that commit is bumped. The
       # action installs a prebuilt binary and runs
       # `cargo deny --all-features check`.
-      - uses: kryptic-sh/actions/cargo-deny@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/cargo-deny@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
 
   # Miri: the undefined-behaviour interpreter, over the one part of this tree it
   # can actually reach.
@@ -121,7 +121,7 @@ jobs:
       # `cache-key` keeps this job's rust-cache entry apart from ci.yml's stable
       # ones. The action builds miri's sysroot with `CARGO_BUILD_WARNINGS=warn`
       # and runs the tests under its default, `deny`.
-      - uses: kryptic-sh/actions/miri@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/miri@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           miriflags: -Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks
           cache-key: miri

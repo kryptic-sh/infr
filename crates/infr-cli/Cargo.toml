@@ -19,9 +19,9 @@ path = "src/main.rs"
 
 [package.metadata.kryptic]
 # Read by the packaging actions in `.github/workflows/ci.yml` (`aur-bin`, `brew-tap`,
-# `scoop-bucket`): `infr --completions <shell>` and `infr --man` are installed.
+# `scoop-bucket`): `infr --completions <shell>` and `infr --man-dir <dir>` are installed.
 completions = true
-man = true
+man = "dir"
 
 [package.metadata.kryptic.aur]
 # infr loads libvulkan at run time, so the loader is a runtime dependency only.

@@ -70,10 +70,8 @@ native_idm_f16_coopvec
   2 type float16_t
 
 native_gemv_f16_anyk
-native_gemv_f16_anyk_res
-  1 type float16_t
-
 native_gemv_f16_anyk_noext
+native_gemv_f16_anyk_res
 native_iq1m
 native_iq1m_res
 native_iq1s

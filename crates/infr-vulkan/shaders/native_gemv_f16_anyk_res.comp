@@ -1,8 +1,6 @@
 #version 460
 // `_anyk`: any `in_f` and no element offset (`w_base`), unlike the `native_gemv_bf16.comp` builds.
 // f16-weight GEMV with fused residual: y = residual + x·Wᵀ. Cooperative-over-K; dispatch rows*out_f.
-#extension GL_EXT_shader_16bit_storage : require
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -13,7 +11,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC {
     uint rows; uint in_f; uint out_f; uint arena_lo; uint arena_hi;
 } pc;
-layout(buffer_reference, std430, buffer_reference_align = 2) readonly buffer ArenaW { float16_t v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW { uint v[]; };
 uint64_t w_ptr = 0ul;
 #define WV(i) ArenaW(w_ptr).v[i]
 layout(binding = 1) readonly buffer XB { float x[]; };     // [rows, in]
@@ -21,6 +19,12 @@ layout(binding = 2) readonly buffer RB { float res[]; };   // [rows, out] residu
 layout(binding = 3) buffer YB { float y[]; };              // [rows, out]
 
 shared float red[64];
+
+float w_at(uint idx) {
+    uint word = WV(idx >> 1u);
+    vec2 h = unpackHalf2x16(word);
+    return (idx & 1u) == 0u ? h.x : h.y;
+}
 
 void main() {
     // Flat-index recovery for a possibly-2-D dispatch grid — see native_gemv_f16_anyk.comp's main()
@@ -34,7 +38,7 @@ void main() {
     uint wbase = o * pc.in_f;
     uint xbase = r * pc.in_f;
     float acc = 0.0;
-    for (uint i = t; i < pc.in_f; i += 64u) { acc += float(WV(wbase + i)) * x[xbase + i]; }
+    for (uint i = t; i < pc.in_f; i += 64u) { acc += w_at(wbase + i) * x[xbase + i]; }
     red[t] = acc;
     barrier();
     for (uint stride = 32u; stride > 0u; stride /= 2u) {

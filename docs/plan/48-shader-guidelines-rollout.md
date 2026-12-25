@@ -2,14 +2,13 @@
 
 **Status:** in progress (2026-12-25): S1 (`088a1540`), S2 (`30fb72b0`;
 `wave64.glsl` sweep confirmed clean), S3 (`bc5e27a2`), S4
-`silu_mul`/`attn_combine` (`4d9416aa`, `c227d836`), S5 (`111d976c`), S6 Part 1
-`rope` (`91d6edcf`), S6 Part 2 `attn_kv` (`store_f16.comp` intentionally stays
-on `float16_t`), S7 Part A (`Q4_K`/`Q5_K` packed metadata), S7 Part B `q2_0` /
-`q6_k` MMQ wide loads (`43f925ee`), S7 Part C `q4_0` / `q4_1` / `q5_1` / `q5_k`
-MMQ wide loads, S9 Part A (F16 `MR=16` band), S10 `mla.comp` `kread2`
-(`38291e127`, PR #158; hardware A/B perf owed), and S12 Part A 4-wide
-vectorization (`5779afacb`, PR #156) done; next: S7 remaining (`NVFP4` `dqblk`),
-S6 remaining (`native_gemv_f16_anyk*.comp`).
+`silu_mul`/`attn_combine` (`4d9416aa`, `c227d836`), S5 (`111d976c`), S6
+(`91d6edcf` `rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16.comp`
+intentionally stays on `float16_t`), S7 Part A (`Q4_K`/`Q5_K` packed metadata),
+S7 Part B `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part C `q4_0` / `q4_1`
+/ `q5_1` / `q5_k` MMQ wide loads, S9 Part A (F16 `MR=16` band), S10 `mla.comp`
+`kread2` (`38291e127`, PR #158; hardware A/B perf owed), and S12 Part A 4-wide
+vectorization (`5779afacb`, PR #156) done; next: S7 remaining (`NVFP4` `dqblk`).
 
 ## Goal
 
@@ -28,15 +27,15 @@ existing tolerance rows on every model it touches) and records shallow plus
 
 ### Weight formats
 
-| Format family                  | Open guideline gaps                                                                                                                                               | Slice     |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) on `Q5_K` and all `Q4_K` `mmv_mrow` builds (Part A done)                                                                                | S7 (done) |
-| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)                                                                      | S7        |
-| `Q5_0`, `Q5_1`                 | Missing `mmq_wide`, `i8cm_kq` and `kq_fma` prefill tile coverage                                                                                                  | S8        |
-| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                            | S7        |
-| `F16`                          | Narrow `float16_t[]` reads in `native_gemv_f16_anyk*.comp` (`rope`, `attn_kv` done; `store_f16` stays on `float16_t`); `MR=16` done, wide prefill tile still open | S6, S9    |
-| `PTQ1_0`, `Q1_0`, `TQ1_0`      | Float fallback instead of int8 `dp4a` + `MROW` tier                                                                                                               | S9        |
-| `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM                                                                             | S11       |
+| Format family                  | Open guideline gaps                                                                                                                                             | Slice         |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) on `Q5_K` and all `Q4_K` `mmv_mrow` builds (Part A done)                                                                              | S7 (done)     |
+| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)                                                                    | S7            |
+| `Q5_0`, `Q5_1`                 | Missing `mmq_wide`, `i8cm_kq` and `kq_fma` prefill tile coverage                                                                                                | S8            |
+| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                          | S7            |
+| `F16`                          | Narrow `float16_t[]` reads done (`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16` stays on `float16_t`); `MR=16` done, wide prefill tile still open | S6 (done), S9 |
+| `PTQ1_0`, `Q1_0`, `TQ1_0`      | Float fallback instead of int8 `dp4a` + `MROW` tier                                                                                                             | S9            |
+| `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM                                                                           | S11           |
 
 ### Attention and KV formats
 
@@ -116,19 +115,21 @@ evaluate skipping `attn_combine_live` for single-split shallow `attn_decode`.
   decode replay `dispatch_indirect(0)` skip was declined (recorded in
   `docs/perf/vulkan-decode.md`). Closed `single-split-attn-combine-skip`.
 
-### S6 — Coalesced F16 decode RoPE + KV path and `float16_t[]` elimination (Part 1 `rope` + Part 2 `attn_kv` done)
+### S6 — Coalesced F16 decode RoPE + KV path and `float16_t[]` elimination (done)
 
 Replace narrow `float16_t[]` storage loads with coalesced 32-bit/128-bit loads
 and unpacked register math across `rope.comp`, `attn_kv.comp`, `store_f16.comp`
 and `native_gemv_f16_anyk*.comp`.
 
-- **Part 1 done (`91d6edcf`):** 64-lane `rope.comp` landed.
-- **Part 2 done:** `attn_kv.comp` vectorized f16 K loads (`KV4` / `uint` +
-  `unpackHalf2x16`) and `wave64.glsl` `subgroupMax`/`subgroupAdd` reductions
-  landed. `store_f16.comp` intentionally stays on `float16_t` because `spirv.rs`
+- **Done:** 64-lane `rope.comp` (`91d6edcf`), `attn_kv.comp` vectorized f16 K
+  loads (`KV4` / `uint` + `unpackHalf2x16`) and `wave64.glsl`
+  `subgroupMax`/`subgroupAdd` reductions, and `native_gemv_f16_anyk.comp` /
+  `native_gemv_f16_anyk_res.comp` (`uint` + `unpackHalf2x16` without
+  `GL_EXT_shader_16bit_storage` / `float16_t`) landed. `store_f16.comp`
+  intentionally stays on `float16_t` because `spirv.rs`
   (`patches_a_real_f16_shader`) and `probes.rs`
   (`f16_conversion_rounds_to_nearest`) rely on `store_f16_spv()` using
-  `OpFConvert`; only `native_gemv_f16_anyk*.comp` remains in S6.
+  `OpFConvert`.
 - **Advances:** [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
 
 ### S7 — Packed metadata, `rw4`/SWAR loads, and `NVFP4` run-decode (Parts A, B & C done)

@@ -6,8 +6,6 @@
 // arena_hi) instead of a bound SSBO — see native_gemv.comp's header for the campaign rationale.
 // The ONLY weight build (the bound-SSBO resident twin died with the eager
 // `VulkanBackend::linear_f16` caller, its sole consumer).
-#extension GL_EXT_shader_16bit_storage : require
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -15,13 +13,19 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC {
     uint rows; uint in_f; uint out_f; uint arena_lo; uint arena_hi;
 } pc;
-layout(buffer_reference, std430, buffer_reference_align = 2) readonly buffer ArenaW { float16_t v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW { uint v[]; };
 uint64_t w_ptr = 0ul;
 #define WV(i) ArenaW(w_ptr).v[i]
 layout(binding = 1) readonly buffer XB { float x[]; };     // [rows, in]
 layout(binding = 2) buffer YB { float y[]; };              // [rows, out]
 
 shared float red[64];
+
+float w_at(uint idx) {
+    uint word = WV(idx >> 1u);
+    vec2 h = unpackHalf2x16(word);
+    return (idx & 1u) == 0u ? h.x : h.y;
+}
 
 void main() {
     // Recovers the flat index from a possibly-2-D dispatch grid — the host splits into (x,y) when
@@ -38,7 +42,7 @@ void main() {
     uint wbase = o * pc.in_f;
     uint xbase = r * pc.in_f;
     float acc = 0.0;
-    for (uint i = t; i < pc.in_f; i += 64u) { acc += float(WV(wbase + i)) * x[xbase + i]; }
+    for (uint i = t; i < pc.in_f; i += 64u) { acc += w_at(wbase + i) * x[xbase + i]; }
     red[t] = acc;
     barrier();
     for (uint stride = 32u; stride > 0u; stride /= 2u) {

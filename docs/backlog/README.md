@@ -258,7 +258,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The EXL3 CPU path keeps a dense F16 copy of every weight](exl3-cpu-dense-copy.md)
 - [One thread per physical core is the default on Windows only](physical-core-threads-off-windows.md)
 - [The 32-element activation path is not split](q8-32-scale-split.md)
-- [The CPU spin pool's counters share a cache line](spin-pool-false-sharing.md)
 
 ## Metal
 

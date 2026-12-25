@@ -17,6 +17,7 @@
 use infr_core::config::CpuCfg;
 use std::any::Any;
 use std::cell::UnsafeCell;
+use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,19 +26,34 @@ use std::thread::JoinHandle;
 /// One in-flight job: an index-space of `n_tasks`, claimed dynamically by all threads.
 type Job = &'static (dyn Fn(usize) + Sync);
 
+/// Cache-line-padded wrapper (128-byte aligned to cover 64-byte lines, x86 spatial prefetch pairs,
+/// and 128-byte Apple Silicon lines), preventing false sharing between hot atomics.
+#[repr(align(128))]
+struct CachePadded<T>(T);
+
+impl<T> Deref for CachePadded<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 struct Shared {
     /// The current job's closure, valid from the `seq` bump until every worker has checked in
     /// (`done == workers`) — `run` does not return (and the borrowed closure cannot die) before
     /// that, so a worker can never observe a stale/torn slot: it only reads `job` after seeing a
     /// NEW `seq`, and no new `seq` can be published while any worker is still on the old job.
     job: UnsafeCell<Option<Job>>,
-    /// Generation counter: bumped once per job; workers spin on it changing.
-    seq: AtomicUsize,
-    /// Dynamic task cursor (`fetch_add` claim), reset per job.
-    cursor: AtomicUsize,
+    /// Generation counter: bumped once per job; workers spin on it changing. Padded onto its own
+    /// cache line so writes to `cursor` and `done` do not invalidate spinning workers' copy.
+    seq: CachePadded<AtomicUsize>,
+    /// Dynamic task cursor (`fetch_add` claim), reset per job. Padded onto its own cache line.
+    cursor: CachePadded<AtomicUsize>,
     n_tasks: AtomicUsize,
-    /// Workers that finished the current job (drained the cursor, or stopped at a panic).
-    done: AtomicUsize,
+    /// Workers that finished the current job (drained the cursor, or stopped at a panic). Padded
+    /// onto its own cache line.
+    done: CachePadded<AtomicUsize>,
     /// A task of the current job panicked and its payload is in `payload`. The caller reads this
     /// once per job, so a job that did not panic never touches the mutex.
     panicked: AtomicBool,
@@ -263,10 +279,10 @@ impl SpinPool {
         let spin_limit = cfg.max_spins;
         let shared = Arc::new(Shared {
             job: UnsafeCell::new(None),
-            seq: AtomicUsize::new(0),
-            cursor: AtomicUsize::new(0),
+            seq: CachePadded(AtomicUsize::new(0)),
+            cursor: CachePadded(AtomicUsize::new(0)),
             n_tasks: AtomicUsize::new(0),
-            done: AtomicUsize::new(0),
+            done: CachePadded(AtomicUsize::new(0)),
             panicked: AtomicBool::new(false),
             payload: Mutex::new(None),
             shutdown: AtomicBool::new(false),
@@ -1038,5 +1054,28 @@ mod tests {
                 assert_eq!(acc.load(Ordering::Relaxed), 32 * 16, "spin={spin}");
             }
         })
+    }
+
+    /// `seq` (spun on by idle workers), `cursor` (written on every task claim), and `done`
+    /// (written on every worker check-in and spun on by the caller) live on separate 128-byte
+    /// cache-line-aligned regions so writes to one do not invalidate readers of the others.
+    #[test]
+    fn spin_pool_hot_counters_live_on_separate_cache_lines() {
+        assert!(std::mem::align_of::<Shared>() >= 128);
+        let seq = std::mem::offset_of!(Shared, seq);
+        let cursor = std::mem::offset_of!(Shared, cursor);
+        let done = std::mem::offset_of!(Shared, done);
+        assert!(
+            seq.abs_diff(cursor) >= 128,
+            "seq ({seq}) and cursor ({cursor}) share a 128-byte cache-line region"
+        );
+        assert!(
+            seq.abs_diff(done) >= 128,
+            "seq ({seq}) and done ({done}) share a 128-byte cache-line region"
+        );
+        assert!(
+            cursor.abs_diff(done) >= 128,
+            "cursor ({cursor}) and done ({done}) share a 128-byte cache-line region"
+        );
     }
 }

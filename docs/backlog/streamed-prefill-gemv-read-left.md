@@ -20,17 +20,12 @@ the rest is the reviewer's account.
   GEMM (the closed plan 13 S9: it takes `dispatch_wide`'s split, covered by
   `nc_gemm_split_grid_matches_unsplit` at a lowered split point); no grid past
   the real limit has been dispatched on a GPU.
-- **Correctness, conditional, confirmed by re-reading:
-  `native_gemv_rm_v2.comp`'s `VARIANT_REG` sizes `reg_part` for subgroups of at
-  least 16** (`THREADS / 16u` slots, written by `gl_SubgroupID`), and
+- **`native_gemv_rm_v2.comp` ignores `caps.sg_pref`:**
   `Recorder::linear_native_rm_v2_at` builds it with `VulkanBackend::kernel`,
-  which pins no subgroup size. `gemv.variant` defaults to `reg`, so this is the
-  default single-row Q4_K decode GEMV. On a device whose default subgroup size
-  is below 16 the write is out of bounds. No such device is known to pass
-  backend init (which demands a pinnable 32), so this is a latent assumption,
-  and the kernel also ignores `caps.sg_pref`. Building it with
-  `kernel_sg(..., self.sgp())` changes the subgroup size the default decode
-  kernel runs at on AMD, so it needs a decode measurement first.
+  which pins no subgroup size, so the driver picks the width of the default
+  single-row float Q4_K GEMV. Building it with `kernel_sg(..., self.sgp())`
+  changes the subgroup size that kernel runs at on AMD, so it needs a decode
+  measurement first.
 - **Suspected, not established:** `native_rm_choice`'s doc says large GEMVs stay
   on RM=1, while `rm_maxout` defaults to `usize::MAX`; the RM kernel is
   described as bit-identical, so this is a performance question at most.

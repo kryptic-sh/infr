@@ -303,6 +303,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Float Q4_K decode GEMV on 8-lane subgroups**: the default single-row kernel
+  (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
+  of 16 lanes or more only, and would have written past them on a driver that
+  ran it at 8. It pins no width, so it now has a slot for each.
 - **BitNet per-token 8-bit activation rounding (`Op::ActQuant`)**: BitNet
   (`bitnet`, `bitnet-b1.58`) now rounds the input of every ternary linear layer
   to 8 bits per token scaled by its max absolute value (`ActQuant` in Hugging

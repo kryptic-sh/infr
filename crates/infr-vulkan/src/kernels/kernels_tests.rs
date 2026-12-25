@@ -1282,6 +1282,26 @@ fn spirv_workgroup_bytes(words: &[u32]) -> usize {
         .sum()
 }
 
+/// The `reg` build of `native_gemv_rm_v2.comp` writes one shared slot per subgroup and its pipeline
+/// pins no width, so the array must hold every subgroup of the narrowest width a driver may pick (8
+/// lanes, Intel). Read off the SPIR-V: a write past the array can still give right results on a GPU.
+#[test]
+fn the_reg_gemv_has_a_shared_slot_for_every_eight_lane_subgroup() {
+    const NARROWEST_LANES: usize = 8;
+    for res in [false, true] {
+        let (name, words) = native_rm_v2_streamed_build_spv("reg", infr_core::DType::Q4K, res)
+            .expect("reg Q4_K build");
+        let [x, y, z] = crate::spirv::local_size(words).expect("LocalSize");
+        let subgroups = (x * y * z) as usize / NARROWEST_LANES;
+        // `reg_part` is the only shared variable of these builds.
+        let slots = spirv_workgroup_bytes(words) / size_of::<f32>();
+        assert!(
+            slots >= subgroups,
+            "{name}: {slots} shared slots for {subgroups} subgroups of {NARROWEST_LANES} lanes"
+        );
+    }
+}
+
 /// No coopvec build declares a capability infr never enables on the device:
 /// `ReplicatedCompositesEXT` (a `coopvecNV<..>(0.0)` constructor compiles to
 /// `OpConstantCompositeReplicateEXT`; VK_EXT_shader_replicated_composites is not enabled).

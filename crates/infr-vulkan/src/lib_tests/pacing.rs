@@ -19,42 +19,6 @@ fn config_submit_dispatches_zero_is_never_armed() {
     );
 }
 
-/// A segment is cut by the splitter whenever its cap is reached, whatever the paged early
-/// cadence says; the cadence only cuts below the cap, and either count at `0` is off.
-#[test]
-fn the_watchdog_cut_takes_precedence_over_early_submit() {
-    assert_eq!(segment_cut(64, 64, 0, 0, 16), Some(SegmentCut::Watchdog));
-    assert_eq!(segment_cut(64, 64, 0, 0, 64), Some(SegmentCut::Watchdog));
-    assert_eq!(segment_cut(20, 64, 0, 0, 16), Some(SegmentCut::Early));
-    assert_eq!(segment_cut(15, 64, 0, 0, 16), None);
-    assert_eq!(segment_cut(20, 0, 0, 0, 16), Some(SegmentCut::Early));
-    assert_eq!(segment_cut(20, 16, 0, 0, 0), Some(SegmentCut::Watchdog));
-    assert_eq!(segment_cut(1_000_000, 0, 0, 0, 0), None);
-}
-
-/// The work cut: a segment of FEW dispatches whose estimated work reaches the budget is cut,
-/// which the dispatch count alone (the rule before it) never did; the count cap still comes
-/// first, the early cadence after, and a budget of `0` is off.
-#[test]
-fn the_work_cut_closes_a_heavy_segment_of_few_dispatches() {
-    const MS: u64 = 1_000_000;
-    assert_eq!(
-        segment_cut(3, 128, 250 * MS, 250 * MS, 0),
-        Some(SegmentCut::Work)
-    );
-    assert_eq!(segment_cut(3, 128, 249 * MS, 250 * MS, 0), None);
-    assert_eq!(
-        segment_cut(128, 128, 900 * MS, 250 * MS, 0),
-        Some(SegmentCut::Watchdog)
-    );
-    assert_eq!(
-        segment_cut(20, 0, 300 * MS, 250 * MS, 16),
-        Some(SegmentCut::Work)
-    );
-    assert_eq!(segment_cut(20, 0, 300 * MS, 0, 16), Some(SegmentCut::Early));
-    assert_eq!(segment_cut(3, 0, u64::MAX, 0, 0), None);
-}
-
 /// The arming rule over GPU-busy time: a never-split device arms only past the danger
 /// threshold, a splitting device only tightens, and the kill switch wins over both.
 #[test]

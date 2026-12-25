@@ -425,7 +425,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // The splitter's second bound is the estimated GPU time recorded into the segment
     // (`crate::work`). Only multi-row GEMMs and GEMVs carry an estimate, so a single-token
     // forward never reaches it.
-    let limits = SegmentLimits::forward(be_, single_token);
+    let limits = forward_limits(be_, single_token);
     // Paged forwards only: see `EarlySubmit`. It reuses the splitter's submit-and-continue
     // (`ForwardSegments::cut_if_due`), so its segments are pipelined, windowed and timed exactly
     // like the watchdog's, and `crate::segment_cut` checks the watchdog cap first, so it only ever

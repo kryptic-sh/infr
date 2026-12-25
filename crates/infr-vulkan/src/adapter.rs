@@ -6,7 +6,7 @@
 use crate::linear::native_dense_supported;
 use crate::op_tap::ForwardTap;
 use crate::recorder::{FLASH_KV_TILE, NONFA_KV_TILE, Recorder, STORAGE_OFFSET_ALIGN};
-use crate::segmenter::{InFlight, SegmentLimits};
+use crate::segmenter::{InFlight, SegmentLimits, decode_recording_limits, forward_limits};
 use crate::{VulkanBackend, be};
 use infr_core::backend::{Bindings, Buffer, BufferUsage, Plan};
 use infr_core::error::{Error, Result};

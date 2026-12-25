@@ -2,9 +2,10 @@
 
 On Linux, systemd can own infr's listening socket and start `infr serve` with
 that socket already open. The socket may be a TCP port or a filesystem
-Unix-domain socket. The first request waits while the model loads. infr does
-not exit on its own when the socket is idle; stopping the service is what
-releases the model.
+Unix-domain socket. The first request waits while the model loads. With `serve.idle_exit_secs` at `0` (the default) the process stays up until it
+is stopped. Set `INFR_SERVE_IDLE_EXIT_SECS` to give the model back after that
+many quiet seconds; the next connection starts it again. A request that is
+still generating, including one whose client already hung up, keeps it up.
 
 Socket activation is Linux-only. On any other platform, a `LISTEN_PID` that
 names this process is an error. An unset or foreign `LISTEN_PID` means "no

@@ -759,10 +759,13 @@ file, the environment and `--set` alike. It gates `/v1/chat/completions`,
 `/v1/models/{id}`, `/metrics` and `/status`, never `/health`),
 `prefix_cache_per_key` (below), `max_reply_tokens`, `request_timeout_secs`
 (per-request wall-clock deadline in seconds; `0`, the default, means no deadline
-— a deadline truncates a legitimate slow reply, so it is opt-in), and
-`stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the server logs its
-throughput line, default `5`; `0` switches the line off). Per-request sampling
-is not here — it stays on the request. Four more keys shape the HTTP surface:
+— a deadline truncates a legitimate slow reply, so it is opt-in),
+`idle_exit_secs` (`INFR_SERVE_IDLE_EXIT_SECS` — exit after this many seconds
+with no request in flight and no generation still running; `0`, the default,
+never exits for idle. Not the SSE keep-alive), and `stats_interval_secs`
+(`INFR_SERVE_STATS_SECS` — how often the server logs its throughput line,
+default `5`; `0` switches the line off). Per-request sampling is not here — it
+stays on the request. Four more keys shape the HTTP surface:
 
 | key                    | env                               | what it does                                                                                                                                    |
 | ---------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -837,8 +840,8 @@ address, or a keyless filesystem Unix socket (a local listener, the same
 policy): it accepts `localhost`, `127.0.0.1`, `[::1]` and, for TCP, the bind
 host, on any port (so an SSH or container port forward works), and a request
 with no `Host` at all, which no browser sends. Anything else is a `403` whose
-body names this key; a name under `localhost`, such as `app.localhost`, is one of
-those unless it is listed. A server with an API key is not checked unless
+body names this key; a name under `localhost`, such as `app.localhost`, is one
+of those unless it is listed. A server with an API key is not checked unless
 `allowed_hosts` is set; once set, the listed names are allowed in addition to
 the loopback ones and the check always applies, which is the reverse-proxy and
 custom-hostname case. A server on a non-loopback TCP address (`0.0.0.0`, `[::]`,

@@ -248,6 +248,7 @@ fn start_job(
     // generation (normally or by panic) instead of accumulating one sleeper per request.
     let deadline_state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
     let req_id = ctx.id;
+    let activity = ctx.activity.clone();
     let done_tx = ctx.deadline.map(|dl| {
         arm_deadline_at(
             req_id,
@@ -260,7 +261,9 @@ fn start_job(
 
     let job = tokio::task::spawn_blocking(move || {
         // Held for exactly this generation; freed for the next queued request on return. The
-        // `active` gauge is released by the same return (or unwind).
+        // `active` gauge is released by the same return (or unwind). The idle lease is the same
+        // shape: it outlives a client hang-up, which drops the handler but not this task.
+        let _activity = activity;
         let _slot = slot;
         // Disarms the deadline watchdog when this task ends — see [`arm_deadline_at`]. `None` when
         // no deadline was configured, in which case there is no watchdog to disarm.

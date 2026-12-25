@@ -46,6 +46,10 @@ pub struct ReqCtx {
     pub(super) include_usage: bool,
     /// The request's one count, and through it the server's counters.
     pub(super) count: Arc<RequestCount>,
+    /// Idle-exit lease for this request's generation. `None` when `serve.idle_exit_secs` is 0.
+    /// Moved into the blocking task: a client hang-up drops the handler, and the task's clone is
+    /// what keeps that work from counting as idle.
+    pub(super) activity: Option<crate::idle::Guard>,
 }
 
 impl ReqCtx {

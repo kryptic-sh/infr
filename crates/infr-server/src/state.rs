@@ -43,6 +43,10 @@ pub struct AppState {
     pub(crate) bind: Option<Bind>,
     /// The rate limit of `host::host_gate`'s refusal warning.
     pub(crate) host_refusals: Arc<LogThrottle>,
+    /// The idle-exit lease, when `serve.idle_exit_secs` asks for one: `idle::track` counts every
+    /// request by it, and each admitted request takes a lease of its own to move into its
+    /// generation task ([`ReqCtx`](crate::runner::ReqCtx)). `None` when idle exit is off.
+    pub(crate) activity: Option<Arc<crate::idle::Activity>>,
 }
 
 impl AppState {
@@ -53,6 +57,8 @@ impl AppState {
         } else {
             manager
         };
+        let activity =
+            (cfg.serve.idle_exit_secs > 0).then(|| Arc::new(crate::idle::Activity::default()));
         Self {
             manager,
             cfg,
@@ -61,6 +67,7 @@ impl AppState {
             created: unix_ts(),
             bind: None,
             host_refusals: Arc::default(),
+            activity,
         }
     }
 

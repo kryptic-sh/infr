@@ -171,6 +171,12 @@ pub async fn admit<P: Prompt>(
             state.stats.clone(),
             entry.stats.clone(),
         ),
+        // The idle-exit lease this request's generation holds, taken here where the context is
+        // built; `None` when `serve.idle_exit_secs` is 0.
+        activity: state
+            .activity
+            .as_ref()
+            .and_then(|activity| activity.enter()),
     };
 
     // Prepare the request before queueing for a slot and before a stream's `200`: the arrival

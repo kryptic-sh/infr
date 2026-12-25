@@ -30,8 +30,10 @@ pub async fn run_unary<T: Send + 'static>(
 
     let deadline_state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
     let deadline_state_blk = deadline_state.clone();
+    let activity = ctx.activity.clone();
 
     let mut handle = tokio::task::spawn_blocking(move || -> anyhow::Result<T> {
+        let _activity = activity;
         let _slot = slot;
         let Some(engine) = engine_arc else {
             anyhow::bail!("no engine loaded");

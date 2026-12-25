@@ -319,8 +319,13 @@ pub fn plan_arena_with_scratch(
     let mut fully_written = vec![false; n];
     let mut needs_zero_fill = vec![false; n];
 
+    let mut reads: Vec<TensorId> = Vec::new();
+    let mut writes: Vec<TensorId> = Vec::new();
+    let mut touched: Vec<TensorId> = Vec::new();
     for (op_idx, op) in graph.ops.iter().enumerate() {
-        let (reads, writes) = op.io();
+        reads.clear();
+        writes.clear();
+        op.visit_io(|t| reads.push(t), |t| writes.push(t));
 
         // Check reads before applying this op's writes: an Internal tensor read before it has
         // been cleanly overwritten in full relies on zero-initialized storage.
@@ -331,14 +336,14 @@ pub fn plan_arena_with_scratch(
             }
         }
 
-        let mut touched: Vec<TensorId> = Vec::new();
+        touched.clear();
         for &tid in reads.iter().chain(&writes) {
             if is_internal[tid.0 as usize] && !touched.contains(&tid) {
                 touched.push(tid);
             }
         }
 
-        for tid in touched {
+        for &tid in &touched {
             let i = tid.0 as usize;
             span[i] = Some(match span[i] {
                 Some((first, _)) => (first, op_idx),
@@ -479,8 +484,12 @@ impl Graph {
         // touch. Single-def graphs return Cow::Borrowed with zero graph clone.
         let mut seen = vec![false; n];
         let mut needs_split = false;
+        let mut reads: Vec<TensorId> = Vec::new();
+        let mut writes: Vec<TensorId> = Vec::new();
         'scan: for op in &self.ops {
-            let (reads, writes) = op.io();
+            reads.clear();
+            writes.clear();
+            op.visit_io(|t| reads.push(t), |t| writes.push(t));
             for &tid in &writes {
                 let i = tid.0 as usize;
                 if is_internal[i]
@@ -503,16 +512,19 @@ impl Graph {
         let mut current: Vec<TensorId> = (0..n).map(|i| TensorId(i as u32)).collect();
         let mut touched = vec![false; n];
         let mut read_map = current.clone();
+        let mut split_done: Vec<TensorId> = Vec::new();
 
         for op_idx in 0..out.ops.len() {
-            let (reads, writes) = out.ops[op_idx].io();
+            reads.clear();
+            writes.clear();
+            out.ops[op_idx].visit_io(|t| reads.push(t), |t| writes.push(t));
             // Snapshot `current` for reads before updating any clean-full-write targets.
             for &tid in &reads {
                 let i = tid.0 as usize;
                 read_map[i] = current[i];
             }
 
-            let mut split_done: Vec<TensorId> = Vec::new();
+            split_done.clear();
             for &tid in &writes {
                 let i = tid.0 as usize;
                 if is_internal[i]

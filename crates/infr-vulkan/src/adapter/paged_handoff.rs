@@ -147,9 +147,11 @@ fn state_plan(graph: &Graph) -> Option<StatePlan> {
     let mut whole = Vec::new();
     let mut seen = HashSet::new();
     let in_place = graph.in_place_inputs();
+    let mut writes: Vec<TensorId> = Vec::new();
     for op in &graph.ops {
-        let (_, writes) = op.io();
-        for tid in writes {
+        writes.clear();
+        op.visit_io(|_| {}, |t| writes.push(t));
+        for &tid in &writes {
             if graph.kind(tid) != TensorKind::Input {
                 continue;
             }

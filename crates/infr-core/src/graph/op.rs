@@ -1484,38 +1484,58 @@ impl Op {
         }
     }
 
-    /// The tensor handles this op READS and the ones it WRITES, as `(reads, writes)`.
-    ///
-    /// Used by the multi-device pipeline executor (`infr-vulkan`'s `PipelineBackend`) to infer,
-    /// from the DEVICE each bound operand lives on, which physical device an op runs on — and to
-    /// detect the cross-device "cut" tensors (a handle written by an op on device A and read by an
-    /// op on device B) that must be handed off at the layer-split boundary. An IN-PLACE update
-    /// (`dst == x`, a `+=`, or a stateful `state`/`cache` write) appears in BOTH lists: it is read
-    /// and written. Kept exhaustive (no `_` arm) so a new [`Op`] variant forces a decision here.
-    pub fn io(&self) -> (Vec<TensorId>, Vec<TensorId>) {
+    /// Visit every tensor handle this op READS and every one it WRITES, in the same order as
+    /// [`Self::io`], without allocating. Kept exhaustive (no `_` arm) so a new [`Op`] variant
+    /// forces a decision here.
+    pub fn visit_io(&self, mut on_read: impl FnMut(TensorId), mut on_write: impl FnMut(TensorId)) {
         match *self {
-            Self::ActQuant { x, dst, .. } => (vec![x], vec![dst]),
-            Self::RmsNorm { x, weight, dst, .. } => (vec![x, weight], vec![dst]),
-            Self::RmsNormAdd { x, weight, dst, .. } => (vec![x, weight, dst], vec![dst]),
+            Self::ActQuant { x, dst, .. } => {
+                on_read(x);
+                on_write(dst);
+            }
+            Self::RmsNorm { x, weight, dst, .. } => {
+                on_read(x);
+                on_read(weight);
+                on_write(dst);
+            }
+            Self::RmsNormAdd { x, weight, dst, .. } => {
+                on_read(x);
+                on_read(weight);
+                on_read(dst);
+                on_write(dst);
+            }
             Self::LayerNorm {
                 x,
                 weight,
                 bias,
                 dst,
                 ..
-            } => (vec![x, weight, bias], vec![dst]),
+            } => {
+                on_read(x);
+                on_read(weight);
+                on_read(bias);
+                on_write(dst);
+            }
             Self::Softmax {
                 x, dst, scale_buf, ..
             } => {
-                let mut r = vec![x];
-                r.extend(scale_buf);
-                (r, vec![dst])
+                on_read(x);
+                if let Some(t) = scale_buf {
+                    on_read(t);
+                }
+                on_write(dst);
             }
-            Self::Linear { x, weight, dst, .. } => (vec![x, weight], vec![dst]),
+            Self::Linear { x, weight, dst, .. } => {
+                on_read(x);
+                on_read(weight);
+                on_write(dst);
+            }
             Self::QkNorm { x, weight, dst, .. } => {
-                let mut r = vec![x];
-                r.extend(weight);
-                (r, vec![dst])
+                on_read(x);
+                if let Some(t) = weight {
+                    on_read(t);
+                }
+                on_write(dst);
             }
             Self::GatedRmsNorm {
                 x,
@@ -1523,7 +1543,12 @@ impl Op {
                 gate,
                 dst,
                 ..
-            } => (vec![x, weight, gate], vec![dst]),
+            } => {
+                on_read(x);
+                on_read(weight);
+                on_read(gate);
+                on_write(dst);
+            }
             Self::Rope {
                 x,
                 positions,
@@ -1531,9 +1556,12 @@ impl Op {
                 freq_factors,
                 ..
             } => {
-                let mut r = vec![x, positions];
-                r.extend(freq_factors);
-                (r, vec![dst])
+                on_read(x);
+                on_read(positions);
+                if let Some(t) = freq_factors {
+                    on_read(t);
+                }
+                on_write(dst);
             }
             Self::QkNormRope {
                 x,
@@ -1543,11 +1571,19 @@ impl Op {
                 freq_factors,
                 ..
             } => {
-                let mut r = vec![x, weight, positions];
-                r.extend(freq_factors);
-                (r, vec![dst])
+                on_read(x);
+                on_read(weight);
+                on_read(positions);
+                if let Some(t) = freq_factors {
+                    on_read(t);
+                }
+                on_write(dst);
             }
-            Self::WriteKv { src, cache, .. } => (vec![src, cache], vec![cache]),
+            Self::WriteKv { src, cache, .. } => {
+                on_read(src);
+                on_read(cache);
+                on_write(cache);
+            }
             Self::Attention {
                 q,
                 k_cache,
@@ -1558,14 +1594,22 @@ impl Op {
                 comp,
                 ..
             } => {
-                let mut r = vec![q, k_cache, v_cache];
-                r.extend(sinks);
-                r.extend(key_bias);
-                if let Some(c) = comp {
-                    r.push(c.cache);
-                    r.extend(c.bias);
+                on_read(q);
+                on_read(k_cache);
+                on_read(v_cache);
+                if let Some(t) = sinks {
+                    on_read(t);
                 }
-                (r, vec![dst])
+                if let Some(t) = key_bias {
+                    on_read(t);
+                }
+                if let Some(c) = comp {
+                    on_read(c.cache);
+                    if let Some(t) = c.bias {
+                        on_read(t);
+                    }
+                }
+                on_write(dst);
             }
             Self::Mla {
                 q,
@@ -1577,10 +1621,17 @@ impl Op {
                 key_bias,
                 ..
             } => {
-                let mut r = vec![q, k_cache, wk_b, wv_b];
-                r.extend(freq_factors);
-                r.extend(key_bias);
-                (r, vec![dst])
+                on_read(q);
+                on_read(k_cache);
+                on_read(wk_b);
+                on_read(wv_b);
+                if let Some(t) = freq_factors {
+                    on_read(t);
+                }
+                if let Some(t) = key_bias {
+                    on_read(t);
+                }
+                on_write(dst);
             }
             Self::LightningIndexer {
                 q,
@@ -1588,8 +1639,16 @@ impl Op {
                 weights,
                 dst,
                 ..
-            } => (vec![q, k_cache, weights], vec![dst]),
-            Self::TopkMask { idx, dst, .. } => (vec![idx], vec![dst]),
+            } => {
+                on_read(q);
+                on_read(k_cache);
+                on_read(weights);
+                on_write(dst);
+            }
+            Self::TopkMask { idx, dst, .. } => {
+                on_read(idx);
+                on_write(dst);
+            }
             Self::HyperConnectMix {
                 mixes,
                 scale,
@@ -1598,16 +1657,22 @@ impl Op {
                 gates,
                 ..
             } => {
-                let mut w = vec![pre];
+                on_read(mixes);
+                on_read(scale);
+                on_read(base);
+                on_write(pre);
                 if let Some(HyperGates { post, comb }) = gates {
-                    w.push(post);
-                    w.push(comb);
+                    on_write(post);
+                    on_write(comb);
                 }
-                (vec![mixes, scale, base], w)
             }
             Self::HyperConnectPre {
                 x, weights, dst, ..
-            } => (vec![x, weights], vec![dst]),
+            } => {
+                on_read(x);
+                on_read(weights);
+                on_write(dst);
+            }
             Self::HyperConnectPost {
                 x,
                 residual,
@@ -1615,31 +1680,90 @@ impl Op {
                 comb,
                 dst,
                 ..
-            } => (vec![x, residual, post, comb], vec![dst]),
+            } => {
+                on_read(x);
+                on_read(residual);
+                on_read(post);
+                on_read(comb);
+                on_write(dst);
+            }
             Self::CompressPool {
                 values,
                 scores,
                 dst,
                 ..
-            } => (vec![values, scores], vec![dst]),
-            Self::GatedAct { gate, up, dst, .. } => (vec![gate, up], vec![dst]),
-            Self::GatedActFused { gu, dst, .. } => (vec![gu], vec![dst]),
-            Self::Add { a, b, dst, .. } => (vec![a, b], vec![dst]),
-            Self::AddBias { x, bias, dst, .. } => (vec![x, bias], vec![dst]),
-            Self::Scale { x, dst, .. } => (vec![x], vec![dst]),
-            Self::MulVec { x, vec: v, dst, .. } => (vec![x, v], vec![dst]),
-            Self::Hadamard { x, signs, dst, .. } => (vec![x, signs], vec![dst]),
-            Self::AttnTemp { x, dst, .. } => (vec![x], vec![dst]),
-            Self::Softcap { x, dst, .. } => (vec![x], vec![dst]),
-            Self::Argmax { x, dst, .. } => (vec![x], vec![dst]),
+            } => {
+                on_read(values);
+                on_read(scores);
+                on_write(dst);
+            }
+            Self::GatedAct { gate, up, dst, .. } => {
+                on_read(gate);
+                on_read(up);
+                on_write(dst);
+            }
+            Self::GatedActFused { gu, dst, .. } => {
+                on_read(gu);
+                on_write(dst);
+            }
+            Self::Add { a, b, dst, .. } => {
+                on_read(a);
+                on_read(b);
+                on_write(dst);
+            }
+            Self::AddBias { x, bias, dst, .. } => {
+                on_read(x);
+                on_read(bias);
+                on_write(dst);
+            }
+            Self::Scale { x, dst, .. } => {
+                on_read(x);
+                on_write(dst);
+            }
+            Self::MulVec { x, vec: v, dst, .. } => {
+                on_read(x);
+                on_read(v);
+                on_write(dst);
+            }
+            Self::Hadamard { x, signs, dst, .. } => {
+                on_read(x);
+                on_read(signs);
+                on_write(dst);
+            }
+            Self::AttnTemp { x, dst, .. } => {
+                on_read(x);
+                on_write(dst);
+            }
+            Self::Softcap { x, dst, .. } => {
+                on_read(x);
+                on_write(dst);
+            }
+            Self::Argmax { x, dst, .. } => {
+                on_read(x);
+                on_write(dst);
+            }
             Self::ArgmaxProb {
                 x,
                 dst_id,
                 dst_prob,
                 ..
-            } => (vec![x], vec![dst_id, dst_prob]),
-            Self::Penalties { x, hist, state, .. } => (vec![x, hist, state], vec![x, state]),
-            Self::Sample { x, u, dst, .. } => (vec![x, u], vec![dst]),
+            } => {
+                on_read(x);
+                on_write(dst_id);
+                on_write(dst_prob);
+            }
+            Self::Penalties { x, hist, state, .. } => {
+                on_read(x);
+                on_read(hist);
+                on_read(state);
+                on_write(x);
+                on_write(state);
+            }
+            Self::Sample { x, u, dst, .. } => {
+                on_read(x);
+                on_read(u);
+                on_write(dst);
+            }
             Self::EbSample {
                 x,
                 draws,
@@ -1647,17 +1771,42 @@ impl Op {
                 dst_entropy,
                 dst_sampled,
                 ..
-            } => (vec![x, draws], vec![dst_argmax, dst_entropy, dst_sampled]),
+            } => {
+                on_read(x);
+                on_read(draws);
+                on_write(dst_argmax);
+                on_write(dst_entropy);
+                on_write(dst_sampled);
+            }
             Self::EmbedGather {
                 ids, table, dst, ..
-            } => (vec![ids, table], vec![dst]),
+            } => {
+                on_read(ids);
+                on_read(table);
+                on_write(dst);
+            }
             Self::GatherI32 {
                 ids, table, dst, ..
-            } => (vec![ids, table], vec![dst]),
+            } => {
+                on_read(ids);
+                on_read(table);
+                on_write(dst);
+            }
             // `dst` is read too: rows no index maps to keep their value (two gathers share one).
-            Self::GatherRows { src, idx, dst, .. } => (vec![src, idx, dst], vec![dst]),
-            Self::Copy { src, dst, .. } => (vec![src], vec![dst]),
-            Self::CopyStrided { src, dst, .. } => (vec![src], vec![dst]),
+            Self::GatherRows { src, idx, dst, .. } => {
+                on_read(src);
+                on_read(idx);
+                on_read(dst);
+                on_write(dst);
+            }
+            Self::Copy { src, dst, .. } => {
+                on_read(src);
+                on_write(dst);
+            }
+            Self::CopyStrided { src, dst, .. } => {
+                on_read(src);
+                on_write(dst);
+            }
             Self::MoeFfn {
                 x,
                 router_x,
@@ -1671,11 +1820,22 @@ impl Op {
                 dst,
                 ..
             } => {
-                let mut r = vec![x, router_x, router, gate_exps, up_exps, down_exps];
-                r.extend(down_scale);
-                r.extend(exp_probs_b);
-                r.extend(expert_ids);
-                (r, vec![dst])
+                on_read(x);
+                on_read(router_x);
+                on_read(router);
+                on_read(gate_exps);
+                on_read(up_exps);
+                on_read(down_exps);
+                if let Some(t) = down_scale {
+                    on_read(t);
+                }
+                if let Some(t) = exp_probs_b {
+                    on_read(t);
+                }
+                if let Some(t) = expert_ids {
+                    on_read(t);
+                }
+                on_write(dst);
             }
             Self::MoeRoute {
                 router_x,
@@ -1685,11 +1845,15 @@ impl Op {
                 dst_scores,
                 ..
             } => {
-                let mut r = vec![router_x, router];
-                r.extend(exp_probs_b);
-                let mut w = vec![dst_ids];
-                w.extend(dst_scores);
-                (r, w)
+                on_read(router_x);
+                on_read(router);
+                if let Some(t) = exp_probs_b {
+                    on_read(t);
+                }
+                on_write(dst_ids);
+                if let Some(t) = dst_scores {
+                    on_write(t);
+                }
             }
             Self::Conv1dSilu {
                 x,
@@ -1697,15 +1861,31 @@ impl Op {
                 state,
                 dst,
                 ..
-            } => (vec![x, weight, state], vec![state, dst]),
+            } => {
+                on_read(x);
+                on_read(weight);
+                on_read(state);
+                on_write(state);
+                on_write(dst);
+            }
             Self::ShortConv {
                 bcx,
                 weight,
                 state,
                 dst,
                 ..
-            } => (vec![bcx, weight, state], vec![state, dst]),
-            Self::HeadGate { x, gate, dst, .. } => (vec![x, gate], vec![dst]),
+            } => {
+                on_read(bcx);
+                on_read(weight);
+                on_read(state);
+                on_write(state);
+                on_write(dst);
+            }
+            Self::HeadGate { x, gate, dst, .. } => {
+                on_read(x);
+                on_read(gate);
+                on_write(dst);
+            }
             Self::DeltaNet {
                 q,
                 k,
@@ -1717,18 +1897,46 @@ impl Op {
                 state,
                 dst,
                 ..
-            } => (
-                vec![q, k, v, b, a, a_coef, dt_bias, state],
-                vec![state, dst],
-            ),
+            } => {
+                on_read(q);
+                on_read(k);
+                on_read(v);
+                on_read(b);
+                on_read(a);
+                on_read(a_coef);
+                on_read(dt_bias);
+                on_read(state);
+                on_write(state);
+                on_write(dst);
+            }
             Self::MoeSharedExpertAdd {
                 moe,
                 shexp,
                 gate,
                 dst,
                 ..
-            } => (vec![moe, shexp, gate], vec![dst]),
+            } => {
+                on_read(moe);
+                on_read(shexp);
+                on_read(gate);
+                on_write(dst);
+            }
         }
+    }
+
+    /// The tensor handles this op READS and the ones it WRITES, as `(reads, writes)`.
+    ///
+    /// Used by the multi-device pipeline executor (`infr-vulkan`'s `PipelineBackend`) to infer,
+    /// from the DEVICE each bound operand lives on, which physical device an op runs on — and to
+    /// detect the cross-device "cut" tensors (a handle written by an op on device A and read by
+    /// an op on device B) that must be handed off at the layer-split boundary. An IN-PLACE update
+    /// (`dst == x`, a `+=`, or a stateful `state`/`cache` write) appears in BOTH lists: it is read
+    /// and written. Delegates to [`Self::visit_io`], the single source of truth.
+    pub fn io(&self) -> (Vec<TensorId>, Vec<TensorId>) {
+        let mut reads = Vec::new();
+        let mut writes = Vec::new();
+        self.visit_io(|t| reads.push(t), |t| writes.push(t));
+        (reads, writes)
     }
 
     /// Rewrite every [`TensorId`] operand of this op in place, applying `remap_read` to pure-read

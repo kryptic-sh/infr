@@ -111,6 +111,26 @@ pub(super) fn decode_refusal(be_: &VulkanBackend, graph: &Graph) -> Option<Decod
 /// `replay = false`. `None` for a single-token decode the replay lowering serves, which
 /// `execute_static` then lowers the same way when it runs one.
 pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
+    let kv_fused = infr_core::fusion::plan_fusions(
+        graph,
+        &infr_core::fusion::FusionCfg {
+            linear_add: None,
+            kv_write: Some(infr_core::fusion::KvWriteMode::Full),
+            add_rms_norm: false,
+            moe_add: false,
+        },
+    );
+    graph_decode_refusal_with_kv(graph, &kv_fused.skip)
+}
+
+/// [`graph_decode_refusal`] with the KV-write fusion skips already planned (`plan.skip` from
+/// `plan_fusions` with `KvWriteMode::Full`), so a caller that already planned the graph does not
+/// plan it again. Eligibility only asks whether a `WriteKv` is absorbed, and the other fusion
+/// passes never skip a `WriteKv`, so a full plan's `skip` gives the same answer.
+pub(super) fn graph_decode_refusal_with_kv(
+    graph: &Graph,
+    kv_skip: &std::collections::HashSet<usize>,
+) -> Option<DecodeRefusal> {
     // Producer opt-out (see `Graph::no_decode_replay`): the replay tape's `_dyn` kernels are only
     // reassociation-equivalent to the static recording, and some consumers (DiffusionGemma's
     // entropy-bound denoise, which chaotically amplifies a 1-ULP KV delta on the prefill frontier
@@ -124,15 +144,6 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
     // touch replay eligibility): A `WriteKv` whose op index this plan absorbs is written by its
     // producer's `_dyn` kernel. It covers Rope/QkNormRope → WriteKv, Llama4's Rope → QkNorm →
     // WriteKv chain, and QkNorm → WriteKv (V-side).
-    let kv_fused = infr_core::fusion::plan_fusions(
-        graph,
-        &infr_core::fusion::FusionCfg {
-            linear_add: None,
-            kv_write: Some(infr_core::fusion::KvWriteMode::Full),
-            add_rms_norm: false,
-            moe_add: false,
-        },
-    );
     // Record-once replay drives ALL pos-dependent ops (QkNormRope/WriteKv/Attention) from ONE shared
     // `params` position (a single-token decode: every layer sits at the same absolute position). A
     // graph whose attention ops sit at DIFFERENT positions (e.g. the MTP self-chaining draft, which
@@ -152,7 +163,7 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
                 if matches!(graph.desc(*src).dtype, infr_core::DType::F16)
                     && matches!(graph.desc(*cache).dtype, infr_core::DType::F16) =>
             {
-                if !kv_fused.skip.contains(&i) {
+                if !kv_skip.contains(&i) {
                     return Some(DecodeRefusal::StandaloneF16WriteKv { op: i });
                 }
             }

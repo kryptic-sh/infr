@@ -131,17 +131,22 @@ fn as_pipe(buf: &dyn Buffer) -> Result<&PipelineBuffer> {
         .ok_or_else(|| be("pipeline: a buffer bound to a PipelineBackend was not a PipelineBuffer"))
 }
 
-/// For each tensor, the device index of the LAST op (in graph order) that wrote it, given each op's
-/// written tensors paired with the device it runs on. The residual handoff must copy a cut tensor
-/// from the device that ACTUALLY last wrote it — not blindly from the previous segment's device — so
-/// a replicated op-written tensor that was produced, then skipped a segment, is handed off from its
+/// For each tensor, the device index of the LAST op (in graph order) that wrote it, given each
+/// op paired with the device it runs on. The residual handoff must copy a cut tensor from the
+/// device that ACTUALLY last wrote it — not blindly from the previous segment's device — so a
+/// replicated op-written tensor that was produced, then skipped a segment, is handed off from its
 /// true producer (else the consumer reads stale bytes on that device's replica).
-fn last_writer_devices(op_writes: &[(Vec<TensorId>, usize)]) -> HashMap<TensorId, usize> {
+fn last_writer_devices<'a>(
+    ops: impl IntoIterator<Item = (&'a infr_core::graph::Op, usize)>,
+) -> HashMap<TensorId, usize> {
     let mut m = HashMap::new();
-    for (writes, dev) in op_writes {
-        for &t in writes {
-            m.insert(t, *dev);
-        }
+    for (op, dev) in ops {
+        op.visit_io(
+            |_| {},
+            |t| {
+                m.insert(t, dev);
+            },
+        );
     }
     m
 }
@@ -165,8 +170,8 @@ enum Handoff {
 struct Segment {
     device: usize,
     plan: Box<dyn Plan>,
-    /// Ops in this segment, by index into the full graph — used to build the per-device outputs.
-    op_range: (usize, usize),
+    /// Tensors this segment's ops read or write, deduplicated, bound on this device per execute.
+    needed: Vec<TensorId>,
     /// Cut tensors to hand off into this segment before running: `(tensor, producer_device,
     /// handoff)`. `producer_device` is the device that LAST wrote the tensor (its true source), not
     /// necessarily the immediately-previous segment's device.
@@ -335,10 +340,14 @@ impl PipelineBackend {
         // activation op with no such operand inherits the previous op's device.
         let mut op_dev = vec![0usize; n_ops];
         let mut cur = 0usize;
+        let mut reads: Vec<TensorId> = Vec::new();
+        let mut writes: Vec<TensorId> = Vec::new();
         for (i, op) in graph.ops.iter().enumerate() {
-            let (reads, writes) = op.io();
+            reads.clear();
+            writes.clear();
+            op.visit_io(|t| reads.push(t), |t| writes.push(t));
             let mut pinned: Option<usize> = None;
-            for t in reads.iter().chain(writes.iter()) {
+            for t in reads.iter().chain(&writes) {
                 if let Some(buf) = bindings.get(*t)
                     && let Some(d) = as_pipe(buf)?.single_device()
                 {
@@ -386,6 +395,22 @@ impl PipelineBackend {
             let sub = crate::multi::segment(graph, start..end);
             let plan = self.backends[d].compile(&sub)?;
 
+            // Every tensor this segment's ops read or write, deduplicated once here so each
+            // execute binds the segment without re-walking its ops.
+            let mut needed: Vec<TensorId> = Vec::new();
+            let mut needed_seen: std::collections::HashSet<TensorId> =
+                std::collections::HashSet::new();
+            for op in &graph.ops[start..end] {
+                reads.clear();
+                writes.clear();
+                op.visit_io(|t| reads.push(t), |t| writes.push(t));
+                for &t in reads.iter().chain(&writes) {
+                    if needed_seen.insert(t) {
+                        needed.push(t);
+                    }
+                }
+            }
+
             // ── cut tensors into this segment ────────────────────────────────────────────────
             // A REPLICATED bound tensor written by an earlier op and read by an op in THIS segment
             // must be handed off from the device that LAST wrote it (its true producer, tracked via
@@ -393,19 +418,21 @@ impl PipelineBackend {
             // for any replicated op-written tensor produced, then skipped a segment, then read later.
             let cut = if !segments.is_empty() {
                 // (tensor's last-writer device) over all ops before this segment.
-                let op_writes: Vec<(Vec<TensorId>, usize)> = graph.ops[..start]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, op)| (op.io().1, op_dev[i]))
-                    .collect();
-                let last_writer = last_writer_devices(&op_writes);
+                let last_writer = last_writer_devices(
+                    graph.ops[..start]
+                        .iter()
+                        .zip(op_dev[..start].iter().copied()),
+                );
                 // tensors read in this segment
                 let mut read_here: std::collections::HashSet<TensorId> =
                     std::collections::HashSet::new();
                 for op in &graph.ops[start..end] {
-                    for t in op.io().0 {
-                        read_here.insert(t);
-                    }
+                    op.visit_io(
+                        |t| {
+                            read_here.insert(t);
+                        },
+                        |_| {},
+                    );
                 }
                 let mut cuts = Vec::new();
                 for &t in &read_here {
@@ -434,7 +461,7 @@ impl PipelineBackend {
             segments.push(Segment {
                 device: d,
                 plan,
-                op_range: (start, end),
+                needed,
                 cut,
             });
             start = end;
@@ -693,14 +720,7 @@ impl Backend for PipelineBackend {
             // Per-device bindings: resolve every bound tensor to this device's buffer/replica.
             let d = seg.device;
             let mut sub = Bindings::new();
-            let (lo, hi) = seg.op_range;
-            let mut needed: std::collections::HashSet<TensorId> = std::collections::HashSet::new();
-            for op in &pp.graph.ops[lo..hi] {
-                let (r, w) = op.io();
-                needed.extend(r);
-                needed.extend(w);
-            }
-            for t in &needed {
+            for t in &seg.needed {
                 if let Some(buf) = bindings.get(*t) {
                     sub.bind(*t, as_pipe(buf)?.on(d)?);
                 }
@@ -727,6 +747,17 @@ impl Backend for PipelineBackend {
 mod tests {
     use super::*;
 
+    /// A minimal op writing `dst` and nothing else, for the last-writer tests.
+    fn copy_to(dst: TensorId) -> infr_core::graph::Op {
+        infr_core::graph::Op::Copy {
+            src: TensorId(0),
+            src_off: 0,
+            dst,
+            dst_off: 0,
+            n: 1,
+        }
+    }
+
     #[test]
     fn last_writer_is_the_most_recent_producer_device() {
         let t = |n: u32| TensorId(n);
@@ -735,13 +766,13 @@ mod tests {
         //   op1 writes t11 on device 0
         //   op2 writes t10 on device 1   (re-writes t10 — device 1 is now its last writer)
         //   op3 writes t12 on device 1
-        let op_writes = vec![
-            (vec![t(10)], 0usize),
-            (vec![t(11)], 0usize),
-            (vec![t(10)], 1usize),
-            (vec![t(12)], 1usize),
+        let ops = [
+            copy_to(t(10)),
+            copy_to(t(11)),
+            copy_to(t(10)),
+            copy_to(t(12)),
         ];
-        let m = last_writer_devices(&op_writes);
+        let m = last_writer_devices(ops.iter().zip([0usize, 0, 1, 1]));
         assert_eq!(m.get(&t(10)), Some(&1)); // last writer wins (device 1), NOT the first (0)
         assert_eq!(m.get(&t(11)), Some(&0));
         assert_eq!(m.get(&t(12)), Some(&1));
@@ -753,11 +784,8 @@ mod tests {
         // The bug this guards: a tensor written on device 0, skipped over the device-1 segment, then
         // read on device 2 must hand off from device 0 (its producer), not device 1 (prev segment).
         let t = |n: u32| TensorId(n);
-        let op_writes = vec![
-            (vec![t(1)], 0usize), // producer of t1 = device 0
-            (vec![t(2)], 1usize), // a device-1 op that does NOT touch t1
-        ];
-        let m = last_writer_devices(&op_writes);
+        let ops = [copy_to(t(1)), copy_to(t(2))];
+        let m = last_writer_devices(ops.iter().zip([0usize, 1])); // t1 producer = device 0
         assert_eq!(m.get(&t(1)), Some(&0));
     }
 

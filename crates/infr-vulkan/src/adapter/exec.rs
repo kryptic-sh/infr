@@ -379,9 +379,12 @@ thread_local! {
 }
 
 /// Per-forward runtime state for a planned activation arena in `execute_static`.
-struct ArenaRuntime {
+pub(super) struct ArenaRuntime {
     plan: infr_core::graph::ArenaPlan,
-    zeroed: Vec<bool>,
+    /// Indices into `plan.slots` of the slots needing zero fill, sorted by `first_op`.
+    pending_zf: Vec<usize>,
+    /// Next `pending_zf` entry not yet zero-filled; entries before it have been reported.
+    zf_cursor: usize,
     #[cfg(test)]
     junk_filled: Vec<bool>,
     #[cfg(test)]
@@ -389,13 +392,17 @@ struct ArenaRuntime {
 }
 
 impl ArenaRuntime {
-    fn new(plan: infr_core::graph::ArenaPlan) -> Self {
+    pub(super) fn new(plan: infr_core::graph::ArenaPlan) -> Self {
         let n = plan.slots.len();
+        let mut pending_zf: Vec<usize> =
+            (0..n).filter(|&i| plan.slots[i].needs_zero_fill).collect();
+        pending_zf.sort_by_key(|&i| plan.slots[i].first_op);
         #[cfg(test)]
         let ns = plan.scratch_slots.len();
         Self {
             plan,
-            zeroed: vec![false; n],
+            pending_zf,
+            zf_cursor: 0,
             #[cfg(test)]
             junk_filled: vec![false; n],
             #[cfg(test)]
@@ -410,13 +417,27 @@ impl ArenaRuntime {
         scratch: &[Option<Box<dyn Buffer>>],
         op_idx: usize,
     ) {
-        for (i, slot) in self.plan.slots.iter().enumerate() {
-            if slot.needs_zero_fill && !self.zeroed[i] && slot.first_op <= op_idx {
-                if let Some(buf) = &scratch[slot.tid.0 as usize] {
-                    rec.zero(buf.as_ref(), slot.size / 4);
-                }
-                self.zeroed[i] = true;
+        self.drain_zero_fill_due(op_idx, |slot| {
+            if let Some(buf) = &scratch[slot.tid.0 as usize] {
+                rec.zero(buf.as_ref(), slot.size / 4);
             }
+        });
+    }
+
+    /// Report each pending zero-fill slot whose `first_op <= op_idx` to `on_due`, in `first_op`
+    /// order, advancing the cursor so every slot is reported once while `op_idx` is monotonic.
+    pub(super) fn drain_zero_fill_due(
+        &mut self,
+        op_idx: usize,
+        mut on_due: impl FnMut(&infr_core::graph::ArenaSlot),
+    ) {
+        while let Some(&i) = self.pending_zf.get(self.zf_cursor) {
+            let slot = &self.plan.slots[i];
+            if slot.first_op > op_idx {
+                break;
+            }
+            on_due(slot);
+            self.zf_cursor += 1;
         }
     }
 
@@ -506,14 +527,18 @@ pub(super) fn unfuse_arena_aliasing_adds(
             let res_needs_zf = arena
                 .slot_of(residual)
                 .is_some_and(|sr| sr.needs_zero_fill && sr.first_op == op_idx + 1);
-            let (ins, _) = op.io();
-            let dst_overlap = ins.iter().any(|&id| id == add_dst || overlaps(id, add_dst))
-                || (residual != add_dst && overlaps(residual, add_dst));
-            // The residual is read one op earlier when fused: its slot must not overlap a tensor
-            // only the MoE op reads (whose lifetime ends at `op_idx`).
-            let residual_overlap = ins
-                .iter()
-                .any(|&id| id != residual && overlaps(id, residual));
+            let mut reads_hit_dst = false;
+            let mut residual_overlap = false;
+            op.visit_io(
+                |id| {
+                    reads_hit_dst |= id == add_dst || overlaps(id, add_dst);
+                    // The residual is read one op earlier when fused: its slot must not overlap a
+                    // tensor only the MoE op reads (whose lifetime ends at `op_idx`).
+                    residual_overlap |= id != residual && overlaps(id, residual);
+                },
+                |_| {},
+            );
+            let dst_overlap = reads_hit_dst || (residual != add_dst && overlaps(residual, add_dst));
             (res_needs_zf || dst_overlap || residual_overlap).then_some(op_idx)
         })
         .collect();
@@ -735,7 +760,7 @@ fn execute_static_inner(
         Some(&*aliases)
     };
 
-    let plan_for = |g: &Graph| -> Result<(infr_core::fusion::FusionPlan, bool)> {
+    let plan_for = |g: &Graph| -> Result<(infr_core::fusion::FusionPlan, bool, bool)> {
         let plan = infr_core::fusion::plan_fusions(g, &fusion_cfg(be_));
         // Dense layer streaming: a streamed weight's fused Linear+Add reads its arena slot
         // address like the rest of the Linear routes, so the pair stays fused.
@@ -744,59 +769,63 @@ fn execute_static_inner(
             .lock()
             .expect("dense pager poisoned")
             .is_some();
-        Ok((plan, dense_paged))
+        // Eligibility only asks whether a `WriteKv` is absorbed by the KV-write pass, which the
+        // full plan answers, so reuse `plan.skip` instead of planning the graph again.
+        let is_dynamic = graph_decode_refusal_with_kv(g, &plan.skip).is_none();
+        Ok((plan, dense_paged, is_dynamic))
     };
 
-    let (active_graph, mut plan, dense_paged, scratch, mut arena_rt, mut pool) = if be_
-        .tuning()
-        .memory_act_arena
-    {
-        // Split each cleanly-overwritten `Internal` tensor into a fresh SSA `TensorId` per def
-        // so `plan_arena_with_scratch` gives every layer and phase its own disjoint lifetime.
-        // `Input`, `Weight`, and `Output` IDs are untouched, so `bindings` stays valid.
-        let ssa = graph.ssa_split_internals();
-        let (plan, dense_paged) = plan_for(&ssa)?;
-        let is_dynamic = graph_decode_refusal(&ssa).is_none();
-        let extra_plan = arena_scratch::collect_extra_scratch(
-            be_,
-            &ssa,
-            bindings,
-            aliases,
-            &plan.linear_add,
-            &plan.add_rms_norm,
-            &plan.skip,
-            is_dynamic,
-            dense_paged,
-        );
-        match alloc_arena_scratch(be_, &ssa, extra_plan)? {
-            Some((scratch, arena_rt, pool)) => (ssa, plan, dense_paged, scratch, arena_rt, pool),
-            None => {
-                // Separate fallback: revert to the compact original graph so `alloc_scratch`
-                // does not allocate per-layer copies of every `Internal` tensor.
-                let (plan, dense_paged) = plan_for(graph)?;
-                let scratch = alloc_scratch(be_, graph)?;
-                (
-                    std::borrow::Cow::Borrowed(graph),
-                    plan,
-                    dense_paged,
-                    scratch,
-                    None,
-                    ScratchPool::unplanned(),
-                )
+    let (active_graph, mut plan, dense_paged, is_dynamic, scratch, mut arena_rt, mut pool) =
+        if be_.tuning().memory_act_arena {
+            // Split each cleanly-overwritten `Internal` tensor into a fresh SSA `TensorId` per def
+            // so `plan_arena_with_scratch` gives every layer and phase its own disjoint lifetime.
+            // `Input`, `Weight`, and `Output` IDs are untouched, so `bindings` stays valid.
+            let ssa = graph.ssa_split_internals();
+            let (plan, dense_paged, is_dynamic) = plan_for(&ssa)?;
+            let extra_plan = arena_scratch::collect_extra_scratch(
+                be_,
+                &ssa,
+                bindings,
+                aliases,
+                &plan.linear_add,
+                &plan.add_rms_norm,
+                &plan.skip,
+                is_dynamic,
+                dense_paged,
+            );
+            match alloc_arena_scratch(be_, &ssa, extra_plan)? {
+                Some((scratch, arena_rt, pool)) => {
+                    (ssa, plan, dense_paged, is_dynamic, scratch, arena_rt, pool)
+                }
+                None => {
+                    // Separate fallback: revert to the compact original graph so `alloc_scratch`
+                    // does not allocate per-layer copies of every `Internal` tensor.
+                    let (plan, dense_paged, is_dynamic) = plan_for(graph)?;
+                    let scratch = alloc_scratch(be_, graph)?;
+                    (
+                        std::borrow::Cow::Borrowed(graph),
+                        plan,
+                        dense_paged,
+                        is_dynamic,
+                        scratch,
+                        None,
+                        ScratchPool::unplanned(),
+                    )
+                }
             }
-        }
-    } else {
-        let (plan, dense_paged) = plan_for(graph)?;
-        let scratch = alloc_scratch(be_, graph)?;
-        (
-            std::borrow::Cow::Borrowed(graph),
-            plan,
-            dense_paged,
-            scratch,
-            None,
-            ScratchPool::unplanned(),
-        )
-    };
+        } else {
+            let (plan, dense_paged, is_dynamic) = plan_for(graph)?;
+            let scratch = alloc_scratch(be_, graph)?;
+            (
+                std::borrow::Cow::Borrowed(graph),
+                plan,
+                dense_paged,
+                is_dynamic,
+                scratch,
+                None,
+                ScratchPool::unplanned(),
+            )
+        };
     let graph: &Graph = &active_graph;
 
     let rope_pos = rope_positions(be_, graph, &scratch, bindings)?;
@@ -817,7 +846,7 @@ fn execute_static_inner(
     let first = be_.recorder()?;
     let mut tap = ForwardTap::open(graph);
     // `Recorder` has no `Drop`, and `ForwardSegments` does not own this one yet.
-    let live = match live_decode_params(be_, graph, &rope_pos) {
+    let live = match live_decode_params(be_, graph, &rope_pos, is_dynamic) {
         Ok(live) => live,
         Err(e) => return Err(abort_segment(be_, Some(first), e)),
     };
@@ -1010,17 +1039,20 @@ thread_local! {
 }
 
 /// The position and `params` buffer of a decode that takes the replay's own lowering here, `None`
-/// for any other graph. A decode the replay could serve, run by `execute_static` because the
-/// `replay` knob is off or a pager forbids replay, is executed once with `params` set from the
-/// host as the replay's host fallback sets them. The static `rope`/`store`/`attention` builds are
-/// only reassociation-equivalent to the `_dyn` ones, so without this the decode's bits would depend
-/// on which path ran it (a paged MoE model's on its VRAM headroom).
+/// for any other graph. `is_dynamic` is the caller's `graph_decode_refusal_with_kv` verdict
+/// (`None` means dynamic), already computed against the active graph's fusion plan. A decode the
+/// replay could serve, run by `execute_static` because the `replay` knob is off or a pager forbids
+/// replay, is executed once with `params` set from the host as the replay's host fallback sets
+/// them. The static `rope`/`store`/`attention` builds are only reassociation-equivalent to the
+/// `_dyn` ones, so without this the decode's bits would depend on which path ran it (a paged MoE
+/// model's on its VRAM headroom).
 fn live_decode_params(
     be_: &VulkanBackend,
     graph: &Graph,
     rope_pos: &HashMap<u32, usize>,
+    is_dynamic: bool,
 ) -> Result<Option<(u32, Box<dyn Buffer>)>> {
-    if graph_decode_refusal(graph).is_some() {
+    if !is_dynamic {
         return Ok(None);
     }
     // The first positions tensor in graph order, as the replay takes it.

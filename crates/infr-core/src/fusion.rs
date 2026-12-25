@@ -707,8 +707,8 @@ fn plan_norm_write(
     plan.skip.insert(i + 1);
 }
 
-/// Per-tensor read/write op index, built in one pass over the graph (`op.io()` called once per
-/// op instead of per live-range query). Answers [`Self::dst_only_read_by_next`] without touching
+/// Per-tensor read/write op index, built in one pass over the graph (`Op::visit_io` visited once
+/// per op instead of per live-range query). Answers [`Self::dst_only_read_by_next`] without touching
 /// the ops again.
 struct LivenessIndex {
     /// Op indices reading each tensor, ascending, in the slice `reads[read_start[t]..]`.
@@ -724,10 +724,11 @@ impl LivenessIndex {
         let mut read_events: Vec<(u32, u32)> = Vec::new();
         let mut write_events: Vec<(u32, u32)> = Vec::new();
         for (idx, op) in graph.ops.iter().enumerate() {
-            let (ins, outs) = op.io();
             let op_idx = idx as u32;
-            read_events.extend(ins.iter().map(|t| (t.0, op_idx)));
-            write_events.extend(outs.iter().map(|t| (t.0, op_idx)));
+            op.visit_io(
+                |t| read_events.push((t.0, op_idx)),
+                |t| write_events.push((t.0, op_idx)),
+            );
         }
         let n_tensors = graph.tensors.len().max(
             read_events

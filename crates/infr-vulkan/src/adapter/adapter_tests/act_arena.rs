@@ -2243,3 +2243,57 @@ fn unfuse_arena_aliasing_adds_drops_overlapping_and_zero_fill_folds() {
     assert!(kept.linear_add.contains_key(&0));
     assert!(kept.skip.contains(&1));
 }
+
+/// The arena runtime's zero-fill cursor reports each `needs_zero_fill` slot once in `first_op`
+/// order, and reports nothing when no slot needs zero fill.
+#[test]
+fn zero_fill_due_handles_empty_pending_and_multi_slot_first_op_order() {
+    use infr_core::graph::{ArenaPlan, ArenaSlot};
+    let plan = |slots: Vec<ArenaSlot>| ArenaPlan {
+        total_bytes: 64,
+        alignment: STORAGE_OFFSET_ALIGN,
+        slots,
+        scratch_slots: Vec::new(),
+        live_lower_bound: 16,
+    };
+    let slot = |tid: u32, first_op: usize, needs_zero_fill: bool| ArenaSlot {
+        tid: TensorId(tid),
+        offset: tid as usize * 16,
+        size: 16,
+        first_op,
+        last_op: first_op + 1,
+        needs_zero_fill,
+    };
+
+    // Empty pending set: no query reports a slot, whatever the op index.
+    let mut rt = ArenaRuntime::new(plan(vec![slot(0, 3, false)]));
+    let mut due = Vec::new();
+    for op_idx in 0..=4 {
+        rt.drain_zero_fill_due(op_idx, |s| due.push((op_idx, s.tid)));
+    }
+    assert!(
+        due.is_empty(),
+        "a slot without needs_zero_fill was reported"
+    );
+
+    // Multiple zero-fill slots, out of slot order: each drains once at the first op index reaching
+    // its `first_op`, in `first_op` order.
+    let mut rt = ArenaRuntime::new(plan(vec![
+        slot(0, 5, true),
+        slot(1, 1, false),
+        slot(2, 2, true),
+        slot(3, 0, true),
+    ]));
+    let mut due = Vec::new();
+    for op_idx in 0..=5 {
+        rt.drain_zero_fill_due(op_idx, |s| due.push((op_idx, s.tid)));
+    }
+    assert_eq!(
+        due,
+        vec![(0, TensorId(3)), (2, TensorId(2)), (5, TensorId(0))],
+        "zero-fill slots must drain by first_op, once each"
+    );
+    // The cursor has advanced past every slot: another query reports nothing.
+    rt.drain_zero_fill_due(5, |s| due.push((5, s.tid)));
+    assert_eq!(due.len(), 3);
+}

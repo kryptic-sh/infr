@@ -183,6 +183,21 @@ native_gemm_fma_f16
   1 const TM=4u
   1 const TN=4u
 
+native_gemm_fma_wide_bf16_t128
+native_gemm_fma_wide_bf16_t64
+native_gemm_fma_wide_f32_t128
+native_gemm_fma_wide_f32_t64
+  1 const BK=32u
+  1 const BM=128u
+  1 const THREADS=256u
+
+native_gemm_fma_wide_f16_t128
+native_gemm_fma_wide_f16_t64
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=128u
+  1 const THREADS=256u
+
 native_gemm_i8cm_iq4_nl_l
 native_gemm_i8cm_iq4_nl_l_gfx12
   1 call unpackHalf2x16

@@ -83,6 +83,48 @@ pub fn native_gemm_fma_spv(dtype: infr_core::DType) -> Option<(&'static str, &'s
         _ => return None,
     })
 }
+/// Output rows per workgroup of the wide float FMA prefill GEMM (`native_gemm_fma.comp`
+/// `-DWIDE`'s `BM`): the grid's row tiles are counted in it.
+pub const FMA_WIDE_BM: usize = 128;
+/// k elements that GEMM stages per pass (its `BK`).
+pub(super) const FMA_WIDE_BK: usize = 32;
+/// That GEMM's tile widths (its `-DBN` builds), narrowest first.
+pub const FMA_WIDE_BN: [usize; 2] = [64, 128];
+
+/// Shared memory, in bytes, a wide `native_gemm_fma` (`-DWIDE`) build of tile width `bn`
+/// declares: a `BK`-deep f32 tile of activations (`BM` wide) and one of unpacked weights (`bn`
+/// wide). A device whose `maxComputeSharedMemorySize` is below it cannot build that pipeline.
+/// `fma_wide_shared_matches_shader` reads the declarations back out of the shader.
+pub const fn native_gemm_fma_wide_shared_bytes(bn: usize) -> u32 {
+    (FMA_WIDE_BK * (FMA_WIDE_BM + bn) * std::mem::size_of::<f32>()) as u32
+}
+
+/// SPIR-V (kernel-cache name + words) for the wide float FMA prefill GEMM
+/// (`native_gemm_fma.comp` `-DWIDE`), tiled [`FMA_WIDE_BM`]` x bn`; `None` for dtypes or tile
+/// widths without a build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_fma_wide_spv(
+    dtype: infr_core::DType,
+    bn: usize,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+        }};
+    }
+    use infr_core::DType::*;
+    Some(match (dtype, bn) {
+        (F16, 64) => spv!("native_gemm_fma_wide_f16_t64"),
+        (F16, 128) => spv!("native_gemm_fma_wide_f16_t128"),
+        (Bf16, 64) => spv!("native_gemm_fma_wide_bf16_t64"),
+        (Bf16, 128) => spv!("native_gemm_fma_wide_bf16_t128"),
+        (F32, 64) => spv!("native_gemm_fma_wide_f32_t64"),
+        (F32, 128) => spv!("native_gemm_fma_wide_f32_t128"),
+        _ => return None,
+    })
+}
 /// Output rows per workgroup of the fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`'s `BM`):
 /// the grid's row tiles are counted in it.
 pub const KQ_FMA_BM: usize = 128;

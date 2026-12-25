@@ -457,6 +457,148 @@ fn nc_fma_gemm_parity_and_determinism() {
     }
 }
 
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn nc_fma_wide_gemm_parity_and_determinism() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let max_shared = be.capabilities().max_shared_memory_bytes;
+    for dt in [DType::F16, DType::Bf16, DType::F32] {
+        for bn in [64usize, 128] {
+            if (32 * (128 + bn) * 4) as u32 > max_shared {
+                continue;
+            }
+            for &(m, k, n, w_base, splits) in &[
+                (65usize, 256usize, 128usize, 0usize, None),
+                (130, 512, 256, 32, None),
+                (130, 512, 256, 0, Some(4usize)),
+                (512, 512, 256, 0, Some(2)),
+            ] {
+                let label =
+                    format!("{dt:?} fma_wide t{bn} m{m} k{k} n{n} w_base{w_base} splits{splits:?}");
+                let mut rng = Rng(rngr::Lcg64::new(0x5a7 ^ dt as u64 ^ (m * k) as u64));
+                let elem_bytes = if dt == DType::F32 { 4 } else { 2 };
+                let mut bytes = vec![0xa5u8; w_base * elem_bytes];
+                let mut w_host = vec![0.0f32; w_base];
+                for _ in 0..n * k {
+                    match dt {
+                        DType::F16 => {
+                            let bits: u16 = (((rng.byte() & 1) as u16) << 15)
+                                | ((11 + (rng.byte() & 3) as u16) << 10)
+                                | ((rng.byte() as u16) << 2 | (rng.byte() & 3) as u16);
+                            bytes.extend_from_slice(&bits.to_le_bytes());
+                            w_host.push(half::f16::from_bits(bits).to_f32());
+                        }
+                        DType::Bf16 => {
+                            let bits: u16 = (((rng.byte() & 1) as u16) << 15)
+                                | (((0x7B + (rng.byte() & 3) as u16) & 0xFF) << 7)
+                                | (rng.byte() & 0x7F) as u16;
+                            bytes.extend_from_slice(&bits.to_le_bytes());
+                            w_host.push(half::bf16::from_bits(bits).to_f32());
+                        }
+                        DType::F32 => {
+                            let v = ((rng.byte() as f32) - 127.5) * 0.004;
+                            bytes.extend_from_slice(&v.to_le_bytes());
+                            w_host.push(v);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                let w = be.alloc(bytes.len(), BufferUsage::Weights).unwrap();
+                be.upload(w.as_ref(), &bytes).unwrap();
+
+                let x: Vec<f32> = (0..m * k)
+                    .map(|i| infr_core::math::sin(i as f32 * 0.13) * 0.2 - 0.01)
+                    .collect();
+                let xbuf = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
+                be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+
+                let mpad = m.div_ceil(64) * 64;
+                let outs: Vec<_> = (0..3)
+                    .map(|_| {
+                        let b = be
+                            .alloc((mpad + 1) * n * 4, BufferUsage::Activations)
+                            .unwrap();
+                        be.upload(b.as_ref(), &vec![0u8; (mpad + 1) * n * 4])
+                            .unwrap();
+                        b
+                    })
+                    .collect();
+                let parts = splits.map(|s| {
+                    be.alloc(s * mpad * n * 4, BufferUsage::Activations)
+                        .unwrap()
+                });
+                let rec = be.recorder().unwrap();
+                for out in &outs {
+                    match (&parts, splits) {
+                        (Some(p), Some(s)) => rec.matmul_fma_wide_splitk(
+                            dt,
+                            bn,
+                            xbuf.as_ref(),
+                            w.as_ref(),
+                            w_base,
+                            p.as_ref(),
+                            out.as_ref(),
+                            m,
+                            k,
+                            n,
+                            s,
+                        ),
+                        _ => rec.matmul_fma_wide(
+                            dt,
+                            bn,
+                            xbuf.as_ref(),
+                            w.as_ref(),
+                            w_base,
+                            out.as_ref(),
+                            m,
+                            k,
+                            n,
+                        ),
+                    }
+                }
+                rec.finish().unwrap();
+
+                let download = |b: &dyn Buffer| {
+                    let mut v = vec![0f32; (mpad + 1) * n];
+                    be.download(b, bytemuck::cast_slice_mut(&mut v)).unwrap();
+                    v
+                };
+                let got = download(outs[0].as_ref());
+                assert!(
+                    got[mpad * n..].iter().all(|v| *v == 0.0),
+                    "{label}: wrote past the padded row range"
+                );
+                for (run, out) in outs.iter().enumerate().skip(1) {
+                    let other = download(out.as_ref());
+                    let ndiff = got[..m * n]
+                        .iter()
+                        .zip(&other)
+                        .filter(|(p, q)| p != q)
+                        .count();
+                    assert_eq!(ndiff, 0, "{label}: nondeterministic — dispatch 0 vs {run}");
+                }
+                for r in 0..m {
+                    for o in 0..n {
+                        let want: f32 = w_host[w_base + o * k..w_base + (o + 1) * k]
+                            .iter()
+                            .zip(&x[r * k..(r + 1) * k])
+                            .map(|(a, b)| a * b)
+                            .sum();
+                        let g = got[r * n + o];
+                        assert!(
+                            g.is_finite() && (g - want).abs() < 1e-4 + 1e-4 * want.abs(),
+                            "{label}: mismatch at row {r} col {o}: got {g} want {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`) config: `splits` picks the split-K
 /// twin over the direct tile. Three identical dispatches must agree bit for bit, the padded row
 /// range must cover the whole write, and every element must match a host f32 dot of the dequantized

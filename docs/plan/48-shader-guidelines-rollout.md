@@ -8,13 +8,14 @@
 `store_f16.comp` intentionally stays on `float16_t`), S7 Part A (`Q4_K`/`Q5_K`
 packed metadata), S7 Part B `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part
 C `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads, S8 `mmq_wide` and `i8cm_kq`
-for `Q5_0`/`Q5_1` (`kq_fma` tracked on `rdna4-linux/float-tile-32`), S9 Part A
-(F16 `MR=16` band), Part B1 (`Q1_0`/`PQ1_0` int8 `dp4a` + `MROW` + 1-warp
-decode/verify) and Part B2 (`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp
-decode/verify), S10 `mla.comp` `kread2` (`38291e127`, PR #158; hardware A/B perf
-owed) and `deltanet_decode` (0-LDS single-warp decode), and S12 Vulkan work
-(`5779afacb`, PR #156; `exact_div.glsl` on `layernorm`/`softcap` dropped per
-`docs/internals/math.md`) done; next: S7 remaining (`NVFP4` `dqblk`).
+for `Q5_0`/`Q5_1` (`kq_fma` tracked on `rdna4-linux/float-tile-32`), S9 (F16
+`MR=16` band, `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp
+decode/verify, and wide `F16`/`BF16`/`F32` FMA prefill tile), S10 `mla.comp`
+`kread2` (`38291e127`, PR #158; hardware A/B perf owed), `deltanet_decode`
+(0-LDS single-warp decode), and `hadamard.comp` LDS reduction (`d85631f65`), and
+S12 Vulkan work (`5779afacb`, PR #156; `exact_div.glsl` on `layernorm`/`softcap`
+dropped per `docs/internals/math.md`) done; next: S7 remaining (`NVFP4`
+`dqblk`).
 
 ## Goal
 
@@ -33,15 +34,15 @@ existing tolerance rows on every model it touches) and records shallow plus
 
 ### Weight formats
 
-| Format family                  | Open guideline gaps                                                                                                                                             | Slice            |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) on `Q5_K` and all `Q4_K` `mmv_mrow` builds (Part A done)                                                                              | S7 (done)        |
-| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)                                                                    | S7               |
-| `Q5_0`, `Q5_1`                 | `mmq_wide` and `i8cm_kq` done; `kq_fma` prefill tile coverage tracked on `rdna4-linux/float-tile-32`                                                            | S8 (partly done) |
-| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                          | S7               |
-| `F16`                          | Narrow `float16_t[]` reads done (`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16` stays on `float16_t`); `MR=16` done, wide prefill tile still open | S6 (done), S9    |
-| `PTQ1_0`, `Q1_0`, `TQ1_0`      | `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp done                                                                                              | S9 (done)        |
-| `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM                                                                           | S11              |
+| Format family                  | Open guideline gaps                                                                                                                                         | Slice            |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) on `Q5_K` and all `Q4_K` `mmv_mrow` builds (Part A done)                                                                          | S7 (done)        |
+| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)                                                                | S7               |
+| `Q5_0`, `Q5_1`                 | `mmq_wide` and `i8cm_kq` done; `kq_fma` prefill tile coverage tracked on `rdna4-linux/float-tile-32`                                                        | S8 (partly done) |
+| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                      | S7               |
+| `F16`                          | Narrow `float16_t[]` reads done (`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16` stays on `float16_t`); `MR=16` and wide FMA prefill tile done | S6, S9 (done)    |
+| `PTQ1_0`, `Q1_0`, `TQ1_0`      | `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp done                                                                                          | S9 (done)        |
+| `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM                                                                       | S11              |
 
 ### Attention and KV formats
 
@@ -55,13 +56,13 @@ existing tolerance rows on every model it touches) and records shallow plus
 
 ### Elementwise, MoE and producer-quant fusion
 
-| Kernel area                | Open guideline gaps                                                                                                | Slice     |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------- |
-| Biased-QKV memoization     | `lower_op` clears `mmv_memo` before `Op::AddBias` (done in `088a1540`)                                             | S1 (done) |
-| Subgroup width portability | `mmv_mrow` pinned (`30fb72b0`); `moe_topk`, `native_mmv`, `native_gemm_fma`, `native_gemm_i8cm_kq` confirmed clean | S2 (done) |
-| Producer + Q8 fusion       | Missing `-DQ8` for `m > 1` (`silu_mul`/`attn_combine`/`rmsnorm_gate_q8`/`hadamard_q8` done; `rmsnorm_add` skipped) | S4        |
-| Hadamard LDS               | `hadamard.comp` LDS footprint can be reduced for higher occupancy                                                  | S10       |
-| Elementwise & MoE cleanup  | Vulkan work done (`vec4` in `5779afacb`; `exact_div.glsl` on `layernorm`/`softcap` dropped); Metal follow-ups left | S12       |
+| Kernel area                | Open guideline gaps                                                                                                | Slice      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------- |
+| Biased-QKV memoization     | `lower_op` clears `mmv_memo` before `Op::AddBias` (done in `088a1540`)                                             | S1 (done)  |
+| Subgroup width portability | `mmv_mrow` pinned (`30fb72b0`); `moe_topk`, `native_mmv`, `native_gemm_fma`, `native_gemm_i8cm_kq` confirmed clean | S2 (done)  |
+| Producer + Q8 fusion       | Missing `-DQ8` for `m > 1` (`silu_mul`/`attn_combine`/`rmsnorm_gate_q8`/`hadamard_q8` done; `rmsnorm_add` skipped) | S4         |
+| Hadamard LDS               | `hadamard.comp` LDS footprint reduced (`d85631f65`)                                                                | S10 (done) |
+| Elementwise & MoE cleanup  | Vulkan work done (`vec4` in `5779afacb`; `exact_div.glsl` on `layernorm`/`softcap` dropped); Metal follow-ups left | S12        |
 
 ## Ordered slices
 
@@ -170,30 +171,32 @@ remaining float prefill tile (`kq_fma`) formats.
 - **Tracks:**
   [`float-prefill-tile-formats`](../backlog/float-prefill-tile-formats.md).
 
-### S9 — `PTQ1_0`/`Q1_0`/`TQ1_0` int8 `dp4a` + `MROW` and F16 `MR=16` / prefill
+### S9 — `PTQ1_0`/`Q1_0`/`TQ1_0` int8 `dp4a` + `MROW` and F16 `MR=16` / prefill (done)
 
 Move `PTQ1_0`, `Q1_0` and `TQ1_0` onto the int8 `dp4a` + `MROW` tier, and add
 the F16 `MR=16` band and wide prefill tile.
 
-- **Part A, Part B1 & Part B2 done:** F16 `MR=16` band (`native_mrow_f16_m16`,
-  `m=9..=16`), `Q1_0`/`PQ1_0` (`mmv_unpack_q1.glsl`), and `TQ1_0`/`PTQ1_0`
-  (`mmv_unpack_tq1.glsl`) int8 `dp4a` + `MROW` (`native_mmv_mrow.comp`,
-  `native_gemv_mrow.comp`, and 1-warp `native_mmv_q2_warp{,_mrow}.comp`) landed;
-  the F16 wide prefill tile remains.
+- **Done:** F16 `MR=16` band (`native_mrow_f16_m16`, `m=9..=16`), `Q1_0`/`PQ1_0`
+  (`mmv_unpack_q1.glsl`) and `TQ1_0`/`PTQ1_0` (`mmv_unpack_tq1.glsl`) int8
+  `dp4a` + `MROW` (`native_mmv_mrow.comp`, `native_gemv_mrow.comp`, and 1-warp
+  `native_mmv_q2_warp{,_mrow}.comp`), and the wide `F16`/`BF16`/`F32` FMA
+  prefill tile (`native_gemm_fma.comp` `-DWIDE` with `saddr` BDA, `NW4`/`vec4`
+  loads, `128×64`/`128×128` bank-conflict-free LDS, register prefetch,
+  `fma(vec4)` and split-K) landed.
 - **Tracks:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
 
-### S10 — Record-once replay, BDA parity, MLA, DeltaNet, and Hadamard LDS (`mla.comp` `kread2` & `deltanet_decode` done)
+### S10 — Record-once replay, BDA parity, MLA, DeltaNet, and Hadamard LDS (`mla.comp` `kread2`, `deltanet_decode` & `hadamard.comp` LDS done)
 
 Add `-DUSE_PARAMS` record-once replay and BDA parity for quantized KV
 (`quant_kv`, `store_kv_dense`) and `mla.comp`, build a 0-LDS single-warp
 `deltanet_decode`, and shrink `hadamard.comp` LDS usage.
 
-- **Partly done (`38291e127`, PR #158; `deltanet_decode`):** `mla.comp` `kread2`
-  u32-pair load (hardware A/B perf still owed) and 0-LDS, 0-barrier single-warp
-  `deltanet_decode` / `deltanet_decode_strided` landed; `-DUSE_PARAMS` / BDA
-  replay for `quant_kv` and `store_kv_dense` and `hadamard.comp` LDS reduction
-  remain.
+- **Partly done (`38291e127`, PR #158; `deltanet_decode`; `d85631f65`):**
+  `mla.comp` `kread2` u32-pair load (hardware A/B perf still owed), 0-LDS,
+  0-barrier single-warp `deltanet_decode` / `deltanet_decode_strided`, and
+  `hadamard.comp` LDS reduction (`d85631f65`) landed; `-DUSE_PARAMS` / BDA
+  replay for `quant_kv` and `store_kv_dense` remains.
 - **Tracks:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`deepseek-mla-occupancy-arm`](../backlog/deepseek-mla-occupancy-arm.md).
 

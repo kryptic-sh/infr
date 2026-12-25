@@ -273,4 +273,186 @@ impl<'a> Recorder<'a> {
             dtype, bn, a, arena_addr, w_base, partials, c, m, k, n, splits,
         );
     }
+
+    /// One dispatch of the wide float FMA tile (`native_gemm_fma.comp` `-DWIDE`) over all
+    /// `splits` k slices: row tiles × column tiles × slices workgroups, the slice in the top of
+    /// the workgroup id. Slice `s` writes its `ceil(m/64)*64 x n` plane at offset
+    /// `s * ceil(m/64)*64 * n` of `dst`; with `splits == 1` that is the direct tile, written
+    /// straight into `dst`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn fma_wide_slices_at(
+        &self,
+        dtype: infr_core::DType,
+        bn: usize,
+        a: &dyn Buffer,
+        arena_addr: u64,
+        w_base: usize,
+        dst: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+        splits: usize,
+    ) -> bool {
+        let (name, spv) = crate::kernels::native_gemm_fma_wide_spv(dtype, bn)
+            .expect("fma_wide_slices_at: dtype/tile gated by native_gemm_fma_wide_spv");
+        if !self.fma_wide_gemm_align_fits(name, k, n, bn, w_base, splits) {
+            return false;
+        }
+        let max_x = self.be.kernel_limits().workgroup_count[0];
+        let groups = match fma_wide_grid_x(m, n, bn, splits, max_x) {
+            Ok(gx) => gx,
+            Err(gx) => {
+                self.fail(be(format!(
+                    "vulkan recorder: wide float FMA prefill GEMM {name} (m={m}, k={k}, n={n}, \
+                     t{bn}, {splits} k-slice(s)) needs {gx} workgroups in one grid dimension, past \
+                     this device's maxComputeWorkGroupCount[0] of {max_x} — run prefill in smaller \
+                     batches (a smaller INFR_UBATCH)"
+                )));
+                return false;
+            }
+        };
+        self.label_gemm(name, m, k, n);
+        self.tag_gemm(crate::work::Family::FloatTile, m, k, n);
+        let kern = self.be.kernel(name, spv, 3, 32);
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&(splits as u32).to_ne_bytes());
+        self.math(if dtype == infr_core::DType::F32 {
+            om::F32_WEIGHT_LINEAR
+        } else {
+            om::F32_LINEAR
+        });
+        self.dispatch(
+            kern,
+            &[Self::vkb(a), Self::vkb(a), Self::vkb(dst)],
+            1,
+            &push,
+            groups,
+        );
+        true
+    }
+
+    /// Arena-addressed direct wide float FMA prefill GEMM (`native_gemm_fma.comp` `-DWIDE`),
+    /// one dispatch, no partials. Requires `n % bn == 0`, `k % 32 == 0`, `w_base % 8 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_fma_wide_at(
+        &self,
+        dtype: infr_core::DType,
+        bn: usize,
+        a: &dyn Buffer,
+        arena_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.fma_wide_slices_at(dtype, bn, a, arena_addr, w_base, c, m, k, n, 1);
+    }
+
+    /// Split-K twin of [`Self::matmul_fma_wide_at`]: `fma_wide_slices_at` over `splits` k slices
+    /// into `partials`, then one `splitk_reduce` pass summing the planes in order. Requires
+    /// `k % (32 * splits) == 0`, `n % bn == 0`, `w_base % 8 == 0`, and `splits > 1`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_fma_wide_splitk_at(
+        &self,
+        dtype: infr_core::DType,
+        bn: usize,
+        a: &dyn Buffer,
+        arena_addr: u64,
+        w_base: usize,
+        partials: &dyn Buffer,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+        splits: usize,
+    ) {
+        debug_assert!(splits > 1);
+        if !self.fma_wide_slices_at(dtype, bn, a, arena_addr, w_base, partials, m, k, n, splits) {
+            return;
+        }
+        let mpad = m.div_ceil(64) * 64;
+        self.label_gemm("splitk_reduce", m, k, n);
+        let rk = self
+            .be
+            .kernel("splitk_reduce", crate::kernels::splitk_reduce_spv(), 2, 12);
+        let n_elems = mpad * n;
+        let mut rp = [0u8; 12];
+        rp[0..4].copy_from_slice(&(n_elems as u32).to_ne_bytes());
+        rp[4..8].copy_from_slice(&(splits as u32).to_ne_bytes());
+        rp[8..12].copy_from_slice(&(n_elems as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            rk,
+            &[Self::vkb(partials), Self::vkb(c)],
+            1,
+            &rp,
+            (n_elems as u32).div_ceil(SPLITK_REDUCE_WG as u32),
+        );
+    }
+
+    /// Bound-buffer wrapper around [`Self::matmul_fma_wide_at`] for parity tests.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_fma_wide(
+        &self,
+        dtype: infr_core::DType,
+        bn: usize,
+        a: &dyn Buffer,
+        w: &dyn Buffer,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: matmul_fma_wide requires a u64 BDA device address");
+        self.fma_wide_slices_at(dtype, bn, a, arena_addr, w_base, c, m, k, n, 1);
+    }
+
+    /// Bound-buffer wrapper around [`Self::matmul_fma_wide_splitk_at`] for parity tests.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_fma_wide_splitk(
+        &self,
+        dtype: infr_core::DType,
+        bn: usize,
+        a: &dyn Buffer,
+        w: &dyn Buffer,
+        w_base: usize,
+        partials: &dyn Buffer,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+        splits: usize,
+    ) {
+        let arena_addr = w.device_addr().expect(
+            "resident-BDA weight: matmul_fma_wide_splitk requires a u64 BDA device address",
+        );
+        self.matmul_fma_wide_splitk_at(
+            dtype, bn, a, arena_addr, w_base, partials, c, m, k, n, splits,
+        );
+    }
 }

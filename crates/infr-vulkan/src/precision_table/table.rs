@@ -568,7 +568,10 @@ pub static TABLE: &[Row] = &[
         reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
     },
     Row {
-        stems: &[Stem::Exact("native_gemm_fma_f32")],
+        stems: &[
+            Stem::Exact("native_gemm_fma_f32"),
+            Stem::Prefix("native_gemm_fma_wide_f32_"),
+        ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
@@ -581,6 +584,8 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("native_gemm_fma_f16"),
             Stem::Exact("native_gemm_fma_bf16"),
+            Stem::Prefix("native_gemm_fma_wide_f16_"),
+            Stem::Prefix("native_gemm_fma_wide_bf16_"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],

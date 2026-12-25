@@ -210,6 +210,32 @@ fn plain_expected_stem(case: &Case, coopmat: bool) -> &'static str {
     }
 }
 
+/// [`expected_stem`] resolved against a live run's wide float FMA plan: for `m > 64` on the
+/// non-coopmat float FMA path, routes to `native_gemm_fma_wide_{f16,bf16,f32}_t{bn}` whenever
+/// `fma_wide_plan` is `Some((bn, _))`.
+fn expected_stem_for_run(
+    case: &Case,
+    coopmat: bool,
+    fma_wide_plan: Option<(usize, usize)>,
+) -> &'static str {
+    let eff_coopmat = coopmat && !case.no_coopmat;
+    if !eff_coopmat
+        && case.m > 64
+        && let Some((bn, _)) = fma_wide_plan
+    {
+        return match (case.dtype, bn) {
+            (DType::F32, 64) => "native_gemm_fma_wide_f32_t64",
+            (DType::F32, 128) => "native_gemm_fma_wide_f32_t128",
+            (DType::F16, 64) => "native_gemm_fma_wide_f16_t64",
+            (DType::F16, 128) => "native_gemm_fma_wide_f16_t128",
+            (DType::Bf16, 64) => "native_gemm_fma_wide_bf16_t64",
+            (DType::Bf16, 128) => "native_gemm_fma_wide_bf16_t128",
+            (dt, bn) => panic!("no wide float FMA build for ({dt:?}, t{bn})"),
+        };
+    }
+    expected_stem(case, coopmat)
+}
+
 /// The table's case id for the row of `stem`.
 pub(super) fn family_of(stem: &str) -> Result<&'static str, String> {
     let row = row_of(TABLE, stem)?;
@@ -229,7 +255,12 @@ pub(super) fn score_run(
 ) -> Result<(Score, Order), String> {
     let (prec, row) = check_dispatch(&run.tags, expect)?;
     let (want, mag) = reference(&prec, &inp.x, &inp.w, (case.m, case.k))?;
-    let order = order_of(expect, run.unit, run.splits);
+    let splits = if expect.starts_with("native_gemm_fma_wide_") {
+        run.fma_wide_plan.map_or(1, |(_, s)| s)
+    } else {
+        run.splits
+    };
+    let order = order_of(expect, run.unit, splits);
     let floor = host_floor(order, &prec, &inp.x, &inp.w, (case.m, case.k), &want, &mag)?;
     let score = bound::score(got, &want, &mag, case.k, &|v| slack(row, v)).with_floor(floor);
     Ok((score, order))
@@ -282,6 +313,7 @@ pub(super) fn run_family(id: &str) {
             );
         };
         ran += 1;
+        let expect = expected_stem_for_run(&case, coopmat, r.fma_wide_plan);
         match score_run(&case, &r, &r.got, &inp, expect) {
             Ok((score, order)) => {
                 let verdict = score.verdict();

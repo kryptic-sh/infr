@@ -88,6 +88,38 @@ pub(super) const MMQ: &[Entry] = &[
     ("native_gemm_fma", "native_gemm_fma_f16", &["-DFMT_F16"]),
     ("native_gemm_fma", "native_gemm_fma_bf16", &["-DFMT_BF16"]),
     ("native_gemm_fma", "native_gemm_fma_f32", &["-DFMT_F32"]),
+    // Wide bank-conflict-free FMA prefill tile (128x64 and 128x128, double-buffered prefetch,
+    // NW4/vec4 loads, split-K) for float weights when m > 64.
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f16_t64",
+        &["-DWIDE", "-DFMT_F16", "-DBN=64"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f16_t128",
+        &["-DWIDE", "-DFMT_F16", "-DBN=128"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_bf16_t64",
+        &["-DWIDE", "-DFMT_BF16", "-DBN=64"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_bf16_t128",
+        &["-DWIDE", "-DFMT_BF16", "-DBN=128"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f32_t64",
+        &["-DWIDE", "-DFMT_F32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f32_t128",
+        &["-DWIDE", "-DFMT_F32", "-DBN=128"],
+    ),
 ];
 
 pub(super) const INT8: &[Entry] = &[

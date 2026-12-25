@@ -737,7 +737,7 @@ fn collect_float_linear(
             out_f,
             w_off,
         );
-        if let Some(NcGemm::KqFma { splits, .. }) = nc
+        if let Some(NcGemm::KqFma { splits, .. } | NcGemm::FmaWide { splits, .. }) = nc
             && splits > 1
             && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, env.vk)
         {
@@ -1097,7 +1097,7 @@ fn collect_nc_gemm(
             }
         }
         NcGemm::Fma => {}
-        NcGemm::KqFma { splits, .. } => {
+        NcGemm::FmaWide { splits, .. } | NcGemm::KqFma { splits, .. } => {
             if splits > 1 {
                 let mpad = m.div_ceil(64) * 64;
                 b.add_op_local(op_idx, "kq_splitk_part", splits * mpad * out_f * 4);

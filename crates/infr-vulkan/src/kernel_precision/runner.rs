@@ -44,6 +44,9 @@ pub(super) struct Run {
     pub(super) unit: CoopmatUnit,
     /// The split-K count the device takes for the case's shape (`split_k_splits`).
     pub(super) splits: usize,
+    /// `(bn, splits)` that the wide float FMA tile picks for the case's shape on this device,
+    /// or `None` when the device's shared memory or grid limits do not admit it.
+    pub(super) fma_wide_plan: Option<(usize, usize)>,
     /// `maxComputeSharedMemorySize` reported by the device.
     pub(super) max_shared: u32,
     /// The device's name, architecture bucket and driver, for the report.
@@ -165,6 +168,7 @@ pub(super) fn run_linear_with(
         "inconsistent dispatches: {phase}"
     );
     let facts = &be.tuning_report().device;
+    let fma_wide_plan = be.fma_wide_plan(m, k, n);
     Some(Run {
         got,
         tags: be.precision_log().tags(),
@@ -174,6 +178,7 @@ pub(super) fn run_linear_with(
         i8cm_kq: be.i8cm_kq_ready(),
         unit: CoopmatUnit::of(facts.arch),
         splits: be.split_k_splits(m, k, n),
+        fma_wide_plan,
         max_shared: be.caps().max_shared_memory_bytes,
         device: format!(
             "{} ({}, {})",

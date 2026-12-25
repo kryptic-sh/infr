@@ -457,6 +457,35 @@ impl VulkanBackend {
     pub fn split_k_splits(&self, m: usize, in_f: usize, out_f: usize) -> usize {
         split_k_plan_for(self.tuning(), self.caps().compute_units, m, in_f, out_f)
     }
+
+    /// `(bn, splits)` that the wide float FMA prefill tile (`native_gemm_fma.comp` `-DWIDE`)
+    /// plans for an `m` x `in_f` → `out_f` GEMM on this device, or `None` when the device's
+    /// shared memory or grid limits do not admit it.
+    #[cfg(test)]
+    pub(crate) fn fma_wide_plan(
+        &self,
+        m: usize,
+        in_f: usize,
+        out_f: usize,
+    ) -> Option<(usize, usize)> {
+        super::linear_route::fma_wide_plan(
+            m,
+            in_f,
+            out_f,
+            self.caps().compute_units.max(1) as usize,
+            self.caps().max_shared_memory_bytes,
+            self.kernel_limits().workgroup_count[0],
+            super::linear_route::KqFmaFill::of(self.tuning()),
+        )
+        .map(|(bn, splits)| {
+            let splits = if self.tuning().gemm_kq_fma_split_k {
+                splits
+            } else {
+                1
+            };
+            (bn, splits)
+        })
+    }
 }
 
 /// The int8 cooperative-matrix K-quant (`Q2_K`–`Q6_K`) / `Q2_0` / `PQ2_0` / `IQ4_NL` / `IQ4_XS` /

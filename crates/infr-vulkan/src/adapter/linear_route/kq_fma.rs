@@ -120,3 +120,80 @@ pub(in crate::adapter) fn kq_fma_split_plan(
     }
     splits
 }
+
+/// [`fma_wide_plan`] against `t`'s device.
+pub(super) fn fma_wide_plan_for(
+    t: NcTier<'_>,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> Option<(usize, usize)> {
+    fma_wide_plan(
+        m,
+        in_f,
+        out_f,
+        t.caps.compute_units.max(1) as usize,
+        t.caps.max_shared_memory_bytes,
+        t.max_x,
+        KqFmaFill::of(t.tuning),
+    )
+}
+
+/// Tile width and k-slice count of the wide float FMA prefill GEMM (`native_gemm_fma.comp`
+/// `-DWIDE`) for an `[m, in_f] x [out_f, in_f]ᵀ` product on a device with `cu` compute units,
+/// `shared` bytes of `maxComputeSharedMemorySize` and `max_x` of `maxComputeWorkGroupCount[0]`,
+/// or `None` when no build fits that device. Mirrors [`kq_fma_plan`] with 32-element K-slice
+/// alignment instead of 256-element K-quant superblock alignment.
+pub(in crate::adapter) fn fma_wide_plan(
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    cu: usize,
+    shared: u32,
+    max_x: u32,
+    fill: KqFmaFill,
+) -> Option<(usize, usize)> {
+    use crate::kernels::{
+        FMA_WIDE_BM, FMA_WIDE_BN, native_gemm_fma_wide_shared_bytes as shared_bytes,
+    };
+    let [narrow, wide] = FMA_WIDE_BN;
+    let bn = if shared_bytes(wide) <= shared
+        && out_f.is_multiple_of(wide)
+        && m.div_ceil(FMA_WIDE_BM) * (out_f / wide) >= cu * fill.wide_per_cu
+    {
+        wide
+    } else if shared_bytes(narrow) <= shared && out_f.is_multiple_of(narrow) {
+        narrow
+    } else {
+        return None;
+    };
+    let mut splits = fma_wide_split_plan(m, in_f, out_f, bn, cu, fill.split_per_cu);
+    while splits > 1 && crate::recorder::fma_wide_grid_x(m, out_f, bn, splits, max_x).is_err() {
+        splits /= 2;
+    }
+    crate::recorder::fma_wide_grid_x(m, out_f, bn, splits, max_x).ok()?;
+    Some((bn, splits))
+}
+
+/// Split-K count for the wide float FMA prefill GEMM (`native_gemm_fma.comp` `-DWIDE`): enough
+/// k slices (at most [`KQ_FMA_MAX_SPLITS`]) to give each of the device's compute units `per_cu`
+/// workgroups at the chosen tile, subject to `in_f % (32 * splits) == 0` so every slice stays
+/// `BK=32` aligned. A `per_cu` of 0 always gives one slice.
+pub(in crate::adapter) fn fma_wide_split_plan(
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    bn: usize,
+    cu: usize,
+    per_cu: usize,
+) -> usize {
+    let grid = (m.div_ceil(crate::kernels::FMA_WIDE_BM) * (out_f / bn).max(1)).max(1);
+    let mut splits = (cu * per_cu)
+        .div_ceil(grid)
+        .next_power_of_two()
+        .clamp(1, KQ_FMA_MAX_SPLITS);
+    while splits > 1 && !in_f.is_multiple_of(32 * splits) {
+        splits /= 2;
+    }
+    splits
+}

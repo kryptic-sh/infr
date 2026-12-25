@@ -219,6 +219,27 @@ pub(super) fn nc_prefill_gemm(
                 }
             }
             NcGemm::Fma => rec.matmul_fma_at(dt, xb, w_addr, w_off, out, m, in_f, out_f),
+            NcGemm::FmaWide { bn, splits } => {
+                if splits > 1 {
+                    let mpad = m.div_ceil(64) * 64;
+                    let pk = pooled(pool, be_, "kq_splitk_part", splits * mpad * out_f * 4)?;
+                    rec.matmul_fma_wide_splitk_at(
+                        dt,
+                        bn,
+                        xb,
+                        w_addr,
+                        w_off,
+                        pool[&pk].as_ref(),
+                        out,
+                        m,
+                        in_f,
+                        out_f,
+                        splits,
+                    );
+                } else {
+                    rec.matmul_fma_wide_at(dt, bn, xb, w_addr, w_off, out, m, in_f, out_f);
+                }
+            }
             NcGemm::KqFma { bn, splits } => {
                 if splits > 1 {
                     let mpad = m.div_ceil(64) * 64;

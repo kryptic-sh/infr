@@ -519,6 +519,13 @@ mod tests {
                 kernels::native_gemm_fma_spv(d).map(|(n, _)| n),
                 "native_gemm_fma gate vs spv disagree for {d:?}"
             );
+            for bn in kernels::FMA_WIDE_BN {
+                assert_eq!(
+                    kernels::native_gemm_fma_kernel_name(d).is_some(),
+                    kernels::native_gemm_fma_wide_spv(d, bn).is_some(),
+                    "native_gemm_fma_wide gate vs spv availability disagree for {d:?} bn={bn}"
+                );
+            }
             // The non-coopmat mmq tier gates on `moe_mmq_ok` and loads this table.
             assert_eq!(
                 infr_core::tensor::moe_mmq_ok(d),

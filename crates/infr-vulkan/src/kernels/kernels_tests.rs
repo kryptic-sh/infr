@@ -877,6 +877,55 @@ fn kq_fma_shared_matches_shader() {
     }
 }
 
+/// [`native_gemm_fma_wide_shared_bytes`] is what decides whether a device can take the wide float
+/// FMA prefill GEMM (`native_gemm_fma.comp` `-DWIDE`) at a tile width; the shader declares the
+/// arrays. Its tile constants, its shared declarations, and the `-DWIDE` / `-DBN` of each build
+/// must be the ones the Rust side counts.
+#[test]
+fn fma_wide_shared_matches_shader() {
+    let src = include_str!("../../shaders/native_gemm_fma.comp");
+    let wide = src
+        .split("#else // WIDE")
+        .nth(1)
+        .expect("native_gemm_fma.comp lacks `#else // WIDE`");
+    for want in [
+        format!("const uint BM = {FMA_WIDE_BM}u;"),
+        format!("const uint BK = {FMA_WIDE_BK}u;"),
+        "shared vec4 As[BK][BM / 4u];".to_string(),
+        "shared vec4 Ws[BK][uint(BN) / 4u];".to_string(),
+    ] {
+        assert!(
+            wide.contains(&want),
+            "native_gemm_fma.comp WIDE path lacks `{want}`"
+        );
+    }
+    let shared = wide
+        .lines()
+        .filter(|l| l.trim_start().starts_with("shared "))
+        .count();
+    assert_eq!(
+        shared, 2,
+        "native_gemm_fma.comp WIDE path declares other shared memory"
+    );
+    let build = include_str!("../../build/shaders/gemm.rs");
+    for dtype in [
+        infr_core::DType::F16,
+        infr_core::DType::Bf16,
+        infr_core::DType::F32,
+    ] {
+        for bn in FMA_WIDE_BN {
+            let (name, _) = native_gemm_fma_wide_spv(dtype, bn).expect("fma_wide build");
+            let at = build
+                .find(&format!("\"{name}\""))
+                .unwrap_or_else(|| panic!("{name} not in build/shaders/gemm.rs"));
+            let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+            for want in ["\"-DWIDE\"".to_string(), format!("\"-DBN={bn}\"")] {
+                assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+            }
+        }
+    }
+}
+
 /// The decode specialization's reduction must be a PLAIN subgroup reduce, never
 /// a clustered one. `attn_partial_dsplit.comp` (the width probe) spells the same width-32
 /// reduction as `subgroupClusteredAdd(., 32)`, and glslang emits `ClusteredReduce` for it;

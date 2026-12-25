@@ -951,3 +951,159 @@ fn gemm_warp_tile_choice_respects_tuning() {
         (true, false, false)
     );
 }
+
+/// Wide float FMA prefill GEMM (`native_gemm_fma_wide_{f16,bf16,f32}_{t64,t128}`) parity against
+/// `matmul_fma_at` and an f64 CPU reference across direct (`splits == 1`) and split-K
+/// (`splits > 1`) dispatches, non-128-multiple row counts (`m = 65, 130, 512`), and aligned
+/// non-zero `w_base` offsets. Also verifies that writes stay strictly inside `ceil(m/64)*64` rows.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn matmul_fma_wide_matches_fma_and_cpu() {
+    use infr_core::DType;
+    let Some(be) = infr_testkit::gpu_or_skip(crate::VulkanBackend::new()) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let max_shared = be.caps().max_shared_memory_bytes;
+    let mut ran = 0usize;
+
+    for dt in [DType::F16, DType::Bf16, DType::F32] {
+        for bn in crate::kernels::FMA_WIDE_BN {
+            if crate::kernels::native_gemm_fma_wide_shared_bytes(bn) > max_shared {
+                continue;
+            }
+            for &(m, k, n, w_base, splits) in &[
+                (65usize, 128usize, 128usize, 0usize, 1usize),
+                (130, 256, 256, 0, 1),
+                (130, 256, 128, 32, 1),
+                (512, 256, 256, 0, 1),
+                (65, 256, 128, 0, 4),
+                (130, 256, 256, 8, 4),
+                (512, 256, 256, 0, 2),
+            ] {
+                let total_elems = w_base + n * k;
+                let mut w_f32 = Vec::with_capacity(total_elems);
+                let mut w_bytes = Vec::with_capacity(total_elems * dt.dense_bytes(1).unwrap());
+                for i in 0..total_elems {
+                    let raw = ((i as u32).wrapping_mul(2654435761) >> 16) as i16 as f32 / 65536.0;
+                    match dt {
+                        DType::F16 => {
+                            let h = half::f16::from_f32(raw);
+                            w_f32.push(h.to_f32());
+                            w_bytes.extend_from_slice(&h.to_le_bytes());
+                        }
+                        DType::Bf16 => {
+                            let b = half::bf16::from_f32(raw);
+                            w_f32.push(b.to_f32());
+                            w_bytes.extend_from_slice(&b.to_le_bytes());
+                        }
+                        DType::F32 => {
+                            w_f32.push(raw);
+                            w_bytes.extend_from_slice(&raw.to_le_bytes());
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                let x: Vec<f32> = (0..m * k)
+                    .map(|i| ((i as f32) * 0.17).sin() * 0.25 - 0.03)
+                    .collect();
+
+                let x_buf = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
+                be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+                let w_buf = be.alloc(w_bytes.len(), BufferUsage::Weights).unwrap();
+                be.upload(w_buf.as_ref(), &w_bytes).unwrap();
+                let w_addr = w_buf.device_addr().unwrap();
+
+                let mpad = m.div_ceil(64) * 64;
+                let sentinel = f32::from_bits(0xDEAD_BEEF);
+                let init = vec![sentinel; (mpad + 1) * n];
+                let out_ref = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                let out_wide = be
+                    .alloc((mpad + 1) * n * 4, BufferUsage::Activations)
+                    .unwrap();
+                be.upload(out_wide.as_ref(), bytemuck::cast_slice(&init))
+                    .unwrap();
+
+                let parts = (splits > 1).then(|| {
+                    be.alloc(splits * mpad * n * 4, BufferUsage::Activations)
+                        .unwrap()
+                });
+
+                let rec = be.recorder().unwrap();
+                rec.matmul_fma_at(
+                    dt,
+                    x_buf.as_ref(),
+                    w_addr,
+                    w_base,
+                    out_ref.as_ref(),
+                    m,
+                    k,
+                    n,
+                );
+                if let Some(p) = &parts {
+                    rec.matmul_fma_wide_splitk_at(
+                        dt,
+                        bn,
+                        x_buf.as_ref(),
+                        w_addr,
+                        w_base,
+                        p.as_ref(),
+                        out_wide.as_ref(),
+                        m,
+                        k,
+                        n,
+                        splits,
+                    );
+                } else {
+                    rec.matmul_fma_wide_at(
+                        dt,
+                        bn,
+                        x_buf.as_ref(),
+                        w_addr,
+                        w_base,
+                        out_wide.as_ref(),
+                        m,
+                        k,
+                        n,
+                    );
+                }
+                rec.finish().unwrap();
+
+                let mut got_ref = vec![0f32; mpad * n];
+                be.download(out_ref.as_ref(), bytemuck::cast_slice_mut(&mut got_ref))
+                    .unwrap();
+                let mut got_wide = vec![0f32; (mpad + 1) * n];
+                be.download(out_wide.as_ref(), bytemuck::cast_slice_mut(&mut got_wide))
+                    .unwrap();
+
+                assert!(
+                    got_wide[mpad * n..]
+                        .iter()
+                        .all(|v| v.to_bits() == sentinel.to_bits()),
+                    "{dt:?} t{bn} m={m} k={k} n={n} w_base={w_base} splits={splits}: wrote past mpad={mpad}"
+                );
+
+                for r in 0..m {
+                    for o in 0..n {
+                        let cpu: f64 = w_f32[w_base + o * k..w_base + (o + 1) * k]
+                            .iter()
+                            .zip(&x[r * k..(r + 1) * k])
+                            .map(|(&w, &a)| f64::from(w) * f64::from(a))
+                            .sum();
+                        let g = got_wide[r * n + o];
+                        let rf = got_ref[r * n + o];
+                        assert!(
+                            g.is_finite()
+                                && (f64::from(g) - cpu).abs() < 1e-4 + 1e-4 * cpu.abs()
+                                && (g - rf).abs() < 1e-4 + 1e-4 * rf.abs(),
+                            "{dt:?} t{bn} m={m} k={k} n={n} w_base={w_base} splits={splits} \
+                             at ({r},{o}): wide={g} fma={rf} cpu={cpu}"
+                        );
+                    }
+                }
+                ran += 1;
+            }
+        }
+    }
+    assert!(ran > 0, "no wide FMA build fit device shared memory");
+}

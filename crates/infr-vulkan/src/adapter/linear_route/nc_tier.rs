@@ -1,7 +1,7 @@
 //! The non-coopmat tier: the device facts its choice reads, and which tiled GEMM takes a `Linear`.
 
 use super::f32_prefill::kq_f32_prefill;
-use super::kq_fma::{kq_fma_covers, kq_fma_plan_for};
+use super::kq_fma::{fma_wide_plan_for, kq_fma_covers, kq_fma_plan_for};
 use super::*;
 
 /// The arms of the non-coopmat tiled prefill GEMM tier (see the NON-COOPMAT comment in
@@ -11,6 +11,14 @@ use super::*;
 pub(in crate::adapter) enum NcGemm {
     Mmq,
     Fma,
+    /// The wide float FMA prefill tile (`native_gemm_fma.comp` `-DWIDE`): F16/BF16/F32 weights
+    /// in a `128 x bn` bank-conflict-free LDS tile with double-buffered register prefetch and
+    /// optional split-K, chosen for `m > 64` when the weight offset is 8-element aligned and the
+    /// device's shared memory and grid limits admit the plan.
+    FmaWide {
+        bn: usize,
+        splits: usize,
+    },
     /// The fp32 K-quant tile (`native_gemm_kq_fma.comp`): Q4_0/Q4_K/Q6_K weights dequantized
     /// in-shader, for parts without fast int8 dot (GCN) where the dp4a mmq emulation is slow. It
     /// carries the plan [`kq_fma_plan`] checked against the device: tile width and k slices.
@@ -154,7 +162,19 @@ pub(in crate::adapter) fn nc_gemm_choice(
     } else if t.caps.i8_dot && t.tuning.gemm_mmq && infr_core::tensor::moe_mmq_ok(dt) {
         Some(NcGemm::Mmq)
     } else if crate::kernels::native_gemm_fma_kernel_name(dt).is_some() {
-        Some(NcGemm::Fma)
+        if m > 64
+            && w_off.is_multiple_of(8)
+            && let Some((bn, splits)) = fma_wide_plan_for(t, m, in_f, out_f)
+        {
+            let splits = if t.tuning.gemm_kq_fma_split_k {
+                splits
+            } else {
+                1
+            };
+            Some(NcGemm::FmaWide { bn, splits })
+        } else {
+            Some(NcGemm::Fma)
+        }
     } else {
         None
     }

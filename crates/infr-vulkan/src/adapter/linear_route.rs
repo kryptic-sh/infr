@@ -92,4 +92,4 @@ pub(super) use f32_prefill::{kq_f32_prefill, moe_prefill_runs_int8, prefill_is_f
 #[cfg(test)]
 pub(super) use float::{F16NativeGemv, f16_native_gemv_sg_ok};
 #[cfg(test)]
-pub(super) use kq_fma::{KqFmaFill, kq_fma_plan, kq_fma_split_plan};
+pub(super) use kq_fma::{KqFmaFill, fma_wide_plan, kq_fma_plan, kq_fma_split_plan};

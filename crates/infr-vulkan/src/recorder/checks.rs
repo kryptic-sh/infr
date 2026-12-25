@@ -167,6 +167,23 @@ impl Recorder<'_> {
             .map_err(|e| self.fail(e))
             .is_ok()
     }
+
+    /// [`check_fma_wide_gemm_align`] while recording: `false` fails the recording, and the caller
+    /// records no dispatch.
+    #[must_use]
+    pub(super) fn fma_wide_gemm_align_fits(
+        &self,
+        kernel: &str,
+        k: usize,
+        n: usize,
+        bn: usize,
+        w_base: usize,
+        splits: usize,
+    ) -> bool {
+        check_fma_wide_gemm_align(kernel, k, n, bn, w_base, splits)
+            .map_err(|e| self.fail(e))
+            .is_ok()
+    }
 }
 
 /// Refuses a block-quantized GEMV whose `in_f` or `w_base` is off the kernel's `align`-element
@@ -255,6 +272,48 @@ pub(super) fn check_kq_fma_gemm_align(
     Ok(())
 }
 
+/// Refuses a wide `native_gemm_fma` (`-DWIDE`) dispatch whose tile width, K-tile stride, weight
+/// offset alignment, or split-K stride is off-grid.
+///
+/// The shader steps `n` in whole `bn`-wide column tiles, `k` in whole `BK=32` chunks evenly
+/// divided across `splits` k-slices, and reads weights via 16-byte `NW4` loads (requiring 8-element
+/// alignment for F16/BF16 and 4-element alignment for F32, satisfied by `w_base % 8 == 0`).
+pub(super) fn check_fma_wide_gemm_align(
+    kernel: &str,
+    k: usize,
+    n: usize,
+    bn: usize,
+    w_base: usize,
+    splits: usize,
+) -> Result<()> {
+    if bn == 0 || n == 0 || !n.is_multiple_of(bn) {
+        return Err(be(format!(
+            "{kernel}: n must be a nonzero multiple of bn (got n={n}, bn={bn})"
+        )));
+    }
+    if k == 0 || !k.is_multiple_of(32) {
+        return Err(be(format!(
+            "{kernel}: k must be a nonzero multiple of 32 (got k={k})"
+        )));
+    }
+    if !w_base.is_multiple_of(8) {
+        return Err(be(format!(
+            "{kernel}: w_base must be a multiple of 8 (got w_base={w_base})"
+        )));
+    }
+    if splits == 0
+        || !32usize
+            .checked_mul(splits)
+            .is_some_and(|step| k.is_multiple_of(step))
+    {
+        return Err(be(format!(
+            "{kernel}: k must be a multiple of 32 * splits with splits >= 1 \
+             (got k={k}, splits={splits})"
+        )));
+    }
+    Ok(())
+}
+
 /// The flat workgroup grid of the dense tiled GEMMs without matrix units
 /// ([`Recorder::matmul_mmq_at`], [`Recorder::matmul_fma_at`], [`Recorder::matmul_mmq_q4k`],
 /// [`Recorder::matmul_mmq_q6k`]): one workgroup per square output tile of the kernels' BM = BN.
@@ -308,6 +367,24 @@ pub fn kq_fma_grid_x(
     max_x: u32,
 ) -> std::result::Result<u32, usize> {
     let gx = m.div_ceil(crate::kernels::KQ_FMA_BM) * (n / bn).max(1) * splits;
+    if gx <= max_x as usize {
+        Ok(gx as u32)
+    } else {
+        Err(gx)
+    }
+}
+
+/// Workgroups one wide `native_gemm_fma` (`-DWIDE`) dispatch records — row tiles × column tiles ×
+/// k slices — or, as the error, that count when it is past `max_x`. Same 1-D grid convention as
+/// [`kq_fma_grid_x`].
+pub fn fma_wide_grid_x(
+    m: usize,
+    n: usize,
+    bn: usize,
+    splits: usize,
+    max_x: u32,
+) -> std::result::Result<u32, usize> {
+    let gx = m.div_ceil(crate::kernels::FMA_WIDE_BM) * (n / bn).max(1) * splits;
     if gx <= max_x as usize {
         Ok(gx as u32)
     } else {

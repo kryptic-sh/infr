@@ -874,8 +874,8 @@ depth than the kernel it replaced there; it crossed over between d16384 and
 d32768 and lost 1.5% at d32768 (gemma-3-12b tg128 70.8 against 71.9).
 Re-measured 2026-12-20 at `b506b08d`, the loss is gone: `ON/OFF` is 1.009 at
 d16384 and 1.000 at d32768
-([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md), "2026-12-20:
-`attn_decode.enabled` A/B (gemma-3-12b)").
+([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md) at `f65ba697`,
+"2026-12-20: `attn_decode.enabled` A/B (gemma-3-12b)").
 
 Recorded 2026-08-02, for the crossover study, from the profiled runs
 (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`) of the same 2026-08-02 A/B: ON is the
@@ -1021,7 +1021,7 @@ the 289.4 t/s comparison above is closed (1.7B `pp16@32k` 288.5 → 594.4 t/s
 there); the current reading, from 2026-12-21: `pp16@d32k` is 1,517 against 834
 t/s (1.820×) on Qwen3-0.6B, 1,330 against 641 (2.073×) on 1.7B and 487 against
 274 (1.781×) on 8B Q4_K_M
-([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md), run 5).
+([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md) at `f65ba697`, run 5).
 
 ### The flash tier at depth (2026-12-03): what pp8/pp16 were missing
 
@@ -1216,7 +1216,7 @@ wins across every prompt-heavy and deep cell (+12.9% to +44.5%) with a small
 `attn_flash_sg_matches_warp_bitwise` passes all 9 shapes on `Vulkan0`
 (bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and
 `attn_flash_own`). The row `radv-rdna3-flash-sg-rows` turns it on for discrete
-RDNA3 under RADV ([`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)).
+RDNA3 under RADV (`devices/rx7900xtx-radv.md` at `f65ba697`).
 
 ### GQA-folded flash prefill on AMD Windows (`attn_flash.gqa_fold`, 2026-12-04)
 
@@ -1253,8 +1253,8 @@ cells) wins by +37.6% to +262.2% while `8B pp32000` stays flat (+0.1%, routed to
 The row `amd-proprietary-rdna3-flash-gqa-fold` turns it on for discrete RDNA3
 under AMD Windows, and `radv-rdna3-flash-gqa-fold` turns it on for discrete
 RDNA3 under RADV (2026-12-17, +20.5% to +139.2% on `pp8`/`pp16` at
-`d16384`/`d32768` across Qwen3-0.6B/1.7B/8B;
-[`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)).
+`d16384`/`d32768` across Qwen3-0.6B/1.7B/8B; `devices/rx7900xtx-radv.md` at
+`f65ba697`).
 
 ### The rows-batched tier at 8 rows (2026-12-03)
 

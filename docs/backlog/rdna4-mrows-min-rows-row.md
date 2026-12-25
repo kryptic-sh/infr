@@ -24,8 +24,8 @@ default, the Int8 and q8-KV runs, and depth 32768. If the default does not reach
 there too (`docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`, "2026-12-20").
 Owed before a row: `pp4@d32768`, a `pp6` or `pp8` cell, Qwen3-1.7B (and 8B if it
 runs), and the same spread. It would be a row for that device, not a default:
-the RX 7900 XTX loses on this path (`docs/perf/devices/rx7900xtx-radv.md`,
-"2026-12-20").
+the RX 7900 XTX loses on this path (`docs/perf/devices/rx7900xtx-radv.md` at
+`f65ba697`, "2026-12-20").
 
 **Next diagnosis on the 9060 XT:** 2-token turns, which 3 does not help
 (Qwen3-1.7B pp2 at 16k: 105 against 161 t/s).

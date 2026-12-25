@@ -1160,9 +1160,9 @@ max KL 9.5x (`3.0951e-7`), and passes the full `gpu_seam_tolerance_lfm3` gate
 passes with zero stale defects). Prefill cost on `LFM3-1.7B-F16` (ABBA, `-r 3`,
 under `gatr perf`): `pp512@d0` `5322.12` to `4205.86` t/s (`0.790x`, `-21.0%`),
 `pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`, `-20.3%`); K-quant models
-are unaffected. The per-run table is in
-[`perf/devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md). Set
-`gemm.float_coopmat=true` to restore the coopmat GEMMs on RDNA3 RADV.
+are unaffected. The per-run table is in `perf/devices/rx7900xtx-radv.md` at
+`f65ba697`. Set `gemm.float_coopmat=true` to restore the coopmat GEMMs on RDNA3
+RADV.
 
 `gemm.quant_coopmat` (default `true` everywhere, no row) is the same switch for
 quantized-weight prefill Linears: the K-quants (Q4_K, Q5_K, Q6_K and the rest),
@@ -1964,13 +1964,12 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   path (arms `4`, `3` and `2` pooled) costs 14% at d32768 on 0.6B and 1.7B and
   4% on 8B, costs 8% and 12% at d16384 on 0.6B and 1.7B and gains 2% on 8B; d0
   is unchanged. A lower default does not hold on the RX 7900 XTX, so `12` stays
-  ([`perf/devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md)). A
-  partial 2026-12-20 A/B of `12` against `2` on the Raphael iGPU (RADV, Mesa
-  26.3.2) on Qwen3-0.6B at d16384 and d32768 points at `3` (`3` runs `12`'s
-  route at pp2 and `2`'s at pp3 and up; not run as an arm): `2` loses at pp2
-  (0.745, 0.807), as on the XTX, and wins at pp3 (1.079, 1.097; the XTX has no
-  pp3 cell) and pp4@d16384 (1.420, where the XTX's is 0.914 on 0.6B). No Raphael
-  RADV row exists
+  (`perf/devices/rx7900xtx-radv.md` at `f65ba697`). A partial 2026-12-20 A/B of
+  `12` against `2` on the Raphael iGPU (RADV, Mesa 26.3.2) on Qwen3-0.6B at
+  d16384 and d32768 points at `3` (`3` runs `12`'s route at pp2 and `2`'s at pp3
+  and up; not run as an arm): `2` loses at pp2 (0.745, 0.807), as on the XTX,
+  and wins at pp3 (1.079, 1.097; the XTX has no pp3 cell) and pp4@d16384 (1.420,
+  where the XTX's is 0.914 on 0.6B). No Raphael RADV row exists
   ([`perf/devices/raphael-radv-ddr5-6000-64gb.md`](perf/devices/raphael-radv-ddr5-6000-64gb.md)).
 - `attn_mrows.min_kv` is the fewest cached keys that take the rows-batched
   split-K tier. Default: `8192`; lowered to `2048` for integrated Intel Xe1
@@ -2372,10 +2371,10 @@ and `kvh` from `gl_WorkGroupID.z`. Every reader of one `(kvh, chunk)` K/V slice
 runs consecutively along `x` for L2 reuse. Single-row decode (`rows == 1`),
 `attn_decode`, and `attn_mrows` are untouched. Output is bit-identical to the
 default grid (`attn_partial_rows_x_matches_bitwise`). On the RX 7900 XTX under
-RADV (`perf/devices/rx7900xtx-radv.md`), results are mixed (`+1.8%` to `+6.6%`
-on Qwen3-8B `pp2`/`pp4@d32768`, `-5.7%` on Qwen3-30B-A3B `pp4@d32768`, `-3.3%`
-on Qwen3-0.6B `pp4@d16384`), so the generic default stays `false`. On integrated
-AMD RDNA2 under RADV (Raphael iGPU,
+RADV (`perf/devices/rx7900xtx-radv.md` at `f65ba697`), results are mixed
+(`+1.8%` to `+6.6%` on Qwen3-8B `pp2`/`pp4@d32768`, `-5.7%` on Qwen3-30B-A3B
+`pp4@d32768`, `-3.3%` on Qwen3-0.6B `pp4@d16384`), so the generic default stays
+`false`. On integrated AMD RDNA2 under RADV (Raphael iGPU,
 `perf/devices/raphael-radv-ddr5-6000-64gb.md`), it wins all 4 measured cells by
 `+4.9%` to `+30.0%` (Qwen3-0.6B `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`), so
 the built-in row `radv-rdna2-integrated-attn-split-rows-x` enables it there. On

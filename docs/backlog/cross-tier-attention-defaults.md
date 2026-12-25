@@ -10,7 +10,7 @@ cross-tier tuning wins to defaults"). Open, on the RX 7900 XTX:
   the MX550 each set their own in `crates/infr-vulkan/src/tuning/table.toml`).
   Not measured. The XTX `attn_mrows.min_rows` A/B is done and keeps 12, so no
   default replaces the per-device rows for `min_rows`
-  (`docs/perf/devices/rx7900xtx-radv.md`).
+  (`docs/perf/devices/rx7900xtx-radv.md` at `f65ba697`).
 - Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550): `attn_flash.row_own` and
   `attn_flash.sg_rows` are proven bit-identical wins on the devices with rows in
   `table.toml`: `row_own` on RDNA3 RADV and RDNA3 AMD Windows

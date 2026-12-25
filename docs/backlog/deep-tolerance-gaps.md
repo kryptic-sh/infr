@@ -62,10 +62,11 @@ are `tolerance::DEEP_TABLE`.
   2026-12-20) have landed since the distances above were measured. Run since:
   `gpu_deep_tolerance_qwen3` with it at `INFR_TOL_DEPTH=4096` on Intel Xe1
   (`docs/kernel-tuning.md`); and, without it, on the RX 7900 XTX
-  (`docs/perf/devices/rx7900xtx-radv.md`) `gpu_deep_tolerance_qwen35` passing at
-  `5.123e-4` against `1.3e-3`, down from `1.3912e-3` on `main`, in "2026-12-17:
-  nonfa f32 scores A/B (Qwen3.5-0.8B)", and `gpu_deep_tolerance_*` passing in
-  "2026-12-17: `attn_flash.gqa_fold` A/B" (tree `d05d32ad`).
+  (`docs/perf/devices/rx7900xtx-radv.md` at `f65ba697`)
+  `gpu_deep_tolerance_qwen35` passing at `5.123e-4` against `1.3e-3`, down from
+  `1.3912e-3` on `main`, in "2026-12-17: nonfa f32 scores A/B (Qwen3.5-0.8B)",
+  and `gpu_deep_tolerance_*` passing in "2026-12-17: `attn_flash.gqa_fold` A/B"
+  (tree `d05d32ad`).
 - **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
   every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
   static per-token decode (`deep_runs_for` leaves them out as running the same

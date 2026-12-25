@@ -33,9 +33,8 @@ through the other sessions.
   - **Order:** Slice E for `PTQ1_0`; Slice E for `Q1_0` / `PQ1_0`; warp builds
     for `Q2_0` / `PQ2_0`; warp builds for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
 - **Gaps on the RX 7900 XTX (RADV, `6101a09f` against fork `ba8becb`,
-  [`devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md), run 6).**
-  Its `PTQ1_0` and `Q1_0` figures predate the run decode. The same order as
-  above fits:
+  `docs/perf/devices/rx7900xtx-radv.md` at `f65ba697`, run 6).** Its `PTQ1_0`
+  and `Q1_0` figures predate the run decode. The same order as above fits:
   - **`PTQ1_0`:** 0.10 to 0.15 on pp2 to pp8 at d0, 0.29 to 0.36 on decode, 0.38
     to 0.62 on prefill from pp512 up.
   - **`Q1_0`:** 0.14 to 0.35 on pp2 to pp16 at d0, 0.40 on pp512 and tg128.

@@ -5,11 +5,11 @@
 **Kind:** the rows below the flash tier's floor and the remaining MoE gap are
 open.
 
-**What is open** (`docs/perf/devices/rx7900xtx-radv.md`, runs 2, 4 and 5):
+**What is open** (`docs/perf/devices/rx7900xtx-radv.md`, runs 2, 4, 5 and 7):
 
 - `pp4@d32k` is behind on every model: Qwen3-0.6B 0.857, 1.7B 0.905, 8B Q4_K_M
-  0.600, 8B Q6_K 0.61, MoE 0.61.
-- `pp2@d32k` is behind on 8B (Q4_K_M 0.883, Q6_K 0.79) and the MoE (0.65); 0.6B
+  0.575, 8B Q6_K 0.61, MoE 0.61.
+- `pp2@d32k` is behind on 8B (Q4_K_M 0.822, Q6_K 0.79) and the MoE (0.65); 0.6B
   and 1.7B are ahead (1.405, 1.356).
 - The MoE's cells at depth (`pp2`–`pp16` at 16k and 32k) run 0.55–0.90,
   [`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md)'s gap under RADV where the
@@ -20,15 +20,16 @@ open.
   `pp4@d32k` 0.31–0.43×, against the XTX's 0.600–0.905×.
 
 **Evidence.** The 2- and 4-row cells stay on the split-K partial
-(`attn_partial_bda`) because the other routes lose there: the page's 2026-12-20
-`attn_mrows.min_rows` A/B (`12` default against `4`/`3`/`2`) has the batched
-route at 0.847–0.869 of the default on `pp4@d32768` for 0.6B and 1.7B
-(0.956–0.963 for 8B) and `min_rows=2` at 0.514–0.612 on `pp2@d32768`. The
-remaining cost is the partial kernel's per-chunk time. Indirect evidence for it
-is `a1381780`'s profile (2026-12-03, Qwen3-1.7B at 8 rows and 32k, before 8 rows
-moved to flash): 1.5 ms per dispatch against llama.cpp's 11.7 ms for the same
-prefill (0.42 ms a layer), in `docs/perf/vulkan-long-context.md`, "The split-K
-partial's cost per dispatch at 32k".
+(`attn_partial_bda`) because the other routes lose there: the 2026-12-20
+`attn_mrows.min_rows` A/B (`docs/perf/devices/rx7900xtx-radv.md` at `f65ba697`,
+`12` default against `4`/`3`/`2`) has the batched route at 0.847–0.869 of the
+default on `pp4@d32768` for 0.6B and 1.7B (0.956–0.963 for 8B) and `min_rows=2`
+at 0.514–0.612 on `pp2@d32768`. The remaining cost is the partial kernel's
+per-chunk time. Indirect evidence for it is `a1381780`'s profile (2026-12-03,
+Qwen3-1.7B at 8 rows and 32k, before 8 rows moved to flash): 1.5 ms per dispatch
+against llama.cpp's 11.7 ms for the same prefill (0.42 ms a layer), in
+`docs/perf/vulkan-long-context.md`, "The split-K partial's cost per dispatch at
+32k".
 
 **What it would take:** a kernel slice, `attn_partial.comp`'s score and P·V
 loops without cooperative matrices, and K/V re-read per chunk on a span far past

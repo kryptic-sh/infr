@@ -278,8 +278,8 @@ flash rows, [`vulkan-long-context.md`](vulkan-long-context.md).
 **Decode logits on device, `8915c110` against `abdda370` (2026-12-07).** Moved
 here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the RX 9060 XT under
 RADV; a code change with no tuning row on this card, so no A/B stays there). The
-XTX's A/B of the same change, and the row `radv-rx7900xtx-logits-direct`, are on
-`perf/devices/rx7900xtx-radv.md`; the open cause is
+XTX's A/B of the same change, and the row `radv-rx7900xtx-logits-direct`, are in
+`perf/devices/rx7900xtx-radv.md` at `f65ba697`; the open cause is
 [`lm-head-vram-write`](../backlog/lm-head-vram-write.md).
 
 A = `abdda370`, B = `8915c110` ("perf(llama): write the decode logits on
@@ -509,9 +509,9 @@ Why, from the code at `e20bcead`:
 
 ### The `m=9..16` band (2026-12-25)
 
-`native_mrow_f16_m16` (`native_gemv_bf16.comp -DMROW` at `MR=16`, one output
-row per workgroup) takes F16 `m=9..16`, which used to run `native_gemm_fma_f16`.
-RX 7900 XTX (`Vulkan0`), RADV Mesa 26.3.3, `infr bench -p <m> -n 0 -r 5`:
+`native_mrow_f16_m16` (`native_gemv_bf16.comp -DMROW` at `MR=16`, one output row
+per workgroup) takes F16 `m=9..16`, which used to run `native_gemm_fma_f16`. RX
+7900 XTX (`Vulkan0`), RADV Mesa 26.3.3, `infr bench -p <m> -n 0 -r 5`:
 
 | Model          | `pp9` before | `pp9` after | `pp12` before | `pp12` after | `pp16` before | `pp16` after |
 | -------------- | -----------: | ----------: | ------------: | -----------: | ------------: | -----------: |
@@ -951,18 +951,17 @@ Decode differs by -1.3% to +1.4%; prefill by -0.2% to +0.1%.
 
 `rmsnorm_q8` (256 threads) and `rmsnorm_wide_q8` (1024 threads) fuse `quant_q8`
 into decode `Op::RmsNorm` (`m == 1`, `dim % 32 == 0`) when the immediately
-following live, non-fused `Op::Linear` consumes `Q8_TAGS_DECODE` (`"mmv"`).
-Both builds still write `y` (f32) alongside `(qa, dact, sact)` using the exact
+following live, non-fused `Op::Linear` consumes `Q8_TAGS_DECODE` (`"mmv"`). Both
+builds still write `y` (f32) alongside `(qa, dact, sact)` using the exact
 `quant_q8` math (`exact_div`, `roundEven`, `subgroupMax`, `subgroupAdd`),
 verified bit-for-bit on `Vulkan0` (RX 7900 XTX) and `Vulkan1` (Raphael iGPU)
 across `dim = 1024, 2048, 4096` (`rmsnorm_q8_parity`) and along full model runs
 (`gpu_op_tap`, 0.000e0 emulation RMS on all 3596 int8 Linears).
 
-Measured on `main` at `1fd82603` plus this change, release build, RADV
-(RX 7900 XTX `Vulkan0` and Raphael iGPU `Vulkan1`), under `gatr perf`, ABBA
-(`false` / `true` / `true` / `false`), unsloth `Q4_K_M` models, default
-llama-bench workload (`infr bench MODEL --dev VulkanN -p 0 -n N -d D -r R
---json`).
+Measured on `main` at `1fd82603` plus this change, release build, RADV (RX 7900
+XTX `Vulkan0` and Raphael iGPU `Vulkan1`), under `gatr perf`, ABBA (`false` /
+`true` / `true` / `false`), unsloth `Q4_K_M` models, default llama-bench
+workload (`infr bench MODEL --dev VulkanN -p 0 -n N -d D -r R --json`).
 
 Dispatch and barrier counts (`INFR_PROF_OPS=1 INFR_SEAM_REPLAY=0` and
 `INFR_PROF_STAGES=1` on replay, `Vulkan0`, `-p 0 -n 16 -r 1`):
@@ -974,14 +973,14 @@ Dispatch and barrier counts (`INFR_PROF_OPS=1 INFR_SEAM_REPLAY=0` and
 
 ABBA throughput (means of the two arms in t/s):
 
-| Device        | Model      | Shape       | Config                                 | Off t/s | On t/s | Change |
-| ------------- | ---------- | ----------- | -------------------------------------- | ------: | -----: | -----: |
-| Vulkan0 (XTX) | Qwen3-0.6B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 1 iter)    |  677.66 | 691.68 |  +2.1% |
-| Vulkan0 (XTX) | Qwen3-0.6B | tg64 d16384 | `rmsnorm_wide_q8` (1024 th, 1 iter)    |  282.47 | 283.40 |  +0.3% |
-| Vulkan1 (iGP) | Qwen3-0.6B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 1 iter)    |   85.10 |  85.08 |  +0.0% |
-| Vulkan0 (XTX) | Qwen3-0.6B | tg128 d0    | `rmsnorm_q8` (256 th, 4 iters)         |  675.19 | 633.34 |  −6.2% |
-| Vulkan0 (XTX) | Qwen3-1.7B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 2 iters)   |  435.07 | 418.36 |  −3.8% |
-| Vulkan0 (XTX) | Qwen3-8B   | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 4 iters)   |  145.84 | 139.92 |  −4.1% |
+| Device        | Model      | Shape       | Config                               | Off t/s | On t/s | Change |
+| ------------- | ---------- | ----------- | ------------------------------------ | ------: | -----: | -----: |
+| Vulkan0 (XTX) | Qwen3-0.6B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 1 iter)  |  677.66 | 691.68 |  +2.1% |
+| Vulkan0 (XTX) | Qwen3-0.6B | tg64 d16384 | `rmsnorm_wide_q8` (1024 th, 1 iter)  |  282.47 | 283.40 |  +0.3% |
+| Vulkan1 (iGP) | Qwen3-0.6B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 1 iter)  |   85.10 |  85.08 |  +0.0% |
+| Vulkan0 (XTX) | Qwen3-0.6B | tg128 d0    | `rmsnorm_q8` (256 th, 4 iters)       |  675.19 | 633.34 |  −6.2% |
+| Vulkan0 (XTX) | Qwen3-1.7B | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 2 iters) |  435.07 | 418.36 |  −3.8% |
+| Vulkan0 (XTX) | Qwen3-8B   | tg128 d0    | `rmsnorm_wide_q8` (1024 th, 4 iters) |  145.84 | 139.92 |  −4.1% |
 
 **Why `rmsnorm.fuse_q8_max_dim` defaults to `1024`:** `rmsnorm` runs as a single
 workgroup (one WGP). Each pass-2 iteration runs two software `exact_div` calls
@@ -1000,8 +999,8 @@ zero regression on wider models.
 Measured at `5be63609` on RX 7900 XTX (`Vulkan0`, RADV Mesa `26.3.3`), release
 build, default llama-bench workload (`-r 5`):
 
-- **Qwen3-0.6B `Q4_K_M`, `tg128@d0`:** **757.4 t/s** (756.2–758.3, spread
-  0.3%) after fusing `quant_q8` into `rmsnorm_wide_q8` (`39b73ec9`),
+- **Qwen3-0.6B `Q4_K_M`, `tg128@d0`:** **757.4 t/s** (756.2–758.3, spread 0.3%)
+  after fusing `quant_q8` into `rmsnorm_wide_q8` (`39b73ec9`),
   `silu_mul_fused_q8` (`4d9416aa`), and `attn_combine_live_q8` (`c227d836`), up
   from the 666.1 t/s baseline and ahead of `llama.cpp`'s 746 t/s.
 - **ERNIE-4.5-0.3B-PT `F16`, `tg128@d0`:** **811.4 t/s** (809.8–812.9, spread
@@ -1016,9 +1015,8 @@ that skip to decode replay via `dispatch_indirect(0)` was declined:
 
 - Static decode already routes `n_chunks == 1` to `attn_kv` with no combine
   pass.
-- Under replay, `lv == 1` only holds at very shallow depth (`kv <= 16..64`),
-  and an indirect-zero dispatch still pays barrier and indirect-launch
-  overhead.
+- Under replay, `lv == 1` only holds at very shallow depth (`kv <= 16..64`), and
+  an indirect-zero dispatch still pays barrier and indirect-launch overhead.
 - Writing final output directly from `attn_decode` risks pushing it past its
   96-VGPR 16-wave occupancy ceiling and conflicts with `attn_combine_live_q8`
   fusing the following `quant_q8`.

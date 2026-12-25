@@ -40,4 +40,5 @@ allocated as rings — and the static gate's row bound rejects it rather than
 assuming).
 
 Gemma above d16384 was the one place it lost (1.5% at d32768); a 2026-12-20
-re-measure found the loss gone (`docs/perf/devices/rx7900xtx-radv.md`).
+re-measure found the loss gone (`docs/perf/devices/rx7900xtx-radv.md` at
+`f65ba697`).

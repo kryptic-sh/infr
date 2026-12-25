@@ -99,6 +99,14 @@ pub fn parse_str(text: &str, label: &Path) -> Result<(PartialConfig, Vec<String>
     {
         *tf = dir.join(&*tf);
     }
+    // Same convention for `chat.template_file` inside a config file; `INFR_CHAT_TEMPLATE_FILE`,
+    // `--chat-template-file` and `--set` stay relative to the working directory.
+    if let Some(Some(tf)) = &mut partial.chat.template_file
+        && tf.is_relative()
+        && let Some(dir) = label.parent().filter(|d| !d.as_os_str().is_empty())
+    {
+        *tf = dir.join(&*tf);
+    }
     super::tune::stamp_layer(&mut partial, super::TuneLevel::Config);
     Ok((partial, warnings))
 }

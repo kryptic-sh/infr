@@ -353,6 +353,11 @@ pub enum Cmd {
             hide_env = true
         )]
         diffusion_visual: String,
+        /// Path to a Jinja2 chat-template file overriding the model's embedded
+        /// `tokenizer.chat_template` (and allowing models without one). Config
+        /// `chat.template_file` / INFR_CHAT_TEMPLATE_FILE.
+        #[arg(long = "chat-template-file", value_name = "PATH")]
+        chat_template_file: Option<PathBuf>,
         #[command(flatten)]
         device: DeviceOpts,
         #[command(flatten)]
@@ -382,6 +387,11 @@ pub enum Cmd {
         /// multi-slot engine, ignored" note) from the default (silent).
         #[arg(long = "parallel", visible_alias = "np", short = 'n', value_name = "N")]
         parallel: Option<usize>,
+        /// Path to a Jinja2 chat-template file overriding the model's embedded
+        /// `tokenizer.chat_template` (and allowing models without one). Config
+        /// `chat.template_file` / INFR_CHAT_TEMPLATE_FILE.
+        #[arg(long = "chat-template-file", value_name = "PATH")]
+        chat_template_file: Option<PathBuf>,
         /// `--ctx` here is the PER-SLOT window (divided from the VRAM fit by `--parallel` when
         /// unset); see the shared `DeviceOpts` flags below.
         #[command(flatten)]

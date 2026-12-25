@@ -15,6 +15,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_chat::ChatMessage` gained `pub reasoning_content: Option<String>`**
   (already `Default`).
 
+### Added
+
+- **`--chat-template-file <PATH>`** on `infr run` and `infr serve`, backed by
+  config key `chat.template_file` (`[chat]` in `infr.toml` / `--set`) and
+  `INFR_CHAT_TEMPLATE_FILE`: replaces a model's embedded
+  `tokenizer.chat_template` (and lets models without one run). The file is read
+  and syntax-checked once at startup (UTF-8, ≤ 256 KiB), surfacing errors that
+  name the path. `infr-chat` adds `load_template_file`, `TemplateFileError`,
+  `CHAT_TEMPLATE_BYTES_MAX`, and `render_chat_{jinja,user,oai_thinking}_with`.
+
 ### Changed
 
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,

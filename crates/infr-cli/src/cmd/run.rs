@@ -114,6 +114,10 @@ pub fn cmd_run(
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
     use std::io::Write;
+    // Fail fast on a missing/unreadable/malformed template file before downloading or loading weights.
+    if let Some(path) = cfg.chat.template_file.as_deref() {
+        infr_chat::load_template_file(path)?;
+    }
     let (gguf, tok) = resolve(model, cfg)?;
     // Stamped next to the mapping it guards; every generation below, one-shot or a chat turn, is
     // checked before and after.

@@ -735,3 +735,12 @@ pull_jobs = 8
 # The context the model was trained for. Unset: the file's
 # rope.scaling.original_context_length, else its context_length.
 # yarn_orig_ctx = 32768
+
+# ── chat ─────────────────────────────────────────────────────────────────────
+
+[chat]
+# Path to a Jinja2 chat-template file that replaces the model's embedded
+# tokenizer.chat_template (and lets a model without one run). Same knob as
+# `--chat-template-file` / INFR_CHAT_TEMPLATE_FILE. A relative path in this
+# file resolves beside this config file. Default: unset = model's own template.
+# template_file = "/path/to/chat.jinja"

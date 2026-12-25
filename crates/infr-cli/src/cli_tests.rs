@@ -134,6 +134,7 @@ fn bench_pins_ignore_eos_through_the_cli_layer() {
         model: "m".to_string(),
         message: None,
         diffusion_visual: String::new(),
+        chat_template_file: None,
         device: device_opts(None),
         sampling: no_sampling_opts(),
     })
@@ -235,5 +236,28 @@ fn diffusion_visual_takes_one_or_force_and_refuses_another_word() {
     for value in ["0", "true", "yes", "Force"] {
         let err = parse(value).err().expect("refused").to_string();
         assert!(err.contains("expected `1` or `force`"), "{value:?}: {err}");
+    }
+}
+
+#[test]
+fn chat_template_file_flag_reaches_config_on_run_and_serve() {
+    for argv in [
+        vec!["infr", "run", "m", "--chat-template-file", "custom.jinja"],
+        vec!["infr", "serve", "m", "--chat-template-file", "custom.jinja"],
+    ] {
+        let cli = Cli::try_parse_from(&argv).expect("flag parses");
+        let cmd = cli.cmd.expect("subcommand");
+        let flags = cli_flag_layer(&cmd).unwrap();
+        assert!(flags.is_path_set("chat.template_file"));
+        // Dedicated flag beats both `INFR_CHAT_TEMPLATE_FILE` and `--set chat.template_file=...`.
+        let cfg = resolve_cfg(
+            &[("INFR_CHAT_TEMPLATE_FILE", "env.jinja")],
+            flags,
+            &["chat.template_file=set.jinja"],
+        );
+        assert_eq!(
+            cfg.chat.template_file.as_deref(),
+            Some(Path::new("custom.jinja"))
+        );
     }
 }

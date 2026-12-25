@@ -35,12 +35,23 @@ pub use vulkan::DenseSeamChat;
 
 /// The error of a chat-template render that failed: [`no_template_err`] for a GGUF with no template,
 /// else the template's own, kept typed so a caller can tell a template that refused the messages
-/// (`TemplateError::raised`) from one that broke.
+/// (`TemplateError::raised`) from one that broke. When `template_file` is `Some`, it is attached
+/// as context so render-time failures from a custom template name the file while keeping
+/// `TemplateError` downcastable.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn template_err(e: infr_chat::TemplateError) -> anyhow::Error {
+pub(crate) fn template_err(
+    e: infr_chat::TemplateError,
+    template_file: Option<&std::path::Path>,
+) -> anyhow::Error {
     match e {
         infr_chat::TemplateError::NoTemplate => no_template_err(),
-        e @ infr_chat::TemplateError::Render(_) => anyhow::Error::new(e),
+        e @ infr_chat::TemplateError::Render(_) => {
+            let err = anyhow::Error::new(e);
+            match template_file {
+                Some(path) => err.context(format!("chat template file `{}`", path.display())),
+                None => err,
+            }
+        }
     }
 }
 
@@ -49,7 +60,7 @@ pub(crate) fn template_err(e: infr_chat::TemplateError) -> anyhow::Error {
 fn no_template_err() -> anyhow::Error {
     anyhow!(
         "model GGUF has no chat template (`tokenizer.chat_template`). infr requires an instruct \
-         model with an embedded chat template."
+         model with an embedded chat template, or pass `--chat-template-file`."
     )
 }
 

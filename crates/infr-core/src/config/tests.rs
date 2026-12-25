@@ -2680,3 +2680,52 @@ fn the_chain_of_an_unreadable_config_file_says_the_reason_once() {
     let chain = crate::error::tests::chain(&err);
     assert_eq!(chain.matches(&said).count(), 1, "{chain}");
 }
+
+/// `chat.template_file` defaults to `None`, parses from TOML, `INFR_CHAT_TEMPLATE_FILE` and
+/// `--set`, and resolves a relative path inside a config file against that file's directory.
+#[test]
+fn chat_template_file_parses_across_layers_and_resolves_relative_to_config_file() {
+    assert_eq!(Config::default().chat.template_file, None);
+
+    let text = "[chat]\ntemplate_file = \"custom.jinja\"\n";
+    let (p, warnings) = file::parse_str(text, Path::new("/etc/infr/config.toml")).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let cfg = Config::load_from_layers(&[p]);
+    assert_eq!(
+        cfg.chat.template_file.as_deref(),
+        Some(Path::new("/etc/infr/custom.jinja"))
+    );
+
+    // `./infr.toml` (no folder part) keeps the path as written.
+    let cfg = Config::load_from_layers(&[file_layer(text)]);
+    assert_eq!(
+        cfg.chat.template_file.as_deref(),
+        Some(Path::new("custom.jinja"))
+    );
+
+    // Environment beats file, `--set` beats environment, and neither rebases a relative path.
+    let cfg = Config::load_from_layers(&[
+        file_layer(text),
+        env_layer(&[("INFR_CHAT_TEMPLATE_FILE", "env.jinja")]),
+    ]);
+    assert_eq!(
+        cfg.chat.template_file.as_deref(),
+        Some(Path::new("env.jinja"))
+    );
+
+    let cfg = Config::load_from_layers(&[
+        env_layer(&[("INFR_CHAT_TEMPLATE_FILE", "env.jinja")]),
+        cli_layer(&["chat.template_file=cli.jinja"]),
+    ]);
+    assert_eq!(
+        cfg.chat.template_file.as_deref(),
+        Some(Path::new("cli.jinja"))
+    );
+
+    // `""` / `"none"` clears an earlier layer.
+    let cfg = Config::load_from_layers(&[
+        env_layer(&[("INFR_CHAT_TEMPLATE_FILE", "env.jinja")]),
+        cli_layer(&["chat.template_file=none"]),
+    ]);
+    assert_eq!(cfg.chat.template_file, None);
+}

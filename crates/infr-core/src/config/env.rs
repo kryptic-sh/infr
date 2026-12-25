@@ -18,10 +18,10 @@
 use std::path::PathBuf;
 
 use super::{
-    ConfigError, PartialConfig, PartialCpuCfg, PartialDebugCfg, PartialDeviceCfg, PartialHubCfg,
-    PartialKernelCfg, PartialKvCfg, PartialMetalCfg, PartialMultiCfg, PartialPagingCfg,
-    PartialProfCfg, PartialRopeCfg, PartialSamplingCfg, PartialServeCfg, PartialSpecCfg,
-    PartialVulkanCfg,
+    ConfigError, PartialChatCfg, PartialConfig, PartialCpuCfg, PartialDebugCfg, PartialDeviceCfg,
+    PartialHubCfg, PartialKernelCfg, PartialKvCfg, PartialMetalCfg, PartialMultiCfg,
+    PartialPagingCfg, PartialProfCfg, PartialRopeCfg, PartialSamplingCfg, PartialServeCfg,
+    PartialSpecCfg, PartialVulkanCfg,
 };
 use crate::{DType, SizeSpec};
 
@@ -214,6 +214,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     serve(get, &mut p.serve)?;
     hub(get, &mut p.hub)?;
     rope(get, &mut p.rope)?;
+    chat(get, &mut p.chat);
     super::tune::stamp_layer(&mut p, super::TuneLevel::Env);
     Ok(p)
 }
@@ -503,4 +504,8 @@ fn rope(get: Get, p: &mut PartialRopeCfg) -> Result<(), ConfigError> {
         p.yarn_orig_ctx = Some(Some(n));
     }
     Ok(())
+}
+
+fn chat(get: Get, p: &mut PartialChatCfg) {
+    p.template_file = opt_path(get, "INFR_CHAT_TEMPLATE_FILE");
 }

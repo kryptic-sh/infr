@@ -3,7 +3,9 @@
 //! path funnels through [`render_chat_jinja`].
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 use infr_core::WeightSource; // brings `Gguf::metadata()` into scope
@@ -482,6 +484,138 @@ impl TemplateError {
     }
 }
 
+/// Why reading or validating a chat-template file failed.
+#[derive(Debug)]
+pub enum TemplateFileError {
+    /// Opening or reading the file failed.
+    Io {
+        /// The path that could not be read.
+        path: PathBuf,
+        /// The underlying I/O error.
+        source: std::io::Error,
+    },
+    /// The file exceeds [`CHAT_TEMPLATE_BYTES_MAX`].
+    TooLarge {
+        /// The path whose size exceeded the limit.
+        path: PathBuf,
+        /// The file's size in bytes (at least [`CHAT_TEMPLATE_BYTES_MAX`] + 1).
+        size: u64,
+    },
+    /// The file is not valid UTF-8.
+    Utf8 {
+        /// The path that held invalid UTF-8.
+        path: PathBuf,
+        /// The UTF-8 error.
+        source: std::string::FromUtf8Error,
+    },
+    /// The file's contents failed to parse as a chat template.
+    Parse {
+        /// The path whose template failed to compile.
+        path: PathBuf,
+        /// The template engine's error.
+        source: RenderError,
+    },
+}
+
+impl std::fmt::Display for TemplateFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { path, source } => {
+                write!(f, "chat template file `{}`: {source}", path.display())
+            }
+            Self::TooLarge { path, size } => write!(
+                f,
+                "chat template file `{}` is {size} bytes; the limit is {CHAT_TEMPLATE_BYTES_MAX}",
+                path.display()
+            ),
+            Self::Utf8 { path, source } => write!(
+                f,
+                "chat template file `{}` is not valid UTF-8: {source}",
+                path.display()
+            ),
+            Self::Parse { path, source } => write!(
+                f,
+                "chat template file `{}` failed to parse: {source}",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TemplateFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::TooLarge { .. } => None,
+            Self::Utf8 { source, .. } => Some(source),
+            Self::Parse { source, .. } => Some(source),
+        }
+    }
+}
+
+/// Read a chat template from `path` and compile it so a missing, unreadable, non-UTF-8, oversized
+/// or syntactically invalid file fails at startup rather than on the first render.
+///
+/// # Errors
+///
+/// Returns a [`TemplateFileError`] naming `path` if the file cannot be opened or read, exceeds
+/// [`CHAT_TEMPLATE_BYTES_MAX`], is not valid UTF-8, or fails to compile in the chat-template
+/// Jinja environment.
+pub fn load_template_file(path: &Path) -> Result<String, TemplateFileError> {
+    let file = std::fs::File::open(path).map_err(|source| TemplateFileError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let limit = CHAT_TEMPLATE_BYTES_MAX as u64;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| TemplateFileError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() > CHAT_TEMPLATE_BYTES_MAX {
+        let read = bytes.len() as u64;
+        let size = std::fs::metadata(path)
+            .ok()
+            .map(|m| m.len())
+            .filter(|&n| n > limit)
+            .unwrap_or(read);
+        return Err(TemplateFileError::TooLarge {
+            path: path.to_path_buf(),
+            size,
+        });
+    }
+    let template = String::from_utf8(bytes).map_err(|source| TemplateFileError::Utf8 {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    compile_template(&template).map_err(|source| TemplateFileError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(template)
+}
+
+/// Compile `template` on a sized template thread (and cache the environment) without rendering it.
+fn compile_template(template: &str) -> Result<(), RenderError> {
+    if template.len() > CHAT_TEMPLATE_BYTES_MAX {
+        return Err(RenderError::from(invalid(format!(
+            "the chat template is {} bytes; the limit is {CHAT_TEMPLATE_BYTES_MAX}",
+            template.len()
+        ))));
+    }
+    if compiled_env(template).is_some() {
+        return Ok(());
+    }
+    let stack = compile_stack(template.len());
+    on_template_thread(stack, move || {
+        cached_env(template, build_env)?;
+        Ok(())
+    })
+    .map_err(RenderError::from)
+}
+
 /// THE jinja chat renderer — turns `(role, content)` messages into a prompt via the GGUF's embedded
 /// `tokenizer.chat_template`. Template handling (pycompat, `enable_thinking`, bos/eos, tools) lives
 /// here so every caller (single-turn, multi-turn, CPU + GPU backends) shares it. A missing template
@@ -501,6 +635,34 @@ pub fn render_chat_jinja(
     add_generation_prompt: bool,
     cfg: &Config,
 ) -> Result<String, TemplateError> {
+    render_chat_jinja_with(
+        gguf,
+        tokenizer,
+        eos,
+        None,
+        messages,
+        add_generation_prompt,
+        cfg,
+    )
+}
+
+/// [`render_chat_jinja`] with an optional caller-supplied `template_override` that replaces the
+/// GGUF's embedded `tokenizer.chat_template` (and lets a GGUF without one render).
+///
+/// # Errors
+///
+/// Returns [`TemplateError::NoTemplate`] when `template_override` is `None` and the GGUF has no
+/// `tokenizer.chat_template`, or [`TemplateError::Render`] when the template fails to compile or
+/// render.
+pub fn render_chat_jinja_with(
+    gguf: &Gguf,
+    tokenizer: &Tokenizer,
+    eos: Option<u32>,
+    template_override: Option<&str>,
+    messages: &[(&str, &str)],
+    add_generation_prompt: bool,
+    cfg: &Config,
+) -> Result<String, TemplateError> {
     let msgs: Vec<Value> = messages
         .iter()
         .map(|(r, c)| serde_json::json!({ "role": r, "content": c }))
@@ -509,6 +671,7 @@ pub fn render_chat_jinja(
         gguf,
         tokenizer,
         eos,
+        template_override,
         msgs,
         Value::Null,
         add_generation_prompt,
@@ -566,12 +729,49 @@ pub fn render_chat_oai_thinking(
     cfg: &Config,
     enable_thinking: bool,
 ) -> Result<String, TemplateError> {
+    render_chat_oai_thinking_with(
+        gguf,
+        tokenizer,
+        eos,
+        None,
+        messages,
+        tools,
+        add_generation_prompt,
+        cfg,
+        enable_thinking,
+    )
+}
+
+/// [`render_chat_oai_thinking`] with an optional caller-supplied `template_override` that replaces
+/// the GGUF's embedded `tokenizer.chat_template` (and lets a GGUF without one render).
+///
+/// # Errors
+///
+/// Returns [`TemplateError::NoTemplate`] when `template_override` is `None` and the GGUF has no
+/// `tokenizer.chat_template`, or [`TemplateError::Render`] when the template fails to compile or
+/// render.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a public entry point; each argument is a separate input of one render"
+)]
+pub fn render_chat_oai_thinking_with(
+    gguf: &Gguf,
+    tokenizer: &Tokenizer,
+    eos: Option<u32>,
+    template_override: Option<&str>,
+    messages: &[ChatMessage],
+    tools: Option<&Value>,
+    add_generation_prompt: bool,
+    cfg: &Config,
+    enable_thinking: bool,
+) -> Result<String, TemplateError> {
     let msgs: Vec<Value> = messages.iter().map(message_to_json).collect();
     let tools = tools.cloned().unwrap_or(Value::Null);
     render_core(
         gguf,
         tokenizer,
         eos,
+        template_override,
         msgs,
         tools,
         add_generation_prompt,
@@ -624,16 +824,20 @@ fn render_core(
     gguf: &Gguf,
     tokenizer: &Tokenizer,
     eos: Option<u32>,
+    template_override: Option<&str>,
     msgs: Vec<Value>,
     tools: Value,
     add_generation_prompt: bool,
     cfg: &Config,
     think: bool,
 ) -> Result<String, TemplateError> {
-    let template = gguf
-        .metadata()
-        .str("tokenizer.chat_template")
-        .ok_or(TemplateError::NoTemplate)?;
+    let template = match template_override {
+        Some(t) => t,
+        None => gguf
+            .metadata()
+            .str("tokenizer.chat_template")
+            .ok_or(TemplateError::NoTemplate)?,
+    };
     // BOS: the token the metadata's id names, else an empty string. No id is guessed: the one a
     // tokenizer family uses for BOS is another's EOS (2 in Llama-family GGUFs), which would open
     // the prompt with the end-of-sequence string.
@@ -782,7 +986,34 @@ pub fn render_chat_user(
     user: &str,
     cfg: &Config,
 ) -> Result<String, TemplateError> {
-    render_chat_jinja(gguf, tokenizer, eos, &[("user", user)], true, cfg)
+    render_chat_user_with(gguf, tokenizer, eos, None, user, cfg)
+}
+
+/// [`render_chat_user`] with an optional caller-supplied `template_override` that replaces the
+/// GGUF's embedded `tokenizer.chat_template` (and lets a GGUF without one render).
+///
+/// # Errors
+///
+/// Returns [`TemplateError::NoTemplate`] when `template_override` is `None` and the GGUF has no
+/// `tokenizer.chat_template`, or [`TemplateError::Render`] when the template fails to compile or
+/// render.
+pub fn render_chat_user_with(
+    gguf: &Gguf,
+    tokenizer: &Tokenizer,
+    eos: Option<u32>,
+    template_override: Option<&str>,
+    user: &str,
+    cfg: &Config,
+) -> Result<String, TemplateError> {
+    render_chat_jinja_with(
+        gguf,
+        tokenizer,
+        eos,
+        template_override,
+        &[("user", user)],
+        true,
+        cfg,
+    )
 }
 
 #[cfg(test)]

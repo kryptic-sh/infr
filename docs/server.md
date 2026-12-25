@@ -38,6 +38,13 @@ kind of value into text is checked row by row by `tests/jinja2_text.rs`, whose
 compiled once, and compiles and renders on a thread with its own stack, sized
 for a compile to the template's length.
 
+**Override file.** Pass `--chat-template-file <PATH>` (or set
+`chat.template_file` / `INFR_CHAT_TEMPLATE_FILE`, see [config.md](config.md)) to
+replace the model's embedded `tokenizer.chat_template` or supply one for a model
+that ships none. The file is read and syntax-checked once at startup, failing
+with an error naming the path if it cannot be read, is not valid UTF-8, exceeds
+256 KiB, or fails to parse.
+
 **A process of its own.** Templates compile and render in a worker process: the
 `infr` program itself, kept for the next render (one per render running at the
 same time). `infr serve` and `infr multi` start one with themselves, and log an

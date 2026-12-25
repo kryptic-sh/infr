@@ -51,6 +51,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Keeping more activation memory may speed up prefill under WDDM](activation-retain-wddm.md)
 - [Fuse the int8 activation quantize into its producer](int8-quantize-fusion.md)
 - [Read the WDDM video-memory budget from DXGI](wddm-video-memory-budget.md)
+- [Final end-of-wave perf sweep](final-perf-sweep.md)
 
 ## Tolerance and accuracy
 

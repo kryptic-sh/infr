@@ -4,13 +4,13 @@
 
 **Tag:** vulkan · perf · **Blocked on:** nothing; each item is its own slice
 
-The RADV column of this gap is the 2026-12-25 sweep in
-`docs/perf/devices/rx7900xtx-radv.md` (run 9, `5721c1df`). On
+The RADV column of this gap is as recorded in
+`docs/perf/devices/rx7900xtx-radv.md` at `7df8e808b` (run 9, `5721c1df`). On
 `Qwen3-30B-A3B Q4_K_M` it is behind llama.cpp at `tg128@d0` (0.873), `tg64@d4k`
 (0.863), `pp2@d0` (0.762), `pp4@d0` (0.859) and `pp8@d0` (0.936), at parity on
 `pp512@d0` (1.005) and `pp4k@d32k` (1.005), and ahead on `pp16@d0` (1.095) and
 the other context loads (1.041–1.146). At 16k and 32k, both
-`Qwen3-30B-A3B Q4_K_M` and `Qwen3-8B Q4_K_M` now beat `llama.cpp` on
+`Qwen3-30B-A3B Q4_K_M` and `Qwen3-8B Q4_K_M` beat `llama.cpp` at `7df8e808b` on
 `pp4`/`pp8`/`pp16` at 1.041–1.963x, leaving `pp2` (MoE 0.772/0.657, 8B
 0.950/0.786), `tg256@d16k`/`@d32k` (MoE 0.706/0.648, 8B 1.007/0.828) and
 `pg2048,256@d16k`/`@d32k` (MoE 0.865/0.776, 8B 1.057/0.812) as the open gaps at

@@ -1,8 +1,8 @@
 # Plan 56 — Host Hot-Path Complexity and Remaining Kernel Fusions
 
-Created 2026-12-26 after the post-Plan-54/55 codebase audit. Tracks the
-uncovered host `O(N^2)` / per-forward allocation bottlenecks and remaining
-unfused kernel dispatch opportunities across Vulkan, CPU, and the shared runner.
+Created 2026-12-26 after the kernel-fusion codebase audit. Tracks the uncovered
+host `O(N^2)` / per-forward allocation bottlenecks and remaining unfused kernel
+dispatch opportunities across Vulkan, CPU, and the shared runner.
 
 Already tracked elsewhere (not repeated here):
 
@@ -12,8 +12,8 @@ Already tracked elsewhere (not repeated here):
   speed: `docs/backlog/bonsai-gpu-speed.md`
 - All Metal / macOS parity, op fusions, and kernel speed work:
   `docs/plan/39-metal-parity-through-ci.md`
-- Immediate Plan 55 S3/S4 fix (`fusion.rs` CSR `LivenessIndex` +
-  `linear_q8_consumer_for` prefill `is_fused_add`): landed at `e3ac7e514`.
+- Kernel op fusion `fusion.rs` CSR `LivenessIndex` + `linear_q8_consumer_for`
+  prefill `is_fused_add` fix: landed at `e3ac7e514`.
 
 ## Track A — Host Hot-Path Complexity and Allocations
 

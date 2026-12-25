@@ -114,7 +114,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Vulkan kernels and performance
 
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)
-- [Some GEMV and GEMM entries check block alignment in debug only](block-alignment-debug-only.md)
 - [Ternary-Bonsai-2-2B's attention is a third of its deep prefill on the RX 9060 XT](bonsai2-attention-at-depth.md)
 - [A lost GPU hangs the tensor-parallel all-reduce](bounded-all-reduce-wait.md)
 - [What the bounded GPU waits did not verify](bounded-gpu-waits-unverified.md)
@@ -142,7 +141,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What the score-scale input to the flash kernels left](flash-score-scale-left.md)
 - [The float prefill tile's five new formats are written, not finished](float-prefill-tile-formats.md)
 - [Requests with `top_k = 0`, penalties or min-p leave the GPU sampling path](gpu-sampling-full-vocab.md)
-- [An indirect dispatch discards a stale work tag with only a `debug_assert`](indirect-stale-work-tag.md)
 - [Shapes that need a new kernel build before they can be tuned](kernel-shapes-needing-builds.md)
 - [`gemm.kq_fma` stays off until it passes the float rows and the prefill is f32 throughout](kq-fma-gemm-default.md)
 - [What `gemm.kq_fma` costs a 12-token prefill is half recorded](kq-fma-short-prefill-cost.md)

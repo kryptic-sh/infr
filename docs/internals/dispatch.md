@@ -70,6 +70,9 @@ closes a submit between ops. `SegmentLimits::cut` is called from the adapter's
 `execute_static` and `record_decode_replay`, and from the GPU bench runner
 (`infr_vulkan::bench::run`).
 
+`Recorder::dispatch_indirect` refuses and clears any stale `work_next` tag in
+release builds rather than dropping it silently.
+
 The known gaps in this coverage are in the backlog:
 [`decode-replay-frozen-cap`](../backlog/decode-replay-frozen-cap.md),
 [`chained-decode-unbounded`](../backlog/chained-decode-unbounded.md),
@@ -77,8 +80,7 @@ The known gaps in this coverage are in the backlog:
 never-raised prior on a cap-0 device),
 [`submit-cap-ratchet`](../backlog/submit-cap-ratchet.md),
 [`watchdog-ceiling-no-margin`](../backlog/watchdog-ceiling-no-margin.md),
-[`dispatch-base-twin-test`](../backlog/dispatch-base-twin-test.md),
-[`indirect-stale-work-tag`](../backlog/indirect-stale-work-tag.md) and
+[`dispatch-base-twin-test`](../backlog/dispatch-base-twin-test.md) and
 [`bounded-gpu-waits-unverified`](../backlog/bounded-gpu-waits-unverified.md).
 
 ## The watchdog and the work bound, measured (2026-11-18 to 2026-11-22)

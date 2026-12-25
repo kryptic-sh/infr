@@ -454,7 +454,7 @@ impl<'a> Recorder<'a> {
             &[Self::vkb(down), Self::vkb(wts), Self::vkb(hidden)],
             1,
             &push,
-            (ne as u32).div_ceil(64),
+            (ne as u32).div_ceil(256),
             rows as u32,
             1,
         );
@@ -565,7 +565,7 @@ impl<'a> Recorder<'a> {
             ],
             1,
             &push,
-            (ne as u32).div_ceil(64),
+            (ne as u32).div_ceil(256),
             rows as u32,
             1,
         );

@@ -230,8 +230,8 @@ fn elementwise_ops_split_wide_grids() {
     let mut cases: Vec<(&str, Bufs, Op)> = vec![
         (
             "add",
-            vec![f(N), f(N), f(N)],
-            Box::new(|r, b| r.add(b[0], b[1], b[2], N)),
+            vec![f(N256), f(N256), f(N256)],
+            Box::new(|r, b| r.add(b[0], b[1], b[2], N256)),
         ),
         (
             "add_scaled",
@@ -241,8 +241,8 @@ fn elementwise_ops_split_wide_grids() {
         ("scale", vec![f(N)], Box::new(|r, b| r.scale(b[0], 1.5, N))),
         (
             "softcap",
-            vec![f(N), f(N)],
-            Box::new(|r, b| r.softcap(b[0], b[1], 2.0, N)),
+            vec![f(N256), f(N256)],
+            Box::new(|r, b| r.softcap(b[0], b[1], 2.0, N256)),
         ),
         (
             "add_bias",

@@ -132,9 +132,8 @@ pub fn cmd_serve(
         if let Some(listener) = inherited {
             let where_ = activated_where(&listener);
             let slots = if n_slots == 1 { "" } else { "s" };
-            // The inherited socket is not `http://{--addr}`. The banner is a diagnostic, so it
-            // goes to stderr; stdout stays the program's reply text.
-            eprintln!(
+            // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+            println!(
                 "infr serve: {model_id} on {where_}  (OpenAI /v1, {n_slots} slot{slots} x {max_ctx} ctx)"
             );
             return rt.block_on(infr_server::serve_activated(
@@ -199,7 +198,8 @@ pub fn cmd_serve(
         let rt = tokio::runtime::Runtime::new()?;
         if let Some(listener) = inherited {
             let where_ = activated_where(&listener);
-            eprintln!("infr serve: {model_id} on {where_}  (OpenAI /v1, agnostic seam)");
+            // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+            println!("infr serve: {model_id} on {where_}  (OpenAI /v1, agnostic seam)");
             return rt.block_on(infr_server::serve_activated(
                 generator,
                 model_id,
@@ -397,15 +397,15 @@ pub fn cmd_multi(
     }
 
     // Print the model → device routing so the demo shows exactly which model landed on which GPU.
-    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing. An inherited
-    // socket is not `--addr`, so that line is a diagnostic on stderr instead.
     if let Some(listener) = &inherited {
-        eprintln!(
+        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+        println!(
             "\ninfr multi: {} model(s) on {}  (OpenAI /v1)",
             entries.len(),
             activated_where(listener),
         );
     } else {
+        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
         println!(
             "\ninfr multi: {} model(s) on http://{}  (OpenAI /v1)",
             entries.len(),

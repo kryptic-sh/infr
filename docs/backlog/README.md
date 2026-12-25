@@ -323,7 +323,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What `/status` and `/metrics` do not report](serve-metrics-gaps.md)
 - [`infr serve`: finish reasons and panic recovery](serve-reply-end-gaps.md)
 - [`infr serve`: what a read of the server left open](server-request-fixes.md)
-- [`strftime_local` reads `TZ` while safe code could write it](strftime-tz-environment-race.md)
 - [Windows: small leftovers](windows-leftovers.md)
 - [Windows: checks nobody has made](windows-unverified.md)
 

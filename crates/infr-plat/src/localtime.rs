@@ -258,9 +258,8 @@ fn unpadded(field: &str) -> &str {
 ///   under the runtime's own lock, reading `TZ` through `_wgetenv_s`; later calls return early.
 ///   How that read interacts with a concurrent `std::env::set_var` was not checked.
 ///
-/// It holds in this workspace because the only `set_var` outside tests, `publish_thread_count`
-/// in infr-cli, runs in `main` before any other thread exists. A new environment write that can
-/// run after threads start breaks it.
+/// It holds in this workspace because no production code mutates the process environment, which
+/// `crates/infr-core/tests/no_env_mutation.rs` enforces across every crate's `src/` tree.
 pub fn strftime_local(fmt: &str, now: SystemTime) -> Result<String, StrftimeError> {
     let tm = LocalTm::at(now)?;
     let mut out = String::with_capacity(fmt.len());

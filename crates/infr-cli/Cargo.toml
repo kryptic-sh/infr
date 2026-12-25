@@ -50,6 +50,7 @@ clap_complete.workspace = true
 clap_complete_nushell.workspace = true
 clap_mangen.workspace = true
 anyhow.workspace = true
+rayon.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

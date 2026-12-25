@@ -97,17 +97,17 @@ pub struct DeviceOpts {
     /// `device.ubatch` / INFR_UBATCH. Unset = the engine's adaptive chunk policy.
     #[arg(long, visible_alias = "ub", short = 'u', value_name = "N")]
     pub(super) ubatch: Option<usize>,
-    /// CPU threads (matches llama-bench -t). Config `device.threads`; published as
-    /// RAYON_NUM_THREADS (rayon has no other input). Unset = one per physical core where the
-    /// platform reports it (Windows), else every logical core.
+    /// CPU threads (matches llama-bench -t). Config `device.threads`; configures rayon's global
+    /// thread pool directly. Unset = one per physical core where the platform reports it
+    /// (Windows), else every logical core (or an inherited `RAYON_NUM_THREADS`).
     #[arg(long, short = 't', value_name = "N")]
     pub(super) threads: Option<usize>,
 }
 
 impl DeviceOpts {
     /// Fold the flags into the CLI config layer. Called once, up front, before the model loads (so
-    /// the resolved `Config` — and the `RAYON_NUM_THREADS` publication that rides on it — lands
-    /// before any parallel work spins the rayon pool up or the session seam builds a backend).
+    /// the resolved `Config` — and the rayon global thread pool configured from it — lands before
+    /// any parallel work spins the rayon pool up or the session seam builds a backend).
     ///
     /// PRECEDENCE, unchanged: an explicit `--dev` OVERRIDES an inherited `INFR_DEV` because the CLI
     /// layer beats the env layer in the fold; an UNSET `--dev` specifies nothing, so the inherited
@@ -128,7 +128,7 @@ impl DeviceOpts {
         }
         // `-u 0` stays "adaptive": the value is carried verbatim and the seam's `ubatch_rows`
         // filters `v > 0`, exactly as it did when this was published as INFR_UBATCH=0. Likewise
-        // RAYON_NUM_THREADS=0 falls back to all cores in rayon.
+        // `-t 0` lets rayon choose its default thread count.
         //
         // `ubatch_specified` is the OTHER half of the knob (see `seam::ubatch_rows`'s doc):
         // passing `-u` at all pins the chunk height, which is what disables the dense placement

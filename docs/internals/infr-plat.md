@@ -87,20 +87,17 @@ case is documented at its definition rather than smoothed over:
   accepts only those every supported C library implements, because the UCRT
   terminates the process on one it does not know. The C library reads `TZ`
   unsynchronised with `std::env::set_var`, and when it reads it differs by
-  library; the doc comment says what was checked for each and why the race
-  cannot happen today, and
-  [`strftime-tz-environment-race`](../backlog/strftime-tz-environment-race.md)
-  what would close it. This is the class of RUSTSEC-2020-0159, which `chrono`
-  avoided by reading the zone files itself. The glibc 2.44 run was a C program
-  and a Rust one: `setenv` one zone, `localtime_r` and `strftime`, `setenv`
-  another, convert again; the musl run was the same Rust program built for
-  `x86_64-unknown-linux-musl`, statically linked. It is safe today only because
-  the one `set_var` outside tests, `publish_thread_count` in `infr-cli`'s
-  `main.rs`, runs in `main` before any other thread exists (found by a grep of
-  the workspace's `.rs` files for `set_var` and `remove_var` on 2026-11-23; the
-  others are in `infr-vulkan/tests/gpuav_support` and
-  `infr-metal/tests/pcache.rs`, test binaries that do not render templates).
-  Targets other than Unix and Windows with the UCRT fail to compile.
+  library; the doc comment says what was checked for each. This is the class of
+  RUSTSEC-2020-0159, which `chrono` avoided by reading the zone files itself.
+  The glibc 2.44 run was a C program and a Rust one: `setenv` one zone,
+  `localtime_r` and `strftime`, `setenv` another, convert again; the musl run
+  was the same Rust program built for `x86_64-unknown-linux-musl`, statically
+  linked. No production code in this workspace mutates the process environment —
+  `infr-cli`'s `publish_thread_count` configures rayon via
+  `ThreadPoolBuilder::build_global` rather than `set_var`, and
+  `crates/infr-core/tests/no_env_mutation.rs` enforces zero `set_var` /
+  `remove_var` calls across all production `src/` files. Targets other than Unix
+  and Windows with the UCRT fail to compile.
 - **`proc::pid_alive`** answers `true` where there is no probe — losing a
   tripwire rather than reporting a live process as dead. A new platform should
   get a real probe, not inherit that arm.

@@ -33,7 +33,7 @@
 # adaptive chunk policy.
 # ubatch = 512
 
-# Worker threads; published as RAYON_NUM_THREADS. Not an INFR_* knob.
+# Worker threads; configures rayon's global thread pool directly. Not an INFR_* knob.
 # Default: unset = all cores.
 # threads = 16
 

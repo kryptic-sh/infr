@@ -175,8 +175,9 @@ also on `bench`); `infr <cmd> --help` is the authority.
 | `--max-new`              | `sampling.max_new` | `INFR_MAX_NEW` |
 | `--no-think` / `--think` | `sampling.think`   | `INFR_THINK`   |
 
-`device.threads` has no `INFR_*` twin — it is published as `RAYON_NUM_THREADS`,
-because rayon's global pool has no other input.
+`device.threads` has no `INFR_*` twin — `infr-cli` configures rayon's global
+thread pool directly (leaving an inherited `RAYON_NUM_THREADS` alone when
+`device.threads` is unset).
 
 ## What is tunable
 

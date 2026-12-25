@@ -160,9 +160,19 @@ impl CpuBackend {
         else {
             unreachable!("`op_rope_gain` expects `Op::Rope`")
         };
-        let Op::MulVec { vec: vecid, .. } = *mul_op else {
+        let Op::MulVec {
+            vec: vecid,
+            rows: mul_rows,
+            n: mul_n,
+            ..
+        } = *mul_op
+        else {
             unreachable!("`op_rope_gain` expects `Op::MulVec`")
         };
+        crate::op_tap::record(crate::op_tap::TappedOp::MulVec {
+            rows: mul_rows,
+            n: mul_n,
+        });
         let (rows, nh, hd, rd) = (
             rows as usize,
             n_head as usize,

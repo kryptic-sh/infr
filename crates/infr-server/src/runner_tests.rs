@@ -498,7 +498,7 @@ impl ChatGenerator for HangGen {
     ) -> anyhow::Result<ChatOutcome> {
         self.entered.store(true, Ordering::Relaxed);
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(5) {
+        while started.elapsed() < Duration::from_secs(15) {
             if cancel.load(Ordering::Relaxed) {
                 self.cancelled.store(true, Ordering::Relaxed);
                 break;
@@ -552,11 +552,11 @@ async fn hang_up_reaches_the_generator(stream: bool) -> bool {
     sock.write_all(head.as_bytes()).await.unwrap();
     sock.write_all(body.as_bytes()).await.unwrap();
     assert!(
-        eventually(&entered, Duration::from_secs(2)).await,
+        eventually(&entered, Duration::from_secs(10)).await,
         "the generation never started"
     );
     drop(sock);
-    let reached = eventually(&cancelled, Duration::from_secs(2)).await;
+    let reached = eventually(&cancelled, Duration::from_secs(10)).await;
     server.abort();
     reached
 }

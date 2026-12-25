@@ -98,6 +98,9 @@ exl3_dequant_t8
 exl3_mmv_had_w1
 exl3_mmv_had_w2
 exl3_mmv_had_w4
+exl3_mmv_mrow_w1
+exl3_mmv_mrow_w2
+exl3_mmv_mrow_w4
 exl3_mmv_w1
 exl3_mmv_w1_res
 exl3_mmv_w2

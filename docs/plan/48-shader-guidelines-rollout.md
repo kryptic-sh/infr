@@ -13,10 +13,11 @@ for `Q5_0`/`Q5_1` (`kq_fma` tracked on `rdna4-linux/float-tile-32`), S9 (F16
 `MR=16` band, `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp
 decode/verify, and wide `F16`/`BF16`/`F32` FMA prefill tile), S10 `mla.comp`
 `kread2` (`38291e127`, PR #158; hardware A/B perf owed), `deltanet_decode`
-(0-LDS single-warp decode), and `hadamard.comp` LDS reduction (`d85631f65`), and
-S12 Vulkan work (`5779afacb`, PR #156; `exact_div.glsl` on `layernorm`/`softcap`
-dropped per `docs/internals/math.md`) done; next: S7 remaining (`NVFP4`
-`dqblk`).
+(0-LDS single-warp decode), and `hadamard.comp` LDS reduction (`d85631f65`),
+S11a EXL3 `saddr` BDA / `wave64.glsl` / `USE_RES` (`51f3aadfc`) and S11b EXL3
+`MROW` (`m = 2..=8`), and S12 Vulkan work (`5779afacb`, PR #156;
+`exact_div.glsl` on `layernorm`/`softcap` dropped per `docs/internals/math.md`)
+done; next: S7 remaining (`NVFP4` `dqblk`) and S11c (EXL3 prefill trellis GEMM).
 
 ## Goal
 
@@ -35,15 +36,15 @@ existing tolerance rows on every model it touches) and records shallow plus
 
 ### Weight formats
 
-| Format family                  | Open guideline gaps                                                                                                                                         | Slice            |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) on `Q5_K` and all `Q4_K` `mmv_mrow` builds (Part A done)                                                                          | S7 (done)        |
-| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)                                                                | S7               |
-| `Q5_0`, `Q5_1`                 | `mmq_wide` and `i8cm_kq` done; `kq_fma` prefill tile coverage tracked on `rdna4-linux/float-tile-32`                                                        | S8 (partly done) |
-| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                      | S7               |
-| `F16`                          | Narrow `float16_t[]` reads done (`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16` stays on `float16_t`); `MR=16` and wide FMA prefill tile done | S6, S9 (done)    |
-| `PTQ1_0`, `Q1_0`, `TQ1_0`      | `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp done                                                                                          | S9 (done)        |
-| `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM                                                                       | S11              |
+| Format family                  | Open guideline gaps                                                                                                                                         | Slice             |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) on `Q5_K` and all `Q4_K` `mmv_mrow` builds (Part A done)                                                                          | S7 (done)         |
+| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)                                                                | S7                |
+| `Q5_0`, `Q5_1`                 | `mmq_wide` and `i8cm_kq` done; `kq_fma` prefill tile coverage tracked on `rdna4-linux/float-tile-32`                                                        | S8 (partly done)  |
+| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                      | S7                |
+| `F16`                          | Narrow `float16_t[]` reads done (`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16` stays on `float16_t`); `MR=16` and wide FMA prefill tile done | S6, S9 (done)     |
+| `PTQ1_0`, `Q1_0`, `TQ1_0`      | `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp done                                                                                          | S9 (done)         |
+| `EXL3`                         | `saddr` BDA, `wave64.glsl`, `USE_RES` (S11a `51f3aadfc`), and `MROW` (`m = 2..=8`, S11b) done; fused prefill trellis GEMM open                              | S11 (partly done) |
 
 ### Attention and KV formats
 
@@ -206,12 +207,18 @@ Add `-DUSE_PARAMS` record-once replay and BDA parity for quantized KV
 - **Tracks:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`deepseek-mla-occupancy-arm`](../backlog/deepseek-mla-occupancy-arm.md).
 
-### S11 — EXL3 `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and prefill GEMM
+### S11 — EXL3 `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and prefill GEMM (S11a & S11b done)
 
 Bring the native EXL3 Vulkan kernels onto scalar-base BDA (`saddr`),
 `wave64.glsl`, `-DUSE_RES`, `MROW` multi-row decode/short-turn, and a fused
 prefill trellis GEMM.
 
+- **Partly done (S11a `51f3aadfc`, S11b):** `saddr` BDA
+  (`native_weight_addr.glsl`), `wave64.glsl` + `subgroupClusteredAdd(..., 4u)`,
+  and `-DUSE_RES` (`exl3_mmv_w*_res`, `exl3_reduce_had_res`) landed in
+  `51f3aadfc`; `-DMROW` multi-row `exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`
+  (skipping `exl3_dequant` and `W_hat` scratch) landed in S11b. Fused prefill
+  trellis GEMM remains.
 - **Tracks:** [`exl3-native-speed`](../backlog/exl3-native-speed.md),
   [`exl3-vulkan-left`](../backlog/exl3-vulkan-left.md).
 

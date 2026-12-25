@@ -28,6 +28,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
+  added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
+  (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply
+  all active rows in registers, skipping `exl3_dequant`, the `W_hat` scratch
+  buffer, and `float_linear` while matching per-row `exl3_mmv` bit for bit.
 - **Native x86_64 AVX-512-BF16 and 16-wide AVX-512F F16/BF16 CPU dot kernels**:
   added `dot_bf16_avx512bf16` (`vcvtne2ps2bf16` + `vdpbf16ps`, 4× unrolled
   32-wide), `dot_bf16_avx512f` (16-wide fallback for AVX-512 CPUs without

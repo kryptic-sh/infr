@@ -1731,6 +1731,22 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[
+            Stem::Exact("exl3_mmv_mrow_w1"),
+            Stem::Exact("exl3_mmv_mrow_w2"),
+            Stem::Exact("exl3_mmv_mrow_w4"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_LINEAR],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the multi-row builds of exl3_mmv are held bit-for-bit to per-row exl3_mmv by their own GPU parity test in recorder::exl3_tests",
+        ),
+    },
+    Row {
         stems: &[Stem::Exact("deltanet_prep")],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[],

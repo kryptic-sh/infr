@@ -701,13 +701,19 @@ mod tests {
         assert!(be.exl3_scratch(1).is_err(), "a single-row graph needs none");
 
         be.compile(&graph(4, 128)).unwrap();
+        assert!(
+            be.exl3_scratch(1).is_err(),
+            "rows within EXL3_MROW_MAX use exl3_mmv_mrow and need no W_hat scratch"
+        );
+
+        be.compile(&graph(16, 128)).unwrap();
         assert!(be.exl3_scratch(128 * 128 * 2).is_ok());
         assert!(
             be.exl3_scratch(128 * 256 * 2).is_err(),
             "a lookup does not grow it"
         );
 
-        be.compile(&graph(4, 256)).unwrap();
+        be.compile(&graph(16, 256)).unwrap();
         assert!(be.exl3_scratch(128 * 256 * 2).is_ok(), "compile grew it");
     }
 
@@ -1168,6 +1174,12 @@ mod tests {
                         value: "true".into(),
                         level: infr_core::config::TuneLevel::Cli,
                     });
+                if shape == Shape::InputIsYHat {
+                    // `ssa_split_internals` (active when `memory.act_arena` is on) splits a reused
+                    // `Internal` tensor into a fresh ID before `fold_of` runs; disable it here so
+                    // `x == y_hat` stays aliased and exercises `fold_of`'s aliasing guard.
+                    cfg.kernels.vulkan.tune.pin("memory.act_arena", "false");
+                }
                 let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
                 let (g, ids, y) = rotated_graph(in_f, out_f, shape);
                 let rows = if shape == Shape::TwoRows { 2 } else { 1 };
@@ -1228,7 +1240,7 @@ mod tests {
                 assert!(!has(&kernels, "exl3_reduce_had"), "{at}");
                 assert!(has(&kernels, "hadamard"), "{at}");
                 let route = if shape == Shape::TwoRows {
-                    "exl3_dequant"
+                    "exl3_mmv_mrow_w"
                 } else {
                     "exl3_mmv_w"
                 };
@@ -1624,5 +1636,197 @@ mod tests {
         assert_eq!(unfused_names, [had_mmv.as_str(), "exl3_reduce_had", "add"]);
         let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&fused), bits(&unfused));
+    }
+
+    /// `exl3_mmv_mrow` (`-DMROW`, `m = 2..=8`) matches per-row `exl3_mmv` bit for bit across
+    /// `m = 2, 3, 4, 8`, `bits = 2, 3, 4`, `splits = 1` and `splits > 1`, and all workgroup
+    /// widths (`warps = 1, 2, 4`), including outputs that are not a multiple of `warps` strips.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn exl3_mmv_mrow_matches_single_row_bit_for_bit() {
+        let be = backend();
+        let mut rng = Rng::new(0xE130_B47C_0008_2026);
+        let shapes = [
+            // (in_f, out_f, bits, splits)
+            (128, 80, 2, 1),
+            (256, 48, 3, 4),
+            (512, 128, 4, 3),
+            (256, 112, 3, 1),
+        ];
+        for (in_f, out_f, bits, splits) in shapes {
+            let trellis = up_words(
+                &be,
+                &random_trellis(&mut rng, (in_f / TILE) * (out_f / TILE), bits),
+            );
+            for rows in [2usize, 3, 4, 8] {
+                let x_vals: Vec<f32> = (0..rows * in_f).map(|_| rng.unit()).collect();
+                let x_all = up_f32(&be, &x_vals);
+                for warps in [1usize, 2, 4] {
+                    // Reference: run single-row `exl3_mmv_warps` once per row.
+                    let mut want = Vec::with_capacity(rows * out_f);
+                    for r in 0..rows {
+                        let xr = up_f32(&be, &x_vals[r * in_f..(r + 1) * in_f]);
+                        let pr = nan_buffer(&be, splits * out_f * 4);
+                        let yr = nan_buffer(&be, out_f * 4);
+                        let rec = be.recorder().unwrap();
+                        rec.exl3_mmv_warps(
+                            trellis.as_ref(),
+                            xr.as_ref(),
+                            pr.as_ref(),
+                            yr.as_ref(),
+                            in_f,
+                            out_f,
+                            bits,
+                            splits,
+                            warps,
+                        )
+                        .unwrap();
+                        rec.finish().unwrap();
+                        want.extend(download_words(&be, yr.as_ref(), out_f));
+                    }
+
+                    // Multi-row dispatch.
+                    let partials = nan_buffer(&be, splits * rows * out_f * 4);
+                    let y = nan_buffer(&be, rows * out_f * 4);
+                    let ((), _, grids) = with_split(None, || {
+                        let rec = be.recorder().unwrap();
+                        rec.exl3_mmv_mrow_warps(
+                            trellis.as_ref(),
+                            x_all.as_ref(),
+                            partials.as_ref(),
+                            y.as_ref(),
+                            rows,
+                            in_f,
+                            out_f,
+                            bits,
+                            splits,
+                            warps,
+                        )
+                        .unwrap();
+                        rec.finish().unwrap();
+                    });
+                    let names: Vec<&'static str> = grids.iter().map(|(n, _)| *n).collect();
+                    let stem = format!("exl3_mmv_mrow_w{warps}");
+                    let mut want_names = vec![stem.as_str()];
+                    if splits > 1 {
+                        want_names.push("splitk_reduce");
+                    }
+                    assert_eq!(
+                        names, want_names,
+                        "m={rows} [{in_f}, {out_f}] {bits}b splits={splits} warps={warps}"
+                    );
+                    let got = download_words(&be, y.as_ref(), rows * out_f);
+                    assert_eq!(
+                        got, want,
+                        "m={rows} [{in_f}, {out_f}] {bits}b splits={splits} warps={warps}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Through the adapter, `m = 2..=8` EXL3 projections route to `exl3_mmv_mrow_w*` (skipping
+    /// `exl3_dequant` and `W_hat` scratch) and match per-row `m == 1` execution bit for bit.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn exl3_adapter_routes_mrow_and_matches_per_row_bit_for_bit() {
+        use infr_core::{DType, Graph, Op, TensorDesc};
+        let be = backend();
+        let mut rng = Rng::new(0xD3AF_BEEF_4444_8888);
+        let (in_f, out_f, bits) = (256u32, 128u32, 3usize);
+        let trellis = words_to_bytes(&random_trellis(
+            &mut rng,
+            (in_f * out_f) as usize / 256,
+            bits,
+        ));
+        let suh_vals: Vec<f32> = (0..in_f).map(|_| rng.unit()).collect();
+        let svh_vals: Vec<f32> = (0..out_f).map(|_| rng.unit() / 128.0).collect();
+        let suh = infr_testkit::f32_bytes(&suh_vals);
+        let svh = infr_testkit::f32_bytes(&svh_vals);
+
+        let build = |rows: u32| {
+            let f32d = |n: u32| TensorDesc::new(vec![n as usize], DType::F32);
+            let mut g = Graph::new();
+            let (tx, ty) = (g.input(f32d(rows * in_f)), g.output(f32d(rows * out_f)));
+            let (xr, yr) = (
+                g.internal(f32d(rows * in_f)),
+                g.internal(f32d(rows * out_f)),
+            );
+            let (tsi, tso) = (g.weight(f32d(in_f)), g.weight(f32d(out_f)));
+            let tw = g.weight(TensorDesc::new(vec![(in_f * out_f) as usize], DType::Exl3));
+            g.push(Op::Hadamard {
+                x: tx,
+                signs: tsi,
+                dst: xr,
+                rows,
+                n: in_f,
+                block: 128,
+                inverse: false,
+            });
+            g.push(Op::Linear {
+                x: xr,
+                weight: tw,
+                dst: yr,
+                m: rows,
+                in_f,
+                out_f,
+                w_off: 0,
+            });
+            g.push(Op::Hadamard {
+                x: yr,
+                signs: tso,
+                dst: ty,
+                rows,
+                n: out_f,
+                block: 128,
+                inverse: true,
+            });
+            (g, tx, tsi, tw, tso, ty)
+        };
+
+        for rows in [2u32, 4, 8] {
+            let x_vals: Vec<f32> = (0..rows * in_f).map(|_| rng.unit()).collect();
+            let (g1, tx1, tsi1, tw1, tso1, ty1) = build(1);
+            let mut want = Vec::with_capacity((rows * out_f) as usize);
+            for r in 0..rows as usize {
+                let xr =
+                    infr_testkit::f32_bytes(&x_vals[r * in_f as usize..(r + 1) * in_f as usize]);
+                let bound = [
+                    (tx1, xr),
+                    (tsi1, suh.clone()),
+                    (tw1, trellis.clone()),
+                    (tso1, svh.clone()),
+                ];
+                want.extend(infr_testkit::run_graph(
+                    &be,
+                    &g1,
+                    &bound,
+                    ty1,
+                    out_f as usize,
+                ));
+            }
+
+            let (gm, txm, tsim, twm, tsom, tym) = build(rows);
+            let bound = [
+                (txm, infr_testkit::f32_bytes(&x_vals)),
+                (tsim, suh.clone()),
+                (twm, trellis.clone()),
+                (tsom, svh.clone()),
+            ];
+            let (got, grids) = capture_test_grids(|| {
+                infr_testkit::run_graph(&be, &gm, &bound, tym, (rows * out_f) as usize)
+            });
+            let names: Vec<&'static str> = grids.iter().map(|(n, _)| *n).collect();
+            assert!(
+                names.iter().any(|n| n.starts_with("exl3_mmv_mrow_w")),
+                "m={rows}: expected exl3_mmv_mrow_w*, got {names:?}"
+            );
+            assert!(
+                !names.iter().any(|n| n.starts_with("exl3_dequant")),
+                "m={rows}: unexpected exl3_dequant in {names:?}"
+            );
+            let bits_of = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits_of(&got), bits_of(&want), "m={rows}: output mismatch");
+        }
     }
 }

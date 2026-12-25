@@ -14,6 +14,8 @@ const EXL3_BITS: std::ops::RangeInclusive<usize> = infr_gguf::exl3::BITS;
 const EXL3_DEQUANT_TILES: [usize; 3] = [2, 4, 8];
 /// Workgroup widths of `exl3_mmv`, in 16-column strips: the values `exl3_mmv.warps` admits.
 const EXL3_MMV_WARPS: [usize; 3] = [1, 2, 4];
+/// Maximum activation row count handled by `exl3_mmv_mrow` (`EXL3_MROW_MAX` in `exl3_mmv.comp`).
+pub const EXL3_MROW_MAX: usize = 8;
 
 macro_rules! build_spv {
     ($name:literal) => {{
@@ -54,6 +56,17 @@ fn exl3_mmv_res_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
         1 => build_spv!("exl3_mmv_w1_res"),
         2 => build_spv!("exl3_mmv_w2_res"),
         4 => build_spv!("exl3_mmv_w4_res"),
+        _ => return None,
+    })
+}
+
+/// The multi-row `exl3_mmv` build (`-DMROW`, up to [`EXL3_MROW_MAX`] rows) of `warps` strips per
+/// workgroup.
+fn exl3_mmv_mrow_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
+    Some(match warps {
+        1 => build_spv!("exl3_mmv_mrow_w1"),
+        2 => build_spv!("exl3_mmv_mrow_w2"),
+        4 => build_spv!("exl3_mmv_mrow_w4"),
         _ => return None,
     })
 }
@@ -426,6 +439,136 @@ impl Recorder<'_> {
                 1,
                 &rp,
                 out_f.div_ceil(SPLITK_REDUCE_WG) as u32,
+            );
+        }
+        Ok(())
+    }
+
+    /// Multi-row GEMV over the trellis for `rows` in `1..=EXL3_MROW_MAX`:
+    /// `y[r, 0..out_f] = x[r, 0..in_f] · W_hat` for `r in 0..rows`, `x` already in the rotated
+    /// basis and `y` staying in the rotated basis. Decodes each trellis tile once per `(strip, kt)`
+    /// and multiplies all `rows` activation rows in registers, bit for bit identical to calling
+    /// [`Self::exl3_mmv`] once per row. With `splits > 1` the k ranges write `splits` planes of
+    /// `rows * out_f` f32 into `partials` (at least `splits * rows * out_f * 4` bytes), which
+    /// `splitk_reduce` sums into `y`; with 1 `y` is written directly and `partials` is not
+    /// touched. Takes `exl3_mmv.warps` strips per workgroup.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn exl3_mmv_mrow(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        partials: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        splits: usize,
+    ) -> Result<()> {
+        self.exl3_mmv_mrow_warps(
+            trellis,
+            x,
+            partials,
+            y,
+            rows,
+            in_f,
+            out_f,
+            bits,
+            splits,
+            self.tuning().exl3_mmv_warps,
+        )
+    }
+
+    /// [`Self::exl3_mmv_mrow`] at an explicit `warps` (1, 2 or 4) strips per workgroup.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn exl3_mmv_mrow_warps(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        partials: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        splits: usize,
+        warps: usize,
+    ) -> Result<()> {
+        const WHAT: &str = "exl3_mmv_mrow";
+        if rows == 0 || rows > EXL3_MROW_MAX {
+            return Err(be(format!(
+                "{WHAT}: {rows} rows outside 1..={EXL3_MROW_MAX}"
+            )));
+        }
+        let (_, tn, w_addr) = check_mmv_args(WHAT, trellis, x, in_f, out_f, bits, splits)?;
+        let Some((name, spv)) = exl3_mmv_mrow_spv(warps) else {
+            return Err(be(format!(
+                "{WHAT}: {warps} warps per workgroup is not one of {EXL3_MMV_WARPS:?}"
+            )));
+        };
+        let x_elems = rows
+            .checked_mul(in_f)
+            .filter(|&e| u32::try_from(e).is_ok())
+            .ok_or_else(|| be(format!("{WHAT}: [{rows}, {in_f}] x exceeds u32 indices")))?;
+        let y_elems = rows
+            .checked_mul(out_f)
+            .filter(|&e| u32::try_from(e).is_ok())
+            .ok_or_else(|| be(format!("{WHAT}: [{rows}, {out_f}] y exceeds u32 indices")))?;
+        need_bytes(WHAT, "x", x, x_elems * 4)?;
+        need_bytes(WHAT, "y", y, y_elems * 4)?;
+        if splits > 1 {
+            let p_elems = splits
+                .checked_mul(y_elems)
+                .filter(|&e| u32::try_from(e).is_ok())
+                .ok_or_else(|| {
+                    be(format!(
+                        "{WHAT}: {splits} splits of [{rows}, {out_f}] exceed u32 indices"
+                    ))
+                })?;
+            need_bytes(WHAT, "partials", partials, p_elems * 4)?;
+        }
+        let groups = tn.div_ceil(warps) * splits;
+        let Ok(groups) = u32::try_from(groups) else {
+            return Err(be(format!("{WHAT}: {groups} workgroups exceed u32")));
+        };
+        let k = self.be.kernel_sg(name, spv, 2, 28, 32);
+        let mut pc = Vec::with_capacity(28);
+        for w in [
+            in_f as u32,
+            out_f as u32,
+            bits as u32,
+            splits as u32,
+            w_addr as u32,
+            (w_addr >> 32) as u32,
+            rows as u32,
+        ] {
+            pc.extend_from_slice(&w.to_ne_bytes());
+        }
+        let out = if splits == 1 { y } else { partials };
+        self.read_by_address(trellis);
+        self.math(om::F32_LINEAR);
+        self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(out)], 1, &pc, groups);
+        if splits > 1 {
+            let rk = self
+                .be
+                .kernel("splitk_reduce", crate::kernels::splitk_reduce_spv(), 2, 12);
+            let mut rp = Vec::with_capacity(12);
+            for w in [y_elems, splits, y_elems] {
+                rp.extend_from_slice(&(w as u32).to_ne_bytes());
+            }
+            self.neutral();
+            self.dispatch_wide(
+                rk,
+                &[Self::vkb(partials), Self::vkb(y)],
+                1,
+                &rp,
+                y_elems.div_ceil(SPLITK_REDUCE_WG) as u32,
             );
         }
         Ok(())

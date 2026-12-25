@@ -41,6 +41,7 @@ mod construct;
 mod dispatch;
 mod elementwise;
 mod exl3;
+pub use exl3::EXL3_MROW_MAX;
 #[cfg(test)]
 mod exl3_tests;
 mod hazard;

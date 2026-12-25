@@ -776,14 +776,14 @@ fn collect_linear(
         if streamed || w_off != 0 {
             return;
         }
-        if m == 1 {
+        if (1..=crate::recorder::EXL3_MROW_MAX).contains(&m) {
             let splits = env
                 .tuning
                 .exl3_mmv_split_k
                 .min(in_f / infr_gguf::exl3::TILE)
                 .max(1);
             if splits > 1 {
-                b.add_op_local(op_idx, "exl3_part", splits * out_f * 4);
+                b.add_op_local(op_idx, "exl3_part", splits * m * out_f * 4);
             }
         } else {
             collect_float_linear(

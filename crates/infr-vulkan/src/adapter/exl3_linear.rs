@@ -1,7 +1,8 @@
 //! `Op::Linear` on an EXL3 trellis weight : the middle op of the graph `Hadamard(forward, suh)`,
 //! `Linear`, `Hadamard(inverse, svh / HADAMARD_BLOCK)`, so `x` is already rotated and `dst` stays
-//! in the rotated basis. One row runs the trellis GEMV; more rows dequantize the trellis once into
-//! a scratch `W_hat` and take the f16 GEMM the weight would take as an F16 one.
+//! in the rotated basis. One row runs the trellis GEMV, `2..=EXL3_MROW_MAX` rows run the multi-row
+//! trellis GEMV (`exl3_mmv_mrow`), and larger batches dequantize the trellis once into a scratch
+//! `W_hat` and take the f16 GEMM the weight would take as an F16 one.
 
 use super::*;
 
@@ -242,8 +243,8 @@ fn trellis_bits(weight: &dyn Buffer, in_f: usize, out_f: usize) -> Result<usize>
     Ok(bits)
 }
 
-/// The bytes of the largest `W_hat` any multi-row EXL3 `Linear` of `graph` dequantizes: the one
-/// scratch buffer every such op shares.
+/// The bytes of the largest `W_hat` any EXL3 `Linear` of `graph` past `EXL3_MROW_MAX` rows
+/// dequantizes: the one scratch buffer every such op shares.
 fn what_scratch_bytes(graph: &Graph) -> usize {
     graph
         .ops
@@ -255,7 +256,9 @@ fn what_scratch_bytes(graph: &Graph) -> usize {
                 in_f,
                 out_f,
                 ..
-            } if *m > 1 && graph.desc(*weight).dtype == infr_core::DType::Exl3 => {
+            } if *m as usize > crate::recorder::EXL3_MROW_MAX
+                && graph.desc(*weight).dtype == infr_core::DType::Exl3 =>
+            {
                 Some(*in_f as usize * *out_f as usize * 2)
             }
             _ => None,
@@ -320,6 +323,16 @@ pub(super) fn exl3_linear(
             );
         }
         return rec.exl3_mmv(weight, xb, part, y, in_f, out_f, bits, splits);
+    }
+    if (2..=crate::recorder::EXL3_MROW_MAX).contains(&m) {
+        let splits = rec.exl3_mmv_splits(in_f);
+        let partials = if splits > 1 {
+            Some(pooled(pool, be_, "exl3_part", splits * m * out_f * 4)?)
+        } else {
+            None
+        };
+        let part = partials.map_or(y, |k| pool[&k].as_ref());
+        return rec.exl3_mmv_mrow(weight, xb, part, y, m, in_f, out_f, bits, splits);
     }
     // The scratch is a device-address buffer (the f16 GEMM reads its weight by address), sized for
     // the largest multi-row linear of the graph so every one of them shares it, and provisioned by

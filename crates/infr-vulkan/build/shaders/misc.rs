@@ -63,6 +63,9 @@ pub(super) const MISC: &[Entry] = &[
     ("exl3_mmv", "exl3_mmv_w1_res", &["-DWARPS=1", "-DUSE_RES"]),
     ("exl3_mmv", "exl3_mmv_w2_res", &["-DWARPS=2", "-DUSE_RES"]),
     ("exl3_mmv", "exl3_mmv_w4_res", &["-DWARPS=4", "-DUSE_RES"]),
+    ("exl3_mmv", "exl3_mmv_mrow_w1", &["-DWARPS=1", "-DMROW"]),
+    ("exl3_mmv", "exl3_mmv_mrow_w2", &["-DWARPS=2", "-DMROW"]),
+    ("exl3_mmv", "exl3_mmv_mrow_w4", &["-DWARPS=4", "-DMROW"]),
     // Decode with the rotations folded in: `-DFWD_HAD` rotates the activation in the GEMV,
     // and `exl3_reduce_had` reduces the split-K planes and rotates the output back.
     ("exl3_mmv", "exl3_mmv_had_w1", &["-DWARPS=1", "-DFWD_HAD"]),

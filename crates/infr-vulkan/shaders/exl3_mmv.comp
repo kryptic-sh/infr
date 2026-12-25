@@ -17,6 +17,12 @@
 // -DUSE_RES (the `exl3_mmv_w*_res` builds, mutually exclusive with -DFWD_HAD) adds a residual
 // vector (`binding = 1`) directly into the final output write (`binding = 2`) for `splits == 1`.
 //
+// -DMROW (the `exl3_mmv_mrow_w*` builds, mutually exclusive with -DFWD_HAD and -DUSE_RES) serves
+// `pc.rows` activation rows (`1..=EXL3_MROW_MAX`) in one pass: each trellis tile is decoded once
+// per `(kt, strip)` and multiplied against all active rows in registers, writing `pc.rows` output
+// rows per split plane (`split * pc.rows * pc.out_f + r * pc.out_f + col`), bit for bit identical
+// to running the single-row build once per row.
+//
 // One warp's 32 lanes own a 16-column strip of the output, and each lane the 8 ring positions
 // `8t..8t+7` of every tile of it (`exl3_dequant.comp` has the fragment order): the rows
 // `(t % 4) * 2 + {0, 1, 8, 9}` of the columns `t / 4` and `t / 4 + 8`. A lane therefore keeps two
@@ -38,10 +44,16 @@
 #if defined(FWD_HAD) && defined(USE_RES)
 #error "FWD_HAD and USE_RES are mutually exclusive (apply USE_RES in exl3_reduce_had)"
 #endif
+#if defined(MROW) && (defined(FWD_HAD) || defined(USE_RES))
+#error "MROW is mutually exclusive with FWD_HAD and USE_RES"
+#endif
 layout(local_size_x = 32 * WARPS, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
     uint in_f; uint out_f; uint bits; uint splits; uint arena_lo; uint arena_hi;
+#ifdef MROW
+    uint rows;
+#endif
 } pc;
 layout(binding = 0) readonly buffer XB { float x[]; };
 #ifdef FWD_HAD
@@ -70,6 +82,41 @@ layout(binding = 1) writeonly buffer YB { float y[]; };
 #define EXL3_X(i) x[i]
 #endif
 
+#ifdef MROW
+#define EXL3_MROW_MAX 8u
+
+// Accumulate tiles `kta..ktb` of strip `strip` into the lane's two columns across `pc.rows`
+// activation rows (`1..=EXL3_MROW_MAX`), decoding each trellis tile once and multiplying every
+// active row in registers.
+void exl3_accumulate_mrow(uint kta, uint ktb, uint strip, uint strips, uint lane, uint r0,
+                          inout float acc0[EXL3_MROW_MAX], inout float acc1[EXL3_MROW_MAX]) {
+    for (uint kt = kta; kt < ktb; kt++) {
+        uint base = (kt * strips + strip) * 8u * pc.bits;
+        uint xb = kt * 16u + r0;
+        float w[8];
+        [[unroll]] for (uint j = 0u; j < 8u; j++) {
+            w[j] = unpackHalf2x16(exl3_codebook_f16(exl3_window(base, lane * 8u + j, pc.bits))).x;
+        }
+        [[unroll]] for (uint r = 0u; r < EXL3_MROW_MAX; r++) {
+            if (r < pc.rows) {
+                uint rxb = r * pc.in_f + xb;
+                float xr0 = x[rxb];
+                float xr1 = x[rxb + 1u];
+                float xr2 = x[rxb + 8u];
+                float xr3 = x[rxb + 9u];
+                acc0[r] = fma(w[0], xr0, acc0[r]);
+                acc0[r] = fma(w[1], xr1, acc0[r]);
+                acc0[r] = fma(w[2], xr2, acc0[r]);
+                acc0[r] = fma(w[3], xr3, acc0[r]);
+                acc1[r] = fma(w[4], xr0, acc1[r]);
+                acc1[r] = fma(w[5], xr1, acc1[r]);
+                acc1[r] = fma(w[6], xr2, acc1[r]);
+                acc1[r] = fma(w[7], xr3, acc1[r]);
+            }
+        }
+    }
+}
+#else
 // Accumulate tiles `kta..ktb` of strip `strip` into the lane's two columns, in tile order.
 void exl3_accumulate(uint kta, uint ktb, uint xoff, uint strip, uint strips, uint lane, uint r0,
                      inout float acc0, inout float acc1) {
@@ -89,6 +136,7 @@ void exl3_accumulate(uint kta, uint ktb, uint xoff, uint strip, uint strips, uin
         }
     }
 }
+#endif
 
 void main() {
     uint strips = pc.out_f >> 4;
@@ -108,6 +156,34 @@ void main() {
     uint kt1 = min(kt0 + per, tk);
     uint r0 = (lane & 3u) * 2u;
 
+#ifdef MROW
+    float acc0[EXL3_MROW_MAX];
+    float acc1[EXL3_MROW_MAX];
+    [[unroll]] for (uint r = 0u; r < EXL3_MROW_MAX; r++) {
+        acc0[r] = 0.0;
+        acc1[r] = 0.0;
+    }
+    if (strip < strips) {
+        exl3_accumulate_mrow(kt0, kt1, strip, strips, lane, r0, acc0, acc1);
+    }
+    uint c0 = lane >> 2;
+    uint col0 = strip * 16u + c0;
+    uint col1 = col0 + 8u;
+    uint plane_off = split * pc.rows * pc.out_f;
+    // Each 4-lane cluster `4 * c0 + {0..3}` holds the four partial sums of columns `c0` and
+    // `c0 + 8` for each row `r`. `r < pc.rows` is subgroup-uniform (push constant).
+    [[unroll]] for (uint r = 0u; r < EXL3_MROW_MAX; r++) {
+        if (r < pc.rows) {
+            float s0 = subgroupClusteredAdd(acc0[r], 4u);
+            float s1 = subgroupClusteredAdd(acc1[r], 4u);
+            if ((lane & 3u) == 0u && strip < strips) {
+                uint row_off = plane_off + r * pc.out_f;
+                y[row_off + col0] = s0;
+                y[row_off + col1] = s1;
+            }
+        }
+    }
+#else
     float acc0 = 0.0;
     float acc1 = 0.0;
 #ifdef FWD_HAD
@@ -152,4 +228,5 @@ void main() {
         y[plane_off + col1] = s1;
 #endif
     }
+#endif
 }

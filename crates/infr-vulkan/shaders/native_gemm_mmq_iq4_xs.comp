@@ -82,6 +82,7 @@ layout(binding = 3) writeonly buffer CB { float c[]; };         // [m, n]
 shared uint As[BM * SP];
 shared uint Bs[BN * SP];
 shared float Bdl[BN];
+shared uint iq4_pair_lut[256];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
@@ -146,6 +147,16 @@ void main() {
     [[unroll]] for (uint i = 0u; i < TM; i++)
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 
+    // Byte-pair LUT: entry b holds kv_iq4nl(b & 0xF) (a qs byte's low nibble, element j) in its
+    // low byte and kv_iq4nl(b >> 4) (the high nibble, element j+16) in its high byte, so one LDS
+    // lookup decodes a whole qs byte instead of two bitfieldExtract + table-index steps. Built
+    // once per workgroup before the K loop, so no barrier is added inside it; the strided loop
+    // fills all 256 entries for smaller BM_TILE workgroups too.
+    for (uint i = li; i < 256u; i += THREADS) {
+        iq4_pair_lut[i] = KV_IQ4NL_PAIR(i);
+    }
+    barrier();
+
 #ifdef EXPERT_GRID
     // Dead-row mask — see native_gemm_mmq_q4_k.comp for the full rationale. A tile is only skipped
     // WHOLESALE above (first row past the segment); inside a PARTIAL tile the rows past `rowEnd`
@@ -183,24 +194,26 @@ void main() {
             uint ls = lo | (hi << 4u);
             Bdl[cc] = d * float(int(ls) - 32);
         }
-        // stage weights: BN cols × WPB words — nibble → signed codebook lookup → packed int8, NO
-        // further centering (the table is already the correct signed dp4a operand).
-        for (uint idx = li; idx < BN * WPB; idx += THREADS) {
-            uint cc = idx / WPB;
-            uint p = idx % WPB;
+        // stage weights: BN cols × 4 byte groups (emitting two words each) — byte-pair LUT lookup → packed int8, NO further
+        // centering (the table is already the correct signed dp4a operand). Byte group k holds the
+        // four qs bytes for words k (their low nibbles, elements 4k..4k+3) and k+4 (their high
+        // nibbles, elements 16+4k..16+4k+3), so one pass over the four bytes fills both words.
+        for (uint idx = li; idx < BN * 4u; idx += THREADS) {
+            uint cc = idx / 4u;
+            uint k = idx % 4u;
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / 256u) * 136u;
             uint sub = (gelem / 32u) & 7u;
-            uint qbase = bd + 8u + 16u * sub;
-            uint packed = 0u;
+            uint qs = bd + 8u + 16u * sub + k * 4u;
+            uint lo_word = 0u;
+            uint hi_word = 0u;
             [[unroll]] for (uint b = 0u; b < 4u; b++) {
-                uint within = p * 4u + b;
-                uint idx4 = (within < 16u)
-                    ? (wb_rb(qbase + within) & 0xFu)
-                    : (wb_rb(qbase + within - 16u) >> 4u);
-                packed |= (uint(kv_iq4nl(idx4)) & 0xFFu) << (b * 8u);
+                uint pair = iq4_pair_lut[wb_rb(qs + b)];
+                lo_word |= (pair & 0xFFu) << (b * 8u);
+                hi_word |= (pair >> 8u) << (b * 8u);
             }
-            Bs[cc * SP + p] = packed;
+            Bs[cc * SP + k] = lo_word;
+            Bs[cc * SP + k + 4u] = hi_word;
         }
         barrier();
 

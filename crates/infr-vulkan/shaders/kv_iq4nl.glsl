@@ -8,4 +8,9 @@ const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594
 int kv_iq4nl(uint idx) {
     return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
 }
+// One qs byte as the pair of packed signed values it encodes: the low nibble is element j's
+// code, the high nibble element j+16's. Callers build a 256-entry shared LUT with this once per
+// workgroup, then one LDS lookup yields both nibbles' int8 values (low byte, high byte).
+#define KV_IQ4NL_PAIR(byte) \
+    ((uint(kv_iq4nl((byte) & 0xFu)) & 0xFFu) | ((uint(kv_iq4nl(((byte) >> 4u) & 0xFu)) & 0xFFu) << 8u))
 #endif

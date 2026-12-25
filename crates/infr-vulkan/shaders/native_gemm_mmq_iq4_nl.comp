@@ -78,6 +78,7 @@ layout(binding = 3) writeonly buffer CB { float c[]; };         // [m, n]
 shared uint As[BM * SP];
 shared uint Bs[BN * SP];
 shared float Bdl[BN];
+shared uint iq4_pair_lut[256];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
@@ -142,6 +143,31 @@ void main() {
     [[unroll]] for (uint i = 0u; i < TM; i++)
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 
+    // Byte-pair LUT: entry b holds kv_iq4nl(b & 0xF) (a qs byte's low nibble, element j) in its
+    // low byte and kv_iq4nl(b >> 4) (the high nibble, element j+16) in its high byte, so one LDS
+    // lookup decodes a whole qs byte instead of two bitfieldExtract + table-index steps. Built
+    // once per workgroup before the K loop, so no barrier is added inside it; the strided loop
+    // fills all 256 entries for smaller BM_TILE workgroups too.
+    for (uint i = li; i < 256u; i += THREADS) {
+        iq4_pair_lut[i] = KV_IQ4NL_PAIR(i);
+    }
+    barrier();
+
+#ifdef EXPERT_GRID
+    // Dead-row mask — see native_gemm_mmq_q4_k.comp for the full rationale. A tile is only skipped
+    // WHOLESALE above (first row past the segment); inside a PARTIAL tile the rows past `rowEnd`
+    // still ran the full dp4a loop and had their results thrown away by the clipped store, so at
+    // the mid rows/expert range that is HALF the tile.
+    //
+    // Thread→row is `tr = li / (BN/TN)`, so `live` is uniform across each 4-row `tr` group (16 lanes) —
+    // fully-dead waves retire the loop body instead of diverging. Staging and BOTH barriers stay
+    // UNCONDITIONAL: every invocation must reach every barrier, and dead threads still stage the
+    // As/Bs/Bdl the live ones read.
+    bool live = (wgRow + tr * TM) < rowEnd;
+#else
+    const bool live = true;
+#endif
+
     for (uint blk = 0u; blk < nblk; blk++) {
         // stage activations: BM rows × WPB packed words (rows ≥ m read garbage, output ignored)
         for (uint idx = li; idx < BM * WPB; idx += THREADS) {
@@ -155,24 +181,29 @@ void main() {
             uint bd = (gelem / 32u) * 18u;
             Bdl[cc] = wb_f16tof32(wb_ru16(bd));
         }
-        // stage weights: BN cols × WPB words — nibble → signed codebook lookup → packed int8, NO
-        // further centering (the table is already the correct signed dp4a operand).
-        for (uint idx = li; idx < BN * WPB; idx += THREADS) {
-            uint cc = idx / WPB;
-            uint p = idx % WPB;
+        // stage weights: BN cols × 4 byte groups (emitting two words each) — byte-pair LUT lookup → packed int8, NO further
+        // centering (the table is already the correct signed dp4a operand). Byte group k holds the
+        // four qs bytes for words k (their low nibbles, elements 4k..4k+3) and k+4 (their high
+        // nibbles, elements 16+4k..16+4k+3), so one pass over the four bytes fills both words.
+        for (uint idx = li; idx < BN * 4u; idx += THREADS) {
+            uint cc = idx / 4u;
+            uint k = idx % 4u;
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / 32u) * 18u;
-            uint packed = 0u;
+            uint qs = bd + 2u + k * 4u;
+            uint lo_word = 0u;
+            uint hi_word = 0u;
             [[unroll]] for (uint b = 0u; b < 4u; b++) {
-                uint j = p * 4u + b;
-                uint idx4 = (j < 16u) ? (wb_rb(bd + 2u + j) & 0xFu)
-                    : (wb_rb(bd + 2u + j - 16u) >> 4u);
-                packed |= (uint(kv_iq4nl(idx4)) & 0xFFu) << (b * 8u);
+                uint pair = iq4_pair_lut[wb_rb(qs + b)];
+                lo_word |= (pair & 0xFFu) << (b * 8u);
+                hi_word |= (pair >> 8u) << (b * 8u);
             }
-            Bs[cc * SP + p] = packed;
+            Bs[cc * SP + k] = lo_word;
+            Bs[cc * SP + k + 4u] = hi_word;
         }
         barrier();
 
+        if (live) {
         int qsum[TM][TN];
         [[unroll]] for (uint i = 0u; i < TM; i++)
             [[unroll]] for (uint j = 0u; j < TN; j++) qsum[i][j] = 0;
@@ -194,6 +225,7 @@ void main() {
             [[unroll]] for (uint i = 0u; i < TM; i++) {
                 acc[i][j] += dval[i] * dl * float(qsum[i][j]);
             }
+        }
         }
         // Placed AFTER the shared-scale reads above (Bdl/Bmm), not after the qsum loop: every
         // shared read of this iteration (As/Bs in qsum AND the per-col scales here) must complete

@@ -13,6 +13,9 @@ pub(super) const MISC: &[Entry] = &[
     ("deltanet", "deltanet", &[]),
     // Strided variant: q/k/v read from single convout buffer with offsets (env-gated).
     ("deltanet_strided", "deltanet_strided", &[]),
+    // Single-token (rows==1) 0-LDS, 0-barrier single-warp DeltaNet decode at kd==128.
+    ("deltanet_decode", "deltanet_decode", &[]),
+    ("deltanet_decode", "deltanet_decode_strided", &["-DSTRIDED"]),
     ("deltanet_chunked", "deltanet_chunked", &[]),
     ("deltanet_prep", "deltanet_prep", &[]),
     ("deltanet_gates", "deltanet_gates", &[]),

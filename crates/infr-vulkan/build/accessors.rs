@@ -517,6 +517,9 @@ const ACCESSORS: &[Accessor] = &[
     profiled("deltanet"),
     // SPIR-V for DeltaNet reading q/k/v from a single strided source buffer (env-gated).
     profiled("deltanet_strided"),
+    // SPIR-V for the single-token 0-LDS single-warp DeltaNet decode (kd==128), contiguous and strided.
+    profiled("deltanet_decode"),
+    profiled("deltanet_decode_strided"),
     // SPIR-V for the chunked-DeltaNet PREP pass (normalize + intra-chunk dot matrices).
     profiled("deltanet_prep"),
     // SPIR-V for the chunked-DeltaNet GATES pass (β + prefix log-decay per chunk/head).

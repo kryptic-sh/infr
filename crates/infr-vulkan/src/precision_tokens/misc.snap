@@ -11,6 +11,8 @@ conv1d_silu_par
 copy_strided
 deltanet
 deltanet_chunked
+deltanet_decode
+deltanet_decode_strided
 deltanet_gates
 deltanet_gates_seq
 deltanet_norm

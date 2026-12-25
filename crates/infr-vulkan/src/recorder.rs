@@ -150,6 +150,10 @@ pub enum FlashStage {
 /// 4x traffic cut from NCOL=1→4 bought only ~6%, which is what ruled the bandwidth theory out.
 pub const DN_SEQ_NCOL: usize = 2;
 
+/// State columns carried per subgroup by the single-token 0-LDS DeltaNet decode kernel; must match
+/// `deltanet_decode.comp`'s `NCOL`.
+pub const DN_DECODE_NCOL: usize = 2;
+
 /// The batched-MoE expert GEMMs' default column tile ([`infr_core::tensor::MOE_EXPERT_GEMM_TILE_N`],
 /// `BN` in the `native_gemm_mmq_*` EXPERT_GRID builds; the wide `_xp128`/`_xp32w` builds double
 /// it). The kernels cover `n` in whole tiles only and write nothing past the last one, so `n` must

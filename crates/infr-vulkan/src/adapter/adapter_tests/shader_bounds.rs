@@ -247,6 +247,18 @@ fn deltanet_seq_ncol_matches_host() {
     );
 }
 
+/// `DN_DECODE_NCOL` is the column block the host divides `head_v` by for `deltanet_decode`'s
+/// grid; `deltanet_decode.comp`'s own `NCOL` must match it.
+#[test]
+fn deltanet_decode_ncol_matches_host() {
+    let src = include_str!("../../../shaders/deltanet_decode.comp");
+    assert_eq!(
+        glsl_define_u32(src, "NCOL") as usize,
+        crate::recorder::DN_DECODE_NCOL,
+        "deltanet_decode.comp's NCOL drifted from the host's DN_DECODE_NCOL"
+    );
+}
+
 /// `attn_decode.wg` and `attn_decode.dsw` report `kernels::ATTN_DECODE_WG` and
 /// `kernels::ATTN_DECODE_DSW`: the shader's workgroup must be that size, and every key's dot must
 /// be spread over that many lanes and reduced across the whole subgroup (a plain

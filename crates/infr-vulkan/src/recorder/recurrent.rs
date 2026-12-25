@@ -126,6 +126,131 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Single-token (`rows == 1`), 0-LDS, 0-barrier gated-DeltaNet decode at `kd == 128` and
+    /// `DN_DECODE_NCOL | vd`. Each 32-lane workgroup owns `DN_DECODE_NCOL` state columns in
+    /// registers and reduces over `kd` with `subgroupAdd` (`Shape::Pinned(32)`).
+    /// See `shaders/deltanet_decode.comp`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn deltanet_decode(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+    ) {
+        self.deltanet_decode_impl(
+            false, q, k, v, blog, alpha, acoef, dtbias, state, out, nv, nk, kd, vd, eps,
+        );
+    }
+
+    /// Strided variant of [`Self::deltanet_decode`]: `q`, `k`, and `v` come from the same
+    /// packed single-row buffer at offsets `0`, `nk*kd`, `2*nk*kd`.
+    /// See `shaders/deltanet_decode.comp` (`-DSTRIDED`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn deltanet_decode_strided(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+    ) {
+        self.deltanet_decode_impl(
+            true, q, k, v, blog, alpha, acoef, dtbias, state, out, nv, nk, kd, vd, eps,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    fn deltanet_decode_impl(
+        &self,
+        strided: bool,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+    ) {
+        assert!(
+            kd == 128,
+            "deltanet_decode: kd={kd}, its shader takes kd=128 only (RPL=4 register shards); \
+             the caller falls back"
+        );
+        debug_assert!(
+            vd.is_multiple_of(DN_DECODE_NCOL),
+            "deltanet_decode's NCOL={DN_DECODE_NCOL} column blocking needs NCOL | vd, got vd={vd}"
+        );
+        let (name, spv) = if strided {
+            (
+                "deltanet_decode_strided",
+                crate::kernels::deltanet_decode_strided_spv(),
+            )
+        } else {
+            ("deltanet_decode", crate::kernels::deltanet_decode_spv())
+        };
+        let kern = self.be.kernel_sg(name, spv, 9, 20, 32);
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(nv as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(nk as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(vd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&eps.to_ne_bytes());
+        push[16..20].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            kern,
+            &[
+                Self::vkb(q),
+                Self::vkb(k),
+                Self::vkb(v),
+                Self::vkb(blog),
+                Self::vkb(alpha),
+                Self::vkb(acoef),
+                Self::vkb(dtbias),
+                Self::vkb(state),
+                Self::vkb(out),
+            ],
+            2, // state (in/out) + out
+            &push,
+            (nv * (vd / DN_DECODE_NCOL)) as u32,
+        );
+    }
+
     /// CHUNKED gated-DeltaNet (chunkwise delta rule, C=32, one chunk when rows < 32): per 32-token
     /// chunk the recurrence collapses to dense matmuls + one unit-lower-triangular solve, so the
     /// state is traversed ⌈rows/32⌉ times instead of `rows`. Same signature/bindings as `deltanet`;

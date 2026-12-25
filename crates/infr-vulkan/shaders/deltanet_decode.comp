@@ -1,0 +1,128 @@
+#version 460
+// Single-token (rows == 1) gated-DeltaNet decode with ZERO shared memory and ZERO barriers.
+//
+// Each 32-lane workgroup (pinned to Shape::Pinned(32) via wave64.glsl) owns NCOL adjacent columns
+// of one value head h's state S[kd, vd], with kd == 128 split across the 32 lanes (RPL = 4
+// elements per lane). All reductions (q/k L2 norms, kv_mem = k̂ᵀS, out = q̂ᵀS) use subgroupAdd
+// with no LDS staging and no workgroup barriers.
+//
+// Formula (mirrors deltanet.comp / deltanet_strided.comp for rows == 1):
+//   q̂ = q / sqrt(‖q‖² + eps) * qscale,   k̂ = k / sqrt(‖k‖² + eps)
+//   β = sigmoid(blog[h]),   decay = exp(acoef[h] * softplus(alpha[h] + dtbias[h]))
+//   S *= decay;   kv = k̂ᵀS;   Δ = (v − kv) · β;   S += k̂ ⊗ Δ;   out = q̂ᵀS
+//
+// -DSTRIDED reads q, k, v from a single packed [2*nk*kd + nv*vd] buffer at offsets 0, nk*kd,
+// 2*nk*kd (q/k from binding 0, v from binding 2, matching deltanet_strided.comp).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_control_flow_attributes : require
+#include "wave64.glsl"
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+#define KD 128u
+#define RPL 4u // KD / 32
+#ifndef NCOL
+#define NCOL 2u
+#endif
+
+layout(push_constant) uniform PC {
+    uint nv;      // value heads
+    uint nk;      // key/query heads (tiled up to nv)
+    uint vd;      // head_v_dim (multiple of NCOL)
+    float eps;    // l2norm epsilon
+    float qscale; // 1/sqrt(kd)
+} pc;
+
+layout(binding = 0) readonly buffer QB  { float q[]; };      // [nk*kd] (or packed q|k|v when STRIDED)
+layout(binding = 1) readonly buffer KB  { float k[]; };      // [nk*kd] (unused when STRIDED)
+layout(binding = 2) readonly buffer VB  { float v[]; };      // [nv*vd] (or packed q|k|v when STRIDED)
+layout(binding = 3) readonly buffer BB  { float blog[]; };   // [nv] beta logits
+layout(binding = 4) readonly buffer AB  { float alpha[]; };  // [nv]
+layout(binding = 5) readonly buffer ACB { float acoef[]; };  // [nv] (ssm_a weight)
+layout(binding = 6) readonly buffer DTB { float dtbias[]; }; // [nv]
+layout(binding = 7) buffer SB { float state[]; };            // [nv*kd*vd] in/out
+layout(binding = 8) writeonly buffer OB { float outp[]; };   // [nv*vd]
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint nblk = pc.vd / NCOL;
+    uint h = gl_WorkGroupID.x / nblk;            // value head
+    uint d0 = (gl_WorkGroupID.x % nblk) * NCOL;  // first column owned by this workgroup
+    uint khid = h % pc.nk;                       // GQA: nk q/k heads tile up to nv value heads
+
+    uint qbase = khid * KD;
+#ifdef STRIDED
+    uint kbase = pc.nk * KD + khid * KD;
+    uint vbase = pc.nk * KD * 2u + h * pc.vd + d0;
+#else
+    uint kbase = khid * KD;
+    uint vbase = h * pc.vd + d0;
+#endif
+    uint obase = h * pc.vd + d0;
+    uint sbase = h * KD * pc.vd;
+
+    // Load q and k into registers and L2-normalize via subgroupAdd.
+    float qr[RPL], kr[RPL];
+    float qs = 0.0, ks = 0.0;
+    [[unroll]] for (uint r = 0u; r < RPL; r++) {
+        uint i = r * 32u + lane;
+        float qv = q[qbase + i];
+#ifdef STRIDED
+        float kv = q[kbase + i];
+#else
+        float kv = k[kbase + i];
+#endif
+        qr[r] = qv;
+        kr[r] = kv;
+        qs += qv * qv;
+        ks += kv * kv;
+    }
+    float qinv = inversesqrt(subgroupAdd(qs) + pc.eps) * pc.qscale;
+    float kinv = inversesqrt(subgroupAdd(ks) + pc.eps);
+    [[unroll]] for (uint r = 0u; r < RPL; r++) {
+        qr[r] *= qinv;
+        kr[r] *= kinv;
+    }
+
+    // Per-head gates.
+    float beta = 1.0 / (1.0 + exp(-blog[h]));
+    float zsp = alpha[h] + dtbias[h];
+    float sp = max(zsp, 0.0) + log(1.0 + exp(-abs(zsp))); // softplus
+    float decay = exp(acoef[h] * sp);
+
+    // Load NCOL state columns, apply decay, and accumulate kv_mem = k̂ᵀ(decay·S).
+    float s[NCOL][RPL];
+    float kvp[NCOL];
+    [[unroll]] for (uint c = 0u; c < NCOL; c++) {
+        float acc = 0.0;
+        [[unroll]] for (uint r = 0u; r < RPL; r++) {
+            float sv = state[sbase + (r * 32u + lane) * pc.vd + d0 + c] * decay;
+            s[c][r] = sv;
+            acc += kr[r] * sv;
+        }
+        kvp[c] = acc;
+    }
+    float dl[NCOL];
+    [[unroll]] for (uint c = 0u; c < NCOL; c++) {
+        dl[c] = (v[vbase + c] - subgroupAdd(kvp[c])) * beta;
+    }
+
+    // Update S += k̂⊗Δ, store updated state, and accumulate out = q̂ᵀS.
+    float op[NCOL];
+    [[unroll]] for (uint c = 0u; c < NCOL; c++) {
+        float acc = 0.0;
+        [[unroll]] for (uint r = 0u; r < RPL; r++) {
+            float sv = s[c][r] + kr[r] * dl[c];
+            state[sbase + (r * 32u + lane) * pc.vd + d0 + c] = sv;
+            acc += qr[r] * sv;
+        }
+        op[c] = acc;
+    }
+    [[unroll]] for (uint c = 0u; c < NCOL; c++) {
+        float o = subgroupAdd(op[c]);
+        if (lane == c) {
+            outp[obase + c] = o;
+        }
+    }
+}

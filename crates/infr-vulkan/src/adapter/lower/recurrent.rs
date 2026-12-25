@@ -256,10 +256,47 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         );
         transient.extend([kn, qn, dk, dq, bg, gg]);
     } else {
-        // Strided DeltaNet: q/k/v are per-row slices of one buffer (`Op::DeltaNet`'s
-        // `src_stride`), which the runner emits only on a backend that reports
-        // `deltanet_strided`.
-        if *src_stride > 0 {
+        let decode_spv = if *src_stride > 0 {
+            crate::kernels::deltanet_decode_strided_spv()
+        } else {
+            crate::kernels::deltanet_decode_spv()
+        };
+        let fast_decode = !chunked
+            && rows_ == 1
+            && kd_ == 128
+            && vd_.is_multiple_of(crate::recorder::DN_DECODE_NCOL)
+            && be_.kernel_limits().admits(
+                decode_spv,
+                crate::spec::Shape::Pinned(32),
+                be_.shared.wave64,
+            );
+        if fast_decode {
+            let dn = if *src_stride > 0 {
+                Recorder::deltanet_decode_strided
+            } else {
+                Recorder::deltanet_decode
+            };
+            dn(
+                rec,
+                r(*q)?,
+                r(*k)?,
+                r(*v)?,
+                r(*b)?,
+                r(*a)?,
+                r(*a_coef)?,
+                r(*dt_bias)?,
+                r(*state)?,
+                r(*dst)?,
+                nv_,
+                nk_,
+                kd_,
+                vd_,
+                *eps,
+            );
+        } else if *src_stride > 0 {
+            // Strided DeltaNet: q/k/v are per-row slices of one buffer (`Op::DeltaNet`'s
+            // `src_stride`), which the runner emits only on a backend that reports
+            // `deltanet_strided`.
             let stride = *src_stride as usize;
             rec.deltanet_strided(
                 r(*q)?,
@@ -303,7 +340,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 vd_,
                 *eps,
             );
-        } // if *src_stride > 0
+        }
     }
     Ok(())
 }

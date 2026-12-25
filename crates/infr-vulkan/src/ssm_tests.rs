@@ -142,6 +142,189 @@ fn deltanet_matches_cpu() {
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
+fn deltanet_decode_matches_cpu_and_deltanet() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    if !be.kernel_limits().admits(
+        crate::kernels::deltanet_decode_spv(),
+        crate::spec::Shape::Pinned(32),
+        be.shared.wave64,
+    ) {
+        return;
+    }
+    let (nv, nk, kd, vd) = (4usize, 2usize, 128usize, 128usize);
+    let eps = 1e-6f32;
+    let q = det(nk * kd, 0.1);
+    let k = det(nk * kd, 0.7);
+    let v = det(nv * vd, 1.3);
+    let blog = det(nv, 2.0);
+    let alpha = det(nv, 0.5);
+    let acoef: Vec<f32> = (0..nv).map(|i| -(0.2 + 0.1 * i as f32)).collect();
+    let dtbias = det(nv, -0.3);
+    let state0 = det(nv * kd * vd, 0.05);
+
+    // CPU reference (mirrors shaders/deltanet.comp + shaders/deltanet_decode.comp).
+    let qscale = 1.0 / (kd as f32).sqrt();
+    let mut s_cpu = state0.clone();
+    let mut out_cpu = vec![0f32; nv * vd];
+    for h in 0..nv {
+        let khid = h % nk;
+        let mut qh = q[khid * kd..khid * kd + kd].to_vec();
+        let mut kh = k[khid * kd..khid * kd + kd].to_vec();
+        let qn = (qh.iter().map(|x| x * x).sum::<f32>() + eps).sqrt();
+        let kn = (kh.iter().map(|x| x * x).sum::<f32>() + eps).sqrt();
+        for x in qh.iter_mut() {
+            *x = *x / qn * qscale;
+        }
+        for x in kh.iter_mut() {
+            *x /= kn;
+        }
+        let beta = sigmoid(blog[h]);
+        let decay = (acoef[h] * softplus(alpha[h] + dtbias[h])).exp();
+        let sb = h * kd * vd;
+        for d in 0..vd {
+            let mut kvv = 0.0;
+            for kk in 0..kd {
+                let sv = s_cpu[sb + kk * vd + d] * decay;
+                s_cpu[sb + kk * vd + d] = sv;
+                kvv += kh[kk] * sv;
+            }
+            let delta = (v[h * vd + d] - kvv) * beta;
+            let mut o = 0.0;
+            for kk in 0..kd {
+                let sv = s_cpu[sb + kk * vd + d] + kh[kk] * delta;
+                s_cpu[sb + kk * vd + d] = sv;
+                o += qh[kk] * sv;
+            }
+            out_cpu[h * vd + d] = o;
+        }
+    }
+
+    let (qb, kb, vb) = (dev(&be, &q), dev(&be, &k), dev(&be, &v));
+    let (bb, ab) = (dev(&be, &blog), dev(&be, &alpha));
+    let (acb, dtb) = (dev(&be, &acoef), dev(&be, &dtbias));
+
+    // 1. Baseline deltanet.comp
+    let s_base = dev(&be, &state0);
+    let o_base = be.alloc(nv * vd * 4, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.deltanet(
+        qb.as_ref(),
+        kb.as_ref(),
+        vb.as_ref(),
+        bb.as_ref(),
+        ab.as_ref(),
+        acb.as_ref(),
+        dtb.as_ref(),
+        s_base.as_ref(),
+        o_base.as_ref(),
+        1,
+        nv,
+        nk,
+        kd,
+        vd,
+        eps,
+    );
+    rec.finish().unwrap();
+    let out_base = read(&be, o_base.as_ref(), nv * vd);
+    let state_base = read(&be, s_base.as_ref(), nv * kd * vd);
+
+    // 2. Contiguous 0-LDS deltanet_decode.comp
+    let s_dec = dev(&be, &state0);
+    let o_dec = be.alloc(nv * vd * 4, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.deltanet_decode(
+        qb.as_ref(),
+        kb.as_ref(),
+        vb.as_ref(),
+        bb.as_ref(),
+        ab.as_ref(),
+        acb.as_ref(),
+        dtb.as_ref(),
+        s_dec.as_ref(),
+        o_dec.as_ref(),
+        nv,
+        nk,
+        kd,
+        vd,
+        eps,
+    );
+    rec.finish().unwrap();
+    let out_dec = read(&be, o_dec.as_ref(), nv * vd);
+    let state_dec = read(&be, s_dec.as_ref(), nv * kd * vd);
+
+    // 3. Strided 0-LDS deltanet_decode_strided.comp (packed [q | k | v])
+    let mut packed = Vec::with_capacity(2 * nk * kd + nv * vd);
+    packed.extend_from_slice(&q);
+    packed.extend_from_slice(&k);
+    packed.extend_from_slice(&v);
+    let qkvb = dev(&be, &packed);
+    let s_str = dev(&be, &state0);
+    let o_str = be.alloc(nv * vd * 4, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.deltanet_decode_strided(
+        qkvb.as_ref(),
+        qkvb.as_ref(),
+        qkvb.as_ref(),
+        bb.as_ref(),
+        ab.as_ref(),
+        acb.as_ref(),
+        dtb.as_ref(),
+        s_str.as_ref(),
+        o_str.as_ref(),
+        nv,
+        nk,
+        kd,
+        vd,
+        eps,
+    );
+    rec.finish().unwrap();
+    let out_str = read(&be, o_str.as_ref(), nv * vd);
+    let state_str = read(&be, s_str.as_ref(), nv * kd * vd);
+
+    assert!(
+        maxerr(&out_cpu, &out_dec) < 1e-4,
+        "deltanet_decode out vs cpu err {}",
+        maxerr(&out_cpu, &out_dec)
+    );
+    assert!(
+        maxerr(&s_cpu, &state_dec) < 1e-4,
+        "deltanet_decode state vs cpu err {}",
+        maxerr(&s_cpu, &state_dec)
+    );
+    assert!(
+        maxerr(&out_base, &out_dec) < 1e-4,
+        "deltanet_decode out vs deltanet err {}",
+        maxerr(&out_base, &out_dec)
+    );
+    assert!(
+        maxerr(&state_base, &state_dec) < 1e-4,
+        "deltanet_decode state vs deltanet err {}",
+        maxerr(&state_base, &state_dec)
+    );
+    assert!(
+        maxerr(&out_cpu, &out_str) < 1e-4,
+        "deltanet_decode_strided out vs cpu err {}",
+        maxerr(&out_cpu, &out_str)
+    );
+    assert!(
+        maxerr(&s_cpu, &state_str) < 1e-4,
+        "deltanet_decode_strided state vs cpu err {}",
+        maxerr(&s_cpu, &state_str)
+    );
+    assert_eq!(
+        out_dec, out_str,
+        "deltanet_decode_strided out differed from contiguous deltanet_decode"
+    );
+    assert_eq!(
+        state_dec, state_str,
+        "deltanet_decode_strided state differed from contiguous deltanet_decode"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
 fn conv1d_silu_matches_cpu() {
     let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return;

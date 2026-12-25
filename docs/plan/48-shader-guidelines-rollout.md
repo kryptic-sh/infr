@@ -8,9 +8,10 @@
 stays on `float16_t`), S7 Part A (`Q4_K`/`Q5_K` packed metadata), S7 Part B
 `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part C `q4_0` / `q4_1` / `q5_1`
 / `q5_k` MMQ wide loads, S9 Part A (F16 `MR=16` band), S10 `mla.comp` `kread2`
-(`38291e127`, PR #158; hardware A/B perf owed), and S12 Vulkan work
-(`5779afacb`, PR #156; `exact_div.glsl` on `layernorm`/`softcap` dropped per
-`docs/internals/math.md`) done; next: S7 remaining (`NVFP4` `dqblk`).
+(`38291e127`, PR #158; hardware A/B perf owed) and `deltanet_decode` (0-LDS
+single-warp decode), and S12 Vulkan work (`5779afacb`, PR #156; `exact_div.glsl`
+on `layernorm`/`softcap` dropped per `docs/internals/math.md`) done; next: S7
+remaining (`NVFP4` `dqblk`).
 
 ## Goal
 
@@ -41,13 +42,13 @@ existing tolerance rows on every model it touches) and records shallow plus
 
 ### Attention and KV formats
 
-| Kernel area                 | Open guideline gaps                                                                                                                       | Slice     |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| Staged flash prefill        | `attn_flash_partial` / `attn_flash_warp` 32-row tile > 32 KB LDS (done in `bc5e27a2`)                                                     | S3 (done) |
-| Flash & decode combine      | Skip `attn_flash_combine` when `n_splits == 1` (done in `111d976c`; decode replay declined)                                               | S5 (done) |
-| Subgroup width portability  | `attn_flash_sg`, `attn_ktile`, `attn_nc_fa` confirmed clean and enforced by `subgroup_kernels_are_wave64_safe`                            | S2 (done) |
-| F16 decode RoPE + KV        | `rope.comp`, `attn_kv.comp` done; `store_f16.comp` intentionally stays on `float16_t` (`OpFConvert` tests)                                | S6 (done) |
-| Quantized KV, MLA, DeltaNet | Missing `-DUSE_PARAMS` / BDA replay (`quant_kv`, `store_kv_dense`), 0-LDS decode (`mla.comp` `kread2` done in `38291e127`; A/B perf owed) | S10       |
+| Kernel area                 | Open guideline gaps                                                                                                                                   | Slice     |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| Staged flash prefill        | `attn_flash_partial` / `attn_flash_warp` 32-row tile > 32 KB LDS (done in `bc5e27a2`)                                                                 | S3 (done) |
+| Flash & decode combine      | Skip `attn_flash_combine` when `n_splits == 1` (done in `111d976c`; decode replay declined)                                                           | S5 (done) |
+| Subgroup width portability  | `attn_flash_sg`, `attn_ktile`, `attn_nc_fa` confirmed clean and enforced by `subgroup_kernels_are_wave64_safe`                                        | S2 (done) |
+| F16 decode RoPE + KV        | `rope.comp`, `attn_kv.comp` done; `store_f16.comp` intentionally stays on `float16_t` (`OpFConvert` tests)                                            | S6 (done) |
+| Quantized KV, MLA, DeltaNet | Missing `-DUSE_PARAMS` / BDA replay (`quant_kv`, `store_kv_dense`); `mla.comp` `kread2` (`38291e127`; A/B perf owed) and 0-LDS `deltanet_decode` done | S10       |
 
 ### Elementwise, MoE and producer-quant fusion
 
@@ -172,16 +173,17 @@ the F16 `MR=16` band and wide prefill tile.
 - **Tracks:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
 
-### S10 — Record-once replay, BDA parity, MLA, DeltaNet, and Hadamard LDS (`mla.comp` `kread2` done: `38291e127`)
+### S10 — Record-once replay, BDA parity, MLA, DeltaNet, and Hadamard LDS (`mla.comp` `kread2` & `deltanet_decode` done)
 
 Add `-DUSE_PARAMS` record-once replay and BDA parity for quantized KV
 (`quant_kv`, `store_kv_dense`) and `mla.comp`, build a 0-LDS single-warp
 `deltanet_decode`, and shrink `hadamard.comp` LDS usage.
 
-- **Partly done (`38291e127`, PR #158):** `mla.comp` `kread2` u32-pair load
-  landed (hardware A/B perf still owed); `-DUSE_PARAMS` / BDA replay for
-  `quant_kv` and `store_kv_dense`, 0-LDS `deltanet_decode`, and `hadamard.comp`
-  LDS reduction remain.
+- **Partly done (`38291e127`, PR #158; `deltanet_decode`):** `mla.comp` `kread2`
+  u32-pair load (hardware A/B perf still owed) and 0-LDS, 0-barrier single-warp
+  `deltanet_decode` / `deltanet_decode_strided` landed; `-DUSE_PARAMS` / BDA
+  replay for `quant_kv` and `store_kv_dense` and `hadamard.comp` LDS reduction
+  remain.
 - **Tracks:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`deepseek-mla-occupancy-arm`](../backlog/deepseek-mla-occupancy-arm.md).
 

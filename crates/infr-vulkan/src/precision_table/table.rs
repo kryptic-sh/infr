@@ -1687,6 +1687,8 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Prefix("deltanet_gates"),
             Stem::Exact("deltanet_chunked"),
+            Stem::Exact("deltanet_decode"),
+            Stem::Exact("deltanet_decode_strided"),
             Stem::Exact("deltanet_norm"),
             Stem::Exact("deltanet_scan"),
             Stem::Exact("deltanet_seq"),

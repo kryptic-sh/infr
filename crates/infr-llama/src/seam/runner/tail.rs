@@ -242,6 +242,7 @@ pub(super) fn emit_lm_head(
                 top_k: sampler.top_k as u32,
                 temp: sampler.temp,
                 top_p: sampler.top_p,
+                min_p: sampler.min_p,
             });
             (Some(tid), Some(uin))
         } else {

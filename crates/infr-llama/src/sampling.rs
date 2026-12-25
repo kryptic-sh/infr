@@ -217,9 +217,10 @@ fn truncated_softmax(
     } else {
         // top_k==0 (or top_k >= n) — the DEFAULT for the whole Llama-3.x/4 family, which mirrors
         // Meta's published generation_config (temp 0.6, top_p 0.9, top_k off). `top_k == 0` with
-        // `top_p < 1.0` runs on the GPU when `caps.gpu_sample_full_vocab` is set, falling back
-        // here on overflow, `top_p >= 1.0`, `min_p > 0`, penalties, logprobs, or constrained
-        // decoding. Reuse thread-local vocab scratch buffers to avoid per-token heap allocations.
+        // `top_p < 1.0` or `min_p > 0.0` runs on the GPU when `caps.gpu_sample_full_vocab` is set,
+        // falling back here on overflow, `top_p >= 1.0` with `min_p <= 0`, penalties, logprobs, or
+        // constrained decoding. Reuse thread-local vocab scratch buffers to avoid per-token heap
+        // allocations.
         //
         // The two O(n) passes below are LOAD-BEARING and stay: `maxl` for the exp shift, and the
         // full-vocab sum (`sum_raw` when `top_p < 1`, tempered `sum` when `top_p >= 1`) as the TRUE

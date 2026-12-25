@@ -1,6 +1,6 @@
 # 49 — Vulkan kernel completeness (BitNet, sampling, MoE tails, RDNA4 matrix units)
 
-**Status:** in progress (S1, S2, S3a done; 2026-12-25)
+**Status:** in progress (S1, S2, S3a, S3b-1 done; 2026-12-25)
 
 ## Goal
 
@@ -112,16 +112,33 @@ Depends on S2.
     0.6B and an 8B model (closing the ~5–10% decode gap).
 - **Status:** done.
 
-#### S3b — On-device penalties and `min_p` over a device history buffer
+#### S3b-1 — On-device `min_p` in `Op::Sample` (done)
 
 - **Targets:**
-  - `crates/infr-vulkan/shaders/sample_topk.comp` (or dedicated penalty/min-p
-    pass), `crates/infr-vulkan/src/recorder/sample.rs`, and
+  - `crates/infr-core/src/graph/op.rs` (`min_p` field on `Op::Sample`),
+    `crates/infr-cpu/src/exec/sample.rs`,
+    `crates/infr-vulkan/shaders/sample_topk.comp` &
+    `crates/infr-vulkan/src/recorder/sample.rs`,
+    `crates/infr-metal/shaders/elementwise_norms.metal` &
+    `crates/infr-metal/src/exec/sample.rs`, and
+    `crates/infr-llama/src/seam/runner/{setup,tail}.rs`
+- **Verification:**
+  - Parity tests against the host sampler for bounded `top_k`, full-vocabulary
+    `top_k = 0` (`top_p = 1.0` and `top_p < 1.0`), overflow triggers on flat
+    rows, and chained Vulkan decode
+    (`chained_min_p_matches_single_step_vulkan`).
+- **Status:** done.
+
+#### S3b-2 — On-device penalties over a device history buffer
+
+- **Targets:**
+  - `crates/infr-vulkan/shaders/sample_topk.comp` (or dedicated penalty pass),
+    `crates/infr-vulkan/src/recorder/sample.rs`, and
     `crates/infr-llama/src/seam/runner/setup.rs`
   - Device-side token history buffer wired into decode chaining
 - **Verification:**
-  - Exact parity with host `Penalties::apply` and `min_p` filtering on
-    representative repetition/frequency/presence penalty combinations.
+  - Exact parity with host `Penalties::apply` on representative
+    repetition/frequency/presence penalty combinations.
   - Decode chaining confirmed active (`can_chain`) and timed on 0.6B and 8B
     models.
 - **Tracks:**

@@ -222,21 +222,22 @@ pub(super) fn settle_sampling<'a>(
         && !penalize
         && logprobs.is_none()
         && ec.spec.gpu_argmax;
-    // GPU-resident stochastic sampling (`Op::Sample`): temperature + top-k + top-p ON the device,
-    // inverse-CDF'd with a host-drawn uniform uploaded as 4 bytes/token — the host consumes the
-    // SAME xorshift stream as the host sampler (`next_uniform`), so the two paths are
+    // GPU-resident stochastic sampling (`Op::Sample`): temperature + top-k + top-p + min-p ON the
+    // device, inverse-CDF'd with a host-drawn uniform uploaded as 4 bytes/token — the host
+    // consumes the SAME xorshift stream as the host sampler (`next_uniform`), so the two paths are
     // distribution-identical. Bounded top-k (`2..=SAMPLE_KMAX`) runs directly; full-vocabulary
-    // `top_k == 0` with `top_p < 1.0` also runs on the device when `caps.gpu_sample_full_vocab`
-    // is set (falling back to host sampling only if the nucleus overflows `SAMPLE_KMAX`).
-    // `top_k == 0` with `top_p >= 1.0`, a `min_p` cut (the kernel has none), penalties, logprobs,
-    // and grammar-constrained decodes keep the host path. `gpu_argmax` needs no such guard: min-p
-    // always keeps the top token. INFR_GPU_SAMPLE=0 = A/B.
+    // `top_k == 0` with `top_p < 1.0` or `min_p > 0.0` also runs on the device when
+    // `caps.gpu_sample_full_vocab` is set (falling back to host sampling only if the kept support
+    // overflows `SAMPLE_KMAX`). `top_k == 0` with `top_p >= 1.0` and `min_p <= 0.0`, penalties,
+    // logprobs, and grammar-constrained decodes keep the host path. `gpu_argmax` needs no `min_p`
+    // guard: min-p always keeps the top token. INFR_GPU_SAMPLE=0 = A/B.
     let gpu_sample_k_ok = (2..=infr_vulkan::Recorder::SAMPLE_KMAX).contains(&sampler.top_k)
-        || (sampler.top_k == 0 && sampler.top_p < 1.0 && caps.gpu_sample_full_vocab);
+        || (sampler.top_k == 0
+            && (sampler.top_p < 1.0 || sampler.min_p > 0.0)
+            && caps.gpu_sample_full_vocab);
     let gpu_sample = !gpu_argmax
         && sampler.temp > 0.0
         && gpu_sample_k_ok
-        && sampler.min_p <= 0.0
         && !constrained
         && !penalize
         && logprobs.is_none()

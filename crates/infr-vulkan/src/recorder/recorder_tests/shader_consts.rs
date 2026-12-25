@@ -120,12 +120,12 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
         (
             "sample_topk",
             past("sample_topk", "top_k", top_k),
-            Box::new(|| rec.sample_topk(a, b, a, b, 64, top_k, 1.0, 1.0)),
+            Box::new(|| rec.sample_topk(a, b, a, b, 64, top_k, 1.0, 1.0, 0.0)),
         ),
         (
             "sample_topk_chain",
             past("sample_topk_chain", "top_k", top_k),
-            Box::new(|| rec.sample_topk_chain(a, b, a, a, b, 64, top_k, 1.0, 1.0)),
+            Box::new(|| rec.sample_topk_chain(a, b, a, a, b, 64, top_k, 1.0, 1.0, 0.0)),
         ),
         (
             "attn_kv",

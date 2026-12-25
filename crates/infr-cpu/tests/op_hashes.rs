@@ -1280,6 +1280,7 @@ fn elementwise_cases() -> Vec<Case> {
         top_k: 40,
         temp: 0.8,
         top_p: 0.9,
+        min_p: 0.0,
     }));
 
     let (rows, n) = (3usize, 1000usize);

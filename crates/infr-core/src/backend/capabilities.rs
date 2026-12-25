@@ -210,13 +210,14 @@ pub struct Capabilities {
     /// of `4*n_embd`. Backends without a table-row dequant kernel leave this false and keep the
     /// host embed path.
     pub embed_gather: bool,
-    /// The backend executes [`crate::Op::Sample`] (device-side temperature + top-k + top-p
+    /// The backend executes [`crate::Op::Sample`] (device-side temperature + top-k + top-p + min-p
     /// sampling; only the 4-byte token id reads back). False = the runner downloads the logits
     /// and samples on the host.
     pub gpu_sample: bool,
-    /// The backend executes [`crate::Op::Sample`] with `top_k == 0` (full-vocabulary `top_p`,
-    /// writing the `u32::MAX` sentinel when the nucleus overflows the kernel's candidate capacity
-    /// so the runner falls back to host sampling). False = `top_k == 0` stays on the host path.
+    /// The backend executes [`crate::Op::Sample`] with `top_k == 0` (full-vocabulary `top_p` /
+    /// `min_p`, writing the `u32::MAX` sentinel when the kept support overflows the kernel's
+    /// candidate capacity so the runner falls back to host sampling). False = `top_k == 0` stays
+    /// on the host path.
     pub gpu_sample_full_vocab: bool,
     /// The backend executes [`crate::Op::Argmax`] with `rows > 1` (per-row greedy argmax over
     /// `[rows, n]` logits — the MTP speculative-verify accept reads back m 4-byte ids instead of

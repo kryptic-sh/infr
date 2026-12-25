@@ -9,7 +9,14 @@ use rayon::prelude::*;
 /// `top_k == 0` is the "disable top-k" sentinel → NO truncation (`k == len`); any `top_k >= 1`
 /// truncates to `min(top_k, len)`. Returns the sampled token index.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn sample_token(logits: &[f32], uu: f32, top_k: usize, temp: f32, top_p: f32) -> u32 {
+pub fn sample_token(
+    logits: &[f32],
+    uu: f32,
+    top_k: usize,
+    temp: f32,
+    top_p: f32,
+    min_p: f32,
+) -> u32 {
     // top_k == 0 disables truncation; otherwise cap at the vocab length, so the core never gets
     // `k == 0`.
     let k = if top_k == 0 {
@@ -17,7 +24,14 @@ pub fn sample_token(logits: &[f32], uu: f32, top_k: usize, temp: f32, top_p: f32
     } else {
         top_k.min(logits.len())
     };
-    let (idx, probs) = infr_core::sampling::top_k_support(logits, k, temp, top_p);
+    let (mut idx, mut probs) = infr_core::sampling::top_k_support(logits, k, temp, top_p);
+    if min_p > 0.0 && !idx.is_empty() {
+        let maxl = logits[idx[0]];
+        let min_logit = (maxl + math::ln(min_p)).min(maxl);
+        let kept = idx.iter().take_while(|&&i| logits[i] >= min_logit).count();
+        idx.truncate(kept.max(1));
+        probs.truncate(kept.max(1));
+    }
     idx[infr_core::sampling::draw(&probs, uu).0] as u32
 }
 
@@ -62,6 +76,7 @@ impl CpuBackend {
             top_k,
             temp,
             top_p,
+            min_p,
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::Sample` here")
@@ -70,7 +85,7 @@ impl CpuBackend {
         // truncation; the uniform draw is factored out into the 1-float `u` input).
         let logits = &vals[x.0 as usize][..n as usize];
         let uu = vals[u.0 as usize][0];
-        let tok = sample_token(logits, uu, top_k as usize, temp, top_p);
+        let tok = sample_token(logits, uu, top_k as usize, temp, top_p, min_p);
         rc.set(vals, dst.0 as usize, vec![f32::from_bits(tok)]);
         Ok(())
     }

@@ -70,6 +70,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **On-device `min_p` sampling across CPU, Vulkan, and Metal**: `Op::Sample` now
+  carries `min_p` and applies `min(maxl + ln(min_p), maxl)` on raw logits before
+  temperature (always keeping the top token), enabling GPU sampling and chained
+  decode for `min_p > 0` requests under both bounded `top_k` and full-vocabulary
+  `top_k = 0` (even with `top_p = 1.0`, falling back to host only on candidate
+  overflow).
 - **Full-vocabulary GPU `top_p` sampling (`top_k = 0`) and host sampling
   allocation cleanup**: Vulkan `Op::Sample` (`sample_topk.comp`) now supports
   `top_k = 0` with `top_p < 1.0` on-device (including chained decode for

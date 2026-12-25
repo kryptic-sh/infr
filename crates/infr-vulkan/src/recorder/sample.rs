@@ -111,12 +111,12 @@ impl<'a> Recorder<'a> {
         self.dispatch(k, &[Self::vkb(params)], 1, &[], 1);
     }
 
-    /// Vocab-scale GPU stochastic sampling (`Op::Sample`): temperature + top-k + top-p over `n`
-    /// logits → token id in `out_id[0]`, with the uniform draw read from the 1-float `u` BUFFER
+    /// Vocab-scale GPU stochastic sampling (`Op::Sample`): temperature + top-k + top-p + min-p over
+    /// `n` logits → token id in `out_id[0]`, with the uniform draw read from the 1-float `u` BUFFER
     /// (record-once replayable — the host rewrites 4 bytes per token). Two-stage (see
     /// sample_topk.comp); `cand` = `2*256*top_k` f32 scratch for `2 <= top_k <= SAMPLE_KMAX`, or
     /// `2*256*SAMPLE_KMAX + 512` f32 scratch when `top_k == 0` (full-vocabulary mode, writing
-    /// `u32::MAX` to `out_id[0]` if the nucleus overflows `SAMPLE_KMAX`).
+    /// `u32::MAX` to `out_id[0]` if the kept support overflows `SAMPLE_KMAX`).
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -131,29 +131,31 @@ impl<'a> Recorder<'a> {
         top_k: usize,
         temp: f32,
         top_p: f32,
+        min_p: f32,
     ) {
         debug_assert!(top_k == 0 || top_k >= 2);
         assert_shared_limit("sample_topk", "top_k", top_k, SAMPLE_KMAX);
         let k_cand = if top_k == 0 { SAMPLE_KMAX } else { top_k };
-        let mut push = [0u8; 16];
+        let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(top_k as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&temp.to_ne_bytes());
         push[12..16].copy_from_slice(&top_p.to_ne_bytes());
+        push[16..20].copy_from_slice(&min_p.to_ne_bytes());
         let k1 = self.be.kernel(
             "sample_topk_part",
             crate::kernels::sample_topk_part_spv(),
             2,
-            16,
+            20,
         );
         self.neutral();
         self.dispatch(k1, &[Self::vkb(logits), Self::vkb(cand)], 1, &push, 256);
-        let mut push2 = [0u8; 16];
+        let mut push2 = [0u8; 20];
         push2[0..4].copy_from_slice(&(256u32 * k_cand as u32).to_ne_bytes());
-        push2[4..16].copy_from_slice(&push[4..16]);
+        push2[4..20].copy_from_slice(&push[4..20]);
         let k2 = self
             .be
-            .kernel("sample_topk", crate::kernels::sample_topk_spv(), 3, 16);
+            .kernel("sample_topk", crate::kernels::sample_topk_spv(), 3, 20);
         self.neutral();
         self.dispatch(
             k2,
@@ -185,26 +187,28 @@ impl<'a> Recorder<'a> {
         top_k: usize,
         temp: f32,
         top_p: f32,
+        min_p: f32,
     ) {
         debug_assert!(top_k == 0 || top_k >= 2);
         assert_shared_limit("sample_topk_chain", "top_k", top_k, SAMPLE_KMAX);
         let k_cand = if top_k == 0 { SAMPLE_KMAX } else { top_k };
-        let mut push = [0u8; 16];
+        let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(top_k as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&temp.to_ne_bytes());
         push[12..16].copy_from_slice(&top_p.to_ne_bytes());
+        push[16..20].copy_from_slice(&min_p.to_ne_bytes());
         let k1 = self.be.kernel(
             "sample_topk_part",
             crate::kernels::sample_topk_part_spv(),
             2,
-            16,
+            20,
         );
         self.neutral();
         self.dispatch(k1, &[Self::vkb(logits), Self::vkb(cand)], 1, &push, 256);
-        let mut push2 = [0u8; 16];
+        let mut push2 = [0u8; 20];
         push2[0..4].copy_from_slice(&(256u32 * k_cand as u32).to_ne_bytes());
-        push2[4..16].copy_from_slice(&push[4..16]);
+        push2[4..20].copy_from_slice(&push[4..20]);
         // Binding order matches sample_topk.comp's CHAIN layout: cand(0), u_buf(1), params(2),
         // out_id(3) — `params` is a READ so it sits before the write (`dispatch`'s hazard tracker
         // treats the trailing `n_out` bound buffers as writes).
@@ -212,7 +216,7 @@ impl<'a> Recorder<'a> {
             "sample_topk_chain",
             crate::kernels::sample_topk_chain_spv(),
             4,
-            16,
+            20,
         );
         self.neutral();
         self.dispatch(

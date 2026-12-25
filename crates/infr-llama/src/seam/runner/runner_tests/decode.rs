@@ -455,10 +455,9 @@ fn logit_bias_reaches_a_device_sampled_decode() {
     );
 }
 
-/// **`min_p` takes the sequence off device sampling**, which has no min-p cut. At temperature
-/// 1.5 with top-k 8 (inside `Op::Sample`'s bound) the seeded run draws something other than
-/// greedy; `min_p` 1 leaves only the top token, so the same request with it must reproduce
-/// greedy exactly — it cannot if the device sampler drew the tokens.
+/// `min_p` reaches device sampling (`Op::Sample`). At temperature 1.5 with top-k 8 (inside
+/// `Op::Sample`'s bound) the seeded run draws something other than greedy; `min_p` 1 leaves only
+/// the top token, so the same request with it must reproduce greedy exactly.
 #[test]
 fn min_p_reaches_a_device_sampled_decode() {
     let (g, cfg) = open_synthetic("min-p", &llama_gguf("llama", None));
@@ -1151,8 +1150,9 @@ fn grammar_constrained_decode_emits_logprobs() {
 }
 
 /// `settle_sampling` enables `gpu_sample` for full-vocabulary `top_k == 0` with `top_p < 1.0`
-/// when `caps.gpu_sample_full_vocab` is set, and keeps `top_p == 1.0` (or backends without
-/// `gpu_sample_full_vocab`) on the host path.
+/// or `min_p > 0.0` when `caps.gpu_sample_full_vocab` is set, enables `gpu_sample` for bounded
+/// `top_k` with `min_p > 0.0`, and keeps `top_k == 0` with `top_p == 1.0` and `min_p == 0.0` (or
+/// backends without `gpu_sample_full_vocab`) on the host path.
 #[test]
 fn settle_sampling_gates_full_vocab_gpu_sample() {
     let (_g, cfg) = open_synthetic("settle-full-vocab", &llama_gguf("llama", None));
@@ -1167,16 +1167,17 @@ fn settle_sampling_gates_full_vocab_gpu_sample() {
         gpu_sample_full_vocab: false,
         ..Default::default()
     };
-    let req_top_p = |top_k, top_p| {
+    let req_sampling = |top_k, top_p, min_p| {
         crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
             temp: Some(0.6),
             top_k: Some(top_k),
             top_p: Some(top_p),
+            min_p,
             ..Default::default()
         })
     };
 
-    let req_09 = req_top_p(0, 0.9);
+    let req_09 = req_sampling(0, 0.9, None);
     let full_09 =
         super::super::setup::settle_sampling(&cfg, &ec, &caps_full, Some(&req_09), &[1], 8, false)
             .expect("settle");
@@ -1185,13 +1186,60 @@ fn settle_sampling_gates_full_vocab_gpu_sample() {
         "top_k=0 top_p=0.9 with gpu_sample_full_vocab must enable gpu_sample"
     );
 
-    let req_10 = req_top_p(0, 1.0);
+    let req_10 = req_sampling(0, 1.0, None);
     let full_10 =
         super::super::setup::settle_sampling(&cfg, &ec, &caps_full, Some(&req_10), &[1], 8, false)
             .expect("settle");
     assert!(
         !full_10.gpu_sample,
-        "top_k=0 top_p=1.0 must stay on the host path"
+        "top_k=0 top_p=1.0 min_p=0 must stay on the host path"
+    );
+
+    let req_min_p_full = req_sampling(0, 1.0, Some(0.1));
+    let full_min_p = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_full,
+        Some(&req_min_p_full),
+        &[1],
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(
+        full_min_p.gpu_sample,
+        "top_k=0 top_p=1.0 min_p=0.1 with gpu_sample_full_vocab must enable gpu_sample"
+    );
+
+    let req_min_p_and_top_p = req_sampling(0, 0.9, Some(0.1));
+    let full_both = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_full,
+        Some(&req_min_p_and_top_p),
+        &[1],
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(
+        full_both.gpu_sample,
+        "top_k=0 top_p=0.9 min_p=0.1 with gpu_sample_full_vocab must enable gpu_sample"
+    );
+
+    let no_cap_min_p = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_bounded_only,
+        Some(&req_min_p_full),
+        &[1],
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(
+        !no_cap_min_p.gpu_sample,
+        "top_k=0 min_p=0.1 without gpu_sample_full_vocab must stay on the host path"
     );
 
     let no_cap = super::super::setup::settle_sampling(
@@ -1209,7 +1257,7 @@ fn settle_sampling_gates_full_vocab_gpu_sample() {
         "top_k=0 without gpu_sample_full_vocab must stay on the host path"
     );
 
-    let req_20 = req_top_p(20, 0.9);
+    let req_20 = req_sampling(20, 0.9, None);
     let bounded = super::super::setup::settle_sampling(
         &cfg,
         &ec,
@@ -1223,6 +1271,22 @@ fn settle_sampling_gates_full_vocab_gpu_sample() {
     assert!(
         bounded.gpu_sample,
         "bounded top_k=20 needs only caps.gpu_sample"
+    );
+
+    let req_20_min_p = req_sampling(20, 1.0, Some(0.1));
+    let bounded_min_p = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_bounded_only,
+        Some(&req_20_min_p),
+        &[1],
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(
+        bounded_min_p.gpu_sample,
+        "bounded top_k=20 with min_p=0.1 needs only caps.gpu_sample"
     );
 }
 
@@ -1312,6 +1376,84 @@ fn chained_full_vocab_top_p_matches_single_step_vulkan() {
                 "chained top_k=0 top_p=0.9 diverged from single-step"
             );
         },
+    );
+}
+
+/// Chained Vulkan decode with `top_k = 0, top_p = 1.0, min_p = 0.1` chains on the device and
+/// matches single-step decode token-for-token under the same seed.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn chained_min_p_matches_single_step_vulkan() {
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let make_ec = |decode_chain: usize| {
+        let mut ec = EngineConfig::default();
+        ec.sampling.ignore_eos = true;
+        ec.spec.decode_chain = decode_chain;
+        ec
+    };
+    let make_req = || {
+        crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+            temp: Some(0.8),
+            top_k: Some(0),
+            top_p: Some(1.0),
+            min_p: Some(0.1),
+            seed: Some(CHAIN_DRAW_SEED),
+            ..Default::default()
+        })
+    };
+    let mut model = llama_gguf("llama", None);
+    let embd = model
+        .tensors
+        .iter_mut()
+        .find(|t| t.name == "token_embd.weight")
+        .expect("the embedding table");
+    embd.fill = Fill::ExactF16(embd.values());
+
+    let run_min_p = |tag: &str, decode_chain: usize| {
+        let ec = make_ec(decode_chain);
+        let (g, cfg) = open_synthetic(tag, &model);
+        let embd = std::sync::OnceLock::new();
+        let _scope = crate::seam::enter_backend_scope(&vk);
+        let bind = crate::seam::vulkan_moe_binder(&vk, &g, &cfg, &ec, true, CHAIN_DRAW_CTX)
+            .expect("vulkan weight binder");
+        let req = make_req();
+        super::generate_dense_backend(
+            &vk,
+            &*bind,
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &Q35_FIRST,
+            CHAIN_DRAW_TOKENS,
+            |_| {},
+            &mut None,
+            CHAIN_DRAW_CTX,
+            super::ForwardJob {
+                req: Some(&req),
+                ..Default::default()
+            },
+        )
+        .expect("synthetic generation on Vulkan")
+    };
+
+    let (want, single_stats) = run_min_p("llama-min-p-single", 1);
+    assert_eq!(single_stats.n_chained, 0);
+    assert_eq!(want.len(), CHAIN_DRAW_TOKENS);
+
+    let (got, chain_stats) = run_min_p("llama-min-p-chain", 8);
+    if infr_core::backend::Backend::max_decode_chain(&vk) >= 2 {
+        assert!(
+            chain_stats.n_chained > 0,
+            "top_k=0 top_p=1.0 min_p=0.1 decode did not chain"
+        );
+    }
+    assert_eq!(
+        got, want,
+        "chained top_k=0 top_p=1.0 min_p=0.1 diverged from single-step"
     );
 }
 

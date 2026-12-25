@@ -1006,8 +1006,10 @@ pub enum Op {
     /// seed need not reproduce the host's tokens. `top_k` is either `2..=64` (bounded top-k) or
     /// `0` (full-vocabulary mode when [`crate::backend::Capabilities::gpu_sample_full_vocab`] is
     /// set: the backend computes the full-vocabulary raw softmax denominator and writes the
-    /// `u32::MAX` overflow sentinel to `dst[0]` if the nucleus does not fit within its candidate
-    /// capacity, signaling the runner to fall back to host sampling).
+    /// `u32::MAX` overflow sentinel to `dst[0]` if the nucleus/min-p support does not fit within
+    /// its candidate capacity, signaling the runner to fall back to host sampling). `min_p > 0`
+    /// drops tokens with raw logit below `min(maxl + ln(min_p), maxl)` (always keeping the top
+    /// token), intersecting with `top_p` on raw logits before temperature.
     Sample {
         x: TensorId,
         u: TensorId,
@@ -1016,6 +1018,7 @@ pub enum Op {
         top_k: u32,
         temp: f32,
         top_p: f32,
+        min_p: f32,
     },
     /// DiffusionGemma's entropy-bound sample: each of `rows` rows of `x` (`[rows, n]` f32 logits)
     /// is reduced to three scalars, so the logits need not leave the device. `draws` is `rows + 1`

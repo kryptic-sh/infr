@@ -532,6 +532,7 @@ fn op_limits_are_refused_by_name() {
             top_k,
             temp: 1.0,
             top_p: 1.0,
+            min_p: 0.0,
         });
         run_zeroed(&be_, &g, &[])
     };

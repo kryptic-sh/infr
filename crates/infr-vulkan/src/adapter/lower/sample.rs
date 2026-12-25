@@ -19,6 +19,7 @@ pub(in crate::adapter) fn sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         top_k,
         temp,
         top_p,
+        min_p,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::Sample` here");
@@ -55,6 +56,7 @@ pub(in crate::adapter) fn sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                 *top_k as usize,
                 *temp,
                 *top_p,
+                *min_p,
             );
         }
         // Classic per-execute recording: `u` is the plain 1-float buffer.
@@ -68,6 +70,7 @@ pub(in crate::adapter) fn sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                 *top_k as usize,
                 *temp,
                 *top_p,
+                *min_p,
             );
         }
     }

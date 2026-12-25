@@ -1,5 +1,5 @@
 #version 460
-// GPU stochastic sampling over VOCAB-scale logits (Op::Sample): temperature + top-k + top-p,
+// GPU stochastic sampling over VOCAB-scale logits (Op::Sample): temperature + top-k + top-p + min-p,
 // drawing from the same distribution as the host `sample_logits` (this shader's `exp` is not the
 // host's `math::exp`, so a `u` near a CDF boundary can land on a neighbouring token: a seed need
 // not reproduce the host's tokens). Two stages so the vocab scan
@@ -31,6 +31,7 @@ layout(push_constant) uniform PC {
     uint top_k;
     float temp;  // stage 2 only
     float top_p; // stage 2 only
+    float min_p; // stage 2 only
 } pc;
 #ifdef PASS2
 layout(binding = 0) readonly buffer CB { float cand[]; };
@@ -258,6 +259,8 @@ void main() {
     if (tid == 0u) {
         sort_gathered(m);
         float maxl = gval[0];
+        bool has_min_p = pc.min_p > 0.0;
+        float min_logit = has_min_p ? min(maxl + log(pc.min_p), maxl) : maxl;
         uint cutoff = m;
         if (pc.top_k == 0u) {
             float sum_raw = (wg_sval[0] == maxl)
@@ -267,6 +270,11 @@ void main() {
                 float cum = 0.0;
                 bool reached = false;
                 for (uint j = 0u; j < m; j++) {
+                    if (has_min_p && j > 0u && gval[j] < min_logit) {
+                        cutoff = j;
+                        reached = true;
+                        break;
+                    }
                     cum += exp(gval[j] - maxl) / sum_raw;
                     if (cum >= pc.top_p) {
                         cutoff = j + 1u;
@@ -279,30 +287,53 @@ void main() {
                     return;
                 }
             } else {
-                // For `top_p >= 1.0`, `sum_k` measures raw (temp == 1.0) mass inside the top
-                // `KMAX` candidates. When `pc.temp > 1.0` and all `KMAX` slots hold real logits
-                // (`gval[m - 1u] > -1e29`, not `-1e30` padding), temperature flattening can give
-                // tail tokens outside `KMAX` non-negligible mass, so fall back to the host.
-                float sum_k = 0.0;
+                bool min_p_cut = false;
+                if (has_min_p) {
+                    for (uint j = 1u; j < m; j++) {
+                        if (gval[j] < min_logit) {
+                            cutoff = j;
+                            min_p_cut = true;
+                            break;
+                        }
+                    }
+                }
+                if (!min_p_cut) {
+                    // For `top_p >= 1.0` without an active `min_p` cut inside `KMAX`, `sum_k`
+                    // measures raw (temp == 1.0) mass inside the top `KMAX` candidates. When
+                    // `pc.temp > 1.0` and all `KMAX` slots hold real logits
+                    // (`gval[m - 1u] > -1e29`, not `-1e30` padding), temperature flattening can give
+                    // tail tokens outside `KMAX` non-negligible mass, so fall back to the host.
+                    float sum_k = 0.0;
+                    for (uint j = 0u; j < m; j++) {
+                        sum_k += exp(gval[j] - maxl);
+                    }
+                    bool reached = (pc.temp <= 1.0 || gval[m - 1u] <= -1e29)
+                        && (sum_k >= sum_raw * (1.0 - 1e-6));
+                    if (!reached) {
+                        out_id[0] = 0xFFFFFFFFu;
+                        return;
+                    }
+                }
+            }
+        } else {
+            if (pc.top_p < 1.0) {
+                float sum_raw = 0.0;
                 for (uint j = 0u; j < m; j++) {
-                    sum_k += exp(gval[j] - maxl);
+                    sum_raw += exp(gval[j] - maxl);
                 }
-                bool reached = (pc.temp <= 1.0 || gval[m - 1u] <= -1e29)
-                    && (sum_k >= sum_raw * (1.0 - 1e-6));
-                if (!reached) {
-                    out_id[0] = 0xFFFFFFFFu;
-                    return;
+                float cum = 0.0;
+                for (uint j = 0u; j < m; j++) {
+                    cum += exp(gval[j] - maxl) / sum_raw;
+                    if (cum >= pc.top_p) { cutoff = j + 1u; break; }
                 }
             }
-        } else if (pc.top_p < 1.0) {
-            float sum_raw = 0.0;
-            for (uint j = 0u; j < m; j++) {
-                sum_raw += exp(gval[j] - maxl);
-            }
-            float cum = 0.0;
-            for (uint j = 0u; j < m; j++) {
-                cum += exp(gval[j] - maxl) / sum_raw;
-                if (cum >= pc.top_p) { cutoff = j + 1u; break; }
+            if (has_min_p) {
+                for (uint j = 1u; j < cutoff; j++) {
+                    if (gval[j] < min_logit) {
+                        cutoff = j;
+                        break;
+                    }
+                }
             }
         }
         float total = 0.0;

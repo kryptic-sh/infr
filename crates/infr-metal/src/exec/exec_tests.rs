@@ -176,6 +176,7 @@ fn replay_gpu_decode_op_eligibility() {
                 top_k: 40,
                 temp: 0.8,
                 top_p: 0.95,
+                min_p: 0.0,
             },
             &g,
         ),
@@ -707,6 +708,7 @@ fn unreplayable_decode_graph() -> (Graph, [TensorId; 8]) {
         top_k: 4,
         temp: 1.0,
         top_p: 1.0,
+        min_p: 0.0,
     });
     let ids = [
         bad_rope_x,
@@ -822,6 +824,7 @@ fn replayable_decode_graph(hd: usize) -> (Graph, DecodeTensors) {
         top_k: 4,
         temp: 1.0,
         top_p: 1.0,
+        min_p: 0.0,
     });
     g.push(Op::Argmax {
         x: logits,

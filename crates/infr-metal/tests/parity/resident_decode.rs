@@ -173,6 +173,7 @@ fn sample_f32_matches_cpu() {
                 top_k,
                 temp,
                 top_p,
+                min_p: 0.0,
             });
             assert_id_parity(&g, &[(x, f32_bytes(&xs)), (u, f32_bytes(&[uu]))], dst, 1);
         }
@@ -202,6 +203,7 @@ fn sample_f32_vocab_split_matches_cpu() {
             top_k,
             temp,
             top_p,
+            min_p: 0.0,
         });
         assert_id_parity(&g, &[(x, f32_bytes(&xs)), (u, f32_bytes(&[uu]))], dst, 1);
     }
@@ -224,6 +226,30 @@ fn sample_f32_cuts_top_p_before_temperature() {
             top_k: 3,
             temp: 0.6,
             top_p: 0.9,
+            min_p: 0.0,
+        });
+        assert_id_parity(&g, &[(x, f32_bytes(&xs)), (u, f32_bytes(&[uu]))], dst, 1);
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn sample_f32_applies_min_p() {
+    let xs = [5.0f32, 4.0, 2.0, -1.0];
+    for &(min_p, uu) in &[(0.2f32, 0.5f32), (0.2, 0.99), (1.0, 0.99), (2.0, 0.99)] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![4], DType::F32));
+        let u = g.input(TensorDesc::new(vec![1], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![1], DType::F32));
+        g.push(Op::Sample {
+            x,
+            u,
+            dst,
+            n: 4,
+            top_k: 4,
+            temp: 1.0,
+            top_p: 1.0,
+            min_p,
         });
         assert_id_parity(&g, &[(x, f32_bytes(&xs)), (u, f32_bytes(&[uu]))], dst, 1);
     }
@@ -247,6 +273,7 @@ fn sample_f32_vocab_split_clamps_large_top_k() {
             top_k,
             temp: 1.0,
             top_p: 1.0,
+            min_p: 0.0,
         });
         (g, x, u, dst)
     };

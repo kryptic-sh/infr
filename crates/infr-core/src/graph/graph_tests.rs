@@ -379,6 +379,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             top_k: _,
             temp: _,
             top_p: _,
+            min_p: _,
         } => vec![x, u, dst],
         Op::EbSample {
             x,
@@ -848,6 +849,7 @@ fn every_op() -> Vec<Op> {
             top_k: 0,
             temp: 0.0,
             top_p: 0.0,
+            min_p: 0.0,
         },
         Op::EbSample {
             x: t(),

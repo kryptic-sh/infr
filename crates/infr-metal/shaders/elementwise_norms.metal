@@ -497,7 +497,7 @@ kernel void argmax_f32_stage2(device const float* values [[buffer(0)]],
 // the host: raw-prob nucleus (top-p) cutoff over the selected set, softmax(temp) over the kept
 // prefix, inverse-CDF walk with `u`.
 #define SAMPLE_KMAX 64u
-struct SampleParams { uint n; uint top_k; float temp; float top_p; };
+struct SampleParams { uint n; uint top_k; float temp; float top_p; float min_p; };
 inline void sample_f32_finish(float uniform,
                               device uint* out_id,
                               constant SampleParams& p,
@@ -515,6 +515,12 @@ inline void sample_f32_finish(float uniform,
         for (uint j = 0u; j < k; j++) {
             cum += exp(gval[j] - maxl) / sum_raw;
             if (cum >= p.top_p) { cutoff = j + 1u; break; }
+        }
+    }
+    if (p.min_p > 0.0f) {
+        float min_logit = min(maxl + log(p.min_p), maxl);
+        for (uint j = 1u; j < cutoff; j++) {
+            if (gval[j] < min_logit) { cutoff = j; break; }
         }
     }
     float total = 0.0f;

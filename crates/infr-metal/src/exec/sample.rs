@@ -38,6 +38,7 @@ impl MetalBackend {
             top_k,
             temp,
             top_p,
+            min_p,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::Sample` here");
@@ -72,6 +73,7 @@ impl MetalBackend {
             p2.extend_from_slice(&top_k.to_ne_bytes());
             p2.extend_from_slice(&temp.to_ne_bytes());
             p2.extend_from_slice(&top_p.to_ne_bytes());
+            p2.extend_from_slice(&min_p.to_ne_bytes());
             if let Some(posbuf) = r.posbuf.clone() {
                 let stage2 = self.pipelines.get("sample_f32_stage2_dyn")?;
                 self.encode_tg_w(
@@ -106,6 +108,7 @@ impl MetalBackend {
             p.extend_from_slice(&top_k.to_ne_bytes());
             p.extend_from_slice(&temp.to_ne_bytes());
             p.extend_from_slice(&top_p.to_ne_bytes());
+            p.extend_from_slice(&min_p.to_ne_bytes());
             if let Some(posbuf) = r.posbuf.clone() {
                 let pso = self.pipelines.get("sample_f32_dyn")?;
                 self.encode_tg_w(

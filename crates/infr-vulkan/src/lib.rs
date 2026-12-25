@@ -784,8 +784,8 @@ impl Backend for VulkanBackend {
             .is_some_and(crate::pager::DensePagerSession::holds_every_block)
     }
 
-    /// Single-row DeltaNet has a strided build (`Recorder::deltanet_strided`); the adapter
-    /// refuses the stride on the multi-row paths, which the runner never strides.
+    /// Every DeltaNet route has a strided build (`-DSTRIDED` on the multi-row kernels and
+    /// `deltanet_strided` / `deltanet_decode_strided` for the serial ones).
     fn deltanet_strided(&self) -> bool {
         true
     }

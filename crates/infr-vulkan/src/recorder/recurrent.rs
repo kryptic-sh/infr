@@ -258,10 +258,10 @@ impl<'a> Recorder<'a> {
     /// partial-chunk case). Use for rows ≥ 2 — prefill AND the MTP verify batch (m≈2-19 rows), which
     /// measurably beats the sequential kernel down to rows=2 (rows==1 decode keeps the sequential
     /// kernel; see the call site in adapter/lower/recurrent.rs for why). See
-    /// shaders/deltanet_chunked.comp.
+    /// shaders/deltanet_chunked.comp (`-DSTRIDED` reads q/k/v from the packed conv output).
     #[expect(
         clippy::too_many_arguments,
-        reason = "one argument per binding and push constant"
+        reason = "one argument per binding and push constant, and what picks the kernel"
     )]
     pub fn deltanet_chunked(
         &self,
@@ -280,15 +280,25 @@ impl<'a> Recorder<'a> {
         kd: usize,
         vd: usize,
         eps: f32,
+        src_stride: usize,
     ) {
         assert_shared_limit("deltanet_chunked", "kd", kd, DN_MAX_KD);
-        let kern = self.be.kernel(
-            "deltanet_chunked",
-            crate::kernels::deltanet_chunked_spv(),
-            9,
-            28,
-        );
-        let mut push = [0u8; 28];
+        let strided = src_stride > 0;
+        let (name, spv, push_len) = if strided {
+            (
+                "deltanet_chunked_strided",
+                crate::kernels::deltanet_chunked_strided_spv(),
+                32usize,
+            )
+        } else {
+            (
+                "deltanet_chunked",
+                crate::kernels::deltanet_chunked_spv(),
+                28usize,
+            )
+        };
+        let kern = self.be.kernel(name, spv, 9, push_len as u32);
+        let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(nk as u32).to_ne_bytes());
@@ -296,6 +306,9 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&(vd as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&eps.to_ne_bytes());
         push[24..28].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
+        if strided {
+            push[28..32].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        }
         // One workgroup per (value head, block of 32 state columns); local_size_x=256.
         // (COLS=16 was tried for occupancy and REGRESSED 2670→3668µs — the per-block duplicated
         // A/Wq dots dominate; that's what the split prep+scan variant hoists out.)
@@ -315,7 +328,7 @@ impl<'a> Recorder<'a> {
                 Self::vkb(out),
             ],
             2, // state (in/out) + out
-            &push,
+            &push[..push_len],
             (nv * n_blk) as u32,
         );
     }
@@ -325,11 +338,13 @@ impl<'a> Recorder<'a> {
     /// two fully-parallel passes, so the sequential scan pass does ONLY state-coupled work — which
     /// parallelizes cleanly over small column blocks (COLS=16 → nv·(vd/16) workgroups). The
     /// monolithic `deltanet_chunked` duplicated that shared work per column block (~37% of it).
+    /// `src_stride > 0` selects the `-DSTRIDED` prep/scan builds reading q/k/v from the packed conv
+    /// output.
     /// Scratch (caller-alloc'd, alloc_uninit-safe — every read slot is written by prep/gates):
     /// kn/qn [rows·nk·kd] f32, dk/dq [nchunk·nk·C·C] f32, betag/gg [nchunk·nv·C] f32, C=32.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one argument per binding and push constant"
+        reason = "one argument per binding and push constant, and what picks the kernel"
     )]
     pub fn deltanet_chunked_split(
         &self,
@@ -354,6 +369,7 @@ impl<'a> Recorder<'a> {
         kd: usize,
         vd: usize,
         eps: f32,
+        src_stride: usize,
     ) {
         assert_shared_limit("deltanet_chunked_split", "kd", kd, DN_MAX_KD);
         debug_assert!(
@@ -361,21 +377,34 @@ impl<'a> Recorder<'a> {
             "deltanet_prep's coopmat D/Dq tiles assume kd a multiple of 16, got {kd}"
         );
         let nchunk = rows.div_ceil(32);
+        let strided = src_stride > 0;
         // pass 1: prep — (chunk, k-head) grid. kernel_sg: the D/Dq dot matrices are computed via
         // coopmat (RDNA3 needs requiredSubgroupSize=32 pinned for coopmat correctness).
-        let kp = self.be.kernel_sg(
-            "deltanet_prep",
-            crate::kernels::deltanet_prep_spv(),
-            6,
-            20,
-            32,
-        );
-        let mut p1 = [0u8; 20];
+        let (prep_name, prep_spv, prep_push) = if strided {
+            (
+                "deltanet_prep_strided",
+                crate::kernels::deltanet_prep_strided_spv(),
+                24usize,
+            )
+        } else {
+            (
+                "deltanet_prep",
+                crate::kernels::deltanet_prep_spv(),
+                20usize,
+            )
+        };
+        let kp = self
+            .be
+            .kernel_sg(prep_name, prep_spv, 6, prep_push as u32, 32);
+        let mut p1 = [0u8; 24];
         p1[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nk as u32).to_ne_bytes());
         p1[8..12].copy_from_slice(&(kd as u32).to_ne_bytes());
         p1[12..16].copy_from_slice(&eps.to_ne_bytes());
         p1[16..20].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
+        if strided {
+            p1[20..24].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        }
         self.neutral();
         self.dispatch(
             kp,
@@ -388,7 +417,7 @@ impl<'a> Recorder<'a> {
                 Self::vkb(dq),
             ],
             4, // kn, qn, dk, dq
-            &p1,
+            &p1[..prep_push],
             (nchunk * nk) as u32,
         );
         // pass 2: gates — (chunk, value-head) grid. Pinned to requiredSubgroupSize=32 (like the
@@ -420,19 +449,31 @@ impl<'a> Recorder<'a> {
             (nchunk * nv) as u32,
         );
         // pass 3: scan — (value head, column block) grid, sequential over chunks inside
-        let ks = self.be.kernel_sg(
-            "deltanet_scan",
-            crate::kernels::deltanet_scan_spv(),
-            9,
-            20,
-            32,
-        );
-        let mut p3 = [0u8; 20];
+        let (scan_name, scan_spv, scan_push) = if strided {
+            (
+                "deltanet_scan_strided",
+                crate::kernels::deltanet_scan_strided_spv(),
+                24usize,
+            )
+        } else {
+            (
+                "deltanet_scan",
+                crate::kernels::deltanet_scan_spv(),
+                20usize,
+            )
+        };
+        let ks = self
+            .be
+            .kernel_sg(scan_name, scan_spv, 9, scan_push as u32, 32);
+        let mut p3 = [0u8; 24];
         p3[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p3[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
         p3[8..12].copy_from_slice(&(nk as u32).to_ne_bytes());
         p3[12..16].copy_from_slice(&(kd as u32).to_ne_bytes());
         p3[16..20].copy_from_slice(&(vd as u32).to_ne_bytes());
+        if strided {
+            p3[20..24].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        }
         let n_blk = vd.div_ceil(8); // COLS=8, keep in sync with deltanet_scan.comp
         self.neutral();
         self.dispatch(
@@ -449,7 +490,7 @@ impl<'a> Recorder<'a> {
                 Self::vkb(out),
             ],
             2, // state (in/out) + out
-            &p3,
+            &p3[..scan_push],
             (nv * n_blk) as u32,
         );
     }
@@ -468,9 +509,11 @@ impl<'a> Recorder<'a> {
     /// Scratch (caller-alloc'd, alloc_uninit-safe — every read slot is written by norm/gates):
     /// kn/qn `[rows·nk·kd]` f32, bet/dec `[rows·nv]` f32. No dk/dq — the D/Dq chunk dot matrices
     /// exist only for the chunked triangular solve, which this path does not perform.
+    /// `src_stride > 0` selects the `-DSTRIDED` norm/seq builds reading q/k/v from the packed conv
+    /// output.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one argument per binding and push constant"
+        reason = "one argument per binding and push constant, and what picks the kernel"
     )]
     pub fn deltanet_seq_split(
         &self,
@@ -493,6 +536,7 @@ impl<'a> Recorder<'a> {
         kd: usize,
         vd: usize,
         eps: f32,
+        src_stride: usize,
     ) {
         assert!(
             kd == 128,
@@ -503,26 +547,39 @@ impl<'a> Recorder<'a> {
             vd.is_multiple_of(DN_SEQ_NCOL),
             "deltanet_seq's NCOL={DN_SEQ_NCOL} column blocking needs NCOL | vd, got vd={vd}"
         );
+        let strided = src_stride > 0;
         // pass 1: norm — (token, k-head) grid, 32 lanes each
-        let kn_k = self.be.kernel_sg(
-            "deltanet_norm",
-            crate::kernels::deltanet_norm_spv(),
-            4,
-            20,
-            32,
-        );
-        let mut p1 = [0u8; 20];
+        let (norm_name, norm_spv, norm_push) = if strided {
+            (
+                "deltanet_norm_strided",
+                crate::kernels::deltanet_norm_strided_spv(),
+                24usize,
+            )
+        } else {
+            (
+                "deltanet_norm",
+                crate::kernels::deltanet_norm_spv(),
+                20usize,
+            )
+        };
+        let kn_k = self
+            .be
+            .kernel_sg(norm_name, norm_spv, 4, norm_push as u32, 32);
+        let mut p1 = [0u8; 24];
         p1[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nk as u32).to_ne_bytes());
         p1[8..12].copy_from_slice(&(kd as u32).to_ne_bytes());
         p1[12..16].copy_from_slice(&eps.to_ne_bytes());
         p1[16..20].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
+        if strided {
+            p1[20..24].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        }
         self.neutral();
         self.dispatch_wide(
             kn_k,
             &[Self::vkb(q), Self::vkb(k), Self::vkb(kn), Self::vkb(qn)],
             2, // kn, qn
-            &p1,
+            &p1[..norm_push],
             (rows * nk) as u32,
         );
         // pass 2: gates — flat rows·nv grid, 256 threads per workgroup
@@ -551,19 +608,25 @@ impl<'a> Recorder<'a> {
             (rows * nv).div_ceil(256) as u32,
         );
         // pass 3: seq scan — one 32-lane workgroup per (value head, state column)
-        let ks = self.be.kernel_sg(
-            "deltanet_seq",
-            crate::kernels::deltanet_seq_spv(),
-            7,
-            20,
-            32,
-        );
-        let mut p3 = [0u8; 20];
+        let (seq_name, seq_spv, seq_push) = if strided {
+            (
+                "deltanet_seq_strided",
+                crate::kernels::deltanet_seq_strided_spv(),
+                24usize,
+            )
+        } else {
+            ("deltanet_seq", crate::kernels::deltanet_seq_spv(), 20usize)
+        };
+        let ks = self.be.kernel_sg(seq_name, seq_spv, 7, seq_push as u32, 32);
+        let mut p3 = [0u8; 24];
         p3[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p3[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
         p3[8..12].copy_from_slice(&(nk as u32).to_ne_bytes());
         p3[12..16].copy_from_slice(&(kd as u32).to_ne_bytes());
         p3[16..20].copy_from_slice(&(vd as u32).to_ne_bytes());
+        if strided {
+            p3[20..24].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        }
         self.neutral();
         self.dispatch(
             ks,
@@ -577,7 +640,7 @@ impl<'a> Recorder<'a> {
                 Self::vkb(out),
             ],
             2, // state (in/out) + out
-            &p3,
+            &p3[..seq_push],
             (nv * (vd / DN_SEQ_NCOL)) as u32,
         );
     }

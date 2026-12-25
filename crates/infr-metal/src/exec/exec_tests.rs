@@ -283,6 +283,13 @@ fn rmsnorm_has_vec4_decode_entrypoint() {
 }
 
 #[test]
+fn rmsnorm_add_has_a_gpu_entrypoint() {
+    let src = include_str!("../../shaders/elementwise_norms.metal");
+    assert!(src.contains("kernel void rmsnorm_add_f32"));
+    assert!(src.contains("dst[base + i] += x[base + i] * s * w[i];"));
+}
+
+#[test]
 fn rmsnorm_vec4_policy_only_targets_wide_decode_rows() {
     assert!(prefer_rmsnorm_vec4(1, 2048));
     assert!(prefer_rmsnorm_vec4(4, 5376));
@@ -579,9 +586,10 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
 }
 
 /// Replay admission must refuse every graph holding an op whose arm computes on the
-/// host, since the tape records only device dispatches and would replay without the op. The
-/// old checks admitted `RmsNormAdd` (host-only), a `MoeFfn` the arm sends to the host for a
-/// fused gate/up bank or a down scale, and a graph that opted out of replay.
+/// host, since the tape records only device dispatches and would replay without the op.
+/// `RmsNormAdd` runs on the GPU now and replays; a `MoeFfn` the arm sends to the host for a
+/// fused gate/up bank or a down scale, a host `EbSample`, and a graph that opted out of replay
+/// are refused.
 #[test]
 fn replay_refuses_graphs_with_host_computed_ops() {
     let mut cfg = infr_core::config::Config::default();
@@ -608,7 +616,24 @@ fn replay_refuses_graphs_with_host_computed_ops() {
         dim: 64,
         eps: 1e-6,
     });
-    assert!(!replay_shape(&g, &b, m), "RmsNormAdd runs on the host");
+    assert!(replay_shape(&g, &b, m), "RmsNormAdd runs on the GPU");
+
+    let mut g = replay_base_graph();
+    let x = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
+    let draws = g.input(TensorDesc::new(vec![2], DType::F32));
+    let dst_argmax = g.internal(TensorDesc::new(vec![1], DType::F32));
+    let dst_entropy = g.internal(TensorDesc::new(vec![1], DType::F32));
+    let dst_sampled = g.internal(TensorDesc::new(vec![1], DType::F32));
+    g.push(Op::EbSample {
+        x,
+        draws,
+        dst_argmax,
+        dst_entropy,
+        dst_sampled,
+        rows: 1,
+        n: 64,
+    });
+    assert!(!replay_shape(&g, &b, m), "EbSample runs on the host");
 
     for (fused, scaled, own_router_x) in [
         (true, false, false),

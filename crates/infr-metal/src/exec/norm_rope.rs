@@ -25,6 +25,60 @@ pub(super) fn prefer_rmsnorm_vec4(rows: usize, dim: usize) -> bool {
     rows <= 4 && dim >= 2048 && dim.is_multiple_of(4)
 }
 
+/// The bound f16 KV cache a fused rope kernel writes directly instead of its scratch `dst`,
+/// with the row destination the absorbed `WriteKv` uses. `fused` is `plan_kv_write`'s
+/// `(cache, row)` for this op: that pass wraps a ring cache's row by `cap_rows`, while Metal
+/// indexes rows directly (`kv_swa_ring: false`) and standalone `WriteKv` checks its unwrapped
+/// `pos`, so both the bounds check and the write position come from the absorbed op.
+struct FusedKvWrite {
+    cache: Arc<MtlBuffer>,
+    row_stride: u32,
+    write_pos: u32,
+    dynamic_pos: bool,
+}
+
+fn fused_kv_cache(
+    g: &infr_core::graph::Graph,
+    bindings: &Bindings,
+    r: &Resident,
+    idx: usize,
+    fused: Option<(TensorId, usize)>,
+    rows: usize,
+) -> Result<Option<FusedKvWrite>> {
+    let Some((cache, _)) = fused else {
+        return Ok(None);
+    };
+    let desc = g.desc(cache);
+    if !matches!(desc.dtype, DType::F16) {
+        return Err(Error::Unsupported(format!(
+            "metal fused KV write: cache {} is {:?}, not f16",
+            cache.0, desc.dtype
+        )));
+    }
+    let Some(Op::WriteKv {
+        pos, row_stride, ..
+    }) = g.ops.get(idx + 1)
+    else {
+        unreachable!("`plan_kv_write` fuses only a following `Op::WriteKv`")
+    };
+    let (row_stride, mut pos) = (*row_stride as usize, *pos as usize);
+    if let (Some(dp), 1) = (r.dynpos, rows) {
+        pos = dp as usize;
+    }
+    let dynamic_pos = r.posbuf.is_some();
+    super::kv_write::check_kv_write(desc.numel(), rows, row_stride, pos, dynamic_pos)
+        .map_err(Error::Unsupported)?;
+    let buf = bindings
+        .get(cache)
+        .expect("metal backend: unbound KV cache");
+    Ok(Some(FusedKvWrite {
+        cache: Arc::new(metal_buf(buf).raw.clone()),
+        row_stride: row_stride as u32,
+        write_pos: pos as u32,
+        dynamic_pos,
+    }))
+}
+
 /// Refuse a stream count wider than the fixed-size private array `hyper_mix_f32` holds a token's
 /// mixing matrix in (`HC_MAX*HC_MAX` floats). The kernel cannot bounds-check itself, so the
 /// refusal has to happen before the encode. See `infr_core::graph::HYPER_CONNECT_MAX_MULT`.
@@ -144,23 +198,56 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::RmsNormAdd` here");
         };
-        // Metal fallback: read post_norm weight from host, compute on host values.
-        self.ensure_host(r, g, x)?;
-        self.ensure_host(r, g, dst)?;
-        let w = self.weight_host(weight, g, bindings)?;
-        let xs = &r.vals[x.0 as usize];
-        let mut ds = r.vals[dst.0 as usize].clone();
         let (rows, dim) = (rows as usize, dim as usize);
-        for ri in 0..rows {
-            let xrow = &xs[ri * dim..(ri + 1) * dim];
-            let ss: f32 = (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
-            let s = 1.0 / (ss + eps).sqrt();
-            for i in 0..dim {
-                ds[ri * dim + i] += xrow[i] * s * w[i];
+        let n = rows * dim;
+        let bx = self.ensure_device(r, x)?;
+        let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+        // dst is in/out: keep any device value, and otherwise load the host mirror (which for a
+        // direct-bound Input or Output may also already have a buffer).
+        let i = dst.0 as usize;
+        let reuse = r.dev[i]
+            .as_ref()
+            .is_some_and(|b| b.length() as usize >= n * 4);
+        if r.loc[i] == Loc::Host {
+            if r.vals[i].len() < n {
+                return Err(Error::Backend(format!(
+                    "metal Op::RmsNormAdd: tensor {} has {} elements, need {n}",
+                    dst.0,
+                    r.vals[i].len()
+                )));
+            }
+            if reuse {
+                let b = r.dev[i].as_ref().expect("reuse implies a buffer");
+                let src: &[u8] = bytemuck::cast_slice(&r.vals[i][..n]);
+                // SAFETY: every `MetalBuffer` is `StorageModeShared` (its only constructor,
+                // `new_shared_buffer`, requests that mode) and page-aligned, so `contents()` is
+                // CPU-visible. `src` is the host mirror, not a view of `b`, and `b` holds at
+                // least `n * 4` bytes (`reuse` above). `Loc::Host` means no in-flight encoder
+                // references `b`: a device write marks the tensor `Loc::Device`, `ensure_host`
+                // flushes and waits before clearing it, and a host-computed dst has no pending
+                // device write.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(src.as_ptr(), b.contents() as *mut u8, src.len());
+                }
+            } else {
+                r.dev[i] = Some(Arc::new(self.f32_buf(&r.vals[i])?));
             }
         }
-        r.vals[dst.0 as usize] = ds;
-        r.loc[dst.0 as usize] = Loc::Host;
+        let bd = self.dev_dst(r, dst, n)?;
+        let pso = self.pipelines.get("rmsnorm_add_f32")?;
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(dim as u32).to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bw.as_ref(), bd.as_ref()],
+            1 << 2,
+            &p,
+            rows * 32,
+            32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }
 
@@ -223,8 +310,7 @@ impl MetalBackend {
         let (rows, dim) = (rows as usize, dim as usize);
         // Gate on the wide kernel's threadgroup cap (see `softmax_tier`); fall back to a
         // per-row host scalar softmax — bit-for-bit the `softmax_wide_f32` math (max over
-        // x*scale, sum exp(x*scale - m0), divide) — when the 256-wide group doesn't fit,
-        // mirroring the RmsNormAdd host fallback rather than reading uninitialized slots.
+        // x*scale, sum exp(x*scale - m0), divide) — when the 256-wide group doesn't fit.
         let wide_pso = self.pipelines.get("softmax_wide_f32").ok();
         let cap = wide_pso
             .as_ref()
@@ -369,7 +455,14 @@ impl MetalBackend {
     }
 
     pub(super) fn rope(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
-        let RunCtx { r, .. } = cx;
+        let RunCtx {
+            g,
+            bindings,
+            r,
+            idx,
+            fused_kv_write,
+            ..
+        } = cx;
         let Op::Rope {
             x,
             positions,
@@ -390,13 +483,24 @@ impl MetalBackend {
         // The runner only strides the fused QkNormRope; the llama-family Rope reads packed rows.
         policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
+        let cache = fused_kv_cache(g, bindings, r, idx, fused_kv_write.get(&idx).copied(), rows)?;
         let bx = self.ensure_device(r, x)?;
         let bpos = self.ensure_device(r, positions)?;
         let bff = match freq_factors {
             Some(f) => self.ensure_device(r, f)?,
             None => Arc::new(self.zeros_buf(1)?),
         };
-        let bd = self.dev_dst(r, dst, rows * nh * hd)?;
+        let (bd, bcache, write_cache, wmask) = match &cache {
+            Some(kv) => (kv.cache.clone(), kv.cache.clone(), 1u32, 1 << 4),
+            None => {
+                let bd = self.dev_dst(r, dst, rows * nh * hd)?;
+                (bd.clone(), bd, 0u32, 1 << 3)
+            }
+        };
+        let (row_stride, write_pos, dynamic_pos) =
+            cache.as_ref().map_or(((nh * hd) as u32, 0u32, 0u32), |kv| {
+                (kv.row_stride, kv.write_pos, u32::from(kv.dynamic_pos))
+            });
         let pso = self.pipelines.get("rope_f32")?;
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nh as u32).to_ne_bytes());
@@ -406,22 +510,41 @@ impl MetalBackend {
         p.extend_from_slice(&(freq_factors.is_some() as u32).to_ne_bytes());
         p.extend_from_slice(&u32::from(neox).to_ne_bytes());
         p.extend_from_slice(&u32::from(backward).to_ne_bytes());
+        p.extend_from_slice(&row_stride.to_ne_bytes());
+        p.extend_from_slice(&write_cache.to_ne_bytes());
+        p.extend_from_slice(&write_pos.to_ne_bytes());
+        p.extend_from_slice(&dynamic_pos.to_ne_bytes());
         // One thread per (row, head, pair) + pass-through dims — see `rope_f32`.
         let per = (rope_dim as usize / 2) + (hd - rope_dim as usize);
         self.encode_w(
             r,
             &pso,
-            &[bx.as_ref(), bpos.as_ref(), bff.as_ref(), bd.as_ref()],
-            1 << 3,
+            &[
+                bx.as_ref(),
+                bpos.as_ref(),
+                bff.as_ref(),
+                bd.as_ref(),
+                bcache.as_ref(),
+            ],
+            wmask,
             &p,
             rows * nh * per,
         );
-        r.loc[dst.0 as usize] = Loc::Device;
+        if cache.is_none() {
+            r.loc[dst.0 as usize] = Loc::Device;
+        }
         Ok(())
     }
 
     pub(super) fn qk_norm_rope(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
-        let RunCtx { g, bindings, r, .. } = cx;
+        let RunCtx {
+            g,
+            bindings,
+            r,
+            idx,
+            fused_kv_write,
+            ..
+        } = cx;
         let Op::QkNormRope {
             x,
             weight,
@@ -440,6 +563,7 @@ impl MetalBackend {
             unreachable!("`run_op` sends only `Op::QkNormRope` here");
         };
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
+        let cache = fused_kv_cache(g, bindings, r, idx, fused_kv_write.get(&idx).copied(), rows)?;
         let bx = self.ensure_device(r, x)?;
         let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
         // The kernel reads the bound i32 positions buffer directly (exact widening in
@@ -458,7 +582,13 @@ impl MetalBackend {
             Some(f) => self.ensure_device(r, f)?,
             None => Arc::new(self.zeros_buf(1)?),
         };
-        let bd = self.dev_dst(r, dst, rows * nh * hd)?;
+        let (bd, bcache, write_cache, wmask) = match &cache {
+            Some(kv) => (kv.cache.clone(), kv.cache.clone(), 1u32, 1 << 5),
+            None => {
+                let bd = self.dev_dst(r, dst, rows * nh * hd)?;
+                (bd.clone(), bd, 0u32, 1 << 4)
+            }
+        };
         // Decode: the WIDE kernel — see `rmsnorm_wide_f32` (a decode row launches only
         // n_head simdgroups on the 32-lane form and serializes head_dim/32 loads).
         // Fetch the wide PSO once (cap read + dispatch shared two lookups before).
@@ -471,6 +601,10 @@ impl MetalBackend {
             Some(pl) => pl,
             None => self.pipelines.get("qknormrope_f32")?,
         };
+        let (row_stride, write_pos, dynamic_pos) =
+            cache.as_ref().map_or(((nh * hd) as u32, 0u32, 0u32), |kv| {
+                (kv.row_stride, kv.write_pos, u32::from(kv.dynamic_pos))
+            });
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nh as u32).to_ne_bytes());
         p.extend_from_slice(&(hd as u32).to_ne_bytes());
@@ -479,6 +613,10 @@ impl MetalBackend {
         p.extend_from_slice(&eps.to_ne_bytes());
         p.extend_from_slice(&(freq_factors.is_some() as u32).to_ne_bytes());
         p.extend_from_slice(&x_stride.to_ne_bytes());
+        p.extend_from_slice(&row_stride.to_ne_bytes());
+        p.extend_from_slice(&write_cache.to_ne_bytes());
+        p.extend_from_slice(&write_pos.to_ne_bytes());
+        p.extend_from_slice(&dynamic_pos.to_ne_bytes());
         // One simdgroup per (row, head) — 8 on the wide decode form.
         let tgw = if wide { 256 } else { 32 };
         self.encode_tg_w(
@@ -490,13 +628,16 @@ impl MetalBackend {
                 bpos.as_ref(),
                 bff.as_ref(),
                 bd.as_ref(),
+                bcache.as_ref(),
             ],
-            1 << 4,
+            wmask,
             &p,
             rows * nh * tgw,
             tgw,
         );
-        r.loc[dst.0 as usize] = Loc::Device;
+        if cache.is_none() {
+            r.loc[dst.0 as usize] = Loc::Device;
+        }
         Ok(())
     }
 

@@ -40,10 +40,13 @@ layout(push_constant) uniform PC {
     uint kd;      // head_k_dim (≤ 128, multiple of 16)
     float eps;
     float qscale; // 1/sqrt(kd)
+#ifdef STRIDED
+    uint src_stride; // elements per row of the packed q|k|v conv output
+#endif
 } pc;
 
-layout(binding = 0) readonly buffer QB { float q[]; };   // [rows, nk*kd] raw
-layout(binding = 1) readonly buffer KB { float k[]; };   // [rows, nk*kd] raw
+layout(binding = 0) readonly buffer QB { float q[]; };   // [rows, nk*kd] raw (or packed q|k|v)
+layout(binding = 1) readonly buffer KB { float k[]; };   // [rows, nk*kd] raw (a second view of the packed source when strided)
 layout(binding = 2) writeonly buffer KN { float kng[]; }; // [rows, nk*kd] normalized
 layout(binding = 3) writeonly buffer QN { float qng[]; }; // [rows, nk*kd] normalized ×1/√kd
 layout(binding = 4) writeonly buffer DK { float dk[]; };  // [nchunk, nk, C, C], l<j
@@ -68,9 +71,15 @@ void main() {
     for (uint p = t; p < c * kd; p += 256u) {
         uint j = p / kd;
         uint kk = p % kd;
+#ifdef STRIDED
+        uint row = (base + j) * pc.src_stride + kh * kd;
+        kn[j * DN_MAX_KD + kk] = k[row + pc.nk * kd + kk];
+        qn[j * DN_MAX_KD + kk] = q[row + kk];
+#else
         uint src = (base + j) * pc.nk * kd + kh * kd + kk;
         kn[j * DN_MAX_KD + kk] = k[src];
         qn[j * DN_MAX_KD + kk] = q[src];
+#endif
     }
     barrier();
 

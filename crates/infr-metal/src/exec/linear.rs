@@ -186,6 +186,7 @@ impl MetalBackend {
             g,
             bindings,
             r,
+            fused_kv_write,
         } = cx;
         let Op::Linear {
             x,
@@ -224,6 +225,7 @@ impl MetalBackend {
             g,
             bindings,
             r,
+            fused_kv_write,
         };
         if infr_gguf::dequant::is_quant(wdt)
             || matches!(
@@ -262,6 +264,7 @@ impl MetalBackend {
             g,
             bindings,
             r,
+            ..
         } = cx;
         let LinearArgs {
             m,

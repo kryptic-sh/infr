@@ -17,14 +17,24 @@ pub(super) const MISC: &[Entry] = &[
     ("deltanet_decode", "deltanet_decode", &[]),
     ("deltanet_decode", "deltanet_decode_strided", &["-DSTRIDED"]),
     ("deltanet_chunked", "deltanet_chunked", &[]),
+    // The multi-row DeltaNet kernels reading q/k/v from the packed conv output.
+    (
+        "deltanet_chunked",
+        "deltanet_chunked_strided",
+        &["-DSTRIDED"],
+    ),
     ("deltanet_prep", "deltanet_prep", &[]),
+    ("deltanet_prep", "deltanet_prep_strided", &["-DSTRIDED"]),
     ("deltanet_gates", "deltanet_gates", &[]),
     ("deltanet_scan", "deltanet_scan", &[]),
+    ("deltanet_scan", "deltanet_scan_strided", &["-DSTRIDED"]),
     // Token-serial prefill scan with the state column register-resident (norm + gates + seq).
     // Replaces the chunked prep/gates/scan trio at kd==128; see deltanet_seq.comp.
     ("deltanet_norm", "deltanet_norm", &[]),
+    ("deltanet_norm", "deltanet_norm_strided", &["-DSTRIDED"]),
     ("deltanet_gates_seq", "deltanet_gates_seq", &[]),
     ("deltanet_seq", "deltanet_seq", &[]),
+    ("deltanet_seq", "deltanet_seq_strided", &["-DSTRIDED"]),
     ("conv1d_silu", "conv1d_silu", &[]),
     ("conv1d_silu_par", "conv1d_silu_par", &[]),
     ("conv1d_shift", "conv1d_shift", &[]),

@@ -19,10 +19,13 @@ layout(push_constant) uniform PC {
     uint kd;
     float eps;
     float qscale; // 1/√kd, folded into q̂ exactly as deltanet_prep does
+#ifdef STRIDED
+    uint src_stride; // elements per row of the packed q|k|v conv output
+#endif
 } pc;
 
-layout(binding = 0) readonly buffer QB { float q[]; };    // [rows, nk*kd] raw
-layout(binding = 1) readonly buffer KB { float k[]; };    // [rows, nk*kd] raw
+layout(binding = 0) readonly buffer QB { float q[]; };    // [rows, nk*kd] raw (or packed q|k|v)
+layout(binding = 1) readonly buffer KB { float k[]; };    // [rows, nk*kd] raw (a second view of the packed source when strided)
 layout(binding = 2) writeonly buffer KN { float kng[]; }; // [rows, nk*kd] k̂
 layout(binding = 3) writeonly buffer QN { float qng[]; }; // [rows, nk*kd] q̂ ×1/√kd
 
@@ -36,11 +39,19 @@ void main() {
     uint tok = unit / pc.nk;
     uint kh = unit % pc.nk;
     uint base = tok * pc.nk * pc.kd + kh * pc.kd;
+#ifdef STRIDED
+    uint row = tok * pc.src_stride + kh * pc.kd;
+    uint qbase = row;
+    uint kbase = row + pc.nk * pc.kd;
+#else
+    uint qbase = base;
+    uint kbase = base;
+#endif
 
     float ks = 0.0, qs = 0.0;
     for (uint i = lane; i < pc.kd; i += 32u) {
-        float a = k[base + i];
-        float b = q[base + i];
+        float a = k[kbase + i];
+        float b = q[qbase + i];
         ks += a * a;
         qs += b * b;
     }
@@ -48,7 +59,7 @@ void main() {
     float qinv = pc.qscale / sqrt(subgroupAdd(qs) + pc.eps);
 
     for (uint i = lane; i < pc.kd; i += 32u) {
-        kng[base + i] = k[base + i] * kinv;
-        qng[base + i] = q[base + i] * qinv;
+        kng[base + i] = k[kbase + i] * kinv;
+        qng[base + i] = q[qbase + i] * qinv;
     }
 }

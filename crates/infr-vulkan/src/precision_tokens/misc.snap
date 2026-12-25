@@ -11,13 +11,17 @@ conv1d_silu_par
 copy_strided
 deltanet
 deltanet_chunked
+deltanet_chunked_strided
 deltanet_decode
 deltanet_decode_strided
 deltanet_gates
 deltanet_gates_seq
 deltanet_norm
+deltanet_norm_strided
 deltanet_scan
+deltanet_scan_strided
 deltanet_seq
+deltanet_seq_strided
 deltanet_strided
 exl3_reduce_had
 gelu_mul
@@ -46,6 +50,7 @@ coopmat_i8_layout
   2 type int8_t
 
 deltanet_prep
+deltanet_prep_strided
   10 coopmat float
   4 coopmat float16_t
   4 ctor float16_t

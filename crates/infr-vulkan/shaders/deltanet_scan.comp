@@ -28,9 +28,12 @@ layout(push_constant) uniform PC {
     uint nk;
     uint kd;   // ≤ 128
     uint vd;
+#ifdef STRIDED
+    uint src_stride; // elements per row of the packed q|k|v conv output
+#endif
 } pc;
 
-layout(binding = 0) readonly buffer VB { float v[]; };       // [rows, nv*vd]
+layout(binding = 0) readonly buffer VB { float v[]; };       // [rows, nv*vd] (or packed q|k|v)
 layout(binding = 1) readonly buffer KN { float kng[]; };     // [rows, nk*kd] normalized k̂
 layout(binding = 2) readonly buffer QN { float qng[]; };     // [rows, nk*kd] normalized q̂
 layout(binding = 3) readonly buffer DK { float dk[]; };      // [nchunk, nk, C, C]
@@ -100,7 +103,13 @@ void main() {
                 }
                 float eg = exp(gs[j]);
                 uint ob = (base + j) * pc.nv * pc.vd + h * pc.vd + d;
-                dl[j * COLS + d2] = bb[j] * (v[ob] - eg * ks0);
+#ifdef STRIDED
+                uint vb = (base + j) * pc.src_stride + 2u * pc.nk * kd + h * pc.vd + d;
+                float vval = v[vb];
+#else
+                float vval = v[ob];
+#endif
+                dl[j * COLS + d2] = bb[j] * (vval - eg * ks0);
                 outp[ob] = eg * qs0;
             }
         }

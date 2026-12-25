@@ -485,6 +485,7 @@ fn elementwise_ops_split_wide_grids() {
                     128,
                     DN_SEQ_NCOL,
                     1e-6,
+                    0,
                 )
             }),
         ),
@@ -1256,4 +1257,153 @@ fn an_eager_grid_past_the_group_count_is_refused() {
     run(9).expect("a grid at the device's limit must run");
     let e = run(8).expect_err("dispatched").to_string();
     assert!(e.contains("maxComputeWorkGroupCount[0]"), "{e}");
+}
+
+/// A strided DeltaNet op dispatches the `-DSTRIDED` builds (and only those) for each route.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn deltanet_strided_selects_the_strided_kernels() {
+    let be = be_with(|_| {});
+    let alloc = |n: usize| nan_buffer(&be, n * 4, BufferUsage::Activations);
+    let (rows, nv, nk, kd, vd) = (8usize, 4usize, 1usize, 128usize, 64usize);
+    let stride = 2 * nk * kd + nv * vd;
+    let (q, k, v) = (
+        alloc(rows * nk * kd),
+        alloc(rows * nk * kd),
+        alloc(rows * nv * vd),
+    );
+    let src = alloc(rows * stride);
+    let (blog, alpha) = (alloc(rows * nv), alloc(rows * nv));
+    let (acoef, dtbias) = (alloc(nv), alloc(nv));
+    let state = alloc(nv * kd * vd);
+    let out = alloc(rows * nv * vd);
+    let kn = alloc(rows * nk * kd);
+    let qn = alloc(rows * nk * kd);
+    let (bet, dec) = (alloc(rows * nv), alloc(rows * nv));
+    let (dk, dq) = (alloc(nk * 1024), alloc(nk * 1024));
+    let (betag, gg) = (alloc(nv * 32), alloc(nv * 32));
+
+    let captured = |strided: bool, which: u8| {
+        let (q, k, v) = if strided {
+            (src.as_ref(), src.as_ref(), src.as_ref())
+        } else {
+            (q.as_ref(), k.as_ref(), v.as_ref())
+        };
+        let (_, grids) = capture_test_grids(|| {
+            let rec = be.recorder().unwrap();
+            match which {
+                0 => rec.deltanet_seq_split(
+                    q,
+                    k,
+                    v,
+                    blog.as_ref(),
+                    alpha.as_ref(),
+                    acoef.as_ref(),
+                    dtbias.as_ref(),
+                    state.as_ref(),
+                    out.as_ref(),
+                    kn.as_ref(),
+                    qn.as_ref(),
+                    bet.as_ref(),
+                    dec.as_ref(),
+                    rows,
+                    nv,
+                    nk,
+                    kd,
+                    vd,
+                    1e-6,
+                    if strided { stride } else { 0 },
+                ),
+                1 => rec.deltanet_chunked_split(
+                    q,
+                    k,
+                    v,
+                    blog.as_ref(),
+                    alpha.as_ref(),
+                    acoef.as_ref(),
+                    dtbias.as_ref(),
+                    state.as_ref(),
+                    out.as_ref(),
+                    kn.as_ref(),
+                    qn.as_ref(),
+                    dk.as_ref(),
+                    dq.as_ref(),
+                    betag.as_ref(),
+                    gg.as_ref(),
+                    rows,
+                    nv,
+                    nk,
+                    kd,
+                    vd,
+                    1e-6,
+                    if strided { stride } else { 0 },
+                ),
+                _ => rec.deltanet_chunked(
+                    q,
+                    k,
+                    v,
+                    blog.as_ref(),
+                    alpha.as_ref(),
+                    acoef.as_ref(),
+                    dtbias.as_ref(),
+                    state.as_ref(),
+                    out.as_ref(),
+                    rows,
+                    nv,
+                    nk,
+                    kd,
+                    vd,
+                    1e-6,
+                    if strided { stride } else { 0 },
+                ),
+            }
+            rec.finish().unwrap();
+        });
+        grids
+    };
+
+    let names = |g: &[(&'static str, [u32; 3])]| g.iter().map(|&(k, _)| k).collect::<Vec<_>>();
+    let seq = |strided: bool| {
+        let want = if strided {
+            vec![
+                "deltanet_norm_strided",
+                "deltanet_gates_seq",
+                "deltanet_seq_strided",
+            ]
+        } else {
+            vec!["deltanet_norm", "deltanet_gates_seq", "deltanet_seq"]
+        };
+        let g = captured(strided, 0);
+        assert_eq!(names(&g), want, "seq route strided={strided}");
+        assert_eq!(g.len(), 3);
+    };
+    let split = |strided: bool| {
+        let want = if strided {
+            vec![
+                "deltanet_prep_strided",
+                "deltanet_gates",
+                "deltanet_scan_strided",
+            ]
+        } else {
+            vec!["deltanet_prep", "deltanet_gates", "deltanet_scan"]
+        };
+        let g = captured(strided, 1);
+        assert_eq!(names(&g), want, "chunked-split route strided={strided}");
+        assert_eq!(g.len(), 3);
+    };
+    let chunked = |strided: bool| {
+        let want = if strided {
+            vec!["deltanet_chunked_strided"]
+        } else {
+            vec!["deltanet_chunked"]
+        };
+        let g = captured(strided, 2);
+        assert_eq!(names(&g), want, "chunked route strided={strided}");
+        assert_eq!(g.len(), 1);
+    };
+    for strided in [false, true] {
+        seq(strided);
+        split(strided);
+        chunked(strided);
+    }
 }

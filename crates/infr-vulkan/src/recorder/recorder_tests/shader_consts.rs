@@ -99,14 +99,14 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
         (
             "deltanet_chunked",
             past("deltanet_chunked", "kd", kd),
-            Box::new(|| rec.deltanet_chunked(a, a, a, a, a, a, a, b, b, 1, 1, 1, kd, 32, 1e-5)),
+            Box::new(|| rec.deltanet_chunked(a, a, a, a, a, a, a, b, b, 1, 1, 1, kd, 32, 1e-5, 0)),
         ),
         (
             "deltanet_chunked_split",
             past("deltanet_chunked_split", "kd", kd),
             Box::new(|| {
                 rec.deltanet_chunked_split(
-                    a, a, a, a, a, a, a, b, b, b, b, b, b, b, b, 1, 1, 1, kd, 32, 1e-5,
+                    a, a, a, a, a, a, a, b, b, b, b, b, b, b, b, 1, 1, 1, kd, 32, 1e-5, 0,
                 )
             }),
         ),
@@ -114,7 +114,9 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
             "deltanet_seq_split",
             format!("deltanet_seq_split: kd={kd}"),
             Box::new(|| {
-                rec.deltanet_seq_split(a, a, a, a, a, a, a, b, b, b, b, b, b, 1, 1, 1, kd, 32, 1e-5)
+                rec.deltanet_seq_split(
+                    a, a, a, a, a, a, a, b, b, b, b, b, b, 1, 1, 1, kd, 32, 1e-5, 0,
+                )
             }),
         ),
         (

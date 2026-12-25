@@ -195,14 +195,6 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         be_.caps().f16_coopmat(),
     );
     let chunked = route != DeltaNetRoute::Serial;
-    // Only the single-row kernel has a strided build; the chunked ones would read k and v
-    // from q's prefix.
-    if *src_stride > 0 && chunked {
-        return Err(be(
-            "vulkan adapter: Op::DeltaNet src_stride on a multi-row batch has no strided \
-             chunked kernel",
-        ));
-    }
     // DEFAULT prefill path: the token-serial scan with the state column register-resident
     // (norm + gates + seq). The chunked delta rule was believed to win by doing ⌈rows/32⌉
     // state sweeps instead of `rows`, but counted out it does NOT save arithmetic (~420M vs
@@ -246,6 +238,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             kd_,
             vd_,
             *eps,
+            *src_stride as usize,
         );
         return Ok(());
     }
@@ -292,6 +285,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             kd_,
             vd_,
             *eps,
+            *src_stride as usize,
         );
     } else {
         let decode_spv = if *src_stride > 0 {
@@ -331,6 +325,27 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 vd_,
                 *eps,
             );
+        } else if chunked {
+            // The chunked route has a strided build of the monolithic kernel (and, above, of
+            // the split prep/scan pair).
+            rec.deltanet_chunked(
+                r(*q)?,
+                r(*k)?,
+                r(*v)?,
+                r(*b)?,
+                r(*a)?,
+                r(*a_coef)?,
+                r(*dt_bias)?,
+                r(*state)?,
+                r(*dst)?,
+                rows_,
+                nv_,
+                nk_,
+                kd_,
+                vd_,
+                *eps,
+                *src_stride as usize,
+            );
         } else if *src_stride > 0 {
             // Strided DeltaNet: q/k/v are per-row slices of one buffer (`Op::DeltaNet`'s
             // `src_stride`), which the runner emits only on a backend that reports
@@ -355,13 +370,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 stride,
             );
         } else {
-            let dn = if chunked {
-                Recorder::deltanet_chunked
-            } else {
-                Recorder::deltanet
-            };
-            dn(
-                rec,
+            rec.deltanet(
                 r(*q)?,
                 r(*k)?,
                 r(*v)?,

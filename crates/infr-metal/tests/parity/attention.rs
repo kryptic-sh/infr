@@ -1250,3 +1250,80 @@ fn attention_key_bias_removes_the_masked_keys_parity() {
         );
     }
 }
+
+/// A `QkNormRope → WriteKv` pair fused into the f16 K cache (`kv_write` fusion) feeds a causal
+/// prefill attention: the fused kernel writes rows `pos..pos+rows`, the standalone WriteKv is
+/// skipped, and the attention output matches the CPU's unfused graph.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_reads_fused_kv_write_parity() {
+    let (rows, pos, nh, nkv, hd) = (3usize, 2usize, 8usize, 2usize, 64usize);
+    let kv_len = pos + rows;
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kx = g.input(TensorDesc::new(vec![rows, nkv, hd], DType::F32));
+    let vx = g.input(TensorDesc::new(vec![rows, nkv, hd], DType::F32));
+    let knw = g.weight(TensorDesc::new(vec![hd], DType::F32));
+    let positions = g.input(TensorDesc::new(vec![rows], DType::I32));
+    let k16 = g.internal(TensorDesc::new(vec![rows, nkv * hd], DType::F16));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::QkNormRope {
+        x: kx,
+        weight: knw,
+        positions,
+        dst: k16,
+        rows: rows as u32,
+        n_head: nkv as u32,
+        head_dim: hd as u32,
+        rope_dim: hd as u32,
+        theta: 1e4,
+        eps: 1e-6,
+        freq_factors: None,
+        x_stride: 0,
+    });
+    g.push(Op::WriteKv {
+        src: k16,
+        cache: kc,
+        rows: rows as u32,
+        row_stride: (nkv * hd) as u32,
+        pos: pos as u32,
+    });
+    g.push(Op::WriteKv {
+        src: vx,
+        cache: vc,
+        rows: rows as u32,
+        row_stride: (nkv * hd) as u32,
+        pos: pos as u32,
+    });
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: infr_core::graph::AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let posv: Vec<i32> = (0..rows as i32).map(|i| pos as i32 + i).collect();
+    let zero_cache = f16_bytes(&vec![0f32; kv_len * nkv * hd]);
+    let bound = vec![
+        (q, f32_bytes(&rand_f32(rows * nh * hd, 81))),
+        (kx, f32_bytes(&rand_f32(rows * nkv * hd, 82))),
+        (vx, f32_bytes(&rand_f32(rows * nkv * hd, 83))),
+        (knw, f32_bytes(&rand_f32(hd, 84))),
+        (positions, i32_bytes(&posv)),
+        (kc, zero_cache.clone()),
+        (vc, zero_cache),
+    ];
+    assert_parity(&g, &bound, dst, rows * nh * hd, 2e-3);
+}

@@ -453,8 +453,8 @@ pub fn generate_dense_backend_bound(
     // store). `kernels.gated_rmsnorm` off (`INFR_GATED_RMSNORM=0`) forces the split form
     // for A/B (default = fuse).
     let fuse_gated_rmsnorm = caps.gated_rmsnorm && ec.kernels.gated_rmsnorm;
-    // `INFR_DELTA_STRIDED` (an experimental Vulkan decode knob) only where the backend reads the
-    // strided q/k/v it asks for.
+    // `INFR_DELTA_STRIDED` (an experimental knob) only where the backend reads the strided
+    // q/k/v it asks for.
     let delta_strided_ok = ec.kernels.vulkan.delta_strided && be.deltanet_strided();
 
     let HostFeed {

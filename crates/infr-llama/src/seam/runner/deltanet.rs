@@ -98,11 +98,10 @@ pub(super) fn emit_deltanet(
         channels: q35_cc as u32,
         kernel: c.ssm_d_conv as u32,
     });
-    // Strided DeltaNet: when INFR_DELTA_STRIDED=1 and batch==1 (decode only —
-    // the chunked prefill path doesn't support stride), q/k/v read from conv_out,
-    // skipping 3 CopyStrided dispatches per layer. Only on a backend that honours
-    // the stride (`Backend::deltanet_strided`).
-    let delta_strided = batch == 1 && delta_strided_ok;
+    // Strided DeltaNet: when INFR_DELTA_STRIDED=1, q/k/v read from conv_out in both decode and
+    // prefill, skipping 3 CopyStrided dispatches per layer. Only on a backend that honours the
+    // stride (`Backend::deltanet_strided`).
+    let delta_strided = delta_strided_ok;
     if !delta_strided {
         g.push(Op::CopyStrided {
             src: dn_convout,

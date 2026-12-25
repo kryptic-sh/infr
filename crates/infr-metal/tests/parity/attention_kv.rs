@@ -34,6 +34,119 @@ fn writekv_f16_parity() {
     assert_eq!(cpu, mtl, "WriteKv f16 cache bytes must be identical");
 }
 
+fn f16_vals(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| half::f16::from_bits(u16::from_le_bytes(*c)).to_f32())
+        .collect()
+}
+
+/// Rope/QkNormRope → WriteKv fusion (`kernels` fusion): the rope kernel writes the f16 K cache
+/// row directly, the standalone WriteKv is not dispatched, and the cache matches the CPU's unfused
+/// write.
+fn kv_write_fusion_case(qk_norm: bool, rows: usize, pos: usize, seed: u64) {
+    let (nh, hd) = (2usize, 64usize);
+    let cache_rows = 16usize;
+    let row_stride = nh * hd;
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, row_stride], DType::F32));
+    let positions = g.input(TensorDesc::new(vec![rows], DType::I32));
+    let k16 = g.internal(TensorDesc::new(vec![rows, row_stride], DType::F16));
+    let cache = g.input(TensorDesc::new(vec![cache_rows * row_stride], DType::F16));
+    let weight = qk_norm.then(|| g.weight(TensorDesc::new(vec![hd], DType::F32)));
+    if qk_norm {
+        g.push(Op::QkNormRope {
+            x,
+            weight: weight.expect("qk_norm weight"),
+            positions,
+            dst: k16,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+        });
+    } else {
+        g.push(Op::Rope {
+            x,
+            positions,
+            dst: k16,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride: 0,
+            neox: false,
+            backward: false,
+        });
+    }
+    g.push(Op::WriteKv {
+        src: k16,
+        cache,
+        rows: rows as u32,
+        row_stride: row_stride as u32,
+        pos: pos as u32,
+    });
+    let posv: Vec<i32> = (0..rows as i32).map(|i| pos as i32 + i).collect();
+    let mut bound = vec![
+        (x, f32_bytes(&rand_f32(rows * row_stride, seed))),
+        (positions, i32_bytes(&posv)),
+        (cache, f16_bytes(&vec![0.25f32; cache_rows * row_stride])),
+    ];
+    if let Some(w) = weight {
+        bound.push((w, f32_bytes(&rand_f32(hd, seed + 1))));
+    }
+    let cache_bytes = cache_rows * row_stride * 2;
+    let cpu = run_readback(&CpuBackend::new(), &g, &bound, cache, cache_bytes);
+    let be = MetalBackend::new().expect("metal backend");
+    be.observe_dispatches(true);
+    let mtl = run_readback(&be, &g, &bound, cache, cache_bytes);
+    be.observe_dispatches(false);
+    let names = be.dispatched_kernel_names();
+    if qk_norm {
+        assert!(
+            names
+                .iter()
+                .any(|n| *n == "qknormrope_f32" || *n == "qknormrope_wide_f32"),
+            "the fused qk-norm rope kernel did not run: {names:?}"
+        );
+    } else {
+        assert!(
+            names.contains(&"rope_f32"),
+            "the fused rope kernel did not run: {names:?}"
+        );
+    }
+    assert!(
+        !names.iter().any(|n| n.starts_with("writekv")),
+        "a fused pair still dispatched standalone WriteKv: {names:?}"
+    );
+    let what = format!("fused kv write qk_norm={qk_norm} rows={rows}");
+    assert_close(&f16_vals(&cpu), &f16_vals(&mtl), 2e-3, &what);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn qknormrope_kv_write_fusion_parity() {
+    for rows in [1usize, 3, 5] {
+        kv_write_fusion_case(true, rows, 2, 70 + rows as u64);
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn rope_kv_write_fusion_parity() {
+    for rows in [1usize, 5] {
+        kv_write_fusion_case(false, rows, 2, 90 + rows as u64);
+    }
+}
+
 // Q8_0 KV cache (INFR_KV_TYPE_K/V=q8_0): the quantization on write must be BYTE-identical
 // between the CPU reference and the Metal kernel (d = amax/127 as f16, q = rint(x/d)).
 #[test]

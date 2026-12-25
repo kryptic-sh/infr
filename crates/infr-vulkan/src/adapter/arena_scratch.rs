@@ -314,7 +314,6 @@ pub(super) fn collect_extra_scratch_with(
                 n_khead,
                 head_k,
                 head_v,
-                src_stride,
                 ..
             } => {
                 let (rows, nv, nk, kd, vd) = (
@@ -332,28 +331,25 @@ pub(super) fn collect_extra_scratch_with(
                         vd,
                         env.caps.f16_coopmat(),
                     );
-                    let chunked = route != DeltaNetRoute::Serial;
-                    if !(*src_stride > 0 && chunked) {
-                        match route {
-                            DeltaNetRoute::Seq => {
-                                b.add_op_local(op_idx, "deltanet_kn", rows * nk * kd * 4);
-                                b.add_op_local(op_idx, "deltanet_qn", rows * nk * kd * 4);
-                                b.add_op_local(op_idx, "deltanet_bet", rows * nv * 4);
-                                b.add_op_local(op_idx, "deltanet_dec", rows * nv * 4);
-                            }
-                            DeltaNetRoute::ChunkedSplit
-                                if kd.is_multiple_of(super::lower::recurrent::DN_PREP_KSTEP) =>
-                            {
-                                let nchunk = rows.div_ceil(32);
-                                b.add_op_local(op_idx, "deltanet_kn", rows * nk * kd * 4);
-                                b.add_op_local(op_idx, "deltanet_qn", rows * nk * kd * 4);
-                                b.add_op_local(op_idx, "deltanet_dk", nchunk * nk * 1024 * 4);
-                                b.add_op_local(op_idx, "deltanet_dq", nchunk * nk * 1024 * 4);
-                                b.add_op_local(op_idx, "deltanet_bg", nchunk * nv * 32 * 4);
-                                b.add_op_local(op_idx, "deltanet_gg", nchunk * nv * 32 * 4);
-                            }
-                            _ => {}
+                    match route {
+                        DeltaNetRoute::Seq => {
+                            b.add_op_local(op_idx, "deltanet_kn", rows * nk * kd * 4);
+                            b.add_op_local(op_idx, "deltanet_qn", rows * nk * kd * 4);
+                            b.add_op_local(op_idx, "deltanet_bet", rows * nv * 4);
+                            b.add_op_local(op_idx, "deltanet_dec", rows * nv * 4);
                         }
+                        DeltaNetRoute::ChunkedSplit
+                            if kd.is_multiple_of(super::lower::recurrent::DN_PREP_KSTEP) =>
+                        {
+                            let nchunk = rows.div_ceil(32);
+                            b.add_op_local(op_idx, "deltanet_kn", rows * nk * kd * 4);
+                            b.add_op_local(op_idx, "deltanet_qn", rows * nk * kd * 4);
+                            b.add_op_local(op_idx, "deltanet_dk", nchunk * nk * 1024 * 4);
+                            b.add_op_local(op_idx, "deltanet_dq", nchunk * nk * 1024 * 4);
+                            b.add_op_local(op_idx, "deltanet_bg", nchunk * nv * 32 * 4);
+                            b.add_op_local(op_idx, "deltanet_gg", nchunk * nv * 32 * 4);
+                        }
+                        _ => {}
                     }
                 }
             }

@@ -212,6 +212,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   addressing; `ExpertBytes::Mmap` and bounded-RAM `ExpertBytes::Host` sources
   both work, and layers that do not fit or a non-ReBAR ring keep the existing
   per-expert ring/LUT path.
+- **Vulkan DeltaNet prefill reads q/k/v from the packed conv output and Metal
+  fuses its f16 KV-cache write and runs `Op::RmsNormAdd` on the GPU**:
+  `INFR_DELTA_STRIDED` now applies to multi-row DeltaNet graphs, dropping the
+  three `Op::CopyStrided` dispatches per layer through `-DSTRIDED` builds of
+  `deltanet_norm`, `deltanet_prep`, `deltanet_scan`, `deltanet_seq` and
+  `deltanet_chunked`. Metal enables the `kv_write` fusion so `Rope` and
+  `QkNormRope` write f16 K-cache rows directly (keeping `check_kv_write` bounds
+  and the f16-cache dtype gate), and `Op::RmsNormAdd` runs in the on-GPU
+  `rmsnorm_add_f32` kernel instead of a host loop.
 
 ### Fixed
 

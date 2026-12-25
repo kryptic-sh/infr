@@ -43,7 +43,8 @@
 //!
 //! **Not covered** (docs/backlog/per-kernel-moe-recurrent-cases.md): the chunked and
 //! sequence-split DeltaNet kernels (`deltanet_chunked`, `_prep` on cooperative matrices, `_gates`,
-//! `_gates_seq`, `_scan`, `_norm`, `_seq`) and `deltanet_strided`.
+//! `_gates_seq`, `_scan`, `_norm`, `_seq`) and their strided builds (`deltanet_strided`,
+//! `deltanet_decode_strided`, `-DSTRIDED` multi-row variants).
 
 use super::Lcg;
 use super::direct::{

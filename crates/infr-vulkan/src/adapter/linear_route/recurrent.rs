@@ -7,7 +7,7 @@ pub(in crate::adapter) enum DeltaNetRoute {
     Seq,
     /// `deltanet_chunked_split`: the chunked delta rule with its coopmat prep pass split out.
     ChunkedSplit,
-    /// The monolithic `deltanet_chunked`.
+    /// The monolithic `deltanet_chunked` (or its strided build).
     Chunked,
     /// The single-token recurrence (`deltanet`, or `deltanet_strided` for a strided source).
     Serial,
@@ -16,7 +16,8 @@ pub(in crate::adapter) enum DeltaNetRoute {
 /// [`DeltaNetRoute`] for `rows` rows at `head_k`/`head_v` under `deltanet.prefill_mode`: one row
 /// always takes the recurrence, and each mode falls down the list (seq, chunked split, chunked)
 /// past a kernel that cannot serve the shape — `deltanet_seq` needs `head_k == 128` and `head_v`
-/// a multiple of its column block, the split prep pass f16 cooperative matrices.
+/// a multiple of its column block, the split prep pass f16 cooperative matrices. Every route has
+/// a strided build, so `Op::DeltaNet::src_stride` does not change the route.
 pub(in crate::adapter) fn deltanet_route(
     mode: crate::tuning::DeltaNetPrefill,
     rows: usize,

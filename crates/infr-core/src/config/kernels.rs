@@ -87,7 +87,8 @@ cfg_struct! {
         attn_hd_spec: bool = true,
 
         /// `INFR_DELTA_STRIDED`. Read by `infr-llama`'s runner, which emits the strided
-        /// `Op::DeltaNet` only on a backend reporting `Backend::deltanet_strided`.
+        /// `Op::DeltaNet` for decode and prefill, only on a backend reporting
+        /// `Backend::deltanet_strided`.
         delta_strided: bool = false,
         /// `INFR_PUSH_DESC`.
         push_desc: bool = true,

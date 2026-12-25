@@ -186,6 +186,24 @@ kernel void rmsnorm_f32(device const float* x   [[buffer(0)]],
     for (uint i = lane; i < p.dim; i += 32u) dst[base + i] = x[base + i] * s * w[i];
 }
 
+// Fused residual add + RMSNorm (Op::RmsNormAdd): dst += rmsnorm(x, w), dst in/out. Same 32-lane
+// per-row shape and reduction as rmsnorm_f32; dst may alias x.
+kernel void rmsnorm_add_f32(device const float* x   [[buffer(0)]],
+                            device const float* w   [[buffer(1)]],
+                            device float*       dst [[buffer(2)]],
+                            constant RmsParams& p   [[buffer(3)]],
+                            uint gid  [[thread_position_in_grid]],
+                            uint lane [[thread_index_in_simdgroup]]) {
+    uint row = gid / 32u;
+    if (row >= p.rows) return;
+    uint base = row * p.dim;
+    float ss = 0.0f;
+    for (uint i = lane; i < p.dim; i += 32u) { float v = x[base + i]; ss += v * v; }
+    ss = simd_sum(ss) / (float)p.dim;
+    float s = 1.0f / sqrt(ss + p.eps);
+    for (uint i = lane; i < p.dim; i += 32u) dst[base + i] += x[base + i] * s * w[i];
+}
+
 // Wide RMSNorm for DECODE (rows == 1): 8 simdgroups (256 threads) cooperate on the one row.
 // The 32-lane kernel is latency-bound on its dim/32 serial loads — ~20 us per launch at
 // dim=1152 (the counter profiler's first catch: gemma decode fires 105 of these per token,

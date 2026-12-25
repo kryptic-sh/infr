@@ -6,16 +6,19 @@
 // first rope_dim of each head; dims beyond pass through. One thread per (row, head).
 // `backward` negates `sin` and leaves `cos` — llama.cpp's `ggml_rope_ext_back` is the same kernel
 // with `sin_sign = -1` (see `Op::Rope::backward`); deepseek4 de-ropes its attention OUTPUT.
-struct RopeParams { uint rows; uint n_head; uint head_dim; uint rope_dim; float theta; uint has_ff; uint neox; uint backward; };
+struct RopeParams { uint rows; uint n_head; uint head_dim; uint rope_dim; float theta; uint has_ff; uint neox; uint backward; uint row_stride; uint write_cache; uint write_pos; uint dynamic_pos; };
 // One thread per (row, head, rotation pair) — the previous one-thread-per-head form rotated
 // rope_dim/2 pairs SERIALLY (trig included) and copied the whole head, which left a decode row
 // on a single simdgroup (the counter profiler measured it at 19% of TinyLlama decode). Threads
 // past the pairs copy the pass-through dims. Per-element float expressions are unchanged.
+// `write_cache` = 1 writes the f16 KV cache row `pos[r]` at `row_stride` instead of `dst`
+// (`plan_kv_write`'s fusion; `cache` stays bound for the unfused path).
 kernel void rope_f32(device const float* x   [[buffer(0)]],
                      device const float* pos [[buffer(1)]],
                      device const float* ff  [[buffer(2)]],
                      device float*       dst [[buffer(3)]],
-                     constant RopeParams& p  [[buffer(4)]],
+                     device half*        cache [[buffer(4)]],
+                     constant RopeParams& p  [[buffer(5)]],
                      uint gid [[thread_position_in_grid]]) {
     uint hf = p.rope_dim / 2;
     uint per = hf + (p.head_dim - p.rope_dim);
@@ -24,20 +27,33 @@ kernel void rope_f32(device const float* x   [[buffer(0)]],
     uint k = gid % per;
     uint r = rh / p.n_head;
     uint base = rh * p.head_dim;
+    float p0 = pos[r];
+    uint wr = p.dynamic_pos != 0u ? (uint)pos[0] + r : p.write_pos + r;
+    uint out_base = p.write_cache != 0u
+        ? wr * p.row_stride + (rh % p.n_head) * p.head_dim
+        : base;
     if (k >= hf) {
         uint i = p.rope_dim + (k - hf);
-        dst[base + i] = x[base + i];
+        float v = x[base + i];
+        if (p.write_cache != 0u) cache[out_base + i] = (half)v;
+        else dst[out_base + i] = v;
         return;
     }
     uint i0 = p.neox != 0 ? k : 2 * k;
     uint i1 = p.neox != 0 ? k + hf : 2 * k + 1;
-    float p0 = pos[r];
     float ang = p0 * pow(p.theta, -2.0f * (float)k / (float)p.rope_dim);
     if (p.has_ff != 0) ang /= ff[k];
     float c = cos(ang), s = p.backward != 0 ? -sin(ang) : sin(ang);
     float a = x[base + i0], b = x[base + i1];
-    dst[base + i0] = a * c - b * s;
-    dst[base + i1] = a * s + b * c;
+    float y0 = a * c - b * s;
+    float y1 = a * s + b * c;
+    if (p.write_cache != 0u) {
+        cache[out_base + i0] = (half)y0;
+        cache[out_base + i1] = (half)y1;
+    } else {
+        dst[out_base + i0] = y0;
+        dst[out_base + i1] = y1;
+    }
 }
 
 // ---- Fused per-head RMSNorm + RoPE (QkNormRope): rmsnorm (× weight) then rotate the normed head.
@@ -48,13 +64,14 @@ kernel void rope_f32(device const float* x   [[buffer(0)]],
 // and each head occupies a `x_stride/n_head`-wide block (query first `head_dim` elements). `dst`
 // is always packed `[rows*n_head*head_dim]`. `x_stride == 0` is the packed-in case (stride =
 // n_head*head_dim). Mirrors the Vulkan `qk_norm_rope_interleaved` kernel and infr-cpu QkNormRope.
-struct QkRopeParams { uint rows; uint n_head; uint head_dim; uint rope_dim; float theta; float eps; uint has_ff; uint x_stride; };
+struct QkRopeParams { uint rows; uint n_head; uint head_dim; uint rope_dim; float theta; float eps; uint has_ff; uint x_stride; uint row_stride; uint write_cache; uint write_pos; uint dynamic_pos; };
 kernel void qknormrope_f32(device const float* x   [[buffer(0)]],
                            device const float* w   [[buffer(1)]],
                            device const int*   pos [[buffer(2)]],
                            device const float* ff  [[buffer(3)]],
                            device float*       dst [[buffer(4)]],
-                           constant QkRopeParams& p [[buffer(5)]],
+                           device half*        cache [[buffer(5)]],
+                           constant QkRopeParams& p [[buffer(6)]],
                            uint gid  [[thread_position_in_grid]],
                            uint lane [[thread_index_in_simdgroup]]) {
     uint grp = gid / 32u;
@@ -63,6 +80,10 @@ kernel void qknormrope_f32(device const float* x   [[buffer(0)]],
     uint dbase = grp * p.head_dim;
     uint xbase = p.x_stride > 0u
         ? r * p.x_stride + (grp % p.n_head) * (p.x_stride / p.n_head)
+        : dbase;
+    uint wr = p.dynamic_pos != 0u ? (uint)pos[0] + r : p.write_pos + r;
+    uint out_base = p.write_cache != 0u
+        ? wr * p.row_stride + (grp % p.n_head) * p.head_dim
         : dbase;
     float ss = 0.0f;
     for (uint i = lane; i < p.head_dim; i += 32u) { float v = x[xbase + i]; ss += v * v; }
@@ -78,10 +99,21 @@ kernel void qknormrope_f32(device const float* x   [[buffer(0)]],
         float sn = sincos(ang, c);
         float a = x[xbase + i0] * s * w[i0];
         float b = x[xbase + i1] * s * w[i1];
-        dst[dbase + i0] = a * c - b * sn;
-        dst[dbase + i1] = a * sn + b * c;
+        float y0 = a * c - b * sn;
+        float y1 = a * sn + b * c;
+        if (p.write_cache != 0u) {
+            cache[out_base + i0] = (half)y0;
+            cache[out_base + i1] = (half)y1;
+        } else {
+            dst[out_base + i0] = y0;
+            dst[out_base + i1] = y1;
+        }
     }
-    for (uint i = p.rope_dim + lane; i < p.head_dim; i += 32u) dst[dbase + i] = x[xbase + i] * s * w[i];
+    for (uint i = p.rope_dim + lane; i < p.head_dim; i += 32u) {
+        float y = x[xbase + i] * s * w[i];
+        if (p.write_cache != 0u) cache[out_base + i] = (half)y;
+        else dst[out_base + i] = y;
+    }
 }
 
 // Wide fused QkNorm+RoPE for DECODE (rows == 1): 8 simdgroups (256 threads) per (row, head) —
@@ -92,7 +124,8 @@ kernel void qknormrope_wide_f32(device const float* x   [[buffer(0)]],
                                 device const int*   pos [[buffer(2)]],
                                 device const float* ff  [[buffer(3)]],
                                 device float*       dst [[buffer(4)]],
-                                constant QkRopeParams& p [[buffer(5)]],
+                                device half*        cache [[buffer(5)]],
+                                constant QkRopeParams& p [[buffer(6)]],
                                 uint tid  [[thread_position_in_threadgroup]],
                                 uint grp  [[threadgroup_position_in_grid]],
                                 uint sg   [[simdgroup_index_in_threadgroup]],
@@ -103,6 +136,10 @@ kernel void qknormrope_wide_f32(device const float* x   [[buffer(0)]],
     uint dbase = grp * p.head_dim;
     uint xbase = p.x_stride > 0u
         ? r * p.x_stride + (grp % p.n_head) * (p.x_stride / p.n_head)
+        : dbase;
+    uint wr = p.dynamic_pos != 0u ? (uint)pos[0] + r : p.write_pos + r;
+    uint out_base = p.write_cache != 0u
+        ? wr * p.row_stride + (grp % p.n_head) * p.head_dim
         : dbase;
     float ss = 0.0f;
     for (uint i = tid; i < p.head_dim; i += 256u) {
@@ -124,11 +161,20 @@ kernel void qknormrope_wide_f32(device const float* x   [[buffer(0)]],
         float sn = sincos(ang, c);
         float a = x[xbase + i0] * s * w[i0];
         float b = x[xbase + i1] * s * w[i1];
-        dst[dbase + i0] = a * c - b * sn;
-        dst[dbase + i1] = a * sn + b * c;
+        float y0 = a * c - b * sn;
+        float y1 = a * sn + b * c;
+        if (p.write_cache != 0u) {
+            cache[out_base + i0] = (half)y0;
+            cache[out_base + i1] = (half)y1;
+        } else {
+            dst[out_base + i0] = y0;
+            dst[out_base + i1] = y1;
+        }
     }
     for (uint i = p.rope_dim + tid; i < p.head_dim; i += 256u) {
-        dst[dbase + i] = x[xbase + i] * s * w[i];
+        float y = x[xbase + i] * s * w[i];
+        if (p.write_cache != 0u) cache[out_base + i] = (half)y;
+        else dst[out_base + i] = y;
     }
 }
 

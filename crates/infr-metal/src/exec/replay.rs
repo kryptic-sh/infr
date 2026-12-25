@@ -96,6 +96,7 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
         match op {
             Op::ActQuant { .. }
             | Op::RmsNorm { .. }
+            | Op::RmsNormAdd { .. }
             | Op::Linear { .. }
             | Op::GatedAct { .. }
             | Op::GatedActFused { .. }
@@ -112,9 +113,6 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             // new, GPU-unverifiable shader). So exclude Rope from replay and keep such graphs
             // (llama-family plain Rope + f16 KV) on the correct per-token walk.
             Op::Rope { .. } => return false,
-            // The arm computes on the host, which a tape cannot record: a recorded graph would
-            // replay without the op.
-            Op::RmsNormAdd { .. } => return false,
             // qwen35 (Qwen3-Next) decode ops: all pos-independent, on-device, recurrent state
             // updated in the BOUND buffer — tape-safe when the arm's device gate holds (the
             // host fallbacks can't tape, so the gates mirror the arms').

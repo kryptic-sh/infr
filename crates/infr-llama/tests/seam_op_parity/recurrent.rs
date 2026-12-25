@@ -305,6 +305,127 @@ fn deltanet_chunked_parity() {
     );
 }
 
+/// Strided DeltaNet over a packed `q|k|v` conv output row matches the packed-per-buffer graph on
+/// both the CPU reference and Vulkan, in decode-style and chunked-prefill shapes.
+fn deltanet_strided_case(vk: &dyn Backend, cpu: &dyn Backend, rows: usize, kd: usize, seed: usize) {
+    let (nv, nk, vd) = (4usize, 2usize, 64usize);
+    let (keydim, vdim) = (nk * kd, nv * vd);
+    let stride = 2 * keydim + vdim;
+    let q = synth(rows * keydim, seed);
+    let k = synth(rows * keydim, seed + 1);
+    let v = synth(rows * vdim, seed + 2);
+    let mut src = vec![0f32; rows * stride];
+    for t in 0..rows {
+        let row = t * stride;
+        src[row..row + keydim].copy_from_slice(&q[t * keydim..(t + 1) * keydim]);
+        src[row + keydim..row + 2 * keydim].copy_from_slice(&k[t * keydim..(t + 1) * keydim]);
+        src[row + 2 * keydim..row + stride].copy_from_slice(&v[t * vdim..(t + 1) * vdim]);
+    }
+    let b = synth(rows * nv, seed + 3);
+    let a = synth(rows * nv, seed + 4);
+    let aci: Vec<f32> = synth(nv, seed + 5).iter().map(|x| -x.abs() - 0.1).collect();
+    let dti = synth(nv, seed + 6);
+    let st = synth(nv * kd * vd, seed + 7);
+    let mut g = Graph::new();
+    let ts = g.input(f32d(rows * stride));
+    let tb = g.input(f32d(rows * nv));
+    let ta = g.input(f32d(rows * nv));
+    let tw = g.weight(f32d(nv));
+    let td = g.weight(f32d(nv));
+    let tstate = g.input(f32d(nv * kd * vd));
+    let dst = g.output(f32d(rows * vdim));
+    g.push(Op::DeltaNet {
+        q: ts,
+        k: ts,
+        v: ts,
+        b: tb,
+        a: ta,
+        a_coef: tw,
+        dt_bias: td,
+        state: tstate,
+        dst,
+        rows: rows as u32,
+        n_vhead: nv as u32,
+        n_khead: nk as u32,
+        head_k: kd as u32,
+        head_v: vd as u32,
+        eps: 1e-6,
+        src_stride: stride as u32,
+    });
+    let ins = [
+        (ts, &src[..]),
+        (tb, &b[..]),
+        (ta, &a[..]),
+        (tstate, &st[..]),
+    ];
+    let ws = [(tw, &aci[..]), (td, &dti[..])];
+    let c = run_and_read(cpu, &g, &ins, &ws, dst, rows * vdim, &[tstate]);
+
+    let mut gp = Graph::new();
+    let tq = gp.input(f32d(rows * keydim));
+    let tk = gp.input(f32d(rows * keydim));
+    let tv = gp.input(f32d(rows * vdim));
+    let tb2 = gp.input(f32d(rows * nv));
+    let ta2 = gp.input(f32d(rows * nv));
+    let tw2 = gp.weight(f32d(nv));
+    let td2 = gp.weight(f32d(nv));
+    let tstate2 = gp.input(f32d(nv * kd * vd));
+    let dst2 = gp.output(f32d(rows * vdim));
+    gp.push(Op::DeltaNet {
+        q: tq,
+        k: tk,
+        v: tv,
+        b: tb2,
+        a: ta2,
+        a_coef: tw2,
+        dt_bias: td2,
+        state: tstate2,
+        dst: dst2,
+        rows: rows as u32,
+        n_vhead: nv as u32,
+        n_khead: nk as u32,
+        head_k: kd as u32,
+        head_v: vd as u32,
+        eps: 1e-6,
+        src_stride: 0,
+    });
+    let ins_p = [
+        (tq, &q[..]),
+        (tk, &k[..]),
+        (tv, &v[..]),
+        (tb2, &b[..]),
+        (ta2, &a[..]),
+        (tstate2, &st[..]),
+    ];
+    let ws_p = [(tw2, &aci[..]), (td2, &dti[..])];
+    let cp = run_and_read(cpu, &gp, &ins_p, &ws_p, dst2, rows * vdim, &[tstate2]);
+    assert!(
+        maxerr(&c.0, &cp.0) == 0.0 && maxerr(&c.1[0], &cp.1[0]) == 0.0,
+        "strided DeltaNet on the CPU differs from the packed graph"
+    );
+    let vk_out = run_and_read(vk, &g, &ins, &ws, dst, rows * vdim, &[tstate]);
+    let e = maxerr(&cp.0, &vk_out.0);
+    let es = maxerr(&cp.1[0], &vk_out.1[0]);
+    println!("DeltaNet-strided rows={rows} kd={kd} out_err={e:e} state_err={es:e}");
+    assert!(
+        e < 1e-2 && es < 1e-2,
+        "strided DeltaNet diverges from the packed CPU reference"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn deltanet_strided_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    // kd=128 takes the seq route; kd=64 takes chunked_split on a coopmat device or chunked otherwise.
+    for (rows, kd, seed) in [(70usize, 128usize, 40), (70, 64, 50)] {
+        deltanet_strided_case(&vk, &cpu, rows, kd, seed);
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn deltanet_parity() {

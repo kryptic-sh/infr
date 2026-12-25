@@ -43,16 +43,19 @@ fn qwen35_forced_tapped(
     shape: Option<crate::seam::GraphShape>,
     prompt: &[u32],
     labels: &[&str],
+    delta_strided: bool,
 ) -> (crate::seam::ForcedLogits, Vec<usize>) {
     use infr_cpu::emulation::{AttnEmu, Emulation, LinearEmu};
     let tap = std::env::temp_dir().join(format!(
-        "infr-q35-gated-rmsnorm-{:?}-{}.txt",
+        "infr-q35-gated-rmsnorm-{:?}-{}-{}.txt",
         shape.map(|s| s.gated_rmsnorm),
+        delta_strided,
         std::process::id()
     ));
     let _ = std::fs::remove_file(&tap);
     let mut ec = EngineConfig::default();
     ec.debug.cpu_op_hash = Some(tap.clone());
+    ec.kernels.vulkan.delta_strided = delta_strided;
     let embd = std::sync::OnceLock::new();
     let emulated = shape.map(|s| {
         let table = Emulation::uniform(LinearEmu::F32, infr_core::precision::Round::None)
@@ -104,7 +107,7 @@ fn an_emulated_qwen35_run_fuses_the_gated_rmsnorm_where_the_gpu_did() {
     let (g, cfg) = open_synthetic("qwen35-emu-gated-rmsnorm", &qwen35_gguf(false));
     let prompt = [3u32, 1, 4, 1, 5, 9, 2, 6];
     let labels = ["GatedRmsNorm", "QkNorm", "GatedAct"];
-    let (r, plain) = qwen35_forced_tapped(&g, &cfg, None, &prompt, &labels);
+    let (r, plain) = qwen35_forced_tapped(&g, &cfg, None, &prompt, &labels, false);
     assert!(!r.shape.gated_rmsnorm, "the CPU reference fuses nothing");
     assert!(
         plain[0] == 0 && plain[1] > 0 && plain[2] > 0,
@@ -113,14 +116,14 @@ fn an_emulated_qwen35_run_fuses_the_gated_rmsnorm_where_the_gpu_did() {
     let bits = |f: &crate::seam::ForcedLogits| -> Vec<u32> {
         f.logits.iter().map(|x| x.to_bits()).collect()
     };
-    let (split, split_ops) = qwen35_forced_tapped(&g, &cfg, Some(r.shape), &prompt, &labels);
+    let (split, split_ops) = qwen35_forced_tapped(&g, &cfg, Some(r.shape), &prompt, &labels, false);
     assert_eq!(split_ops, plain, "the split shape ran other ops");
     assert_eq!(bits(&split), bits(&r), "the split shape moved the output");
     let fused_shape = crate::seam::GraphShape {
         gated_rmsnorm: true,
         ..r.shape
     };
-    let (fused, ops) = qwen35_forced_tapped(&g, &cfg, Some(fused_shape), &prompt, &labels);
+    let (fused, ops) = qwen35_forced_tapped(&g, &cfg, Some(fused_shape), &prompt, &labels, false);
     assert!(
         ops[0] > 0 && ops[0] + ops[1] == plain[1] && ops[0] + ops[2] == plain[2],
         "the fused shape ran {ops:?} of {labels:?}, the split one {plain:?}"
@@ -128,6 +131,35 @@ fn an_emulated_qwen35_run_fuses_the_gated_rmsnorm_where_the_gpu_did() {
     assert_eq!(fused.shape, fused_shape);
     assert_eq!(fused.positions, r.positions);
     assert_eq!(bits(&fused), bits(&r), "fusing moved the output");
+}
+
+/// Strided prefill (`batch > 1`) emits no `CopyStrided` for DeltaNet's q/k/v and produces the
+/// same logits as the packed graph on a backend that reads the stride.
+#[test]
+fn qwen35_strided_prefill_emits_no_copy_strided() {
+    let (g, cfg) = open_synthetic("qwen35-strided-prefill", &qwen35_gguf(false));
+    let prompt = [3u32, 1, 4, 1, 5, 9, 2, 6];
+    let labels = ["CopyStrided", "DeltaNet"];
+    let (packed, packed_ops) = qwen35_forced_tapped(&g, &cfg, None, &prompt, &labels, false);
+    let (strided, strided_ops) = qwen35_forced_tapped(&g, &cfg, None, &prompt, &labels, true);
+    assert!(packed_ops[1] > 0, "the DeltaNet layer ran");
+    assert!(
+        packed_ops[0] >= 3,
+        "packed prefill must emit the three CopyStrided ops: {packed_ops:?}"
+    );
+    assert_eq!(
+        strided_ops[0], 0,
+        "strided prefill emitted CopyStrided: {strided_ops:?}"
+    );
+    assert_eq!(strided_ops[1], packed_ops[1], "the same DeltaNet ops ran");
+    let bits = |f: &crate::seam::ForcedLogits| -> Vec<u32> {
+        f.logits.iter().map(|x| x.to_bits()).collect()
+    };
+    assert_eq!(
+        bits(&strided),
+        bits(&packed),
+        "strided prefill moved the logits"
+    );
 }
 
 /// The Vulkan half of `qwen35_strided_deltanet_matches_packed_on_cpu`: the strided decode

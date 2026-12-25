@@ -1792,7 +1792,10 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("deltanet_prep")],
+        stems: &[
+            Stem::Exact("deltanet_prep"),
+            Stem::Exact("deltanet_prep_strided"),
+        ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[],
         narrow: &[],
@@ -1844,11 +1847,15 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Prefix("deltanet_gates"),
             Stem::Exact("deltanet_chunked"),
+            Stem::Exact("deltanet_chunked_strided"),
             Stem::Exact("deltanet_decode"),
             Stem::Exact("deltanet_decode_strided"),
             Stem::Exact("deltanet_norm"),
+            Stem::Exact("deltanet_norm_strided"),
             Stem::Exact("deltanet_scan"),
+            Stem::Exact("deltanet_scan_strided"),
             Stem::Exact("deltanet_seq"),
+            Stem::Exact("deltanet_seq_strided"),
             Stem::Exact("deltanet_strided"),
         ],
         unit: Some(ComputeUnit::Scalar),
@@ -1858,7 +1865,8 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the strided build (docs/backlog/per-kernel-moe-recurrent-cases.md)",
+            "no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the \
+             strided builds (docs/backlog/per-kernel-moe-recurrent-cases.md)",
         ),
     },
     Row {

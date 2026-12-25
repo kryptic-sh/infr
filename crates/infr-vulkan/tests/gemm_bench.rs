@@ -695,6 +695,7 @@ fn qwen35_dn_attn_bench() {
                         kd,
                         vd,
                         1e-6,
+                        0,
                     );
                 })
                 .unwrap();
@@ -749,6 +750,7 @@ fn qwen35_dn_attn_bench() {
                 kd,
                 vd,
                 1e-6,
+                0,
             );
         };
         let Some(us) =

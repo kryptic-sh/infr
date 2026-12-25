@@ -555,6 +555,12 @@ const ACCESSORS: &[Accessor] = &[
     profiled("deltanet_seq"),
     // SPIR-V for the CHUNKED gated-DeltaNet prefill (chunkwise delta rule, C=32).
     profiled("deltanet_chunked"),
+    // SPIR-V for the multi-row DeltaNet kernels reading q/k/v from the packed conv output.
+    profiled("deltanet_chunked_strided"),
+    profiled("deltanet_prep_strided"),
+    profiled("deltanet_scan_strided"),
+    profiled("deltanet_norm_strided"),
+    profiled("deltanet_seq_strided"),
     // SPIR-V for the BATCH depthwise conv1d history rebuild (pass 2; never reads the weight, so it
     // has no STREAMED twin — the same build serves both the sequential and batch conv paths).
     profiled("conv1d_shift"),

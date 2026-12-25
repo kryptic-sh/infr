@@ -48,11 +48,14 @@ layout(push_constant) uniform PC {
     uint nk;
     uint kd; // == 128
     uint vd;
+#ifdef STRIDED
+    uint src_stride; // elements per row of the packed q|k|v conv output
+#endif
 } pc;
 
 layout(binding = 0) readonly buffer KN { float kng[]; };  // [rows, nk*kd] k̂
 layout(binding = 1) readonly buffer QN { float qng[]; };  // [rows, nk*kd] q̂ ×1/√kd
-layout(binding = 2) readonly buffer VB { float v[]; };    // [rows, nv*vd]
+layout(binding = 2) readonly buffer VB { float v[]; };    // [rows, nv*vd] (or packed q|k|v)
 layout(binding = 3) readonly buffer BG { float bet[]; };  // [rows, nv] β
 layout(binding = 4) readonly buffer DG { float dec[]; };  // [rows, nv] per-token decay
 layout(binding = 5) buffer SB { float state[]; };         // [nv*kd*vd] in/out
@@ -110,7 +113,13 @@ void main() {
         }
         float dl[NCOL];
         [[unroll]] for (uint c = 0u; c < NCOL; c++) {
-            dl[c] = (v[ob + c] - subgroupAdd(kvp[c])) * beta;
+#ifdef STRIDED
+            uint vb = tk * pc.src_stride + 2u * pc.nk * kd + h * pc.vd + d0 + c;
+            float vval = v[vb];
+#else
+            float vval = v[ob + c];
+#endif
+            dl[c] = (vval - subgroupAdd(kvp[c])) * beta;
         }
 
         // S += k̂⊗Δ, fused with o = q̂ᵀS on the UPDATED state.

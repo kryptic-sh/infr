@@ -1679,3 +1679,391 @@ fn small_m_q4k_moe_scratch_serves_every_moe_sm_tag_from_the_planned_arena() {
         );
     }
 }
+
+/// The Q8-consumer memo one of the new `-DQ8` producers plans is the decode consumer's
+/// `Q8_TAGS_DECODE` triplet (`mmv_qa`, `mmv_dact`, `mmv_sact`) at the producer's op index.
+fn assert_planned_split_q8(plan: &arena_scratch::ExtraScratchPlan, width: usize) {
+    let nblk = width / 32;
+    for (tag, bytes) in [
+        ("mmv_qa", width),
+        ("mmv_dact", nblk * 2),
+        ("mmv_sact", nblk * 2),
+    ] {
+        let aligned = bytes.max(4).next_multiple_of(4);
+        assert!(
+            plan.planned.contains_key(&(0, tag, aligned)),
+            "{tag} ({aligned} bytes) was not planned for the producer"
+        );
+    }
+}
+
+#[test]
+fn new_q8_producers_plan_their_linear_consumer_memo() {
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let tuning = crate::tuning::Tuning {
+        mmv_mw_decode_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mw_min_elems: 0,
+        rmsnorm_fuse_q8: true,
+        rmsnorm_fuse_q8_max_dim: 4096,
+        ..Default::default()
+    };
+    let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+    let collect = |g: &Graph| {
+        arena_scratch::collect_extra_scratch_with(
+            env,
+            g,
+            &HashMap::new(),
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        )
+    };
+
+    // GatedAct Sigmoid and Gelu with strided/interleaved gate reads.
+    for act in [Activation::Sigmoid, Activation::Gelu] {
+        let mut g = Graph::new();
+        let gate = g.input(TensorDesc::new(vec![1, 512], DType::F32));
+        let up = g.input(TensorDesc::new(vec![1, 256], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![256, 256], DType::Q4K));
+        let out = g.output(TensorDesc::new(vec![1, 256], DType::F32));
+        g.push(Op::GatedAct {
+            gate,
+            up,
+            dst,
+            rows: 1,
+            nff: 256,
+            act,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 512,
+            gate_block_width: 128,
+            swiglu_clamp: None,
+        });
+        g.push(Op::Linear {
+            x: dst,
+            weight: w,
+            dst: out,
+            m: 1,
+            in_f: 256,
+            out_f: 256,
+            w_off: 0,
+        });
+        assert_planned_split_q8(&collect(&g), 256);
+    }
+
+    // HeadGate -> Linear.
+    {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![1, 256], DType::F32));
+        let gate = g.input(TensorDesc::new(vec![1, 4], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![256, 256], DType::Q4K));
+        let out = g.output(TensorDesc::new(vec![1, 256], DType::F32));
+        g.push(Op::HeadGate {
+            x,
+            gate,
+            dst,
+            rows: 1,
+            n_head: 4,
+            head_dim: 64,
+        });
+        g.push(Op::Linear {
+            x: dst,
+            weight: w,
+            dst: out,
+            m: 1,
+            in_f: 256,
+            out_f: 256,
+            w_off: 0,
+        });
+        assert_planned_split_q8(&collect(&g), 256);
+    }
+
+    // ShortConv -> Linear.
+    {
+        let mut g = Graph::new();
+        let bcx = g.input(TensorDesc::new(vec![1, 768], DType::F32));
+        let weight = g.weight(TensorDesc::new(vec![256, 4], DType::F32));
+        let state = g.input(TensorDesc::new(vec![3, 256], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![256, 256], DType::Q4K));
+        let out = g.output(TensorDesc::new(vec![1, 256], DType::F32));
+        g.push(Op::ShortConv {
+            bcx,
+            weight,
+            state,
+            dst,
+            rows: 1,
+            channels: 256,
+            kernel: 4,
+        });
+        g.push(Op::Linear {
+            x: dst,
+            weight: w,
+            dst: out,
+            m: 1,
+            in_f: 256,
+            out_f: 256,
+            w_off: 0,
+        });
+        assert_planned_split_q8(&collect(&g), 256);
+    }
+
+    // A ShortConv width that is not a 32-multiple plans no Q8 consumer scratch.
+    {
+        let mut g = Graph::new();
+        let bcx = g.input(TensorDesc::new(vec![1, 3 * 48], DType::F32));
+        let weight = g.weight(TensorDesc::new(vec![48, 4], DType::F32));
+        let state = g.input(TensorDesc::new(vec![3, 48], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![1, 48], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![64, 48], DType::Q4K));
+        let out = g.output(TensorDesc::new(vec![1, 64], DType::F32));
+        g.push(Op::ShortConv {
+            bcx,
+            weight,
+            state,
+            dst,
+            rows: 1,
+            channels: 48,
+            kernel: 4,
+        });
+        g.push(Op::Linear {
+            x: dst,
+            weight: w,
+            dst: out,
+            m: 1,
+            in_f: 48,
+            out_f: 64,
+            w_off: 0,
+        });
+        let plan = collect(&g);
+        assert!(
+            !plan
+                .planned
+                .keys()
+                .any(|&(op, tag, _)| op == 0 && tag.starts_with("mmv_")),
+            "an unaligned ShortConv width must not plan Q8 scratch"
+        );
+    }
+}
+
+/// A small-m Q4_K `Op::MoeFfn` whose `x` is next read by a `Linear` publishes the quantized
+/// `x` through `mmv_memo` into that Linear's `Q8Consumer` scratch: both ops map to one
+/// `mmvr_*` triplet spanning op 0 to op 1.
+#[test]
+fn small_m_q4k_moe_publishes_xb_q8_for_a_following_linear() {
+    const NE: usize = 256;
+    const NFF: usize = 256;
+    const N_EXPERT: usize = 4;
+    const N_USED: usize = 2;
+    const ROWS: usize = 4;
+
+    let tuning =
+        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "moe.small_m=8")]);
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![N_EXPERT, NE], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![N_EXPERT, NFF, NE], DType::Q4K));
+    let up = g.weight(TensorDesc::new(vec![N_EXPERT, NFF, NE], DType::Q4K));
+    let down = g.weight(TensorDesc::new(vec![N_EXPERT, NE, NFF], DType::Q4K));
+    let moe_dst = g.internal(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![NE, NE], DType::Q4K));
+    let lin_dst = g.internal(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let out = g.output(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        dst: moe_dst,
+        ne: NE as u32,
+        n_expert: N_EXPERT as u32,
+        n_used: N_USED as u32,
+        n_ff_exp: NFF as u32,
+        scale: 1.0,
+        act: Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst: lin_dst,
+        m: ROWS as u32,
+        in_f: NE as u32,
+        out_f: NE as u32,
+        w_off: 0,
+    });
+    g.push(Op::Add {
+        a: moe_dst,
+        b: lin_dst,
+        dst: out,
+        n: (ROWS * NE) as u32,
+    });
+
+    let extra_plan = arena_scratch::collect_extra_scratch_with(
+        env,
+        &g,
+        &HashMap::new(),
+        &HashMap::new(),
+        &std::collections::HashSet::new(),
+        false,
+        |_| false,
+        |_| false,
+    );
+    let key = |tag, bytes: usize| {
+        let aligned = bytes.max(4).next_multiple_of(4);
+        extra_plan.planned[&(0, tag, aligned)]
+    };
+    let slot_qa = key("mmvr_qa", ROWS * NE);
+    let slot_dact = key("mmvr_dact", ROWS * (NE / 32) * 2);
+    let slot_sact = key("mmvr_sact", ROWS * (NE / 32) * 2);
+    let consumer_key = |tag, bytes: usize| {
+        let aligned = bytes.max(4).next_multiple_of(4);
+        extra_plan.planned[&(1, tag, aligned)]
+    };
+    assert_eq!(consumer_key("mmvr_qa", ROWS * NE), slot_qa);
+    assert_eq!(consumer_key("mmvr_dact", ROWS * (NE / 32) * 2), slot_dact);
+    assert_eq!(consumer_key("mmvr_sact", ROWS * (NE / 32) * 2), slot_sact);
+    for slot in [slot_qa, slot_dact, slot_sact] {
+        let e = &extra_plan.extra[slot];
+        assert_eq!(e.first_op, 0);
+        assert_eq!(e.last_op, 1, "the memo must span into the following Linear");
+    }
+}
+
+/// A `Linear(x)` before a small-m Q4_K `MoeFfn(x)` has already quantized `x` into the `mmvr_*`
+/// consumer scratch: the planner extends that same triplet through the MoeFfn (which reuses it
+/// instead of re-quantizing `xb`) and into a following `Linear(x)`.
+#[test]
+fn small_m_q4k_moe_reuses_a_preceding_linears_xb_q8_memo() {
+    const NE: usize = 256;
+    const NFF: usize = 256;
+    const N_EXPERT: usize = 4;
+    const N_USED: usize = 2;
+    const ROWS: usize = 4;
+
+    let tuning =
+        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "moe.small_m=8")]);
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let w0 = g.weight(TensorDesc::new(vec![NE, NE], DType::Q4K));
+    let q = g.internal(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![N_EXPERT, NE], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![N_EXPERT, NFF, NE], DType::Q4K));
+    let up = g.weight(TensorDesc::new(vec![N_EXPERT, NFF, NE], DType::Q4K));
+    let down = g.weight(TensorDesc::new(vec![N_EXPERT, NE, NFF], DType::Q4K));
+    let moe_dst = g.internal(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let w1 = g.weight(TensorDesc::new(vec![NE, NE], DType::Q4K));
+    let lin_dst = g.internal(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let comb = g.internal(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let out = g.output(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w0,
+        dst: q,
+        m: ROWS as u32,
+        in_f: NE as u32,
+        out_f: NE as u32,
+        w_off: 0,
+    });
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        dst: moe_dst,
+        ne: NE as u32,
+        n_expert: N_EXPERT as u32,
+        n_used: N_USED as u32,
+        n_ff_exp: NFF as u32,
+        scale: 1.0,
+        act: Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    g.push(Op::Linear {
+        x,
+        weight: w1,
+        dst: lin_dst,
+        m: ROWS as u32,
+        in_f: NE as u32,
+        out_f: NE as u32,
+        w_off: 0,
+    });
+    g.push(Op::Add {
+        a: moe_dst,
+        b: lin_dst,
+        dst: comb,
+        n: (ROWS * NE) as u32,
+    });
+    g.push(Op::Add {
+        a: comb,
+        b: q,
+        dst: out,
+        n: (ROWS * NE) as u32,
+    });
+
+    let extra_plan = arena_scratch::collect_extra_scratch_with(
+        env,
+        &g,
+        &HashMap::new(),
+        &HashMap::new(),
+        &std::collections::HashSet::new(),
+        false,
+        |_| false,
+        |_| false,
+    );
+    let size = |tag: &str| match tag {
+        "mmvr_qa" => ROWS * NE,
+        _ => ROWS * (NE / 32) * 2,
+    };
+    for tag in ["mmvr_qa", "mmvr_dact", "mmvr_sact"] {
+        let aligned = size(tag).max(4).next_multiple_of(4);
+        let slot = extra_plan.planned[&(0, tag, aligned)];
+        for op in [1usize, 2] {
+            assert_eq!(
+                extra_plan.planned[&(op, tag, aligned)],
+                slot,
+                "{tag} at op {op} must reuse the op 0 slot"
+            );
+        }
+        let e = &extra_plan.extra[slot];
+        assert_eq!(e.first_op, 0);
+        assert_eq!(e.last_op, 2, "{tag} must span op 0 through op 2");
+    }
+}

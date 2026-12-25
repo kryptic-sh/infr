@@ -3,11 +3,30 @@
 //   y[r, h*hd + i] = x[r, h*hd + i] * sigmoid(g[r, h])
 // `g` is [rows, n_head]: one raw logit per head per token, broadcast over the head's hd lanes.
 // One thread per output element; in place when y aliases x.
+// -DQ8 build (`head_gate_q8`): fuses `quant_q8` into the output write so one dispatch writes
+// `y` AND `(qa, dact, sact)`. Host guarantees `rows * head_dim * n_head % 32 == 0` with each row
+// width a multiple of 32 (uniform early return and 32-lane blocks aligned to `i >> 5`), and pins
+// requiredSubgroupSize=32 (local_size_x=256 = 4 wave64s, compatible with `wave64.glsl`'s
+// VW_HALVES).
+#ifdef Q8
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#include "wave64.glsl"
+#include "exact_div.glsl"
+#endif
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC { uint n; uint head_dim; } pc;
 layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) readonly buffer GB { float g[]; };
 layout(binding = 2) writeonly buffer YB { float y[]; };
+#ifdef Q8
+layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+#endif
 
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -17,5 +36,19 @@ void main() {
     if (i >= pc.n) {
         return;
     }
-    y[i] = x[i] / (1.0 + exp(-g[i / pc.head_dim]));
+    float v = x[i] / (1.0 + exp(-g[i / pc.head_dim]));
+    y[i] = v;
+#ifdef Q8
+    float amax = subgroupMax(abs(v));
+    float d = exact_div(amax, 127.0);
+    float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
+    int q = clamp(int(roundEven(v * inv)), -127, 127);
+    qa[i] = int8_t(q);
+    float s = subgroupAdd(d * float(q));
+    if (gl_SubgroupInvocationID == 0u) {
+        uint flat_blk = i >> 5u;
+        dact[flat_blk] = float16_t(d);
+        sact[flat_blk] = float16_t(s);
+    }
+#endif
 }

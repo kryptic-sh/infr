@@ -7,6 +7,19 @@
 //   out[t][ch]     = silu( Σ_k virtual[t+k][ch] · w[ch][k] )
 // One thread per output element. State is NOT touched here — conv1d_shift (pass 2) rebuilds it
 // from the last K-1 qkv rows after this pass has consumed the old state.
+// -DQ8 build (`shortconv_par_q8`): fuses `quant_q8` into pass 1's output write so one dispatch
+// writes `out` AND `(qa, dact, sact)`. Host guarantees cc % 32 == 0 (each 32-element block
+// aligned to the flat index's `idx >> 5`, and uniform on the early return); local_size_x = 256
+// = 4 wave64s, compatible with `wave64.glsl`'s VW_HALVES.
+#ifdef Q8
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#include "wave64.glsl"
+#include "exact_div.glsl"
+#endif
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -24,6 +37,11 @@ uint64_t w_ptr = 0ul;
 #define WV(i) ArenaW(w_ptr).v[i]
 layout(binding = 2) readonly buffer SB { float cstate[]; }; // [(kconv-1)*cc], pre-call history
 layout(binding = 3) writeonly buffer OB { float outp[]; };  // [rows, cc]
+#ifdef Q8
+layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 6) writeonly buffer SBuf { float16_t sact[]; };
+#endif
 
 // -DSHORTCONV builds LFM's gated short convolution (`Op::ShortConv`) from this same source: binding
 // 0 is then the `[rows, 3*cc]` in-projection output, read per row as B | C | X; the conv input is
@@ -68,5 +86,21 @@ void main() {
             acc += x * WV(ch * pc.kconv + k);
         }
     }
+#ifdef Q8
+    float v = CONV_OUT(t, ch, acc);
+    outp[idx] = v;
+    float amax = subgroupMax(abs(v));
+    float d = exact_div(amax, 127.0);
+    float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
+    int q = clamp(int(roundEven(v * inv)), -127, 127);
+    qa[idx] = int8_t(q);
+    float s = subgroupAdd(d * float(q));
+    if (gl_SubgroupInvocationID == 0u) {
+        uint flat_blk = idx >> 5u;
+        dact[flat_blk] = float16_t(d);
+        sact[flat_blk] = float16_t(s);
+    }
+#else
     outp[idx] = CONV_OUT(t, ch, acc);
+#endif
 }

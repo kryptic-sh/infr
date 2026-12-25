@@ -720,6 +720,138 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// LFM's gated short convolution + `quant_q8` (`conv1d_silu.comp`'s `-DSHORTCONV -DQ8`
+    /// build): `out` and `(qa, dact, sact)` in one dispatch, bit-identical to [`Self::shortconv`]
+    /// followed by [`Self::quant_q8`]. Caller guarantees `cc > 0 && cc % 32 == 0` and
+    /// `rows * cc` fits `u32`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and the token-serial output"
+    )]
+    pub fn shortconv_q8(
+        &self,
+        bcx: &dyn Buffer,
+        w: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        cc: usize,
+        kconv: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: shortconv_q8 requires a u64 BDA device address");
+        let kern = self.be.kernel_sg(
+            "shortconv_q8",
+            crate::kernels::shortconv_q8_spv(),
+            7,
+            20,
+            32,
+        );
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(cc as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(kconv as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.dispatch(
+            kern,
+            &[
+                Self::vkb(bcx),
+                Self::vkb(bcx),
+                Self::vkb(state),
+                Self::vkb(out),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            5, // state (in/out), out, qa, dact, sact
+            &push,
+            (cc as u32).div_ceil(256),
+        );
+    }
+
+    /// [`Self::shortconv_q8`] for `rows ≥ kconv-1`: pass 1 quantizes all outputs into
+    /// `(qa, dact, sact)`, then pass 2 rebuilds the history — the [`Self::shortconv_batch`]
+    /// shape on the `-DQ8` build. Caller guarantees `cc > 0 && cc % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn shortconv_batch_q8(
+        &self,
+        bcx: &dyn Buffer,
+        w: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        cc: usize,
+        kconv: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: shortconv_batch_q8 requires a u64 BDA device address");
+        self.shortconv_par_q8_at(bcx, arena_addr, state, out, qa, dact, sact, rows, cc, kconv);
+        self.conv_shift(ConvKind::Short, bcx, state, rows, cc, kconv);
+    }
+
+    /// The `-DQ8` pass-1 dispatch of [`Self::shortconv_batch_q8`] (a dispatch helper of its own so
+    /// the rounding mark covers only the narrow output).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    fn shortconv_par_q8_at(
+        &self,
+        bcx: &dyn Buffer,
+        arena_addr: u64,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        cc: usize,
+        kconv: usize,
+    ) {
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(cc as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(kconv as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let k1 = self.be.kernel_sg(
+            "shortconv_par_q8",
+            crate::kernels::shortconv_par_q8_spv(),
+            7,
+            20,
+            32,
+        );
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.dispatch_wide(
+            k1,
+            &[
+                Self::vkb(bcx),
+                Self::vkb(bcx),
+                Self::vkb(state),
+                Self::vkb(out),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4, // out, qa, dact, sact
+            &push,
+            ((rows * cc) as u32).div_ceil(256),
+        );
+    }
+
     /// The token-serial conv dispatch [`Self::conv1d_silu_at`] and [`Self::shortconv`] share;
     /// `kind` picks the shader build.
     #[expect(
@@ -839,6 +971,20 @@ impl<'a> Recorder<'a> {
             &push,
             ((rows * cc) as u32).div_ceil(256),
         );
+        self.conv_shift(kind, qkv, state, rows, cc, kconv);
+    }
+
+    /// Pass 2 of the two-pass batch conv: rebuild the per-channel history from the last
+    /// `kconv - 1` input rows.
+    fn conv_shift(
+        &self,
+        kind: ConvKind,
+        qkv: &dyn Buffer,
+        state: &dyn Buffer,
+        rows: usize,
+        cc: usize,
+        kconv: usize,
+    ) {
         let mut push2 = [0u8; 12];
         push2[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push2[4..8].copy_from_slice(&(cc as u32).to_ne_bytes());

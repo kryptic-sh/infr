@@ -30,6 +30,14 @@ impl SmB {
             transient.push(b);
         }
     }
+
+    /// The pool key backing this buffer, when pooled (`None` under the `no_pool` escape).
+    fn pool_key(&self) -> Option<ScratchKey> {
+        match self {
+            Self::Pool(k) => Some(*k),
+            Self::Own(_) => None,
+        }
+    }
 }
 
 /// Whether a small-m MoE expert role of `dtype` runs the multi-row int8 `dp4a` id-GEMV
@@ -101,6 +109,7 @@ pub(super) fn small_m_ffn(
     rec: &Recorder<'_>,
     transient: &mut Vec<Box<dyn Buffer>>,
     pool: &mut ScratchPool,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let &MoeFfnCx {
         be_,
@@ -108,6 +117,9 @@ pub(super) fn small_m_ffn(
         scratch,
         bindings,
         aliases,
+        op_idx,
+        fused_add,
+        memo_prev,
         x,
         router_x,
         router,
@@ -118,6 +130,7 @@ pub(super) fn small_m_ffn(
         fused_gate_up,
         weight_before,
         scale,
+        act,
         norm_w,
         n_expert_groups,
         n_expert_groups_used,
@@ -212,15 +225,31 @@ pub(super) fn small_m_ffn(
         udt,
         ddt,
     );
+    let gu_consumer = if gu_int8 && dst != x {
+        next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, x, rows, ne)
+    } else {
+        None
+    };
+    let (gu_tags, gu_rows, gu_memo_tag) = match gu_consumer {
+        Some(c) => (c.tags, c.alloc_rows, c.memo_tag),
+        None => (("moe_sm_qa", "moe_sm_qda", "moe_sm_qsa"), rows, "moe_sm"),
+    };
     let gu_q8 = if gu_int8 {
         Some((
-            sm_buf_bytes(pool, be_, no_pool, "moe_sm_qa", rows * ne)?,
-            sm_buf_bytes(pool, be_, no_pool, "moe_sm_qda", rows * (ne / 32) * 2)?,
-            sm_buf_bytes(pool, be_, no_pool, "moe_sm_qsa", rows * (ne / 32) * 2)?,
+            sm_buf_bytes(pool, be_, no_pool, gu_tags.0, gu_rows * ne)?,
+            sm_buf_bytes(pool, be_, no_pool, gu_tags.1, gu_rows * (ne / 32) * 2)?,
+            sm_buf_bytes(pool, be_, no_pool, gu_tags.2, gu_rows * (ne / 32) * 2)?,
         ))
     } else {
         None
     };
+    let gu_q8_keys = gu_q8.as_ref().and_then(|(qa, da, sa)| {
+        Some(Q8Act {
+            qa: qa.pool_key()?,
+            dact: da.pool_key()?,
+            sact: sa.pool_key()?,
+        })
+    });
     let down_q8 = if down_int8 {
         Some((
             sm_buf_bytes(pool, be_, no_pool, "moe_sm_dqa", n_slots * nff)?,
@@ -230,6 +259,7 @@ pub(super) fn small_m_ffn(
     } else {
         None
     };
+    let fuse_act_q8 = down_q8.is_some() && fuses_act_q8(act, false, n_slots, nff);
     // All `sm_buf` allocations are done — from here `pool` is only indexed immutably (via
     // `SmB::get`), so multiple pooled buffers can be resolved at once (the batched arm's
     // `pool[&k]` discipline).
@@ -282,6 +312,19 @@ pub(super) fn small_m_ffn(
             ep_lo + n_expert_local as u32,
         );
     }
+    if let Some((qa, qda, qsa)) = &gu_q8 {
+        let reused = gu_q8_keys.as_ref().is_some_and(|keys| {
+            MmvMemo::can_reuse(memo_prev, MmvMemo::q8(x, rows, ne, gu_memo_tag, keys))
+        });
+        if !reused {
+            rec.quant_q8(xb, qa.get(pool), qda.get(pool), qsa.get(pool), rows, ne);
+        }
+        if dst != x
+            && let Some(keys) = &gu_q8_keys
+        {
+            *mmv_memo = Some(MmvMemo::q8(x, rows, ne, gu_memo_tag, keys));
+        }
+    }
     let pass = SmallGateUp {
         xb,
         n_slots,
@@ -292,18 +335,22 @@ pub(super) fn small_m_ffn(
         ubuf: &ubuf,
         abuf: &abuf,
         gu_q8: gu_q8.as_ref(),
+        down_q8: down_q8.as_ref(),
+        fuse_act_q8,
     };
     small_m_gate_up(ffn, &pass, rec, pool)?;
     rec.op_part(Part::ExpertsDown);
     if let Some((dqa, dda, dsa)) = &down_q8 {
-        rec.quant_q8(
-            abuf.get(pool),
-            dqa.get(pool),
-            dda.get(pool),
-            dsa.get(pool),
-            n_slots,
-            nff,
-        );
+        if !fuse_act_q8 {
+            rec.quant_q8(
+                abuf.get(pool),
+                dqa.get(pool),
+                dda.get(pool),
+                dsa.get(pool),
+                n_slots,
+                nff,
+            );
+        }
         rec.linear_mmv_id_multi(
             ddt,
             r(down_exps)?,
@@ -409,6 +456,8 @@ struct SmallGateUp<'s> {
     ubuf: &'s Option<SmB>,
     abuf: &'s SmB,
     gu_q8: Option<&'s (SmB, SmB, SmB)>,
+    down_q8: Option<&'s (SmB, SmB, SmB)>,
+    fuse_act_q8: bool,
 }
 
 /// The id-indexed gate and up GEMVs of every (token, expert) pair, and the activation over them.
@@ -447,13 +496,15 @@ fn small_m_gate_up(
         ubuf,
         abuf,
         gu_q8,
+        down_q8,
+        fuse_act_q8,
     } = pass;
     let n_act = n_slots * nff;
-    // Quantize `xb` once per token when at least one gate/up projection uses the int8 dp4a
-    // multi-row id-GEMV, sharing `(qa, qda, qsa)` across both gate and up.
-    if let Some((qa, qda, qsa)) = gu_q8 {
-        rec.quant_q8(xb, qa.get(pool), qda.get(pool), qsa.get(pool), rows, ne);
-    }
+    let down_q8 = if fuse_act_q8 {
+        down_q8.map(|(qa, da, sa)| (qa.get(pool), da.get(pool), sa.get(pool)))
+    } else {
+        None
+    };
     if let Some(gubuf) = &gubuf {
         // Fused per-role expert GEMV: ONE dispatch over all rows' [ne, 2*nff] expert slices.
         if let Some((qa, qda, qsa)) = gu_q8
@@ -496,19 +547,41 @@ fn small_m_gate_up(
         if weight_before {
             rec.moe_weight_scale(gubuf.get(pool), wts.get(pool), n_slots, 2 * nff);
         }
-        match act {
-            Activation::Silu => {
+        match (act, down_q8) {
+            (Activation::Silu, Some((dqa, dda, dsa))) => rec.silu_mul_fused_q8(
+                gubuf.get(pool),
+                abuf.get(pool),
+                dqa,
+                dda,
+                dsa,
+                n_slots,
+                nff,
+                swiglu_clamp,
+            ),
+            (Activation::Gelu, Some((dqa, dda, dsa))) => rec.gelu_mul_fused_q8(
+                gubuf.get(pool),
+                abuf.get(pool),
+                dqa,
+                dda,
+                dsa,
+                n_slots,
+                nff,
+                swiglu_clamp,
+            ),
+            (Activation::Silu, None) => {
                 rec.silu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
             }
-            Activation::Gelu => {
+            (Activation::Gelu, None) => {
                 rec.gelu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
             }
-            Activation::Sigmoid => {
+            (Activation::Sigmoid, _) => {
                 return Err(be(
                     "vulkan adapter: fused_gate_up MoeFfn Sigmoid unsupported",
                 ));
             }
-            Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
+            (Activation::ReluSquared, _) => {
+                return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
+            }
         }
     } else {
         // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
@@ -586,15 +659,40 @@ fn small_m_gate_up(
             rec.moe_weight_scale(gbuf.get(pool), wts.get(pool), n_slots, nff);
             rec.moe_weight_scale(ubuf.get(pool), wts.get(pool), n_slots, nff);
         }
-        match act {
-            Activation::Silu => rec.silu_mul(
+        match (act, down_q8) {
+            (Activation::Silu, Some((dqa, dda, dsa))) => rec.silu_mul_q8(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                abuf.get(pool),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+                swiglu_clamp,
+            ),
+            (Activation::Gelu, Some((dqa, dda, dsa))) => rec.gelu_mul_q8(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                0,
+                0,
+                nff,
+                0,
+                nff,
+                0,
+                abuf.get(pool),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+            ),
+            (Activation::Silu, None) => rec.silu_mul(
                 gbuf.get(pool),
                 ubuf.get(pool),
                 abuf.get(pool),
                 n_act,
                 swiglu_clamp,
             ),
-            Activation::Sigmoid => rec.mul_sigmoid(
+            (Activation::Sigmoid, None) => rec.mul_sigmoid(
                 gbuf.get(pool),
                 ubuf.get(pool),
                 abuf.get(pool),
@@ -603,7 +701,7 @@ fn small_m_gate_up(
                 0,
                 0,
             ),
-            Activation::Gelu => rec.gelu_mul_off(
+            (Activation::Gelu, None) => rec.gelu_mul_off(
                 gbuf.get(pool),
                 ubuf.get(pool),
                 0,
@@ -615,7 +713,12 @@ fn small_m_gate_up(
                 abuf.get(pool),
                 n_act,
             ),
-            Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
+            (Activation::Sigmoid, Some(_)) => {
+                unreachable!("fuses_act_q8 excludes Sigmoid")
+            }
+            (Activation::ReluSquared, _) => {
+                return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
+            }
         }
     }
     Ok(())

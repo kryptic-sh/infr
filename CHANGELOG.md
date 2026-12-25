@@ -125,6 +125,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan fused Q8 activation quantization on remaining producers**:
+  `mul_sigmoid_q8`, `gelu_mul_q8`, `head_gate_q8`, `shortconv_q8` /
+  `shortconv_par_q8`, and MoE `small_m` multi-row `Q4_K` SiLU/GELU outputs
+  (split and fused) now emit `(qa, dact, sact)` in the activation dispatch,
+  skipping the separate `quant_q8`, and `small_m` reuses and publishes its
+  quantized `xb` through `mmv_memo` for a following `Linear`.
 - **Discrete AMD RDNA3 under Mesa RADV lowers the flash-attention entry floors
   to `attn_flash.min_rows = 4` and `attn_flash.min_head_rows = 16`** (new row
   `radv-rdna3-flash-few-rows`): `pp4` at 16k / 32k depth rises +40.0% / +54.5%

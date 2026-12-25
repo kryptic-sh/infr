@@ -1386,6 +1386,8 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("gelu_mul_fused_q8"),
+            Stem::Exact("gelu_mul_q8"),
+            Stem::Exact("mul_sigmoid_q8"),
             Stem::Exact("silu_mul_fused_q8"),
             Stem::Exact("silu_mul_q8"),
         ],
@@ -1396,7 +1398,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel harness case yet: the fused decode SwiGLU/GeGLU + Q8 quantizers are held bit-for-bit to silu_mul*/gelu_mul_fused + quant_q8 by their own GPU parity test (silu_mul_q8_parity)",
+            "no per-kernel harness case yet: the fused SwiGLU/GeGLU/sigmoid-gate + Q8 quantizers are held bit-for-bit to silu_mul*/gelu_mul*/mul_sigmoid + quant_q8 by their own GPU parity tests (silu_mul_q8_parity, gelu_mul_q8_parity, mul_sigmoid_q8_parity)",
         ),
     },
     Row {
@@ -1456,7 +1458,7 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("add_scaled"),
             Stem::Exact("add_scaled_id"),
-            Stem::Prefix("head_"),
+            Stem::Exact("head_gate"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -1466,6 +1468,18 @@ pub static TABLE: &[Row] = &[
         case: None,
         reason: Some(
             "no per-kernel case yet: the scaled adds and the head gate (docs/backlog/per-kernel-elementwise-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md)",
+        ),
+    },
+    Row {
+        stems: &[Stem::Exact("head_gate_q8")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused head gate + Q8 quantizer is held bit-for-bit to head_gate + quant_q8 by its own GPU parity test (head_gate_q8_parity)",
         ),
     },
     Row {
@@ -1790,7 +1804,12 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Prefix("conv1d_"), Stem::Prefix("shortconv")],
+        stems: &[
+            Stem::Prefix("conv1d_"),
+            Stem::Exact("shortconv"),
+            Stem::Exact("shortconv_par"),
+            Stem::Exact("shortconv_shift"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1798,6 +1817,18 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: Some("conv"),
         reason: None,
+    },
+    Row {
+        stems: &[Stem::Exact("shortconv_q8"), Stem::Exact("shortconv_par_q8")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused shortconv + Q8 quantizers are held bit-for-bit to shortconv/shortconv_par + quant_q8 by their own GPU parity test (shortconv_q8_parity)",
+        ),
     },
     Row {
         stems: &[Stem::Exact("deltanet")],

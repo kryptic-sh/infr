@@ -4,6 +4,19 @@
 // gate_block_width > 0: each head block width, gate at offset gate_row_width within block.
 // gate_stride > 0 && gate_block_width == 0: per-row strided gate read.
 // Both 0: flat gate read.
+// -DQ8 build (`mul_sigmoid_q8`): fuses `quant_q8` into the output write so one dispatch writes
+// `y` AND `(qa, dact, sact)`. Host guarantees `n % 32 == 0` (uniform early return per 32-lane
+// virtual subgroup) and pins requiredSubgroupSize=32 (local_size_x=64 = 2 wave32s = 1 wave64, compatible
+// with `wave64.glsl`'s VW_HALVES).
+#ifdef Q8
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#include "wave64.glsl"
+#include "exact_div.glsl"
+#endif
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC {
     uint n; uint gate_stride; uint gate_row_width; uint gate_block_width;
@@ -11,6 +24,11 @@ layout(push_constant) uniform PC {
 layout(binding = 0) readonly buffer AB { float a[]; };
 layout(binding = 1) readonly buffer BB { float b[]; };
 layout(binding = 2) writeonly buffer YB { float y[]; };
+#ifdef Q8
+layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+#endif
 
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -35,5 +53,19 @@ void main() {
     } else {
         g = b[i];
     }
-    y[i] = a[i] / (1.0 + exp(-g));
+    float v = a[i] / (1.0 + exp(-g));
+    y[i] = v;
+#ifdef Q8
+    float amax = subgroupMax(abs(v));
+    float d = exact_div(amax, 127.0);
+    float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
+    int q = clamp(int(roundEven(v * inv)), -127, 127);
+    qa[i] = int8_t(q);
+    float s = subgroupAdd(d * float(q));
+    if (gl_SubgroupInvocationID == 0u) {
+        uint flat_blk = i >> 5u;
+        dact[flat_blk] = float16_t(d);
+        sact[flat_blk] = float16_t(s);
+    }
+#endif
 }

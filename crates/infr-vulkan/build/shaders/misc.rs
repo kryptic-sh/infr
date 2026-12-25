@@ -33,10 +33,20 @@ pub(super) const MISC: &[Entry] = &[
     ("conv1d_silu", "shortconv", &["-DSHORTCONV"]),
     ("conv1d_silu_par", "shortconv_par", &["-DSHORTCONV"]),
     ("conv1d_shift", "shortconv_shift", &["-DSHORTCONV"]),
+    // Fused Q8 output quantization for LFM's shortconv feeding `out_proj` (token-serial and the
+    // batched pass 1; the history shift pass rebuilds history only).
+    ("conv1d_silu", "shortconv_q8", &["-DSHORTCONV", "-DQ8"]),
+    (
+        "conv1d_silu_par",
+        "shortconv_par_q8",
+        &["-DSHORTCONV", "-DQ8"],
+    ),
     // LFM3 attention output gate (Op::HeadGate): one sigmoid per (row, head).
     ("head_gate", "head_gate", &[]),
+    ("head_gate", "head_gate_q8", &["-DQ8"]),
     ("copy_strided", "copy_strided", &[]),
     ("mul_sigmoid", "mul_sigmoid", &[]),
+    ("mul_sigmoid", "mul_sigmoid_q8", &["-DQ8"]),
     ("add", "add", &[]),
     ("add_bias", "add_bias", &[]),
     ("mul_vec", "mul_vec", &[]),
@@ -81,6 +91,7 @@ pub(super) const MISC: &[Entry] = &[
     ("silu_mul", "silu_mul", &[]),
     ("silu_mul", "silu_mul_q8", &["-DQ8"]),
     ("silu_mul", "gelu_mul", &["-DGELU"]),
+    ("silu_mul", "gelu_mul_q8", &["-DGELU", "-DQ8"]),
     ("silu_mul", "relu2_mul", &["-DRELU2"]),
     ("silu_mul_fused", "silu_mul_fused", &[]),
     ("silu_mul_fused", "silu_mul_fused_q8", &["-DQ8"]),

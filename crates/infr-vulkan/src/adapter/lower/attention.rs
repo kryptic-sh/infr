@@ -370,7 +370,17 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
 /// LFM3 attention output gate: one sigmoid per (row, head).
 pub(in crate::adapter) fn head_gate(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { rec, .. } = cx;
+    let LowerCtx {
+        be_,
+        graph,
+        bindings,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
     let Op::HeadGate {
         x,
         gate,
@@ -382,12 +392,36 @@ pub(in crate::adapter) fn head_gate(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     else {
         unreachable!("`lower_op` sends only `Op::HeadGate` here");
     };
-    rec.head_gate(
-        r(*x)?,
-        r(*gate)?,
-        r(*dst)?,
-        (*rows * *n_head * *head_dim) as usize,
-        *head_dim as usize,
-    );
+    let (rows_n, nh, hd) = (*rows as usize, *n_head as usize, *head_dim as usize);
+    let dim = nh * hd;
+    let n = rows_n * dim;
+    if rows_n > 0
+        && hd > 0
+        && dim > 0
+        && dim.is_multiple_of(32)
+        && rows_n
+            .checked_mul(dim)
+            .is_some_and(|total| u32::try_from(total).is_ok())
+        && graph.desc(*x).dtype == infr_core::DType::F32
+        && graph.desc(*gate).dtype == infr_core::DType::F32
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+        && let Some(consumer) =
+            next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim)
+    {
+        let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim, consumer.tags)?;
+        rec.head_gate_q8(
+            r(*x)?,
+            r(*gate)?,
+            r(*dst)?,
+            pool[&q8.qa].as_ref(),
+            pool[&q8.dact].as_ref(),
+            pool[&q8.sact].as_ref(),
+            n,
+            hd,
+        );
+        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim, consumer.memo_tag, &q8));
+    } else {
+        rec.head_gate(r(*x)?, r(*gate)?, r(*dst)?, n, hd);
+    }
     Ok(())
 }

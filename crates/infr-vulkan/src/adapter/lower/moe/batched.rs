@@ -379,7 +379,7 @@ fn run_bucketed_experts(
     } = pass;
     let (gw, dw) = (r(gate_exps)?, r(down_exps)?);
     // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
-    let fuse_act_q8 = super::fuses_act_q8(act, ue.is_none(), dha.is_some(), n_pairs, nff);
+    let fuse_act_q8 = super::fuses_act_q8(act, dha.is_some(), n_pairs, nff);
     // Gather+quant all assignments into the packed layout in one pass.
     let qh = qha.map(|k| pool[&k].as_ref());
     rec.quant_q8_gather_with(
@@ -455,16 +455,34 @@ fn run_bucketed_experts(
             rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts, n_pairs, nff);
         }
         if fuse_act_q8 {
-            rec.silu_mul_q8(
-                pool[&ge].as_ref(),
-                pool[&ue].as_ref(),
-                pool[&ae].as_ref(),
-                pool[&dqa].as_ref(),
-                pool[&dda].as_ref(),
-                pool[&dsa].as_ref(),
-                n_pairs * nff,
-                swiglu_clamp,
-            );
+            match act {
+                Activation::Silu => rec.silu_mul_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ue].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs * nff,
+                    swiglu_clamp,
+                ),
+                Activation::Gelu => rec.gelu_mul_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ue].as_ref(),
+                    0,
+                    0,
+                    nff,
+                    0,
+                    nff,
+                    0,
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs * nff,
+                ),
+                _ => unreachable!("fuses_act_q8 excludes non-SiLU/GELU activations"),
+            }
         } else {
             rec.silu_mul(
                 pool[&ge].as_ref(),

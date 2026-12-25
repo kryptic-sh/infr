@@ -50,7 +50,17 @@ pub(in crate::adapter) fn conv1d_silu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
 /// `-DSHORTCONV` builds of its shaders.
 pub(in crate::adapter) fn short_conv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { rec, .. } = cx;
+    let LowerCtx {
+        be_,
+        graph,
+        bindings,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
     let Op::ShortConv {
         bcx,
         weight,
@@ -63,21 +73,56 @@ pub(in crate::adapter) fn short_conv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()
     else {
         unreachable!("`lower_op` sends only `Op::ShortConv` here");
     };
-    let cv = if *rows as usize >= (*kernel as usize).saturating_sub(1).max(2) {
-        Recorder::shortconv_batch
+    let (rows_n, cc) = (*rows as usize, *channels as usize);
+    let kconv = *kernel as usize;
+    let batch = rows_n >= kconv.saturating_sub(1).max(2);
+    if rows_n > 0
+        && cc > 0
+        && cc.is_multiple_of(32)
+        && rows_n
+            .checked_mul(cc)
+            .is_some_and(|total| u32::try_from(total).is_ok())
+        && graph.desc(*bcx).dtype == infr_core::DType::F32
+        && graph.desc(*weight).dtype == infr_core::DType::F32
+        && graph.desc(*state).dtype == infr_core::DType::F32
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+        && let Some(consumer) =
+            next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_n, cc)
+    {
+        let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, cc, consumer.tags)?;
+        let (b, w, s, y) = (r(*bcx)?, r(*weight)?, r(*state)?, r(*dst)?);
+        let (qa, dact, sact) = (
+            pool[&q8.qa].as_ref(),
+            pool[&q8.dact].as_ref(),
+            pool[&q8.sact].as_ref(),
+        );
+        if batch {
+            rec.shortconv_batch_q8(b, w, s, y, qa, dact, sact, rows_n, cc, kconv);
+        } else {
+            rec.shortconv_q8(b, w, s, y, qa, dact, sact, rows_n, cc, kconv);
+        }
+        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, cc, consumer.memo_tag, &q8));
+    } else if batch {
+        rec.shortconv_batch(
+            r(*bcx)?,
+            r(*weight)?,
+            r(*state)?,
+            r(*dst)?,
+            rows_n,
+            cc,
+            kconv,
+        );
     } else {
-        Recorder::shortconv
-    };
-    cv(
-        rec,
-        r(*bcx)?,
-        r(*weight)?,
-        r(*state)?,
-        r(*dst)?,
-        *rows as usize,
-        *channels as usize,
-        *kernel as usize,
-    );
+        rec.shortconv(
+            r(*bcx)?,
+            r(*weight)?,
+            r(*state)?,
+            r(*dst)?,
+            rows_n,
+            cc,
+            kconv,
+        );
+    }
     Ok(())
 }
 

@@ -631,11 +631,103 @@ impl<'a> Recorder<'a> {
         n: usize,
         clamp: Option<f32>,
     ) {
-        let k = self
-            .be
-            .kernel_sg("silu_mul_q8", crate::kernels::silu_mul_q8_spv(), 6, 36, 32);
+        self.gated_mul_q8(
+            "silu_mul_q8",
+            crate::kernels::silu_mul_q8_spv(),
+            gate,
+            up,
+            y,
+            qa,
+            dact,
+            sact,
+            n,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            clamp,
+        );
+    }
+
+    /// Strided GeGLU + `quant_q8` over separate `gate`/`up` buffers → `y` and
+    /// `(qa, dact, sact)` in one dispatch (`silu_mul.comp`'s `-DGELU -DQ8` build). Bit-identical
+    /// to [`Self::gelu_mul_off`] followed by [`Self::quant_q8`]. Caller guarantees
+    /// `n > 0 && n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn gelu_mul_q8(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        up_off_bytes: usize,
+        up_stride_bytes: usize,
+        row_width: usize,
+        gate_stride_bytes: usize,
+        gate_row_width: usize,
+        gate_block_width: usize,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+    ) {
+        self.gated_mul_q8(
+            "gelu_mul_q8",
+            crate::kernels::gelu_mul_q8_spv(),
+            gate,
+            up,
+            y,
+            qa,
+            dact,
+            sact,
+            n,
+            up_off_bytes / 4,
+            up_stride_bytes / 4,
+            row_width,
+            gate_stride_bytes / 4,
+            gate_row_width,
+            gate_block_width / 4,
+            None,
+        );
+    }
+
+    /// The dispatch of a `-DQ8` `silu_mul.comp` build `name`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the kernel, then one argument per binding and push constant"
+    )]
+    fn gated_mul_q8(
+        &self,
+        name: &'static str,
+        spv: &[u32],
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+        up_off: usize,
+        up_stride: usize,
+        row_width: usize,
+        gate_stride: usize,
+        gate_row_width: usize,
+        gate_block_width: usize,
+        clamp: Option<f32>,
+    ) {
+        let k = self.be.kernel_sg(name, spv, 6, 36, 32);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(up_off as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(up_stride as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(row_width as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(gate_stride as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(gate_row_width as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(gate_block_width as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[32..36].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
         self.rounds(Rounds::ActInt8(Q8_PLAIN));
@@ -729,6 +821,57 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Elementwise sigmoid gate + `quant_q8`: `y[i] = a[i] * sigmoid(b[idx(i)])` and
+    /// `(qa, dact, sact)` in one dispatch (`mul_sigmoid.comp`'s `-DQ8` build). Bit-identical to
+    /// [`Self::mul_sigmoid`] followed by [`Self::quant_q8`]. The interleaved gate read keeps its
+    /// `gate_stride_el`, `gate_row_width`, `gate_block_width` params. Caller guarantees
+    /// `n > 0 && n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn mul_sigmoid_q8(
+        &self,
+        a: &dyn Buffer,
+        b: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+        gate_stride_el: usize,
+        gate_row_width: usize,
+        gate_block_width: usize,
+    ) {
+        let kern = self.be.kernel_sg(
+            "mul_sigmoid_q8",
+            crate::kernels::mul_sigmoid_q8_spv(),
+            6,
+            16,
+            32,
+        );
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(gate_stride_el as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(gate_row_width as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(gate_block_width as u32).to_ne_bytes());
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.dispatch_wide(
+            kern,
+            &[
+                Self::vkb(a),
+                Self::vkb(b),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
     /// Per-head sigmoid gate (`Op::HeadGate`): `y[i] = x[i] * sigmoid(g[i / head_dim])` over `n`
     /// elements, `g` holding one logit per head per row. See shaders/head_gate.comp.
     pub fn head_gate(
@@ -750,6 +893,48 @@ impl<'a> Recorder<'a> {
             kern,
             &[Self::vkb(x), Self::vkb(g), Self::vkb(y)],
             1,
+            &push,
+            (n as u32).div_ceil(256),
+        );
+    }
+
+    /// Per-head sigmoid gate + `quant_q8` (`head_gate.comp`'s `-DQ8` build): `y[i]` and
+    /// `(qa, dact, sact)` in one dispatch, in place when `y` aliases `x`. Bit-identical to
+    /// [`Self::head_gate`] followed by [`Self::quant_q8`]. Caller guarantees
+    /// `n > 0 && n % 32 == 0` with each row width (`head_dim` × heads) a multiple of 32.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn head_gate_q8(
+        &self,
+        x: &dyn Buffer,
+        g: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+        head_dim: usize,
+    ) {
+        let kern = self
+            .be
+            .kernel_sg("head_gate_q8", crate::kernels::head_gate_q8_spv(), 6, 8, 32);
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(head_dim as u32).to_ne_bytes());
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.dispatch_wide(
+            kern,
+            &[
+                Self::vkb(x),
+                Self::vkb(g),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
             &push,
             (n as u32).div_ceil(256),
         );

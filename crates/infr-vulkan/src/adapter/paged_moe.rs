@@ -563,7 +563,7 @@ fn paged_batched_ffn(
     let dsa = pooled(pool, be_, "moe_pgb_dsa", npad * (nff / 32) * 2)?;
     let ye = pooled(pool, be_, "moe_pgb_ye", npad * ne * 4)?;
     // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
-    let fuse_act_q8 = lower::moe::fuses_act_q8(act, fused_gate_up, false, n_pairs, nff);
+    let fuse_act_q8 = lower::moe::fuses_act_q8(act, false, n_pairs, nff);
 
     let xb = r(x)?;
     rec.zero(pool[&counts].as_ref(), n_expert);
@@ -712,16 +712,34 @@ fn paged_batched_ffn(
     }
     match &ue {
         // Split: gate and up are separate [n_pairs, nff] buffers.
-        Some(ue) if fuse_act_q8 => rec.silu_mul_q8(
-            pool[&ge].as_ref(),
-            pool[ue].as_ref(),
-            pool[&ae].as_ref(),
-            pool[&dqa].as_ref(),
-            pool[&dda].as_ref(),
-            pool[&dsa].as_ref(),
-            n_pairs * nff,
-            swiglu_clamp,
-        ),
+        Some(ue) if fuse_act_q8 => match act {
+            Activation::Silu => rec.silu_mul_q8(
+                pool[&ge].as_ref(),
+                pool[ue].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+                swiglu_clamp,
+            ),
+            Activation::Gelu => rec.gelu_mul_q8(
+                pool[&ge].as_ref(),
+                pool[ue].as_ref(),
+                0,
+                0,
+                nff,
+                0,
+                nff,
+                0,
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+            ),
+            _ => unreachable!("fuses_act_q8 excludes non-SiLU/GELU activations"),
+        },
         Some(ue) => rec.silu_mul(
             pool[&ge].as_ref(),
             pool[ue].as_ref(),

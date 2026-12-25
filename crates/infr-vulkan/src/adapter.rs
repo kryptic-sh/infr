@@ -904,7 +904,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::ArgmaxProb { .. } => lower::sample::argmax_prob(cx, op),
         Op::MoeSharedExpertAdd { .. } => lower::moe::moe_shared_expert_add(cx, op),
         Op::MoeRoute { .. } => lower::moe::moe_route(cx, op),
-        Op::MoeFfn { .. } => lower::moe::moe_ffn(cx, op),
+        Op::MoeFfn { .. } => lower::moe::moe_ffn(cx, op, memo_prev),
         Op::Linear { .. } => lower::linear::linear(cx, op, memo_prev),
         Op::AttnTemp { .. } => lower::attention::attn_temp(cx, op),
         Op::WriteKv { .. } => lower::attention::write_kv(cx, op),

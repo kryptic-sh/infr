@@ -575,15 +575,22 @@ const ACCESSORS: &[Accessor] = &[
     profiled("shortconv"),
     profiled("shortconv_par"),
     profiled("shortconv_shift"),
-    // SPIR-V for the per-head sigmoid output gate (`Op::HeadGate`, LFM3 attention).
+    profiled("shortconv_q8"),
+    profiled("shortconv_par_q8"),
+    // SPIR-V for the per-head sigmoid output gate (`Op::HeadGate`, LFM3 attention), and its
+    // fused Q8 output quantization twin (`head_gate.comp`'s -DQ8 build).
     profiled("head_gate"),
+    profiled("head_gate_q8"),
     // SPIR-V for the batched strided row copy (Op::CopyStrided in one dispatch).
     profiled("copy_strided"),
-    // SPIR-V for the elementwise sigmoid gate `y = a * sigmoid(b)`.
+    // SPIR-V for the elementwise sigmoid gate `y = a * sigmoid(b)`, and its fused Q8 output
+    // quantization twin (`mul_sigmoid.comp`'s -DQ8 build).
     profiled("mul_sigmoid"),
+    profiled("mul_sigmoid_q8"),
     // SPIR-V for the GeGLU activation with separate gate/up buffers (`y=gelu(gate)*up`). gemma4's
-    // per-layer-embd gate.
+    // per-layer-embd gate, and its fused Q8 twin (`silu_mul.comp`'s -DGELU -DQ8 build).
     profiled("gelu_mul"),
+    profiled("gelu_mul_q8"),
     // SPIR-V for the fused SwiGLU over a combined gate||up buffer, and its fused Q8 twin
     // (`silu_mul_fused.comp`'s -DQ8 build).
     profiled("silu_mul_fused"),

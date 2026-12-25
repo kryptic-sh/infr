@@ -118,8 +118,13 @@ exl3_reduce_had_res
   1 qual precise
 
 gelu_mul_fused_q8
+gelu_mul_q8
 hadamard_q8
 hadamard_s128_q8
+head_gate_q8
+mul_sigmoid_q8
+shortconv_par_q8
+shortconv_q8
 silu_mul_fused_q8
 silu_mul_q8
   3 call exact_div

@@ -1099,10 +1099,13 @@ const NARROW: &[(&str, Narrow)] = &[
     ("attn_qk", Narrow::Math),
     ("attn_qk_warp", Narrow::Math),
     ("attn_softmax", Narrow::Kernel("attn_softmax")),
+    ("conv1d_silu", Narrow::Methods(&["shortconv_q8"])),
+    ("conv1d_silu_par", Narrow::Methods(&["shortconv_par_q8_at"])),
     ("dequant_kv_f16", Narrow::Methods(&["dequant_kv_f16"])),
     ("dequant_q8_f16", Narrow::Methods(&["dequant_q8_f16"])),
     ("dequant_turbo_f16", Narrow::Methods(&["dequant_turbo_f16"])),
     ("exl3_dequant", Narrow::Exact),
+    ("head_gate", Narrow::Methods(&["head_gate_q8"])),
     (
         "qk_norm_rope",
         Narrow::Methods(&[
@@ -1122,6 +1125,7 @@ const NARROW: &[(&str, Narrow)] = &[
         ]),
     ),
     ("hadamard", Narrow::Methods(&["hadamard_q8"])),
+    ("mul_sigmoid", Narrow::Methods(&["mul_sigmoid_q8"])),
     ("quant_f8_row", Narrow::Methods(&["quant_f8_row"])),
     ("quant_kv", Narrow::Methods(&["quant_kv"])),
     (
@@ -1139,7 +1143,7 @@ const NARROW: &[(&str, Narrow)] = &[
         "rope",
         Narrow::Methods(&["rope_f16", "rope_f16_at", "rope_f16_dyn", "rope_f16_dyn_at"]),
     ),
-    ("silu_mul", Narrow::Methods(&["silu_mul_q8"])),
+    ("silu_mul", Narrow::Methods(&["gated_mul_q8"])),
     ("silu_mul_fused", Narrow::Methods(&["gated_mul_fused_q8"])),
     (
         "store_f16",

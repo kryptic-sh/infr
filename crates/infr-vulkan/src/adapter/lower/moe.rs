@@ -158,6 +158,9 @@ struct MoeFfnCx<'a, 'c> {
     has_bias: bool,
     hash_buf: &'c dyn Buffer,
     hash: bool,
+    op_idx: usize,
+    fused_add: &'c HashMap<usize, (TensorId, TensorId)>,
+    memo_prev: Option<MmvMemo>,
 }
 
 /// Why every routed-expert arm, resident and paged, refuses [`Activation::ReluSquared`].
@@ -165,14 +168,14 @@ pub(in crate::adapter) const MOE_RELU_SQUARED_REFUSAL: &str =
     "vulkan adapter: MoeFfn does not implement Activation::ReluSquared";
 
 /// Whether the batched MoE arms fuse the gated activation's output Q8 quantization into its own
-/// dispatch (`silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8`) instead of writing `ae`
-/// for a separate `quant_q8` pass. Requires the down-projection on the plain quantizer
-/// (`down_hi == false`, so no outlier remainder buffer), a 32-aligned FFN width whose
+/// dispatch (`silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8` / `gelu_mul_q8`) instead
+/// of writing `ae` for a separate `quant_q8` pass. Requires the down-projection on the plain
+/// quantizer (`down_hi == false`, so no outlier remainder buffer), a 32-aligned FFN width whose
 /// `n_pairs * nff` total fits in `u32` (the fused kernels' push-constant element count), and an
-/// activation with a `-DQ8` build: split SiLU, or fused SiLU/GELU.
+/// activation with a `-DQ8` build: SiLU or GELU, split or fused. Sigmoid and ReluSquared have
+/// none.
 pub(in crate::adapter) fn fuses_act_q8(
     act: Activation,
-    fused_gate_up: bool,
     down_hi: bool,
     n_pairs: usize,
     nff: usize,
@@ -184,11 +187,7 @@ pub(in crate::adapter) fn fuses_act_q8(
             .checked_mul(nff)
             .and_then(|n| u32::try_from(n).ok())
             .is_some()
-        && match act {
-            Activation::Silu => true,
-            Activation::Gelu => fused_gate_up,
-            Activation::Sigmoid | Activation::ReluSquared => false,
-        }
+        && matches!(act, Activation::Silu | Activation::Gelu)
 }
 
 /// MoE FFN over any number of rows: router GEMV → GPU-resident top-k (gating-dependent weighting,
@@ -196,7 +195,11 @@ pub(in crate::adapter) fn fuses_act_q8(
 /// (`small_m_ffn`) arm: batched only above `moe_small_m_threshold` rows, on a device with the int8
 /// dot, with `moe.int8_experts` on, at expert widths the GEMMs' column tile divides. Mirrors the
 /// CPU `Op::MoeFfn` interpreter. Expert banks must use an id-native quant format.
-pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+pub(in crate::adapter) fn moe_ffn(
+    cx: LowerCtx<'_, '_>,
+    op: &Op,
+    memo_prev: Option<MmvMemo>,
+) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx {
         be_,
@@ -207,8 +210,10 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         scratch,
         bindings,
         aliases,
+        fused_add,
         fused_moe_add,
         pool,
+        mmv_memo,
         ..
     } = cx;
     let Op::MoeFfn {
@@ -400,6 +405,9 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         has_bias,
         hash_buf,
         hash,
+        op_idx,
+        fused_add,
+        memo_prev,
     };
     if rows > moe_small_m_threshold(be_)
         && be_.caps().i8_dot
@@ -408,5 +416,5 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     {
         return batched_ffn(&ffn, rec, pool);
     }
-    small_m_ffn(&ffn, rec, transient, pool)
+    small_m_ffn(&ffn, rec, transient, pool, mmv_memo)
 }

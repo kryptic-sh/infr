@@ -94,15 +94,45 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                     "vulkan adapter: GatedAct Sigmoid swiglu_clamp unsupported",
                 ));
             }
-            rec.mul_sigmoid(
-                u_,
-                g_,
-                y,
-                n,
-                *gate_stride as usize,
-                *nff as usize,
-                *gate_block_width as usize,
-            );
+            let (rows_n, nff_n) = (*rows as usize, *nff as usize);
+            if rows_n > 0
+                && nff_n > 0
+                && nff_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(nff_n)
+                    .is_some_and(|total| u32::try_from(total).is_ok())
+                && graph.desc(*gate).dtype == infr_core::DType::F32
+                && graph.desc(*up).dtype == infr_core::DType::F32
+                && graph.desc(*dst).dtype == infr_core::DType::F32
+                && let Some(consumer) = next_linear_q8_consumer(
+                    be_, bindings, graph, fused_add, op_idx, *dst, rows_n, nff_n,
+                )
+            {
+                let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
+                rec.mul_sigmoid_q8(
+                    u_,
+                    g_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    n,
+                    *gate_stride as usize,
+                    nff_n,
+                    *gate_block_width as usize,
+                );
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+            } else {
+                rec.mul_sigmoid(
+                    u_,
+                    g_,
+                    y,
+                    n,
+                    *gate_stride as usize,
+                    nff_n,
+                    *gate_block_width as usize,
+                );
+            }
         }
         Activation::ReluSquared => {
             // `relu2_mul` reads both buffers contiguously, as `silu_mul` does.
@@ -131,18 +161,51 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
             if swiglu_clamp.is_some() {
                 return Err(be("vulkan adapter: GatedAct Gelu swiglu_clamp unsupported"));
             }
-            rec.gelu_mul_off(
-                g_,
-                u_,
-                *up_off as usize * eb,
-                *up_stride as usize * eb,
-                *nff as usize,
-                *gate_stride as usize * eb,
-                *nff as usize,
-                (*gate_block_width as usize) * eb,
-                y,
-                n,
-            );
+            let (rows_n, nff_n) = (*rows as usize, *nff as usize);
+            if rows_n > 0
+                && nff_n > 0
+                && nff_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(nff_n)
+                    .is_some_and(|total| u32::try_from(total).is_ok())
+                && graph.desc(*gate).dtype == infr_core::DType::F32
+                && graph.desc(*up).dtype == infr_core::DType::F32
+                && graph.desc(*dst).dtype == infr_core::DType::F32
+                && let Some(consumer) = next_linear_q8_consumer(
+                    be_, bindings, graph, fused_add, op_idx, *dst, rows_n, nff_n,
+                )
+            {
+                let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
+                rec.gelu_mul_q8(
+                    g_,
+                    u_,
+                    *up_off as usize * eb,
+                    *up_stride as usize * eb,
+                    nff_n,
+                    *gate_stride as usize * eb,
+                    nff_n,
+                    (*gate_block_width as usize) * eb,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    n,
+                );
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+            } else {
+                rec.gelu_mul_off(
+                    g_,
+                    u_,
+                    *up_off as usize * eb,
+                    *up_stride as usize * eb,
+                    nff_n,
+                    *gate_stride as usize * eb,
+                    nff_n,
+                    (*gate_block_width as usize) * eb,
+                    y,
+                    n,
+                );
+            }
         }
     }
     Ok(())

@@ -38,9 +38,9 @@ pub fn blk32_batch<const CAPPED: bool>(dt: DType, in_f: usize) -> Option<Blk32Ba
         DType::Mxfp4 if whole => vec_dot_mxfp4_32_batch::<CAPPED>,
         DType::Q2_0 if whole => vec_dot_q2_0_batch::<CAPPED, Q2_0_QK>,
         DType::Pq2_0 if whole => vec_dot_q2_0_batch::<CAPPED, PQ2_0_QK>,
-        DType::Ptq1_0 if whole => vec_dot_ptq1_0_batch,
-        DType::Q1_0 if whole => vec_dot_q1_0_batch::<Q1_0_QK>,
-        DType::Pq1_0 if whole => vec_dot_q1_0_batch::<PQ1_0_QK>,
+        DType::Ptq1_0 if whole => vec_dot_ptq1_0_batch::<CAPPED>,
+        DType::Q1_0 if whole => vec_dot_q1_0_batch::<CAPPED, Q1_0_QK>,
+        DType::Pq1_0 if whole => vec_dot_q1_0_batch::<CAPPED, PQ1_0_QK>,
         DType::Nvfp4 if whole => vec_dot_nvfp4_batch::<CAPPED>,
         _ => return None,
     })
@@ -872,8 +872,8 @@ impl CpuBackend {
                 DType::Iq1M => vec_dot_iq1m_batch(row, q(), in_f, chunk),
                 DType::Iq3S => vec_dot_iq3s_batch(row, q(), in_f, chunk),
                 DType::Iq3Xxs => vec_dot_iq3xxs_batch(row, q(), in_f, chunk),
-                DType::Tq2_0 => vec_dot_tq2_0_batch(row, q(), in_f, chunk),
-                DType::Tq1_0 => vec_dot_tq1_0_batch(row, q(), in_f, chunk),
+                DType::Tq2_0 => vec_dot_tq2_0_batch::<CAPPED>(row, q(), in_f, chunk),
+                DType::Tq1_0 => vec_dot_tq1_0_batch::<CAPPED>(row, q(), in_f, chunk),
                 DType::F32 => {
                     let w32 = f32_row(row);
                     for (dst, r) in chunk.iter_mut().zip(t.clone()) {

@@ -395,7 +395,7 @@ fn block_scales(dt: DType, blk: &[u8]) -> (f32, f32) {
 /// - Q3_K: `(sc_is·(q3 − 4), 0)`, `q3` the 2-bit field plus 4 for a set `hmask` bit of plane
 ///   `n·4 + j` (Q2_K's traversal).
 /// - IQ4_XS: `((ls_ib − 32)·kvalue, 0)`, `ib = i / 32`.
-/// - TQ2_0 / TQ1_0: `(digit − 1, 0)`, decoded as `tq2_0_expand_row` / `tq1_0_expand_row` do.
+/// - TQ2_0 / TQ1_0: `(digit − 1, 0)`, decoded as the ternary kernels do.
 fn elem(dt: DType, blk: &[u8], i: usize) -> (i32, i32) {
     match dt {
         DType::Q4K => {

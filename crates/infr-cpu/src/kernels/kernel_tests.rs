@@ -668,6 +668,7 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
     };
 
     let has_avx2 = crate::simd::avx2::<false>();
+    let has_avxvnni = crate::simd::avxvnni::<false>();
     let has_avx512 = crate::simd::avx512::<false>();
     let has_vnni = crate::simd::vnni::<false>();
 
@@ -889,5 +890,171 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
         "vec_dot_nvfp4_batch_vnni",
         vec_dot_nvfp4_batch_vnni,
         2 * 36
+    );
+
+    check_batch32!(
+        has_avx2,
+        "vec_dot_ptq1_0_batch_avx2",
+        vec_dot_ptq1_0_batch_avx2,
+        28
+    );
+    check_batch32!(
+        has_avxvnni,
+        "vec_dot_ptq1_0_batch_avxvnni",
+        vec_dot_ptq1_0_batch_avxvnni,
+        28
+    );
+    check_batch32!(
+        has_avx512,
+        "vec_dot_ptq1_0_batch_avx512bw",
+        vec_dot_ptq1_0_batch_avx512bw,
+        28
+    );
+    check_batch32!(
+        has_vnni,
+        "vec_dot_ptq1_0_batch_vnni",
+        vec_dot_ptq1_0_batch_vnni,
+        28
+    );
+
+    check_batch32!(
+        has_avx2,
+        "vec_dot_q1_0_batch_avx2<128>",
+        vec_dot_q1_0_batch_avx2::<128>,
+        18
+    );
+    check_batch32!(
+        has_avxvnni,
+        "vec_dot_q1_0_batch_avxvnni<128>",
+        vec_dot_q1_0_batch_avxvnni::<128>,
+        18
+    );
+    check_batch32!(
+        has_avx512,
+        "vec_dot_q1_0_batch_avx512bw<128>",
+        vec_dot_q1_0_batch_avx512bw::<128>,
+        18
+    );
+    check_batch32!(
+        has_vnni,
+        "vec_dot_q1_0_batch_vnni<128>",
+        vec_dot_q1_0_batch_vnni::<128>,
+        18
+    );
+
+    check_batch32!(
+        has_avx2,
+        "vec_dot_q1_0_batch_avx2<64>",
+        vec_dot_q1_0_batch_avx2::<64>,
+        2 * 10
+    );
+    check_batch32!(
+        has_avxvnni,
+        "vec_dot_q1_0_batch_avxvnni<64>",
+        vec_dot_q1_0_batch_avxvnni::<64>,
+        2 * 10
+    );
+    check_batch32!(
+        has_avx512,
+        "vec_dot_q1_0_batch_avx512bw<64>",
+        vec_dot_q1_0_batch_avx512bw::<64>,
+        2 * 10
+    );
+    check_batch32!(
+        has_vnni,
+        "vec_dot_q1_0_batch_vnni<64>",
+        vec_dot_q1_0_batch_vnni::<64>,
+        2 * 10
+    );
+
+    let mut q8_short_bsums = q8_full.clone();
+    q8_short_bsums.bsums.pop();
+    macro_rules! check_q8_batch {
+        ($cond:expr, $name:literal, $fn:expr, $row_bytes:expr) => {
+            if $cond {
+                let w_full = det_bytes($row_bytes, 705);
+                let w_short = w_full[..w_full.len() - 1].to_vec();
+                let q_short_qs = vec![q8_short.clone()];
+                let q_short_bsums = vec![q8_short_bsums.clone()];
+                let q_full = vec![q8_full.clone()];
+                assert_panics(
+                    concat!($name, " short qs"),
+                    Box::new(move || {
+                        let mut out = [0.0f32];
+                        // SAFETY: the feature check above licenses the kernel, and its own
+                        // `assert!`s stop the short slice before any load, which is what this
+                        // asserts.
+                        unsafe { $fn(&w_full, &q_short_qs, in_f_256, &mut out) };
+                    }),
+                );
+                let w_full2 = det_bytes($row_bytes, 705);
+                assert_panics(
+                    concat!($name, " short bsums"),
+                    Box::new(move || {
+                        let mut out = [0.0f32];
+                        // SAFETY: as above.
+                        unsafe { $fn(&w_full2, &q_short_bsums, in_f_256, &mut out) };
+                    }),
+                );
+                assert_panics(
+                    concat!($name, " short row"),
+                    Box::new(move || {
+                        let mut out = [0.0f32];
+                        // SAFETY: as above.
+                        unsafe { $fn(&w_short, &q_full, in_f_256, &mut out) };
+                    }),
+                );
+            }
+        };
+    }
+
+    check_q8_batch!(
+        has_avx2,
+        "vec_dot_tq2_0_batch_avx2",
+        vec_dot_tq2_0_batch_avx2,
+        66
+    );
+    check_q8_batch!(
+        has_avxvnni,
+        "vec_dot_tq2_0_batch_avxvnni",
+        vec_dot_tq2_0_batch_avxvnni,
+        66
+    );
+    check_q8_batch!(
+        has_avx512,
+        "vec_dot_tq2_0_batch_avx512bw",
+        vec_dot_tq2_0_batch_avx512bw,
+        66
+    );
+    check_q8_batch!(
+        has_vnni,
+        "vec_dot_tq2_0_batch_vnni",
+        vec_dot_tq2_0_batch_vnni,
+        66
+    );
+
+    check_q8_batch!(
+        has_avx2,
+        "vec_dot_tq1_0_batch_avx2",
+        vec_dot_tq1_0_batch_avx2,
+        54
+    );
+    check_q8_batch!(
+        has_avxvnni,
+        "vec_dot_tq1_0_batch_avxvnni",
+        vec_dot_tq1_0_batch_avxvnni,
+        54
+    );
+    check_q8_batch!(
+        has_avx512,
+        "vec_dot_tq1_0_batch_avx512bw",
+        vec_dot_tq1_0_batch_avx512bw,
+        54
+    );
+    check_q8_batch!(
+        has_vnni,
+        "vec_dot_tq1_0_batch_vnni",
+        vec_dot_tq1_0_batch_vnni,
+        54
     );
 }

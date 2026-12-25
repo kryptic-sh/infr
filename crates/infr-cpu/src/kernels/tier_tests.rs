@@ -16,8 +16,8 @@
 //! odd block counts against the kernels' 2- and 4-block steps; activation counts cover the batch
 //! kernels' row-pair and row-quad tails.
 //!
-//! Families with no SIMD tier (the grid-codebook and ternary formats) are listed too: they must
-//! report no tier at all. The f32 dots (`dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`, `axpy`,
+//! Families with no SIMD tier (the grid-codebook formats) are listed too: they must report no
+//! tier at all. The f32 dots (`dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`, `axpy`,
 //! `dequant_dot_rows`) have their own tests at the end: on a build without FMA they dispatch to
 //! FMA code at the AVX2 tier, which must give the bits of the C runtime's `fmaf`, and every one
 //! of them must be fused at every tier.
@@ -149,18 +149,8 @@ fn x86_families() -> Vec<Family> {
         ),
         ("iq1s", DType::Iq1S, none, One([vec_dot_iq1s, vec_dot_iq1s])),
         ("iq1m", DType::Iq1M, none, One([vec_dot_iq1m, vec_dot_iq1m])),
-        (
-            "tq1_0",
-            DType::Tq1_0,
-            none,
-            One([vec_dot_tq1_0, vec_dot_tq1_0]),
-        ),
-        (
-            "tq2_0",
-            DType::Tq2_0,
-            none,
-            One([vec_dot_tq2_0, vec_dot_tq2_0]),
-        ),
+        ("tq1_0", DType::Tq1_0, kv, One(tiered_fns!(vec_dot_tq1_0))),
+        ("tq2_0", DType::Tq2_0, kv, One(tiered_fns!(vec_dot_tq2_0))),
         (
             "q4k_batch",
             DType::Q4K,
@@ -251,14 +241,14 @@ fn x86_families() -> Vec<Family> {
         (
             "tq1_0_batch",
             DType::Tq1_0,
-            none,
-            Batch([vec_dot_tq1_0_batch, vec_dot_tq1_0_batch]),
+            kv,
+            Batch(tiered_fns!(vec_dot_tq1_0_batch)),
         ),
         (
             "tq2_0_batch",
             DType::Tq2_0,
-            none,
-            Batch([vec_dot_tq2_0_batch, vec_dot_tq2_0_batch]),
+            kv,
+            Batch(tiered_fns!(vec_dot_tq2_0_batch)),
         ),
         (
             "q8_0_32",
@@ -305,20 +295,20 @@ fn x86_families() -> Vec<Family> {
         (
             "ptq1_0",
             DType::Ptq1_0,
-            none,
-            Batch32([vec_dot_ptq1_0_batch, vec_dot_ptq1_0_batch]),
+            kv,
+            Batch32(tiered_fns!(vec_dot_ptq1_0_batch)),
         ),
         (
             "q1_0",
             DType::Q1_0,
-            none,
-            Batch32([vec_dot_q1_0_batch::<128>, vec_dot_q1_0_batch::<128>]),
+            kv,
+            Batch32(tiered_fns!(vec_dot_q1_0_batch, 128)),
         ),
         (
             "pq1_0",
             DType::Pq1_0,
-            none,
-            Batch32([vec_dot_q1_0_batch::<64>, vec_dot_q1_0_batch::<64>]),
+            kv,
+            Batch32(tiered_fns!(vec_dot_q1_0_batch, 64)),
         ),
         (
             "iq4nl_32",

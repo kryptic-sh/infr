@@ -129,6 +129,15 @@ pub fn vnni<const CAPPED: bool>() -> bool {
     }
 }
 
+/// May this call run 256-bit AVX-VNNI (`vpdpbusd`) code? It sits in the `Avx2` tier (for CPUs
+/// such as Intel 12th–14th gen that have AVX-VNNI without AVX-512).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub fn avxvnni<const CAPPED: bool>() -> bool {
+    let has = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni");
+    has && (!CAPPED || at_least(SimdTier::Avx2))
+}
+
 /// May this call run NEON code that uses the dot-product extension (`sdot`)? NEON itself is part
 /// of every aarch64 target. Uncapped, the `cfg!` makes it a constant on the targets that include
 /// `dotprod` (`aarch64-apple-darwin`; not iOS, whose target has only `neon`); elsewhere it is the

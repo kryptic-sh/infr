@@ -363,8 +363,8 @@ pub fn vec_dot_q8_any<const CAPPED: bool>(
         DType::Iq1M => vec_dot_iq1m(row, q8, in_f),
         DType::Iq3S => vec_dot_iq3s(row, q8, in_f),
         DType::Iq3Xxs => vec_dot_iq3xxs(row, q8, in_f),
-        DType::Tq2_0 => vec_dot_tq2_0(row, q8, in_f),
-        DType::Tq1_0 => vec_dot_tq1_0(row, q8, in_f),
+        DType::Tq2_0 => vec_dot_tq2_0::<CAPPED>(row, q8, in_f),
+        DType::Tq1_0 => vec_dot_tq1_0::<CAPPED>(row, q8, in_f),
         other => unreachable!("{other:?} does not take Q8 activations"),
     }
 }

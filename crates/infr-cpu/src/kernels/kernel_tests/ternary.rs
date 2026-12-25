@@ -161,9 +161,9 @@ fn tq2_0_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 91 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_tq2_0_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_tq2_0_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_tq2_0(&w, q8, in_f);
+            let single = vec_dot_tq2_0::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -202,7 +202,7 @@ fn tq2_0_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_tq2_0_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_tq2_0_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -219,7 +219,7 @@ fn tq2_0_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_tq2_0(&w, q8, in_f);
+            let got1 = vec_dot_tq2_0::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,
@@ -256,7 +256,7 @@ fn q1_0_codec_matches_dequant_reference<const QK: usize>(dt: DType, in_fs: &[usi
         let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, seed + 1 + i)).collect();
         let q8s: Vec<Q8x32> = xs.iter().map(|x| quantize_q8_32(x)).collect();
         let mut got = vec![0f32; xs.len()];
-        vec_dot_q1_0_batch::<QK>(&w, &q8s, in_f, &mut got);
+        vec_dot_q1_0_batch::<false, QK>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(&q8s).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8_32(q8));
             assert!(
@@ -271,7 +271,7 @@ fn q1_0_codec_matches_dequant_reference<const QK: usize>(dt: DType, in_fs: &[usi
                 got[r]
             );
             let mut one = [0f32; 1];
-            vec_dot_q1_0_batch::<QK>(&w, std::slice::from_ref(q8), in_f, &mut one);
+            vec_dot_q1_0_batch::<false, QK>(&w, std::slice::from_ref(q8), in_f, &mut one);
             assert_eq!(
                 one[0].to_bits(),
                 got[r].to_bits(),
@@ -299,7 +299,7 @@ fn ptq1_0_matches_dequant_reference() {
         let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, 241 + i)).collect();
         let q8s: Vec<Q8x32> = xs.iter().map(|x| quantize_q8_32(x)).collect();
         let mut got = vec![0f32; xs.len()];
-        vec_dot_ptq1_0_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_ptq1_0_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(&q8s).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8_32(q8));
             assert!(
@@ -314,7 +314,7 @@ fn ptq1_0_matches_dequant_reference() {
                 got[r]
             );
             let mut one = [0f32; 1];
-            vec_dot_ptq1_0_batch(&w, std::slice::from_ref(q8), in_f, &mut one);
+            vec_dot_ptq1_0_batch::<false>(&w, std::slice::from_ref(q8), in_f, &mut one);
             assert_eq!(
                 one[0].to_bits(),
                 got[r].to_bits(),
@@ -336,9 +336,9 @@ fn tq1_0_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 91 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_tq1_0_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_tq1_0_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_tq1_0(&w, q8, in_f);
+            let single = vec_dot_tq1_0::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -377,7 +377,7 @@ fn tq1_0_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_tq1_0_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_tq1_0_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -394,7 +394,7 @@ fn tq1_0_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_tq1_0(&w, q8, in_f);
+            let got1 = vec_dot_tq1_0::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,
@@ -404,6 +404,403 @@ fn tq1_0_matches_dequant_reference() {
             assert!(
                 rel_err(got1, want_f) < 2e-2,
                 "tq1_0 single(full-ref) in_f={in_f} row={r}: got {got1}, want {want_f}"
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn assert_q8_simd_matches_scalar(
+    name: &str,
+    w: &[u8],
+    in_f: usize,
+    q8s: &[Q8],
+    scalar: fn(&[u8], &[Q8], usize, &mut [f32]),
+    simd: unsafe fn(&[u8], &[Q8], usize, &mut [f32]),
+) {
+    let m = q8s.len();
+    let mut want = vec![f32::NAN; m];
+    scalar(w, q8s, in_f, &mut want);
+    let mut got = vec![f32::NAN; m];
+    // SAFETY: Caller verified the required CPU features for `simd`; slices are valid for `in_f`.
+    unsafe { simd(w, q8s, in_f, &mut got) };
+    for r in 0..m {
+        assert_eq!(
+            got[r].to_bits(),
+            want[r].to_bits(),
+            "{name} batch in_f={in_f} row={r}: simd {}, scalar {}",
+            got[r],
+            want[r]
+        );
+    }
+    for r in 0..m {
+        let mut one = [f32::NAN; 1];
+        // SAFETY: as above.
+        unsafe { simd(w, std::slice::from_ref(&q8s[r]), in_f, &mut one) };
+        assert_eq!(
+            one[0].to_bits(),
+            want[r].to_bits(),
+            "{name} single in_f={in_f} row={r}"
+        );
+    }
+    // Empty batch (m=0) and zero-width (in_f=0) edge cases.
+    // SAFETY: as above.
+    unsafe {
+        simd(w, &[], in_f, &mut []);
+        simd(&[], &[], 0, &mut []);
+    }
+    let empty_q8s: Vec<Q8> = (0..3).map(|_| quantize_q8(&[])).collect();
+    for k in [1usize, 3] {
+        let mut out = vec![f32::NAN; k];
+        // SAFETY: as above.
+        unsafe { simd(&[], &empty_q8s[..k], 0, &mut out) };
+        for v in out {
+            assert_eq!(v.to_bits(), 0.0f32.to_bits(), "{name} in_f=0 m={k}");
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn assert_q8x32_simd_matches_scalar(
+    name: &str,
+    w: &[u8],
+    in_f: usize,
+    q8s: &[Q8x32],
+    scalar: fn(&[u8], &[Q8x32], usize, &mut [f32]),
+    simd: unsafe fn(&[u8], &[Q8x32], usize, &mut [f32]),
+) {
+    let m = q8s.len();
+    let mut want = vec![f32::NAN; m];
+    scalar(w, q8s, in_f, &mut want);
+    let mut got = vec![f32::NAN; m];
+    // SAFETY: Caller verified the required CPU features for `simd`; slices are valid for `in_f`.
+    unsafe { simd(w, q8s, in_f, &mut got) };
+    for r in 0..m {
+        assert_eq!(
+            got[r].to_bits(),
+            want[r].to_bits(),
+            "{name} batch in_f={in_f} row={r}: simd {}, scalar {}",
+            got[r],
+            want[r]
+        );
+    }
+    for r in 0..m {
+        let mut one = [f32::NAN; 1];
+        // SAFETY: as above.
+        unsafe { simd(w, std::slice::from_ref(&q8s[r]), in_f, &mut one) };
+        assert_eq!(
+            one[0].to_bits(),
+            want[r].to_bits(),
+            "{name} single in_f={in_f} row={r}"
+        );
+    }
+    // Empty batch (m=0) and zero-width (in_f=0) edge cases.
+    // SAFETY: as above.
+    unsafe {
+        simd(w, &[], in_f, &mut []);
+        simd(&[], &[], 0, &mut []);
+    }
+    let empty_q8s: Vec<Q8x32> = (0..3).map(|_| quantize_q8_32(&[])).collect();
+    for k in [1usize, 3] {
+        let mut out = vec![f32::NAN; k];
+        // SAFETY: as above.
+        unsafe { simd(&[], &empty_q8s[..k], 0, &mut out) };
+        for v in out {
+            assert_eq!(v.to_bits(), 0.0f32.to_bits(), "{name} in_f=0 m={k}");
+        }
+    }
+}
+
+/// Every supported x86_64 SIMD tier (`avx2`, `avxvnni`, `avx512bw`, `vnni`) for `TQ2_0` must
+/// match the scalar oracle bit-for-bit on batch (`m>1`), single-row (`m=1`), empty-batch (`m=0`),
+/// and zero-width (`in_f=0`) inputs.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn tq2_0_simd_bit_identical_to_scalar() {
+    for in_f in [256usize, 768] {
+        let w = build_tq2_0_rand(in_f / 256, 0.05, 310 + in_f as u64);
+        let q8s: Vec<Q8> = (0..5).map(|r| quantize_q8(&det_x(in_f, 311 + r))).collect();
+        if crate::simd::avx2::<false>() {
+            assert_q8_simd_matches_scalar(
+                "tq2_0_avx2",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_tq2_0_batch_scalar,
+                vec_dot_tq2_0_batch_avx2,
+            );
+        }
+        if crate::simd::avxvnni::<false>() {
+            assert_q8_simd_matches_scalar(
+                "tq2_0_avxvnni",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_tq2_0_batch_scalar,
+                vec_dot_tq2_0_batch_avxvnni,
+            );
+        }
+        if crate::simd::avx512::<false>() {
+            assert_q8_simd_matches_scalar(
+                "tq2_0_avx512bw",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_tq2_0_batch_scalar,
+                vec_dot_tq2_0_batch_avx512bw,
+            );
+        }
+        if crate::simd::vnni::<false>() {
+            assert_q8_simd_matches_scalar(
+                "tq2_0_vnni",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_tq2_0_batch_scalar,
+                vec_dot_tq2_0_batch_vnni,
+            );
+        }
+    }
+}
+
+/// Every supported x86_64 SIMD tier (`avx2`, `avxvnni`, `avx512bw`, `vnni`) for `TQ1_0` must
+/// match the scalar oracle bit-for-bit on batch (`m>1`), single-row (`m=1`), empty-batch (`m=0`),
+/// zero-width (`in_f=0`), and raw-byte blocks spanning all `0x00..=0xFF` values (including the
+/// base-3 digit thresholds `85/86`, `170/171`, `242`, `243..=255`).
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn tq1_0_simd_bit_identical_to_scalar() {
+    let mut edge_w = vec![0u8; 8 * TQ1_0_BYTES];
+    for b in 0..6usize {
+        let blk = &mut edge_w[b * TQ1_0_BYTES..b * TQ1_0_BYTES + TQ1_0_BYTES];
+        for (i, byte) in blk[..52].iter_mut().enumerate() {
+            *byte = ((b * 52 + i) & 0xFF) as u8;
+        }
+        put_f16(&mut blk[52..54], 0.05);
+    }
+    let edges = [85u8, 86, 170, 171, 242, 243, 254, 255];
+    for b in 6..8usize {
+        let blk = &mut edge_w[b * TQ1_0_BYTES..b * TQ1_0_BYTES + TQ1_0_BYTES];
+        for i in 0..52 {
+            blk[i] = edges[(b * 7 + i) % edges.len()];
+        }
+        put_f16(&mut blk[52..54], 0.05);
+    }
+    let edge_in_f = 8 * TQ1_0_QK;
+    let edge_q8s: Vec<Q8> = (0..5)
+        .map(|r| quantize_q8(&det_x(edge_in_f, 325 + r)))
+        .collect();
+
+    for (in_f, w, q8s) in [
+        (
+            256usize,
+            build_tq1_0_rand::<256>(1, 0.05, 320 + 256),
+            (0..5)
+                .map(|r| quantize_q8(&det_x(256, 321 + r)))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            768usize,
+            build_tq1_0_rand::<256>(3, 0.05, 320 + 768),
+            (0..5)
+                .map(|r| quantize_q8(&det_x(768, 321 + r)))
+                .collect::<Vec<_>>(),
+        ),
+        (edge_in_f, edge_w, edge_q8s),
+    ] {
+        if crate::simd::avx2::<false>() {
+            assert_q8_simd_matches_scalar(
+                "tq1_0_avx2",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_tq1_0_batch_scalar,
+                vec_dot_tq1_0_batch_avx2,
+            );
+        }
+        if crate::simd::avxvnni::<false>() {
+            assert_q8_simd_matches_scalar(
+                "tq1_0_avxvnni",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_tq1_0_batch_scalar,
+                vec_dot_tq1_0_batch_avxvnni,
+            );
+        }
+        if crate::simd::avx512::<false>() {
+            assert_q8_simd_matches_scalar(
+                "tq1_0_avx512bw",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_tq1_0_batch_scalar,
+                vec_dot_tq1_0_batch_avx512bw,
+            );
+        }
+        if crate::simd::vnni::<false>() {
+            assert_q8_simd_matches_scalar(
+                "tq1_0_vnni",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_tq1_0_batch_scalar,
+                vec_dot_tq1_0_batch_vnni,
+            );
+        }
+    }
+}
+
+/// Every supported x86_64 SIMD tier (`avx2`, `avxvnni`, `avx512bw`, `vnni`) for `PTQ1_0` must
+/// match the scalar oracle bit-for-bit on batch (`m>1`), single-row (`m=1`), empty-batch (`m=0`),
+/// zero-width (`in_f=0`), and raw-byte blocks spanning all `0x00..=0xFF` values (including the
+/// base-3 digit thresholds `85/86`, `170/171`, `242`, `243..=255`).
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn ptq1_0_simd_bit_identical_to_scalar() {
+    let mut edge_w = vec![0u8; 12 * PTQ1_0_BYTES];
+    for b in 0..10usize {
+        let blk = &mut edge_w[b * PTQ1_0_BYTES..b * PTQ1_0_BYTES + PTQ1_0_BYTES];
+        for (i, byte) in blk[..26].iter_mut().enumerate() {
+            *byte = ((b * 26 + i) & 0xFF) as u8;
+        }
+        put_f16(&mut blk[26..28], 0.05);
+    }
+    let edges = [85u8, 86, 170, 171, 242, 243, 254, 255];
+    for b in 10..12usize {
+        let blk = &mut edge_w[b * PTQ1_0_BYTES..b * PTQ1_0_BYTES + PTQ1_0_BYTES];
+        for i in 0..26 {
+            blk[i] = edges[(b * 5 + i) % edges.len()];
+        }
+        put_f16(&mut blk[26..28], 0.05);
+    }
+    let edge_in_f = 12 * PTQ1_0_QK;
+    let edge_q8s: Vec<Q8x32> = (0..5)
+        .map(|r| quantize_q8_32(&det_x(edge_in_f, 335 + r)))
+        .collect();
+
+    for (in_f, w, q8s) in [
+        (
+            128usize,
+            build_tq1_0_rand::<128>(1, 0.05, 330 + 128),
+            (0..5)
+                .map(|r| quantize_q8_32(&det_x(128, 331 + r)))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            384usize,
+            build_tq1_0_rand::<128>(3, 0.05, 330 + 384),
+            (0..5)
+                .map(|r| quantize_q8_32(&det_x(384, 331 + r)))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            640usize,
+            build_tq1_0_rand::<128>(5, 0.05, 330 + 640),
+            (0..5)
+                .map(|r| quantize_q8_32(&det_x(640, 331 + r)))
+                .collect::<Vec<_>>(),
+        ),
+        (edge_in_f, edge_w, edge_q8s),
+    ] {
+        if crate::simd::avx2::<false>() {
+            assert_q8x32_simd_matches_scalar(
+                "ptq1_0_avx2",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_ptq1_0_batch_scalar,
+                vec_dot_ptq1_0_batch_avx2,
+            );
+        }
+        if crate::simd::avxvnni::<false>() {
+            assert_q8x32_simd_matches_scalar(
+                "ptq1_0_avxvnni",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_ptq1_0_batch_scalar,
+                vec_dot_ptq1_0_batch_avxvnni,
+            );
+        }
+        if crate::simd::avx512::<false>() {
+            assert_q8x32_simd_matches_scalar(
+                "ptq1_0_avx512bw",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_ptq1_0_batch_scalar,
+                vec_dot_ptq1_0_batch_avx512bw,
+            );
+        }
+        if crate::simd::vnni::<false>() {
+            assert_q8x32_simd_matches_scalar(
+                "ptq1_0_vnni",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_ptq1_0_batch_scalar,
+                vec_dot_ptq1_0_batch_vnni,
+            );
+        }
+    }
+}
+
+/// Every supported x86_64 SIMD tier (`avx2`, `avxvnni`, `avx512bw`, `vnni`) for `Q1_0` (`QK=128`)
+/// and `PQ1_0` (`QK=64`) must match the scalar oracle bit-for-bit on batch (`m>1`), single-row
+/// (`m=1`), empty-batch (`m=0`), and zero-width (`in_f=0`) inputs.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn q1_0_simd_bit_identical_to_scalar() {
+    q1_0_codec_simd_bit_identical_to_scalar::<128>(&[128, 384, 640], 340);
+    q1_0_codec_simd_bit_identical_to_scalar::<64>(&[64, 192, 320], 350);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn q1_0_codec_simd_bit_identical_to_scalar<const QK: usize>(in_fs: &[usize], seed: u64) {
+    for &in_f in in_fs {
+        let w = build_q1_0_rand::<QK>(in_f / QK, 0.05, seed + in_f as u64);
+        let q8s: Vec<Q8x32> = (0..5)
+            .map(|r| quantize_q8_32(&det_x(in_f, seed + 1 + r)))
+            .collect();
+        if crate::simd::avx2::<false>() {
+            assert_q8x32_simd_matches_scalar(
+                "q1_0_avx2",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_q1_0_batch_scalar::<QK>,
+                vec_dot_q1_0_batch_avx2::<QK>,
+            );
+        }
+        if crate::simd::avxvnni::<false>() {
+            assert_q8x32_simd_matches_scalar(
+                "q1_0_avxvnni",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_q1_0_batch_scalar::<QK>,
+                vec_dot_q1_0_batch_avxvnni::<QK>,
+            );
+        }
+        if crate::simd::avx512::<false>() {
+            assert_q8x32_simd_matches_scalar(
+                "q1_0_avx512bw",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_q1_0_batch_scalar::<QK>,
+                vec_dot_q1_0_batch_avx512bw::<QK>,
+            );
+        }
+        if crate::simd::vnni::<false>() {
+            assert_q8x32_simd_matches_scalar(
+                "q1_0_vnni",
+                &w,
+                in_f,
+                &q8s,
+                vec_dot_q1_0_batch_scalar::<QK>,
+                vec_dot_q1_0_batch_vnni::<QK>,
             );
         }
     }

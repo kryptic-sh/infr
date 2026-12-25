@@ -13,8 +13,8 @@
 //!
 //! The Q8x32-activation kernels (Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, MXFP4, NVFP4, Q2_0, PQ2_0, PTQ1_0,
 //! Q1_0, PQ1_0, sub-256 Q8_0) are absent: `Op::Linear` calls the same `*_batch` dispatcher at one
-//! row and at several, so both land on one tier on any host. So are the grid-codebook and ternary
-//! formats, whose one-row and batch kernels have no tiers.
+//! row and at several, so both land on one tier on any host. So are the grid-codebook formats,
+//! whose one-row and batch kernels have no tiers.
 
 use super::*;
 use crate::quant::quantize_q8;
@@ -90,6 +90,13 @@ macro_rules! per_row {
 
 /// A one-row tier kernel.
 macro_rules! dot {
+    (at $tier:expr => $ran:expr, $f:ident) => {
+        |row: &[u8], q8: &Q8, in_f: usize| {
+            let (out, took) = with_tier($tier, || $f::<true>(row, q8, in_f));
+            assert_eq!(took, Some($ran), "{} at {:?}", stringify!($f), $tier);
+            out
+        }
+    };
     ($f:path) => {
         // SAFETY: as for `per_row`.
         |row: &[u8], q8: &Q8, in_f: usize| unsafe { $f(row, q8, in_f) }
@@ -348,6 +355,62 @@ fn pairings() -> Vec<Pairing> {
             "batch",
             dot!(vec_dot_iq4xs_vnni),
             per_row!(vec_dot_iq4xs_batch_vnni),
+        ),
+        (
+            DType::Tq1_0,
+            Scalar,
+            "batch",
+            |row, q8, in_f| with_tier(SimdTier::Scalar, || vec_dot_tq1_0::<true>(row, q8, in_f)).0,
+            per_row!(safe vec_dot_tq1_0_batch_scalar),
+        ),
+        (
+            DType::Tq1_0,
+            Avx2,
+            "batch",
+            dot!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_tq1_0),
+            per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_tq1_0_batch),
+        ),
+        (
+            DType::Tq1_0,
+            Avx512bw,
+            "batch",
+            dot!(at SimdTier::Avx512 => SimdTier::Avx512, vec_dot_tq1_0),
+            per_row!(at SimdTier::Avx512 => SimdTier::Avx512, vec_dot_tq1_0_batch),
+        ),
+        (
+            DType::Tq1_0,
+            Vnni,
+            "batch",
+            dot!(at SimdTier::Avx512Vnni => SimdTier::Avx512Vnni, vec_dot_tq1_0),
+            per_row!(at SimdTier::Avx512Vnni => SimdTier::Avx512Vnni, vec_dot_tq1_0_batch),
+        ),
+        (
+            DType::Tq2_0,
+            Scalar,
+            "batch",
+            |row, q8, in_f| with_tier(SimdTier::Scalar, || vec_dot_tq2_0::<true>(row, q8, in_f)).0,
+            per_row!(safe vec_dot_tq2_0_batch_scalar),
+        ),
+        (
+            DType::Tq2_0,
+            Avx2,
+            "batch",
+            dot!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_tq2_0),
+            per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_tq2_0_batch),
+        ),
+        (
+            DType::Tq2_0,
+            Avx512bw,
+            "batch",
+            dot!(at SimdTier::Avx512 => SimdTier::Avx512, vec_dot_tq2_0),
+            per_row!(at SimdTier::Avx512 => SimdTier::Avx512, vec_dot_tq2_0_batch),
+        ),
+        (
+            DType::Tq2_0,
+            Vnni,
+            "batch",
+            dot!(at SimdTier::Avx512Vnni => SimdTier::Avx512Vnni, vec_dot_tq2_0),
+            per_row!(at SimdTier::Avx512Vnni => SimdTier::Avx512Vnni, vec_dot_tq2_0_batch),
         ),
     ]
 }

@@ -1,6 +1,6 @@
 # Vulkan memory placement and upload mode: what the GPU reads, and how fast
 
-Plan 25 ([25-memory-paths.md](../plan/25-memory-paths.md)) makes where a buffer
+Plan 25 ([vulkan-memory.md](../internals/vulkan-memory.md)) makes where a buffer
 lives (placement: `device_local` or `system`) and how its bytes get there
 (upload mode: `direct` or `staged`) two tuning parameters, chosen per device and
 driver from measurement. This page is that measurement (S0) for the AMD Windows

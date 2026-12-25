@@ -273,19 +273,20 @@ The recorder's dispatch chokepoint files each dispatch under the open op and the
 phase the runner last marked (`Backend::op_phase`, which the dense runner calls
 before the batched prefill and before the per-token forwards; it is backend
 state, so a forward recorded on another path, an MTP verify say, is filed under
-the phase set last). A RoPE that writes the f16 KV cache itself, absorbing the
-`WriteKv` after it (`infr_core::fusion`'s `kv_write` peephole), is filed as that
-`WriteKv`, under its index: the graph still holds the store, and an emulated
-reference (below) has to find it. Every other op is not filed at all: norms,
-RoPE, activations, residual adds, sampling; the recurrent ops (DeltaNet, short
-convolutions); DeepSeek's lightning indexer and compressed pooling, whose scores
-only select keys and pool rows; and the hyper-connection mixes, small weighted
-sums of the residual streams. Their dispatches are only counted ("The kernel
-inventory", below). A dispatch of a Linear or attention op that carried neither
-mark is kept as **untagged** with its kernel, also beside tagged dispatches of
-the same op, and so is such an op none of whose dispatches carried a data type:
-a kernel added without its mark shows instead of reading as one without
-arithmetic.
+the phase set last). A producer that writes the KV cache itself, absorbing the
+`WriteKv` after it (`Rope`/`QkNormRope → WriteKv`, `QkNorm → WriteKv`, or the
+`Rope → QkNorm → WriteKv` chain; `infr_core::fusion`'s `kv_write` peephole), is
+filed as that `WriteKv`, under its index: the graph still holds the store, and
+an emulated reference (below) has to find it. Every other op is not filed at
+all: norms, RoPE, activations, residual adds, sampling; the recurrent ops
+(DeltaNet, short convolutions); DeepSeek's lightning indexer and compressed
+pooling, whose scores only select keys and pool rows; and the hyper-connection
+mixes, small weighted sums of the residual streams. Their dispatches are only
+counted ("The kernel inventory", below). A dispatch of a Linear or attention op
+that carried neither mark is kept as **untagged** with its kernel, also beside
+tagged dispatches of the same op, and so is such an op none of whose dispatches
+carried a data type: a kernel added without its mark shows instead of reading as
+one without arithmetic.
 
 **The summing order.** A dispatch may also declare the order its kernel sums in
 (`DispatchTag::order`, `infr_core::emulate::order::ReduceOrder`), filed beside

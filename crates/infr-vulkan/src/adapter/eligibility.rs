@@ -120,6 +120,19 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
     }
     let mut has_rope = false;
     let mut has_attn = false;
+    // The KV-write fusions the adapter plans (only the KV-write pass; the other fusions do not
+    // touch replay eligibility): A `WriteKv` whose op index this plan absorbs is written by its
+    // producer's `_dyn` kernel. It covers Rope/QkNormRope → WriteKv, Llama4's Rope → QkNorm →
+    // WriteKv chain, and QkNorm → WriteKv (V-side).
+    let kv_fused = infr_core::fusion::plan_fusions(
+        graph,
+        &infr_core::fusion::FusionCfg {
+            linear_add: None,
+            kv_write: Some(infr_core::fusion::KvWriteMode::Full),
+            add_rms_norm: false,
+            moe_add: false,
+        },
+    );
     // Record-once replay drives ALL pos-dependent ops (QkNormRope/WriteKv/Attention) from ONE shared
     // `params` position (a single-token decode: every layer sits at the same absolute position). A
     // graph whose attention ops sit at DIFFERENT positions (e.g. the MTP self-chaining draft, which
@@ -130,22 +143,16 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
     for (i, op) in graph.ops.iter().enumerate() {
         match op {
             // An f16 K row reaches an f16 cache under replay only through the kv_write fusion
-            // (`infr_core::fusion`'s `plan_kv_write`: the rope op RIGHT BEFORE the WriteKv writes
-            // the cache itself); a standalone f16→f16 WriteKv has no dyn kernel. llama4 writes its
-            // K that way on both of its layer kinds — L2-normed after the rope, or the raw cast on
-            // a NoPE layer — and so does any other family's NoPE layer (smollm3), so such a graph
-            // stays static.
+            // (`infr_core::fusion`'s `plan_kv_write`: a rope/norm producer writes the cache itself
+            // — Rope/QkNormRope, or the Llama4 Rope → QkNorm chain); a standalone f16→f16 WriteKv
+            // has no dyn kernel. A NoPE layer (llama4's or smollm3's, `Config::is_nope_layer`)
+            // writes its raw K through an `Op::Copy` cast with no rope at all, so its WriteKv is
+            // not absorbed and such a graph stays static.
             Op::WriteKv { src, cache, .. }
                 if matches!(graph.desc(*src).dtype, infr_core::DType::F16)
                     && matches!(graph.desc(*cache).dtype, infr_core::DType::F16) =>
             {
-                let fused = i.checked_sub(1).is_some_and(|j| {
-                    matches!(&graph.ops[j],
-                        Op::Rope { dst, .. } | Op::QkNormRope { dst, .. }
-                            if dst == src
-                                && matches!(graph.tensors[src.0 as usize].kind, TensorKind::Internal))
-                });
-                if !fused {
+                if !kv_fused.skip.contains(&i) {
                     return Some(DecodeRefusal::StandaloneF16WriteKv { op: i });
                 }
             }

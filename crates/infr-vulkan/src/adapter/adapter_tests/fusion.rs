@@ -54,7 +54,7 @@ fn arena_overlap_unfuses_add_rms_norm() {
             &g,
             &infr_core::fusion::FusionCfg {
                 linear_add: None,
-                kv_write: false,
+                kv_write: None,
                 add_rms_norm: true,
                 moe_add: false,
             },
@@ -157,7 +157,7 @@ fn arena_overlap_unfuses_moe_add_and_zero_fill_blocks() {
             &g,
             &infr_core::fusion::FusionCfg {
                 linear_add: None,
-                kv_write: false,
+                kv_write: None,
                 add_rms_norm: false,
                 moe_add: true,
             },
@@ -199,7 +199,7 @@ fn arena_overlap_unfuses_moe_add_and_zero_fill_blocks() {
             &g2,
             &infr_core::fusion::FusionCfg {
                 linear_add: None,
-                kv_write: false,
+                kv_write: None,
                 add_rms_norm: false,
                 moe_add: true,
             },

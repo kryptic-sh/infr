@@ -256,7 +256,8 @@ fn emit_kv_write(
     // (`infr_core::fusion::plan_kv_write`) only fuses an immediately-following
     // pair, and the record-once decode path REQUIRES the K write fused (a
     // standalone f16 WriteKv has no dyn kernel). V only depends on the raw K
-    // projection, so the order is free.
+    // projection, so the order is free. The V WriteKv follows its norm immediately so the
+    // planner fuses that pair too (Gemma4 V-norm → WriteKv).
     if let Some(ones) = v_ones {
         g.push(Op::QkNorm {
             x: v,
@@ -267,6 +268,13 @@ fn emit_kv_write(
             head_dim: hd as u32,
             eps,
             x_stride: 0,
+        });
+        g.push(Op::WriteKv {
+            src: v,
+            cache: v_cache[l],
+            rows: batch as u32,
+            row_stride: kvrow as u32,
+            pos: start_pos as u32,
         });
     }
     // K: fused QkNorm+RoPE (qwen3/gemma) or RoPE alone (llama), either into the f16 `k16`.
@@ -348,13 +356,15 @@ fn emit_kv_write(
         row_stride: kvrow as u32,
         pos: start_pos as u32,
     });
-    g.push(Op::WriteKv {
-        src: v,
-        cache: v_cache[l],
-        rows: batch as u32,
-        row_stride: kvrow as u32,
-        pos: start_pos as u32,
-    });
+    if v_ones.is_none() {
+        g.push(Op::WriteKv {
+            src: v,
+            cache: v_cache[l],
+            rows: batch as u32,
+            row_stride: kvrow as u32,
+            pos: start_pos as u32,
+        });
+    }
 }
 
 /// Rope (and, with a q-norm, normalise) the query into the f16 scratch the attention reads.

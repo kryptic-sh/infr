@@ -359,6 +359,66 @@ fn entries_refuse_a_dispatch_past_a_shared_array() {
             }),
         ),
         (
+            "qk_norm_rope_q8_at",
+            past("qk_norm_rope_q8_at", "hd", qk_hd),
+            Box::new(|| {
+                rec.qk_norm_rope_q8_at(a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, 4, None)
+            }),
+        ),
+        (
+            "qk_norm_rope_q8_dyn_at",
+            past("qk_norm_rope_q8_dyn_at", "hd", qk_hd),
+            Box::new(|| {
+                rec.qk_norm_rope_q8_dyn_at(
+                    a, a, a, None, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 4,
+                )
+            }),
+        ),
+        (
+            "rope_f16_q8_at",
+            past("rope_f16_q8_at", "hd", qk_hd),
+            Box::new(|| rec.rope_f16_q8_at(a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 4, None)),
+        ),
+        (
+            "rope_f16_q8_dyn_at",
+            past("rope_f16_q8_dyn_at", "hd", qk_hd),
+            Box::new(|| rec.rope_f16_q8_dyn_at(a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 4, None)),
+        ),
+        (
+            "rope_f16_l2norm_at",
+            past("rope_f16_l2norm_at", "hd", qk_hd),
+            Box::new(|| {
+                rec.rope_f16_l2norm_at(a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, 4, None)
+            }),
+        ),
+        (
+            "rope_f16_l2norm_dyn_at",
+            past("rope_f16_l2norm_dyn_at", "hd", qk_hd),
+            Box::new(|| {
+                rec.rope_f16_l2norm_dyn_at(
+                    a, a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 4, None,
+                )
+            }),
+        ),
+        (
+            "rope_f16_l2norm_q8_at",
+            past("rope_f16_l2norm_q8_at", "hd", qk_hd),
+            Box::new(|| {
+                rec.rope_f16_l2norm_q8_at(
+                    a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 0, 1e-5, 4, None,
+                )
+            }),
+        ),
+        (
+            "rope_f16_l2norm_q8_dyn_at",
+            past("rope_f16_l2norm_q8_dyn_at", "hd", qk_hd),
+            Box::new(|| {
+                rec.rope_f16_l2norm_q8_dyn_at(
+                    a, a, a, b, addr, 1, 1, qk_hd, 0, 1e4, a, 0, 1e-5, 4, None,
+                )
+            }),
+        ),
+        (
             "qk_norm_rope_interleaved_dyn_at",
             past("qk_norm_rope_interleaved_dyn_at", "hd", qk_hd),
             Box::new(|| {

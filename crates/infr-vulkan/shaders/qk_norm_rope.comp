@@ -1,8 +1,17 @@
 #version 460
-// Fused per-head QK-norm (RMSNorm over hd) + NEOX RoPE, writing f16. One workgroup per (row, head).
-// Assumes rope_dim == hd (Qwen3). x [rows, nheads, hd] f32, nw [hd] f32, y f16 (q buffer / KV cache).
+// Fused per-head QK-norm (RMSNorm over hd) + NEOX RoPE, writing f16 (or a planar Q8_0 KV cache
+// with -DQ8_CACHE). One workgroup per (row, head). Assumes rope_dim == hd (Qwen3). x [rows, nheads,
+// hd] f32, nw [hd] f32, y f16 (q buffer / KV cache).
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#ifdef Q8_CACHE
+// The Q8 path quantizes each 32-element head block with `subgroupMax` over a 32-lane subgroup;
+// the pipeline pins requiredSubgroupSize=32 (wave64 virtual halves via wave64.glsl).
+#include "wave64.glsl"
+#if !defined(KV_BDA)
+#error "Q8_CACHE requires KV_BDA (the planar Q8 cache is written by device address)"
+#endif
+#endif
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
@@ -10,8 +19,9 @@ layout(push_constant) uniform PC {
     uint rows; uint nheads; uint hd; uint rope_dim; float theta; uint rope_pos; uint out_base; float eps;
     // Fused-K cache write, dyn mode only: the cache's ROW capacity (an SWA ring cache recycles
     // rows the window mask already excludes — the write row is pos % kcap, identity on a
-    // full-context cache where pos < kcap always). 0 = no modulo. Static mode ignores it (the
-    // adapter pre-mods the baked out_base row instead).
+    // full-context cache where pos < kcap always). 0 = no modulo. Static mode ignores it for the
+    // row (the adapter pre-mods the baked out_base row instead); the Q8 cache build also takes
+    // `cap = kcap * nheads * hd` from it for the planar scales-region base.
     uint kcap;
 #ifdef KV_BDA
     // -DKV_BDA (#74 slice 3): the fused-K cache write `y` goes to a 64-bit device address (kv_addr.glsl
@@ -57,7 +67,11 @@ layout(binding = 3) buffer YB { float16_t y[]; };
 #endif
 #endif
 #ifdef KV_BDA
+#ifdef Q8_CACHE
+#include "kv_q8_store.glsl"
+#else
 #include "kv_addr.glsl"
+#endif
 #define KVW(idx, val) kv_store_half(k_addr, (idx), (val))
 #else
 #define KVW(idx, val) y[idx] = float16_t(val)
@@ -69,6 +83,12 @@ layout(binding = 3) buffer YB { float16_t y[]; };
 // file and the host are both built with). 64 threads each handle hd/64 elements.
 #include "shared_limits.glsl"
 shared float xs[QK_NORM_ROPE_MAX_HD];
+#ifdef Q8_CACHE
+// The f16-rounded post-norm/rope values, staged as raw f16 bits for the per-block Q8 quantizer.
+// `uint16_t` keeps the round trip on the bits: `float(float16_t(x))` folds back to `x` on Mesa
+// (see `docs/backlog/anv-f16-round-trip-fold.md`), losing the rounding the unfused f16 buffer keeps.
+shared uint16_t ys[QK_NORM_ROPE_MAX_HD];
+#endif
 shared float red[64];
 
 void main() {
@@ -107,6 +127,12 @@ void main() {
     uint absp = rope_pos + r;
     uint out_base_idx = ((out_base + r) * pc.nheads + h) * pc.hd;
     uint hf = pc.rope_dim / 2u;
+#ifdef Q8_CACHE
+    // Stage the f16-rounded post-norm/rope values (what the unfused f16 k16 would hold), then
+    // quantize each contiguous 32-element head block into the planar Q8_0 cache. The two 32-lane
+    // subgroups of the 64-thread workgroup each own alternating blocks (subgroupMax is per 32-lane
+    // subgroup; hd is a multiple of the block width).
+    uint cap = pc.kcap * pc.nheads * pc.hd;
     for (uint p = t; p < hf; p += 64u) {
         uint i0 = p;
         uint i1 = p + hf;
@@ -120,12 +146,48 @@ void main() {
         vec2 sc = rope_sincos(ang);
         float s = sc.x;
         float co = sc.y;
-        KVW(out_base_idx + i0, a * co - b * s);
-        KVW(out_base_idx + i1, a * s + b * co);
+        precise float r0 = a * co - b * s;
+        precise float r1 = a * s + b * co;
+        ys[i0] = float16BitsToUint16(float16_t(r0));
+        ys[i1] = float16BitsToUint16(float16_t(r1));
+    }
+    for (uint i = pc.rope_dim + t; i < pc.hd; i += 64u) {
+        ys[i] = float16BitsToUint16(float16_t(xs[i] * scale * nw[i]));
+    }
+    barrier();
+    uint sg = t >> 5u;
+    uint lane = t & 31u;
+    uint nblk = pc.hd >> 5u;
+    for (uint b = sg; b < nblk; b += 2u) {
+        float v = float(uint16BitsToFloat16(ys[b * 32u + lane]));
+        float amax = subgroupMax(abs(v));
+        kv_q8_store_block(k_addr, out_base_idx + b * 32u + lane, v, amax, cap);
+    }
+#else
+    for (uint p = t; p < hf; p += 64u) {
+        uint i0 = p;
+        uint i1 = p + hf;
+        float a = xs[i0] * scale * nw[i0];
+        float b = xs[i1] * scale * nw[i1];
+        precise float ang = float(absp) * rf[p];
+#ifdef FREQ_FACTORS
+        // proportional rope: ff[p] huge → ang≈0 → this dim left unrotated
+        ang = exact_div(ang, ff[p]);
+#endif
+        vec2 sc = rope_sincos(ang);
+        float s = sc.x;
+        float co = sc.y;
+        // `precise` matches the Q8_CACHE build (and the CPU reference): no FMA contraction of the
+        // rotation, so both paths round the same binary32 before the f16 store.
+        precise float r0 = a * co - b * s;
+        precise float r1 = a * s + b * co;
+        KVW(out_base_idx + i0, r0);
+        KVW(out_base_idx + i1, r1);
     }
     // Partial RoPE (qwen35: rope_dim=64 < hd=256): dims [rope_dim, hd) are rmsnormed but NOT rotated;
     // they must still be written through. Empty when rope_dim==hd (qwen3/gemma), so no effect there.
     for (uint i = pc.rope_dim + t; i < pc.hd; i += 64u) {
         KVW(out_base_idx + i, xs[i] * scale * nw[i]);
     }
+#endif
 }

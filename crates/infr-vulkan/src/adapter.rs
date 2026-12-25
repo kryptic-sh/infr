@@ -423,10 +423,11 @@ fn precision_begin(
     graph: &Graph,
     op_idx: usize,
     op: &Op,
-    fused_kv_write: &HashMap<usize, (TensorId, usize)>,
+    fused_kv_write: &HashMap<usize, infr_core::fusion::KvWrite>,
 ) {
-    if fused_kv_write.contains_key(&op_idx) {
-        be_.precision_begin(graph, op_idx + 1, &graph.ops[op_idx + 1]);
+    if let Some(kv) = fused_kv_write.get(&op_idx) {
+        let writer = kv.write_op(op_idx);
+        be_.precision_begin(graph, writer, &graph.ops[writer]);
     } else {
         be_.precision_begin(graph, op_idx, op);
     }
@@ -634,7 +635,7 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
             enabled: be_.cfg().kernels.vulkan.fuse_add,
             allow_prefill: true,
         }),
-        kv_write: true,
+        kv_write: Some(infr_core::fusion::KvWriteMode::Full),
         add_rms_norm: true,
         moe_add: true,
     }
@@ -761,7 +762,7 @@ pub(in crate::adapter) fn fused_moe_add_map(
 /// stays live as a written output of the fused unit (`Add + RmsNorm` keeps the residual output).
 pub(in crate::adapter) fn op_tap_folded(
     op_idx: usize,
-    fused_kv_write: &HashMap<usize, (TensorId, usize)>,
+    fused_kv_write: &HashMap<usize, infr_core::fusion::KvWrite>,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     fused_add_rms_norm: &HashMap<usize, usize>,
     fused_moe_add: &HashMap<usize, FusedMoeAdd>,
@@ -786,7 +787,7 @@ struct LowerCtx<'a, 'r> {
     rec: &'a Recorder<'r>,
     scratch: &'a [Option<Box<dyn Buffer>>],
     bindings: &'a Bindings<'a>,
-    fused_kv_write: &'a HashMap<usize, (TensorId, usize)>,
+    fused_kv_write: &'a HashMap<usize, infr_core::fusion::KvWrite>,
     fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
     /// `Add` op indices fused with their following `RmsNorm` (`Op::Add + Op::RmsNorm`).
     fused_add_rms_norm: &'a HashMap<usize, usize>,

@@ -42,10 +42,10 @@ fn fused_kv_cache(
     bindings: &Bindings,
     r: &Resident,
     idx: usize,
-    fused: Option<(TensorId, usize)>,
+    fused: Option<infr_core::fusion::KvWrite>,
     rows: usize,
 ) -> Result<Option<FusedKvWrite>> {
-    let Some((cache, _)) = fused else {
+    let Some(infr_core::fusion::KvWrite::Rope { cache, .. }) = fused else {
         return Ok(None);
     };
     let desc = g.desc(cache);

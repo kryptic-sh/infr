@@ -188,7 +188,7 @@ const MLA_MAX_KEY_LEN: usize = 576;
 /// The widest value latent `mla.comp` accumulates.
 const MLA_MAX_KV_LORA_RANK: usize = 512;
 /// The widest head the QK-norm + RoPE kernels stage.
-const QK_NORM_ROPE_MAX_HD: usize = 512;
+const QK_NORM_ROPE_MAX_HD: usize = infr_core::fusion::KV_WRITE_MAX_HD as usize;
 
 /// Generate the shared-array limits twice from one place: `shared_limits.glsl`, which sizes the
 /// kernels' arrays (a build's `-DMRV=` or `-DSC_MAX=` names one of its macros), and

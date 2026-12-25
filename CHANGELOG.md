@@ -50,6 +50,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   recurrent state back from a snapshot, and reruns the synchronous
   `execute_static` path. Scope: dense F16/F32/BF16 `WriteKv` caches plus
   recurrent state; a quantized KV cache declines the handoff.
+- **Vulkan KV-write fusions for Q8_0 K caches and V-norms**: `plan_kv_write`
+  now fuses `QkNormRope`/`Rope` into a planar Q8_0 K cache (with SWA ring
+  handling), fuses Gemma4's unit-weight V-norm `QkNorm → WriteKv` (folding a
+  dead `Copy` of the raw K projection), and collapses Llama4's
+  `Rope → QkNorm → WriteKv` chain into one kernel; fused writes stay
+  bit-identical to the unfused paths.
 - **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
   added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
   (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply

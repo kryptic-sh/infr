@@ -653,6 +653,31 @@ const ACCESSORS: &[Accessor] = &[
     profiled("qk_norm_rope"),
     // SPIR-V for QK-norm + RoPE with proportional-rope freq_factors (gemma4 full-attention layers).
     profiled("qk_norm_rope_ff"),
+    // Q8_0-cache twins of the qk_norm_rope builds: write the planar Q8_0 K cache directly
+    // (absorbing store_q8) with an SWA ring row map.
+    unprofiled("qk_norm_rope_q8_bda"),
+    unprofiled("qk_norm_rope_q8_ff_bda"),
+    unprofiled("qk_norm_rope_q8_dyn_bda"),
+    unprofiled("qk_norm_rope_q8_dyn_ff_bda"),
+    // Post-RoPE L2-norm + cache-write twins (Llama4 Rope → QkNorm → WriteKv): f16 and Q8 caches,
+    // static and record-once.
+    unprofiled("rope_f16_q8_bda"),
+    unprofiled("rope_f16_q8_ff_bda"),
+    unprofiled("rope_f16_q8_dyn_bda"),
+    unprofiled("rope_f16_q8_dyn_ff_bda"),
+    unprofiled("rope_f16_l2norm_bda"),
+    unprofiled("rope_f16_l2norm_ff_bda"),
+    unprofiled("rope_f16_l2norm_dyn_bda"),
+    unprofiled("rope_f16_l2norm_dyn_ff_bda"),
+    unprofiled("rope_f16_l2norm_q8_bda"),
+    unprofiled("rope_f16_l2norm_q8_ff_bda"),
+    unprofiled("rope_f16_l2norm_q8_dyn_bda"),
+    unprofiled("rope_f16_l2norm_q8_dyn_ff_bda"),
+    // Per-head RMSNorm writing the f16/Q8_0 KV cache directly (Gemma4 V-norm → WriteKv).
+    unprofiled("rmsnorm_kv_f16_bda"),
+    unprofiled("rmsnorm_kv_f16_dyn_bda"),
+    unprofiled("rmsnorm_kv_q8_bda"),
+    unprofiled("rmsnorm_kv_q8_dyn_bda"),
     // Record-once decode variants (`-DUSE_PARAMS`): read the per-token pos/kv_len from a host-updated
     // params SSBO instead of push constants, so the decode command buffer can be replayed across tokens.
     unprofiled("qk_norm_rope_dyn"),

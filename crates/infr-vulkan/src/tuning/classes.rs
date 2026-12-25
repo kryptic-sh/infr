@@ -171,7 +171,9 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("native_mmv_q2_warp_mrow", C2),
     ("params_advance", C5a),
     ("penalties", C5a),
-    ("qk_norm_rope", C5b),
+    // C2: `subgroupMax` under `-DQ8_CACHE`; `SHADER_CLASSES` keys on the `.comp` file, so the
+    // class covers every build variant.
+    ("qk_norm_rope", C2),
     ("qk_norm_rope_interleaved", C5b),
     ("quant_f8_row", C2),
     ("quant_kv", C5a),
@@ -180,7 +182,9 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("quant_turbo", C5a),
     ("repack_q8_to_f8", C5a),
     ("rmsnorm", C2),
-    ("rope", C5b),
+    // C2: `subgroupMax` under `-DQ8_CACHE`, `subgroupAdd` under `-DPOST_L2NORM`; `SHADER_CLASSES`
+    // keys on the `.comp` file, so the class covers every build variant.
+    ("rope", C2),
     ("rope_angle_test", C5a),
     ("sample_topk", C5b),
     ("scale", C5a),

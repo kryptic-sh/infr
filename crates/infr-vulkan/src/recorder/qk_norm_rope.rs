@@ -134,6 +134,173 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// `qk_norm_rope_q8`: static fused Q8_0-cache write (`-DQ8_CACHE`). `out_base` is the write row
+    /// (already ring-modded by the adapter) and `cap_rows` is the cache row capacity (the planar
+    /// scales base is `cap_rows * nheads * hd` elements). Pinned to wave32 for the per-block
+    /// `subgroupMax` quantization.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn qk_norm_rope_q8_at(
+        &self,
+        x: &dyn Buffer,
+        nw: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        rows: usize,
+        nheads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        rope_pos: usize,
+        out_base: usize,
+        eps: f32,
+        cap_rows: usize,
+        freq_factors: Option<&dyn Buffer>,
+    ) {
+        assert_shared_limit("qk_norm_rope_q8_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
+        let mut push = [0u8; 44];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        push[20..24].copy_from_slice(&(rope_pos as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&eps.to_ne_bytes());
+        push[32..36].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        match freq_factors {
+            Some(ff) => {
+                let k = self.be.kernel_sg(
+                    "qk_norm_rope_q8_ff_bda",
+                    crate::kernels::qk_norm_rope_q8_ff_bda_spv(),
+                    5,
+                    44,
+                    32,
+                );
+                self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
+                self.dispatch_wide(
+                    k,
+                    &[
+                        Self::vkb(x),
+                        Self::vkb(nw),
+                        Self::vkb(freqs),
+                        Self::vkb(ff),
+                        Self::vkb(y),
+                    ],
+                    1,
+                    &push,
+                    (rows * nheads) as u32,
+                );
+            }
+            None => {
+                let k = self.be.kernel_sg(
+                    "qk_norm_rope_q8_bda",
+                    crate::kernels::qk_norm_rope_q8_bda_spv(),
+                    4,
+                    44,
+                    32,
+                );
+                self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
+                self.dispatch_wide(
+                    k,
+                    &[Self::vkb(x), Self::vkb(nw), Self::vkb(freqs), Self::vkb(y)],
+                    1,
+                    &push,
+                    (rows * nheads) as u32,
+                );
+            }
+        }
+    }
+
+    /// Record-once twin of [`Self::qk_norm_rope_q8_at`]: pos and the ring-wrapped write row come
+    /// from `params`, `cap_rows` is the cache's row capacity.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn qk_norm_rope_q8_dyn_at(
+        &self,
+        x: &dyn Buffer,
+        nw: &dyn Buffer,
+        params: &dyn Buffer,
+        ff: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        y_addr: u64,
+        rows: usize,
+        nheads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        out_base_mul: usize,
+        eps: f32,
+        cap_rows: usize,
+    ) {
+        assert_shared_limit("qk_norm_rope_q8_dyn_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
+        let k = match ff {
+            Some(_) => self.be.kernel_sg(
+                "qk_norm_rope_q8_dyn_ff_bda",
+                crate::kernels::qk_norm_rope_q8_dyn_ff_bda_spv(),
+                6,
+                44,
+                32,
+            ),
+            None => self.be.kernel_sg(
+                "qk_norm_rope_q8_dyn_bda",
+                crate::kernels::qk_norm_rope_q8_dyn_bda_spv(),
+                5,
+                44,
+                32,
+            ),
+        };
+        let mut push = [0u8; 44];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&theta.to_ne_bytes());
+        push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&eps.to_ne_bytes());
+        push[32..36].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
+        match ff {
+            Some(f) => self.dispatch_wide(
+                k,
+                &[
+                    Self::vkb(x),
+                    Self::vkb(nw),
+                    Self::vkb(params),
+                    Self::vkb(freqs),
+                    Self::vkb(f),
+                    Self::vkb(y),
+                ],
+                1,
+                &push,
+                (rows * nheads) as u32,
+            ),
+            None => self.dispatch_wide(
+                k,
+                &[
+                    Self::vkb(x),
+                    Self::vkb(nw),
+                    Self::vkb(params),
+                    Self::vkb(freqs),
+                    Self::vkb(y),
+                ],
+                1,
+                &push,
+                (rows * nheads) as u32,
+            ),
+        }
+    }
+
     /// `-DKV_BDA` twin of [`Self::qk_norm_rope_dyn`]: writes the fused K cache at `y_addr` (pos from
     /// `params`). `y` stays bound at its (last) write slot (inert) for the store→read barrier.
     #[expect(

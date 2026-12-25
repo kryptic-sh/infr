@@ -346,6 +346,184 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Fused per-head RMSNorm + KV cache write (`rmsnorm.comp`'s -DKV_WRITE f16 build): writes the
+    /// f16 cache by device address at the row this (batch, head) owns. `rows` is `batch * nheads`;
+    /// `out_base` is the starting cache row (ring-modded by the adapter) and `cap_rows` the cache
+    /// row capacity.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rmsnorm_kv_f16_at(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        rows: usize,
+        nheads: usize,
+        dim: usize,
+        eps: f32,
+        out_base: usize,
+        cap_rows: usize,
+    ) {
+        let k = self.be.kernel_sg(
+            "rmsnorm_kv_f16_bda",
+            crate::kernels::rmsnorm_kv_f16_bda_spv(),
+            3,
+            32,
+            32,
+        );
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        push[12..16].copy_from_slice(&(nheads as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(out_base as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(w), Self::vkb(y)],
+            1,
+            &push,
+            rows as u32,
+        );
+    }
+
+    /// Record-once twin of [`Self::rmsnorm_kv_f16_at`]: `params` carries the position and the write
+    /// row wraps by `cap_rows`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rmsnorm_kv_f16_dyn_at(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        params: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        rows: usize,
+        nheads: usize,
+        dim: usize,
+        eps: f32,
+        cap_rows: usize,
+    ) {
+        let k = self.be.kernel_sg(
+            "rmsnorm_kv_f16_dyn_bda",
+            crate::kernels::rmsnorm_kv_f16_dyn_bda_spv(),
+            4,
+            32,
+            32,
+        );
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        push[12..16].copy_from_slice(&(nheads as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(w), Self::vkb(params), Self::vkb(y)],
+            1,
+            &push,
+            rows as u32,
+        );
+    }
+
+    /// Q8_0-cache twin of [`Self::rmsnorm_kv_f16_at`]: writes the planar Q8_0 cache blocks directly.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rmsnorm_kv_q8_at(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        rows: usize,
+        nheads: usize,
+        dim: usize,
+        eps: f32,
+        out_base: usize,
+        cap_rows: usize,
+    ) {
+        let k = self.be.kernel_sg(
+            "rmsnorm_kv_q8_bda",
+            crate::kernels::rmsnorm_kv_q8_bda_spv(),
+            3,
+            32,
+            32,
+        );
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        push[12..16].copy_from_slice(&(nheads as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(out_base as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(false, infr_core::DType::Q8_0));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(w), Self::vkb(y)],
+            1,
+            &push,
+            rows as u32,
+        );
+    }
+
+    /// Record-once twin of [`Self::rmsnorm_kv_q8_at`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rmsnorm_kv_q8_dyn_at(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        params: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        rows: usize,
+        nheads: usize,
+        dim: usize,
+        eps: f32,
+        cap_rows: usize,
+    ) {
+        let k = self.be.kernel_sg(
+            "rmsnorm_kv_q8_dyn_bda",
+            crate::kernels::rmsnorm_kv_q8_dyn_bda_spv(),
+            4,
+            32,
+            32,
+        );
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        push[12..16].copy_from_slice(&(nheads as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(false, infr_core::DType::Q8_0));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(w), Self::vkb(params), Self::vkb(y)],
+            1,
+            &push,
+            rows as u32,
+        );
+    }
+
     /// Mean-centred LayerNorm: `y[i] = (x[i] - mean) * inversesqrt(var + eps) * w[i] + b[i]` per
     /// row (`layernorm.comp`, `Op::LayerNorm`) — deepseek32's `indexer_k_norm`, the only non-RMS
     /// norm in the family. One workgroup per row, like [`Self::rmsnorm`], but two cooperative

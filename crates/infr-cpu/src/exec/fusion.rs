@@ -197,7 +197,7 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
                 enabled: true,
                 allow_prefill: true,
             }),
-            kv_write: false,
+            kv_write: None,
             add_rms_norm: false,
             moe_add: false,
         },

@@ -48,6 +48,13 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_8bit_storage : require
 #endif
+#ifdef KV_WRITE
+#if defined(GATE) || defined(ADD) || defined(F16IO) || defined(NO_WEIGHT) || defined(Q8) || defined(WIDE)
+#error "KV_WRITE is mutually exclusive with GATE, ADD, F16IO, NO_WEIGHT, Q8 and WIDE"
+#endif
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 #include "wave64.glsl"
 #ifdef Q8
 #include "exact_div.glsl"
@@ -63,7 +70,14 @@
 
 layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
 
-layout(push_constant) uniform PC { uint rows; uint dim; float eps; } pc;
+layout(push_constant) uniform PC { uint rows; uint dim; float eps;
+#ifdef KV_WRITE
+    // Per-head norm + cache write: `rows` is batch*n_head, `nheads` maps row → cache row/head.
+    // Static mode writes from `out_base`; dynamic mode reads `p_pos` and wraps it by `kcap`
+    // (the cache's row capacity, whose product with nheads*dim is the Q8 plan's element cap).
+    uint nheads; uint out_base; uint kcap; uint d_lo; uint d_hi;
+#endif
+} pc;
 #ifdef WIDE
 // Same three bindings as the base build, viewed as vec4 (host guarantees dim%4==0 and the row
 // base r*dim is therefore 16 B-aligned). Under -DQ8, pass 1 keeps vec4 loads on x4 while pass 2
@@ -107,9 +121,21 @@ layout(binding = 2) buffer YB { float y[]; };
 layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
 layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+#elif defined(KV_WRITE)
+// The norm+KV-write build writes the cache by device address (`d_lo/d_hi`); in record-once decode
+// mode the params buffer follows the two read bindings and the cache stays bound inert after it
+// for the store→read hazard barrier.
+#ifdef USE_PARAMS
+layout(binding = 2) readonly buffer PB { uint p_pos; uint p_kvlen; };
+#endif
 #elif !defined(NO_WEIGHT)
 layout(binding = 2) buffer YB { float y[]; };
 #endif
+#endif
+#if defined(KV_WRITE) && defined(KV_Q8)
+#include "kv_q8_store.glsl"
+#elif defined(KV_WRITE)
+#include "kv_addr.glsl"
 #endif
 
 shared float part[NSGMAX];
@@ -121,6 +147,9 @@ void main() {
     uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (r >= pc.rows) { return; }
     uint t = gl_LocalInvocationIndex;
+#ifdef KV_WRITE
+    k_addr = kv_base(pc.d_lo, pc.d_hi);
+#endif
 
 #ifdef WIDE
     uint n4 = pc.dim >> 2u;      // dim % 4 == 0 (host-gated)
@@ -198,6 +227,28 @@ void main() {
         float gate = zv / (1.0 + exp(-zv));
         y[base + i] = x[base + i] * scale * w[i] * gate;
     }
+#elif defined(KV_WRITE)
+    // Per-head norm writing the f16 or planar Q8_0 KV cache at the row this (batch, head) owns.
+#ifdef USE_PARAMS
+    uint row0 = (pc.kcap > 0u) ? (p_pos % pc.kcap) : p_pos;
+#else
+    uint row0 = pc.out_base;
+#endif
+    uint batch = r / pc.nheads;
+    uint out_elem = ((row0 + batch) * pc.nheads + (r - batch * pc.nheads)) * pc.dim;
+#ifdef KV_Q8
+    uint cap = pc.kcap * pc.nheads * pc.dim;
+    for (uint i = t; i < pc.dim; i += NTHREAD) {
+        float v = x[base + i] * scale * w[i];
+        float amax = subgroupMax(abs(v));
+        kv_q8_store_block(k_addr, out_elem + i, v, amax, cap);
+    }
+#else
+    for (uint i = t; i < pc.dim; i += NTHREAD) {
+        float v = x[base + i] * scale * w[i];
+        kv_store_half(k_addr, out_elem + i, v);
+    }
+#endif
 #elif defined(ADD)
     for (uint i = t; i < pc.dim; i += NTHREAD) { dst[base + i] += x[base + i] * scale * w[i]; }
 #elif defined(F16IO)

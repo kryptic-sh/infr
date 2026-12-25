@@ -12,9 +12,11 @@
 //!    following residual `Add` into the GEMV epilogue (`dst = gemv + residual`), killing the
 //!    standalone `Add` kernel and the round-trip of the un-added projection. The decode
 //!    `o_proj`/`down_proj` shape. Vulkan and Metal both do this.
-//! 2. **`Rope/QkNormRope → WriteKv`** ([`FusionCfg::kv_write`]) — redirect a fused rope kernel's
-//!    f16 K-row write straight into an f16 KV cache, absorbing the standalone `WriteKv`. Skipped
-//!    where an SWA ring cache's write would cross the ring's wrap boundary.
+//! 2. **`Rope/QkNormRope → WriteKv`, `QkNorm → WriteKv`, and `Rope → QkNorm → WriteKv`**
+//!    ([`FusionCfg::kv_write`]) — redirect a rope/norm producer's row write straight into the KV
+//!    cache (f16 or `Q8_0`), absorbing the standalone `WriteKv`; the Llama4 chain absorbs the
+//!    unit-weight post-RoPE `QkNorm` too, and a Gemma4 `Copy` into a fused V-norm's input folds into
+//!    its read. Skipped where an SWA ring cache's write would cross the ring's wrap boundary.
 //! 3. **`MoeFfn → Add(residual)`** ([`FusionCfg::moe_add`]) — fold the routed FFN's residual add
 //!    into its accumulate/scatter epilogue (`dst = residual + moe`), eliding the standalone `Add`.
 //! 4. **`Add(a, b) → RmsNorm(add_dst)`** ([`FusionCfg::add_rms_norm`]) — the pre-norm residual add
@@ -48,17 +50,81 @@ pub struct LinearAddCfg<'a> {
     pub allow_prefill: bool,
 }
 
+/// Which KV-write fusion patterns a backend implements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KvWriteMode {
+    /// Fuse only f16 `Rope`/`QkNormRope → WriteKv` (Metal).
+    RopeF16,
+    /// Fuse f16 and Q8_0 `Rope`/`QkNormRope`, unit-weight V-norm `QkNorm`, and post-RoPE
+    /// `Rope → QkNorm → WriteKv` (Vulkan).
+    Full,
+}
+
 /// Which peephole rewrites a backend wants planned, and the per-pattern predicates/hatches.
 /// A `None`/`false` field leaves that pattern un-planned (its ops stay split).
 pub struct FusionCfg<'a> {
     /// `Linear(m==1) → Add` residual fusion.
     pub linear_add: Option<LinearAddCfg<'a>>,
-    /// `Rope/QkNormRope → WriteKv` fusion (f16 cache only; predicate is fixed f16, so a plain flag).
-    pub kv_write: bool,
+    /// KV-cache write fusion (`FusionCfg::kv_write`).
+    pub kv_write: Option<KvWriteMode>,
     /// `Add(a, b) → RmsNorm(add_dst)` pre-norm residual-add fusion.
     pub add_rms_norm: bool,
     /// `MoeFfn → Add(residual)` routed-FFN residual epilogue fusion.
     pub moe_add: bool,
+}
+
+/// Widest head the fused KV-write kernels stage in shared memory (matching the Vulkan
+/// `qk_norm_rope` / post-RoPE norm-plus-write builds).
+pub const KV_WRITE_MAX_HD: u32 = 512;
+
+/// A KV-cache write fused into a producer op, with the write row already reduced modulo an SWA
+/// ring cache's row capacity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KvWrite {
+    /// `QkNormRope`/`Rope` writes the K row into the cache (absorbing the `WriteKv` at producer+1).
+    Rope { cache: TensorId, pos: usize },
+    /// `QkNorm` writes the V row into the cache (absorbing the `WriteKv` at producer+1). `copy` is
+    /// `Some((copy_idx, src))` when the preceding same-dtype `Op::Copy` into the norm's input is
+    /// folded into its read; that Copy is absorbed too.
+    Norm {
+        cache: TensorId,
+        pos: usize,
+        copy: Option<(usize, TensorId)>,
+    },
+    /// `Rope` → in-place f16 `QkNorm` → `WriteKv`: the rope kernel applies the unit-weight post-RoPE
+    /// L2 norm and writes the cache, absorbing the `QkNorm` at producer+1 and `WriteKv` at +2.
+    RopeL2Norm { cache: TensorId, pos: usize },
+}
+
+impl KvWrite {
+    /// The cache tensor this fused write targets.
+    pub fn cache(self) -> TensorId {
+        match self {
+            Self::Rope { cache, .. }
+            | Self::Norm { cache, .. }
+            | Self::RopeL2Norm { cache, .. } => cache,
+        }
+    }
+
+    /// The write row within the cache.
+    pub fn pos(self) -> usize {
+        match self {
+            Self::Rope { pos, .. } | Self::Norm { pos, .. } | Self::RopeL2Norm { pos, .. } => pos,
+        }
+    }
+
+    /// The absorbed `WriteKv` op index for the producer at `producer`.
+    pub fn write_op(self, producer: usize) -> usize {
+        match self {
+            Self::RopeL2Norm { .. } => producer + 2,
+            Self::Rope { .. } | Self::Norm { .. } => producer + 1,
+        }
+    }
+
+    /// Whether this is the `Rope → QkNorm → WriteKv` chain.
+    pub fn is_l2norm(self) -> bool {
+        matches!(self, Self::RopeL2Norm { .. })
+    }
 }
 
 /// The planned rewrites for one graph. Each map is keyed by the op index of the op that ABSORBS
@@ -71,9 +137,8 @@ pub struct FusionPlan {
     /// as operand `a` (`linear_out + residual`); absent means operand `b` (`residual + linear_out`).
     /// Preserving operand order keeps IEEE-754 addition bit-identical even for NaNs.
     pub linear_add_dst_is_a: HashSet<usize>,
-    /// `Rope`/`QkNormRope` op idx → (KV cache tensor, write row). The absorbed `WriteKv` is at
-    /// `idx + 1`.
-    pub kv_write: HashMap<usize, (TensorId, usize)>,
+    /// Producer op idx → fused KV write. See [`KvWrite`] for which following op(s) are absorbed.
+    pub kv_write: HashMap<usize, KvWrite>,
     /// `Add(a, b)` op idx → absorbed `RmsNorm` op idx. The absorbed `RmsNorm` is at `idx + 1`.
     pub add_rms_norm: HashMap<usize, usize>,
     /// `MoeFfn` op idx → (residual operand, final `Add` dst). The absorbed `Add` is at `idx + 1`.
@@ -91,8 +156,8 @@ pub struct FusionPlan {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn plan_fusions(graph: &Graph, cfg: &FusionCfg) -> FusionPlan {
     let mut plan = FusionPlan::default();
-    if cfg.kv_write {
-        plan_kv_write(graph, &mut plan);
+    if let Some(mode) = cfg.kv_write {
+        plan_kv_write(graph, mode, &mut plan);
     }
     if let Some(c) = cfg.linear_add.as_ref().filter(|c| c.enabled) {
         plan_linear_add(graph, c, &mut plan);
@@ -271,53 +336,358 @@ fn match_add_operands(a: TensorId, b: TensorId, dst: TensorId) -> Option<(Tensor
     }
 }
 
-/// `Rope`/`QkNormRope(Internal f16 dst) → WriteKv(f16 cache)`: redirect the fused rope kernel's f16
-/// K-row write straight into the KV cache, absorbing the standalone `WriteKv`.
-fn plan_kv_write(graph: &Graph, plan: &mut FusionPlan) {
-    for (i, op) in graph.ops.iter().enumerate() {
-        // QkNormRope (qwen/gemma) or f16-out Rope (llama) — both write the f16 K row the peephole
-        // can redirect straight into the KV cache.
-        let (Op::QkNormRope { dst: kxx, .. } | Op::Rope { dst: kxx, .. }) = op else {
-            continue;
-        };
-        // Only fuse an Internal (scratch) dst (we redirect the write into the KV cache). The output
-        // must be f16 (the shader casts f32→f16); WriteKv of an f16 src is a plain copy.
-        if !matches!(graph.tensors[kxx.0 as usize].kind, TensorKind::Internal) {
+/// `Rope`/`QkNormRope → WriteKv`, `QkNorm → WriteKv` (optionally folding a preceding `Copy`),
+/// and `Rope → QkNorm → WriteKv`: redirect the producer's cache write straight into the KV cache
+/// (f16 or `Q8_0`), absorbing the standalone `WriteKv` (and the chain's `QkNorm` / the folded
+/// `Copy`). A Q8_0 cache additionally requires a row width and head dim that are whole 32-element
+/// Q8 blocks, and the head dim must fit the fused kernels' shared staging.
+fn plan_kv_write(graph: &Graph, mode: KvWriteMode, plan: &mut FusionPlan) {
+    let q8_block = crate::decode_spec::block_layout(DType::Q8_0).0 as u32;
+    let full = matches!(mode, KvWriteMode::Full);
+    for i in 0..graph.ops.len() {
+        if plan.skip.contains(&i) {
             continue;
         }
-        if !matches!(graph.desc(*kxx).dtype, DType::F16) {
-            continue;
-        }
-        let Some(Op::WriteKv {
-            src,
-            cache,
-            pos,
-            rows,
-            row_stride,
-        }) = graph.ops.get(i + 1)
-        else {
-            continue;
-        };
-        // A Q8_0 cache needs a real quantizing WriteKv (store_q8), so DON'T fuse the f16 rope write
-        // into it — leave the standalone WriteKv to run.
-        if src == kxx && matches!(graph.desc(*cache).dtype, DType::F16) {
-            // SWA ring cache (row capacity < full context): the write row is pos % cap_rows. The
-            // fused rope kernels write `rows` CONTIGUOUS rows from out_base, so a batched prefill
-            // write that would cross the ring's wrap boundary can't fuse — leave the standalone
-            // WriteKv, whose lowering splits the write at the wrap. Decode (rows == 1) always fuses;
-            // a full-context cache never wraps (pos < cap_rows).
-            let cap_rows = graph.desc(*cache).numel() / (*row_stride as usize).max(1);
-            let pos_r = if cap_rows > 0 {
-                *pos as usize % cap_rows
-            } else {
-                *pos as usize
-            };
-            if cap_rows == 0 || pos_r + *rows as usize <= cap_rows {
-                plan.kv_write.insert(i, (*cache, pos_r));
-                plan.skip.insert(i + 1);
+        match &graph.ops[i] {
+            Op::QkNormRope {
+                dst: kxx,
+                rows,
+                n_head,
+                head_dim,
+                x_stride,
+                ..
+            } => plan_rope_write(
+                graph, plan, i, *kxx, *rows, *n_head, *head_dim, *x_stride, q8_block, full,
+            ),
+            Op::Rope {
+                dst: kxx,
+                rows,
+                n_head,
+                head_dim,
+                neox,
+                backward,
+                x_stride,
+                ..
+            } => {
+                // Llama4's rope layer emits Rope → in-place QkNorm → WriteKv; collapse all three
+                // when that chain matches.
+                if full
+                    && plan_rope_l2norm(
+                        graph, plan, i, *kxx, *rows, *n_head, *head_dim, *neox, *backward,
+                        *x_stride, q8_block,
+                    )
+                {
+                    continue;
+                }
+                if !*neox && !*backward {
+                    plan_rope_write(
+                        graph, plan, i, *kxx, *rows, *n_head, *head_dim, *x_stride, q8_block, full,
+                    );
+                }
             }
+            Op::QkNorm {
+                x,
+                weight,
+                dst,
+                rows,
+                n_head,
+                head_dim,
+                x_stride,
+                ..
+            } if full => plan_norm_write(
+                graph, plan, i, *x, *weight, *dst, *rows, *n_head, *head_dim, *x_stride, q8_block,
+            ),
+            _ => {}
         }
     }
+}
+
+/// The ring row `pos % cap_rows` when `rows` contiguous rows fit before the ring wraps, `None`
+/// when the write would cross the wrap (or the cache/row geometry is degenerate). A full-context
+/// cache never wraps (`pos < cap_rows`), so the result is `pos`.
+fn kv_ring_row(
+    graph: &Graph,
+    cache: TensorId,
+    pos: u32,
+    rows: u32,
+    row_stride: u32,
+) -> Option<usize> {
+    let rs = row_stride as usize;
+    if rs == 0 || rows == 0 {
+        return None;
+    }
+    let cap = graph.desc(cache).numel();
+    if cap < rs || !cap.is_multiple_of(rs) {
+        return None;
+    }
+    let cap_rows = cap / rs;
+    let pos_r = pos as usize % cap_rows;
+    (pos_r + rows as usize <= cap_rows).then_some(pos_r)
+}
+
+/// A Q8_0 cache write needs a row width and head dim that are whole 32-element Q8 blocks, and a
+/// head dim within the fused kernels' shared staging bound.
+fn q8_write_ok(row_stride: u32, head_dim: u32, q8_block: u32) -> bool {
+    row_stride.is_multiple_of(q8_block)
+        && head_dim.is_multiple_of(q8_block)
+        && head_dim <= KV_WRITE_MAX_HD
+}
+
+/// `QkNormRope`/`Rope(Internal f16 dst) → WriteKv(cache)`. The producer must write a f16 scratch
+/// row that only the absorbed `WriteKv` reads (`dst_only_read_by_next`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the producer's shape and the block size"
+)]
+fn plan_rope_write(
+    graph: &Graph,
+    plan: &mut FusionPlan,
+    i: usize,
+    kxx: TensorId,
+    rows: u32,
+    n_head: u32,
+    head_dim: u32,
+    x_stride: u32,
+    q8_block: u32,
+    allow_q8: bool,
+) {
+    if !matches!(graph.tensors[kxx.0 as usize].kind, TensorKind::Internal) {
+        return;
+    }
+    if graph.desc(kxx).dtype != DType::F16 {
+        return;
+    }
+    let Some(Op::WriteKv {
+        src,
+        cache,
+        pos,
+        rows: wrows,
+        row_stride,
+    }) = graph.ops.get(i + 1)
+    else {
+        return;
+    };
+    if *src != kxx || *wrows != rows {
+        return;
+    }
+    if (*row_stride as usize) != (n_head as usize) * (head_dim as usize) {
+        return;
+    }
+    let cache_dt = graph.desc(*cache).dtype;
+    let q8 = cache_dt == DType::Q8_0;
+    if !matches!(cache_dt, DType::F16 | DType::Q8_0) {
+        return;
+    }
+    if q8 && (!allow_q8 || x_stride != 0 || !q8_write_ok(*row_stride, head_dim, q8_block)) {
+        // The Q8 builds read a dense x and quantize per head block.
+        return;
+    }
+    let Some(pos_r) = kv_ring_row(graph, *cache, *pos, *wrows, *row_stride) else {
+        return;
+    };
+    if !dst_only_read_by_next(graph, i + 2, kxx) {
+        return;
+    }
+    plan.kv_write.insert(
+        i,
+        KvWrite::Rope {
+            cache: *cache,
+            pos: pos_r,
+        },
+    );
+    plan.skip.insert(i + 1);
+}
+
+/// `Rope(Internal f16 dst) → QkNorm(in-place, weighted f16) → WriteKv(cache)`: one fused rope +
+/// post-RoPE L2-norm + cache write. Returns whether the chain was planned.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the rope's shape and the Q8 block size"
+)]
+fn plan_rope_l2norm(
+    graph: &Graph,
+    plan: &mut FusionPlan,
+    i: usize,
+    kxx: TensorId,
+    rows: u32,
+    n_head: u32,
+    head_dim: u32,
+    neox: bool,
+    backward: bool,
+    x_stride: u32,
+    q8_block: u32,
+) -> bool {
+    if neox || backward || x_stride != 0 || head_dim > KV_WRITE_MAX_HD {
+        return false;
+    }
+    if !matches!(graph.tensors[kxx.0 as usize].kind, TensorKind::Internal) {
+        return false;
+    }
+    if graph.desc(kxx).dtype != DType::F16 {
+        return false;
+    }
+    let Some(Op::QkNorm {
+        x,
+        weight: Some(weight),
+        dst,
+        rows: qrows,
+        n_head: qn_head,
+        head_dim: qhead_dim,
+        x_stride: qx_stride,
+        ..
+    }) = graph.ops.get(i + 1)
+    else {
+        return false;
+    };
+    if *x != kxx
+        || *dst != kxx
+        || *qrows != rows
+        || *qn_head != n_head
+        || *qhead_dim != head_dim
+        || *qx_stride != 0
+        || graph.desc(*weight).dtype != DType::F32
+    {
+        return false;
+    }
+    let Some(Op::WriteKv {
+        src,
+        cache,
+        pos,
+        rows: wrows,
+        row_stride,
+    }) = graph.ops.get(i + 2)
+    else {
+        return false;
+    };
+    if *src != kxx
+        || *wrows != rows
+        || (*row_stride as usize) != (n_head as usize) * (head_dim as usize)
+    {
+        return false;
+    }
+    let cache_dt = graph.desc(*cache).dtype;
+    if !matches!(cache_dt, DType::F16 | DType::Q8_0) {
+        return false;
+    }
+    if cache_dt == DType::Q8_0 && !q8_write_ok(*row_stride, head_dim, q8_block) {
+        return false;
+    }
+    let Some(pos_r) = kv_ring_row(graph, *cache, *pos, *wrows, *row_stride) else {
+        return false;
+    };
+    if !dst_only_read_by_next(graph, i + 3, kxx) {
+        return false;
+    }
+    plan.kv_write.insert(
+        i,
+        KvWrite::RopeL2Norm {
+            cache: *cache,
+            pos: pos_r,
+        },
+    );
+    plan.skip.insert(i + 1);
+    plan.skip.insert(i + 2);
+    true
+}
+
+/// `QkNorm → WriteKv(cache)`: the norm writes the row into the cache directly. When the norm
+/// reads a same-dtype `Copy` output that only it consumes, the `Copy` folds into its read too.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the norm's shape and the Q8 block size"
+)]
+fn plan_norm_write(
+    graph: &Graph,
+    plan: &mut FusionPlan,
+    i: usize,
+    x: TensorId,
+    weight: Option<TensorId>,
+    dst: TensorId,
+    rows: u32,
+    n_head: u32,
+    head_dim: u32,
+    x_stride: u32,
+    q8_block: u32,
+) {
+    if x_stride != 0 {
+        return;
+    }
+    let Some(weight) = weight else {
+        // The fused norm/write kernel multiplies by `w`; a weightless (`None`) norm has no kernel.
+        return;
+    };
+    if graph.desc(weight).dtype != DType::F32
+        || graph.desc(x).dtype != DType::F32
+        || graph.desc(dst).dtype != DType::F32
+    {
+        return;
+    }
+    if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) {
+        return;
+    }
+    let Some(Op::WriteKv {
+        src,
+        cache,
+        pos,
+        rows: wrows,
+        row_stride,
+    }) = graph.ops.get(i + 1)
+    else {
+        return;
+    };
+    if *src != dst || *wrows != rows {
+        return;
+    }
+    let row = (n_head as usize) * (head_dim as usize);
+    if (*row_stride as usize) != row {
+        return;
+    }
+    let cache_dt = graph.desc(*cache).dtype;
+    if !matches!(cache_dt, DType::F16 | DType::Q8_0) {
+        return;
+    }
+    if cache_dt == DType::Q8_0 && !q8_write_ok(*row_stride, head_dim, q8_block) {
+        return;
+    }
+    let Some(pos_r) = kv_ring_row(graph, *cache, *pos, *wrows, *row_stride) else {
+        return;
+    };
+    if !dst_only_read_by_next(graph, i + 2, dst) {
+        return;
+    }
+    // A preceding same-dtype Copy into this norm's input may fold when the norm is its only
+    // reader and nothing reads the Copy output after the absorbed write.
+    let mut copy = None;
+    if i > 0
+        && !plan.skip.contains(&(i - 1))
+        && let Some(Op::Copy {
+            src: csrc,
+            src_off: 0,
+            dst: cdst,
+            dst_off: 0,
+            n,
+        }) = graph.ops.get(i - 1)
+        && *cdst == x
+        && matches!(graph.tensors[x.0 as usize].kind, TensorKind::Internal)
+        && graph.desc(*csrc).dtype == DType::F32
+        && graph.desc(*cdst).dtype == DType::F32
+        && *n as usize == (rows as usize) * row
+        && dst_only_read_by_next(graph, i + 2, x)
+    {
+        copy = Some((i - 1, *csrc));
+    }
+    plan.kv_write.insert(
+        i,
+        KvWrite::Norm {
+            cache: *cache,
+            pos: pos_r,
+            copy,
+        },
+    );
+    if let Some((ci, _)) = copy {
+        plan.skip.insert(ci);
+    }
+    plan.skip.insert(i + 1);
 }
 
 /// Live-range check: from op index `start`, is `dst` read by NOTHING before it is next rewritten?
@@ -385,7 +755,7 @@ mod tests {
                         enabled,
                         allow_prefill: false,
                     }),
-                    kv_write: false,
+                    kv_write: None,
                     add_rms_norm: false,
                     moe_add: false,
                 },
@@ -451,7 +821,7 @@ mod tests {
                     enabled: true,
                     allow_prefill: false,
                 }),
-                kv_write: false,
+                kv_write: None,
                 add_rms_norm: false,
                 moe_add: false,
             },
@@ -466,7 +836,7 @@ mod tests {
                     enabled: true,
                     allow_prefill: true,
                 }),
-                kv_write: false,
+                kv_write: None,
                 add_rms_norm: false,
                 moe_add: false,
             },
@@ -505,7 +875,7 @@ mod tests {
             g,
             &FusionCfg {
                 linear_add: None,
-                kv_write: false,
+                kv_write: None,
                 add_rms_norm: enabled,
                 moe_add: false,
             },
@@ -698,7 +1068,7 @@ mod tests {
             g,
             &FusionCfg {
                 linear_add: None,
-                kv_write: false,
+                kv_write: None,
                 add_rms_norm: false,
                 moe_add: enabled,
             },
@@ -827,7 +1197,7 @@ mod tests {
                 enabled: true,
                 allow_prefill: true,
             }),
-            kv_write: false,
+            kv_write: None,
             add_rms_norm: false,
             moe_add: false,
         };
@@ -876,5 +1246,596 @@ mod tests {
         external.tensors[dst.0 as usize].kind = TensorKind::Output;
         let plan = plan_fusions(&external, &cfg);
         assert!(plan.linear_add.is_empty());
+    }
+
+    fn plan_kv(g: &Graph) -> FusionPlan {
+        plan_fusions(
+            g,
+            &FusionCfg {
+                linear_add: None,
+                kv_write: Some(KvWriteMode::Full),
+                add_rms_norm: false,
+                moe_add: false,
+            },
+        )
+    }
+
+    /// A K producer (`QkNormRope` when `rope` is false, else `Rope`) → `WriteKv` graph.
+    fn kv_rope_graph(
+        rope: bool,
+        cache_dt: DType,
+        head_dim: u32,
+        n_head: u32,
+        cap_rows: u32,
+        pos: u32,
+        rows: u32,
+    ) -> (Graph, TensorId, TensorId) {
+        let stride = n_head * head_dim;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![(rows * stride) as usize], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![head_dim as usize], DType::F32));
+        let positions = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let k16 = g.internal(TensorDesc::new(vec![(rows * stride) as usize], DType::F16));
+        let cache = g.input(TensorDesc::new(
+            vec![(cap_rows * stride) as usize],
+            cache_dt,
+        ));
+        if rope {
+            g.push(Op::Rope {
+                x,
+                positions,
+                dst: k16,
+                rows,
+                n_head,
+                head_dim,
+                rope_dim: head_dim,
+                theta: 1e4,
+                freq_factors: None,
+                neox: false,
+                backward: false,
+                x_stride: 0,
+            });
+        } else {
+            g.push(Op::QkNormRope {
+                x,
+                weight: w,
+                positions,
+                dst: k16,
+                rows,
+                n_head,
+                head_dim,
+                rope_dim: head_dim,
+                theta: 1e4,
+                eps: 1e-6,
+                freq_factors: None,
+                x_stride: 0,
+            });
+        }
+        g.push(Op::WriteKv {
+            src: k16,
+            cache,
+            rows,
+            row_stride: stride,
+            pos,
+        });
+        (g, k16, cache)
+    }
+
+    #[test]
+    fn kv_write_fuses_f16_and_q8_rope_producers_and_rejects_bad_q8_layout() {
+        // QkNormRope and Rope both fuse into an f16 cache (any head width).
+        for rope in [false, true] {
+            let (g, _, cache) = kv_rope_graph(rope, DType::F16, 48, 1, 4, 1, 1);
+            let p = plan_kv(&g);
+            assert_eq!(
+                p.kv_write.get(&0),
+                Some(&KvWrite::Rope { cache, pos: 1 }),
+                "f16 rope={rope}"
+            );
+            assert!(p.skip.contains(&1));
+        }
+        // Q8_0 with a block-aligned head and row fuses.
+        for rope in [false, true] {
+            let (g, _, cache) = kv_rope_graph(rope, DType::Q8_0, 64, 2, 4, 1, 1);
+            let p = plan_kv(&g);
+            assert_eq!(
+                p.kv_write.get(&0),
+                Some(&KvWrite::Rope { cache, pos: 1 }),
+                "q8 rope={rope}"
+            );
+            assert!(p.skip.contains(&1));
+        }
+        // A head that is not a whole 32-element block cannot fuse into Q8_0, but still fuses f16.
+        for rope in [false, true] {
+            let (g, _, _) = kv_rope_graph(rope, DType::Q8_0, 48, 1, 4, 1, 1);
+            assert!(plan_kv(&g).kv_write.is_empty(), "unaligned Q8 rope={rope}");
+            let (g, _, _) = kv_rope_graph(rope, DType::F16, 48, 1, 4, 1, 1);
+            assert!(!plan_kv(&g).kv_write.is_empty(), "aligned f16 rope={rope}");
+        }
+        // A cache dtype the fused kernels do not write (f32) does not fuse.
+        let (g, _, _) = kv_rope_graph(false, DType::F32, 64, 2, 4, 1, 1);
+        assert!(plan_kv(&g).kv_write.is_empty());
+        // A head past the shared staging bound does not fuse a Q8 or post-RoPE norm write.
+        let (g, _, _) = kv_rope_graph(false, DType::Q8_0, KV_WRITE_MAX_HD + 32, 1, 2, 0, 1);
+        assert!(plan_kv(&g).kv_write.is_empty());
+    }
+
+    #[test]
+    fn kv_write_preserves_the_swa_ring_wrap_rule() {
+        // cap_rows = 4: a batch of 2 rows at pos 3 crosses the wrap and must stay unfused.
+        let (g, _, _) = kv_rope_graph(false, DType::F16, 64, 2, 4, 3, 2);
+        assert!(plan_kv(&g).kv_write.is_empty());
+        // The same batch at pos 2 fits contiguously and fuses at the pre-modded row.
+        let (g, _, cache) = kv_rope_graph(false, DType::F16, 64, 2, 4, 2, 2);
+        assert_eq!(
+            plan_kv(&g).kv_write.get(&0),
+            Some(&KvWrite::Rope { cache, pos: 2 })
+        );
+        // Decode at a wrapped position writes row pos % cap_rows (same for Q8).
+        let (g, _, cache) = kv_rope_graph(true, DType::Q8_0, 64, 2, 4, 5, 1);
+        assert_eq!(
+            plan_kv(&g).kv_write.get(&0),
+            Some(&KvWrite::Rope { cache, pos: 1 })
+        );
+    }
+
+    #[test]
+    fn kv_write_fuses_unit_weight_v_norm_and_folds_a_dead_copy() {
+        let build = |cache_dt: DType, with_copy: bool, extra_reader: bool| {
+            let (rows, n_head, head_dim, cap_rows) = (2u32, 2u32, 64u32, 8u32);
+            let n = (rows * n_head * head_dim) as usize;
+            let mut g = Graph::new();
+            let k = g.input(TensorDesc::new(vec![n], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![head_dim as usize], DType::F32));
+            let cache = g.input(TensorDesc::new(
+                vec![(cap_rows * n_head * head_dim) as usize],
+                cache_dt,
+            ));
+            let (x, dst) = if with_copy {
+                let v = g.internal(TensorDesc::new(vec![n], DType::F32));
+                g.push(Op::Copy {
+                    src: k,
+                    src_off: 0,
+                    dst: v,
+                    dst_off: 0,
+                    n: n as u32,
+                });
+                (v, v)
+            } else {
+                let x = g.input(TensorDesc::new(vec![n], DType::F32));
+                let dst = g.internal(TensorDesc::new(vec![n], DType::F32));
+                (x, dst)
+            };
+            g.push(Op::QkNorm {
+                x,
+                weight: Some(w),
+                dst,
+                rows,
+                n_head,
+                head_dim,
+                eps: 1e-6,
+                x_stride: 0,
+            });
+            g.push(Op::WriteKv {
+                src: dst,
+                cache,
+                rows,
+                row_stride: n_head * head_dim,
+                pos: 1,
+            });
+            if extra_reader {
+                let out = g.output(TensorDesc::new(vec![n], DType::F32));
+                g.push(Op::Copy {
+                    src: dst,
+                    src_off: 0,
+                    dst: out,
+                    dst_off: 0,
+                    n: n as u32,
+                });
+            }
+            (g, cache, dst)
+        };
+        for cache_dt in [DType::F16, DType::Q8_0] {
+            let (g, cache, _) = build(cache_dt, false, false);
+            assert_eq!(
+                plan_kv(&g).kv_write.get(&0),
+                Some(&KvWrite::Norm {
+                    cache,
+                    pos: 1,
+                    copy: None
+                })
+            );
+            // Gemma4's `aw.wv == None` Copy folds into the unit-weight V-norm read and both Copy
+            // and WriteKv skip.
+            let (g, cache, _) = build(cache_dt, true, false);
+            let p = plan_kv(&g);
+            assert_eq!(
+                p.kv_write.get(&1),
+                Some(&KvWrite::Norm {
+                    cache,
+                    pos: 1,
+                    copy: Some((0, TensorId(0))),
+                }),
+                "copy folded for {cache_dt:?}"
+            );
+            assert!(p.skip.contains(&0) && p.skip.contains(&2));
+            // A later reader of the norm's dst blocks the fusion.
+            let (g, _, _) = build(cache_dt, false, true);
+            assert!(plan_kv(&g).kv_write.is_empty());
+            // A later reader of a Copy's dst keeps the Copy but still allows the norm when the
+            // norm writes a different tensor.
+            let n = 2 * 2 * 64;
+            let mut g = Graph::new();
+            let k = g.input(TensorDesc::new(vec![n], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![64], DType::F32));
+            let cache = g.input(TensorDesc::new(vec![8 * 2 * 64], cache_dt));
+            let x = g.internal(TensorDesc::new(vec![n], DType::F32));
+            let dst = g.internal(TensorDesc::new(vec![n], DType::F32));
+            g.push(Op::Copy {
+                src: k,
+                src_off: 0,
+                dst: x,
+                dst_off: 0,
+                n: n as u32,
+            });
+            g.push(Op::QkNorm {
+                x,
+                weight: Some(w),
+                dst,
+                rows: 2,
+                n_head: 2,
+                head_dim: 64,
+                eps: 1e-6,
+                x_stride: 0,
+            });
+            g.push(Op::WriteKv {
+                src: dst,
+                cache,
+                rows: 2,
+                row_stride: 128,
+                pos: 1,
+            });
+            let extra = g.output(TensorDesc::new(vec![n], DType::F32));
+            g.push(Op::Copy {
+                src: x,
+                src_off: 0,
+                dst: extra,
+                dst_off: 0,
+                n: n as u32,
+            });
+            let p = plan_kv(&g);
+            assert_eq!(
+                p.kv_write.get(&1),
+                Some(&KvWrite::Norm {
+                    cache,
+                    pos: 1,
+                    copy: None
+                })
+            );
+            assert!(!p.skip.contains(&0));
+        }
+    }
+
+    #[test]
+    fn kv_write_refuses_unaligned_q8_and_weightless_v_norm() {
+        // A weightless (`None`) QkNorm and an unaligned Q8 row both stay unfused.
+        let build = |with_weight: bool, cache_dt: DType, head_dim: u32| {
+            let (rows, n_head, cap_rows) = (1u32, 1u32, 4u32);
+            let n = (rows * n_head * head_dim) as usize;
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![n], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![head_dim as usize], DType::F32));
+            let dst = g.internal(TensorDesc::new(vec![n], DType::F32));
+            let cache = g.input(TensorDesc::new(
+                vec![(cap_rows * n_head * head_dim) as usize],
+                cache_dt,
+            ));
+            g.push(Op::QkNorm {
+                x,
+                weight: with_weight.then_some(w),
+                dst,
+                rows,
+                n_head,
+                head_dim,
+                eps: 1e-6,
+                x_stride: 0,
+            });
+            g.push(Op::WriteKv {
+                src: dst,
+                cache,
+                rows,
+                row_stride: n_head * head_dim,
+                pos: 0,
+            });
+            g
+        };
+        // Head dim 40 is not a whole 32-element Q8 block: refused for Q8, while an aligned 64 fuses
+        // (so the refusal is the alignment check, not a broken graph).
+        assert!(
+            plan_kv(&build(true, DType::Q8_0, 40)).kv_write.is_empty(),
+            "unaligned Q8 row must not fuse"
+        );
+        assert!(
+            plan_kv(&build(true, DType::Q8_0, 64))
+                .kv_write
+                .contains_key(&0),
+            "aligned Q8 row must fuse"
+        );
+        // A `None`-weight norm has no fused build, for f16 and Q8 alike.
+        assert!(
+            plan_kv(&build(false, DType::F16, 64)).kv_write.is_empty(),
+            "weightless f16 V-norm must not fuse"
+        );
+        assert!(
+            plan_kv(&build(false, DType::Q8_0, 64)).kv_write.is_empty(),
+            "weightless Q8 V-norm must not fuse"
+        );
+    }
+
+    #[test]
+    fn kv_write_does_not_fold_a_copy_into_an_output_tensor() {
+        let (rows, n_head, head_dim, cap_rows) = (1u32, 2u32, 64u32, 8u32);
+        let n = (rows * n_head * head_dim) as usize;
+        let mut g = Graph::new();
+        let k = g.input(TensorDesc::new(vec![n], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![head_dim as usize], DType::F32));
+        let cache = g.input(TensorDesc::new(
+            vec![(cap_rows * n_head * head_dim) as usize],
+            DType::F16,
+        ));
+        let v = g.output(TensorDesc::new(vec![n], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![n], DType::F32));
+        g.push(Op::Copy {
+            src: k,
+            src_off: 0,
+            dst: v,
+            dst_off: 0,
+            n: n as u32,
+        });
+        g.push(Op::QkNorm {
+            x: v,
+            weight: Some(w),
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            eps: 1e-6,
+            x_stride: 0,
+        });
+        g.push(Op::WriteKv {
+            src: dst,
+            cache,
+            rows,
+            row_stride: n_head * head_dim,
+            pos: 1,
+        });
+        let p = plan_kv(&g);
+        assert_eq!(
+            p.kv_write.get(&1),
+            Some(&KvWrite::Norm {
+                cache,
+                pos: 1,
+                copy: None,
+            }),
+            "a Copy into an Output tensor must not be folded into the norm read"
+        );
+        assert!(!p.skip.contains(&0), "the Copy into the output still runs");
+        assert!(p.skip.contains(&2), "the WriteKv is absorbed");
+    }
+
+    /// A V-side `QkNorm → WriteKv` graph: weight is the unit weight Gemma4 uses.
+    fn kv_v_norm_graph(
+        cache_dt: DType,
+        head_dim: u32,
+        n_head: u32,
+        cap_rows: u32,
+        pos: u32,
+        rows: u32,
+    ) -> (Graph, TensorId) {
+        let stride = n_head * head_dim;
+        let n = (rows * stride) as usize;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![n], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![head_dim as usize], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![n], DType::F32));
+        let cache = g.input(TensorDesc::new(
+            vec![(cap_rows * stride) as usize],
+            cache_dt,
+        ));
+        g.push(Op::QkNorm {
+            x,
+            weight: Some(w),
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            eps: 1e-6,
+            x_stride: 0,
+        });
+        g.push(Op::WriteKv {
+            src: dst,
+            cache,
+            rows,
+            row_stride: stride,
+            pos,
+        });
+        (g, cache)
+    }
+
+    /// A Llama4 `Rope → QkNorm(in-place) → WriteKv` chain graph.
+    fn kv_l2norm_chain_graph(
+        cache_dt: DType,
+        head_dim: u32,
+        n_head: u32,
+        cap_rows: u32,
+        pos: u32,
+        rows: u32,
+    ) -> (Graph, TensorId) {
+        let stride = n_head * head_dim;
+        let n = (rows * stride) as usize;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![n], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![head_dim as usize], DType::F32));
+        let positions = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let k16 = g.internal(TensorDesc::new(vec![n], DType::F16));
+        let cache = g.input(TensorDesc::new(
+            vec![(cap_rows * stride) as usize],
+            cache_dt,
+        ));
+        g.push(Op::Rope {
+            x,
+            positions,
+            dst: k16,
+            rows,
+            n_head,
+            head_dim,
+            rope_dim: head_dim,
+            theta: 1e4,
+            freq_factors: None,
+            neox: false,
+            backward: false,
+            x_stride: 0,
+        });
+        g.push(Op::QkNorm {
+            x: k16,
+            weight: Some(w),
+            dst: k16,
+            rows,
+            n_head,
+            head_dim,
+            eps: 1e-6,
+            x_stride: 0,
+        });
+        g.push(Op::WriteKv {
+            src: k16,
+            cache,
+            rows,
+            row_stride: stride,
+            pos,
+        });
+        (g, cache)
+    }
+
+    #[test]
+    fn kv_write_preserves_swa_ring_wrap_for_v_norm_and_llama4_chain() {
+        // V-side `QkNorm → WriteKv`: a batch of 2 at pos 3 crosses a 4-row ring and stays unfused.
+        let (g, _) = kv_v_norm_graph(DType::F16, 64, 2, 4, 3, 2);
+        assert!(plan_kv(&g).kv_write.is_empty());
+        // The same batch at pos 2 fits contiguously and fuses at the pre-modded row.
+        let (g, cache) = kv_v_norm_graph(DType::F16, 64, 2, 4, 2, 2);
+        assert_eq!(
+            plan_kv(&g).kv_write.get(&0),
+            Some(&KvWrite::Norm {
+                cache,
+                pos: 2,
+                copy: None,
+            })
+        );
+        // Decode at a wrapped position writes row pos % cap_rows (Q8 too).
+        let (g, cache) = kv_v_norm_graph(DType::Q8_0, 64, 2, 4, 5, 1);
+        assert_eq!(
+            plan_kv(&g).kv_write.get(&0),
+            Some(&KvWrite::Norm {
+                cache,
+                pos: 1,
+                copy: None,
+            })
+        );
+
+        // Llama4 `Rope → QkNorm → WriteKv`: the same wrap rule on a multi-row batch.
+        for dt in [DType::F16, DType::Q8_0] {
+            let (g, _) = kv_l2norm_chain_graph(dt, 64, 2, 4, 3, 2);
+            assert!(plan_kv(&g).kv_write.is_empty(), "wrapping chain {dt:?}");
+            let (g, cache) = kv_l2norm_chain_graph(dt, 64, 2, 4, 2, 2);
+            assert_eq!(
+                plan_kv(&g).kv_write.get(&0),
+                Some(&KvWrite::RopeL2Norm { cache, pos: 2 }),
+                "contiguous chain {dt:?}"
+            );
+            let (g, cache) = kv_l2norm_chain_graph(dt, 64, 2, 4, 5, 1);
+            assert_eq!(
+                plan_kv(&g).kv_write.get(&0),
+                Some(&KvWrite::RopeL2Norm { cache, pos: 1 }),
+                "wrapped chain {dt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn kv_write_fuses_the_llama4_post_rope_l2norm_chain() {
+        let build = |cache_dt: DType, in_place: bool| {
+            let (rows, n_head, head_dim, cap_rows) = (1u32, 2u32, 64u32, 4u32);
+            let n = (rows * n_head * head_dim) as usize;
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![n], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![head_dim as usize], DType::F32));
+            let positions = g.input(TensorDesc::new(vec![1], DType::I32));
+            let k16 = g.internal(TensorDesc::new(vec![n], DType::F16));
+            let norm_dst = if in_place {
+                k16
+            } else {
+                g.internal(TensorDesc::new(vec![n], DType::F16))
+            };
+            let cache = g.input(TensorDesc::new(
+                vec![(cap_rows * n_head * head_dim) as usize],
+                cache_dt,
+            ));
+            g.push(Op::Rope {
+                x,
+                positions,
+                dst: k16,
+                rows,
+                n_head,
+                head_dim,
+                rope_dim: head_dim,
+                theta: 1e4,
+                freq_factors: None,
+                neox: false,
+                backward: false,
+                x_stride: 0,
+            });
+            g.push(Op::QkNorm {
+                x: k16,
+                weight: Some(w),
+                dst: norm_dst,
+                rows,
+                n_head,
+                head_dim,
+                eps: 1e-6,
+                x_stride: 0,
+            });
+            g.push(Op::WriteKv {
+                src: norm_dst,
+                cache,
+                rows,
+                row_stride: n_head * head_dim,
+                pos: 1,
+            });
+            (g, cache)
+        };
+        for cache_dt in [DType::F16, DType::Q8_0] {
+            let (g, cache) = build(cache_dt, true);
+            let p = plan_kv(&g);
+            assert_eq!(
+                p.kv_write.get(&0),
+                Some(&KvWrite::RopeL2Norm { cache, pos: 1 }),
+                "chain for {cache_dt:?}"
+            );
+            assert!(p.skip.contains(&1) && p.skip.contains(&2));
+            // A non-in-place norm writes a different tensor than the rope's dst: no chain.
+            let (g, _) = build(cache_dt, false);
+            assert!(plan_kv(&g).kv_write.is_empty());
+        }
+        // A later reader of the chain's f16 scratch blocks the collapse.
+        let (mut g, _) = build(DType::F16, true);
+        let out = g.output(TensorDesc::new(vec![64 * 2], DType::F32));
+        g.push(Op::Copy {
+            src: TensorId(3),
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: 128,
+        });
+        assert!(plan_kv(&g).kv_write.is_empty());
     }
 }

@@ -2192,7 +2192,7 @@ fn unfuse_arena_aliasing_adds_drops_overlapping_and_zero_fill_folds() {
             enabled: true,
             allow_prefill: true,
         }),
-        kv_write: false,
+        kv_write: None,
         add_rms_norm: false,
         moe_add: false,
     };

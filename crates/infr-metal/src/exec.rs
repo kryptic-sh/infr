@@ -75,7 +75,7 @@ fn fusion_cfg() -> infr_core::fusion::FusionCfg<'static> {
             allow_prefill: false,
         }),
         // f16 Rope/QkNormRope → WriteKv: the fused rope kernels write the cache row directly.
-        kv_write: true,
+        kv_write: Some(infr_core::fusion::KvWriteMode::RopeF16),
         add_rms_norm: false,
         moe_add: false,
     }
@@ -89,7 +89,7 @@ struct RunCtx<'a, 'b> {
     bindings: &'a Bindings<'b>,
     r: &'a mut Resident,
     /// The planned `Rope/QkNormRope → WriteKv` redirects (see [`fusion_cfg`]).
-    fused_kv_write: &'a std::collections::HashMap<usize, (TensorId, usize)>,
+    fused_kv_write: &'a std::collections::HashMap<usize, infr_core::fusion::KvWrite>,
 }
 
 /// This backend's hook into the shared op walk ([`infr_core::exec::run_ops`]): the ambient state
@@ -105,7 +105,7 @@ struct MetalDispatch<'a, 'b, const PROF: bool> {
     g: &'a infr_core::graph::Graph,
     bindings: &'a Bindings<'b>,
     r: &'a mut Resident,
-    fused_kv_write: &'a std::collections::HashMap<usize, (TensorId, usize)>,
+    fused_kv_write: &'a std::collections::HashMap<usize, infr_core::fusion::KvWrite>,
 }
 
 impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PROF> {

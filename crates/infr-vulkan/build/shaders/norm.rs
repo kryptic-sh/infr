@@ -34,6 +34,20 @@ pub(super) const NORM: &[Entry] = &[
     // deepseek4's bare per-head `ggml_rms_norm` on Q). f32 only; the adapter refuses a
     // weightless f16 QkNorm rather than carry a build nothing dispatches.
     ("rmsnorm", "rmsnorm_nw", &["-DNO_WEIGHT"]),
+    // Per-head RMSNorm writing the f16 or planar Q8_0 KV cache directly (Gemma4 V-norm +
+    // WriteKv), static and record-once.
+    ("rmsnorm", "rmsnorm_kv_f16_bda", &["-DKV_WRITE"]),
+    (
+        "rmsnorm",
+        "rmsnorm_kv_f16_dyn_bda",
+        &["-DKV_WRITE", "-DUSE_PARAMS"],
+    ),
+    ("rmsnorm", "rmsnorm_kv_q8_bda", &["-DKV_WRITE", "-DKV_Q8"]),
+    (
+        "rmsnorm",
+        "rmsnorm_kv_q8_dyn_bda",
+        &["-DKV_WRITE", "-DKV_Q8", "-DUSE_PARAMS"],
+    ),
     // Mean-centred LayerNorm (deepseek32's `indexer_k_norm`, Op::LayerNorm) — a separate
     // shader, not an rmsnorm build: it needs two cooperative reductions and a bias binding.
     ("layernorm", "layernorm", &[]),
@@ -67,6 +81,100 @@ pub(super) const ROPE: &[Entry] = &[
         "rope",
         "rope_f16_dyn_ff",
         &["-DOUT_F16", "-DUSE_PARAMS", "-DFREQ_FACTORS"],
+    ),
+    // Q8_0-cache builds: write the planar Q8_0 K cache directly (absorbing store_q8), ring-mapped.
+    (
+        "rope",
+        "rope_f16_q8_bda",
+        &["-DOUT_F16", "-DKV_BDA", "-DQ8_CACHE"],
+    ),
+    (
+        "rope",
+        "rope_f16_q8_ff_bda",
+        &["-DOUT_F16", "-DFREQ_FACTORS", "-DKV_BDA", "-DQ8_CACHE"],
+    ),
+    (
+        "rope",
+        "rope_f16_q8_dyn_bda",
+        &["-DOUT_F16", "-DUSE_PARAMS", "-DKV_BDA", "-DQ8_CACHE"],
+    ),
+    (
+        "rope",
+        "rope_f16_q8_dyn_ff_bda",
+        &[
+            "-DOUT_F16",
+            "-DUSE_PARAMS",
+            "-DFREQ_FACTORS",
+            "-DKV_BDA",
+            "-DQ8_CACHE",
+        ],
+    ),
+    // Post-RoPE L2-norm + cache-write builds (Llama4 Rope → QkNorm → WriteKv), static/record-once
+    // and f16/Q8 caches.
+    (
+        "rope",
+        "rope_f16_l2norm_bda",
+        &["-DOUT_F16", "-DKV_BDA", "-DPOST_L2NORM"],
+    ),
+    (
+        "rope",
+        "rope_f16_l2norm_ff_bda",
+        &["-DOUT_F16", "-DFREQ_FACTORS", "-DKV_BDA", "-DPOST_L2NORM"],
+    ),
+    (
+        "rope",
+        "rope_f16_l2norm_dyn_bda",
+        &["-DOUT_F16", "-DUSE_PARAMS", "-DKV_BDA", "-DPOST_L2NORM"],
+    ),
+    (
+        "rope",
+        "rope_f16_l2norm_dyn_ff_bda",
+        &[
+            "-DOUT_F16",
+            "-DUSE_PARAMS",
+            "-DFREQ_FACTORS",
+            "-DKV_BDA",
+            "-DPOST_L2NORM",
+        ],
+    ),
+    (
+        "rope",
+        "rope_f16_l2norm_q8_bda",
+        &["-DOUT_F16", "-DKV_BDA", "-DPOST_L2NORM", "-DQ8_CACHE"],
+    ),
+    (
+        "rope",
+        "rope_f16_l2norm_q8_ff_bda",
+        &[
+            "-DOUT_F16",
+            "-DFREQ_FACTORS",
+            "-DKV_BDA",
+            "-DPOST_L2NORM",
+            "-DQ8_CACHE",
+        ],
+    ),
+    (
+        "rope",
+        "rope_f16_l2norm_q8_dyn_bda",
+        &[
+            "-DOUT_F16",
+            "-DUSE_PARAMS",
+            "-DKV_BDA",
+            "-DPOST_L2NORM",
+            "-DQ8_CACHE",
+        ],
+    ),
+    (
+        "rope",
+        "rope_f16_l2norm_q8_dyn_ff_bda",
+        &[
+            "-DOUT_F16",
+            "-DUSE_PARAMS",
+            "-DFREQ_FACTORS",
+            "-DKV_BDA",
+            "-DPOST_L2NORM",
+            "-DQ8_CACHE",
+        ],
     ),
 ];
 
@@ -146,5 +254,26 @@ pub(super) const QK_NORM: &[Entry] = &[
         "qk_norm_rope_interleaved",
         "qk_norm_rope_interleaved_dyn_bda",
         &["-DUSE_PARAMS", "-DKV_BDA"],
+    ),
+    // Q8_0-cache builds: write the planar Q8_0 K cache directly with an SWA ring row map.
+    (
+        "qk_norm_rope",
+        "qk_norm_rope_q8_bda",
+        &["-DKV_BDA", "-DQ8_CACHE"],
+    ),
+    (
+        "qk_norm_rope",
+        "qk_norm_rope_q8_ff_bda",
+        &["-DFREQ_FACTORS", "-DKV_BDA", "-DQ8_CACHE"],
+    ),
+    (
+        "qk_norm_rope",
+        "qk_norm_rope_q8_dyn_bda",
+        &["-DUSE_PARAMS", "-DKV_BDA", "-DQ8_CACHE"],
+    ),
+    (
+        "qk_norm_rope",
+        "qk_norm_rope_q8_dyn_ff_bda",
+        &["-DUSE_PARAMS", "-DFREQ_FACTORS", "-DKV_BDA", "-DQ8_CACHE"],
     ),
 ];

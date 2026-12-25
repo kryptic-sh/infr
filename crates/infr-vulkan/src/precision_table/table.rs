@@ -1389,6 +1389,30 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Prefix("rmsnorm_kv_q8")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: the fused Q8_0 KV-write RMSNorm builds are held bit-for-bit to rmsnorm + store_q8 by their own GPU parity test (kv_write_fusion_parity)",
+        ),
+    },
+    Row {
+        stems: &[Stem::Prefix("rmsnorm_kv_f16")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: the fused f16 KV-write RMSNorm builds are held bit-for-bit to rmsnorm + store_f16 by their own GPU parity test (kv_write_fusion_parity)",
+        ),
+    },
+    Row {
         stems: &[Stem::Exact("add_rmsnorm"), Stem::Exact("add_rmsnorm_wide")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -1588,7 +1612,32 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Prefix("qk_")],
+        stems: &[Stem::Prefix("qk_norm_rope_q8")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: the fused Q8_0 KV-write qk_norm_rope builds are held bit-for-bit to qk_norm_rope + store_q8 by their own GPU parity test (kv_write_fusion_parity)",
+        ),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("qk_norm_rope"),
+            Stem::Exact("qk_norm_rope_bda"),
+            Stem::Exact("qk_norm_rope_dyn"),
+            Stem::Exact("qk_norm_rope_dyn_bda"),
+            Stem::Exact("qk_norm_rope_dyn_ff"),
+            Stem::Exact("qk_norm_rope_dyn_ff_bda"),
+            Stem::Exact("qk_norm_rope_ff"),
+            Stem::Exact("qk_norm_rope_ff_bda"),
+            Stem::Exact("qk_norm_rope_interleaved"),
+            Stem::Exact("qk_norm_rope_interleaved_bda"),
+            Stem::Exact("qk_norm_rope_interleaved_dyn"),
+            Stem::Exact("qk_norm_rope_interleaved_dyn_bda"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
@@ -1600,7 +1649,14 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("rope_f16"), Stem::Exact("rope_f16_ff")],
+        stems: &[
+            Stem::Exact("rope_f16"),
+            Stem::Exact("rope_f16_ff"),
+            Stem::Exact("rope_f16_l2norm_bda"),
+            Stem::Exact("rope_f16_l2norm_ff_bda"),
+            Stem::Exact("rope_f16_l2norm_dyn_bda"),
+            Stem::Exact("rope_f16_l2norm_dyn_ff_bda"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
@@ -1608,6 +1664,21 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: Some("rope"),
         reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Prefix("rope_f16_q8"),
+            Stem::Prefix("rope_f16_l2norm_q8"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: the fused Q8_0 KV-write rope builds are held bit-for-bit to rope_f16 (+ QkNorm) + store_q8 by their own GPU parity test (kv_write_fusion_parity)",
+        ),
     },
     Row {
         stems: &[

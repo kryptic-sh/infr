@@ -80,8 +80,10 @@ pub(in crate::adapter) fn write_kv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
     let (rows, rs, pos) = (*rows as usize, *row_stride as usize, *pos as usize);
     let n = rows * rs;
     let (s, c) = (r(*src)?, r(*cache)?);
-    // Q8_0 cache: quantize the row(s) into 34 B/32-elem blocks. For a Q8 cache the K-rope
-    // peephole is disabled, so the K WriteKv (f16 staging) reaches here alongside the f32 V.
+    // Q8_0 cache: quantize the row(s) into 34 B/32-elem blocks. The K-rope peephole fuses a
+    // block-aligned Q8_0 K write into its producer, so a K WriteKv reaching here is the unfused
+    // fallback (a wrap-crossing prefill write or an unsupported producer shape) alongside the V
+    // write; both quantize from f16 K or f32 V (`src_f16` selects).
     let cache_dt = graph.desc(*cache).dtype;
     let cache_q8 = matches!(cache_dt, infr_core::DType::Q8_0);
     let src_f16 = matches!(graph.desc(*src).dtype, infr_core::DType::F16);
@@ -152,8 +154,8 @@ pub(in crate::adapter) fn write_kv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             }
         }
         RopeMode::Dynamic(params) => match graph.desc(*src).dtype {
-            // The only f16 WriteKv (K) is always fused into the QkNormRope and skipped, so a
-            // standalone f16 WriteKv shouldn't reach the record-once path.
+            // The only f16→f16 WriteKv (K) is fused into its rope/norm producer and skipped, so a
+            // standalone f16 WriteKv into an f16 cache shouldn't reach the record-once path.
             infr_core::DType::F16 => {
                 return Err(be("vulkan adapter: dynamic decode f16 WriteKv unexpected"));
             }

@@ -61,12 +61,10 @@ pub(super) fn replays(
         // only your own row IS the right answer.
         && !c.deepseek4
         // A standalone f16 `WriteKv` has no dyn kernel: Vulkan replays an f16 K write only as
-        // the rope→WriteKv pair its peephole fuses into the cache. Two K writes here are not that
-        // pair: llama4's rope layers L2-norm the roped K before it is written —
-        && !c.llama4
-        // — and a NoPE layer (llama4's or smollm3's, `Config::is_nope_layer`) writes the raw K
-        // through an `Op::Copy` cast with no rope at all.
-        && c.no_rope_step == 0
+        // a fused rope/norm → WriteKv pair (`plan_kv_write`), including llama4's post-RoPE L2
+        // norm chain. A NoPE layer (llama4's or smollm3's, `Config::is_nope_layer`) writes the
+        // raw K through an `Op::Copy` cast with no rope at all, so the backend still refuses
+        // that graph (`StandaloneF16WriteKv`) — the backend's answer decides it per graph.
         // Quantized/dense-alt KV caches ride a dequant→f16 prepass with a standalone WriteKv that
         // has no dyn kernel — EXCEPT coupled Q8_0 (K==V==Q8), which replays natively
         // (store_q8_dyn write + the planar-Q8 dyn attention read). A DECOUPLED Q8 side does not

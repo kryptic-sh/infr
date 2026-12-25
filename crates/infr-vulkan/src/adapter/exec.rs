@@ -938,12 +938,14 @@ fn execute_static_inner(
         }
         #[cfg(test)]
         if let Some(rt) = &mut arena_rt {
-            if fused_kv_write.contains_key(&op_idx)
-                || fused_add.contains_key(&op_idx)
+            if let Some(kv) = fused_kv_write.get(&op_idx) {
+                covered_end = covered_end.max(kv.write_op(op_idx));
+            }
+            if fused_add.contains_key(&op_idx)
                 || fused_add_rms_norm.contains_key(&op_idx)
                 || fused_moe_add.contains_key(&op_idx)
             {
-                covered_end = op_idx + 1;
+                covered_end = covered_end.max(op_idx + 1);
             }
             let rec = segments
                 .rec
@@ -1178,7 +1180,7 @@ struct StaticLowering<'be, 'a> {
     bindings: &'a Bindings<'a>,
     aliases: Option<&'a crate::pager::WeightAliases>,
     dense_paged: bool,
-    fused_kv_write: &'a HashMap<usize, (TensorId, usize)>,
+    fused_kv_write: &'a HashMap<usize, infr_core::fusion::KvWrite>,
     fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
     fused_add_rms_norm: &'a HashMap<usize, usize>,
     fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,

@@ -21,6 +21,8 @@ mod gemm_dispatch;
 mod gemv_choice;
 #[path = "adapter_tests/host_parity.rs"]
 mod host_parity;
+#[path = "adapter_tests/kv_write_fusion.rs"]
+mod kv_write_fusion;
 #[path = "adapter_tests/linear_route.rs"]
 mod linear_route;
 #[path = "adapter_tests/moe.rs"]

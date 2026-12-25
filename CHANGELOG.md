@@ -40,6 +40,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Linux systemd socket activation.** `infr_plat::socket::activated_listener`
+  imports one inherited TCP or filesystem Unix listener (`LISTEN_PID` /
+  `LISTEN_FDS` / `LISTEN_PIDFDID`). `infr serve` and `infr multi` pass it to
+  `serve_activated` / `serve_multi_activated`; `serve` and `serve_multi` still
+  bind `--addr` and do not read those variables. A keyless Unix listener keeps
+  the loopback `Host` policy. Abstract Unix sockets are refused. Off Linux, a
+  `LISTEN_PID` that names this process is an error. User units live in
+  `pkg/systemd`; see `docs/systemd.md`.
 - **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
   added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
   (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply

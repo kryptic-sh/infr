@@ -67,6 +67,8 @@ mod state;
 mod stats;
 mod status;
 mod stop;
+#[cfg(all(test, unix))]
+mod uds_tests;
 
 pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
@@ -217,32 +219,110 @@ fn check_serve_config(cfg: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Start the server on a listener the caller already imported. `serve` and [`serve_multi`] do
+/// not read the process environment and do not look for an inherited socket: the CLI calls
+/// [`infr_plat::socket::activated_listener`] and passes the result here, so an embedder that
+/// bound `addr` itself is unaffected.
+///
+/// # Errors
+///
+/// As [`serve`], or when `listener` is not a non-blocking stream socket this build can serve.
+pub async fn serve_activated(
+    generator: Arc<dyn ChatGenerator>,
+    model_id: String,
+    listener: infr_plat::socket::ActivatedListener,
+    n_parallel: usize,
+    cfg: Arc<Config>,
+) -> anyhow::Result<()> {
+    serve_activated_state(
+        AppState::new(generator, model_id, n_parallel, cfg),
+        listener,
+    )
+    .await
+}
+
+/// [`serve_multi`] on a listener the caller already imported. See [`serve_activated`].
+///
+/// # Errors
+///
+/// As [`serve_multi`], or when `listener` is not a non-blocking stream socket this build can serve.
+///
+/// # Panics
+///
+/// If `entries` is empty (see [`AppState::multi`]).
+pub async fn serve_multi_activated(
+    entries: Vec<(String, Arc<dyn ChatGenerator>, usize)>,
+    listener: infr_plat::socket::ActivatedListener,
+    cfg: Arc<Config>,
+) -> anyhow::Result<()> {
+    serve_activated_state(AppState::multi(entries, cfg), listener).await
+}
+
 /// Bind `addr` and run the axum server over a fully-built [`AppState`] (single- or multi-model).
 async fn serve_state(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
     check_serve_config(&state.cfg)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    serve_state_listener(state, listener).await
+    let bound = listener.local_addr()?;
+    serve_incoming(state, listener, host::Bind::Tcp(bound)).await
 }
 
-/// Run the axum server over a fully-built [`AppState`] on an already-bound `listener`. The one
-/// place the listener, the graceful-shutdown latch, and `axum::serve` live.
-async fn serve_state_listener(
-    mut state: AppState,
+/// Run the axum server over a fully-built [`AppState`] on an already-bound `listener`.
+pub(crate) async fn serve_state_listener(
+    state: AppState,
     listener: tokio::net::TcpListener,
 ) -> anyhow::Result<()> {
+    let bound = listener.local_addr()?;
+    serve_incoming(state, listener, host::Bind::Tcp(bound)).await
+}
+
+#[cfg(unix)]
+async fn serve_unix(state: AppState, listener: tokio::net::UnixListener) -> anyhow::Result<()> {
+    let addr = listener.local_addr()?;
+    if addr.as_pathname().is_none() {
+        anyhow::bail!(
+            "abstract or unnamed unix sockets are refused; they have no filesystem permissions"
+        );
+    }
+    serve_incoming(state, listener, host::Bind::Unix).await
+}
+
+pub(crate) async fn serve_activated_state(
+    state: AppState,
+    listener: infr_plat::socket::ActivatedListener,
+) -> anyhow::Result<()> {
+    use infr_plat::socket::ActivatedListener;
+    match listener {
+        ActivatedListener::Tcp(listener) => {
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            serve_state_listener(state, listener).await
+        }
+        #[cfg(unix)]
+        ActivatedListener::Unix(listener) => {
+            let listener = tokio::net::UnixListener::from_std(listener)?;
+            serve_unix(state, listener).await
+        }
+        _ => anyhow::bail!("this build cannot serve the inherited listener"),
+    }
+}
+
+/// The one place the listener, the graceful-shutdown latch, and `axum::serve` live. `bind` is
+/// what the `Host` check sees; `listener`'s own address is only for the listening log.
+async fn serve_incoming<L>(mut state: AppState, listener: L, bind: host::Bind) -> anyhow::Result<()>
+where
+    L: axum::serve::Listener,
+    L::Addr: std::fmt::Debug,
+{
     check_serve_config(&state.cfg)?;
     let n_models = state.models.len();
-    // The bound address, not the requested one: with port 0 only the listener knows the port a
-    // client's `Host` will name.
     let addr = listener.local_addr()?;
-    state.bind = Some(addr);
+    state.bind = Some(bind);
     // The periodic throughput reporter, unless `serve.stats_interval_secs` is 0. It reads the
     // SAME shutdown latch the drain path does, and it is aborted here as well: whichever way the
     // server ends, no task is left ticking.
     let reporter = stats_interval(&state.cfg)
         .map(|period| tokio::spawn(stats_reporter(state.clone(), period)));
     let router = build_router(state);
-    tracing::info!(%addr, %n_models, "infr-server listening");
+    tracing::info!(?addr, %n_models, "infr-server listening");
     let served = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_latched())
         .await;

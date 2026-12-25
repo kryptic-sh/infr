@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 infr-core.workspace = true
 infr-chat.workspace = true
+infr-plat.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
@@ -27,3 +28,5 @@ futures-util = "0.3"
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tempfile = "3"
+libc.workspace = true

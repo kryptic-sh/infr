@@ -105,29 +105,60 @@ pub fn check_allowed_hosts(cfg: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where this process is listening, for the `Host` check.
+#[derive(Clone, Copy, Debug)]
+pub enum Bind {
+    /// A TCP listener. The address is what `local_addr` reports, so port 0 is the port the kernel
+    /// chose, which is the port a client's `Host` names.
+    Tcp(SocketAddr),
+    /// A filesystem Unix-domain socket. It is a local listener: `curl --unix-socket` sends
+    /// `Host: localhost`, and a proxy in front of the socket must not inherit the "bound off
+    /// loopback, so no check" exemption a TCP wildcard bind gets.
+    #[cfg(unix)]
+    Unix,
+}
+
+/// Whether `bind` is a local listener the default `Host` policy guards.
+fn local_listener(bind: Option<Bind>) -> bool {
+    match bind {
+        Some(Bind::Tcp(addr)) => addr.ip().is_loopback(),
+        #[cfg(unix)]
+        Some(Bind::Unix) => true,
+        None => false,
+    }
+}
+
+/// The TCP bind address as a `Host` header names it. A Unix socket has no such name.
+fn tcp_bind_host(bind: Option<Bind>) -> Option<String> {
+    match bind {
+        Some(Bind::Tcp(addr)) => Some(bind_host(addr)),
+        _ => None,
+    }
+}
+
 /// Whether a request naming `host` (`None`: no `Host` header at all) may proceed, for a server
 /// bound to `bind`.
 ///
 /// A web page whose hostname its owner re-resolves to `127.0.0.1` becomes same-origin with a
 /// loopback server, and a keyless one would answer it — but the page's requests still carry the
 /// page's hostname. So a keyless server bound to a loopback address answers only the loopback
-/// names, `*.localhost`, and its own bind address. A server with an API key, or bound to a
-/// non-loopback address, chose its exposure and is not checked — unless `serve.allowed_hosts` is
-/// set, which always turns the check on and allows the listed names beside the loopback ones;
-/// `*` turns it off.
+/// names, `*.localhost`, and its own bind address. A filesystem Unix socket is the same kind of
+/// local listener: the default policy stays the loopback one. A server with an API key, or bound
+/// to a non-loopback TCP address, chose its exposure and is not checked — unless
+/// `serve.allowed_hosts` is set, which always turns the check on and allows the listed names
+/// beside the loopback ones; `*` turns it off.
 ///
 /// Ports are not compared: the attacker picks the name a page resolves, never the port it
 /// reaches — and a client behind `ssh -L` or a container port mapping names a port the server
 /// did not bind. A request with no `Host` at all passes: a browser always sends one (and a
 /// rebinding page cannot drop it), so its absence means an HTTP/1.0 tool, not the attack.
-fn host_allowed(cfg: &Config, bind: Option<SocketAddr>, host: Option<&str>) -> bool {
+fn host_allowed(cfg: &Config, bind: Option<Bind>, host: Option<&str>) -> bool {
     let listed = allowed_hosts(cfg);
     match listed {
         Some(list) if list.iter().any(|h| h.trim() == "*") => return true,
         Some(_) => {}
         None => {
-            let exposed =
-                !configured_api_keys(cfg).is_empty() || !bind.is_some_and(|a| a.ip().is_loopback());
+            let exposed = !configured_api_keys(cfg).is_empty() || !local_listener(bind);
             if exposed {
                 return true;
             }
@@ -142,7 +173,7 @@ fn host_allowed(cfg: &Config, bind: Option<SocketAddr>, host: Option<&str>) -> b
     LOOPBACK_HOSTS.contains(&name.as_str())
         // RFC 6761 has resolvers answer `*.localhost` with loopback themselves.
         || name.ends_with(".localhost")
-        || bind.is_some_and(|b| name == bind_host(b))
+        || tcp_bind_host(bind).is_some_and(|bound| name == bound)
         || listed.is_some_and(|list| {
             list.iter()
                 .filter_map(|h| split_host(h))
@@ -220,8 +251,8 @@ mod tests {
         assert_eq!(warned, 1);
     }
 
-    fn addr(s: &str) -> Option<SocketAddr> {
-        Some(s.parse().unwrap())
+    fn addr(s: &str) -> Option<Bind> {
+        Some(Bind::Tcp(s.parse().unwrap()))
     }
 
     /// The default policy guards a keyless loopback server: the loopback names, `*.localhost`
@@ -294,6 +325,25 @@ mod tests {
             addr("127.0.0.1:8080"),
             Some("evil.example")
         ));
+    }
+
+    /// A keyless Unix listener keeps the loopback policy. `curl --unix-socket` sends
+    /// `Host: localhost`; a name that is not loopback still needs `serve.allowed_hosts`.
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_listener_keeps_the_loopback_host_policy() {
+        let bind = Some(Bind::Unix);
+        let open = cfg(None, None);
+        assert!(host_allowed(&open, bind, Some("localhost")));
+        assert!(host_allowed(&open, bind, Some("localhost:80")));
+        assert!(host_allowed(&open, bind, Some("127.0.0.1")));
+        assert!(host_allowed(&open, bind, None));
+        assert!(!host_allowed(&open, bind, Some("evil.example")));
+
+        let listed = cfg(None, Some(&["llm.example.com"]));
+        assert!(host_allowed(&listed, bind, Some("llm.example.com")));
+        assert!(host_allowed(&listed, bind, Some("localhost")));
+        assert!(!host_allowed(&listed, bind, Some("evil.example")));
     }
 
     /// An explicit `serve.allowed_hosts` always applies — key or not, loopback or not — and adds

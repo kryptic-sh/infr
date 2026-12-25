@@ -1085,6 +1085,10 @@ const FOREIGN_ENV_NAMES: &[&str] = &[
     "CARGO_TARGET_TMPDIR",
     "CARGO_BIN_EXE_infr",
     "VULKAN_SDK",
+    // systemd socket activation (`infr-plat/src/socket.rs`). systemd writes them; infr reads them.
+    "LISTEN_FDS",
+    "LISTEN_PID",
+    "LISTEN_PIDFDID",
 ];
 
 /// Every literal name `text` reads from the process environment or, in a build script, hands

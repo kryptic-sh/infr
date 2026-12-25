@@ -44,6 +44,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 - [server.md](server.md): the HTTP server reference, covering routes, request
   fields, tokenization, `logprobs`, status codes, authentication, `/metrics` and
   `/status`.
+- [systemd.md](systemd.md): Linux socket activation, the user units under
+  `pkg/systemd`, and the Unix-socket `Host` check.
 - [architecture.md](architecture.md): the whole-system shape, with the seams,
   the crate layout, the CLI surface and the standing risks.
 

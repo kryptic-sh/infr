@@ -84,13 +84,20 @@ pub fn cmd_serve(
     }
     let (gguf, tok) = resolve(model, cfg)?;
     let model_id = model_id_of(model, &gguf);
-    let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
     start_template_worker();
     // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to 1, so
     // an unflagged `infr serve` hands one request the whole context window rather than a quarter of
     // it. Raising it is the user's call, and `--ctx` still pins the per-slot window either way.
     let parallel_explicit = parallel;
     let parallel = parallel.unwrap_or(1).max(1);
+    // The CLI owns socket activation. `infr_server::serve` keeps binding `addr` and does not read
+    // `LISTEN_*`, so an embedder that called it is unchanged.
+    let inherited = inherited_listener()?;
+    let sockaddr = if inherited.is_none() {
+        Some(addr.parse().context("invalid --addr")?)
+    } else {
+        None
+    };
 
     // `--ctx` is the PER-SLOT context. `DeviceOpts::overrides` already validated it into
     // `device.ctx` (shared size grammar `8192`/`256k`/`50%`); the ParallelSeam below takes it from
@@ -122,6 +129,23 @@ pub fn cmd_serve(
             ParallelGenerator::new(&gguf, tok.as_deref(), engine, cfg.clone())?,
         );
         let rt = tokio::runtime::Runtime::new()?;
+        if let Some(listener) = inherited {
+            let where_ = activated_where(&listener);
+            let slots = if n_slots == 1 { "" } else { "s" };
+            // The inherited socket is not `http://{--addr}`. The banner is a diagnostic, so it
+            // goes to stderr; stdout stays the program's reply text.
+            eprintln!(
+                "infr serve: {model_id} on {where_}  (OpenAI /v1, {n_slots} slot{slots} x {max_ctx} ctx)"
+            );
+            return rt.block_on(infr_server::serve_activated(
+                generator,
+                model_id,
+                listener,
+                n_slots,
+                cfg.clone(),
+            ));
+        }
+        let sockaddr = sockaddr.expect("--addr was parsed");
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
         println!(
             "infr serve: {model_id} on http://{sockaddr}  (OpenAI /v1, {n_slots} slot{} x {max_ctx} ctx)",
@@ -173,6 +197,18 @@ pub fn cmd_serve(
             SeamGenerator::new(&gguf, tok.as_deref(), m, backend, cfg.clone())?,
         );
         let rt = tokio::runtime::Runtime::new()?;
+        if let Some(listener) = inherited {
+            let where_ = activated_where(&listener);
+            eprintln!("infr serve: {model_id} on {where_}  (OpenAI /v1, agnostic seam)");
+            return rt.block_on(infr_server::serve_activated(
+                generator,
+                model_id,
+                listener,
+                1,
+                cfg.clone(),
+            ));
+        }
+        let sockaddr = sockaddr.expect("--addr was parsed");
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
         println!("infr serve: {model_id} on http://{sockaddr}  (OpenAI /v1, agnostic seam)");
         rt.block_on(infr_server::serve(
@@ -182,6 +218,34 @@ pub fn cmd_serve(
             1,
             cfg.clone(),
         ))
+    }
+}
+
+/// The listener systemd handed this process, if any. `None` when this process was not
+/// socket-activated. An error when the inherited socket is unusable, including on a platform
+/// that cannot import one.
+fn inherited_listener() -> anyhow::Result<Option<infr_plat::socket::ActivatedListener>> {
+    infr_plat::socket::activated_listener().context("systemd socket activation")
+}
+
+/// A banner phrase for an inherited listener: the TCP address, or the Unix socket path.
+fn activated_where(listener: &infr_plat::socket::ActivatedListener) -> String {
+    use infr_plat::socket::ActivatedListener;
+    match listener {
+        ActivatedListener::Tcp(listener) => match listener.local_addr() {
+            Ok(addr) => format!("systemd tcp {addr}"),
+            Err(_) => "systemd tcp".to_string(),
+        },
+        #[cfg(unix)]
+        ActivatedListener::Unix(listener) => listener
+            .local_addr()
+            .ok()
+            .and_then(|addr| {
+                addr.as_pathname()
+                    .map(|path| format!("systemd unix {}", path.display()))
+            })
+            .unwrap_or_else(|| "systemd unix".to_string()),
+        _ => "systemd socket".to_string(),
     }
 }
 
@@ -229,7 +293,12 @@ pub fn cmd_multi(
     cfg: &Arc<Config>,
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
-    let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
+    let inherited = inherited_listener()?;
+    let sockaddr = if inherited.is_none() {
+        Some(addr.parse().context("invalid --addr")?)
+    } else {
+        None
+    };
     let parallel = parallel.max(1);
 
     // `infr multi` is the VULKAN concurrent engine only — the reference backends have no multi-slot
@@ -328,11 +397,21 @@ pub fn cmd_multi(
     }
 
     // Print the model → device routing so the demo shows exactly which model landed on which GPU.
-    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-    println!(
-        "\ninfr multi: {} model(s) on http://{sockaddr}  (OpenAI /v1)",
-        entries.len()
-    );
+    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing. An inherited
+    // socket is not `--addr`, so that line is a diagnostic on stderr instead.
+    if let Some(listener) = &inherited {
+        eprintln!(
+            "\ninfr multi: {} model(s) on {}  (OpenAI /v1)",
+            entries.len(),
+            activated_where(listener),
+        );
+    } else {
+        println!(
+            "\ninfr multi: {} model(s) on http://{}  (OpenAI /v1)",
+            entries.len(),
+            sockaddr.expect("--addr was parsed"),
+        );
+    }
     // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
     println!("  routing (model -> device):");
     for (id, dev, name) in &routing {
@@ -343,7 +422,19 @@ pub fn cmd_multi(
     println!();
 
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(infr_server::serve_multi(entries, sockaddr, cfg.clone()))
+    if let Some(listener) = inherited {
+        rt.block_on(infr_server::serve_multi_activated(
+            entries,
+            listener,
+            cfg.clone(),
+        ))
+    } else {
+        rt.block_on(infr_server::serve_multi(
+            entries,
+            sockaddr.expect("--addr was parsed"),
+            cfg.clone(),
+        ))
+    }
 }
 
 #[cfg(test)]

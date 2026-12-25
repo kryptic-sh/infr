@@ -11,11 +11,30 @@
 // its workgroups full. `HAD_S=4096`, `infr_core::graph::HADAMARD_MAX_BLOCK` (the host refuses a
 // wider block), with `HAD_ONE_BLOCK` takes exactly one block per workgroup: a wide block already
 // fills a workgroup, and a row's few blocks run as parallel workgroups, not one after another in
-// one.
+// one. Its shared array is capped at `HAD_TILE` (1024 floats, 4 KiB): blocks up to `HAD_TILE`
+// transform in one shared-memory pass, while wider blocks (2048, 4096) transform each
+// `HAD_TILE`-element tile in shared memory, save each thread's elements in registers, and run
+// the outer butterfly stages (stride >= `HAD_TILE`) in registers before storing.
 #ifndef HAD_S
-#error "HAD_S (the shared array, in elements: the most one workgroup transforms) must be defined"
+#error "HAD_S (the max elements one workgroup transforms) must be defined"
 #endif
-#define HAD_THREADS (HAD_S / 2 < 256 ? HAD_S / 2 : 256)
+#if HAD_S / 2 < 256
+#define HAD_THREADS (HAD_S / 2)
+#else
+#define HAD_THREADS 256
+#endif
+#if HAD_S < 1024
+#define HAD_TILE HAD_S
+#else
+#define HAD_TILE 1024
+#endif
+#ifdef HAD_ONE_BLOCK
+#if HAD_S % HAD_TILE != 0 || HAD_TILE % HAD_THREADS != 0
+#error "HAD_S must be a multiple of HAD_TILE and HAD_TILE a multiple of HAD_THREADS"
+#endif
+#define HAD_MAX_TILES (HAD_S / HAD_TILE)
+#define HAD_EPT (HAD_TILE / HAD_THREADS)
+#endif
 layout(local_size_x = HAD_THREADS, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint n; uint block; uint inverse; uint blocks; } pc;
@@ -25,16 +44,73 @@ layout(binding = 2) buffer DB { float dst[]; };
 
 #include "hadamard.glsl"
 
-shared float hadamard_s[HAD_S];
+shared float hadamard_s[HAD_TILE];
 
 void main() {
     // Flat chunk index across `Recorder::dispatch_wide`'s 2-D split of a wide grid.
     uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint tid = gl_LocalInvocationID.x;
 #ifdef HAD_ONE_BLOCK
     // A padding workgroup of that split: the whole group leaves before any barrier.
     if (wg >= pc.blocks) { return; }
     uint base = wg * pc.block;
-    uint count = pc.block;
+    if (pc.block <= uint(HAD_TILE)) {
+        uint count = pc.block;
+        for (uint i = tid; i < count; i += HAD_THREADS) {
+            float v = x[base + i];
+            // The element's column in its row picks its sign.
+            hadamard_s[i] = pc.inverse != 0u ? v : v * signs[(base + i) % pc.n];
+        }
+        barrier();
+        HAD_STAGES(hadamard_s, count / 2u, pc.block, tid, HAD_THREADS)
+        for (uint i = tid; i < count; i += HAD_THREADS) {
+            float v = hadamard_s[i];
+            dst[base + i] = pc.inverse != 0u ? v * signs[(base + i) % pc.n] : v;
+        }
+    } else {
+        uint tiles = pc.block / uint(HAD_TILE);
+        float r[HAD_MAX_TILES * HAD_EPT];
+        for (uint c = 0u; c < tiles; c++) {
+            uint tbase = base + c * uint(HAD_TILE);
+            for (uint j = 0u; j < uint(HAD_EPT); j++) {
+                uint local_i = j * uint(HAD_THREADS) + tid;
+                float v = x[tbase + local_i];
+                // The element's column in its row picks its sign.
+                hadamard_s[local_i] =
+                    pc.inverse != 0u ? v : v * signs[(tbase + local_i) % pc.n];
+            }
+            barrier();
+            HAD_STAGES(hadamard_s, uint(HAD_TILE) / 2u, uint(HAD_TILE), tid, HAD_THREADS)
+            for (uint j = 0u; j < uint(HAD_EPT); j++) {
+                r[c * uint(HAD_EPT) + j] = hadamard_s[j * uint(HAD_THREADS) + tid];
+            }
+            if (c + 1u < tiles) {
+                barrier();
+            }
+        }
+        // Outer butterfly stages (stride HAD_TILE, 2*HAD_TILE, ...) across tiles in registers.
+        for (uint s = 1u; s < tiles; s *= 2u) {
+            for (uint t = 0u; t < tiles / 2u; t++) {
+                uint c0 = (t / s) * 2u * s + t % s;
+                uint c1 = c0 + s;
+                for (uint j = 0u; j < uint(HAD_EPT); j++) {
+                    float a = r[c0 * uint(HAD_EPT) + j];
+                    float b = r[c1 * uint(HAD_EPT) + j];
+                    r[c0 * uint(HAD_EPT) + j] = a + b;
+                    r[c1 * uint(HAD_EPT) + j] = a - b;
+                }
+            }
+        }
+        for (uint c = 0u; c < tiles; c++) {
+            uint tbase = base + c * uint(HAD_TILE);
+            for (uint j = 0u; j < uint(HAD_EPT); j++) {
+                uint local_i = j * uint(HAD_THREADS) + tid;
+                float v = r[c * uint(HAD_EPT) + j];
+                dst[tbase + local_i] =
+                    pc.inverse != 0u ? v * signs[(tbase + local_i) % pc.n] : v;
+            }
+        }
+    }
 #else
     uint total = pc.blocks * pc.block;
     // The same guard, as a chunk count, since `wg * HAD_S` can wrap for a padding workgroup near
@@ -44,8 +120,6 @@ void main() {
     uint base = wg * uint(HAD_S);
     // The last chunk may hold fewer than HAD_S elements; a whole number of blocks.
     uint count = min(uint(HAD_S), total - base);
-#endif
-    uint tid = gl_LocalInvocationID.x;
     for (uint i = tid; i < count; i += HAD_THREADS) {
         float v = x[base + i];
         // The element's column in its row picks its sign.
@@ -57,4 +131,5 @@ void main() {
         float v = hadamard_s[i];
         dst[base + i] = pc.inverse != 0u ? v * signs[(base + i) % pc.n] : v;
     }
+#endif
 }

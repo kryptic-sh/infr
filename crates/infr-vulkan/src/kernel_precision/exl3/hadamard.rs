@@ -171,13 +171,16 @@ impl Had {
 }
 
 /// The narrow build at blocks below, at and (by rows) across its 128-element chunk, the last
-/// chunk partial; the wide build up to its largest block.
-pub(super) const HADS: [(usize, usize, usize); 6] = [
+/// chunk partial; the wide build up to its largest block, including the tile boundary and both
+/// multi-tile counts.
+pub(super) const HADS: [(usize, usize, usize); 8] = [
     (5, 96, 32),
     (3, 384, 64),
     (3, 384, BLOCK),
     (2, 512, 256),
     (3, 1024, 512),
+    (2, 2048, 1024),
+    (1, 2048, 2048),
     (1, 4096, 4096),
 ];
 

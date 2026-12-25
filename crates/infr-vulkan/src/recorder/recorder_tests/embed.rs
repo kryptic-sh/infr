@@ -157,11 +157,11 @@ fn embed_gather_refuses_a_row_its_kernels_cannot_read() {
 }
 
 /// The host picks `hadamard.comp`'s build by `HADAMARD_NARROW_BLOCK` and
-/// `HADAMARD_MAX_BLOCK`, and a shared array narrower than the block it is handed would leave
-/// output unwritten: the build list (`build/shaders/misc.rs`) must compile the two builds with
-/// exactly those arrays, the wide one taking a block per workgroup (the host dispatches a
-/// workgroup per block for it). It checks only the build list's defines against the host
-/// constants, not the shader's thread count or the accessor list's stems.
+/// `HADAMARD_MAX_BLOCK`, and a `-DHAD_S` narrower than the block it is handed would leave output
+/// unwritten: the build list (`build/shaders/misc.rs`) must compile the two builds with those
+/// exact limits, the wide one taking a block per workgroup (the host dispatches a workgroup per
+/// block for it). It checks only the build list's defines against the host constants, not the
+/// shader's thread count or the accessor list's stems.
 #[test]
 fn hadamard_builds_hold_the_host_chunks() {
     let build = include_str!("../../../build/shaders/misc.rs");
@@ -176,7 +176,7 @@ fn hadamard_builds_hold_the_host_chunks() {
         let entry = format!("(\"hadamard\", \"{name}\", &[\"-DHAD_S={chunk}\"{one_block}])");
         assert!(
             build.contains(&entry),
-            "build/shaders/misc.rs no longer builds {name} with a {chunk}-element shared array{one_block}"
+            "build/shaders/misc.rs no longer builds {name} with a {chunk}-element workgroup limit{one_block}"
         );
     }
 }

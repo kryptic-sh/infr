@@ -1,11 +1,14 @@
 //! The hosted models and the state every handler shares.
 
-use std::{net::SocketAddr, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 use infr_core::config::Config;
 use tokio::sync::Semaphore;
 
-use crate::{ChatGenerator, ServeStats, host::LogThrottle};
+use crate::{
+    ChatGenerator, ServeStats,
+    host::{Bind, LogThrottle},
+};
 
 /// One hosted model: its wire id, its generator, and its OWN admission semaphore.
 ///
@@ -73,10 +76,9 @@ pub struct AppState {
     pub(crate) stats: Arc<ServeStats>,
     /// When this state was built, for `/status`'s uptime.
     pub(crate) started: Instant,
-    /// The address the listener is bound to, which the `Host` check (`host::host_gate`) reads.
-    /// `None` for a router served some other way, which is then checked only when
-    /// `serve.allowed_hosts` is set.
-    pub(crate) bind: Option<SocketAddr>,
+    /// Where the listener is bound, which the `Host` check (`host::host_gate`) reads. `None` for a
+    /// router served some other way, which is then checked only when `serve.allowed_hosts` is set.
+    pub(crate) bind: Option<Bind>,
     /// The rate limit of `host::host_gate`'s refusal warning.
     pub(crate) host_refusals: Arc<LogThrottle>,
 }

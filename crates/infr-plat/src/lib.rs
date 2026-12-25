@@ -31,6 +31,8 @@
 //!   than misreporting a live process as dead.
 //! - [`helper::cap_memory`] fails an allocation past the cap on Linux and Windows, and ends the
 //!   process shortly after it is passed on macOS.
+//! - [`socket::activated_listener`] imports one systemd listener on Linux. Off Linux, a
+//!   `LISTEN_PID` that names this process is an error, not `Ok(None)`.
 
 pub mod cache;
 pub mod cpu;
@@ -44,6 +46,7 @@ pub mod paths;
 pub mod persist;
 pub mod proc;
 pub mod signal;
+pub mod socket;
 pub mod stdin;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

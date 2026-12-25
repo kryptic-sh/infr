@@ -1,5 +1,5 @@
 //! The int8 dp4a matrix-vector kernels: the single-row, multi-warp and multi-row builds, and the
-//! 1-warp `Q2_0` / `PQ2_0` layouts.
+//! 1-warp `Q2_0` / `PQ2_0` / `Q1_0` / `PQ1_0` layouts.
 
 use super::*;
 
@@ -194,6 +194,18 @@ pub fn native_mmv_mrow_variant_spv(
         (Pq2_0, true, true, false) => v!("native_mmv_mrow_pq2_0_o4_m4"),
         (Pq2_0, false, true, true) => v!("native_mmv_mrow_pq2_0_m4_res"),
         (Pq2_0, true, true, true) => v!("native_mmv_mrow_pq2_0_o4_m4_res"),
+        (Q1_0, false, false, false) => v!("native_mmv_mrow_q1_0"),
+        (Q1_0, false, true, false) => v!("native_mmv_mrow_q1_0_m4"),
+        (Q1_0, true, false, false) => v!("native_mmv_mrow_q1_0_o4"),
+        (Q1_0, true, true, false) => v!("native_mmv_mrow_q1_0_o4_m4"),
+        (Q1_0, false, true, true) => v!("native_mmv_mrow_q1_0_m4_res"),
+        (Q1_0, true, true, true) => v!("native_mmv_mrow_q1_0_o4_m4_res"),
+        (Pq1_0, false, false, false) => v!("native_mmv_mrow_pq1_0"),
+        (Pq1_0, false, true, false) => v!("native_mmv_mrow_pq1_0_m4"),
+        (Pq1_0, true, false, false) => v!("native_mmv_mrow_pq1_0_o4"),
+        (Pq1_0, true, true, false) => v!("native_mmv_mrow_pq1_0_o4_m4"),
+        (Pq1_0, false, true, true) => v!("native_mmv_mrow_pq1_0_m4_res"),
+        (Pq1_0, true, true, true) => v!("native_mmv_mrow_pq1_0_o4_m4_res"),
         _ => None,
     }
 }
@@ -359,6 +371,8 @@ pub fn native_mmv_mrow_m16_spv(dtype: infr_core::DType) -> Option<(&'static str,
         Iq4Nl => v!("native_mmv_mrow_iq4nl_m16"),
         Q2_0 => v!("native_mmv_mrow_q2_0_m16"),
         Pq2_0 => v!("native_mmv_mrow_pq2_0_m16"),
+        Q1_0 => v!("native_mmv_mrow_q1_0_m16"),
+        Pq1_0 => v!("native_mmv_mrow_pq1_0_m16"),
         _ => None,
     }
 }
@@ -487,8 +501,9 @@ impl Q2WarpMode {
     }
 }
 
-/// SPIR-V (kernel-cache name + words) for the 1-warp int8 dp4a `Q2_0` / `PQ2_0` decode GEMV
-/// (`native_mmv_q2_warp.comp`), with or without the fused residual add, for `(dtype, mode)`.
+/// SPIR-V (kernel-cache name + words) for the 1-warp int8 dp4a `Q2_0` / `PQ2_0` / `Q1_0` / `PQ1_0`
+/// decode GEMV (`native_mmv_q2_warp.comp`), with or without the fused residual add, for
+/// `(dtype, mode)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_mmv_q2_warp_spv(
     dtype: infr_core::DType,
@@ -502,7 +517,7 @@ pub fn native_mmv_q2_warp_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
-    use infr_core::DType::{Pq2_0, Q2_0};
+    use infr_core::DType::{Pq1_0, Pq2_0, Q1_0, Q2_0};
     Some(match (dtype, mode, res) {
         (Q2_0, Q2WarpMode::Nr2, false) => spv!("native_mmv_q2_warp_nr2"),
         (Q2_0, Q2WarpMode::Nr2, true) => spv!("native_mmv_q2_warp_nr2_res"),
@@ -516,6 +531,18 @@ pub fn native_mmv_q2_warp_spv(
         (Pq2_0, Q2WarpMode::K16Nr1, true) => spv!("native_mmv_pq2_warp_k16_nr1_res"),
         (Pq2_0, Q2WarpMode::K16Nr2, false) => spv!("native_mmv_pq2_warp_k16_nr2"),
         (Pq2_0, Q2WarpMode::K16Nr2, true) => spv!("native_mmv_pq2_warp_k16_nr2_res"),
+        (Q1_0, Q2WarpMode::Nr2, false) => spv!("native_mmv_q1_warp_nr2"),
+        (Q1_0, Q2WarpMode::Nr2, true) => spv!("native_mmv_q1_warp_nr2_res"),
+        (Q1_0, Q2WarpMode::K16Nr1, false) => spv!("native_mmv_q1_warp_k16_nr1"),
+        (Q1_0, Q2WarpMode::K16Nr1, true) => spv!("native_mmv_q1_warp_k16_nr1_res"),
+        (Q1_0, Q2WarpMode::K16Nr2, false) => spv!("native_mmv_q1_warp_k16_nr2"),
+        (Q1_0, Q2WarpMode::K16Nr2, true) => spv!("native_mmv_q1_warp_k16_nr2_res"),
+        (Pq1_0, Q2WarpMode::Nr2, false) => spv!("native_mmv_pq1_warp_nr2"),
+        (Pq1_0, Q2WarpMode::Nr2, true) => spv!("native_mmv_pq1_warp_nr2_res"),
+        (Pq1_0, Q2WarpMode::K16Nr1, false) => spv!("native_mmv_pq1_warp_k16_nr1"),
+        (Pq1_0, Q2WarpMode::K16Nr1, true) => spv!("native_mmv_pq1_warp_k16_nr1_res"),
+        (Pq1_0, Q2WarpMode::K16Nr2, false) => spv!("native_mmv_pq1_warp_k16_nr2"),
+        (Pq1_0, Q2WarpMode::K16Nr2, true) => spv!("native_mmv_pq1_warp_k16_nr2_res"),
         _ => return None,
     })
 }
@@ -535,7 +562,7 @@ pub fn native_mmv_q2_warp_mrow_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
-    use infr_core::DType::{Pq2_0, Q2_0};
+    use infr_core::DType::{Pq1_0, Pq2_0, Q1_0, Q2_0};
     Some(match (dtype, mode) {
         (Q2_0, Q2WarpMode::Nr2) => spv!("native_mmv_q2_warp_mrow_nr2"),
         (Q2_0, Q2WarpMode::K16Nr1) => spv!("native_mmv_q2_warp_mrow_k16_nr1"),
@@ -543,6 +570,12 @@ pub fn native_mmv_q2_warp_mrow_spv(
         (Pq2_0, Q2WarpMode::Nr2) => spv!("native_mmv_pq2_warp_mrow_nr2"),
         (Pq2_0, Q2WarpMode::K16Nr1) => spv!("native_mmv_pq2_warp_mrow_k16_nr1"),
         (Pq2_0, Q2WarpMode::K16Nr2) => spv!("native_mmv_pq2_warp_mrow_k16_nr2"),
+        (Q1_0, Q2WarpMode::Nr2) => spv!("native_mmv_q1_warp_mrow_nr2"),
+        (Q1_0, Q2WarpMode::K16Nr1) => spv!("native_mmv_q1_warp_mrow_k16_nr1"),
+        (Q1_0, Q2WarpMode::K16Nr2) => spv!("native_mmv_q1_warp_mrow_k16_nr2"),
+        (Pq1_0, Q2WarpMode::Nr2) => spv!("native_mmv_pq1_warp_mrow_nr2"),
+        (Pq1_0, Q2WarpMode::K16Nr1) => spv!("native_mmv_pq1_warp_mrow_k16_nr1"),
+        (Pq1_0, Q2WarpMode::K16Nr2) => spv!("native_mmv_pq1_warp_mrow_k16_nr2"),
         _ => return None,
     })
 }

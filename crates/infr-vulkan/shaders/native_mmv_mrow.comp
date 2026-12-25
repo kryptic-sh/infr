@@ -26,8 +26,8 @@
 // Reduction: per-row subgroupAdd + one shared combine across waves (the mrow pattern — its 8-row
 // shared-tree replacement measured as the real cost there; see native_gemv_mrow.comp's header).
 // -DFMT_Q4K / -DFMT_Q5K / -DFMT_Q6K / -DFMT_Q2K / -DFMT_Q3K / -DFMT_IQ4XS, plus the legacy 32-block
-// set -DFMT_Q8_0 / -DFMT_Q4_0 / -DFMT_Q5_0 / -DFMT_Q4_1 / -DFMT_Q5_1 / -DFMT_IQ4NL / -DFMT_Q2_0,
-// select the weight format (the formats
+// set -DFMT_Q8_0 / -DFMT_Q4_0 / -DFMT_Q5_0 / -DFMT_Q4_1 / -DFMT_Q5_1 / -DFMT_IQ4NL / -DFMT_Q2_0 /
+// -DFMT_Q1_0, select the weight format (the formats
 // with a symmetric-int8 tier on either the decode `mmv_mw` or the verify `mrow` side — see
 // the adapter's `mmv_mw_choice` (decode and MTP verify) and `mrow_int8_prefill_dtypes` (ordinary
 // prefill) docs for the per-dtype policy; others keep the dequant mrow fallback). Q2_K/Q3_K's
@@ -607,6 +607,38 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
         uint t1 = (b1 | (b1 << 12u)) & 0x000F000Fu;
         uint q1 = (t1 | (t1 << 6u)) & 0x03030303u;
         qp[j + 4u] = (q1 + 0x7F7F7F7Fu) ^ 0x80808080u;
+    }
+}
+#endif
+
+#ifdef FMT_Q1_0
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+#ifndef Q1_0_QK
+#define Q1_0_QK 128u
+#endif
+#define Q1_0_BPB (2u + Q1_0_QK / 8u)
+#include "mmv_unpack_q1.glsl"
+// Q1_0 (18 B / 128 elems) and PQ1_0 (-DQ1_0_QK=64u, 10 B / 64 elems): [f16 d][u8 qs[Q1_0_QK/8]].
+// w = (bit ? +1 : -1) * d (symmetric, no min term -> f1 = 0). Each weight block spans Q1_0_QK/32
+// activation quant blocks with the same scale d: sign bits pack sequentially LSB-first (element j
+// -> byte j/8, bit j%8), so each 32-element sub-block is 4 contiguous bytes at
+// bd+2 + ((gelem % Q1_0_QK) >> 3). Both 18 and 10 satisfy BPB % 4 == 2 -> branchless aligned
+// NW(bd >> 2u) + NW(qwb) + NW(odd ? qwb : qwb + 1u): zero warp divergence between even/odd blocks
+// and OOB-safe on the last odd block's final sub-block.
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / Q1_0_QK) * Q1_0_BPB;
+    bool odd = (bd & 2u) != 0u;
+    uint qoff = bd + 2u + ((gelem % Q1_0_QK) >> 3u); // 0/4/8/12 (Q1_0) or 0/4 (PQ1_0) bytes into qs
+    uint qwb = qoff >> 2u;
+    uint dw = NW(bd >> 2u);
+    uint qw0 = NW(qwb);
+    uint qw1 = NW(odd ? qwb : (qwb + 1u));
+    f0 = wb_f16tof32(odd ? (dw >> 16u) : dw);
+    f1 = 0.0;
+    uint bits = odd ? qw0 : ((qw0 >> 16u) | (qw1 << 16u));
+    for (uint j = 0u; j < 8u; j++) {
+        qp[j] = uint(mmv_unpack_q1(bits >> (j * 4u)));
     }
 }
 #endif

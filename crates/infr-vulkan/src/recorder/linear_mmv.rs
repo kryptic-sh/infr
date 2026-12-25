@@ -210,10 +210,10 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(k, &bufs, 1, &push, groups);
     }
 
-    /// 1-warp (32-lane) int8 dp4a `Q2_0` / `PQ2_0` decode GEMV (`native_mmv_q2_warp.comp`):
-    /// `y = x·Wᵀ`, or `y = residual + x·Wᵀ` with `residual`. Uses `mmv_mw.q2_warp` (`nr2`,
-    /// `k16_nr1`, or `k16_nr2`). Requires `in_f` and `w_base` aligned to the format's block size
-    /// (`64` for `Q2_0`, `128` for `PQ2_0`).
+    /// 1-warp (32-lane) int8 dp4a `Q2_0` / `PQ2_0` / `Q1_0` / `PQ1_0` decode GEMV
+    /// (`native_mmv_q2_warp.comp`): `y = x·Wᵀ`, or `y = residual + x·Wᵀ` with `residual`. Uses
+    /// `mmv_mw.q2_warp` (`nr2`, `k16_nr1`, or `k16_nr2`). Requires `in_f` and `w_base` aligned to
+    /// the format's block size (`64` for `Q2_0` and `PQ1_0`, `128` for `PQ2_0` and `Q1_0`).
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
@@ -259,7 +259,7 @@ impl<'a> Recorder<'a> {
             .expect("linear_mmv_q2_warp_mode_at: Q2WarpMode::Off cannot be dispatched");
         let (name, spv) = crate::kernels::native_mmv_q2_warp_spv(dtype, mode, residual.is_some())
             .expect("linear_mmv_q2_warp_mode_at: (dtype, mode) gated by native_mmv_q2_warp_spv");
-        let align = if dtype == infr_core::DType::Pq2_0 {
+        let align = if matches!(dtype, infr_core::DType::Pq2_0 | infr_core::DType::Q1_0) {
             128
         } else {
             64
@@ -338,7 +338,7 @@ impl<'a> Recorder<'a> {
         let (name, spv) = crate::kernels::native_mmv_q2_warp_mrow_spv(dtype, mode).expect(
             "linear_mmv_q2_warp_mrow_mode_at: (dtype, mode) gated by native_mmv_q2_warp_mrow_spv",
         );
-        let align = if dtype == infr_core::DType::Pq2_0 {
+        let align = if matches!(dtype, infr_core::DType::Pq2_0 | infr_core::DType::Q1_0) {
             128
         } else {
             64

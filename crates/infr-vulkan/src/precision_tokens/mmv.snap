@@ -277,6 +277,13 @@ native_mmv_mrow_iq4xs_m4_res
 native_mmv_mrow_iq4xs_o4
 native_mmv_mrow_iq4xs_o4_m4
 native_mmv_mrow_iq4xs_o4_m4_res
+native_mmv_mrow_pq1_0
+native_mmv_mrow_pq1_0_m16
+native_mmv_mrow_pq1_0_m4
+native_mmv_mrow_pq1_0_m4_res
+native_mmv_mrow_pq1_0_o4
+native_mmv_mrow_pq1_0_o4_m4
+native_mmv_mrow_pq1_0_o4_m4_res
 native_mmv_mrow_pq2_0
 native_mmv_mrow_pq2_0_m16
 native_mmv_mrow_pq2_0_m4
@@ -284,6 +291,13 @@ native_mmv_mrow_pq2_0_m4_res
 native_mmv_mrow_pq2_0_o4
 native_mmv_mrow_pq2_0_o4_m4
 native_mmv_mrow_pq2_0_o4_m4_res
+native_mmv_mrow_q1_0
+native_mmv_mrow_q1_0_m16
+native_mmv_mrow_q1_0_m4
+native_mmv_mrow_q1_0_m4_res
+native_mmv_mrow_q1_0_o4
+native_mmv_mrow_q1_0_o4_m4
+native_mmv_mrow_q1_0_o4_m4_res
 native_mmv_mrow_q2_0
 native_mmv_mrow_q2_0_m16
 native_mmv_mrow_q2_0_m4
@@ -425,12 +439,24 @@ native_mmv_mrow_q4k_o4_m4_res_fuseq_packed_meta
   1 const MAX_SG=8u
   6 qual precise
 
+native_mmv_pq1_warp_k16_nr1
+native_mmv_pq1_warp_k16_nr1_res
+native_mmv_pq1_warp_k16_nr2
+native_mmv_pq1_warp_k16_nr2_res
+native_mmv_pq1_warp_nr2
+native_mmv_pq1_warp_nr2_res
 native_mmv_pq2_warp_k16_nr1
 native_mmv_pq2_warp_k16_nr1_res
 native_mmv_pq2_warp_k16_nr2
 native_mmv_pq2_warp_k16_nr2_res
 native_mmv_pq2_warp_nr2
 native_mmv_pq2_warp_nr2_res
+native_mmv_q1_warp_k16_nr1
+native_mmv_q1_warp_k16_nr1_res
+native_mmv_q1_warp_k16_nr2
+native_mmv_q1_warp_k16_nr2_res
+native_mmv_q1_warp_nr2
+native_mmv_q1_warp_nr2_res
 native_mmv_q2_warp_k16_nr1
 native_mmv_q2_warp_k16_nr1_res
 native_mmv_q2_warp_k16_nr2
@@ -441,9 +467,15 @@ native_mmv_q2_warp_nr2_res
   3 qual precise
   1 type float16_t
 
+native_mmv_pq1_warp_mrow_k16_nr1
+native_mmv_pq1_warp_mrow_k16_nr2
+native_mmv_pq1_warp_mrow_nr2
 native_mmv_pq2_warp_mrow_k16_nr1
 native_mmv_pq2_warp_mrow_k16_nr2
 native_mmv_pq2_warp_mrow_nr2
+native_mmv_q1_warp_mrow_k16_nr1
+native_mmv_q1_warp_mrow_k16_nr2
+native_mmv_q1_warp_mrow_nr2
 native_mmv_q2_warp_mrow_k16_nr1
 native_mmv_q2_warp_mrow_k16_nr2
 native_mmv_q2_warp_mrow_nr2
@@ -477,7 +509,9 @@ native_mrow_f16_m16
 
 native_mrow_iq4nl
 native_mrow_iq4xs
+native_mrow_pq1_0
 native_mrow_pq2_0
+native_mrow_q1_0
 native_mrow_q2_0
 native_mrow_q2k
 native_mrow_q3k

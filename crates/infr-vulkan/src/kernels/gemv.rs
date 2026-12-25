@@ -313,6 +313,8 @@ pub fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, &'stati
         Iq4Xs => v!("native_mrow_iq4xs"),
         Q2_0 => v!("native_mrow_q2_0"),
         Pq2_0 => v!("native_mrow_pq2_0"),
+        Q1_0 => v!("native_mrow_q1_0"),
+        Pq1_0 => v!("native_mrow_pq1_0"),
         _ => None,
     }
 }

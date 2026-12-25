@@ -156,7 +156,7 @@ mod tests {
             &self,
             _messages: &[infr_chat::ChatMessage],
             _tools: Option<&serde_json::Value>,
-            _tool_choice: Option<&str>,
+            _tool_choice: Option<&crate::ToolChoice>,
             _params: &crate::GenParams,
             _cancel: &Arc<AtomicBool>,
             _on_delta: &mut dyn FnMut(infr_chat::Delta),

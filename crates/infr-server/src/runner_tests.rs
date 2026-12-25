@@ -27,7 +27,7 @@ impl ChatGenerator for LoopGen {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
         cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
@@ -167,38 +167,38 @@ async fn dropping_the_done_signal_disarms_the_watchdog() {
     const WATCHDOG_LATCH_TIMEOUT: Duration = Duration::from_secs(5);
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let hit = Arc::new(AtomicBool::new(false));
-    let done_tx = arm_deadline(WATCHDOG_DEADLINE, cancel.clone(), hit.clone());
+    let state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
+    let done_tx = arm_deadline(WATCHDOG_DEADLINE, cancel.clone(), state.clone());
     drop(done_tx); // the generation finished first
     tokio::time::sleep(WATCHDOG_WAIT).await;
     // Let a watchdog that was wrongly left armed run, as in the second half.
     tokio::task::yield_now().await;
     assert!(
-        !cancel.load(Ordering::Relaxed) && !hit.load(Ordering::Relaxed),
-        "a disarmed watchdog must never fire (cancel={}, hit={})",
+        !cancel.load(Ordering::Relaxed) && state.load(Ordering::Acquire) == DEADLINE_RUNNING,
+        "a disarmed watchdog must never fire (cancel={}, state={})",
         cancel.load(Ordering::Relaxed),
-        hit.load(Ordering::Relaxed)
+        state.load(Ordering::Acquire)
     );
 
-    // …and one that is NOT disarmed does fire, on both flags (so the finish reason can tell a
-    // deadline apart from a client disconnect, which latches only `cancel`). The flags are
+    // …and one that is NOT disarmed does fire, on both latches (so the finish reason can tell a
+    // deadline apart from a client disconnect, which latches only `cancel`). The latches are
     // polled rather than read once: the runtime can fire the test's timer and the watchdog's in
     // the same park and poll the test body first, before the watchdog has stored anything.
     let cancel = Arc::new(AtomicBool::new(false));
-    let hit = Arc::new(AtomicBool::new(false));
-    let _done_tx = arm_deadline(WATCHDOG_DEADLINE, cancel.clone(), hit.clone());
+    let state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
+    let _done_tx = arm_deadline(WATCHDOG_DEADLINE, cancel.clone(), state.clone());
     tokio::time::sleep(WATCHDOG_WAIT).await;
     let give_up = tokio::time::Instant::now() + WATCHDOG_LATCH_TIMEOUT;
-    while !(cancel.load(Ordering::Relaxed) && hit.load(Ordering::Relaxed))
+    while !(cancel.load(Ordering::Relaxed) && state.load(Ordering::Acquire) == DEADLINE_HIT)
         && tokio::time::Instant::now() < give_up
     {
         tokio::task::yield_now().await;
     }
     assert!(
-        cancel.load(Ordering::Relaxed) && hit.load(Ordering::Relaxed),
-        "an armed watchdog must latch both flags (cancel={}, hit={})",
+        cancel.load(Ordering::Relaxed) && state.load(Ordering::Acquire) == DEADLINE_HIT,
+        "an armed watchdog must latch both flags (cancel={}, state={})",
         cancel.load(Ordering::Relaxed),
-        hit.load(Ordering::Relaxed)
+        state.load(Ordering::Acquire)
     );
 }
 
@@ -297,7 +297,7 @@ async fn queue_wait_counts_against_the_generation_deadline() {
             &self,
             _: &[ChatMessage],
             _: Option<&serde_json::Value>,
-            _: Option<&str>,
+            _: Option<&ToolChoice>,
             _: &GenParams,
             cancel: &Arc<AtomicBool>,
             on_delta: &mut dyn FnMut(Delta),
@@ -382,7 +382,7 @@ impl ChatGenerator for PanicGen {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
         _cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
@@ -491,7 +491,7 @@ impl ChatGenerator for HangGen {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
         cancel: &Arc<AtomicBool>,
         _on_delta: &mut dyn FnMut(Delta),
@@ -602,7 +602,7 @@ impl ChatGenerator for CountGen {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
     ) -> anyhow::Result<Option<PreparedRequest>> {
         self.prepares.fetch_add(1, Ordering::Relaxed);
@@ -618,7 +618,7 @@ impl ChatGenerator for CountGen {
         prepared: PreparedRequest,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
         _cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
@@ -638,7 +638,7 @@ impl ChatGenerator for CountGen {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
         _cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
@@ -720,7 +720,7 @@ impl ChatGenerator for SlowFirstToken {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
         _cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
@@ -861,7 +861,7 @@ impl ChatGenerator for SlowPrepare {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
     ) -> anyhow::Result<Option<PreparedRequest>> {
         self.slow_prepare();
@@ -893,7 +893,7 @@ impl ChatGenerator for SlowPrepare {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
         _cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
@@ -1015,7 +1015,7 @@ impl ChatGenerator for CausedGen {
         &self,
         _: &[ChatMessage],
         _: Option<&serde_json::Value>,
-        _: Option<&str>,
+        _: Option<&ToolChoice>,
         _: &GenParams,
     ) -> anyhow::Result<Option<PreparedRequest>> {
         if self.at_prepare {
@@ -1033,7 +1033,7 @@ impl ChatGenerator for CausedGen {
         &self,
         _: &[ChatMessage],
         _: Option<&serde_json::Value>,
-        _: Option<&str>,
+        _: Option<&ToolChoice>,
         _: &GenParams,
         _: &Arc<AtomicBool>,
         _: &mut dyn FnMut(Delta),
@@ -1206,4 +1206,71 @@ async fn a_mask_time_grammar_error_fails_without_poisoning_the_session() {
     assert_eq!(next.status(), StatusCode::OK);
     let ok = body_json(next).await;
     assert_eq!(ok["choices"][0]["message"]["content"], r#"{"ok":true}"#);
+}
+
+/// A unary job that finishes before the deadline fires claims `DEADLINE_FINISHED` and is never
+/// relabelled `Finish::Length` even if the deadline elapses before the handler polls the join
+/// handle again.
+#[tokio::test(start_paused = true)]
+async fn finished_unary_job_is_not_relabelled_after_deadline() {
+    let entry = deadline_entry(Arc::new(EchoGen("alpha")));
+    let ctx = test_ctx(Some(Duration::from_millis(50)), false);
+    let mut fut = std::pin::pin!(run_unary(&entry, &ctx, "messages", |_, _| Ok("done")));
+
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let (out, deadline_hit) = match fut.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(res) => res.expect("unary job succeeded"),
+        std::task::Poll::Pending => {
+            let give_up = std::time::Instant::now() + Duration::from_secs(5);
+            while entry.slots.available_permits() == 0 && std::time::Instant::now() < give_up {
+                std::thread::yield_now();
+            }
+            assert_eq!(entry.slots.available_permits(), 1);
+            tokio::time::advance(Duration::from_millis(100)).await;
+            fut.await.expect("unary job succeeded")
+        }
+    };
+    assert_eq!(out, "done");
+    assert!(
+        !deadline_hit,
+        "a finished unary job must not be relabelled after the deadline"
+    );
+}
+
+/// `StreamJob::finish` claims `DEADLINE_FINISHED` via `compare_exchange`, so a watchdog that wakes
+/// up after the generation returned cannot flip the state to `DEADLINE_HIT` or latch `cancel`.
+#[tokio::test]
+async fn stream_job_finish_claims_completion_before_late_watchdog() {
+    const WATCHDOG_DEADLINE: Duration = Duration::from_millis(50);
+    const WATCHDOG_WAIT: Duration = WATCHDOG_DEADLINE.saturating_mul(4);
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let deadline_state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
+    let _done_tx = arm_deadline(WATCHDOG_DEADLINE, cancel.clone(), deadline_state.clone());
+
+    let mut job = StreamJob {
+        tx: tx.clone(),
+        cancel: cancel.clone(),
+        deadline_state: deadline_state.clone(),
+        done: DoneGuard {
+            tx,
+            req_id: 1,
+            stats: Arc::default(),
+            settled: false,
+        },
+        engine: None,
+    };
+
+    assert_eq!(job.finish(Finish::Stop), Finish::Stop);
+    assert_eq!(deadline_state.load(Ordering::Acquire), DEADLINE_FINISHED);
+
+    tokio::time::sleep(WATCHDOG_WAIT).await;
+    tokio::task::yield_now().await;
+    assert_eq!(deadline_state.load(Ordering::Acquire), DEADLINE_FINISHED);
+    assert!(!cancel.load(Ordering::Relaxed));
+    assert_eq!(job.finish(Finish::Stop), Finish::Stop);
+
+    job.done.settled();
 }

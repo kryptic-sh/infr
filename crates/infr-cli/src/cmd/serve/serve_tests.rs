@@ -14,7 +14,10 @@ fn tool_parsing_requires_nonempty_tools() {
     assert!(!tool_parsing_allowed(None, None));
     assert!(!tool_parsing_allowed(Some(&empty), None));
     assert!(tool_parsing_allowed(Some(&tools), None));
-    assert!(!tool_parsing_allowed(Some(&tools), Some("none")));
+    assert!(!tool_parsing_allowed(
+        Some(&tools),
+        Some(&infr_chat::ToolChoice::None)
+    ));
 }
 
 /// A request's `min_p` and `logit_bias` reach the sequence's sampling scope; absent, they stay
@@ -575,7 +578,7 @@ fn an_unfinished_forced_tool_call_finishes_as_length() {
             be,
             &user_hi(),
             Some(&tools),
-            Some("required"),
+            Some(&infr_chat::ToolChoice::Required),
             &params,
             &Arc::new(std::sync::atomic::AtomicBool::new(cancelled)),
             &mut |_| deltas += 1,
@@ -610,7 +613,7 @@ fn a_failed_forced_tool_call_keeps_the_cause_out_of_the_answer() {
             &be,
             &user_hi(),
             Some(&weather_tools()),
-            Some("required"),
+            Some(&infr_chat::ToolChoice::Required),
             &infr_server::GenParams::default(),
             &Default::default(),
             &mut |_| {},
@@ -648,7 +651,7 @@ fn a_stuck_grammar_is_a_server_error_never_a_400_or_a_stop() {
             be,
             &user_hi(),
             Some(&tools),
-            Some("required"),
+            Some(&infr_chat::ToolChoice::Required),
             &infr_server::GenParams::default(),
             &Arc::new(std::sync::atomic::AtomicBool::new(false)),
             &mut |_| {},
@@ -820,18 +823,21 @@ fn a_forced_tool_call_is_not_written_inside_an_open_think() {
     // Thinking is on for the free arm: the template prefills the opener.
     let free = prepare(&be, &msgs, Some(&tools), None, &params_with(None)).expect("prepare");
     assert!(free.prompt.ends_with("<think>\n"), "{:?}", free.prompt);
-    for forced in ["required", "get_weather"] {
+    for forced in [
+        infr_chat::ToolChoice::Required,
+        infr_chat::ToolChoice::Function("get_weather".into()),
+    ] {
         let p =
-            prepare(&be, &msgs, Some(&tools), Some(forced), &params_with(None)).expect("prepare");
-        assert!(matches!(p.plan, Plan::ForcedTool(_)), "{forced}");
-        assert!(p.prompt.ends_with("<tool_call>\n"), "{forced}");
+            prepare(&be, &msgs, Some(&tools), Some(&forced), &params_with(None)).expect("prepare");
+        assert!(matches!(p.plan, Plan::ForcedTool(_)), "{forced:?}");
+        assert!(p.prompt.ends_with("<tool_call>\n"), "{forced:?}");
         let before_call = p
             .prompt
             .strip_suffix("<tool_call>\n")
             .expect("ends with the opener");
         assert!(
             before_call.ends_with("</think>\n\n"),
-            "{forced}: {before_call:?}"
+            "{forced:?}: {before_call:?}"
         );
     }
 }
@@ -847,30 +853,36 @@ fn response_format_and_tools_combine_as_openai_does() {
     let msgs = user_hi();
     let tools = weather_tools();
     let json = params_with(Some(infr_server::ResponseFormat::JsonObject));
-    let plan = |tools: Option<&serde_json::Value>, choice: Option<&str>| {
+    let plan = |tools: Option<&serde_json::Value>, choice: Option<&infr_chat::ToolChoice>| {
         prepare(&be, &msgs, tools, choice, &json).expect("prepare")
     };
     const NO_THINK: &str = "<think>\n\n</think>\n\n";
 
-    for forced in ["required", "get_weather"] {
-        let p = plan(Some(&tools), Some(forced));
-        assert!(matches!(p.plan, Plan::ForcedTool(_)), "{forced}");
+    for forced in [
+        infr_chat::ToolChoice::Required,
+        infr_chat::ToolChoice::Function("get_weather".into()),
+    ] {
+        let p = plan(Some(&tools), Some(&forced));
+        assert!(matches!(p.plan, Plan::ForcedTool(_)), "{forced:?}");
         assert!(
             p.prompt.ends_with(&format!("{NO_THINK}<tool_call>\n")),
-            "{forced}: {:?}",
+            "{forced:?}: {:?}",
             p.prompt
         );
     }
-    for choice in [None, Some("auto")] {
-        let p = plan(Some(&tools), choice);
+    for choice in [None, Some(infr_chat::ToolChoice::Auto)] {
+        let p = plan(Some(&tools), choice.as_ref());
         assert!(
             matches!(p.plan, Plan::Json { calls: Some(_), .. }),
             "{choice:?}"
         );
         assert!(p.prompt.ends_with(NO_THINK), "{choice:?}: {:?}", p.prompt);
     }
-    for (t, choice) in [(Some(&tools), Some("none")), (None, None)] {
-        let p = plan(t, choice);
+    for (t, choice) in [
+        (Some(&tools), Some(infr_chat::ToolChoice::None)),
+        (None, None),
+    ] {
+        let p = plan(t, choice.as_ref());
         assert!(
             matches!(p.plan, Plan::Json { calls: None, .. }),
             "{choice:?}"
@@ -980,7 +992,7 @@ fn an_unenforceable_request_is_a_param_error_naming_its_field() {
             &be,
             &msgs,
             Some(&bad_tool),
-            Some("required"),
+            Some(&infr_chat::ToolChoice::Required),
             &params_with(None)
         ))
         .0,
@@ -1012,7 +1024,7 @@ fn an_unenforceable_request_is_a_param_error_naming_its_field() {
             &plain,
             &msgs,
             Some(&tools),
-            Some("required"),
+            Some(&infr_chat::ToolChoice::Required),
             &params_with(None)
         ))
         .0,
@@ -1025,7 +1037,7 @@ fn an_unenforceable_request_is_a_param_error_naming_its_field() {
             &plain,
             &msgs,
             Some(&bad_tool),
-            Some("required"),
+            Some(&infr_chat::ToolChoice::Required),
             &params_with(None)
         ))
         .0,

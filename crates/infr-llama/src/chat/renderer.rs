@@ -179,7 +179,7 @@ impl OaiRenderer {
     pub fn tool_constraint(
         &self,
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&infr_chat::ToolChoice>,
     ) -> Result<Option<crate::grammar::Constraint>> {
         let vocab = self.tokenizer.get_vocab_size(true);
         self.tools
@@ -653,7 +653,7 @@ mod tests {
             }
         }]);
         let tool = renderer2
-            .tool_constraint(Some(&tools), Some("required"))
+            .tool_constraint(Some(&tools), Some(&infr_chat::ToolChoice::Required))
             .expect("tool_constraint")
             .expect("required forces a constraint");
         for id in [eos_id, im_end_id, eot_id] {

@@ -889,6 +889,22 @@ pub fn thinking_enabled(cfg: &Config) -> bool {
     cfg.sampling.think
 }
 
+/// Map OpenAI's `developer` role to `system` for templates that do not use the `<|channel|>`
+/// format (matching llama.cpp's `workaround::map_developer_role_to_system`). Templates that only
+/// render `system`/`user`/`assistant`/`tool` would otherwise silently drop `developer` messages.
+fn map_developer_role(template: &str, msgs: &mut [Value]) {
+    if template.contains("<|channel|>") {
+        return;
+    }
+    for msg in msgs {
+        if let Some(obj) = msg.as_object_mut()
+            && obj.get("role").and_then(Value::as_str) == Some("developer")
+        {
+            obj.insert("role".into(), Value::String("system".into()));
+        }
+    }
+}
+
 /// Render a raw chat-template STRING with the full infr jinja environment (pycompat,
 /// `raise_exception`, `tojson` as llama.cpp writes it, `strftime_now`) and prompt context
 /// (`messages`, `tools`, bos/eos, `enable_thinking`). This is the GGUF-free seam — `render_core` wraps it, and
@@ -898,13 +914,14 @@ pub fn thinking_enabled(cfg: &Config) -> bool {
 /// `main`, which gives every render a process of its own.
 pub fn render_template(
     template: &str,
-    msgs: Vec<Value>,
+    mut msgs: Vec<Value>,
     tools: Value,
     bos_token: &str,
     eos_token: &str,
     add_generation_prompt: bool,
     enable_thinking: bool,
 ) -> Result<String, RenderError> {
+    map_developer_role(template, &mut msgs);
     let job = RenderJob {
         template,
         msgs,

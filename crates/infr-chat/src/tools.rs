@@ -19,6 +19,22 @@ use hermes::parse_hermes_tool_calls_traced;
 use pipe::parse_tool_calls_traced;
 use trace::Trace;
 
+/// OpenAI `tool_choice`: a policy (`"auto"`, `"none"`, `"required"`) or a specific function
+/// chosen by name (`{"type":"function","function":{"name":..}}`). Kept as an enum rather than a
+/// raw string so a function literally named `"auto"`, `"none"`, or `"required"` stays distinct
+/// from the policies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolChoice {
+    /// Let the model decide whether to call a tool (`"auto"`).
+    Auto,
+    /// Do not call any tool (`"none"`).
+    None,
+    /// Force the model to call at least one declared tool (`"required"`).
+    Required,
+    /// Force the model to call the named function (`{"type":"function","function":{"name":..}}`).
+    Function(String),
+}
+
 /// One parsed tool invocation from the model's `<|tool_call>…<tool_call|>` block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolCall {

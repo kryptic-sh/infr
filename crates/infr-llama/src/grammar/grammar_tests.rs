@@ -1,4 +1,5 @@
 use super::*;
+use infr_chat::ToolChoice;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -27,7 +28,7 @@ fn forced_tool_requests_share_one_constraint_env() {
     let before = ENV_BUILDS.with(|n| n.get());
     for _ in 0..3 {
         let mut c = constrainer
-            .constraint(&tok, vocab, &[0], Some(&tools), Some("required"))
+            .constraint(&tok, vocab, &[0], Some(&tools), Some(&ToolChoice::Required))
             .expect("constraint")
             .expect("`required` forces a call");
         let mut logits = vec![0.0f32; vocab];
@@ -38,10 +39,66 @@ fn forced_tool_requests_share_one_constraint_env() {
         );
     }
     let auto = constrainer
-        .constraint(&tok, vocab, &[0], Some(&tools), Some("auto"))
+        .constraint(&tok, vocab, &[0], Some(&tools), Some(&ToolChoice::Auto))
         .expect("auto");
     assert!(auto.is_none());
     assert_eq!(ENV_BUILDS.with(|n| n.get()) - before, 1);
+}
+
+#[test]
+fn forced_tool_named_like_a_policy_forces_that_tool() {
+    let tok = byte_tokenizer();
+    let vocab = tok.get_vocab_size(true);
+    let tool = |name: &str| {
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": name,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }
+        })
+    };
+    let tools = serde_json::json!([tool("auto"), tool("none"), tool("required"), tool("other")]);
+    let tc = ToolConstrainer::default();
+    let feed = |choice: &ToolChoice, text: &str| {
+        let mut c = tc
+            .constraint(&tok, vocab, &[0], Some(&tools), Some(choice))
+            .expect("compiles")
+            .expect("named function forces a call");
+        tok.encode(text, false)
+            .expect("encode")
+            .get_ids()
+            .iter()
+            .all(|&t| c.try_accept(t).expect("try_accept"))
+            && c.accepting().expect("accepting")
+    };
+    for name in ["auto", "none", "required"] {
+        let choice = ToolChoice::Function(name.to_owned());
+        assert!(forces_tool_call(Some(&tools), Some(&choice)), "{name}");
+        assert!(
+            feed(
+                &choice,
+                &format!(r#"{{"name": "{name}", "arguments": {{}}}}"#)
+            ),
+            "{name} must accept its own call"
+        );
+        assert!(
+            !feed(&choice, r#"{"name": "other", "arguments": {}}"#),
+            "{name} must reject other tools"
+        );
+    }
+    for policy in [ToolChoice::Auto, ToolChoice::None] {
+        assert!(!forces_tool_call(Some(&tools), Some(&policy)));
+        assert!(
+            tc.constraint(&tok, vocab, &[0], Some(&tools), Some(&policy))
+                .expect("policy")
+                .is_none()
+        );
+    }
 }
 
 /// A request's frequency penalty, as `infr serve` builds it.
@@ -802,7 +859,13 @@ fn the_response_grammar_admits_answers_and_calls_and_nothing_else() {
     assert!(
         forced_tool_call_grammar(&tools_one_of).is_ok()
             && ToolConstrainer::default()
-                .constraint(&tok, vocab, &[eos], Some(&tools_one_of), Some("required"))
+                .constraint(
+                    &tok,
+                    vocab,
+                    &[eos],
+                    Some(&tools_one_of),
+                    Some(&ToolChoice::Required),
+                )
                 .is_ok(),
         "a forced call over a `oneOf` parameter"
     );
@@ -946,8 +1009,14 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
         let r = if tools {
             let t = serde_json::json!([{"type": "function", "function": {"name": "f",
                 "parameters": {"type": "object", "properties": {"v": schema}}}}]);
-            tc.constraint(&tok, vocab, &[0], Some(&t), Some("f"))
-                .map(drop)
+            tc.constraint(
+                &tok,
+                vocab,
+                &[0],
+                Some(&t),
+                Some(&ToolChoice::Function("f".into())),
+            )
+            .map(drop)
         } else {
             tc.response_constraint(&tok, vocab, &[0], &schema, None)
                 .map(drop)
@@ -1054,7 +1123,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     let tools = serde_json::json!([{"type": "function", "function": {"name": "f",
         "parameters": {"type": "object", "properties": {"v": fine}}}}]);
     let e = tc
-        .constraint(&tok, vocab, &[0], Some(&tools), Some("required"))
+        .constraint(&tok, vocab, &[0], Some(&tools), Some(&ToolChoice::Required))
         .err()
         .expect("refused on the forced path too");
     let r = e.downcast_ref::<GrammarRejected>().expect("typed");
@@ -1133,7 +1202,13 @@ fn keyword_lookalikes_in_names_and_data_compile_as_written() {
     let tc = ToolConstrainer::default();
     let feed = |text: &str| {
         let mut c = tc
-            .constraint(&tok, vocab, &[0], Some(&tools), Some("f"))
+            .constraint(
+                &tok,
+                vocab,
+                &[0],
+                Some(&tools),
+                Some(&ToolChoice::Function("f".into())),
+            )
             .expect("compiles")
             .expect("forced");
         tok.encode(text, false)
@@ -1166,10 +1241,10 @@ fn a_tool_with_local_defs_compiles_in_the_call_schema() {
     let good = r#"{"name": "adopt", "arguments": {"pet": {"name": "Rex"}}}"#;
     let bad = r#"{"name": "adopt", "arguments": {"pet": {"age": 3}}}"#;
     let tc = ToolConstrainer::default();
-    for choice in ["required", "adopt"] {
+    for choice in [ToolChoice::Required, ToolChoice::Function("adopt".into())] {
         let feed = |text: &str| {
             let mut c = tc
-                .constraint(&tok, vocab, &[0], Some(&tools), Some(choice))
+                .constraint(&tok, vocab, &[0], Some(&tools), Some(&choice))
                 .expect("compiles")
                 .expect("forced");
             tok.encode(text, false)
@@ -1179,8 +1254,8 @@ fn a_tool_with_local_defs_compiles_in_the_call_schema() {
                 .all(|&t| c.try_accept(t).expect("try_accept"))
                 && c.accepting().expect("accepting")
         };
-        assert!(feed(good), "{choice}");
-        assert!(!feed(bad), "{choice}");
+        assert!(feed(good), "{choice:?}");
+        assert!(!feed(bad), "{choice:?}");
     }
     let call = format!("<tool_call>{good}</tool_call>");
     assert_eq!(
@@ -1218,7 +1293,7 @@ fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
         {"type": "function", "function": {"name": "plain", "parameters": {"type": "object"}}}
     ]);
     let tc = ToolConstrainer::default();
-    let forced = |choice: &str, text: &str| {
+    let forced = |choice: &ToolChoice, text: &str| {
         let mut c = tc
             .constraint(&tok, vocab, &[0], Some(&tools), Some(choice))
             .expect("compiles")
@@ -1231,21 +1306,26 @@ fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
             && c.accepting().expect("accepting")
     };
     let call = |name: &str, args: &str| format!(r#"{{"name": "{name}", "arguments": {args}}}"#);
-    for choice in ["required", "adopt"] {
+    for choice in [ToolChoice::Required, ToolChoice::Function("adopt".into())] {
         assert!(forced(
-            choice,
+            &choice,
             &call("adopt", r#"{"pet": {"name": "Rex"}}"#)
         ));
-        assert!(!forced(choice, &call("adopt", r#"{"pet": {"age": 3}}"#)));
+        assert!(!forced(&choice, &call("adopt", r#"{"pet": {"age": 3}}"#)));
     }
     // The tuple means the same embedded as it does compiled on its own, in its dialect.
+    let pair_choice = ToolChoice::Function("pair".into());
     for xy in [r#"[1, "a"]"#, r#"[1, "a", 2]"#, r#"["a", 1]"#, "[1]"] {
         let args = format!(r#"{{"xy": {xy}}}"#);
         let alone = judge(&tok, vocab, 0, &pair, None, &args) == Some(true);
-        assert_eq!(forced("pair", &call("pair", &args)), alone, "{xy}");
-        assert_eq!(forced("required", &call("pair", &args)), alone, "{xy}");
+        assert_eq!(forced(&pair_choice, &call("pair", &args)), alone, "{xy}");
+        assert_eq!(
+            forced(&ToolChoice::Required, &call("pair", &args)),
+            alone,
+            "{xy}"
+        );
     }
-    assert!(forced("pair", &call("pair", r#"{"xy": [1, "a"]}"#)));
+    assert!(forced(&pair_choice, &call("pair", r#"{"xy": [1, "a"]}"#)));
     let mixed = |text: &str| {
         let text = format!("<tool_call>{text}</tool_call>");
         judge(&tok, vocab, 0, &person_schema(), Some(&tools), &text)
@@ -1263,7 +1343,13 @@ fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
         "parameters": {"$schema": "http://json-schema.org/draft-07/schema#",
             "type": "array", "prefixItems": [{"type": "integer"}]}}}]);
     let err = tc
-        .constraint(&tok, vocab, &[0], Some(&newer), Some("t"))
+        .constraint(
+            &tok,
+            vocab,
+            &[0],
+            Some(&newer),
+            Some(&ToolChoice::Function("t".into())),
+        )
         .map(drop)
         .expect_err("refused");
     let err = err.downcast_ref::<GrammarRejected>().expect("typed");
@@ -1302,8 +1388,14 @@ fn a_rejected_schema_is_typed_and_blames_its_field() {
         rejected(tc.response_constraint(&tok, vocab, &[0], &person_schema(), Some(&bad_params)));
     assert!(r.in_tools, "{r:?}");
     let r = rejected(
-        tc.constraint(&tok, vocab, &[0], Some(&bad_params), Some("required"))
-            .map(|c| c.expect("forced")),
+        tc.constraint(
+            &tok,
+            vocab,
+            &[0],
+            Some(&bad_params),
+            Some(&ToolChoice::Required),
+        )
+        .map(|c| c.expect("forced")),
     );
     assert!(r.in_tools, "{r:?}");
 
@@ -1800,7 +1892,13 @@ fn run_depth_case(case: &str) {
                     .response_constraint(&tok, vocab, &[0], &ref_chain(2000), None)
                     .map(drop),
                 "chain_2000_tool" => tc
-                    .constraint(&tok, vocab, &[0], Some(&tools(ref_chain(2000))), Some("f"))
+                    .constraint(
+                        &tok,
+                        vocab,
+                        &[0],
+                        Some(&tools(ref_chain(2000))),
+                        Some(&ToolChoice::Function("f".into())),
+                    )
                     .map(drop),
                 "chain_at_limit" => tc
                     .response_constraint(
@@ -1928,8 +2026,14 @@ fn run_depth_case(case: &str) {
                     let n: usize = parts.next().unwrap().parse().unwrap();
                     let kind = parts.next().unwrap();
                     if kind == "tool" {
-                        tc.constraint(&tok, vocab, &[0], Some(&tool_chain(n)), Some("f"))
-                            .map(drop)
+                        tc.constraint(
+                            &tok,
+                            vocab,
+                            &[0],
+                            Some(&tool_chain(n)),
+                            Some(&ToolChoice::Function("f".into())),
+                        )
+                        .map(drop)
                     } else {
                         tc.response_constraint(&tok, vocab, &[0], &bypass_chain(kind, n), None)
                             .map(drop)

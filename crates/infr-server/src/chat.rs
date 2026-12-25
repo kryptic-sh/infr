@@ -57,7 +57,7 @@ pub async fn chat_completions_handler(
         Some(engine) => {
             let joined = prepare_bounded(&entry, &ctx, move || {
                 let prepared =
-                    engine.prepare(&messages, tools.as_ref(), tool_choice.as_deref(), &params);
+                    engine.prepare(&messages, tools.as_ref(), tool_choice.as_ref(), &params);
                 (messages, tools, tool_choice, params, prepared)
             })
             .await;
@@ -120,8 +120,12 @@ pub async fn chat_completions_handler(
 }
 
 /// What a chat request hands the generator besides its parameters: the messages, the `tools`
-/// array and the normalised `tool_choice`.
-type EngineInput = (Vec<ChatMessage>, Option<serde_json::Value>, Option<String>);
+/// array and the parsed `tool_choice`.
+type EngineInput = (
+    Vec<ChatMessage>,
+    Option<serde_json::Value>,
+    Option<ToolChoice>,
+);
 
 /// The request's [`EngineInput`], or the field at fault.
 fn engine_input(req: &ChatRequest) -> Result<EngineInput, ParamError> {
@@ -140,15 +144,15 @@ fn engine_input(req: &ChatRequest) -> Result<EngineInput, ParamError> {
     // Value→string→Value round-trip.
     let tools: Option<serde_json::Value> = req.tools.clone();
     // A PRESENT-but-malformed forced tool_choice is a 400, not a silent downgrade to "auto".
-    let tool_choice: Option<String> = match req.tool_choice.as_ref() {
+    let tool_choice: Option<ToolChoice> = match req.tool_choice.as_ref() {
         None | Some(serde_json::Value::Null) => None,
-        Some(v) => tool_choice_str(v)?,
+        Some(v) => Some(parse_tool_choice(v)?),
     };
     // …and a WELL-FORMED forced choice the server cannot honour is a 400 too: the constraint
     // builder ignores `tool_choice` entirely when `tools` is absent, so without this the request
     // would quietly generate ordinary text instead.
     validate_tools(tools.as_ref())?;
-    validate_tool_choice(tool_choice.as_deref(), tools.as_ref())?;
+    validate_tool_choice(tool_choice.as_ref(), tools.as_ref())?;
     Ok((messages, tools, tool_choice))
 }
 
@@ -161,7 +165,7 @@ pub async fn non_streaming(
     prepared: Option<PreparedRequest>,
     messages: Vec<ChatMessage>,
     tools: Option<serde_json::Value>,
-    tool_choice: Option<String>,
+    tool_choice: Option<ToolChoice>,
     params: GenParams,
     ctx: ReqCtx,
 ) -> Response {
@@ -182,7 +186,7 @@ pub async fn non_streaming(
             prepared,
             &messages,
             tools.as_ref(),
-            tool_choice.as_deref(),
+            tool_choice.as_ref(),
             &params,
             cancel,
             &mut |delta| match delta {
@@ -288,7 +292,7 @@ pub async fn streaming(
     prepared: Option<PreparedRequest>,
     messages: Vec<ChatMessage>,
     tools: Option<serde_json::Value>,
-    tool_choice: Option<String>,
+    tool_choice: Option<ToolChoice>,
     params: GenParams,
     ctx: ReqCtx,
 ) -> Response {
@@ -339,7 +343,7 @@ pub async fn streaming(
             prepared,
             &messages,
             tools.as_ref(),
-            tool_choice.as_deref(),
+            tool_choice.as_ref(),
             &params,
             &job.cancel,
             &mut |delta| {

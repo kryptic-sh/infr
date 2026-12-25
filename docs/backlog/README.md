@@ -314,7 +314,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Server and CLI
 
-- [A mixed `compare --sweep` overwrites the last child's `prof.out`](compare-sweep-prof-out.md)
 - [Cancelling a DiffusionGemma request has never been tried on a live server](diffusion-cancel-live-server.md)
 - [CLI, hub, chat templates and platform crate, 2026-11-12: fixed and left](hub-and-chat-leftovers.md)
 - [Untested parts of the logprobs and completions routes](logprobs-routes-untested.md)

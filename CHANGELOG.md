@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_server` builds on axum 0.8.** `build_router` returns an axum 0.8
+  `Router`, so an embedder that mounts it must take axum 0.8 as well. axum 0.8
+  drops `axum-core`'s `async-trait` dependency and adds a generic `Listener` for
+  `axum::serve`.
 - **`top_p` nucleus cutoff now runs on raw probabilities before `temperature`**
   across CPU, Vulkan, and Metal, matching `llama.cpp` instead of Hugging Face
   `transformers` (where `temperature` was applied first, keeping fewer tokens

@@ -308,6 +308,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   leaves the replay with `kernels.vulkan.replay = false`, or with a KV cache
   format other than f16 or q8_0 on both sides. `exl3_mmv.fuse_had` is on by
   default only on discrete RDNA3 under RADV.
+- **A fused EXL3 decode projection no longer shares its scratch with the input it
+  reads (Vulkan, `exl3_mmv.fuse_had`)**: the activation arena could place the
+  projection's partial planes on the rotated-in activation the same dispatch was
+  still reading. The planes are now booked for all the ops the fold absorbs, and
+  a single plane (`exl3_mmv.split_k = 1`) has scratch of its own. The same
+  decode path as above could reach it.
 - **BitNet per-token 8-bit activation rounding (`Op::ActQuant`)**: BitNet
   (`bitnet`, `bitnet-b1.58`) now rounds the input of every ternary linear layer
   to 8 bits per token scaled by its max absolute value (`ActQuant` in Hugging

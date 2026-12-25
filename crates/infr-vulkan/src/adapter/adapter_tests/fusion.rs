@@ -238,7 +238,7 @@ impl GraphTestExt for Graph {
     }
 }
 
-fn scratch_env<'a>(
+pub(super) fn scratch_env<'a>(
     caps: &'a infr_core::backend::Capabilities,
     vk: &'a infr_core::config::VulkanCfg,
     tuning: &'a crate::tuning::Tuning,

@@ -34,11 +34,25 @@ impl ScratchBuilder {
         tag: &'static str,
         bytes: usize,
     ) {
+        self.add_op_span_for(first_op, first_op, last_op, tag, bytes);
+    }
+
+    /// [`Self::add_op_span`] for scratch that `op_idx` asks for, where that is not the first op of
+    /// the span: a fold lowered at `op_idx` may read a tensor the graph reads for the last time
+    /// before it.
+    pub(super) fn add_op_span_for(
+        &mut self,
+        op_idx: usize,
+        first_op: usize,
+        last_op: usize,
+        tag: &'static str,
+        bytes: usize,
+    ) {
         let aligned = bytes.max(4).next_multiple_of(4);
         if crate::buffer::check_bindable_size(aligned).is_err() {
             return;
         }
-        if self.planned.contains_key(&(first_op, tag, aligned)) {
+        if self.planned.contains_key(&(op_idx, tag, aligned)) {
             return;
         }
         let id = self.extra.len();
@@ -48,7 +62,7 @@ impl ScratchBuilder {
             first_op,
             last_op,
         });
-        self.planned.insert((first_op, tag, aligned), id);
+        self.planned.insert((op_idx, tag, aligned), id);
     }
 
     pub(super) fn add_q8_unmemoized(

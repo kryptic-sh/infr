@@ -1,10 +1,13 @@
-//! Which ops the fused EXL3 decode projection (`exl3_linear::Exl3Folds`) claims. No device is needed.
+//! The fused EXL3 decode projection (`exl3_linear::Exl3Folds`) reads and writes tensors at other ops
+//! than the graph says, so the planner may have given their bytes away. No device is needed.
 
+use super::fusion::scratch_env;
 use super::*;
+use crate::adapter::exec::{ArenaPlanOutcome, plan_arena_with_fallback};
 use infr_core::fusion::{
     FusionCfg, FusionPlan, KvWriteMode, LinearAddCfg, MlaIndexerFolds, plan_fusions,
 };
-use infr_core::graph::{Activation, AttnMask};
+use infr_core::graph::{Activation, ArenaPlan, AttnMask, ExtraScratch};
 
 /// Layers of a dense EXL3 decoder at one row, op for op as `infr-llama`'s runner emits them for
 /// Qwen3 with split projections: every projection between its two rotations, through one pair of
@@ -212,6 +215,47 @@ fn folds_of(graph: &Graph) -> exl3_linear::Exl3Folds {
     exl3_linear::Exl3Folds::plan(graph, true, true, &fusions(graph).add_rms_norm)
 }
 
+/// The op-internal scratch `execute_static` books for `graph`, already split into its single
+/// definitions, on a device with the RX 7900 XTX's rows.
+fn scratch_of(graph: &Graph, fuse_had: bool, splits: usize) -> arena_scratch::ExtraScratchPlan {
+    let (caps, cfg) = (nc_caps(true), crate::test_config());
+    let tune = format!("exl3_mmv.fuse_had={fuse_had},exl3_mmv.split_k={splits}");
+    let tuning =
+        crate::tuning::tests::fixture_tuning_env("rx7900xtx-radv", &[("INFR_TUNE", &tune)]);
+    let plan = fusions(graph);
+    arena_scratch::collect_extra_scratch_with(
+        scratch_env(&caps, &cfg.kernels.vulkan, &tuning),
+        graph,
+        &exl3_linear::Exl3Folds::plan(graph, fuse_had, true, &plan.add_rms_norm),
+        &plan.linear_add,
+        &plan.add_rms_norm,
+        &plan.indexer_mask,
+        &plan.skip,
+        false,
+        |_| false,
+        |_| false,
+    )
+}
+
+fn arena_of(graph: &Graph, extra: &[ExtraScratch]) -> ArenaPlan {
+    let ArenaPlanOutcome::Combined(arena) = plan_arena_with_fallback(graph, extra).unwrap() else {
+        panic!("tensors and scratch must share one arena");
+    };
+    assert_eq!(arena.verify_no_overlaps(), Ok(()));
+    arena
+}
+
+/// The planes booked for the projection at `op`, as an index into the scratch.
+fn planes_at(scratch: &arena_scratch::ExtraScratchPlan, op: usize) -> Option<usize> {
+    let mut at = scratch
+        .planned
+        .iter()
+        .filter(|((o, tag, _), _)| *o == op && *tag == "exl3_part");
+    let id = at.next().map(|(_, &id)| id);
+    assert!(at.next().is_none(), "op {op} books its planes twice");
+    id
+}
+
 fn linears(graph: &Graph) -> impl Iterator<Item = (usize, usize)> + '_ {
     graph.ops.iter().enumerate().filter_map(|(op, o)| match o {
         Op::Linear { out_f, .. } => Some((op, *out_f as usize)),
@@ -254,6 +298,95 @@ fn no_op_is_claimed_by_two_folds() {
             });
             assert_eq!(absorbed.count(), 1, "{name}, {form}");
             assert_eq!(plan.add_rms_norm.len(), 2 * N_LAYER - 1, "{name}, {form}");
+        }
+    }
+}
+
+/// The fused projection writes its planes while it reads the first rotation's `x`, an op after the
+/// graph's last read of it, and writes the last absorbed op's `dst`. The planes share bytes with
+/// neither, nor with any tensor or scratch live from the first absorbed op to the last, at every
+/// size and split count. What the longer booking costs the arena is held under 3%.
+#[test]
+fn a_fused_projections_planes_overlap_nothing_live_across_the_fold() {
+    let mut worst = 0f64;
+    for (name, dims) in SIZES {
+        let graph = sized(dims).ssa_split_internals().into_owned();
+        let folds = folds_of(&graph);
+        for splits in [8usize, 4, 2, 1] {
+            let scratch = scratch_of(&graph, true, splits);
+            let arena = arena_of(&graph, &scratch.extra);
+            let mut folded = 0;
+            let mut overlaps = Vec::new();
+            for (op, out_f) in linears(&graph) {
+                let what = format!("{name} split_k={splits} op {op}");
+                let Some(exl3_linear::Fold::Linear(f)) = folds.fold(op) else {
+                    panic!("{what}: not folded");
+                };
+                folded += 1;
+                let id = planes_at(&scratch, op).unwrap_or_else(|| panic!("{what}: no planes"));
+                let planes = arena.scratch_slot_of(id as u32).unwrap();
+                assert_eq!(planes.size, splits * out_f * 4, "{what}");
+                let (from, to) = (planes.offset, planes.offset + planes.size);
+                let last = op + 1 + usize::from(f.res.is_some());
+                let live = |first_op, last_op| first_op <= last && op - 1 <= last_op;
+                let apart = |offset, size| offset + size <= from || to <= offset;
+                for t in &arena.slots {
+                    let role = match t.tid {
+                        tid if tid == f.x => "the x it reads",
+                        tid if tid == f.dst => "the dst it writes",
+                        _ => "another tensor",
+                    };
+                    let live = live(t.first_op, t.last_op);
+                    assert!(live || role == "another tensor", "{what}: {role} is dead");
+                    if live && !apart(t.offset, t.size) {
+                        overlaps.push(format!("{what}: {role}"));
+                    }
+                }
+                for s in arena.scratch_slots.iter().filter(|s| s.id != id as u32) {
+                    if live(s.first_op, s.last_op) && !apart(s.offset, s.size) {
+                        overlaps.push(format!("{what}: other scratch"));
+                    }
+                }
+            }
+            assert!(overlaps.is_empty(), "the planes overlap {overlaps:#?}");
+            assert_eq!(folded, PROJECTIONS * N_LAYER, "{name}");
+
+            // The same scratch booked for the projection's own op alone, and one plane in `y_hat`.
+            let mut narrow = scratch.extra.clone();
+            for (op, _) in linears(&graph) {
+                let id = planes_at(&scratch, op).unwrap();
+                (narrow[id].first_op, narrow[id].last_op) = (op, op);
+                if splits == 1 {
+                    narrow[id].size = 0;
+                }
+            }
+            let before = arena_of(&graph, &narrow).total_bytes;
+            let growth = arena.total_bytes as f64 / before as f64 - 1.0;
+            eprintln!(
+                "{name} split_k={splits}: arena {before} -> {} bytes ({:+.2}%)",
+                arena.total_bytes,
+                growth * 100.0
+            );
+            worst = worst.max(growth);
+        }
+    }
+    assert!(worst < 0.03, "the arena grew by {:.2}%", worst * 100.0);
+}
+
+/// Unfolded, a projection books its planes for its own op alone, and none for a single plane.
+#[test]
+fn an_unfolded_projection_books_its_planes_for_its_own_op() {
+    for (name, dims) in SIZES {
+        let graph = sized(dims).ssa_split_internals().into_owned();
+        for splits in [1usize, 2, 4, 8] {
+            let scratch = scratch_of(&graph, false, splits);
+            for (op, out_f) in linears(&graph) {
+                let what = format!("{name} split_k={splits} op {op}");
+                let booked = planes_at(&scratch, op).map(|id| scratch.extra[id]);
+                let booked = booked.map(|e| (e.size, e.first_op, e.last_op));
+                let want = (splits > 1).then_some((splits * out_f * 4, op, op));
+                assert_eq!(booked, want, "{what}");
+            }
         }
     }
 }

@@ -363,8 +363,7 @@ fn rotated_gemv(
     else {
         return None;
     };
-    // The fused GEMV reads `x` while it writes the planes (`y_hat`'s buffer at one plane), so the
-    // forward input may not be the GEMV's output.
+    // An `x` that is also the GEMV's output is overwritten by the unfused path: left to it.
     if x == y_hat || fwd_dst != x_hat || inv_x != y_hat || n_in != in_f || n_out != out_f {
         return None;
     }
@@ -507,14 +506,15 @@ pub(super) fn exl3_linear(
     let bits = trellis_bits(weight, in_f, out_f)?;
     if m == 1 {
         let splits = rec.exl3_mmv_splits(in_f);
-        let partials = if splits > 1 {
+        // The fused kernels write the planes whatever their number. One plane does not go to `y`:
+        // the arena may have placed `y` on the `x` they are reading, which the graph reads for the
+        // last time at the op before this one. The scratch is booked clear of it.
+        let partials = if splits > 1 || rotated.is_some() {
             Some(pooled(pool, be_, "exl3_part", splits * out_f * 4)?)
         } else {
             None
         };
         let part = partials.map_or(y, |k| pool[&k].as_ref());
-        // The fused kernels write the planes whatever their number, so one plane lands in `y`,
-        // the rotated output no other op reads (`rotated_gemv`).
         if let Some(r) = rotated {
             if let Some(res) = r.res {
                 return rec.exl3_mmv_rotated_res(

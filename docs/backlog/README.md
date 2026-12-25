@@ -338,7 +338,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What float dense streaming left](float-dense-streaming-left.md)
 - [Memory spill: one path unrun, one test that failed once](heapr-spill-checks.md)
 - [Model downloads: what is unmeasured and untested](hub-download-left.md)
-- [`infr tune check` downloads a model before it can refuse it](hub-file-name-without-fetch.md)
+- [`infr tune check`: untested on Windows, and plan 10 section 3.5 naming](hub-file-name-without-fetch.md)
 - [Never run: the cache tripwire on NFS, cgroup headroom in a container](kernel-cache-and-cgroup-unverified.md)
 - [What the KV estimate still misses](kv-estimate-left.md)
 - [One KV buffer of placement granularity, unmeasured on large-buffer devices](kv-granularity-cost.md)

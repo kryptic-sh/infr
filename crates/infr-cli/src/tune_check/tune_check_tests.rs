@@ -110,12 +110,19 @@ fn tune_check_refuses_a_model_with_no_row() {
 const NO_SUCH_REPO: &str = "infr-test-no-such-org/no-such-repo";
 
 /// A model whose file name the reference itself gives is refused for having no row before
-/// anything is fetched: an explicit `.gguf` selector of a repository that is not cached, and
-/// a path. A file name with rows goes on to the fetch, and so does a quant selector of an
-/// uncached repository, whose file name is not known until the hub is asked.
+/// anything is looked up or fetched: an explicit `.gguf` selector of a repository that is not
+/// cached, and a path. A file name with rows goes on to the fetch without needing a listing
+/// lookup.
 #[test]
 fn tune_check_refuses_before_fetching() {
+    let looked_up = std::cell::Cell::new(false);
     let fetched = std::cell::Cell::new(false);
+    let no_lookup = |_: &infr_hub::ModelRef| -> infr_core::error::Result<String> {
+        looked_up.set(true);
+        Err(infr_core::error::Error::Other(
+            "the test looks up nothing".into(),
+        ))
+    };
     let fetch = |_: &str| -> anyhow::Result<PathBuf> {
         fetched.set(true);
         Err(anyhow!("the test fetches nothing"))
@@ -125,27 +132,101 @@ fn tune_check_refuses_before_fetching() {
         format!("{NO_SUCH_REPO}:quants/Some-Model-Q4_K_M.gguf"),
         "/no/such/dir/Some-Model-Q4_K_M.gguf".to_string(),
     ] {
-        let e = target(&model, fetch).expect_err("no row");
+        looked_up.set(false);
+        fetched.set(false);
+        let e = target(&model, no_lookup, fetch).expect_err("no row");
         assert!(
             e.to_string()
                 .contains("no row for `Some-Model-Q4_K_M.gguf`"),
             "{model}: {e}"
         );
+        assert!(!looked_up.get(), "{model} queried the hub unnecessarily");
         assert!(!fetched.get(), "{model} was fetched before it was refused");
     }
-    for model in [
-        format!("{NO_SUCH_REPO}:Qwen3-0.6B-Q4_K_M.gguf"),
-        format!("{NO_SUCH_REPO}:Q4_K_M"),
-    ] {
+    let known = format!("{NO_SUCH_REPO}:Qwen3-0.6B-Q4_K_M.gguf");
+    looked_up.set(false);
+    fetched.set(false);
+    let e = target(&known, no_lookup, fetch).expect_err("the fetch fails");
+    assert!(e.to_string().contains("fetches nothing"), "{known}: {e}");
+    assert!(!looked_up.get(), "{known} queried the hub unnecessarily");
+    assert!(fetched.get(), "{known} was refused without a fetch");
+}
+
+/// An uncached `org/repo[:QUANT]` ref resolves its GGUF file name from the hub listing first:
+/// a model with no tolerance row (or a listing failure, such as a safetensors-only repo) is
+/// refused before `fetch` can download any blobs, while a model with a row proceeds to `fetch`.
+#[test]
+fn tune_check_refuses_uncached_quant_before_fetching() {
+    let looked_up = std::cell::Cell::new(false);
+    let fetched = std::cell::Cell::new(false);
+    let fetch = |_: &str| -> anyhow::Result<PathBuf> {
+        fetched.set(true);
+        Err(anyhow!("the test fetches nothing"))
+    };
+
+    for model in [format!("{NO_SUCH_REPO}:Q4_K_M"), NO_SUCH_REPO.to_string()] {
+        looked_up.set(false);
         fetched.set(false);
-        let e = target(&model, fetch).expect_err("the fetch fails");
-        assert!(e.to_string().contains("fetches nothing"), "{model}: {e}");
-        assert!(fetched.get(), "{model} was refused without a fetch");
+        let e = target(
+            &model,
+            |_| {
+                looked_up.set(true);
+                Ok("Some-Model-Q4_K_M.gguf".into())
+            },
+            fetch,
+        )
+        .expect_err("no row");
+        assert!(
+            e.to_string()
+                .contains("no row for `Some-Model-Q4_K_M.gguf`"),
+            "{model}: {e}"
+        );
+        assert!(looked_up.get(), "{model} did not query the listing");
+        assert!(!fetched.get(), "{model} was fetched before it was refused");
     }
-    // After the fetch the name is the file's, and a file with no row is refused then.
-    let e = target(&format!("{NO_SUCH_REPO}:Q4_K_M"), |_| {
-        Ok(PathBuf::from("/cache/Some-Model-Q4_K_M.gguf"))
-    })
+
+    // A listing error (for example a safetensors directory with no GGUF) is also refused before
+    // `fetch` can download the repository.
+    looked_up.set(false);
+    fetched.set(false);
+    let e = target(
+        NO_SUCH_REPO,
+        |_| {
+            looked_up.set(true);
+            Err(infr_core::error::Error::Other(
+                "safetensors model directory, not a GGUF file".into(),
+            ))
+        },
+        fetch,
+    )
+    .expect_err("listing failure");
+    assert!(e.to_string().contains("resolving"), "{e}");
+    assert!(looked_up.get());
+    assert!(!fetched.get(), "fetched despite listing refusal");
+
+    // When the listing picks a file that has tolerance rows, `target` proceeds to `fetch`.
+    looked_up.set(false);
+    fetched.set(false);
+    let model = format!("{NO_SUCH_REPO}:Q4_K_M");
+    let e = target(
+        &model,
+        |_| {
+            looked_up.set(true);
+            Ok("Qwen3-0.6B-Q4_K_M.gguf".into())
+        },
+        fetch,
+    )
+    .expect_err("the fetch fails");
+    assert!(e.to_string().contains("fetches nothing"), "{e}");
+    assert!(looked_up.get());
+    assert!(fetched.get(), "{model} was refused without a fetch");
+
+    // After the fetch the name is checked on the resolved file as well.
+    let e = target(
+        &model,
+        |_| Ok("Qwen3-0.6B-Q4_K_M.gguf".into()),
+        |_| Ok(PathBuf::from("/cache/Some-Model-Q4_K_M.gguf")),
+    )
     .expect_err("no row");
     assert!(e.to_string().contains("no row for"), "{e}");
 }

@@ -49,7 +49,7 @@ pub fn pull_latest(r: &ModelRef, cfg: &Config) -> Result<PathBuf> {
 /// pointed at a local HTTP server in tests — the only way to exercise resume, the sha256 gate and
 /// the concurrency bound against real sockets without reaching huggingface.co from `cargo test`.
 /// Production has exactly one value and passes it from here.
-const HF_ORIGIN: &str = "https://huggingface.co";
+pub const HF_ORIGIN: &str = "https://huggingface.co";
 
 fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
     let store = Store::discover()?;

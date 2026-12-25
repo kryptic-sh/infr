@@ -460,7 +460,8 @@ impl VulkanBackend {
 }
 
 /// The int8 cooperative-matrix K-quant (`Q2_K`–`Q6_K`) / `Q2_0` / `PQ2_0` / `IQ4_NL` / `IQ4_XS` /
-/// legacy (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM tile for a Linear (`native_gemm_i8cm_kq.comp`), or
+/// legacy (`Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`) prefill GEMM tile for a Linear
+/// (`native_gemm_i8cm_kq.comp`), or
 /// `None` when the shape is off every tile and the GEMM it would otherwise take runs (the f16
 /// coopmat GEMM, or for `Q4_K` the dp4a mmq GEMM where no warp tile fits). The caller has already
 /// checked the device (`VulkanBackend::i8cm_kq_ready`). The large tile reuses each staged block
@@ -476,12 +477,14 @@ pub(super) fn i8cm_kq_choice(
     l_fill_per_cu: usize,
 ) -> Option<crate::kernels::I8cmTile> {
     use crate::kernels::I8cmTile;
-    use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5K, Q6K, Q8_0};
+    use infr_core::DType::{
+        Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
+    };
     let align = match dt {
         Q4K | Q5K | Q6K | Q3K | Q2K | Iq4Xs => 256,
         Pq2_0 => 128,
         Q2_0 => 64,
-        Q8_0 | Q4_0 | Q4_1 | Iq4Nl => 32,
+        Q8_0 | Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl => 32,
         _ => return None,
     };
     if !in_f.is_multiple_of(align) || !w_off.is_multiple_of(align) {

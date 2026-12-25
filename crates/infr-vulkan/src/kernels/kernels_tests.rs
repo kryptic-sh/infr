@@ -568,6 +568,8 @@ fn i8cm_kq_tiles_match_build() {
         (infr_core::DType::Q8_0, "Q8_0"),
         (infr_core::DType::Q4_0, "Q4_0"),
         (infr_core::DType::Q4_1, "Q4_1"),
+        (infr_core::DType::Q5_0, "Q5_0"),
+        (infr_core::DType::Q5_1, "Q5_1"),
         (infr_core::DType::Iq4Nl, "IQ4_NL"),
         (infr_core::DType::Iq4Xs, "IQ4_XS"),
     ] {
@@ -600,7 +602,9 @@ fn i8cm_kq_tiles_match_build() {
 /// shader, a twin wired to the wrong file) would read the wrong rows on RDNA4.
 #[test]
 fn i8cm_layout_builds_are_distinct() {
-    use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5K, Q6K, Q8_0};
+    use infr_core::DType::{
+        Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
+    };
     let (r, g) = (I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked);
     let mut pairs = vec![
         (native_gemm_i8cm_q8_0_spv(r), native_gemm_i8cm_q8_0_spv(g)),
@@ -614,7 +618,7 @@ fn i8cm_layout_builds_are_distinct() {
         ),
     ];
     for dt in [
-        Q4K, Q5K, Q6K, Q3K, Q2K, Q2_0, Pq2_0, Q8_0, Q4_0, Q4_1, Iq4Nl, Iq4Xs,
+        Q4K, Q5K, Q6K, Q3K, Q2K, Q2_0, Pq2_0, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Iq4Nl, Iq4Xs,
     ] {
         for tile in [I8cmTile::L, I8cmTile::M] {
             pairs.push((
@@ -717,8 +721,8 @@ fn mmq_wide_shared_matches_shader() {
         decls.len() + 1,
         "native_gemm_mmq_wide.comp declares unexpected shared memory"
     );
-    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q6K, Q8_0};
-    for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0, Pq2_0] {
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q5_1, Q6K, Q8_0};
+    for dt in [Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q2_0, Pq2_0] {
         assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, false), 0);
         for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
             for lo in [false, true] {
@@ -731,22 +735,24 @@ fn mmq_wide_shared_matches_shader() {
             }
         }
     }
-    assert_eq!(
-        mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x64, false),
-        15_360
-    );
-    assert_eq!(
-        mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x64, true),
-        24_576
-    );
-    assert_eq!(
-        mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x128, false),
-        20_480
-    );
-    assert_eq!(
-        mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x128, true),
-        29_696
-    );
+    for dt in [Q4K, Q5_1] {
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            15_360
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            24_576
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            20_480
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            29_696
+        );
+    }
     assert_eq!(
         mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, false),
         14_336

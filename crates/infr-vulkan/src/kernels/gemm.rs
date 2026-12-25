@@ -256,9 +256,9 @@ impl I8cmTile {
 }
 
 /// SPIR-V for the int8 cooperative-matrix K-quant (`Q2_K`–`Q6_K`) / `Q2_0` / `IQ4_NL` / `IQ4_XS` /
-/// legacy (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM (`native_gemm_i8cm_kq.comp`): `(kernel cache name,
-/// spv)` for `dtype` at `tile` in the build that reads `layout`, `None` for a dtype it has no
-/// build for.
+/// legacy (`Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`) prefill GEMM (`native_gemm_i8cm_kq.comp`):
+/// `(kernel cache name, spv)` for `dtype` at `tile` in the build that reads `layout`, `None` for a
+/// dtype it has no build for.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_i8cm_kq_spv(
     dtype: infr_core::DType,
@@ -292,6 +292,10 @@ pub fn native_gemm_i8cm_kq_spv(
         (Q4_0, I8cmTile::M) => spv!("native_gemm_i8cm_q4_0_m"),
         (Q4_1, I8cmTile::L) => spv!("native_gemm_i8cm_q4_1_l"),
         (Q4_1, I8cmTile::M) => spv!("native_gemm_i8cm_q4_1_m"),
+        (Q5_0, I8cmTile::L) => spv!("native_gemm_i8cm_q5_0_l"),
+        (Q5_0, I8cmTile::M) => spv!("native_gemm_i8cm_q5_0_m"),
+        (Q5_1, I8cmTile::L) => spv!("native_gemm_i8cm_q5_1_l"),
+        (Q5_1, I8cmTile::M) => spv!("native_gemm_i8cm_q5_1_m"),
         (Iq4Nl, I8cmTile::L) => spv!("native_gemm_i8cm_iq4_nl_l"),
         (Iq4Nl, I8cmTile::M) => spv!("native_gemm_i8cm_iq4_nl_m"),
         (Iq4Xs, I8cmTile::L) => spv!("native_gemm_i8cm_iq4_xs_l"),
@@ -462,6 +466,10 @@ pub fn native_gemm_mmq_wide_spv(
         (Q5_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q5_0_128x64_lo"),
         (Q5_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q5_0_128x128"),
         (Q5_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q5_0_128x128_lo"),
+        (Q5_1, Tile128x64, false) => spv!("native_gemm_mmq_wide_q5_1_128x64"),
+        (Q5_1, Tile128x64, true) => spv!("native_gemm_mmq_wide_q5_1_128x64_lo"),
+        (Q5_1, Tile128x128, false) => spv!("native_gemm_mmq_wide_q5_1_128x128"),
+        (Q5_1, Tile128x128, true) => spv!("native_gemm_mmq_wide_q5_1_128x128_lo"),
         (Q8_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q8_0_128x64"),
         (Q8_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q8_0_128x64_lo"),
         (Q8_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q8_0_128x128"),
@@ -491,7 +499,7 @@ pub fn mmq_wide_shared_bytes(dtype: infr_core::DType, tile: MmqWideTile, lo: boo
         words += bm * ACT_WORDS_PER_ROW; // As2_4
     }
     match dtype {
-        infr_core::DType::Q4K => {
+        infr_core::DType::Q4K | infr_core::DType::Q5_1 => {
             words += bm * BK_BLKS + 2 * bn * BK_BLKS; // Asum, Bdl, Bmm
             if lo {
                 words += bm * BK_BLKS; // Alo

@@ -38,7 +38,7 @@ fn float_weights_skip_native_tiers() {
 fn i8cm_kq_choice_picks_by_fill_and_shape() {
     use crate::kernels::I8cmTile::{L, M};
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5K, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Mxfp4, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
     };
     const CU: u32 = 96;
     // The large tile's fill per CU, as the 7900 XTX resolves it.
@@ -68,10 +68,10 @@ fn i8cm_kq_choice_picks_by_fill_and_shape() {
     assert_eq!(i8cm_kq_choice(Pq2_0, 128, 256, 64, 128, CU, l), Some(M));
     assert_eq!(i8cm_kq_choice(Pq2_0, 128, 192, 128, 0, CU, l), None);
     assert_eq!(i8cm_kq_choice(Pq2_0, 128, 256, 128, 64, CU, l), None);
-    // 32-element formats (Q8_0, Q4_0, Q4_1, IQ4_NL): 32-element block alignment accepts odd
-    // 32-multiple w_off (32); odd 64-multiple k (192) falls back to L (BK_STEP=2); odd
-    // 32-multiple k (96) is off both tiles and returns None.
-    for dt in [Q8_0, Q4_0, Q4_1, Iq4Nl] {
+    // 32-element formats (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL): 32-element block alignment
+    // accepts odd 32-multiple w_off (32); odd 64-multiple k (192) falls back to L (BK_STEP=2);
+    // odd 32-multiple k (96) is off both tiles and returns None.
+    for dt in [Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Iq4Nl] {
         assert_eq!(i8cm_kq_choice(dt, 512, 2048, 12288, 0, CU, l), Some(L));
         assert_eq!(i8cm_kq_choice(dt, 512, 2048, 2048, 0, CU, l), Some(M));
         assert_eq!(i8cm_kq_choice(dt, 128, 256, 64, 32, CU, l), Some(M));
@@ -83,7 +83,7 @@ fn i8cm_kq_choice_picks_by_fill_and_shape() {
     assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 0, 32, l), Some(L));
     // A width the large tile cannot cover takes the medium one even when it would fill.
     assert_eq!(i8cm_kq_choice(Q4K, 4096, 2048, 64 * 401, 0, CU, l), Some(M));
-    assert_eq!(i8cm_kq_choice(Q5_0, 512, 2048, 2048, 0, CU, l), None);
+    assert_eq!(i8cm_kq_choice(Mxfp4, 512, 2048, 2048, 0, CU, l), None);
     assert_eq!(i8cm_kq_choice(Q4K, 512, 2080, 2048, 0, CU, l), None);
     assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 128, CU, l), None);
     assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2016, 0, CU, l), None);
@@ -124,14 +124,14 @@ fn dp4a_kq_ok_gates_dtype_shape_and_rows() {
 #[test]
 fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
-    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q5K, Q6K, Q8_0};
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0};
     const SH32K: usize = 32 * 1024;
 
     let off = fixture_tuning("unknown");
     assert!(!mmq_wide_ok(&off, SH32K, Q4K, false, 128, 2048, 2048, 0));
 
     let t64 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_wide=128x64")]);
-    for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0, Pq2_0] {
+    for dt in [Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q2_0, Pq2_0] {
         for lo in [false, true] {
             assert!(mmq_wide_ok(&t64, SH32K, dt, lo, 65, 256, 64, 0));
             assert!(!mmq_wide_ok(&t64, SH32K, dt, lo, 64, 256, 64, 0));
@@ -146,8 +146,10 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 256, 128, 32));
     assert!(!mmq_wide_ok(&t64, SH32K, Q6K, false, 128, 256, 128, 128));
     assert!(mmq_wide_ok(&t64, SH32K, Q5_0, false, 128, 1152, 64, 32));
+    assert!(mmq_wide_ok(&t64, SH32K, Q5_1, true, 128, 1152, 64, 32));
     assert!(mmq_wide_ok(&t64, SH32K, Q8_0, true, 128, 1152, 64, 32));
     assert!(!mmq_wide_ok(&t64, SH32K, Q5_0, false, 128, 1152, 64, 16));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5_1, false, 128, 1152, 64, 16));
     assert!(mmq_wide_ok(&t64, SH32K, Q2_0, false, 128, 1152, 64, 64));
     assert!(mmq_wide_ok(&t64, SH32K, Q2_0, true, 128, 1152, 64, 128));
     assert!(!mmq_wide_ok(&t64, SH32K, Q2_0, false, 128, 1152, 64, 32));

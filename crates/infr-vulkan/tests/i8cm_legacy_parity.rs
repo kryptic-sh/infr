@@ -1,6 +1,6 @@
-//! GPU↔host parity for the legacy 32-element (`Q8_0`, `Q4_0`, `Q4_1`), IQ4 (`IQ4_NL`, `IQ4_XS`),
-//! and low-bit K-quant (`Q3_K`, `Q2_K`) int8 cooperative-matrix prefill GEMMs
-//! (`native_gemm_i8cm_kq.comp`, both `_l` and `_m` tile geometries).
+//! GPU↔host parity for the legacy 32-element (`Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`), IQ4
+//! (`IQ4_NL`, `IQ4_XS`), and low-bit K-quant (`Q3_K`, `Q2_K`) int8 cooperative-matrix prefill
+//! GEMMs (`native_gemm_i8cm_kq.comp`, both `_l` and `_m` tile geometries).
 //!
 //! Drives `Op::Linear` through `Backend::compile` + `Backend::execute` on a `VulkanBackend`
 //! whose int8 cooperative-matrix tier is armed (`VulkanBackend::i8cm_kq_ready`), verifying:
@@ -27,8 +27,9 @@ impl Rng {
     }
 }
 
-/// Synthetic valid `Q8_0` / `Q4_0` / `Q4_1` / `IQ4_NL` / `IQ4_XS` / `Q3_K` / `Q2_K` bank with small
-/// f16 scales (and realistic negative additive `m` for `Q4_1` / `dmin` for `Q2_K`).
+/// Synthetic valid `Q8_0` / `Q4_0` / `Q4_1` / `Q5_0` / `Q5_1` / `IQ4_NL` / `IQ4_XS` / `Q3_K` /
+/// `Q2_K` bank with small f16 scales (and realistic negative additive `m` for `Q4_1` / `Q5_1` /
+/// `dmin` for `Q2_K`).
 fn synth_legacy(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = infr_gguf::block_layout(dt);
     assert_eq!(n_elems % epb, 0);
@@ -51,6 +52,16 @@ fn synth_legacy(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
                 out.extend_from_slice(&d);
                 out.extend_from_slice(&m);
                 out.extend((0..16).map(|_| rng.byte()));
+            }
+            DType::Q5_0 => {
+                out.extend_from_slice(&d);
+                out.extend((0..20).map(|_| rng.byte()));
+            }
+            DType::Q5_1 => {
+                let m = half::f16::from_f32(-15.5 * df).to_le_bytes();
+                out.extend_from_slice(&d);
+                out.extend_from_slice(&m);
+                out.extend((0..20).map(|_| rng.byte()));
             }
             DType::Iq4Xs => {
                 out.extend_from_slice(&d);
@@ -286,6 +297,8 @@ fn i8cm_legacy_tiles_and_odd_k_match_cpu() {
         (DType::Q8_0, "native_gemm_i8cm_q8_0"),
         (DType::Q4_0, "native_gemm_i8cm_q4_0"),
         (DType::Q4_1, "native_gemm_i8cm_q4_1"),
+        (DType::Q5_0, "native_gemm_i8cm_q5_0"),
+        (DType::Q5_1, "native_gemm_i8cm_q5_1"),
         (DType::Iq4Nl, "native_gemm_i8cm_iq4_nl"),
     ] {
         // 1. Medium tile (`_m`, 64×64, BK_STEP=4): partial M (97), K=256, N=128.

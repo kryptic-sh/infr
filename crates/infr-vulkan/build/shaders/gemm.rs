@@ -104,7 +104,7 @@ pub(super) const INT8: &[Entry] = &[
         &["-DROW_SCALE"],
     ),
     // int8 coopmat (WMMA) prefill GEMM for the K-quants, Q2_0, IQ4_NL, IQ4_XS and legacy
-    // 32-element formats (Q8_0, Q4_0, Q4_1), weight read by device address
+    // 32-element formats (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1), weight read by device address
     // (native_gemm_i8cm_kq.comp; the adapter's `i8cm_kq_choice`). Two tiles per format: `_l`
     // (128 tokens x 128 rows, 512 threads) for grids that fill the device, `_m` (64 x 64,
     // 128 threads) for the narrower ones.
@@ -272,6 +272,46 @@ pub(super) const INT8: &[Entry] = &[
     ),
     (
         "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q5_0_l",
+        &[
+            "-DFMT_Q5_0",
+            "-DTILE_BT=128u",
+            "-DTILE_BW=128u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q5_0_m",
+        &[
+            "-DFMT_Q5_0",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=4u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q5_1_l",
+        &[
+            "-DFMT_Q5_1",
+            "-DTILE_BT=128u",
+            "-DTILE_BW=128u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q5_1_m",
+        &[
+            "-DFMT_Q5_1",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=4u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
         "native_gemm_i8cm_iq4_nl_l",
         &[
             "-DFMT_IQ4_NL",
@@ -429,7 +469,7 @@ pub(super) const INT8: &[Entry] = &[
         ],
     ),
     // Wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM
-    // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): 5 formats x 2 widths (128x64, 128x128)
+    // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): 7 formats x 2 widths (128x64, 128x128)
     // x 2 modes (plain, -DACT_LO). Resident BDA only.
     (
         "native_gemm_mmq_wide",
@@ -490,6 +530,26 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q5_0_128x128_lo",
         &["-DFMT_Q5_0", "-DBN_TILE=128", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5_1_128x64",
+        &["-DFMT_Q5_1", "-DBN_TILE=64"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5_1_128x64_lo",
+        &["-DFMT_Q5_1", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5_1_128x128",
+        &["-DFMT_Q5_1", "-DBN_TILE=128"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5_1_128x128_lo",
+        &["-DFMT_Q5_1", "-DBN_TILE=128", "-DACT_LO"],
     ),
     (
         "native_gemm_mmq_wide",

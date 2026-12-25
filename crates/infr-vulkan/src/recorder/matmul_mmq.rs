@@ -377,16 +377,16 @@ impl<'a> Recorder<'a> {
             "{name}: w_base ({w_base}) must be a multiple of {w_align}"
         );
         let [qa, dact, sact] = codes;
-        let is_q4k = dtype == infr_core::DType::Q4K;
+        let has_sact = matches!(dtype, infr_core::DType::Q4K | infr_core::DType::Q5_1);
         let mut bufs = Vec::with_capacity(6);
         bufs.push(Self::vkb(qa));
         bufs.push(Self::vkb(dact));
-        if is_q4k {
+        if has_sact {
             bufs.push(Self::vkb(sact));
         }
         if let Some([qlo, slo]) = lo {
             bufs.push(Self::vkb(qlo));
-            if is_q4k {
+            if has_sact {
                 bufs.push(Self::vkb(slo));
             }
         }

@@ -1,6 +1,6 @@
 #version 460
 // int8 cooperative-matrix (WMMA) prefill GEMM for the K-quants (Q2_K, Q3_K, Q4_K, Q5_K, Q6_K),
-// Q2_0, PQ2_0, IQ4_NL, IQ4_XS and the legacy 32-element formats (Q8_0, Q4_0, Q4_1):
+// Q2_0, PQ2_0, IQ4_NL, IQ4_XS and the legacy 32-element formats (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1):
 // C[m,n] = A[m,k]·Wᵀ with A pre-quantized by `quant_q8` (int8 `qa`, per-32-block f16 scale
 // `dact` and Σd·q `sact`) and W read raw by its 64-bit device address. A port of llama.cpp's
 // `mul_mmq_cm1.comp` (the `matmul_q4_k_q8_1` family its Vulkan backend runs on RDNA3), with the
@@ -15,8 +15,8 @@
 //   Q2_K:      w = d·sc16·q − dmin·mn16, one (sc, mn) per 16-element half → exact int8 half-sums.
 //   Q2_0/PQ2_0: w = d·(q − 1), symmetric, one f16 d per 64-element (18 B, Q2_0) or 128-element
 //               (34 B, PQ2_0 via -DQ2_0_QK=128u) block (shared by two or four 32-blocks).
-//   Q8_0/Q4_0: w = d·q / d·(q − 8), symmetric, one f16 d per 32-element block.
-//   Q4_1:      w = d·q + m, asymmetric, one f16 (d, m) per 32-element block → +sA·m.
+//   Q8_0/Q4_0/Q5_0: w = d·q / d·(q − 8) / d·(q − 16), symmetric, one f16 d per 32-element block.
+//   Q4_1/Q5_1: w = d·q + m, asymmetric, one f16 (d, m) per 32-element block → +sA·m.
 //   IQ4_NL:    w = d·LUT[q], symmetric, one f16 d per 32-element block.
 //   IQ4_XS:    w = d·(ls − 32)·LUT[q], symmetric, one 6-bit scale per 32-element sub-block (256-elem superblock).
 // Reading accumulator elements directly relies on the fragment layout `coopmat_i8_layout.comp`
@@ -27,7 +27,7 @@
 // Workgroup tile BT tokens × BW weight rows, each subgroup a 32×32 block of it (2×2 fragments),
 // k staged BK_STEP blocks of 32 at a time through shared memory, the next step's global reads
 // held in registers while the current step computes. Requires n % BW == 0, k and w_base multiples
-// of 256 (K-quant / IQ4_XS superblock), 128 (PQ2_0 block), 64 (Q2_0 block) or 32 (Q8_0/Q4_0/Q4_1/IQ4_NL block), and
+// of 256 (K-quant / IQ4_XS superblock), 128 (PQ2_0 block), 64 (Q2_0 block) or 32 (Q8_0/Q4_0/Q4_1/Q5_0/Q5_1/IQ4_NL block), and
 // k / 32 % BK_STEP == 0; rows past m read zeros and are never stored. requiredSubgroupSize = 32.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
@@ -49,8 +49,8 @@
 #define FRAG_ROW_AT(base, e, h) ((base) + 2u * (e) + (h))
 #endif
 
-#if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q3K) && !defined(FMT_Q2K) && !defined(FMT_Q2_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
-#error "native_gemm_i8cm_kq: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q3K, FMT_Q2K, FMT_Q2_0, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_IQ4_NL or FMT_IQ4_XS"
+#if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q3K) && !defined(FMT_Q2K) && !defined(FMT_Q2_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
+#error "native_gemm_i8cm_kq: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q3K, FMT_Q2K, FMT_Q2_0, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_Q5_0, FMT_Q5_1, FMT_IQ4_NL or FMT_IQ4_XS"
 #endif
 #if !defined(TILE_BT) || !defined(TILE_BW) || !defined(TILE_BKS)
 #error "native_gemm_i8cm_kq: define TILE_BT, TILE_BW and TILE_BKS"
@@ -118,7 +118,7 @@ void main() {
                 }
             }
             float bd0[2];
-#if !defined(FMT_Q2_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
+#if !defined(FMT_Q2_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q5_0) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
             float bd1[2];
 #endif
 #ifdef FMT_Q2K
@@ -134,7 +134,7 @@ void main() {
                 bm0[cf] = Bmin[(ks * KSCALES) * BW + wr];
                 bm1[cf] = Bmin[(ks * KSCALES + 1u) * BW + wr];
 #endif
-#elif defined(FMT_Q2_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
+#elif defined(FMT_Q2_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_Q5_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
                 bd0[cf] = Bd[ks * BW + wr];
 #else
                 bd0[cf] = Bd[ks * BW + wr];
@@ -143,7 +143,7 @@ void main() {
             }
             [[unroll]] for (uint r = 0u; r < 2u; r++) {
                 float ad[8];
-#if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1) || defined(FMT_Q5_1)
                 float as_[8];
 #elif defined(FMT_Q2K)
                 float as0[8];
@@ -152,7 +152,7 @@ void main() {
                 [[unroll]] for (uint e = 0u; e < 8u; e++) {
                     uint tr = FRAG_ROW_AT(wt0 + r * FRAG, e, rhalf);
                     ad[e] = Ad[ks * BT + tr];
-#if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1) || defined(FMT_Q5_1)
                     as_[e] = Asum[ks * BT + tr];
 #elif defined(FMT_Q2K)
                     as0[e] = Asum[(ks * KSCALES) * BT + tr];
@@ -182,7 +182,7 @@ void main() {
                     acc = coopMatMulAdd(fa[r * 2u + 1u], fb[cf * 2u + 1u], acc);
                     [[unroll]] for (uint e = 0u; e < 8u; e++) {
                         float t = fma(float(acc[e]) * ad[e], bd0[cf], sums[s + e]);
-#if defined(FMT_Q2_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
+#if defined(FMT_Q2_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_Q5_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
                         sums[s + e] = t;
 #else
                         sums[s + e] = fma(as_[e], bd1[cf], t);

@@ -393,6 +393,58 @@ native_gemm_i8cm_q4k_m_gfx12
   2 coopmat int8_t
   2 type float16_t
 
+native_gemm_i8cm_q5_0_l
+native_gemm_i8cm_q5_0_l_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=128u
+  1 const BW=128u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const Q5_0_BYTES=22u
+  2 coopmat int
+  2 coopmat int8_t
+  2 type float16_t
+
+native_gemm_i8cm_q5_0_m
+native_gemm_i8cm_q5_0_m_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=4u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const Q5_0_BYTES=22u
+  2 coopmat int
+  2 coopmat int8_t
+  2 type float16_t
+
+native_gemm_i8cm_q5_1_l
+native_gemm_i8cm_q5_1_l_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=128u
+  1 const BW=128u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const Q5_1_WORDS=6u
+  2 coopmat int
+  2 coopmat int8_t
+  2 type float16_t
+
+native_gemm_i8cm_q5_1_m
+native_gemm_i8cm_q5_1_m_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=4u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const Q5_1_WORDS=6u
+  2 coopmat int
+  2 coopmat int8_t
+  2 type float16_t
+
 native_gemm_i8cm_q5k_l
 native_gemm_i8cm_q5k_l_gfx12
   1 call unpackHalf2x16
@@ -674,6 +726,28 @@ native_gemm_mmq_wide_q4k_128x128_lo
 native_gemm_mmq_wide_q4k_128x64
 native_gemm_mmq_wide_q4k_128x64_lo
   2 call unpackHalf2x16
+  1 const BK_BLKS=2u
+  1 const BLK=32u
+  1 const BM=128u
+  1 const THREADS=256u
+  1 const TN=4u
+  1 const TN_CHUNK=4u
+  2 type float16_t
+
+native_gemm_mmq_wide_q5_1_128x128
+native_gemm_mmq_wide_q5_1_128x128_lo
+  1 call unpackHalf2x16
+  1 const BK_BLKS=2u
+  1 const BLK=32u
+  1 const BM=128u
+  1 const THREADS=256u
+  1 const TN=4u
+  1 const TN_CHUNK=2u
+  2 type float16_t
+
+native_gemm_mmq_wide_q5_1_128x64
+native_gemm_mmq_wide_q5_1_128x64_lo
+  1 call unpackHalf2x16
   1 const BK_BLKS=2u
   1 const BLK=32u
   1 const BM=128u

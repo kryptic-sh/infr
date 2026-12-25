@@ -104,6 +104,10 @@ fn gpu_seam_dense_stream_matches_resident_and_cpu() {
         1,
     ] {
         let streamed = model_cfg(&path, |c| {
+            c.kernels
+                .vulkan
+                .tune
+                .pin("memory.placement", "device_local");
             c.paging.cache = Some(infr_core::SizeSpec::Bytes(STREAM_CACHE));
             c.paging.stats = true; // see `gpu_seam_paged_moe_matches_resident_and_cpu`
             c.paging.early_submit_dispatches = early_submit_dispatches;
@@ -169,6 +173,10 @@ fn gpu_seam_dense_stream_host_tier_matches_resident() {
     });
 
     let tiered = model_cfg(&path, |c| {
+        c.kernels
+            .vulkan
+            .tune
+            .pin("memory.placement", "device_local");
         c.paging.cache = Some(infr_core::SizeSpec::Bytes(STREAM_CACHE));
         c.paging.dram = Some(infr_core::SizeSpec::Bytes(256 * 1024 * 1024));
         c.paging.stats = true;
@@ -228,6 +236,10 @@ fn gpu_seam_dense_stream_f16_matches_resident() {
 
         // Far below either model's streamable projections: every pool at its floor.
         let streamed = model_cfg(&path, |c| {
+            c.kernels
+                .vulkan
+                .tune
+                .pin("memory.placement", "device_local");
             c.paging.cache = Some(infr_core::SizeSpec::Bytes(200 * 1024 * 1024));
             c.paging.stats = true;
         });
@@ -333,6 +345,10 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
                     c.spec.decode_chain = chain;
                     c.kernels.vulkan.replay = !static_decode;
                     if let Some(b) = cache {
+                        c.kernels
+                            .vulkan
+                            .tune
+                            .pin("memory.placement", "device_local");
                         c.paging.cache = Some(infr_core::SizeSpec::Bytes(b));
                     }
                 })
@@ -427,6 +443,10 @@ fn gpu_seam_dense_stream_matches_resident_qwen3_14b() {
 
     settle_freed_vram(None);
     let streamed = model_cfg(&path, |c| {
+        c.kernels
+            .vulkan
+            .tune
+            .pin("memory.placement", "device_local");
         c.paging.cache = Some(infr_core::SizeSpec::Bytes(STREAM_CACHE));
         c.paging.stats = true; // see `gpu_seam_paged_moe_matches_resident_and_cpu`
     });
@@ -497,6 +517,10 @@ fn gpu_seam_dense_stream_prefill_matches_resident() {
     });
 
     let streamed = model_cfg(&path, |c| {
+        c.kernels
+            .vulkan
+            .tune
+            .pin("memory.placement", "device_local");
         c.paging.cache = Some(infr_core::SizeSpec::Bytes(STREAM_CACHE));
     });
     let mut streamed_a = Vec::new();
@@ -583,6 +607,10 @@ fn gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major() {
     let streamed = |layer_major: Option<bool>| {
         model_cfg(&path, |c| {
             pin_chunk(c);
+            c.kernels
+                .vulkan
+                .tune
+                .pin("memory.placement", "device_local");
             c.paging.cache = Some(infr_core::SizeSpec::Bytes(STREAM_CACHE));
             c.paging.layer_major = layer_major;
         })
@@ -613,4 +641,82 @@ fn gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major() {
             "layer-major streamed prefill diverged from the CPU reference"
         ),
     }
+}
+
+/// Under `memory.placement = system` on an integrated GPU (e.g. Raphael RADV), weights, KV cache,
+/// and activations live directly in GPU-accessible system memory, so MoE paging, dense layer
+/// streaming, and the host tier turn themselves off even when `paging.cache` and `paging.dram`
+/// are forced, and greedy output is bit-identical to `memory.placement = device_local` and CPU.
+#[test]
+#[ignore = "requires a Vulkan integrated GPU: run with INFR_DEV=Vulkan1 --include-ignored"]
+fn system_placement_disables_paging_and_streaming_and_matches_cpu() {
+    let path = need_model!(qwen3_17b(), "Qwen3-1.7B");
+    let mut _tlk = test_serial_lock();
+    let n = 8usize;
+
+    let base_model = model_default(&path);
+    let rendered = base_model
+        .render_chat("What is 2+2? Answer briefly.")
+        .expect("render chat");
+    let prompt_ids = base_model.encode(&rendered).expect("encode");
+    let cpu_ids = cpu_ids_of(&base_model, &prompt_ids, n);
+    let cpu_text = cpu_text_of(&base_model, &rendered, n);
+
+    // Explicit `device_local` baseline (resident).
+    let dl_model = model_cfg(&path, |c| {
+        c.kernels
+            .vulkan
+            .tune
+            .pin("memory.placement", "device_local");
+    });
+    let mut dl_ids = Vec::new();
+    dl_model
+        .generate_vulkan_ids(&prompt_ids, n, |id| dl_ids.push(id))
+        .expect("device_local gpu gen");
+    assert_eq!(
+        dl_ids, cpu_ids,
+        "device_local placement diverged from CPU reference"
+    );
+
+    // Explicit `system` placement with forced `paging.cache` and `paging.dram`: on a two-heap
+    // integrated GPU where `system` engages, paging and dense streaming must stay disabled and
+    // output must match both `device_local` and CPU.
+    let sys_model = model_cfg(&path, |c| {
+        c.kernels.vulkan.tune.pin("memory.placement", "system");
+        c.paging.cache = Some(infr_core::SizeSpec::Bytes(200 * 1024 * 1024));
+        c.paging.dram = Some(infr_core::SizeSpec::Bytes(256 * 1024 * 1024));
+    });
+    let mut session = sys_model.vulkan_session(1024).expect("system session");
+    let mut sys_text = String::new();
+    sys_model
+        .generate_vulkan_session(&mut session, &rendered, n, None, |p| sys_text.push_str(p))
+        .expect("system session gen");
+    assert!(
+        session.moe_pager_totals().is_none(),
+        "MoE paging must be disabled under memory.placement=system"
+    );
+    assert_eq!(
+        session.paged_expert_layers(),
+        0,
+        "no expert layers may be paged under memory.placement=system"
+    );
+    assert!(
+        session.dense_pager_totals().is_none(),
+        "dense layer streaming must be disabled under memory.placement=system"
+    );
+    assert_eq!(
+        sys_text, cpu_text,
+        "system placement session text diverged from CPU reference"
+    );
+    drop(session);
+
+    let mut sys_ids = Vec::new();
+    sys_model
+        .generate_vulkan_ids(&prompt_ids, n, |id| sys_ids.push(id))
+        .expect("system gpu gen");
+    assert_eq!(
+        sys_ids, dl_ids,
+        "system placement diverged from device_local"
+    );
+    assert_eq!(sys_ids, cpu_ids, "system placement diverged from CPU");
 }

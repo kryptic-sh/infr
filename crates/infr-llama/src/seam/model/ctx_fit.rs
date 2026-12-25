@@ -480,6 +480,9 @@ impl SeamModel {
     ///
     /// Returns the fit and the held bytes it was priced with.
     fn paged_preload_fit(&self, vk: &infr_vulkan::VulkanBackend) -> Option<(usize, PreloadHeld)> {
+        if vk.system_placement() {
+            return None;
+        }
         let (weights, staging) =
             crate::seam::paged_load_held(vk, &self.gguf, &self.cfg, &self.ecfg)?;
         let held = PreloadHeld {
@@ -521,7 +524,7 @@ impl SeamModel {
         &self,
         vk: &infr_vulkan::VulkanBackend,
     ) -> Option<(usize, PreloadHeld)> {
-        if self.cfg.moe.is_some() {
+        if self.cfg.moe.is_some() || vk.system_placement() {
             return None;
         }
         let (weights, staging) =

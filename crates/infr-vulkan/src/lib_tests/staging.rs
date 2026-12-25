@@ -628,4 +628,39 @@ fn staged_40_mib_upload_round_trip_is_bit_identical() {
             "Weights 40 MiB round-trip mismatch under memory.upload={mode}"
         );
     }
+
+    // 40 MiB Weights and Activations round-trip under both `system` and `device_local` placement.
+    for placement in ["system", "device_local"] {
+        let mut cfg = crate::test_config();
+        cfg.kernels.vulkan.tune.pin("memory.placement", placement);
+        let be = VulkanBackend::new_with(Arc::new(cfg)).expect("backend");
+        let plan = &be.shared.memory_plan;
+        if placement == "system" && plan.unified_memory() && plan.system_staging_type().is_some() {
+            assert_eq!(plan.placement_mode(), PlacementMode::System);
+        } else {
+            assert_eq!(plan.placement_mode(), PlacementMode::DeviceLocal);
+        }
+
+        let act = be.alloc_uninit(SIZE, BufferUsage::Activations).unwrap();
+        fill_payload(&mut src, if placement == "system" { 300 } else { 400 });
+        be.upload(act.as_ref(), &src).unwrap();
+        be.download(act.as_ref(), &mut dst_host).unwrap();
+        assert_eq!(
+            dst_host, src,
+            "Activations 40 MiB round-trip mismatch under memory.placement={placement}"
+        );
+        drop(act);
+
+        let w = be.alloc_uninit(SIZE, BufferUsage::Weights).unwrap();
+        fill_payload(&mut src, if placement == "system" { 500 } else { 600 });
+        {
+            let _scope = be.weight_progress(Some(SIZE as u64));
+            be.upload(w.as_ref(), &src).unwrap();
+        }
+        be.download(w.as_ref(), &mut dst_host).unwrap();
+        assert_eq!(
+            dst_host, src,
+            "Weights 40 MiB round-trip mismatch under memory.placement={placement}"
+        );
+    }
 }

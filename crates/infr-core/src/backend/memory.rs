@@ -74,6 +74,12 @@ pub trait DeviceMemory {
     /// context ladder reads so it spills only a cache the backend will place that way. The Vulkan
     /// backend's rule is `infr_vulkan::kv_spill_armed`.
     fn kv_spill_armed(&self) -> bool;
+    /// Whether this backend places weights, KV cache, and activations directly in host-visible
+    /// system memory (`memory.placement = system` on an integrated GPU), so paging, dense layer
+    /// streaming, and a host weight tier have nothing to move.
+    fn system_placement(&self) -> bool {
+        false
+    }
     /// The device memory a VRAM-first KV spill (the Vulkan `INFR_KV_OVERFLOW` path) must leave
     /// free: from now on a `BufferUsage::KvCache` buffer is placed in device memory only when the
     /// room left after it is at least `bytes`, and in system RAM otherwise. One value per backend,

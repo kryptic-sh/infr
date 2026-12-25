@@ -174,6 +174,10 @@ fn check(float: Float) {
     // nothing is left for the arenas and every pool runs at its 2-slot floor — below the three
     // or more blocks each pool holds — so blocks are evicted and re-staged every forward.
     let cap = |c: &mut infr_llama::EngineConfig| {
+        c.kernels
+            .vulkan
+            .tune
+            .pin("memory.placement", "device_local");
         c.paging.cache = Some(infr_core::SizeSpec::Bytes(64 * 1024));
     };
     // `paging.dram = 0` turns the host tier off (misses read the mapping); 1 MiB is below the
@@ -244,6 +248,10 @@ fn load_at(tmp: &TempGguf, cache: Option<u64>, ubatch: usize) -> infr_llama::Sea
         c.device.ubatch = Some(ubatch);
         c.device.ubatch_specified = true;
         if let Some(b) = cache {
+            c.kernels
+                .vulkan
+                .tune
+                .pin("memory.placement", "device_local");
             c.paging.cache = Some(infr_core::SizeSpec::Bytes(b));
             c.paging.dram = Some(infr_core::SizeSpec::Bytes(0));
         }
@@ -426,6 +434,10 @@ fn load_decode(
         c.spec.decode_chain = chain;
         c.kernels.vulkan.replay = !static_decode;
         if let Some(b) = cache {
+            c.kernels
+                .vulkan
+                .tune
+                .pin("memory.placement", "device_local");
             c.paging.cache = Some(infr_core::SizeSpec::Bytes(b));
             c.paging.dram = Some(infr_core::SizeSpec::Bytes(0));
         }

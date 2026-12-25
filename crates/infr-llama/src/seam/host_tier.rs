@@ -277,6 +277,13 @@ pub(super) fn vulkan_host_tier(
     priced: &HostTierPlan,
 ) -> AResult<Vec<Option<std::sync::Arc<infr_core::hostpager::HostPager>>>> {
     let unpaged = || vec![None; classes.len()];
+    if priced.system_placement {
+        tracing::info!(
+            "{what} host tier: disabled under memory.placement=system (weights are already in \
+             GPU-accessible system memory)"
+        );
+        return Ok(unpaged());
+    }
     let available = priced.available;
     let budget = match priced.plan {
         // Unified memory: the arena above is already GPU-accessible RAM, so there is nothing
@@ -431,17 +438,23 @@ pub(super) struct HostTierPlan {
     available: Option<u64>,
     /// The spill's system-RAM part, priced first.
     pub(super) kv_spill_host: u64,
+    /// True when the Vulkan backend resolved `memory.placement = system`, disabling the host tier
+    /// even if `paging.dram` was set.
+    system_placement: bool,
 }
 
 /// Price a streamed session's host memory in order, against one reading of it (`available`): the
 /// spilled KV cache first (`spill`, mandatory), then the weights' host tier over `classes`
 /// (`(slot stride, block count)` per pool) from what it leaves, then the spill checked beside the
 /// arena that tier will be built with ([`refuse_unhostable_kv`]). An explicit `paging.dram` keeps
-/// its size, and a spill that does not fit beside it is refused naming both.
+/// its size, and a spill that does not fit beside it is refused naming both. Under
+/// `system_placement`, the host tier is always disabled (weights are already in GPU-accessible
+/// system memory).
 pub(super) fn price_host_tier(
     ec: &EngineConfig,
     available: Option<u64>,
     unified: bool,
+    system_placement: bool,
     classes: &[(usize, usize)],
     spill: Option<StreamedSpill>,
 ) -> AResult<HostTierPlan> {
@@ -452,13 +465,17 @@ pub(super) fn price_host_tier(
     );
     let kv_spill_host = spill.map_or(0, |s| s.split.host);
     let pageable: u64 = classes.iter().map(|&(s, n)| (s * n) as u64).sum();
-    let plan = infr_core::hostmem::streaming_arena_plan(
-        explicit,
-        available,
-        unified,
-        kv_spill_host,
-        pageable,
-    );
+    let plan = if system_placement {
+        infr_core::hostmem::ArenaPlan::Skip(infr_core::hostmem::Skip::Disabled)
+    } else {
+        infr_core::hostmem::streaming_arena_plan(
+            explicit,
+            available,
+            unified,
+            kv_spill_host,
+            pageable,
+        )
+    };
     let slots = match plan {
         infr_core::hostmem::ArenaPlan::Take(n) => {
             infr_core::hostpager::plan_slots(usize::try_from(n).unwrap_or(usize::MAX), classes)
@@ -480,6 +497,7 @@ pub(super) fn price_host_tier(
         arena,
         available,
         kv_spill_host,
+        system_placement,
     })
 }
 

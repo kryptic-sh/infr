@@ -82,7 +82,7 @@ fn a_spilled_cache_is_priced_before_the_weights_host_tier() {
             k_fmt: DType::F16,
             v_fmt: DType::F16,
         };
-        super::price_host_tier(ec, available, false, &classes, Some(spill))
+        super::price_host_tier(ec, available, false, false, &classes, Some(spill))
     };
     let priced = price(&auto, 3 * GIB).expect("a 3 GiB spill beside an automatic tier");
     assert_eq!(
@@ -113,10 +113,17 @@ fn a_spilled_cache_is_priced_before_the_weights_host_tier() {
         "{msg}"
     );
     // No spill: the tier takes the half rule's whole spare.
-    let priced = super::price_host_tier(&auto, available, false, &classes, None)
+    let priced = super::price_host_tier(&auto, available, false, false, &classes, None)
         .expect("no spill to refuse");
     assert_eq!(
         (priced.plan, priced.arena),
         (ArenaPlan::Take(4 * GIB), 4 * GIB)
+    );
+    // Under system placement, even an explicit `paging.dram` disables the host tier.
+    let sys_priced = super::price_host_tier(&fixed(2 * GIB), available, true, true, &classes, None)
+        .expect("system placement disables host tier");
+    assert_eq!(
+        (sys_priced.plan, sys_priced.arena),
+        (ArenaPlan::Skip(infr_core::hostmem::Skip::Disabled), 0)
     );
 }

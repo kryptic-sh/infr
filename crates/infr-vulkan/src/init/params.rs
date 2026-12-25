@@ -63,4 +63,7 @@ pub(super) fn note_memory_params(
         }
         tuning_report.note("memory.retain_mib", "forced to 0: no VK_EXT_memory_budget");
     }
+    if !integrated && tuned.placement == tuning::MemoryPlacement::System {
+        tuning_report.note("memory.placement", "no-op: discrete GPU uses device_local");
+    }
 }

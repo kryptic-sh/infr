@@ -2059,6 +2059,10 @@ fn paged_experts_are_the_resident_bits(key: &str) {
                     |c: &mut infr_llama::EngineConfig| {
                         edit(c);
                         if paged {
+                            c.kernels
+                                .vulkan
+                                .tune
+                                .pin("memory.placement", "device_local");
                             c.paging.cache = Some(infr_core::SizeSpec::Bytes(PAGED_CACHE));
                         }
                     },

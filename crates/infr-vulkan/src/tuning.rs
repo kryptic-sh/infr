@@ -463,6 +463,48 @@ impl MemoryUpload {
     }
 }
 
+/// `memory.placement`: which memory weights, KV cache, and activations live in on an integrated
+/// GPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoryPlacement {
+    /// Device-local placement unless a device/driver tuning row selects `system`.
+    #[default]
+    Auto,
+    /// Place weights, KV cache, and activations in device-local memory (with UMA spill fallback
+    /// on integrated GPUs).
+    DeviceLocal,
+    /// On unified-memory (integrated) GPUs with a non-device-local host-visible system heap,
+    /// place weights, KV cache, and activations directly in system memory (falling back per
+    /// allocation to device-local when the system heap fills) and disable MoE paging, dense
+    /// streaming, and the host tier. No-op on discrete GPUs and single-heap integrated GPUs.
+    System,
+}
+
+impl MemoryPlacement {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub const ALL: [(&'static str, Self); 3] = [
+        ("auto", Self::Auto),
+        ("device_local", Self::DeviceLocal),
+        ("system", Self::System),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub const NAMES: &'static [&'static str] = &["auto", "device_local", "system"];
+
+    /// The tuning-key spelling of this value.
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    /// Parse a tuning-key spelling back into a [`MemoryPlacement`].
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+}
+
 /// `attn_mrows.mode`: when static attention takes the rows-batched split-K tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AttnMrowsMode {
@@ -882,6 +924,9 @@ pub(crate) struct Tuning {
     pub staging_ring: StagingRing,
     /// `memory.upload`: how host weight bytes reach device-local memory (`MemoryPlan`).
     pub upload: MemoryUpload,
+    /// `memory.placement`: where weights, KV cache, and activations live on an integrated GPU
+    /// (`MemoryPlan`).
+    pub placement: MemoryPlacement,
     /// `memory.block_min_mib`: the first shared block, in MiB, the pool opens in a memory type
     /// that is not host-visible (`pool::BlockSizing`).
     pub block_min_mib: u32,

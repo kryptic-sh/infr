@@ -1,7 +1,7 @@
 //! The memory parameters: staging, pools and the shares of VRAM.
 
 use super::types::{Axis, Kind, Param, Ty, Value, uint};
-use crate::tuning::{MemoryUpload, StagingRing};
+use crate::tuning::{MemoryPlacement, MemoryUpload, StagingRing};
 
 pub(super) const PARAMS: &[Param] = &[
     Param {
@@ -111,6 +111,29 @@ pub(super) const PARAMS: &[Param] = &[
         set: |t, _, v| {
             t.upload =
                 MemoryUpload::from_name(v.text()).expect("validated as a memory upload mode");
+        },
+    },
+    Param {
+        family: "memory",
+        name: "placement",
+        kind: Kind::Host,
+        ty: Ty::Choice(MemoryPlacement::NAMES),
+        axis: Axis::None,
+        doc: "where weights, KV cache, and activations live on an integrated GPU. auto: \
+              device_local unless a device/driver tuning row selects system. device_local: \
+              device-local memory (with UMA overflow spill fallback on integrated GPUs). system: \
+              on unified-memory GPUs with a non-device-local host-visible system heap, place \
+              weights, KV cache, and activations directly in system memory (falling back per \
+              allocation to device-local when the system heap fills) and disable MoE paging, \
+              dense layer streaming, and the host tier; no-op on discrete GPUs and single-heap \
+              integrated GPUs",
+        rule: "auto (RADV RDNA2 integrated GPUs default to system via table row; AMD Windows \
+               Raphael, Intel Xe1 ANV, and all discrete GPUs stay on device_local)",
+        default: |_, _| Value::Text(MemoryPlacement::Auto.name().to_string()),
+        get: |t, _| Value::Text(t.placement.name().to_string()),
+        set: |t, _, v| {
+            t.placement =
+                MemoryPlacement::from_name(v.text()).expect("validated as a memory placement mode");
         },
     },
     Param {

@@ -51,6 +51,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Cached prompt token counter and latency histograms on `GET /metrics`**:
   added `infr_prompt_tokens_cached_total` (counter) and Prometheus histograms
   `infr_time_to_first_token_seconds` and `infr_request_duration_seconds`.
+- **Vulkan `memory.placement` (`auto | device_local | system`) for integrated
+  GPUs**: `MemoryPlan` now supports placing weights, KV cache, activations, and
+  pager arenas directly in host-visible system memory on two-heap integrated
+  GPUs (defaulting to `system` on RDNA2 integrated GPUs under RADV via
+  `radv-rdna2-integrated-memory-placement`, while keeping AMD Windows Raphael,
+  single-heap Intel Xe1 ANV, and all discrete GPUs on `device_local`), falling
+  back per allocation to device-local memory when the system heap fills,
+  folding the UMA overflow fallback into `MemoryPlan`, and disabling MoE
+  paging, dense layer streaming, and the host tier under `system` placement.
 - **Vulkan `memory.upload` (`auto | direct | staged`) and ReBAR direct weight
   upload**: `MemoryPlan` now routes resident weight uploads directly through a
   full-VRAM Resizable BAR mapping under `auto` on discrete GPUs (never on small

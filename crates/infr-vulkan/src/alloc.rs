@@ -288,7 +288,9 @@ impl VulkanBackend {
                 unsafe { DedicatedBuffer::new(buffer, requirements.size) }
             });
 
-        if let Some((ty, dl_avail)) = self.uma_spill_target(location, &requirements) {
+        if self.shared.memory_plan.placement_mode() != PlacementMode::System
+            && let Some((ty, dl_avail)) = self.uma_spill_target(location, &requirements)
+        {
             return self.spill_buffer(
                 buffer,
                 size,
@@ -313,21 +315,33 @@ impl VulkanBackend {
             .into());
         };
 
-        // Per-allocation capacity & live-budget gate for direct weight uploads: never call
-        // `vkAllocateMemory` past a heap's size (`VUID-vkAllocateMemory-pAllocateInfo-01713`),
-        // and fall back cleanly to the unmapped device-local type (staged upload) when the direct
-        // heap cannot hold this block.
-        if class == BufferClass::Weights
-            && self
-                .shared
-                .memory_plan
-                .placement(BufferClass::Weights)
-                .upload
-                == UploadMode::Direct
-            && let (direct_ty, Some(staged_ty)) = types
-            && !self.direct_weight_fits(direct_ty, &requirements)
+        // Per-allocation capacity & live-budget gate for primary heap placement (system placement
+        // on integrated GPUs and direct weight uploads): never call `vkAllocateMemory` past a
+        // heap's size (`VUID-vkAllocateMemory-pAllocateInfo-01713`), and fall back cleanly to the
+        // secondary type (device-local when the system heap fills, or unmapped device-local for
+        // staged weight upload) when the primary heap cannot hold this block.
+        let check_primary_fit = (self.shared.memory_plan.placement_mode() == PlacementMode::System
+            && matches!(
+                class,
+                BufferClass::Weights
+                    | BufferClass::KvCache
+                    | BufferClass::Activations
+                    | BufferClass::PagerArena
+                    | BufferClass::Staging
+                    | BufferClass::StagingRing
+            ))
+            || (class == BufferClass::Weights
+                && self
+                    .shared
+                    .memory_plan
+                    .placement(BufferClass::Weights)
+                    .upload
+                    == UploadMode::Direct);
+        if check_primary_fit
+            && let (primary_ty, Some(fallback_ty)) = types
+            && !self.primary_heap_fits(primary_ty, &requirements)
         {
-            types = (staged_ty, None);
+            types = (fallback_ty, None);
         }
 
         // Budget guard: fail fast, with a clear error, BEFORE committing device-local memory the
@@ -448,15 +462,14 @@ impl VulkanBackend {
         })
     }
 
-    /// Whether a direct-mapped weight block of `requirements` fits the Vulkan heap backing
-    /// `direct_ty`, checking `memory_type_bits`, static heap capacity (`heap_used + size <=
-    /// heap.size`), and live `VK_EXT_memory_budget` free space (trying `release_recycled()` once
-    /// if short).
-    fn direct_weight_fits(&self, direct_ty: u32, requirements: &vk::MemoryRequirements) -> bool {
-        if requirements.memory_type_bits & (1 << direct_ty) == 0 {
+    /// Whether an allocation of `requirements` fits the Vulkan heap backing `primary_ty`, checking
+    /// `memory_type_bits`, static heap capacity (`heap_used + size <= heap.size`), and live
+    /// `VK_EXT_memory_budget` free space (trying `release_recycled()` once if short).
+    fn primary_heap_fits(&self, primary_ty: u32, requirements: &vk::MemoryRequirements) -> bool {
+        if requirements.memory_type_bits & (1 << primary_ty) == 0 {
             return false;
         }
-        let Some(heap_idx) = self.shared.memory_plan.heap_of_type(direct_ty) else {
+        let Some(heap_idx) = self.shared.memory_plan.heap_of_type(primary_ty) else {
             return false;
         };
         let Some(heap) = self.shared.memory_plan.heaps().get(heap_idx as usize) else {

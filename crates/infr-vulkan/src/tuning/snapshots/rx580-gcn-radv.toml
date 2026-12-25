@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 580 Series (RADV POLARIS10) (AmdGcn, MESA_RADV, wave64 emulation)"
 match = "vendor=amd arch=AmdGcn driver=MESA_RADV integrated=false device_id=0x67df cu=36 subgroup=64-64 driver_version=0x0"
-hash = "e3b336aa"
+hash = "0df39546"
 rows = []
 
 [params]
@@ -147,6 +147,7 @@ rows = []
 "memory.weight_overhead_bp" = { value = "200", source = "default" }
 "memory.staging_ring" = { value = "auto", source = "default" }
 "memory.upload" = { value = "auto", source = "default" }
+"memory.placement" = { value = "auto", source = "default" }
 "memory.block_min_mib" = { value = "4", source = "default" }
 "memory.block_max_mib" = { value = "256", source = "default" }
 "memory.retain_mib" = { value = "0", source = "default" }

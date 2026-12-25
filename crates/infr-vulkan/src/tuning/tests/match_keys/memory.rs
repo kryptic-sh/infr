@@ -157,6 +157,54 @@ fn memory_upload_takes_its_three_words_only() {
     }
 }
 
+/// `memory.placement` takes exactly `auto`, `device_local` and `system`: each parses to its
+/// value and prints back as itself, defaults to `auto` on every fixture device except the RADV
+/// RDNA2 integrated GPU (`raphael-igpu-radv`, whose row selects `system`), and anything else is
+/// an error that names the setting and the three words.
+#[test]
+fn memory_placement_takes_its_three_words_only() {
+    use crate::tuning::MemoryPlacement;
+
+    let facts = fixture("raphael-igpu-radv");
+    for (id, _) in fixtures() {
+        let r = resolve_fixture(&id, &Config::default());
+        if id == "raphael-igpu-radv" {
+            assert_eq!(r.tuning.placement, MemoryPlacement::System, "{id}");
+            assert_eq!(
+                value_of(&r, "memory.placement"),
+                (
+                    "system".into(),
+                    "row radv-rdna2-integrated-memory-placement".into()
+                )
+            );
+        } else {
+            assert_eq!(r.tuning.placement, MemoryPlacement::Auto, "{id}");
+            assert_eq!(
+                value_of(&r, "memory.placement"),
+                ("auto".into(), "default".into()),
+                "{id}"
+            );
+        }
+    }
+    for (word, value) in MemoryPlacement::ALL {
+        let cfg = env_cfg(&[("INFR_TUNE", &format!("memory.placement={word}"))]);
+        let r = resolve_with(&facts, &cfg, &[], None).unwrap();
+        assert_eq!(r.tuning.placement, value, "{word}");
+        assert_eq!(value_of(&r, "memory.placement").0, word);
+        assert_eq!(value.name(), word);
+        assert_eq!(MemoryPlacement::from_name(word), Some(value));
+    }
+    assert_eq!(MemoryPlacement::from_name("host"), None);
+    for bad in ["true", "on", "host", "Auto", "SYSTEM", "device-local"] {
+        let cfg = env_cfg(&[("INFR_TUNE", &format!("memory.placement={bad}"))]);
+        let e = resolve_with(&facts, &cfg, &[], None).unwrap_err();
+        assert!(
+            e.contains("memory.placement") && e.contains("auto|device_local|system"),
+            "{bad}: {e}"
+        );
+    }
+}
+
 /// `memory.act_arena` defaults to `true` on every fixture device and honours `INFR_TUNE`
 /// overrides.
 #[test]

@@ -392,6 +392,25 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   and pins staging buffers and the weight-upload ring to system RAM (when
   available, never in a small BAR window). Pager arenas, activations, and KV
   caches stay in unmapped device-local memory under all three modes.
+- `memory.placement` chooses which memory weights, KV cache, and activations
+  live in on an integrated GPU: `auto`, `device_local`, or `system`. `auto` (the
+  default) uses `device_local` unless a device/driver tuning row selects
+  `system`. `device_local` places weights, KV cache, activations, and pager
+  arenas in device-local memory, folding the unified-memory overflow type into
+  `MemoryPlan` as their per-allocation fallback. `system` places those buffers
+  directly in host-visible non-device-local system memory (preferring uncached
+  `HOST_VISIBLE | HOST_COHERENT`, falling back to `HOST_CACHED`), falling back
+  per allocation to device-local memory when the system heap fills (without
+  allocating past heap size), and disables MoE paging, dense layer streaming,
+  and the host tier because the weights are already in GPU-accessible system
+  memory. On discrete GPUs and single-heap integrated GPUs (such as Intel Xe1
+  under ANV, which exposes no non-device-local system heap), `system` is a no-op
+  and resolves to `device_local`. Built-in row
+  `radv-rdna2-integrated-memory-placement` sets `system` on RDNA2 integrated
+  GPUs under RADV, where system memory matches device-local read bandwidth and
+  GEMV times while filling more than 2x faster
+  ([vulkan-uma-memory.md](perf/vulkan-uma-memory.md)); AMD Windows Raphael
+  (where system reads are 2.0 to 3.4x slower) stays on `device_local`.
 - `memory.block_min_mib` and `memory.block_max_mib` (1 to 4096 each) are the
   block schedule of the Vulkan pool (heapr) for a memory type that is not
   host-visible: a type's first shared block is the minimum, each further open

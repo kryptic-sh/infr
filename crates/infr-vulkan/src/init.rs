@@ -347,7 +347,25 @@ impl VulkanBackend {
             storage_type_bits,
             bda_type_bits,
             tuned.upload.into(),
+            tuned.placement.into(),
         );
+        if tuned.placement == tuning::MemoryPlacement::System
+            && memory_plan.placement_mode() != memory_plan::PlacementMode::System
+        {
+            if !caps.unified_memory {
+                tracing::info!(
+                    "[infr] vulkan: memory.placement=system is a no-op on discrete GPU ({}); \
+                     using device_local",
+                    caps.name,
+                );
+            } else {
+                tracing::info!(
+                    "[infr] vulkan: memory.placement=system is a no-op on {} (no non-device-local \
+                     system memory type); using device_local",
+                    caps.name,
+                );
+            }
+        }
         if cfg.prof.vram {
             tracing::info!("{}", memory_plan.dump(&caps.name));
         } else {

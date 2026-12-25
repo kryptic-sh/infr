@@ -96,7 +96,8 @@ pub use kv_spill::{
 };
 pub use llc::LlcFigure;
 pub use memory_plan::{
-    BufferClass, ClassPlacement, HeapInfo, MemoryPlan, UploadMode, UploadSetting,
+    BufferClass, ClassPlacement, HeapInfo, MemoryPlan, PlacementMode, PlacementSetting, UploadMode,
+    UploadSetting,
 };
 pub use p2p::{P2pExport, P2pHandleType};
 pub use pacing::SegmentCuts;

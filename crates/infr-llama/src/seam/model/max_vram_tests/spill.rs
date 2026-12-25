@@ -196,6 +196,10 @@ fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {
             c.kv.type_k_specified = true;
             c.kv.type_v = Some(DType::F16);
             c.kv.type_v_specified = true;
+            c.kernels
+                .vulkan
+                .tune
+                .pin("memory.placement", "device_local");
             c.paging.cache = Some(SizeSpec::Bytes(64 * MIB));
         });
         let model = SeamModel::load_with(&path, None, f16).expect("model load");

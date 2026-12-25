@@ -151,6 +151,63 @@ impl From<crate::tuning::MemoryUpload> for UploadSetting {
     }
 }
 
+/// Requested buffer placement mode on integrated GPUs (`memory.placement`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlacementSetting {
+    /// Device-local placement unless a device/driver tuning row selects `system`.
+    #[default]
+    Auto,
+    /// Place weights, KV cache, and activations in device-local memory (with UMA overflow spill
+    /// fallback on integrated GPUs).
+    DeviceLocal,
+    /// Place weights, KV cache, and activations directly in host-visible system memory on
+    /// unified-memory GPUs that expose a non-device-local system heap (falling back per
+    /// allocation to device-local when the system heap fills). No-op on discrete GPUs and
+    /// single-heap integrated GPUs.
+    System,
+}
+
+impl PlacementSetting {
+    /// Short lowercase label used in [`MemoryPlan::dump`].
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::DeviceLocal => "device_local",
+            Self::System => "system",
+        }
+    }
+}
+
+impl From<crate::tuning::MemoryPlacement> for PlacementSetting {
+    fn from(value: crate::tuning::MemoryPlacement) -> Self {
+        match value {
+            crate::tuning::MemoryPlacement::Auto => Self::Auto,
+            crate::tuning::MemoryPlacement::DeviceLocal => Self::DeviceLocal,
+            crate::tuning::MemoryPlacement::System => Self::System,
+        }
+    }
+}
+
+/// Resolved buffer placement mode in [`MemoryPlan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementMode {
+    /// Weights, KV cache, activations, and pager arenas target device-local memory.
+    DeviceLocal,
+    /// Weights, KV cache, activations, and pager arenas target host-visible system memory on an
+    /// integrated GPU, falling back per allocation to device-local when the system heap fills.
+    System,
+}
+
+impl PlacementMode {
+    /// Short lowercase label used in [`MemoryPlan::dump`].
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::DeviceLocal => "device_local",
+            Self::System => "system",
+        }
+    }
+}
+
 /// How host bytes reach a buffer of a given [`BufferClass`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UploadMode {
@@ -354,6 +411,8 @@ pub struct MemoryPlan {
     props: vk::PhysicalDeviceMemoryProperties,
     unified_memory: bool,
     upload_setting: UploadSetting,
+    placement_setting: PlacementSetting,
+    placement_mode: PlacementMode,
     heaps: Vec<HeapInfo>,
     placements: [ClassPlacement; BufferClass::ALL.len()],
     uma_overflow_type: Option<u32>,
@@ -367,8 +426,8 @@ pub struct MemoryPlan {
 impl MemoryPlan {
     /// Resolve the placement plan for a device from its memory properties, unified-memory flag,
     /// the `memoryTypeBits` reported for plain storage buffers (`storage_type_bits`) and
-    /// device-address buffers (`bda_type_bits`), and the requested [`UploadSetting`]
-    /// (`memory.upload`).
+    /// device-address buffers (`bda_type_bits`), the requested [`UploadSetting`] (`memory.upload`),
+    /// and the requested [`PlacementSetting`] (`memory.placement`).
     ///
     /// Pure function: makes no Vulkan calls and can be tested against synthetic layouts.
     pub fn resolve(
@@ -377,6 +436,7 @@ impl MemoryPlan {
         storage_type_bits: u32,
         bda_type_bits: u32,
         upload_setting: UploadSetting,
+        placement_setting: PlacementSetting,
     ) -> Self {
         let reported_h = reported_heaps(props);
         let reported_t = reported_types(props);
@@ -456,28 +516,67 @@ impl MemoryPlan {
             .or_else(|| find_dl_hv(true, false))
             .or_else(|| find_dl_hv(false, false));
 
+        let placement_mode = if unified_memory
+            && matches!(placement_setting, PlacementSetting::System)
+            && system_staging_type.is_some()
+        {
+            PlacementMode::System
+        } else {
+            PlacementMode::DeviceLocal
+        };
+
         let weights_gpu_only = memory_type_for(props, Location::GpuOnly, bda_type_bits);
-        let weights_placement = match upload_setting {
-            UploadSetting::Auto => match rebar_type {
-                Some(ty) => make_weight_placement(
+        let pager_gpu_only = memory_type_for(props, Location::GpuOnly, bda_type_bits);
+        let act_gpu_only = memory_type_for(props, Location::GpuOnly, storage_type_bits);
+        let kv_gpu_only = memory_type_for(props, Location::GpuOnly, bda_type_bits);
+        let uma_bda_fb = uma_overflow_type.filter(|&ty| bda_type_bits & (1 << ty) != 0);
+        let uma_storage_fb = uma_overflow_type.filter(|&ty| storage_type_bits & (1 << ty) != 0);
+
+        let weights_placement = if placement_mode == PlacementMode::System {
+            make_weight_placement(
+                props,
+                system_staging_type,
+                weights_gpu_only.filter(|&fb| Some(fb) != system_staging_type),
+                UploadMode::Direct,
+            )
+        } else {
+            match upload_setting {
+                UploadSetting::Auto => match rebar_type {
+                    Some(ty) => make_weight_placement(
+                        props,
+                        Some(ty),
+                        weights_gpu_only.filter(|&fb| fb != ty),
+                        UploadMode::Direct,
+                    ),
+                    None => make_weight_placement(
+                        props,
+                        weights_gpu_only,
+                        uma_bda_fb.filter(|&fb| Some(fb) != weights_gpu_only),
+                        UploadMode::Staged,
+                    ),
+                },
+                UploadSetting::Direct => match forced_direct_type {
+                    Some(ty) => make_weight_placement(
+                        props,
+                        Some(ty),
+                        weights_gpu_only
+                            .filter(|&fb| fb != ty)
+                            .or_else(|| uma_bda_fb.filter(|&fb| fb != ty)),
+                        UploadMode::Direct,
+                    ),
+                    None => make_weight_placement(
+                        props,
+                        weights_gpu_only,
+                        uma_bda_fb.filter(|&fb| Some(fb) != weights_gpu_only),
+                        UploadMode::Staged,
+                    ),
+                },
+                UploadSetting::Staged => make_weight_placement(
                     props,
-                    Some(ty),
-                    weights_gpu_only.filter(|&fb| fb != ty),
-                    UploadMode::Direct,
+                    weights_gpu_only,
+                    uma_bda_fb.filter(|&fb| Some(fb) != weights_gpu_only),
+                    UploadMode::Staged,
                 ),
-                None => make_weight_placement(props, weights_gpu_only, None, UploadMode::Staged),
-            },
-            UploadSetting::Direct => match forced_direct_type {
-                Some(ty) => make_weight_placement(
-                    props,
-                    Some(ty),
-                    weights_gpu_only.filter(|&fb| fb != ty),
-                    UploadMode::Direct,
-                ),
-                None => make_weight_placement(props, weights_gpu_only, None, UploadMode::Staged),
-            },
-            UploadSetting::Staged => {
-                make_weight_placement(props, weights_gpu_only, None, UploadMode::Staged)
             }
         };
 
@@ -488,6 +587,13 @@ impl MemoryPlan {
                 .is_some_and(|h| h.is_small_bar_window)
         };
         let resolve_staging = |sys_ty: Option<u32>, type_bits: u32| -> (Option<u32>, Option<u32>) {
+            if placement_mode == PlacementMode::System
+                && let Some(sys) = sys_ty
+            {
+                let fallback = memory_type_for(props, Location::CpuToGpu, type_bits)
+                    .filter(|&fb| fb != sys && !is_small_bar_type(fb));
+                return (Some(sys), fallback);
+            }
             if weights_placement.upload == UploadMode::Staged {
                 if let Some(sys) = sys_ty {
                     return (Some(sys), None);
@@ -522,21 +628,40 @@ impl MemoryPlan {
         }; BufferClass::ALL.len()];
 
         placements[BufferClass::Weights.index()] = weights_placement;
-        placements[BufferClass::PagerArena.index()] = make_placement(
-            props,
-            memory_type_for(props, Location::GpuOnly, bda_type_bits),
-            None,
-        );
-        placements[BufferClass::Activations.index()] = make_placement(
-            props,
-            memory_type_for(props, Location::GpuOnly, storage_type_bits),
-            None,
-        );
-        placements[BufferClass::KvCache.index()] = make_placement(
-            props,
-            memory_type_for(props, Location::GpuOnly, bda_type_bits),
-            None,
-        );
+        if placement_mode == PlacementMode::System {
+            placements[BufferClass::PagerArena.index()] = make_placement(
+                props,
+                system_staging_type,
+                pager_gpu_only.filter(|&fb| Some(fb) != system_staging_type),
+            );
+            placements[BufferClass::Activations.index()] =
+                if let Some(sys) = system_storage_staging_type {
+                    make_placement(props, Some(sys), act_gpu_only.filter(|&fb| fb != sys))
+                } else {
+                    make_placement(props, act_gpu_only, None)
+                };
+            placements[BufferClass::KvCache.index()] = make_placement(
+                props,
+                system_staging_type,
+                kv_gpu_only.filter(|&fb| Some(fb) != system_staging_type),
+            );
+        } else {
+            placements[BufferClass::PagerArena.index()] = make_placement(
+                props,
+                pager_gpu_only,
+                uma_bda_fb.filter(|&fb| Some(fb) != pager_gpu_only),
+            );
+            placements[BufferClass::Activations.index()] = make_placement(
+                props,
+                act_gpu_only,
+                uma_storage_fb.filter(|&fb| Some(fb) != act_gpu_only),
+            );
+            placements[BufferClass::KvCache.index()] = make_placement(
+                props,
+                kv_gpu_only,
+                uma_bda_fb.filter(|&fb| Some(fb) != kv_gpu_only),
+            );
+        }
         placements[BufferClass::KvCacheHost.index()] = make_placement(
             props,
             host_overflow_type.filter(|&ty| bda_type_bits & (1 << ty) != 0),
@@ -568,6 +693,8 @@ impl MemoryPlan {
             props: *props,
             unified_memory,
             upload_setting,
+            placement_setting,
+            placement_mode,
             heaps,
             placements,
             uma_overflow_type,
@@ -592,6 +719,16 @@ impl MemoryPlan {
     /// Configured weight upload setting (`memory.upload`).
     pub const fn upload_setting(&self) -> UploadSetting {
         self.upload_setting
+    }
+
+    /// Configured buffer placement setting (`memory.placement`).
+    pub const fn placement_setting(&self) -> PlacementSetting {
+        self.placement_setting
+    }
+
+    /// Resolved buffer placement mode (`device_local` or `system`).
+    pub const fn placement_mode(&self) -> PlacementMode {
+        self.placement_mode
     }
 
     /// Static metadata for every reported Vulkan memory heap, indexed by heap index.
@@ -676,10 +813,27 @@ impl MemoryPlan {
             | BufferClass::PagerArena
             | BufferClass::Activations
             | BufferClass::KvCache => {
-                memory_type_for(&self.props, Location::GpuOnly, req_type_bits).map(|t| (t, None))
+                let dl = memory_type_for(&self.props, Location::GpuOnly, req_type_bits);
+                if self.placement_mode == PlacementMode::System
+                    && let Some(sys) = system_ring_type(&self.props, req_type_bits)
+                {
+                    return Some((sys, dl.filter(|&fb| fb != sys)));
+                }
+                let primary = dl?;
+                let fallback = self
+                    .uma_overflow_type
+                    .filter(|&ty| req_type_bits & (1 << ty) != 0 && ty != primary);
+                Some((primary, fallback))
             }
             BufferClass::Staging | BufferClass::StagingRing => {
                 let sys = system_ring_type(&self.props, req_type_bits);
+                if self.placement_mode == PlacementMode::System
+                    && let Some(ty) = sys
+                {
+                    let fb = memory_type_for(&self.props, Location::CpuToGpu, req_type_bits)
+                        .filter(|&fb| fb != ty && !is_small_bar(fb));
+                    return Some((ty, fb));
+                }
                 if self.placement(BufferClass::Weights).upload == UploadMode::Staged
                     && let Some(ty) = sys
                 {
@@ -760,8 +914,10 @@ impl MemoryPlan {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "memory plan for {device_name} (unified_memory={}, upload={}, heaps={}, types={})",
+            "memory plan for {device_name} (unified_memory={}, placement={} ({}), upload={}, heaps={}, types={})",
             self.unified_memory,
+            self.placement_setting.name(),
+            self.placement_mode.name(),
             self.upload_setting.name(),
             self.heaps.len(),
             reported_types(&self.props).len(),
@@ -950,6 +1106,50 @@ mod tests {
         p
     }
 
+    /// RADV Raphael iGPU 2-heap layout (Mesa RADV):
+    /// - Heap 0: 5.24 GiB host (type 2: HV|HC, type 5: HV|HC|CA)
+    /// - Heap 1: 10.49 GiB DEVICE_LOCAL (type 0: DL, type 3: DL|HV|HC)
+    fn props_radv_raphael() -> vk::PhysicalDeviceMemoryProperties {
+        let mut p = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 6,
+            memory_heap_count: 2,
+            ..Default::default()
+        };
+        p.memory_heaps[0] = vk::MemoryHeap {
+            size: 5_368 * MIB,
+            flags: vk::MemoryHeapFlags::empty(),
+        };
+        p.memory_heaps[1] = vk::MemoryHeap {
+            size: 10_740 * MIB,
+            flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+        };
+        p.memory_types[0] = vk::MemoryType {
+            property_flags: DL,
+            heap_index: 1,
+        };
+        p.memory_types[1] = vk::MemoryType {
+            property_flags: DL,
+            heap_index: 1,
+        };
+        p.memory_types[2] = vk::MemoryType {
+            property_flags: HV | HC,
+            heap_index: 0,
+        };
+        p.memory_types[3] = vk::MemoryType {
+            property_flags: DL | HV | HC,
+            heap_index: 1,
+        };
+        p.memory_types[4] = vk::MemoryType {
+            property_flags: DL | HV | HC,
+            heap_index: 1,
+        };
+        p.memory_types[5] = vk::MemoryType {
+            property_flags: HV | HC | CA,
+            heap_index: 0,
+        };
+        p
+    }
+
     fn all_synthetic_layouts() -> Vec<(&'static str, vk::PhysicalDeviceMemoryProperties, bool)> {
         vec![
             (
@@ -995,6 +1195,7 @@ mod tests {
                 false,
             ),
             ("amd-windows-raphael", props_amd_windows_raphael(), true),
+            ("radv-raphael", props_radv_raphael(), true),
             ("rebar-realistic", props_rebar_realistic(), false),
             ("mx550-realistic", props_mx550_realistic(), false),
         ]
@@ -1005,7 +1206,14 @@ mod tests {
         for (name, props, uma) in all_synthetic_layouts() {
             let n = props.memory_type_count;
             let all_bits = (1u32 << n) - 1;
-            let plan = MemoryPlan::resolve(&props, uma, all_bits, all_bits, UploadSetting::Auto);
+            let plan = MemoryPlan::resolve(
+                &props,
+                uma,
+                all_bits,
+                all_bits,
+                UploadSetting::Auto,
+                PlacementSetting::Auto,
+            );
 
             assert_eq!(
                 plan.uma_overflow_type(),
@@ -1058,6 +1266,7 @@ mod tests {
             0b1111,
             0b1111,
             UploadSetting::Auto,
+            PlacementSetting::Auto,
         );
         assert_eq!(rebar.rebar_type(), Some(2));
         assert_eq!(rebar.forced_direct_type(), Some(2));
@@ -1087,6 +1296,7 @@ mod tests {
             0b1111,
             0b1111,
             UploadSetting::Auto,
+            PlacementSetting::Auto,
         );
         assert_eq!(mx550.rebar_type(), None);
         assert_eq!(mx550.forced_direct_type(), Some(3));
@@ -1112,6 +1322,7 @@ mod tests {
             0b1111,
             0b1111,
             UploadSetting::Auto,
+            PlacementSetting::Auto,
         );
         assert_eq!(raphael.rebar_type(), None);
         assert_eq!(raphael.forced_direct_type(), Some(2));
@@ -1145,7 +1356,14 @@ mod tests {
         // staging to system RAM.
         let rebar_props = props_rebar_realistic();
         for setting in [UploadSetting::Auto, UploadSetting::Direct] {
-            let p = MemoryPlan::resolve(&rebar_props, false, 0b1111, 0b1111, setting);
+            let p = MemoryPlan::resolve(
+                &rebar_props,
+                false,
+                0b1111,
+                0b1111,
+                setting,
+                PlacementSetting::Auto,
+            );
             let w = p.placement(BufferClass::Weights);
             assert_eq!(w.primary_type, Some(2), "{setting:?}");
             assert_eq!(w.fallback_type, Some(0), "{setting:?}");
@@ -1157,8 +1375,14 @@ mod tests {
             assert_eq!(p.placement(BufferClass::KvCache).primary_type, Some(0));
             assert_eq!(p.placement(BufferClass::PagerArena).primary_type, Some(0));
         }
-        let rebar_staged =
-            MemoryPlan::resolve(&rebar_props, false, 0b1111, 0b1111, UploadSetting::Staged);
+        let rebar_staged = MemoryPlan::resolve(
+            &rebar_props,
+            false,
+            0b1111,
+            0b1111,
+            UploadSetting::Staged,
+            PlacementSetting::Auto,
+        );
         assert_eq!(
             rebar_staged.placement(BufferClass::Weights).primary_type,
             Some(0)
@@ -1194,7 +1418,14 @@ mod tests {
             ("raphael", props_amd_windows_raphael(), true, 2u32, 1u32),
         ] {
             for setting in [UploadSetting::Auto, UploadSetting::Staged] {
-                let p = MemoryPlan::resolve(&props, uma, 0b1111, 0b1111, setting);
+                let p = MemoryPlan::resolve(
+                    &props,
+                    uma,
+                    0b1111,
+                    0b1111,
+                    setting,
+                    PlacementSetting::Auto,
+                );
                 assert_eq!(
                     p.placement(BufferClass::Weights).upload,
                     UploadMode::Staged,
@@ -1216,7 +1447,14 @@ mod tests {
                     "{name} {setting:?}"
                 );
             }
-            let direct = MemoryPlan::resolve(&props, uma, 0b1111, 0b1111, UploadSetting::Direct);
+            let direct = MemoryPlan::resolve(
+                &props,
+                uma,
+                0b1111,
+                0b1111,
+                UploadSetting::Direct,
+                PlacementSetting::Auto,
+            );
             assert_eq!(
                 direct.placement(BufferClass::Weights).primary_type,
                 Some(bar_ty),
@@ -1264,7 +1502,8 @@ mod tests {
                 UploadSetting::Direct,
                 UploadSetting::Staged,
             ] {
-                let p = MemoryPlan::resolve(&props, false, mask, mask, setting);
+                let p =
+                    MemoryPlan::resolve(&props, false, mask, mask, setting, PlacementSetting::Auto);
                 assert_eq!(
                     p.placement(BufferClass::Weights).upload,
                     UploadMode::Staged,
@@ -1275,7 +1514,14 @@ mod tests {
 
         // Non-coherent ReBAR discrete layout: Auto picks DL|HV (non-coherent) as Direct.
         let nc_rebar = props_one_heap_per_type(&[(DL, true), (HV | HC, false), (DL | HV, true)]);
-        let p = MemoryPlan::resolve(&nc_rebar, false, 0b111, 0b111, UploadSetting::Auto);
+        let p = MemoryPlan::resolve(
+            &nc_rebar,
+            false,
+            0b111,
+            0b111,
+            UploadSetting::Auto,
+            PlacementSetting::Auto,
+        );
         assert_eq!(p.rebar_type(), Some(2));
         let w = p.placement(BufferClass::Weights);
         assert_eq!(w.primary_type, Some(2));
@@ -1287,7 +1533,14 @@ mod tests {
         // Single-heap UMA (e.g. Intel Xe1 ANV: no system_staging_type): falls back to CpuToGpu
         // for Staging, and Staged keeps Weights unmapped.
         let single_uma = props_one_heap_per_type(&[(DL | HV | HC | CA, true)]);
-        let p = MemoryPlan::resolve(&single_uma, true, 0b1, 0b1, UploadSetting::Staged);
+        let p = MemoryPlan::resolve(
+            &single_uma,
+            true,
+            0b1,
+            0b1,
+            UploadSetting::Staged,
+            PlacementSetting::Auto,
+        );
         assert_eq!(p.system_staging_type(), None);
         assert_eq!(p.placement(BufferClass::Staging).primary_type, Some(0));
         assert_eq!(p.placement(BufferClass::Weights).upload, UploadMode::Staged);
@@ -1349,6 +1602,7 @@ mod tests {
             0b1111,
             0b1111,
             UploadSetting::Auto,
+            PlacementSetting::Auto,
         );
         discrete.charge(0, 100); // heap 0 (DL)
         discrete.charge(2, 50); // heap 0 (DL|HV|HC)
@@ -1376,6 +1630,7 @@ mod tests {
             0b1111,
             0b1111,
             UploadSetting::Auto,
+            PlacementSetting::Auto,
         );
         raphael.charge(0, 1000); // heap 0 (DL)
         raphael.charge(1, 500); // heap 1 (host)
@@ -1392,6 +1647,145 @@ mod tests {
     }
 
     #[test]
+    fn placement_mode_resolves_system_on_two_heap_uma_and_falls_back_on_single_heap_and_discrete() {
+        // RADV Raphael two-heap UMA: System puts Weights/KvCache/Activations/PagerArena in type 2
+        // (uncached HV|HC, heap 0) with DL type 0 fallback, Staging/StagingRing in type 2 with
+        // CpuToGpu type 3 fallback, and keeps Readback/HostWeights in type 5 (HOST_CACHED).
+        let radv = MemoryPlan::resolve(
+            &props_radv_raphael(),
+            true,
+            0b111111,
+            0b111111,
+            UploadSetting::Auto,
+            PlacementSetting::System,
+        );
+        assert_eq!(radv.placement_setting(), PlacementSetting::System);
+        assert_eq!(radv.placement_mode(), PlacementMode::System);
+        for class in [
+            BufferClass::Weights,
+            BufferClass::KvCache,
+            BufferClass::Activations,
+            BufferClass::PagerArena,
+        ] {
+            let p = radv.placement(class);
+            assert_eq!(p.primary_type, Some(2), "{class:?}");
+            assert_eq!(p.fallback_type, Some(0), "{class:?}");
+            assert_eq!(p.heap_index, Some(0), "{class:?}");
+            assert!(p.mapped, "{class:?}");
+            assert_eq!(p.upload, UploadMode::Direct, "{class:?}");
+        }
+        for class in [BufferClass::Staging, BufferClass::StagingRing] {
+            let p = radv.placement(class);
+            assert_eq!(p.primary_type, Some(2), "{class:?}");
+            assert_eq!(p.fallback_type, Some(3), "{class:?}");
+        }
+        for class in [BufferClass::Readback, BufferClass::HostWeights] {
+            let p = radv.placement(class);
+            assert_eq!(p.primary_type, Some(5), "{class:?}");
+            assert!(p.flags.contains(CA), "{class:?}");
+        }
+        // Restricted mask excluding system types falls back to DL type cleanly.
+        assert_eq!(
+            radv.resolve_for(BufferClass::Weights, 0b000011),
+            Some((0, None))
+        );
+        assert_eq!(
+            radv.resolve_for(BufferClass::KvCache, 0b111111),
+            Some((2, Some(0)))
+        );
+
+        // RADV Raphael under DeviceLocal: DL primary with UMA overflow (type 2) fallback folded in.
+        let radv_dl = MemoryPlan::resolve(
+            &props_radv_raphael(),
+            true,
+            0b111111,
+            0b111111,
+            UploadSetting::Auto,
+            PlacementSetting::DeviceLocal,
+        );
+        assert_eq!(radv_dl.placement_mode(), PlacementMode::DeviceLocal);
+        for class in [
+            BufferClass::Weights,
+            BufferClass::KvCache,
+            BufferClass::Activations,
+            BufferClass::PagerArena,
+        ] {
+            let p = radv_dl.placement(class);
+            assert_eq!(p.primary_type, Some(0), "{class:?}");
+            assert_eq!(p.fallback_type, Some(2), "{class:?}");
+            assert!(!p.mapped, "{class:?}");
+            assert_eq!(p.upload, UploadMode::Staged, "{class:?}");
+        }
+
+        // AMD Windows Raphael 3-heap UMA: System uses type 1 (heap 1) with DL type 0 fallback.
+        let amdwin_sys = MemoryPlan::resolve(
+            &props_amd_windows_raphael(),
+            true,
+            0b1111,
+            0b1111,
+            UploadSetting::Auto,
+            PlacementSetting::System,
+        );
+        assert_eq!(amdwin_sys.placement_mode(), PlacementMode::System);
+        assert_eq!(
+            amdwin_sys.placement(BufferClass::Weights).primary_type,
+            Some(1)
+        );
+        assert_eq!(
+            amdwin_sys.placement(BufferClass::Weights).fallback_type,
+            Some(0)
+        );
+        assert_eq!(
+            amdwin_sys.placement(BufferClass::Staging).primary_type,
+            Some(1)
+        );
+        // Type 2 on AMD Windows Raphael is a 256 MiB small BAR window, so Staging never falls
+        // back into it even under forced `system` placement.
+        assert_eq!(
+            amdwin_sys.placement(BufferClass::Staging).fallback_type,
+            None
+        );
+        assert_eq!(
+            amdwin_sys.resolve_for(BufferClass::Staging, 0b1111),
+            Some((1, None))
+        );
+        assert_eq!(
+            amdwin_sys.placement(BufferClass::Readback).primary_type,
+            Some(3)
+        );
+
+        // Single-heap UMA (Intel Xe1 ANV): no off-DL system type -> resolves to DeviceLocal.
+        let single_uma = props_one_heap_per_type(&[(DL | HV | HC | CA, true)]);
+        let anv = MemoryPlan::resolve(
+            &single_uma,
+            true,
+            0b1,
+            0b1,
+            UploadSetting::Auto,
+            PlacementSetting::System,
+        );
+        assert_eq!(anv.placement_setting(), PlacementSetting::System);
+        assert_eq!(anv.placement_mode(), PlacementMode::DeviceLocal);
+
+        // Discrete GPUs (ReBAR & MX550): System is a no-op -> DeviceLocal.
+        for (name, props) in [
+            ("rebar", props_rebar_realistic()),
+            ("mx550", props_mx550_realistic()),
+        ] {
+            let p = MemoryPlan::resolve(
+                &props,
+                false,
+                0b1111,
+                0b1111,
+                UploadSetting::Auto,
+                PlacementSetting::System,
+            );
+            assert_eq!(p.placement_setting(), PlacementSetting::System, "{name}");
+            assert_eq!(p.placement_mode(), PlacementMode::DeviceLocal, "{name}");
+        }
+    }
+
+    #[test]
     fn dump_is_deterministic_and_lists_heaps_classes_and_specials() {
         let plan = MemoryPlan::resolve(
             &props_amd_windows_raphael(),
@@ -1399,12 +1793,13 @@ mod tests {
             0b1111,
             0b1111,
             UploadSetting::Auto,
+            PlacementSetting::Auto,
         );
         let a = plan.dump("Synthetic Raphael");
         let b = plan.dump("Synthetic Raphael");
         assert_eq!(a, b);
         assert!(a.contains(
-            "memory plan for Synthetic Raphael (unified_memory=true, upload=auto, heaps=3, types=4)"
+            "memory plan for Synthetic Raphael (unified_memory=true, placement=auto (device_local), upload=auto, heaps=3, types=4)"
         ));
         assert!(a.contains("heap 2:"));
         assert!(a.contains("small_bar=true"));
@@ -1414,6 +1809,21 @@ mod tests {
         assert!(a.contains(
             "special: uma_overflow=1 host_overflow=1 system_staging=1 rebar=- forced_direct=2"
         ));
+
+        let sys_plan = MemoryPlan::resolve(
+            &props_radv_raphael(),
+            true,
+            0b111111,
+            0b111111,
+            UploadSetting::Auto,
+            PlacementSetting::System,
+        );
+        let s1 = sys_plan.dump("Synthetic RADV Raphael");
+        let s2 = sys_plan.dump("Synthetic RADV Raphael");
+        assert_eq!(s1, s2);
+        assert!(s1.contains(
+            "memory plan for Synthetic RADV Raphael (unified_memory=true, placement=system (system), upload=auto, heaps=2, types=6)"
+        ));
     }
 
     #[test]
@@ -1422,148 +1832,175 @@ mod tests {
         use infr_core::{Backend, backend::BufferUsage};
         use std::sync::Arc;
 
-        let be = crate::VulkanBackend::new_with(Arc::new(crate::test_config())).expect("backend");
-        let plan = &be.shared.memory_plan;
-        eprintln!("{}", be.memory_plan_dump());
+        for placement_override in [None, Some("system"), Some("device_local")] {
+            let mut cfg = crate::test_config();
+            if let Some(mode) = placement_override {
+                cfg.kernels.vulkan.tune.pin("memory.placement", mode);
+            }
+            let be = crate::VulkanBackend::new_with(Arc::new(cfg)).expect("backend");
+            let plan = &be.shared.memory_plan;
+            eprintln!(
+                "--- placement={placement_override:?} ---\n{}",
+                be.memory_plan_dump()
+            );
 
-        for h in 0..plan.heaps().len() {
-            assert_eq!(plan.heap_used(h), 0, "heap {h} should start at 0");
-        }
+            match placement_override {
+                Some("system") if plan.unified_memory() && plan.system_staging_type().is_some() => {
+                    assert_eq!(plan.placement_mode(), PlacementMode::System);
+                    assert!(be.system_placement());
+                }
+                Some("system") => {
+                    // Discrete GPU or single-heap iGPU: system placement is a no-op.
+                    assert_eq!(plan.placement_mode(), PlacementMode::DeviceLocal);
+                    assert!(!be.system_placement());
+                }
+                Some("device_local") => {
+                    assert_eq!(plan.placement_mode(), PlacementMode::DeviceLocal);
+                    assert!(!be.system_placement());
+                }
+                _ => {}
+            }
 
-        let actual_type_and_heap = |buf: &crate::VkBuffer| -> (u32, u32) {
-            let ty = match &buf.backing {
-                crate::Backing::Pooled(a, _) => a.memory_type(),
-                crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
-                crate::Backing::BdaSub(block) => match &block.buf.backing {
+            for h in 0..plan.heaps().len() {
+                assert_eq!(plan.heap_used(h), 0, "heap {h} should start at 0");
+            }
+
+            let actual_type_and_heap = |buf: &crate::VkBuffer| -> (u32, u32) {
+                let ty = match &buf.backing {
                     crate::Backing::Pooled(a, _) => a.memory_type(),
                     crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
-                    _ => panic!("unexpected BdaSub block backing"),
-                },
-                crate::Backing::ActSub(arena) => match &arena.backing {
-                    crate::Backing::Pooled(a, _) => a.memory_type(),
-                    crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
-                    _ => panic!("unexpected ActSub arena backing"),
-                },
-                crate::Backing::External { .. } => panic!("unexpected External backing"),
+                    crate::Backing::BdaSub(block) => match &block.buf.backing {
+                        crate::Backing::Pooled(a, _) => a.memory_type(),
+                        crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
+                        _ => panic!("unexpected BdaSub block backing"),
+                    },
+                    crate::Backing::ActSub(arena) => match &arena.backing {
+                        crate::Backing::Pooled(a, _) => a.memory_type(),
+                        crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
+                        _ => panic!("unexpected ActSub arena backing"),
+                    },
+                    crate::Backing::External { .. } => panic!("unexpected External backing"),
+                };
+                let heap = plan.heap_of_type(ty).expect("valid heap index");
+                (ty, heap)
             };
-            let heap = plan.heap_of_type(ty).expect("valid heap index");
-            (ty, heap)
-        };
 
-        // Non-arena classes: allocate, verify placement and per-heap charge, then drop and verify
-        // per-heap accounting returns to 0.
-        for (usage, class) in [
-            (BufferUsage::Activations, BufferClass::Activations),
-            (BufferUsage::KvCache, BufferClass::KvCache),
-            (BufferUsage::Staging, BufferClass::Staging),
-            (BufferUsage::Readback, BufferClass::Readback),
-            (BufferUsage::HostWeights, BufferClass::HostWeights),
-        ] {
-            let buf = be.alloc(4096, usage).expect("alloc");
-            let vk_buf = crate::as_vk_buf(buf.as_ref()).expect("VkBuffer");
-            let (ty, heap) = actual_type_and_heap(vk_buf);
-            let expected = plan.placement(class);
-            assert_eq!(
-                Some(ty),
-                expected.primary_type,
-                "{usage:?}: actual memory type {ty} != plan {:?}",
-                expected.primary_type
-            );
-            assert_eq!(
-                Some(heap),
-                expected.heap_index,
-                "{usage:?}: actual heap {heap} != plan {:?}",
-                expected.heap_index
-            );
-            assert!(
-                plan.heap_used(heap as usize) > 0,
-                "{usage:?}: heap {heap} should be charged"
-            );
-            drop(buf);
+            // Non-arena classes: allocate, verify placement and per-heap charge, then drop and
+            // verify per-heap accounting returns to 0.
+            for (usage, class) in [
+                (BufferUsage::Activations, BufferClass::Activations),
+                (BufferUsage::KvCache, BufferClass::KvCache),
+                (BufferUsage::Staging, BufferClass::Staging),
+                (BufferUsage::Readback, BufferClass::Readback),
+                (BufferUsage::HostWeights, BufferClass::HostWeights),
+            ] {
+                let buf = be.alloc(4096, usage).expect("alloc");
+                let vk_buf = crate::as_vk_buf(buf.as_ref()).expect("VkBuffer");
+                let (ty, heap) = actual_type_and_heap(vk_buf);
+                let expected = plan.placement(class);
+                assert_eq!(
+                    Some(ty),
+                    expected.primary_type,
+                    "{placement_override:?} {usage:?}: actual memory type {ty} != plan {:?}",
+                    expected.primary_type
+                );
+                assert_eq!(
+                    Some(heap),
+                    expected.heap_index,
+                    "{placement_override:?} {usage:?}: actual heap {heap} != plan {:?}",
+                    expected.heap_index
+                );
+                assert!(
+                    plan.heap_used(heap as usize) > 0,
+                    "{placement_override:?} {usage:?}: heap {heap} should be charged"
+                );
+                drop(buf);
+                for h in 0..plan.heaps().len() {
+                    assert_eq!(
+                        plan.heap_used(h),
+                        0,
+                        "{placement_override:?}: heap {h} should return to 0 after dropping {usage:?}"
+                    );
+                }
+            }
+
+            // Staging ring slot: verify against the device's resolved ring placement.
+            let ring_slot = match be.weight_ring_placement() {
+                crate::RingPlacement::Bar => be
+                    .make_buf_class(
+                        crate::RING_SLOT_BYTES,
+                        BufferClass::StagingRing,
+                        Location::CpuToGpu,
+                        "staging-ring-verify",
+                        crate::pool::PoolUse::Other,
+                        false,
+                    )
+                    .expect("bar staging slot"),
+                crate::RingPlacement::System => {
+                    let ty = plan
+                        .system_staging_type()
+                        .expect("system ring placement requires system_staging_type");
+                    be.alloc_host_mapped(crate::RING_SLOT_BYTES, ty, plan.unified_memory())
+                        .expect("system staging slot")
+                }
+            };
+            let (ring_ty, ring_heap) = actual_type_and_heap(&ring_slot);
+            match be.weight_ring_placement() {
+                crate::RingPlacement::Bar => {
+                    let expected = plan.placement(BufferClass::StagingRing);
+                    assert!(
+                        Some(ring_ty) == expected.primary_type
+                            || Some(ring_ty) == expected.fallback_type,
+                        "{placement_override:?}: staging ring slot landed in type {ring_ty}, expected {:?} or {:?}",
+                        expected.primary_type,
+                        expected.fallback_type
+                    );
+                    assert_eq!(plan.heap_of_type(ring_ty), Some(ring_heap));
+                }
+                crate::RingPlacement::System => {
+                    assert_eq!(Some(ring_ty), plan.system_staging_type());
+                }
+            }
+            assert!(plan.heap_used(ring_heap as usize) >= crate::RING_SLOT_BYTES as u64);
+            drop(ring_slot);
             for h in 0..plan.heaps().len() {
                 assert_eq!(
                     plan.heap_used(h),
                     0,
-                    "heap {h} should return to 0 after dropping {usage:?}"
+                    "{placement_override:?}: heap {h} should return to 0 after dropping staging ring slot"
                 );
             }
-        }
 
-        // Staging ring slot: verify against the device's resolved ring placement.
-        let ring_slot = match be.weight_ring_placement() {
-            crate::RingPlacement::Bar => be
-                .make_buf_class(
-                    crate::RING_SLOT_BYTES,
-                    BufferClass::StagingRing,
-                    Location::CpuToGpu,
-                    "staging-ring-verify",
-                    crate::pool::PoolUse::Other,
-                    false,
-                )
-                .expect("bar staging slot"),
-            crate::RingPlacement::System => {
-                let ty = plan
-                    .system_staging_type()
-                    .expect("system ring placement requires system_staging_type");
-                be.alloc_host_mapped(crate::RING_SLOT_BYTES, ty, plan.unified_memory())
-                    .expect("system staging slot")
-            }
-        };
-        let (ring_ty, ring_heap) = actual_type_and_heap(&ring_slot);
-        match be.weight_ring_placement() {
-            crate::RingPlacement::Bar => {
-                let expected = plan.placement(BufferClass::StagingRing);
-                assert!(
-                    Some(ring_ty) == expected.primary_type
-                        || Some(ring_ty) == expected.fallback_type,
-                    "staging ring slot landed in type {ring_ty}, expected {:?} or {:?}",
-                    expected.primary_type,
-                    expected.fallback_type
+            // PagerArena: matches plan placement.
+            let (pager_arena, _) = be.alloc_arena_bda(4096).expect("pager arena");
+            let vk_pa = crate::as_vk_buf(pager_arena.as_ref()).expect("VkBuffer");
+            let (pa_ty, pa_heap) = actual_type_and_heap(vk_pa);
+            let expected_pa = plan.placement(BufferClass::PagerArena);
+            assert_eq!(Some(pa_ty), expected_pa.primary_type);
+            assert_eq!(Some(pa_heap), expected_pa.heap_index);
+            drop(pager_arena);
+            for h in 0..plan.heaps().len() {
+                assert_eq!(
+                    plan.heap_used(h),
+                    0,
+                    "{placement_override:?}: heap {h} should return to 0 after dropping pager arena"
                 );
-                assert_eq!(plan.heap_of_type(ring_ty), Some(ring_heap));
             }
-            crate::RingPlacement::System => {
-                assert_eq!(Some(ring_ty), plan.system_staging_type());
-            }
-        }
-        assert!(plan.heap_used(ring_heap as usize) >= crate::RING_SLOT_BYTES as u64);
-        drop(ring_slot);
-        for h in 0..plan.heaps().len() {
-            assert_eq!(
-                plan.heap_used(h),
-                0,
-                "heap {h} should return to 0 after dropping staging ring slot"
-            );
-        }
 
-        // PagerArena: stays in device-local unmapped GPU-only memory.
-        let (pager_arena, _) = be.alloc_arena_bda(4096).expect("pager arena");
-        let vk_pa = crate::as_vk_buf(pager_arena.as_ref()).expect("VkBuffer");
-        let (pa_ty, pa_heap) = actual_type_and_heap(vk_pa);
-        let expected_pa = plan.placement(BufferClass::PagerArena);
-        assert_eq!(Some(pa_ty), expected_pa.primary_type);
-        assert_eq!(Some(pa_heap), expected_pa.heap_index);
-        drop(pager_arena);
-        for h in 0..plan.heaps().len() {
-            assert_eq!(
-                plan.heap_used(h),
-                0,
-                "heap {h} should return to 0 after dropping pager arena"
+            // Weights: sub-allocated from the BDA weight arena, whose block stays on `be` until
+            // drop.
+            let w = be.alloc(4096, BufferUsage::Weights).expect("weights");
+            let vk_w = crate::as_vk_buf(w.as_ref()).expect("VkBuffer");
+            let (w_ty, w_heap) = actual_type_and_heap(vk_w);
+            let expected_w = plan.placement(BufferClass::Weights);
+            assert!(
+                Some(w_ty) == expected_w.primary_type || Some(w_ty) == expected_w.fallback_type,
+                "{placement_override:?}: weights landed in type {w_ty}, expected {:?} or {:?}",
+                expected_w.primary_type,
+                expected_w.fallback_type
             );
+            assert_eq!(plan.heap_of_type(w_ty), Some(w_heap));
+            assert!(plan.heap_used(w_heap as usize) > 0);
         }
-
-        // Weights: sub-allocated from the BDA weight arena, whose block stays on `be` until drop.
-        let w = be.alloc(4096, BufferUsage::Weights).expect("weights");
-        let vk_w = crate::as_vk_buf(w.as_ref()).expect("VkBuffer");
-        let (w_ty, w_heap) = actual_type_and_heap(vk_w);
-        let expected_w = plan.placement(BufferClass::Weights);
-        assert!(
-            Some(w_ty) == expected_w.primary_type || Some(w_ty) == expected_w.fallback_type,
-            "weights landed in type {w_ty}, expected {:?} or {:?}",
-            expected_w.primary_type,
-            expected_w.fallback_type
-        );
-        assert_eq!(plan.heap_of_type(w_ty), Some(w_heap));
-        assert!(plan.heap_used(w_heap as usize) > 0);
     }
 }

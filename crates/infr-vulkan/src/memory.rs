@@ -7,6 +7,14 @@ use infr_core::error::Result;
 
 use crate::VulkanBackend;
 
+impl VulkanBackend {
+    /// Whether this backend resolved `memory.placement = system` (integrated GPU placing weights,
+    /// KV cache, and activations directly in host-visible system memory).
+    pub fn system_placement(&self) -> bool {
+        self.shared.memory_plan.placement_mode() == crate::PlacementMode::System
+    }
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DeviceMemory for VulkanBackend {
     /// The dyn spelling of the inherent [`alloc_room`](Self::alloc_room). What makes it worth
@@ -50,6 +58,10 @@ impl DeviceMemory for VulkanBackend {
 
     fn kv_spill_armed(&self) -> bool {
         self.spill_armed()
+    }
+
+    fn system_placement(&self) -> bool {
+        Self::system_placement(self)
     }
 
     fn set_kv_spill_reserve(&self, bytes: u64) {

@@ -36,6 +36,13 @@ struct Streaming {
 /// they do not all stay resident.
 pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
     let Place { vk, g, cfg, ec, .. } = *cx;
+    if vk.system_placement() {
+        tracing::info!(
+            "dense placement: layer streaming and host tier disabled under \
+             memory.placement=system (weights are already in GPU-accessible system memory)"
+        );
+        return Ok(DensePlacement::default());
+    }
     let groups = dense_stream_groups(g, cfg, ec, vk.capabilities().combined_gu);
     let fp = crate::weights::weight_footprint_for(g, vk.capabilities().exl3);
     let vram = vk.vram();
@@ -432,6 +439,7 @@ fn install_dense_pager(
         ec,
         infr_core::hostmem::available_bytes(),
         vk.capabilities().unified_memory,
+        vk.system_placement(),
         &classes,
         spill,
     )?;

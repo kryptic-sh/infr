@@ -29,6 +29,13 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
     // pages on what the device holds — never on a budget past the live reading; the alloc-time
     // VRAM budget guard is the backstop against over-commit.
     if first_load && cfg.moe.is_some() {
+        if vk.system_placement() {
+            tracing::info!(
+                "MoE placement: paging and host tier disabled under memory.placement=system \
+                 (weights are already in GPU-accessible system memory)"
+            );
+            return Ok((0, 0));
+        }
         // No load-time dtype gate is needed for the expert banks: the id-indexed GEMV floor covers
         // every dtype a GGUF expert bank can hold (the full dense native set plus F16/F32 for float
         // banks), so `infr_vulkan::linear::moe_expert_dtype_ok` is true for all of them; the
@@ -281,6 +288,7 @@ pub(super) fn install_moe_pager(
                 ec,
                 infr_core::hostmem::available_bytes(),
                 vk.capabilities().unified_memory,
+                vk.system_placement(),
                 &classes,
                 None,
             )?;

@@ -54,7 +54,7 @@ fixed CPU reference to judge tuned values against.
 | 23    | [GPU tolerance bounds by data type, generated from the CPU](23-tolerance-by-data-type.md)             | S1 to S6 and S8 built; the switch-over (S9) is under way card by card; S10 in progress                                                                      |
 | 24    | GPU math on every driver                                                                              | done 2026-12-08: custom math library removed for the built-ins; the design record is `docs/internals/math.md`, "On the GPU"                                 |
 | 41    | [GPU-order emulation: the emulated reference sums in the GPU's own orders](41-gpu-order-emulation.md) | S0 done; S1 built, its verification left; then S2a                                                                                                          |
-| 51    | [CPU kernel speed and format coverage (Bonsai, AVX-512/VNNI, aarch64 NEON)](51-cpu-kernel-speed.md)   | in progress (2026-12-25): S1, S2, S3 done; S5 built (benchmarks owed); S4, S6–S8 open                                                                       |
+| 51    | [CPU kernel speed and format coverage (Bonsai, AVX-512/VNNI, aarch64 NEON)](51-cpu-kernel-speed.md)   | in progress (2026-12-25): x86_64 S1–S5 done; aarch64 S6–S8 open                                                                                             |
 
 ## Vulkan backend
 

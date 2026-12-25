@@ -57,7 +57,8 @@ headline.
   that runs link to.
 - **[cpu.md](cpu.md)** — the CPU backend's perf notes: the two-regime model
   (decode DRAM-bound, prefill cache-bound) and the native int8-quant landing
-  history. Open items are in [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
+  history. Open CPU items are under
+  [CPU in the backlog](../backlog/README.md#cpu).
 - **[vulkan-review.md](vulkan-review.md)** — multi-vendor review of the Vulkan
   backend: what is RDNA3-tuned versus genuinely portable, and the per-vendor
   gaps (Intel Arc, NVIDIA) that follow from it.

@@ -1,7 +1,6 @@
 # 51 — CPU kernel speed and format coverage (Bonsai, AVX-512/VNNI, aarch64 NEON)
 
-**Status:** in progress (2026-12-25) — S1–S4 done; S5 implemented (benchmarks
-owed); S6–S8 open
+**Status:** in progress (2026-12-25) — x86_64 S1–S5 done; aarch64 S6–S8 remain
 
 ## Goal
 
@@ -18,16 +17,16 @@ or precision changes float rounding, and records before/after benchmarks in
 
 ## Gap matrix and dependencies
 
-| Area                       | Open gap                                                                             | Ordering / gate                                       | Slice |
-| -------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------- | ----- |
-| Bonsai `Q2_0` unpack       | `q2_0_expand_codes` allocates 2 `Vec`s per weight row per call (0.36× decode)        | Done (`1705b41a9`); bit-identical                     | S1    |
-| `avxvnni` + Bonsai formats | No 256-bit `avxvnni` tier; `TQ2_0`/`TQ1_0`/`PTQ1_0`/`Q1_0`/`PQ1_0` have no SIMD tier | Done (`7092ebc89`); bit-identical                     | S2    |
-| `IQ4_XS` AVX-512 VNNI      | `kernels/iq4xs.rs` stops at AVX-512BW                                                | Done (`133fdf18f`); bit-identical                     | S3    |
-| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Done; tolerance-gated (reference bit-exact)           | S4    |
-| Wider CPU op fusion        | Only `GatedActFused` and `RmsNormAdd` fused; norm-into-linear / residual chains open | Implemented; bit-identical; before/after benches owed | S5    |
-| aarch64 prefill + `Q4_K`   | Prefill gain only 1.9× vs 8.5× decode; `Q4_K` 2-/8-row tiles run row-by-row          | Profile aarch64 prefill first                         | S6    |
-| aarch64 NEON format wave   | Only `Q4_K`, `Q6_K`, `Q8_0` have `dotprod` kernels; quiet-Mac checks owed            | Follows S6; quiet Mac needed for host checks          | S7    |
-| aarch64 `i8mm` tier        | `vmmlaq_s32` still unstable in Rust `stdarch`                                        | Blocked on Rust toolchain stabilization               | S8    |
+| Area                       | Open gap                                                                             | Ordering / gate                                           | Slice |
+| -------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------- | ----- |
+| Bonsai `Q2_0` unpack       | `q2_0_expand_codes` allocates 2 `Vec`s per weight row per call (0.36× decode)        | Done (`1705b41a9`); bit-identical                         | S1    |
+| `avxvnni` + Bonsai formats | No 256-bit `avxvnni` tier; `TQ2_0`/`TQ1_0`/`PTQ1_0`/`Q1_0`/`PQ1_0` have no SIMD tier | Done (`7092ebc89`); bit-identical                         | S2    |
+| `IQ4_XS` AVX-512 VNNI      | `kernels/iq4xs.rs` stops at AVX-512BW                                                | Done (`133fdf18f`); bit-identical                         | S3    |
+| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Done (`34f67f38a`); tolerance-gated (reference bit-exact) | S4    |
+| Wider CPU op fusion        | Only `GatedActFused` and `RmsNormAdd` fused; norm-into-linear / residual chains open | Done (`38ad3d184`); bit-identical; benched at `34f67f38a` | S5    |
+| aarch64 prefill + `Q4_K`   | Prefill gain only 1.9× vs 8.5× decode; `Q4_K` 2-/8-row tiles run row-by-row          | Profile aarch64 prefill first                             | S6    |
+| aarch64 NEON format wave   | Only `Q4_K`, `Q6_K`, `Q8_0` have `dotprod` kernels; quiet-Mac checks owed            | Follows S6; quiet Mac needed for host checks              | S7    |
+| aarch64 `i8mm` tier        | `vmmlaq_s32` still unstable in Rust `stdarch`                                        | Blocked on Rust toolchain stabilization                   | S8    |
 
 ## Ordered slices
 
@@ -79,9 +78,8 @@ Extend `IQ4_XS` past AVX-512BW with an AVX-512 VNNI dot-product tier.
 - **Verification:**
   - Tier parity tests pass against scalar and AVX-512BW paths.
   - Prefill and decode A/B on Ryzen 9 9950X3D recorded in `docs/perf/cpu.md`.
-- **Tracks:** [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
 
-### S4 — Native AVX-512-FP16 & BF16 dots (done)
+### S4 — Native AVX-512-FP16 & BF16 dots (done `34f67f38a`)
 
 Add native AVX-512-BF16 (`vcvtne2ps2bf16` + `vdpbf16ps`) and 16-wide AVX-512F
 (`vcvtph2ps` / `vpmovzxwd` + `vfmadd231ps`) dot-product kernels for `f16` and
@@ -97,10 +95,11 @@ stays bit-exact with scalar.
     precision/order, verified against analytical f32/bf16 tolerance bounds
     across all tail lengths while keeping `reference` mode bit-identical to
     scalar.
-  - Prefill A/B benchmark recorded in `docs/perf/cpu.md`.
-- **Tracks:** [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
+  - Prefill and decode ABBA benchmarks on Ryzen 9 9950X3D (`34f67f38a`) recorded
+    in `docs/perf/cpu.md` (`Qwen3-0.6B BF16` pp512 509.8 → 690.7 t/s, +35.5%;
+    `ERNIE-4.5-0.3B-PT F16` pp512 866.5 → 1,190.7 t/s, +37.4%).
 
-### S5 — Wider CPU op fusion (implemented; benchmarks owed)
+### S5 — Wider CPU op fusion (done `38ad3d184`)
 
 Fuse norm-into-linear and residual chains beyond `GatedActFused` and
 `RmsNormAdd` so intermediate activations stay in cache instead of round-tripping
@@ -111,9 +110,10 @@ through DRAM.
 - **Verification:**
   - Strictly bit-identical output against unfused execution (preserving the
     exact order of operations and values).
-  - Decode and prefill A/B across dense and MoE models recorded in
-    `docs/perf/cpu.md`.
-- **Tracks:** [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
+  - Decode and prefill ABBA benchmarks across dense (`Qwen3-0.6B Q4_K_M` pp512
+    1,962.4 → 2,223.0 t/s, +13.3%; tg128 117.4 → 123.7 t/s, +5.4%) and MoE
+    (`ERNIE-4.5-21B-A3B-PT Q4_K_M` pp512 537.8 → 576.1 t/s, +7.1%) recorded in
+    `docs/perf/cpu.md` at `34f67f38a`.
 
 ### S6 — aarch64 packed/tiled prefill GEMM & `Q4_K` multi-row tiles
 

@@ -1,8 +1,8 @@
 # CPU backend performance
 
 Findings and results for the `infr-cpu` reference backend, from the CPU perf
-review. The worklist it carried has landed; its open items are in
-[`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
+review. The worklist it carried has landed; remaining open CPU items are under
+[CPU in the backlog](../backlog/README.md#cpu).
 
 ## Results snapshot
 
@@ -10,17 +10,21 @@ Landed so far (bit-identical unless noted; precision-flip slices
 coherence-checked token-identical to the independent Vulkan int8 path before
 acceptance):
 
-| Slice                              | Model / quant     | Decode       | Prefill (pp512)   |
-| ---------------------------------- | ----------------- | ------------ | ----------------- |
-| conv1d parallel (`ac9c228`)        | Qwen3.5-9B Q4_K_M | —            | flat (GEMM-bound) |
-| mmap madvise (`5ed932a`)           | Qwen3.5-9B Q4_K_M | neutral      | neutral           |
-| DeltaNet head-parallel (`9595bf3`) | Qwen3.5-9B Q4_K_M | flat         | 67→110 t/s (+63%) |
-| native int8 **Q4_0** (`6e7decd`)   | Qwen3-0.6B Q4_0   | +142% (2.4×) | +239% (3.4×)      |
-| native int8 **IQ4_XS** (`304dd42`) | Qwen3-0.6B IQ4_XS | +156% (2.6×) | +320% (4.2×)      |
-| native int8 **Q2_K** (`1e90613`)   | Qwen3-0.6B Q2_K   | +29%         | +71%              |
-| native int8 **Q3_K** (`d559984`)   | Qwen3-0.6B Q3_K_M | +185% (2.9×) | +199% (3.0×)      |
-| native int8 **Q4_1** (`f4738a1`)   | Qwen3-0.6B Q4_1   | +138% (2.4×) | +243% (3.4×)      |
-| native int8 **IQ4_NL** (`0ef8366`) | Qwen3-0.6B IQ4_NL | +47%         | +253% (3.5×)      |
+| Slice                                       | Model / quant               | Decode                  | Prefill (pp512)              |
+| ------------------------------------------- | --------------------------- | ----------------------- | ---------------------------- |
+| conv1d parallel (`ac9c228`)                 | Qwen3.5-9B Q4_K_M           | —                       | flat (GEMM-bound)            |
+| mmap madvise (`5ed932a`)                    | Qwen3.5-9B Q4_K_M           | neutral                 | neutral                      |
+| DeltaNet head-parallel (`9595bf3`)          | Qwen3.5-9B Q4_K_M           | flat                    | 67→110 t/s (+63%)            |
+| native int8 **Q4_0** (`6e7decd`)            | Qwen3-0.6B Q4_0             | +142% (2.4×)            | +239% (3.4×)                 |
+| native int8 **IQ4_XS** (`304dd42`)          | Qwen3-0.6B IQ4_XS           | +156% (2.6×)            | +320% (4.2×)                 |
+| native int8 **Q2_K** (`1e90613`)            | Qwen3-0.6B Q2_K             | +29%                    | +71%                         |
+| native int8 **Q3_K** (`d559984`)            | Qwen3-0.6B Q3_K_M           | +185% (2.9×)            | +199% (3.0×)                 |
+| native int8 **Q4_1** (`f4738a1`)            | Qwen3-0.6B Q4_1             | +138% (2.4×)            | +243% (3.4×)                 |
+| native int8 **IQ4_NL** (`0ef8366`)          | Qwen3-0.6B IQ4_NL           | +47%                    | +253% (3.5×)                 |
+| AVX-512-BF16 dots (`34f67f38a`, tol.-gated) | Qwen3-0.6B BF16             | 46.0→46.4 t/s (+0.9%)   | 509.8→690.7 t/s (+35.5%)     |
+| 16-wide AVX-512F F16 (`34f67f38a`, tol.)    | ERNIE-4.5-0.3B-PT F16       | 81.2→82.9 t/s (+2.1%)   | 866.5→1,190.7 t/s (+37.4%)   |
+| CPU op fusion & Q8 cache (`38ad3d184`)      | Qwen3-0.6B Q4_K_M           | 117.4→123.7 t/s (+5.4%) | 1,962.4→2,223.0 t/s (+13.3%) |
+| CPU op fusion & Q8 cache (`38ad3d184`)      | ERNIE-4.5-21B-A3B-PT Q4_K_M | 24.0→23.7 t/s (−1.0%)   | 537.8→576.1 t/s (+7.1%)      |
 
 ### Full CPU↔Vulkan native-quant parity (unit-test-verified — no models)
 
@@ -61,7 +65,8 @@ single-scale int dot. Full parity with Vulkan's native set. TriLM-3.9B TQ2_0 on
 the CPU (`6336df3`): decode tg64 7.3→12.2 t/s (+67%), prefill pp512 16.5→131.9
 t/s (≈ 8×).
 
-What is still open is in [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
+What is still open on the CPU backend is tracked under
+[CPU in the backlog](../backlog/README.md#cpu).
 
 ## Cross-backend fast-kernel coverage
 
@@ -830,6 +835,42 @@ llama.cpp 284.56 / 284.13: 0.29x, a larger gap than decode's. pp512 at d0 is
 0.77x (797.85 / 797.84 against 1041.48 / 1028.03). Prefill at d16384 and d32768
 is not measured.
 
+## AVX-512 F16/BF16 dots and bit-identical op fusion, measured (2026-12-25)
+
+Ryzen 9 9950X3D (Zen 5, `avx512bf16` + `avx512f` + `avx512vnni`), Linux
+`7.3.10-arch1-1`, release build at `34f67f38a` (with CPU op fusion and the Q8
+activation cache from `38ad3d184`),
+`INFR_DEV=cpu ./target/release/infr bench <model> -p 512 -n 0 -r 3` (`pp512`)
+and `-p 512 -n 128 -r 3` (`tg128`) in ABBA order (A = shipped path, B = toggled
+baseline).
+
+**AVX-512-BF16 and 16-wide AVX-512F F16 dots**
+(`--set kernels.cpu.reference=false` vs `true`; `reference=true` keeps the
+8-lane scalar-exact order):
+
+| Model                                | Shape | `reference=true` | `reference=false` | Delta  | ABBA medians (A / B / B / A)      | Spread   |
+| ------------------------------------ | ----- | ---------------- | ----------------- | ------ | --------------------------------- | -------- |
+| `unsloth/Qwen3-0.6B-GGUF:BF16`       | pp512 | 509.8 t/s        | 690.7 t/s         | +35.5% | 694.2 / 509.7 / 509.8 / 687.1     | 0.4–1.5% |
+| `unsloth/Qwen3-0.6B-GGUF:BF16`       | tg128 | 46.0 t/s         | 46.4 t/s          | +0.9%  | 45.8 / 46.5 / 45.5 / 47.0         | —        |
+| `unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16` | pp512 | 866.5 t/s        | 1,190.7 t/s       | +37.4% | 1,192.9 / 854.5 / 878.4 / 1,188.5 | 0.5–2.7% |
+| `unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16` | tg128 | 81.2 t/s         | 82.9 t/s          | +2.1%  | 82.6 / 81.0 / 81.3 / 83.2         | —        |
+
+Both `pp512` runs gain strongly (+35.5% on BF16 via `vdpbf16ps`, +37.4% on F16
+via 16-wide `vcvtph2ps` + `vfmadd231ps`); `tg128` is DDR5 bandwidth-bound.
+
+**Bit-identical CPU op fusion and Q8 activation cache**
+(`--set kernels.cpu.fuse=true` vs `false`):
+
+| Model                                      | Shape | `fuse=false` | `fuse=true` | Delta  | ABBA medians (A / B / B / A)          | Spread   |
+| ------------------------------------------ | ----- | ------------ | ----------- | ------ | ------------------------------------- | -------- |
+| `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`           | pp512 | 1,962.4 t/s  | 2,223.0 t/s | +13.3% | 2,217.8 / 1,979.6 / 1,945.2 / 2,228.2 | 1.6–3.7% |
+| `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`           | tg128 | 117.4 t/s    | 123.7 t/s   | +5.4%  | 128.5 / 116.6 / 118.1 / 118.8         | —        |
+| `unsloth/ERNIE-4.5-21B-A3B-PT-GGUF:Q4_K_M` | pp512 | 537.8 t/s    | 576.1 t/s   | +7.1%  | 579.2 / 539.1 / 536.5 / 573.0         | 0.2–2.2% |
+| `unsloth/ERNIE-4.5-21B-A3B-PT-GGUF:Q4_K_M` | tg128 | 24.0 t/s     | 23.7 t/s    | −1.0%  | 23.2 / 23.9 / 24.0 / 24.2             | —        |
+
+Dense prefill and decode both gain (+13.3% `pp512`, +5.4% `tg128`); MoE prefill
+gains +7.1% while MoE `tg128` stays DDR5 bandwidth-bound (−1.0% within noise).
+
 ## The bottleneck ranking (why the list is ordered as it is)
 
 1. **Fewer bytes (native quant coverage)** — dominant decode lever.
@@ -843,12 +884,10 @@ is not measured.
 
 ## Worklist
 
-The worklist's quant-coverage, madvise and DeltaNet head-parallel slices all
-landed (results snapshot above). What it left open — native AVX-512 f16/bf16
-dots and broader op fusion — is in
-[`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md); the declined DeltaNet
-input-clone elimination is in "DeltaNet input-clone elimination — declined",
-below.
+The worklist's quant-coverage, madvise, DeltaNet head-parallel, AVX-512 f16/bf16
+dots (`34f67f38a`), and bit-identical op fusion (`38ad3d184`) slices all landed
+(results snapshot and sections above). The declined DeltaNet input-clone
+elimination is in "DeltaNet input-clone elimination — declined", below.
 
 **Re-bless discipline** for any CPU slice that changes precision: a golden only
 gets re-blessed after the new output is _verified correct/coherent_ — never

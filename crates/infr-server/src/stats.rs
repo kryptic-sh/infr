@@ -292,6 +292,7 @@ impl ReqTally {
             // The tokens this request actually PREFILLED: what its prefill time was spent on, and
             // what the throughput counters have always summed. A cached prefix cost nothing.
             prompt_tokens: outcome.prompt_tokens.saturating_sub(outcome.cached_tokens),
+            cached_prompt_tokens: outcome.cached_tokens,
             gen_tokens: outcome.completion_tokens,
             deltas: self.deltas,
             window: self.window,
@@ -308,6 +309,7 @@ impl ReqTally {
 #[derive(Debug, Clone, Copy)]
 pub struct ReqRecord {
     pub(super) prompt_tokens: u32,
+    pub(super) cached_prompt_tokens: u32,
     pub(super) gen_tokens: u32,
     deltas: u64,
     /// The stats window this request's last deltas landed in — see [`ServeStats::fold_completion`].
@@ -318,7 +320,7 @@ pub struct ReqRecord {
     pub(super) prefill: Duration,
     /// From the first delta to the end — the decode.
     pub(super) decode: Duration,
-    total: Duration,
+    pub(super) total: Duration,
     finish: Finish,
 }
 

@@ -22,6 +22,7 @@ fn rec_in_window(
 ) -> ReqRecord {
     ReqRecord {
         prompt_tokens: prompt,
+        cached_prompt_tokens: 0,
         gen_tokens,
         deltas,
         window,

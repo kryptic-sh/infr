@@ -462,8 +462,9 @@ fn record_once_rope_into_a_ring_cache_is_refused() {
 
 /// Kernel limits that used to be debug-only assertions are refused by name from `lower_op`,
 /// in a release build too: the DeltaNet key head, the chunked-split prep step, the GPU
-/// sampler's top-k range, a Q8_0 KV row that is not whole blocks, a non-f16 MLA latent cache,
-/// and a byte copy between dtypes. Each limit's admissible neighbour still runs.
+/// sampler's top-k range, a Q8_0 KV row that is not whole blocks, a non-f16 MLA latent cache
+/// or odd MLA latent/rope dims, and a byte copy between dtypes. Each limit's admissible
+/// neighbour still runs.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn op_limits_are_refused_by_name() {
@@ -559,9 +560,9 @@ fn op_limits_are_refused_by_name() {
     write_q8(2 * q8_block).expect("a whole-block Q8_0 row must run");
     refused(write_q8(q8_block + q8_block / 2), "multiple of the");
 
-    // Mla: the latent cache must be f16.
-    let mla = |cache_dt: DType| {
-        let (rows, n_head, kv_lora, rope, nope, vd) = (1usize, 1, 8usize, 4usize, 2usize, 2);
+    // Mla: the latent cache must be f16, and both kv_lora_rank and qk_rope_dim must be even.
+    let mla = |cache_dt: DType, kv_lora: usize, rope: usize| {
+        let (rows, n_head, nope, vd) = (1usize, 1, 2usize, 2);
         let key_len = kv_lora + rope;
         let mut g = Graph::new();
         let q = g.input(f32d(vec![rows, n_head, nope + rope]));
@@ -592,8 +593,10 @@ fn op_limits_are_refused_by_name() {
         });
         run_zeroed(&be_, &g, &[])
     };
-    mla(DType::F16).expect("an f16 latent cache must run");
-    refused(mla(DType::F32), "latent cache must be F16");
+    mla(DType::F16, 8, 4).expect("an f16 latent cache with even dims must run");
+    refused(mla(DType::F32, 8, 4), "latent cache must be F16");
+    refused(mla(DType::F16, 7, 4), "must both be even");
+    refused(mla(DType::F16, 8, 3), "must both be even");
 
     // Attention: head width, on the plain static route and on the sinks route.
     let attention = |hd: usize, sinks: bool| {

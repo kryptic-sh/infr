@@ -275,7 +275,7 @@ fn mla_mask_ring_parity() {
     let cpu = infr_cpu::CpuBackend::new();
     // Tiny dims, hand-checkable on failure. `kv_lora + qk_rope` is EVEN so the same case table
     // transfers to `infr-vulkan`'s `mla_ring_and_mask_matches_cpu_reference`, whose f16 cache is
-    // read as u32-packed f16 PAIRS (`mla.comp`'s `kread`) — an odd key_len would put a row's last
+    // read as u32-packed f16 PAIRS (`mla.comp`'s `kread2`) — an odd key_len would put a row's last
     // element in a half-word past the end of the buffer.
     let (nh, kv_lora, qk_nope, qk_rope, vhd) = (2usize, 4usize, 2usize, 2usize, 2usize);
     let key_len = kv_lora + qk_rope; // 6

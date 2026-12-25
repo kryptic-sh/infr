@@ -78,12 +78,12 @@ so a selection on `rows`/`kv_len` (the way `flash_min_rows` and the `rows >= 64`
 gates already work for `Op::Attention`) would take both wins — but find the
 mechanism first.
 
-**Not tried, and the next cheap idea:** `kread` issues one dword load per column
-and throws half of it away — the f16 cache packs two adjacent columns per
-`uint`. Giving each lane a PAIR of adjacent columns instead of a stride-128
-single would halve the load instruction count outright. `key_len` is already
-required to be even (`kread` addresses the row as u32 pairs), so the shape
-allows it.
+**Landed, awaiting hardware perf measurement:** `kread` was replaced with
+`kread2`, which loads one u32-packed f16 pair (`unpackHalf2x16`) per stride-128
+lane across both the subgroup and scalar paths, halving the K-cache load count
+and shrinking `MLA_SG_SLOTS` from 5 to 3 and `MLA_SG_VSLOTS` from 4 to 2 (with
+even `kv_lora_rank` and `qk_rope_dim` enforced in the adapter and recorder).
+Hardware A/B measurement on RX 7900 XTX is still owed.
 
 - **`Op::Mla` and `Op::LightningIndexer` each disqualify a graph from
   record-once decode replay — and that costs almost nothing.** The

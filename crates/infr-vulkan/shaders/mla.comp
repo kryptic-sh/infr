@@ -119,18 +119,18 @@ shared float sv[MLA_MAX_KV_LORA_RANK];
 // capacities above.
 #define MLA_SG_WIDTH 32
 #define MLA_NSG (128 / MLA_SG_WIDTH)
-// How many stride-128 columns of one key row a single lane can own — the score loop's unroll
-// width. A HARD bound, not a tuning number: the same bound `MLA_MAX_KEY_LEN` already states,
-// divided by the workgroup width. glslc fails the build rather than let the unroll silently drop
-// a column.
-#define MLA_SG_SLOTS 5
-#if (MLA_MAX_KEY_LEN + 127) / 128 > MLA_SG_SLOTS
-#error "MLA_MAX_KEY_LEN needs more stride-128 slots per lane than the key loop unrolls"
+// How many stride-128 pairs (256 columns) of one key row a single lane can own — the score
+// loop's unroll width. A HARD bound, not a tuning number: the same bound `MLA_MAX_KEY_LEN`
+// already states, divided by the workgroup's 256-column stride. glslc fails the build rather
+// than let the unroll silently drop a pair.
+#define MLA_SG_SLOTS 3
+#if (MLA_MAX_KEY_LEN + 255) / 256 > MLA_SG_SLOTS
+#error "MLA_MAX_KEY_LEN needs more stride-128 pair slots per lane than the key loop unrolls"
 #endif
 // The same, for the narrower V half the accumulation walks.
-#define MLA_SG_VSLOTS 4
-#if (MLA_MAX_KV_LORA_RANK + 127) / 128 > MLA_SG_VSLOTS
-#error "MLA_MAX_KV_LORA_RANK needs more stride-128 slots per lane than the V loop unrolls"
+#define MLA_SG_VSLOTS 2
+#if (MLA_MAX_KV_LORA_RANK + 255) / 256 > MLA_SG_VSLOTS
+#error "MLA_MAX_KV_LORA_RANK needs more stride-128 pair slots per lane than the V loop unrolls"
 #endif
 // Keys scored per barrier. One key per barrier leaves the whole workgroup stalled on a
 // shared-memory round trip for every ~8 useful FMAs a lane does, and at decode (16 workgroups on
@@ -148,14 +148,11 @@ shared float sgred[2 * MLA_SG_KB * MLA_NSG];
 shared float red[128];
 #endif
 
-float kread(uint j, uint d) {
-    // K cache is f16: each u32 holds two f16s at even/odd columns. The half's 16 bits must be
-    // CONVERTED to f32 — `uintBitsToFloat` would reinterpret the f16 bit pattern as f32 (denormals
-    // / garbage). `unpackHalf2x16(h).x` reads the low 16 bits of `h` as an f16 and converts.
-    uint idx = j * KEY_LEN + d;
-    uint w = ku[idx >> 1u];
-    uint h = (idx & 1u) == 0u ? (w & 0xFFFFu) : (w >> 16u);
-    return unpackHalf2x16(h).x;
+vec2 kread2(uint j, uint d_pair) {
+    // K cache is f16: each u32 holds two adjacent f16 columns (`2 * d_pair` and `2 * d_pair + 1`).
+    // Both `kv_lora_rank` and `qk_rope_dim` (and therefore `KEY_LEN`) are required to be even, so
+    // every row starts on a u32 boundary and `unpackHalf2x16` decodes one pair in a single load.
+    return unpackHalf2x16(ku[j * (KEY_LEN >> 1u) + d_pair]);
 }
 
 // Threadgroup sum-reduction of `val` (strided lanes → tree), result in lane 0. The final
@@ -242,6 +239,8 @@ void main() {
     }
 
     uint cap = (pc.cache_cap_rows > 0u) ? pc.cache_cap_rows : pc.kv_len;
+    uint key_pairs = KEY_LEN >> 1u;
+    uint v_pairs = pc.kv_lora_rank >> 1u;
 
 #ifdef MLA_SG
     // ── One pass: score, online softmax, V accumulation. ──
@@ -255,20 +254,24 @@ void main() {
     barrier();
     uint batch = 0u;
     for (uint jj = 0u; jj < n_keys; jj += MLA_SG_KB) {
-        // Each lane's stride-128 slice of each of the batch's key rows: di = tid, tid+128, …
-        // The slices partition [0, KEY_LEN) exactly for any KEY_LEN, and a slot past the end
-        // contributes 0.0, the identity for the sum. Both loop bounds are compile-time constants,
-        // so this unrolls and the whole batch's fetches are independent — `MLA_SG_KB` key rows in
-        // flight against memory latency instead of one.
+        // Each lane's stride-128 slice of f16 pairs of each of the batch's key rows:
+        // dp = tid, tid+128, … (columns 2*dp and 2*dp+1). The slices partition [0, key_pairs)
+        // exactly for any even KEY_LEN, and a slot past the end contributes 0.0, the identity for
+        // the sum. Both loop bounds are compile-time constants, so this unrolls and the whole
+        // batch's fetches are independent — `MLA_SG_KB` key rows in flight against memory latency
+        // instead of one.
         uint half_ = (batch & 1u) * (MLA_SG_KB * MLA_NSG);
         for (uint b = 0u; b < MLA_SG_KB; b++) {
             float part = 0.0;
             uint jr = (lo + min(jj + b, n_keys - 1u)) % cap;
             bool live = jj + b < n_keys;
             for (uint s = 0u; s < MLA_SG_SLOTS; s++) {
-                uint d = tid + s * 128u;
-                if (live && d < KEY_LEN) {
-                    part += sq[d] * kread(jr, d);
+                uint dp = tid + s * 128u;
+                if (live && dp < key_pairs) {
+                    vec2 kv = kread2(jr, dp);
+                    uint d = 2u * dp;
+                    part += sq[d] * kv.x;
+                    part += sq[d + 1u] * kv.y;
                 }
             }
             // Every lane of a subgroup gets the subgroup's whole sum; the leader publishes it.
@@ -320,15 +323,17 @@ void main() {
         // short-prompt row. docs/backlog/deepseek-mla-occupancy-arm.md carries the table and the
         // unexplained part.
         for (uint s = 0u; s < MLA_SG_VSLOTS; s++) {
-            uint d = tid + s * 128u;
-            if (d < pc.kv_lora_rank) {
-                float acc = 0.0;
+            uint dp = tid + s * 128u;
+            if (dp < v_pairs) {
+                vec2 acc = vec2(0.0);
                 for (uint b = 0u; b < MLA_SG_KB; b++) {
                     if (jj + b < n_keys) {
-                        acc += pb[b] * kread((lo + jj + b) % cap, d);
+                        acc += pb[b] * kread2((lo + jj + b) % cap, dp);
                     }
                 }
-                sv[d] = sv[d] * alpha + acc;
+                uint d = 2u * dp;
+                sv[d] = sv[d] * alpha + acc.x;
+                sv[d + 1u] = sv[d + 1u] * alpha + acc.y;
             }
         }
         batch++;
@@ -348,15 +353,19 @@ void main() {
     float lmax = -3.0e38;
     for (uint jj = 0u; jj < n_keys; jj++) {
         uint jr = (lo + jj) % cap;
-        // Lane's slice of Σ_di sq[di] * K[jr][di]: di = tid, tid+128, ... The stride-128 slices
-        // partition [0, KEY_LEN) exactly, and each lane ACCUMULATES its whole slice into its own
-        // red[] slot, so the loop is correct for any KEY_LEN — the trip count per lane is just
-        // ceil(KEY_LEN/128) (5 at KEY_LEN=576), and a lane whose slice is empty leaves red[tid]=0,
-        // the identity for the sum tree below.
-        red[tid] = 0.0;
-        for (uint di = tid; di < KEY_LEN; di += 128u) {
-            red[tid] += sq[di] * kread(jr, di);
+        // Lane's slice of Σ_d sq[d] * K[jr][d] over f16 pairs: dp = tid, tid+128, ... The
+        // stride-128 pair slices partition [0, key_pairs) exactly, and each lane ACCUMULATES its
+        // whole slice into its own red[] slot, so the loop is correct for any even KEY_LEN — the
+        // trip count per lane is ceil(key_pairs/128) (3 at KEY_LEN=576), and a lane whose slice
+        // is empty leaves red[tid]=0, the identity for the sum tree below.
+        float part = 0.0;
+        for (uint dp = tid; dp < key_pairs; dp += 128u) {
+            vec2 kv = kread2(jr, dp);
+            uint d = 2u * dp;
+            part += sq[d] * kv.x;
+            part += sq[d + 1u] * kv.y;
         }
+        red[tid] = part;
         barrier();
         for (uint stride = 64u; stride > 0u; stride >>= 1u) {
             if (tid < stride) {
@@ -387,10 +396,14 @@ void main() {
     float sumw = 0.0;
     for (uint jj = 0u; jj < n_keys; jj++) {
         uint jr = (lo + jj) % cap;
-        red[tid] = 0.0;
-        for (uint di = tid; di < KEY_LEN; di += 128u) {
-            red[tid] += sq[di] * kread(jr, di);
+        float part = 0.0;
+        for (uint dp = tid; dp < key_pairs; dp += 128u) {
+            vec2 kv = kread2(jr, dp);
+            uint d = 2u * dp;
+            part += sq[d] * kv.x;
+            part += sq[d + 1u] * kv.y;
         }
+        red[tid] = part;
         barrier();
         for (uint stride = 64u; stride > 0u; stride >>= 1u) {
             if (tid < stride) {
@@ -400,8 +413,11 @@ void main() {
         }
         float p = exp(ADD_KEY_BIAS(red[0] * pc.scale, tok, lo + jj) - lmax);
         // Each lane accumulates its slice of the kv_lora_rank-wide V.
-        for (uint di = tid; di < pc.kv_lora_rank; di += 128u) {
-            sv[di] += p * kread(jr, di);
+        for (uint dp = tid; dp < v_pairs; dp += 128u) {
+            vec2 kv = kread2(jr, dp);
+            uint d = 2u * dp;
+            sv[d] += p * kv.x;
+            sv[d + 1u] += p * kv.y;
         }
         if (tid == 0u) {
             sumw += p;

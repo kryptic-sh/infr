@@ -282,7 +282,7 @@ pub(super) fn attention_floor(
 }
 
 /// The host f32 output of a latent attention case in its kernel's shape: the absorbed query in
-/// order, each score a lane sum (`mla_sg`: 32 lanes of strided columns, a subgroup add, then the
+/// order, each score a lane sum (`mla_sg`: 32 lanes of strided f16 pairs, a subgroup add, then the
 /// 4 subgroups in order; `mla`: 128 lanes and a halving tree), the softmax of [`floor_row`], and
 /// the projection `Σ_i (sv_i · inv) · wv_b` in order.
 pub(super) fn mla_floor(case: &AttnCase, inp: &MlaInputs, order: &AttnOrder) -> Vec<f32> {
@@ -301,9 +301,10 @@ pub(super) fn mla_floor(case: &AttnCase, inp: &MlaInputs, order: &AttnOrder) -> 
                 *x = w.iter().zip(qn).fold(0.0f32, |a, (&w, &q)| a + w * q);
             }
             let lane_part = |k: &[f32], tid: usize| {
-                (tid..key_len)
-                    .step_by(128)
-                    .fold(0.0f32, |a, d| a + sq[d] * k[d])
+                (tid..key_len / 2).step_by(128).fold(0.0f32, |a, dp| {
+                    let d = 2 * dp;
+                    a + sq[d] * k[d] + sq[d + 1] * k[d + 1]
+                })
             };
             let s: Vec<f32> = (0..n)
                 .map(|j| {

@@ -69,6 +69,12 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
              pairs), got {kdt:?}"
         )));
     }
+    if !kv_lora_rank.is_multiple_of(2) || !qk_rope_dim.is_multiple_of(2) {
+        return Err(be(format!(
+            "vulkan Op::Mla: kv_lora_rank {kv_lora_rank} and qk_rope_dim {qk_rope_dim} \
+             must both be even — mla.comp reads the f16 cache as u32-packed pairs"
+        )));
+    }
     let key_len = (*kv_lora_rank + *qk_rope_dim) as usize;
     let cap = graph.desc(*k_cache).numel();
     let cache_cap_rows = (cap / key_len.max(1)) as u32;

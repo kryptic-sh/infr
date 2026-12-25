@@ -56,6 +56,11 @@ impl<'a> Recorder<'a> {
         assert_shared_limit("mla", "key_len", key_len, MLA_MAX_KEY_LEN);
         let lora = kv_lora_rank as usize;
         assert_shared_limit("mla", "kv_lora_rank", lora, MLA_MAX_KV_LORA_RANK);
+        assert!(
+            kv_lora_rank.is_multiple_of(2) && qk_rope_dim.is_multiple_of(2),
+            "mla: kv_lora_rank={kv_lora_rank} and qk_rope_dim={qk_rope_dim} must both be even \
+             (kread2 reads u32-packed f16 pairs)"
+        );
         let mut push = [0u8; 60];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&kv_len.to_ne_bytes());

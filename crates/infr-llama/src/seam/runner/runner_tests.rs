@@ -10,6 +10,8 @@ use super::{
 };
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.
+#[path = "runner_tests/arena_estimate.rs"]
+mod arena_estimate;
 #[path = "runner_tests/bound.rs"]
 mod bound;
 #[path = "runner_tests/context.rs"]

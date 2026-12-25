@@ -1,0 +1,1329 @@
+//! CPU-only activation arena sizing estimate over real runner graphs.
+//!
+//! Builds the runner's actual prefill and decode graphs from model configs (no GGUF files, no
+//! GPU), derives `Internal` tensor lifetimes from `Op::io`, computes the separate-buffer baseline
+//! at `alloc_scratch`'s padded sizes, the live-bytes lower bound, a greedy 256-byte-aligned
+//! first-fit placement, modeled op-internal scratch beside an exclusion list, the
+//! `dense_act_reserve_at` comparison (including extra cached experts on Qwen3-30B-A3B), and the
+//! list of every `Internal` tensor read before a full write.
+
+use super::super::build::{BuildArgs, BuildCx, build_graph};
+use super::super::setup::model_dims;
+use crate::Config;
+use crate::sampling::Sampler;
+use crate::seam::{dense_act_reserve_at, logits_row_bytes};
+use infr_core::backend::{Backend, Buffer, BufferUsage};
+use infr_core::graph::{Activation, AttnMask, Graph, MoeGating, Op, TensorKind};
+use infr_core::tensor::{DType, TensorDesc, TensorId};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashSet};
+
+/// Conservative Vulkan `minStorageBufferOffsetAlignment` (spec worst-case ceiling).
+const ARENA_ALIGN: usize = 256;
+
+/// Default discrete-GPU prefill micro-batch (`placement::default_ubatch_rows`).
+const DEFAULT_PREFILL_CHUNK: usize = 1024;
+
+/// Context depths evaluated by the report.
+const REPORT_DEPTHS: [usize; 3] = [0, 16_384, 32_768];
+
+/// Maximum split-K prefill partitions (`infr_vulkan::tuning::ATTN_PREFILL_MAX_SPLITS`).
+const ATTN_PREFILL_MAX_SPLITS: usize = 8;
+
+/// Non-flash attention KV tile width (`infr_vulkan::recorder::NONFA_KV_TILE`).
+const NONFA_KV_TILE: usize = 256;
+
+/// Maximum single storage buffer binding for non-flash score tiles.
+const NONFA_TILE_BIND_MAX_BYTES: usize = u32::MAX as usize;
+
+/// Exact mirror of `infr_vulkan::adapter::alloc_scratch`'s per-tensor padded byte size.
+fn alloc_scratch_bytes(desc: &TensorDesc) -> usize {
+    let numel = desc.numel();
+    let padded = match desc.shape.first() {
+        Some(&rows) if rows > 0 => rows.div_ceil(64) * 64 * (numel / rows),
+        _ => numel,
+    };
+    desc.dtype
+        .dense_bytes(padded)
+        .expect("internal tensor must be a dense dtype")
+        .max(4)
+}
+
+/// Whether `op` overwrites all `dst_numel` elements of `tid` without reading its prior contents.
+fn is_clean_full_write(op: &Op, tid: TensorId, dst_numel: usize, reads: &[TensorId]) -> bool {
+    if reads.contains(&tid) {
+        return false;
+    }
+    match *op {
+        Op::Copy {
+            dst, dst_off, n, ..
+        } if dst == tid => dst_off == 0 && (n as usize) >= dst_numel,
+        Op::CopyStrided {
+            dst,
+            dst_off,
+            dst_stride,
+            rows,
+            n,
+            ..
+        } if dst == tid => {
+            dst_off == 0 && dst_stride == n && (rows as usize * n as usize) >= dst_numel
+        }
+        Op::GatherRows { dst, .. } | Op::RmsNormAdd { dst, .. } if dst == tid => false,
+        _ => true,
+    }
+}
+
+/// One inclusive live interval `[start, end]` in op indices, with its padded byte size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LiveRange {
+    bytes: usize,
+    start: usize,
+    end: usize,
+}
+
+/// One placed live range in an arena.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Placement {
+    start: usize,
+    end: usize,
+    offset: usize,
+    size: usize,
+}
+
+/// An `Internal` tensor read before any clean full write.
+#[derive(Clone, Debug)]
+struct ZeroFillNeed {
+    tid: TensorId,
+    op_idx: usize,
+    op_kind: &'static str,
+    bytes: usize,
+    reason: &'static str,
+}
+
+/// Lifetime and placement summary for a set of live ranges.
+#[derive(Clone, Copy, Debug)]
+struct PlanStats {
+    lower_bound: usize,
+    greedy_bytes: usize,
+}
+
+/// Peak sum of simultaneously live bytes at any op index.
+fn live_lower_bound(ranges: &[LiveRange]) -> usize {
+    let mut events: Vec<(usize, i64)> = Vec::with_capacity(ranges.len() * 2);
+    for r in ranges {
+        events.push((r.start, r.bytes as i64));
+        events.push((r.end + 1, -(r.bytes as i64)));
+    }
+    // Process frees before new allocations only after end+1, so sorting by (op, delta)
+    // puts negative deltas first at the same timestamp (end_a + 1 == start_b).
+    events.sort_unstable();
+    let mut cur: i64 = 0;
+    let mut peak: i64 = 0;
+    let mut i = 0;
+    while i < events.len() {
+        let t = events[i].0;
+        while i < events.len() && events[i].0 == t {
+            cur += events[i].1;
+            i += 1;
+        }
+        if cur > peak {
+            peak = cur;
+        }
+    }
+    peak as usize
+}
+
+/// Greedy size-descending first-fit placement with `align`-byte offset alignment.
+/// Returns `(total_arena_bytes, placements)`.
+fn greedy_place(ranges: &[LiveRange], align: usize) -> (usize, Vec<Placement>) {
+    let mut order: Vec<usize> = (0..ranges.len()).collect();
+    order.sort_unstable_by_key(|&i| (Reverse(ranges[i].bytes), ranges[i].start, ranges[i].end));
+
+    let mut placed: Vec<Placement> = Vec::with_capacity(ranges.len());
+    let mut active_spans: Vec<(usize, usize)> = Vec::new();
+    let mut peak = 0usize;
+
+    for idx in order {
+        let r = &ranges[idx];
+        let size = r.bytes.next_multiple_of(align);
+        active_spans.clear();
+        for p in &placed {
+            if p.start <= r.end && r.start <= p.end {
+                active_spans.push((p.offset, p.offset + p.size));
+            }
+        }
+        active_spans.sort_unstable();
+        let mut candidate = 0usize;
+        for &(occ_start, occ_end) in &active_spans {
+            if candidate + size <= occ_start {
+                break;
+            }
+            if candidate < occ_end {
+                candidate = occ_end.next_multiple_of(align);
+            }
+        }
+        placed.push(Placement {
+            start: r.start,
+            end: r.end,
+            offset: candidate,
+            size,
+        });
+        peak = peak.max(candidate + size);
+    }
+    (peak, placed)
+}
+
+/// Verify that no two placements whose op intervals intersect share any byte in the arena,
+/// and every offset is `align`-aligned.
+fn assert_placements_valid(placed: &[Placement], align: usize) {
+    for (i, a) in placed.iter().enumerate() {
+        assert_eq!(
+            a.offset % align,
+            0,
+            "offset {} not {align}-aligned",
+            a.offset
+        );
+        for b in &placed[i + 1..] {
+            let time_overlap = a.start <= b.end && b.start <= a.end;
+            if time_overlap {
+                let byte_overlap = a.offset < b.offset + b.size && b.offset < a.offset + a.size;
+                assert!(
+                    !byte_overlap,
+                    "live overlap: [{}, {}] @ {}..{} vs [{}, {}] @ {}..{}",
+                    a.start,
+                    a.end,
+                    a.offset,
+                    a.offset + a.size,
+                    b.start,
+                    b.end,
+                    b.offset,
+                    b.offset + b.size,
+                );
+            }
+        }
+    }
+}
+
+fn plan_stats(ranges: &[LiveRange]) -> (PlanStats, Vec<Placement>) {
+    let lower_bound = live_lower_bound(ranges);
+    let (greedy_bytes, placed) = greedy_place(ranges, ARENA_ALIGN);
+    (
+        PlanStats {
+            lower_bound,
+            greedy_bytes,
+        },
+        placed,
+    )
+}
+
+/// Extract whole-tensor `[first_use, last_use]` ranges, per-overwrite def-use ranges,
+/// separate-buffer totals, and zero-fill needs from `graph`.
+struct InternalAnalysis {
+    internal_count: usize,
+    dead_count: usize,
+    separate_all_bytes: usize,
+    dead_bytes: usize,
+    whole_id_ranges: Vec<LiveRange>,
+    per_def_ranges: Vec<LiveRange>,
+    zero_fill: Vec<ZeroFillNeed>,
+}
+
+fn analyze_internals(graph: &Graph) -> InternalAnalysis {
+    let n = graph.tensors.len();
+    let mut is_internal = vec![false; n];
+    let mut padded_bytes = vec![0usize; n];
+    let mut internal_count = 0usize;
+    let mut separate_all_bytes = 0usize;
+    for (i, decl) in graph.tensors.iter().enumerate() {
+        if matches!(decl.kind, TensorKind::Internal) {
+            let b = alloc_scratch_bytes(&decl.desc);
+            is_internal[i] = true;
+            padded_bytes[i] = b;
+            internal_count += 1;
+            separate_all_bytes += b;
+        }
+    }
+
+    let mut whole_span: Vec<Option<(usize, usize)>> = vec![None; n];
+    let mut active_def: Vec<Option<LiveRange>> = vec![None; n];
+    let mut per_def_ranges: Vec<LiveRange> = Vec::new();
+    let mut fully_written = vec![false; n];
+    let mut zero_fill_seen = vec![false; n];
+    let mut zero_fill: Vec<ZeroFillNeed> = Vec::new();
+
+    for (op_idx, op) in graph.ops.iter().enumerate() {
+        let (reads, writes) = op.io();
+
+        // Zero-fill check before applying this op's writes.
+        for &tid in &reads {
+            let i = tid.0 as usize;
+            if is_internal[i] && !fully_written[i] && !zero_fill_seen[i] {
+                zero_fill_seen[i] = true;
+                let reason = if writes.contains(&tid) {
+                    "in-place read-modify-write before full write"
+                } else {
+                    "read before full write"
+                };
+                zero_fill.push(ZeroFillNeed {
+                    tid,
+                    op_idx,
+                    op_kind: op.kind(),
+                    bytes: padded_bytes[i],
+                    reason,
+                });
+            }
+        }
+
+        // Collect the unique Internal tensors touched by this op.
+        let mut touched: Vec<TensorId> = Vec::new();
+        for &tid in reads.iter().chain(&writes) {
+            if is_internal[tid.0 as usize] && !touched.contains(&tid) {
+                touched.push(tid);
+            }
+        }
+
+        for tid in touched {
+            let i = tid.0 as usize;
+            whole_span[i] = Some(match whole_span[i] {
+                Some((s, _)) => (s, op_idx),
+                None => (op_idx, op_idx),
+            });
+
+            let is_write = writes.contains(&tid);
+            let clean_full =
+                is_write && is_clean_full_write(op, tid, graph.tensors[i].desc.numel(), &reads);
+            if clean_full {
+                fully_written[i] = true;
+                if let Some(prev) = active_def[i].take() {
+                    per_def_ranges.push(prev);
+                }
+                active_def[i] = Some(LiveRange {
+                    bytes: padded_bytes[i],
+                    start: op_idx,
+                    end: op_idx,
+                });
+            } else {
+                match &mut active_def[i] {
+                    Some(r) => r.end = op_idx,
+                    None => {
+                        active_def[i] = Some(LiveRange {
+                            bytes: padded_bytes[i],
+                            start: op_idx,
+                            end: op_idx,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    for r in active_def.into_iter().flatten() {
+        per_def_ranges.push(r);
+    }
+
+    let mut whole_id_ranges = Vec::new();
+    let mut dead_count = 0usize;
+    let mut dead_bytes = 0usize;
+    for i in 0..n {
+        if !is_internal[i] {
+            continue;
+        }
+        if let Some((start, end)) = whole_span[i] {
+            whole_id_ranges.push(LiveRange {
+                bytes: padded_bytes[i],
+                start,
+                end,
+            });
+        } else {
+            dead_count += 1;
+            dead_bytes += padded_bytes[i];
+        }
+    }
+
+    InternalAnalysis {
+        internal_count,
+        dead_count,
+        separate_all_bytes,
+        dead_bytes,
+        whole_id_ranges,
+        per_def_ranges,
+        zero_fill,
+    }
+}
+
+/// Modeled op-internal scratch allocations for a graph:
+/// - `pooled_today_bytes`: sum over distinct `(tag, bytes)` keys held simultaneously by
+///   `ScratchPool` for the whole `execute`.
+/// - `per_op_ranges`: one `[op_idx, op_idx]` live range per modeled scratch buffer of each op.
+struct OpScratchAnalysis {
+    pooled_today_bytes: usize,
+    peak_single_op_bytes: usize,
+    per_op_ranges: Vec<LiveRange>,
+}
+
+fn analyze_op_scratch(graph: &Graph) -> OpScratchAnalysis {
+    let mut pool_keys: HashSet<(&'static str, usize)> = HashSet::new();
+    let mut per_op_ranges: Vec<LiveRange> = Vec::new();
+    let mut peak_single_op_bytes = 0usize;
+
+    let add = |op_idx: usize,
+               tag: &'static str,
+               bytes: usize,
+               op_sum: &mut usize,
+               pool_keys: &mut HashSet<(&'static str, usize)>,
+               per_op_ranges: &mut Vec<LiveRange>| {
+        let b = bytes.max(4);
+        pool_keys.insert((tag, b));
+        *op_sum += b;
+        per_op_ranges.push(LiveRange {
+            bytes: b,
+            start: op_idx,
+            end: op_idx,
+        });
+    };
+
+    for (op_idx, op) in graph.ops.iter().enumerate() {
+        let mut op_sum = 0usize;
+        match op {
+            Op::Linear { m, in_f, .. } => {
+                let rows = *m as usize;
+                let k = *in_f as usize;
+                let nblk = k.div_ceil(32);
+                if rows > 1 {
+                    let mpad = rows.div_ceil(64) * 64;
+                    add(
+                        op_idx,
+                        "mmq_qa",
+                        mpad * k,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "mmq_dact",
+                        mpad * nblk * 2,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "mmq_sact",
+                        mpad * nblk * 2,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                } else {
+                    add(
+                        op_idx,
+                        "dec_qa",
+                        k,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "dec_dact",
+                        nblk * 2,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "dec_sact",
+                        nblk * 2,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                }
+            }
+            Op::Attention {
+                rows,
+                kv_len,
+                n_head,
+                head_dim,
+                mask,
+                ..
+            } => {
+                let r = *rows as usize;
+                let kv = *kv_len as usize;
+                let nh = *n_head as usize;
+                let hd = *head_dim as usize;
+                if r > 1 {
+                    let mpad = r.div_ceil(64) * 64;
+                    if hd == 128 && matches!(mask, AttnMask::Causal) {
+                        add(
+                            op_idx,
+                            "flash_po",
+                            ATTN_PREFILL_MAX_SPLITS * mpad * nh * hd * 4,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                        add(
+                            op_idx,
+                            "flash_pm",
+                            ATTN_PREFILL_MAX_SPLITS * mpad * nh * 4,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                        add(
+                            op_idx,
+                            "flash_pl",
+                            ATTN_PREFILL_MAX_SPLITS * mpad * nh * 4,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                    } else {
+                        let kv_span = match mask {
+                            AttnMask::SlidingWindow(w) => kv.min(*w + r),
+                            _ => kv,
+                        };
+                        let kv_pad = kv_span.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
+                        let s_bytes = (nh * mpad * kv_pad * 4).min(NONFA_TILE_BIND_MAX_BYTES);
+                        let pv_bytes = ATTN_PREFILL_MAX_SPLITS * mpad * nh * hd * 4;
+                        add(
+                            op_idx,
+                            "nonfa_s",
+                            s_bytes,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                        add(
+                            op_idx,
+                            "nonfa_pv",
+                            pv_bytes,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                    }
+                } else {
+                    let n_chunks = kv.div_ceil(256).clamp(1, 32);
+                    add(
+                        op_idx,
+                        "split_pm",
+                        nh * n_chunks * 4,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "split_pl",
+                        nh * n_chunks * 4,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "split_pacc",
+                        nh * n_chunks * hd * 4,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                }
+            }
+            Op::MoeFfn {
+                x,
+                ne,
+                n_expert,
+                n_used,
+                n_ff_exp,
+                fused_gate_up,
+                ..
+            } => {
+                let ne_u = *ne as usize;
+                let rows = graph.tensors[x.0 as usize].desc.numel() / ne_u.max(1);
+                let nff = *n_ff_exp as usize;
+                let n_used_u = *n_used as usize;
+                if rows > 1 {
+                    let n_pairs = rows * n_used_u;
+                    let npad = n_pairs.div_ceil(64) * 64 + 64;
+                    let gu_w = if *fused_gate_up { 2 * nff } else { nff };
+                    add(
+                        op_idx,
+                        "moe_qa",
+                        npad * ne_u,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "moe_qda",
+                        npad * (ne_u / 32) * 2,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "moe_qsa",
+                        npad * (ne_u / 32) * 2,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "moe_ge",
+                        npad * gu_w * 4,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    if !*fused_gate_up {
+                        add(
+                            op_idx,
+                            "moe_ue",
+                            npad * nff * 4,
+                            &mut op_sum,
+                            &mut pool_keys,
+                            &mut per_op_ranges,
+                        );
+                    }
+                    add(
+                        op_idx,
+                        "moe_ae",
+                        npad * nff * 4,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "moe_dqa",
+                        npad * nff,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "moe_dda",
+                        npad * (nff / 32) * 2,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "moe_dsa",
+                        npad * (nff / 32) * 2,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "moe_ye",
+                        npad * ne_u * 4,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                } else {
+                    add(
+                        op_idx,
+                        "moe_route_logits",
+                        *n_expert as usize * 4,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                    add(
+                        op_idx,
+                        "moe_route_wts",
+                        n_used_u * 4,
+                        &mut op_sum,
+                        &mut pool_keys,
+                        &mut per_op_ranges,
+                    );
+                }
+            }
+            _ => {}
+        }
+        peak_single_op_bytes = peak_single_op_bytes.max(op_sum);
+    }
+
+    let pooled_today_bytes: usize = pool_keys.iter().map(|&(_, b)| b).sum();
+    OpScratchAnalysis {
+        pooled_today_bytes,
+        peak_single_op_bytes,
+        per_op_ranges,
+    }
+}
+
+/// Complete estimate for one `(model, pass, depth)` graph.
+struct GraphEstimate {
+    internals: InternalAnalysis,
+    whole_id: PlanStats,
+    per_def: PlanStats,
+    op_scratch: OpScratchAnalysis,
+    combined: PlanStats,
+}
+
+fn estimate_graph(graph: &Graph) -> GraphEstimate {
+    let internals = analyze_internals(graph);
+    let (whole_id, whole_placed) = plan_stats(&internals.whole_id_ranges);
+    assert_placements_valid(&whole_placed, ARENA_ALIGN);
+
+    let (per_def, per_def_placed) = plan_stats(&internals.per_def_ranges);
+    assert_placements_valid(&per_def_placed, ARENA_ALIGN);
+
+    let op_scratch = analyze_op_scratch(graph);
+    let mut combined_ranges = internals.per_def_ranges.clone();
+    combined_ranges.extend(op_scratch.per_op_ranges.iter().cloned());
+    let (combined, combined_placed) = plan_stats(&combined_ranges);
+    assert_placements_valid(&combined_placed, ARENA_ALIGN);
+
+    GraphEstimate {
+        internals,
+        whole_id,
+        per_def,
+        op_scratch,
+        combined,
+    }
+}
+
+/// Model fixture for CPU-only graph construction (no GGUF files on disk).
+struct ModelSpec {
+    name: &'static str,
+    cfg: Config,
+    untied_lm: bool,
+    fuse_gu: bool,
+    rope_freqs_len: Option<usize>,
+}
+
+fn weight_slot_count(spec: &ModelSpec, gpu_embed: bool) -> usize {
+    let c = &spec.cfg;
+    let mut count = 0usize;
+    for l in 0..c.n_layer {
+        count += 1; // attn_norm
+        if c.is_qwen35_delta_layer(l) {
+            count += 9;
+        } else if c.is_shortconv_layer(l) {
+            count += 3;
+        } else {
+            count += 3; // q, k, v (split; Q4_K_M mixes V dtype)
+            if c.qkv_bias {
+                count += 3;
+            }
+            if c.qk_norm {
+                count += 2;
+            }
+            count += 1; // wo
+            if c.lfm3 {
+                count += 1; // attn_gate
+            }
+        }
+        if c.sub_norm && !c.is_qwen35_delta_layer(l) {
+            count += 1;
+        }
+        if c.sandwich_norm {
+            count += 1; // post_attn
+        }
+        count += 1; // ffn_norm
+        if c.moe.is_some() && c.is_moe_layer(l) {
+            count += 4; // router + gate/up/down exps
+        } else if spec.fuse_gu {
+            count += 2; // wgu + wdown
+        } else {
+            count += 3; // wgate + wup + wdown
+        }
+        if c.sub_norm {
+            count += 1;
+        }
+        if c.sandwich_norm {
+            count += 1; // post_ffw
+        }
+        if c.n_embd_per_layer > 0 {
+            count += 3;
+        }
+    }
+    count += 2; // output_norm + lm_head
+    if gpu_embed && spec.untied_lm {
+        count += 1; // token_embd
+    }
+    count
+}
+
+fn build_model_graph(spec: &ModelSpec, batch: usize, start_pos: usize, max_ctx: usize) -> Graph {
+    let cpu = infr_cpu::CpuBackend::new();
+    let dims = model_dims(&spec.cfg);
+    let n = spec.cfg.n_layer;
+    let gpu_embed = true;
+    let wspecs = vec![(DType::Q4K, 32); weight_slot_count(spec, gpu_embed)];
+    let layer_has_epb = vec![false; n];
+    let has_wv = vec![true; n];
+    let has_wk = vec![true; n];
+    let has_k_norm = vec![true; n];
+    let out_scale = vec![None; n];
+    let dec_out_scale = vec![None; n];
+    let rf_buf: Option<(Box<dyn Buffer>, usize)> = spec.rope_freqs_len.map(|len| {
+        let b = cpu
+            .alloc(len * 4, BufferUsage::Weights)
+            .expect("alloc dummy rope_freqs");
+        (b, len)
+    });
+    let yff_buf: Option<(Box<dyn Buffer>, usize)> = None;
+
+    let bx = BuildCx {
+        c: &spec.cfg,
+        e2b: dims.e2b,
+        ne: dims.ne,
+        nh: dims.nh,
+        npl: dims.npl,
+        nff: dims.nff,
+        max_qrow: dims.max_qrow,
+        max_kvrow: dims.max_kvrow,
+        mla_qrow: dims.mla_qrow,
+        mla_key_len: dims.mla_key_len,
+        gemma: dims.gemma,
+        gemma4: dims.gemma4,
+        act: dims.act,
+        max_ctx,
+        kv_ring: spec.cfg.swa_window > 0,
+        ring_ubatch: DEFAULT_PREFILL_CHUNK,
+        be: &cpu,
+        k_fmt: DType::F16,
+        v_fmt: DType::F16,
+        rf_buf: &rf_buf,
+        yff_buf: &yff_buf,
+        gpu_ple: false,
+        wspecs: &wspecs,
+        layer_has_epb: &layer_has_epb,
+        has_wv: &has_wv,
+        has_wk: &has_wk,
+        has_k_norm: &has_k_norm,
+        fuse_qkv: false,
+        fuse_gu: spec.fuse_gu,
+        gpu_embed,
+        untied_lm: spec.untied_lm,
+        delta_strided_ok: true,
+        fuse_gated_rmsnorm: true,
+        out_scale: &out_scale,
+        dec_out_scale: &dec_out_scale,
+        route_ask: None,
+        sampler: Sampler::default(),
+    };
+
+    let is_prefill = batch > 1;
+    let args = BuildArgs {
+        batch,
+        start_pos,
+        logits_rows: if is_prefill { 0 } else { 1 },
+        denoise: false,
+        gpu_sc: None,
+        dyn_sc_scale: false,
+        h_tap: false,
+        gpu_argmax: !is_prefill,
+        gpu_sample: false,
+        copy_logits_to_host: false,
+        use_ids: gpu_embed,
+        mtp_verify: false,
+        span: if is_prefill { Some(0..n) } else { None },
+    };
+    let (graph, _handles) = build_graph(&bx, args);
+    graph
+}
+
+fn qwen3_8b_spec() -> ModelSpec {
+    let n_layer = 36;
+    ModelSpec {
+        name: "Qwen3-8B",
+        cfg: Config {
+            n_layer,
+            n_head: 32,
+            n_kv: 8,
+            n_embd: 4096,
+            n_ff: 12_288,
+            n_ff_layers: vec![12_288; n_layer],
+            n_layer_kv_from_start: n_layer,
+            head_dim: 128,
+            head_dim_swa: 128,
+            n_kv_swa: 8,
+            rope_dim: 128,
+            rope_dim_swa: 128,
+            rope_theta: 1_000_000.0,
+            swa_rope_theta: 1_000_000.0,
+            rms_eps: 1e-6,
+            vocab: 151_936,
+            qk_norm: true,
+            ffn_act: Some(Activation::Silu),
+            n_ctx_train: 40_960,
+            ..Default::default()
+        },
+        untied_lm: true,
+        fuse_gu: true,
+        rope_freqs_len: None,
+    }
+}
+
+fn qwen3_30b_a3b_spec() -> ModelSpec {
+    let n_layer = 48;
+    ModelSpec {
+        name: "Qwen3-30B-A3B",
+        cfg: Config {
+            n_layer,
+            n_head: 32,
+            n_kv: 4,
+            n_embd: 2048,
+            n_ff: 6144,
+            n_ff_layers: vec![6144; n_layer],
+            n_layer_kv_from_start: n_layer,
+            head_dim: 128,
+            head_dim_swa: 128,
+            n_kv_swa: 4,
+            rope_dim: 128,
+            rope_dim_swa: 128,
+            rope_theta: 1_000_000.0,
+            swa_rope_theta: 1_000_000.0,
+            rms_eps: 1e-6,
+            vocab: 151_936,
+            qk_norm: true,
+            ffn_act: Some(Activation::Silu),
+            moe: Some(crate::MoeConfig {
+                n_expert: 128,
+                n_used: 8,
+                n_ff_exp: 768,
+                scale: 1.0,
+                gating: MoeGating::Softmax,
+                norm_w: true,
+                weight_before: false,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+            }),
+            n_ctx_train: 40_960,
+            ..Default::default()
+        },
+        untied_lm: true,
+        fuse_gu: false,
+        rope_freqs_len: None,
+    }
+}
+
+fn gemma3_12b_spec() -> ModelSpec {
+    let n_layer = 48;
+    ModelSpec {
+        name: "gemma-3-12b",
+        cfg: Config {
+            n_layer,
+            n_head: 16,
+            n_kv: 8,
+            n_kv_swa: 8,
+            n_embd: 3840,
+            n_ff: 15_360,
+            n_ff_layers: vec![15_360; n_layer],
+            n_layer_kv_from_start: n_layer,
+            head_dim: 256,
+            head_dim_swa: 256,
+            rope_dim: 256,
+            rope_dim_swa: 256,
+            rope_theta: 1_000_000.0,
+            swa_rope_theta: 10_000.0,
+            rms_eps: 1e-6,
+            vocab: 262_208,
+            qk_norm: true,
+            gemma: true,
+            sandwich_norm: true,
+            ffn_act: Some(Activation::Gelu),
+            swa_window: 1024,
+            swa_pattern: 6,
+            n_ctx_train: 131_072,
+            ..Default::default()
+        },
+        untied_lm: false,
+        fuse_gu: true,
+        rope_freqs_len: None,
+    }
+}
+
+fn qwen35_4b_spec() -> ModelSpec {
+    let n_layer = 32;
+    ModelSpec {
+        name: "Qwen3.5-4B",
+        cfg: Config {
+            n_layer,
+            n_head: 16,
+            n_kv: 4,
+            n_kv_swa: 4,
+            n_embd: 2560,
+            n_ff: 9216,
+            n_ff_layers: vec![9216; n_layer],
+            n_layer_kv_from_start: n_layer,
+            head_dim: 256,
+            head_dim_swa: 256,
+            rope_dim: 64,
+            rope_dim_swa: 64,
+            rope_theta: 10_000_000.0,
+            swa_rope_theta: 10_000_000.0,
+            rms_eps: 1e-6,
+            vocab: 248_320,
+            qk_norm: true,
+            qwen35: true,
+            attn_out_gate: true,
+            full_attn_interval: 4,
+            ssm_d_conv: 4,
+            ssm_d_state: 128,
+            ssm_d_inner: 4096,
+            ssm_n_group: 16,
+            ssm_dt_rank: 32,
+            rope_sections: [11, 11, 10, 0],
+            ffn_act: Some(Activation::Silu),
+            n_ctx_train: 262_144,
+            ..Default::default()
+        },
+        untied_lm: false,
+        fuse_gu: true,
+        rope_freqs_len: None,
+    }
+}
+
+fn lfm3_17b_spec() -> ModelSpec {
+    let n_layer = 24;
+    let kv_counts = [
+        0usize, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0,
+    ];
+    let shortconv_layers: Vec<bool> = kv_counts.iter().map(|&k| k == 0).collect();
+    let swa_layers = vec![
+        false, false, false, false, true, false, false, false, true, false, false, false, true,
+        false, false, false, true, false, false, false, true, false, false, false,
+    ];
+    ModelSpec {
+        name: "LFM3-1.7B",
+        cfg: Config {
+            n_layer,
+            n_head: 16,
+            n_kv: 4,
+            n_kv_swa: 4,
+            n_embd: 2048,
+            n_ff: 7680,
+            n_ff_layers: vec![7680; n_layer],
+            n_layer_kv_from_start: n_layer,
+            head_dim: 128,
+            head_dim_swa: 128,
+            rope_dim: 128,
+            rope_dim_swa: 128,
+            rope_theta: 1_000_000.0,
+            swa_rope_theta: 10_000.0,
+            rms_eps: 1e-5,
+            vocab: 128_000,
+            qk_norm: true,
+            lfm3: true,
+            sandwich_norm: true,
+            rope_freq_factors: true,
+            shortconv_layers,
+            shortconv_l_cache: 7,
+            swa_window: 256,
+            swa_layers,
+            ffn_act: Some(Activation::Silu),
+            n_ctx_train: 262_144,
+            ..Default::default()
+        },
+        untied_lm: false,
+        fuse_gu: true,
+        rope_freqs_len: Some(64),
+    }
+}
+
+fn all_model_specs() -> Vec<ModelSpec> {
+    vec![
+        qwen3_8b_spec(),
+        qwen3_30b_a3b_spec(),
+        gemma3_12b_spec(),
+        qwen35_4b_spec(),
+        lfm3_17b_spec(),
+    ]
+}
+
+/// One expert's Q4_K_M weight bytes on Qwen3-30B-A3B (`Q4_K` gate + `Q4_K` up + `Q6_K` down).
+fn qwen3_30b_q4km_expert_bytes(cfg: &Config) -> u64 {
+    let moe = cfg.moe.as_ref().expect("Qwen3-30B-A3B is MoE");
+    let elems = cfg.n_embd * moe.n_ff_exp;
+    assert_eq!(elems % 256, 0, "K-quant blocks hold 256 elements");
+    let blocks = (elems / 256) as u64;
+    let gate = blocks * 144;
+    let up = blocks * 144;
+    let down = blocks * 210;
+    gate + up + down
+}
+
+fn mib(bytes: usize) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+#[test]
+fn greedy_placement_never_overlaps_live_ranges() {
+    // Four ranges: A=[0,2] 1000B, B=[1,4] 2000B, C=[3,5] 900B (can reuse A), D=[5,6] 1500B (can reuse B).
+    let ranges = vec![
+        LiveRange {
+            bytes: 1000,
+            start: 0,
+            end: 2,
+        },
+        LiveRange {
+            bytes: 2000,
+            start: 1,
+            end: 4,
+        },
+        LiveRange {
+            bytes: 900,
+            start: 3,
+            end: 5,
+        },
+        LiveRange {
+            bytes: 1500,
+            start: 5,
+            end: 6,
+        },
+    ];
+    let (stats, placed) = plan_stats(&ranges);
+    assert_placements_valid(&placed, ARENA_ALIGN);
+    assert_eq!(stats.lower_bound, 3000);
+    assert!(stats.greedy_bytes >= stats.lower_bound);
+    let separate: usize = ranges.iter().map(|r| r.bytes).sum();
+    assert!(stats.greedy_bytes < separate);
+}
+
+#[test]
+fn zero_fill_detector_flags_read_before_write_and_partial_write() {
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![64], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![64], DType::F32));
+    let clean = g.internal(TensorDesc::new(vec![64], DType::F32));
+    let acc = g.internal(TensorDesc::new(vec![64], DType::F32));
+    let partial = g.internal(TensorDesc::new(vec![64], DType::F32));
+    let out = g.output(TensorDesc::new(vec![64], DType::F32));
+
+    // `clean` is fully written before read -> not flagged.
+    g.push(Op::RmsNorm {
+        x,
+        weight: w,
+        dst: clean,
+        rows: 1,
+        dim: 64,
+        eps: 1e-6,
+    });
+    // `acc` is read-modify-written by RmsNormAdd before any full write -> flagged.
+    g.push(Op::RmsNormAdd {
+        x: clean,
+        weight: w,
+        dst: acc,
+        rows: 1,
+        dim: 64,
+        eps: 1e-6,
+    });
+    // `partial` receives only half its elements via Copy, then is read -> flagged.
+    g.push(Op::Copy {
+        src: acc,
+        src_off: 0,
+        dst: partial,
+        dst_off: 0,
+        n: 32,
+    });
+    g.push(Op::Add {
+        a: acc,
+        b: partial,
+        dst: out,
+        n: 64,
+    });
+
+    let analysis = analyze_internals(&g);
+    let flagged: Vec<TensorId> = analysis.zero_fill.iter().map(|z| z.tid).collect();
+    assert!(!flagged.contains(&clean), "clean write must not be flagged");
+    assert!(
+        flagged.contains(&acc),
+        "RmsNormAdd before write must be flagged"
+    );
+    assert!(
+        flagged.contains(&partial),
+        "partial Copy before read must be flagged"
+    );
+}
+
+#[test]
+fn activation_arena_estimate_builds_all_model_families() {
+    for spec in all_model_specs() {
+        for batch in [DEFAULT_PREFILL_CHUNK, 1] {
+            let max_ctx = DEFAULT_PREFILL_CHUNK;
+            let g = build_model_graph(&spec, batch, 0, max_ctx);
+            let est = estimate_graph(&g);
+            assert!(
+                est.internals.internal_count > 0,
+                "{} batch={batch}: expected Internal tensors",
+                spec.name
+            );
+            assert!(
+                est.whole_id.lower_bound <= est.whole_id.greedy_bytes,
+                "{} batch={batch}: whole_id LB > greedy",
+                spec.name
+            );
+            assert!(
+                est.per_def.lower_bound <= est.per_def.greedy_bytes,
+                "{} batch={batch}: per_def LB > greedy",
+                spec.name
+            );
+            assert!(
+                est.per_def.lower_bound <= est.whole_id.lower_bound,
+                "{} batch={batch}: per_def LB should not exceed whole_id LB",
+                spec.name
+            );
+            assert!(
+                est.per_def.greedy_bytes <= est.internals.separate_all_bytes,
+                "{} batch={batch}: greedy exceeded separate",
+                spec.name
+            );
+            assert!(
+                est.combined.lower_bound <= est.combined.greedy_bytes,
+                "{} batch={batch}: combined LB > greedy",
+                spec.name
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "prints the activation arena sizing report across model families and depths"]
+fn activation_arena_estimate_report() {
+    let specs = all_model_specs();
+
+    println!(
+        "\n=== Activation Arena Estimate (CPU-only, align={} B, prefill chunk={}) ===\n",
+        ARENA_ALIGN, DEFAULT_PREFILL_CHUNK
+    );
+    println!(
+        "| Model | Pass | Depth | Sep Int (MiB) | Dead Int (MiB) | Whole-ID LB / Greedy | Per-Def LB / Greedy | Op-Scratch Pool / Peak | Combined Sep / LB / Greedy | dense_act_reserve (MiB) | Saving vs Reserve |"
+    );
+    println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+
+    let mut zero_fill_by_case: BTreeMap<(String, &'static str), Vec<ZeroFillNeed>> =
+        BTreeMap::new();
+    let mut moe_30b_prefill_rows: Vec<(usize, usize, usize, usize, u64)> = Vec::new();
+
+    for spec in &specs {
+        for &(pass_name, batch) in &[("prefill", DEFAULT_PREFILL_CHUNK), ("decode", 1usize)] {
+            for &depth in &REPORT_DEPTHS {
+                let want_ctx = (depth + batch).max(1);
+                let g = build_model_graph(spec, batch, depth, want_ctx);
+                let est = estimate_graph(&g);
+                let reserve = dense_act_reserve_at(&spec.cfg, want_ctx, DEFAULT_PREFILL_CHUNK);
+                let comb_sep = est.internals.separate_all_bytes + est.op_scratch.pooled_today_bytes;
+                let logits_row = logits_row_bytes(&spec.cfg) as usize;
+                let arena_plus_logits = est.combined.greedy_bytes + logits_row;
+                let saving_vs_reserve = reserve.saturating_sub(arena_plus_logits as u64);
+                let saving_pct = if reserve > 0 {
+                    100.0 * saving_vs_reserve as f64 / reserve as f64
+                } else {
+                    0.0
+                };
+
+                println!(
+                    "| {} | {} | {} | {:.1} | {:.1} ({}/{}) | {:.1} / {:.1} | {:.1} / {:.1} | {:.1} / {:.1} | {:.1} / {:.1} / {:.1} | {:.1} | {:.1} MiB ({:.1}%) |",
+                    spec.name,
+                    pass_name,
+                    depth,
+                    mib(est.internals.separate_all_bytes),
+                    mib(est.internals.dead_bytes),
+                    est.internals.dead_count,
+                    est.internals.internal_count,
+                    mib(est.whole_id.lower_bound),
+                    mib(est.whole_id.greedy_bytes),
+                    mib(est.per_def.lower_bound),
+                    mib(est.per_def.greedy_bytes),
+                    mib(est.op_scratch.pooled_today_bytes),
+                    mib(est.op_scratch.peak_single_op_bytes),
+                    mib(comb_sep),
+                    mib(est.combined.lower_bound),
+                    mib(est.combined.greedy_bytes),
+                    mib(reserve as usize),
+                    mib(saving_vs_reserve as usize),
+                    saving_pct,
+                );
+
+                if depth == 0 {
+                    zero_fill_by_case
+                        .insert((spec.name.to_string(), pass_name), est.internals.zero_fill);
+                }
+                if spec.name == "Qwen3-30B-A3B" && batch > 1 {
+                    moe_30b_prefill_rows.push((
+                        depth,
+                        comb_sep,
+                        est.combined.greedy_bytes,
+                        arena_plus_logits,
+                        reserve,
+                    ));
+                }
+            }
+        }
+    }
+
+    // Qwen3-30B-A3B extra cached experts breakdown.
+    let q30 = qwen3_30b_a3b_spec();
+    let exp_bytes = qwen3_30b_q4km_expert_bytes(&q30.cfg);
+    println!(
+        "\n=== Qwen3-30B-A3B Extra Cached Experts (1 Q4_K_M expert = {:.2} MiB = {} B) ===",
+        mib(exp_bytes as usize),
+        exp_bytes
+    );
+    for (depth, comb_sep, comb_greedy, arena_plus_logits, reserve) in moe_30b_prefill_rows {
+        let save_vs_reserve = reserve.saturating_sub(arena_plus_logits as u64);
+        let save_vs_sep = (comb_sep as u64).saturating_sub(comb_greedy as u64);
+        println!(
+            "  depth={depth:>5}: reserve={:.1} MiB, combined_sep={:.1} MiB, combined_greedy={:.1} MiB, arena+logits={:.1} MiB -> save vs reserve: {:.1} MiB (+{} experts), save vs sep: {:.1} MiB (+{} experts)",
+            mib(reserve as usize),
+            mib(comb_sep),
+            mib(comb_greedy),
+            mib(arena_plus_logits),
+            mib(save_vs_reserve as usize),
+            save_vs_reserve / exp_bytes,
+            mib(save_vs_sep as usize),
+            save_vs_sep / exp_bytes,
+        );
+    }
+
+    // Zero-fill list.
+    println!("\n=== Internal Tensors Read Before Full Write (Zero-Fill List) ===");
+    for ((model, pass), needs) in zero_fill_by_case {
+        if needs.is_empty() {
+            println!("  {model} ({pass}): none");
+        } else {
+            println!("  {model} ({pass}): {} tensor(s)", needs.len());
+            for z in needs {
+                println!(
+                    "    tid={} op#{} ({}) {:.2} MiB ({} B) — {}",
+                    z.tid.0,
+                    z.op_idx,
+                    z.op_kind,
+                    mib(z.bytes),
+                    z.bytes,
+                    z.reason,
+                );
+            }
+        }
+    }
+
+    // Op-internal scratch exclusion list.
+    println!("\n=== Op-Internal Scratch Exclusion List (not in modeled pool above) ===");
+    for line in [
+        "- Unpooled per-layer MoE routing/bucket temps (`alu` in `lower/moe/batched.rs`: logits, ids, wts, counts, offsets, fill, bucket_rows, bucket_wts, inv_pos; ~33 MiB across 48 layers on Qwen3-30B-A3B at 1024 rows).",
+        "- Optional `moe_qha` / `moe_dha` outlier-remainder pools (`quant_q8.experts_hi`, off by default on Q4_K_M).",
+        "- `lin_a16` (f16 coopmat linear staging, mutually exclusive with `mmq_*` per op).",
+        "- `splitk_part` / `kq_splitk_part` (small-m split-K linear partials, inactive at m=1024).",
+        "- `kvdeq_k` / `kvdeq_v` (quantized KV dequant scratch, inactive on default f16 KV).",
+        "- `f8cm_*`, `exl3_part`, `DynAttnCtx` replay args, `argmax_part` (2 KiB), `sample_cand`.",
+    ] {
+        println!("  {line}");
+    }
+}

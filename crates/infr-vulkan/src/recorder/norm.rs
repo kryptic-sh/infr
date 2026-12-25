@@ -149,7 +149,7 @@ impl<'a> Recorder<'a> {
     /// Fused pre-norm residual add + RMSNorm + `quant_q8`: writes the residual `a + b`, f32 `y`
     /// and the int8 activation blocks `(qa, dact, sact)` in one dispatch (`add_rmsnorm.comp`'s
     /// `-DQ8` and `-DWIDE -DQ8` builds), bit-identical to `add` + `rmsnorm` + `quant_q8`. The
-    /// WIDE decode build shards pass 2 across workgroups past 1024 elements via [`q8_grid`], but
+    /// WIDE decode build shards pass 2 across workgroups past 1024 elements via `q8_grid`, but
     /// only when `residual` and `y` are disjoint from `a`/`b`; an aliased launch past `dim = 1024`
     /// uses the non-wide single-workgroup build instead (at `dim <= 1024`, `split == 1`, so the
     /// wide build stays safe). Caller guarantees `dim > 0 && dim % 32 == 0`.
@@ -348,7 +348,7 @@ impl<'a> Recorder<'a> {
     /// `(qa, dact, sact)` in one dispatch (`rmsnorm.comp`'s `-DQ8` and `-DWIDE -DQ8` builds).
     /// Bit-identical to the matching-width `rmsnorm` / `rmsnorm_wide` followed by
     /// [`Self::quant_q8`], and `(qa, dact, sact)` is always bit-identical to `quant_q8(y)`. The
-    /// WIDE decode build shards pass 2 across workgroups past 1024 elements via [`q8_grid`], but
+    /// WIDE decode build shards pass 2 across workgroups past 1024 elements via `q8_grid`, but
     /// only when `y` does not overlap `x`; an aliased launch past `dim = 1024` uses the non-wide
     /// single-workgroup build instead (at `dim <= 1024`, `split == 1`, so the wide build stays
     /// safe). Caller guarantees `dim > 0 && dim % 32 == 0`.

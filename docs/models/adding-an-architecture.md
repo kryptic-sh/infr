@@ -165,11 +165,12 @@ Considered and declined, with the reason, so they are not re-proposed:
 - **`granite`** (Granite 3.x / 4.0): llama-shaped plus four scale factors and a
   deepstack embedding mapping that was not read through. Revisit only if it
   turns out to be config-only once dumped.
-- **`glm4-moe`** (GLM-4.7-Flash, a ~30B MoE): superseded as a target by
-  `glm5-next`, which is listed as a planned family. Scoped as mostly a standard
-  MoE FFN (infr's batched-expert path) with minor quirks (post-norm, partial
-  RoPE); some GLM variants ship native MTP heads, which infr parks
-  ([`mtp.md`](mtp.md)).
+- **`glm4moe`** (GLM-4.5 / GLM-4.6 / GLM-4.7 GQA MoE; note that GLM-4.7-Flash
+  uses `deepseek2` MLA, not `glm4moe`): superseded as a target by `glm-dsa`
+  (GLM-5 / GLM-5.2, [plan 52](../plan/52-hot-model-families.md)) and
+  `glm5-next`. Scoped as mostly a standard MoE FFN (infr's batched-expert path)
+  with minor quirks (post-norm, partial RoPE); some GLM variants ship native MTP
+  heads, which infr parks ([`mtp.md`](mtp.md)).
 
 ## Notes on the model phases
 
@@ -183,14 +184,27 @@ been dumped and run; no GGUF of any other open phase's family has been yet: step
 
 ## Candidates with no phase yet
 
-Not declined, not planned:
+Not declined, not planned.
 
-- **Nemotron-Nano / Nemotron-H** (Mamba2-Transformer hybrid MoE): adds a Mamba2
-  SSM, extending the existing `Conv1dSilu` and `DeltaNet` linear-attention
-  machinery. Medium-high effort and a weaker oracle (llama.cpp's Mamba-hybrid
-  GGUF path is weak), which is the reason to do it after the MLA families
-  (below). Step 0 of the recipe (dump the file, diff it) comes before believing
-  any estimate.
+**Planned in [plan 52](../plan/52-hot-model-families.md) (not started):**
+`mistral4` (Mistral Small 4, alias onto `deepseek2`), `mistral3` (Mistral Small
+3.1/3.2, Ministral 3, Devstral Small/2 — `llama` + YaRN + `Op::AttnTemp`),
+`kimi-k2` / Kimi-K2.5 (runs on `deepseek2`; needs `kimi-k2` pre-tokenizer regex
+and EOG verification), `minimax-m2` (GQA + full-projection QK-norm + partial
+RoPE + routed MoE), `glm-dsa` (GLM-5 / GLM-5.2 — MLA + DSA lightning indexer +
+shared-expert MoE), `minimax-m3` (MiniMax Sparse Attention + per-head QK-norm +
+`swigluoai` + leading-dense and routed/shared-expert MoE), and `kimi-linear`
+(Kimi-Linear-48B-A3B — KDA linear-attention + MLA hybrid, stepping stone toward
+`kimi-k3` / `kimi-k31`).
+
+**Still without a phase:**
+
+- **Nemotron-Nano / Nemotron-H** (`nemotron_h`, Mamba2-Transformer hybrid MoE):
+  adds a Mamba2 SSM, extending the existing `Conv1dSilu` and `DeltaNet`
+  linear-attention machinery. Medium-high effort and a weaker oracle
+  (llama.cpp's Mamba-hybrid GGUF path is weak), which is the reason to do it
+  after the MLA families (below). Step 0 of the recipe (dump the file, diff it)
+  comes before believing any estimate.
 
 **The MLA + indexer families** (from phase 04, closed 2026-12-15). **Why:** the
 newest large models in the reference share one skeleton, and infr already has

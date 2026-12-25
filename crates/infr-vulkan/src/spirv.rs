@@ -395,6 +395,88 @@ mod tests {
         );
     }
 
+    /// The first storage class a variable of `spv` declares that is not on the list, or `None`. The
+    /// list holds what the hazard barrier covers (storage buffers, bound or by device address) and
+    /// what is no memory it has to order (an invocation's own, a workgroup's, push constants and
+    /// inputs). Uniform buffers, images and samplers are off it, and so is any class not thought of.
+    fn non_storage_class(spv: &[u32]) -> Option<u32> {
+        const OP_VARIABLE: u32 = 59;
+        const OP_UNTYPED_VARIABLE_KHR: u32 = 4418;
+        const INPUT: u32 = 1;
+        const WORKGROUP: u32 = 4;
+        const PRIVATE: u32 = 6;
+        const FUNCTION: u32 = 7;
+        const PUSH_CONSTANT: u32 = 9;
+        const STORAGE_BUFFER: u32 = 12;
+        const PHYSICAL_STORAGE_BUFFER: u32 = 5349;
+        const ALLOWED: [u32; 7] = [
+            INPUT,
+            WORKGROUP,
+            PRIVATE,
+            FUNCTION,
+            PUSH_CONSTANT,
+            STORAGE_BUFFER,
+            PHYSICAL_STORAGE_BUFFER,
+        ];
+        instructions(spv)
+            .expect("a SPIR-V module")
+            .map(|ins| ins.expect("a whole instruction"))
+            .filter(|ins| matches!(ins[0] & 0xffff, OP_VARIABLE | OP_UNTYPED_VARIABLE_KHR))
+            .map(|ins| ins[3])
+            .find(|class| !ALLOWED.contains(class))
+    }
+
+    /// Every shader this crate builds reads device memory through storage buffers and device addresses
+    /// alone, which is what lets the recorder's hazard barrier name storage accesses only
+    /// (`recorder/hazard.rs`): a uniform buffer or a sampled image would be read stale after it.
+    #[test]
+    fn every_built_shader_reads_memory_as_storage() {
+        let mut n = 0;
+        for entry in std::fs::read_dir(env!("OUT_DIR")).expect("OUT_DIR") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().is_none_or(|e| e != "spv") {
+                continue;
+            }
+            let words = crate::kernels::spv_words(&std::fs::read(&path).expect("read spv"));
+            assert_eq!(
+                non_storage_class(&words),
+                None,
+                "{} declares a variable of a storage class that the hazard barrier is not known \
+                 to cover",
+                path.display()
+            );
+            n += 1;
+        }
+        assert!(
+            n > 0,
+            "no .spv files in OUT_DIR, so the check ran over nothing"
+        );
+
+        // A planted UniformConstant (0: images and samplers), Uniform (2: uniform buffers),
+        // AtomicCounter (10) and Image (11) are each found.
+        for class in [0, 2, 11, 10] {
+            let mut planted = module(0x0001_0600, 16);
+            planted.extend([inst_word(4, 59), 9, 10, class]);
+            assert_eq!(non_storage_class(&planted), Some(class));
+        }
+        // `OpUntypedVariableKHR` carries its storage class the same way.
+        for class in [0, 12] {
+            let mut untyped = module(0x0001_0600, 16);
+            untyped.extend([inst_word(4, 4418), 9, 10, class]);
+            assert_eq!(
+                non_storage_class(&untyped),
+                (class != 12).then_some(class),
+                "untyped class {class}"
+            );
+        }
+        // `StorageBuffer` and `PhysicalStorageBuffer`.
+        for class in [12, 5349] {
+            let mut storage = module(0x0001_0600, 16);
+            storage.extend([inst_word(4, 59), 9, 10, class]);
+            assert_eq!(non_storage_class(&storage), None, "class {class}");
+        }
+    }
+
     #[test]
     fn finds_a_num_workgroups_decoration() {
         let plain = module(0x0001_0600, 16);

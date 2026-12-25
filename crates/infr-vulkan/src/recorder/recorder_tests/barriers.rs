@@ -266,6 +266,89 @@ fn each_command_is_held_against_the_ranges_it_touches() {
         // SAFETY: `args` holds the three words filled above, one workgroup on each axis, and
         // `scale`'s push of zeros makes it write no element.
         unsafe { rec.dispatch_indirect(k, &bound, 1, &[0; 8], args, 0) };
+        assert_eq!(
+            rec.indirect_barriers.get(),
+            1,
+            "the indirect read is covered by the barrier"
+        );
     });
     assert_eq!(indirect, 1, "an indirect dispatch reads its arguments");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_copy_as_the_source_records_src_transfer() {
+    let be = VulkanBackend::new().unwrap();
+    let a = be.alloc(256, BufferUsage::Activations).unwrap();
+    let b = be.alloc(256, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.copy(a.as_ref(), 0, b.as_ref(), 0, 64);
+    rec.scale(b.as_ref(), 2.0, 16);
+    let (scope, sync2) = rec.last_hazard.get().expect("a hazard barrier");
+    assert!(scope.src_transfer, "{scope:?}");
+    assert!(!scope.dst_transfer, "{scope:?}");
+    assert!(!scope.indirect, "{scope:?}");
+    assert_eq!(sync2, be.shared.sync2);
+    rec.finish().unwrap();
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_copy_as_the_consumer_records_dst_transfer() {
+    let be = VulkanBackend::new().unwrap();
+    let a = be.alloc(256, BufferUsage::Activations).unwrap();
+    let b = be.alloc(256, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.scale(a.as_ref(), 2.0, 64);
+    rec.copy(a.as_ref(), 0, b.as_ref(), 0, 64);
+    let (scope, sync2) = rec.last_hazard.get().expect("a hazard barrier");
+    assert!(!scope.src_transfer, "{scope:?}");
+    assert!(scope.dst_transfer, "{scope:?}");
+    assert!(!scope.indirect, "{scope:?}");
+    assert_eq!(sync2, be.shared.sync2);
+    rec.finish().unwrap();
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn an_indirect_pass_records_indirect() {
+    let be = VulkanBackend::new().unwrap();
+    let a = be.alloc(256, BufferUsage::Activations).unwrap();
+    let args = be.alloc(12, BufferUsage::Activations).unwrap();
+    let k = be.kernel("scale", crate::kernels::scale_spv(), 1, 8);
+    let rec = be.recorder().unwrap();
+    rec.fill_word(args.as_ref(), 3, 1);
+    let bound = [Recorder::vkb(a.as_ref())];
+    let raw = Recorder::vk_handle(args.as_ref());
+    // SAFETY: `args` holds the three words filled above, one workgroup on each axis, and `scale`'s
+    // push of zeros makes it write no element.
+    unsafe { rec.dispatch_indirect(k, &bound, 1, &[0; 8], raw, 0) };
+    let (scope, sync2) = rec.last_hazard.get().expect("a hazard barrier");
+    assert!(scope.src_transfer, "{scope:?}");
+    assert!(!scope.dst_transfer, "{scope:?}");
+    assert!(scope.indirect, "{scope:?}");
+    assert_eq!(sync2, be.shared.sync2);
+    rec.finish().unwrap();
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn both_barrier_forms_are_recorded() {
+    let be = VulkanBackend::new().unwrap();
+    let a = be.alloc(256, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.scale(a.as_ref(), 2.0, 16);
+    rec.scale(a.as_ref(), 2.0, 16);
+    let (_, sync2) = rec.last_hazard.get().expect("a hazard barrier");
+    assert_eq!(sync2, be.shared.sync2);
+    rec.finish().unwrap();
+    let b = be.alloc(256, BufferUsage::Activations).unwrap();
+    let no_sync2 = NoSync2::set();
+    let rec = be.recorder().unwrap();
+    rec.scale(b.as_ref(), 2.0, 16);
+    rec.scale(b.as_ref(), 2.0, 16);
+    let (_, sync2) = rec.last_hazard.get().expect("a hazard barrier");
+    assert!(!sync2, "without synchronization2 the old form is used");
+    rec.finish().unwrap();
+    drop(no_sync2);
 }

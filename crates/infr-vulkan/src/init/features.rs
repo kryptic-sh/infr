@@ -21,6 +21,7 @@ pub(super) struct Features {
     pub(super) post_ash: crate::vkext::PostAshFeatures,
     pub(super) has_f16: bool,
     pub(super) has_intdot_feature: bool,
+    pub(super) has_sync2: bool,
     pub(super) has_coop_ext_feat: bool,
     pub(super) sg_mode: crate::caps::SubgroupMode,
     pub(super) sg_ops: vk::SubgroupFeatureFlags,
@@ -56,6 +57,9 @@ pub(super) fn probe_features(
     let mut sgsize_feat = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
     let mut coopmat_feat = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
     let mut intdot_feat = vk::PhysicalDeviceShaderIntegerDotProductFeatures::default();
+    // Synchronization2 (required of a Vulkan 1.3 device, probed all the same): its access flags
+    // tell a storage read from a uniform or sampled one (`recorder/hazard.rs`).
+    let mut sync2_feat = vk::PhysicalDeviceSynchronization2Features::default();
     // Buffer-device-address: lets a shader read a buffer via a 64-bit `VkDeviceAddress`
     // (`GL_EXT_buffer_reference`), bypassing one SSBO binding's `maxStorageBufferRange` (~4 GiB
     // on RADV). infr's paged-MoE expert arena REQUIRES it — a per-role pool now spans as much
@@ -104,6 +108,9 @@ pub(super) fn probe_features(
     }
     if chain.integer_dot {
         feat2 = feat2.push_next(&mut intdot_feat);
+    }
+    if chain.synchronization2 {
+        feat2 = feat2.push_next(&mut sync2_feat);
     }
     // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
     // destroyed. Every struct chained is one this device exposes (the guards above), and each is a
@@ -207,6 +214,7 @@ pub(super) fn probe_features(
     // promises a unit exists, not that it does f16), so we don't assume it.
     let has_coop_ext_feat = has_coop_matrix_ext && coopmat_feat.cooperative_matrix != 0;
     let has_intdot_feature = intdot_feat.shader_integer_dot_product != 0;
+    let has_sync2 = chain.synchronization2 && sync2_feat.synchronization2 != 0;
 
     let features = Features {
         has_int16,
@@ -224,6 +232,7 @@ pub(super) fn probe_features(
         post_ash,
         has_f16,
         has_intdot_feature,
+        has_sync2,
         has_coop_ext_feat,
         sg_mode,
         sg_ops,

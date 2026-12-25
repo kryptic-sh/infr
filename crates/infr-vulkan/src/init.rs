@@ -212,6 +212,7 @@ impl VulkanBackend {
             has_ext_sem,
             host_query_reset,
             has_int8,
+            has_sync2,
             sg_ops,
             wave64,
             ..
@@ -482,6 +483,7 @@ impl VulkanBackend {
                 segment_ts_period,
                 segment_ts_bits,
                 host_query_reset,
+                sync2: has_sync2,
                 tuning: tuned,
                 tuning_report,
                 llc_store,

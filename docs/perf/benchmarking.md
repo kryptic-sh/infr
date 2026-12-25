@@ -389,6 +389,25 @@ VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation cargo test -p infr-vulkan --
 VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation infr run "$M" "smoke prompt"
 ```
 
+A change to a barrier or to the recorder's hazard tracking also runs the recorder
+tests with synchronization validation, which reports an access that no barrier
+orders:
+
+```bash
+VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 \
+  VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1 \
+  VK_LAYER_DUPLICATE_MESSAGE_LIMIT=1000000 \
+  cargo test -p infr-vulkan --lib recorder:: -- --ignored --test-threads 1
+```
+
+It sees bound buffers and indirect arguments. It does not see a read or a write
+by device address (weights, and the KV cache where a kernel takes its address),
+so silence there proves nothing. Show first that it reports a planted fault.
+Without the message limit in the command, the layer drops a report after its
+tenth copy, also those of later tests. The tests are not silent yet
+([what they report](../backlog/recorder-sync-validation-reports.md)), so compare
+with the same run on the commit before the change.
+
 The layer ships with the `vulkan-validation-layers` package. It slows GPU work
 noticeably — use it for correctness passes, never inside timed benches.
 

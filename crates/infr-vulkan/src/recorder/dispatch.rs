@@ -117,14 +117,23 @@ impl<'a> Recorder<'a> {
 
     /// Like [`Self::dispatch`], but the workgroup count comes from `args` (a GPU-written
     /// `[gx,gy,gz]` u32 triple at `args_off` — vkCmdDispatchIndirect). `args` joins the hazard
-    /// reads so the barrier after its producer covers the indirect-command read (the barrier's dst
-    /// stage widens to DRAW_INDIRECT whenever an indirect consumer follows).
+    /// reads, and the next barrier `sync` records after they are written covers the indirect-command
+    /// read. Later passes over the same arguments need no more than that, so their barriers leave it
+    /// out.
     ///
     /// # Safety
     /// - `args` is a buffer of this backend (each is created with the indirect-buffer usage) that
     ///   lives until the recording's submissions have completed.
     /// - It holds three u32 at `args_off`, a multiple of 4, and when the dispatch runs they are
     ///   group counts within the device's `maxComputeWorkGroupCount`.
+    /// - If the GPU writes them, a barrier after the write covers the indirect-command read. Every
+    ///   writer ([`Self::attn_live_prologue`], [`Self::moe_paged_hit`]) sets `args_unfenced`, so the
+    ///   next barrier `sync` records does, whatever that barrier is for, and it then holds for every
+    ///   later command on the queue, in later recordings too. It comes before the first pass over
+    ///   the arguments, which reads what was written. A new writer has to set the flag as well.
+    /// - If a copy or a fill writes them, no other barrier that `sync` records comes between it
+    ///   and the first pass over them: such a write sets no flag, so only a barrier recorded while
+    ///   it is still pending covers the indirect read.
     pub(super) unsafe fn dispatch_indirect(
         &self,
         k: ComputeKernel,
@@ -164,9 +173,9 @@ impl<'a> Recorder<'a> {
         for (i, b) in buffers[split..].iter().enumerate() {
             write_bufs[i] = hazard::Span::bound(b);
         }
-        self.indirect_pending.set(true);
+        self.indirect_args.set(Some(args));
         self.sync(&all_reads[..split + 1], &write_bufs[..n_out], false);
-        self.indirect_pending.set(false);
+        self.indirect_args.set(None);
         if let Err(e) = self.bind_descriptors(k, buffers) {
             self.skip_dispatch(e);
             return;

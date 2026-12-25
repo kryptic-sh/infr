@@ -25,6 +25,7 @@ pub(super) fn create_logical_device(
         has_sgsize,
         has_full_sg,
         has_int8,
+        has_sync2,
         ..
     } = *features;
     let Tiers {
@@ -123,6 +124,10 @@ pub(super) fn create_logical_device(
         vk::PhysicalDeviceHostQueryResetFeatures::default().host_query_reset(true);
     if host_query_reset {
         device_ci = device_ci.push_next(&mut host_reset_ci);
+    }
+    let mut sync2_ci = vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
+    if has_sync2 {
+        device_ci = device_ci.push_next(&mut sync2_ci);
     }
     let mut fault_ci = vk::PhysicalDeviceFaultFeaturesEXT::default().device_fault(true);
     if has_device_fault {

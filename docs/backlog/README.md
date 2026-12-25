@@ -184,6 +184,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Qwen3.6-35B prefill trails llama.cpp on the RX 7900 XTX](qwen36-deep-prefill-xtx.md)
 - [Two buffers of a `Recorder` call can be swapped unnoticed](recorder-arg-structs.md)
 - [Tie the buffers a recording names to its submission](recorder-buffer-borrows.md)
+- [The recorder tests are not clean under synchronization validation](recorder-sync-validation-reports.md)
 - [A paged MoE model could run its one replay plan statically](replay-only-static.md)
 - [The run decode is not fully checked off AMD Windows](run-decode-other-drivers.md)
 - [PRs 105 to 107 as tuning parameters: what is still open](rx580-pr-parameters-open.md)

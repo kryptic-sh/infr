@@ -859,6 +859,40 @@ fn moe_paged_hit_gates_indirect_args_and_reports_misses() {
     gz_pad(&args);
 }
 
+/// The barrier that orders the hit check's arguments before an indirect read is recorded though
+/// another pass, and its barrier, comes between the check and the id-GEMVs.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_barrier_between_the_hit_check_and_the_gemvs_covers_the_indirect_read() {
+    let be = be_with(|_| {});
+    let buf = |words: usize| be.alloc(words * 4, BufferUsage::Activations).unwrap();
+    let (ids, tape, args, miss, y) = (buf(1), buf(3), buf(12), buf(1), buf(64));
+    let rec = be.recorder().unwrap();
+    rec.moe_paged_hit(
+        ids.as_ref(),
+        tape.as_ref(),
+        args.as_ref(),
+        miss.as_ref(),
+        1,
+        1,
+        0,
+        1,
+        2,
+        3,
+        0,
+        0,
+        [1, 1],
+        [1, 1],
+        [1, 1],
+    );
+    assert_eq!(rec.indirect_barriers.get(), 0);
+    // Two writes of one buffer: a barrier between them.
+    rec.scale(y.as_ref(), 2.0, 64);
+    rec.scale(y.as_ref(), 2.0, 64);
+    assert_eq!(rec.indirect_barriers.get(), 1);
+    rec.finish().unwrap();
+}
+
 /// `moe_paged_hit` refuses any binding short of the window it indexes, before recording any
 /// dispatch, and only requires the up window when `roles >= 3`.
 #[test]

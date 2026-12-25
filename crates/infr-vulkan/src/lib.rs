@@ -281,6 +281,9 @@ thread_local! {
     /// every dispatch held to the device's own ([`TEST_KERNEL_LIMITS`] moves both).
     pub(crate) static TEST_PLAN_MAX_X: std::cell::Cell<Option<u32>> =
         const { std::cell::Cell::new(None) };
+    /// Hazard barriers recorded on this test thread take the form of a device without
+    /// `synchronization2`.
+    pub(crate) static TEST_NO_SYNC2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The name of a kernel whose next builds on this test thread fail, as a driver error would.
     pub(crate) static TEST_KERNEL_FAIL: std::cell::Cell<Option<&'static str>> =
         const { std::cell::Cell::new(None) };

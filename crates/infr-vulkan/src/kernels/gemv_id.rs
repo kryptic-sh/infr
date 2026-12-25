@@ -262,7 +262,7 @@ pub fn native_idm_build_spv(dtype: infr_core::DType) -> Option<(&'static str, &'
 
 /// The subgroup multi-slot id GEMV (kernel-cache name + SPIR-V); the sole weight build for this
 /// family. Production dispatches it via [`crate::recorder::Recorder::linear_native_id_multi`]'s
-/// SG routing (m=1 Q5K/Q6K/IQ3S projection band).
+/// SG routing (`rows >= 1`, Q5K/Q6K/IQ3S projection band).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_idm_sg_build_spv(
     dtype: infr_core::DType,

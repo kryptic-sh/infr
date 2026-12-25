@@ -798,12 +798,12 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// `-DSTREAMED` twin of [`Self::linear_native_id_multi`] (slice A4 build-variant: see
+    /// `-DSTREAMED` twin of [`Self::linear_native_id_multi`] (see
     /// `crate::kernels::native_idm_build_spv`). Same BYTE-stride-on-the-pointer convention
-    /// as [`Self::linear_native_id_at`]. Mirrors the resident dispatcher's SG routing (m=1
-    /// decode, Q6_K/Q5_K/IQ3_S projection band) so a parity test comparing the two at the same
-    /// shape lands on the same kernel. [`Self::linear_native_id_multi`] forks here when its weight
-    /// buffer is arena-allocated (`w.device_addr()`).
+    /// as [`Self::linear_native_id_at`]. Routes `rows >= 1` through the subgroup build when
+    /// [`native_id_sg_choice`] selects it (Q6_K/Q5_K/IQ3_S projection band).
+    /// [`Self::linear_native_id_multi`] forks here when its weight buffer is arena-allocated
+    /// (`w.device_addr()`).
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
@@ -868,13 +868,19 @@ impl<'a> Recorder<'a> {
             self.dispatch_wide(k, &bufs, 1, &push, groups);
             return;
         }
-        if rows == 1
-            && let Some(nr) = native_id_sg_choice(dtype, in_f, out_f, self.tuning())
+        if let Some(nr) = native_id_sg_choice(dtype, in_f, out_f, self.tuning())
             && let Some((name, spv)) =
                 crate::kernels::native_idm_sg_build_spv(dtype, nr, self.sg16())
         {
             let k = self.be.kernel_sg(name, spv, 4, 32, self.sgp());
-            let groups = (n_used * out_f.div_ceil(nr as usize)) as u32;
+            let groups = (rows * n_used * out_f.div_ceil(nr as usize)) as u32;
+            if rows > 1 {
+                self.work_next(
+                    crate::work::Family::Gemv,
+                    crate::work::gemm_flops(rows * n_used, in_f, out_f),
+                    crate::work::Split::WideGrid,
+                );
+            }
             self.math(om::F32_LINEAR);
             self.dispatch_wide(k, &bufs, 1, &push, groups);
             return;

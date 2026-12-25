@@ -419,3 +419,94 @@ fn gpu_seam_work_split_moe_id_multi() {
         "moe id_multi: cut output differs at element {mismatch:?}"
     );
 }
+
+/// Multi-row subgroup MoE id-indexed GEMV (`native_gemv_id_multi_sg.comp`, `rows > 1`, `Q6_K`
+/// inside the `gemv_id_sg` band): cut into ranges under the tiny budget via `Split::WideGrid`,
+/// each in its own submit, with bit-identical output to the uncut dispatch.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gpu_seam_work_split_moe_id_multi_sg() {
+    let (Some(off), Some(tiny)) = (backend(&[OFF]), backend(&[TINY])) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let (rows, n_used, n_experts, in_f, out_f) = (4, 2, 4, 256, 2048);
+    let stride = in_f * out_f;
+    let w_bytes = infr_testkit::synth_weight(DType::Q6K, n_experts * stride, 43);
+    let x = infr_testkit::gen_f32(rows * n_used * in_f, 7);
+    let ids: Vec<u32> = (0..rows * n_used)
+        .map(|i| ((i * 3 + 1) % n_experts) as u32)
+        .collect();
+    let run_moe = |be: &VulkanBackend| {
+        let upload = |bytes: &[u8], usage| {
+            let b = be.alloc(bytes.len(), usage).unwrap();
+            be.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let wb = upload(&w_bytes, BufferUsage::Weights);
+        let xb = upload(bytemuck::cast_slice(&x), BufferUsage::Activations);
+        let idb = upload(bytemuck::cast_slice(&ids), BufferUsage::Activations);
+        let yb = be
+            .alloc(rows * n_used * out_f * 4, BufferUsage::Readback)
+            .unwrap();
+        let (splits0, cuts0) = (be.work_splits(), be.segment_cuts().work);
+        let rec = be.recorder().expect("recorder");
+        rec.linear_native_id_multi(
+            DType::Q6K,
+            wb.as_ref(),
+            idb.as_ref(),
+            n_used,
+            stride,
+            xb.as_ref(),
+            true,
+            yb.as_ref(),
+            in_f,
+            out_f,
+            rows,
+        );
+        rec.finish().expect("finish");
+        let mut out = vec![0f32; rows * n_used * out_f];
+        be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        assert!(out.iter().all(|v| v.is_finite()), "output is not finite");
+        assert!(out.iter().any(|&v| v != 0.0), "output is all zeros");
+        (
+            out,
+            be.work_splits() - splits0,
+            be.segment_cuts().work - cuts0,
+            be.split_kernels(),
+        )
+    };
+    let (want_y, want_splits, _, _) = run_moe(&off);
+    assert_eq!(
+        want_splits, 0,
+        "moe id_multi_sg: the bound off still cut a dispatch"
+    );
+    let (got_y, got_splits, got_cuts, got_kernels) = run_moe(&tiny);
+    println!(
+        "moe id_multi_sg: {got_splits} dispatch(es) cut, {got_cuts} submit(s) opened by cuts, \
+         kernels {got_kernels:?}"
+    );
+    assert!(
+        got_splits > 0,
+        "moe id_multi_sg: the tiny budget cut nothing"
+    );
+    assert!(
+        got_cuts > 0,
+        "moe id_multi_sg: the ranges were not given submits of their own"
+    );
+    assert!(
+        got_kernels
+            .iter()
+            .any(|k| k.starts_with("native_idm_q6k_sg")),
+        "moe id_multi_sg: expected subgroup id kernel in split kernels, got {got_kernels:?}"
+    );
+    let mismatch = got_y
+        .iter()
+        .zip(&want_y)
+        .position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(
+        mismatch, None,
+        "moe id_multi_sg: cut output differs at element {mismatch:?}"
+    );
+}

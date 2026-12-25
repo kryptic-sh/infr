@@ -2519,7 +2519,7 @@ fn resident_bda_id_route_dispatches() {
         let w_buf = be.alloc(bank.bytes.len(), BufferUsage::Weights).unwrap();
         be.upload(w_buf.as_ref(), &bank.bytes).unwrap();
 
-        // ── linear_native_id_multi: rows=1 (Q6K → SG route, Q4K → tree) and rows=2 (tree, both) ──
+        // ── linear_native_id_multi: rows=1 and rows=2 (Q6K → SG route, Q4K → tree) ──
         for rows in [1usize, 2usize] {
             // Permuted, distinct, non-zero ids per row (n_used of n_expert experts).
             let ids: Vec<u32> = if rows == 1 {

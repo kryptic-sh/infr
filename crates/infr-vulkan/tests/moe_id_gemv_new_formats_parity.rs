@@ -516,3 +516,91 @@ fn id_gemv_multi_rejects_sub_block_in_f() {
         );
     }
 }
+
+/// Multi-row subgroup id-GEMV (`native_gemv_id_multi_sg.comp`) parity across `rows = 1, 2, 4, 8`
+/// for `Q6_K`, `Q5_K`, and `IQ3_S` inside the default `gemv_id_sg` projection band (`out_f >= 2048`),
+/// exercising both shared (`x_per_slot = false`) and per-slot (`x_per_slot = true`) inputs as well
+/// as an odd `out_f` tail not divisible by `NR`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn id_gemv_multi_sg_rows_match_host() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let (in_f, n_expert, n_used) = (256usize, 4usize, 3usize);
+
+    for (dt, out_f) in [
+        (DType::Q6K, 2048usize),
+        (DType::Q5K, 2048usize),
+        (DType::Iq3S, 2048usize),
+        // Q5_K has a 176-byte superblock (4-byte aligned), so odd out_f exercises the NR tail guard.
+        (DType::Q5K, 2049usize),
+    ] {
+        let stride = in_f * out_f;
+        let bank = synth_bank(dt, n_expert * stride, 0x56a1 ^ dt as u64 ^ out_f as u64);
+        let host_w = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+        let padded = pad_to_u32_align(&bank);
+        let wbuf = be.alloc(padded.len(), BufferUsage::Weights).unwrap();
+        be.upload(wbuf.as_ref(), &padded).unwrap();
+
+        for rows in [1usize, 2, 4, 8] {
+            let ids: Vec<u32> = (0..rows * n_used)
+                .map(|i| ((i * 3 + 1) % n_expert) as u32)
+                .collect();
+            let ids_buf = be.alloc(ids.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&ids))
+                .unwrap();
+
+            for x_per_slot in [false, true] {
+                let x_rows = if x_per_slot { rows * n_used } else { rows };
+                let x: Vec<f32> = (0..x_rows * in_f)
+                    .map(|i| (((i * 11 + 3) % 19) as f32 - 9.0) * 0.04)
+                    .collect();
+                let x_buf = be.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+                be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+
+                let y_elems = rows * n_used * out_f;
+                let y_buf = be.alloc(y_elems * 4, BufferUsage::Readback).unwrap();
+                let rec = be.recorder().unwrap();
+                rec.linear_native_id_multi(
+                    dt,
+                    wbuf.as_ref(),
+                    ids_buf.as_ref(),
+                    n_used,
+                    stride,
+                    x_buf.as_ref(),
+                    x_per_slot,
+                    y_buf.as_ref(),
+                    in_f,
+                    out_f,
+                    rows,
+                );
+                rec.finish().unwrap();
+
+                let mut out = vec![0u8; y_elems * 4];
+                be.download(y_buf.as_ref(), &mut out).unwrap();
+                let got: &[f32] = bytemuck::cast_slice(&out);
+                for sg in 0..rows * n_used {
+                    let e = ids[sg] as usize;
+                    let xo = if x_per_slot { sg } else { sg / n_used } * in_f;
+                    let want = host_gemv(
+                        &host_w[e * stride..(e + 1) * stride],
+                        &x[xo..xo + in_f],
+                        in_f,
+                        out_f,
+                    );
+                    assert_close(
+                        dt,
+                        &format!(
+                            "idm_sg out_f={out_f} rows={rows} x_per_slot={x_per_slot} sg={sg}"
+                        ),
+                        &got[sg * out_f..(sg + 1) * out_f],
+                        &want,
+                    );
+                }
+            }
+        }
+        println!("{dt:?} out_f={out_f}: multi-row SG idm rows=1,2,4,8 OK");
+    }
+}

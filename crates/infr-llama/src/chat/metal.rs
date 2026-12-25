@@ -7,6 +7,8 @@ use super::ChatModel;
 use crate::{GenStats, SeamModel};
 #[cfg(target_os = "macos")]
 use anyhow::Result;
+#[cfg(target_os = "macos")]
+use infr_core::backend::Backend;
 
 /// Metal seam backend for dense/MoE with a persistent session — the Apple-GPU twin of
 /// [`DenseSeamChat`]: weights upload once, the KV cache persists across turns, and each turn
@@ -101,6 +103,14 @@ impl ChatModel for MetalSeamChat {
         self.session.as_ref().map(|s| s.max_ctx.saturating_sub(1))
     }
 
+    fn device_name(&self) -> Option<String> {
+        self.session.as_ref().map(|s| s.be.capabilities().name)
+    }
+
+    fn ctx_len(&self) -> Option<usize> {
+        self.session.as_ref().map(|s| s.max_ctx)
+    }
+
     fn generate_constrained(
         &mut self,
         prompt: &str,
@@ -176,6 +186,16 @@ impl ChatModel for SpecMetalChat {
     /// The draft/verify loop has no grammar path.
     fn supports_constraint(&self) -> bool {
         false
+    }
+
+    fn device_name(&self) -> Option<String> {
+        self.target_session
+            .as_ref()
+            .map(|s| s.be.capabilities().name)
+    }
+
+    fn ctx_len(&self) -> Option<usize> {
+        self.target_session.as_ref().map(|s| s.max_ctx)
     }
 
     fn warmup(&mut self) -> Result<()> {

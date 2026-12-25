@@ -107,6 +107,14 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
         Some(max_prompt(cfg.n_ctx_train, cfg.canvas_length))
     }
 
+    fn device_name(&self) -> Option<String> {
+        self.sess.as_ref().map(DiffusionGemmaSession::device_name)
+    }
+
+    fn ctx_len(&self) -> Option<usize> {
+        (self.max_ctx > 0).then_some(self.max_ctx)
+    }
+
     /// Drops the whole session — its cached prefix along with its buffers — because the DG
     /// sessions have no token-only reset. The next turn reopens it lazily (`ensure_sess`)
     /// and re-prefills from scratch, paying the session open again.

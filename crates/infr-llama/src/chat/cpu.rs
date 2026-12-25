@@ -34,6 +34,17 @@ impl ChatModel for CpuDenseChat {
         Some(ctx.saturating_sub(1))
     }
 
+    fn device_name(&self) -> Option<String> {
+        Some("cpu".into())
+    }
+
+    fn ctx_len(&self) -> Option<usize> {
+        Some(crate::seam::one_shot_ctx(
+            self.model.config(),
+            self.model.engine_cfg(),
+        ))
+    }
+
     fn generate(
         &mut self,
         prompt: &str,

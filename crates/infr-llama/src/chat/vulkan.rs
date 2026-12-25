@@ -4,6 +4,7 @@
 use super::ChatModel;
 use crate::{GenStats, SeamModel};
 use anyhow::Result;
+use infr_core::backend::Backend;
 
 /// Dense/MoE on the VULKAN agnostic seam with a persistent KV session: weights upload once, and
 /// every turn prefills only the token suffix that differs from the previous turn — the session
@@ -156,6 +157,17 @@ impl ChatModel for DenseSeamChat {
     /// One row of the session is kept for the first reply token (see `reply_budget`).
     fn max_prompt_tokens(&self) -> Option<usize> {
         self.session.as_ref().map(|s| s.max_ctx.saturating_sub(1))
+    }
+
+    fn device_name(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .map(crate::seam::model::DenseVulkanSession::device_name)
+            .or_else(|| self.mtp_vk.as_ref().map(|vk| vk.capabilities().name))
+    }
+
+    fn ctx_len(&self) -> Option<usize> {
+        self.session.as_ref().map(|s| s.max_ctx)
     }
 
     fn generate_constrained(

@@ -188,6 +188,19 @@ pub trait ChatModel {
         None
     }
 
+    /// The name of the physical device this backend runs on, if known (e.g. a GPU's device name
+    /// once its session is open, or `"cpu"` for the CPU backend). `None`, the default, when the
+    /// backend has not bound a device yet or has none to name.
+    fn device_name(&self) -> Option<String> {
+        None
+    }
+
+    /// The context window this backend's session is sized to, in tokens, if known. `None`, the
+    /// default, when no session is open yet or the backend does not expose a fixed window.
+    fn ctx_len(&self) -> Option<usize> {
+        None
+    }
+
     /// Like [`generate`](Self::generate), with an llguidance grammar constraint applied to the
     /// decode (serve's FORCED tool_choice and `response_format`). Backends without constraint
     /// support return an error, and the serve request then fails: a forced choice is never

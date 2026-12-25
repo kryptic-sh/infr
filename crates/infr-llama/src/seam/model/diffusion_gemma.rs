@@ -184,6 +184,12 @@ impl DiffusionGemmaSession<infr_metal::MetalBackend> {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
+    /// The name of the device this session's backend bound (from
+    /// [`infr_core::backend::Backend::capabilities`]).
+    pub fn device_name(&self) -> String {
+        self.be.capabilities().name
+    }
+
     /// Causal prefill of `tokens` (encoder scalars, chunked/per-token like every other dense
     /// prefill on this seam) — writes KV rows `0..tokens.len()`. Call once per block before
     /// [`denoise`](Self::denoise); a second call with a prompt that EXTENDS the previous one

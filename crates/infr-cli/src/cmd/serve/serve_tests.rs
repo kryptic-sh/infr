@@ -1098,6 +1098,8 @@ fn a_late_session_bounds_the_next_prepared_request() {
             .expect("renderer"),
         watch: infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
         backend: "cpu",
+        device: None,
+        ctx_per_slot: None,
         vocab: 0,
         constrains: false,
         logprobs: false,
@@ -1111,6 +1113,91 @@ fn a_late_session_bounds_the_next_prepared_request() {
     limit.store(10, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(GenBackend::max_prompt_tokens(&generator), Some(4095));
     drop(held);
+}
+
+/// A mock [`infr_llama::chat::ChatModel`] exposing static `device_name` and `ctx_len`.
+struct StatusChat {
+    device: Option<String>,
+    ctx: Option<usize>,
+}
+
+impl infr_llama::chat::ChatModel for StatusChat {
+    fn render(&self, _messages: &[(&str, &str)]) -> anyhow::Result<String> {
+        Ok(String::new())
+    }
+
+    fn generate(
+        &mut self,
+        _prompt: &str,
+        _max_new: usize,
+        _req: Option<&infr_llama::sampling::RequestCtx>,
+        _on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        Ok(Default::default())
+    }
+
+    fn device_name(&self) -> Option<String> {
+        self.device.clone()
+    }
+
+    fn ctx_len(&self) -> Option<usize> {
+        self.ctx
+    }
+}
+
+/// `SeamGenerator::status()` never locks `self.model`: holding the model's mutex on the same
+/// thread must not block it, and it reports the captured device, context window, and (on CPU)
+/// live host memory.
+#[test]
+fn seam_generator_status_is_lock_free_and_reports_cpu_memory() {
+    let gguf = chat_only_gguf();
+    let cfg = Arc::new(Config::default());
+
+    let cpu_gen = SeamGenerator::from_parts(
+        Box::new(StatusChat {
+            device: Some("cpu".into()),
+            ctx: Some(8192),
+        }),
+        infr_llama::chat::OaiRenderer::open(gguf.path(), cfg.clone()).expect("renderer"),
+        infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
+        "cpu",
+        0,
+    );
+    let held = cpu_gen.model.lock().unwrap();
+    let status = infr_server::ChatGenerator::status(&cpu_gen);
+    drop(held);
+
+    assert_eq!(status.backend, "cpu");
+    assert_eq!(status.device.as_deref(), Some("cpu"));
+    assert_eq!(status.ctx_per_slot, Some(8192));
+    if infr_plat::mem::total().is_some() && infr_plat::mem::available().is_some() {
+        let mem = status.memory.expect("CPU backend reports host memory");
+        assert!(mem.total_bytes > 0);
+        assert_eq!(mem.device_total_bytes, mem.total_bytes);
+        assert!(mem.available_bytes <= mem.total_bytes);
+        assert_eq!(mem.limit_bytes, None);
+        assert!(mem.live);
+        assert!(mem.unified);
+    }
+
+    let metal_gen = SeamGenerator::from_parts(
+        Box::new(StatusChat {
+            device: Some("Apple M3 Max".into()),
+            ctx: Some(4096),
+        }),
+        infr_llama::chat::OaiRenderer::open(gguf.path(), cfg).expect("renderer"),
+        infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
+        "metal",
+        0,
+    );
+    let held = metal_gen.model.lock().unwrap();
+    let status = infr_server::ChatGenerator::status(&metal_gen);
+    drop(held);
+
+    assert_eq!(status.backend, "metal");
+    assert_eq!(status.device.as_deref(), Some("Apple M3 Max"));
+    assert_eq!(status.ctx_per_slot, Some(4096));
+    assert_eq!(status.memory, None);
 }
 
 /// A raw prompt that comes to no tokens (empty text, and a vocabulary that adds no BOS) is

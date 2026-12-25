@@ -22,6 +22,11 @@ pub(super) struct SeamGenerator {
     /// The backend label `/status` reports. Fixed at construction: reading anything off `model`
     /// would wait on its lock, which a generation holds for its whole run.
     pub(super) backend: &'static str,
+    /// [`infr_llama::chat::ChatModel::device_name`], read once at construction for the same
+    /// reason: `/status` and `/metrics` must never wait on the model's lock.
+    pub(super) device: Option<String>,
+    /// [`infr_llama::chat::ChatModel::ctx_len`], read once at construction for the same reason.
+    pub(super) ctx_per_slot: Option<usize>,
     /// The model's logits row length (`Config::vocab`), read once at construction for the same
     /// reason: the server's `logit_bias` id check asks for it on the request path.
     pub(super) vocab: usize,
@@ -49,16 +54,31 @@ impl SeamGenerator {
         backend: &'static str,
         cfg: Arc<Config>,
     ) -> anyhow::Result<Self> {
-        Ok(Self {
+        let vocab = model.render_model().config().vocab;
+        let renderer = infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?;
+        let watch = infr_llama::WeightWatch::open_model(gguf_path)?;
+        Ok(Self::from_parts(model, renderer, watch, backend, vocab))
+    }
+
+    pub(super) fn from_parts(
+        model: Box<dyn infr_llama::chat::ChatModel + Send>,
+        renderer: infr_llama::chat::OaiRenderer,
+        watch: infr_llama::WeightWatch,
+        backend: &'static str,
+        vocab: usize,
+    ) -> Self {
+        Self {
             backend,
-            vocab: model.render_model().config().vocab,
+            device: model.device_name(),
+            ctx_per_slot: model.ctx_len(),
+            vocab,
             constrains: model.supports_constraint(),
             logprobs: model.supports_logprobs(),
             max_prompt: model.max_prompt_tokens().unwrap_or(0).into(),
             model: std::sync::Mutex::new(model),
-            renderer: infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?,
-            watch: infr_llama::WeightWatch::open_model(gguf_path)?,
-        })
+            renderer,
+            watch,
+        }
     }
 }
 
@@ -278,6 +298,21 @@ impl GenBackend for ParallelGenerator {
     }
 }
 
+/// Host memory snapshot for a CPU-backed generator, read directly from the OS without touching
+/// the model's lock. Returns `None` on platforms where `infr_plat::mem` has no probe.
+fn cpu_memory() -> Option<infr_server::DeviceMemory> {
+    let total = infr_plat::mem::total()?;
+    let available = infr_plat::mem::available()?;
+    Some(infr_server::DeviceMemory {
+        total_bytes: total,
+        available_bytes: available.bytes,
+        device_total_bytes: total,
+        limit_bytes: None,
+        live: true,
+        unified: true,
+    })
+}
+
 impl infr_server::ChatGenerator for SeamGenerator {
     /// Only a Vulkan model can be poisoned. The process-wide flag is read because the model sits
     /// behind a lock a generation holds, so its backend cannot be asked directly; the flag is
@@ -286,14 +321,13 @@ impl infr_server::ChatGenerator for SeamGenerator {
         self.backend == "vulkan" && infr_vulkan::any_backend_poisoned()
     }
 
-    /// Only the backend: the device, context and memory sit behind the model's lock, and the
-    /// backends served this way do not expose them through `ChatModel`.
+    /// Captured static metadata plus lock-free CPU host memory; never waits on `self.model`.
     fn status(&self) -> infr_server::GeneratorStatus {
         infr_server::GeneratorStatus {
             backend: self.backend,
-            device: None,
-            ctx_per_slot: None,
-            memory: None,
+            device: self.device.clone(),
+            ctx_per_slot: self.ctx_per_slot,
+            memory: (self.backend == "cpu").then(cpu_memory).flatten(),
         }
     }
 

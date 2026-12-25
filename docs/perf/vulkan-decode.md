@@ -498,10 +498,9 @@ Why, from the code at `e20bcead`:
   reduction and 16-byte loads.
 - Every m from 2 up runs `native_gemm_fma_f16`, a 64x64 FMA tile, because the
   `radv-rdna3-float-coopmat-off` row turns `gemm.float_coopmat` off on RDNA3
-  RADV for accuracy
-  ([`lfm3-f16-coopmat-prefill`](../backlog/lfm3-f16-coopmat-prefill.md)). At m=2
-  to 16 it launches n/64 workgroups with most tile rows empty; the quantized
-  formats use the multi-row GEMV there.
+  RADV for accuracy ([`kernel-tuning.md`](../kernel-tuning.md),
+  `gemm.float_coopmat`). At m=2 to 16 it launches n/64 workgroups with most tile
+  rows empty; the quantized formats use the multi-row GEMV there.
 - `native_gemv_bf16.comp` already has the multi-row (`MROW`) and residual builds
   for BF16. llama.cpp's F16 mat-vec (`mul_mat_vec_f16_f32_f32`, f32 math like
   ours) takes m up to 8, two rows per workgroup, vector loads and a subgroup

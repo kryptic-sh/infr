@@ -74,7 +74,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [A numeric known defect excuses every prompt of its config](known-defect-prompt-scope.md)
 - [llama.cpp rotates every quantized KV cache; infr rotates none on main](kv-hadamard-rotation.md)
 - [Should a quantized KV cache take the per-row `kl_max` floor?](kv8-order-floor.md)
-- [LFM3 first-position KL far past the emulated offset on F16-operand prefill](lfm3-f16-coopmat-prefill.md)
 - [No tolerance test runs Llama-3.2-1B](llama32-tolerance-test.md)
 - [Remaining masked-V NaN exposures (partial-tile diagonals, Metal vector/decode, Mac occupancy)](masked-v-nan-left.md)
 - [Gate configurations whose phases mix data types](mixed-precision-phases.md)

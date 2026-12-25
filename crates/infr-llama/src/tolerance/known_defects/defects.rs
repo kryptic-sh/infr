@@ -1497,7 +1497,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa",
-        backlog: "lfm3-f16-coopmat-prefill",
+        backlog: "rdna4-coopmat-accumulate",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
@@ -1532,7 +1532,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-first-kl-mean-rdna4-nofa",
-        backlog: "lfm3-f16-coopmat-prefill",
+        backlog: "rdna4-coopmat-accumulate",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
@@ -1567,7 +1567,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-first-kl-mean-rdna4-nofa",
-        backlog: "lfm3-f16-coopmat-prefill",
+        backlog: "rdna4-coopmat-accumulate",
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,

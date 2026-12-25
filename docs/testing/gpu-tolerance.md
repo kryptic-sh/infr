@@ -2325,7 +2325,7 @@ iGPU and windows-9060xt's AMD Windows sweeps.
 New on this device, ranked (accuracy first):
 
 - **Numeric misses on F16-operand (coopmat) prefill, first position
-  ([`lfm3-f16-coopmat-prefill`](../backlog/lfm3-f16-coopmat-prefill.md)).**
+  ([`kernel-tuning.md`](../kernel-tuning.md), `gemm.float_coopmat`).**
   `lfm3-f16` prompt 0, `gpu`, `gpu-ub32` and `gpu-float-static`: first kl_max
   1.9181e-4 at pos 0 over 1.0000e-4 (emulated offset 1.6801e-5) and first
   kl_mean 1.0126e-4 over 2.3032e-5 (emulated offset 9.2127e-6); `gpu-ub32`
@@ -2555,11 +2555,12 @@ New on these devices, ranked (accuracy first):
   `lfm3-q4` 119 ops on both devices, `qwen35-0.8b` 127 ops on the XTX (also
   `gpu-float-ub32`) and 12 ops on the iGPU (`gpu-ub32` only).
 - **`lfm3-f16` first-position KL on the XTX
-  ([`lfm3-f16-coopmat-prefill`](../backlog/lfm3-f16-coopmat-prefill.md)).** The
+  ([`kernel-tuning.md`](../kernel-tuning.md), `gemm.float_coopmat`).** The
   excess found on the RX 9060 XT appears on RDNA3 too, so the symptom is not
-  RDNA4-only; the cause inside the coopmat GEMMs is unexplained on both (that
-  entry). The `lfm3-q4` first-position miss does not reproduce on the XTX. The
-  Raphael iGPU has none.
+  RDNA4-only; the cause inside the coopmat GEMMs is unexplained on both when
+  this ran (resolved 2026-12-25: intrinsic to `Act::F16` activation narrowing).
+  The `lfm3-q4` first-position miss does not reproduce on the XTX. The Raphael
+  iGPU has none.
 
   Prompt 0 first kl_max is 1.7203e-4 at pos 0 over the 1.0000e-4 limit (about
   10.2x the emulated offset, against about 11x on the RX 9060 XT), and first
@@ -2640,7 +2641,7 @@ New on these devices, ranked:
    `2.6760e-5` over `2.3032e-5` (1.16x). Every one of those runs also mixes F32
    and `F16-operand` in prefill (item 5). The `lfm3-f16` cells ran the float
    coopmat GEMMs (`native_gemm_f16`, `native_gemm_warp_f16_sk`), the path
-   [`lfm3-f16-coopmat-prefill`](../backlog/lfm3-f16-coopmat-prefill.md) and
+   `gemm.float_coopmat` ([`kernel-tuning.md`](../kernel-tuning.md)) and
    [`rdna4-coopmat-accumulate`](../backlog/rdna4-coopmat-accumulate.md) trace to
    RDNA4's one-signed WMMA accumulate under RADV; the Windows driver's RDNA4
    shows the same bias (2026-12-13 A/B, `docs/perf/devices/rx9060xt-amdwin.md`).
@@ -3035,8 +3036,8 @@ Recorded 2026-12-12, when RDNA4's WMMA accumulate was fitted bit for bit on the
 RX 9060 XT under RADV and modelled in the per-kernel harness.
 
 The LFM3-F16 first-position diagnosis
-([`lfm3-f16-coopmat-prefill`](../backlog/lfm3-f16-coopmat-prefill.md)) localised
-the bias to the coopmat GEMMs; RDNA3's accumulate was fitted the same way ("The
+([`kernel-tuning.md`](../kernel-tuning.md), `gemm.float_coopmat`) localised the
+bias to the coopmat GEMMs; RDNA3's accumulate was fitted the same way ("The
 RDNA3 cooperative-matrix accumulate", above). Fitted on the RX 9060 XT (RADV
 GFX1200, Mesa 26.3.1); the harness models it as `CoopmatUnit::Rdna4` (selected
 for the `AmdRdna4` architecture bucket), `coopmat_rdna4_group` /
@@ -3060,8 +3061,8 @@ offsets 0..3, 8..11, 4..7, 12..15 (not K order). A group, given the accumulator:
 Against RDNA3: a plain floor everywhere (RDNA3 put one's-complement offsets on
 negatives, which made its error zero-mean; this one is one-signed, down), groups
 of 4 as two levels of pairs, and the 0, 8, 4, 12 group order. The accumulator
-error being a floor is the bias seen in
-[`lfm3-f16-coopmat-prefill`](../backlog/lfm3-f16-coopmat-prefill.md).
+error being a floor is the bias recorded under `gemm.float_coopmat` in
+[`kernel-tuning.md`](../kernel-tuning.md).
 
 **Measured (bit for bit, m = 64, n = 128, 8192 outputs per dump): the rule
 matches all 8192 on 32 of the 34 dumps, and 8191 of 8192 on the other two,
@@ -3397,8 +3398,9 @@ A/B of `gemm.coopmat_fresh_acc`, whose speed table stays there).
   3.583064e-6 (worst 6.473582e-6), inside its row; 11 shadow cells PASS, 5 FAIL
   (known mixed entries) and 2 `NOT_EMULATED` (known ub32 tail-conflict entries).
 
-The open finding that stays is LFM3-F16 under float coopmat, not this row's:
-[`lfm3-f16-coopmat-prefill`](../backlog/lfm3-f16-coopmat-prefill.md).
+The former open finding, LFM3-F16 under float coopmat, is now resolved
+(2026-12-25: intrinsic to `Act::F16` activation narrowing; `gemm.float_coopmat`
+in [`kernel-tuning.md`](../kernel-tuning.md)).
 
 **Declined (2026-12-22): landing the capture harness** that took these layers.
 It adds a feature and an attention capture to `infr-cpu`'s op tap and five

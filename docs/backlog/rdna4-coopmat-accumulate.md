@@ -11,7 +11,8 @@ LFM3-1.7B-F16 22 to 35% of its prefill and ERNIE-0.3B-F16 16 to 48%
 (`docs/perf/devices/rx9060xt-amdwin.md`, "2026-12-13"; the RADV figures are on
 its own page). The target is a cooperative-matrix variant, or a faster fma GEMM,
 within the fma path's accuracy on both drivers. BF16 is unmeasured. What blocks
-the switch back is in [`lfm3-f16-coopmat-prefill`](lfm3-f16-coopmat-prefill.md).
+the switch back is the accuracy diagnosis under `gemm.float_coopmat` in
+[`kernel-tuning.md`](../kernel-tuning.md).
 
 **A mixed phase inside one forward** (read from the code, not reproduced).
 `prefill_is_f32_only` and `kq_f32_prefill` judge one `Graph`, which is one layer

@@ -1510,7 +1510,7 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
 }
 
 /// The `lfm3-q4` `gpu-float*` prompt 0 first `kl_mean` cell (2.8232e-5 over the 2.0e-5 shadow
-/// bound, `lfm3-f16-coopmat-prefill`) exists only where the plain WMMA accumulate runs:
+/// bound) exists only where the plain WMMA accumulate runs:
 /// the `radv-rdna4-coopmat-fresh-acc` row takes it inside the bound. A run that overrides the row
 /// off (`INFR_TUNE=gemm.coopmat_fresh_acc=false`) reports it, so the `-nofa` entries must match
 /// it there, and under the row they must not apply at all, or they would be reported stale.

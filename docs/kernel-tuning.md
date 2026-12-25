@@ -1076,17 +1076,15 @@ and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
 (`native_gemm_fma_f16`, `native_gemm_fma_bf16`) instead, while attention,
 K-quant and int8 coopmat GEMMs stay on coopmat. It exists because the RDNA3
 (RADV) and RDNA4 (RADV, AMD Windows) float coopmat GEMMs produce large
-first-position KL excess on LFM3-F16 that the fma GEMMs do not
-([`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)), so the
-switch gives a clean accuracy and speed A/B of the two routes. Three rows set
-it:
+first-position KL excess on LFM3-F16 that the fma GEMMs do not (resolved
+2026-12-25: intrinsic to `Act::F16` activation narrowing, below), so the switch
+gives a clean accuracy and speed A/B of the two routes. Three rows set it:
 
 **Row (2026-12-12): `radv-rdna4-float-coopmat-off` sets it to `false` on RDNA4
 under RADV** (`vendor = amd`, `arch = AmdRdna4`, `driver = MESA_RADV`), the
 owner's choice of accuracy: RDNA4's coopmat accumulate floors every term toward
 minus infinity, a one-signed bias that LFM3-F16 failed the tolerance gate on
-([`rdna4-coopmat-accumulate`](backlog/rdna4-coopmat-accumulate.md),
-[`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)); set the key
+([`rdna4-coopmat-accumulate`](backlog/rdna4-coopmat-accumulate.md)); set the key
 to `true` to get the coopmat GEMMs back on RADV. The AMD Windows driver on the
 same card has its own row, below. Every figure below is from F16 models; BF16
 takes the same route and is unmeasured.
@@ -1129,8 +1127,7 @@ The Q4_K_M models' KL is equal to the digits shown: `gemm.float_coopmat` does
 not reroute K-quant dtypes, so the switch does not reach their GEMMs (that is
 `gemm.quant_coopmat`, below). ERNIE-F16 prompt 2 prefill is the one cell that
 worsens (2.1x). The row goes when a coopmat variant lands within the fma GEMM's
-accuracy class
-([`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)).
+accuracy class.
 
 Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (its 2026-12-12
 A/B of `gemm.float_coopmat`, whose speed table stays there; the accuracy table
@@ -1144,8 +1141,8 @@ paragraph after it:
 Five of six ERNIE-F16 cells and all six LFM3-F16 cells improve, by 14x to 432x
 on LFM3-F16; ERNIE-F16 prompt 2 prefill worsens 2.1x. The Q4_K_M LFM3 and ERNIE
 models' KL is equal to the digits shown (`gemm.float_coopmat` does not reroute
-K-quant dtypes). Mitigation and flip-back criteria:
-[`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md).
+K-quant dtypes). Disposition (2026-12-25): `radv-rdna3-float-coopmat-off` stays
+permanent (see the `Act::F16` diagnosis and `FmaWide` A/B below).
 
 **Row (2026-12-13): `amd-proprietary-rdna4-float-coopmat-off` sets it to `false`
 on RDNA4 under the AMD Windows driver** (`vendor = amd`, `arch = AmdRdna4`,
@@ -1182,6 +1179,21 @@ under `gatr perf`): `pp512@d0` `5322.12` to `4205.86` t/s (`0.790x`, `-21.0%`),
 are unaffected. The per-run table is in `perf/devices/rx7900xtx-radv.md` at
 `f65ba697`. Set `gemm.float_coopmat=true` to restore the coopmat GEMMs on RDNA3
 RADV.
+
+**Resolved (2026-12-25): `radv-rdna3-float-coopmat-off` stays permanently.** On
+the RX 7900 XTX (RADV Mesa 26.3.3, release build, `Vulkan0`), a Python
+simulation confirmed the `1.2284e-4` KL divergence under
+`gemm.float_coopmat = true` on `LFM3-1.7B-F16` is intrinsic to `Act::F16`
+activation narrowing amplified across LFM3's 13 ShortConv + sandwich-norm +
+SwiGLU layers: splitting the activations into two terms (`a_hi + a_lo`) drops
+the simulated KL from `1.38e-4` to `2.74e-8` (5,047x). A live `Vulkan0`
+`pp512@d0` A/B (`gemm.float_coopmat = false` `FmaWide` against `true` 64x64 F16
+coopmat) has `FmaWide` **beating** F16 coopmat by **+21.0%** on `LFM3-1.7B-F16`
+(`6,111.1` against `5,049.2 t/s`) with 321x lower KL, while
+`ERNIE-4.5-0.3B-PT F16` effectively ties (`24,435` against `24,994 t/s`,
+`-2.2%`) without the F16 narrowing penalty. The row therefore stays the default
+on discrete RDNA3 under RADV, and an Ozaki / 2-term `a_hi + a_lo` F16 coopmat
+split is declined as unnecessary on RDNA3.
 
 `gemm.quant_coopmat` (default `true` everywhere, no row) is the same switch for
 quantized-weight prefill Linears: the K-quants (Q4_K, Q5_K, Q6_K and the rest),
@@ -1326,17 +1338,16 @@ qwen3-1.7b-q6k p1 8.7538e-6 over 3.0323e-6 is 2.9x), ratios of the kl_max values
 above, but it runs at 0.33 to 0.63x of ON, and OFF alone is both slower and far
 worse than ON at p1 and p2 (its int8 activations). **Decision (owner,
 2026-12-13): keep coopmat as the RDNA4 K-quant default and fix the bias in the
-kernel**, which is `gemm.coopmat_fresh_acc` (item 2 of "What remains" in
-[`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)); no K-quant
-default moves to OFF or KQ. The `kq_fma` plan does cover m = 12; the earlier
-note that it did not was wrong. The p0 cells of KQ ran int8 because the 12-token
-rows take the int8 multi-row GEMV (`MrowArm::Int8`, rows 3 to 16 on a weight
-past `mmv_mrow.min_elems`) and the fp32 tile is never chosen beside an int8
-Linear (the mixed-phase rule, `prefill_is_f32_only`). Fix: with `gemm.kq_fma`
-on, `kq_f32_prefill` demotes the int8 multi-row arm for the whole graph when
-every Linear would then be f32, and keeps today's routes for a graph with any
-Linear still on an int8 arm after that, and for MTP verify graphs. Measured on
-23739571 plus this change (`measure_gpu_tolerance`,
+kernel**, which is `gemm.coopmat_fresh_acc`; no K-quant default moves to OFF or
+KQ. The `kq_fma` plan does cover m = 12; the earlier note that it did not was
+wrong. The p0 cells of KQ ran int8 because the 12-token rows take the int8
+multi-row GEMV (`MrowArm::Int8`, rows 3 to 16 on a weight past
+`mmv_mrow.min_elems`) and the fp32 tile is never chosen beside an int8 Linear
+(the mixed-phase rule, `prefill_is_f32_only`). Fix: with `gemm.kq_fma` on,
+`kq_f32_prefill` demotes the int8 multi-row arm for the whole graph when every
+Linear would then be f32, and keeps today's routes for a graph with any Linear
+still on an int8 arm after that, and for MTP verify graphs. Measured on 23739571
+plus this change (`measure_gpu_tolerance`,
 `INFR_TUNE=gemm.quant_coopmat=false,gemm.kq_fma=true` with no `mmv_mrow`
 override, `INFR_TOL_REFCACHE=on`, Vulkan0 RX 9060 XT RADV; the run predates the
 verify-graph guard, which touches only verify and decode), config `gpu`,
@@ -1528,9 +1539,9 @@ K-quant decode takes the GEMV and is unaffected, small-`m` K-quant Linears take
 the multi-row GEMV bands first (`mrow_arm`, ahead of `gemm_ok` in the adapter)
 and only shapes that reach the coopmat GEMM take the `_fa` twins; decode
 throughput was not measured. The fresh accumulators do not explain the F16
-first-position excess of LFM3-F16 under float coopmat
-([`lfm3-f16-coopmat-prefill`](backlog/lfm3-f16-coopmat-prefill.md)).
-Measurements: `docs/perf/devices/rx9060xt-radv.md` (the speed A/B) and
+first-position excess of LFM3-F16 under float coopmat, now resolved as intrinsic
+to `Act::F16` activation narrowing (`gemm.float_coopmat` above). Measurements:
+`docs/perf/devices/rx9060xt-radv.md` (the speed A/B) and
 `docs/testing/gpu-tolerance.md`, "The RDNA4 cooperative-matrix accumulate" (the
 accuracy runs).
 

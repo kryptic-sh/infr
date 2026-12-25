@@ -309,6 +309,11 @@ fn record_decode_replay(
     let fused_add = plan.linear_add;
     let fused_add_rms_norm = plan.add_rms_norm;
     let mut skip_op = plan.skip;
+    let folds = exl3_linear::Exl3Folds::plan(
+        graph,
+        be_.tuning().exl3_mmv_fuse_had,
+        be_.cfg().kernels.vulkan.fuse_add,
+    );
     // A streamed Linear's slot address; `None` for every other op.
     let streamed_addr = |op: &Op| -> Result<Option<u64>> {
         let (Some(slots), Op::Linear { weight, .. }) = (&slots, op) else {
@@ -430,6 +435,7 @@ fn record_decode_replay(
                 LowerCtx {
                     be_,
                     graph,
+                    folds: &folds,
                     op_idx,
                     rec: &rec,
                     scratch: &scratch,

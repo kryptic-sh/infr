@@ -119,6 +119,7 @@ impl<'a> ArenaScratchEnv<'a> {
 pub(super) fn collect_extra_scratch(
     be_: &VulkanBackend,
     graph: &Graph,
+    folds: &exl3_linear::Exl3Folds,
     bindings: &Bindings,
     aliases: Option<&crate::pager::WeightAliases>,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
@@ -163,6 +164,7 @@ pub(super) fn collect_extra_scratch(
     collect_extra_scratch_with(
         env,
         graph,
+        folds,
         fused_add,
         fused_add_rms_norm,
         skip_op,
@@ -176,11 +178,12 @@ pub(super) fn collect_extra_scratch(
 /// predicates so CPU unit tests can verify scratch lifetimes and `mmv_memo` chaining.
 #[expect(
     clippy::too_many_arguments,
-    reason = "graph, fusion maps, skip set, dynamic flag, and the two pager predicates"
+    reason = "graph, fold table, fusion maps, skip set, dynamic flag, and the two pager predicates"
 )]
 pub(super) fn collect_extra_scratch_with(
     env: ArenaScratchEnv<'_>,
     graph: &Graph,
+    folds: &exl3_linear::Exl3Folds,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     fused_add_rms_norm: &HashMap<usize, usize>,
     skip_op: &HashSet<usize>,
@@ -224,6 +227,7 @@ pub(super) fn collect_extra_scratch_with(
                     &mut b,
                     env,
                     graph,
+                    folds,
                     fused_add,
                     fused_add_rms_norm,
                     op_idx,
@@ -639,12 +643,13 @@ fn next_linear_q8_consumer_at(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "scratch builder, environment, graph, both fusion maps, op identity, and residency predicate"
+    reason = "scratch builder, environment, graph, EXL3 fold table, both fusion maps, op identity, and residency predicate"
 )]
 fn collect_q8_producer(
     b: &mut ScratchBuilder,
     env: ArenaScratchEnv<'_>,
     graph: &Graph,
+    folds: &exl3_linear::Exl3Folds,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     fused_add_rms_norm: &HashMap<usize, usize>,
     op_idx: usize,
@@ -860,10 +865,7 @@ fn collect_q8_producer(
             block,
             ..
         } => {
-            if matches!(
-                exl3_linear::fold_of(graph, op_idx, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
-                Some(exl3_linear::Fold::Skip)
-            ) {
+            if matches!(folds.fold(op_idx), Some(exl3_linear::Fold::Skip)) {
                 return;
             }
             let (rows_n, n_n, block_n) = (*rows as usize, *n as usize, *block as usize);

@@ -43,7 +43,7 @@ pub(super) fn check_rotated(graph: &Graph) -> Result<()> {
 /// A decode projection whose two rotations (and optional trailing residual `Op::Add`) the GEMV
 /// folds in: the tensors the fused kernels read and write in place of the `Hadamard`, `Linear`,
 /// `Hadamard` (and optional `Add`) ops' intermediate ones.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RotatedGemv {
     /// The un-rotated activation (the forward `Hadamard`'s `x`).
     pub x: TensorId,
@@ -59,6 +59,7 @@ pub(super) struct RotatedGemv {
 }
 
 /// What an op is to the fused decode projection of a trellis `Linear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fold {
     /// One of the two `Hadamard` ops (or the trailing residual `Add`): the fused `Linear` does its
     /// work.
@@ -70,58 +71,245 @@ pub(super) enum Fold {
 /// The width of the block the fused kernels rotate (`infr_gguf::exl3::HADAMARD_BLOCK`).
 const ROTATION_BLOCK: u32 = infr_gguf::exl3::HADAMARD_BLOCK as u32;
 
-/// Whether the op at `op_idx` is part of a decode projection the fused kernels take: `fuse_had`
-/// (`exl3_mmv.fuse_had`) is on, a trellis `Linear` of one row (`m == 1`) sits between its
-/// rotations, each of one row and one 128-wide block that passes the host geometry check, and the
-/// rotated tensors `x_hat` and `y_hat` are internal and read by nothing else, since the fused
-/// kernels write neither. When `fuse_add` (`kernels.vulkan.fuse_add`) is also on and the op
-/// immediately after the inverse `Hadamard` is a single-consumer residual `Op::Add` over `out_f`
-/// elements, that `Add` folds into `exl3_reduce_had_res` as well.
-pub(super) fn fold_of(
-    graph: &Graph,
-    op_idx: usize,
-    fuse_had: bool,
-    fuse_add: bool,
-) -> Option<Fold> {
+/// Precomputed [`Fold`] decisions for every op of one `Graph`, built once per forward/recording so
+/// scratch planning and lowering look a fold up in `O(1)` instead of rescanning the rest of the
+/// graph per candidate projection.
+pub(in crate::adapter) struct Exl3Folds {
+    folds: HashMap<usize, Fold>,
+}
+
+impl Exl3Folds {
+    /// Plan the folds of `graph` for the two fusion switches. Returns an empty table without
+    /// scanning op I/O when `fuse_had` is off or no one-row EXL3 `Linear` exists.
+    pub(in crate::adapter) fn plan(graph: &Graph, fuse_had: bool, fuse_add: bool) -> Self {
+        if !fuse_had {
+            return Self {
+                folds: HashMap::new(),
+            };
+        }
+        let mut candidates: Vec<usize> = Vec::new();
+        for (i, op) in graph.ops.iter().enumerate() {
+            if let Op::Linear { weight, m: 1, .. } = op
+                && graph.desc(*weight).dtype == infr_core::DType::Exl3
+            {
+                candidates.push(i);
+            }
+        }
+        if candidates.is_empty() {
+            return Self {
+                folds: HashMap::new(),
+            };
+        }
+        let liveness = TouchLiveness::build(graph, &candidates);
+        let mut folds = HashMap::new();
+        for lin in candidates {
+            let Some(gemv) = rotated_gemv(graph, &liveness, lin, fuse_add) else {
+                continue;
+            };
+            folds.insert(lin, Fold::Linear(gemv));
+            // `rotated_gemv` verified both rotations sit directly around `lin`.
+            folds.insert(lin - 1, Fold::Skip);
+            folds.insert(lin + 1, Fold::Skip);
+            if gemv.res.is_some() {
+                folds.insert(lin + 2, Fold::Skip);
+            }
+        }
+        Self { folds }
+    }
+
+    /// What `op_idx` is to its fused decode projection, or `None` when it stays unfused.
+    pub(in crate::adapter) fn fold(&self, op_idx: usize) -> Option<Fold> {
+        self.folds.get(&op_idx).copied()
+    }
+}
+
+/// Liveness queries a fold candidate needs beyond its local four-op window.
+trait FoldLiveness {
+    /// Whether `t` is `TensorKind::Internal` and not read by any op from `from` onwards before
+    /// being written again.
+    fn dead_internal_after(&self, from: usize, t: TensorId) -> bool;
+    /// Whether any op strictly before `linear` writes `t`.
+    fn written_before(&self, linear: usize, t: TensorId) -> bool;
+}
+
+const TOUCH_READ: u8 = 1;
+const TOUCH_WRITE: u8 = 2;
+
+/// One op that reads and/or writes a tracked tensor.
+#[derive(Clone, Copy)]
+struct Touch {
+    op: usize,
+    flags: u8,
+}
+
+/// Single-pass touch index over the tensors the fold checks query: each tensor's sorted
+/// `(op, read/write)` events and its first write, so every liveness query is a binary search
+/// instead of an op scan.
+struct TouchLiveness<'a> {
+    graph: &'a Graph,
+    /// Tensor id → slot in `events`/`first_write`, or `u32::MAX` when untracked.
+    slot: Vec<u32>,
+    /// Per tracked tensor, ascending op indices touching it, flags merged per op.
+    events: Vec<Vec<Touch>>,
+    /// Per tracked tensor, the first op index that writes it.
+    first_write: Vec<usize>,
+}
+
+impl<'a> TouchLiveness<'a> {
+    fn build(graph: &'a Graph, candidates: &[usize]) -> Self {
+        let mut tracked: Vec<TensorId> = Vec::new();
+        for &lin in candidates {
+            if let Some(Op::Linear { x, dst, .. }) = graph.ops.get(lin) {
+                tracked.push(*x);
+                tracked.push(*dst);
+            }
+            if let Some(Op::Hadamard { dst, .. }) = graph.ops.get(lin + 1) {
+                tracked.push(*dst);
+            }
+            if let Some(Op::Add { a, b, .. }) = graph.ops.get(lin + 2) {
+                tracked.push(*a);
+                tracked.push(*b);
+            }
+        }
+        tracked.sort_unstable_by_key(|t| t.0);
+        tracked.dedup();
+        let mut slot = vec![u32::MAX; graph.tensors.len()];
+        for (i, t) in tracked.iter().enumerate() {
+            slot[t.0 as usize] = i as u32;
+        }
+        let mut events: Vec<Vec<Touch>> = vec![Vec::new(); tracked.len()];
+        let mut first_write = vec![usize::MAX; tracked.len()];
+        for (op_idx, op) in graph.ops.iter().enumerate() {
+            let (reads, writes) = op.io();
+            for &t in &reads {
+                Self::record(&slot, &mut events, &mut first_write, t, op_idx, TOUCH_READ);
+            }
+            for &t in &writes {
+                Self::record(&slot, &mut events, &mut first_write, t, op_idx, TOUCH_WRITE);
+            }
+        }
+        Self {
+            graph,
+            slot,
+            events,
+            first_write,
+        }
+    }
+
+    fn record(
+        slot: &[u32],
+        events: &mut [Vec<Touch>],
+        first_write: &mut [usize],
+        t: TensorId,
+        op_idx: usize,
+        flags: u8,
+    ) {
+        let s = slot[t.0 as usize];
+        if s == u32::MAX {
+            return;
+        }
+        let s = s as usize;
+        let evs = &mut events[s];
+        if let Some(last) = evs.last_mut()
+            && last.op == op_idx
+        {
+            last.flags |= flags;
+        } else {
+            evs.push(Touch { op: op_idx, flags });
+        }
+        if flags & TOUCH_WRITE != 0 {
+            first_write[s] = first_write[s].min(op_idx);
+        }
+    }
+}
+
+impl FoldLiveness for TouchLiveness<'_> {
+    fn dead_internal_after(&self, from: usize, t: TensorId) -> bool {
+        if self.graph.tensors[t.0 as usize].kind != TensorKind::Internal {
+            return false;
+        }
+        let s = self.slot[t.0 as usize];
+        debug_assert_ne!(
+            s,
+            u32::MAX,
+            "TouchLiveness::dead_internal_after queried an untracked tensor"
+        );
+        if s == u32::MAX {
+            return true;
+        }
+        let events = &self.events[s as usize];
+        let next = events.partition_point(|ev| ev.op < from);
+        match events.get(next) {
+            Some(ev) => ev.flags & TOUCH_READ == 0,
+            None => true,
+        }
+    }
+
+    fn written_before(&self, linear: usize, t: TensorId) -> bool {
+        let s = self.slot[t.0 as usize];
+        s != u32::MAX && self.first_write[s as usize] < linear
+    }
+}
+
+/// Full-scan liveness oracle for the naive [`fold_of`] test reference.
+#[cfg(test)]
+struct ScanLiveness<'a>(&'a Graph);
+
+#[cfg(test)]
+impl FoldLiveness for ScanLiveness<'_> {
+    fn dead_internal_after(&self, from: usize, t: TensorId) -> bool {
+        let graph = self.0;
+        if graph.tensors[t.0 as usize].kind != TensorKind::Internal {
+            return false;
+        }
+        for op in &graph.ops[from..] {
+            let (reads, writes) = op.io();
+            if reads.contains(&t) {
+                return false;
+            }
+            if writes.contains(&t) {
+                break;
+            }
+        }
+        true
+    }
+
+    fn written_before(&self, linear: usize, t: TensorId) -> bool {
+        self.0.ops[..linear].iter().any(|op| op.io().1.contains(&t))
+    }
+}
+
+/// Naive per-op fold reference, rescanning the graph on every call. Production paths use
+/// [`Exl3Folds::plan`]; tests compare its table against this.
+#[cfg(test)]
+fn fold_of(graph: &Graph, op_idx: usize, fuse_had: bool, fuse_add: bool) -> Option<Fold> {
     if !fuse_had {
         return None;
     }
+    let liveness = ScanLiveness(graph);
     match graph.ops.get(op_idx)? {
-        Op::Linear { .. } => rotated_gemv(graph, op_idx, fuse_add).map(Fold::Linear),
+        Op::Linear { .. } => rotated_gemv(graph, &liveness, op_idx, fuse_add).map(Fold::Linear),
         Op::Hadamard { inverse: false, .. } => {
-            rotated_gemv(graph, op_idx + 1, fuse_add).map(|_| Fold::Skip)
+            rotated_gemv(graph, &liveness, op_idx + 1, fuse_add).map(|_| Fold::Skip)
         }
         Op::Hadamard { inverse: true, .. } => {
-            rotated_gemv(graph, op_idx.checked_sub(1)?, fuse_add).map(|_| Fold::Skip)
+            rotated_gemv(graph, &liveness, op_idx.checked_sub(1)?, fuse_add).map(|_| Fold::Skip)
         }
         Op::Add { .. } => op_idx
             .checked_sub(2)
-            .and_then(|lin| rotated_gemv(graph, lin, fuse_add))
+            .and_then(|lin| rotated_gemv(graph, &liveness, lin, fuse_add))
             .filter(|r| r.res.is_some())
             .map(|_| Fold::Skip),
         _ => None,
     }
 }
 
-/// Whether `t` is `TensorKind::Internal` and not read by any op from `from` onwards before being
-/// written again.
-fn is_dead_internal_after(graph: &Graph, from: usize, t: TensorId) -> bool {
-    if graph.tensors[t.0 as usize].kind != TensorKind::Internal {
-        return false;
-    }
-    for op in &graph.ops[from..] {
-        let (reads, writes) = op.io();
-        if reads.contains(&t) {
-            return false;
-        }
-        if writes.contains(&t) {
-            break;
-        }
-    }
-    true
-}
-
-fn rotated_gemv(graph: &Graph, linear: usize, fuse_add: bool) -> Option<RotatedGemv> {
+fn rotated_gemv(
+    graph: &Graph,
+    liveness: &impl FoldLiveness,
+    linear: usize,
+    fuse_add: bool,
+) -> Option<RotatedGemv> {
     let Op::Linear {
         x: x_hat,
         weight,
@@ -172,7 +360,7 @@ fn rotated_gemv(graph: &Graph, linear: usize, fuse_add: bool) -> Option<RotatedG
     // `x_hat` and `y_hat` are written by the unfused path alone: nothing after the triple may read
     // either before the op that writes it next, and neither is a tensor the caller reads back.
     for t in [*x_hat, *y_hat] {
-        if !is_dead_internal_after(graph, linear + 2, t) {
+        if !liveness.dead_internal_after(linear + 2, t) {
             return None;
         }
     }
@@ -186,7 +374,7 @@ fn rotated_gemv(graph: &Graph, linear: usize, fuse_add: bool) -> Option<RotatedG
             n,
         }) = graph.ops.get(linear + 2)
         && *n == *out_f
-        && is_dead_internal_after(graph, linear + 3, *dst)
+        && liveness.dead_internal_after(linear + 3, *dst)
     {
         let residual = if b == dst && a != dst {
             Some(*a)
@@ -199,7 +387,7 @@ fn rotated_gemv(graph: &Graph, linear: usize, fuse_add: bool) -> Option<RotatedG
             // An Internal residual with no write before `linear` would need an arena zero-fill at
             // `linear + 2`, which runs after `linear` — leave such an Add unfused.
             let res_ready = graph.tensors[r.0 as usize].kind != TensorKind::Internal
-                || graph.ops[..linear].iter().any(|op| op.io().1.contains(&r));
+                || liveness.written_before(linear, r);
             if res_ready {
                 res = Some(r);
                 final_dst = *add_dst;
@@ -499,5 +687,364 @@ mod tests {
             Some(Fold::Linear(r)) if r.x == x && r.res.is_none() && r.dst == y
         ));
         assert!(fold_of(&g, 3, true, false).is_none());
+    }
+
+    fn exl3_w(g: &mut Graph) -> TensorId {
+        g.weight(TensorDesc::new(vec![128 * 128], infr_core::DType::Exl3))
+    }
+
+    /// Compare `Exl3Folds::plan` with the naive `fold_of` reference for every op and selector;
+    /// returns whether any op folded.
+    fn assert_plan_matches_fold_of(g: &Graph, fuse_had: bool, fuse_add: bool) -> bool {
+        let plan = Exl3Folds::plan(g, fuse_had, fuse_add);
+        let mut any = false;
+        for op_idx in 0..g.ops.len() {
+            let want = fold_of(g, op_idx, fuse_had, fuse_add);
+            let got = plan.fold(op_idx);
+            assert_eq!(
+                got, want,
+                "op {op_idx} (fuse_had={fuse_had}, fuse_add={fuse_add})"
+            );
+            any |= got.is_some();
+        }
+        any
+    }
+
+    /// The precomputed fold table matches the naive `fold_of` reference across plain, seeded
+    /// internal-residual and input-residual projections, in both fusion-selector combinations.
+    #[test]
+    fn exl3_folds_plan_matches_fold_of_on_foldable_projections() {
+        let mut g = Graph::new();
+        // Projection 0: plain triple.
+        let (x0, y0) = (g.input(f32d(128)), g.output(f32d(128)));
+        let (xr0, yr0) = (g.internal(f32d(128)), g.internal(f32d(128)));
+        let (suh0, svh0) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w0 = exl3_w(&mut g);
+        hadamard(&mut g, x0, suh0, xr0, false);
+        linear(&mut g, xr0, w0, yr0);
+        hadamard(&mut g, yr0, svh0, y0, true);
+
+        // Projection 1: trailing Add over an Internal residual written before the projection.
+        let seed = g.input(f32d(128));
+        let res = g.internal(f32d(128));
+        g.push(Op::Copy {
+            src: seed,
+            src_off: 0,
+            dst: res,
+            dst_off: 0,
+            n: 128,
+        });
+        let x1 = g.input(f32d(128));
+        let join1 = g.output(f32d(128));
+        let (xr1, yr1, y1i) = (
+            g.internal(f32d(128)),
+            g.internal(f32d(128)),
+            g.internal(f32d(128)),
+        );
+        let (suh1, svh1) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w1 = exl3_w(&mut g);
+        hadamard(&mut g, x1, suh1, xr1, false);
+        linear(&mut g, xr1, w1, yr1);
+        hadamard(&mut g, yr1, svh1, y1i, true);
+        g.push(Op::Add {
+            a: res,
+            b: y1i,
+            dst: join1,
+            n: 128,
+        });
+
+        // Projection 2: trailing Add over an Input residual.
+        let (x2, res_in, out2) = (g.input(f32d(128)), g.input(f32d(128)), g.output(f32d(128)));
+        let (xr2, yr2, y2i) = (
+            g.internal(f32d(128)),
+            g.internal(f32d(128)),
+            g.internal(f32d(128)),
+        );
+        let (suh2, svh2) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w2 = exl3_w(&mut g);
+        hadamard(&mut g, x2, suh2, xr2, false);
+        linear(&mut g, xr2, w2, yr2);
+        hadamard(&mut g, yr2, svh2, y2i, true);
+        g.push(Op::Add {
+            a: res_in,
+            b: y2i,
+            dst: out2,
+            n: 128,
+        });
+
+        assert!(assert_plan_matches_fold_of(&g, true, true));
+        assert!(assert_plan_matches_fold_of(&g, true, false));
+        assert!(!assert_plan_matches_fold_of(&g, false, true));
+        assert!(!assert_plan_matches_fold_of(&g, false, false));
+
+        let folded = Exl3Folds::plan(&g, true, true);
+        assert!(matches!(folded.fold(0), Some(Fold::Skip)));
+        assert!(matches!(
+            folded.fold(1),
+            Some(Fold::Linear(r))
+                if r.x == x0 && r.suh == suh0 && r.svh == svh0 && r.res.is_none() && r.dst == y0
+        ));
+        assert!(matches!(folded.fold(2), Some(Fold::Skip)));
+        assert!(folded.fold(3).is_none());
+        assert!(matches!(folded.fold(4), Some(Fold::Skip)));
+        assert!(matches!(
+            folded.fold(5),
+            Some(Fold::Linear(r))
+                if r.x == x1 && r.suh == suh1 && r.svh == svh1 && r.res == Some(res) && r.dst == join1
+        ));
+        assert!(matches!(folded.fold(6), Some(Fold::Skip)));
+        assert!(matches!(folded.fold(7), Some(Fold::Skip)));
+        assert!(matches!(folded.fold(8), Some(Fold::Skip)));
+        assert!(matches!(
+            folded.fold(9),
+            Some(Fold::Linear(r))
+                if r.x == x2 && r.suh == suh2 && r.svh == svh2 && r.res == Some(res_in) && r.dst == out2
+        ));
+        assert!(matches!(folded.fold(10), Some(Fold::Skip)));
+        assert!(matches!(folded.fold(11), Some(Fold::Skip)));
+
+        let no_add = Exl3Folds::plan(&g, true, false);
+        assert!(matches!(
+            no_add.fold(5),
+            Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y1i
+        ));
+        assert!(no_add.fold(7).is_none());
+        assert!(matches!(
+            no_add.fold(9),
+            Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y2i
+        ));
+        assert!(no_add.fold(11).is_none());
+
+        // A graph with no one-row EXL3 Linear yields an empty table.
+        let mut dense = Graph::new();
+        let (dx, dy) = (dense.input(f32d(128)), dense.output(f32d(128)));
+        let dw = dense.weight(TensorDesc::new(vec![128 * 128], infr_core::DType::F16));
+        linear(&mut dense, dx, dw, dy);
+        assert!(Exl3Folds::plan(&dense, true, true).folds.is_empty());
+        assert!(!assert_plan_matches_fold_of(&dense, true, true));
+    }
+
+    /// The precomputed fold table matches the naive `fold_of` reference on every blocked shape:
+    /// wrong weight dtype or row count, offset weight, other rotation block, non-internal or
+    /// aliased intermediates, later reads, and unfusable trailing Adds.
+    #[test]
+    fn exl3_folds_plan_matches_fold_of_on_blocked_projections() {
+        let exl3 = infr_core::DType::Exl3;
+        let rotated = |weight: infr_core::DType, m: u32, w_off: u32, block: u32| {
+            let mut g = Graph::new();
+            let (x, y) = (g.input(f32d(128)), g.output(f32d(128)));
+            let (xr, yr) = (g.internal(f32d(128)), g.internal(f32d(128)));
+            let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+            let w = g.weight(TensorDesc::new(vec![128 * 128], weight));
+            g.push(Op::Hadamard {
+                x,
+                signs: suh,
+                dst: xr,
+                rows: 1,
+                n: 128,
+                block,
+                inverse: false,
+            });
+            g.push(Op::Linear {
+                x: xr,
+                weight: w,
+                dst: yr,
+                m,
+                in_f: 128,
+                out_f: 128,
+                w_off,
+            });
+            g.push(Op::Hadamard {
+                x: yr,
+                signs: svh,
+                dst: y,
+                rows: 1,
+                n: 128,
+                block,
+                inverse: true,
+            });
+            g
+        };
+        for g in [
+            rotated(infr_core::DType::F16, 1, 0, 128),
+            rotated(exl3, 2, 0, 128),
+            rotated(exl3, 1, 1, 128),
+            rotated(exl3, 1, 0, 64),
+        ] {
+            assert!(!assert_plan_matches_fold_of(&g, true, true));
+            assert!(!assert_plan_matches_fold_of(&g, true, false));
+            assert!(Exl3Folds::plan(&g, true, true).folds.is_empty());
+        }
+
+        // `x_hat` not Internal.
+        let mut g = Graph::new();
+        let x = g.input(f32d(128));
+        let xr = g.output(f32d(128));
+        let (yr, y) = (g.internal(f32d(128)), g.output(f32d(128)));
+        let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w = exl3_w(&mut g);
+        hadamard(&mut g, x, suh, xr, false);
+        linear(&mut g, xr, w, yr);
+        hadamard(&mut g, yr, svh, y, true);
+        assert!(!assert_plan_matches_fold_of(&g, true, true));
+
+        // Forward input aliases the Linear output.
+        let mut g = Graph::new();
+        let t = g.internal(f32d(128));
+        let xr = g.internal(f32d(128));
+        let y = g.output(f32d(128));
+        let signs = g.weight(f32d(128));
+        let w = exl3_w(&mut g);
+        hadamard(&mut g, t, signs, xr, false);
+        linear(&mut g, xr, w, t);
+        hadamard(&mut g, t, signs, y, true);
+        assert!(!assert_plan_matches_fold_of(&g, true, true));
+
+        // Later reads of `x_hat` or of `y_hat`.
+        for read_x_hat in [true, false] {
+            let mut g = Graph::new();
+            let (x, y) = (g.input(f32d(128)), g.output(f32d(128)));
+            let (xr, yr) = (g.internal(f32d(128)), g.internal(f32d(128)));
+            let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+            let w = exl3_w(&mut g);
+            hadamard(&mut g, x, suh, xr, false);
+            linear(&mut g, xr, w, yr);
+            hadamard(&mut g, yr, svh, y, true);
+            let spy = g.internal(f32d(128));
+            g.push(Op::Scale {
+                x: if read_x_hat { xr } else { yr },
+                dst: spy,
+                s: 1.0,
+                n: 128,
+            });
+            assert!(!assert_plan_matches_fold_of(&g, true, true));
+        }
+
+        // Bare EXL3 Linear without its rotations.
+        let mut g = Graph::new();
+        let (x, y) = (g.input(f32d(128)), g.output(f32d(128)));
+        let w = exl3_w(&mut g);
+        linear(&mut g, x, w, y);
+        assert!(!assert_plan_matches_fold_of(&g, true, true));
+
+        // Residual Add cases: n != out_f, an unwritten Internal residual, both Add operands equal
+        // to the inverse output, and a later read of the inverse output. In each, the Linear still
+        // folds without the Add; the Add does not.
+        let mut g = Graph::new();
+        let (res, x, y, y_inv) = (
+            g.input(f32d(128)),
+            g.input(f32d(128)),
+            g.output(f32d(128)),
+            g.internal(f32d(128)),
+        );
+        let (xr, yr) = (g.internal(f32d(128)), g.internal(f32d(128)));
+        let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w = exl3_w(&mut g);
+        hadamard(&mut g, x, suh, xr, false);
+        linear(&mut g, xr, w, yr);
+        hadamard(&mut g, yr, svh, y_inv, true);
+        g.push(Op::Add {
+            a: res,
+            b: y_inv,
+            dst: y,
+            n: 64,
+        });
+        assert!(assert_plan_matches_fold_of(&g, true, true));
+        let plan = Exl3Folds::plan(&g, true, true);
+        assert!(matches!(
+            plan.fold(1),
+            Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y_inv
+        ));
+        assert!(plan.fold(3).is_none());
+
+        // Unwritten Internal residual.
+        let mut g = Graph::new();
+        let res = g.internal(f32d(128));
+        let (x, y, y_inv) = (
+            g.input(f32d(128)),
+            g.output(f32d(128)),
+            g.internal(f32d(128)),
+        );
+        let (xr, yr) = (g.internal(f32d(128)), g.internal(f32d(128)));
+        let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w = exl3_w(&mut g);
+        hadamard(&mut g, x, suh, xr, false);
+        linear(&mut g, xr, w, yr);
+        hadamard(&mut g, yr, svh, y_inv, true);
+        g.push(Op::Add {
+            a: res,
+            b: y_inv,
+            dst: y,
+            n: 128,
+        });
+        assert!(assert_plan_matches_fold_of(&g, true, true));
+        let plan = Exl3Folds::plan(&g, true, true);
+        assert!(matches!(
+            plan.fold(1),
+            Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y_inv
+        ));
+        assert!(plan.fold(3).is_none());
+
+        // Both Add operands equal the inverse output.
+        let mut g = Graph::new();
+        let (x, y, y_inv) = (
+            g.input(f32d(128)),
+            g.output(f32d(128)),
+            g.internal(f32d(128)),
+        );
+        let (xr, yr) = (g.internal(f32d(128)), g.internal(f32d(128)));
+        let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w = exl3_w(&mut g);
+        hadamard(&mut g, x, suh, xr, false);
+        linear(&mut g, xr, w, yr);
+        hadamard(&mut g, yr, svh, y_inv, true);
+        g.push(Op::Add {
+            a: y_inv,
+            b: y_inv,
+            dst: y,
+            n: 128,
+        });
+        assert!(assert_plan_matches_fold_of(&g, true, true));
+        let plan = Exl3Folds::plan(&g, true, true);
+        assert!(matches!(
+            plan.fold(1),
+            Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y_inv
+        ));
+        assert!(plan.fold(3).is_none());
+
+        // Later read of the inverse output blocks the Add.
+        let mut g = Graph::new();
+        let (res, x, y, y_inv) = (
+            g.input(f32d(128)),
+            g.input(f32d(128)),
+            g.output(f32d(128)),
+            g.internal(f32d(128)),
+        );
+        let tail = g.output(f32d(128));
+        let (xr, yr) = (g.internal(f32d(128)), g.internal(f32d(128)));
+        let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w = exl3_w(&mut g);
+        hadamard(&mut g, x, suh, xr, false);
+        linear(&mut g, xr, w, yr);
+        hadamard(&mut g, yr, svh, y_inv, true);
+        g.push(Op::Add {
+            a: res,
+            b: y_inv,
+            dst: y,
+            n: 128,
+        });
+        g.push(Op::Scale {
+            x: y_inv,
+            dst: tail,
+            s: 1.0,
+            n: 128,
+        });
+        assert!(assert_plan_matches_fold_of(&g, true, true));
+        let plan = Exl3Folds::plan(&g, true, true);
+        assert!(matches!(
+            plan.fold(1),
+            Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y_inv
+        ));
+        assert!(plan.fold(3).is_none());
     }
 }

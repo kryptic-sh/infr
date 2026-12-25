@@ -775,16 +775,22 @@ fn execute_static_inner(
         Ok((plan, dense_paged, is_dynamic))
     };
 
-    let (active_graph, mut plan, dense_paged, is_dynamic, scratch, mut arena_rt, mut pool) =
+    let (active_graph, mut plan, dense_paged, is_dynamic, scratch, mut arena_rt, mut pool, folds) =
         if be_.tuning().memory_act_arena {
             // Split each cleanly-overwritten `Internal` tensor into a fresh SSA `TensorId` per def
             // so `plan_arena_with_scratch` gives every layer and phase its own disjoint lifetime.
             // `Input`, `Weight`, and `Output` IDs are untouched, so `bindings` stays valid.
             let ssa = graph.ssa_split_internals();
             let (plan, dense_paged, is_dynamic) = plan_for(&ssa)?;
+            let folds = exl3_linear::Exl3Folds::plan(
+                &ssa,
+                be_.tuning().exl3_mmv_fuse_had,
+                be_.cfg().kernels.vulkan.fuse_add,
+            );
             let extra_plan = arena_scratch::collect_extra_scratch(
                 be_,
                 &ssa,
+                &folds,
                 bindings,
                 aliases,
                 &plan.linear_add,
@@ -794,14 +800,26 @@ fn execute_static_inner(
                 dense_paged,
             );
             match alloc_arena_scratch(be_, &ssa, extra_plan)? {
-                Some((scratch, arena_rt, pool)) => {
-                    (ssa, plan, dense_paged, is_dynamic, scratch, arena_rt, pool)
-                }
+                Some((scratch, arena_rt, pool)) => (
+                    ssa,
+                    plan,
+                    dense_paged,
+                    is_dynamic,
+                    scratch,
+                    arena_rt,
+                    pool,
+                    folds,
+                ),
                 None => {
                     // Separate fallback: revert to the compact original graph so `alloc_scratch`
                     // does not allocate per-layer copies of every `Internal` tensor.
                     let (plan, dense_paged, is_dynamic) = plan_for(graph)?;
                     let scratch = alloc_scratch(be_, graph)?;
+                    let folds = exl3_linear::Exl3Folds::plan(
+                        graph,
+                        be_.tuning().exl3_mmv_fuse_had,
+                        be_.cfg().kernels.vulkan.fuse_add,
+                    );
                     (
                         std::borrow::Cow::Borrowed(graph),
                         plan,
@@ -810,12 +828,18 @@ fn execute_static_inner(
                         scratch,
                         None,
                         ScratchPool::unplanned(),
+                        folds,
                     )
                 }
             }
         } else {
             let (plan, dense_paged, is_dynamic) = plan_for(graph)?;
             let scratch = alloc_scratch(be_, graph)?;
+            let folds = exl3_linear::Exl3Folds::plan(
+                graph,
+                be_.tuning().exl3_mmv_fuse_had,
+                be_.cfg().kernels.vulkan.fuse_add,
+            );
             (
                 std::borrow::Cow::Borrowed(graph),
                 plan,
@@ -824,6 +848,7 @@ fn execute_static_inner(
                 scratch,
                 None,
                 ScratchPool::unplanned(),
+                folds,
             )
         };
     let graph: &Graph = &active_graph;
@@ -899,6 +924,7 @@ fn execute_static_inner(
     let mut lowering = StaticLowering {
         be_,
         graph,
+        folds: &folds,
         scratch: &scratch,
         bindings,
         aliases,
@@ -1208,6 +1234,7 @@ enum Folded {
 struct StaticLowering<'be, 'a> {
     be_: &'be VulkanBackend,
     graph: &'a Graph,
+    folds: &'a exl3_linear::Exl3Folds,
     scratch: &'a [Option<Box<dyn Buffer>>],
     bindings: &'a Bindings<'a>,
     aliases: Option<&'a crate::pager::WeightAliases>,
@@ -1375,6 +1402,7 @@ impl<'be> StaticLowering<'be, '_> {
             LowerCtx {
                 be_: self.be_,
                 graph: self.graph,
+                folds: self.folds,
                 op_idx,
                 rec,
                 scratch: self.scratch,

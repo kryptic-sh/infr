@@ -602,6 +602,9 @@ fn live_lower_bound(intervals: &[Interval]) -> usize {
     peak as usize
 }
 
+/// Op-index block width used to bucket placed intervals in [`greedy_place`].
+const PLACE_BUCKET_OPS: usize = 64;
+
 /// Size-descending first-fit greedy placement with `align`-byte offset alignment.
 /// Returns `(total_arena_bytes, offsets_in_input_order)`.
 fn greedy_place(intervals: &[Interval], align: usize) -> (usize, Vec<usize>) {
@@ -627,13 +630,41 @@ fn greedy_place(intervals: &[Interval], align: usize) -> (usize, Vec<usize>) {
     let mut active_spans: Vec<(usize, usize)> = Vec::new();
     let mut peak = 0usize;
 
+    // Each placed interval is indexed under every op-index block its `[first_op, last_op]` span
+    // touches, so a placement query visits only blocks overlapping the new interval instead of
+    // every placed interval. `seen` stamps each placed index checked in the current query, so an
+    // interval stored under several blocks is still tested once per query.
+    let bucket_count = intervals
+        .iter()
+        .map(|iv| iv.first_op.max(iv.last_op) / PLACE_BUCKET_OPS + 1)
+        .max()
+        .unwrap_or(0);
+    let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); bucket_count];
+    let mut seen = vec![0u32; intervals.len()];
+    let mut stamp = 0u32;
+
     for idx in order {
         let iv = &intervals[idx];
+        debug_assert!(iv.first_op <= iv.last_op);
         let aligned_size = iv.size.next_multiple_of(align);
         active_spans.clear();
-        for p in &placed {
-            if p.aligned_size > 0 && p.first_op <= iv.last_op && iv.first_op <= p.last_op {
-                active_spans.push((p.offset, p.offset + p.aligned_size));
+        stamp = stamp.wrapping_add(1);
+        if stamp == 0 {
+            seen.fill(0);
+            stamp = 1;
+        }
+        let first_bucket = iv.first_op / PLACE_BUCKET_OPS;
+        let last_bucket = iv.last_op / PLACE_BUCKET_OPS;
+        for bucket in &buckets[first_bucket..=last_bucket] {
+            for &p_idx in bucket {
+                if seen[p_idx] == stamp {
+                    continue;
+                }
+                seen[p_idx] = stamp;
+                let p = &placed[p_idx];
+                if p.aligned_size > 0 && p.first_op <= iv.last_op && iv.first_op <= p.last_op {
+                    active_spans.push((p.offset, p.offset + p.aligned_size));
+                }
             }
         }
         active_spans.sort_unstable();
@@ -649,12 +680,16 @@ fn greedy_place(intervals: &[Interval], align: usize) -> (usize, Vec<usize>) {
         }
 
         offsets[idx] = candidate;
+        let p_idx = placed.len();
         placed.push(Placed {
             first_op: iv.first_op,
             last_op: iv.last_op,
             offset: candidate,
             aligned_size,
         });
+        for bucket in &mut buckets[first_bucket..=last_bucket] {
+            bucket.push(p_idx);
+        }
         peak = peak.max(candidate + aligned_size);
     }
 
@@ -1190,6 +1225,111 @@ mod tests {
                     "trial {trial}: tensor {idx} placement mismatch"
                 );
             }
+        }
+    }
+
+    /// Unbucketed full-scan reference for [`greedy_place`], used to check the bucketed placement
+    /// yields identical offsets and total size.
+    fn greedy_place_naive(intervals: &[Interval], align: usize) -> (usize, Vec<usize>) {
+        struct Placed {
+            first_op: usize,
+            last_op: usize,
+            offset: usize,
+            aligned_size: usize,
+        }
+        let mut order: Vec<usize> = (0..intervals.len()).collect();
+        order.sort_unstable_by_key(|&i| {
+            (
+                Reverse(intervals[i].size),
+                intervals[i].first_op,
+                intervals[i].last_op,
+                i,
+            )
+        });
+        let mut placed: Vec<Placed> = Vec::with_capacity(intervals.len());
+        let mut offsets = vec![0usize; intervals.len()];
+        let mut active_spans: Vec<(usize, usize)> = Vec::new();
+        let mut peak = 0usize;
+        for idx in order {
+            let iv = &intervals[idx];
+            let aligned_size = iv.size.next_multiple_of(align);
+            active_spans.clear();
+            for p in &placed {
+                if p.aligned_size > 0 && p.first_op <= iv.last_op && iv.first_op <= p.last_op {
+                    active_spans.push((p.offset, p.offset + p.aligned_size));
+                }
+            }
+            active_spans.sort_unstable();
+            let mut candidate = 0usize;
+            for &(occ_start, occ_end) in &active_spans {
+                if candidate + aligned_size <= occ_start {
+                    break;
+                }
+                if candidate < occ_end {
+                    candidate = occ_end.next_multiple_of(align);
+                }
+            }
+            offsets[idx] = candidate;
+            placed.push(Placed {
+                first_op: iv.first_op,
+                last_op: iv.last_op,
+                offset: candidate,
+                aligned_size,
+            });
+            peak = peak.max(candidate + aligned_size);
+        }
+        (peak, offsets)
+    }
+
+    #[test]
+    fn bucketed_greedy_place_matches_full_scan_offsets_and_total() {
+        let make = |i: usize, size: usize, first_op: usize, last_op: usize| Interval {
+            target: PlacementTarget::Tensor(i),
+            size,
+            first_op,
+            last_op,
+        };
+        // Intervals crossing several buckets, overlapping shorter ones inside their span, with
+        // adjacent disjoint endpoints and a zero-size interval.
+        let explicit = vec![
+            make(0, 4096, 0, 190),
+            make(1, 1024, 32, 40),
+            make(2, 2048, 70, 140),
+            make(3, 512, 100, 100),
+            make(4, 1024, 191, 191),
+            make(5, 256, 0, 0),
+            make(6, 0, 64, 128),
+            make(7, 3072, 65, 67),
+        ];
+        for align in [1usize, 64, 256] {
+            assert_eq!(
+                greedy_place(&explicit, align),
+                greedy_place_naive(&explicit, align),
+                "explicit align {align}"
+            );
+        }
+
+        let mut rng = rngr::XorShift64::new(0x56_B0C4_E7ED_5EED);
+        for trial in 0..64 {
+            let n = 8 + (rng.next_u64() as usize % 96);
+            let op_span = 128 + (rng.next_u64() as usize % (PLACE_BUCKET_OPS * 12));
+            let mut intervals = Vec::with_capacity(n + 1);
+            for i in 0..n {
+                let a = rng.next_u64() as usize % op_span;
+                let b = rng.next_u64() as usize % op_span;
+                let (first_op, last_op) = if a <= b { (a, b) } else { (b, a) };
+                let size = 4 * (1 + (rng.next_u64() as usize % 512));
+                intervals.push(make(i, size, first_op, last_op));
+            }
+            // A long-lived interval over most of the op range forces multi-bucket sharing.
+            let long_first = rng.next_u64() as usize % (op_span / 4 + 1);
+            intervals.push(make(n, 2048, long_first, op_span - 1));
+            let align = [1usize, 64, 256][trial % 3];
+            assert_eq!(
+                greedy_place(&intervals, align),
+                greedy_place_naive(&intervals, align),
+                "trial {trial} align {align}"
+            );
         }
     }
 

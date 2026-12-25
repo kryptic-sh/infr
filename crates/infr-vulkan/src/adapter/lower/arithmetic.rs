@@ -6,24 +6,12 @@ use super::*;
 pub(in crate::adapter) fn add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx {
-        be_,
-        graph,
-        op_idx,
-        rec,
-        ..
+        op_idx, rec, folds, ..
     } = cx;
     let Op::Add { a, b, dst, n } = op else {
         unreachable!("`lower_op` sends only `Op::Add` here");
     };
-    if matches!(
-        exl3_linear::fold_of(
-            graph,
-            op_idx,
-            be_.tuning().exl3_mmv_fuse_had,
-            be_.cfg().kernels.vulkan.fuse_add,
-        ),
-        Some(exl3_linear::Fold::Skip)
-    ) {
+    if matches!(folds.fold(op_idx), Some(exl3_linear::Fold::Skip)) {
         return Ok(());
     }
     rec.add(r(*a)?, r(*b)?, r(*dst)?, *n as usize);
@@ -70,6 +58,7 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         be_,
         graph,
         bindings,
+        folds,
         op_idx,
         rec,
         fused_add,
@@ -90,15 +79,7 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         unreachable!("`lower_op` sends only `Op::Hadamard` here");
     };
     // The rotation of an EXL3 decode projection the fused GEMV applies itself.
-    if matches!(
-        exl3_linear::fold_of(
-            graph,
-            op_idx,
-            be_.tuning().exl3_mmv_fuse_had,
-            be_.cfg().kernels.vulkan.fuse_add,
-        ),
-        Some(exl3_linear::Fold::Skip)
-    ) {
+    if matches!(folds.fold(op_idx), Some(exl3_linear::Fold::Skip)) {
         return Ok(());
     }
     infr_core::graph::check_hadamard(graph, op).map_err(|e| be(format!("vulkan {e}")))?;

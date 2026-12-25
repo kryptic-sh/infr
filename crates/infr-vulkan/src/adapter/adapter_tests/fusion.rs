@@ -304,6 +304,7 @@ fn add_rms_norm_q8_scratch_spans_the_fused_pair_and_its_linear_consumer() {
     let plan = arena_scratch::collect_extra_scratch_with(
         env,
         &g,
+        &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
         &HashMap::new(),
         &fused,
         &skip,
@@ -328,6 +329,7 @@ fn add_rms_norm_q8_scratch_spans_the_fused_pair_and_its_linear_consumer() {
     let plan_unfused = arena_scratch::collect_extra_scratch_with(
         env,
         &g,
+        &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
         &HashMap::new(),
         &HashMap::new(),
         &std::collections::HashSet::new(),

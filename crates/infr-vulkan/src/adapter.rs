@@ -783,6 +783,8 @@ pub(in crate::adapter) fn op_tap_folded(
 struct LowerCtx<'a, 'r> {
     be_: &'a VulkanBackend,
     graph: &'a Graph,
+    /// Precomputed EXL3 rotation folds for this forward/recording.
+    folds: &'a exl3_linear::Exl3Folds,
     op_idx: usize,
     rec: &'a Recorder<'r>,
     scratch: &'a [Option<Box<dyn Buffer>>],

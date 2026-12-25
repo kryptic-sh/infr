@@ -13,12 +13,15 @@
 // the exact `quant_q8` rounding (`exact_div`, `roundEven`, `subgroupMax`, `subgroupAdd`),
 // giving bit-identical `y`, `qa`, `dact` and `sact`. The `-DWIDE -DQ8` decode build splits pass
 // 2 across workgroups, one per 1024-element shard, so every subgroup runs `exact_div` once
-// regardless of `dim` while every shard recomputes the identical full-row pass 1; this sharded
-// launch is sound only when `res`/`y` do not overlap `a`/`b` past `dim = 1024` (at
-// `dim <= 1024`, `split == 1`, so the wide build stays safe; the host takes the non-wide build
-// otherwise). Every `-DQ8` build reads `a` and `b` scalar per element in both passes so an
-// in-place `res` alias of `a`/`b` has no vec4-vs-scalar data race. Host gates `dim % 32 == 0`;
-// requires requiredSubgroupSize=32.
+// regardless of `dim` while every shard recomputes the identical full-row pass 1. Every `-DQ8`
+// build reads `a` and `b` scalar per element in both passes, which gives one declared type per
+// buffer but does not order the passes: pass 1 in thread t reads elements j..j+3 while pass 2
+// writes `res` and `y` from other threads, and a plain `barrier()` orders shared memory only,
+// so the wide Q8 build issues `memoryBarrierBuffer()` before the pass-1 barrier. In place
+// (`res` aliasing `a` or `b`) is allowed up to `dim = 1024`, where `split == 1`; past there
+// the host takes the non-wide build, or leaves Q8 unfused through the adapter, because the
+// shards' pass 2 writes cannot be ordered against another shard's pass 1 reads by a workgroup
+// barrier. Host gates `dim % 32 == 0`; requires requiredSubgroupSize=32.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #ifdef Q8
@@ -43,7 +46,8 @@ layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint rows; uint dim; float eps; } pc;
 #ifdef Q8
-// Scalar reads in both passes so an in-place `res` alias of `a`/`b` is race-free.
+// Scalar reads in both passes give one declared type per buffer; an in-place `res` alias of
+// `a`/`b` is ordered by the `memoryBarrierBuffer()` before the pass-1 barrier.
 layout(binding = 0) readonly buffer AB { float a[]; };
 layout(binding = 1) readonly buffer BB { float b[]; };
 layout(binding = 2) readonly buffer WB { float w[]; };
@@ -92,10 +96,11 @@ void main() {
 #ifdef Q8
     uint base = r * pc.dim;
 
-    // Pass 1: sum of squares of a + b, scalar so an in-place `res` alias of `a`/`b` is race-free.
-    // Under WIDE the elements are grouped into the same vec4 chunks as `rmsnorm_wide`'s pass 1 and
-    // reduced with `dot(h, h)`, so the scale stays bit-identical to the wide reference while the
-    // loads stay scalar per element.
+    // Pass 1: sum of squares of a + b, scalar per element; an in-place `res` alias of `a`/`b` is
+    // ordered by the `memoryBarrierBuffer()` before the pass-1 barrier. Under WIDE the elements
+    // are grouped into the same vec4 chunks as `rmsnorm_wide`'s pass 1 and reduced with
+    // `dot(h, h)`, so the scale stays bit-identical to the wide reference while the loads stay
+    // scalar per element.
 #ifdef WIDE
     uint n4 = pc.dim >> 2u;
     uint base4 = r * n4;
@@ -135,6 +140,11 @@ void main() {
 
     ss = subgroupAdd(ss);
     if (subgroupElect()) { part[gl_SubgroupID] = ss; }
+#if defined(Q8) && defined(WIDE)
+    // Pass 1 reads `a` and `b` scalar across threads while pass 2 writes `res` and `y`, which
+    // may alias them; a plain `barrier()` orders only shared memory.
+    memoryBarrierBuffer();
+#endif
     barrier();
 
     float tot = 0.0;

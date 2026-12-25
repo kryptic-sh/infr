@@ -310,9 +310,10 @@ pub(in crate::adapter) fn dp4a_kq_ok(
 
 /// Does the non-coopmat tier's dp4a GEMM take the wide, low-register `native_gemm_mmq_wide` tile
 /// (`gemm.mmq_wide`)? Requires `gemm.mmq_wide != off`, `m >= gemm.mmq_wide_min_m`, `in_f` aligned
-/// to 128 (`PQ2_0`) or 64 (all other formats), `out_f % bn == 0`, `w_off` aligned to 256
-/// (`Q4_K`/`Q6_K`), 128 (`PQ2_0`), 64 (`Q2_0`), or 32 (`Q5_0`/`Q5_1`/`Q8_0`), a compiled build for
-/// `(dt, tile, lo)`, and shared memory within the device's `max_shared_bytes`.
+/// to 128 (`PQ2_0`, `Q1_0`, `PTQ1_0`), 256 (`TQ1_0`), or 64 (all other formats), `out_f % bn ==
+/// 0`, `w_off` aligned to 256 (`Q4_K`, `Q6_K`, `TQ1_0`), 128 (`PQ2_0`, `Q1_0`, `PTQ1_0`), 64
+/// (`Q2_0`, `PQ1_0`), or 32 (`Q5_0`, `Q5_1`, `Q8_0`), a compiled build for `(dt, tile, lo)`, and
+/// shared memory within the device's `max_shared_bytes`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one input of this routing decision"
@@ -331,15 +332,15 @@ pub(in crate::adapter) fn mmq_wide_ok(
         return false;
     };
     let w_align = match dt {
-        infr_core::DType::Q4K | infr_core::DType::Q6K => 256,
-        infr_core::DType::Pq2_0 => 128,
-        infr_core::DType::Q2_0 => 64,
+        infr_core::DType::Q4K | infr_core::DType::Q6K | infr_core::DType::Tq1_0 => 256,
+        infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
+        infr_core::DType::Q2_0 | infr_core::DType::Pq1_0 => 64,
         _ => 32,
     };
-    let k_align = if dt == infr_core::DType::Pq2_0 {
-        128
-    } else {
-        64
+    let k_align = match dt {
+        infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
+        infr_core::DType::Tq1_0 => 256,
+        _ => 64,
     };
     m >= t.gemm_mmq_wide_min_m
         && in_f != 0

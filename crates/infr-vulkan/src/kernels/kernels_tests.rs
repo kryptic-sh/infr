@@ -603,7 +603,8 @@ fn i8cm_kq_tiles_match_build() {
 #[test]
 fn i8cm_layout_builds_are_distinct() {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq2_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K,
+        Q6K, Q8_0, Tq1_0,
     };
     let (r, g) = (I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked);
     let mut pairs = vec![
@@ -618,7 +619,8 @@ fn i8cm_layout_builds_are_distinct() {
         ),
     ];
     for dt in [
-        Q4K, Q5K, Q6K, Q3K, Q2K, Q2_0, Pq2_0, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Iq4Nl, Iq4Xs,
+        Q4K, Q5K, Q6K, Q3K, Q2K, Q2_0, Pq2_0, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Iq4Nl, Iq4Xs, Q1_0,
+        Pq1_0, Tq1_0, Ptq1_0,
     ] {
         for tile in [I8cmTile::L, I8cmTile::M] {
             pairs.push((

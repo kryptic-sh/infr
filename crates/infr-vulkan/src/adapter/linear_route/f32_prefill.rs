@@ -2,7 +2,7 @@
 
 use super::kq_fma::kq_fma_covers;
 use super::mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
-use super::nc_tier::NcTier;
+use super::nc_tier::{NcTier, nc_mmq_dtype_ok};
 use super::*;
 
 /// Whether a routed-expert FFN of `rows` rows can run its expert GEMMs on int8 activations: past
@@ -21,7 +21,8 @@ pub(in crate::adapter) fn moe_prefill_runs_int8(t: NcTier<'_>, rows: usize) -> b
 
 /// Whether every prefill computation in `graph` runs on a float arm with the fp32 K-quant tile
 /// available: no `Linear` of more than one row takes an int8-activation kernel ([`MrowArm::Int8`],
-/// or the dp4a `mmq` tile for a weight [`kq_fma_covers`] cannot serve), and no routed-expert FFN
+/// or the dp4a `mmq` tile for a weight [`nc_mmq_dtype_ok`] covers that [`kq_fma_covers`] cannot
+/// serve), and no routed-expert FFN
 /// runs int8 expert GEMMs or the small-batch int8 id-GEMV ([`moe_prefill_runs_int8`], or a
 /// `rows > 1` Q4_K expert bank with `caps.i8_dot && moe.int8_experts` on, refused even when a
 /// pager is present because the pager is backend-wide and a promoted layer runs the resident
@@ -122,7 +123,7 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
                 && !t.caps.f16_coopmat()
                 && t.caps.i8_dot
                 && t.tuning.gemm_mmq
-                && infr_core::tensor::moe_mmq_ok(dt)
+                && nc_mmq_dtype_ok(dt)
                 && !kq_fma_covers(t, dt, m, in_f, out_f, w_off))
         }
         // `x` is a flat `[batch * ne]` activation (the seam's `hn`), so the token rows are its

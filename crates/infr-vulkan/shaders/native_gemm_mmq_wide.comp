@@ -18,10 +18,12 @@
 //     streaming one activation row at a time via `uvec4` loads into a scalar `int qs`.
 //
 // Formats: -DFMT_Q4K | -DFMT_Q6K | -DFMT_Q5_0 | -DFMT_Q5_1 | -DFMT_Q8_0 | -DFMT_Q2_0 (optional
-// -DQ2_0_QK=128u for PQ2_0), optional -DACT_LO (two-code activations from `quant_q8.comp`'s
-// `-DLO`, `quant_lo.glsl`'s `QUANT_Q8_LO_DIV`).
-// Requires k % 64 == 0 (k % 128 == 0 for PQ2_0), n % BN == 0, and w_base % 256 == 0 (Q4_K/Q6_K),
-// w_base % 128 == 0 (PQ2_0), w_base % 64 == 0 (Q2_0), or w_base % 32 == 0 (Q5_0/Q5_1/Q8_0). Activation
+// -DQ2_0_QK=128u for PQ2_0) | -DFMT_Q1_0 (optional -DQ1_0_QK=64u for PQ1_0) | -DFMT_TQ1_0
+// (optional -DTQ1_0_QK=128 for PTQ1_0), optional -DACT_LO (two-code activations from
+// `quant_q8.comp`'s `-DLO`, `quant_lo.glsl`'s `QUANT_Q8_LO_DIV`).
+// Requires k % 64 == 0 (k % 128 == 0 for PQ2_0/Q1_0/PTQ1_0, k % 256 == 0 for TQ1_0), n % BN == 0,
+// and w_base % 256 == 0 (Q4_K/Q6_K/TQ1_0), w_base % 128 == 0 (PQ2_0/Q1_0/PTQ1_0),
+// w_base % 64 == 0 (Q2_0/PQ1_0), or w_base % 32 == 0 (Q5_0/Q5_1/Q8_0). Activation
 // reads clamp row indices to `pc.m - 1` (mmq scratch is padded to 64 rows, not 128); output stores
 // are clipped to `row < pc.m`.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
@@ -36,8 +38,8 @@
 #include "quant_lo.glsl"
 #endif
 
-#if !defined(FMT_Q4K) && !defined(FMT_Q6K) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_Q8_0) && !defined(FMT_Q2_0)
-#error "native_gemm_mmq_wide: define one of FMT_Q4K, FMT_Q6K, FMT_Q5_0, FMT_Q5_1, FMT_Q8_0, FMT_Q2_0"
+#if !defined(FMT_Q4K) && !defined(FMT_Q6K) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_Q8_0) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0)
+#error "native_gemm_mmq_wide: define one of FMT_Q4K, FMT_Q6K, FMT_Q5_0, FMT_Q5_1, FMT_Q8_0, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0"
 #endif
 
 #ifndef BN_TILE
@@ -139,6 +141,24 @@ uint q5_1_hi(uint h4) { return ((h4 & 0xFu) * 0x02040810u) & 0x10101010u; }
 #endif
 #define Q2_0_BPB (2u + Q2_0_QK / 4u)
 #include "wb_unpack_q2.glsl"
+#endif
+#if defined(FMT_Q1_0) || defined(FMT_TQ1_0)
+#ifdef FMT_Q1_0
+#ifndef Q1_0_QK
+#define Q1_0_QK 128u
+#endif
+#include "mmv_unpack_q1.glsl"
+#else
+#ifndef TQ1_0_QK
+#define TQ1_0_QK 256
+#endif
+#include "mmv_unpack_tq1.glsl"
+#endif
+uint arena_read4(uint off) {
+    uint w = arena_word(off >> 2u);
+    if ((off & 3u) == 0u) { return w; }
+    return (w >> 16u) | (arena_word((off >> 2u) + 1u) << 16u);
+}
 #endif
 
 void main() {
@@ -486,6 +506,32 @@ void main() {
             Bs[(w0 + 5u) * BN + cc] = wb_unpack_q2((q1 >> 8u) & 0xFFu);
             Bs[(w0 + 6u) * BN + cc] = wb_unpack_q2((q1 >> 16u) & 0xFFu);
             Bs[(w0 + 7u) * BN + cc] = wb_unpack_q2(q1 >> 24u);
+        }
+#elif defined(FMT_Q1_0) || defined(FMT_TQ1_0)
+        if (li < BN * BK_BLKS) {
+            uint cc = li & (BN - 1u);
+            uint b = li / BN;
+            uint gelem = pc.w_base + (wgCol + cc) * pc.k + (k0 + b) * BLK;
+#ifdef FMT_Q1_0
+            uint bd = (gelem / Q1_0_QK) * Q1_0_BPB;
+            uint sbd = bd;
+            uint bits = arena_read4(bd + 2u + ((gelem % Q1_0_QK) >> 3u));
+            uint w0 = b * WPB;
+            [[unroll]] for (uint p = 0u; p < 8u; p++) {
+                Bs[(w0 + p) * BN + cc] = uint(mmv_unpack_q1(bits >> (4u * p)));
+            }
+#else
+            uint bd = (gelem / uint(TQ1_0_QK)) * TQ1_0_BPB;
+            uint sbd = bd + TQ1_0_BPB - 2u;
+            uint p0 = gelem % uint(TQ1_0_QK);
+            uint w0 = b * WPB;
+            [[unroll]] for (uint p = 0u; p < 8u; p++) {
+                uint gp = p0 + p * 4u;
+                uint qw = arena_read4(bd + mmv_tq1_src4(gp));
+                Bs[(w0 + p) * BN + cc] = uint(mmv_unpack_tq1_group4(gp, qw));
+            }
+#endif
+            Bdl[b * BN + cc] = wb_f16tof32(arena_word(sbd >> 2u) >> ((sbd & 2u) * 8u));
         }
 #endif
         barrier();

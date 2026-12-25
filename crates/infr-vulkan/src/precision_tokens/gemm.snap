@@ -267,14 +267,30 @@ native_gemm_i8cm_iq4_xs_m_res_gfx12
   2 coopmat int8_t
   2 type float16_t
 
+native_gemm_i8cm_pq1_0_l
+native_gemm_i8cm_pq1_0_l_gfx12
+native_gemm_i8cm_pq1_0_l_res
+native_gemm_i8cm_pq1_0_l_res_gfx12
 native_gemm_i8cm_pq2_0_l
 native_gemm_i8cm_pq2_0_l_gfx12
 native_gemm_i8cm_pq2_0_l_res
 native_gemm_i8cm_pq2_0_l_res_gfx12
+native_gemm_i8cm_ptq1_0_l
+native_gemm_i8cm_ptq1_0_l_gfx12
+native_gemm_i8cm_ptq1_0_l_res
+native_gemm_i8cm_ptq1_0_l_res_gfx12
+native_gemm_i8cm_q1_0_l
+native_gemm_i8cm_q1_0_l_gfx12
+native_gemm_i8cm_q1_0_l_res
+native_gemm_i8cm_q1_0_l_res_gfx12
 native_gemm_i8cm_q2_0_l
 native_gemm_i8cm_q2_0_l_gfx12
 native_gemm_i8cm_q2_0_l_res
 native_gemm_i8cm_q2_0_l_res_gfx12
+native_gemm_i8cm_tq1_0_l
+native_gemm_i8cm_tq1_0_l_gfx12
+native_gemm_i8cm_tq1_0_l_res
+native_gemm_i8cm_tq1_0_l_res_gfx12
   1 call unpackHalf2x16
   1 const BK_STEP=2u
   1 const BT=128u
@@ -285,14 +301,30 @@ native_gemm_i8cm_q2_0_l_res_gfx12
   2 coopmat int8_t
   2 type float16_t
 
+native_gemm_i8cm_pq1_0_m
+native_gemm_i8cm_pq1_0_m_gfx12
+native_gemm_i8cm_pq1_0_m_res
+native_gemm_i8cm_pq1_0_m_res_gfx12
 native_gemm_i8cm_pq2_0_m
 native_gemm_i8cm_pq2_0_m_gfx12
 native_gemm_i8cm_pq2_0_m_res
 native_gemm_i8cm_pq2_0_m_res_gfx12
+native_gemm_i8cm_ptq1_0_m
+native_gemm_i8cm_ptq1_0_m_gfx12
+native_gemm_i8cm_ptq1_0_m_res
+native_gemm_i8cm_ptq1_0_m_res_gfx12
+native_gemm_i8cm_q1_0_m
+native_gemm_i8cm_q1_0_m_gfx12
+native_gemm_i8cm_q1_0_m_res
+native_gemm_i8cm_q1_0_m_res_gfx12
 native_gemm_i8cm_q2_0_m
 native_gemm_i8cm_q2_0_m_gfx12
 native_gemm_i8cm_q2_0_m_res
 native_gemm_i8cm_q2_0_m_res_gfx12
+native_gemm_i8cm_tq1_0_m
+native_gemm_i8cm_tq1_0_m_gfx12
+native_gemm_i8cm_tq1_0_m_res
+native_gemm_i8cm_tq1_0_m_res_gfx12
   1 call unpackHalf2x16
   1 const BK_STEP=4u
   1 const BT=64u
@@ -639,8 +671,14 @@ native_gemm_mmq_iq4_nl
 native_gemm_mmq_iq4_nl_res
 native_gemm_mmq_iq4_xs
 native_gemm_mmq_iq4_xs_res
+native_gemm_mmq_pq1_0
+native_gemm_mmq_pq1_0_res
 native_gemm_mmq_pq2_0
 native_gemm_mmq_pq2_0_res
+native_gemm_mmq_ptq1_0
+native_gemm_mmq_ptq1_0_res
+native_gemm_mmq_q1_0
+native_gemm_mmq_q1_0_res
 native_gemm_mmq_q2_0
 native_gemm_mmq_q2_0_res
 native_gemm_mmq_q4_0
@@ -650,6 +688,8 @@ native_gemm_mmq_q6k_lo
 native_gemm_mmq_q6k_res
 native_gemm_mmq_q6k_streamed
 native_gemm_mmq_q6k_xp_hi
+native_gemm_mmq_tq1_0
+native_gemm_mmq_tq1_0_res
   1 call unpackHalf2x16
   1 const BLK=32u
   1 const BM=64u
@@ -772,8 +812,14 @@ native_gemm_mmq_q6k_xp32w_hi
   1 const TN=4u
   1 type float16_t
 
+native_gemm_mmq_wide_pq1_0_128x128
+native_gemm_mmq_wide_pq1_0_128x128_lo
 native_gemm_mmq_wide_pq2_0_128x128
 native_gemm_mmq_wide_pq2_0_128x128_lo
+native_gemm_mmq_wide_ptq1_0_128x128
+native_gemm_mmq_wide_ptq1_0_128x128_lo
+native_gemm_mmq_wide_q1_0_128x128
+native_gemm_mmq_wide_q1_0_128x128_lo
 native_gemm_mmq_wide_q2_0_128x128
 native_gemm_mmq_wide_q2_0_128x128_lo
 native_gemm_mmq_wide_q5_0_128x128
@@ -782,6 +828,8 @@ native_gemm_mmq_wide_q6k_128x128
 native_gemm_mmq_wide_q6k_128x128_lo
 native_gemm_mmq_wide_q8_0_128x128
 native_gemm_mmq_wide_q8_0_128x128_lo
+native_gemm_mmq_wide_tq1_0_128x128
+native_gemm_mmq_wide_tq1_0_128x128_lo
   1 call unpackHalf2x16
   1 const BK_BLKS=2u
   1 const BLK=32u
@@ -791,8 +839,14 @@ native_gemm_mmq_wide_q8_0_128x128_lo
   1 const TN_CHUNK=2u
   1 type float16_t
 
+native_gemm_mmq_wide_pq1_0_128x64
+native_gemm_mmq_wide_pq1_0_128x64_lo
 native_gemm_mmq_wide_pq2_0_128x64
 native_gemm_mmq_wide_pq2_0_128x64_lo
+native_gemm_mmq_wide_ptq1_0_128x64
+native_gemm_mmq_wide_ptq1_0_128x64_lo
+native_gemm_mmq_wide_q1_0_128x64
+native_gemm_mmq_wide_q1_0_128x64_lo
 native_gemm_mmq_wide_q2_0_128x64
 native_gemm_mmq_wide_q2_0_128x64_lo
 native_gemm_mmq_wide_q5_0_128x64
@@ -801,6 +855,8 @@ native_gemm_mmq_wide_q6k_128x64
 native_gemm_mmq_wide_q6k_128x64_lo
 native_gemm_mmq_wide_q8_0_128x64
 native_gemm_mmq_wide_q8_0_128x64_lo
+native_gemm_mmq_wide_tq1_0_128x64
+native_gemm_mmq_wide_tq1_0_128x64_lo
   1 call unpackHalf2x16
   1 const BK_BLKS=2u
   1 const BLK=32u

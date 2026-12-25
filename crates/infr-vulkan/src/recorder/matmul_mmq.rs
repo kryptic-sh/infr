@@ -179,7 +179,8 @@ impl<'a> Recorder<'a> {
     }
 
     /// Dtype-generic DENSE dp4a (mmq) tiled GEMM: `c = qa·W[w_base]ᵀ` for ANY
-    /// `infr_core::tensor::MOE_MMQ_DTYPES` member, the weight read by 64-bit address `arena_addr`
+    /// `infr_core::tensor::MOE_MMQ_DTYPES` member and the Bonsai 1-bit/ternary formats (`Q1_0`,
+    /// `PQ1_0`, `TQ1_0`, `PTQ1_0`), the weight read by 64-bit address `arena_addr`
     /// (a resident weight's BDA or a streamed pool slot's arena base). The adapter's
     /// `nc_prefill_gemm` dispatches it for the non-coopmat prefill tier (`NcGemm::Mmq`: no usable
     /// f16 coopmat, packed int8 dot present — Intel Arc/ANV, integrated GPUs) and for a streamed
@@ -364,15 +365,15 @@ impl<'a> Recorder<'a> {
         let bm = tile.bm().expect("enabled tile has bm");
         let bn = tile.bn().expect("enabled tile has bn");
         let w_align = match dtype {
-            infr_core::DType::Q4K | infr_core::DType::Q6K => 256,
-            infr_core::DType::Pq2_0 => 128,
-            infr_core::DType::Q2_0 => 64,
+            infr_core::DType::Q4K | infr_core::DType::Q6K | infr_core::DType::Tq1_0 => 256,
+            infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
+            infr_core::DType::Q2_0 | infr_core::DType::Pq1_0 => 64,
             _ => 32,
         };
-        let k_align = if dtype == infr_core::DType::Pq2_0 {
-            128
-        } else {
-            64
+        let k_align = match dtype {
+            infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
+            infr_core::DType::Tq1_0 => 256,
+            _ => 64,
         };
         assert!(
             m > 0 && k != 0 && k.is_multiple_of(k_align) && n != 0 && n.is_multiple_of(bn),

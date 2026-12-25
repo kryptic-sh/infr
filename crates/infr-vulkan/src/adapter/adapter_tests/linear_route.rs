@@ -215,6 +215,23 @@ fn the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill() {
         nc_gemm_choice(t, &mixed, DType::Q5_0, true, 32, 1152, 1152, 0),
         Some(NcGemm::Mmq)
     );
+    // The Q1 formats have dense dp4a mmq builds without a MoE mmq gate (`Q1_0`, `PQ1_0`,
+    // `TQ1_0`, `PTQ1_0`): the same mixture with one of them takes the int8 tile and must
+    // refuse the fp32 tile beside it too.
+    for dt in [DType::Q1_0, DType::Pq1_0, DType::Tq1_0, DType::Ptq1_0] {
+        let mixed_q1 = prefill_graph(&[(DType::Q4K, 32, 1024, 1024), (dt, 32, 1024, 1024)]);
+        assert!(!prefill_is_f32_only(t, &mixed_q1), "{dt:?} mixed Q1 phase");
+        assert_eq!(
+            nc_gemm_choice(t, &mixed_q1, DType::Q4K, true, 32, 1024, 1024, 0),
+            Some(NcGemm::Mmq),
+            "{dt:?} mixed Q1 phase"
+        );
+        assert_eq!(
+            nc_gemm_choice(t, &mixed_q1, dt, true, 32, 1024, 1024, 0),
+            Some(NcGemm::Mmq),
+            "{dt:?} mixed Q1 phase"
+        );
+    }
     // Without the packed int8 dot Q5_0 has no int8 arm: the phase is f32 and the tile stays.
     let no_dot = nc_caps(false);
     let t = nc_tier(&no_dot, &vk, &tuning);

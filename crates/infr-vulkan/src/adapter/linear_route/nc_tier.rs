@@ -115,6 +115,16 @@ pub(in crate::adapter) fn gemm_route_caps(
     })
 }
 
+/// Whether the non-coopmat dp4a (`mmq`) tile has a dense build for a `dt` weight: the MoE mmq
+/// dtype set plus the Q1 formats whose dense builds carry no MoE mmq (`Q1_0`, `PQ1_0`, `TQ1_0`,
+/// `PTQ1_0`). Shared by [`nc_gemm_choice`] and
+/// [`prefill_is_f32_only`](super::f32_prefill::prefill_is_f32_only), which must agree or a
+/// mixed-quant graph could pick `NcGemm::Mmq` beside `NcGemm::KqFma`.
+pub(in crate::adapter) fn nc_mmq_dtype_ok(dt: infr_core::DType) -> bool {
+    infr_core::tensor::moe_mmq_ok(dt)
+        || crate::kernels::native_gemm_mmq_dense_spv(dt, false).is_some()
+}
+
 /// Which non-coopmat tiled GEMM serves a `dt` Linear of `m` rows whose shape passed `gemm_ok`, or
 /// `None` when the device has f16 coopmat (the coopmat tier owns it), `INFR_MMQ_FALLBACK=0`
 /// disabled the tier, or no build covers `dt`. Shared by `quant_linear` and `float_linear`. With
@@ -159,7 +169,7 @@ pub(in crate::adapter) fn nc_gemm_choice(
             1
         };
         Some(NcGemm::KqFma { bn, splits })
-    } else if t.caps.i8_dot && t.tuning.gemm_mmq && infr_core::tensor::moe_mmq_ok(dt) {
+    } else if t.caps.i8_dot && t.tuning.gemm_mmq && nc_mmq_dtype_ok(dt) {
         Some(NcGemm::Mmq)
     } else if crate::kernels::native_gemm_fma_kernel_name(dt).is_some() {
         if m > 64

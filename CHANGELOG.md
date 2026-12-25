@@ -148,6 +148,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   zero-fill and overwrite `dst`, and all three (`moe_accumulate`,
   `moe_accumulate_scaled`, `moe_scatter_reduce`) gained `-DUSE_RES` residual
   epilogues.
+- **Vulkan int8 prefill GEMMs for Bonsai 1-bit and ternary formats (`Q1_0`,
+  `PQ1_0`, `TQ1_0`, `PTQ1_0`)**: added dp4a `mmq` dense tiles
+  (`native_gemm_mmq_*`), wide low-register tiles (`native_gemm_mmq_wide_*`),
+  and int8 cooperative-matrix K-quant prefill GEMMs (`native_gemm_i8cm_*`) for
+  these formats.
 
 ### Changed
 

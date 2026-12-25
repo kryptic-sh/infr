@@ -5,6 +5,10 @@
 // (FMT_Q1_0).
 #ifndef MMV_UNPACK_Q1_GLSL
 #define MMV_UNPACK_Q1_GLSL
+#ifndef Q1_0_QK
+#define Q1_0_QK 128u
+#endif
+#define Q1_0_BPB (2u + Q1_0_QK / 8u)
 int mmv_unpack_q1(uint n) {
     uint s = ((n & 0xFu) * 0x00204081u) & 0x01010101u;
     return int(0xFFFFFFFFu ^ (s * 0xFEu));

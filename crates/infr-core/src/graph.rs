@@ -20,9 +20,11 @@
 //! while a CPU backend runs a plain loop. A future backend may either implement the composites
 //! directly or add a lowering pass that decomposes them into primitives.
 
+mod arena;
 mod check;
 mod op;
 
+pub use arena::*;
 pub use check::*;
 pub use op::*;
 

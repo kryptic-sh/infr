@@ -1,7 +1,7 @@
 # 46 — One planned arena for a pass's working buffers
 
-**Status:** approved by the owner 2026-12-22. S0, the estimate, is next
-(windows-9060xt). Nothing past S0 is built before the decision below.
+**Status:** **GO** (owner authorized proceeding on our recommendation
+2026-12-25). S0 and S1 are done; S2 is next.
 
 ## Why
 
@@ -25,43 +25,71 @@ What happens today (`alloc_scratch` and `ScratchPool` in
   The recycler is not in that sum, so only a smaller reserve makes the cache
   larger.
 
-## S0 — The estimate
+## S0 — The estimate (done)
 
-No GPU, and no change to how infr runs. A CPU-only tool or ignored test builds
-the real prefill and decode graphs, finds each `Internal` tensor's first and
-last use from `Op::io`, and reports per model:
+CPU-only report in
+`crates/infr-llama/src/seam/runner/runner_tests/arena_estimate.rs` over real
+prefill (chunk 1024) and decode graphs at depth 0, 16384 and 32768 (256 B
+alignment):
 
-- the bytes of separate buffers (today), at `alloc_scratch`'s padded sizes;
-- the lower bound: the largest sum of live bytes at any op;
-- what a simple greedy placement reaches, with the device's buffer alignment;
-- the op-internal scratch as well, or a list of what is left out;
-- `dense_act_reserve_at` beside them, and the saving as extra cached experts on
-  the 30B;
-- every `Internal` tensor read before it is fully written, since a new buffer is
-  zero-filled today and arena space would not be.
+- **Qwen3-8B:** 503.1 MiB separate → 154.0 MiB planned arena; **-830.0 MiB
+  (84.3%)** vs `dense_act_reserve_at`.
+- **Qwen3-30B-A3B:** 520.8 MiB separate → 178.0 MiB planned arena; **-647.0 MiB
+  (78.4%)** vs `dense_act_reserve_at` (**+221 extra cached experts** vs reserve,
+  **+117** vs separate buffers).
+- **gemma-3-12b @ 32k:** **-1906 MiB** vs `dense_act_reserve_at`.
+- **Qwen3.5-4B @ 32k:** **-1826 MiB** vs `dense_act_reserve_at`.
+- **LFM3-1.7B:** **-515–523 MiB** vs `dense_act_reserve_at`.
+- **Greedy fragmentation:** 0 MiB (size-descending first-fit matched the
+  simultaneously-live lower bound on every tested graph).
+- **Zero-fill list:** none — every used `Internal` tensor across all tested
+  models is cleanly written in full before its first read.
 
-Models: Qwen3-8B, Qwen3-30B-A3B, and one each of gemma, qwen35 and LFM3, at the
-default prefill chunk, at depth 0, 16384 and 32768. S0 does not edit
-`adapter.rs` or `adapter/`.
+**Decision after S0:** **GO** (2026-12-25). Both Qwen3-8B (-830.0 MiB / 84.3%)
+and Qwen3-30B-A3B (-647.0 MiB / 78.4%) far exceed the 100 MiB / 20% threshold.
 
-**Decision after S0.** Build it if either holds:
+## Scratch holders outside one `execute`
 
-- it frees at least 100 MiB, or 20% of the reserve, on the 8B or the 30B;
-- the Windows measurement
-  ([`activation-retain-wddm`](../backlog/activation-retain-wddm.md)) shows
-  prefill at least 1% faster from fewer allocations.
+Each of these holds scratch buffers across `execute` calls or across segments,
+and keeps its own buffers until handled explicitly:
 
-Otherwise record the figures in `docs/internals/vulkan-memory.md`, delete this
-plan and keep the recycler. The orchestrator brings the figures to the owner.
+- **`DecodeReplay`** (`crates/infr-vulkan/src/adapter.rs`, inside
+  `VkDecodePlan::replay`): owns persistent
+  `scratch: Vec<Option<Box<dyn Buffer>>>`, `params`, optional `ring`, and
+  `_transient: Vec<Box<dyn Buffer>>` for the lifetime of the recorded decode
+  command buffer because the recorded descriptor sets bind those buffers
+  directly.
+- **Multi-GPU wrappers** (`TensorParallelBackend` / `TpPlan` in
+  `crates/infr-vulkan/src/tp.rs`, `ExpertParallelBackend` / `EpPlan` in
+  `crates/infr-vulkan/src/ep.rs`, `PipelineBackend` / `PipelinePlan` in
+  `crates/infr-vulkan/src/pipeline.rs`): lower the graph into per-segment plans
+  (`multi::segment`, `no_decode_replay = true`, checked by
+  `multi::refuse_scratch_across_cuts`) and hold persistent boundary/handoff
+  `Activations` (or host staging) buffers in `Prepared` across segments and
+  `execute` calls. Each rank's inner `execute` still allocates its own
+  per-segment `Internal` scratch.
+- **Op tap (`ForwardTap`)** (`crates/infr-vulkan/src/op_tap.rs`): records
+  device-to-host copies from `Internal` buffers into host `Staging` buffers
+  inside the forward's command buffer (`op_tap::before`/`after`). On
+  `DecodeReplay`, `DecodeReplay::tap` retains those staging buffers for the
+  lifetime of the tape; on the static path they live for one `execute` and only
+  need `(buffer, offset, bytes)` resolution once `Internal` tensors share an
+  arena.
+- **EXL3 `W_hat` scratch** (`VulkanBackend::exl3_scratch` in
+  `crates/infr-vulkan/src/lib.rs`, provisioned by
+  `crates/infr-vulkan/src/adapter/exl3_linear.rs::provision_scratch`): one
+  backend-owned BDA `Arc<dyn Buffer>` sized to the largest multi-row trellis
+  linear across compiled graphs and reused across forwards.
 
-## If it is built
+## Build slices
 
-- **S1 — the planner** in `infr-core`: lifetimes and placement, pure, with CPU
-  tests that no two tensors live at once overlap. It lists every holder of a
-  scratch buffer outside one `execute` (the decode replay, the multi-GPU
-  wrappers, the tolerance taps); each keeps its own buffers until handled.
-- **S2 — `Internal` tensors** on Vulkan, behind a tuning parameter, off by
-  default.
+- **S1 — the planner (done)** in `infr-core`
+  (`crates/infr-core/src/graph/arena.rs`): pure, backend-neutral lifetimes,
+  zero-fill detection, simultaneously-live lower bound, and aligned greedy
+  placement for `Internal` tensors plus op-scoped `ExtraScratch` intervals, with
+  `ArenaPlan::verify_no_overlaps` and CPU unit/property tests.
+- **S2 — `Internal` tensors (next)** on Vulkan, behind a tuning parameter, off
+  by default.
 - **S3 — op-internal scratch** in the same arena.
 - **S4 — the reserve:** lower `dense_act_reserve_at` to the planned size, so the
   expert cache grows, with nothing refused at 32k.

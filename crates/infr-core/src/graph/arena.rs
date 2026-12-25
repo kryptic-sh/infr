@@ -1,0 +1,1088 @@
+//! Backend-neutral activation arena planner over a [`Graph`].
+//!
+//! Computes inclusive op-index lifetimes `[first_op, last_op]` for every used
+//! [`TensorKind::Internal`] tensor (plus optional op-scoped scratch buffers), detects any
+//! `Internal` tensor read before a clean full write as needing zero-fill, computes the
+//! simultaneously-live lower bound, and assigns aligned byte offsets in one contiguous arena via
+//! size-descending first-fit placement.
+
+use super::{Graph, Op, TensorKind};
+use crate::tensor::{TensorDesc, TensorId};
+use std::cmp::Reverse;
+
+/// Placement of one used [`TensorKind::Internal`] tensor inside an [`ArenaPlan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArenaSlot {
+    /// Graph tensor handle.
+    pub tid: TensorId,
+    /// Byte offset from the start of the arena (a multiple of [`ArenaPlan::alignment`]).
+    pub offset: usize,
+    /// Requested byte size returned by the caller's sizing function.
+    pub size: usize,
+    /// First op index that reads or writes this tensor (inclusive).
+    pub first_op: usize,
+    /// Last op index that reads or writes this tensor (inclusive).
+    pub last_op: usize,
+    /// True if any op reads this tensor before it has been cleanly overwritten in full.
+    pub needs_zero_fill: bool,
+}
+
+/// Caller-supplied op-scoped scratch requirement to pack into the same arena as `Internal`
+/// tensors (for example, per-op transient scratch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtraScratch {
+    /// Caller-chosen identifier returned in [`ExtraScratchSlot::id`].
+    pub id: u32,
+    /// Byte size required for this scratch buffer.
+    pub size: usize,
+    /// First op index where this scratch is live (inclusive).
+    pub first_op: usize,
+    /// Last op index where this scratch is live (inclusive).
+    pub last_op: usize,
+}
+
+/// Placement of one [`ExtraScratch`] buffer inside an [`ArenaPlan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtraScratchSlot {
+    /// Caller-chosen identifier copied from [`ExtraScratch::id`].
+    pub id: u32,
+    /// Byte offset from the start of the arena (a multiple of [`ArenaPlan::alignment`]).
+    pub offset: usize,
+    /// Byte size copied from [`ExtraScratch::size`].
+    pub size: usize,
+    /// First op index where this scratch is live (inclusive).
+    pub first_op: usize,
+    /// Last op index where this scratch is live (inclusive).
+    pub last_op: usize,
+}
+
+/// Identifies which entry in an [`ArenaPlan`] an [`ArenaOverlapError`] refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArenaEntryId {
+    /// A graph [`TensorKind::Internal`] tensor.
+    Tensor(TensorId),
+    /// An op-scoped [`ExtraScratch`] buffer.
+    Scratch(u32),
+}
+
+/// Snapshot of one placed arena entry reported in [`ArenaOverlapError`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArenaEntry {
+    /// Which tensor or scratch entry this is.
+    pub id: ArenaEntryId,
+    /// Byte offset from the start of the arena.
+    pub offset: usize,
+    /// Byte size of the entry.
+    pub size: usize,
+    /// First op index where the entry is live (inclusive).
+    pub first_op: usize,
+    /// Last op index where the entry is live (inclusive).
+    pub last_op: usize,
+}
+
+/// Invariant violation detected by [`ArenaPlan::verify_no_overlaps`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ArenaOverlapError {
+    /// Two entries whose op intervals intersect overlap in arena bytes.
+    #[error(
+        "arena overlap: {:?} (ops {}..={}, bytes {}..{}) overlaps {:?} (ops {}..={}, bytes {}..{})",
+        a.id,
+        a.first_op,
+        a.last_op,
+        a.offset,
+        a.offset.saturating_add(a.size),
+        b.id,
+        b.first_op,
+        b.last_op,
+        b.offset,
+        b.offset.saturating_add(b.size)
+    )]
+    Overlap {
+        /// First conflicting entry.
+        a: ArenaEntry,
+        /// Second conflicting entry.
+        b: ArenaEntry,
+    },
+    /// An entry's byte offset is not a multiple of the plan's alignment.
+    #[error(
+        "arena entry {:?} offset {} is not aligned to {}",
+        entry.id,
+        entry.offset,
+        alignment
+    )]
+    Misaligned {
+        /// The misaligned entry.
+        entry: ArenaEntry,
+        /// Required power-of-two byte alignment.
+        alignment: usize,
+    },
+    /// An entry's byte range extends past [`ArenaPlan::total_bytes`].
+    #[error(
+        "arena entry {:?} range {}..{} exceeds total_bytes {}",
+        entry.id,
+        entry.offset,
+        entry.offset.saturating_add(entry.size),
+        total_bytes
+    )]
+    OutOfBounds {
+        /// The out-of-bounds entry.
+        entry: ArenaEntry,
+        /// Total planned arena size in bytes.
+        total_bytes: usize,
+    },
+    /// An entry has `first_op > last_op`.
+    #[error(
+        "arena entry {:?} has inverted op interval {}..={}",
+        entry.id,
+        entry.first_op,
+        entry.last_op
+    )]
+    InvalidInterval {
+        /// The entry with an inverted interval.
+        entry: ArenaEntry,
+    },
+    /// The plan's alignment is zero or not a power of two.
+    #[error("arena alignment {alignment} is not a positive power of two")]
+    InvalidAlignment {
+        /// The invalid alignment value.
+        alignment: usize,
+    },
+}
+
+/// Complete activation arena layout for one [`Graph`] pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArenaPlan {
+    /// Total arena size in bytes (a multiple of [`Self::alignment`]).
+    pub total_bytes: usize,
+    /// Power-of-two byte alignment applied to every slot offset.
+    pub alignment: usize,
+    /// Placed slots for every used [`TensorKind::Internal`] tensor, sorted by `tid.0`.
+    pub slots: Vec<ArenaSlot>,
+    /// Placed slots for caller-supplied [`ExtraScratch`] entries, in input order.
+    pub scratch_slots: Vec<ExtraScratchSlot>,
+    /// Peak sum of simultaneously live unaligned bytes at any op index (a lower bound on
+    /// [`Self::total_bytes`]).
+    pub live_lower_bound: usize,
+}
+
+impl ArenaPlan {
+    /// Look up the placed slot for `tid`, or `None` if `tid` is not a used `Internal` tensor.
+    pub fn slot_of(&self, tid: TensorId) -> Option<&ArenaSlot> {
+        self.slots
+            .binary_search_by_key(&tid.0, |s| s.tid.0)
+            .ok()
+            .map(|idx| &self.slots[idx])
+    }
+
+    /// Look up the placed slot for an [`ExtraScratch`] entry by its caller-chosen `id`.
+    pub fn scratch_slot_of(&self, id: u32) -> Option<&ExtraScratchSlot> {
+        self.scratch_slots.iter().find(|s| s.id == id)
+    }
+
+    /// Verify that alignment is valid, every entry has a valid interval and aligned in-bounds
+    /// range, and no two simultaneously live entries overlap in bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ArenaOverlapError`] on the first alignment, bounds, interval, or overlap
+    /// violation found.
+    pub fn verify_no_overlaps(&self) -> Result<(), ArenaOverlapError> {
+        if self.alignment == 0 || !self.alignment.is_power_of_two() {
+            return Err(ArenaOverlapError::InvalidAlignment {
+                alignment: self.alignment,
+            });
+        }
+
+        let mut entries = Vec::with_capacity(self.slots.len() + self.scratch_slots.len());
+        for s in &self.slots {
+            entries.push(ArenaEntry {
+                id: ArenaEntryId::Tensor(s.tid),
+                offset: s.offset,
+                size: s.size,
+                first_op: s.first_op,
+                last_op: s.last_op,
+            });
+        }
+        for s in &self.scratch_slots {
+            entries.push(ArenaEntry {
+                id: ArenaEntryId::Scratch(s.id),
+                offset: s.offset,
+                size: s.size,
+                first_op: s.first_op,
+                last_op: s.last_op,
+            });
+        }
+
+        for &entry in &entries {
+            if entry.first_op > entry.last_op {
+                return Err(ArenaOverlapError::InvalidInterval { entry });
+            }
+            if entry.offset % self.alignment != 0 {
+                return Err(ArenaOverlapError::Misaligned {
+                    entry,
+                    alignment: self.alignment,
+                });
+            }
+            let Some(end) = entry.offset.checked_add(entry.size) else {
+                return Err(ArenaOverlapError::OutOfBounds {
+                    entry,
+                    total_bytes: self.total_bytes,
+                });
+            };
+            if end > self.total_bytes {
+                return Err(ArenaOverlapError::OutOfBounds {
+                    entry,
+                    total_bytes: self.total_bytes,
+                });
+            }
+        }
+
+        for (i, &a) in entries.iter().enumerate() {
+            if a.size == 0 {
+                continue;
+            }
+            let a_end = a.offset + a.size;
+            for &b in &entries[i + 1..] {
+                if b.size == 0 {
+                    continue;
+                }
+                let time_overlap = a.first_op <= b.last_op && b.first_op <= a.last_op;
+                if time_overlap {
+                    let b_end = b.offset + b.size;
+                    if a.offset < b_end && b.offset < a_end {
+                        return Err(ArenaOverlapError::Overlap { a, b });
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Plan a single contiguous activation arena for all used [`TensorKind::Internal`] tensors in
+/// `graph`.
+///
+/// Unused `Internal` tensors (zero reads and zero writes across `graph.ops`) are omitted from the
+/// plan and consume zero bytes. Every placed offset is aligned to `align`, and `size_fn` computes
+/// each used tensor's required byte size (allowing a backend to include its own row padding or
+/// minimum buffer size).
+///
+/// # Panics
+///
+/// Panics if `align == 0` or `!align.is_power_of_two()`.
+pub fn plan_arena(
+    graph: &Graph,
+    align: usize,
+    size_fn: impl Fn(&TensorDesc) -> usize,
+) -> ArenaPlan {
+    plan_arena_with_scratch(graph, align, size_fn, &[])
+}
+
+/// Plan a single contiguous activation arena for all used [`TensorKind::Internal`] tensors in
+/// `graph` together with caller-supplied op-scoped [`ExtraScratch`] intervals.
+///
+/// # Panics
+///
+/// Panics if `align == 0`, `!align.is_power_of_two()`, or any entry in `extra` has
+/// `first_op > last_op`.
+pub fn plan_arena_with_scratch(
+    graph: &Graph,
+    align: usize,
+    size_fn: impl Fn(&TensorDesc) -> usize,
+    extra: &[ExtraScratch],
+) -> ArenaPlan {
+    assert!(
+        align >= 1 && align.is_power_of_two(),
+        "arena alignment must be a positive power of two, got {align}"
+    );
+    for e in extra {
+        assert!(
+            e.first_op <= e.last_op,
+            "extra scratch {} has inverted interval {}..={}",
+            e.id,
+            e.first_op,
+            e.last_op
+        );
+    }
+
+    let n = graph.tensors.len();
+    let mut is_internal = vec![false; n];
+    for (i, decl) in graph.tensors.iter().enumerate() {
+        if matches!(decl.kind, TensorKind::Internal) {
+            is_internal[i] = true;
+        }
+    }
+
+    let mut span: Vec<Option<(usize, usize)>> = vec![None; n];
+    let mut fully_written = vec![false; n];
+    let mut needs_zero_fill = vec![false; n];
+
+    for (op_idx, op) in graph.ops.iter().enumerate() {
+        let (reads, writes) = op.io();
+
+        // Check reads before applying this op's writes: an Internal tensor read before it has
+        // been cleanly overwritten in full relies on zero-initialized storage.
+        for &tid in &reads {
+            let i = tid.0 as usize;
+            if is_internal[i] && !fully_written[i] {
+                needs_zero_fill[i] = true;
+            }
+        }
+
+        let mut touched: Vec<TensorId> = Vec::new();
+        for &tid in reads.iter().chain(&writes) {
+            if is_internal[tid.0 as usize] && !touched.contains(&tid) {
+                touched.push(tid);
+            }
+        }
+
+        for tid in touched {
+            let i = tid.0 as usize;
+            span[i] = Some(match span[i] {
+                Some((first, _)) => (first, op_idx),
+                None => (op_idx, op_idx),
+            });
+
+            if writes.contains(&tid)
+                && is_clean_full_write(op, tid, graph.tensors[i].desc.numel(), &reads)
+            {
+                fully_written[i] = true;
+            }
+        }
+    }
+
+    let mut intervals: Vec<Interval> = Vec::with_capacity(n + extra.len());
+    let mut tensor_entries: Vec<(TensorId, usize, usize, usize, bool)> = Vec::new();
+    for i in 0..n {
+        if !is_internal[i] {
+            continue;
+        }
+        let Some((first_op, last_op)) = span[i] else {
+            continue;
+        };
+        let tid = TensorId(i as u32);
+        let size = size_fn(&graph.tensors[i].desc);
+        let slot_idx = tensor_entries.len();
+        tensor_entries.push((tid, size, first_op, last_op, needs_zero_fill[i]));
+        intervals.push(Interval {
+            target: PlacementTarget::Tensor(slot_idx),
+            size,
+            first_op,
+            last_op,
+        });
+    }
+
+    for (scratch_idx, e) in extra.iter().enumerate() {
+        intervals.push(Interval {
+            target: PlacementTarget::Scratch(scratch_idx),
+            size: e.size,
+            first_op: e.first_op,
+            last_op: e.last_op,
+        });
+    }
+
+    let lower_bound = live_lower_bound(&intervals);
+    let (total_bytes, offsets) = greedy_place(&intervals, align);
+
+    let mut slots: Vec<ArenaSlot> = tensor_entries
+        .into_iter()
+        .map(|(tid, size, first_op, last_op, zf)| ArenaSlot {
+            tid,
+            offset: 0,
+            size,
+            first_op,
+            last_op,
+            needs_zero_fill: zf,
+        })
+        .collect();
+
+    let mut scratch_slots: Vec<ExtraScratchSlot> = extra
+        .iter()
+        .map(|e| ExtraScratchSlot {
+            id: e.id,
+            offset: 0,
+            size: e.size,
+            first_op: e.first_op,
+            last_op: e.last_op,
+        })
+        .collect();
+
+    for (interval, offset) in intervals.iter().zip(offsets) {
+        match interval.target {
+            PlacementTarget::Tensor(idx) => slots[idx].offset = offset,
+            PlacementTarget::Scratch(idx) => scratch_slots[idx].offset = offset,
+        }
+    }
+
+    ArenaPlan {
+        total_bytes,
+        alignment: align,
+        slots,
+        scratch_slots,
+        live_lower_bound: lower_bound,
+    }
+}
+
+/// Whether `op` overwrites all `dst_numel` elements of `tid` without reading its prior contents.
+fn is_clean_full_write(op: &Op, tid: TensorId, dst_numel: usize, reads: &[TensorId]) -> bool {
+    if reads.contains(&tid) {
+        return false;
+    }
+    match *op {
+        Op::Copy {
+            dst, dst_off, n, ..
+        } if dst == tid => dst_off == 0 && (n as usize) >= dst_numel,
+        Op::CopyStrided {
+            dst,
+            dst_off,
+            dst_stride,
+            rows,
+            n,
+            ..
+        } if dst == tid => {
+            dst_off == 0
+                && dst_stride == n
+                && (rows as usize).saturating_mul(n as usize) >= dst_numel
+        }
+        Op::GatherRows { dst, .. } | Op::RmsNormAdd { dst, .. } if dst == tid => false,
+        _ => true,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PlacementTarget {
+    Tensor(usize),
+    Scratch(usize),
+}
+
+struct Interval {
+    target: PlacementTarget,
+    size: usize,
+    first_op: usize,
+    last_op: usize,
+}
+
+/// Peak sum of simultaneously live bytes across all op indices.
+fn live_lower_bound(intervals: &[Interval]) -> usize {
+    let mut events: Vec<(usize, i128)> = Vec::with_capacity(intervals.len() * 2);
+    for iv in intervals {
+        if iv.size == 0 {
+            continue;
+        }
+        let bytes = iv.size as i128;
+        events.push((iv.first_op, bytes));
+        if let Some(end_excl) = iv.last_op.checked_add(1) {
+            events.push((end_excl, -bytes));
+        }
+    }
+    // Sorting by `(op, delta)` processes frees (negative deltas) before new allocations at the
+    // same timestamp (`last_op_a + 1 == first_op_b`).
+    events.sort_unstable();
+    let mut cur: i128 = 0;
+    let mut peak: i128 = 0;
+    let mut i = 0;
+    while i < events.len() {
+        let t = events[i].0;
+        while i < events.len() && events[i].0 == t {
+            cur += events[i].1;
+            i += 1;
+        }
+        if cur > peak {
+            peak = cur;
+        }
+    }
+    peak as usize
+}
+
+/// Size-descending first-fit greedy placement with `align`-byte offset alignment.
+/// Returns `(total_arena_bytes, offsets_in_input_order)`.
+fn greedy_place(intervals: &[Interval], align: usize) -> (usize, Vec<usize>) {
+    let mut order: Vec<usize> = (0..intervals.len()).collect();
+    order.sort_unstable_by_key(|&i| {
+        (
+            Reverse(intervals[i].size),
+            intervals[i].first_op,
+            intervals[i].last_op,
+            i,
+        )
+    });
+
+    struct Placed {
+        first_op: usize,
+        last_op: usize,
+        offset: usize,
+        aligned_size: usize,
+    }
+
+    let mut placed: Vec<Placed> = Vec::with_capacity(intervals.len());
+    let mut offsets = vec![0usize; intervals.len()];
+    let mut active_spans: Vec<(usize, usize)> = Vec::new();
+    let mut peak = 0usize;
+
+    for idx in order {
+        let iv = &intervals[idx];
+        let aligned_size = iv.size.next_multiple_of(align);
+        active_spans.clear();
+        for p in &placed {
+            if p.aligned_size > 0 && p.first_op <= iv.last_op && iv.first_op <= p.last_op {
+                active_spans.push((p.offset, p.offset + p.aligned_size));
+            }
+        }
+        active_spans.sort_unstable();
+
+        let mut candidate = 0usize;
+        for &(occ_start, occ_end) in &active_spans {
+            if candidate + aligned_size <= occ_start {
+                break;
+            }
+            if candidate < occ_end {
+                candidate = occ_end.next_multiple_of(align);
+            }
+        }
+
+        offsets[idx] = candidate;
+        placed.push(Placed {
+            first_op: iv.first_op,
+            last_op: iv.last_op,
+            offset: candidate,
+            aligned_size,
+        });
+        peak = peak.max(candidate + aligned_size);
+    }
+
+    (peak, offsets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tensor::DType;
+
+    fn dense_size(desc: &TensorDesc) -> usize {
+        desc.dtype
+            .dense_bytes(desc.numel())
+            .expect("test tensor must be dense")
+    }
+
+    fn f32_desc(n: usize) -> TensorDesc {
+        TensorDesc::new(vec![n], DType::F32)
+    }
+
+    #[test]
+    fn empty_graph_produces_empty_plan() {
+        let g = Graph::new();
+        let plan = plan_arena(&g, 256, dense_size);
+        assert_eq!(plan.total_bytes, 0);
+        assert_eq!(plan.live_lower_bound, 0);
+        assert_eq!(plan.alignment, 256);
+        assert!(plan.slots.is_empty());
+        assert!(plan.scratch_slots.is_empty());
+        assert_eq!(plan.verify_no_overlaps(), Ok(()));
+    }
+
+    #[test]
+    fn non_overlapping_live_tensors_share_space() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(256));
+        let t0 = g.internal(f32_desc(256)); // 1024 B, live ops 0..=1
+        let t1 = g.internal(f32_desc(256)); // 1024 B, live ops 1..=2
+        let t2 = g.internal(f32_desc(256)); // 1024 B, live ops 2..=3
+        let out = g.output(f32_desc(256));
+
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: t0,
+            n: 256,
+        });
+        g.push(Op::Add {
+            a: t0,
+            b: x,
+            dst: t1,
+            n: 256,
+        });
+        g.push(Op::Add {
+            a: t1,
+            b: x,
+            dst: t2,
+            n: 256,
+        });
+        g.push(Op::Add {
+            a: t2,
+            b: x,
+            dst: out,
+            n: 256,
+        });
+
+        let plan = plan_arena(&g, 256, dense_size);
+        assert_eq!(plan.verify_no_overlaps(), Ok(()));
+        assert_eq!(plan.live_lower_bound, 2048);
+        assert_eq!(plan.total_bytes, 2048);
+
+        let s0 = plan.slot_of(t0).expect("t0 placed");
+        let s1 = plan.slot_of(t1).expect("t1 placed");
+        let s2 = plan.slot_of(t2).expect("t2 placed");
+        assert_eq!((s0.first_op, s0.last_op), (0, 1));
+        assert_eq!((s1.first_op, s1.last_op), (1, 2));
+        assert_eq!((s2.first_op, s2.last_op), (2, 3));
+        // t0 and t2 have disjoint lifetimes so they reuse the same offset.
+        assert_eq!(s0.offset, s2.offset);
+        assert_ne!(s0.offset, s1.offset);
+    }
+
+    #[test]
+    fn overlapping_live_tensors_never_share_space() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(128));
+        let t0 = g.internal(f32_desc(128)); // 512 B, ops 0..=2
+        let t1 = g.internal(f32_desc(128)); // 512 B, ops 1..=2
+        let out = g.output(f32_desc(128));
+
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: t0,
+            n: 128,
+        });
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: t1,
+            n: 128,
+        });
+        g.push(Op::Add {
+            a: t0,
+            b: t1,
+            dst: out,
+            n: 128,
+        });
+
+        let plan = plan_arena(&g, 256, dense_size);
+        assert_eq!(plan.verify_no_overlaps(), Ok(()));
+        assert_eq!(plan.live_lower_bound, 1024);
+        assert_eq!(plan.total_bytes, 1024);
+
+        let s0 = plan.slot_of(t0).expect("t0 placed");
+        let s1 = plan.slot_of(t1).expect("t1 placed");
+        assert!(s0.offset + s0.size <= s1.offset || s1.offset + s1.size <= s0.offset);
+    }
+
+    #[test]
+    fn dead_internal_tensors_are_excluded() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(64));
+        let dead_a = g.internal(f32_desc(4096));
+        let live = g.internal(f32_desc(64));
+        let dead_b = g.internal(f32_desc(8192));
+        let out = g.output(f32_desc(64));
+
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: live,
+            n: 64,
+        });
+        g.push(Op::Add {
+            a: live,
+            b: x,
+            dst: out,
+            n: 64,
+        });
+
+        let plan = plan_arena(&g, 256, dense_size);
+        assert_eq!(plan.verify_no_overlaps(), Ok(()));
+        assert!(plan.slot_of(dead_a).is_none());
+        assert!(plan.slot_of(dead_b).is_none());
+        assert!(plan.slot_of(live).is_some());
+        assert_eq!(plan.slots.len(), 1);
+        assert_eq!(plan.total_bytes, 256);
+    }
+
+    #[test]
+    fn verify_no_overlaps_catches_planted_overlap_and_bad_bounds() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(128));
+        let t0 = g.internal(f32_desc(128));
+        let t1 = g.internal(f32_desc(128));
+        let out = g.output(f32_desc(128));
+
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: t0,
+            n: 128,
+        });
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: t1,
+            n: 128,
+        });
+        g.push(Op::Add {
+            a: t0,
+            b: t1,
+            dst: out,
+            n: 128,
+        });
+
+        let valid = plan_arena(&g, 256, dense_size);
+        assert_eq!(valid.verify_no_overlaps(), Ok(()));
+
+        // Plant an overlap by moving t1 onto t0's offset.
+        let mut overlapped = valid.clone();
+        overlapped.slots[1].offset = overlapped.slots[0].offset;
+        assert!(matches!(
+            overlapped.verify_no_overlaps(),
+            Err(ArenaOverlapError::Overlap { .. })
+        ));
+
+        // Plant a misaligned offset.
+        let mut misaligned = valid.clone();
+        misaligned.slots[1].offset = 128;
+        assert!(matches!(
+            misaligned.verify_no_overlaps(),
+            Err(ArenaOverlapError::Misaligned { alignment: 256, .. })
+        ));
+
+        // Plant an out-of-bounds total_bytes.
+        let mut oob = valid;
+        oob.total_bytes -= 256;
+        assert!(matches!(
+            oob.verify_no_overlaps(),
+            Err(ArenaOverlapError::OutOfBounds { .. })
+        ));
+    }
+
+    #[test]
+    fn needs_zero_fill_flags_read_before_full_write_only() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(64));
+        let w = g.weight(f32_desc(64));
+        let idx = g.input(TensorDesc::new(vec![4], DType::I32));
+        let out = g.output(f32_desc(64));
+
+        // 1. Clean full write via RmsNorm, then read-modify-write via RmsNormAdd -> no zero fill.
+        let clean = g.internal(f32_desc(64));
+        g.push(Op::RmsNorm {
+            x,
+            weight: w,
+            dst: clean,
+            rows: 1,
+            dim: 64,
+            eps: 1e-5,
+        });
+        g.push(Op::RmsNormAdd {
+            x,
+            weight: w,
+            dst: clean,
+            rows: 1,
+            dim: 64,
+            eps: 1e-5,
+        });
+
+        // 2. RmsNormAdd onto an unwritten Internal -> needs zero fill.
+        let rmw = g.internal(f32_desc(64));
+        g.push(Op::RmsNormAdd {
+            x,
+            weight: w,
+            dst: rmw,
+            rows: 1,
+            dim: 64,
+            eps: 1e-5,
+        });
+
+        // 3. GatherRows onto an unwritten Internal -> needs zero fill.
+        let gathered = g.internal(f32_desc(64));
+        g.push(Op::GatherRows {
+            src: x,
+            idx,
+            dst: gathered,
+            rows: 1,
+            idx_off: 0,
+            src_stride: 64,
+            src_col: 0,
+            n: 64,
+            group: 1,
+            dst_group_stride: 1,
+            dst_row_off: 0,
+            fill: 0.0,
+        });
+
+        // 4. Partial Copy (dst_off > 0) followed by a read -> needs zero fill.
+        let partial_copy = g.internal(f32_desc(64));
+        g.push(Op::Copy {
+            src: x,
+            src_off: 0,
+            dst: partial_copy,
+            dst_off: 16,
+            n: 32,
+        });
+        g.push(Op::Add {
+            a: partial_copy,
+            b: x,
+            dst: out,
+            n: 64,
+        });
+
+        // 5. Partial CopyStrided (dst_stride != n) followed by a read -> needs zero fill.
+        let partial_strided = g.internal(f32_desc(64));
+        g.push(Op::CopyStrided {
+            src: x,
+            src_off: 0,
+            src_stride: 16,
+            dst: partial_strided,
+            dst_off: 0,
+            dst_stride: 32,
+            rows: 2,
+            n: 16,
+        });
+        g.push(Op::Add {
+            a: partial_strided,
+            b: x,
+            dst: out,
+            n: 64,
+        });
+
+        // 6. Clean full Copy (dst_off == 0, n == 64) followed by a read -> no zero fill.
+        let full_copy = g.internal(f32_desc(64));
+        g.push(Op::Copy {
+            src: x,
+            src_off: 0,
+            dst: full_copy,
+            dst_off: 0,
+            n: 64,
+        });
+        g.push(Op::Add {
+            a: full_copy,
+            b: x,
+            dst: out,
+            n: 64,
+        });
+
+        let plan = plan_arena(&g, 256, dense_size);
+        assert_eq!(plan.verify_no_overlaps(), Ok(()));
+        assert!(!plan.slot_of(clean).expect("clean").needs_zero_fill);
+        assert!(plan.slot_of(rmw).expect("rmw").needs_zero_fill);
+        assert!(plan.slot_of(gathered).expect("gathered").needs_zero_fill);
+        assert!(
+            plan.slot_of(partial_copy)
+                .expect("partial_copy")
+                .needs_zero_fill
+        );
+        assert!(
+            plan.slot_of(partial_strided)
+                .expect("partial_strided")
+                .needs_zero_fill
+        );
+        assert!(!plan.slot_of(full_copy).expect("full_copy").needs_zero_fill);
+    }
+
+    #[test]
+    fn alignment_rounding_respects_256_64_and_1_byte_alignments() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(3)); // 12 B
+        let t0 = g.internal(f32_desc(3)); // 12 B
+        let t1 = g.internal(f32_desc(17)); // 68 B
+        let out = g.output(f32_desc(3));
+
+        g.push(Op::Copy {
+            src: x,
+            src_off: 0,
+            dst: t0,
+            dst_off: 0,
+            n: 3,
+        });
+        g.push(Op::Copy {
+            src: x,
+            src_off: 0,
+            dst: t1,
+            dst_off: 0,
+            n: 3,
+        });
+        g.push(Op::Add {
+            a: t0,
+            b: t1,
+            dst: out,
+            n: 3,
+        });
+
+        for align in [256usize, 64, 1] {
+            let plan = plan_arena(&g, align, dense_size);
+            assert_eq!(plan.verify_no_overlaps(), Ok(()));
+            assert_eq!(plan.alignment, align);
+            assert_eq!(plan.total_bytes % align, 0);
+            assert_eq!(plan.live_lower_bound, 12 + 68);
+            for s in &plan.slots {
+                assert_eq!(s.offset % align, 0);
+            }
+            let expected_total = 12usize.next_multiple_of(align) + 68usize.next_multiple_of(align);
+            assert_eq!(plan.total_bytes, expected_total);
+        }
+    }
+
+    #[test]
+    fn extra_scratch_intervals_share_arena_with_tensors() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(128));
+        let t0 = g.internal(f32_desc(128)); // 512 B, ops 0..=1
+        let t1 = g.internal(f32_desc(128)); // 512 B, ops 1..=2
+        let out = g.output(f32_desc(128));
+
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: t0,
+            n: 128,
+        });
+        g.push(Op::Add {
+            a: t0,
+            b: x,
+            dst: t1,
+            n: 128,
+        });
+        g.push(Op::Add {
+            a: t1,
+            b: x,
+            dst: out,
+            n: 128,
+        });
+
+        let extra = [
+            ExtraScratch {
+                id: 10,
+                size: 512,
+                first_op: 0,
+                last_op: 0,
+            },
+            ExtraScratch {
+                id: 20,
+                size: 512,
+                first_op: 0,
+                last_op: 0,
+            },
+            ExtraScratch {
+                id: 30,
+                size: 512,
+                first_op: 2,
+                last_op: 2,
+            },
+        ];
+
+        let plan = plan_arena_with_scratch(&g, 256, dense_size, &extra);
+        assert_eq!(plan.verify_no_overlaps(), Ok(()));
+
+        // Op 0 has t0 (512) + scratch 10 (512) + scratch 20 (512) = 1536 B peak.
+        // Op 1 has t0 (512) + t1 (512) = 1024 B.
+        // Op 2 has t1 (512) + scratch 30 (512) = 1024 B.
+        assert_eq!(plan.live_lower_bound, 1536);
+        assert_eq!(plan.total_bytes, 1536);
+
+        let sc10 = plan.scratch_slot_of(10).expect("scratch 10");
+        let sc20 = plan.scratch_slot_of(20).expect("scratch 20");
+        let sc30 = plan.scratch_slot_of(30).expect("scratch 30");
+        assert_ne!(sc10.offset, sc20.offset);
+        // Scratch 30 (op 2) does not overlap op 0's scratches or t0, so it fits within 1536 B.
+        assert!(sc30.offset + sc30.size <= 1536);
+
+        // Planting an overlap between a tensor slot and a scratch slot is caught.
+        let mut bad = plan;
+        bad.scratch_slots[0].offset = bad.slot_of(t0).expect("t0").offset;
+        assert!(matches!(
+            bad.verify_no_overlaps(),
+            Err(ArenaOverlapError::Overlap { .. })
+        ));
+    }
+
+    #[test]
+    fn randomized_graphs_always_pass_overlap_verification() {
+        let mut rng = rngr::XorShift64::new(0xA11E_BA5E_4601_0001);
+        let alignments = [1usize, 64, 256];
+
+        for trial in 0..64 {
+            let mut g = Graph::new();
+            let n_tensors = 6 + (rng.next_u64() as usize % 18);
+            let n_ops = 8 + (rng.next_u64() as usize % 32);
+
+            let input = g.input(f32_desc(64));
+            let mut internals = Vec::with_capacity(n_tensors);
+            for _ in 0..n_tensors {
+                let elems = 1 + (rng.next_u64() as usize % 512);
+                internals.push(g.internal(f32_desc(elems)));
+            }
+            let out = g.output(f32_desc(64));
+
+            let mut used = vec![false; n_tensors];
+            for _ in 0..n_ops {
+                // Leave ~20% of internal tensors potentially unused by biasing selection.
+                let pick = |rng: &mut rngr::XorShift64, max: usize| (rng.next_u64() as usize) % max;
+                let active_pool = (n_tensors * 4 / 5).max(1);
+                let a_idx = pick(&mut rng, active_pool + 1);
+                let b_idx = pick(&mut rng, active_pool + 1);
+                let dst_idx = pick(&mut rng, active_pool + 1);
+
+                let a = if a_idx == active_pool {
+                    input
+                } else {
+                    used[a_idx] = true;
+                    internals[a_idx]
+                };
+                let b = if b_idx == active_pool {
+                    input
+                } else {
+                    used[b_idx] = true;
+                    internals[b_idx]
+                };
+                let dst = if dst_idx == active_pool {
+                    out
+                } else {
+                    used[dst_idx] = true;
+                    internals[dst_idx]
+                };
+
+                g.push(Op::Add { a, b, dst, n: 1 });
+            }
+
+            let n_extra = rng.next_u64() as usize % 10;
+            let mut extra = Vec::with_capacity(n_extra);
+            for id in 0..n_extra {
+                let op_a = (rng.next_u64() as usize) % n_ops;
+                let op_b = (rng.next_u64() as usize) % n_ops;
+                let (first_op, last_op) = if op_a <= op_b {
+                    (op_a, op_b)
+                } else {
+                    (op_b, op_a)
+                };
+                let size = 4 * (1 + (rng.next_u64() as usize % 256));
+                extra.push(ExtraScratch {
+                    id: id as u32,
+                    size,
+                    first_op,
+                    last_op,
+                });
+            }
+
+            let align = alignments[trial % alignments.len()];
+            let plan = plan_arena_with_scratch(&g, align, dense_size, &extra);
+            assert_eq!(
+                plan.verify_no_overlaps(),
+                Ok(()),
+                "trial {trial} (align {align}) failed overlap verification"
+            );
+            assert!(
+                plan.live_lower_bound <= plan.total_bytes,
+                "trial {trial}: lower bound {} exceeded total_bytes {}",
+                plan.live_lower_bound,
+                plan.total_bytes
+            );
+
+            for (idx, &tid) in internals.iter().enumerate() {
+                assert_eq!(
+                    plan.slot_of(tid).is_some(),
+                    used[idx],
+                    "trial {trial}: tensor {idx} placement mismatch"
+                );
+            }
+        }
+    }
+}

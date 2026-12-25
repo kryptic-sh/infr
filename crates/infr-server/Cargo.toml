@@ -24,8 +24,11 @@ anyhow.workspace = true
 tracing.workspace = true
 subtle.workspace = true
 futures-util = "0.3"
+http-body = "1"
 
 [dev-dependencies]
+# `time::advance` for the idle-exit tests. Not a runtime feature of the server.
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tempfile = "3"

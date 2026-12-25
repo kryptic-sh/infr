@@ -1598,6 +1598,39 @@ async fn a_template_raise_answers_400_on_a_real_model() {
     server.abort();
 }
 
+/// A real model, served, then left alone: the process returns after `idle_exit_secs` and not
+/// before. The headless test covers the timer; this one covers a generator that actually ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_model_exits_after_it_goes_idle() {
+    let Some(gguf) = cached_qwen3_0_6b() else {
+        return;
+    };
+    let cfg = Arc::new(resolve_cfg(
+        &[
+            ("INFR_DEV", "cpu"),
+            ("INFR_CTX", "512"),
+            ("INFR_SERVE_IDLE_EXIT_SECS", "1"),
+        ],
+        PartialConfig::default(),
+        &[],
+    ));
+    let (port, server) = serve_on_cpu(&gguf, &cfg).await;
+    let (status, _) = http_post(
+        port,
+        "/v1/completions",
+        r#"{"prompt":"Hi","max_tokens":1,"temperature":0}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!server.is_finished(), "exited before the idle interval");
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(8), server)
+        .await
+        .expect("the server did not exit")
+        .expect("join");
+    assert!(joined.is_ok(), "{joined:?}");
+}
+
 /// `/v1/completions` served by the real serve adapter on the CPU reference backend continues a
 /// prompt exactly as the engine does when given the same prompt directly (greedy, so the two
 /// must agree token for token), counts the whole prompt and the reply in `usage`, and reports

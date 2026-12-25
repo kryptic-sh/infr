@@ -57,6 +57,7 @@ mod completions;
 mod error;
 mod generator;
 mod host;
+mod idle;
 mod limits;
 mod logprobs;
 mod metrics;
@@ -321,16 +322,45 @@ where
     // server ends, no task is left ticking.
     let reporter = stats_interval(&state.cfg)
         .map(|period| tokio::spawn(stats_reporter(state.clone(), period)));
-    let router = build_router(state);
-    tracing::info!(?addr, %n_models, "infr-server listening");
+    let idle_secs = state.cfg.serve.idle_exit_secs;
+    let activity = Arc::new(idle::Activity::default());
+    let mut router = build_router(state);
+    if idle_secs > 0 {
+        // The model is loaded. The idle clock starts at listen, not at process start.
+        activity.start_serving();
+        // Extension is the outer layer (added last) so `track` can read it.
+        router = router
+            .layer(middleware::from_fn(idle::track))
+            .layer(axum::Extension(activity.clone()));
+    }
+    tracing::info!(?addr, %n_models, idle_secs, "infr-server listening");
     let served = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_latched())
+        .with_graceful_shutdown(server_shutdown(activity, idle_secs))
         .await;
     if let Some(h) = reporter {
         h.abort();
     }
     served?;
     Ok(())
+}
+
+/// Stop accepting on SIGINT/SIGTERM, or — when `idle_secs` is non-zero — once the server has
+/// had no request and no in-flight generation for that long.
+///
+/// Idle exit does not set the process shutdown latch. That latch aborts a decode as a signal
+/// would; an idle exit instead lets the current requests finish and returns, so a socket
+/// supervisor can start the process again on the next connection.
+async fn server_shutdown(activity: Arc<idle::Activity>, idle_secs: u64) {
+    if idle_secs == 0 {
+        shutdown_latched().await;
+        return;
+    }
+    tokio::select! {
+        _ = shutdown_latched() => {}
+        _ = activity.wait_idle(Duration::from_secs(idle_secs)) => {
+            tracing::info!(idle_secs, "idle timeout reached — shutting down");
+        }
+    }
 }
 
 /// Resolves once the process-wide shutdown latch is set (SIGINT/SIGTERM — see

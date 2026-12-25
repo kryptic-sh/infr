@@ -606,6 +606,7 @@ pub fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
         stream,
         include_usage: false,
         stats: Arc::default(),
+        activity: None,
     }
 }
 

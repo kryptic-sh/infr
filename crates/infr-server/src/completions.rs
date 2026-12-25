@@ -236,6 +236,7 @@ fn text_usage_event(cid: &str, model: &str, created: i64, outcome: &ChatOutcome)
 pub async fn completions_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    activity: Option<axum::Extension<crate::idle::Guard>>,
     body: Result<Json<CompletionRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Json(req) = match body {
@@ -270,6 +271,7 @@ pub async fn completions_handler(
         stream: req.stream,
         include_usage: req.stream_options.as_ref().is_some_and(|o| o.include_usage),
         stats: state.stats.clone(),
+        activity: activity.map(|axum::Extension(guard)| guard),
     };
 
     // Count the prompt BEFORE queueing for a slot, under the same bound the chat route prepares

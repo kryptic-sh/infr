@@ -6,6 +6,7 @@ use super::*;
 pub async fn chat_completions_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    activity: Option<axum::Extension<crate::idle::Guard>>,
     body: Result<Json<ChatRequest>, JsonRejection>,
 ) -> Response {
     let Json(req) = match body {
@@ -45,6 +46,7 @@ pub async fn chat_completions_handler(
         stream: req.stream,
         include_usage: req.stream_options.as_ref().is_some_and(|o| o.include_usage),
         stats: state.stats.clone(),
+        activity: activity.map(|axum::Extension(guard)| guard),
     };
     let prompt_chars = messages.iter().map(|m| m.content.len()).sum();
     let n_messages = messages.len();

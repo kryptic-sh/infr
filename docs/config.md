@@ -678,8 +678,11 @@ in the file; unset, **empty** or only empty entries means no auth. It gates
 `/status`, never `/health`), `prefix_cache_per_key` (below), `max_reply_tokens`,
 `request_timeout_secs` (per-request wall-clock deadline in seconds; `0`, the
 default, means no deadline — a deadline truncates a legitimate slow reply, so it
-is opt-in), and `stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the
-server logs its throughput line, default `5`; `0` switches the line off).
+is opt-in), `idle_exit_secs` (`INFR_SERVE_IDLE_EXIT_SECS` — exit after this many
+seconds with no request in flight and no generation still running; `0`, the
+default, never exits for idle. Not the SSE keep-alive), and `stats_interval_secs`
+(`INFR_SERVE_STATS_SECS` — how often the server logs its throughput line, default
+`5`; `0` switches the line off).
 Per-request sampling is not here — it stays on the request. Four more keys shape
 the HTTP surface:
 

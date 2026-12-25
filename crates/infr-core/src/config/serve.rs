@@ -38,6 +38,14 @@ cfg_struct! {
         /// decision, made once they know their model's token rate and what a `--parallel` slot is
         /// worth to them.
         request_timeout_secs: u64 = 0,
+        /// `INFR_SERVE_IDLE_EXIT_SECS`: exit after this many seconds with no request in flight
+        /// and no generation still running. `0` (the default) never exits for idle.
+        ///
+        /// This is not [`Self::sse_keepalive_secs`] (`INFR_SERVE_SSE_KEEPALIVE_SECS`), which only
+        /// writes an SSE comment so a proxy does not cut a quiet stream. Idle exit is how a
+        /// socket-activated process gives the model back: the next connection starts it again.
+        /// It does not set the process shutdown latch, so a request already running finishes.
+        idle_exit_secs: u64 = 0,
         /// `INFR_SERVE_STATS_SECS`: how often `infr serve` logs its throughput line, in seconds.
         /// `0` switches the line off entirely.
         ///

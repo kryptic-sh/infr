@@ -54,6 +54,10 @@ pub struct ReqCtx {
     /// `stream_options.include_usage`: end the stream with a `usage` chunk.
     pub(super) include_usage: bool,
     pub(super) stats: Arc<ServeStats>,
+    /// Idle-exit lease for this request's generation. `None` when `serve.idle_exit_secs` is 0.
+    /// Moved into the blocking task: a client hang-up drops the handler, and the task's clone is
+    /// what keeps that work from counting as idle.
+    pub(super) activity: Option<crate::idle::Guard>,
 }
 
 /// Run `f` — a request's preparation: template render, tokenization, prompt count — on a blocking
@@ -184,8 +188,10 @@ pub async fn run_unary<T: Send + 'static>(
 
     let deadline_state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
     let deadline_state_blk = deadline_state.clone();
+    let activity = ctx.activity.clone();
 
     let mut handle = tokio::task::spawn_blocking(move || -> anyhow::Result<T> {
+        let _activity = activity;
         let _slot = slot;
         let Some(engine) = engine_arc else {
             anyhow::bail!("no engine loaded");
@@ -349,9 +355,12 @@ pub async fn run_streamed(
 
     let engine = entry.engine.clone();
     let (req_id, stats) = (ctx.id, ctx.stats.clone());
+    let activity = ctx.activity.clone();
     tokio::task::spawn_blocking(move || {
         // Held for exactly this generation; freed for the next queued request on return. The
-        // `active` gauge is released by the same return (or unwind).
+        // `active` gauge is released by the same return (or unwind). The idle lease is the same
+        // shape: it outlives a client hang-up, which drops the handler but not this task.
+        let _activity = activity;
         let _slot = slot;
         // Disarms the deadline watchdog when this task ends — see [`arm_deadline_at`]. `None` when
         // no deadline was configured, in which case there is no watchdog to disarm.

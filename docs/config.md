@@ -833,17 +833,19 @@ which holds persistent target/draft sessions).
 re-resolves to `127.0.0.1` is same-origin with a local server and could drive
 it, but its requests still carry the page's own hostname. With `allowed_hosts`
 unset, the check guards only a server with no API key bound to a loopback
-address: it accepts `localhost`, `127.0.0.1`, `[::1]` and the bind host, on any
-port (so an SSH or container port forward works), and a request with no `Host`
-at all, which no browser sends. Anything else is a `403` whose body names this
-key; a name under `localhost`, such as `app.localhost`, is one of those unless
-it is listed. A server with an API key is not checked unless `allowed_hosts` is
-set; once set, the listed names are allowed in addition to the loopback ones and
-the check always applies, which is the reverse-proxy and custom-hostname case. A
-server on a non-loopback address (`0.0.0.0`, `[::]`, a LAN address) refuses to
-start without an API key or this list; list the names and addresses clients use,
-for example `["llm.example.com", "192.168.1.10", "[fd00::10]"]` (an IPv6 address
-in brackets), or `["*"]` to accept every one. The list checks the name a client
+address, or a keyless filesystem Unix socket (a local listener, the same
+policy): it accepts `localhost`, `127.0.0.1`, `[::1]` and, for TCP, the bind
+host, on any port (so an SSH or container port forward works), and a request
+with no `Host` at all, which no browser sends. Anything else is a `403` whose
+body names this key; a name under `localhost`, such as `app.localhost`, is one of
+those unless it is listed. A server with an API key is not checked unless
+`allowed_hosts` is set; once set, the listed names are allowed in addition to
+the loopback ones and the check always applies, which is the reverse-proxy and
+custom-hostname case. A server on a non-loopback TCP address (`0.0.0.0`, `[::]`,
+a LAN address) refuses to start without an API key or this list; list the names
+and addresses clients use, for example
+`["llm.example.com", "192.168.1.10", "[fd00::10]"]` (an IPv6 address in
+brackets), or `["*"]` to accept every one. The list checks the name a client
 sends; only an API key limits who may use the server. An entry that could never
 match (a URL, a path, a `*.x` pattern, two names in one element) stops the
 server at startup. `/health` is never checked.

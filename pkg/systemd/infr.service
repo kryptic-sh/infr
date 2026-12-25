@@ -1,0 +1,10 @@
+[Unit]
+Description=infr OpenAI-compatible server
+Requires=infr.socket
+After=infr.socket
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/infr serve REPLACE_WITH_MODEL_ID
+NonBlocking=yes
+Restart=on-failure

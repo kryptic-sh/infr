@@ -22,9 +22,10 @@ fn multi_replica_registration_allows_distinct_devices_and_rejects_same_device() 
 #[test]
 fn multi_banner_groups_replicas_under_one_model_id() {
     let addr: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let on = format!("http://{addr}");
 
     let single = format_multi_banner(
-        addr,
+        &on,
         &[
             ("qwen3".into(), 0, "RTX 4090".into()),
             ("gemma".into(), 1, "Radeon".into()),
@@ -35,7 +36,7 @@ fn multi_banner_groups_replicas_under_one_model_id() {
     assert!(single.contains("    gemma  ->  Vulkan1 (Radeon)"));
 
     let replicated = format_multi_banner(
-        addr,
+        &on,
         &[
             ("qwen3".into(), 0, "RTX 4090".into()),
             ("qwen3".into(), 1, "RTX 4090".into()),

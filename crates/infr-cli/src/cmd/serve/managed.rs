@@ -1,9 +1,6 @@
 //! Multi-model `infr serve` planning, validation, lazy loader wiring, and startup banner.
 
-use std::{
-    collections::HashSet, fmt::Write as _, net::SocketAddr, path::PathBuf, sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashSet, fmt::Write as _, path::PathBuf, sync::Arc, time::Duration};
 
 use infr_core::SizeSpec;
 
@@ -182,12 +179,13 @@ fn kv_format_label(cfg: &Config) -> Option<String> {
     }
 }
 
-/// Format the startup banner for multi-model / managed `infr serve`.
-pub(super) fn format_managed_banner(addr: SocketAddr, rows: &[ManagedBannerRow]) -> String {
+/// Format the startup banner for multi-model / managed `infr serve`. `on` is how the banner names
+/// the listener ([`Listen::banner`](super::Listen::banner)).
+pub(super) fn format_managed_banner(on: &str, rows: &[ManagedBannerRow]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "infr serve: {} model(s) on http://{addr}  (OpenAI /v1)",
+        "infr serve: {} model(s) on {on}  (OpenAI /v1)",
         rows.len()
     );
     for row in rows {
@@ -305,7 +303,7 @@ fn effective_slots(
 /// `[serve.models.<id>]` declarations.
 pub(super) fn cmd_serve_managed(
     cli_models: &[String],
-    sockaddr: SocketAddr,
+    listen: super::Listen,
     parallel: Option<usize>,
     cfg: &Arc<Config>,
     specified: &PartialConfig,
@@ -388,8 +386,17 @@ pub(super) fn cmd_serve_managed(
     let manager = infr_server::ModelManager::new(managed_models)
         .with_policy(infr_server::ManagerPolicy::from_config(cfg));
     // print-ok: program OUTPUT — the serve startup banner and model listing.
-    print!("{}", format_managed_banner(sockaddr, &banner_rows));
+    print!("{}", format_managed_banner(&listen.banner(), &banner_rows));
 
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(infr_server::serve_manager(manager, sockaddr, cfg.clone()))
+    match listen {
+        super::Listen::Addr(sockaddr) => {
+            rt.block_on(infr_server::serve_manager(manager, sockaddr, cfg.clone()))
+        }
+        super::Listen::Inherited(listener) => rt.block_on(infr_server::serve_manager_activated(
+            manager,
+            listener,
+            cfg.clone(),
+        )),
+    }
 }

@@ -263,39 +263,113 @@ pub fn cmd_serve(
     if let Some(path) = cfg.chat.template_file.as_deref() {
         infr_chat::load_template_file(path)?;
     }
-    let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
-    infr_server::check_serve_config(cfg, sockaddr)?;
+    let listen = Listen::resolve(addr)?;
+    infr_server::check_serve_config(cfg, listen.check_addr()?)?;
     if models.len() == 1 && cfg.serve.models.is_empty() {
         let ready = prepare_server(&models[0], parallel, 1, cfg, specified)?;
         let rt = tokio::runtime::Runtime::new()?;
+        let on = listen.banner();
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
         let banner = match (ready.concurrent_ctx, ready.multi_tag.as_deref()) {
             (Some(max_ctx), _) => format!(
-                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {} slot{} x {max_ctx} ctx)",
+                "infr serve: {} on {on}  (OpenAI /v1, {} slot{} x {max_ctx} ctx)",
                 ready.model_id,
                 ready.n_slots,
                 if ready.n_slots == 1 { "" } else { "s" },
             ),
             (None, Some(tag)) => format!(
-                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {tag})",
+                "infr serve: {} on {on}  (OpenAI /v1, {tag})",
                 ready.model_id,
             ),
             (None, None) => format!(
-                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, agnostic seam)",
+                "infr serve: {} on {on}  (OpenAI /v1, agnostic seam)",
                 ready.model_id,
             ),
         };
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
         println!("{banner}");
-        return rt.block_on(infr_server::serve(
-            ready.generator,
-            ready.model_id,
-            sockaddr,
-            ready.n_slots,
-            cfg.clone(),
-        ));
+        return match listen {
+            Listen::Addr(sockaddr) => rt.block_on(infr_server::serve(
+                ready.generator,
+                ready.model_id,
+                sockaddr,
+                ready.n_slots,
+                cfg.clone(),
+            )),
+            Listen::Inherited(listener) => rt.block_on(infr_server::serve_activated(
+                ready.generator,
+                ready.model_id,
+                listener,
+                ready.n_slots,
+                cfg.clone(),
+            )),
+        };
     }
-    managed::cmd_serve_managed(models, sockaddr, parallel, cfg, specified)
+    managed::cmd_serve_managed(models, listen, parallel, cfg, specified)
+}
+
+/// The listener `infr serve` and `infr multi` serve on: the `--addr` this process binds, or the
+/// listener systemd handed it (see `infr_plat::socket`). The CLI owns socket activation;
+/// `infr_server::serve` keeps binding `addr` and does not read `LISTEN_*`, so an embedder that
+/// called it is unchanged.
+pub(super) enum Listen {
+    Addr(std::net::SocketAddr),
+    Inherited(infr_plat::socket::ActivatedListener),
+}
+
+impl Listen {
+    /// The listener inherited from systemd, if this process was socket-activated; otherwise
+    /// `addr`, the `--addr` the user asked for.
+    pub(super) fn resolve(addr: &str) -> anyhow::Result<Self> {
+        match inherited_listener()? {
+            Some(listener) => Ok(Self::Inherited(listener)),
+            None => Ok(Self::Addr(addr.parse().context("invalid --addr")?)),
+        }
+    }
+
+    /// The address [`infr_server::check_serve_config`]'s exposure rule reads.
+    pub(super) fn check_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
+        match self {
+            Self::Addr(addr) => Ok(*addr),
+            Self::Inherited(listener) => infr_server::activated_addr(listener),
+        }
+    }
+
+    /// How a startup banner names this listener.
+    pub(super) fn banner(&self) -> String {
+        match self {
+            Self::Addr(addr) => format!("http://{addr}"),
+            Self::Inherited(listener) => activated_where(listener),
+        }
+    }
+}
+
+/// The listener systemd handed this process, if any. `None` when this process was not
+/// socket-activated. An error when the inherited socket is unusable, including on a platform
+/// that cannot import one.
+fn inherited_listener() -> anyhow::Result<Option<infr_plat::socket::ActivatedListener>> {
+    infr_plat::socket::activated_listener().context("systemd socket activation")
+}
+
+/// A banner phrase for an inherited listener: the TCP address, or the Unix socket path.
+fn activated_where(listener: &infr_plat::socket::ActivatedListener) -> String {
+    use infr_plat::socket::ActivatedListener;
+    match listener {
+        ActivatedListener::Tcp(listener) => match listener.local_addr() {
+            Ok(addr) => format!("systemd tcp {addr}"),
+            Err(_) => "systemd tcp".to_string(),
+        },
+        #[cfg(unix)]
+        ActivatedListener::Unix(listener) => listener
+            .local_addr()
+            .ok()
+            .and_then(|addr| {
+                addr.as_pathname()
+                    .map(|path| format!("systemd unix {}", path.display()))
+            })
+            .unwrap_or_else(|| "systemd unix".to_string()),
+        _ => "systemd socket".to_string(),
+    }
 }
 
 /// Split a `MODEL[@VulkanN]` spec into (model_ref, Option<device_index>). The device suffix is the
@@ -339,9 +413,10 @@ fn register_multi_replica(
 }
 
 /// Format the `infr multi` startup banner and routing table, grouping replicas that share a wire
-/// `model_id` in first-seen order.
+/// `model_id` in first-seen order. `on` is how the banner names the listener
+/// ([`Listen::banner`]).
 #[cfg(any(test, vulkan_backend))]
-fn format_multi_banner(addr: std::net::SocketAddr, routing: &[(String, usize, String)]) -> String {
+fn format_multi_banner(on: &str, routing: &[(String, usize, String)]) -> String {
     use std::fmt::Write as _;
 
     let mut groups: Vec<(&str, Vec<(usize, &str)>)> = Vec::new();
@@ -359,12 +434,12 @@ fn format_multi_banner(addr: std::net::SocketAddr, routing: &[(String, usize, St
     if n_replicas > n_models {
         let _ = writeln!(
             out,
-            "\ninfr multi: {n_models} model(s), {n_replicas} replicas on http://{addr}  (OpenAI /v1)"
+            "\ninfr multi: {n_models} model(s), {n_replicas} replicas on {on}  (OpenAI /v1)"
         );
     } else {
         let _ = writeln!(
             out,
-            "\ninfr multi: {n_models} model(s) on http://{addr}  (OpenAI /v1)"
+            "\ninfr multi: {n_models} model(s) on {on}  (OpenAI /v1)"
         );
     }
     let _ = writeln!(out, "  routing (model -> device):");
@@ -405,11 +480,11 @@ pub fn cmd_multi(
     cfg: &Arc<Config>,
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
-    let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
-    infr_server::check_serve_config(cfg, sockaddr)?;
+    let listen = Listen::resolve(addr)?;
+    infr_server::check_serve_config(cfg, listen.check_addr()?)?;
     #[cfg(not(vulkan_backend))]
     {
-        let _ = (specs, parallel, specified);
+        let _ = (specs, parallel, specified, listen);
         Err(vulkan_unavailable())
     }
     #[cfg(vulkan_backend)]
@@ -508,10 +583,19 @@ pub fn cmd_multi(
 
         // Print the model → device routing so the demo shows exactly which model landed on which GPU.
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!("{}", format_multi_banner(sockaddr, &routing));
+        println!("{}", format_multi_banner(&listen.banner(), &routing));
 
         let rt = tokio::runtime::Runtime::new()?;
-        rt.block_on(infr_server::serve_multi(entries, sockaddr, cfg.clone()))
+        match listen {
+            Listen::Addr(sockaddr) => {
+                rt.block_on(infr_server::serve_multi(entries, sockaddr, cfg.clone()))
+            }
+            Listen::Inherited(listener) => rt.block_on(infr_server::serve_multi_activated(
+                entries,
+                listener,
+                cfg.clone(),
+            )),
+        }
     }
 }
 

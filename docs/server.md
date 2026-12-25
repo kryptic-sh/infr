@@ -22,6 +22,9 @@ the status endpoints. The flags and the `[serve]` configuration keys are in
 An `infr serve` and `curl` example is in the README's
 [Serving](../README.md#serving) section.
 
+On Linux, systemd can pass in the listening socket (a TCP port or a filesystem
+Unix socket) instead of `--addr`. See [systemd.md](systemd.md).
+
 ### Multi-model serving (`infr serve A B` and `[serve.models.<id>]`)
 
 Passing a single model (`infr serve model.gguf`) keeps the single-model path:

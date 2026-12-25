@@ -1,12 +1,12 @@
 //! The hosted models and the state every handler shares.
 
-use std::{net::SocketAddr, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 use infr_core::config::Config;
 
 use crate::{
     ChatGenerator, ServeStats,
-    host::LogThrottle,
+    host::{Bind, LogThrottle},
     manager::{ManagedModel, ModelManager},
     oai::unix_ts,
 };
@@ -38,10 +38,9 @@ pub struct AppState {
     /// The same moment as Unix seconds: every model card's `created`. A model is loaded once,
     /// before this state exists, so the value holds for the life of the process.
     pub(crate) created: i64,
-    /// The address the listener is bound to, which the `Host` check (`host::host_gate`) reads.
-    /// `None` for a router served some other way, which is then checked only when
-    /// `serve.allowed_hosts` is set.
-    pub(crate) bind: Option<SocketAddr>,
+    /// Where the listener is bound, which the `Host` check (`host::host_gate`) reads. `None` for a
+    /// router served some other way, which is then checked only when `serve.allowed_hosts` is set.
+    pub(crate) bind: Option<Bind>,
     /// The rate limit of `host::host_gate`'s refusal warning.
     pub(crate) host_refusals: Arc<LogThrottle>,
 }

@@ -1,0 +1,12 @@
+[Unit]
+Description=infr server for %i
+Requires=infr@%i.socket
+After=infr@%i.socket
+
+[Service]
+Type=simple
+# %E is $XDG_CONFIG_HOME, or ~/.config. The file survives a reboot; $XDG_RUNTIME_DIR does not.
+EnvironmentFile=-%E/infr/%i.env
+ExecStart=%h/.local/bin/infr serve ${MODEL}
+NonBlocking=yes
+Restart=on-failure

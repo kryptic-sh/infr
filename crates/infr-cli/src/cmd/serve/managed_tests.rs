@@ -171,7 +171,7 @@ fn model_config_and_policy_apply_per_model_overrides() {
 fn managed_banner_lists_resident_and_declared_models() {
     let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
     let banner = format_managed_banner(
-        addr,
+        &format!("http://{addr}"),
         &[
             ManagedBannerRow {
                 id: "hot".into(),

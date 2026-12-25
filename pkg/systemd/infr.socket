@@ -1,0 +1,8 @@
+[Unit]
+Description=infr OpenAI-compatible server socket
+
+[Socket]
+ListenStream=127.0.0.1:8080
+
+[Install]
+WantedBy=sockets.target
